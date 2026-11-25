@@ -23,7 +23,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
 | `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc), Map (M), Tours (Tab): quiet, `avoid: fade`; Interact (E) |
 | `tour_card` (with explore) | as explore | Start tour (E), Close (Q) |
-| `map` | tap = left click*, drag = left drag (pan), pinch = wheel 360/doubling (zoom), long press = right click (Go to Tour) | Back (Esc), `avoid: none` |
+| `map` | tap = move the pointer only (hover)*, drag = left drag (pan), pinch = wheel 360/doubling (zoom), long press = right click (Go to Tour) | Back (Esc), `avoid: none` |
 | `map_card` (with map) | as map | Go to tour = right button where the pointer is |
 | `menu` | tap = left click, drag = wheel (scroll), long press = right click (Details) | Back (Esc), `avoid: none` |
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
@@ -31,10 +31,9 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `loading` | none | none |
 
-\* **Map tap.** A tap there should only move the pointer: `"tap": {"mouse_move": "point"}`.
-A left click sets a marker on the tour icon, and the marker then hides the icon's card. Quiver
-master has `mouse_move` (TOUCH-SDK, as built), but the lab's quiverd refuses it. Switch the map
-layer's tap to it once the hosts run that build.
+\* **Map tap.** A tap on the map only moves the pointer (`"tap": {"mouse_move": "point"}`, on
+Quiver master and installed since 2026-11-25). A left click there would set a marker on the
+tour icon, and the marker then hides the icon's card.
 
 The person's map flow:
 
@@ -49,7 +48,7 @@ Space → travel and load.
 ## Verification
 
 - **Schema.** The JSON validates with Quiver master's `quiver touch validate` (built from
-  `~/code/ubisoft-linux`, 2026-11-25): 10 layers, 21 widgets, 9.7 KB.
+  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`): 10 layers, 21 widgets.
 - **Delivery.** The lab's touch hub received the layout from Aegis (`quiver touch status --lab
   touch-dt`). Its older quiverd refused `overlay` widgets, which that build doesn't know.
 - **Not checked.** Widget placement on a phone was not checked. The phone's placement code isn't
