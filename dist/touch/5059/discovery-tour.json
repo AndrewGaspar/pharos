@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 7,
+  "revision": 8,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
@@ -100,7 +100,8 @@
         {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "none"},
         {"id": "transcript", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -120], "size": [52, 52], "label": {"glyph": "list"}, "binding": {"key": "KEY_F"}, "avoid": "none"},
         {"id": "audio", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -60], "size": [52, 52], "label": {"glyph": "play"}, "binding": {"key": "KEY_E"}, "avoid": "none"},
-        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [52, 52], "label": {"glyph": "eye"}, "binding": {"key": "KEY_SPACE"}, "avoid": "none"}
+        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [52, 52], "label": {"glyph": "eye"}, "binding": {"key": "KEY_SPACE"}, "avoid": "none"},
+        {"id": "card_hide", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [64, 48], "label": {"text": "Hide", "glyph": "close"}, "binding": {"mouse": "right"}, "avoid": "none"}
       ],
       "gestures": {
         "tap": null,
