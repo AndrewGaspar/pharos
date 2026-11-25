@@ -266,6 +266,8 @@ Dialog Text Size (Language, "Smaller Subtitles" by default).
   be found the same way. Estimate: a few hours per screen. Feasible in a day, not by tomorrow.
 - **Text.** Glyph quads index a 4096×4096 A8 font atlas. Turning them back into strings needs
   the font's glyph table. There is no known route tonight.
+  The CPU side has it instead: docs/DIALOGUE.md reads dialogue lines and choices as strings from
+  the game's own view models, and picks a choice through the game's confirm call (live, r18–r20).
 - **Select item N without the pointer.**
   - Dialogue: the number keys (live).
   - Lists: Up/Down move the highlight in dialogue choices.
