@@ -3,10 +3,17 @@ id = "odyssey"
 title = "Odyssey"
 options = ["stereo.cursor", "stereo.markers", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
 
+[option."touch.walk_to"]
+type = "enum"
+label = "Tap to walk (phone)"
+values = [{value="on", label="On"}, {value="off", label="Off"}]
+help = "On a phone, a tap on the ground in the Discovery Tour walks there, and a tap on a nearby person or object walks up and interacts. Moving yourself, a menu, the map or another tap stops or changes the walk."
+apply = "live"
+
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.follow", "touch.portrait"]
+options = ["touch.walk_to", "touch.follow", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"

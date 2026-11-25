@@ -40,6 +40,7 @@
 #include "world/npc_units.h"
 #include "world/teleport.h"
 #include "world/world.h"
+#include "world/walk_to.h"
 #include "core/framedump.h"
 #include "core/mapstats.h"
 #include "core/peek.h"
@@ -183,6 +184,10 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   }
   display_on_present(self);
   stereo_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer));
+#ifdef AEGIS_ODYSSEY
+  walk_on_present(self);
+  if (lab_active()) memtool_poll();
+#endif
   trace_on_present(self);
   upscaler_on_present(self);
   latency_on_present_begin(self);
@@ -435,6 +440,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     quiver_init();
     screen_init();  // after quiver_init: it hands the SDK the touch layout
     display_init();
+#ifdef AEGIS_ODYSSEY
+    walk_init();
+#endif
     upscaler_preinit();
     fg_preinit();
   }

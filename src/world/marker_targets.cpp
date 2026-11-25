@@ -86,8 +86,12 @@ bool install() {
 }
 }  // namespace
 
+std::atomic<bool> g_extra{false};
+void marker_targets_also(bool on) { g_extra.store(on, std::memory_order_relaxed); }
+
 void marker_targets_frame(bool active) {
   static bool installed = false, attempted = false;
+  active = active || g_extra.load(std::memory_order_relaxed);
   if (active && !attempted) {
     attempted = true;
     installed = install();

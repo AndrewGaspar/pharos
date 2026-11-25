@@ -155,4 +155,11 @@ void quiver_touch_ui(const char* json) {
   ACO_LOG("quiver touch: ui %s", json[0] ? json : "(none)");
 }
 
+bool quiver_touch_context_said(std::string* out) {
+  std::lock_guard<std::mutex> lk(g_touch_mu);
+  if (g_touch_ctx == "\x01") return false;
+  *out = g_touch_ctx;
+  return true;
+}
+
 } // namespace aco

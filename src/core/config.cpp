@@ -179,6 +179,11 @@ Config load() {
   c.display_follow = read_float(L"follow", title::origins ? 0 : 1, L"touch") != 0;
   c.display_portrait = read_str(L"portrait", "box", L"touch");  // tested on Odyssey only
   c.stereo_cursor = read_str(L"cursor", "game", L"stereo");
+  {
+    // on | off (also 1 | 0). Odyssey only: the ground pick reads the engine camera every frame.
+    const std::string v = read_str(L"walk_to", "on", L"touch");
+    c.touch_walk_to = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
+  }
   c.cloth_mode = read_str(L"mode", "game", L"cloth");
   c.cloth_scale = read_float(L"scale", 1.0f, L"cloth");
   return c;
@@ -196,6 +201,7 @@ bool same(const Config& a, const Config& b) {
          a.stereo_convergence == b.stereo_convergence && a.stereo_show == b.stereo_show &&
          a.stereo_diff_gain == b.stereo_diff_gain && a.stereo_swap == b.stereo_swap && a.stereo_skip == b.stereo_skip && a.stereo_effects == b.stereo_effects && a.stereo_cursor == b.stereo_cursor &&
          a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_portrait == b.display_portrait &&
+         a.touch_walk_to == b.touch_walk_to &&
          a.world_lod_distance == b.world_lod_distance && a.world_lod_skip == b.world_lod_skip && a.world_lod_mode == b.world_lod_mode && a.world_npc_density == b.world_npc_density &&
          a.world_npc_distance == b.world_npc_distance && a.world_npc_spawn_ceiling == b.world_npc_spawn_ceiling && a.world_npc_units == b.world_npc_units &&
          a.world_npc_mem_floor == b.world_npc_mem_floor && a.world_npc_senu_max == b.world_npc_senu_max &&

@@ -39,5 +39,7 @@ void quiver_touch_context(const char* names);  // "explore", "map,menu", ... (""
 // Where the game draws UI now (TOUCH-SDK §9.2): {"regions":[{"kind","x","y","w","h"}]} in
 // fractions of the video; "" = none. Deduplicated; the SDK resends it after a reconnect.
 void quiver_touch_ui(const char* json);
+// The contexts last said through quiver_touch_context; false = none said yet this session.
+bool quiver_touch_context_said(std::string* out);
 
 } // namespace aco

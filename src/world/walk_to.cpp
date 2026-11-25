@@ -1,0 +1,1126 @@
+#include "world/walk_to.h"
+
+#include <windows.h>
+#include <d3d11_1.h>
+#include <d3dcommon.h>
+#include <dxgi.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "core/config.h"
+#include "core/ctxgate.h"
+#include "core/d3d11_title.h"
+#include "core/lab.h"
+#include "core/log.h"
+#include "core/memtool.h"
+#include "core/quiver.h"
+#include "dlss/kernels.h"
+#include "dlss/upscaler.h"
+#include "stereo/stereo.h"
+#include "world/marker_targets.h"
+
+namespace aco {
+namespace {
+
+constexpr float kDeg = 57.29578f;
+
+// Tuning (metres, seconds, degrees).
+constexpr float kMaxPick = 150.0f;      // farther taps are refused (the pick is too coarse)
+constexpr float kMaxSlope = 45.0f;      // steeper ground under the tap: not walkable
+constexpr float kInteractReach = 12.0f; // a steep hit (NPC, wall, object) this close: walk and interact
+constexpr float kWall = 70.0f;          // farther, steeper than this is refused (a wall); less is walked (stairs)
+constexpr float kArrive = 1.0f;         // arrival radius on the ground plane
+constexpr float kArriveInteract = 1.6f; // for an interaction (the target is a body or a wall)
+constexpr float kSlowDown = 4.0f;       // walk instead of jog inside this distance
+constexpr double kStuckWindow = 1.5;    // progress checked this often
+constexpr float kStuckProgress = 0.3f;  // less progress than this in a window counts as stuck
+constexpr double kTimeout = 180.0;
+constexpr float kMapCamera = 12.0f;     // camera farther from the player: the map, a station or a cinematic
+
+double now_s() {
+  LARGE_INTEGER c, f;
+  QueryPerformanceCounter(&c);
+  QueryPerformanceFrequency(&f);
+  return double(c.QuadPart) / double(f.QuadPart);
+}
+
+// ---- camera -------------------------------------------------------------------------------------
+// FgCamera: viewToWorld rows (column-vector, translation in column 3), ClipXYZToViewPos (view space
+// looks down -z, reversed-Z device depth). World is Z-up.
+struct View {
+  bool ok = false;
+  float pos[3], fwd[3];
+  float yaw = 0, pitch = 0;  // degrees; yaw 0 = +X, 90 = +Y
+};
+
+View view_of(const FgCamera& c) {
+  View v;
+  if (!c.valid) return v;
+  for (int i = 0; i < 3; ++i) {
+    v.pos[i] = c.view_to_world[i][3];
+    v.fwd[i] = -c.view_to_world[i][2];
+  }
+  v.yaw = std::atan2(v.fwd[1], v.fwd[0]) * kDeg;
+  v.pitch = std::atan2(v.fwd[2], std::hypot(v.fwd[0], v.fwd[1])) * kDeg;
+  v.ok = std::isfinite(v.yaw) && std::isfinite(v.pitch) && std::isfinite(v.pos[0]);
+  return v;
+}
+
+// World position of device depth d at NDC (x, y); false for the sky (d == 0) or a bad matrix.
+bool unproject(const FgCamera& c, float nx, float ny, float d, float out[3], float* dist) {
+  if (!(d > 0.0f) || d > 1.0f) return false;
+  const float clip[4] = {nx, ny, d, 1.0f};
+  float v[4] = {};
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) v[i] += c.clip_to_view[i][j] * clip[j];
+  if (!(std::fabs(v[3]) > 1e-12f)) return false;
+  for (int i = 0; i < 3; ++i) v[i] /= v[3];
+  for (int i = 0; i < 3; ++i)
+    out[i] = c.view_to_world[i][0] * v[0] + c.view_to_world[i][1] * v[1] + c.view_to_world[i][2] * v[2] +
+             c.view_to_world[i][3];
+  *dist = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]) && *dist > 0.05f;
+}
+
+bool inverse4(const double a[4][4], double out[4][4]) {
+  double t[4][8];
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 8; ++j) t[i][j] = j < 4 ? a[i][j] : (j - 4 == i ? 1 : 0);
+  for (int c = 0; c < 4; ++c) {
+    int p = c;
+    for (int r = c + 1; r < 4; ++r)
+      if (std::fabs(t[r][c]) > std::fabs(t[p][c])) p = r;
+    if (std::fabs(t[p][c]) < 1e-30) return false;
+    if (p != c)
+      for (int j = 0; j < 8; ++j) std::swap(t[p][j], t[c][j]);
+    double d = t[c][c];
+    for (int j = 0; j < 8; ++j) t[c][j] /= d;
+    for (int r = 0; r < 4; ++r)
+      if (r != c) {
+        double f = t[r][c];
+        for (int j = 0; j < 8; ++j) t[r][j] -= f * t[c][j];
+      }
+  }
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) out[i][j] = t[i][j + 4];
+  return true;
+}
+
+// World -> clip (row-major, column vectors) without the TAA jitter; m00 is the projection's x scale.
+bool view_proj(const FgCamera& c, float out[16], float* m00) {
+  double c2v[4][4], proj[4][4], v2w[4][4] = {}, w2v[4][4];
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) c2v[i][j] = c.clip_to_view[i][j];
+  if (!inverse4(c2v, proj)) return false;
+  proj[0][2] = proj[1][2] = 0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 4; ++j) v2w[i][j] = c.view_to_world[i][j];
+  v2w[3][3] = 1;
+  if (!inverse4(v2w, w2v)) return false;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) {
+      double s = 0;
+      for (int k = 0; k < 4; ++k) s += proj[i][k] * w2v[k][j];
+      out[i * 4 + j] = float(s);
+    }
+  *m00 = float(proj[0][0]);
+  return true;
+}
+
+// ---- player -------------------------------------------------------------------------------------
+// Odyssey v1.5.6 (static, from a lab memory search, run r11: the world-matrix copies that follow
+// the player, the one inside an Entity, then a two-level reverse pointer scan). AnvilNext Entity:
+// vtable at +0, world matrix rows at +0x20 (right), +0x30 (forward), +0x40 (up), +0x50 (position).
+constexpr uintptr_t kEntityVtRva = 0x417ab98;
+constexpr uintptr_t kForward = 0x30, kUp = 0x40, kPos = 0x50;
+struct Chain {
+  uintptr_t rva, off;
+};
+constexpr Chain kChains[] = {{0x59ea880, 0x8}, {0x570c8e0, 0x348}, {0x59ebee0, 0x308}, {0x5b027a0, 0x268},
+                             {0x5b03a48, 0x68}};
+
+uintptr_t image_base() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
+
+bool readable(uintptr_t p, size_t n) {
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!p || !VirtualQuery(reinterpret_cast<void*>(p), &mbi, sizeof(mbi))) return false;
+  if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+  return p + n <= reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+}
+uintptr_t read_ptr(uintptr_t p) { return readable(p, 8) ? *reinterpret_cast<uintptr_t*>(p) : 0; }
+
+bool valid_entity(uintptr_t e) {
+  if (!readable(e, kPos + 16) || read_ptr(e) != image_base() + kEntityVtRva) return false;
+  const float* up = reinterpret_cast<const float*>(e + kUp);
+  const float* pos = reinterpret_cast<const float*>(e + kPos);
+  for (int i = 0; i < 3; ++i)
+    if (!std::isfinite(pos[i]) || std::fabs(pos[i]) > 1e5f) return false;
+  return std::fabs(up[2] - 1.0f) < 0.1f && pos[3] == 1.0f;
+}
+
+// The player entity, or 0. Chains are tried in order; the result is logged when it changes.
+uintptr_t find_player() {
+  static uintptr_t last = 1;
+  static int last_chain = -1;
+  uintptr_t found = 0;
+  int chain = -1;
+  for (int i = 0; i < int(std::size(kChains)) && !found; ++i) {
+    uintptr_t root = read_ptr(image_base() + kChains[i].rva);
+    uintptr_t e = root ? read_ptr(root + kChains[i].off) : 0;
+    if (valid_entity(e)) found = e, chain = i;
+  }
+  if (found != last || chain != last_chain)
+    ACO_LOG("walk: player entity %p (chain %d)", reinterpret_cast<void*>(found), chain);
+  last = found;
+  last_chain = chain;
+  return found;
+}
+
+bool player_pos(float out[3], float* yaw = nullptr) {
+  uintptr_t e = find_player();
+  if (!e) return false;
+  memcpy(out, reinterpret_cast<const float*>(e + kPos), 12);
+  if (yaw) {
+    const float* f = reinterpret_cast<const float*>(e + kForward);
+    *yaw = std::atan2(f[1], f[0]) * kDeg;
+  }
+  return true;
+}
+
+// The third-person camera stays a few metres from the player; the map's is kilometres above it.
+bool camera_near(const View& cam, const float pl[3]) {
+  const float d[3] = {cam.pos[0] - pl[0], cam.pos[1] - pl[1], cam.pos[2] - pl[2]};
+  return d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < kMapCamera * kMapCamera;
+}
+
+// ---- ground pick --------------------------------------------------------------------------------
+// An 11x11 patch of engine depth around the tap is copied to a staging texture and read back a
+// frame or two later (no stall); the centre gives the point, a cross around it the slope.
+constexpr int kPatch = 11;
+
+struct Pick {
+  float x = 0, y = 0;  // fractions of the frame
+  unsigned seq = 0;
+  bool walk = false;   // walk there (else only report: the lab's `pick`)
+};
+
+struct PickResult {
+  bool ok = false;
+  std::string why;  // rejection reason
+  float p[3] = {};  // the surface under the tap
+  float dist = 0;   // from the camera, m
+  float slope = -1; // degrees from horizontal (-1 = unknown: the patch spans a depth edge)
+};
+
+std::mutex g_mu;
+Pick g_request;              // latest tap (g_mu)
+unsigned g_request_seq = 0;  // g_mu
+PickResult g_last_pick;      // g_mu
+unsigned g_last_pick_seq = 0;
+std::atomic<bool> g_cancel_request{false};
+
+struct Readback {
+  ID3D11Texture2D* stage = nullptr;
+  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+  bool pending = false;
+  Pick req;
+  unsigned frames = 0;
+  int x0 = 0, y0 = 0, cx = 0, cy = 0;  // patch origin, tap pixel
+  uint32_t rw = 0, rh = 0;
+  FgCamera cam;
+} R;
+
+unsigned g_done_seq = 0;  // last request taken (present thread)
+
+void release(ID3D11Texture2D*& t) {
+  if (t) t->Release();
+  t = nullptr;
+}
+
+bool issue_pick(ID3D11Device* dev, ID3D11DeviceContext* imm, const Pick& req) {
+  ID3D11Texture2D* depth = nullptr;
+  uint32_t rw = 0, rh = 0;
+  FgCamera cam;
+  uint64_t age = 0;
+  if (!upscaler_pick_source(&depth, &rw, &rh, &cam, &age)) return false;
+  D3D11_TEXTURE2D_DESC d;
+  depth->GetDesc(&d);
+  if (!R.stage || R.fmt != d.Format) {
+    release(R.stage);
+    D3D11_TEXTURE2D_DESC sd{};
+    sd.Width = sd.Height = kPatch;
+    sd.MipLevels = sd.ArraySize = 1;
+    sd.Format = d.Format;
+    sd.SampleDesc = {1, 0};
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &R.stage))) R.stage = nullptr;
+    R.fmt = d.Format;
+  }
+  if (!R.stage || rw < kPatch || rh < kPatch || d.Width < rw || d.Height < rh) {
+    depth->Release();
+    return false;
+  }
+  int cx = int(req.x * float(rw)), cy = int(req.y * float(rh));
+  cx = cx < 0 ? 0 : cx >= int(rw) ? int(rw) - 1 : cx;
+  cy = cy < 0 ? 0 : cy >= int(rh) ? int(rh) - 1 : cy;
+  int x0 = cx - kPatch / 2, y0 = cy - kPatch / 2;
+  x0 = x0 < 0 ? 0 : x0 + kPatch > int(rw) ? int(rw) - kPatch : x0;
+  y0 = y0 < 0 ? 0 : y0 + kPatch > int(rh) ? int(rh) - kPatch : y0;
+  D3D11_BOX box{UINT(x0), UINT(y0), 0, UINT(x0 + kPatch), UINT(y0 + kPatch), 1};
+  imm->CopySubresourceRegion(R.stage, 0, 0, 0, 0, depth, 0, &box);
+  depth->Release();
+  R.pending = true;
+  R.req = req;
+  R.frames = 0;
+  R.x0 = x0, R.y0 = y0, R.cx = cx, R.cy = cy;
+  R.rw = rw, R.rh = rh;
+  R.cam = cam;
+  return true;
+}
+
+PickResult evaluate_pick(const float* depth, int pitch_floats) {
+  PickResult r;
+  // Each sample is the farthest surface of its 3x3 pixels: Odyssey dithers geometry near the
+  // camera out (a tree or a pole between the camera and the player, the tour's guide column), and
+  // that pattern is in the depth buffer.
+  auto at = [&](int px, int py, float out[3], float* dist) {
+    float d = 0;
+    int bx = 0, by = 0;
+    for (int oy = -1; oy <= 1; ++oy)
+      for (int ox = -1; ox <= 1; ++ox) {
+        int lx = px + ox - R.x0, ly = py + oy - R.y0;
+        lx = lx < 0 ? 0 : lx >= kPatch ? kPatch - 1 : lx;
+        ly = ly < 0 ? 0 : ly >= kPatch ? kPatch - 1 : ly;
+        float s = depth[ly * pitch_floats + lx];  // reversed Z: smaller is farther, 0 the sky
+        if (s > 0 && (d == 0 || s < d)) d = s, bx = R.x0 + lx, by = R.y0 + ly;
+      }
+    float nx = 2.0f * (float(bx) + 0.5f) / float(R.rw) - 1.0f;
+    float ny = 1.0f - 2.0f * (float(by) + 0.5f) / float(R.rh);
+    return unproject(R.cam, nx, ny, d, out, dist);
+  };
+  float c[3], dist;
+  if (!at(R.cx, R.cy, c, &dist)) {
+    r.why = "sky";
+    return r;
+  }
+  r.dist = dist;
+  memcpy(r.p, c, sizeof(c));
+  // Slope: the plane through four points around the tap (4 pixels out, else 2 when the wider
+  // cross spans a depth edge: two objects make a meaningless plane).
+  for (int h : {4, 2}) {
+    float a[3], b[3], e[3], f[3], da, db, de, df;
+    if (!at(R.cx - h, R.cy, a, &da) || !at(R.cx + h, R.cy, b, &db) || !at(R.cx, R.cy - h, e, &de) ||
+        !at(R.cx, R.cy + h, f, &df))
+      continue;
+    float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    float v[3] = {f[0] - e[0], f[1] - e[1], f[2] - e[2]};
+    float n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+    float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    // Each side of the cross must step about as far as the other (no edge between them).
+    float ax = std::fabs(da - dist), bx = std::fabs(db - dist), ey = std::fabs(de - dist), fy = std::fabs(df - dist);
+    bool edge = std::fabs(ax - bx) > 0.1f * dist + 0.3f || std::fabs(ey - fy) > 0.1f * dist + 0.3f;
+    if (len > 1e-9f && !edge) {
+      r.slope = std::acos(std::fabs(n[2]) / len) * kDeg;
+      break;
+    }
+  }
+  r.ok = true;
+  return r;
+}
+
+bool read_pick(ID3D11DeviceContext* imm, PickResult* out) {
+  if (!R.pending) return false;
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (FAILED(imm->Map(R.stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+    if (++R.frames > 30) {
+      R.pending = false;
+      out->ok = false;
+      out->why = "depth readback timed out";
+      return true;
+    }
+    return false;
+  }
+  if (R.fmt == DXGI_FORMAT_R32_FLOAT || R.fmt == DXGI_FORMAT_R32_TYPELESS || R.fmt == DXGI_FORMAT_D32_FLOAT) {
+    *out = evaluate_pick(static_cast<const float*>(m.pData), int(m.RowPitch / 4));
+  } else {
+    out->ok = false;
+    out->why = "depth format " + std::to_string(int(R.fmt));
+  }
+  imm->Unmap(R.stage, 0);
+  R.pending = false;
+  return true;
+}
+
+// ---- left stick (XInput) -------------------------------------------------------------------------
+// Odyssey loads xinput1_4 and xinput9_1_0 and polls once per frame (lab r11). Their entries are
+// patched with a jump to ours; the pad's real state comes from xinput1_3, a separate module over
+// the same devices. While walking, slot 0 reports the steering stick (a neutral pad if none is
+// plugged in; once reported, the pad stays "connected" so the game never sees it disappear).
+struct PadState {
+  DWORD packet;
+  WORD buttons;
+  BYTE lt, rt;
+  SHORT lx, ly, rx, ry;
+};
+using GetStateFn = DWORD(WINAPI*)(DWORD, PadState*);
+GetStateFn g_real_state = nullptr, g_real_state_ex = nullptr;
+std::atomic<bool> g_inject{false}, g_synthetic{false};
+std::atomic<int> g_stick{0};            // (x << 16) | (y & 0xffff)
+std::atomic<WORD> g_buttons{0};         // injected buttons
+std::atomic<bool> g_user_stick{false};  // the real left stick left its dead zone
+std::atomic<unsigned> g_polls{0};
+std::mutex g_pad_mu;
+PadState g_last_out{};
+DWORD g_packet = 1;
+
+DWORD filter_state(DWORD user, PadState* s, GetStateFn real) {
+  DWORD r = real ? real(user, s) : ERROR_DEVICE_NOT_CONNECTED;
+  if (user != 0 || !s) return r;
+  g_polls.fetch_add(1, std::memory_order_relaxed);
+  if (r == ERROR_SUCCESS && (std::abs(int(s->lx)) > 12000 || std::abs(int(s->ly)) > 12000))
+    g_user_stick.store(true, std::memory_order_relaxed);
+  const bool inject = g_inject.load(std::memory_order_relaxed);
+  if (!inject && !(r != ERROR_SUCCESS && g_synthetic.load(std::memory_order_relaxed))) return r;
+  if (r != ERROR_SUCCESS) {
+    memset(s, 0, sizeof(*s));
+    r = ERROR_SUCCESS;
+    g_synthetic.store(true, std::memory_order_relaxed);
+  }
+  if (inject) {
+    int v = g_stick.load(std::memory_order_relaxed);
+    s->lx = SHORT(v >> 16);
+    s->ly = SHORT(v & 0xffff);
+    s->buttons |= g_buttons.load(std::memory_order_relaxed);
+  }
+  std::lock_guard lk(g_pad_mu);
+  if (memcmp(&s->buttons, &g_last_out.buttons, sizeof(PadState) - sizeof(DWORD))) ++g_packet;
+  g_last_out = *s;
+  s->packet = g_packet;
+  g_last_out.packet = g_packet;
+  return r;
+}
+DWORD WINAPI hk_state(DWORD user, PadState* s) { return filter_state(user, s, g_real_state); }
+DWORD WINAPI hk_state_ex(DWORD user, PadState* s) { return filter_state(user, s, g_real_state_ex); }
+
+// A 5-byte jump at `target` to a stub near it (within 2 GB) that jumps to `fn`.
+bool patch_entry(void* target, void* fn) {
+  auto t = reinterpret_cast<uintptr_t>(target);
+  uint8_t* stub = nullptr;
+  for (uintptr_t a = (t & ~uintptr_t(0xffff)) - 0x10000; a > t - 0x70000000 && !stub; a -= 0x10000)
+    stub = static_cast<uint8_t*>(
+        VirtualAlloc(reinterpret_cast<void*>(a), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+  if (!stub) return false;
+  stub[0] = 0x48, stub[1] = 0xb8;  // mov rax, fn
+  memcpy(stub + 2, &fn, 8);
+  stub[10] = 0xff, stub[11] = 0xe0;  // jmp rax
+  int64_t rel = int64_t(reinterpret_cast<uintptr_t>(stub)) - int64_t(t + 5);
+  if (rel < INT32_MIN || rel > INT32_MAX) return false;
+  uint8_t jmp[5] = {0xe9};
+  int32_t r32 = int32_t(rel);
+  memcpy(jmp + 1, &r32, 4);
+  DWORD old;
+  if (!VirtualProtect(target, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+  memcpy(target, jmp, 5);
+  VirtualProtect(target, 5, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), target, 5);
+  return true;
+}
+
+bool in_module(void* p, HMODULE m) {
+  MEMORY_BASIC_INFORMATION mbi{};
+  return m && VirtualQuery(p, &mbi, sizeof(mbi)) && mbi.AllocationBase == m;
+}
+
+bool g_pad_hooked = false;
+void install_pad_hook() {
+  static bool tried = false;
+  static unsigned frames = 0;
+  if (tried || ++frames % 60) return;
+  HMODULE game14 = GetModuleHandleW(L"xinput1_4.dll"), game910 = GetModuleHandleW(L"xinput9_1_0.dll");
+  if (!game14 && !game910) return;
+  tried = true;
+  HMODULE real = LoadLibraryW(L"xinput1_3.dll");
+  if (!real) {
+    ACO_LOG("walk: xinput1_3 unavailable; no steering");
+    return;
+  }
+  g_real_state = reinterpret_cast<GetStateFn>(GetProcAddress(real, "XInputGetState"));
+  g_real_state_ex = reinterpret_cast<GetStateFn>(GetProcAddress(real, MAKEINTRESOURCEA(100)));
+  if (!g_real_state) return;
+  if (!g_real_state_ex) g_real_state_ex = g_real_state;
+  int patched = 0;
+  for (HMODULE m : {game14, game910}) {
+    if (!m || m == real) continue;
+    void* f = reinterpret_cast<void*>(GetProcAddress(m, "XInputGetState"));
+    if (f && !in_module(f, real) && patch_entry(f, reinterpret_cast<void*>(hk_state))) ++patched;
+    void* fx = reinterpret_cast<void*>(GetProcAddress(m, MAKEINTRESOURCEA(100)));
+    if (fx && fx != f && !in_module(fx, real) && patch_entry(fx, reinterpret_cast<void*>(hk_state_ex))) ++patched;
+  }
+  g_pad_hooked = patched > 0;
+  ACO_LOG("walk: left stick %s (%d XInput entries patched)", g_pad_hooked ? "ready" : "unavailable", patched);
+}
+
+void set_stick(float x, float y) {  // -1..1, y forward
+  auto q = [](float v) { return int(std::lround((v < -1 ? -1 : v > 1 ? 1 : v) * 32767.0f)); };
+  g_stick.store(int((unsigned(q(x)) << 16) | (unsigned(q(y)) & 0xffff)), std::memory_order_relaxed);
+}
+
+// Keyboard: the game takes DirectInput keyboard state, which SendInput reaches under Wine (an E
+// sent this way opened a tour guide's dialogue in the lab, run r11).
+void send_key(WORD vk, bool down) {
+  INPUT in{};
+  in.type = INPUT_KEYBOARD;
+  in.ki.wVk = vk;
+  in.ki.wScan = WORD(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  in.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP);
+  SendInput(1, &in, sizeof(INPUT));
+}
+
+// Movement keys held by the person (the phone's move stick sends WASD).
+bool movement_keys() {
+  const int keys[] = {'W', 'A', 'S', 'D', VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
+  for (int k : keys)
+    if (GetAsyncKeyState(k) & 0x8000) return true;
+  return false;
+}
+
+// ---- the walk -----------------------------------------------------------------------------------
+struct Walk {
+  bool active = false;
+  float target[3] = {};
+  bool interact = false;
+  bool icon = false;  // the target is a tracked icon's place (reached like the ground)
+  unsigned seq = 0;
+  double start = 0, window = 0;
+  float window_best = 0, best = 0;
+  int stuck = 0;
+  float last_pos[3] = {};
+  int frozen = 0;  // frames with a bit-identical player position
+  double moved_at = 0;
+  double jump_until = 0;
+  double key_down_at = 0;  // interaction key press (after arrival; a new tap drops it)
+  double key_up_at = 0;    // interaction key release
+} W;
+std::atomic<bool> g_active{false};
+std::string g_status = "idle";  // g_mu
+float g_status_dist = 0;        // g_mu
+
+void set_status(const std::string& s, float dist = 0) {
+  std::lock_guard lk(g_mu);
+  g_status = s;
+  g_status_dist = dist;
+}
+
+void stop(const char* why, float dist) {
+  if (!W.active) return;
+  W.active = false;
+  g_active.store(false);
+  g_inject.store(false);
+  g_buttons.store(0);
+  ACO_LOG("walk: #%u %s (%.2f m from the target after %.1f s)", W.seq, why, dist, now_s() - W.start);
+  set_status(why, dist);
+}
+
+// A tap on a tracked icon (a tour station, the tour's next waypoint, the horse): walk to the
+// thing and interact. The controllers report the place on the ground (a tour station's at its
+// ring); the game draws the icon about 2.5 m above it (the next-station diamond in lab r17). A tap
+// within 5% of the frame's height of the screen segment from the place to 3 m above it matches.
+bool icon_hit(const Pick& req, const float pl[3], float out[3]) {
+  static MarkerTarget t[kMaxMarkerSamples];  // all of them: read() keeps no order
+  const size_t n = marker_targets_read(t, kMaxMarkerSamples);
+  float vp[16], m00;
+  if (!n || !view_proj(R.cam, vp, &m00)) return false;
+  const float aspect = float(R.rw) / float(R.rh);
+  auto screen = [&](float x, float y, float z, float s[2]) {
+    const float p[4] = {x, y, z, 1};
+    float c[4] = {};
+    for (int r = 0; r < 4; ++r)
+      for (int k = 0; k < 4; ++k) c[r] += vp[r * 4 + k] * p[k];
+    if (c[3] < 1.0f) return false;
+    s[0] = (0.5f + 0.5f * c[0] / c[3]) * aspect, s[1] = 0.5f - 0.5f * c[1] / c[3];
+    return true;
+  };
+  const float tap[2] = {req.x * aspect, req.y};
+  float best = 0.05f;
+  int found = -1;
+  for (size_t i = 0; i < n; ++i) {
+    const float flat = std::hypot(t[i].x - pl[0], t[i].y - pl[1]);
+    float a[2], b[2];
+    if (flat < 1.5f || flat > 80.0f || !screen(t[i].x, t[i].y, t[i].z, a) ||
+        !screen(t[i].x, t[i].y, t[i].z + 3.0f, b))
+      continue;
+    const float ab[2] = {b[0] - a[0], b[1] - a[1]}, at[2] = {tap[0] - a[0], tap[1] - a[1]};
+    const float len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    float u = len2 > 0 ? (at[0] * ab[0] + at[1] * ab[1]) / len2 : 0;
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    const float d = std::hypot(at[0] - u * ab[0], at[1] - u * ab[1]);
+    if (d < best) best = d, found = int(i);
+  }
+  if (found < 0) return false;
+  out[0] = t[found].x, out[1] = t[found].y, out[2] = t[found].z;
+  return true;
+}
+
+void start(const float p[3], bool interact, float flat, float slope, const Pick& req, const char* what) {
+  if (W.active) ACO_LOG("walk: #%u retargeted by #%u", W.seq, req.seq);
+  const double key_up_at = W.key_up_at;
+  W = {};
+  W.key_up_at = key_up_at;
+  W.active = true;
+  memcpy(W.target, p, sizeof(W.target));
+  W.interact = interact;
+  W.seq = req.seq;
+  W.start = W.window = W.moved_at = now_s();
+  W.best = W.window_best = flat;
+  g_user_stick.store(false);
+  g_active.store(true);
+  ACO_LOG("walk: #%u to %s (%.2f, %.2f, %.2f), %.1f m away, slope %.0f%s", req.seq, what, p[0], p[1], p[2], flat,
+          slope, interact ? ", then interact" : "");
+  set_status(interact ? "walking (interact)" : "walking", flat);
+}
+
+// Accept or refuse a pick; on accept, start walking.
+void begin(const PickResult& r, const Pick& req) {
+  float pl[3];
+  if (!player_pos(pl)) {
+    set_status("refused: no player");
+    return;
+  }
+  float icon[3];
+  if (icon_hit(req, pl, icon)) {
+    start(icon, true, std::hypot(icon[0] - pl[0], icon[1] - pl[1]), 0, req, "an icon");
+    W.icon = true;
+    return;
+  }
+  if (!r.ok) {
+    ACO_LOG("walk: tap #%u refused: %s", req.seq, r.why.c_str());
+    set_status("refused: " + r.why);
+    return;
+  }
+  const float dx = r.p[0] - pl[0], dy = r.p[1] - pl[1];
+  const float flat = std::hypot(dx, dy);
+  const char* refuse = nullptr;
+  bool interact = false;
+  if (r.dist > kMaxPick) refuse = "too far";
+  else if (r.dist < 2.0f) refuse = "too close to the camera";
+  else if (flat < 0.8f && std::fabs(r.p[2] - pl[2]) < 2.2f) refuse = "the player";
+  else if (r.slope > kMaxSlope) {
+    // (Within reach already: the player's own body, the eagle on the arm, the horse.)
+    if (flat < kArriveInteract + 0.5f) refuse = "the player";
+    // A steep surface: a person, an object, a wall. Close enough, walk up and interact. (An
+    // unknown slope, at a depth edge, is walked to without interacting.)
+    else if (flat < kInteractReach) interact = true;
+    // Farther, the 2-4 pixel cross is coarse: stairs measured 48° at 29 m (lab r19).
+    else if (r.slope > kWall) refuse = "steep";
+  }
+  if (refuse) {
+    ACO_LOG("walk: tap #%u refused: %s (%.1f m, slope %.0f)", req.seq, refuse, r.dist, r.slope);
+    set_status(std::string("refused: ") + refuse);
+    return;
+  }
+  start(r.p, interact, flat, r.slope, req, "the ground");
+}
+
+void step(const View& cam, bool world) {
+  const double t = now_s();
+  float pl[3];
+  const bool have = player_pos(pl);
+  // The interaction waits 0.6 s after arrival: a tour station starts by itself when the player
+  // steps into its ring, and E during its narration opens Learn More (lab r18).
+  if (W.key_down_at && t >= W.key_down_at) {
+    W.key_down_at = 0;
+    if (world && have && cam.ok && camera_near(cam, pl) && !movement_keys()) {
+      send_key('E', true);
+      W.key_up_at = t + 0.15;
+      ACO_LOG("walk: #%u interact", W.seq);
+    } else {
+      ACO_LOG("walk: #%u no interaction (the game took over)", W.seq);
+    }
+  }
+  if (W.key_up_at && t >= W.key_up_at) {
+    send_key('E', false);
+    W.key_up_at = 0;
+  }
+  if (!W.active) return;
+  const float dist = have ? std::hypot(W.target[0] - pl[0], W.target[1] - pl[1]) : W.best;
+  if (g_cancel_request.exchange(false)) return stop("cancelled", dist);
+  if (!config().touch_walk_to) return stop("cancelled: off", dist);
+  if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
+  if (movement_keys()) return stop("cancelled: keys", dist);
+  if (have && cam.ok && !camera_near(cam, pl)) return stop("cancelled: camera away (map, station, cinematic)", dist);
+  if (!have || !world) return stop("cancelled: not in the world", dist);
+  if (t - W.start > kTimeout) return stop("timed out", dist);
+  if (dist < (W.interact && !W.icon ? kArriveInteract : kArrive)) {
+    if (W.interact) W.key_down_at = t + 0.6;
+    return stop(W.interact ? "arrived, interacting" : "arrived", dist);
+  }
+  // Progress: a window without kStuckProgress of it is stuck. First jump (a low wall, a step),
+  // then give up.
+  if (dist < W.best) W.best = dist;
+  // A position that doesn't change at all for 10 frames under a pushed stick is a paused game
+  // (a menu over the world, which the stick and A would navigate): stop before pressing anything.
+  if (!memcmp(pl, W.last_pos, sizeof(pl))) {
+    if (++W.frozen >= 10 && t - W.moved_at > 0.5) return stop("cancelled: the game is paused", dist);
+  } else {
+    W.frozen = 0;
+    W.moved_at = t;
+    memcpy(W.last_pos, pl, sizeof(pl));
+  }
+  if (t - W.window > kStuckWindow) {
+    if (W.window_best - W.best < kStuckProgress) {
+      if (++W.stuck >= 3) return stop("stuck", dist);
+      W.jump_until = t + 0.4;
+      ACO_LOG("walk: #%u no progress at %.2f m: jumping", W.seq, dist);
+    } else {
+      W.stuck = 0;
+    }
+    W.window = t;
+    W.window_best = W.best;
+  }
+  // Stick: the direction to the target in the camera's frame (the game moves relative to it).
+  float fx = std::cos(cam.yaw / kDeg), fy = std::sin(cam.yaw / kDeg);
+  float dx = (W.target[0] - pl[0]) / dist, dy = (W.target[1] - pl[1]) / dist;
+  float forward = dx * fx + dy * fy, right = dx * fy - dy * fx;
+  float mag = dist > kSlowDown ? 1.0f : 0.45f + 0.55f * (dist - kArrive) / (kSlowDown - kArrive);
+  set_stick(right * mag, forward * mag);
+  g_buttons.store(t < W.jump_until ? 0x1000 : 0);  // A: jump / climb
+  g_inject.store(true);
+  set_status(W.interact ? "walking (interact)" : "walking", dist);
+}
+
+// ---- marker -------------------------------------------------------------------------------------
+// A gold beam with a pulsing ring on the ground at the target, like the tour's station beams, drawn
+// over the finished frame (after the HUD) at Present.
+constexpr char kMarkerVs[] = R"(
+cbuffer C : register(b0) {
+  row_major float4x4 vp;
+  float4 target;  // xyz, w = time (s)
+  float4 params;  // x = m00, y = pixel width in NDC, z = colour scale, w = unused
+};
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; nointerpolation uint kind : KIND; };
+V main(uint id : SV_VertexID) {
+  const float2 corners[6] = {float2(0,0), float2(1,0), float2(0,1), float2(0,1), float2(1,0), float2(1,1)};
+  float2 c = corners[id % 6];
+  V o;
+  o.uv = c;
+  o.kind = id / 6;
+  if (o.kind == 0) {  // ground ring, 0.8 m radius
+    float3 p = target.xyz + float3((c.x * 2 - 1) * 0.8, (c.y * 2 - 1) * 0.8, 0.08);
+    o.pos = mul(vp, float4(p, 1));
+  } else {            // beam, 3.5 m tall, 0.3 m wide (at least 4 pixels)
+    float4 b = mul(vp, float4(target.xyz, 1));
+    float4 t = mul(vp, float4(target.xyz + float3(0, 0, 3.5), 1));
+    float4 q = lerp(b, t, c.y);
+    float half_w = max(params.x * 0.15, params.y * 2.0 * q.w);
+    q.x += (c.x * 2 - 1) * half_w;
+    o.pos = q;
+  }
+  if (o.pos.w < 0.2) o.pos = float4(0, 0, -1, 1);  // behind the camera
+  return o;
+}
+)";
+constexpr char kMarkerPs[] = R"(
+cbuffer C : register(b0) {
+  row_major float4x4 vp;
+  float4 target;
+  float4 params;
+};
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; nointerpolation uint kind : KIND; };
+float4 main(V i) : SV_Target {
+  const float3 gold = float3(1.0, 0.72, 0.25);
+  float pulse = 0.5 + 0.5 * sin(target.w * 4.0);
+  float a;
+  if (i.kind == 0) {
+    float r = length(i.uv * 2 - 1);
+    float ring = smoothstep(0.55 + 0.2 * pulse, 0.65 + 0.2 * pulse, r) * (1 - smoothstep(0.78 + 0.2 * pulse, 0.88 + 0.2 * pulse, r));
+    float centre = 1 - smoothstep(0.1, 0.16, r);
+    a = max(ring * (1 - 0.6 * pulse), centre) * 0.9;
+  } else {
+    float x = abs(i.uv.x * 2 - 1);
+    float core = pow(saturate(1 - x), 3) + 0.6 * (1 - smoothstep(0.0, 0.2, x));
+    a = saturate(core) * (1 - i.uv.y) * (0.55 + 0.25 * pulse);
+  }
+  return float4(gold * params.z * a, a);
+}
+)";
+
+struct Gfx {
+  bool failed = false;
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  ID3D11Buffer* cb = nullptr;
+  ID3D11BlendState* blend = nullptr;
+  ID3D11RasterizerState* rs = nullptr;
+  ID3DDeviceContextState* state = nullptr;
+  ID3D11Texture2D* rtv_tex = nullptr;  // identity of the cached view
+  ID3D11RenderTargetView* rtv = nullptr;
+} G;
+
+struct MarkerCb {
+  float vp[16];
+  float target[4];
+  float params[4];
+};
+
+bool marker_objects(ID3D11Device* dev) {
+  if (G.failed) return false;
+  if (G.state) return true;
+  G.failed = true;
+  ID3D11Device1* dev1 = nullptr;
+  if (FAILED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&dev1)))) return false;
+  D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
+  HRESULT hr = dev1->CreateDeviceContextState(0, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &G.state);
+  dev1->Release();
+  if (FAILED(hr)) return false;
+  ID3DBlob* vs = kernels::compile_code(kMarkerVs, sizeof(kMarkerVs) - 1, "aegis_walk_vs.hlsl", "vs_5_0");
+  ID3DBlob* ps = kernels::compile_code(kMarkerPs, sizeof(kMarkerPs) - 1, "aegis_walk_ps.hlsl", "ps_5_0");
+  if (vs) dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &G.vs);
+  if (ps) dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &G.ps);
+  if (vs) vs->Release();
+  if (ps) ps->Release();
+  D3D11_BUFFER_DESC bd{};
+  bd.ByteWidth = sizeof(MarkerCb);
+  bd.Usage = D3D11_USAGE_DYNAMIC;
+  bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+  bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  dev->CreateBuffer(&bd, nullptr, &G.cb);
+  D3D11_BLEND_DESC b{};
+  b.RenderTarget[0].BlendEnable = TRUE;
+  b.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;  // premultiplied
+  b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+  b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+  b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+  b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+  b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+  b.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  dev->CreateBlendState(&b, &G.blend);
+  D3D11_RASTERIZER_DESC r{};
+  r.FillMode = D3D11_FILL_SOLID;
+  r.CullMode = D3D11_CULL_NONE;
+  r.DepthClipEnable = FALSE;
+  dev->CreateRasterizerState(&r, &G.rs);
+  if (!G.vs || !G.ps || !G.cb || !G.blend || !G.rs) {
+    ACO_LOG("walk: marker objects failed; no marker");
+    return false;
+  }
+  G.failed = false;
+  return true;
+}
+
+DXGI_FORMAT typed(DXGI_FORMAT f) {
+  switch (f) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    default: return f;
+  }
+}
+
+void draw_marker(IDXGISwapChain* sc, ID3D11Device* dev, ID3D11DeviceContext* imm, const FgCamera& cam) {
+  if (!marker_objects(dev)) return;
+  MarkerCb cb{};
+  float m00 = 1;
+  if (!view_proj(cam, cb.vp, &m00)) return;
+  // What the game renders into (with Frame Generation, the proxy back buffer it presents from).
+  ID3D11Texture2D* bb = nullptr;
+  if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) || !bb) return;
+  D3D11_TEXTURE2D_DESC d;
+  bb->GetDesc(&d);
+  if (bb != G.rtv_tex || !G.rtv) {
+    if (G.rtv) G.rtv->Release();
+    G.rtv = nullptr;
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};
+    rd.Format = typed(d.Format);
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    if (FAILED(dev->CreateRenderTargetView(bb, &rd, &G.rtv))) G.rtv = nullptr;
+    G.rtv_tex = bb;  // identity only
+  }
+  if (!G.rtv) {
+    bb->Release();
+    return;
+  }
+  memcpy(cb.target, W.target, 12);
+  cb.target[3] = float(std::fmod(now_s(), 1000.0));
+  cb.params[0] = m00;
+  cb.params[1] = 2.0f / float(d.Width);
+  cb.params[2] = d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ? 2.5f : 1.0f;
+  ID3D11DeviceContext1* imm1 = nullptr;
+  if (FAILED(imm->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&imm1)))) {
+    bb->Release();
+    return;
+  }
+  ID3D10Multithread* mt = nullptr;
+  if (FAILED(imm->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(&mt)))) mt = nullptr;
+  if (mt) mt->Enter();
+  ++g_ctx_gate_exempt;
+  ID3DDeviceContextState* prev = nullptr;
+  imm1->SwapDeviceContextState(G.state, &prev);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (SUCCEEDED(imm->Map(G.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+    memcpy(m.pData, &cb, sizeof(cb));
+    imm->Unmap(G.cb, 0);
+    D3D11_VIEWPORT vp{0, 0, float(d.Width), float(d.Height), 0, 1};
+    imm->RSSetViewports(1, &vp);
+    imm->RSSetState(G.rs);
+    imm->OMSetRenderTargets(1, &G.rtv, nullptr);
+    imm->OMSetBlendState(G.blend, nullptr, 0xffffffff);
+    imm->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    imm->VSSetShader(G.vs, nullptr, 0);
+    imm->VSSetConstantBuffers(0, 1, &G.cb);
+    imm->PSSetShader(G.ps, nullptr, 0);
+    imm->PSSetConstantBuffers(0, 1, &G.cb);
+    imm->Draw(12, 0);
+    ID3D11RenderTargetView* none = nullptr;
+    imm->OMSetRenderTargets(1, &none, nullptr);
+  }
+  imm1->SwapDeviceContextState(prev, nullptr);
+  if (prev) prev->Release();
+  --g_ctx_gate_exempt;
+  if (mt) {
+    mt->Leave();
+    mt->Release();
+  }
+  imm1->Release();
+  bb->Release();
+}
+
+// ---- touch --------------------------------------------------------------------------------------
+// The world is in view: the player entity resolves and the camera is near it. When the touch
+// layout's contexts are said (by Aegis), they must include "explore".
+bool in_explore(const View& cam) {
+  std::string ctx;
+  if (quiver_touch_context_said(&ctx) && !ctx.empty() && ctx.find("explore") == std::string::npos) return false;
+  float pl[3];
+  return cam.ok && player_pos(pl) && camera_near(cam, pl);
+}
+
+void request(float x, float y, bool walk) {
+  // Side by side: a tap on either half is a point of that eye's (nearly identical) image.
+  if (stereo_active()) x = x < 0.5f ? 2 * x : 2 * x - 1;
+  std::lock_guard lk(g_mu);
+  g_request = {x, y, ++g_request_seq, walk};
+}
+
+bool on_touch(const char* id, int phase, float, float x, float y) {
+  if (strcmp(id, "dt.walk_to") && strcmp(id, "dt.walk_here")) return false;
+  if (!config().touch_walk_to) return false;
+  if (phase == 1 && x >= 0 && y >= 0 && x <= 1 && y <= 1) {
+    ACO_LOG("walk: touch %s at (%.3f, %.3f)", id, x, y);
+    request(x, y, true);
+  }
+  return true;
+}
+
+// ---- lab helpers ---------------------------------------------------------------------------------
+std::string num(float v) {
+  char b[32];
+  snprintf(b, sizeof(b), "%.3f", v);
+  return b;
+}
+std::string vec(const float* v) { return "[" + num(v[0]) + "," + num(v[1]) + "," + num(v[2]) + "]"; }
+
+View current_view(uint64_t* age_out = nullptr) {
+  ID3D11Texture2D* depth = nullptr;
+  uint32_t w, h;
+  FgCamera cam;
+  uint64_t age;
+  if (!upscaler_pick_source(&depth, &w, &h, &cam, &age)) return {};
+  depth->Release();
+  if (age_out) *age_out = age;
+  return view_of(cam);
+}
+
+std::string pick_json(const PickResult& r) {
+  if (!r.ok) return "{\"ok\":false,\"why\":" + json_str(r.why) + "}";
+  return "{\"ok\":true,\"point\":" + vec(r.p) + ",\"dist\":" + num(r.dist) + ",\"slope\":" + num(r.slope) + "}";
+}
+
+std::string status_json() {
+  std::lock_guard lk(g_mu);
+  std::string s = "{\"status\":" + json_str(g_status) + ",\"dist\":" + num(g_status_dist);
+  if (g_status.rfind("walking", 0) == 0) s += ",\"target\":" + vec(W.target);
+  return s + "}";
+}
+
+unsigned g_world_frames = 0;  // consecutive frames in the world (present thread)
+
+}  // namespace
+
+void walk_init() {
+  if (title::origins) return;
+  quiver_touch_on_action(on_touch);
+  if (!lab_active()) return;
+  lab_verb("where", [](const std::vector<std::string>&, bool& ok) -> std::string {
+    uint64_t age = 0;
+    View v = current_view(&age);
+    if (!v.ok) return lab_error(ok, "no camera yet");
+    std::string s = "{";
+    float pl[3], yaw;
+    if (player_pos(pl, &yaw)) s += "\"player\":" + vec(pl) + ",\"yaw\":" + num(yaw) + ",";
+    return s + "\"camera\":{\"pos\":" + vec(v.pos) + ",\"yaw\":" + num(v.yaw) + ",\"pitch\":" + num(v.pitch) +
+           ",\"age\":" + std::to_string(age) + "}}";
+  });
+  // pick <x> <y>: the ground under a point of the frame, without walking.
+  // walk_to <x> <y>: as a phone's tap (fractions of the presented frame). walk: the status.
+  for (const char* verb : {"pick", "walk_to"}) {
+    const bool walk = verb[0] == 'w';
+    lab_verb(verb, [walk](const std::vector<std::string>& a, bool& ok) -> std::string {
+      if (a.size() < 2) return lab_error(ok, "<x> <y> (fractions of the frame)");
+      request(float(atof(a[0].c_str())), float(atof(a[1].c_str())), walk);
+      unsigned seq;
+      {
+        std::lock_guard lk(g_mu);
+        seq = g_request_seq;
+      }
+      for (int i = 0; i < 100; ++i) {
+        wait_presents(1, 2000);
+        std::lock_guard lk(g_mu);
+        if (g_last_pick_seq == seq) {
+          std::string s = pick_json(g_last_pick);
+          if (walk) s = "{\"pick\":" + s + ",\"walk\":" + json_str(g_status) + "}";
+          return s;
+        }
+      }
+      return lab_error(ok, "no pick result");
+    });
+  }
+  lab_verb("walk", [](const std::vector<std::string>&, bool&) { return status_json(); });
+  // icons: tracked icon positions and where they are on screen (fractions of the frame).
+  lab_verb("icons", [](const std::vector<std::string>&, bool& ok) -> std::string {
+    ID3D11Texture2D* depth = nullptr;
+    uint32_t w, h;
+    FgCamera cam;
+    uint64_t age;
+    if (!upscaler_pick_source(&depth, &w, &h, &cam, &age)) return lab_error(ok, "no camera");
+    depth->Release();
+    static MarkerTarget t[kMaxMarkerSamples];  // all of them: read() keeps no order
+    const size_t n = marker_targets_read(t, kMaxMarkerSamples);
+    float vp[16], m00;
+    if (!view_proj(cam, vp, &m00)) return lab_error(ok, "no matrix");
+    std::string s = "[";
+    for (size_t i = 0; i < n; ++i) {
+      const float p[4] = {t[i].x, t[i].y, t[i].z, 1};
+      float c[4] = {};
+      for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 4; ++k) c[r] += vp[r * 4 + k] * p[k];
+      const float sc[3] = {0.5f + 0.5f * c[0] / c[3], 0.5f - 0.5f * c[1] / c[3], c[3]};
+      s += std::string(i ? "," : "") + "{\"pos\":" + vec(p) + ",\"screen\":" + vec(sc) + "}";
+    }
+    return s + "]";
+  });
+  lab_verb("walk_cancel", [](const std::vector<std::string>&, bool&) {
+    g_cancel_request.store(true);
+    wait_presents(2, 2000);
+    return status_json();
+  });
+  // stick <x> <y> <ms> [buttons hex]: injects the left stick (and pad buttons) for a while.
+  lab_verb("stick", [](const std::vector<std::string>& a, bool& ok) -> std::string {
+    if (a.size() < 3) return lab_error(ok, "stick <x> <y> <ms> [buttons]");
+    if (!g_pad_hooked) return lab_error(ok, "stick not hooked");
+    if (g_active.load()) return lab_error(ok, "walking");
+    unsigned before = g_polls.load();
+    set_stick(float(atof(a[0].c_str())), float(atof(a[1].c_str())));
+    g_buttons.store(a.size() > 3 ? WORD(strtoul(a[3].c_str(), nullptr, 16)) : 0);
+    g_inject.store(true);
+    Sleep(DWORD(atoi(a[2].c_str())));
+    g_inject.store(false);
+    g_buttons.store(0);
+    return "{\"polls\":" + std::to_string(g_polls.load() - before) + "}";
+  });
+  // mem <memtool command>: core/memtool.h, answered with the log lines it wrote.
+  lab_verb("mem", [](const std::vector<std::string>& a, bool&) -> std::string {
+    std::string line;
+    for (auto& s : a) line += (line.empty() ? "" : " ") + s;
+    std::wstring path = out_dir() + L"\\" + title::log;
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    long before = 0;
+    if (f) {
+      fseek(f, 0, SEEK_END);
+      before = ftell(f);
+      fclose(f);
+    }
+    memtool_run(line.c_str());
+    std::string out;
+    f = _wfopen(path.c_str(), L"rb");
+    if (f) {
+      fseek(f, before, SEEK_SET);
+      char buf[4096];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && out.size() < 60000) out.append(buf, n);
+      fclose(f);
+    }
+    return json_str(out);
+  });
+}
+
+void walk_on_present(IDXGISwapChain* sc) {
+  if (title::origins) return;
+  marker_targets_also(config().touch_walk_to);
+  if (!config().touch_walk_to) {
+    if (W.active) stop("cancelled: off", W.best);
+    return;
+  }
+  install_pad_hook();
+  ID3D11Device* dev = nullptr;
+  if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) return;
+  ID3D11DeviceContext* imm = nullptr;
+  dev->GetImmediateContext(&imm);
+
+  uint64_t age = 99;
+  FgCamera cam;
+  {
+    ID3D11Texture2D* depth = nullptr;
+    uint32_t w, h;
+    if (upscaler_pick_source(&depth, &w, &h, &cam, &age)) depth->Release();
+    else cam.valid = false;
+  }
+  const View view = view_of(cam);
+  // The world is being rendered (the upscaler's job is this frame's or the last) and in view.
+  const bool world = age <= 2 && in_explore(view);
+  g_world_frames = world ? g_world_frames + 1 : 0;
+  static bool reported = false;
+  if (lab_active() && reported != (g_world_frames > 30)) {
+    reported = g_world_frames > 30;
+    lab_state(reported ? "in-world" : "menu");
+  }
+
+  PickResult res;
+  if (read_pick(imm, &res)) {
+    ACO_LOG("walk: pick #%u at (%d,%d) of %ux%u: %s", R.req.seq, R.cx, R.cy, R.rw, R.rh, pick_json(res).c_str());
+    if (R.req.walk) {
+      if (!world) {
+        ACO_LOG("walk: tap #%u ignored: not exploring the world", R.req.seq);
+        set_status("refused: not in the world");
+      } else if (!g_pad_hooked) {
+        set_status("refused: no stick");
+      } else {
+        begin(res, R.req);
+      }
+    }
+    std::lock_guard lk(g_mu);
+    g_last_pick = res;
+    g_last_pick_seq = R.req.seq;
+  }
+  Pick req;
+  {
+    std::lock_guard lk(g_mu);
+    req = g_request;
+  }
+  if (req.seq != g_done_seq && !R.pending && issue_pick(dev, imm, req)) g_done_seq = req.seq;
+
+  step(view, world);
+  if (W.active && cam.valid && !stereo_active()) draw_marker(sc, dev, imm, cam);
+  imm->Release();
+  dev->Release();
+}
+
+}  // namespace aco

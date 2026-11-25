@@ -60,6 +60,12 @@ bool upscaler_fg_inputs(FgInputs* out);
 // Engine depth (AddRef'd) before Present advances the frame, including native TAA.
 ID3D11Texture2D* upscaler_cursor_depth(uint32_t& render_w, uint32_t& render_h);
 
+// The last job's engine depth (AddRef'd; R32F reversed-Z device depth at render size) with the
+// camera read for that job, and how many upscaler frames ago it ran. Touch walk_to's ground pick
+// (world/walk_to.cpp); immediate-context thread (Present).
+bool upscaler_pick_source(ID3D11Texture2D** depth, uint32_t* render_w, uint32_t* render_h, FgCamera* cam,
+                          uint64_t* age);
+
 // Called from DllMain: applies render_scale from pharos.ini to the game's ACO.ini.
 void upscaler_preinit();
 
