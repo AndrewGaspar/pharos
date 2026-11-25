@@ -43,6 +43,7 @@ set(D3D11_RENDER_SOURCES
   src/stereo/temporal.cpp
   src/core/hyprland.cpp
   src/core/quiver.cpp
+  src/core/screen.cpp
   src/dlss/ngx.cpp
   src/dlss/kernels.cpp
   src/dlss/upscaler.cpp

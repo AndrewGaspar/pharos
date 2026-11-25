@@ -22,6 +22,7 @@ enum class ShaderClass : uint8_t {
   UiSprite, UiPlain, UiRichText, UiTourIntro,  // Origins UI sprite/text shader permutations
   CamEffect,    // PS/CS with its own copy of the camera (SSR, fog, clouds...): per-eye in stereo
   UiMenu,       // Odyssey's main-menu background (the stereo cursor keeps it at screen depth)
+  UiScreen,     // Odyssey shaders that tell which screen is up (core/screen: map, menus, conversations)
 };
 
 struct ShaderInfo {

@@ -103,6 +103,8 @@ void quiver_stereo_layout(const char* layout) {
   ACO_LOG("quiver SDK: stereo layout %s", layout);
 }
 
+bool quiver_sdk_connected() { return g_q && quiver_connected(g_q); }
+
 void quiver_touch_on_viewport(TouchViewFn fn) {
   TouchView t;
   bool have;
