@@ -42,6 +42,7 @@
 #include "world/world.h"
 #include "world/walk_to.h"
 #include "world/map_touch.h"
+#include "world/dialogue.h"
 #include "core/framedump.h"
 #include "core/mapstats.h"
 #include "core/peek.h"
@@ -188,6 +189,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
 #ifdef AEGIS_ODYSSEY
   walk_on_present(self);
   map_touch_on_present();
+  dialogue_on_present();
   if (lab_active()) memtool_poll();
 #endif
   trace_on_present(self);
@@ -453,6 +455,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
 #ifdef AEGIS_ODYSSEY
     walk_init();
     map_touch_init();
+    dialogue_init();
 #endif
     upscaler_preinit();
     fg_preinit();
