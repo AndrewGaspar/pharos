@@ -211,6 +211,31 @@ bool run_scan(const char* line) {
     log_cands(32);
     return true;
   }
+  if (!strcmp(cmd, "fw")) {
+    // fw: keep candidates that are the translation row of a world matrix (w = 1, preceded by
+    // three unit rows with w = 0, the third within 0.1 of +Z: an upright entity transform).
+    ACO_LOG("memtool: %s", line);
+    std::vector<Cand> keep;
+    for (Cand c : g_cands) {
+      if (c.a & 3) continue;
+      float m[16];
+      SIZE_T got = 0;
+      if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(c.a - 0x30), m, sizeof(m), &got) ||
+          got != sizeof(m))
+        continue;
+      bool ok = m[15] == 1.0f && m[3] == 0.0f && m[7] == 0.0f && m[11] == 0.0f;
+      for (int r = 0; ok && r < 3; ++r) {
+        float l = m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2];
+        ok = std::fabs(l - 1.0f) < 0.05f;
+      }
+      if (!ok || std::fabs(m[10] - 1.0f) > 0.1f) continue;
+      keep.push_back(c);
+    }
+    g_cands.swap(keep);
+    ACO_LOG("memtool: fw: %zu left", g_cands.size());
+    log_cands(64);
+    return true;
+  }
   if ((!strcmp(cmd, "f1") || !strcmp(cmd, "f1a")) && n == 3) {
     // f1 v tol: every 4-aligned float within tol of v (f1a: add to the current candidates).
     ACO_LOG("memtool: %s", line);
@@ -476,6 +501,8 @@ void skin_count(unsigned long long groups) {
   g_skin.fetch_add(1, std::memory_order_relaxed);
   g_skin_groups.fetch_add(groups, std::memory_order_relaxed);
 }
+
+void memtool_run(const char* line) { run(line); }
 
 void memtool_poll() {
   static unsigned frames = 0;

@@ -35,5 +35,7 @@ void quiver_touch_on_action(TouchActionFn fn);  // at most 8
 
 void quiver_touch_layout(const char* json);    // replace the layout (copied; resent on reconnect)
 void quiver_touch_context(const char* names);  // "explore", "map,menu", ... ("" = default); deduplicated
+// The contexts last said through quiver_touch_context; false = none said yet this session.
+bool quiver_touch_context_said(std::string* out);
 
 } // namespace aco

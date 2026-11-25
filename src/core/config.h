@@ -116,6 +116,7 @@ struct Config {
   std::string stereo_aim_eye = "left";
   bool stereo_markers = true;
   std::string stereo_cursor = "game";   // [stereo] cursor: game | depth (hide the game's arrow, draw ours at scene depth)
+  bool touch_walk_to = true;       // [touch] walk_to: a tap on the ground walks there (Aegis, world/walk_to.h)
   std::string cloth_mode = "game";  // [cloth] mode: game | render | scale (see cloth/cloth.h)
   float cloth_scale = 1.0f;         // [cloth] scale (mode=scale, diagnostics)
 };

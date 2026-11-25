@@ -219,6 +219,7 @@ struct State {
   float fg_jx = 0, fg_jy = 0;
   uint64_t fg_frame = 0;
   FgCamera fg_cam;
+  FgCamera pick_cam;  // the camera of fg_depth's job (touch walk_to's ground pick)
   ComPtr<ID3D11Texture2D> fg_mv;
   ComPtr<ID3D11Resource> valid_scene;
   bool output_composited = false;
@@ -474,6 +475,7 @@ void run_job(const Job& job) {
   S.fg_rw = job.render_w;
   S.fg_rh = job.render_h;
   S.fg_frame = frame;
+  S.pick_cam = job.cam;
   const Config& cfg = config();
   if (!cfg.enabled || !job.mv) return;
   uint64_t display = S.display_size.load();
@@ -624,7 +626,8 @@ bool on_taa(ID3D11DeviceContext* ctx) {
   // Camera for Frame Generation ([fg] camera=engine): PassParams (cb1) and InstanceParams (cb3) are
   // pooled too; shadow them by size as well (until the first write after this, no camera).
   FgCamera cam;
-  if (cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine" && cb[title::pass_slot] && cb[title::instance_slot]) {
+  if (((cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine") || cfg.touch_walk_to) && cb[title::pass_slot] &&
+      cb[title::instance_slot]) {
     D3D11_BUFFER_DESC b1{}, b3{};
     cb[title::pass_slot]->GetDesc(&b1);
     cb[title::instance_slot]->GetDesc(&b3);
@@ -990,6 +993,17 @@ ID3D11Texture2D* upscaler_cursor_depth(uint32_t& render_w, uint32_t& render_h) {
   ID3D11Texture2D* depth = nullptr;
   S.fg_depth->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&depth));
   return depth;
+}
+
+bool upscaler_pick_source(ID3D11Texture2D** depth, uint32_t* render_w, uint32_t* render_h, FgCamera* cam,
+                          uint64_t* age) {
+  if (S.resized.load() || !S.fg_depth || !S.pick_cam.valid) return false;
+  if (FAILED(S.fg_depth->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(depth)))) return false;
+  *render_w = S.fg_rw;
+  *render_h = S.fg_rh;
+  *cam = S.pick_cam;
+  *age = S.frame.load() - S.fg_frame;
+  return true;
 }
 
 bool upscaler_fg_inputs(FgInputs* o) {

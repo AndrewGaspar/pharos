@@ -141,4 +141,11 @@ void quiver_touch_context(const char* names) {
   ACO_LOG("quiver touch: context %s", names[0] ? names : "(default)");
 }
 
+bool quiver_touch_context_said(std::string* out) {
+  std::lock_guard<std::mutex> lk(g_touch_mu);
+  if (g_touch_ctx == "\x01") return false;
+  *out = g_touch_ctx;
+  return true;
+}
+
 } // namespace aco

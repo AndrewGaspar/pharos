@@ -25,6 +25,8 @@ namespace aco {
 // (To see which code touches an address, use hardware watchpoints from the host: tools/npc-re/gw.sh.)
 // An address written "r<hex>" is relative to the image base.
 void memtool_poll();
+// Runs one command line now (any thread; the lab's `mem` verb in Aegis).
+void memtool_run(const char* line);
 
 // Geometry statistics (draws / indices per frame), logged every ~2 s as "geo:" lines; used to
 // see the effect of LOD/draw-distance changes quantitatively.

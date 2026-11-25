@@ -1,0 +1,15 @@
+#pragma once
+
+struct IDXGISwapChain;
+
+namespace aco {
+
+// Touch walk-to for Odyssey's Discovery Tour (Quiver design/TOUCH-SDK.md 9.3; [touch] walk_to).
+// The phone's `{"action":"dt.walk_to","at":"point"}` (also `dt.walk_here`) gives a point of the
+// video; the engine depth under it and the frame's camera give the ground there; the character is
+// steered to it with an injected left stick, and a marker is drawn at the target until arrival.
+// Lab verbs: `walk_to <x> <y>` (fractions of the frame), `walk_cancel`, `walk`, `where`, `mem`.
+void walk_init();                          // DllMain (after lab_init / quiver_init)
+void walk_on_present(IDXGISwapChain* sc);  // Present, before the upscaler's frame advances
+
+}  // namespace aco
