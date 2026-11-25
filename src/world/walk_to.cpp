@@ -41,7 +41,7 @@ constexpr float kSlowDown = 4.0f;       // walk instead of jog inside this dista
 constexpr double kStuckWindow = 1.5;    // progress checked this often
 constexpr float kStuckProgress = 0.3f;  // less progress than this in a window counts as stuck
 constexpr double kTimeout = 180.0;
-constexpr float kMapCamera = 40.0f;     // camera this far from the player: the map (or a cinematic)
+constexpr float kMapCamera = 12.0f;     // camera farther from the player: the map, a station or a cinematic
 
 double now_s() {
   LARGE_INTEGER c, f;
@@ -502,7 +502,8 @@ struct Walk {
   float window_best = 0, best = 0;
   int stuck = 0;
   double jump_until = 0;
-  double key_up_at = 0;  // interaction key release
+  double key_down_at = 0;  // interaction key press (after arrival; a new tap drops it)
+  double key_up_at = 0;    // interaction key release
 } W;
 std::atomic<bool> g_active{false};
 std::string g_status = "idle";  // g_mu
@@ -525,30 +526,42 @@ void stop(const char* why, float dist) {
 }
 
 // A tap on a tracked icon (a tour station, the tour's next waypoint, the horse): walk to the
-// thing and interact. Icons are matched on screen with the tap's camera, within 5% of the frame's
-// height of the tap.
+// thing and interact. The controllers report the place on the ground (a tour station's at its
+// ring); the game draws the icon about 2.5 m above it (the next-station diamond in lab r17). A tap
+// within 5% of the frame's height of the screen segment from the place to 3 m above it matches.
 bool icon_hit(const Pick& req, const float pl[3], float out[3]) {
-  static MarkerTarget t[kMaxMarkerTargets];
-  const size_t n = marker_targets_read(t);
+  static MarkerTarget t[kMaxMarkerSamples];  // all of them: read() keeps no order
+  const size_t n = marker_targets_read(t, kMaxMarkerSamples);
   float vp[16], m00;
   if (!n || !view_proj(R.cam, vp, &m00)) return false;
   const float aspect = float(R.rw) / float(R.rh);
-  float best = 0.05f;
-  int found = -1;
-  for (size_t i = 0; i < n; ++i) {
-    const float p[4] = {t[i].x, t[i].y, t[i].z, 1};
+  auto screen = [&](float x, float y, float z, float s[2]) {
+    const float p[4] = {x, y, z, 1};
     float c[4] = {};
     for (int r = 0; r < 4; ++r)
       for (int k = 0; k < 4; ++k) c[r] += vp[r * 4 + k] * p[k];
-    if (c[3] < 1.0f) continue;
-    const float sx = 0.5f + 0.5f * c[0] / c[3], sy = 0.5f - 0.5f * c[1] / c[3];
-    const float d = std::hypot((sx - req.x) * aspect, sy - req.y);
+    if (c[3] < 1.0f) return false;
+    s[0] = (0.5f + 0.5f * c[0] / c[3]) * aspect, s[1] = 0.5f - 0.5f * c[1] / c[3];
+    return true;
+  };
+  const float tap[2] = {req.x * aspect, req.y};
+  float best = 0.05f;
+  int found = -1;
+  for (size_t i = 0; i < n; ++i) {
     const float flat = std::hypot(t[i].x - pl[0], t[i].y - pl[1]);
-    if (d < best && flat > 1.5f && flat < 80.0f) best = d, found = int(i);
+    float a[2], b[2];
+    if (flat < 1.5f || flat > 80.0f || !screen(t[i].x, t[i].y, t[i].z, a) ||
+        !screen(t[i].x, t[i].y, t[i].z + 3.0f, b))
+      continue;
+    const float ab[2] = {b[0] - a[0], b[1] - a[1]}, at[2] = {tap[0] - a[0], tap[1] - a[1]};
+    const float len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    float u = len2 > 0 ? (at[0] * ab[0] + at[1] * ab[1]) / len2 : 0;
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    const float d = std::hypot(at[0] - u * ab[0], at[1] - u * ab[1]);
+    if (d < best) best = d, found = int(i);
   }
   if (found < 0) return false;
   out[0] = t[found].x, out[1] = t[found].y, out[2] = t[found].z;
-  if (out[2] - pl[2] > 1.5f) out[2] -= 2.2f;  // tour icons float about 2.2 m above their place
   return true;
 }
 
@@ -613,26 +626,35 @@ void begin(const PickResult& r, const Pick& req) {
 
 void step(const View& cam, bool world) {
   const double t = now_s();
+  float pl[3];
+  const bool have = player_pos(pl);
+  // The interaction waits 0.6 s after arrival: a tour station starts by itself when the player
+  // steps into its ring, and E during its narration opens Learn More (lab r18).
+  if (W.key_down_at && t >= W.key_down_at) {
+    W.key_down_at = 0;
+    if (world && have && cam.ok && camera_near(cam, pl) && !movement_keys()) {
+      send_key('E', true);
+      W.key_up_at = t + 0.15;
+      ACO_LOG("walk: #%u interact", W.seq);
+    } else {
+      ACO_LOG("walk: #%u no interaction (the game took over)", W.seq);
+    }
+  }
   if (W.key_up_at && t >= W.key_up_at) {
     send_key('E', false);
     W.key_up_at = 0;
   }
   if (!W.active) return;
-  float pl[3];
-  const bool have = player_pos(pl);
   const float dist = have ? std::hypot(W.target[0] - pl[0], W.target[1] - pl[1]) : W.best;
   if (g_cancel_request.exchange(false)) return stop("cancelled", dist);
   if (!config().touch_walk_to) return stop("cancelled: off", dist);
   if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
   if (movement_keys()) return stop("cancelled: keys", dist);
-  if (have && cam.ok && !camera_near(cam, pl)) return stop("cancelled: map", dist);
+  if (have && cam.ok && !camera_near(cam, pl)) return stop("cancelled: camera away (map, station, cinematic)", dist);
   if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
   if (dist < (W.interact && !W.icon ? kArriveInteract : kArrive)) {
-    if (W.interact) {
-      send_key('E', true);
-      W.key_up_at = t + 0.15;
-    }
+    if (W.interact) W.key_down_at = t + 0.6;
     return stop(W.interact ? "arrived, interacting" : "arrived", dist);
   }
   // Progress: a window without kStuckProgress of it is stuck. First jump (a low wall, a step),
@@ -966,8 +988,8 @@ void walk_init() {
     uint64_t age;
     if (!upscaler_pick_source(&depth, &w, &h, &cam, &age)) return lab_error(ok, "no camera");
     depth->Release();
-    static MarkerTarget t[kMaxMarkerTargets];
-    const size_t n = marker_targets_read(t);
+    static MarkerTarget t[kMaxMarkerSamples];  // all of them: read() keeps no order
+    const size_t n = marker_targets_read(t, kMaxMarkerSamples);
     float vp[16], m00;
     if (!view_proj(cam, vp, &m00)) return lab_error(ok, "no matrix");
     std::string s = "[";
