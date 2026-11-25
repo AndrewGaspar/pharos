@@ -11,6 +11,7 @@ namespace aco {
 void quiver_init();
 // "sbs" | "hsbs" | "mono": what the presented image is (not whether stereo rendering is on).
 void quiver_stereo_layout(const char* layout);
+bool quiver_sdk_connected();  // a Quiver SDK channel is up now
 
 // ---- Touch (Quiver design/TOUCH-SDK.md; a phone streaming the game) ----
 

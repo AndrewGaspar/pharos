@@ -20,9 +20,11 @@ sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
 cp "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$out/"
 if [[ $target == aegis || $target == bifrost ]]; then
   cp "$root/dist/$target.ini" "$out/"
+  if [[ $target == aegis ]]; then cp "$root/dist/touch/5059/discovery-tour.json" "$out/touch.json"; fi
   pkg=$build/ports/$target/package
   mkdir -p "$pkg/files"
   cp "$out/$proxy.dll" "$out/nvngx_dlss.dll" "$out/nvngx_dlssg.dll" "$out/$target.ini" "$out/shaders.tsv" "$pkg/files/"
+  if [[ -f $out/touch.json ]]; then cp "$out/touch.json" "$pkg/files/"; fi
   cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
   sed -e "s/@id@/$target/g" -e "s/@name@/${target^}/g" "$root/dist/ports/options.toml.in" > "$pkg/quiver-options.toml"
   if [[ -f "$root/dist/ports/$target-options.toml" ]]; then

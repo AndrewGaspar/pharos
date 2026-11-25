@@ -1,0 +1,29 @@
+#pragma once
+#include <d3d11.h>
+
+#include <atomic>
+
+#include "core/shaders.h"
+
+namespace aco {
+
+// Which screen the game is on (Odyssey only; inert in Pharos), for the phone's touch layout
+// (Quiver design/TOUCH-SDK.md §4, §9.3). Recognised from draw signatures noted in UI-classed draws
+// (shader hashes plus the sizes and formats of the textures at t69/t70), combined at Present into
+// one context string sent with quiver_touch_context:
+//   confirm | map | map,map_card | menu | tour_info | explore | explore,tour_card | dialog | loading
+// docs/TOUCH.md lists the signatures and how each was established. Runs while a Quiver SDK
+// channel is connected or in the lab; `quiver lab call <i> screen [census]` reports it.
+void screen_init();
+// From ctxhooks' draw path, for draws whose pixel shader is one of the classes screen_wants().
+inline bool screen_wants(ShaderClass c) {
+  return c == ShaderClass::UiSprite || c == ShaderClass::UiScreen || c == ShaderClass::UIComposite;
+}
+void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c);
+// `screen census`: every draw of one frame is noted (lab diagnosis of new screens).
+extern std::atomic<bool> g_screen_census;
+inline bool screen_census() { return g_screen_census.load(std::memory_order_relaxed); }
+void screen_note_scene();  // depth linearisation ran (the 3D world is being rendered)
+void screen_on_present();
+
+} // namespace aco

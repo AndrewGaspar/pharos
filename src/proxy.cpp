@@ -20,6 +20,7 @@
 #include "core/d3d11_forward.h"
 #include "core/log.h"
 #include "core/lab.h"
+#include "core/screen.h"
 #include "core/vtidx.h"
 #include "core/config.h"
 #include "core/content_loader.h"
@@ -198,6 +199,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     teleport_on_present();
   }
   mapstats_on_present();
+  screen_on_present();
   lab_on_present();
   LARGE_INTEGER a, b, f;
   QueryPerformanceCounter(&a);
@@ -429,6 +431,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     config_register_lab();
     if constexpr (title::origins) teleport_register();
     quiver_init();
+    screen_init();  // after quiver_init: it hands the SDK the touch layout
     upscaler_preinit();
     fg_preinit();
   }

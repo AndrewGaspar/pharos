@@ -1,0 +1,225 @@
+#include "core/screen.h"
+
+#include <wrl/client.h>
+
+#include <atomic>
+#include <cstdio>
+#include <mutex>
+#include <map>
+#include <string>
+
+#include "core/d3d11_title.h"
+#include "core/lab.h"
+#include "core/log.h"
+#include "core/quiver.h"
+#include "core/config.h"
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace aco {
+std::atomic<bool> g_screen_census{false};
+namespace {
+using Microsoft::WRL::ComPtr;
+
+// Draw signatures (ACOdyssey.exe 1.5.6; frame traces of each screen in the touch-dt lab, see
+// docs/TOUCH.md). VS/PS are the first 8 bytes of the DXBC checksum (shader_hash).
+constexpr uint64_t kSpriteVS = 0x76b57ce1598793e5ULL;  // UI sprite (PS kSpritePS)
+constexpr uint64_t kSpritePS = 0x97091288f72ad57cULL;
+// The UI composite (UI over the scene). Its t69/t70 still hold the last UI sprite's textures,
+// i.e. the topmost element's: for a Yes/No dialog, its key glyphs.
+constexpr uint64_t kPanelVS = 0xfb7fdd4f6320831fULL;
+constexpr uint64_t kPanelPS = 0x5317c567aa422b99ULL;
+constexpr uint64_t kHudPS = 0x4a6d099e4d40262bULL;        // flat HUD sprites (compass)
+constexpr uint64_t kMenuBgPS = 0xab63cf5b0fe8f038ULL;     // title / pause / options background
+constexpr uint64_t kMapTerrainPS = 0x30702a002fff28a4ULL; // world map terrain
+constexpr uint64_t kMapIconPS = 0xdc97f51365db9f1bULL;    // world map icons
+constexpr uint64_t kCinemaPS = 0xb4a44393f70c4a98ULL;     // conversation camera (depth of field)
+
+enum Bit : unsigned {
+  kConfirm = 1u << 0,   // a Yes/No dialog's frame
+  kMap = 1u << 1,       // the world map
+  kTabs = 1u << 2,      // the tour menu's tab bar (Map, Tours, Characters, Timeline, Controls)
+  kMenuBg = 1u << 3,    // the title / pause / options background
+  kPhoto = 1u << 4,     // a full-screen 1920x1080 picture (Learn More, the tour menu's backdrop)
+  kCompass = 1u << 5,   // the explore HUD's compass
+  kCinema = 1u << 6,    // the conversation camera
+  kTourCard = 1u << 7,  // the tour card beside the guide (Start Tour / Close)
+  kMapCard = 1u << 8,   // the hovered tour's card on the map (Go to Tour = right click)
+  kScene = 1u << 9,     // the 3D world rendered (depth linearisation ran)
+};
+constexpr const char* kBitNames[] = {"confirm", "map", "tabs", "menu_bg", "photo",
+                                     "compass", "cinema", "tour_card", "map_card", "scene"};
+
+std::atomic<unsigned> g_bits{0};
+unsigned g_prev = 0;
+std::atomic<bool> g_on{false};
+std::string g_ctx, g_candidate;
+unsigned g_stable = 0;
+std::mutex g_ctx_mu;
+std::string g_reported;
+unsigned g_last_bits = 0;
+
+std::atomic<bool> g_census_want{false};
+std::mutex g_census_mu;
+std::map<std::string, unsigned> g_census;  // signature -> draws
+
+D3D11_TEXTURE2D_DESC tex(ID3D11DeviceContext* ctx, UINT slot) {
+  D3D11_TEXTURE2D_DESC d{};
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ctx->PSGetShaderResources(slot, 1, &srv);
+  if (!srv) return d;
+  ComPtr<ID3D11Resource> r;
+  ComPtr<ID3D11Texture2D> t;
+  srv->GetResource(&r);
+  if (SUCCEEDED(r.As(&t))) t->GetDesc(&d);
+  return d;
+}
+bool is(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h, DXGI_FORMAT f, UINT mips = 0) {
+  return d.Width == w && d.Height == h && d.Format == f && (!mips || d.MipLevels == mips);
+}
+
+std::string decide(unsigned b) {
+  // The confirm signature is the topmost element being a key glyph. The loading screen's Q/E
+  // hint and the world's key prompts look the same, so a dialog counts only over the map and
+  // menus, where Yes/No dialogs were seen.
+  if ((b & kConfirm) && (b & (kMap | kTabs | kMenuBg | kPhoto))) return "confirm";
+  if (b & kMap) return b & kMapCard ? "map,map_card" : "map";
+  if (b & (kTabs | kMenuBg)) return "menu";
+  if (b & kPhoto) return "tour_info";
+  if (b & kCompass) return b & kTourCard ? "explore,tour_card" : "explore";
+  if (b & kCinema) return "dialog";
+  if (b & kConfirm) return "loading";  // only the loading hint's glyphs
+  if (b & kScene) return "explore";
+  return "loading";
+}
+
+std::string bits_json(unsigned b) {
+  std::string s = "[";
+  for (unsigned i = 0; i < std::size(kBitNames); ++i)
+    if (b & (1u << i)) s += std::string(s.size() > 1 ? "," : "") + "\"" + kBitNames[i] + "\"";
+  return s + "]";
+}
+}  // namespace
+
+void screen_init() {
+  if constexpr (title::origins) return;
+  // The touch layout these contexts drive (dist/touch/5059, packaged as touch.json beside the
+  // DLL). The SDK keeps it and sends it again after every reconnect; a phone only uses it
+  // while it streams.
+  {
+    std::ifstream f(std::filesystem::path(module_dir() + L"\\touch.json"), std::ios::binary);
+    if (f) {
+      std::stringstream ss;
+      ss << f.rdbuf();
+      quiver_touch_layout(ss.str().c_str());
+      ACO_LOG("screen: touch layout touch.json (%zu bytes) sent", ss.str().size());
+    }
+  }
+  lab_verb("screen", [](const std::vector<std::string>& a, bool& ok) -> std::string {
+    if (!a.empty() && a[0] == "census") {
+      {
+        std::lock_guard lk(g_census_mu);
+        g_census.clear();
+      }
+      g_census_want.store(true);
+      // armed at the next Present, recorded until the one after
+      if (!wait_presents(3, 5000)) return lab_error(ok, "no Present");
+      std::lock_guard lk(g_census_mu);
+      std::string s = "[";
+      for (auto& [e, n] : g_census) s += std::string(s.size() > 1 ? "," : "") + json_str(std::to_string(n) + " " + e);
+      return s + "]";
+    }
+    std::lock_guard lk(g_ctx_mu);
+    return "{\"context\":" + json_str(g_reported) + ",\"signals\":" + bits_json(g_last_bits) +
+           ",\"active\":" + (g_on.load() ? "true" : "false") + "}";
+  });
+}
+
+void screen_note_scene() {
+  if (g_on.load(std::memory_order_relaxed)) g_bits.fetch_or(kScene, std::memory_order_relaxed);
+}
+
+void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
+  if constexpr (title::origins) return;
+  const bool census = g_screen_census.load(std::memory_order_relaxed);
+  if (!g_on.load(std::memory_order_relaxed) && !census) return;
+  ComPtr<ID3D11PixelShader> ps;
+  ctx->PSGetShader(&ps, nullptr, nullptr);
+  const uint64_t p = shader_hash(ps.Get());
+  unsigned bit = 0;
+  if (p == kMenuBgPS) bit = kMenuBg;
+  else if (p == kMapTerrainPS || p == kMapIconPS) bit = kMap;
+  else if (p == kCinemaPS) bit = kCinema;
+  if (bit && !census) {
+    g_bits.fetch_or(bit, std::memory_order_relaxed);
+    return;
+  }
+  ComPtr<ID3D11VertexShader> vs;
+  ctx->VSGetShader(&vs, nullptr, nullptr);
+  const uint64_t v = shader_hash(vs.Get());
+  const auto t69 = tex(ctx, 69), t70 = tex(ctx, 70);
+  if (census) {
+    char buf[160];
+    if (screen_wants(c))
+      snprintf(buf, sizeof(buf), "vs %016llx ps %016llx t69 %ux%u/%d/m%u/u%d t70 %ux%u/%d/m%u/u%d",
+               (unsigned long long)v, (unsigned long long)p, t69.Width, t69.Height, (int)t69.Format, t69.MipLevels,
+               (int)t69.Usage, t70.Width, t70.Height, (int)t70.Format, t70.MipLevels, (int)t70.Usage);
+    else
+      snprintf(buf, sizeof(buf), "(other) vs %016llx ps %016llx", (unsigned long long)v, (unsigned long long)p);
+    std::lock_guard lk(g_census_mu);
+    ++g_census[buf];
+    if (!screen_wants(c)) return;
+  }
+  if (bit) {
+    g_bits.fetch_or(bit, std::memory_order_relaxed);
+    return;
+  }
+  const bool solid = is(t69, 4, 4, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+  if (v == kPanelVS && p == kPanelPS) {
+    if (solid && is(t70, 64, 64, DXGI_FORMAT_BC3_UNORM, 7)) bit = kConfirm;
+  } else if (v == kSpriteVS && p == kSpritePS) {
+    if (solid && is(t70, 128, 128, DXGI_FORMAT_BC7_UNORM, 8)) bit = kTabs;
+    else if (solid && is(t70, 1920, 1080, DXGI_FORMAT_BC7_UNORM, 1) && t70.Usage == D3D11_USAGE_IMMUTABLE) bit = kPhoto;
+    else if (solid && is(t70, 512, 512, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMapCard;
+    else if (is(t69, 128, 128, DXGI_FORMAT_BC3_UNORM, 8) && is(t70, 256, 256, DXGI_FORMAT_BC7_UNORM)) bit = kTourCard;
+  } else if (p == kHudPS) {
+    if (is(t69, 512, 16, DXGI_FORMAT_BC3_UNORM)) bit = kCompass;
+  }
+  if (bit) g_bits.fetch_or(bit, std::memory_order_relaxed);
+}
+
+void screen_on_present() {
+  if constexpr (title::origins) return;
+  g_screen_census.store(g_census_want.exchange(false));  // one frame, from the Present after the ask
+  static unsigned frames = 0;
+  // Check the channel twice a second; detection runs only while someone can use it.
+  if (frames++ % 30 == 0) g_on.store(quiver_sdk_connected() || lab_active());
+  if (!g_on.load()) return;
+  const unsigned now = g_bits.exchange(0);
+  // Deferred contexts record a frame's draws on either side of its Present: look at two.
+  const unsigned b = now | g_prev;
+  g_prev = now;
+  std::string want = decide(b);
+  if (want != g_candidate) {
+    g_candidate = want;
+    g_stable = 0;
+  }
+  {
+    std::lock_guard lk(g_ctx_mu);
+    g_last_bits = b;
+  }
+  // Three Presents in a row (100 ms at 30 fps) before switching.
+  if (++g_stable < 3 || want == g_ctx) return;
+  g_ctx = want;
+  {
+    std::lock_guard lk(g_ctx_mu);
+    g_reported = want;
+  }
+  ACO_LOG("screen: %s (signals %s)", want.c_str(), bits_json(b).c_str());
+  quiver_touch_context(want.c_str());
+  lab_state(want.rfind("explore", 0) == 0 ? "in-world" : "menu", {"context=" + want});
+}
+
+}  // namespace aco

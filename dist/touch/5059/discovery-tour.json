@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "id": "aco-odyssey-discovery-tour",
+  "revision": 2,
+  "title": "Odyssey Discovery Tour",
+  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
+  "layers": [
+    {
+      "name": "default",
+      "$comment": "Before a mod reports a context (vanilla game, or Aegis not yet connected): the game's pointer and keys, a few overlay buttons in the corners.",
+      "when": {"context": ["default"]},
+      "widgets": [
+        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}, "avoid": "none"},
+        {"id": "map", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
+        {"id": "ok", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -64], "size": [52, 52], "label": {"text": "OK"}, "binding": {"key": "KEY_SPACE"}, "avoid": "fade"},
+        {"id": "interact", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "fade"}
+      ],
+      "gestures": {
+        "tap": {"mouse_click": "left", "at": "point"},
+        "long_press": {"mouse_click": "right", "at": "point"},
+        "drag": {"mouse_motion": {"scale": 2.0}},
+        "pinch": {"wheel": {"per_doubling": 360}}
+      }
+    },
+    {
+      "name": "explore",
+      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Quiet Pause, Map and Tours buttons fade over the game's UI; Interact stays.",
+      "when": {"context": ["explore"]},
+      "widgets": [
+        {"id": "pause", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "pause"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
+        {"id": "map", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
+        {"id": "tours", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [48, 48], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
+        {"id": "interact", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "secondary"}, "haptic": "medium", "avoid": "move"}
+      ],
+      "gestures": {
+        "tap": {"action": "dt.walk_to", "at": "point"},
+        "double_tap": {"key": "KEY_E"},
+        "long_press": null,
+        "drag": {"mouse_motion": {"scale": 2.0}},
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
+      "name": "tour-card",
+      "$comment": "The tour's card beside its guide (context tour_card, with explore). Its Start Tour and Close lines are key legends, not buttons.",
+      "when": {"context": ["tour_card"]},
+      "widgets": [
+        {"id": "start", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -8], "size": [132, 52], "label": {"text": "Start tour", "glyph": "play"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"},
+        {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "move"}
+      ]
+    },
+    {
+      "name": "map",
+      "$comment": "The world map. Tap hovers a tour icon, which opens its card (as a left click it also sets a marker; mouse_move replaces it once the host supports it). Drag pans, pinch zooms, a long press is Go to Tour on the icon under the finger.",
+      "when": {"context": ["map"]},
+      "widgets": [
+        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": {"mouse_click": "left", "at": "point"},
+        "double_tap": null,
+        "long_press": {"mouse_click": "right", "at": "point"},
+        "drag": {"mouse_drag": "left"},
+        "two_drag": null,
+        "pinch": {"wheel": {"per_doubling": 360}}
+      }
+    },
+    {
+      "name": "map-card",
+      "$comment": "A tour's card is up on the map (context map_card). Go to Tour is a right click with the pointer still on the icon, so this button presses the right button where the pointer already is. Travel's Yes/No follows (confirm).",
+      "when": {"context": ["map_card"]},
+      "widgets": [
+        {"id": "go", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -8], "size": [148, 52], "label": {"text": "Go to tour", "glyph": "tour"}, "binding": {"mouse": "right"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"}
+      ]
+    },
+    {
+      "name": "menu",
+      "$comment": "Tour menu tabs (Tours, Characters, Timeline, Controls), pause, options, title. Tap clicks (tabs, tiles, rows, Select); drag scrolls lists; long press is Details on a tour row.",
+      "when": {"context": ["menu"]},
+      "widgets": [
+        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": {"mouse_click": "left", "at": "point"},
+        "double_tap": null,
+        "long_press": {"mouse_click": "right", "at": "point"},
+        "drag": {"wheel": {"scale": 1.0}},
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
+      "name": "tour-info",
+      "$comment": "A station's Learn More panel. Its legends aren't buttons: Close (Q), Transcript (F), Audio (E) and Hide text (Space) are overlay buttons; drag scrolls.",
+      "when": {"context": ["tour_info"]},
+      "widgets": [
+        {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "none"},
+        {"id": "transcript", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -120], "size": [52, 52], "label": {"glyph": "list"}, "binding": {"key": "KEY_F"}, "avoid": "none"},
+        {"id": "audio", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -60], "size": [52, 52], "label": {"glyph": "play"}, "binding": {"key": "KEY_E"}, "avoid": "none"},
+        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [52, 52], "label": {"glyph": "eye"}, "binding": {"key": "KEY_SPACE"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": {"wheel": {"scale": 1.0}},
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
+      "name": "dialog",
+      "$comment": "Conversations and station narration. Tap clicks a dialogue choice (in narration a click toggles the subtitles); Skip is Space, Learn More is E.",
+      "when": {"context": ["dialog"]},
+      "widgets": [
+        {"id": "skip", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [64, 48], "label": {"text": "Skip", "glyph": "next"}, "binding": {"key": "KEY_SPACE"}, "avoid": "move"},
+        {"id": "learn", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "info"}, "binding": {"key": "KEY_E"}, "avoid": "move"}
+      ],
+      "gestures": {
+        "tap": {"mouse_click": "left", "at": "point"},
+        "double_tap": null,
+        "long_press": null,
+        "drag": null,
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
+      "name": "confirm",
+      "$comment": "A Yes/No dialog (Travel, Apply settings). It ignores clicks, so Yes is Space and No is Esc; taps on the picture do nothing.",
+      "when": {"context": ["confirm"]},
+      "widgets": [
+        {"id": "yes", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [-72, -16], "size": [120, 56], "label": {"text": "Yes"}, "binding": {"key": "KEY_SPACE"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "none"},
+        {"id": "no", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [72, -16], "size": [120, 56], "label": {"text": "No"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": null,
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
+      "name": "loading",
+      "$comment": "Loading screens and anything unrecognised: nothing to touch.",
+      "when": {"context": ["loading"]},
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": null,
+        "two_drag": null,
+        "pinch": null
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 #include "rig/capture.h"
 #include "core/d3d11_title.h"
 #include "core/ctxhooks.h"
+#include "core/screen.h"
 
 #include <windows.h>
 #include <d3d11_1.h>
@@ -170,6 +171,8 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   tmp_on_draw(self);
   trace_draw(self, op, args);
   ShaderClass c = ps_class(self);
+  if (screen_wants(c) || screen_census()) screen_note_draw(self, c);
+  if (c == ShaderClass::LinearZ) screen_note_scene();
   if (c == ShaderClass::SceneTonemap && rig::armed()) rig::scene_color(self);
   if (c == ShaderClass::UiSprite || c == ShaderClass::UiPlain || c == ShaderClass::UiRichText || c == ShaderClass::UiTourIntro) {
     UINT caption_offset;
