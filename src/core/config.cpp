@@ -178,6 +178,7 @@ Config load() {
   c.stereo_markers = read_float(L"markers", 1, L"stereo") != 0;
   c.display_follow = read_float(L"follow", title::origins ? 0 : 1, L"touch") != 0;
   c.display_portrait = read_str(L"portrait", "box", L"touch");  // tested on Odyssey only
+  c.display_dialog = read_str(L"dialog_portrait", "letterbox", L"touch");
   c.stereo_cursor = read_str(L"cursor", "game", L"stereo");
   {
     // on | off (also 1 | 0). Odyssey only: the ground pick reads the engine camera every frame.
@@ -200,7 +201,7 @@ bool same(const Config& a, const Config& b) {
          a.stereo_mode == b.stereo_mode && a.stereo_output == b.stereo_output && a.stereo_separation == b.stereo_separation &&
          a.stereo_convergence == b.stereo_convergence && a.stereo_show == b.stereo_show &&
          a.stereo_diff_gain == b.stereo_diff_gain && a.stereo_swap == b.stereo_swap && a.stereo_skip == b.stereo_skip && a.stereo_effects == b.stereo_effects && a.stereo_cursor == b.stereo_cursor &&
-         a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_portrait == b.display_portrait &&
+         a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_portrait == b.display_portrait && a.display_dialog == b.display_dialog &&
          a.touch_walk_to == b.touch_walk_to &&
          a.world_lod_distance == b.world_lod_distance && a.world_lod_skip == b.world_lod_skip && a.world_lod_mode == b.world_lod_mode && a.world_npc_density == b.world_npc_density &&
          a.world_npc_distance == b.world_npc_distance && a.world_npc_spawn_ceiling == b.world_npc_spawn_ceiling && a.world_npc_units == b.world_npc_units &&
