@@ -21,7 +21,11 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc), Map (M), Tours (Tab): quiet, `avoid: fade`; Interact (E) |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3) down the top trailing edge: quiet, `avoid: fade`; Interact (E) |
+| `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
+| `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
+| `photo_compose`: photo mode's camera | drag = turn (mouse motion ×2), pinch = zoom (wheel 360/doubling); taps do nothing (a left click switches modes) | a move stick (W/A/S/D) bottom leading; Settings (left button) above Hide UI; Grid (G), Reset (R) top trailing |
+| `photo_edit`: photo mode's settings list | tap = left click at the point (moves the focus point) | ▲/▼ select a setting (Ctrl + wheel), +/− change it (wheel) bottom leading; Camera (right button) above Hide UI; Preset ◀/▶ (Q/E), Reset (R) top trailing |
 | `tour_card` (with explore) | as explore | Start tour (E), Close (Q) |
 | `info_card` (with explore): a station's in-world card (title, photo, caption, "E LEARN MORE", "HIDE") | as explore | Learn more (E), Hide = right button (the card's only dismiss; it toggles; Q does nothing there) |
 | `map` | tap = move the pointer only (hover)*, drag = left drag (pan), pinch = wheel 360/doubling (zoom), long press = right click (Go to Tour) | Back (Esc), `avoid: none` |
@@ -50,8 +54,12 @@ Space → travel and load.
 ## Verification
 
 - **Schema.** The JSON validates with Quiver master's `quiver touch validate` (built from
-  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`). Revision 9 has 12 layers and 25 widgets
-  (the installed `quiver touch validate`, 2026-11-25).
+  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`). Revision 10 has 16 layers and 47
+  widgets (the installed `quiver touch validate`, 2026-11-25).
+- **Ikaros and photo mode** (revision 10). Every binding was pressed with keys and buttons in the
+  lab (touch-dt r14–r17; `docs/TOUCH.md`, "Ikaros and photo mode"). The phone side was not:
+  the sticks, the held Hover, and the Ctrl + wheel chord of ▲/▼ have not been driven from a
+  phone.
 - **Delivery.** The lab's touch hub received the layout from Aegis (`quiver touch status --lab
   touch-dt`). Its older quiverd refused `overlay` widgets, which that build doesn't know.
 - **Not checked.** Widget placement on a phone was not checked. The phone's placement code isn't
@@ -75,5 +83,6 @@ From the first draft (live in the lab, and from Options > Controls):
 | Tab | tour menu (on the map: tours only / all icons) |
 | M | map |
 | F | transcript |
-| F3 | photo mode |
+| F3 | photo mode (Esc leaves; Space takes a photo; middle button Preview; left button edit mode, right button back) |
+| V | Ikaros (Esc returns; W dives, S climbs, A/D turn; left button Mark, right button Hover, Space Boost) |
 | R | Reset Progress in the tour menu: never bound |

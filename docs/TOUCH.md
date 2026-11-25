@@ -16,15 +16,23 @@ Quiver SDK channel is connected or in the lab.
 
 | Context | Screen | Decided by (first match wins) |
 | --- | --- | --- |
+| `photo,photo_compose` / `photo,photo_edit` | photo mode (F3): its camera; its settings list | the Preview / Take Photo legend box; the settings rows |
 | `confirm` | Yes/No dialogs: Travel, Apply changed settings | key-glyph composite, over the map, a menu or the backdrop |
 | `map` / `map,map_card` | the world map; `map_card` while a tour's hover card is up | map terrain or icon shader; card photo |
 | `menu` | tour menu tabs (Tours, Characters, Timeline, Controls), title, pause, options | tab bar, or the title/pause backdrop picture |
+| `ikaros` | flying Ikaros, the eagle (V) | Ikaros's flight shader |
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
 | `dialog` | conversations, their choices, station narration, and any other view of the world without the HUD | conversation shader, or the 3D world with no compass |
 | `loading` | loading screens, and anything else with no 3D world | the loading hint's key glyphs alone, or nothing |
 
 No 3D artifact viewer turned up in the Discovery Tour, so there is no `artifact` context.
+
+Two holds follow the table. From `photo…`, a `dialog` reading keeps the photo context: Preview
+hides all of photo mode's UI, and Take Photo shows only a Saving spinner for about 3 s. From
+`ikaros`, a `dialog` reading keeps `ikaros` while the eagle's camera returns to the player
+(about 2 s without the HUD). Both modes end at the HUD's compass (`explore`). Neither name
+contains `explore`, so `dt.walk_to` refuses taps there (`refused: not in the world`).
 
 ## Signatures
 
@@ -59,6 +67,14 @@ Formats are DXGI numbers: 77 BC3, 91 B8G8R8A8_SRGB, 98 BC7.
   priority there), and in the world with the compass up as a tour started (r11, ~13 polls).
   So `tour_info` needs it without the compass.
 - **Compass:** PS `4a6d099e4d40262b`, t69 512×16/77.
+- **Ikaros:** PS `f5ac1d04b0c879b8` (VS `2b61e5b109a280a8`), one draw a frame while the eagle is
+  flown. Classed as a screen signature like the map's shaders. The HUD compass stays up in
+  Ikaros, so before dev.16 it read `explore` and a tap walked the player.
+- **Photo mode:** the UI sprite pair with t69 32×32/71 over t70 32×32/77, one draw: the box
+  behind the Preview / Take Photo legend, in composition and edit mode. Edit mode adds the
+  settings rows: t69 512×512/71 (10 mips) over t70 64×64/77 (7 mips). Photo mode also draws
+  the Learn More backdrop as it opens and leaves a key glyph topmost, so before dev.16 it read
+  `confirm`, then `dialog`. It is decided before `confirm`.
 - **Confirm:** the UI composite (VS `fb7fdd4f6320831f`, PS `5317c567aa422b99`) still has the last
   UI sprite's textures bound, i.e. the topmost element's. In a Yes/No dialog that is a key glyph
   (t69 4×4/91, t70 64×64/77 with 7 mips). The loading screen's Q/E hint leaves the same state.
@@ -149,6 +165,58 @@ were checked under r11's build, which had the same fallback.
 Limits: the signatures are tied to Odyssey 1.5.6's shaders and UI textures. A new screen that
 none of them match falls back to `dialog` while the 3D world renders without the compass (taps
 then click instead of walking) and to `loading` when the world isn't rendered.
+
+### Ikaros and photo mode (dev.16, runs r14–r17)
+
+Bindings, from Options → Controls → Customize Controls (Odyssey 1.5.6, keyboard defaults) and
+live in the Discovery Tour (Mycenae, touch-dt r14–r17, 1280×720, real clock, 30 fps cap):
+
+- **Ikaros** (the Eagle section): Call Ikaros V; Accelerate Space; Mark left button; Hover right
+  button; Harass F; Interact E; Hide Icons Shift. In the tour its legend shows Set Marker
+  (left), Stationary Mode (right, while held), Boost (Space) and Back (Esc), and Esc returns to
+  the player. The mouse looks and steers. W dives and S climbs (`where` over 2 s: z −15.9 and
+  +14.7, against 0.1 with no key); A and D turn. A left click set a custom marker (138 m) on
+  what the reticle was on.
+- **Photo mode:** F3 (Menu Shortcuts), Esc leaves. Composition: the mouse rotates, WASD move,
+  the wheel zooms, Alt + mouse tilts, left + mouse offsets, right + mouse orbits, R resets, G
+  cycles grids, Space takes a photo (a Saving spinner, then back), the middle button is Preview
+  (every UI element hidden; Esc or the middle button again brings it back; twice in r15–r16 Esc
+  from a Preview opened in edit mode left photo mode instead). A left click switches to edit
+  mode.
+- **Photo mode, edit:** Depth of Field, Exposure, Contrast, Temperature, Tint, Saturation, Noise,
+  Vignette, Bloom, Fog. The list doesn't take the pointer: a click on a row moves the focus ring
+  there instead, and the arrow keys do nothing. Ctrl + wheel selects a row (wheel down = the
+  next) and the wheel changes its value (down = less); Q/E cycle presets (a strip of filters
+  opens), Z/C frames, R resets every setting, H toggles headgear, the right button goes back to
+  composition, and Esc leaves photo mode.
+
+Contexts, polled every ~0.5 s through the whole cycle under the released detector (r17):
+
+| Step | Context |
+| --- | --- |
+| V; Hover held; Boost, W/S/A, look, Mark | `ikaros` (16 polls) |
+| Esc | `ikaros` for 4 polls (the return shot, signals `cinema,scene`), then `explore` |
+| F3; WASD, turn | `photo,photo_compose` |
+| middle (Preview); middle again | `photo,photo_compose` (signals `cinema,scene` only), then with the UI |
+| left (edit); Ctrl+wheel, wheel, a click (focus moved) | `photo,photo_edit` |
+| middle (Preview from edit); Esc | `photo,photo_compose`; `photo,photo_edit` |
+| Space (take photo) | `photo,photo_compose` for 6 polls (Saving), then `photo,photo_edit` |
+| right (composition); Esc | `photo,photo_compose`; `explore` |
+
+r15, before the two holds, read `dialog` there: Ikaros's return for 2 polls, Saving for 6.
+`quiver touch action dt.walk_to` answered `refused: not in the world` in Ikaros (r15) and in
+photo mode (r16); in explore the same action walked 1.4 m and arrived (r17). `quiver touch
+status --lab touch-dt` showed layout revision 10 from Aegis and the contexts `ikaros` and
+`photo, photo_compose`. The other screens still read as before in r16–r17: the title menu,
+options and a tour menu (`menu`), Apply changed settings (`confirm`), loading, explore, the map
+and a hovered tour (`map`, `map,map_card`), pause, Mycenae station 1's narration (`dialog`) and
+its Learn More (`tour_info`).
+
+The two signatures were checked against the 25 censuses of r8–r13 (every screen in the table
+above) and the censuses of r14 (explore four times, Ikaros five times, photo mode four times, the
+map, pause and the tour menu). Neither appears anywhere but its own mode. Ikaros's reticle dot
+(the UI sprite with t70 32×32/98) was not used: it is gone in stationary mode, and the pause and
+title menus draw it too.
 
 ## Pointer input (live, touch-dt lab, 30 fps)
 
