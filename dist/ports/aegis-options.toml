@@ -6,7 +6,7 @@ options = ["stereo.cursor", "stereo.markers", "upscaler.render_scale", "upscaler
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.follow"]
+options = ["touch.follow", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -49,3 +49,10 @@ type = "bool"
 label = "Fill the phone's screen"
 help = "While a phone streams the game, Odyssey renders at the phone's shape in either orientation (wider in landscape, narrow in portrait). Off keeps the display's shape."
 apply = "live"
+
+[option."touch.portrait"]
+type = "enum"
+label = "Portrait picture"
+values = [{value="box", label="Odyssey's 16:9 band"}, {value="full", label="Whole screen (experimental)"}]
+help = "On a display narrower than 16:9 Odyssey draws the world and its menus in a 16:9 band. The experimental setting shows Odyssey a 16:9 display instead; in testing it did not yet remove the band."
+apply = "restart"

@@ -99,6 +99,36 @@ Run r24 rendered the Akropolis Discovery Tour with 1280×720 eyes in a 2560×720
 
 For the original single-frame diagnostic, package `odyssey-probe` and launch with `build/ports/aegis-probe/mod` and lab environment `AEGIS_SR_CAPTURE=1`. Touch `capture-sr` in the current run directory during the benchmark to save the input, the centered-jitter reset frame, and the paired raw device depth. The main renderer uses the game's per-frame jitter and decoded motion.
 
+#### Touch: full screen on a phone
+
+A phone streams Odyssey at its own shape, about 19.5:9 in landscape and 9:19.5 in portrait (Quiver's design/TOUCH-SDK.md §9). Quiver resizes the display under the running game when the phone turns. Aegis makes Odyssey follow (`src/core/display.cpp`). All runs below were in the rayblaster lab (instance `aegis-perf`, RTX 5090, real clock, 30 fps cap, Odyssey in borderless mode, `WindowMode=3`).
+
+**Odyssey follows its window.** When something else resizes Odyssey's borderless window, the game receives WM_SIZE, calls ResizeBuffers at the new size and then moves the window back over the whole monitor (live, r12). A display resized under the game therefore needs no help. When the phone's shape differs from the display's, Aegis holds the window at the phone's shape, as large as the display allows, by rewriting the window's WM_WINDOWPOSCHANGING. This covers a host without live resize, or the moment before Quiver resizes the display. If the display changes while the window is held, the window is held at the new shape from the next move. Odyssey answers a window narrower than the monitor by switching the display mode to the nearest listed mode (332×720 on 1280×720 became 320×240 in r14). Aegis refuses these mode switches while the window is held and for two seconds afterwards. When the phone leaves, Aegis releases the window and restores the registry display mode if the game changed it.
+
+The engine's render resolution, UI layout, DLSS SR and DLSS FG all follow the ResizeBuffers. In r15, live resizes in the world recreated the DLSS feature at 854×394 → 1280×590 and 222×480 → 332×720. 2× FG continued at 30 real plus 30 generated frames per second with no failures. Fake full-screen viewports (`quiver touch viewport --lab aegis-perf --file …` with `video` equal to `screen`) held the window at 1280×590 and 332×720. `quiver touch viewport none` released it to 1280×720 (r15). Stereo was not tested after a resize. Its ResizeBuffers path is unchanged.
+
+`[touch] follow=1` (the default for Aegis) enables this. It does nothing without a touch viewport. The lab verb `quiver lab call <i> display [target W H | target off | reset]` reports the window, monitor and swapchain sizes, forces a held size and resets the display mode.
+
+**Field of view.** Odyssey is Hor+ at both shapes and keeps the vertical field of view (live, r15). At 1280×590 the world shows more on both sides than at 16:9. At 332×720 it shows a narrow vertical slice of the same height. This is the behaviour the person asked for, so Aegis has no FOV option.
+
+**Portrait on a portrait display boxes everything.** At a real 590×1280 display (`quiver lab edit aegis-perf display=590x1280@60`, r16), Odyssey draws the title, main menu, loading screen and world in a 590×332 16:9 band. The rest of the screen is black. The world renders at 360×640, and DLSS upscales it to 590×1280. A 332×720 window on a 1280×720 display fills its whole height (r15). So the band depends on the display, not on the window. `[touch] portrait=full` (experimental, default `box`) shows the game a 16:9 display of the same height: the current mode, the matching mode-list entry, GetMonitorInfo, GetSystemMetrics and GetDeviceCaps. In r19–r20 Odyssey created its window at the shown 2276×1280 size, but the title and main menu were still banded. The band is decided somewhere else, and the cause remains open. In r16, holding a 590×272 landscape window on the portrait display left the render at 360×640 and the DLSS feature failed (360×640 → 590×272). Live rotation from landscape to portrait under Quiver's resize has not been tried with Odyssey.
+
+**The UI at 19.5:9 and 9:19.5** (live r15, 1280×720 display, window held at 1280×590 and 332×720):
+
+| Screen | 1280×590 (19.5:9) | 332×720 (9:19.5), window on a 16:9 display |
+| --- | --- | --- |
+| World HUD (tour panel, compass, prompts) | Fills: anchored to the frame's edges | Fills: top-left panel and compass fit; the right-hand objectives panel is off screen |
+| Tour card (station: title, region, Start Tour) | Fills: left panel at the left edge | Fits: the left panel covers about 90% of the width |
+| Station panel after narration (artifact, Learn More) | Fills: bottom-left | Fits, nearly full width |
+| Map | Fills; tabs and hints at the edges | Map fills; the tab bar is cropped and the bottom-left hints overlap |
+| Tour menu (Tab: categories) and tour list | 16:9 box, pillarboxed | Broken: laid out by height, centred and cropped (only one column of tiles) |
+| Confirm dialog (Travel) | 16:9 box | Barely fits; its sides are cropped |
+| Cinematics: dialogue, station narration and subtitles | 16:9 box (pillarboxed) | Tiny 16:9 band across the middle; subtitles and dialogue choices unreadable |
+| Learn More | 16:9 box | Tiny 16:9 band; text unreadable |
+| Main menu | 16:9 box | Broken (cropped) on a 16:9 display; tiny band on a portrait display (r16) |
+
+Landscape works without changes. In portrait, the in-world HUD and station panels are usable. The tour menu, tour list, dialogs, Learn More and cinematics need phone-native screens or a 16:9 view. The game settings `WideAspectStretchedHUDMode=1` (in use here) and `KeepStandardAspect=0` offer no portrait layout.
+
 ## Bifrost • Valhalla
 
 Bifrost matches named permutations in the SBIN bank against D3D12 PSOs. It decodes SM5.1 register declarations and root-signature ranges and follows CPU descriptor writes and copies into the active graphics descriptor tables. In the tested bank, 956 matching entries reduced to 586 distinct shader signatures.
