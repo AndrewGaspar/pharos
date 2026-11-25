@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "id": "aco-odyssey-discovery-tour",
+  "revision": 1,
+  "title": "Odyssey Discovery Tour",
+  "description": "Touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), on the game's own keyboard and mouse bindings (README.md beside this file says how each was verified). With no mod the context stays [default], so the base layers key on orientation and hand only; the ctx-* layers apply when a mod reports map, explore, artifact or menu.",
+  "layers": [
+    {
+      "name": "picture",
+      "$comment": "Every orientation and context. Tap = left click where touched (map: select or set a marker; tour lists: Go to Tour; tiles, tabs, dialogue choices). Double tap or long press = right click where touched (map: Go to Tour; lists: Details). Drag swings the camera; two fingers scroll lists and text; pinch zooms the map (spread = in). Swipes do nothing here: a quick camera flick would fire them.",
+      "gestures": {
+        "tap": {"mouse_click": "left", "at": "point"},
+        "double_tap": {"mouse_click": "right", "at": "point"},
+        "long_press": {"mouse_click": "right", "at": "point"},
+        "drag": {"mouse_motion": {"scale": 1.6}},
+        "two_drag": {"wheel": {"scale": 1.0}},
+        "pinch": {"wheel": {"per_doubling": 360}},
+        "swipe_left": null,
+        "swipe_right": null,
+        "swipe_up": null,
+        "swipe_down": null
+      }
+    },
+    {
+      "name": "portrait",
+      "$comment": "The picture on top, the whole deck below: two rows of buttons, a scroll strip, the move stick and the camera pad under the thumbs, Interact and OK between them. The phone's menu button sits at the top right of this region. The picture is small here, so a drag turns the camera faster.",
+      "when": {"orientation": ["portrait"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "bottom", "anchor": "bottom_leading", "size": [140, 140], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "haptic": "none"},
+        {"id": "interact", "kind": "button", "region": "bottom", "anchor": "bottom", "offset": [0, -28], "size": [76, 76], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium"},
+        {"id": "back", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [0, 0], "size": [56, 56], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}},
+        {"id": "map", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [64, 0], "size": [56, 56], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}},
+        {"id": "tour", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [128, 0], "size": [56, 56], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}},
+        {"id": "info", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [192, 0], "size": [56, 56], "label": {"glyph": "info"}, "binding": {"key": "KEY_F"}},
+        {"id": "photo", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [256, 0], "size": [56, 56], "label": {"glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}},
+        {"id": "ok", "kind": "button", "region": "bottom", "anchor": "bottom", "offset": [0, -120], "size": [64, 64], "label": {"text": "OK"}, "binding": {"key": "KEY_SPACE"}},
+        {"id": "close", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [0, 64], "size": [56, 56], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}},
+        {"id": "auto", "kind": "button", "region": "bottom", "anchor": "top_leading", "offset": [64, 64], "size": [56, 56], "label": {"text": "Auto", "glyph": "run"}, "binding": {"key": "KEY_Z"}},
+        {"id": "walk", "kind": "toggle", "region": "bottom", "anchor": "top_leading", "offset": [128, 64], "size": [56, 56], "label": {"text": "Walk", "glyph": "walk"}, "binding": {"key": "KEY_LEFTCTRL"}},
+        {"id": "scroll", "kind": "scroll_strip", "region": "bottom", "anchor": "trailing", "offset": [0, -40], "size": [56, 150], "label": {"glyph": "zoom_in"}, "binding": {"wheel": [0, 120]}},
+        {"id": "look", "kind": "dpad", "region": "bottom", "anchor": "bottom_trailing", "size": [132, 132], "label": {"glyph": "camera"}, "binding": {"key": "KEY_UP"}}
+      ],
+      "gestures": {"drag": {"mouse_motion": {"scale": 2.4}}}
+    },
+    {
+      "name": "landscape-left-both",
+      "$comment": "landscape_left, two hands: the phone's camera cut-out and menu button share the trailing bar, which keeps room for Interact below them; the left thumb gets Map, Back, Close, OK and the stick. Tour (Tab) takes the gap under the menu button where the phone has room; otherwise Map, then Interact (E = next tab), reaches the tour list.",
+      "when": {"orientation": ["landscape_left"], "hand": ["both"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "leading", "anchor": "bottom", "size": [64, 64], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "haptic": "none"},
+        {"id": "interact", "kind": "button", "region": "trailing", "anchor": "bottom", "size": [60, 60], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium"},
+        {"id": "map", "kind": "button", "region": "leading", "anchor": "top", "offset": [0, 0], "size": [56, 56], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}},
+        {"id": "back", "kind": "button", "region": "leading", "anchor": "top", "offset": [0, 64], "size": [56, 56], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}},
+        {"id": "close", "kind": "button", "region": "leading", "anchor": "top", "offset": [0, 128], "size": [56, 56], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}},
+        {"id": "ok", "kind": "button", "region": "leading", "anchor": "top", "offset": [0, 192], "size": [56, 56], "label": {"text": "OK"}, "binding": {"key": "KEY_SPACE"}},
+        {"id": "tour", "kind": "button", "region": "trailing", "anchor": "top", "offset": [0, 52], "size": [44, 44], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}}
+      ]
+    },
+    {
+      "name": "landscape-right-both",
+      "$comment": "landscape_right, two hands: the cut-out is mid-height in the leading bar, so the left thumb gets Map above it and the stick below it; the right thumb, under the phone's menu button, gets Back, Close, OK and Interact. Tour (Tab) only where there's room (Map, then Interact, reaches it).",
+      "when": {"orientation": ["landscape_right"], "hand": ["both"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "leading", "anchor": "bottom", "size": [64, 64], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "haptic": "none"},
+        {"id": "interact", "kind": "button", "region": "trailing", "anchor": "bottom", "size": [60, 60], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium"},
+        {"id": "map", "kind": "button", "region": "leading", "anchor": "top", "size": [56, 56], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}},
+        {"id": "back", "kind": "button", "region": "trailing", "anchor": "top", "offset": [0, 52], "size": [52, 52], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}},
+        {"id": "close", "kind": "button", "region": "trailing", "anchor": "top", "offset": [0, 112], "size": [52, 52], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}},
+        {"id": "ok", "kind": "button", "region": "trailing", "anchor": "top", "offset": [0, 172], "size": [52, 52], "label": {"text": "OK"}, "binding": {"key": "KEY_SPACE"}},
+        {"id": "tour", "kind": "button", "region": "trailing", "anchor": "top", "offset": [0, 232], "size": [44, 44], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}}
+      ]
+    },
+    {
+      "name": "landscape-one-right",
+      "$comment": "One hand (right): everything in the trailing thumb bar, the picture flush against the other edge. The column beside the picture holds Map, Back, Close and OK; Interact sits in the outer bottom corner beside the stick; Auto (the game's auto movement, so the thumb is free to steer with a drag on the picture) and Tour take the outer column where the camera cut-out leaves room.",
+      "when": {"orientation": ["landscape_left", "landscape_right"], "hand": ["right"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "trailing", "anchor": "bottom_leading", "size": [80, 80], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "haptic": "none"},
+        {"id": "interact", "kind": "button", "region": "trailing", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium"},
+        {"id": "map", "kind": "button", "region": "trailing", "anchor": "top_leading", "offset": [0, 0], "size": [52, 52], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}},
+        {"id": "back", "kind": "button", "region": "trailing", "anchor": "top_leading", "offset": [0, 60], "size": [52, 52], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}},
+        {"id": "close", "kind": "button", "region": "trailing", "anchor": "top_leading", "offset": [0, 120], "size": [52, 52], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}},
+        {"id": "ok", "kind": "button", "region": "trailing", "anchor": "top_leading", "offset": [0, 180], "size": [52, 52], "label": {"text": "OK"}, "binding": {"key": "KEY_SPACE"}},
+        {"id": "auto", "kind": "button", "region": "trailing", "anchor": "top_trailing", "offset": [0, 60], "size": [52, 52], "label": {"text": "Auto", "glyph": "run"}, "binding": {"key": "KEY_Z"}},
+        {"id": "tour", "kind": "button", "region": "trailing", "anchor": "top_trailing", "offset": [0, 120], "size": [52, 52], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}}
+      ]
+    },
+    {
+      "name": "landscape-one-left",
+      "$comment": "One hand (left): everything in the leading thumb bar, the picture flush against the other edge. The column beside the picture holds Map, Back, Close and OK; Interact sits in the outer bottom corner beside the stick; Auto (the game's auto movement, so the thumb is free to steer with a drag on the picture) and Tour take the outer column where the camera cut-out leaves room.",
+      "when": {"orientation": ["landscape_left", "landscape_right"], "hand": ["left"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "leading", "anchor": "bottom_trailing", "size": [80, 80], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "haptic": "none"},
+        {"id": "interact", "kind": "button", "region": "leading", "anchor": "bottom_leading", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium"},
+        {"id": "map", "kind": "button", "region": "leading", "anchor": "top_trailing", "offset": [0, 0], "size": [52, 52], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}},
+        {"id": "back", "kind": "button", "region": "leading", "anchor": "top_trailing", "offset": [0, 60], "size": [52, 52], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}},
+        {"id": "close", "kind": "button", "region": "leading", "anchor": "top_trailing", "offset": [0, 120], "size": [52, 52], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}},
+        {"id": "ok", "kind": "button", "region": "leading", "anchor": "top_trailing", "offset": [0, 180], "size": [52, 52], "label": {"text": "OK"}, "binding": {"key": "KEY_SPACE"}},
+        {"id": "auto", "kind": "button", "region": "leading", "anchor": "top_leading", "offset": [0, 60], "size": [52, 52], "label": {"text": "Auto", "glyph": "run"}, "binding": {"key": "KEY_Z"}},
+        {"id": "tour", "kind": "button", "region": "leading", "anchor": "top_leading", "offset": [0, 120], "size": [52, 52], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}}
+      ]
+    },
+    {
+      "name": "ctx-explore",
+      "$comment": "Only when a mod reports the player walking the world (context explore): a tap would warp the pointer and jerk the camera, so it does nothing; double tap interacts; a long press asks the mod to walk to the point.",
+      "when": {"context": ["explore"]},
+      "gestures": {"tap": null, "double_tap": {"key": "KEY_E"}, "long_press": {"action": "dt.walk_here", "at": "point"}}
+    },
+    {
+      "name": "ctx-map",
+      "$comment": "Only when a mod reports the map (context map): one finger pans the map under it (a left drag pans Odyssey's map); taps, double taps and pinches as in the base layer.",
+      "when": {"context": ["map"]},
+      "gestures": {"drag": {"mouse_drag": "left"}}
+    },
+    {
+      "name": "ctx-artifact",
+      "$comment": "Only when a mod reports a Learn More panel (context artifact): swipe down closes it (Q), swipe up hides or shows the text over the photograph (Space), sideways swaps the transcript and the notes (F). The panel has no zoom or pan of its own.",
+      "when": {"context": ["artifact"]},
+      "gestures": {"drag": null, "swipe_down": {"key": "KEY_Q"}, "swipe_up": {"key": "KEY_SPACE"}, "swipe_left": {"key": "KEY_F"}, "swipe_right": {"key": "KEY_F"}}
+    },
+    {
+      "name": "ctx-menu",
+      "$comment": "Only when a mod reports the tour menu (context menu): sideways swipes change its tabs (Map, Tours, Characters, Timeline, Controls): swipe left = next (E), right = previous (Q).",
+      "when": {"context": ["menu"]},
+      "gestures": {"drag": null, "swipe_left": {"key": "KEY_E"}, "swipe_right": {"key": "KEY_Q"}}
+    }
+  ]
+}
