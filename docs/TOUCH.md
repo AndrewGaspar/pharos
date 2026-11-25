@@ -16,7 +16,7 @@ Quiver SDK channel is connected or in the lab.
 
 | Context | Screen | Decided by (first match wins) |
 | --- | --- | --- |
-| `confirm` | Yes/No dialogs: Travel, Apply changed settings | key-glyph composite, over a map, menu or world screen |
+| `confirm` | Yes/No dialogs: Travel, Apply changed settings | key-glyph composite, over the map or a menu |
 | `map` / `map,map_card` | the world map; `map_card` while a tour's hover card is up | map terrain or icon shader; card photo |
 | `menu` | tour menu tabs (Tours, Characters, Timeline, Controls), title, pause, options | tab bar, or the title/pause background |
 | `tour_info` | a station's Learn More panel | full-screen 1920×1080 photograph |
@@ -46,8 +46,9 @@ Formats are DXGI numbers: 77 BC3, 91 B8G8R8A8_SRGB, 98 BC7.
 - **Confirm:** the UI composite (VS `fb7fdd4f6320831f`, PS `5317c567aa422b99`) still has the last
   UI sprite's textures bound, i.e. the topmost element's. In a Yes/No dialog that is a key glyph
   (t69 4×4/91, t70 64×64/77 with 7 mips). The loading screen's Q/E hint leaves the same state.
-  So the signal counts as `confirm` only with a map, menu, photo or compass signal. Alone it
-  means `loading`.
+  So the signal counts as `confirm` only with a map, menu or photo signal. The world's key
+  prompts can leave it too, so a dialog in the world would read as `explore`; none was seen
+  there. Alone it means `loading`.
 - **3D world:** depth linearisation ran (the `LinearZ` pass). It runs on loading screens too
   (the Animus vortex).
 

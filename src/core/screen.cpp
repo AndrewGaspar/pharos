@@ -81,9 +81,10 @@ bool is(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h, DXGI_FORMAT f, UINT mips 
 }
 
 std::string decide(unsigned b) {
-  // The confirm signature is the topmost element being a key glyph; the loading screen's
-  // Q/E hint looks the same, so a dialog counts only over a screen it can appear on.
-  if ((b & kConfirm) && (b & (kMap | kTabs | kMenuBg | kPhoto | kCompass))) return "confirm";
+  // The confirm signature is the topmost element being a key glyph. The loading screen's Q/E
+  // hint and the world's key prompts look the same, so a dialog counts only over the map and
+  // menus, where Yes/No dialogs were seen.
+  if ((b & kConfirm) && (b & (kMap | kTabs | kMenuBg | kPhoto))) return "confirm";
   if (b & kMap) return b & kMapCard ? "map,map_card" : "map";
   if (b & (kTabs | kMenuBg)) return "menu";
   if (b & kPhoto) return "tour_info";
