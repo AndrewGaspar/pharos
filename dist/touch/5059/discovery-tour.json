@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 4,
+  "revision": 5,
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
   "layers": [
@@ -114,6 +114,7 @@
       "$comment": "Conversations and station narration. Tap clicks a dialogue choice (in narration a click toggles the subtitles); Skip is Space, Learn More is E.",
       "when": {"context": ["dialog"]},
       "widgets": [
+        {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "none"},
         {"id": "skip", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [64, 48], "label": {"text": "Skip", "glyph": "next"}, "binding": {"key": "KEY_SPACE"}, "avoid": "move"},
         {"id": "learn", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "info"}, "binding": {"key": "KEY_E"}, "avoid": "move"}
       ],
