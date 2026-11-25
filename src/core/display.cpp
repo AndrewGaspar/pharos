@@ -80,6 +80,7 @@ struct RealDisplay {
   ~RealDisplay() { t_real = old; }
 };
 std::atomic<int> g_fake_w{}, g_fake_h{};  // the display shown to the game; 0 = the real one
+std::atomic<int> g_show_w{}, g_show_h{};  // lab override of the shown display
 std::atomic<long> g_real_l{}, g_real_t{}, g_real_r{}, g_real_b{};
 thread_local int t_learn = 0;
 thread_local ULONG_PTR t_learn_arg = 0;  // the argument that identifies the learning call
@@ -291,6 +292,10 @@ void update_shown(bool held) {
     fh = mh;
     fw = int(std::lround(mh * 16.0 / 9.0)) & ~1;
   }
+  if (g_show_w.load() > 0) {  // lab: `display show W H`
+    fw = g_show_w.load();
+    fh = g_show_h.load();
+  }
   g_real_l = m.left;
   g_real_t = m.top;
   g_real_r = m.right;
@@ -391,6 +396,15 @@ void display_init() {
     } else if (a.size() >= 2 && a[0] == "target" && a[1] == "off") {
       g_force_w = 0;
       g_force_h = 0;
+      g_dirty = true;
+    }
+    else if (a.size() >= 3 && a[0] == "show") {
+      g_show_w = atoi(a[1].c_str());
+      g_show_h = atoi(a[2].c_str());
+      g_dirty = true;
+    } else if (a.size() >= 2 && a[0] == "show" && a[1] == "off") {
+      g_show_w = 0;
+      g_show_h = 0;
       g_dirty = true;
     }
     else if (a.size() >= 1 && a[0] == "reset") {
