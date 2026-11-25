@@ -30,6 +30,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `dialog` | tap = left click (picks a choice; in narration it hides the subtitles) | Skip (Space), Learn More (E) |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `loading` | none | none |
+| `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait |
 
 \* **Map tap.** A tap on the map only moves the pointer (`"tap": {"mouse_move": "point"}`, on
 Quiver master and installed since 2026-11-25). A left click there would set a marker on the
