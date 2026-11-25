@@ -17,6 +17,7 @@
 #include "core/config.h"
 #include "core/ctxgate.h"
 #include "core/d3d11_title.h"
+#include "core/iat.h"
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/memtool.h"
@@ -225,6 +226,8 @@ unsigned g_request_seq = 0;  // g_mu
 PickResult g_last_pick;      // g_mu
 unsigned g_last_pick_seq = 0;
 std::atomic<bool> g_cancel_request{false};
+std::atomic<bool> g_walk_at{false};  // lab: walk to g_walk_at_p (present thread takes it)
+float g_walk_at_p[3];
 
 struct Readback {
   ID3D11Texture2D* stage = nullptr;
@@ -374,6 +377,7 @@ using GetStateFn = DWORD(WINAPI*)(DWORD, PadState*);
 GetStateFn g_real_state = nullptr, g_real_state_ex = nullptr;
 std::atomic<bool> g_inject{false}, g_synthetic{false};
 std::atomic<int> g_stick{0};            // (x << 16) | (y & 0xffff)
+std::atomic<int> g_rstick{0};           // right stick, the same packing (0: the real one)
 std::atomic<WORD> g_buttons{0};         // injected buttons
 std::atomic<bool> g_user_stick{false};  // the real left stick left its dead zone
 std::atomic<unsigned> g_polls{0};
@@ -398,6 +402,11 @@ DWORD filter_state(DWORD user, PadState* s, GetStateFn real) {
     int v = g_stick.load(std::memory_order_relaxed);
     s->lx = SHORT(v >> 16);
     s->ly = SHORT(v & 0xffff);
+    const int rv = g_rstick.load(std::memory_order_relaxed);
+    if (rv && std::abs(int(s->rx)) < 8000 && std::abs(int(s->ry)) < 8000) {
+      s->rx = SHORT(rv >> 16);
+      s->ry = SHORT(rv & 0xffff);
+    }
     s->buttons |= g_buttons.load(std::memory_order_relaxed);
   }
   std::lock_guard lk(g_pad_mu);
@@ -468,10 +477,11 @@ void install_pad_hook() {
   ACO_LOG("walk: left stick %s (%d XInput entries patched)", g_pad_hooked ? "ready" : "unavailable", patched);
 }
 
-void set_stick(float x, float y) {  // -1..1, y forward
+int pack_stick(float x, float y) {  // -1..1, y up / forward
   auto q = [](float v) { return int(std::lround((v < -1 ? -1 : v > 1 ? 1 : v) * 32767.0f)); };
-  g_stick.store(int((unsigned(q(x)) << 16) | (unsigned(q(y)) & 0xffff)), std::memory_order_relaxed);
+  return int((unsigned(q(x)) << 16) | (unsigned(q(y)) & 0xffff));
 }
+void set_stick(float x, float y) { g_stick.store(pack_stick(x, y), std::memory_order_relaxed); }
 
 // Keyboard: the game takes DirectInput keyboard state, which SendInput reaches under Wine (an E
 // sent this way opened a tour guide's dialogue in the lab, run r11).
@@ -484,12 +494,150 @@ void send_key(WORD vk, bool down) {
   SendInput(1, &in, sizeof(INPUT));
 }
 
+// ---- mouse (raw input) ---------------------------------------------------------------------------
+// Odyssey reads mouse motion from WM_INPUT with GetRawInputData on its window thread (ENGINE_NOTES,
+// Threads and input; Origins). The game calls user32 through privately resolved imports, but
+// user32 calls win32u through its own import table, so that entry sees every call. Relative mouse
+// motion is summed here for the walk.
+using RawDataFn = UINT(WINAPI*)(HRAWINPUT, UINT, void*, UINT*, UINT);
+RawDataFn g_raw_data = nullptr;
+std::atomic<long> g_mouse_dx{0}, g_mouse_dy{0};
+std::atomic<unsigned> g_mouse_events{0};
+UINT WINAPI hk_raw_data(HRAWINPUT h, UINT cmd, void* data, UINT* size, UINT hdr) {
+  const UINT r = g_raw_data(h, cmd, data, size, hdr);
+  if (cmd == RID_INPUT && data && r != UINT(-1) && r >= sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE)) {
+    const auto* ri = static_cast<const RAWINPUT*>(data);
+    if (ri->header.dwType == RIM_TYPEMOUSE && !(ri->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+      g_mouse_dx.fetch_add(ri->data.mouse.lLastX, std::memory_order_relaxed);
+      g_mouse_dy.fetch_add(ri->data.mouse.lLastY, std::memory_order_relaxed);
+      g_mouse_events.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  return r;
+}
+void install_mouse_hook() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  if (!iat_hook(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserGetRawInputData",
+                reinterpret_cast<void*>(hk_raw_data), reinterpret_cast<void**>(&g_raw_data)) || !g_raw_data)
+    ACO_LOG("walk: no raw-input hook (user32 does not import win32u!NtUserGetRawInputData)");
+  else
+    ACO_LOG("walk: raw-input mouse hooked");
+}
+
 // Movement keys held by the person (the phone's move stick sends WASD).
 bool movement_keys() {
   const int keys[] = {'W', 'A', 'S', 'D', VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
   for (int k : keys)
     if (GetAsyncKeyState(k) & 0x8000) return true;
   return false;
+}
+
+// ---- cinematic bars -----------------------------------------------------------------------------
+// Odyssey letterboxes its conversations and cutscenes, and the cinematic camera stays near the
+// player, so camera_near() doesn't see them. Three rows of the finished frame (3% from the top,
+// the middle, 3% from the bottom) are read back each frame, a couple of frames late: black top
+// and bottom rows over a picture in the middle are the bars.
+struct Bars {
+  static constexpr int kRing = 3;
+  ID3D11Texture2D* stage[kRing] = {};
+  bool filled[kRing] = {};
+  UINT w = 0, h = 0;
+  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+  unsigned next = 0;
+  int streak = 0;  // consecutive readings that disagree with `on`
+  bool on = false;
+} L;
+
+// Fraction of black pixels in one row of a mapped staging texture (every 4th pixel).
+float black_fraction(const uint8_t* row, UINT w, DXGI_FORMAT f) {
+  auto half = [](uint16_t hv) {
+    const int e = (hv >> 10) & 31;
+    return e == 0 ? 0.0f : std::ldexp(float((hv & 1023) | 1024), e - 25);  // magnitude only
+  };
+  int n = 0, black = 0;
+  for (UINT x = 0; x < w; x += 4, ++n) {
+    bool b;
+    switch (f) {
+      case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+      case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+      case DXGI_FORMAT_B8G8R8X8_UNORM: {
+        const uint8_t* p = row + x * 4;
+        b = p[0] <= 4 && p[1] <= 4 && p[2] <= 4;
+        break;
+      }
+      case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: {
+        uint32_t v;
+        memcpy(&v, row + x * 4, 4);
+        b = (v & 1023) <= 16 && ((v >> 10) & 1023) <= 16 && ((v >> 20) & 1023) <= 16;
+        break;
+      }
+      case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: {
+        uint16_t v[3];
+        memcpy(v, row + x * 8, 6);
+        b = half(v[0]) < 0.002f && half(v[1]) < 0.002f && half(v[2]) < 0.002f;
+        break;
+      }
+      default:
+        return -1;
+    }
+    black += b;
+  }
+  return n ? float(black) / float(n) : -1;
+}
+
+// Called each present before anything of ours is drawn on the frame.
+void bars_update(IDXGISwapChain* sc, ID3D11Device* dev, ID3D11DeviceContext* imm) {
+  ID3D11Texture2D* bb = nullptr;
+  if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) || !bb) return;
+  D3D11_TEXTURE2D_DESC d;
+  bb->GetDesc(&d);
+  if (d.SampleDesc.Count != 1 || d.Height < 64) {
+    bb->Release();
+    return;
+  }
+  if (d.Width != L.w || d.Height != L.h || d.Format != L.fmt) {
+    for (int i = 0; i < Bars::kRing; ++i) release(L.stage[i]), L.filled[i] = false;
+    L.w = d.Width, L.h = d.Height, L.fmt = d.Format;
+    D3D11_TEXTURE2D_DESC sd{};
+    sd.Width = d.Width;
+    sd.Height = 3;
+    sd.MipLevels = sd.ArraySize = 1;
+    sd.Format = d.Format;
+    sd.SampleDesc = {1, 0};
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    for (int i = 0; i < Bars::kRing; ++i)
+      if (FAILED(dev->CreateTexture2D(&sd, nullptr, &L.stage[i]))) L.stage[i] = nullptr;
+  }
+  // Read the oldest copy (two frames back), then reuse its slot for this frame.
+  const unsigned slot = L.next % Bars::kRing;
+  if (L.stage[slot] && L.filled[slot]) {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (SUCCEEDED(imm->Map(L.stage[slot], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
+      const auto* p = static_cast<const uint8_t*>(m.pData);
+      const float top = black_fraction(p, L.w, L.fmt), mid = black_fraction(p + m.RowPitch, L.w, L.fmt),
+                  bot = black_fraction(p + 2 * m.RowPitch, L.w, L.fmt);
+      imm->Unmap(L.stage[slot], 0);
+      const bool bars = top > 0.97f && bot > 0.97f && mid >= 0 && mid < 0.5f;
+      L.streak = bars == L.on ? 0 : L.streak + 1;
+      if (L.streak >= 3) {
+        L.on = bars, L.streak = 0;
+        ACO_LOG("walk: cinematic bars %s (black rows %.2f / %.2f / %.2f)", bars ? "up" : "gone", top, mid, bot);
+      }
+    }
+  }
+  if (L.stage[slot]) {
+    const UINT ys[3] = {d.Height * 3 / 100, d.Height / 2, d.Height - 1 - d.Height * 3 / 100};
+    for (UINT i = 0; i < 3; ++i) {
+      D3D11_BOX box{0, ys[i], 0, d.Width, ys[i] + 1, 1};
+      imm->CopySubresourceRegion(L.stage[slot], 0, 0, i, 0, bb, 0, &box);
+    }
+    L.filled[slot] = true;
+  }
+  ++L.next;
+  bb->Release();
 }
 
 // ---- the walk -----------------------------------------------------------------------------------
@@ -508,6 +656,9 @@ struct Walk {
   double jump_until = 0;
   double key_down_at = 0;  // interaction key press (after arrival; a new tap drops it)
   double key_up_at = 0;    // interaction key release
+  long mouse_x = 0, mouse_y = 0;  // raw-input mouse motion taken so far (g_mouse_dx/dy)
+  bool look = false;              // steering the camera to look_yaw/pitch (after a drag)
+  float look_yaw = 0, look_pitch = 0;
 } W;
 std::atomic<bool> g_active{false};
 std::string g_status = "idle";  // g_mu
@@ -525,6 +676,7 @@ void stop(const char* why, float dist) {
   g_active.store(false);
   g_inject.store(false);
   g_buttons.store(0);
+  g_rstick.store(0);
   ACO_LOG("walk: #%u %s (%.2f m from the target after %.1f s)", W.seq, why, dist, now_s() - W.start);
   set_status(why, dist);
 }
@@ -580,6 +732,8 @@ void start(const float p[3], bool interact, float flat, float slope, const Pick&
   W.seq = req.seq;
   W.start = W.window = W.moved_at = now_s();
   W.best = W.window_best = flat;
+  W.mouse_x = g_mouse_dx.load();
+  W.mouse_y = g_mouse_dy.load();
   g_user_stick.store(false);
   g_active.store(true);
   ACO_LOG("walk: #%u to %s (%.2f, %.2f, %.2f), %.1f m away, slope %.0f%s", req.seq, what, p[0], p[1], p[2], flat,
@@ -629,6 +783,48 @@ void begin(const PickResult& r, const Pick& req) {
   start(r.p, interact, flat, r.slope, req, "the ground");
 }
 
+// The camera during a walk. While the left stick is injected, Odyssey is in gamepad mode and
+// ignores mouse look: in the lab (r43) a 280-count drag mid-walk turned the camera 0° (32° when
+// standing), and the camera swung behind the walking character instead. So the walk turns the
+// phone's drag into the right stick: each frame's mouse motion moves a look target by the game's
+// own mouse-look gain (0.115°/count yaw, 0.076°/count pitch, live r43; positive x turns right,
+// positive y looks down), and the right stick drives the camera to it, so the camera ends where
+// the same drag would put it standing still and stays there for the rest of the walk (the game's
+// swing behind the character is held off). Without a drag the right stick is left alone.
+// Right stick to turn rate (live, r43, 1 s pushes, yaw and pitch alike): nothing up to 0.3 of
+// deflection, then about 120°/s per unit above 0.315 up to 0.8 (59°/s), and 145°/s at full
+// (it accelerates). Positive x turns right, positive y looks up.
+float stick_for_rate(float rate) {  // deg/s, >= 0
+  if (rate < 0.5f) return 0;
+  if (rate <= 59.0f) return 0.315f + rate / 120.0f;
+  return std::fmin(1.0f, 0.8f + (rate - 59.0f) * (0.2f / 86.0f));
+}
+int camera_look(const View& cam) {
+  const long mx = g_mouse_dx.load(std::memory_order_relaxed), my = g_mouse_dy.load(std::memory_order_relaxed);
+  const long dx = mx - W.mouse_x, dy = my - W.mouse_y;
+  W.mouse_x = mx, W.mouse_y = my;
+  if (!cam.ok) return 0;
+  if ((dx || dy) && !W.look) {
+    W.look = true;
+    W.look_yaw = cam.yaw, W.look_pitch = cam.pitch;
+    ACO_LOG("walk: #%u camera follows the drag (right stick)", W.seq);
+  }
+  if (!W.look) return 0;
+  W.look_yaw -= 0.115f * float(dx);
+  W.look_yaw -= 360.0f * std::floor((W.look_yaw + 180.0f) / 360.0f);
+  W.look_pitch = std::fmax(-60.0f, std::fmin(60.0f, W.look_pitch - 0.076f * float(dy)));
+  float ey = W.look_yaw - cam.yaw;
+  ey -= 360.0f * std::floor((ey + 180.0f) / 360.0f);
+  const float ep = W.look_pitch - cam.pitch;
+  // Close the gap at 6 per second (the camera answers about 3 frames late), up to full rate.
+  const float sx = std::fabs(ey) < 1.0f ? 0 : stick_for_rate(std::fmin(145.0f, 6.0f * std::fabs(ey)));
+  const float sy = std::fabs(ep) < 1.5f ? 0 : stick_for_rate(std::fmin(145.0f, 6.0f * std::fabs(ep)));
+  // A target the camera can't reach (pitch at its limit) is taken back to where the camera is.
+  if (std::fabs(ep) > 20.0f) W.look_pitch = cam.pitch + (ep > 0 ? 20.0f : -20.0f);
+  if (!sx && !sy) return 0;
+  return pack_stick(ey > 0 ? -sx : sx, ep > 0 ? sy : -sy);
+}
+
 void step(const View& cam, bool world) {
   const double t = now_s();
   float pl[3];
@@ -656,6 +852,7 @@ void step(const View& cam, bool world) {
   if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
   if (movement_keys()) return stop("cancelled: keys", dist);
   if (have && cam.ok && !camera_near(cam, pl)) return stop("cancelled: camera away (map, station, cinematic)", dist);
+  if (L.on) return stop("cancelled: cinematic (a conversation or cutscene)", dist);
   if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
   if (dist < (W.interact && !W.icon ? kArriveInteract : kArrive)) {
@@ -691,6 +888,7 @@ void step(const View& cam, bool world) {
   float forward = dx * fx + dy * fy, right = dx * fy - dy * fx;
   float mag = dist > kSlowDown ? 1.0f : 0.45f + 0.55f * (dist - kArrive) / (kSlowDown - kArrive);
   set_stick(right * mag, forward * mag);
+  g_rstick.store(camera_look(cam));
   g_buttons.store(t < W.jump_until ? 0x1000 : 0);  // A: jump / climb
   g_inject.store(true);
   set_status(W.interact ? "walking (interact)" : "walking", dist);
@@ -994,6 +1192,19 @@ void walk_init() {
     });
   }
   lab_verb("walk", [](const std::vector<std::string>&, bool&) { return status_json(); });
+  // walk_at <x> <y> <z>: walk to a world point (no pick), as a tap on the ground there.
+  lab_verb("walk_at", [](const std::vector<std::string>& a, bool& ok) -> std::string {
+    if (a.size() < 3) return lab_error(ok, "walk_at <x> <y> <z>");
+    for (int i = 0; i < 3; ++i) g_walk_at_p[i] = float(atof(a[i].c_str()));
+    g_walk_at.store(true);
+    wait_presents(2, 2000);
+    return status_json();
+  });
+  // mouse: raw-input mouse motion seen so far (events, summed x and y).
+  lab_verb("mouse", [](const std::vector<std::string>&, bool&) -> std::string {
+    return "{\"events\":" + std::to_string(g_mouse_events.load()) + ",\"dx\":" + std::to_string(g_mouse_dx.load()) +
+           ",\"dy\":" + std::to_string(g_mouse_dy.load()) + "}";
+  });
   // icons: tracked icon positions and where they are on screen (fractions of the frame).
   lab_verb("icons", [](const std::vector<std::string>&, bool& ok) -> std::string {
     ID3D11Texture2D* depth = nullptr;
@@ -1022,18 +1233,21 @@ void walk_init() {
     wait_presents(2, 2000);
     return status_json();
   });
-  // stick <x> <y> <ms> [buttons hex]: injects the left stick (and pad buttons) for a while.
+  // stick <x> <y> <ms> [buttons hex] [rx ry]: injects the left stick (and pad buttons, and the
+  // right stick) for a while.
   lab_verb("stick", [](const std::vector<std::string>& a, bool& ok) -> std::string {
-    if (a.size() < 3) return lab_error(ok, "stick <x> <y> <ms> [buttons]");
+    if (a.size() < 3) return lab_error(ok, "stick <x> <y> <ms> [buttons] [rx ry]");
     if (!g_pad_hooked) return lab_error(ok, "stick not hooked");
     if (g_active.load()) return lab_error(ok, "walking");
     unsigned before = g_polls.load();
     set_stick(float(atof(a[0].c_str())), float(atof(a[1].c_str())));
     g_buttons.store(a.size() > 3 ? WORD(strtoul(a[3].c_str(), nullptr, 16)) : 0);
+    if (a.size() > 5) g_rstick.store(pack_stick(float(atof(a[4].c_str())), float(atof(a[5].c_str()))));
     g_inject.store(true);
     Sleep(DWORD(atoi(a[2].c_str())));
     g_inject.store(false);
     g_buttons.store(0);
+    g_rstick.store(0);
     return "{\"polls\":" + std::to_string(g_polls.load() - before) + "}";
   });
   // mem <memtool command>: core/memtool.h, answered with the log lines it wrote.
@@ -1070,6 +1284,7 @@ void walk_on_present(IDXGISwapChain* sc) {
     return;
   }
   install_pad_hook();
+  install_mouse_hook();
   ID3D11Device* dev = nullptr;
   if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) return;
   ID3D11DeviceContext* imm = nullptr;
@@ -1093,11 +1308,16 @@ void walk_on_present(IDXGISwapChain* sc) {
     lab_state(reported ? "in-world" : "menu");
   }
 
+  bars_update(sc, dev, imm);
+
   PickResult res;
   if (read_pick(imm, &res)) {
     ACO_LOG("walk: pick #%u at (%d,%d) of %ux%u: %s", R.req.seq, R.cx, R.cy, R.rw, R.rh, pick_json(res).c_str());
     if (R.req.walk) {
-      if (!world) {
+      if (L.on) {
+        ACO_LOG("walk: tap #%u ignored: a conversation or cutscene (cinematic bars)", R.req.seq);
+        set_status("refused: cinematic");
+      } else if (!world) {
         ACO_LOG("walk: tap #%u ignored: not exploring the world", R.req.seq);
         set_status("refused: not in the world");
       } else if (!g_pad_hooked) {
@@ -1117,8 +1337,23 @@ void walk_on_present(IDXGISwapChain* sc) {
   }
   if (req.seq != g_done_seq && !R.pending && issue_pick(dev, imm, req)) g_done_seq = req.seq;
 
+  if (g_walk_at.exchange(false)) {
+    float pl[3];
+    if (world && player_pos(pl)) {
+      Pick req;
+      {
+        std::lock_guard lk(g_mu);
+        req.seq = ++g_request_seq;
+        g_request = req;  // taken: no pick for it
+      }
+      g_done_seq = req.seq;
+      start(g_walk_at_p, false, std::hypot(g_walk_at_p[0] - pl[0], g_walk_at_p[1] - pl[1]), 0, req, "a lab point");
+    } else {
+      set_status("refused: not in the world");
+    }
+  }
   step(view, world);
-  if (W.active && cam.valid && !stereo_active()) draw_marker(sc, dev, imm, cam);
+  if (W.active && cam.valid && !stereo_active() && !L.on) draw_marker(sc, dev, imm, cam);
   imm->Release();
   dev->Release();
 }
