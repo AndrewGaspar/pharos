@@ -535,13 +535,19 @@ bool movement_keys() {
 }
 
 // ---- cinematic bars -----------------------------------------------------------------------------
-// Odyssey letterboxes its conversations and cutscenes, and the cinematic camera stays near the
-// player, so camera_near() doesn't see them. Three rows of the finished frame (3% from the top,
-// the middle, 3% from the bottom) are read back each frame, a couple of frames late: black top
-// and bottom rows over a picture in the middle are the bars.
+// Conversations and station narration are framed 16:9: in a window narrower than 16:9 (portrait)
+// the game draws its cinematic band across the middle with black above and below (the person's
+// phone, 2026-11-25; docs/PORTS.md, Dialogue in portrait), and in a wider one (a phone in
+// landscape) it pillarboxes them (PORTS.md, the UI at 19.5:9). The world itself fills the frame at
+// any shape. The cinematic camera stays near the player, so camera_near() doesn't see these
+// scenes, and a context misread as `explore` lets a tap through; so two rows (3% from the top and
+// the bottom), two columns (3% from the sides) and the middle row of the finished frame are read
+// back each frame, a few frames late: black on two opposite sides over a picture is a cinematic.
+// A 16:9 window has no bars, so this guard sees nothing there.
 struct Bars {
   static constexpr int kRing = 3;
-  ID3D11Texture2D* stage[kRing] = {};
+  ID3D11Texture2D* rows[kRing] = {};  // W x 3: top, middle, bottom
+  ID3D11Texture2D* cols[kRing] = {};  // 2 x H: left, right
   bool filled[kRing] = {};
   UINT w = 0, h = 0;
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
@@ -550,41 +556,45 @@ struct Bars {
   bool on = false;
 } L;
 
-// Fraction of black pixels in one row of a mapped staging texture (every 4th pixel).
-float black_fraction(const uint8_t* row, UINT w, DXGI_FORMAT f) {
-  auto half = [](uint16_t hv) {
-    const int e = (hv >> 10) & 31;
-    return e == 0 ? 0.0f : std::ldexp(float((hv & 1023) | 1024), e - 25);  // magnitude only
-  };
-  int n = 0, black = 0;
-  for (UINT x = 0; x < w; x += 4, ++n) {
-    bool b;
-    switch (f) {
-      case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-      case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-      case DXGI_FORMAT_B8G8R8X8_UNORM: {
-        const uint8_t* p = row + x * 4;
-        b = p[0] <= 4 && p[1] <= 4 && p[2] <= 4;
-        break;
-      }
-      case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: {
-        uint32_t v;
-        memcpy(&v, row + x * 4, 4);
-        b = (v & 1023) <= 16 && ((v >> 10) & 1023) <= 16 && ((v >> 20) & 1023) <= 16;
-        break;
-      }
-      case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: {
-        uint16_t v[3];
-        memcpy(v, row + x * 8, 6);
-        b = half(v[0]) < 0.002f && half(v[1]) < 0.002f && half(v[2]) < 0.002f;
-        break;
-      }
-      default:
-        return -1;
-    }
-    black += b;
+UINT pixel_bytes(DXGI_FORMAT f) {
+  switch (f) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_UNORM: case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM:
+      return 4;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT:
+      return 8;
+    default:
+      return 0;
   }
-  return n ? float(black) / float(n) : -1;
+}
+
+bool black_pixel(const uint8_t* p, DXGI_FORMAT f) {
+  auto half = [](uint16_t hv) {  // magnitude only
+    const int e = (hv >> 10) & 31;
+    return e == 0 ? 0.0f : std::ldexp(float((hv & 1023) | 1024), e - 25);
+  };
+  switch (f) {
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: {
+      uint32_t v;
+      memcpy(&v, p, 4);
+      return (v & 1023) <= 16 && ((v >> 10) & 1023) <= 16 && ((v >> 20) & 1023) <= 16;
+    }
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: {
+      uint16_t v[3];
+      memcpy(v, p, 6);
+      return half(v[0]) < 0.002f && half(v[1]) < 0.002f && half(v[2]) < 0.002f;
+    }
+    default:
+      return p[0] <= 4 && p[1] <= 4 && p[2] <= 4;
+  }
+}
+
+// Fraction of black pixels among n, `stride` bytes apart.
+float black_fraction(const uint8_t* p, UINT n, size_t stride, DXGI_FORMAT f) {
+  UINT black = 0;
+  for (UINT i = 0; i < n; ++i) black += black_pixel(p + i * stride, f);
+  return n ? float(black) / float(n) : 0;
 }
 
 // Called each present before anything of ours is drawn on the frame.
@@ -593,50 +603,70 @@ void bars_update(IDXGISwapChain* sc, ID3D11Device* dev, ID3D11DeviceContext* imm
   if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) || !bb) return;
   D3D11_TEXTURE2D_DESC d;
   bb->GetDesc(&d);
-  if (d.SampleDesc.Count != 1 || d.Height < 64) {
+  const UINT bpp = pixel_bytes(d.Format);
+  if (d.SampleDesc.Count != 1 || d.Width < 64 || d.Height < 64 || !bpp) {
     bb->Release();
     return;
   }
   if (d.Width != L.w || d.Height != L.h || d.Format != L.fmt) {
-    for (int i = 0; i < Bars::kRing; ++i) release(L.stage[i]), L.filled[i] = false;
+    for (int i = 0; i < Bars::kRing; ++i) release(L.rows[i]), release(L.cols[i]), L.filled[i] = false;
     L.w = d.Width, L.h = d.Height, L.fmt = d.Format;
+    L.on = false, L.streak = 0;
     D3D11_TEXTURE2D_DESC sd{};
-    sd.Width = d.Width;
-    sd.Height = 3;
     sd.MipLevels = sd.ArraySize = 1;
     sd.Format = d.Format;
     sd.SampleDesc = {1, 0};
     sd.Usage = D3D11_USAGE_STAGING;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    for (int i = 0; i < Bars::kRing; ++i)
-      if (FAILED(dev->CreateTexture2D(&sd, nullptr, &L.stage[i]))) L.stage[i] = nullptr;
+    for (int i = 0; i < Bars::kRing; ++i) {
+      sd.Width = d.Width, sd.Height = 3;
+      if (FAILED(dev->CreateTexture2D(&sd, nullptr, &L.rows[i]))) L.rows[i] = nullptr;
+      sd.Width = 2, sd.Height = d.Height;
+      if (FAILED(dev->CreateTexture2D(&sd, nullptr, &L.cols[i]))) L.cols[i] = nullptr;
+    }
   }
-  // Read the oldest copy (two frames back), then reuse its slot for this frame.
-  const unsigned slot = L.next % Bars::kRing;
-  if (L.stage[slot] && L.filled[slot]) {
-    D3D11_MAPPED_SUBRESOURCE m{};
-    if (SUCCEEDED(imm->Map(L.stage[slot], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) {
-      const auto* p = static_cast<const uint8_t*>(m.pData);
-      const float top = black_fraction(p, L.w, L.fmt), mid = black_fraction(p + m.RowPitch, L.w, L.fmt),
-                  bot = black_fraction(p + 2 * m.RowPitch, L.w, L.fmt);
-      imm->Unmap(L.stage[slot], 0);
-      const bool bars = top > 0.97f && bot > 0.97f && mid >= 0 && mid < 0.5f;
-      L.streak = bars == L.on ? 0 : L.streak + 1;
-      if (L.streak >= 3) {
-        L.on = bars, L.streak = 0;
-        ACO_LOG("walk: cinematic bars %s (black rows %.2f / %.2f / %.2f)", bars ? "up" : "gone", top, mid, bot);
+  // Read the oldest copy (three frames back), then reuse its slot for this frame.
+  const unsigned slot = L.next++ % Bars::kRing;
+  ID3D11Texture2D *rows = L.rows[slot], *cols = L.cols[slot];
+  if (!rows || !cols) {
+    bb->Release();
+    return;
+  }
+  if (L.filled[slot]) {
+    D3D11_MAPPED_SUBRESOURCE r{}, c{};
+    if (SUCCEEDED(imm->Map(rows, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &r))) {
+      if (SUCCEEDED(imm->Map(cols, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &c))) {
+        const auto* rp = static_cast<const uint8_t*>(r.pData);
+        const auto* cp = static_cast<const uint8_t*>(c.pData);
+        const UINT nw = L.w / 4, nh = L.h / 4;  // every 4th pixel
+        const float top = black_fraction(rp, nw, 4 * bpp, L.fmt);
+        const float mid = black_fraction(rp + r.RowPitch, nw, 4 * bpp, L.fmt);
+        const float bot = black_fraction(rp + 2 * r.RowPitch, nw, 4 * bpp, L.fmt);
+        const float left = black_fraction(cp, nh, 4 * size_t(c.RowPitch), L.fmt);
+        const float right = black_fraction(cp + bpp, nh, 4 * size_t(c.RowPitch), L.fmt);
+        imm->Unmap(cols, 0);
+        const bool bars = mid < 0.5f && ((top > 0.97f && bot > 0.97f) || (left > 0.97f && right > 0.97f));
+        L.streak = bars == L.on ? 0 : L.streak + 1;
+        if (L.streak >= 3) {
+          L.on = bars, L.streak = 0;
+          ACO_LOG("walk: cinematic bars %s (black: top %.2f bottom %.2f left %.2f right %.2f middle %.2f)",
+                  bars ? "up" : "gone", top, bot, left, right, mid);
+        }
       }
+      imm->Unmap(rows, 0);
     }
   }
-  if (L.stage[slot]) {
-    const UINT ys[3] = {d.Height * 3 / 100, d.Height / 2, d.Height - 1 - d.Height * 3 / 100};
-    for (UINT i = 0; i < 3; ++i) {
-      D3D11_BOX box{0, ys[i], 0, d.Width, ys[i] + 1, 1};
-      imm->CopySubresourceRegion(L.stage[slot], 0, 0, i, 0, bb, 0, &box);
-    }
-    L.filled[slot] = true;
+  const UINT ys[3] = {d.Height * 3 / 100, d.Height / 2, d.Height - 1 - d.Height * 3 / 100};
+  for (UINT i = 0; i < 3; ++i) {
+    D3D11_BOX box{0, ys[i], 0, d.Width, ys[i] + 1, 1};
+    imm->CopySubresourceRegion(rows, 0, 0, i, 0, bb, 0, &box);
   }
-  ++L.next;
+  const UINT xs[2] = {d.Width * 3 / 100, d.Width - 1 - d.Width * 3 / 100};
+  for (UINT i = 0; i < 2; ++i) {
+    D3D11_BOX box{xs[i], 0, 0, xs[i] + 1, d.Height, 1};
+    imm->CopySubresourceRegion(cols, 0, i, 0, 0, bb, 0, &box);
+  }
+  L.filled[slot] = true;
   bb->Release();
 }
 
