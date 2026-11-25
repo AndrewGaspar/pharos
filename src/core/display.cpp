@@ -1,6 +1,7 @@
 #include "core/display.h"
 
 #include <windows.h>
+#include <shlobj.h>
 
 #include <atomic>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <string>
 
 #include "core/config.h"
+#include "core/d3d11_title.h"
 #include "core/iat.h"
 #include "core/lab.h"
 #include "core/log.h"
@@ -24,9 +26,9 @@
 // does (a host without live resize, or a phone whose shape differs from the display), Aegis gives
 // the window the viewport's shape, as large as the monitor allows, and holds it there: the window's
 // WM_WINDOWPOSCHANGING is rewritten to that size whoever moves it (the game's own snap back, Wine
-// syncing the X window), and the game's display mode switches are refused meanwhile. The rest
-// (render resolution, UI, DLSS, FG, stereo) follows the swapchain's ResizeBuffers, as for a window
-// resized by hand (live r15).
+// syncing the X window), and the game's display mode switches are answered without changing the
+// mode. The rest (render resolution, UI, DLSS, FG, stereo) follows the swapchain's ResizeBuffers,
+// as for a window resized by hand (live r15).
 
 namespace aco {
 namespace {
@@ -43,23 +45,197 @@ std::atomic<int> g_rewrites{};
 std::atomic<bool> g_dirty{true};
 
 // While the window is held, the game answers a window smaller than the monitor by switching the
-// display to the mode nearest the window (332x720 -> 320x240, live r14). Refuse those switches.
+// display to the mode nearest the window (332x720 -> 320x240, live r14). Those switches must not
+// happen. Refusing them (DISP_CHANGE_BADMODE) was dev.8's answer; with a refusal, every change from
+// one held size to another (portrait <-> landscape, release, even 590 -> 591) flipped Odyssey to
+// windowed mode: it rewrote ACOdyssey.ini WindowMode=3 -> 2 and rendered at 2/3 of the ini's
+// resolution from then on (live, rayblaster aegis-markers r23, r30-r33). `g_cds` picks the answer:
+// 0 refuse, 1 report success without changing the mode, 2 let it through (lab: `display cds ...`).
 using ChangeDisplayFn = LONG(WINAPI*)(void*, DEVMODEW*, HWND, DWORD, void*);
 ChangeDisplayFn o_change_display = nullptr;
 std::atomic<int> g_refused{};
+std::atomic<int> g_cds{1};
+std::atomic<int> g_cds_startup{1};  // the same, before the window exists while a touch viewport is up
 std::atomic<ULONGLONG> g_settle_until{};  // and for a moment after the window is let go (stale WM_SIZEs)
 
+// The game's frames on the stack (RVAs in the exe), for the log.
+std::string game_callers() {
+  void* frames[24];
+  USHORT n = RtlCaptureStackBackTrace(1, 24, frames, nullptr);
+  auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
+  std::string s;
+  for (USHORT i = 0; i < n && s.size() < 80; ++i) {
+    auto a = reinterpret_cast<uintptr_t>(frames[i]);
+    if (a < base || a >= end) continue;
+    char b[24];
+    snprintf(b, sizeof(b), "%s0x%llx", s.empty() ? "" : ",", static_cast<unsigned long long>(a - base));
+    s += b;
+  }
+  return s;
+}
+
 LONG WINAPI hk_change_display(void* dev, DEVMODEW* mode, HWND hwnd, DWORD flags, void* lp) {
-  if ((g_tw.load() > 0 || GetTickCount64() < g_settle_until.load()) && !(flags & CDS_TEST) && mode) {
-    if (g_refused.fetch_add(1) < 16)
-      ACO_LOG("display: refused a display mode change to %lux%lu while the window is held", mode->dmPelsWidth,
-              mode->dmPelsHeight);
-    return DISP_CHANGE_BADMODE;
+  bool held = g_tw.load() > 0 || GetTickCount64() < g_settle_until.load();
+  bool early = !held && !g_hwnd.load() && g_view_aspect.load() > 0 && config().display_follow;
+  int answer = held ? g_cds.load() : early ? g_cds_startup.load() : 2;
+  if (answer != 2 && !(flags & CDS_TEST) && mode) {
+    if (g_refused.fetch_add(1) < 24)
+      ACO_LOG("display: %s a display mode change to %lux%lu (fields 0x%lx, flags 0x%lx, %s; game %s)",
+              answer == 1 ? "answered success without" : "refused", mode->dmPelsWidth, mode->dmPelsHeight,
+              mode->dmFields, flags, held ? "window held" : "before the window, touch viewport up",
+              game_callers().c_str());
+    return answer == 1 ? DISP_CHANGE_SUCCESSFUL : DISP_CHANGE_BADMODE;
   }
   LONG r = o_change_display(dev, mode, hwnd, flags, lp);
-  ACO_LOG("display: mode change to %lux%lu flags=0x%lx -> %ld (thread %lu)", mode ? mode->dmPelsWidth : 0,
-          mode ? mode->dmPelsHeight : 0, flags, r, GetCurrentThreadId());
+  ACO_LOG("display: mode change to %lux%lu flags=0x%lx -> %ld (thread %lu; game %s)", mode ? mode->dmPelsWidth : 0,
+          mode ? mode->dmPelsHeight : 0, flags, r, GetCurrentThreadId(), game_callers().c_str());
   return r;
+}
+
+// The game's own ini (Documents\Assassin's Creed Odyssey\ACOdyssey.ini). If the game switches
+// itself to windowed while Aegis holds its window (above), the switch is written there and would
+// stay for the next launch. The window mode keys are read before the first hold; a change to them
+// seen during a hold (or just after a release) is undone in the file, again whenever the game
+// writes it later in the session, and at exit. A change made while nothing is held is the
+// person's own and is kept.
+struct IniMode {
+  int window_mode = -1, last_fullscreen = -1;
+  bool operator==(const IniMode& o) const { return window_mode == o.window_mode && last_fullscreen == o.last_fullscreen; }
+};
+std::mutex g_ini_mu;
+std::wstring g_ini_path;
+bool g_ini_have = false;   // g_ini_saved holds the values from before the first hold
+bool g_ini_guard = false;  // a hold changed them: keep the file at g_ini_saved
+IniMode g_ini_saved;
+FILETIME g_ini_time{};
+std::atomic<ULONGLONG> g_ini_window_until{};  // a change seen until then counts as the hold's
+
+bool read_file(const std::wstring& p, std::string& out) {
+  FILE* f = _wfopen(p.c_str(), L"rb");
+  if (!f) return false;
+  char b[4096];
+  size_t n;
+  out.clear();
+  while ((n = fread(b, 1, sizeof(b), f)) > 0) out.append(b, n);
+  fclose(f);
+  return true;
+}
+
+// Visits each `key=value` line of [Graphics]: fn(key, value start, value end) on the text.
+template <class Fn>
+void each_graphics_key(const std::string& t, Fn fn) {
+  bool in = false;
+  size_t i = 0;
+  while (i < t.size()) {
+    size_t e = t.find('\n', i);
+    if (e == std::string::npos) e = t.size();
+    size_t le = e;
+    if (le > i && t[le - 1] == '\r') --le;
+    std::string line = t.substr(i, le - i);
+    if (!line.empty() && line[0] == '[') {
+      in = line.rfind("[Graphics]", 0) == 0;
+    } else if (in) {
+      size_t eq = line.find('=');
+      if (eq != std::string::npos) fn(line.substr(0, eq), i + eq + 1, le);
+    }
+    i = e + 1;
+  }
+}
+
+bool parse_ini_mode(const std::string& t, IniMode& m) {
+  m = {};
+  each_graphics_key(t, [&](const std::string& k, size_t a, size_t b) {
+    if (k == "WindowMode") m.window_mode = atoi(t.substr(a, b - a).c_str());
+    if (k == "LastUsedFullscreenMode") m.last_fullscreen = atoi(t.substr(a, b - a).c_str());
+  });
+  return m.window_mode >= 0;
+}
+
+bool ini_time(FILETIME& t) {
+  WIN32_FILE_ATTRIBUTE_DATA d{};
+  if (!GetFileAttributesExW(g_ini_path.c_str(), GetFileExInfoStandard, &d)) return false;
+  t = d.ftLastWriteTime;
+  return true;
+}
+
+// Puts g_ini_saved's values back into the file, leaving every other byte as the game wrote it.
+bool restore_ini(const std::string& t) {
+  std::string out;
+  size_t at = 0;
+  each_graphics_key(t, [&](const std::string& k, size_t a, size_t b) {
+    int v = k == "WindowMode" ? g_ini_saved.window_mode : k == "LastUsedFullscreenMode" ? g_ini_saved.last_fullscreen : -1;
+    if (v < 0) return;
+    out += t.substr(at, a - at);
+    out += std::to_string(v);
+    at = b;
+  });
+  out += t.substr(at);
+  std::wstring tmp = g_ini_path + L".aegis-tmp";
+  FILE* f = _wfopen(tmp.c_str(), L"wb");
+  if (!f) return false;
+  bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+  ok = fclose(f) == 0 && ok;
+  if (!ok || !MoveFileExW(tmp.c_str(), g_ini_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileW(tmp.c_str());
+    return false;
+  }
+  ini_time(g_ini_time);
+  return true;
+}
+
+void ini_snapshot() {
+  std::lock_guard lock(g_ini_mu);
+  if (g_ini_have) return;
+  if (g_ini_path.empty()) {
+    wchar_t* docs = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs))) {
+      g_ini_path = std::wstring(docs) + title::game_ini;
+      CoTaskMemFree(docs);
+    }
+  }
+  std::string t;
+  if (g_ini_path.empty() || !read_file(g_ini_path, t) || !parse_ini_mode(t, g_ini_saved)) {
+    ACO_LOG("display: no window mode in the game's ini (%ls); not guarding it", g_ini_path.c_str());
+    g_ini_path.clear();
+    g_ini_have = true;
+    return;
+  }
+  ini_time(g_ini_time);
+  g_ini_have = true;
+  ACO_LOG("display: the game's ini before the hold: WindowMode=%d LastUsedFullscreenMode=%d", g_ini_saved.window_mode,
+          g_ini_saved.last_fullscreen);
+}
+
+// Called every few presents and at exit (force: read even if the time is unchanged).
+void ini_check(bool force, bool exiting = false) {
+  // At exit, a thread killed while holding the lock must not hang the game's exit.
+  std::unique_lock lock(g_ini_mu, std::defer_lock);
+  if (exiting ? !lock.try_lock() : (lock.lock(), false)) return;
+  if (!g_ini_have || g_ini_path.empty()) return;
+  FILETIME t{};
+  if (!ini_time(t)) return;
+  if (!force && CompareFileTime(&t, &g_ini_time) == 0) return;
+  g_ini_time = t;
+  std::string text;
+  IniMode now;
+  if (!read_file(g_ini_path, text) || !parse_ini_mode(text, now) || now == g_ini_saved) return;
+  bool ours = g_tw.load() > 0 || GetTickCount64() < g_ini_window_until.load();
+  if (!ours && !g_ini_guard) {
+    ACO_LOG("display: the game's ini now has WindowMode=%d LastUsedFullscreenMode=%d with nothing held: kept",
+            now.window_mode, now.last_fullscreen);
+    g_ini_saved = now;
+    return;
+  }
+  if (!g_ini_guard)
+    ACO_LOG("display: the game switched its window mode during the hold (ini WindowMode=%d -> %d, "
+            "LastUsedFullscreenMode=%d -> %d); the ini keeps the values from before", g_ini_saved.window_mode,
+            now.window_mode, g_ini_saved.last_fullscreen, now.last_fullscreen);
+  g_ini_guard = true;
+  bool ok = restore_ini(text);
+  ACO_LOG("display: restored the game's ini WindowMode=%d LastUsedFullscreenMode=%d: %s", g_ini_saved.window_mode,
+          g_ini_saved.last_fullscreen, ok ? "ok" : "FAILED");
 }
 
 // Odyssey boxes its whole frame to 16:9 on a display narrower than 16:9 (a 590x1280 display:
@@ -205,6 +381,7 @@ LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         RECT m = monitor_rect(hwnd);
         if (m.left != g_real_l.load() || m.top != g_real_t.load() || m.right != g_real_r.load() ||
             m.bottom != g_real_b.load()) {
+          g_ini_window_until = GetTickCount64() + 10000;
           RECT t = target_rect(hwnd);
           ACO_LOG("display: the display is now %ldx%ld", m.right - m.left, m.bottom - m.top);
           g_tx = t.left;
@@ -233,6 +410,13 @@ LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     }
+    case WM_STYLECHANGED:
+      if (wp == WPARAM(GWL_STYLE)) {
+        auto* st = reinterpret_cast<STYLESTRUCT*>(lp);
+        ACO_LOG("display: window style 0x%lx -> 0x%lx%s", st->styleOld, st->styleNew,
+                g_tw.load() > 0 ? " (held)" : "");
+      }
+      break;
     case WM_DISPLAYCHANGE:
       ACO_LOG("display: WM_DISPLAYCHANGE %ux%u", unsigned(LOWORD(lp)), unsigned(HIWORD(lp)));
       g_dirty = true;
@@ -267,8 +451,8 @@ RECT target_rect(HWND w) {
     h2 = mh;
     w2 = int(std::lround(mh * a));
   }
-  w2 &= ~1;
-  h2 &= ~1;
+  // No rounding to even: a 1179-wide phone held at 1178 showed a dark column; odd widths render
+  // and upscale (591 and 601 wide, live r33).
   if (std::abs(w2 - mw) <= 2 && std::abs(h2 - mh) <= 2) return {m.left, m.top, m.right, m.bottom};
   return {m.left, m.top, m.left + w2, m.top + h2};
 }
@@ -312,7 +496,10 @@ void apply() {
   if (!w) return;
   RECT t = target_rect(w);
   int tw = t.right - t.left, th = t.bottom - t.top;
-  int old_w = g_tw.exchange(tw);
+  int old_w = g_tw.load(), old_h = g_th.load();
+  if (tw != old_w || th != old_h) g_ini_window_until = GetTickCount64() + 10000;
+  if (tw > 0 && old_w == 0) ini_snapshot();
+  g_tw = tw;
   g_tx = t.left;
   g_ty = t.top;
   g_th = th;
@@ -372,9 +559,9 @@ std::string info() {
   char buf[768];
   snprintf(buf, sizeof(buf),
            "{\"window\":[%ld,%ld,%ld,%ld],\"client\":[%ld,%ld],\"monitor\":[%ld,%ld,%ld,%ld],\"buffer\":[%u,%u],"
-           "\"held\":[%d,%d],\"shown\":[%d,%d],\"viewport_aspect\":%.4f,\"rewrites\":%d,\"screen\":[%d,%d],\"monitors\":[%s]}",
+           "\"held\":[%d,%d],\"cds\":%d,\"shown\":[%d,%d],\"viewport_aspect\":%.4f,\"rewrites\":%d,\"screen\":[%d,%d],\"monitors\":[%s]}",
            wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top, cr.right, cr.bottom, m.left, m.top,
-           m.right - m.left, m.bottom - m.top, g_bw.load(), g_bh.load(), g_tw.load(), g_th.load(), g_fake_w.load(), g_fake_h.load(),
+           m.right - m.left, m.bottom - m.top, g_bw.load(), g_bh.load(), g_tw.load(), g_th.load(), g_cds.load(), g_fake_w.load(), g_fake_h.load(),
            g_view_aspect.load(), g_rewrites.load(), GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
            mons.c_str());
   return buf;
@@ -407,6 +594,19 @@ void display_init() {
       g_show_h = 0;
       g_dirty = true;
     }
+    else if (a.size() >= 2 && (a[0] == "cds" || a[0] == "startup")) {
+      int v = a[1] == "refuse" ? 0 : a[1] == "ok" ? 1 : a[1] == "pass" ? 2 : -1;
+      if (v < 0) return lab_error(ok, "cds|startup refuse|ok|pass");
+      (a[0] == "cds" ? g_cds : g_cds_startup) = v;
+      return info();
+    } else if (a.size() >= 1 && a[0] == "ini") {
+      ini_check(true);
+      std::lock_guard lock(g_ini_mu);
+      char b[160];
+      snprintf(b, sizeof(b), "{\"have\":%d,\"guard\":%d,\"WindowMode\":%d,\"LastUsedFullscreenMode\":%d}", g_ini_have,
+               g_ini_guard, g_ini_saved.window_mode, g_ini_saved.last_fullscreen);
+      return b;
+    }
     else if (a.size() >= 1 && a[0] == "reset") {
       // Back to the registry's mode (the game may have switched the display while testing).
       LONG r = ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
@@ -433,6 +633,10 @@ void display_on_present(IDXGISwapChain* sc) {
   }
   // A display resize from the host shows up as a new monitor size and a WM_SIZE.
   static int n = 0;
-  if (g_dirty.exchange(false) || ++n % 10 == 0) apply();
+  ++n;
+  if (g_dirty.exchange(false) || n % 10 == 0) apply();
+  if (n % 15 == 0) ini_check(false);
 }
+
+void display_shutdown() { ini_check(true, true); }
 }  // namespace aco

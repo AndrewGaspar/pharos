@@ -420,6 +420,14 @@ void d3d11_swapchain_created(IDXGISwapChain* sc) { install_swapchain(sc); }
 extern "C" {
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_DETACH) {
+#ifdef AEGIS_ODYSSEY
+    if (port::active()) display_shutdown();
+#else
+    display_shutdown();
+#endif
+    return TRUE;
+  }
   if (reason == DLL_PROCESS_ATTACH) {
     DisableThreadLibraryCalls(inst);
 #ifdef AEGIS_ODYSSEY
