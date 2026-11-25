@@ -34,7 +34,8 @@ constexpr float kDeg = 57.29578f;
 // Tuning (metres, seconds, degrees).
 constexpr float kMaxPick = 150.0f;      // farther taps are refused (the pick is too coarse)
 constexpr float kMaxSlope = 45.0f;      // steeper ground under the tap: not walkable
-constexpr float kInteractReach = 30.0f; // a steep hit (NPC, wall, object) this close: walk and interact
+constexpr float kInteractReach = 12.0f; // a steep hit (NPC, wall, object) this close: walk and interact
+constexpr float kWall = 70.0f;          // farther, steeper than this is refused (a wall); less is walked (stairs)
 constexpr float kArrive = 1.0f;         // arrival radius on the ground plane
 constexpr float kArriveInteract = 1.6f; // for an interaction (the target is a body or a wall)
 constexpr float kSlowDown = 4.0f;       // walk instead of jog inside this distance
@@ -501,6 +502,9 @@ struct Walk {
   double start = 0, window = 0;
   float window_best = 0, best = 0;
   int stuck = 0;
+  float last_pos[3] = {};
+  int frozen = 0;  // frames with a bit-identical player position
+  double moved_at = 0;
   double jump_until = 0;
   double key_down_at = 0;  // interaction key press (after arrival; a new tap drops it)
   double key_up_at = 0;    // interaction key release
@@ -574,7 +578,7 @@ void start(const float p[3], bool interact, float flat, float slope, const Pick&
   memcpy(W.target, p, sizeof(W.target));
   W.interact = interact;
   W.seq = req.seq;
-  W.start = W.window = now_s();
+  W.start = W.window = W.moved_at = now_s();
   W.best = W.window_best = flat;
   g_user_stick.store(false);
   g_active.store(true);
@@ -614,7 +618,8 @@ void begin(const PickResult& r, const Pick& req) {
     // A steep surface: a person, an object, a wall. Close enough, walk up and interact. (An
     // unknown slope, at a depth edge, is walked to without interacting.)
     else if (flat < kInteractReach) interact = true;
-    else refuse = "steep";
+    // Farther, the 2-4 pixel cross is coarse: stairs measured 48° at 29 m (lab r19).
+    else if (r.slope > kWall) refuse = "steep";
   }
   if (refuse) {
     ACO_LOG("walk: tap #%u refused: %s (%.1f m, slope %.0f)", req.seq, refuse, r.dist, r.slope);
@@ -660,6 +665,15 @@ void step(const View& cam, bool world) {
   // Progress: a window without kStuckProgress of it is stuck. First jump (a low wall, a step),
   // then give up.
   if (dist < W.best) W.best = dist;
+  // A position that doesn't change at all for 10 frames under a pushed stick is a paused game
+  // (a menu over the world, which the stick and A would navigate): stop before pressing anything.
+  if (!memcmp(pl, W.last_pos, sizeof(pl))) {
+    if (++W.frozen >= 10 && t - W.moved_at > 0.5) return stop("cancelled: the game is paused", dist);
+  } else {
+    W.frozen = 0;
+    W.moved_at = t;
+    memcpy(W.last_pos, pl, sizeof(pl));
+  }
   if (t - W.window > kStuckWindow) {
     if (W.window_best - W.best < kStuckProgress) {
       if (++W.stuck >= 3) return stop("stuck", dist);
