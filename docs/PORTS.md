@@ -58,6 +58,8 @@ Some fine moving edges still double on dev.6. A 3× HDR pan across a coastal sca
 
 The main Aegis build runs the Pharos D3D11 rendering path with Odyssey's texture slots, constant-buffer ranges, projection layout, config file and game settings path. Its default `aegis.ini` enables DLSS SR and 2× FG. To run stereo, set `[stereo] mode=sbs` before launch. The compositor and per-eye temporal histories use the same scene twice per simulation step. Aegis uses Odyssey’s icon controllers to read the world positions of tracked targets.
 
+Aegis 0.1.0-dev.10 is dev.9 with touch layout revision 6: a Close (Q) button in the dialog layer, because some Learn More screens read as `dialog` (seen live on the person's phone, 2026-11-25), and `"rotation": "fit"`, so Quiver doesn't resize the game on a turn until a real rotation under dev.9 is proven. Aegis sends its layout on connect, so a layout pushed with `quiver touch send` lasts only until the phone reconnects.
+
 Aegis 0.1.0-dev.9 makes rotation work: the game stays borderless with DLSS SR and FG through portrait ↔ landscape changes, the game's ini is no longer switched to windowed, the held width is no longer rounded to even, and a touch session keeps the display mode at the desktop's size at startup (live, rayblaster `aegis-markers` r34–r36; "Touch: full screen on a phone", Rotation).
 
 Aegis 0.1.0-dev.8 adds phone play in the Discovery Tour (live in the lab, rayblaster run r21 of `aegis-markers`, all checks passed): the screen is reported to the phone as touch contexts and the touch layout is sent at start (docs/TOUCH.md), the game follows the phone's shape ("Touch: full screen on a phone"; landscape only for now, portrait is banded), and a tap on the ground walks there ("Tap to walk (phone)").
