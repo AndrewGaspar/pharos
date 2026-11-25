@@ -249,6 +249,138 @@ only.
 The game has no general UI scale. Its options offer only Screen Display Area (Display) and
 Dialog Text Size (Language, "Smaller Subtitles" by default).
 
+## The map (dev.17, aegis-perf r27–r31)
+
+The person asked for a map that feels like Apple Maps on the phone: the fingers drive the scale
+directly, it zooms out further and reacts at once, and markers can be cleared. Until dev.16 a
+pinch sent wheel notches and a drag a left drag. Odyssey's wheel has 11 zoom steps. The camera
+jumps from one step to the next in a single frame (sampled every 4 ms from outside the process in
+r27: 7596.149 → 6793.724 between two samples, no frames in between), so the zoom couldn't follow
+the fingers. `src/world/map_touch.cpp` ([touch] map=direct) drives the map's camera itself. Layout
+revision 11 sends it the fingers.
+
+### The map's camera (Odyssey 1.5.6)
+
+How each piece was found (rayblaster `aegis-perf`, 1280×720, real clock, 30 fps cap):
+
+- **The camera.** In the map, the frame's camera (Aegis's `where`) looks straight down
+  (pitch −90°, yaw 90°, vertical field of view 50°). Up on the screen is +Y. Each wheel notch
+  changed its height by 802.43, from 1176.745 to 9201.0, and nothing else (live, r27).
+- **WorldMapManager.** Static RE of an image dump of the running process found the TypeInfo
+  `WorldMapManager` (size 0x230). Its constructor (0x2f4ed20, through the thunk 0x2f3cdf0)
+  stores vtable 0x44534a0 and the floats 1100.0 at +0x88 and 9200.0 at +0x8c. One live instance
+  matched (memtool `vt`). Writing 20000 to +0x8c let the wheel zoom out to a camera height of
+  20001 (r27). Writing the same value to both fields moved the camera at once to that value plus
+  a small offset at any wheel step (min = max = 5000 → 5008.574, 3000 → 3008.574). The model
+  that fits every case measured is height = lerp(min + 76.745, max + 1, t), where t = step / 10:
+  1176.745 at t = 0, 9201 at t = 1, and an offset of 8.574 at t = 0.9.
+- **The static pointer.** A three-level reverse pointer scan (memtool `pp`/`pn`) from the
+  camera's target, below, found `[base + 0x5b06428]` = the manager (r28; `[base + 0x5adfe60] +
+  0x3f8` is a second root, not used).
+- **The camera's target.** A scan for the camera's x (1290 candidates) was refined across a
+  drag (662). Writing a test value to all of them moved the camera there, and bisection by
+  writes found one float. It is the position (+0x50) of an Entity (vtable 0x417ab98, identity
+  rotation, z = 210). The manager reaches it through its handle at +0x38: `**(manager + 0x38)`
+  (r28). The camera sits straight above it: camera x, y = the entity's x, y.
+- **What the game does to writes.** The entity's position, once written, holds while the camera
+  height stays put, even at ±20000, far outside the map (r29). When the height changes, the game
+  re-clamps the position to its own limits, for example to (−1, −20) at a height of 24600.
+  Aegis therefore rewrites the centre for 8 frames after every change of height. The map plane
+  is at the entity's z: a marker set by a click 128 px right of the centre at height 8398.6 lay
+  1348.7 units to the right, which is 2 tan 25° × (8398.6 − 210) / 720 per pixel (0.6 % off;
+  r28).
+- **No smoothing to remove.** Neither the wheel zoom nor the centre is smoothed by the game: a
+  write shows in the next frame. The old map felt slow because each pinch became whole wheel
+  notches, each a 10 % jump of the zoom range.
+- **The custom marker.** The TypeInfo `CustomMarkerModule` (size 0x120; constructor 0x2e73120;
+  vtables 0x44312c8, 0x4431280 at +0x80 and 0x44312b0 at +0x98) has the player's marker at +0x100,
+  as a float4 that holds 1e10 when there is none. Two instances live; one holds the marker (r28,
+  `vt` scans before and after setting one). Aegis finds them by a vtable scan of private memory
+  (249 ms, r30), caches them, and checks them on every use.
+
+Each use checks the manager's and the entity's vtables, both constructors' bytes (at init),
+finite positions and writable pages. On a mismatch the map stays the game's: the gesture stream
+then drives Odyssey's pointer as revision 10 did (one finger: a left drag; a pinch: the wheel,
+360 per doubling; live, r31: wheel −120 zoomed out a step, a 0.3-wide drag panned, a pinch ×2
+zoomed in 3 steps). `[touch] map=off` does the same.
+
+### The gesture stream
+
+The phone (quiver-iphone, 9490dd8 on ios-sight-panel) and the host (quiver) agreed on this
+stream on 2026-11-25. It is in Quiver's TOUCH-SDK §5, "Gesture streams". The map layer binds
+`drag` and `pinch` to `{"action": "map.gesture", "at": "point"}`. One recognizer on the phone
+handles one or two fingers, so a drag that becomes a pinch stays one gesture:
+
+- **Press** at the fingers' centroid, value 0. It comes after UIPan's ~10 pt slop.
+- **Value** on every touch event, up to 120 Hz: the centroid, and value = log2(span / span at
+  Press) / 8, clamped to −1..1. One finger gives 0.
+- **Release** with the last centroid and value. When the finger count changes, the phone sends
+  a Release and then a new Press, so the jump of the centroid doesn't move the map.
+- **No smoothing or momentum on the phone.** The host forwards every Value in order, exactly
+  once. When the mod's outbox is full, Values are coalesced but a Release is never dropped
+  (quiver ace3890). Aegis still ends a gesture after 250 ms without a Value. A Value that
+  arrives later carries on from the same anchor (r31: a slow CLI stream of value 0.125 halved
+  the camera's distance exactly, 3508.5 → 1859.2).
+
+### What Aegis does with it
+
+- **Anchor.** At Press, Aegis finds the map point under the centroid. Each Value sets the
+  camera's distance to the Press distance / 2^(8 × value) and puts the centre where that point
+  lands under the current centroid. One finger therefore pans 1:1, and two pan and pinch about
+  the point between them. Live checks (r29), with screenshots:
+  - A pan of 0.4 of the width moved the labels MAKEDONIA and Thasos by 515 and 510 px. 0.4 of
+    the width is 512 px.
+  - A pinch ×2 about (0.3, 0.6) kept that point still. The bay's hook 176 px from it moved to
+    352 px.
+- **Height.** Aegis takes over at the first gesture. It keeps the game's limits, sets min = max
+  every frame, and measures the lerp's offset from the frame's camera. The first guess comes
+  from the wheel step the camera was at (r29: 38.873 at t = 0.5, which held). Closing the map
+  hands back the game's limits. A Travel dialog over the map keeps the hold. In r31, after Esc
+  and M, the map opened on the player at the game's own step.
+- **Limits.** The phone can zoom from the game's closest view (camera at 1176.7) out to
+  `[touch] map_zoom_out` (20000, which shows the whole map below the tab bar, r31). The game's
+  wheel stops at 9201. The centre is held so that the map's edges stay at the screen's edges,
+  below the tab bar (the top 10 % of the frame). When the whole map fits, it is centred.
+  - **Rubber band.** Past a zoom limit the zoom gives way in log space (exponent 0.3). Past an
+    edge it gives way like UIScrollView's band. On release both spring back (time constant
+    0.09 s). In r30 a pinch to ×0.06 reached a camera height of 20151 and settled at 20001.
+- **Momentum.** At Release, Aegis measures the velocity over the last 100 ms. It does so only
+  if the fingers were still moving (a Value within 60 ms of the Release) and the speed is over
+  15 % of the view per second. The map then coasts and slows with a 0.45 s time constant. At an
+  edge the band brakes it within 0.06 s. In r30 a 120 ms fling of 0.3 of the width coasted at
+  7945 units/s to the west edge and sprang back to it.
+- **Double tap** (`map.zoom_in`) zooms in ×2 about the tap (time constant 0.08 s). In r30,
+  10105 → 5158.
+- **Long press** (`map.hold`). Aegis moves the pointer to the finger and waits up to 300 ms for
+  a tour card (`map_card`):
+  - with a card, it sends a right click (Go to Tour);
+  - without one, a left click, which sets a marker or removes the one under the finger.
+
+  It sends them with SendInput, which Odyssey takes like the phone's own clicks (r29: a click
+  set a marker at the point). Live (r30): a long press on the sea set a marker there, and a long
+  press on a tour icon opened Travel's Yes/No.
+- **Clear marker** (`map.clear_marker`, an overlay button). Odyssey removes a marker when it is
+  clicked again (r27). Neither Tab, the legends nor a key removes it. Aegis reads the marker's
+  position. If the marker is off screen or under the tab bar or legends, Aegis first centres
+  the map on it. It then clicks the marker and checks that the position went back to 1e10.
+  Live (r30): it cleared a marker on screen (clicked at 0.121, 0.5) and one panned off screen
+  (centred, then clicked at 0.5, 0.5).
+
+### Latency
+
+Aegis writes the camera on the SDK thread as each Value arrives. It times each write to the
+first Present whose frame camera shows that centre. Over 350 writes in r31 (pans of 2 s at
+120 Hz, lab limits on, 30 fps cap, 2× FG), the average was 100 ms and the maximum 131 ms. That
+is three frames at 30 fps: the game's next simulation step, then its render, then the frame's
+presentation. In r30, 20 shorter samples averaged 25–84 ms. The phone's own link and video
+latency come on top and were not measured here: no phone streamed in these runs.
+
+### Portrait
+
+With the layout's `"rotation": "fit"`, a faked portrait viewport (`quiver touch viewport
+portrait --lab aegis-perf`, r31) kept the 1280×720 frame and the camera's 16:9 aspect. The
+phone letterboxes that frame, so the video's fractions are the frame's, as in landscape.
+
 ## Reading the game's UI items (feasibility, not built)
 
 - **How the UI is drawn.** Odyssey's UI sprites, panels and text use the engine's instanced

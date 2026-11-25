@@ -130,6 +130,7 @@ struct Sample {
 };
 struct Gesture {
   bool down = false;
+  bool resumable = false;   // ended by the timeout: a late Value carries on from the same anchor
   double last = 0;          // last event
   float ax = 0, ay = 0;     // anchor: the map point under the fingers at Press
   float d0 = 0, d_raw = 0;  // camera distance above the map plane at Press, and wanted now
@@ -145,17 +146,20 @@ struct Motion {
   float d = 0;            // camera distance now (after the rubber band)
   float cx = 0, cy = 0;   // centre now (after the rubber band)
   float raw_cx = 0, raw_cy = 0;
+  float zoom_to = 0;      // a double tap's distance (0: none)
+  unsigned pin = 0;       // presents left to rewrite the centre (the game re-clamps it on a height change)
   double t = 0;
 } M;
 
-// Latency: event -> a presented frame whose camera shows it.
+// Latency: an event -> the first Present whose camera shows the centre written for it.
 struct Lat {
-  bool pending = false;
-  double t = 0;
-  float x = 0, y = 0;
+  struct W {
+    double t;
+    float x, y;
+  } w[32];
+  unsigned head = 0, tail = 0;  // pending writes [tail, head)
   unsigned n = 0;
   double sum = 0, max = 0;
-  double last_frames = 0;
 } L;
 
 struct Stats {
@@ -178,10 +182,30 @@ float rubber_d(const Engine& e, float d) {
 }
 // UIScrollView's rubber band for one axis: excess x past the edge, view extent l.
 float band(float x, float l) { return l * (1.0f - 1.0f / (x * 0.55f / l + 1.0f)); }
-float rubber_c(float c, float l) {
-  if (c > kMapHalf) return kMapHalf + band(c - kMapHalf, l);
-  if (c < -kMapHalf) return -kMapHalf - band(-kMapHalf - c, l);
+// The centre's range on an axis so that the map's edges stay at the edges of the part of the
+// screen the map shows in (below the tab bar); with the whole map in view, the middle of it.
+// The view reaches `up` above the centre and `down` below it (world units).
+constexpr float kTopBar = 0.1f;  // the tab bar: the top 72 of 720 rows
+void range(bool y, float d, float* lo, float* hi) {
+  const float k = 2.0f * g_cam.tanv * d;
+  const float up = y ? (0.5f - kTopBar) * k : 0.5f * k * g_cam.aspect;
+  const float down = y ? 0.5f * k : up;
+  *lo = -kMapHalf + down;
+  *hi = kMapHalf - up;
+  if (*lo > *hi) *lo = *hi = 0.5f * (*lo + *hi);
+}
+float rubber_c(float c, bool y, float d) {
+  float lo, hi;
+  range(y, d, &lo, &hi);
+  const float l = g_cam.tanv * d;
+  if (c > hi) return hi + band(c - hi, l);
+  if (c < lo) return lo - band(lo - c, l);
   return c;
+}
+float clamp_c(float c, bool y, float d) {
+  float lo, hi;
+  range(y, d, &lo, &hi);
+  return std::min(hi, std::max(lo, c));
 }
 
 // Fraction of the frame -> offset from the centre on the map plane, at camera distance d.
@@ -193,7 +217,7 @@ void offset(float fx, float fy, float d, float* ox, float* oy) {
 
 void write_height(const Engine& e, float d) {
   const float hw = d + plane_z(e) - H.off;
-  if (hw != H.hw) H.hw_at = g_presents;
+  if (hw != H.hw) H.hw_at = g_presents, M.pin = 8;
   H.hw = hw;
   *fptr(e.mgr + kMgrMinH) = hw;
   *fptr(e.mgr + kMgrMaxH) = hw;
@@ -240,12 +264,8 @@ void restore(const char* why) {
 }
 
 void note_latency(float x, float y) {
-  if (!L.pending) {
-    L.pending = true;
-    L.t = now_s();
-  }
-  L.x = x;
-  L.y = y;
+  if (L.head - L.tail == 32) ++L.tail;
+  L.w[L.head++ % 32] = {now_s(), x, y};
 }
 
 // Fingers moved: the anchor goes under the centroid at the wanted distance.
@@ -258,9 +278,8 @@ void drive(const Engine& e, float fx, float fy, float scale) {
   offset(fx, fy, M.d, &ox, &oy);
   M.raw_cx = G.ax - ox;
   M.raw_cy = G.ay - oy;
-  const float lv = g_cam.tanv * M.d;  // half the view's height on the map
-  M.cx = rubber_c(M.raw_cx, lv * g_cam.aspect);
-  M.cy = rubber_c(M.raw_cy, lv);
+  M.cx = rubber_c(M.raw_cx, false, M.d);
+  M.cy = rubber_c(M.raw_cy, true, M.d);
   write_height(e, M.d);
   write_centre(e, M.cx, M.cy);
   note_latency(M.cx, M.cy);
@@ -302,10 +321,15 @@ void on_gesture(int phase, float value, float x, float y) {
   Engine e;
   if (!g_map || !engine(&e)) return;
   const double t = now_s();
+  if (phase != 1 && !G.down && G.resumable) {  // the stream stalled past the timeout: carry on
+    G.down = true;
+    M.coast = M.spring = false;
+  }
   if (phase == 1 || !G.down) {  // a Press, or a Value with no Press (treated as one)
     if (G.down) release(e, t);
     take_over(e);
     M.coast = M.spring = false;
+    M.zoom_to = 0;
     // Start from what is on screen now (the game may have moved the centre itself).
     const float* p = fptr(e.ent + kEntityPos);
     M.cx = M.raw_cx = p[0];
@@ -319,6 +343,7 @@ void on_gesture(int phase, float value, float x, float y) {
     G.px = x;
     G.py = y;
     G.down = true;
+    G.resumable = false;
     G.n = 0;
     G.last = t;
     if (phase == 1) {
@@ -333,6 +358,7 @@ void on_gesture(int phase, float value, float x, float y) {
   if (phase == 2) {
     ++S.releases;
     release(e, t);
+    G.resumable = false;
   } else {
     ++S.values;
   }
@@ -525,12 +551,105 @@ std::string clear_marker() {
   return why;
 }
 
+// [touch] map=off, or Odyssey isn't 1.5.6: the gesture stream drives the game's own pointer as
+// layout revision 10 did (one finger: a left drag; a pinch: the wheel, 360 per doubling).
+struct Fallback {
+  bool pending = false, dragging = false;
+  float value = 0, wheel_left = 0;
+  float x = 0, y = 0;  // the pointer (fractions of the window)
+  double t = 0;        // the Press
+} F;
+void wheel(int delta) {
+  INPUT in{};
+  in.type = INPUT_MOUSE;
+  in.mi.dwFlags = MOUSEEVENTF_WHEEL;
+  in.mi.mouseData = DWORD(delta);
+  SendInput(1, &in, sizeof(in));
+}
+// Relative pointer motion by whole pixels of the window (a drag: Odyssey pans by raw deltas).
+void nudge(float fx, float fy) {
+  HWND w = game_window();
+  if (!w) return;
+  RECT r;
+  GetClientRect(w, &r);
+  const LONG px = LONG(fx * r.right), py = LONG(fy * r.bottom);
+  INPUT in{};
+  in.type = INPUT_MOUSE;
+  in.mi.dx = px - LONG(F.x * r.right);
+  in.mi.dy = py - LONG(F.y * r.bottom);
+  in.mi.dwFlags = MOUSEEVENTF_MOVE;
+  if (in.mi.dx || in.mi.dy) SendInput(1, &in, sizeof(in));
+  F.x = float(px) / std::max(1L, r.right);
+  F.y = float(py) / std::max(1L, r.bottom);
+}
+void fallback_gesture(int phase, float value, float x, float y) {
+  const bool point = x >= 0 && y >= 0;
+  if (phase == 1) {
+    if (F.dragging) button(false, false);
+    F = {};
+    F.pending = true;  // a drag or a pinch: the first Value tells
+    if (point) point_at(x, y), F.x = x, F.y = y;
+    F.t = now_s();
+    return;
+  }
+  if (F.pending && phase == 3) {
+    F.pending = false;
+    if (value == 0) {
+      F.dragging = true;
+      const double rest = 0.05 - (now_s() - F.t);  // the pointer rests a frame before the press
+      if (rest > 0) Sleep(DWORD(rest * 1000));
+      button(false, true);
+    }
+  }
+  if (F.dragging) {
+    if (point) nudge(x, y);
+  } else {
+    F.wheel_left += (value - F.value) * 8.0f * 360.0f;  // spread = wheel up = zoom in
+    F.value = value;
+    while (std::fabs(F.wheel_left) >= 120) {
+      const int d = F.wheel_left > 0 ? 120 : -120;
+      wheel(d);
+      F.wheel_left -= float(d);
+    }
+  }
+  if (phase == 2) {
+    if (F.dragging) button(false, false);
+    F = {};
+  }
+}
+
 bool on_action(const char* id, int phase, float value, float x, float y) {
   if (strncmp(id, "map.", 4) != 0) return false;
-  if (!config().touch_map) return false;
+  const bool direct = config().touch_map && g_sig_ok;
   if (!strcmp(id, "map.gesture")) {
+    if (!direct) {
+      fallback_gesture(phase, value, x, y);
+      return true;
+    }
     std::lock_guard lk(g_mu);
     on_gesture(phase, value, x, y);
+    return true;
+  }
+  if (!direct && !strcmp(id, "map.zoom_in")) {
+    if (phase == 1 && x >= 0 && y >= 0 && point_at(x, y)) wheel(360);
+    return true;
+  }
+  if (!strcmp(id, "map.zoom_in")) {  // double tap: twice as close, about the point
+    std::lock_guard lk(g_mu);
+    Engine e;
+    if (phase == 1 && x >= 0 && y >= 0 && g_map && engine(&e)) {
+      take_over(e);
+      const float* p = fptr(e.ent + kEntityPos);
+      M.cx = M.raw_cx = p[0];
+      M.cy = M.raw_cy = p[1];
+      G.px = x;
+      G.py = y;
+      G.down = false;
+      M.coast = false;
+      M.zoom_to = std::max(dmin(e), 0.5f * M.d);
+      M.spring = true;
+      M.t = now_s();
+    }
     return true;
   }
   if (!strcmp(id, "map.hold")) {
@@ -541,7 +660,7 @@ bool on_action(const char* id, int phase, float value, float x, float y) {
     return true;
   }
   if (!strcmp(id, "map.clear_marker")) {
-    if (phase == 1) {
+    if (phase == 1 && g_sig_ok) {
       ++S.clears;
       std::thread([] {
         const std::string r = clear_marker();
@@ -584,7 +703,7 @@ void animate(const Engine& e, double t) {
     M.raw_cx += M.vx * dt;
     M.raw_cy += M.vy * dt;
     // Past the map's edge the band brakes it hard.
-    const bool out = std::fabs(M.raw_cx) > kMapHalf || std::fabs(M.raw_cy) > kMapHalf;
+    const bool out = clamp_c(M.raw_cx, false, M.d) != M.raw_cx || clamp_c(M.raw_cy, true, M.d) != M.raw_cy;
     const float decay = std::exp(-dt / (out ? 0.06f : kCoastTau));
     M.vx *= decay;
     M.vy *= decay;
@@ -592,9 +711,9 @@ void animate(const Engine& e, double t) {
     moved = true;
   }
   if (M.spring && !M.coast) {
-    const float a = 1.0f - std::exp(-dt / kSpringTau);
+    const float a = 1.0f - std::exp(-dt / (M.zoom_to > 0 ? 0.08f : kSpringTau));
     const float lo = dmin(e), hi = dmax(e);
-    const float want_d = std::min(hi, std::max(lo, M.d));
+    const float want_d = std::min(hi, std::max(lo, M.zoom_to > 0 ? M.zoom_to : M.d));
     float settle = 0;
     if (std::fabs(want_d - M.d) > 0.01f) {
       // Zoom back about the last centroid.
@@ -609,20 +728,19 @@ void animate(const Engine& e, double t) {
       settle += 1;
     }
     for (float* c : {&M.raw_cx, &M.raw_cy}) {
-      const float want = std::min(kMapHalf, std::max(-kMapHalf, *c));
+      const float want = clamp_c(*c, c == &M.raw_cy, M.d);
       if (std::fabs(want - *c) > 0.01f) {
         *c += (want - *c) * a;
         if (std::fabs(want - *c) < 0.5f) *c = want;
         settle += 1;
       }
     }
-    if (settle == 0) M.spring = false;
+    if (settle == 0) M.spring = false, M.zoom_to = 0;
     moved = true;
   }
   if (!moved) return;
-  const float l2 = g_cam.tanv * M.d;
-  M.cx = rubber_c(M.raw_cx, l2 * g_cam.aspect);
-  M.cy = rubber_c(M.raw_cy, l2);
+  M.cx = rubber_c(M.raw_cx, false, M.d);
+  M.cy = rubber_c(M.raw_cy, true, M.d);
   write_height(e, M.d);
   write_centre(e, M.cx, M.cy);
 }
@@ -638,7 +756,7 @@ void map_touch_on_present() {
     g_not_map = 0;
   } else if (++g_not_map > 2) {
     // A dialog over the map (Travel's Yes/No) keeps the hold; anything else hands it back.
-    if (H.on && (g_not_map > 15 || !context_has("confirm"))) restore("map closed");
+    if (H.on && !context_has("confirm")) restore("map closed");
     G.down = false;
   }
   g_map = map;
@@ -656,12 +774,19 @@ void map_touch_on_present() {
   if (G.down && t - G.last > kGestureTimeout) {
     ++S.timeouts;
     release(e, t);
+    G.resumable = true;
   }
-  // The game moved the centre itself (a mouse drag, its edge scroll): stop ours.
+  // On a change of height the game clamps the centre to its own limits (for a while after one,
+  // the centre is written every frame); otherwise a move of its own (a mouse drag, its edge
+  // scroll) stops ours.
   const float* p = fptr(e.ent + kEntityPos);
-  if (!G.down && (M.coast || M.spring) && (std::fabs(p[0] - M.cx) > 1 || std::fabs(p[1] - M.cy) > 1))
+  if (M.pin == 0 && !G.down && (M.coast || M.spring) && (std::fabs(p[0] - M.cx) > 1 || std::fabs(p[1] - M.cy) > 1))
     M.coast = M.spring = false;
   if (!G.down && (M.coast || M.spring)) animate(e, t);
+  if (M.pin > 0) {
+    --M.pin;
+    write_centre(e, M.cx, M.cy);
+  }
   // Hold the height every frame (the wheel only picks a step between min and max).
   *fptr(e.mgr + kMgrMinH) = H.hw;
   *fptr(e.mgr + kMgrMaxH) = H.hw;
@@ -671,12 +796,17 @@ void map_touch_on_present() {
       const float off = g_cam.h - H.hw;
       if (std::fabs(off - H.off) > 0.05f && std::fabs(off) < 200) H.off = off;
     }
-    if (L.pending && std::fabs(g_cam.x - L.x) < 0.5f && std::fabs(g_cam.y - L.y) < 0.5f) {
-      const double ms = (t - L.t) * 1000;
-      L.pending = false;
-      ++L.n;
-      L.sum += ms;
-      L.max = std::max(L.max, ms);
+    // The newest pending write the camera shows: its event's latency; older ones are superseded.
+    for (unsigned i = L.head; i != L.tail; --i) {
+      const Lat::W& w = L.w[(i - 1) % 32];
+      if (std::fabs(g_cam.x - w.x) < 0.05f && std::fabs(g_cam.y - w.y) < 0.05f) {
+        const double ms = (t - w.t) * 1000;
+        ++L.n;
+        L.sum += ms;
+        L.max = std::max(L.max, ms);
+        L.tail = i;
+        break;
+      }
     }
   }
 }
@@ -751,6 +881,13 @@ void map_touch_init() {
     if (a.size() < 2) return lab_error(ok, "map_hold <x> <y>");
     on_action("map.hold", 1, 0, float(atof(a[0].c_str())), float(atof(a[1].c_str())));
     on_action("map.hold", 2, 0, float(atof(a[0].c_str())), float(atof(a[1].c_str())));
+    return "";
+  });
+  lab_verb("map_wheel", [](const std::vector<std::string>& a, bool& ok) -> std::string {
+    if (a.size() < 3) return lab_error(ok, "map_wheel <x> <y> <delta>");
+    point_at(float(atof(a[0].c_str())), float(atof(a[1].c_str())));
+    Sleep(60);
+    wheel(atoi(a[2].c_str()));
     return "";
   });
   lab_verb("map_clear", [](const std::vector<std::string>&, bool&) { return json_str(clear_marker()); });
