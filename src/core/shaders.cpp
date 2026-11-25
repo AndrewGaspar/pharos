@@ -141,10 +141,12 @@ void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* by
     if (info.hash == 0xd0e87cc04dcdc27fULL) info.cls = ShaderClass::UiPlain;
     if (!title::origins && info.hash == 0xafc3de8b425b3010ULL) info.cls = ShaderClass::UiMenu;
     // Screen signatures (core/screen): the title/pause background, the world map's terrain and
-    // icons, and the conversation camera's depth of field. Only shaders nothing else claims.
+    // icons, the conversation camera's depth of field, and Ikaros's flight. Only shaders nothing
+    // else claims.
     if (!title::origins && info.cls == ShaderClass::None &&
         (info.hash == 0xab63cf5b0fe8f038ULL || info.hash == 0x30702a002fff28a4ULL ||
-         info.hash == 0xdc97f51365db9f1bULL || info.hash == 0xb4a44393f70c4a98ULL))
+         info.hash == 0xdc97f51365db9f1bULL || info.hash == 0xb4a44393f70c4a98ULL ||
+         info.hash == 0xf5ac1d04b0c879b8ULL))
       info.cls = ShaderClass::UiScreen;
   }
   if (info.cls == ShaderClass::CamEffect) cam_register_effect(shader, info.hash, bytecode, size);
