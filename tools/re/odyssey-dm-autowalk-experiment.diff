@@ -1,0 +1,116 @@
+diff --git i/src/world/walk_to.cpp w/src/world/walk_to.cpp
+index 16b82cb..a4a8709 100644
+--- i/src/world/walk_to.cpp
++++ w/src/world/walk_to.cpp
+@@ -492,6 +492,84 @@ bool movement_keys() {
+   return false;
+ }
+ 
++// ---- engine auto-walk (experimental) ------------------------------------------------------------
++// DiscoveryModeManager (global at 0x5afd758, vtable 0x431fd78) has AutoWalkTo(const float4*) at
++// 0x262c830 (its one caller: ActionStartAutoWalkToTourStarter's execute, 0x23a4fa0).
++uintptr_t img_base() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
++uintptr_t dm_manager() {
++  const uintptr_t b = img_base();
++  uintptr_t m = 0;
++  if (!readable(b + 0x5afd758, 8)) return 0;
++  memcpy(&m, reinterpret_cast<void*>(b + 0x5afd758), 8);
++  if (!m || !readable(m, 0x490)) return 0;
++  uintptr_t vt = 0;
++  memcpy(&vt, reinterpret_cast<void*>(m), 8);
++  return vt == b + 0x431fd78 ? m : 0;
++}
++using AutoWalkFn = void(__fastcall*)(uintptr_t mgr, const float* pos);
++bool dm_autowalk_ok() {
++  static const uint8_t sig[] = {0x4c, 0x8b, 0xdc, 0x49, 0x89, 0x7b, 0x20, 0x55, 0x49, 0x8d, 0x6b, 0xa1};
++  return !memcmp(reinterpret_cast<void*>(img_base() + 0x262c830), sig, sizeof(sig));
++}
++std::atomic<bool> g_dm_pending{false};
++alignas(16) float g_dm_target[4];
++std::atomic<unsigned> g_dm_updates{0};
++using DmUpdateFn = void(__fastcall*)(uintptr_t mgr);
++DmUpdateFn g_dm_update = nullptr;
++void __fastcall dm_update_hook(uintptr_t mgr) {
++  g_dm_updates.fetch_add(1, std::memory_order_relaxed);
++  g_dm_update(mgr);
++  if (g_dm_pending.load() && mgr == dm_manager()) {
++    ACO_LOG("walk: [game thread %lu] AutoWalkTo(%.2f, %.2f, %.2f)", GetCurrentThreadId(), g_dm_target[0], g_dm_target[1],
++            g_dm_target[2]);
++    reinterpret_cast<AutoWalkFn>(img_base() + 0x262c830)(mgr, g_dm_target);
++    ACO_LOG("walk: AutoWalkTo returned");
++    g_dm_pending.store(false);
++  }
++}
++LONG CALLBACK dm_crash_logger(EXCEPTION_POINTERS* ep) {
++  auto* er = ep->ExceptionRecord;
++  if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[1] != 2)
++    return EXCEPTION_CONTINUE_SEARCH;
++  static LONG n = 0;
++  if (InterlockedIncrement(&n) > 1) return EXCEPTION_CONTINUE_SEARCH;
++  const uintptr_t b = img_base();
++  const auto* c = ep->ContextRecord;
++  ACO_LOG("walk: engine crash in tid %lu, code rbx=%llx rip=+%llx", GetCurrentThreadId(), (unsigned long long)c->Rbx,
++          (unsigned long long)(c->Rip - b));
++  auto* sp = reinterpret_cast<uintptr_t*>(c->Rsp);
++  std::string st;
++  for (int i = 0, k = 0; i < 2048 && k < 60; ++i) {
++    if (!readable(reinterpret_cast<uintptr_t>(sp + i), 8)) break;
++    uintptr_t v = sp[i];
++    if (v > b + 0x1000 && v < b + 0x11bdf000) {
++      char t[24];
++      snprintf(t, sizeof(t), " %llx", (unsigned long long)(v - b));
++      st += t;
++      ++k;
++    }
++  }
++  ACO_LOG("walk: stack:%s", st.c_str());
++  return EXCEPTION_CONTINUE_SEARCH;
++}
++void dm_hook() {
++  static bool done = false;
++  if (done || !dm_manager() || !dm_autowalk_ok()) return;
++  done = true;
++  AddVectoredExceptionHandler(1, dm_crash_logger);
++  auto slot = reinterpret_cast<uintptr_t*>(img_base() + 0x431fd78 + 32 * 8);
++  if (*slot != img_base() + 0x2631d70) {
++    ACO_LOG("walk: DiscoveryModeManager update slot mismatch");
++    return;
++  }
++  g_dm_update = reinterpret_cast<DmUpdateFn>(*slot);
++  DWORD old;
++  if (!VirtualProtect(slot, 8, PAGE_READWRITE, &old)) return;
++  *slot = reinterpret_cast<uintptr_t>(&dm_update_hook);
++  VirtualProtect(slot, 8, old, &old);
++  ACO_LOG("walk: DiscoveryModeManager update hooked");
++}
++
+ // ---- the walk -----------------------------------------------------------------------------------
+ struct Walk {
+   bool active = false;
+@@ -994,6 +1072,18 @@ void walk_init() {
+     });
+   }
+   lab_verb("walk", [](const std::vector<std::string>&, bool&) { return status_json(); });
++  // dm_walk <x> <y> <z>: DiscoveryModeManager::AutoWalkTo (experimental).
++  lab_verb("dm_walk", [](const std::vector<std::string>& a, bool& ok) -> std::string {
++    if (a.size() < 3) return lab_error(ok, "dm_walk <x> <y> <z>");
++    if (!dm_manager()) return lab_error(ok, "no DiscoveryModeManager");
++    if (!dm_autowalk_ok()) return lab_error(ok, "AutoWalkTo signature mismatch");
++    for (int i = 0; i < 3; ++i) g_dm_target[i] = float(atof(a[i].c_str()));
++    g_dm_target[3] = 1;
++    const unsigned u0 = g_dm_updates.load();
++    g_dm_pending.store(true);
++    wait_presents(4, 2000);
++    return g_dm_pending.load() ? lab_error(ok, "not called") : "{\"called\":true,\"updates\":" + std::to_string(g_dm_updates.load() - u0) + "}";
++  });
+   // icons: tracked icon positions and where they are on screen (fractions of the frame).
+   lab_verb("icons", [](const std::vector<std::string>&, bool& ok) -> std::string {
+     ID3D11Texture2D* depth = nullptr;
+@@ -1070,6 +1160,7 @@ void walk_on_present(IDXGISwapChain* sc) {
+     return;
+   }
+   install_pad_hook();
++  dm_hook();
+   ID3D11Device* dev = nullptr;
+   if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) return;
+   ID3D11DeviceContext* imm = nullptr;
