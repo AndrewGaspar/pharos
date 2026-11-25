@@ -16,6 +16,7 @@
 
 #include "stereo/stereo.h"
 #include "core/quiver.h"
+#include "core/display.h"
 #include "core/hook.h"
 #include "core/d3d11_forward.h"
 #include "core/log.h"
@@ -179,6 +180,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     fg12_copy_proxy(self);
     return real_present(self, sync, flags);
   }
+  display_on_present(self);
   stereo_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer));
   trace_on_present(self);
   upscaler_on_present(self);
@@ -429,6 +431,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     config_register_lab();
     if constexpr (title::origins) teleport_register();
     quiver_init();
+    display_init();
     upscaler_preinit();
     fg_preinit();
   }

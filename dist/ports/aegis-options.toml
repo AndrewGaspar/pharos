@@ -3,6 +3,11 @@ id = "odyssey"
 title = "Odyssey"
 options = ["stereo.cursor", "stereo.markers", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
 
+[[page]]
+id = "touch"
+title = "Phone"
+options = ["touch.follow"]
+
 [option."stereo.cursor"]
 type = "enum"
 label = "Map and menu cursor"
@@ -37,4 +42,10 @@ apply = "live"
 type = "enum"
 label = "NVIDIA Reflex"
 values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", label="On with boost"}]
+apply = "live"
+
+[option."touch.follow"]
+type = "bool"
+label = "Fill the phone's screen"
+help = "While a phone streams the game, Odyssey renders at the phone's shape in either orientation (wider in landscape, narrow in portrait). Off keeps the display's shape."
 apply = "live"
