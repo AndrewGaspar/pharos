@@ -44,6 +44,7 @@ set(D3D11_RENDER_SOURCES
   src/core/hyprland.cpp
   src/core/quiver.cpp
   src/core/screen.cpp
+  src/core/display.cpp
   src/dlss/ngx.cpp
   src/dlss/kernels.cpp
   src/dlss/upscaler.cpp
