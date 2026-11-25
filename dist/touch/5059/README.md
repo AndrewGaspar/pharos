@@ -21,10 +21,14 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc), Map (M), Tours (Tab): quiet, `avoid: fade`; Interact (E) |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3) down the top trailing edge: quiet, `avoid: fade`; Interact (E) |
+| `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
+| `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
+| `photo_compose`: photo mode's camera | drag = turn (mouse motion ×2), pinch = zoom (wheel 360/doubling); taps do nothing (a left click switches modes) | a move stick (W/A/S/D) bottom leading; Settings (left button) above Hide UI; Grid (G), Reset (R) top trailing |
+| `photo_edit`: photo mode's settings list | tap = left click at the point (moves the focus point) | ▲/▼ select a setting (Ctrl + wheel), +/− change it (wheel) bottom leading; Camera (right button) above Hide UI; Preset ◀/▶ (Q/E), Reset (R) top trailing |
 | `tour_card` (with explore) | as explore | Start tour (E), Close (Q) |
 | `info_card` (with explore): a station's in-world card (title, photo, caption, "E LEARN MORE", "HIDE") | as explore | Learn more (E), Hide = right button (the card's only dismiss; it toggles; Q does nothing there) |
-| `map` | tap = move the pointer only (hover)*, drag = left drag (pan), pinch = wheel 360/doubling (zoom), long press = right click (Go to Tour) | Back (Esc), `avoid: none` |
+| `map` | tap = move the pointer only (hover)*; drag and pinch = `map.gesture` (one stream for one or two fingers: Aegis moves the map's camera under them, with momentum and a rubber band); double tap = `map.zoom_in` (×2 there); long press = `map.hold` (Go to Tour on a tour icon, else a marker there, or off if one is there) | Back (Esc); Clear marker (`map.clear_marker`) top trailing; `avoid: none` |
 | `map_card` (with map) | as map | Go to tour = right button where the pointer is |
 | `menu` | tap = left click, drag = wheel (scroll), long press = right click (Details) | Back (Esc), `avoid: none` |
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
@@ -39,19 +43,37 @@ tour icon, and the marker then hides the icon's card.
 
 The person's map flow:
 
-1. Pinch to zoom.
+1. Pinch and pan: the map stays under the fingers and zooms out to the whole of Greece.
 2. Tap a tour icon. The card opens while the pointer rests on it.
-3. Tap **Go to tour**.
+3. Tap **Go to tour**, or long-press the icon.
 4. Tap **Yes**.
 
+A long press anywhere else sets a marker. **Clear marker** removes it from anywhere on the map.
 This works through the mod and was checked in the lab: hover → card, right click → Travel,
-Space → travel and load.
+Space → travel and load (dev.14). Revision 11's map gestures were checked with the same events
+fed to Aegis (docs/TOUCH.md, "The map").
+
+With `[touch] map=off`, or a game other than Odyssey 1.5.6, Aegis turns `map.gesture` into the
+older bindings: a left drag for one finger and the wheel for a pinch (360 per doubling).
+
+**Older phone apps.** Only a phone whose viewport says `"streams": true` gets this file as it is
+(revision 11). Aegis sends any other phone revision 1011, the same layout with the map's drag and
+pinch bound as in revision 10 (`mouse_drag` left, wheel 360 per doubling). A phone app from
+before gesture streams sends nothing for a pinch bound to an action.
 
 ## Verification
 
 - **Schema.** The JSON validates with Quiver master's `quiver touch validate` (built from
-  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`). Revision 9 has 12 layers and 25 widgets
-  (the installed `quiver touch validate`, 2026-11-25).
+  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`). Revision 11 has 16 layers and 48
+  widgets (the installed `quiver touch validate`, 2026-11-25).
+- **Ikaros and photo mode** (revision 10). Every binding was pressed with keys and buttons in the
+  lab (touch-dt r14–r17; `docs/TOUCH.md`, "Ikaros and photo mode"). The phone side was not:
+  the sticks, the held Hover, and the Ctrl + wheel chord of ▲/▼ have not been driven from a
+  phone.
+- **The map** (revision 11). The lab's hub got revision 11 from Aegis. `quiver touch action
+  map.gesture|map.hold|map.zoom_in|map.clear_marker --lab aegis-perf` and Aegis's
+  `map_stream` (a gesture at 120 Hz) were checked in aegis-perf r29–r31 (`docs/TOUCH.md`, "The
+  map"). The phone's stream (quiver-iphone 9490dd8) has not yet driven it.
 - **Delivery.** The lab's touch hub received the layout from Aegis (`quiver touch status --lab
   touch-dt`). Its older quiverd refused `overlay` widgets, which that build doesn't know.
 - **Not checked.** Widget placement on a phone was not checked. The phone's placement code isn't
@@ -75,5 +97,6 @@ From the first draft (live in the lab, and from Options > Controls):
 | Tab | tour menu (on the map: tours only / all icons) |
 | M | map |
 | F | transcript |
-| F3 | photo mode |
+| F3 | photo mode (Esc leaves; Space takes a photo; middle button Preview; left button edit mode, right button back) |
+| V | Ikaros (Esc returns; W dives, S climbs, A/D turn; left button Mark, right button Hover, Space Boost) |
 | R | Reset Progress in the tour menu: never bound |

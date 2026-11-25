@@ -10,10 +10,28 @@ values = [{value="on", label="On"}, {value="off", label="Off"}]
 help = "On a phone, a tap on the ground in the Discovery Tour walks there, and a tap on a nearby person or object walks up and interacts. Moving yourself, a menu, the map or another tap stops or changes the walk."
 apply = "live"
 
+[option."touch.map"]
+type = "enum"
+label = "World map (phone)"
+values = [{value="direct", label="Under your fingers"}, {value="off", label="Odyssey's own"}]
+help = "Under your fingers: on a phone the map follows one or two fingers directly, pinches about the point between them, keeps moving after a flick and zooms out to the whole of Greece. Off leaves the map to Odyssey's own zoom steps."
+apply = "live"
+
+[option."touch.map_zoom_out"]
+type = "float"
+label = "Map zoom out (phone)"
+min = 9200
+max = 20000
+step = 100
+precision = 0
+marks = [{value=9200, label="Odyssey's"}, {value=20000, label="All of Greece"}]
+help = "How far a pinch can zoom the map out: the map camera's highest height. 20000 shows the whole map."
+apply = "live"
+
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.follow", "touch.dialog_portrait", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.follow", "touch.dialog_portrait", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"

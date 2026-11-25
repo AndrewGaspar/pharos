@@ -39,6 +39,10 @@ constexpr uint64_t kHudPS = 0x4a6d099e4d40262bULL;        // flat HUD sprites (c
 constexpr uint64_t kMapTerrainPS = 0x30702a002fff28a4ULL; // world map terrain
 constexpr uint64_t kMapIconPS = 0xdc97f51365db9f1bULL;    // world map icons
 constexpr uint64_t kCinemaPS = 0xb4a44393f70c4a98ULL;     // conversation camera (depth of field)
+// Drawn once a frame while Ikaros is flown (V), with VS 2b61e5b109a280a8: in every Ikaros census
+// (gliding, boosting, stationary mode, looking at the sky) and in none of the other screens'
+// (touch-dt r14, docs/TOUCH.md).
+constexpr uint64_t kIkarosPS = 0xf5ac1d04b0c879b8ULL;
 
 enum Bit : unsigned {
   kConfirm = 1u << 0,   // a Yes/No dialog's frame
@@ -54,10 +58,15 @@ enum Bit : unsigned {
   kScene = 1u << 9,     // the 3D world rendered (depth linearisation ran)
   kBackdrop = 1u << 10, // Learn More's full-screen backdrop (also behind the tour menu's Yes/No)
   kInfoCard = 1u << 11, // a station's in-world info card (photo, caption, E Learn More, Hide)
+  kIkaros = 1u << 12,   // flying Ikaros, the eagle
+  kPhotoMode = 1u << 13, // photo mode's Preview / Take Photo legend box (composition and edit)
+  kPhotoEdit = 1u << 14, // photo mode's settings list (edit mode)
+  kUi = 1u << 15,       // any UI sprite or HUD draw (reported only; photo mode's Preview draws none)
 };
 constexpr const char* kBitNames[] = {"confirm", "map", "tabs", "menu_bg", "photo",
                                      "compass", "cinema", "tour_card", "map_card", "scene",
-                                     "backdrop", "info_card"};
+                                     "backdrop", "info_card", "ikaros", "photo_mode", "photo_edit",
+                                     "ui"};
 
 std::atomic<unsigned> g_bits{0};
 unsigned g_prev = 0;
@@ -93,9 +102,15 @@ std::string decide(unsigned b) {
   // menus, where Yes/No dialogs were seen. The photo is no host: a station's info card draws it,
   // and a key glyph can be topmost for a frame or two as the card comes up.
   const bool backdrop = (b & kBackdrop) && !(b & kCompass);  // see tour_info below
+  // Photo mode (F3) first: its key legends leave a glyph topmost and it draws the Learn More
+  // backdrop as it opens, which would read as confirm. Not "explore", so walk_to refuses.
+  if (b & kPhotoMode) return b & kPhotoEdit ? "photo,photo_edit" : "photo,photo_compose";
   if ((b & kConfirm) && ((b & (kMap | kTabs | kMenuBg)) || backdrop)) return "confirm";
   if (b & kMap) return b & kMapCard ? "map,map_card" : "map";
   if (b & (kTabs | kMenuBg)) return "menu";
+  // Ikaros (V) keeps the world and the compass: before explore, whose tap walks. The name
+  // doesn't contain "explore", so walk_to refuses there.
+  if (b & kIkaros) return "ikaros";
   // Learn More hides the HUD. The same backdrop also draws in the world with the compass up
   // (a tour's start banner, touch-dt r11): that stays explore.
   if (backdrop) return "tour_info";
@@ -168,6 +183,7 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   unsigned bit = 0;
   if (p == kMapTerrainPS || p == kMapIconPS) bit = kMap;
   else if (p == kCinemaPS) bit = kCinema;
+  else if (p == kIkarosPS) bit = kIkaros;
   if (bit && !census) {
     g_bits.fetch_or(bit, std::memory_order_relaxed);
     return;
@@ -192,6 +208,7 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     g_bits.fetch_or(bit, std::memory_order_relaxed);
     return;
   }
+  if (p == kSpritePS || p == kHudPS) g_bits.fetch_or(kUi, std::memory_order_relaxed);
   const bool solid = is(t69, 4, 4, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
   if (v == kPanelVS && p == kPanelPS) {
     if (solid && is(t70, 64, 64, DXGI_FORMAT_BC3_UNORM, 7)) bit = kConfirm;
@@ -207,6 +224,11 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     else if (is(t69, 128, 128, DXGI_FORMAT_BC3_UNORM, 8) && is(t70, 256, 256, DXGI_FORMAT_BC7_UNORM)) bit = kTourCard;
     // The info card's panel: a 256x256 BC7 (9 mips) over a 16x16 BC1.
     else if (is(t69, 256, 256, DXGI_FORMAT_BC7_UNORM) && is(t70, 16, 16, DXGI_FORMAT_BC1_UNORM)) bit = kInfoCard;
+    // Photo mode: the box behind its Preview / Take Photo legend, a 32x32 BC1 over a 32x32 BC3
+    // (composition and edit mode alike); the settings list's rows, the 512x512 BC1 atlas over a
+    // key-glyph-sized 64x64 BC3 (edit mode only). Neither drew on any other screen (r14).
+    else if (is(t69, 32, 32, DXGI_FORMAT_BC1_UNORM) && is(t70, 32, 32, DXGI_FORMAT_BC3_UNORM)) bit = kPhotoMode;
+    else if (is(t69, 512, 512, DXGI_FORMAT_BC1_UNORM, 10) && is(t70, 64, 64, DXGI_FORMAT_BC3_UNORM, 7)) bit = kPhotoEdit;
   } else if (p == kHudPS) {
     if (is(t69, 512, 16, DXGI_FORMAT_BC3_UNORM)) bit = kCompass;
   }
@@ -225,6 +247,14 @@ void screen_on_present() {
   const unsigned b = now | g_prev;
   g_prev = now;
   std::string want = decide(b);
+  // Photo mode's Preview (middle click) hides all its UI and leaves the world alone, which reads
+  // as `dialog`, as do the frames while its UI fades back in (touch-dt r15). The game is paused
+  // in photo mode, so no conversation can start: from photo mode, `dialog` is still photo mode.
+  // Esc or another middle click brings the UI back, and leaving shows the HUD (explore). Taking a
+  // photo shows a "Saving" spinner without photo mode's UI for about 3 s, also `dialog` (r16).
+  // Ikaros's return to the player is a ~2 s shot without the HUD (r16): stay ikaros, whose taps
+  // do nothing, rather than dialog's, which click. Both end at the HUD's compass.
+  if (want == "dialog" && (g_ctx.rfind("photo", 0) == 0 || g_ctx == "ikaros")) want = g_ctx;
   if (want != g_candidate) {
     g_candidate = want;
     g_stable = 0;

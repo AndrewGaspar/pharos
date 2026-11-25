@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 9,
+  "revision": 11,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
-  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
+  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
   "layers": [
     {
       "name": "default",
@@ -25,12 +25,14 @@
     },
     {
       "name": "explore",
-      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Quiet Pause, Map and Tours buttons fade over the game's UI; Interact stays.",
+      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Quiet Pause, Map, Tours, Ikaros (V) and Photo mode (F3) buttons fade over the game's UI; Interact stays.",
       "when": {"context": ["explore"]},
       "widgets": [
         {"id": "pause", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "pause"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "map", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "tours", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [48, 48], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
+        {"id": "ikaros", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 168], "size": [48, 48], "label": {"text": "Ikaros", "glyph": "eye"}, "binding": {"key": "KEY_V"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
+        {"id": "photo", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 224], "size": [48, 48], "label": {"text": "Photo mode", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "interact", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "secondary"}, "haptic": "medium", "avoid": "move"}
       ],
       "gestures": {
@@ -52,19 +54,92 @@
       ]
     },
     {
+      "name": "ikaros",
+      "$comment": "Flying Ikaros, the eagle (V from explore; context ikaros). Drag looks and steers; the stick flies (W dives, S climbs, A and D turn); Mark is the left button (marks what the reticle is on); Hover holds the right button (stationary mode); Boost is Space; Back (Esc) returns to the player. Taps do nothing (no walking from the sky).",
+      "when": {"context": ["ikaros"]},
+      "widgets": [
+        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"},
+        {"id": "fly", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [128, 128], "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"},
+        {"id": "boost", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"text": "Boost", "glyph": "run"}, "binding": {"key": "KEY_SPACE"}, "style": {"prominence": "secondary"}, "avoid": "none"},
+        {"id": "hover", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -64], "size": [56, 52], "label": {"text": "Hover", "glyph": "pause"}, "binding": {"mouse": "right"}, "avoid": "none"},
+        {"id": "mark", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -124], "size": [56, 52], "label": {"text": "Mark", "glyph": "interact"}, "binding": {"mouse": "left"}, "style": {"prominence": "primary"}, "haptic": "light", "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": {"mouse_motion": {"scale": 2.0}},
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
+      "name": "photo",
+      "$comment": "Photo mode (F3 from explore; context photo, with photo_compose or photo_edit). Take photo is Space; Hide UI is the middle button (the game's Preview; Back or Hide UI again brings the UI back); Back (Esc) leaves photo mode.",
+      "when": {"context": ["photo"]},
+      "widgets": [
+        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"},
+        {"id": "take", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [64, 64], "label": {"text": "Take photo", "glyph": "photo"}, "binding": {"key": "KEY_SPACE"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "none"},
+        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -72], "size": [52, 52], "label": {"text": "Hide UI", "glyph": "eye"}, "binding": {"mouse": "middle"}, "avoid": "none"}
+      ]
+    },
+    {
+      "name": "photo-compose",
+      "$comment": "Photo mode's camera (context photo_compose): drag turns the camera, the stick moves it (WASD), pinch zooms (wheel). Settings is the left button (the game's Switch to Edit Mode); Grid (G) and Reset (R). Taps do nothing: a left click switches modes.",
+      "when": {"context": ["photo_compose"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [128, 128], "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"},
+        {"id": "settings", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -132], "size": [52, 52], "label": {"text": "Settings", "glyph": "list"}, "binding": {"mouse": "left"}, "avoid": "none"},
+        {"id": "grid", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [48, 48], "label": {"text": "Grid"}, "binding": {"key": "KEY_G"}, "style": {"prominence": "quiet"}, "avoid": "none"},
+        {"id": "reset", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [48, 48], "label": {"text": "Reset"}, "binding": {"key": "KEY_R"}, "style": {"prominence": "quiet"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": {"mouse_motion": {"scale": 2.0}},
+        "two_drag": null,
+        "pinch": {"wheel": {"per_doubling": 360}}
+      }
+    },
+    {
+      "name": "photo-edit",
+      "$comment": "Photo mode's settings (context photo_edit): Depth of Field, Exposure, Contrast ... Fog. The list doesn't take the pointer: Ctrl+wheel selects a row and the wheel changes its value, which the arrows and +/- send. A tap is a left click at the point, which moves the focus point. Presets are Q/E, Reset (R) resets every setting, Camera is the right button (back to composition).",
+      "when": {"context": ["photo_edit"]},
+      "widgets": [
+        {"id": "setting_up", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -60], "size": [52, 52], "label": {"glyph": "up"}, "binding": [{"key": "KEY_LEFTCTRL"}, {"wheel": [0, 120]}], "avoid": "none"},
+        {"id": "setting_down", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "size": [52, 52], "label": {"glyph": "down"}, "binding": [{"key": "KEY_LEFTCTRL"}, {"wheel": [0, -120]}], "avoid": "none"},
+        {"id": "more", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [60, -60], "size": [52, 52], "label": {"text": "+", "glyph": "right"}, "binding": {"wheel": [0, 120]}, "avoid": "none"},
+        {"id": "less", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [60, 0], "size": [52, 52], "label": {"text": "-", "glyph": "left"}, "binding": {"wheel": [0, -120]}, "avoid": "none"},
+        {"id": "camera", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -132], "size": [52, 52], "label": {"text": "Camera", "glyph": "camera"}, "binding": {"mouse": "right"}, "avoid": "none"},
+        {"id": "preset_prev", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [48, 48], "label": {"text": "Preset", "glyph": "previous"}, "binding": {"key": "KEY_Q"}, "style": {"prominence": "quiet"}, "avoid": "none"},
+        {"id": "preset_next", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [48, 48], "label": {"text": "Preset", "glyph": "next"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "quiet"}, "avoid": "none"},
+        {"id": "reset", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 168], "size": [48, 48], "label": {"text": "Reset"}, "binding": {"key": "KEY_R"}, "style": {"prominence": "quiet"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": {"mouse_click": "left", "at": "point"},
+        "double_tap": null,
+        "long_press": null,
+        "drag": null,
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
       "name": "map",
-      "$comment": "The world map. Tap only moves the pointer: resting on a tour icon opens its card (a left click would set a marker, which hides the card). Drag pans, pinch zooms, a long press is Go to Tour on the icon under the finger.",
+      "$comment": "The world map. Aegis drives the map's camera from map.gesture (TOUCH-SDK §5, gesture streams): one and two fingers pan 1:1 and pinch about the fingers, with momentum and a rubber band at the limits. Tap only moves the pointer: resting on a tour icon opens its card. Double tap zooms in there. A long press (map.hold) is Go to Tour on a tour icon and sets a marker elsewhere (or removes the marker under the finger). Clear marker removes the custom marker wherever it is.",
       "when": {"context": ["map"]},
       "widgets": [
-        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"}
+        {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"},
+        {"id": "clear-marker", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [132, 48], "label": {"text": "Clear marker", "glyph": "close"}, "binding": {"action": "map.clear_marker"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "none"}
       ],
       "gestures": {
         "tap": {"mouse_move": "point"},
-        "double_tap": null,
-        "long_press": {"mouse_click": "right", "at": "point"},
-        "drag": {"mouse_drag": "left"},
+        "double_tap": {"action": "map.zoom_in", "at": "point"},
+        "long_press": {"action": "map.hold", "at": "point"},
+        "drag": {"action": "map.gesture", "at": "point"},
         "two_drag": null,
-        "pinch": {"wheel": {"per_doubling": 360}}
+        "pinch": {"action": "map.gesture", "at": "point"}
       }
     },
     {
