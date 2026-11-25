@@ -5,6 +5,9 @@
 
 #include <atomic>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -673,6 +676,85 @@ bool on_action(const char* id, int phase, float value, float x, float y) {
   return false;
 }
 
+// ---- the layout for the phone that is streaming -------------------------------------------------
+// touch.json's map layer binds drag and pinch to the map.gesture stream (layout revision N). A
+// phone app from before gesture streams sends only Press and Release for an action on a drag and
+// nothing for a pinch, so it gets the same layout with revision 10's map bindings instead (a left
+// drag and the wheel) as revision N + 1000: a variant needs its own revision, since the host drops
+// actions from any revision but the current one. A viewport with "streams": true selects revision
+// N. Long press, double tap and Clear marker stay actions in both (discrete gestures send Press and
+// Release on every phone app).
+constexpr const char* kStreamDrag = R"("drag": {"action": "map.gesture", "at": "point"})";
+constexpr const char* kStreamPinch = R"("pinch": {"action": "map.gesture", "at": "point"})";
+constexpr const char* kOldDrag = R"("drag": {"mouse_drag": "left"})";
+constexpr const char* kOldPinch = R"("pinch": {"wheel": {"per_doubling": 360}})";
+constexpr unsigned kOldRevisionAdd = 1000;
+std::string g_layout_new, g_layout_old;  // empty: no variants (touch.json missing or changed shape)
+std::mutex g_layout_mu;
+int g_layout_sent = -1;      // 1 the stream variant, 0 the old one, -1 none yet
+int g_layout_want = 0;
+std::atomic<bool> g_layout_dirty{false};
+
+bool replace_once(std::string& s, const std::string& a, const std::string& b) {
+  const size_t i = s.find(a);
+  if (i == std::string::npos || s.find(a, i + 1) != std::string::npos) return false;
+  s.replace(i, a.size(), b);
+  return true;
+}
+void load_layouts() {
+  std::ifstream f(std::filesystem::path(module_dir() + L"\\touch.json"), std::ios::binary);
+  if (!f) return;
+  std::stringstream ss;
+  ss << f.rdbuf();
+  std::string a = ss.str(), b = a;
+  const size_t r = a.find("\"revision\":");
+  unsigned rev = 0;
+  if (r != std::string::npos) rev = unsigned(strtoul(a.c_str() + r + 11, nullptr, 10));
+  const size_t rend = r == std::string::npos ? r : a.find_first_of(",}", r);
+  if (!rev || rend == std::string::npos || !replace_once(b, kStreamDrag, kOldDrag) || !replace_once(b, kStreamPinch, kOldPinch)) {
+    ACO_LOG("map: touch.json has no map.gesture layer to vary; it goes to every phone as it is");
+    return;
+  }
+  b.replace(r, rend - r, "\"revision\": " + std::to_string(rev + kOldRevisionAdd));
+  g_layout_new = a;
+  g_layout_old = b;
+  ACO_LOG("map: touch layout revision %u for phones with gesture streams, %u for older ones", rev, rev + kOldRevisionAdd);
+}
+// Sends the wanted variant, unless the fingers are on the map (that gesture's actions would be
+// dropped as stale): then at a later Present.
+void send_layout(bool fingers_down) {
+  std::lock_guard lk(g_layout_mu);
+  if (g_layout_new.empty() || g_layout_want == g_layout_sent || fingers_down) return;
+  quiver_touch_layout((g_layout_want ? g_layout_new : g_layout_old).c_str());
+  g_layout_sent = g_layout_want;
+  g_layout_dirty.store(false);
+  ACO_LOG("map: touch layout for a phone %s gesture streams sent", g_layout_want ? "with" : "without");
+}
+bool says_streams(const std::string& json) {
+  size_t i = json.find("\"streams\"");
+  if (i == std::string::npos) return false;
+  i = json.find(':', i);
+  if (i == std::string::npos) return false;
+  i = json.find_first_not_of(" \t\r\n", i + 1);
+  return i != std::string::npos && json.compare(i, 4, "true") == 0;
+}
+void on_viewport(const TouchView& v) {
+  if (v.orientation.empty()) return;  // the phone left: keep what it had
+  const int want = says_streams(v.json) ? 1 : 0;
+  {
+    std::lock_guard lk(g_layout_mu);
+    if (want == g_layout_want && g_layout_sent >= 0) return;
+    g_layout_want = want;
+  }
+  g_layout_dirty.store(true);
+  bool down;
+  {
+    std::lock_guard lk(g_mu);
+    down = G.down;
+  }
+  send_layout(down);
+}
+
 // ---- per frame -----------------------------------------------------------------------------------
 void read_camera() {
   ID3D11Texture2D* depth = nullptr;
@@ -749,6 +831,7 @@ void animate(const Engine& e, double t) {
 
 void map_touch_on_present() {
   if (title::origins) return;
+  if (g_layout_dirty.load(std::memory_order_relaxed)) send_layout(G.down);
   std::lock_guard lk(g_mu);
   ++g_presents;
   const bool map = context_has("map");
@@ -821,6 +904,11 @@ void map_touch_init() {
   ACO_LOG("map: %s", g_sig_ok ? "WorldMapManager and CustomMarkerModule match 1.5.6: direct map ready"
                                : "signatures differ from Odyssey 1.5.6: the map stays the game's");
   quiver_touch_on_action(on_action);
+  // Until a phone says it streams gestures, the layout for older phone apps (screen_init sent
+  // touch.json as it is).
+  load_layouts();
+  send_layout(false);
+  quiver_touch_on_viewport(on_viewport);
   if (!lab_active()) return;
   lab_verb("map", [](const std::vector<std::string>&, bool&) -> std::string {
     std::lock_guard lk(g_mu);

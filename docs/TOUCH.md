@@ -249,7 +249,7 @@ only.
 The game has no general UI scale. Its options offer only Screen Display Area (Display) and
 Dialog Text Size (Language, "Smaller Subtitles" by default).
 
-## The map (dev.17, aegis-perf r27–r31)
+## The map (dev.18, aegis-perf r27–r32)
 
 The person asked for a map that feels like Apple Maps on the phone: the fingers drive the scale
 directly, it zooms out further and reacts at once, and markers can be cleared. Until dev.16 a
@@ -321,6 +321,16 @@ handles one or two fingers, so a drag that becomes a pinch stays one gesture:
   (quiver ace3890). Aegis still ends a gesture after 250 ms without a Value. A Value that
   arrives later carries on from the same anchor (r31: a slow CLI stream of value 0.125 halved
   the camera's distance exactly, 3508.5 → 1859.2).
+
+**Which phones get it.** A phone app from before gesture streams sends only Press and Release
+for an action on a drag, and nothing for a pinch. A phone that streams says `"streams": true` in
+its viewport (quiver adds it beside `"items"`). Aegis builds two layouts from `touch.json`. Phones
+that stream get revision 11. Older phone apps get the same layout as revision 1011, whose map
+binds a left drag and the wheel as revision 10 did. Each variant needs its own revision, because
+the host drops actions from any revision but the current one. Long press, double tap and Clear
+marker are actions in both: discrete gestures send Press and Release on every phone app. Aegis
+sends 1011 at start and switches whenever the viewport changes, but never while fingers are on
+the map; a pending switch waits for a later Present. When the phone leaves, the last layout stays.
 
 ### What Aegis does with it
 

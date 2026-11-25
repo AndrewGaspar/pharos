@@ -56,6 +56,11 @@ fed to Aegis (docs/TOUCH.md, "The map").
 With `[touch] map=off`, or a game other than Odyssey 1.5.6, Aegis turns `map.gesture` into the
 older bindings: a left drag for one finger and the wheel for a pinch (360 per doubling).
 
+**Older phone apps.** Only a phone whose viewport says `"streams": true` gets this file as it is
+(revision 11). Aegis sends any other phone revision 1011, the same layout with the map's drag and
+pinch bound as in revision 10 (`mouse_drag` left, wheel 360 per doubling). A phone app from
+before gesture streams sends nothing for a pinch bound to an action.
+
 ## Verification
 
 - **Schema.** The JSON validates with Quiver master's `quiver touch validate` (built from
