@@ -4,7 +4,7 @@
 
 namespace aco {
 
-// Quiver mod SDK (core/quiver_mod.h, protocol 3.2). Pharos still takes its options from
+// Quiver mod SDK (core/quiver_mod.h 3.3). Pharos still takes its options from
 // pharos.ini; the SDK channel tells Quiver how the presented frames are packed (stereo), so its
 // HUD and Sight panel are drawn once per eye, and carries the phone's touch controls. Inert when
 // not running under Quiver.
@@ -36,5 +36,8 @@ void quiver_touch_on_action(TouchActionFn fn);  // at most 8
 
 void quiver_touch_layout(const char* json);    // replace the layout (copied; resent on reconnect)
 void quiver_touch_context(const char* names);  // "explore", "map,menu", ... ("" = default); deduplicated
+// Where the game draws UI now (TOUCH-SDK §9.2): {"regions":[{"kind","x","y","w","h"}]} in
+// fractions of the video; "" = none. Deduplicated; the SDK resends it after a reconnect.
+void quiver_touch_ui(const char* json);
 
 } // namespace aco

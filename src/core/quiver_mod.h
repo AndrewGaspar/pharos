@@ -2,8 +2,9 @@
  *
  * Protocol 3 (design: Quiver's design/MOD-CONFIG.md section 5, design/SIGHT-HUD.md
  * sections 3.6 and 3.14, design/SIGHT.md section 15 for the stereo layout, design/TOUCH-SDK.md
- * for touch controls on a phone, 3.2). Single header, C89/C99/C++, Windows only (MinGW and MSVC),
- * kernel32 only: no CRT calls, no allocation on the hot path, no locks on the hot path.
+ * for touch controls on a phone, 3.2, and the game's UI regions, 3.3). Single header,
+ * C89/C99/C++, Windows only (MinGW and MSVC), kernel32 only: no CRT calls, no allocation
+ * on the hot path, no locks on the hot path.
  *
  * Use it in exactly one .c/.cpp file of your DLL:
  *
@@ -26,7 +27,7 @@
  *  - All strings are UTF-8. Invalid UTF-8 is replaced, text values are cut at 48 bytes.
  *
  * Threads: quiver_gauge/count/state/text/mark/frame_submit/sample may be called from any
- * thread at any rate; quiver_touch_layout/quiver_touch_context from any thread.
+ * thread at any rate; quiver_touch_layout/quiver_touch_context/quiver_touch_ui from any thread.
  * Callbacks run on the SDK thread, or, with QUIVER_POLL, inside quiver_poll() on your
  * thread. quiver_open() is safe in DllMain(DLL_PROCESS_ATTACH); quiver_close() is not
  * meant for DllMain (at process exit, just don't call it).
@@ -46,7 +47,7 @@ extern "C" {
 #endif
 
 #define QUIVER_MOD_PROTOCOL 3
-#define QUIVER_MOD_SDK "quiver_mod.h 3.2"
+#define QUIVER_MOD_SDK "quiver_mod.h 3.3"
 
 typedef struct quiver_mod quiver_mod; /* opaque */
 
@@ -157,6 +158,17 @@ int quiver_touch_layout(quiver_mod *m, const char *json);
  * state changes (latest wins). Returns 1, or 0 for a bad name ([a-z0-9_.-], at most 48
  * bytes) or more than 16 of them. */
 int quiver_touch_context(quiver_mod *m, const char *names);
+/* 3.3 (TOUCH-SDK section 9.2): where the game draws UI now, so the phone keeps its on-scene
+ * controls off it and sends touches inside a panel or menu to the game. `json` is one object,
+ * at most 4 KB:
+ *     {"regions":[{"kind":"subtitle","x":0.1,"y":0.82,"w":0.8,"h":0.12}]}
+ * x, y, w, h in fractions of the video (0..1, from the top left); kind "subtitle", "panel",
+ * "menu", "prompt", "hud" or another [a-z0-9_.-] name; at most 32 regions. NULL, "" or no
+ * regions = none. Call it whenever they change (latest wins; Quiver takes up to 30 a second);
+ * the SDK sends the latest, and again after a reconnect. Quiver checks the rest and logs why
+ * it refuses one (`quiver touch status` too). Returns 1 when kept for sending, 0 if it isn't
+ * one JSON object with a "regions" array or is too big (nothing changes). */
+int quiver_touch_ui(quiver_mod *m, const char *json);
 
 typedef enum quiver_touch_phase { QUIVER_TOUCH_PRESS = 1, QUIVER_TOUCH_RELEASE = 2, QUIVER_TOUCH_VALUE = 3 } quiver_touch_phase;
 /* A widget or gesture bound to { "action": id } (TOUCH-SDK section 5). `value` in -1..1 (a
@@ -284,6 +296,7 @@ extern "C" {
 #define QV_READ 16384
 #define QV_TOUCH_MAX (QV_MAX_FRAME - 64) /* a layout's JSON, so its message fits a frame */
 #define QV_TOUCH_CTX 1024                 /* the contexts as a JSON array */
+#define QV_TOUCH_UI 4096                  /* the UI regions' JSON (3.3) */
 #define QV_VP_REGIONS 8
 #define QV_UNSENT (-1)
 #define QV_REFUSED (-2)
@@ -383,6 +396,10 @@ struct quiver_mod {
     char *touch_layout;
     char touch_ctx[QV_TOUCH_CTX];
     volatile LONG touch_layout_dirty, touch_ctx_dirty;
+    /* 3.3: the latest UI regions, the "regions" array's text (under cs), once set */
+    char touch_ui[QV_TOUCH_UI + 1];
+    int touch_ui_set;
+    volatile LONG touch_ui_dirty;
     quiver_on_viewport on_viewport;
     void *viewport_user;
     quiver_on_touch_action on_touch_action;
@@ -1193,6 +1210,15 @@ static int qv_touch_flush(quiver_mod *m, qv_buf *b) {
         qv_puts(b, "}");
         if (!qv_send(m, b)) return 0;
     }
+    if (m->touch_ui_dirty && InterlockedExchange(&m->touch_ui_dirty, 0)) {
+        b->len = 0; b->over = 0;
+        qv_puts(b, "{\"t\":\"touch_ui\",\"regions\":");
+        EnterCriticalSection(&m->cs);
+        qv_puts(b, m->touch_ui[0] ? m->touch_ui : "[]");
+        LeaveCriticalSection(&m->cs);
+        qv_puts(b, "}");
+        if (!qv_send(m, b)) return 0;
+    }
     return 1;
 }
 
@@ -1536,6 +1562,7 @@ static void qv_session(quiver_mod *m) {
     /* a layout and contexts said before hold for the new connection too */
     if (m->touch_layout) InterlockedExchange(&m->touch_layout_dirty, 1);
     if (m->touch_ctx[0]) InterlockedExchange(&m->touch_ctx_dirty, 1);
+    if (m->touch_ui_set) InterlockedExchange(&m->touch_ui_dirty, 1);
     m->proto = 0;
     /* a stereo layout said before holds for the new connection too */
     if (m->stereo > 0) InterlockedExchange(&m->stereo_dirty, 1);
@@ -1800,6 +1827,32 @@ int quiver_touch_context(quiver_mod *m, const char *names) {
     qv_copy(m->touch_ctx, out, o + 1);
     LeaveCriticalSection(&m->cs);
     InterlockedExchange(&m->touch_ctx_dirty, 1);
+    SetEvent(m->wake_ev);
+    return 1;
+}
+
+int quiver_touch_ui(quiver_mod *m, const char *json) {
+    qv_js j;
+    const char *vs = 0, *ve = 0;
+    size_t n = qv_strlen(json);
+    if (n > QV_TOUCH_UI) return 0;
+    if (n) {
+        /* one JSON object, nothing after it, with a "regions" array */
+        j.p = json;
+        j.end = json + n;
+        qv_ws(&j);
+        if (j.p >= j.end || *j.p != '{' || !qv_skip(&j, 0)) return 0;
+        qv_ws(&j);
+        if (j.p != j.end) return 0;
+        if (!qv_member(json, n, "regions", &vs, &ve) || vs >= ve || *vs != '[') return 0;
+    }
+    if (!QV_LIVE(m)) return 1;
+    EnterCriticalSection(&m->cs);
+    if (vs) qv_copy(m->touch_ui, vs, (size_t)(ve - vs));
+    m->touch_ui[vs ? (size_t)(ve - vs) : 0] = 0;
+    m->touch_ui_set = 1;
+    LeaveCriticalSection(&m->cs);
+    InterlockedExchange(&m->touch_ui_dirty, 1);
     SetEvent(m->wake_ev);
     return 1;
 }

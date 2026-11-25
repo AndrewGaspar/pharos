@@ -32,6 +32,7 @@ int g_action_n = 0;
 TouchView g_view;
 bool g_have_view = false;
 std::string g_touch_ctx = "\x01";  // nothing said yet
+std::string g_touch_ui = "\x01";   // nothing said yet
 
 void on_viewport(void*, const quiver_viewport* v) {
   TouchView t;
@@ -141,6 +142,17 @@ void quiver_touch_context(const char* names) {
   }
   if (g_q) quiver_touch_context(g_q, names);
   ACO_LOG("quiver touch: context %s", names[0] ? names : "(default)");
+}
+
+void quiver_touch_ui(const char* json) {
+  if (!json) json = "";
+  {
+    std::lock_guard<std::mutex> lk(g_touch_mu);
+    if (g_touch_ui == json) return;
+    g_touch_ui = json;
+  }
+  if (g_q && !quiver_touch_ui(g_q, json)) ACO_LOG("quiver touch: UI regions refused by the SDK");
+  ACO_LOG("quiver touch: ui %s", json[0] ? json : "(none)");
 }
 
 } // namespace aco
