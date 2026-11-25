@@ -1,7 +1,8 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 5,
+  "revision": 6,
+  "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
   "layers": [
