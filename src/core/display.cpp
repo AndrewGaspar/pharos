@@ -16,6 +16,9 @@
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/quiver.h"
+#ifdef AEGIS_ODYSSEY
+#include "world/odyssey_key_queue.h"
+#endif
 
 // The game's window follows the shape the phone shows (docs/PORTS.md, "Touch: full screen").
 //
@@ -687,6 +690,9 @@ void display_on_present(IDXGISwapChain* sc) {
       ACO_LOG("display: window %p (%ux%u)", static_cast<void*>(d.OutputWindow), g_bw.load(), g_bh.load());
     }
   }
+#ifdef AEGIS_ODYSSEY
+  if (config().touch_walk_to) odyssey_key_queue::attach(d.OutputWindow);
+#endif
   // A display resize from the host shows up as a new monitor size and a WM_SIZE.
   static int n = 0;
   ++n;

@@ -1,0 +1,294 @@
+#include "world/odyssey_navigation.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <future>
+#include <memory>
+#include <mutex>
+
+#include "core/lab.h"
+#include "core/log.h"
+#include "world/odyssey_path.h"
+#include "world/odyssey_key_queue.h"
+#include "world/walk_to.h"
+
+namespace aco::odyssey_navigation {
+namespace {
+
+// Odyssey 1.5.6. The on-foot checks come from ScriptedNavigationOperator
+// at 0x2165bab and 0x218386c. The game thread plans and advances the route.
+constexpr uintptr_t kManager = 0x5afd758, kManagerVt = 0x431fd78, kUpdate = 0x2631d70;
+constexpr uintptr_t kPlayerRoot = 0x59ea880, kEntityVt = 0x417ab98;
+constexpr uintptr_t kActorExcluded = 0x2844a50, kRideable = 0x2846410, kMount = 0x28353b0;
+const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+
+template <class F> F function(uintptr_t rva) { return reinterpret_cast<F>(base + rva); }
+
+bool readable(uintptr_t p, size_t n) {
+  MEMORY_BASIC_INFORMATION m{};
+  if (!p || !VirtualQuery(reinterpret_cast<void*>(p), &m, sizeof(m)) || m.State != MEM_COMMIT ||
+      (m.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+  return n <= m.RegionSize - (p - reinterpret_cast<uintptr_t>(m.BaseAddress));
+}
+uintptr_t pointer(uintptr_t p) {
+  return readable(p, sizeof(uintptr_t)) ? *reinterpret_cast<const uintptr_t*>(p) : 0;
+}
+
+bool valid_code() {
+  struct Signature { uintptr_t rva; const char* bytes; size_t count; };
+  const Signature signatures[] = {
+      {kUpdate, "\x40\x53\x48\x83\xec\x20\x48\x8b\xd9\xe8\x12\x5e\xfd\xff", 14},
+      {kActorExcluded, "\x40\x53\x48\x83\xec\x20\x48\x8b\x01\x4c", 10},
+      {kRideable, "\xe9\x1b\x35\xfa\xff", 5},
+      {kMount, "\x40\x53\x48\x83\xec\x20\x0f\xb6\xda\xe8", 10},
+  };
+  for (const auto& s : signatures) {
+    if (!readable(base + s.rva, s.count) ||
+        memcmp(reinterpret_cast<const void*>(base + s.rva), s.bytes, s.count)) {
+      ACO_LOG("walk: native navigation disabled, signature mismatch at +%llx", (unsigned long long)s.rva);
+      return false;
+    }
+  }
+  return true;
+}
+
+struct Request {
+  unsigned seq = 0;
+  uintptr_t player = 0;
+  odyssey_path::Point target{};
+  DWORD posted = 0;
+};
+std::mutex mailbox;
+Request request;
+State response = State::cancelled;
+std::atomic<bool> active{false}, world_visible{false};
+std::atomic<float> yaw{0};
+std::atomic<DWORD> view_at{0};
+
+struct PathProbe {
+  odyssey_path::Point target;
+  std::promise<std::string> result;
+};
+std::atomic<std::shared_ptr<PathProbe>> path_probe;
+
+// Only the simulation thread uses the copied corners and actor generation.
+std::vector<odyssey_path::Point> corners;
+size_t corner = 0;
+uint32_t generation = 0;
+
+uintptr_t player_handle(uintptr_t p) {
+  if (!p || pointer(pointer(base + kPlayerRoot) + 8) != p || !readable(p, 0x1b0) ||
+      pointer(p) != base + kEntityVt || !pointer(p + 0x18) ||
+      (*reinterpret_cast<const uint8_t*>(p + 0xd8) & 7) != 1) return 0;
+  const uintptr_t h = pointer(p + 0x1a0);
+  if (!readable(h, 24) || pointer(h) != p || (*reinterpret_cast<const int32_t*>(h + 8) >= 0)) return 0;
+  return p + 0x1a0;
+}
+
+bool on_foot(uintptr_t player) {
+  const uintptr_t h = player_handle(player);
+  if (!h || function<bool (*)(uintptr_t)>(kActorExcluded)(h) || function<bool (*)(uintptr_t)>(kRideable)(h))
+    return false;
+  const uintptr_t mount = pointer(function<uintptr_t (*)(uintptr_t, bool)>(kMount)(h, true));
+  return readable(mount, 16) && (*reinterpret_cast<const int32_t*>(mount + 8) >= 0 || !pointer(mount));
+}
+
+// Called with the mailbox held. stop() clears our requested keys immediately
+// and posts their releases on the game's window thread, even in a paused menu.
+void finish(State s) {
+  odyssey_key_queue::stop();
+  response = s;
+  active.store(false);
+}
+
+bool interrupted() {
+  return !world_visible.load() || GetTickCount() - view_at.load() > 350 ||
+         odyssey_key_queue::interrupted() || walk_input_interrupts_navigation();
+}
+
+odyssey_path::Point position(uintptr_t player) {
+  odyssey_path::Point p;
+  memcpy(&p, reinterpret_cast<const void*>(player + 0x50), sizeof(p));
+  return p;
+}
+
+bool near_corner(odyssey_path::Point a, odyssey_path::Point b) {
+  return std::hypot(a.x - b.x, a.y - b.y) < 0.65f && std::abs(a.z - b.z) < 0.55f;
+}
+
+void tick() {
+  Request req;
+  bool need_plan;
+  {
+    std::lock_guard lock(mailbox);
+    if (!active.load()) return;
+    if (interrupted()) return finish(State::cancelled);
+    req = request;
+    need_plan = response == State::pending;
+  }
+
+  // Planning may span a Present. Release the mutex so input or a newer tap
+  // can revoke this sequence, and validate ownership again before any movement.
+  const bool valid_player = player_handle(req.player) != 0;
+  bool available = valid_player;
+  if (need_plan && available) {
+    available = on_foot(req.player);
+    if (available) {
+      generation = *reinterpret_cast<const uint32_t*>(req.player + 0x1a8);
+      corner = 0;
+      available = odyssey_path::plan(position(req.player), req.target, corners) == odyssey_path::Status::ready &&
+                  !corners.empty();
+    }
+  } else if (available) {
+    available = *reinterpret_cast<const uint32_t*>(req.player + 0x1a8) == generation;
+  }
+
+  std::lock_guard lock(mailbox);
+  if (!active.load() || request.seq != req.seq) return;
+  if (interrupted()) return finish(State::cancelled);
+  if (!available) return finish(need_plan ? State::unavailable : State::cancelled);
+  const auto here = position(req.player);
+  const auto previous = corner;
+  while (corner + 1 < corners.size() && near_corner(here, corners[corner])) ++corner;
+  const auto p = corners[corner];
+  const bool final_leg = corner + 1 == corners.size();
+  if (final_leg && near_corner(here, p)) return finish(State::finished);
+
+  const float dx = p.x - here.x, dy = p.y - here.y;
+  const float distance = std::hypot(dx, dy);
+  const float heading = yaw.load() * (3.14159265f / 180.f);
+  const float fx = std::cos(heading), fy = std::sin(heading);
+  const float scale = distance > 0.01f ? 1.f / distance : 0.f;
+  // A +X-facing camera has +Y on its left. Recompute at each simulation
+  // update so a drag can turn the camera freely while the route stays fixed.
+  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale))
+    return finish(State::unavailable);
+  response = final_leg ? State::approaching : State::moving;
+  if (lab_active() && (need_plan || previous != corner))
+    ACO_LOG("walk: native #%u corner %zu/%zu at (%.2f, %.2f, %.2f)", req.seq, corner + 1, corners.size(), p.x, p.y, p.z);
+}
+
+std::string trace_path(odyssey_path::Point target) {
+  const uintptr_t player = pointer(pointer(base + kPlayerRoot) + 8);
+  if (!player_handle(player)) return R"({"status":"no player"})";
+  const odyssey_path::Point start = position(player);
+  if (std::hypot(target.x - start.x, target.y - start.y, target.z - start.z) > 150.f)
+    return R"({"status":"too far"})";
+  std::vector<odyssey_path::Point> corners;
+  odyssey_path::PlanInfo info;
+  const auto result = odyssey_path::plan(start, target, corners, &info);
+  const char* status = "ready";
+  if (result == odyssey_path::Status::unavailable) status = "unavailable";
+  if (result == odyssey_path::Status::no_route) status = "no route";
+  char fields[128];
+  std::snprintf(fields, sizeof(fields), R"({"status":"%s","queries":%u,"milliseconds":%.3f)",
+                status, info.queries, info.milliseconds);
+  std::string json = fields;
+  if (info.detour) {
+    std::snprintf(fields, sizeof(fields), R"(,"via":[%.3f,%.3f,%.3f])", info.via.x, info.via.y, info.via.z);
+    json += fields;
+  }
+  if (result != odyssey_path::Status::ready) return json + '}';
+  json += R"(,"corners":[)";
+  for (const auto& p : corners) {
+    char point[96];
+    std::snprintf(point, sizeof(point), "[%.3f,%.3f,%.3f]", p.x, p.y, p.z);
+    if (json.back() != '[') json += ',';
+    json += point;
+  }
+  return json + "]}";
+}
+
+void update(uintptr_t mgr) {
+  function<void (*)(uintptr_t)>(kUpdate)(mgr);
+  if (!active.load() && !path_probe.load(std::memory_order_relaxed)) return;
+  if (mgr != pointer(base + kManager) || pointer(mgr) != base + kManagerVt) return;
+  if (active.load()) tick();
+  if (auto probe = path_probe.exchange(nullptr)) probe->result.set_value(trace_path(probe->target));
+}
+
+bool install() {
+  static const bool code_ok = valid_code();
+  if (!code_ok) return false;
+  static std::mutex install_mutex;
+  std::lock_guard lock(install_mutex);
+  auto slot = reinterpret_cast<void* volatile*>(base + kManagerVt + 32 * sizeof(void*));
+  if (pointer(pointer(base + kManager)) != base + kManagerVt) return false;
+  if (*slot == reinterpret_cast<void*>(&update)) return true;
+  if (*slot != reinterpret_cast<void*>(base + kUpdate)) return false;
+  DWORD protection;
+  if (!VirtualProtect(const_cast<void**>(slot), sizeof(void*), PAGE_READWRITE, &protection)) return false;
+  InterlockedCompareExchangePointer(slot, reinterpret_cast<void*>(&update), reinterpret_cast<void*>(base + kUpdate));
+  DWORD previous;
+  VirtualProtect(const_cast<void**>(slot), sizeof(void*), protection, &previous);
+  return *slot == reinterpret_cast<void*>(&update);
+}
+}  // namespace
+
+bool start(unsigned seq, const float target[3], uintptr_t player) {
+  if (!seq || !player || !std::isfinite(target[0]) || !std::isfinite(target[1]) ||
+      !std::isfinite(target[2]) || !install()) return false;
+  std::lock_guard lock(mailbox);
+  if (active.load()) finish(State::cancelled);
+  odyssey_key_queue::begin();
+  request = {seq, player, {target[0], target[1], target[2]}, GetTickCount()};
+  response = State::pending;
+  active.store(true);
+  return true;
+}
+
+State state(unsigned seq) {
+  std::lock_guard lock(mailbox);
+  if (request.seq != seq) return State::cancelled;
+  if (active.load() && interrupted()) finish(State::cancelled);
+  if (response == State::pending && GetTickCount() - request.posted > 1500) finish(State::unavailable);
+  return response;
+}
+
+void cancel(unsigned seq) {
+  std::lock_guard lock(mailbox);
+  if (request.seq == seq && active.load()) finish(State::cancelled);
+}
+
+void camera(float yaw_degrees, bool can_steer) {
+  const bool visible = can_steer && std::isfinite(yaw_degrees);
+  if (visible) {
+    yaw.store(yaw_degrees);
+    view_at.store(GetTickCount());
+  }
+  world_visible.store(visible);
+  if (!visible && active.load()) {
+    std::lock_guard lock(mailbox);
+    if (active.load()) finish(State::cancelled);
+  }
+}
+
+void register_lab() {
+  if (!lab_active()) return;
+  lab_verb("walk_path", [](const std::vector<std::string>& args, bool& ok) {
+    if (args.size() != 3) return lab_error(ok, "walk_path <world x> <world y> <world z>");
+    float xyz[3];
+    for (unsigned i = 0; i < 3; ++i) {
+      char* end;
+      xyz[i] = std::strtof(args[i].c_str(), &end);
+      if (end == args[i].c_str() || *end || !std::isfinite(xyz[i])) return lab_error(ok, "invalid coordinate");
+    }
+    if (!install()) return lab_error(ok, "Discovery Mode update unavailable");
+    auto probe = std::make_shared<PathProbe>();
+    probe->target = {xyz[0], xyz[1], xyz[2]};
+    auto result = probe->result.get_future();
+    std::shared_ptr<PathProbe> empty;
+    if (!path_probe.compare_exchange_strong(empty, probe)) return lab_error(ok, "another route query is queued");
+    if (result.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+      path_probe.compare_exchange_strong(probe, nullptr);
+      return lab_error(ok, "route query timed out");
+    }
+    return result.get();
+  });
+}
+}  // namespace aco::odyssey_navigation

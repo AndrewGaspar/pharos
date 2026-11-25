@@ -26,6 +26,7 @@
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
 #include "world/marker_targets.h"
+#include "world/odyssey_navigation.h"
 
 namespace aco {
 namespace {
@@ -380,6 +381,7 @@ std::atomic<int> g_stick{0};            // (x << 16) | (y & 0xffff)
 std::atomic<int> g_rstick{0};           // right stick, the same packing (0: the real one)
 std::atomic<WORD> g_buttons{0};         // injected buttons
 std::atomic<bool> g_user_stick{false};  // the real left stick left its dead zone
+std::atomic<bool> g_stick_held{false};
 std::atomic<unsigned> g_polls{0};
 std::mutex g_pad_mu;
 PadState g_last_out{};
@@ -389,8 +391,9 @@ DWORD filter_state(DWORD user, PadState* s, GetStateFn real) {
   DWORD r = real ? real(user, s) : ERROR_DEVICE_NOT_CONNECTED;
   if (user != 0 || !s) return r;
   g_polls.fetch_add(1, std::memory_order_relaxed);
-  if (r == ERROR_SUCCESS && (std::abs(int(s->lx)) > 12000 || std::abs(int(s->ly)) > 12000))
-    g_user_stick.store(true, std::memory_order_relaxed);
+  const bool held = r == ERROR_SUCCESS && (std::abs(int(s->lx)) > 12000 || std::abs(int(s->ly)) > 12000);
+  g_stick_held.store(held, std::memory_order_relaxed);
+  if (held) g_user_stick.store(true, std::memory_order_relaxed);
   const bool inject = g_inject.load(std::memory_order_relaxed);
   if (!inject && !(r != ERROR_SUCCESS && g_synthetic.load(std::memory_order_relaxed))) return r;
   if (r != ERROR_SUCCESS) {
@@ -671,8 +674,10 @@ void bars_update(IDXGISwapChain* sc, ID3D11Device* dev, ID3D11DeviceContext* imm
 }
 
 // ---- the walk -----------------------------------------------------------------------------------
+enum class Driver { choose, engine, stick };
 struct Walk {
   bool active = false;
+  Driver driver = Driver::choose;
   float target[3] = {};
   bool interact = false;
   bool icon = false;  // the target is a tracked icon's place (reached like the ground)
@@ -693,20 +698,29 @@ struct Walk {
 std::atomic<bool> g_active{false};
 std::string g_status = "idle";  // g_mu
 float g_status_dist = 0;        // g_mu
+float g_status_target[3]{};     // g_mu
+Driver g_status_driver = Driver::choose;  // g_mu
 
 void set_status(const std::string& s, float dist = 0) {
   std::lock_guard lk(g_mu);
   g_status = s;
   g_status_dist = dist;
+  g_status_driver = W.driver;
+  memcpy(g_status_target, W.target, sizeof(W.target));
+}
+
+void release_driver() {
+  if (W.driver == Driver::engine) odyssey_navigation::cancel(W.seq);
+  g_inject.store(false);
+  g_buttons.store(0);
+  g_rstick.store(0);
 }
 
 void stop(const char* why, float dist) {
   if (!W.active) return;
+  release_driver();
   W.active = false;
   g_active.store(false);
-  g_inject.store(false);
-  g_buttons.store(0);
-  g_rstick.store(0);
   ACO_LOG("walk: #%u %s (%.2f m from the target after %.1f s)", W.seq, why, dist, now_s() - W.start);
   set_status(why, dist);
 }
@@ -752,7 +766,10 @@ bool icon_hit(const Pick& req, const float pl[3], float out[3]) {
 }
 
 void start(const float p[3], bool interact, float flat, float slope, const Pick& req, const char* what) {
-  if (W.active) ACO_LOG("walk: #%u retargeted by #%u", W.seq, req.seq);
+  if (W.active) {
+    ACO_LOG("walk: #%u retargeted by #%u", W.seq, req.seq);
+    release_driver();
+  }
   const double key_up_at = W.key_up_at;
   W = {};
   W.key_up_at = key_up_at;
@@ -855,20 +872,27 @@ int camera_look(const View& cam) {
   return pack_stick(ey > 0 ? -sx : sx, ep > 0 ? sy : -sy);
 }
 
-void step(const View& cam, bool world) {
+void step(const View& cam, bool world, bool cancel) {
   const double t = now_s();
   float pl[3];
   const bool have = player_pos(pl);
   // The interaction waits 0.6 s after arrival: a tour station starts by itself when the player
   // steps into its ring, and E during its narration opens Learn More (lab r18).
-  if (W.key_down_at && t >= W.key_down_at) {
-    W.key_down_at = 0;
-    if (world && have && cam.ok && camera_near(cam, pl) && !movement_keys()) {
+  if (W.key_down_at) {
+    bool retarget;
+    {
+      std::lock_guard lk(g_mu);
+      retarget = g_request.walk && g_request.seq != W.seq;
+    }
+    if (cancel || retarget || g_user_stick.load() || movement_keys() || L.on || !world ||
+        !have || !cam.ok || !camera_near(cam, pl)) {
+      W.key_down_at = 0;
+      ACO_LOG("walk: #%u interaction cancelled", W.seq);
+    } else if (t >= W.key_down_at) {
+      W.key_down_at = 0;
       send_key('E', true);
       W.key_up_at = t + 0.15;
       ACO_LOG("walk: #%u interact", W.seq);
-    } else {
-      ACO_LOG("walk: #%u no interaction (the game took over)", W.seq);
     }
   }
   if (W.key_up_at && t >= W.key_up_at) {
@@ -877,7 +901,7 @@ void step(const View& cam, bool world) {
   }
   if (!W.active) return;
   const float dist = have ? std::hypot(W.target[0] - pl[0], W.target[1] - pl[1]) : W.best;
-  if (g_cancel_request.exchange(false)) return stop("cancelled", dist);
+  if (cancel) return stop("cancelled", dist);
   if (!config().touch_walk_to) return stop("cancelled: off", dist);
   if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
   if (movement_keys()) return stop("cancelled: keys", dist);
@@ -885,21 +909,54 @@ void step(const View& cam, bool world) {
   if (L.on) return stop("cancelled: cinematic (a conversation or cutscene)", dist);
   if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
-  if (dist < (W.interact && !W.icon ? kArriveInteract : kArrive)) {
+  using odyssey_navigation::State;
+  if (W.driver == Driver::choose) {
+    W.driver = odyssey_navigation::start(W.seq, W.target, find_player()) ? Driver::engine : Driver::stick;
+    ACO_LOG("walk: #%u requested %s", W.seq, W.driver == Driver::engine ? "engine navigation" : "stick fallback");
+  }
+  const State native = W.driver == Driver::engine ? odyssey_navigation::state(W.seq) : State::unavailable;
+  if (native == State::cancelled) return stop("cancelled: engine", dist);
+  const float arrive = W.interact && !W.icon ? kArriveInteract : kArrive;
+  const bool final_leg = native == State::unavailable || native == State::approaching || native == State::finished;
+  if (final_leg && dist < arrive && std::fabs(W.target[2] - pl[2]) < 2.2f) {
     if (W.interact) W.key_down_at = t + 0.6;
     return stop(W.interact ? "arrived, interacting" : "arrived", dist);
   }
+  if (W.driver == Driver::engine) {
+    if (native == State::unavailable || native == State::finished) {
+      release_driver();
+      W.driver = Driver::stick;
+      W.best = W.window_best = dist;
+      W.window = W.moved_at = t;
+      W.frozen = 0;
+      ACO_LOG("walk: #%u engine %s at %.2f m; using stick fallback", W.seq,
+              native == State::unavailable ? "unavailable" : "finished", dist);
+    }
+  }
+  if (W.driver == Driver::stick && !g_pad_hooked) return stop("refused: no stick fallback", dist);
+  if (W.driver == Driver::stick && dist < kArrive) return stop("stuck: target on another level", dist);
   // Progress: a window without kStuckProgress of it is stuck. First jump (a low wall, a step),
   // then give up.
   if (dist < W.best) W.best = dist;
   // A position that doesn't change at all for 10 frames under a pushed stick is a paused game
   // (a menu over the world, which the stick and A would navigate): stop before pressing anything.
-  if (!memcmp(pl, W.last_pos, sizeof(pl))) {
-    if (++W.frozen >= 10 && t - W.moved_at > 0.5) return stop("cancelled: the game is paused", dist);
+  if (native == State::pending) {
+    W.frozen = 0;
+    W.moved_at = t;
+  } else if (!memcmp(pl, W.last_pos, sizeof(pl))) {
+    ++W.frozen;
+    if (W.driver == Driver::stick && W.frozen >= 10 && t - W.moved_at > 0.5)
+      return stop("cancelled: the game is paused", dist);
+    if (W.driver == Driver::engine && t - W.moved_at > 5.0)
+      return stop("cancelled: no movement from engine", dist);
   } else {
     W.frozen = 0;
     W.moved_at = t;
     memcpy(W.last_pos, pl, sizeof(pl));
+  }
+  if (W.driver == Driver::engine) {
+    set_status(W.interact ? "walking (interact)" : "walking", dist);
+    return;
   }
   if (t - W.window > kStuckWindow) {
     if (W.window_best - W.best < kStuckProgress) {
@@ -1131,11 +1188,33 @@ bool in_explore(const View& cam) {
   return cam.ok && player_pos(pl) && camera_near(cam, pl);
 }
 
-void request(float x, float y, bool walk) {
+unsigned request(float x, float y, bool walk) {
   // Side by side: a tap on either half is a point of that eye's (nearly identical) image.
   if (stereo_active()) x = x < 0.5f ? 2 * x : 2 * x - 1;
   std::lock_guard lk(g_mu);
   g_request = {x, y, ++g_request_seq, walk};
+  return g_request.seq;
+}
+
+// An already submitted GPU readback may complete after menu entry, manual input
+// or a new tap. Invalidate the walk without disturbing diagnostic depth picks.
+void check_pending_walk(bool world, bool cancel) {
+  std::lock_guard lk(g_mu);
+  if (!g_request.walk || (g_request.seq == g_done_seq && !(R.pending && R.req.seq == g_request.seq))) return;
+  const char* why = nullptr;
+  if (cancel) why = "cancelled";
+  else if (L.on) why = "refused: cinematic";
+  else if (!world) why = "refused: not in the world";
+  else if (g_stick_held.load() || movement_keys()) why = "cancelled: manual input";
+  if (!why) return;
+  g_request.walk = false;
+  g_last_pick = {};
+  g_last_pick.why = why;
+  g_done_seq = g_last_pick_seq = g_request.seq;
+  g_status = why;
+  g_status_dist = 0;
+  g_status_driver = Driver::choose;
+  ACO_LOG("walk: tap #%u %s", g_request.seq, why);
 }
 
 bool on_touch(const char* id, int phase, float, float x, float y) {
@@ -1175,7 +1254,9 @@ std::string pick_json(const PickResult& r) {
 std::string status_json() {
   std::lock_guard lk(g_mu);
   std::string s = "{\"status\":" + json_str(g_status) + ",\"dist\":" + num(g_status_dist);
-  if (g_status.rfind("walking", 0) == 0) s += ",\"target\":" + vec(W.target);
+  if (g_status.rfind("walking", 0) == 0) s += ",\"target\":" + vec(g_status_target);
+  if (g_status_driver != Driver::choose)
+    s += std::string(",\"backend\":\"") + (g_status_driver == Driver::engine ? "engine" : "stick") + "\"";
   return s + "}";
 }
 
@@ -1183,10 +1264,15 @@ unsigned g_world_frames = 0;  // consecutive frames in the world (present thread
 
 }  // namespace
 
+bool walk_input_interrupts_navigation() {
+  return g_user_stick.load() || g_stick_held.load() || g_cancel_request.load() || movement_keys();
+}
+
 void walk_init() {
   if (title::origins) return;
   quiver_touch_on_action(on_touch);
   if (!lab_active()) return;
+  odyssey_navigation::register_lab();
   lab_verb("where", [](const std::vector<std::string>&, bool& ok) -> std::string {
     uint64_t age = 0;
     View v = current_view(&age);
@@ -1203,15 +1289,11 @@ void walk_init() {
     const bool walk = verb[0] == 'w';
     lab_verb(verb, [walk](const std::vector<std::string>& a, bool& ok) -> std::string {
       if (a.size() < 2) return lab_error(ok, "<x> <y> (fractions of the frame)");
-      request(float(atof(a[0].c_str())), float(atof(a[1].c_str())), walk);
-      unsigned seq;
-      {
-        std::lock_guard lk(g_mu);
-        seq = g_request_seq;
-      }
+      const unsigned seq = request(float(atof(a[0].c_str())), float(atof(a[1].c_str())), walk);
       for (int i = 0; i < 100; ++i) {
         wait_presents(1, 2000);
         std::lock_guard lk(g_mu);
+        if (g_request.seq != seq) return lab_error(ok, "superseded by a newer request");
         if (g_last_pick_seq == seq) {
           std::string s = pick_json(g_last_pick);
           if (walk) s = "{\"pick\":" + s + ",\"walk\":" + json_str(g_status) + "}";
@@ -1310,13 +1392,25 @@ void walk_on_present(IDXGISwapChain* sc) {
   if (title::origins) return;
   marker_targets_also(config().touch_walk_to);
   if (!config().touch_walk_to) {
+    odyssey_navigation::camera(0, false);
+    g_cancel_request.store(false);
+    check_pending_walk(false, true);
     if (W.active) stop("cancelled: off", W.best);
+    W.key_down_at = 0;
+    if (W.key_up_at) {
+      send_key('E', false);
+      W.key_up_at = 0;
+    }
     return;
   }
   install_pad_hook();
   install_mouse_hook();
   ID3D11Device* dev = nullptr;
-  if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) return;
+  if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) {
+    odyssey_navigation::camera(0, false);
+    if (W.active) stop("cancelled: no render device", W.best);
+    return;
+  }
   ID3D11DeviceContext* imm = nullptr;
   dev->GetImmediateContext(&imm);
 
@@ -1339,31 +1433,22 @@ void walk_on_present(IDXGISwapChain* sc) {
   }
 
   bars_update(sc, dev, imm);
-
-  PickResult res;
-  if (read_pick(imm, &res)) {
-    ACO_LOG("walk: pick #%u at (%d,%d) of %ux%u: %s", R.req.seq, R.cx, R.cy, R.rw, R.rh, pick_json(res).c_str());
-    if (R.req.walk) {
-      if (L.on) {
-        ACO_LOG("walk: tap #%u ignored: a conversation or cutscene (cinematic bars)", R.req.seq);
-        set_status("refused: cinematic");
-      } else if (!world) {
-        ACO_LOG("walk: tap #%u ignored: not exploring the world", R.req.seq);
-        set_status("refused: not in the world");
-      } else if (!g_pad_hooked) {
-        set_status("refused: no stick");
-      } else {
-        begin(res, R.req);
-      }
-    }
-    std::lock_guard lk(g_mu);
-    g_last_pick = res;
-    g_last_pick_seq = R.req.seq;
-  }
+  const bool cancel = g_cancel_request.exchange(false);
+  check_pending_walk(world, cancel);
   Pick req;
   {
     std::lock_guard lk(g_mu);
     req = g_request;
+  }
+  PickResult res;
+  if (read_pick(imm, &res)) {
+    ACO_LOG("walk: pick #%u at (%d,%d) of %ux%u: %s", R.req.seq, R.cx, R.cy, R.rw, R.rh, pick_json(res).c_str());
+    if (R.req.seq == req.seq && (!R.req.walk || req.walk)) {
+      if (R.req.walk) begin(res, R.req);
+      std::lock_guard lk(g_mu);
+      g_last_pick = res;
+      g_last_pick_seq = R.req.seq;
+    }
   }
   if (req.seq != g_done_seq && !R.pending && issue_pick(dev, imm, req)) g_done_seq = req.seq;
 
@@ -1382,7 +1467,8 @@ void walk_on_present(IDXGISwapChain* sc) {
       set_status("refused: not in the world");
     }
   }
-  step(view, world);
+  odyssey_navigation::camera(view.yaw, world && !L.on && !cancel);
+  step(view, world, cancel);
   if (W.active && cam.valid && !stereo_active() && !L.on) draw_marker(sc, dev, imm, cam);
   imm->Release();
   dev->Release();
