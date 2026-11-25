@@ -7,7 +7,7 @@ options = ["stereo.cursor", "stereo.markers", "upscaler.render_scale", "upscaler
 type = "enum"
 label = "Tap to walk (phone)"
 values = [{value="on", label="On"}, {value="off", label="Off"}]
-help = "On a phone, tapping the ground in the Discovery Tour walks there and shows a marker until arrival. Tapping a person or an object nearby walks up to it and interacts. Moving yourself, opening a menu or the map, or tapping again cancels or changes the walk. Needs DLSS Super Resolution."
+help = "On a phone, a tap on the ground in the Discovery Tour walks there, and a tap on a nearby person or object walks up and interacts. Moving yourself, a menu, the map or another tap stops or changes the walk."
 apply = "live"
 
 [option."stereo.cursor"]

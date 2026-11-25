@@ -24,6 +24,7 @@
 #include "dlss/kernels.h"
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
+#include "world/marker_targets.h"
 
 namespace aco {
 namespace {
@@ -192,10 +193,16 @@ bool player_pos(float out[3], float* yaw = nullptr) {
   return true;
 }
 
+// The third-person camera stays a few metres from the player; the map's is kilometres above it.
+bool camera_near(const View& cam, const float pl[3]) {
+  const float d[3] = {cam.pos[0] - pl[0], cam.pos[1] - pl[1], cam.pos[2] - pl[2]};
+  return d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < kMapCamera * kMapCamera;
+}
+
 // ---- ground pick --------------------------------------------------------------------------------
-// A 9x9 patch of engine depth around the tap is copied to a staging texture and read back a frame
-// or two later (no stall); the centre gives the point, the patch's edges the surface's slope.
-constexpr int kPatch = 9;
+// An 11x11 patch of engine depth around the tap is copied to a staging texture and read back a
+// frame or two later (no stall); the centre gives the point, a cross around it the slope.
+constexpr int kPatch = 11;
 
 struct Pick {
   float x = 0, y = 0;  // fractions of the frame
@@ -280,13 +287,22 @@ bool issue_pick(ID3D11Device* dev, ID3D11DeviceContext* imm, const Pick& req) {
 
 PickResult evaluate_pick(const float* depth, int pitch_floats) {
   PickResult r;
+  // Each sample is the farthest surface of its 3x3 pixels: Odyssey dithers geometry near the
+  // camera out (a tree or a pole between the camera and the player, the tour's guide column), and
+  // that pattern is in the depth buffer.
   auto at = [&](int px, int py, float out[3], float* dist) {
-    int lx = px - R.x0, ly = py - R.y0;
-    lx = lx < 0 ? 0 : lx >= kPatch ? kPatch - 1 : lx;
-    ly = ly < 0 ? 0 : ly >= kPatch ? kPatch - 1 : ly;
-    float d = depth[ly * pitch_floats + lx];
-    float nx = 2.0f * (float(R.x0 + lx) + 0.5f) / float(R.rw) - 1.0f;
-    float ny = 1.0f - 2.0f * (float(R.y0 + ly) + 0.5f) / float(R.rh);
+    float d = 0;
+    int bx = 0, by = 0;
+    for (int oy = -1; oy <= 1; ++oy)
+      for (int ox = -1; ox <= 1; ++ox) {
+        int lx = px + ox - R.x0, ly = py + oy - R.y0;
+        lx = lx < 0 ? 0 : lx >= kPatch ? kPatch - 1 : lx;
+        ly = ly < 0 ? 0 : ly >= kPatch ? kPatch - 1 : ly;
+        float s = depth[ly * pitch_floats + lx];  // reversed Z: smaller is farther, 0 the sky
+        if (s > 0 && (d == 0 || s < d)) d = s, bx = R.x0 + lx, by = R.y0 + ly;
+      }
+    float nx = 2.0f * (float(bx) + 0.5f) / float(R.rw) - 1.0f;
+    float ny = 1.0f - 2.0f * (float(by) + 0.5f) / float(R.rh);
     return unproject(R.cam, nx, ny, d, out, dist);
   };
   float c[3], dist;
@@ -296,18 +312,24 @@ PickResult evaluate_pick(const float* depth, int pitch_floats) {
   }
   r.dist = dist;
   memcpy(r.p, c, sizeof(c));
-  // Slope: the plane through four points around the tap.
-  const int h = kPatch / 2;
-  float a[3], b[3], e[3], f[3], da, db, de, df;
-  if (at(R.cx - h, R.cy, a, &da) && at(R.cx + h, R.cy, b, &db) && at(R.cx, R.cy - h, e, &de) &&
-      at(R.cx, R.cy + h, f, &df)) {
+  // Slope: the plane through four points around the tap (4 pixels out, else 2 when the wider
+  // cross spans a depth edge: two objects make a meaningless plane).
+  for (int h : {4, 2}) {
+    float a[3], b[3], e[3], f[3], da, db, de, df;
+    if (!at(R.cx - h, R.cy, a, &da) || !at(R.cx + h, R.cy, b, &db) || !at(R.cx, R.cy - h, e, &de) ||
+        !at(R.cx, R.cy + h, f, &df))
+      continue;
     float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     float v[3] = {f[0] - e[0], f[1] - e[1], f[2] - e[2]};
     float n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
     float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    // A depth edge (the patch spans two objects) makes a meaningless plane.
-    float span = std::fabs(da - db) + std::fabs(de - df);
-    if (len > 1e-9f && span < 0.25f * dist + 1.0f) r.slope = std::acos(std::fabs(n[2]) / len) * kDeg;
+    // Each side of the cross must step about as far as the other (no edge between them).
+    float ax = std::fabs(da - dist), bx = std::fabs(db - dist), ey = std::fabs(de - dist), fy = std::fabs(df - dist);
+    bool edge = std::fabs(ax - bx) > 0.1f * dist + 0.3f || std::fabs(ey - fy) > 0.1f * dist + 0.3f;
+    if (len > 1e-9f && !edge) {
+      r.slope = std::acos(std::fabs(n[2]) / len) * kDeg;
+      break;
+    }
   }
   r.ok = true;
   return r;
@@ -337,7 +359,7 @@ bool read_pick(ID3D11DeviceContext* imm, PickResult* out) {
 }
 
 // ---- left stick (XInput) -------------------------------------------------------------------------
-// Odyssey polls XInputGetState through xinput1_4 (also loaded: xinput9_1_0). Their entries are
+// Odyssey loads xinput1_4 and xinput9_1_0 and polls once per frame (lab r11). Their entries are
 // patched with a jump to ours; the pad's real state comes from xinput1_3, a separate module over
 // the same devices. While walking, slot 0 reports the steering stick (a neutral pad if none is
 // plugged in; once reported, the pad stays "connected" so the game never sees it disappear).
@@ -474,6 +496,7 @@ struct Walk {
   bool active = false;
   float target[3] = {};
   bool interact = false;
+  bool icon = false;  // the target is a tracked icon's place (reached like the ground)
   unsigned seq = 0;
   double start = 0, window = 0;
   float window_best = 0, best = 0;
@@ -501,16 +524,68 @@ void stop(const char* why, float dist) {
   set_status(why, dist);
 }
 
+// A tap on a tracked icon (a tour station, the tour's next waypoint, the horse): walk to the
+// thing and interact. Icons are matched on screen with the tap's camera, within 5% of the frame's
+// height of the tap.
+bool icon_hit(const Pick& req, const float pl[3], float out[3]) {
+  static MarkerTarget t[kMaxMarkerTargets];
+  const size_t n = marker_targets_read(t);
+  float vp[16], m00;
+  if (!n || !view_proj(R.cam, vp, &m00)) return false;
+  const float aspect = float(R.rw) / float(R.rh);
+  float best = 0.05f;
+  int found = -1;
+  for (size_t i = 0; i < n; ++i) {
+    const float p[4] = {t[i].x, t[i].y, t[i].z, 1};
+    float c[4] = {};
+    for (int r = 0; r < 4; ++r)
+      for (int k = 0; k < 4; ++k) c[r] += vp[r * 4 + k] * p[k];
+    if (c[3] < 1.0f) continue;
+    const float sx = 0.5f + 0.5f * c[0] / c[3], sy = 0.5f - 0.5f * c[1] / c[3];
+    const float d = std::hypot((sx - req.x) * aspect, sy - req.y);
+    const float flat = std::hypot(t[i].x - pl[0], t[i].y - pl[1]);
+    if (d < best && flat > 1.5f && flat < 80.0f) best = d, found = int(i);
+  }
+  if (found < 0) return false;
+  out[0] = t[found].x, out[1] = t[found].y, out[2] = t[found].z;
+  if (out[2] - pl[2] > 1.5f) out[2] -= 2.2f;  // tour icons float about 2.2 m above their place
+  return true;
+}
+
+void start(const float p[3], bool interact, float flat, float slope, const Pick& req, const char* what) {
+  if (W.active) ACO_LOG("walk: #%u retargeted by #%u", W.seq, req.seq);
+  const double key_up_at = W.key_up_at;
+  W = {};
+  W.key_up_at = key_up_at;
+  W.active = true;
+  memcpy(W.target, p, sizeof(W.target));
+  W.interact = interact;
+  W.seq = req.seq;
+  W.start = W.window = now_s();
+  W.best = W.window_best = flat;
+  g_user_stick.store(false);
+  g_active.store(true);
+  ACO_LOG("walk: #%u to %s (%.2f, %.2f, %.2f), %.1f m away, slope %.0f%s", req.seq, what, p[0], p[1], p[2], flat,
+          slope, interact ? ", then interact" : "");
+  set_status(interact ? "walking (interact)" : "walking", flat);
+}
+
 // Accept or refuse a pick; on accept, start walking.
 void begin(const PickResult& r, const Pick& req) {
   float pl[3];
+  if (!player_pos(pl)) {
+    set_status("refused: no player");
+    return;
+  }
+  float icon[3];
+  if (icon_hit(req, pl, icon)) {
+    start(icon, true, std::hypot(icon[0] - pl[0], icon[1] - pl[1]), 0, req, "an icon");
+    W.icon = true;
+    return;
+  }
   if (!r.ok) {
     ACO_LOG("walk: tap #%u refused: %s", req.seq, r.why.c_str());
     set_status("refused: " + r.why);
-    return;
-  }
-  if (!player_pos(pl)) {
-    set_status("refused: no player");
     return;
   }
   const float dx = r.p[0] - pl[0], dy = r.p[1] - pl[1];
@@ -518,10 +593,14 @@ void begin(const PickResult& r, const Pick& req) {
   const char* refuse = nullptr;
   bool interact = false;
   if (r.dist > kMaxPick) refuse = "too far";
+  else if (r.dist < 2.0f) refuse = "too close to the camera";
   else if (flat < 0.8f && std::fabs(r.p[2] - pl[2]) < 2.2f) refuse = "the player";
-  else if (r.slope > kMaxSlope || r.slope < 0) {
-    // A steep or broken surface: a person, an object, a wall. Close enough, walk up and interact.
-    if (flat < kInteractReach) interact = true;
+  else if (r.slope > kMaxSlope) {
+    // (Within reach already: the player's own body, the eagle on the arm, the horse.)
+    if (flat < kArriveInteract + 0.5f) refuse = "the player";
+    // A steep surface: a person, an object, a wall. Close enough, walk up and interact. (An
+    // unknown slope, at a depth edge, is walked to without interacting.)
+    else if (flat < kInteractReach) interact = true;
     else refuse = "steep";
   }
   if (refuse) {
@@ -529,19 +608,7 @@ void begin(const PickResult& r, const Pick& req) {
     set_status(std::string("refused: ") + refuse);
     return;
   }
-  if (W.active) ACO_LOG("walk: #%u retargeted by #%u", W.seq, req.seq);
-  W = {};
-  W.active = true;
-  memcpy(W.target, r.p, sizeof(W.target));
-  W.interact = interact;
-  W.seq = req.seq;
-  W.start = W.window = now_s();
-  W.best = W.window_best = flat;
-  g_user_stick.store(false);
-  g_active.store(true);
-  ACO_LOG("walk: #%u to (%.2f, %.2f, %.2f), %.1f m away, slope %.0f%s", req.seq, r.p[0], r.p[1], r.p[2], flat,
-          r.slope, interact ? ", then interact" : "");
-  set_status(interact ? "walking (interact)" : "walking", flat);
+  start(r.p, interact, flat, r.slope, req, "the ground");
 }
 
 void step(const View& cam, bool world) {
@@ -552,17 +619,16 @@ void step(const View& cam, bool world) {
   }
   if (!W.active) return;
   float pl[3];
-  const bool have = world && player_pos(pl);
+  const bool have = player_pos(pl);
   const float dist = have ? std::hypot(W.target[0] - pl[0], W.target[1] - pl[1]) : W.best;
   if (g_cancel_request.exchange(false)) return stop("cancelled", dist);
   if (!config().touch_walk_to) return stop("cancelled: off", dist);
   if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
   if (movement_keys()) return stop("cancelled: keys", dist);
-  if (!have) return stop("cancelled: not in the world", dist);
-  const float cam_d = std::hypot(cam.pos[0] - pl[0], cam.pos[1] - pl[1]);
-  if (cam_d > kMapCamera) return stop("cancelled: map", dist);
+  if (have && cam.ok && !camera_near(cam, pl)) return stop("cancelled: map", dist);
+  if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
-  if (dist < (W.interact ? kArriveInteract : kArrive)) {
+  if (dist < (W.interact && !W.icon ? kArriveInteract : kArrive)) {
     if (W.interact) {
       send_key('E', true);
       W.key_up_at = t + 0.15;
@@ -798,7 +864,7 @@ bool in_explore(const View& cam) {
   std::string ctx;
   if (quiver_touch_context_said(&ctx) && !ctx.empty() && ctx.find("explore") == std::string::npos) return false;
   float pl[3];
-  return cam.ok && player_pos(pl) && std::hypot(cam.pos[0] - pl[0], cam.pos[1] - pl[1]) < kMapCamera;
+  return cam.ok && player_pos(pl) && camera_near(cam, pl);
 }
 
 void request(float x, float y, bool walk) {
@@ -892,6 +958,29 @@ void walk_init() {
     });
   }
   lab_verb("walk", [](const std::vector<std::string>&, bool&) { return status_json(); });
+  // icons: tracked icon positions and where they are on screen (fractions of the frame).
+  lab_verb("icons", [](const std::vector<std::string>&, bool& ok) -> std::string {
+    ID3D11Texture2D* depth = nullptr;
+    uint32_t w, h;
+    FgCamera cam;
+    uint64_t age;
+    if (!upscaler_pick_source(&depth, &w, &h, &cam, &age)) return lab_error(ok, "no camera");
+    depth->Release();
+    static MarkerTarget t[kMaxMarkerTargets];
+    const size_t n = marker_targets_read(t);
+    float vp[16], m00;
+    if (!view_proj(cam, vp, &m00)) return lab_error(ok, "no matrix");
+    std::string s = "[";
+    for (size_t i = 0; i < n; ++i) {
+      const float p[4] = {t[i].x, t[i].y, t[i].z, 1};
+      float c[4] = {};
+      for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 4; ++k) c[r] += vp[r * 4 + k] * p[k];
+      const float sc[3] = {0.5f + 0.5f * c[0] / c[3], 0.5f - 0.5f * c[1] / c[3], c[3]};
+      s += std::string(i ? "," : "") + "{\"pos\":" + vec(p) + ",\"screen\":" + vec(sc) + "}";
+    }
+    return s + "]";
+  });
   lab_verb("walk_cancel", [](const std::vector<std::string>&, bool&) {
     g_cancel_request.store(true);
     wait_presents(2, 2000);
@@ -939,6 +1028,7 @@ void walk_init() {
 
 void walk_on_present(IDXGISwapChain* sc) {
   if (title::origins) return;
+  marker_targets_also(config().touch_walk_to);
   if (!config().touch_walk_to) {
     if (W.active) stop("cancelled: off", W.best);
     return;
