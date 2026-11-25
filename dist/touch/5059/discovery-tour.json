@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 8,
+  "revision": 9,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
-  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
+  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
   "layers": [
     {
       "name": "default",
@@ -31,7 +31,6 @@
         {"id": "pause", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "pause"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "map", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "map"}, "binding": {"key": "KEY_M"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "tours", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [48, 48], "label": {"glyph": "tour"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
-        {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "style": {"prominence": "quiet"}, "avoid": "none"},
         {"id": "interact", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "secondary"}, "haptic": "medium", "avoid": "move"}
       ],
       "gestures": {
@@ -93,6 +92,15 @@
       }
     },
     {
+      "name": "info-card",
+      "$comment": "A station's in-world info card (context info_card, with explore): title, photo, caption and the legends E Learn More and (right mouse button) Hide. The world stays live, so explore's tap-to-walk and camera drag apply. Only a right click hides the card (it toggles); Q does nothing there.",
+      "when": {"context": ["info_card"]},
+      "widgets": [
+        {"id": "learn", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -8], "size": [132, 52], "label": {"text": "Learn more", "glyph": "info"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"},
+        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [64, 48], "label": {"text": "Hide", "glyph": "close"}, "binding": {"mouse": "right"}, "avoid": "move"}
+      ]
+    },
+    {
       "name": "tour-info",
       "$comment": "A station's Learn More panel. Its legends aren't buttons: Close (Q), Transcript (F), Audio (E) and Hide text (Space) are overlay buttons; drag scrolls.",
       "when": {"context": ["tour_info"]},
@@ -100,8 +108,7 @@
         {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "none"},
         {"id": "transcript", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -120], "size": [52, 52], "label": {"glyph": "list"}, "binding": {"key": "KEY_F"}, "avoid": "none"},
         {"id": "audio", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -60], "size": [52, 52], "label": {"glyph": "play"}, "binding": {"key": "KEY_E"}, "avoid": "none"},
-        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [52, 52], "label": {"glyph": "eye"}, "binding": {"key": "KEY_SPACE"}, "avoid": "none"},
-        {"id": "card_hide", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [64, 48], "label": {"text": "Hide", "glyph": "close"}, "binding": {"mouse": "right"}, "avoid": "none"}
+        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [52, 52], "label": {"glyph": "eye"}, "binding": {"key": "KEY_SPACE"}, "avoid": "none"}
       ],
       "gestures": {
         "tap": null,
