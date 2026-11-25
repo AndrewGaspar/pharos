@@ -11,7 +11,8 @@ namespace aco {
 // (Quiver design/TOUCH-SDK.md §4, §9.3). Recognised from draw signatures noted in UI-classed draws
 // (shader hashes plus the sizes and formats of the textures at t69/t70), combined at Present into
 // one context string sent with quiver_touch_context:
-//   confirm | map | map,map_card | menu | tour_info | explore | explore,tour_card | dialog | loading
+//   confirm | map | map,map_card | menu | tour_info | explore | explore,tour_card |
+//   explore,info_card | dialog | loading
 // docs/TOUCH.md lists the signatures and how each was established. Runs while a Quiver SDK
 // channel is connected or in the lab; `quiver lab call <i> screen [census]` reports it.
 void screen_init();

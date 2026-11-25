@@ -27,12 +27,15 @@ using Microsoft::WRL::ComPtr;
 // docs/TOUCH.md). VS/PS are the first 8 bytes of the DXBC checksum (shader_hash).
 constexpr uint64_t kSpriteVS = 0x76b57ce1598793e5ULL;  // UI sprite (PS kSpritePS)
 constexpr uint64_t kSpritePS = 0x97091288f72ad57cULL;
+// The same sprite PS with this VS draws one full-screen backdrop behind Learn More (every form:
+// text shown or hidden, transcript, audio) and behind the tour menu's Yes/No dialogs. No other
+// Discovery Tour screen drew it (touch-dt r8-r10, docs/TOUCH.md).
+constexpr uint64_t kBackdropVS = 0x071ebcc4dbc6e377ULL;
 // The UI composite (UI over the scene). Its t69/t70 still hold the last UI sprite's textures,
 // i.e. the topmost element's: for a Yes/No dialog, its key glyphs.
 constexpr uint64_t kPanelVS = 0xfb7fdd4f6320831fULL;
 constexpr uint64_t kPanelPS = 0x5317c567aa422b99ULL;
 constexpr uint64_t kHudPS = 0x4a6d099e4d40262bULL;        // flat HUD sprites (compass)
-constexpr uint64_t kMenuBgPS = 0xab63cf5b0fe8f038ULL;     // title / pause / options background
 constexpr uint64_t kMapTerrainPS = 0x30702a002fff28a4ULL; // world map terrain
 constexpr uint64_t kMapIconPS = 0xdc97f51365db9f1bULL;    // world map icons
 constexpr uint64_t kCinemaPS = 0xb4a44393f70c4a98ULL;     // conversation camera (depth of field)
@@ -41,16 +44,20 @@ enum Bit : unsigned {
   kConfirm = 1u << 0,   // a Yes/No dialog's frame
   kMap = 1u << 1,       // the world map
   kTabs = 1u << 2,      // the tour menu's tab bar (Map, Tours, Characters, Timeline, Controls)
-  kMenuBg = 1u << 3,    // the title / pause / options background
-  kPhoto = 1u << 4,     // a full-screen 1920x1080 picture (Learn More, the tour menu's backdrop)
+  kMenuBg = 1u << 3,    // the title / pause / options backdrop picture
+  kPhoto = 1u << 4,     // a 1920x1080 picture (Learn More, a station's info card, the tour menu):
+                        // reported, not used to decide
   kCompass = 1u << 5,   // the explore HUD's compass
   kCinema = 1u << 6,    // the conversation camera
   kTourCard = 1u << 7,  // the tour card beside the guide (Start Tour / Close)
   kMapCard = 1u << 8,   // the hovered tour's card on the map (Go to Tour = right click)
   kScene = 1u << 9,     // the 3D world rendered (depth linearisation ran)
+  kBackdrop = 1u << 10, // Learn More's full-screen backdrop (also behind the tour menu's Yes/No)
+  kInfoCard = 1u << 11, // a station's in-world info card (photo, caption, E Learn More, Hide)
 };
 constexpr const char* kBitNames[] = {"confirm", "map", "tabs", "menu_bg", "photo",
-                                     "compass", "cinema", "tour_card", "map_card", "scene"};
+                                     "compass", "cinema", "tour_card", "map_card", "scene",
+                                     "backdrop", "info_card"};
 
 std::atomic<unsigned> g_bits{0};
 unsigned g_prev = 0;
@@ -83,15 +90,25 @@ bool is(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h, DXGI_FORMAT f, UINT mips 
 std::string decide(unsigned b) {
   // The confirm signature is the topmost element being a key glyph. The loading screen's Q/E
   // hint and the world's key prompts look the same, so a dialog counts only over the map and
-  // menus, where Yes/No dialogs were seen.
-  if ((b & kConfirm) && (b & (kMap | kTabs | kMenuBg | kPhoto))) return "confirm";
+  // menus, where Yes/No dialogs were seen. The photo is no host: a station's info card draws it,
+  // and a key glyph can be topmost for a frame or two as the card comes up.
+  const bool backdrop = (b & kBackdrop) && !(b & kCompass);  // see tour_info below
+  if ((b & kConfirm) && ((b & (kMap | kTabs | kMenuBg)) || backdrop)) return "confirm";
   if (b & kMap) return b & kMapCard ? "map,map_card" : "map";
   if (b & (kTabs | kMenuBg)) return "menu";
-  if (b & kPhoto) return "tour_info";
-  if (b & kCompass) return b & kTourCard ? "explore,tour_card" : "explore";
+  // Learn More hides the HUD. The same backdrop also draws in the world with the compass up
+  // (a tour's start banner, touch-dt r11): that stays explore.
+  if (backdrop) return "tour_info";
+  if (b & kCompass) {
+    if (b & kTourCard) return "explore,tour_card";
+    return b & kInfoCard ? "explore,info_card" : "explore";
+  }
   if (b & kCinema) return "dialog";
   if (b & kConfirm) return "loading";  // only the loading hint's glyphs
-  if (b & kScene) return "explore";
+  // The world without the HUD's compass: a conversation's shot with no character in the
+  // conversation shader (a cut to the ground, the guide walking off), or a station's camera.
+  // Walking the world always shows the compass, so this is not explore: taps there would walk.
+  if (b & kScene) return "dialog";
   return "loading";
 }
 
@@ -149,8 +166,7 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   ctx->PSGetShader(&ps, nullptr, nullptr);
   const uint64_t p = shader_hash(ps.Get());
   unsigned bit = 0;
-  if (p == kMenuBgPS) bit = kMenuBg;
-  else if (p == kMapTerrainPS || p == kMapIconPS) bit = kMap;
+  if (p == kMapTerrainPS || p == kMapIconPS) bit = kMap;
   else if (p == kCinemaPS) bit = kCinema;
   if (bit && !census) {
     g_bits.fetch_or(bit, std::memory_order_relaxed);
@@ -179,11 +195,18 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   const bool solid = is(t69, 4, 4, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
   if (v == kPanelVS && p == kPanelPS) {
     if (solid && is(t70, 64, 64, DXGI_FORMAT_BC3_UNORM, 7)) bit = kConfirm;
+  } else if (v == kBackdropVS && p == kSpritePS) {
+    bit = kBackdrop;
   } else if (v == kSpriteVS && p == kSpritePS) {
     if (solid && is(t70, 128, 128, DXGI_FORMAT_BC7_UNORM, 8)) bit = kTabs;
+    // The title, pause and options screens' backdrop picture. (Their smoke layer, PS
+    // ab63cf5b0fe8f038, also draws behind in-world location and station-title banners.)
+    else if (is(t70, 2048, 1024, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMenuBg;
     else if (solid && is(t70, 1920, 1080, DXGI_FORMAT_BC7_UNORM, 1) && t70.Usage == D3D11_USAGE_IMMUTABLE) bit = kPhoto;
     else if (solid && is(t70, 512, 512, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMapCard;
     else if (is(t69, 128, 128, DXGI_FORMAT_BC3_UNORM, 8) && is(t70, 256, 256, DXGI_FORMAT_BC7_UNORM)) bit = kTourCard;
+    // The info card's panel: a 256x256 BC7 (9 mips) over a 16x16 BC1.
+    else if (is(t69, 256, 256, DXGI_FORMAT_BC7_UNORM) && is(t70, 16, 16, DXGI_FORMAT_BC1_UNORM)) bit = kInfoCard;
   } else if (p == kHudPS) {
     if (is(t69, 512, 16, DXGI_FORMAT_BC3_UNORM)) bit = kCompass;
   }

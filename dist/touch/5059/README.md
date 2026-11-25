@@ -23,11 +23,12 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
 | `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc), Map (M), Tours (Tab): quiet, `avoid: fade`; Interact (E) |
 | `tour_card` (with explore) | as explore | Start tour (E), Close (Q) |
+| `info_card` (with explore): a station's in-world card (title, photo, caption, "E LEARN MORE", "HIDE") | as explore | Learn more (E), Hide = right button (the card's only dismiss; it toggles; Q does nothing there) |
 | `map` | tap = move the pointer only (hover)*, drag = left drag (pan), pinch = wheel 360/doubling (zoom), long press = right click (Go to Tour) | Back (Esc), `avoid: none` |
 | `map_card` (with map) | as map | Go to tour = right button where the pointer is |
 | `menu` | tap = left click, drag = wheel (scroll), long press = right click (Details) | Back (Esc), `avoid: none` |
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
-| `dialog` | tap = left click (picks a choice; in narration it hides the subtitles) | Skip (Space), Learn More (E) |
+| `dialog` (also any shot of the world without the HUD compass) | tap = left click (picks a choice; in narration it hides the subtitles) | Close (Q), Skip (Space), Learn More (E) |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `loading` | none | none |
 | `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait |
@@ -49,7 +50,8 @@ Space → travel and load.
 ## Verification
 
 - **Schema.** The JSON validates with Quiver master's `quiver touch validate` (built from
-  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`): 10 layers, 21 widgets.
+  `~/code/ubisoft-linux`, 2026-11-25, with `mouse_move`). Revision 9 has 12 layers and 25 widgets
+  (the installed `quiver touch validate`, 2026-11-25).
 - **Delivery.** The lab's touch hub received the layout from Aegis (`quiver touch status --lab
   touch-dt`). Its older quiverd refused `overlay` widgets, which that build doesn't know.
 - **Not checked.** Widget placement on a phone was not checked. The phone's placement code isn't
