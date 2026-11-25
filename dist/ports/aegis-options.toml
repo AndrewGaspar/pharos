@@ -13,7 +13,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.follow", "touch.portrait"]
+options = ["touch.walk_to", "touch.follow", "touch.dialog_portrait", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -55,6 +55,13 @@ apply = "live"
 type = "bool"
 label = "Fill the phone's screen"
 help = "While a phone streams the game, Odyssey renders at the phone's shape in either orientation (wider in landscape, narrow in portrait). Off keeps the display's shape."
+apply = "live"
+
+[option."touch.dialog_portrait"]
+type = "enum"
+label = "Dialogue in portrait"
+values = [{value="letterbox", label="Landscape framing, letterboxed"}, {value="off", label="Odyssey's own band"}]
+help = "In portrait, Odyssey frames conversations and station narration for the whole portrait height but shows only a 16:9 band of it, a blurry close-up. Letterboxed renders those scenes at 16:9 across the phone's width, framed as in landscape."
 apply = "live"
 
 [option."touch.portrait"]

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -43,6 +44,17 @@ std::atomic<int> g_force_w{}, g_force_h{};
 std::atomic<float> g_view_aspect{0};  // video w/h from the latest touch viewport; 0 = no touch client
 std::atomic<int> g_rewrites{};
 std::atomic<bool> g_dirty{true};
+
+// Dialogue in portrait (`[touch] dialog_portrait=letterbox`). Odyssey frames its conversation and
+// narration cameras for the window's full height, then draws its 16:9 cinematic band over the
+// middle of the frame: on a portrait window the band shows a small piece of the shot, enlarged
+// (docs/PORTS.md, "Dialogue in portrait"). While the context is `dialog`, the window is held at
+// 16:9 across the phone's width instead, so the shot is framed as in landscape and the phone shows
+// it letterboxed. Hysteresis: the context must hold for kDialogIn ms to enter, and be gone for
+// kDialogOut ms to leave, so a brief flicker (a camera cut, the resize itself) resizes nothing.
+std::atomic<bool> g_dialog_box{};
+std::atomic<int> g_dialog_force{-1};  // lab: `display dialog on|off|auto` (-1 = from the context)
+constexpr ULONGLONG kDialogIn = 250, kDialogOut = 1500;
 
 // While the window is held, the game answers a window smaller than the monitor by switching the
 // display to the mode nearest the window (332x720 -> 320x240, live r14). Those switches must not
@@ -451,6 +463,8 @@ RECT target_rect(HWND w) {
     h2 = mh;
     w2 = int(std::lround(mh * a));
   }
+  // Dialogue in portrait: 16:9 across the same width.
+  if (a < 1.f && g_dialog_box.load()) h2 = std::min(h2, int(std::lround(w2 * 9.0 / 16.0)));
   // No rounding to even: a 1179-wide phone held at 1178 showed a dark column; odd widths render
   // and upscale (591 and 601 wide, live r33).
   if (std::abs(w2 - mw) <= 2 && std::abs(h2 - mh) <= 2) return {m.left, m.top, m.right, m.bottom};
@@ -538,6 +552,45 @@ void on_view(const TouchView& v) {
   if (!g_hwnd.load()) update_shown(g_view_aspect.load() > 0 && config().display_follow);
 }
 
+bool has_word(const std::string& list, const char* word) {
+  size_t n = strlen(word);
+  for (size_t i = 0; i <= list.size();) {
+    size_t e = list.find(',', i);
+    if (e == std::string::npos) e = list.size();
+    if (e - i == n && list.compare(i, n, word) == 0) return true;
+    i = e + 1;
+  }
+  return false;
+}
+
+// Every Present: whether dialogue is up long enough (or gone long enough) to change the hold.
+void update_dialog() {
+  float a = g_view_aspect.load();
+  bool want = false;
+  if (config().display_follow && config().display_dialog == "letterbox" && a > 0 && a < 1.f) {
+    // Once in, `menu` and `confirm` keep the box: the pause menu over a conversation, and a
+    // station's title banner, which reads as `menu` for seconds during narration (live r25).
+    // Both are 16:9 screens, so the box suits them too.
+    std::string ctx;
+    if (quiver_touch_context_said(&ctx))
+      want = has_word(ctx, "dialog") ||
+             (g_dialog_box.load() && (has_word(ctx, "menu") || has_word(ctx, "confirm")));
+  }
+  if (g_dialog_force.load() >= 0) want = g_dialog_force.load() == 1;
+  static bool last = false;
+  static ULONGLONG since = 0;
+  ULONGLONG now = GetTickCount64();
+  if (want != last) {
+    last = want;
+    since = now;
+  }
+  if (want != g_dialog_box.load() && now - since >= (want ? kDialogIn : kDialogOut)) {
+    g_dialog_box = want;
+    g_dirty = true;
+    ACO_LOG("display: dialogue in portrait %s", want ? "-> 16:9 across the width" : "over -> the phone's shape");
+  }
+}
+
 std::string info() {
   RealDisplay real;
   HWND w = g_hwnd.load();
@@ -559,9 +612,9 @@ std::string info() {
   char buf[768];
   snprintf(buf, sizeof(buf),
            "{\"window\":[%ld,%ld,%ld,%ld],\"client\":[%ld,%ld],\"monitor\":[%ld,%ld,%ld,%ld],\"buffer\":[%u,%u],"
-           "\"held\":[%d,%d],\"cds\":%d,\"shown\":[%d,%d],\"viewport_aspect\":%.4f,\"rewrites\":%d,\"screen\":[%d,%d],\"monitors\":[%s]}",
+           "\"held\":[%d,%d],\"dialog\":%d,\"cds\":%d,\"shown\":[%d,%d],\"viewport_aspect\":%.4f,\"rewrites\":%d,\"screen\":[%d,%d],\"monitors\":[%s]}",
            wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top, cr.right, cr.bottom, m.left, m.top,
-           m.right - m.left, m.bottom - m.top, g_bw.load(), g_bh.load(), g_tw.load(), g_th.load(), g_cds.load(), g_fake_w.load(), g_fake_h.load(),
+           m.right - m.left, m.bottom - m.top, g_bw.load(), g_bh.load(), g_tw.load(), g_th.load(), int(g_dialog_box.load()), g_cds.load(), g_fake_w.load(), g_fake_h.load(),
            g_view_aspect.load(), g_rewrites.load(), GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
            mons.c_str());
   return buf;
@@ -593,6 +646,9 @@ void display_init() {
       g_show_w = 0;
       g_show_h = 0;
       g_dirty = true;
+    }
+    else if (a.size() >= 2 && a[0] == "dialog") {
+      g_dialog_force = a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1;
     }
     else if (a.size() >= 2 && (a[0] == "cds" || a[0] == "startup")) {
       int v = a[1] == "refuse" ? 0 : a[1] == "ok" ? 1 : a[1] == "pass" ? 2 : -1;
@@ -634,6 +690,7 @@ void display_on_present(IDXGISwapChain* sc) {
   // A display resize from the host shows up as a new monitor size and a WM_SIZE.
   static int n = 0;
   ++n;
+  update_dialog();
   if (g_dirty.exchange(false) || n % 10 == 0) apply();
   if (n % 15 == 0) ini_check(false);
 }
