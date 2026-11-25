@@ -429,9 +429,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
       start_stereo_splash(inst, cfg.stereo_mode == "sbs", cfg.stereo_swap);
     lab_init();
     config_register_lab();
-    screen_init();
     if constexpr (title::origins) teleport_register();
     quiver_init();
+    screen_init();  // after quiver_init: it hands the SDK the touch layout
     upscaler_preinit();
     fg_preinit();
   }

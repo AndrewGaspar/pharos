@@ -12,6 +12,11 @@
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/quiver.h"
+#include "core/config.h"
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace aco {
 std::atomic<bool> g_screen_census{false};
@@ -99,6 +104,18 @@ std::string bits_json(unsigned b) {
 
 void screen_init() {
   if constexpr (title::origins) return;
+  // The touch layout these contexts drive (dist/touch/5059, packaged as touch.json beside the
+  // DLL). The SDK keeps it and sends it again after every reconnect; a phone only uses it
+  // while it streams.
+  {
+    std::ifstream f(std::filesystem::path(module_dir() + L"\\touch.json"), std::ios::binary);
+    if (f) {
+      std::stringstream ss;
+      ss << f.rdbuf();
+      quiver_touch_layout(ss.str().c_str());
+      ACO_LOG("screen: touch layout touch.json (%zu bytes) sent", ss.str().size());
+    }
+  }
   lab_verb("screen", [](const std::vector<std::string>& a, bool& ok) -> std::string {
     if (!a.empty() && a[0] == "census") {
       {
