@@ -120,6 +120,8 @@ struct Config {
   std::string display_dialog = "letterbox";  // [touch] dialog_portrait: letterbox (dialogue at 16:9, the phone's width) | off
   std::string stereo_cursor = "game";   // [stereo] cursor: game | depth (hide the game's arrow, draw ours at scene depth)
   bool touch_walk_to = true;       // [touch] walk_to: a tap on the ground walks there (Aegis, world/walk_to.h)
+  bool touch_map = true;           // [touch] map: direct (fingers drive the world map's camera, world/map_touch.h) | off
+  float touch_map_zoom_out = 20000.0f;  // [touch] map_zoom_out: highest map camera height for the phone (Odyssey's own: 9200)
   std::string cloth_mode = "game";  // [cloth] mode: game | render | scale (see cloth/cloth.h)
   float cloth_scale = 1.0f;         // [cloth] scale (mode=scale, diagnostics)
 };
