@@ -12,6 +12,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/config.h"
@@ -1217,7 +1218,27 @@ void check_pending_walk(bool world, bool cancel) {
   ACO_LOG("walk: tap #%u %s", g_request.seq, why);
 }
 
+// The torch (`dt.torch`, the explore layer's Torch button): Odyssey 1.5.6 toggles it on a held T
+// (Customize Controls > Torch); a tap of T is Switch Melee. In the lab's Discovery Tour (touch-dt
+// r25, 30 fps) holds of 300 and 500 ms did nothing and 800 ms toggled it, so one press here holds T
+// for 1 s. Presses during a hold are dropped.
+std::atomic<bool> g_torch_busy{false};
+void torch_toggle() {
+  if (g_torch_busy.exchange(true)) return;
+  ACO_LOG("walk: torch (T held 1 s)");
+  std::thread([] {
+    send_key('T', true);
+    Sleep(1000);
+    send_key('T', false);
+    g_torch_busy = false;
+  }).detach();
+}
+
 bool on_touch(const char* id, int phase, float, float x, float y) {
+  if (!strcmp(id, "dt.torch")) {
+    if (phase == 1) torch_toggle();
+    return true;
+  }
   if (strcmp(id, "dt.walk_to") && strcmp(id, "dt.walk_here")) return false;
   if (!config().touch_walk_to) return false;
   if (phase == 1 && x >= 0 && y >= 0 && x <= 1 && y <= 1) {
