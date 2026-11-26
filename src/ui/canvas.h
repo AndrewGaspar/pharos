@@ -88,6 +88,17 @@ class DrawList {
   void text(const TextLayout& t, const TextStyle& st, float x, float y, float w, Align align, Color c);
   void text_shadowed(const TextLayout& t, const TextStyle& st, float x, float y, float w, Align align, Color c,
                      Color shadow, float dx, float dy);
+  // A line from (x0, y0) to (x1, y1) with round caps, `half_w` pixels either side (icons).
+  void segment(float x0, float y0, float x1, float y1, float half_w, Color c, float soft = 0);
+  // A filled triangle (icons: play).
+  void triangle(float x0, float y0, float x1, float y1, float x2, float y2, Color c);
+  // The list's image (set_image) drawn into r with rounded corners: texture coordinates u0 v0 u1 v1
+  // (fractions; outside 0..1 is transparent), times `tint`, with the band's fades.
+  void image(Rect r, float u0, float v0, float u1, float v1, float radius, Color tint, float fade_l = 0,
+             float fade_r = 0, float fade_t = 0, float fade_b = 0);
+  // Everything added after this is clipped to r (pixels), until clear_clip.
+  void set_clip(Rect r);
+  void clear_clip();
 
   struct Quad {
     float bounds[4];  // x0 y0 x1 y1, pixels
@@ -96,6 +107,7 @@ class DrawList {
     float p[4];       // radius, border width, softness, kind
     float fade[4];    // left, right, top, bottom fade widths
     float uv[4];
+    float clip[4];    // x0 y0 x1 y1, pixels
   };
   struct GlyphRef {
     char32_t cp;
@@ -103,6 +115,7 @@ class DrawList {
     uint16_t px4;  // em size in quarter pixels
     float x, y;    // pen position (baseline), pixels
     Color c;
+    float clip[4];
   };
   const std::vector<Quad>& quads() const { return quads_; }
   const std::vector<GlyphRef>& glyphs() const { return glyphs_; }
@@ -114,22 +127,27 @@ class DrawList {
   const std::vector<Span>& spans() const { return spans_; }
 
  private:
-  void push_quad(const Quad& q);
+  void push_quad(Quad q);
+  float clip_[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
   std::vector<Quad> quads_;
   std::vector<GlyphRef> glyphs_;
   std::vector<Span> spans_;
 };
 
 #ifdef UI_HOST
-// tools/ui-preview: the list drawn over an RGBA8 image on the CPU, as the shader does.
-void host_render(const DrawList& list, uint8_t* rgba, int w, int h);
+// tools/ui-preview: the list drawn over an RGBA8 image on the CPU, as the shader does. `image`
+// (RGBA8, iw x ih) is what DrawList::image samples.
+void host_render(const DrawList& list, uint8_t* rgba, int w, int h, const uint8_t* image = nullptr, int iw = 0,
+                 int ih = 0);
 #else
 // Draws the list onto `target` (a render-targetable 2D texture: the back buffer or an eye image),
 // offset by `dx` pixels. Runs on the presenting thread with its own device context state; the
 // game's state is untouched. The target's view is made and released each call, so no reference
 // outlives it (a swapchain buffer must have none at ResizeBuffers). false = device objects
 // unavailable (logged once).
-bool render(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* target, const DrawList& list, float dx = 0);
+// `image` is what DrawList::image samples (bilinear; null draws those quads transparent).
+bool render(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* target, const DrawList& list, float dx = 0,
+            ID3D11ShaderResourceView* image = nullptr);
 #endif
 
 }  // namespace aco::ui
