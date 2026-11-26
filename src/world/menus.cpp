@@ -82,11 +82,23 @@ const ItemType kItemTypes[] = {
     {0x4441190, 0x2f00fc0},  // DiscoveryCategoryViewModel: open the category's tours
     {0x4441428, 0x2eff640},  // a tour: Go to Tour (the Travel Yes/No)
     {0x44416e0, 0x2eff470},  // DiscoveryOptionItemViewModel: the options
+    {0x4440658, 0x2f00fc0},  // the Character category: open its list
+    {0x4440bf8, 0x2f00fc0},  // the Mount category
+    {0x4440760, 0x2eff450},  // a character: select it
+    {0x4440d00, 0x2eff450},  // a mount: select it
 };
 // A category's list of tours (live r35): the Tours page's stack +0x128 holds handle pointers to
 // DiscoveryContentPageViewModels: the title id (+0x28), the tours' items (+0x68, count +0x70 >> 17).
 // A tour's item: its title id (+0x40) and its tour (+0x60, handle pointer; done at the tour's +0x5c).
 constexpr uintptr_t kContentVmVt = 0x443fc08, kTourItemVt = 0x4441428;
+// The Characters tab (live r42): DiscoveryCustomizationPage, with its own stack of opened lists at
+// +0x128 (as the Tours page) and its view model at +0x168 (a plain pointer; 0x4440590) holding the
+// Character and Mount categories (+0x20, count +0x28 >> 17; title ids at +0x40). An opened category is
+// the same DiscoveryContentPageViewModel, its items DiscoveryCustomizationCharacterEntryViewModels
+// (or the mount's), title id at +0x40; an entry's primary call (slot 26, 0x2eff450) selects it.
+constexpr uintptr_t kCustomPageVt = 0x4440a10, kCustomVmVt = 0x4440590, kControlsPageVt = 0x443fd30;
+constexpr size_t kCustomVm = 0x168, kCvmCats = 0x20, kCvmCatsCount = 0x28;
+constexpr uintptr_t kCharEntryVt = 0x4440760, kMountEntryVt = 0x4440d00, kCharCatVt = 0x4440658, kMountCatVt = 0x4440bf8;
 constexpr size_t kCvTitle = 0x28, kCvItems = 0x68, kCvItemsCount = 0x70, kTourDone = 0x5c;
 constexpr uint32_t kLocGoToTour = 0;  // the card's "GO TO TOUR" is a resolved string in the card, not an id
 constexpr uint32_t kLocSuggested = 100016466, kLocTours = 100016469, kLocOptions = 663085;
@@ -198,6 +210,7 @@ const Sig kSigs[] = {
     {kBladeBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x80, 0xb9, 0x48, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xd9}},
     {0x2f00fc0, {0x48, 0x8b, 0x41, 0x50, 0x48, 0x8b, 0xd1, 0x48, 0x8b, 0x48, 0x08, 0x48, 0xc1, 0xe1, 0x20, 0x48}},
     {0x2eff640, {0x48, 0x83, 0xec, 0x68, 0x48, 0x8b, 0x05, 0x75, 0xb5, 0x78, 0x02, 0x48, 0x33, 0xc4, 0x48, 0x89}},
+    {0x2eff450, {0x48, 0x8b, 0x51, 0x70, 0x48, 0x8d, 0x41, 0x70, 0x4c, 0x8b, 0xc1, 0x48, 0x8b, 0xc8, 0x48, 0xff}},
     {0x2eff470, {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x0d, 0x65, 0xf6, 0xae, 0x02, 0x48, 0x85, 0xc9, 0x0f, 0x84}},
     {kSetBool, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x88, 0x54, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b}},
     {kSetFloat, {0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x33, 0xd2}},
@@ -318,7 +331,7 @@ std::vector<StackPage> read_stacks(uintptr_t h) {
 }
 
 // ---- what the UI thread saw: the top page, copied out each update ----
-enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options };
+enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options, Custom, Controls };
 
 struct Row {
   std::u16string label, sub;
@@ -549,6 +562,40 @@ void apply_option_sets(const Snap& s) {
   }
 }
 
+// The tour menu's current tab page, and the list opened over it (a category's tours or characters), if any.
+uintptr_t open_list(uintptr_t child) {
+  const uintptr_t v = child ? vt_rva(child) : 0;
+  if (v != kToursPageVt && v != kCustomPageVt) return 0;
+  const uint32_t opened = rd<uint32_t>(child + kToursStackCount) >> 17;
+  const uintptr_t cvm = opened ? deref(rd<uintptr_t>(rd<uintptr_t>(child + kToursStack) + (opened - 1) * 8)) : 0;
+  return cvm && vt_rva(cvm) == kContentVmVt ? cvm : 0;
+}
+bool list_item_ok(uintptr_t v) { return v == kTourItemVt || v == kCharEntryVt || v == kMountEntryVt; }
+// The items behind a screen's rows, in row order.
+std::vector<uintptr_t> screen_items(Kind kind, uintptr_t page) {
+  std::vector<uintptr_t> out;
+  const uintptr_t child = hptr(page + kTmChild);
+  if (kind == Kind::TourList) {
+    const uintptr_t cvm = open_list(child);
+    const uintptr_t arr = cvm ? rd<uintptr_t>(cvm + kCvItems) : 0;
+    const uint32_t n = cvm ? rd<uint32_t>(cvm + kCvItemsCount) >> 17 : 0;
+    for (uint32_t i = 0; arr && i < n && i < 64; ++i) {
+      const uintptr_t it = deref(rd<uintptr_t>(arr + i * 8));
+      if (it && list_item_ok(vt_rva(it))) out.push_back(it);
+    }
+  } else if (kind == Kind::Custom) {
+    const uintptr_t vm = child && vt_rva(child) == kCustomPageVt ? rd<uintptr_t>(child + kCustomVm) : 0;
+    if (!vm || vt_rva(vm) != kCustomVmVt) return out;
+    const uintptr_t arr = rd<uintptr_t>(vm + kCvmCats);
+    const uint32_t n = rd<uint32_t>(vm + kCvmCatsCount) >> 17;
+    for (uint32_t i = 0; arr && i < n && i < 8; ++i) {
+      const uintptr_t it = deref(rd<uintptr_t>(arr + i * 8));
+      if (it && (vt_rva(it) == kCharCatVt || vt_rva(it) == kMountCatVt)) out.push_back(it);
+    }
+  }
+  return out;
+}
+
 void take_snapshot(const std::vector<StackPage>& st) {
   Snap s;
   if (!st.empty()) {
@@ -572,23 +619,33 @@ void take_snapshot(const std::vector<StackPage>& st) {
     s.tab = child ? tour_tab(vt_rva(child)) : -1;
     const uintptr_t vm = child && vt_rva(child) == kToursPageVt ? rd<uintptr_t>(child + kToursVm) : 0;
     const uint32_t opened = vm ? rd<uint32_t>(child + kToursStackCount) >> 17 : 0;
-    const uintptr_t cvm = opened ? deref(rd<uintptr_t>(rd<uintptr_t>(child + kToursStack) + (opened - 1) * 8)) : 0;
-    if (cvm && vt_rva(cvm) == kContentVmVt) {
-      // A category's tours.
+    const uintptr_t cvm = open_list(child);
+    if (cvm) {
+      // A category's tours, or the characters or mounts to choose from.
       s.kind = Kind::TourList;
       s.title = loc_text(rd<uint32_t>(cvm + kCvTitle));
-      const uintptr_t arr = rd<uintptr_t>(cvm + kCvItems);
-      const uint32_t n = rd<uint32_t>(cvm + kCvItemsCount) >> 17;
-      for (uint32_t i = 0; arr && i < n && i < 32; ++i) {
-        const uintptr_t it = deref(rd<uintptr_t>(arr + i * 8));
-        if (!it || vt_rva(it) != kTourItemVt) continue;
+      for (const uintptr_t it : screen_items(Kind::TourList, s.page)) {
         Row r;
-        r.type = 4;
+        const uintptr_t v = vt_rva(it);
+        r.type = v == kTourItemVt ? 4 : v == kCharEntryVt ? 5 : 6;
         r.enabled = true;
         r.label = loc_text(rd<uint32_t>(it + kItTitle));
-        r.done = rd<uint8_t>(hptr(it + kItCategory) + kTourDone);
+        if (r.type == 4) r.done = rd<uint8_t>(hptr(it + kItCategory) + kTourDone);
         s.rows.push_back(r);
       }
+    } else if (child && vt_rva(child) == kCustomPageVt) {
+      // The Characters tab: the Character and Mount categories.
+      s.kind = Kind::Custom;
+      for (const uintptr_t it : screen_items(Kind::Custom, s.page)) {
+        Row r;
+        r.type = 7;
+        r.enabled = true;
+        r.label = loc_text(rd<uint32_t>(it + kItTitle));
+        s.rows.push_back(r);
+      }
+      if (s.rows.empty()) s.kind = Kind::None;
+    } else if (child && vt_rva(child) == kControlsPageVt) {
+      s.kind = Kind::Controls;  // the keyboard's diagram: Aegis shows the phone's controls instead
     } else if (vm && vt_rva(vm) == kToursVmVt && !opened) {
       // The Tours tab's own list.
       s.kind = Kind::Tours;
@@ -697,8 +754,20 @@ bool run_action(Act a, int index, const Snap& s) {
     }
     case Act::Item: {
       // The Tours list's item `index` (0 the featured tour, then the list): its own primary call.
-      if (s.kind != Kind::Tours && s.kind != Kind::TourList) return false;
+      if (s.kind != Kind::Tours && s.kind != Kind::TourList && s.kind != Kind::Custom) return false;
       const uintptr_t child = hptr(s.page + kTmChild);
+      if (s.kind == Kind::TourList || s.kind == Kind::Custom) {
+        const std::vector<uintptr_t> items = screen_items(s.kind, s.page);
+        if (index < 0 || size_t(index) >= items.size()) return false;
+        const uintptr_t it = items[size_t(index)];
+        const uintptr_t fn = rd<uintptr_t>(rd<uintptr_t>(it) + kItemPrimarySlot * 8);
+        for (const auto& t : kItemTypes)
+          if (vt_rva(it) == t.vt && fn == b + t.primary) {
+            reinterpret_cast<VmFn>(fn)(it);
+            return true;
+          }
+        return false;
+      }
       if (!child || vt_rva(child) != kToursPageVt) return false;
       const uintptr_t vm = rd<uintptr_t>(child + kToursVm);
       if (!vm || vt_rva(vm) != kToursVmVt) return false;
@@ -1037,6 +1106,26 @@ std::u32string loc_or(uint32_t id, const char32_t* fallback) {
   return t.empty() ? std::u32string(fallback) : t;
 }
 
+// The tour menu's tabs, in the game's order (Q/E step through them); Controls is the phone's help.
+template <typename Keys>
+void add_tabs(ui::MenuScreen& s, Keys& keys, int tab, const std::string& pre) {
+  s.tabs = {U"Map", loc_or(kLocTours, U"Tours"), U"Characters", U"Timeline", U"Help"};
+  s.tab = tab, s.tab_prefix = pre + "t";
+  for (int t = 0; t < 5; ++t) keys.push_back({"t." + std::to_string(t), Act::Tab, t - tab});
+}
+
+// The phone's controls in the Discovery Tour (layout revision 18, dist/touch/5059/README.md).
+const char32_t* kHelp[][2] = {
+    {U"Tap the ground", U"Walk there; tap a person or object to go up to it"},
+    {U"Drag", U"Look around"},
+    {U"Map", U"Pinch to zoom, drag to move, double tap to zoom in; long press a tour to go there"},
+    {U"Tours", U"The tour menu: tours, characters, the timeline"},
+    {U"Conversations", U"Tap a card to answer; Skip and Close are at the top"},
+    {U"Learn More", U"Scroll the text; Transcript, Listen and Photo under your thumb"},
+    {U"Photo mode, Torch, Meditate, Ikaros", U"Buttons at the edge of the screen while exploring"},
+    {U"Menus", U"Big rows like these; lists scroll under your finger"},
+};
+
 // The English labels the game's pause rows show, until their string ids are known (docs/MENUS.md).
 const char32_t* kPauseLabels[] = {U"Resume", U"Options", U"Quit to Title Screen", U"Quit to Desktop"};
 
@@ -1062,7 +1151,8 @@ void draw_screen(IDXGISwapChain* sc) {
   const bool band = have_view && view.orientation == "portrait" && rw > rh;
   const bool draw = active && supported && covered && !band;
   g_cards_active.store(active && !band);
-  g_hide_cover.store(snap.kind == Kind::Tours || snap.kind == Kind::TourList);
+  g_hide_cover.store(snap.kind == Kind::Tours || snap.kind == Kind::TourList || snap.kind == Kind::Custom ||
+                     snap.kind == Kind::Controls);
   g_hide_want.store(draw ? snap.page : 0);
   g_cards_on.store(draw);
   const float W = float(rw), H = float(rh);
@@ -1145,9 +1235,7 @@ void draw_screen(IDXGISwapChain* sc) {
       s.lead = ui::MenuScreen::Lead::Close, s.lead_id = pre + "b";
       keys.push_back({"b", Act::Esc, 0});
       // The tabs Aegis offers: the map and the tours, characters and timeline (not the keyboard's controls).
-      s.tabs = {U"Map", s.title, U"Characters", U"Timeline"};
-      s.tab = snap.tab, s.tab_prefix = pre + "t";
-      for (int t = 0; t < 4; ++t) keys.push_back({"t." + std::to_string(t), Act::Tab, t - snap.tab});
+      add_tabs(s, keys, snap.tab, pre);
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
     } else if (snap.kind == Kind::TourList) {
@@ -1165,14 +1253,14 @@ void draw_screen(IDXGISwapChain* sc) {
       }
       g_selected = std::clamp(g_selected, 0, std::max(0, int(snap.rows.size()) - 1));
       ui::MenuScreen s;
-      s.kicker = loc_or(kLocTours, U"Tours");
+      s.kicker = snap.tab == 2 ? std::u32string(U"Characters") : loc_or(kLocTours, U"Tours");
       s.title = u32(snap.title);
       int done = 0;
       for (size_t i = 0; i < snap.rows.size(); ++i) {
         const Row& w = snap.rows[i];
         ui::MenuRow r;
         r.title = u32(w.label);
-        r.icon = w.done ? ui::MenuRow::Icon::EmblemDone : ui::MenuRow::Icon::Emblem;
+        r.icon = w.type != 4 ? ui::MenuRow::Icon::None : w.done ? ui::MenuRow::Icon::EmblemDone : ui::MenuRow::Icon::Emblem;
         r.check = w.done;
         r.selected = int(i) == g_selected;
         r.id = pre + "r" + std::to_string(i);
@@ -1182,19 +1270,18 @@ void draw_screen(IDXGISwapChain* sc) {
       }
       char b[32];
       snprintf(b, sizeof(b), "%d/%zu", done, snap.rows.size());
-      s.right = ui::utf32(b);
+      if (snap.rows.empty() || snap.rows[0].type == 4) s.right = ui::utf32(b);
       if (!snap.rows.empty()) {
         s.detail_kicker = s.title;
         s.detail_title = u32(snap.rows[size_t(g_selected)].label);
-        s.primary = U"Go to tour", s.primary_id = pre + "p";
+        s.primary = snap.rows[0].type == 4 ? U"Go to tour" : U"Select", s.primary_id = pre + "p";
+        s.primary_icon = snap.rows[0].type == 4 ? ui::MenuScreen::PrimaryIcon::Play : ui::MenuScreen::PrimaryIcon::Check;
         keys.push_back({"p", Act::Item, g_selected});
       }
       s.list_id = pre + "l";
       s.lead = ui::MenuScreen::Lead::Back, s.lead_id = pre + "b";
       keys.push_back({"b", Act::Esc, 0});
-      s.tabs = {U"Map", loc_or(kLocTours, U"Tours"), U"Characters", U"Timeline"};
-      s.tab = snap.tab, s.tab_prefix = pre + "t";
-      for (int t = 0; t < 4; ++t) keys.push_back({"t." + std::to_string(t), Act::Tab, t - snap.tab});
+      add_tabs(s, keys, snap.tab, pre);
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
       // A new list starts scrolled to its selection (plain rows: 56 pt and an 8 pt gap).
@@ -1285,6 +1372,35 @@ void draw_screen(IDXGISwapChain* sc) {
         for (const auto& it : placed.items)
           if (it.id == pre + sl.key) sl.r = it.r;
       g_drawn.sliders = sliders;
+    } else if (snap.kind == Kind::Custom || snap.kind == Kind::Controls) {
+      screen = snap.kind == Kind::Custom ? "characters" : "help";
+      g_list.panel({0, 0, W, H}, 0, ui::rgba(16, 19, 24), ui::rgba(7, 8, 11));
+      ui::MenuScreen s;
+      s.kicker = loc_or(kLocDiscoveryTour, U"Discovery Tour");
+      if (snap.kind == Kind::Custom) {
+        s.title = U"Characters";
+        for (size_t i = 0; i < snap.rows.size(); ++i) {
+          ui::MenuRow r;
+          r.title = u32(snap.rows[i].label);
+          r.chevron = true;
+          r.id = pre + "r" + std::to_string(i);
+          keys.push_back({"r" + std::to_string(i), Act::Item, int(i)});
+          s.rows.push_back(r);
+        }
+      } else {
+        s.title = U"Playing on a phone";
+        for (const auto& h : kHelp) {
+          ui::MenuRow r;
+          r.title = h[0], r.sub = h[1];
+          s.rows.push_back(r);  // text only: no item
+        }
+      }
+      s.list_id = pre + "l";
+      s.lead = ui::MenuScreen::Lead::Close, s.lead_id = pre + "b";
+      keys.push_back({"b", Act::Esc, 0});
+      add_tabs(s, keys, snap.tab, pre);
+      placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
+      g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
     } else if (snap.kind == Kind::Blade) {
       screen = "pause";
       g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.35f), ui::rgba(4, 5, 7, 0.5f));

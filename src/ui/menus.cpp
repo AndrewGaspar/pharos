@@ -183,6 +183,7 @@ float ghost_width(const Pen& p, const std::u32string& label) {
 float row_height(const MenuRow& w) {
   if (w.kind == MenuRow::Kind::Section) return 24;
   if (w.kind == MenuRow::Kind::Slider) return 72;
+  if (w.id.empty() && !w.sub.empty()) return 80;  // a text row (help): its line wraps
   if (!w.kicker.empty() || (!w.sub.empty() && w.progress >= 0)) return 64;
   return kRow;
 }
@@ -275,13 +276,14 @@ void draw_row(const Pen& p, Rect r, const MenuRow& w, const std::string& group, 
   const float tw = std::max(20.0f, right - x);
   const TextLayout tl = p.lay(w.title, tst, tw, 2);
   float hh = p.h(tl);
-  if (!w.sub.empty()) hh += 2 + p.h(p.lay(w.sub, sst, tw, 1));
+  const int sub_lines = w.id.empty() ? 3 : 1;
+  if (!w.sub.empty()) hh += 2 + p.h(p.lay(w.sub, sst, tw, sub_lines));
   if (!w.kicker.empty()) hh += 3 + p.h(p.lay(w.kicker, kst, tw, 1));
   if (w.progress >= 0) hh += 7;
   float y = r.y + (r.h - hh) / 2;
   if (!w.kicker.empty()) y += 3 + p.text(upper(w.kicker), kst, x, y, tw, Align::Left, with_alpha(kGold, a), 1);
   y += 2 + p.text(w.title, tst, x, y, tw, Align::Left, with_alpha(w.gold ? kGoldText : kText, a), 2);
-  if (!w.sub.empty()) y += p.text(w.sub, sst, x, y, tw, Align::Left, with_alpha(kMuted, a), 1);
+  if (!w.sub.empty()) y += p.text(w.sub, sst, x, y, tw, Align::Left, with_alpha(kMuted, a), sub_lines);
   if (w.progress >= 0) {
     const float bw = std::min(120.0f, tw);
     p.dl.panel(p.P({x, y + 4, bw, 3}), 1.5f * k, rgba(255, 255, 255, 0.14f), rgba(255, 255, 255, 0.14f));
