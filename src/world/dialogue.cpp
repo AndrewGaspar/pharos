@@ -726,6 +726,12 @@ void dialogue_init() {
   if (lab_active()) lab_verb("dialog", verb);
 }
 
+bool dialogue_speaker(std::string* out) {
+  if (!g_hooked.load()) return false;
+  *out = g_line.text.empty() ? std::string() : g_line.speaker;
+  return true;
+}
+
 void dialogue_on_present(IDXGISwapChain* sc) {
   // The hooks go in once the option is on (or in the lab); they only copy and hide.
   if (!lab_active() && !config().touch_dialog_cards && !g_hooked.load()) return;

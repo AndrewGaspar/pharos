@@ -77,4 +77,10 @@ float measure_card(const Metrics& m, float w, const Card& c, float text_pt, floa
 // band's bottom instead.
 Placed draw_dialogue(DrawList& dl, const Metrics& m, const std::vector<Card>& cards, const Subtitle* sub);
 
+// A cinematic's title (a tour station's name over its narration), as the game shows it at the top
+// of a 16:9 frame: large white display text with a soft shadow, centred in the frame and wrapped
+// to the safe width, below the phone's top widgets (its menu button, Close and Skip). alpha fades
+// it with the game's own title. Returns where it went (w = 0: nothing drawn).
+Rect draw_title(DrawList& dl, const Metrics& m, const std::u32string& text, float alpha);
+
 }  // namespace aco::ui
