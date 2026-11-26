@@ -154,6 +154,14 @@ The gameplay camera retains a little idle sway and the flames animate between ca
 [Matched 50% and 100% images](img/fire/odyssey-brazier-scales.png) ·
 [Trace events, regions and pixel measurements](img/fire/odyssey-brazier-traces.json).
 
+Photo mode also holds one flame pose still while the particle option changes.
+Using the released DLL (r56 at 50%, r55 at 100%), all three static landmarks held
+their pixel positions in each pair. At 50%, the horizontal and vertical strengths
+of the four-display-pixel pattern fell from 0.288/0.326 to 0.013/0.045. At 100%,
+the two-pixel pattern fell from 0.379/0.500 to 0.103/0.132.
+[Frozen before and after at both scales](img/fire/odyssey-brazier-frozen.png) ·
+[Alignment and grid measurements](img/fire/odyssey-brazier-frozen.json).
+
 The lab's frame capture accepts `fire X Y` in the run's `capture` trigger file.
 X and Y are fractions of the game frame. The resulting `events.jsonl` names the HDR
 dumps before and after transparency, the four temporal inputs, and the 96×96 packed

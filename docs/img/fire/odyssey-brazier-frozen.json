@@ -1,0 +1,240 @@
+[
+  {
+    "scale": 50,
+    "files": [
+      "build/fire-study/odyssey/r56-photo50-hold-off-05.png",
+      "build/fire-study/odyssey/r56-photo50-hold-on-05.png"
+    ],
+    "output_crop": [
+      521,
+      120,
+      822,
+      469
+    ],
+    "light_roi": [
+      539,
+      140,
+      800,
+      449
+    ],
+    "light_threshold": 152.0,
+    "blur3_light_pearson": 0.9997012562968307,
+    "light_mask_iou": 0.9934750669777893,
+    "light_mask_px": [
+      46052,
+      46214
+    ],
+    "light_mask_centroid_shift_xy_px": [
+      0.0742696954317239,
+      0.18758452566322603
+    ],
+    "scene_anchors": [
+      {
+        "rect": [
+          420,
+          490,
+          710,
+          640
+        ],
+        "shift": [
+          0,
+          0
+        ],
+        "corr": 0.9719563371325859
+      },
+      {
+        "rect": [
+          70,
+          560,
+          320,
+          760
+        ],
+        "shift": [
+          0,
+          0
+        ],
+        "corr": 0.9924625162552217
+      },
+      {
+        "rect": [
+          1400,
+          570,
+          1730,
+          720
+        ],
+        "shift": [
+          0,
+          0
+        ],
+        "corr": 0.9622863723104637
+      }
+    ],
+    "fire_grid_before_after": [
+      {
+        "image": "build/fire-study/odyssey/r56-photo50-hold-off-05.png",
+        "roi": [
+          539,
+          140,
+          800,
+          449
+        ],
+        "warm_selection": true,
+        "selected": 28759,
+        "x": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.3076,
+          "score_4px": 0.2877,
+          "score_8px": 0.039
+        },
+        "y": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.4328,
+          "score_4px": 0.3255,
+          "score_8px": 0.0212
+        }
+      },
+      {
+        "image": "build/fire-study/odyssey/r56-photo50-hold-on-05.png",
+        "roi": [
+          539,
+          140,
+          800,
+          449
+        ],
+        "warm_selection": true,
+        "selected": 28897,
+        "x": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.2663,
+          "score_4px": 0.0128,
+          "score_8px": 0.0311
+        },
+        "y": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.429,
+          "score_4px": 0.045,
+          "score_8px": 0.0065
+        }
+      }
+    ]
+  },
+  {
+    "scale": 100,
+    "files": [
+      "build/fire-study/odyssey/r55-photo100-hold-off-05.png",
+      "build/fire-study/odyssey/r55-photo100-hold-on-05.png"
+    ],
+    "output_crop": [
+      521,
+      120,
+      822,
+      469
+    ],
+    "light_roi": [
+      539,
+      140,
+      800,
+      449
+    ],
+    "light_threshold": 152.0,
+    "blur3_light_pearson": 0.9999314973997766,
+    "light_mask_iou": 0.9955799942118971,
+    "light_mask_px": [
+      37906,
+      37944
+    ],
+    "light_mask_centroid_shift_xy_px": [
+      0.04293594520279953,
+      -0.04421245447102251
+    ],
+    "scene_anchors": [
+      {
+        "rect": [
+          420,
+          490,
+          710,
+          640
+        ],
+        "shift": [
+          0,
+          0
+        ],
+        "corr": 0.9820277325403364
+      },
+      {
+        "rect": [
+          70,
+          560,
+          320,
+          760
+        ],
+        "shift": [
+          0,
+          0
+        ],
+        "corr": 0.9953674887548678
+      },
+      {
+        "rect": [
+          1400,
+          570,
+          1730,
+          720
+        ],
+        "shift": [
+          0,
+          0
+        ],
+        "corr": 0.9867672855041847
+      }
+    ],
+    "fire_grid_before_after": [
+      {
+        "image": "build/fire-study/odyssey/r55-photo100-hold-off-05.png",
+        "roi": [
+          539,
+          140,
+          800,
+          449
+        ],
+        "warm_selection": true,
+        "selected": 23796,
+        "x": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.3786,
+          "score_4px": 0.0143,
+          "score_8px": 0.0215
+        },
+        "y": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.4997,
+          "score_4px": 0.0066,
+          "score_8px": 0.0245
+        }
+      },
+      {
+        "image": "build/fire-study/odyssey/r55-photo100-hold-on-05.png",
+        "roi": [
+          539,
+          140,
+          800,
+          449
+        ],
+        "warm_selection": true,
+        "selected": 23750,
+        "x": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.1029,
+          "score_4px": 0.0091,
+          "score_8px": 0.0214
+        },
+        "y": {
+          "strongest_period_px": 2.0,
+          "score_2px": 0.1317,
+          "score_4px": 0.0028,
+          "score_8px": 0.0227
+        }
+      }
+    ]
+  }
+]
