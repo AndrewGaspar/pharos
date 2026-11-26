@@ -33,5 +33,10 @@ void screen_on_present();
 // next in registration order; the last one's is sent. Up to 4; adding the same one twice is a no-op.
 using ScreenContextFilter = std::string (*)(const std::string& detected);
 void screen_set_context_filter(ScreenContextFilter fn);
+// The 1920x1080 photograph that Learn More and a station's info card draw (docs/TOUCH.md,
+// Signatures): fn gets its texture on the drawing thread, while detection runs; it AddRefs what it
+// keeps. One sink (Aegis's Learn More page, world/learnmore.h).
+using ScreenPhotoFn = void (*)(ID3D11Texture2D* photo);
+void screen_set_photo_sink(ScreenPhotoFn fn);
 
 } // namespace aco

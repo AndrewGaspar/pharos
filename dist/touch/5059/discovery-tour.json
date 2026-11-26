@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 15,
+  "revision": 17,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
@@ -225,6 +225,19 @@
       "when": {"context": ["dialog_cards"]},
       "gestures": {
         "tap": null
+      }
+    },
+    {
+      "name": "learn-more",
+      "$comment": "Aegis's Learn More page for the phone (context learn_more, which replaces tour_info while it is drawn; only for a phone whose viewport says items and streams). Its controls (Transcript, Listen, Photo, Close) and the photo are tappable items (lm.p<page>.<name>). Drag and pinch are one gesture stream to Aegis (lm.gesture): it scrolls the text with momentum, pans the landscape photo, and pans and zooms the photo viewer; a pinch on the photo opens the viewer. A tap in the viewer shows or hides its caption; a double tap zooms there.",
+      "when": {"context": ["learn_more"]},
+      "gestures": {
+        "tap": {"action": "lm.tap", "at": "point"},
+        "double_tap": {"action": "lm.tap2", "at": "point"},
+        "long_press": null,
+        "drag": {"action": "lm.gesture", "at": "point"},
+        "two_drag": null,
+        "pinch": {"action": "lm.gesture", "at": "point"}
       }
     },
     {

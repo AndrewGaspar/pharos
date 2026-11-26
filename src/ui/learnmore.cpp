@@ -247,12 +247,16 @@ LearnMorePlaced draw_viewer(DrawList& dl, const Metrics& m, const LearnMorePage&
   LearnMorePlaced out;
   out.landscape = !m.portrait;
   out.radius_px = 28 * k;
-  dl.panel({0, 0, W, H}, 0, rgba(0, 0, 0), rgba(0, 0, 0));
+  // Pulled down at its fit, the photo follows the finger and the black thins (a pull far enough closes).
+  const float pull = v.pull * k;
+  dl.panel({0, 0, W, H}, 0, rgba(0, 0, 0, 1 - std::clamp(std::fabs(pull) / H * 1.6f, 0.0f, 0.6f)),
+           rgba(0, 0, 0, 1 - std::clamp(std::fabs(pull) / H * 1.6f, 0.0f, 0.6f)));
   float cx = v.cx, cy = v.cy;
-  const Rect r = learn_more_viewer_rect(m, p.photo_aspect, v.zoom, &cx, &cy);
+  Rect r = learn_more_viewer_rect(m, p.photo_aspect, v.zoom, &cx, &cy);
+  r.y += pull;
   out.photo = r;
   if (p.photo) dl.image(r, 0, 0, 1, 1, 0, rgba(255, 255, 255));
-  const float a = std::clamp(v.chrome, 0.0f, 1.0f);
+  const float a = std::clamp(v.chrome, 0.0f, 1.0f) * (1 - std::clamp(std::fabs(pull) / (120 * k), 0.0f, 1.0f));
   if (a > 0.01f) {
     // The caption on a dark gradient at the bottom, beside Close at the thumb.
     const float btn = 56 * k, edge = 16 * k;
@@ -324,10 +328,10 @@ LearnMorePlaced draw_learn_more(DrawList& dl, const Metrics& m, const LearnMoreP
     // The photo: half speed as the page scrolls up, stretched when it is pulled down.
     Rect photo{0, -s * 0.5f, W, ph};
     if (s < 0) photo = {s * p.photo_aspect * 0.5f, 0, W - s * p.photo_aspect, ph - s};
-    out.photo = {0, std::max(photo.y, 0.0f), W, std::max(0.0f, photo.bottom() - std::max(photo.y, 0.0f))};
+    cover_uv(p.photo_aspect, photo, 0.5f, out.photo_uv);
+    out.photo = photo;
     if (p.photo) {
-      float u[4];
-      cover_uv(p.photo_aspect, photo, 0.5f, u);
+      const float* u = out.photo_uv;
       dl.image(photo, u[0], u[1], u[2], u[3], 0, rgba(255, 255, 255), 0, 0, 0, 28 * k);
     }
     // Keeps the phone's status bar and menu button readable over a bright photo.
@@ -370,7 +374,7 @@ LearnMorePlaced draw_learn_more(DrawList& dl, const Metrics& m, const LearnMoreP
       const TextLayout tl = layout_text(p.title, ts, tw, 1);
       dl.text(tl, ts, (W - tw) / 2, S.y + (44 * k - tl.height) / 2, tw, Align::Center, with_alpha(kTitle, t));
     } else {
-      out.items.push_back({snap(Rect{0, std::max(out.photo.y, S.y), W, std::max(0.0f, top - std::max(out.photo.y, S.y))}),
+      out.items.push_back({snap(Rect{0, std::max(photo.y, S.y), W, std::max(0.0f, top - std::max(photo.y, S.y))}),
                            LmItem::PhotoTap});
       if (out.items.back().r.h < 44 * k) out.items.pop_back();
     }
@@ -395,9 +399,9 @@ LearnMorePlaced draw_learn_more(DrawList& dl, const Metrics& m, const LearnMoreP
   const Rect rail = snap(Rect{left ? S.x + 10 * k : S.right() - 10 * k - kRailW * k, 0, kRailW * k, kCellH * 4 * k});
   const Rect rail_at{rail.x, S.bottom() - 8 * k - rail.h, rail.w, rail.h};
   out.photo = pane;
+  cover_uv(p.photo_aspect, pane, v.photo_pan, out.photo_uv);
   if (p.photo) {
-    float u[4];
-    cover_uv(p.photo_aspect, pane, v.photo_pan, u);
+    const float* u = out.photo_uv;
     dl.image(pane, u[0], u[1], u[2], u[3], 0, rgba(255, 255, 255), left ? 36 * k : 0, left ? 0 : 36 * k);
   }
   // The caption over the photo's foot, and the expand hint at its top.

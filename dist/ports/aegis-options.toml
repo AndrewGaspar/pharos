@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.learn_more_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -80,6 +80,13 @@ type = "enum"
 label = "Dialogue cards (phone)"
 values = [{value="on", label="Touch cards"}, {value="off", label="Odyssey's own"}]
 help = "On a phone, conversation choices become large cards on your thumb's side, with readable subtitles, and a tap on a card picks it. Phone apps without tappable items keep Odyssey's own small list."
+apply = "live"
+
+[option."touch.learn_more_cards"]
+type = "enum"
+label = "Learn More pages (phone)"
+values = [{value="on", label="Phone reader"}, {value="off", label="Odyssey's own"}]
+help = "On a phone, a station's Learn More page becomes a reader: the photo, then the text in a readable size that scrolls with your finger, with Transcript, Listen, Photo and Close under your thumb. Pinch the photo or tap it to see it whole. Phone apps without tappable items keep Odyssey's own page."
 apply = "live"
 
 [option."touch.follow"]

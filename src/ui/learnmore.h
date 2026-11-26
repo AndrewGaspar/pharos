@@ -44,6 +44,7 @@ struct LearnMoreView {
   float zoom = 1;          // viewer: 1 = the whole photo fits
   float cx = 0.5f, cy = 0.5f;  // viewer: the photo's point at the screen's centre, fractions
   float chrome = 1;        // viewer: its caption's and Close's opacity
+  float pull = 0;          // viewer at its fit: how far a downward drag has pulled the photo (pt)
   int pressed = 0;         // a control drawn pressed (LmItem), for previews
 };
 
@@ -58,6 +59,7 @@ struct LearnMorePlaced {
   float radius_px = 0;  // the controls' corner radius
   Rect text_view;       // the scrolling text's viewport
   Rect photo;           // where the photo is (reader: the header or pane; viewer: the zoomed photo)
+  float photo_uv[4] = {0, 0, 1, 1};  // the part of the photo shown there (u0 v0 u1 v1)
   float scroll_max = 0; // pt: the furthest the text scrolls (0 when it all fits)
   bool landscape = false;
 };
