@@ -91,6 +91,65 @@ constexpr size_t kCvTitle = 0x28, kCvItems = 0x68, kCvItemsCount = 0x70, kTourDo
 constexpr uint32_t kLocGoToTour = 0;  // the card's "GO TO TOUR" is a resolved string in the card, not an id
 constexpr uint32_t kLocSuggested = 100016466, kLocTours = 100016469, kLocOptions = 663085;
 
+// Options (static, fork B, from the view models' reflection tables). OptionsPage's view model
+// (OptionsPageViewModel, 0x4437cc8) lists its sections (+0x258, count +0x260 >> 17); a section
+// (OptionsSectionViewModel) its title id (+0x7c), options (+0x58, count +0x60 >> 17) and
+// subsections (+0x30, count +0x38 >> 17; each with options at +0x20, count +0x28 >> 17). An option
+// (OptionViewModel and its families): label id +0x120, description id +0x124, waits for Apply
+// +0x15e, hidden +0x168. Values by family: a switch's byte at +0x2bc; a float at +0x298 (min, max,
+// step +0x29c..+0x2a4); a byte at +0x298 (min, max +0x299, +0x29a); an int at +0x298 (min, max
+// +0x29c, +0x2a0); a list's choice through its container at +0x298 (index +0x2c0, choices +0x2c4,
+// count +0x2cc >> 17, each a TextualOption with its label at +0x20). The data-binding setters of
+// "Value" (hash 0xdcb67730) set, apply and refresh, as the game's own slider or switch does.
+constexpr uintptr_t kOptionsPageVt = 0x4433c58, kOptionsVmVt = 0x4437cc8;
+constexpr size_t kOvSections = 0x258, kOvSectionsCount = 0x260;
+constexpr size_t kOsTitle = 0x7c, kOsOptions = 0x58, kOsOptionsCount = 0x60, kOsSubs = 0x30, kOsSubsCount = 0x38;
+constexpr size_t kOpLabel = 0x120, kOpDesc = 0x124, kOpDeferred = 0x15e, kOpHidden = 0x168;
+enum class OptFamily : uint8_t { Other, Bool, Float, Byte, Int, List };
+OptFamily opt_family(uintptr_t vt) {
+  switch (vt) {
+    case 0x4436488: case 0x443b7b8: case 0x443a8a8: case 0x4439020: case 0x443a008: case 0x443a118:
+    case 0x4436728: case 0x443b5a0: case 0x4439bb8: case 0x4432b18: case 0x443b160: case 0x4439768:
+    case 0x4444a58:
+      return OptFamily::Bool;
+    case 0x4436378: case 0x443a7a0: case 0x4439aa0: return OptFamily::Float;
+    case 0x4436270: case 0x4437928: return OptFamily::Byte;
+    case 0x4436168: case 0x4438930: case 0x443a330: case 0x443a438: case 0x4438a38: case 0x443a5d0:
+    case 0x4439f00: case 0x443b058:
+      return OptFamily::Int;
+    case 0x4432718: case 0x4438b40: case 0x4439cc8: case 0x4439650: case 0x4437150: case 0x4439130:
+    case 0x4438080: case 0x4437e58: case 0x4438d18: case 0x443b270: case 0x4437370: case 0x443aca8:
+    case 0x4438ef8: case 0x4439438: case 0x4437038: case 0x443af48: case 0x4437f68: case 0x4437260:
+    case 0x443a9c0: case 0x4438640: case 0x4436e10: case 0x4442d10: case 0x4438528: case 0x44376c0:
+    case 0x4437808: case 0x4439990: case 0x44375a0: case 0x4436f28: case 0x443ab98:
+      return OptFamily::List;
+    default: return OptFamily::Other;
+  }
+}
+
+// The families' "Value" setters (the data binding's, as the game's widgets call them): set the
+// value, notify, apply the setting and refresh the page (static; checked live, docs/MENUS.md).
+constexpr uintptr_t kSetBool = 0x2f277a0, kSetFloat = 0x2f27860, kSetByte = 0x2f27920, kSetInt = 0x2f279c0;
+constexpr uintptr_t kSetIndex = 0x18a85c0;  // a list's container (vm + 0x298): select choice n
+constexpr uintptr_t kOptionsBack = 0x2ed0360;  // OptionsPage's back (vtable slot 28, live r39): leaves or asks to apply
+// Quick settings: the options a phone player touches, by their label ids (live r39; the same in
+// every language). A section starts at each title.
+struct QuickOption {
+  uint32_t label;
+  const char32_t* section;  // starts a section ("" = continues)
+};
+const QuickOption kQuick[] = {
+    {456235, U"Screen"},      // Brightness (byte 0..10)
+    {456237, U"Subtitles"},   // Subtitle Display (switch)
+    {2020172, U""},           // Subtitle Speaker Name (switch)
+    {2447960, U""},           // Dialog Text Size (list)
+    {2447961, U""},           // Dialog Text Background (list)
+    {2419363, U"Sound"},      // Voice Volume (float 0..1)
+    {456230, U""},            // Music Volume
+    {456231, U""},            // Sound FX Volume
+};
+constexpr uint32_t kLocOptionsTitle = 880588;
+
 constexpr uintptr_t kMsgBoxPageVt = 0x4448758, kMsgBoxVmVt = 0x4448a98;
 constexpr size_t kMsgPageVm = 0x108;               // -> handle of the MsgBoxViewModel (live r33)
 constexpr size_t kMsgTitle = 0x108, kMsgBody = 0x140, kMsgButtons = 0x180;  // bindable strings; bits 1/2/4/8
@@ -140,6 +199,12 @@ const Sig kSigs[] = {
     {0x2f00fc0, {0x48, 0x8b, 0x41, 0x50, 0x48, 0x8b, 0xd1, 0x48, 0x8b, 0x48, 0x08, 0x48, 0xc1, 0xe1, 0x20, 0x48}},
     {0x2eff640, {0x48, 0x83, 0xec, 0x68, 0x48, 0x8b, 0x05, 0x75, 0xb5, 0x78, 0x02, 0x48, 0x33, 0xc4, 0x48, 0x89}},
     {0x2eff470, {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x0d, 0x65, 0xf6, 0xae, 0x02, 0x48, 0x85, 0xc9, 0x0f, 0x84}},
+    {kSetBool, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x88, 0x54, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b}},
+    {kSetFloat, {0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x33, 0xd2}},
+    {kSetByte, {0x88, 0x54, 0x24, 0x10, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x45, 0x33, 0xc0, 0x48}},
+    {kSetInt, {0x89, 0x54, 0x24, 0x10, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x45, 0x33, 0xc0, 0x48}},
+    {kSetIndex, {0x40, 0x53, 0x57, 0x48, 0x83, 0xec, 0x38, 0x48, 0x8b, 0x01, 0x8b, 0xda, 0x48, 0x8b, 0xf9, 0xc7}},
+    {kOptionsBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0xf2, 0x29, 0x02, 0x00, 0x48, 0x8b}},
     {kSetHidden, {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa}},
     {kSetVisible, {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20, 0x41}},
 };
@@ -253,17 +318,20 @@ std::vector<StackPage> read_stacks(uintptr_t h) {
 }
 
 // ---- what the UI thread saw: the top page, copied out each update ----
-enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList };
+enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options };
 
 struct Row {
   std::u16string label, sub;
   uint32_t page_hash = 0;  // Blade: the page it opens
   bool enabled = false;
-  uint8_t type = 0;        // Tours: 1 featured, 2 category, 3 options, 4 tour
+  uint8_t type = 0;        // Tours: 1 featured, 2 category, 3 options, 4 tour; Options: OptFamily
   int done = 0, total = 0;
+  uint32_t id = 0;         // Options: the option's label id
+  float min = 0, max = 0, step = 0;
+  std::vector<std::u16string> choices;
   bool operator==(const Row& o) const {
     return label == o.label && sub == o.sub && page_hash == o.page_hash && enabled == o.enabled && type == o.type &&
-           done == o.done && total == o.total;
+           done == o.done && total == o.total && id == o.id && min == o.min && max == o.max && choices == o.choices;
   }
 };
 // Which of the tour menu's tabs shows (the child page's type): 0 map, 1 tours, 2 characters, 3 timeline, 4 controls.
@@ -289,6 +357,7 @@ struct Snap {
   // Blade, Tours
   std::vector<Row> rows;
   int tab = -1;  // Tours: the tab showing
+  std::vector<float> vals;  // Options: each row's value (not part of the screen's identity: a drag keeps its ids)
   bool operator==(const Snap& o) const {
     return page == o.page && kind == o.kind && title == o.title && body == o.body && buttons == o.buttons &&
            rows == o.rows && tab == o.tab;
@@ -297,7 +366,7 @@ struct Snap {
 std::mutex g_snap_mu;
 Snap g_snap;
 
-enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab };
+enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
@@ -310,6 +379,8 @@ const char* act_name(Act a) {
     case Act::Item: return "item";
     case Act::Esc: return "esc";
     case Act::Tab: return "tab";
+    case Act::Set: return "set";
+    case Act::Full: return "full";
     default: return "none";
   }
 }
@@ -329,6 +400,71 @@ std::atomic<uintptr_t> g_hide_want{0};  // the page Aegis draws over (render thr
 std::atomic<int> g_hide_force{-1};      // lab: 1 hide the top page, 0 never, -1 follow the cards
 std::atomic<bool> g_hide_cover{false};  // the drawn screen covers the page: leave it visible (its keys work)
 std::atomic<int> g_hide_method{0};      // 0 the hidden flag (kSetHidden), 1 SetVisible, 2 none (Aegis covers it)
+
+std::atomic<bool> g_options_full{false};  // the player chose the game's own Options page (until it closes)
+uintptr_t g_options_full_page = 0;          // ... for this page (UI thread)
+
+// An option of the Options page by its label id (any section or subsection), or 0.
+uintptr_t find_option(uintptr_t vm, uint32_t label) {
+  const uintptr_t secs = rd<uintptr_t>(vm + kOvSections);
+  const uint32_t ns = rd<uint32_t>(vm + kOvSectionsCount) >> 17;
+  for (uint32_t i = 0; secs && i < ns && i < 16; ++i) {
+    const uintptr_t sec = deref(rd<uintptr_t>(secs + i * 8));
+    if (!sec) continue;
+    const uintptr_t opts = rd<uintptr_t>(sec + kOsOptions);
+    const uint32_t no = rd<uint32_t>(sec + kOsOptionsCount) >> 17;
+    for (uint32_t k = 0; opts && k < no && k < 64; ++k) {
+      const uintptr_t o = deref(rd<uintptr_t>(opts + k * 8));
+      if (o && rd<uint32_t>(o + kOpLabel) == label) return o;
+    }
+    const uintptr_t subs = rd<uintptr_t>(sec + kOsSubs);
+    const uint32_t nsub = rd<uint32_t>(sec + kOsSubsCount) >> 17;
+    for (uint32_t k = 0; subs && k < nsub && k < 16; ++k) {
+      const uintptr_t sub = deref(rd<uintptr_t>(subs + k * 8));
+      const uintptr_t so = sub ? rd<uintptr_t>(sub + 0x20) : 0;
+      const uint32_t sn = sub ? rd<uint32_t>(sub + 0x28) >> 17 : 0;
+      for (uint32_t m = 0; so && m < sn && m < 64; ++m) {
+        const uintptr_t o = deref(rd<uintptr_t>(so + m * 8));
+        if (o && rd<uint32_t>(o + kOpLabel) == label) return o;
+      }
+    }
+  }
+  return 0;
+}
+
+// Option values the phone set, applied on the UI thread at the next menu update (latest wins).
+std::mutex g_set_mu;
+std::vector<std::pair<uint32_t, float>> g_sets;
+
+void apply_option_sets(const Snap& s) {
+  std::vector<std::pair<uint32_t, float>> sets;
+  {
+    std::lock_guard lk(g_set_mu);
+    sets.swap(g_sets);
+  }
+  if (sets.empty() || s.kind != Kind::Options || s.state != 3) return;
+  const uintptr_t vm = hptr(s.page + kPageVm);
+  if (!vm || vt_rva(vm) != kOptionsVmVt) return;
+  const uintptr_t b = base();
+  for (const auto& [label, v] : sets) {
+    const uintptr_t o = find_option(vm, label);
+    if (!o || rd<uint8_t>(o + kOpDeferred)) continue;
+    switch (opt_family(vt_rva(o))) {
+      case OptFamily::Bool: reinterpret_cast<void(__fastcall*)(uintptr_t, char)>(b + kSetBool)(o, v != 0); break;
+      case OptFamily::Float: reinterpret_cast<void(__fastcall*)(uintptr_t, float)>(b + kSetFloat)(o, v); break;
+      case OptFamily::Byte: reinterpret_cast<void(__fastcall*)(uintptr_t, char)>(b + kSetByte)(o, char(std::lround(v))); break;
+      case OptFamily::Int: reinterpret_cast<void(__fastcall*)(uintptr_t, int)>(b + kSetInt)(o, int(std::lround(v))); break;
+      case OptFamily::List: {
+        const uint32_t n = rd<uint32_t>(o + 0x2cc) >> 17;
+        const long i = std::lround(v);
+        if (i >= 0 && uint32_t(i) < n) reinterpret_cast<void(__fastcall*)(uintptr_t, uint32_t)>(b + kSetIndex)(o + 0x298, uint32_t(i));
+        break;
+      }
+      default: continue;
+    }
+    ACO_LOG("menus: [ui thread %lu] option %u set to %.3f", GetCurrentThreadId(), label, v);
+  }
+}
 
 void take_snapshot(const std::vector<StackPage>& st) {
   Snap s;
@@ -397,6 +533,50 @@ void take_snapshot(const std::vector<StackPage>& st) {
         s.rows.push_back(item_row(it, v == 0x4441190 ? 2 : v == 0x44416e0 ? 3 : 4));
       }
     }
+  } else if (s.page && s.page_vt == kOptionsPageVt && !g_options_full.load()) {
+    const uintptr_t vm = hptr(s.page + kPageVm);
+    if (vm && vt_rva(vm) == kOptionsVmVt) {
+      s.kind = Kind::Options;
+      for (const auto& q : kQuick) {
+        const uintptr_t o = find_option(vm, q.label);
+        const OptFamily f = o ? opt_family(vt_rva(o)) : OptFamily::Other;
+        // Only what applies at once (no Apply prompt) and isn't hidden.
+        if (!o || f == OptFamily::Other || rd<uint8_t>(o + kOpDeferred) || rd<uint8_t>(o + kOpHidden)) continue;
+        Row r;
+        r.type = uint8_t(f);
+        r.id = q.label;
+        r.enabled = true;
+        r.label = loc_text(q.label);
+        for (const char32_t* c = q.section; *c; ++c) r.sub.push_back(char16_t(*c));  // the section it starts (ASCII)
+        float v = 0;
+        switch (f) {
+          case OptFamily::Bool: v = rd<uint8_t>(o + 0x2bc); break;
+          case OptFamily::Float:
+            v = rd<float>(o + 0x298), r.min = rd<float>(o + 0x29c), r.max = rd<float>(o + 0x2a0), r.step = rd<float>(o + 0x2a4);
+            break;
+          case OptFamily::Byte:
+            v = rd<uint8_t>(o + 0x298), r.min = rd<uint8_t>(o + 0x299), r.max = rd<uint8_t>(o + 0x29a), r.step = 1;
+            break;
+          case OptFamily::Int:
+            v = float(rd<int32_t>(o + 0x298)), r.min = float(rd<int32_t>(o + 0x29c)), r.max = float(rd<int32_t>(o + 0x2a0)),
+            r.step = 1;
+            break;
+          case OptFamily::List: {
+            v = float(rd<int32_t>(o + 0x2c0));
+            const uintptr_t arr = rd<uintptr_t>(o + 0x2c4);
+            const uint32_t n = rd<uint32_t>(o + 0x2cc) >> 17;
+            for (uint32_t i = 0; arr && i < n && i < 16; ++i) {
+              const uintptr_t ch = deref(rd<uintptr_t>(arr + i * 8));
+              r.choices.push_back(ch ? bindable(ch + 0x20) : std::u16string());
+            }
+            break;
+          }
+          default: break;
+        }
+        s.rows.push_back(r);
+        s.vals.push_back(v);
+      }
+    }
   } else if (s.page && s.page_vt == kBladePageVt) {
     const uintptr_t vm = hptr(s.page + kPageVm);
     if (vm && vt_rva(vm) == kBladeVmVt) {
@@ -434,7 +614,8 @@ bool run_action(Act a, int index, const Snap& s) {
     case Act::Back: {
       // A dialog's back is a no-op; other pages' backs are unchecked.
       const uintptr_t fn = rd<uintptr_t>(rd<uintptr_t>(s.page) + kPageBackSlot * 8);
-      if (!((s.kind == Kind::Pause && fn == b + kPauseBack) || (s.kind == Kind::Blade && fn == b + kBladeBack)))
+      if (!((s.kind == Kind::Pause && fn == b + kPauseBack) || (s.kind == Kind::Blade && fn == b + kBladeBack) ||
+            (s.kind == Kind::Options && fn == b + kOptionsBack)))
         return false;
       reinterpret_cast<PageFn>(fn)(s.page);
       return true;
@@ -571,6 +752,12 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
   g_ui_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   if (mgr != rd<uintptr_t>(base() + kMenuManagerPtr)) return;
   const std::vector<StackPage> st = read_stacks(hub());
+  if (g_options_full.load()) {
+    bool there = false;
+    for (const auto& p : st) there = there || (p.page == g_options_full_page && p.vt == kOptionsPageVt);
+    if (!there) g_options_full.store(false), g_options_full_page = 0;
+    else if (!g_options_full_page && !st.empty() && st.back().vt == kOptionsPageVt) g_options_full_page = st.back().page;
+  }
   take_snapshot(st);
   Snap s;
   {
@@ -589,6 +776,7 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
             static_cast<unsigned long long>(s.serial), ok ? "done" : "refused");
     g_act_result.store(ok ? 1 : -1);
   }
+  apply_option_sets(s);
   apply_hiding(st, s);
 }
 
@@ -667,12 +855,20 @@ struct Drawn {
     std::string key;
     Act act;
     int index;
+    float value = 0;  // Act::Set: the value to set (index = the option's label id)
   };
   std::vector<Key> keys;  // item key -> action
   ui::Scroller scroll;
   float map[4] = {0, 0, 1, 1};  // the frame in the video
-  float k = 1, frame_h = 1;      // px per pt, the frame's height
+  float k = 1, frame_h = 1, frame_w = 1;  // px per pt, the frame's size
   ui::Rect list;                 // the list's viewport, frame pixels
+  struct Slider {
+    std::string key;
+    ui::Rect r;          // the item, frame pixels
+    uint32_t label;
+    float min, max, step;
+  };
+  std::vector<Slider> sliders;
 };
 std::mutex g_drawn_mu;
 Drawn g_drawn;
@@ -915,6 +1111,71 @@ void draw_screen(IDXGISwapChain* sc) {
       // A new list starts scrolled to its selection (plain rows: 56 pt and an 8 pt gap).
       if (g_drawn.serial != snap.serial)
         g_drawn.scroll.reveal(float(g_selected) * 64.0f, float(g_selected) * 64.0f + 56.0f, placed.view_pt);
+    } else if (snap.kind == Kind::Options) {
+      screen = "options";
+      g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.55f), ui::rgba(4, 5, 7, 0.7f));
+      ui::MenuScreen s;
+      s.title = loc_or(kLocOptionsTitle, U"Options");
+      std::vector<Drawn::Slider> sliders;
+      for (size_t i = 0; i < snap.rows.size(); ++i) {
+        const Row& w = snap.rows[i];
+        const float v = i < snap.vals.size() ? snap.vals[i] : 0;
+        if (!w.sub.empty()) {
+          ui::MenuRow h;
+          h.kind = ui::MenuRow::Kind::Section;
+          h.title = u32(w.sub);
+          s.rows.push_back(h);
+        }
+        ui::MenuRow r;
+        r.title = u32(w.label);
+        const std::string key = "r" + std::to_string(i);
+        r.id = pre + key;
+        switch (OptFamily(w.type)) {
+          case OptFamily::Bool:
+            r.kind = ui::MenuRow::Kind::Toggle, r.on = v != 0;
+            keys.push_back({key, Act::Set, int(w.id), r.on ? 0.0f : 1.0f});
+            break;
+          case OptFamily::List: {
+            r.kind = ui::MenuRow::Kind::Stepper;
+            r.count = int(w.choices.size());
+            r.index = std::clamp(int(std::lround(v)), 0, std::max(0, r.count - 1));
+            r.value = r.count ? u32(w.choices[size_t(r.index)]) : U"";
+            keys.push_back({key + ".dec", Act::Set, int(w.id), float(r.index - 1)});
+            keys.push_back({key + ".inc", Act::Set, int(w.id), float(r.index + 1)});
+            break;
+          }
+          default: {
+            // A slider over the option's range; the phone ticks on its steps (2..101).
+            r.kind = ui::MenuRow::Kind::Slider;
+            const float span = std::max(1e-6f, w.max - w.min);
+            r.fraction = std::clamp((v - w.min) / span, 0.0f, 1.0f);
+            const int steps = w.step > 0 ? int(std::lround(span / w.step)) + 1 : 0;
+            r.count = steps >= 2 && steps <= 101 ? steps : 0;
+            char b[32];
+            if (w.max <= 1.0f && w.min >= 0) snprintf(b, sizeof(b), "%d %%", int(std::lround(v * 100)));
+            else snprintf(b, sizeof(b), "%d", int(std::lround(v)));
+            r.value = ui::utf32(b);
+            sliders.push_back({key, {}, w.id, w.min, w.max, w.step});
+            break;
+          }
+        }
+        s.rows.push_back(r);
+      }
+      ui::MenuRow full;
+      full.title = U"All settings";
+      full.chevron = true, full.icon = ui::MenuRow::Icon::Gear;
+      full.id = pre + "all";
+      keys.push_back({"all", Act::Full, 0});
+      s.rows.push_back(full);
+      s.list_id = pre + "l";
+      s.lead = ui::MenuScreen::Lead::Back, s.lead_id = pre + "b";
+      keys.push_back({"b", Act::Back, 0});
+      placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
+      g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
+      for (auto& sl : sliders)
+        for (const auto& it : placed.items)
+          if (it.id == pre + sl.key) sl.r = it.r;
+      g_drawn.sliders = sliders;
     } else if (snap.kind == Kind::Blade) {
       screen = "pause";
       g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.35f), ui::rgba(4, 5, 7, 0.5f));
@@ -952,11 +1213,13 @@ void draw_screen(IDXGISwapChain* sc) {
       if (!it.enabled) extra += ",\"enabled\":false";
       region(regions, "item", it.r, W, H, mp, extra);
     }
+    if (snap.kind != Kind::Options) g_drawn.sliders.clear();
     g_drawn.serial = snap.serial;
     g_drawn.keys = keys;
     memcpy(g_drawn.map, mp, sizeof(mp));
     g_drawn.k = m.px_per_pt;
     g_drawn.frame_h = H;
+    g_drawn.frame_w = W;
     g_drawn.list = placed.list;
   } else {
     std::lock_guard lk(g_drawn_mu);
@@ -986,7 +1249,7 @@ void draw_screen(IDXGISwapChain* sc) {
 }
 
 // ---- the phone: taps on items (Press, Release) and the list's drag stream (SDK thread) ----
-bool on_action(const char* id, int phase, float, float, float y) {
+bool on_action(const char* id, int phase, float, float x, float y) {
   if (strncmp(id, "mnu.", 4) != 0) return false;
   char* e = nullptr;
   const unsigned long long serial = strtoull(id + 4, &e, 10);
@@ -995,6 +1258,19 @@ bool on_action(const char* id, int phase, float, float, float y) {
   std::lock_guard lk(g_drawn_mu);
   if (!serial || serial != g_drawn.serial) {
     if (phase == 2) ACO_LOG("menus: %s dropped (the screen is %llu)", id, static_cast<unsigned long long>(g_drawn.serial));
+    return true;
+  }
+  for (const auto& sl : g_drawn.sliders) {
+    if (sl.key != key || x < 0) continue;
+    // The touch point -> the track (inset 18 pt each side) -> a value on the option's steps.
+    const float fx = (x - g_drawn.map[0]) / g_drawn.map[2] * g_drawn.frame_w;
+    const float inset = 18 * g_drawn.k;
+    const float t = std::clamp((fx - sl.r.x - inset) / std::max(1.0f, sl.r.w - 2 * inset), 0.0f, 1.0f);
+    float v = sl.min + t * (sl.max - sl.min);
+    if (sl.step > 0) v = sl.min + std::round((v - sl.min) / sl.step) * sl.step;
+    std::lock_guard ls(g_set_mu);
+    if (!g_sets.empty() && g_sets.back().first == sl.label) g_sets.back().second = v;
+    else g_sets.push_back({sl.label, v});
     return true;
   }
   if (key == "l") {
@@ -1014,6 +1290,17 @@ bool on_action(const char* id, int phase, float, float, float y) {
   if (phase != 2) return true;
   for (const auto& k : g_drawn.keys)
     if (k.key == key) {
+      if (k.act == Act::Set) {
+        std::lock_guard ls(g_set_mu);
+        g_sets.push_back({uint32_t(k.index), k.value});
+        ACO_LOG("menus: tap %s -> option %d = %.3f", id, k.index, k.value);
+        return true;
+      }
+      if (k.act == Act::Full) {
+        g_options_full.store(true);
+        ACO_LOG("menus: tap %s -> the game's own options", id);
+        return true;
+      }
       if (k.act == Act::None) {
         // A tour list's row: select it (the primary button goes there).
         g_selected = k.index;
@@ -1226,6 +1513,87 @@ std::string super_json() {
   return out + "}";
 }
 
+// Every option of the Options page on the stack: section, label, family, value and range (phase 0).
+std::string options_json() {
+  uintptr_t page = 0;
+  for (const auto& p : read_stacks(hub()))
+    if (p.vt == kOptionsPageVt) page = p.page;
+  if (!page) return "null";
+  const uintptr_t vm = hptr(page + kPageVm);
+  if (!vm || vt_rva(vm) != kOptionsVmVt) return "{\"error\":\"no options view model\"}";
+  std::string out = "{\"current\":" + std::to_string(rd<int32_t>(vm + 0x264)) + ",\"sections\":[";
+  const uintptr_t secs = rd<uintptr_t>(vm + kOvSections);
+  const uint32_t ns = rd<uint32_t>(vm + kOvSectionsCount) >> 17;
+  char b[512];
+  auto opt_json = [&](uintptr_t o, bool first) {
+    const uintptr_t v = vt_rva(o);
+    const OptFamily f = opt_family(v);
+    const uint32_t lid = rd<uint32_t>(o + kOpLabel);
+    snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"vt\":\"%llx\",\"family\":%d,\"label_id\":%u,\"desc_id\":%u,"
+             "\"deferred\":%u,\"hidden\":%u,", first ? "" : ",", static_cast<unsigned long long>(o),
+             static_cast<unsigned long long>(v), int(f), lid, rd<uint32_t>(o + kOpDesc), rd<uint8_t>(o + kOpDeferred),
+             rd<uint8_t>(o + kOpHidden));
+    std::string j = b + std::string("\"label\":") + json_str(loc_text_utf8(lid));
+    switch (f) {
+      case OptFamily::Bool: snprintf(b, sizeof(b), ",\"value\":%u", rd<uint8_t>(o + 0x2bc)); break;
+      case OptFamily::Float:
+        snprintf(b, sizeof(b), ",\"value\":%.3f,\"min\":%.3f,\"max\":%.3f,\"step\":%.3f", rd<float>(o + 0x298),
+                 rd<float>(o + 0x29c), rd<float>(o + 0x2a0), rd<float>(o + 0x2a4));
+        break;
+      case OptFamily::Byte:
+        snprintf(b, sizeof(b), ",\"value\":%u,\"min\":%u,\"max\":%u", rd<uint8_t>(o + 0x298), rd<uint8_t>(o + 0x299),
+                 rd<uint8_t>(o + 0x29a));
+        break;
+      case OptFamily::Int:
+        snprintf(b, sizeof(b), ",\"value\":%d,\"min\":%d,\"max\":%d", rd<int32_t>(o + 0x298), rd<int32_t>(o + 0x29c),
+                 rd<int32_t>(o + 0x2a0));
+        break;
+      case OptFamily::List: {
+        const uint32_t n = rd<uint32_t>(o + 0x2cc) >> 17;
+        snprintf(b, sizeof(b), ",\"value\":%d,\"choices\":[", rd<int32_t>(o + 0x2c0));
+        std::string c = b;
+        const uintptr_t arr = rd<uintptr_t>(o + 0x2c4);
+        for (uint32_t i = 0; arr && i < n && i < 32; ++i) {
+          const uintptr_t ch = deref(rd<uintptr_t>(arr + i * 8));
+          c += (i ? "," : "") + json_str(ch ? utf8(bindable(ch + 0x20)) : std::string());
+        }
+        j += c + "]";
+        b[0] = 0;
+        break;
+      }
+      default: b[0] = 0;
+    }
+    return j + b + "}";
+  };
+  for (uint32_t i = 0; secs && i < ns && i < 16; ++i) {
+    const uintptr_t sec = deref(rd<uintptr_t>(secs + i * 8));
+    if (!sec) continue;
+    const uint32_t tid = rd<uint32_t>(sec + kOsTitle);
+    snprintf(b, sizeof(b), "%s{\"title_id\":%u,\"title\":", i ? "," : "", tid);
+    out += b + json_str(loc_text_utf8(tid)) + ",\"options\":[";
+    bool first = true;
+    const uintptr_t opts = rd<uintptr_t>(sec + kOsOptions);
+    const uint32_t no = rd<uint32_t>(sec + kOsOptionsCount) >> 17;
+    for (uint32_t k = 0; opts && k < no && k < 64; ++k) {
+      const uintptr_t o = deref(rd<uintptr_t>(opts + k * 8));
+      if (o) out += opt_json(o, first), first = false;
+    }
+    const uintptr_t subs = rd<uintptr_t>(sec + kOsSubs);
+    const uint32_t nsub = rd<uint32_t>(sec + kOsSubsCount) >> 17;
+    for (uint32_t k = 0; subs && k < nsub && k < 16; ++k) {
+      const uintptr_t sub = deref(rd<uintptr_t>(subs + k * 8));
+      const uintptr_t so = sub ? rd<uintptr_t>(sub + 0x20) : 0;
+      const uint32_t sn = sub ? rd<uint32_t>(sub + 0x28) >> 17 : 0;
+      for (uint32_t m = 0; so && m < sn && m < 64; ++m) {
+        const uintptr_t o = deref(rd<uintptr_t>(so + m * 8));
+        if (o) out += opt_json(o, first), first = false;
+      }
+    }
+    out += "]}";
+  }
+  return out + "]}";
+}
+
 std::string cards_json() {
   std::lock_guard lk(g_status_mu);
   char b[256];
@@ -1242,6 +1610,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (sub == "tours") return tours_json();
   if (sub == "super") return super_json();
   if (sub == "texts") return texts_json(a.size() >= 2 ? a[1] : "");
+  if (sub == "options") return options_json();
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
   if (sub == "row" && a.size() >= 2) return act_and_wait(Act::Row, 0, ok, atoi(a[1].c_str()));
   if (sub == "item" && a.size() >= 2) return act_and_wait(Act::Item, 0, ok, atoi(a[1].c_str()));

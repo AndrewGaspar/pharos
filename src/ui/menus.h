@@ -26,7 +26,7 @@ namespace aco::ui {
 
 // ---- what a screen shows (filled by the game side, or a preview) ----
 struct MenuRow {
-  enum class Kind : uint8_t { Plain, Toggle, Stepper, Slider };
+  enum class Kind : uint8_t { Plain, Toggle, Stepper, Slider, Section };  // Section: a header above a group of rows
   enum class Icon : uint8_t { None, Gear, Emblem, EmblemDone, Lock };
   Kind kind = Kind::Plain;
   Icon icon = Icon::None;

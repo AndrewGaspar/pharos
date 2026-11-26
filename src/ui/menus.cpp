@@ -181,6 +181,7 @@ float ghost_width(const Pen& p, const std::u32string& label) {
 
 // ---- a row ----
 float row_height(const MenuRow& w) {
+  if (w.kind == MenuRow::Kind::Section) return 24;
   if (w.kind == MenuRow::Kind::Slider) return 72;
   if (!w.kicker.empty() || (!w.sub.empty() && w.progress >= 0)) return 64;
   return kRow;
@@ -189,6 +190,11 @@ float row_height(const MenuRow& w) {
 void draw_row(const Pen& p, Rect r, const MenuRow& w, const std::string& group, std::vector<MenuItem>& items) {
   const float k = p.k;
   const float a = w.enabled ? 1 : 0.5f;
+  if (w.kind == MenuRow::Kind::Section) {
+    // A gold spaced-capitals header at the bottom of its band, nothing to press.
+    p.text(upper(w.title), p.ts(Face::Bold, 11.5f, 0.14f), r.x + 4, r.bottom() - 17, r.w - 8, Align::Left, kGold, 1);
+    return;
+  }
   const Color hole = rgba(18, 19, 23);
   glass(p, r, kRadius, w.selected ? Glass::Selected : w.gold ? Glass::Gold : Glass::Normal, w.enabled ? 1 : 0.8f);
   const TextStyle tst = p.ts(Face::Body, 17, 0, 1.15f), sst = p.ts(Face::Body, 13.5f), kst = p.ts(Face::Bold, 10.5f, 0.14f),
