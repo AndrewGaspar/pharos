@@ -15,6 +15,8 @@ static constexpr auto mod_id = "aco-dlss";
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "core/log.h"
 
@@ -49,6 +51,8 @@ void on_viewport(void*, const quiver_viewport* v) {
     ds[i][2] = rs[i]->w;
     ds[i][3] = rs[i]->h;
   }
+  t.items = v->items != 0;
+  t.streams = v->streams != 0;
   t.json = v->json ? v->json : "null";
   TouchViewFn fns[8];
   int n;
@@ -59,9 +63,10 @@ void on_viewport(void*, const quiver_viewport* v) {
     n = g_view_n;
     for (int i = 0; i < n; i++) fns[i] = g_view_fns[i];
   }
-  ACO_LOG("quiver touch: viewport %s %.0fx%.0f (video %.0f,%.0f %.0fx%.0f)",
-          t.orientation.empty() ? "(none)" : t.orientation.c_str(), t.screen_w, t.screen_h,
-          t.video[0], t.video[1], t.video[2], t.video[3]);
+  ACO_LOG("quiver touch: viewport %s %.0fx%.0f (video %.0f,%.0f %.0fx%.0f, hand %s, scale %.1f%s%s)",
+          t.orientation.empty() ? "(none)" : t.orientation.c_str(), t.screen_w, t.screen_h, t.video[0],
+          t.video[1], t.video[2], t.video[3], t.hand.c_str(), t.scale, t.items ? ", items" : "",
+          t.streams ? ", streams" : "");
   for (int i = 0; i < n; i++) fns[i](t);
 }
 
@@ -153,6 +158,34 @@ void quiver_touch_ui(const char* json) {
   }
   if (g_q && !quiver_touch_ui(g_q, json)) ACO_LOG("quiver touch: UI regions refused by the SDK");
   ACO_LOG("quiver touch: ui %s", json[0] ? json : "(none)");
+}
+
+namespace {
+std::mutex g_ui_parts_mu;
+std::vector<std::pair<std::string, std::string>> g_ui_parts;  // key -> array members, in first-set order
+}  // namespace
+
+void quiver_touch_ui_set(const char* key, const std::string& members) {
+  std::string json;
+  {
+    std::lock_guard<std::mutex> lk(g_ui_parts_mu);
+    bool found = false;
+    for (auto& p : g_ui_parts)
+      if (p.first == key) {
+        if (p.second == members) return;
+        p.second = members;
+        found = true;
+      }
+    if (!found) {
+      if (members.empty()) return;
+      g_ui_parts.emplace_back(key, members);
+    }
+    std::string all;
+    for (auto& p : g_ui_parts)
+      if (!p.second.empty()) all += (all.empty() ? "" : ",") + p.second;
+    json = "{\"regions\":[" + all + "]}";
+  }
+  quiver_touch_ui(json.c_str());
 }
 
 bool quiver_touch_context_said(std::string* out) {

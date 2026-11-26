@@ -4,6 +4,7 @@
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11Texture2D;
 struct IDXGISwapChain;
 
 namespace aco {
@@ -20,6 +21,13 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer);
 bool stereo_active();                 // side by side is running (Frame Generation stays off)
 bool stereo_wide(IDXGISwapChain* sc);  // sc is a 2x-wide (output = sbs) swapchain
 int stereo_eye();                     // 0 while the game's own submission runs, 1 during the replay
+
+// UI the mod draws over the finished frame (Aegis's touch cards): called at Present for each eye's
+// finished image (render-targetable, the game's size) before the two are composed, so it appears
+// in both at the same place (screen depth). Not called for a held pair (both images kept from
+// the frame before). One overlay; nullptr removes it.
+using StereoOverlayFn = void (*)(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* eye_image, int eye);
+void stereo_set_overlay(StereoOverlayFn fn);
 
 // Swapchain layout (proxy.cpp's DXGI hooks).
 UINT stereo_swapchain_scale(HWND hwnd);  // width factor for a swapchain being created: 2 for output = sbs

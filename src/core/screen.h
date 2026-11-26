@@ -2,6 +2,7 @@
 #include <d3d11.h>
 
 #include <atomic>
+#include <string>
 
 #include "core/shaders.h"
 
@@ -26,5 +27,10 @@ extern std::atomic<bool> g_screen_census;
 inline bool screen_census() { return g_screen_census.load(std::memory_order_relaxed); }
 void screen_note_scene();  // depth linearisation ran (the 3D world is being rendered)
 void screen_on_present();
+// A module that knows more than the draw signatures refines the context before it is sent (Aegis's
+// dialogue cards: `dialog,dialog_cards` or `dialog,dialog_game`, docs/TOUCH.md). Called at Present
+// with the detected context; returns the one to send. One filter; nullptr removes it.
+using ScreenContextFilter = std::string (*)(const std::string& detected);
+void screen_set_context_filter(ScreenContextFilter fn);
 
 } // namespace aco

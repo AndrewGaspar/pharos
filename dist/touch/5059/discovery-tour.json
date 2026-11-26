@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 12,
+  "revision": 13,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
@@ -219,6 +219,14 @@
       }
     },
     {
+      "name": "dialog-cards",
+      "$comment": "Aegis draws the conversation's choices as cards and sends each as a tappable item (TOUCH-SDK 9.6, ids dlg.c<set>.<n>); it adds this context only for a phone whose viewport says items. Taps elsewhere do nothing, so only the cards pick; the dialog layer's Close and Skip stay.",
+      "when": {"context": ["dialog_cards"]},
+      "gestures": {
+        "tap": null
+      }
+    },
+    {
       "name": "confirm",
       "$comment": "A Yes/No dialog (Travel, Apply settings). It ignores clicks, so Yes is Space and No is Esc; taps on the picture do nothing.",
       "when": {"context": ["confirm"]},
@@ -250,8 +258,8 @@
     },
     {
       "name": "rotate-hint",
-      "$comment": "Portrait: these screens stay in a 16:9 box and are unreadable at portrait width (docs/PORTS.md, Touch). A label only; it takes no touches.",
-      "when": {"orientation": ["portrait"], "context": ["menu", "confirm", "tour_info", "dialog"]},
+      "$comment": "Portrait: these screens stay in a 16:9 box and are unreadable at portrait width (docs/PORTS.md, Touch). A label only; it takes no touches. Dialogue only while the game's own UI shows it (dialog_game); Aegis's cards (dialog_cards) are drawn for the phone.",
+      "when": {"orientation": ["portrait"], "context": ["menu", "confirm", "tour_info", "dialog_game"]},
       "widgets": [
         {"id": "rotate", "kind": "label", "region": "overlay", "anchor": "top", "offset": [0, 56], "label": {"text": "Turn sideways to read this"}, "avoid": "move"}
       ]

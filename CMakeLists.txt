@@ -103,7 +103,13 @@ add_stereo_splash(aegis src/ports/art/odyssey_splash_stereo.bmp)
 target_compile_definitions(aegis PRIVATE AEGIS_ODYSSEY PORT_NAME="aegis" PORT_EXE=L"ACOdyssey")
 target_sources(aegis PRIVATE src/world/walk_to.cpp src/world/odyssey_navigation.cpp
   src/world/odyssey_path.cpp src/world/odyssey_key_queue.cpp src/world/map_touch.cpp src/world/dialogue.cpp
-  src/core/memtool.cpp)
+  src/core/memtool.cpp src/ui/canvas.cpp src/ui/cards.cpp)
+# The touch cards' fonts (src/ui/fonts, SIL OFL 1.1), embedded as RCDATA.
+set(ui_fonts "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/fonts")
+configure_file(src/ui/fonts.rc.in "${CMAKE_CURRENT_BINARY_DIR}/aegis_fonts.rc" @ONLY)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/aegis_fonts.rc" PROPERTIES OBJECT_DEPENDS
+  "${ui_fonts}/BarlowSemiCondensed-Medium.ttf;${ui_fonts}/BarlowSemiCondensed-SemiBold.ttf;${ui_fonts}/NotoSans-SemiCondensedMedium.ttf")
+target_sources(aegis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/aegis_fonts.rc")
 set_target_properties(aegis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/aegis"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/aegis/lib")
 add_anvil_port(aegis-probe ACOdyssey d3d11 src/ports/aegis.cpp src/ports/aegis_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/d3d11.def)

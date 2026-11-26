@@ -1,17 +1,27 @@
 #include "world/dialogue.h"
 
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include "core/config.h"
 #include "core/lab.h"
 #include "core/log.h"
+#include "core/quiver.h"
+#include "core/screen.h"
+#include "stereo/stereo.h"
+#include "ui/cards.h"
 
 namespace aco {
 namespace {
@@ -30,6 +40,7 @@ constexpr uintptr_t kChoiceItemVt = 0x441e738;  // DialogueChoiceViewModel
 constexpr size_t kModHighlight = 0x228, kModItems = 0x230, kModCount = 0x238, kModTimer = 0x260,
                  kModPicked = 0x268, kModTimed = 0x26c, kModEntity = 0x270, kModShown = 0x278;
 constexpr size_t kItemText = 0x20, kItemKey = 0x28, kItemChoice = 0x38, kItemFlags = 0x40;
+constexpr uint32_t kFlagImportant = 0x1, kFlagSeen = 0x2;
 
 constexpr uintptr_t kSubtitleModuleVt = 0x442ea38;  // HUDSubtitleModule
 constexpr uintptr_t kSubtitleViewModelVt = 0x442e970;
@@ -135,33 +146,105 @@ uintptr_t choice_module() {
 }
 uint32_t choice_count(uintptr_t m) { return rd<uint32_t>(m + kModCount) >> 17; }
 
+// ---- what the UI thread saw: the offered choices, copied out each update ----
+struct ChoiceItem {
+  std::string text;  // UTF-8, the game's markup still in
+  uint32_t flags = 0;
+  bool operator==(const ChoiceItem& o) const { return text == o.text && flags == o.flags; }
+};
+struct ChoiceSnap {
+  bool open = false;  // offered and waiting (count > 0, not picked, widget shown)
+  uint64_t set = 0;   // bumped whenever an open set differs from the last one
+  int highlighted = -1;
+  std::vector<ChoiceItem> items;
+};
+std::mutex g_snap_mu;
+ChoiceSnap g_snap;
+
 // ---- hooks on the HUD modules' per-frame update (the game's UI thread) ----
 UpdateFn g_choice_update = nullptr, g_subtitle_update = nullptr;
-std::atomic<int> g_pick{-1};          // pending pick, consumed by the choice module's update
-std::atomic<int> g_pick_result{0};    // 1 done, -1 refused
-std::atomic<bool> g_hide{false};      // hide the game's subtitle and choice widgets
+std::atomic<int> g_pick{-1};           // pending pick (0-based), consumed by the choice module's update
+std::atomic<uint64_t> g_pick_set{0};   // the set it was meant for (0 = any: the lab verb)
+std::atomic<int> g_pick_result{0};     // 1 done, -1 refused
+std::atomic<bool> g_hide{false};       // lab: hide the game's subtitle and choice widgets
+std::atomic<bool> g_hide_choices{false}, g_hide_subtitles{false};  // the cards are drawn instead
 std::atomic<unsigned> g_choice_updates{0}, g_subtitle_updates{0};
+uintptr_t g_hidden_entity = 0;  // the choice widget we hid (UI thread)
+
+void snapshot(uintptr_t module) {
+  ChoiceSnap s;
+  const uint32_t n = choice_count(module);
+  s.open = n > 0 && rd<int32_t>(module + kModPicked) < 0 && rd<uint8_t>(module + kModShown);
+  s.highlighted = rd<int32_t>(module + kModHighlight);
+  if (s.open) {
+    const uintptr_t items = rd<uintptr_t>(module + kModItems);
+    for (uint32_t i = 0; i < n && i < 32; ++i) {
+      const uintptr_t vm = rd<uintptr_t>(items + i * 8);
+      if (!vm || rd<uintptr_t>(vm) != base() + kChoiceItemVt) {
+        s.open = false;  // a set we can't read whole stays the game's
+        break;
+      }
+      s.items.push_back({utf16(rd<uintptr_t>(vm + kItemText)), rd<uint32_t>(vm + kItemFlags)});
+    }
+    if (s.items.empty()) s.open = false;
+  }
+  std::lock_guard lk(g_snap_mu);
+  s.set = g_snap.set;
+  if (s.open && (!g_snap.open || g_snap.items != s.items)) ++s.set;
+  if (s.set != g_snap.set)
+    ACO_LOG("dialog: choice set %llu: %zu choices", static_cast<unsigned long long>(s.set), s.items.size());
+  g_snap = std::move(s);
+}
 
 void __fastcall choice_update_hook(uintptr_t module) {
   g_choice_updates.fetch_add(1, std::memory_order_relaxed);
   g_choice_update(module);
+  if (module != choice_module()) return;
   const int n = g_pick.load();
-  if (n >= 0 && module == choice_module()) {
-    const bool ok = uint32_t(n) < choice_count(module) && rd<int32_t>(module + kModPicked) < 0 &&
-                    rd<uintptr_t>(rd<uintptr_t>(module + kModItems) + size_t(n) * 8);
+  if (n >= 0) {
+    uint64_t current;
+    {
+      std::lock_guard lk(g_snap_mu);
+      current = g_snap.set;
+    }
+    const uint64_t want = g_pick_set.load();
+    const bool ok = (!want || want == current) && uint32_t(n) < choice_count(module) &&
+                    rd<int32_t>(module + kModPicked) < 0 && rd<uintptr_t>(rd<uintptr_t>(module + kModItems) + size_t(n) * 8);
     if (ok) {
       // What the game's own number-key path does after moving its list highlight: Confirm sets the
       // choice container's index and the picked index (+0x268), hides the widget and plays the
       // confirm sound. The dialogue's player-choice clip polls the picked index and branches.
       reinterpret_cast<ConfirmFn>(base() + kConfirm)(module, uint32_t(n));
-      ACO_LOG("dialog: [ui thread %lu] picked choice %d", GetCurrentThreadId(), n);
+      ACO_LOG("dialog: [ui thread %lu] picked choice %d of set %llu", GetCurrentThreadId(), n,
+              static_cast<unsigned long long>(current));
+      if (g_hidden_entity == rd<uintptr_t>(module + kModEntity)) g_hidden_entity = 0;  // Confirm hid it
+    } else {
+      ACO_LOG("dialog: pick %d for set %llu refused (current set %llu, %u offered)", n,
+              static_cast<unsigned long long>(want), static_cast<unsigned long long>(current), choice_count(module));
     }
     g_pick_result.store(ok ? 1 : -1);
     g_pick.store(-1);
   }
-  if (g_hide.load(std::memory_order_relaxed) && module == choice_module()) {
-    const uintptr_t entity = rd<uintptr_t>(module + kModEntity);
-    if (entity) reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, false, true);
+  snapshot(module);
+  const uintptr_t entity = rd<uintptr_t>(module + kModEntity);
+  if (!entity) return;
+  const bool hide = g_hide.load(std::memory_order_relaxed) || g_hide_choices.load(std::memory_order_relaxed);
+  bool open;
+  {
+    std::lock_guard lk(g_snap_mu);
+    open = g_snap.open;
+  }
+  if (hide && open) {
+    reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, false, true);
+    g_hidden_entity = entity;
+  } else if (!hide && g_hidden_entity == entity) {
+    // The cards went away (the phone left, the option went off) with this set still offered:
+    // show the game's own widget again.
+    if (open) {
+      reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, true, true);
+      ACO_LOG("dialog: the game's choice widget shown again");
+    }
+    g_hidden_entity = 0;
   }
 }
 
@@ -171,7 +254,8 @@ void __fastcall subtitle_update_hook(uintptr_t module) {
   const uintptr_t vm = deref(rd<uintptr_t>(module + kSubModViewModel));
   if (!vm || rd<uintptr_t>(vm) != base() + kSubtitleViewModelVt) return;
   // The view model's hidden flag (+0x3c); the module caches what it last set at +0x208.
-  const bool want_hidden = g_hide.load(std::memory_order_relaxed) || !rd<uint8_t>(module + 0x208);
+  const bool want_hidden = g_hide.load(std::memory_order_relaxed) ||
+                           g_hide_subtitles.load(std::memory_order_relaxed) || !rd<uint8_t>(module + 0x208);
   if (bool(rd<uint8_t>(vm + kVmHidden)) != want_hidden) {
     *reinterpret_cast<uint8_t*>(vm + kVmHidden) = want_hidden;
     reinterpret_cast<NotifyFn>(base() + kNotify)(vm + 0x10, kVmHiddenProperty);
@@ -192,26 +276,327 @@ bool hook_slot(uintptr_t vt_rva, uintptr_t expect_rva, void* fn, UpdateFn* origi
   return true;
 }
 
-std::atomic<bool> g_hooked{false}, g_choice_hooked{false};
+std::atomic<bool> g_hooked{false}, g_choice_hooked{false}, g_subtitle_hooked{false};
+
+// ---- the line ----
+struct Line {
+  bool ok = false;  // the manager was read
+  std::string speaker, text;
+  uint32_t id = 0;
+  float duration = 0;
+};
+// Reads SubtitlesManager under its lock. tries = how many 1 ms waits for the lock (0 at Present:
+// a busy lock keeps the last line).
+bool read_line(Line* out, int tries) {
+  const uintptr_t b = base();
+  const uintptr_t mgr = rd<uintptr_t>(b + kSubtitlesManagerPtr);
+  if (!mgr || rd<uintptr_t>(mgr) != b + kSubtitlesManagerVt) return false;
+  auto* cs = reinterpret_cast<CRITICAL_SECTION*>(b + kSubtitlesLock);
+  bool locked = TryEnterCriticalSection(cs);
+  for (int i = 0; i < tries && !locked; ++i) {
+    Sleep(1);
+    locked = TryEnterCriticalSection(cs);
+  }
+  if (!locked) return false;
+  out->text = utf16(rd<uintptr_t>(mgr + kSubText));
+  out->speaker = utf16(rd<uintptr_t>(mgr + kSubSpeaker));
+  out->id = rd<uint32_t>(mgr + kSubLineId);
+  out->duration = rd<float>(mgr + kSubDuration);
+  LeaveCriticalSection(cs);
+  out->ok = true;
+  return true;
+}
+
+// ---- the cards (render thread) ----
+std::atomic<int> g_force{-1};  // lab: 1 cards without a phone, 0 never, -1 from the option and the phone
+struct Test {
+  bool on = false;
+  int n = 4;
+  int orient = -1;  // -1 from the viewport, 0 landscape, 1 portrait
+  int hand = -1;    // -1 from the viewport, 0 right/both, 1 left
+} g_test;
+std::mutex g_state_mu;  // g_test, g_status
+std::atomic<uint64_t> g_items_set{0};  // the set whose items the phone has (0 = none)
+std::atomic<bool> g_cards_on{false};   // the cards replace the game's dialogue UI now
+std::atomic<bool> g_choices_drawn{false};
+Line g_line;  // render thread
+ui::DrawList g_list;
+uint64_t g_list_frame = 0, g_present_n = 0;
+struct Status {
+  bool active = false, visible = false, covered = true;
+  uint64_t set = 0;
+  size_t cards = 0;
+  std::string regions, why = "off";
+  float px_per_pt = 0, frame[2] = {}, map[4] = {};
+} g_status;
+
+const char* kTestChoices[] = {
+    "<font face='DINPro_Bold'>I would like to begin the tour.</font>",
+    "Who are you?",
+    "What do you think of this place?",
+    "Tell me about the philosophers who argue here, and why the Athenians listen to them for hours.",
+    "Goodbye.",
+    "What is the Stoa Poikile?",
+};
+const uint32_t kTestFlags[] = {0x51, 0x52, 0x50, 0x50, 0x50, 0x50};
+
+bool has_word(const std::string& list, const char* word) {
+  const size_t n = strlen(word);
+  for (size_t i = 0; i <= list.size();) {
+    size_t e = list.find(',', i);
+    if (e == std::string::npos) e = list.size();
+    if (e - i == n && list.compare(i, n, word) == 0) return true;
+    i = e + 1;
+  }
+  return false;
+}
+
+// Where the frame sits in the phone's video (fractions), and the phone's points in frame pixels.
+// The frame is fitted into the video and centred: the phone letterboxes a 16:9 stream in portrait
+// (layout "rotation": "fit"), and gamescope centres a window held smaller than the stream (the
+// 16:9 dialogue box in a portrait stream, [touch] dialog_portrait). Equal shapes map 1:1.
+struct Mapping {
+  float fx = 0, fy = 0, fw = 1, fh = 1;
+};
+// stereo: each eye is half the presented picture; wide: that picture is two frames wide (sbs).
+ui::Metrics metrics_for(const TouchView* v, const Test& t, float W, float H, bool stereo, bool wide, Mapping* map) {
+  const bool portrait_test = t.on && t.orient >= 0;
+  const int hand = t.on ? t.hand : -1;
+  if (!v || v->orientation.empty() || !(v->video[2] > 0) || !(v->video[3] > 0)) {
+    *map = {};
+    return ui::default_metrics(W, H, portrait_test && t.orient == 1, hand == 1);
+  }
+  const float va = v->video[2] / v->video[3], fa = (wide ? 2 * W : W) / H;
+  Mapping mp;
+  if (fa >= va) mp.fw = 1, mp.fh = va / fa, mp.fy = (1 - mp.fh) * 0.5f;
+  else mp.fh = 1, mp.fw = fa / va, mp.fx = (1 - mp.fw) * 0.5f;
+  *map = mp;
+  ui::Metrics m;
+  m.frame_w = W;
+  m.frame_h = H;
+  m.px_per_pt = H / (v->video[3] * mp.fh);
+  m.portrait = portrait_test ? t.orient == 1 : v->orientation == "portrait";
+  m.left_hand = hand >= 0 ? hand == 1 : v->hand == "left";
+  // The safe area: points -> fractions of the video -> of the frame -> pixels.
+  auto fx = [&](float pt) { return ((pt - v->video[0]) / v->video[2] - mp.fx) / mp.fw; };
+  auto fy = [&](float pt) { return ((pt - v->video[1]) / v->video[3] - mp.fy) / mp.fh; };
+  float x0 = std::clamp(fx(v->safe[0]), 0.0f, 1.0f), x1 = std::clamp(fx(v->safe[0] + v->safe[2]), 0.0f, 1.0f);
+  float y0 = std::clamp(fy(v->safe[1]), 0.0f, 1.0f), y1 = std::clamp(fy(v->safe[1] + v->safe[3]), 0.0f, 1.0f);
+  if (!(v->safe[2] > 0) || x1 <= x0 || y1 <= y0) x0 = y0 = 0, x1 = y1 = 1;
+  if (stereo) x0 = 0, x1 = 1;  // each eye is half the picture; keep its whole width
+  m.safe = {x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H};
+  return m;
+}
+
+void fmt_region(std::string& out, const char* kind, float x, float y, float w, float h, const char* extra) {
+  x = std::clamp(x, 0.0f, 1.0f), y = std::clamp(y, 0.0f, 1.0f);
+  w = std::clamp(w, 0.0f, 1.0f - x), h = std::clamp(h, 0.0f, 1.0f - y);
+  char b[256];
+  snprintf(b, sizeof(b), "%s{\"kind\":\"%s\",\"x\":%.5f,\"y\":%.5f,\"w\":%.5f,\"h\":%.5f%s}", out.empty() ? "" : ",", kind,
+           x, y, w, h, extra);
+  out += b;
+}
+
+// One card's or the subtitle's rectangle (frame pixels) in video fractions; eye 1 = the right half.
+void to_video(const ui::Rect& r, float W, float H, const Mapping& mp, bool stereo, int eye, float* o) {
+  float x = r.x / W, w = r.w / W;
+  if (stereo) x = (eye + x) * 0.5f, w *= 0.5f;
+  o[0] = mp.fx + x * mp.fw;
+  o[1] = mp.fy + r.y / H * mp.fh;
+  o[2] = w * mp.fw;
+  o[3] = r.h / H * mp.fh;
+}
+
+bool cards_wanted(const TouchView* v, std::string* why) {
+  const int f = g_force.load();
+  if (f == 0) return *why = "forced off", false;
+  if (!sigs_ok() || !g_choice_hooked.load() || !g_subtitle_hooked.load()) return *why = "not hooked", false;
+  if (!ui::fonts_ready()) return *why = "no fonts", false;
+  if (f == 1) return *why = "forced on", true;
+  if (!config().touch_dialog_cards) return *why = "[touch] dialog_cards=off", false;
+  if (!v || v->orientation.empty()) return *why = "no phone", false;
+  if (!v->items) return *why = "the phone does not press items", false;
+  return *why = "on", true;
+}
+
+void overlay(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* eye_image, int) {
+  if (g_list_frame == g_present_n && !g_list.empty()) ui::render(dev, imm, eye_image, g_list);
+}
+
+void update_cards(IDXGISwapChain* sc) {
+  ++g_present_n;
+  TouchView view;
+  const bool have_view = quiver_touch_view(&view);
+  std::string why;
+  const bool active = cards_wanted(have_view ? &view : nullptr, &why);
+  bool test_on;
+  Test test;
+  {
+    std::lock_guard lk(g_state_mu);
+    test = g_test;
+    test_on = g_test.on;
+  }
+  // The content: the game's line and choices, or the lab's test set.
+  ChoiceSnap snap;
+  {
+    std::lock_guard lk(g_snap_mu);
+    snap = g_snap;
+  }
+  Line line;
+  if (read_line(&line, 0)) g_line = line;
+  line = g_line;
+  std::vector<ui::Card> cards;
+  ui::Subtitle sub;
+  uint64_t set = snap.set;
+  if (test_on) {
+    for (int i = 0; i < test.n && i < int(std::size(kTestChoices)); ++i) {
+      ui::Card c;
+      c.text = ui::decode_ui_text(kTestChoices[i]);
+      c.important = kTestFlags[i] & kFlagImportant;
+      c.seen = kTestFlags[i] & kFlagSeen;
+      c.highlighted = i == 2;
+      cards.push_back(c);
+    }
+    sub.speaker = U"ASPASIA";
+    sub.text = ui::utf32("Where else could you find philosophers, merchants and politicians arguing in the same square?");
+    set = 1000000 + uint64_t(test.n);
+  } else {
+    if (snap.open)
+      for (size_t i = 0; i < snap.items.size(); ++i) {
+        ui::Card c;
+        c.text = ui::decode_ui_text(snap.items[i].text);
+        c.important = snap.items[i].flags & kFlagImportant;
+        c.seen = snap.items[i].flags & kFlagSeen;
+        c.highlighted = int(i) == snap.highlighted;
+        cards.push_back(c);
+      }
+    sub.speaker = ui::decode_ui_text(line.speaker);
+    sub.text = ui::decode_ui_text(line.text);
+  }
+  // Text the fonts can't draw (a CJK or Arabic game language) keeps the game's own UI.
+  bool cover_choices = true;
+  for (const auto& c : cards) cover_choices = cover_choices && ui::fonts_cover(c.text);
+  const bool cover_line = ui::fonts_cover(sub.text) && ui::fonts_cover(sub.speaker);
+  g_hide_choices.store(active && cover_choices && !test_on);
+  g_hide_subtitles.store(active && cover_line && !test_on);
+  // Drawn while the world is up: not over a menu, the map or a loading screen.
+  std::string ctx;
+  const bool ctx_said = quiver_touch_context_said(&ctx);
+  const bool world = !ctx_said || has_word(ctx, "dialog") || ctx.rfind("explore", 0) == 0;
+  const bool visible = (active || test_on) && world;
+  g_cards_on.store(active && (cover_choices || cover_line));
+  DXGI_SWAP_CHAIN_DESC d{};
+  sc->GetDesc(&d);
+  const float W = float(d.BufferDesc.Width), H = float(d.BufferDesc.Height);
+  const bool stereo = stereo_active();
+  Mapping mp;
+  const ui::Metrics m = metrics_for(have_view ? &view : nullptr, test, W, H, stereo, stereo && stereo_wide(sc), &mp);
+  g_list.clear();
+  ui::Placed placed;
+  const bool draw_choices = visible && !cards.empty() && (cover_choices || test_on);
+  const bool draw_line = visible && !sub.text.empty() && (cover_line || test_on);
+  g_choices_drawn.store(draw_choices && !test_on);
+  if ((draw_choices || draw_line) && W > 0 && H > 0)
+    placed = ui::draw_dialogue(g_list, m, draw_choices ? cards : std::vector<ui::Card>{}, draw_line ? &sub : nullptr);
+  g_list_frame = g_present_n;
+  // The phone's regions: one item per card, and the subtitle (its widgets keep out of it).
+  std::string regions;
+  if (placed.cards.size() || placed.subtitle.w > 0) {
+    char extra[128];
+    const float radius = std::clamp(placed.radius_px / H * mp.fh, 0.0f, 0.5f);
+    for (int eye = 0; eye < (stereo ? 2 : 1); ++eye) {
+      for (size_t i = 0; i < placed.cards.size(); ++i) {
+        float r[4];
+        to_video(placed.cards[i], W, H, mp, stereo, eye, r);
+        snprintf(extra, sizeof(extra), ",\"id\":\"dlg.c%llu.%zu%s\",\"value\":%zu,\"radius\":%.4f",
+                 static_cast<unsigned long long>(set), i + 1, eye ? ".r" : "", i + 1, radius);
+        fmt_region(regions, "item", r[0], r[1], r[2], r[3], extra);
+      }
+      if (placed.subtitle.w > 0) {
+        float r[4];
+        to_video(placed.subtitle, W, H, mp, stereo, eye, r);
+        fmt_region(regions, "subtitle", r[0], r[1], r[2], r[3], "");
+      }
+    }
+  }
+  g_items_set.store(placed.cards.empty() ? 0 : set);
+  // Items only to a phone that presses them; the lab's forced cards send them for `quiver touch
+  // status` (a phone without items treats them as hud regions).
+  quiver_touch_ui_set("dialog", visible ? regions : std::string());
+  if (!stereo && !g_list.empty()) {
+    ID3D11Texture2D* bb = nullptr;
+    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
+      ID3D11Device* dev = nullptr;
+      bb->GetDevice(&dev);
+      ID3D11DeviceContext* imm = nullptr;
+      if (dev) dev->GetImmediateContext(&imm);
+      if (imm) ui::render(dev, imm, bb, g_list);
+      if (imm) imm->Release();
+      if (dev) dev->Release();
+      bb->Release();
+    }
+  }
+  std::lock_guard lk(g_state_mu);
+  const bool changed = g_status.active != active || g_status.visible != visible || g_status.set != set ||
+                       g_status.cards != placed.cards.size();
+  g_status.active = active;
+  g_status.visible = visible;
+  g_status.covered = cover_choices && cover_line;
+  g_status.set = set;
+  g_status.cards = placed.cards.size();
+  g_status.regions = regions;
+  g_status.why = why;
+  g_status.px_per_pt = m.px_per_pt;
+  g_status.frame[0] = W, g_status.frame[1] = H;
+  g_status.map[0] = mp.fx, g_status.map[1] = mp.fy, g_status.map[2] = mp.fw, g_status.map[3] = mp.fh;
+  if (changed)
+    ACO_LOG("dialog: cards %s (%s), %s, set %llu, %zu cards%s, %.2f px/pt%s", active ? "on" : "off", why.c_str(),
+            visible ? "drawn" : "not drawn", static_cast<unsigned long long>(set), placed.cards.size(),
+            placed.subtitle.w > 0 ? " + subtitle" : "", m.px_per_pt, (cover_choices && cover_line) ? "" : ", text not covered");
+}
+
+// ---- the phone's taps: dlg.c<set>.<n>[.r] (SDK thread) ----
+bool on_action(const char* id, int phase, float, float, float) {
+  if (strncmp(id, "dlg.c", 5) != 0) return false;
+  char* e = nullptr;
+  const unsigned long long set = strtoull(id + 5, &e, 10);
+  if (!e || *e != '.') return true;
+  const long n = strtol(e + 1, &e, 10);
+  if (phase != 2) return true;  // the phone sends Press then Release on a lift inside the card
+  if (!set || set != g_items_set.load() || n < 1) {
+    ACO_LOG("dialog: tap %s dropped (the phone has set %llu)", id, static_cast<unsigned long long>(g_items_set.load()));
+    return true;
+  }
+  if (set >= 1000000) {
+    ACO_LOG("dialog: tap %s on the lab's test set", id);
+    return true;
+  }
+  g_pick_result.store(0);
+  g_pick_set.store(set);
+  g_pick.store(int(n - 1));
+  ACO_LOG("dialog: tap %s -> choice %ld", id, n);
+  return true;
+}
+
+// Aegis's refinement of the screen context (core/screen.h): `dialog_cards` while the cards replace
+// the game's dialogue UI, `dialog_game` while the game's own shows. A set of choices with the HUD's
+// compass still up (a moment the detector reads as explore) is dialogue too.
+std::string context_filter(const std::string& d) {
+  const bool cards = g_cards_on.load();
+  if (d == "dialog") return cards ? "dialog,dialog_cards" : "dialog,dialog_game";
+  if (cards && g_choices_drawn.load() && d.rfind("explore", 0) == 0) return "dialog,dialog_cards";
+  return d;
+}
 
 // ---- the verb ----
 std::string line_json() {
-  const uintptr_t b = base();
-  const uintptr_t mgr = rd<uintptr_t>(b + kSubtitlesManagerPtr);
-  if (!mgr || rd<uintptr_t>(mgr) != b + kSubtitlesManagerVt) return "null";
-  auto* cs = reinterpret_cast<CRITICAL_SECTION*>(b + kSubtitlesLock);
-  bool locked = false;
-  for (int i = 0; i < 200 && !(locked = TryEnterCriticalSection(cs)); ++i) Sleep(1);
-  if (!locked) return "{\"error\":\"subtitle lock busy\"}";
-  const std::string text = utf16(rd<uintptr_t>(mgr + kSubText));
-  const std::string speaker = utf16(rd<uintptr_t>(mgr + kSubSpeaker));
-  const uint32_t id = rd<uint32_t>(mgr + kSubLineId);
-  const float duration = rd<float>(mgr + kSubDuration);
-  LeaveCriticalSection(cs);
+  Line l;
+  if (!rd<uintptr_t>(base() + kSubtitlesManagerPtr)) return "null";
+  if (!read_line(&l, 200)) return "{\"error\":\"subtitle lock busy or no manager\"}";
   char extra[96];
-  snprintf(extra, sizeof(extra), ",\"id\":%u,\"duration\":%.3f}", id, duration);
-  return "{\"visible\":" + std::string(text.empty() ? "false" : "true") + ",\"speaker\":" + json_str(speaker) +
-         ",\"text\":" + json_str(text) + extra;
+  snprintf(extra, sizeof(extra), ",\"id\":%u,\"duration\":%.3f}", l.id, l.duration);
+  return "{\"visible\":" + std::string(l.text.empty() ? "false" : "true") + ",\"speaker\":" + json_str(l.speaker) +
+         ",\"text\":" + json_str(l.text) + extra;
 }
 
 std::string choices_json() {
@@ -243,14 +628,57 @@ std::string choices_json() {
   return out + "]}";
 }
 
+std::string cards_json() {
+  std::lock_guard lk(g_state_mu);
+  char b[320];
+  snprintf(b, sizeof(b),
+           "{\"active\":%s,\"why\":%s,\"visible\":%s,\"covered\":%s,\"set\":%llu,\"cards\":%zu,\"px_per_pt\":%.3f,"
+           "\"frame\":[%.0f,%.0f],\"in_video\":[%.4f,%.4f,%.4f,%.4f],\"force\":%d,\"test\":%s,",
+           g_status.active ? "true" : "false", json_str(g_status.why).c_str(), g_status.visible ? "true" : "false",
+           g_status.covered ? "true" : "false", static_cast<unsigned long long>(g_status.set), g_status.cards,
+           g_status.px_per_pt, g_status.frame[0], g_status.frame[1], g_status.map[0], g_status.map[1], g_status.map[2],
+           g_status.map[3], g_force.load(), g_test.on ? "true" : "false");
+  return std::string(b) + "\"regions\":[" + g_status.regions + "]}";
+}
+
+std::string cards_verb(const std::vector<std::string>& a, bool& ok) {
+  // dialog cards [on|off|auto | test [n] [landscape|portrait|auto] [left|right|auto] | test off | tap <n>]
+  if (a.size() >= 2 && (a[1] == "on" || a[1] == "off" || a[1] == "auto")) {
+    g_force.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
+  } else if (a.size() >= 2 && a[1] == "test") {
+    std::lock_guard lk(g_state_mu);
+    if (a.size() >= 3 && a[2] == "off") {
+      g_test.on = false;
+    } else {
+      g_test.on = true;
+      g_test.n = a.size() >= 3 ? std::clamp(atoi(a[2].c_str()), 0, int(std::size(kTestChoices))) : 4;
+      g_test.orient = a.size() >= 4 ? (a[3] == "portrait" ? 1 : a[3] == "landscape" ? 0 : -1) : -1;
+      g_test.hand = a.size() >= 5 ? (a[4] == "left" ? 1 : a[4] == "right" ? 0 : -1) : -1;
+    }
+  } else if (a.size() >= 3 && a[1] == "tap") {
+    const std::string id = "dlg.c" + std::to_string(g_items_set.load()) + "." + a[2];
+    on_action(id.c_str(), 1, 0, -1, -1);
+    on_action(id.c_str(), 2, 0, -1, -1);
+    for (int i = 0; i < 150 && g_pick.load() >= 0; ++i) Sleep(10);
+    if (g_pick.load() >= 0) return lab_error(ok, "the choice module did not update");
+    return "{\"tapped\":" + json_str(id) + ",\"result\":" + std::to_string(g_pick_result.load()) + "}";
+  } else if (a.size() >= 2) {
+    return lab_error(ok, "dialog cards [on|off|auto | test [n] [landscape|portrait] [left|right] | test off | tap <n>]");
+  }
+  if (a.size() >= 2) wait_presents(3, 3000);
+  return cards_json();
+}
+
 std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (!sigs_ok()) return lab_error(ok, "ACOdyssey.exe 1.5.6 signatures do not match");
+  if (!a.empty() && a[0] == "cards") return cards_verb(a, ok);
   if (!a.empty() && a[0] == "pick") {
     if (a.size() < 2) return lab_error(ok, "dialog pick <n> (0-based)");
     if (!g_choice_hooked.load()) return lab_error(ok, "the choice module update is not hooked");
     const uintptr_t m = choice_module();
     if (!m || !choice_count(m)) return lab_error(ok, "no choices are offered");
     g_pick_result.store(0);
+    g_pick_set.store(0);
     g_pick.store(atoi(a[1].c_str()));
     for (int i = 0; i < 150 && g_pick.load() >= 0; ++i) Sleep(10);
     if (g_pick.load() >= 0) {
@@ -266,18 +694,11 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   }
   return "{\"line\":" + line_json() + ",\"choices\":" + choices_json() + ",\"hooked\":" +
          (g_hooked.load() ? "true" : "false") + ",\"updates\":[" + std::to_string(g_choice_updates.load()) + "," +
-         std::to_string(g_subtitle_updates.load()) + "]}";
+         std::to_string(g_subtitle_updates.load()) + "],\"cards\":" + cards_json() + "}";
 }
 
-}  // namespace
-
-void dialogue_init() {
-  if (!lab_active()) return;
-  lab_verb("dialog", verb);
-}
-
-void dialogue_on_present() {
-  if (!lab_active() || g_hooked.load()) return;
+void install_hooks() {
+  if (g_hooked.load()) return;
   static unsigned tries = 0;
   if (++tries % 60) return;  // a second or two between attempts until the engine's HUD is up
   if (!sigs_ok()) return;
@@ -286,8 +707,26 @@ void dialogue_on_present() {
   const bool s =
       hook_slot(kSubtitleModuleVt, kSubtitleUpdate, reinterpret_cast<void*>(&subtitle_update_hook), &g_subtitle_update);
   g_choice_hooked.store(c);
+  g_subtitle_hooked.store(s);
   g_hooked.store(true);
   ACO_LOG("dialog: HUD update hooks: choices %s, subtitles %s", c ? "on" : "off", s ? "on" : "off");
+}
+
+}  // namespace
+
+void dialogue_init() {
+  quiver_touch_on_action(on_action);
+  screen_set_context_filter(context_filter);
+  stereo_set_overlay(overlay);
+  if (lab_active()) lab_verb("dialog", verb);
+}
+
+void dialogue_on_present(IDXGISwapChain* sc) {
+  // The hooks go in once the option is on (or in the lab); they only copy and hide.
+  if (!lab_active() && !config().touch_dialog_cards && !g_hooked.load()) return;
+  install_hooks();
+  if (!g_hooked.load()) return;
+  update_cards(sc);
 }
 
 }  // namespace aco

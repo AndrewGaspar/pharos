@@ -189,7 +189,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
 #ifdef AEGIS_ODYSSEY
   walk_on_present(self);
   map_touch_on_present();
-  dialogue_on_present();
+  dialogue_on_present(self);
   if (lab_active()) memtool_poll();
 #endif
   trace_on_present(self);
