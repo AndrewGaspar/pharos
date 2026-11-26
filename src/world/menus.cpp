@@ -45,6 +45,9 @@ constexpr uintptr_t kPausePageVt = 0x4449580, kPauseVmVt = 0x4449730;
 constexpr uintptr_t kPauseBack = 0x2ed0390;        // PausePage's back: the base's, unless a transition is pending
 constexpr uintptr_t kPauseQuitTitle = 0x2f08810;   // (vm) the "quit to the main menu" Yes/No (static: medium)
 constexpr uintptr_t kPauseQuitDesktop = 0x2efff90; // (vm) the "quit to desktop" Yes/No (static: medium-high)
+// (vm) a menu transition to OptionsPage: it writes MenuManagerGame's request (+0x4a8 = 0xde9bfe2f,
+// CRC32("OptionsPage"), +0x49c = 1). Static: high (page hashes are the CRC32 of the type's name).
+constexpr uintptr_t kPauseOptions = 0x2f05d10;
 
 constexpr uintptr_t kMsgBoxPageVt = 0x4448758, kMsgBoxVmVt = 0x4448a98;
 constexpr size_t kMsgPageVm = 0x108;               // weak handle to the MsgBoxViewModel
@@ -86,6 +89,7 @@ const Sig kSigs[] = {
     {kPauseBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0xc2, 0x4d, 0xf5, 0xff, 0x84, 0xc0}},
     {kPauseQuitTitle, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x7c, 0x24, 0x10, 0x55, 0x48, 0x8d, 0x6c, 0x24, 0xa9}},
     {kPauseQuitDesktop, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05}},
+    {kPauseOptions, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x15, 0xc3, 0x8d, 0xae, 0x02, 0x48, 0x8b, 0xd9}},
     {kSetVisible, {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20, 0x41}},
 };
 
@@ -213,7 +217,7 @@ struct Snap {
 std::mutex g_snap_mu;
 Snap g_snap;
 
-enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop };
+enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
@@ -221,6 +225,7 @@ const char* act_name(Act a) {
     case Act::No: return "no";
     case Act::QuitTitle: return "quit_title";
     case Act::QuitDesktop: return "quit_desktop";
+    case Act::Options: return "options";
     default: return "none";
   }
 }
@@ -290,11 +295,13 @@ bool run_action(Act a, const Snap& s) {
       return true;
     }
     case Act::QuitTitle:
-    case Act::QuitDesktop: {
+    case Act::QuitDesktop:
+    case Act::Options: {
       if (s.kind != Kind::Pause) return false;
       const uintptr_t vm = deref(s.page + kPageVm);
       if (!vm || vt_rva(vm) != kPauseVmVt) return false;
-      reinterpret_cast<VmFn>(b + (a == Act::QuitTitle ? kPauseQuitTitle : kPauseQuitDesktop))(vm);
+      const uintptr_t fn = a == Act::QuitTitle ? kPauseQuitTitle : a == Act::QuitDesktop ? kPauseQuitDesktop : kPauseOptions;
+      reinterpret_cast<VmFn>(b + fn)(vm);
       return true;
     }
     default: return false;
@@ -472,7 +479,7 @@ void region(std::string& out, const char* kind, const ui::Rect& r, float W, floa
 }
 
 // The English labels the game's pause rows show, until their string ids are known (docs/MENUS.md).
-const char32_t* kPauseLabels[] = {U"Resume", U"Quit to Title Screen", U"Quit to Desktop"};
+const char32_t* kPauseLabels[] = {U"Resume", U"Options", U"Quit to Title Screen", U"Quit to Desktop"};
 
 void draw_screen(IDXGISwapChain* sc) {
   TouchView view;
@@ -524,12 +531,15 @@ void draw_screen(IDXGISwapChain* sc) {
       s.kicker = U"Paused", s.title = U"Discovery Tour";
       s.bottom_up = true;
       ui::MenuRow r;
-      r.title = kPauseLabels[1], r.id = pre + "r1";
+      r.title = kPauseLabels[1], r.icon = ui::MenuRow::Icon::Gear, r.chevron = true, r.id = pre + "r1";
+      s.rows.push_back(r);
+      r = {};
+      r.title = kPauseLabels[2], r.id = pre + "r2";
       s.rows.push_back(r);
       s.list_id = pre + "l";
       s.primary = kPauseLabels[0], s.primary_id = pre + "p";
-      s.ghost = kPauseLabels[2], s.ghost_id = pre + "g";
-      keys = {{"p", Act::Back}, {"r1", Act::QuitTitle}, {"g", Act::QuitDesktop}};
+      s.ghost = kPauseLabels[3], s.ghost_id = pre + "g";
+      keys = {{"p", Act::Back}, {"r1", Act::Options}, {"r2", Act::QuitTitle}, {"g", Act::QuitDesktop}};
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
     }
@@ -719,6 +729,50 @@ std::string tours_json() {
   return out + b;
 }
 
+// Every text component on the heap (VisualTextComponent, vtable 0x40c7258) with its string holder
+// (vtable 0x40c7558 at +0xe0) and the string id beside it (+0x124, unconfirmed): the labels the
+// game's layout supplies (pause rows, YES/NO). Heuristic: any qword of the holder that points to
+// printable UTF-16 is shown. Phase 0 (docs/MENUS.md); `filter` keeps texts containing it.
+std::string texts_json(const std::string& filter) {
+  const uintptr_t vt = base() + 0x40c7258;
+  std::string out = "[";
+  size_t n = 0;
+  std::vector<uint64_t> buf(1 << 16);
+  uintptr_t a = 0x10000;
+  MEMORY_BASIC_INFORMATION mbi;
+  while (n < 400 && a < 0x7fffffff0000ull && VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi))) {
+    const uintptr_t rb = reinterpret_cast<uintptr_t>(mbi.BaseAddress), re = rb + mbi.RegionSize;
+    if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE) {
+      for (uintptr_t p = rb; p < re && n < 400; p += buf.size() * 8) {
+        const size_t len = std::min<uintptr_t>(buf.size() * 8, re - p);
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(p), buf.data(), len, &got)) continue;
+        for (size_t i = 0; i < got / 8 && n < 400; i += 2) {
+          if (buf[i] != vt) continue;
+          const uintptr_t comp = p + i * 8, holder = comp + 0xe0;
+          std::string text;
+          for (int q = 1; q < 6 && text.empty(); ++q) {
+            const uintptr_t sp = rd<uintptr_t>(holder + q * 8);
+            const std::u16string w = utf16z(sp, 256);
+            bool printable = w.size() >= 1;
+            for (char16_t c : w) printable = printable && (c >= 0x20 || c == '\n');
+            if (printable) text = utf8(w);
+          }
+          if (text.empty() || (!filter.empty() && text.find(filter) == std::string::npos)) continue;
+          char b[160];
+          snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"holder_vt\":\"%llx\",\"id\":%u,\"text\":", n ? "," : "",
+                   static_cast<unsigned long long>(comp), static_cast<unsigned long long>(vt_rva(holder)),
+                   rd<uint32_t>(comp + 0x124));
+          out += b + json_str(text) + "}";
+          ++n;
+        }
+      }
+    }
+    a = re;
+  }
+  return out + "]";
+}
+
 // The tour menu's container (SuperPage) and its child page, raw (phase 0: the layout, docs/MENUS.md).
 std::string super_json() {
   const auto st = read_stacks(hub());
@@ -773,10 +827,11 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   const std::string sub = a.empty() ? "" : a[0];
   if (sub == "tours") return tours_json();
   if (sub == "super") return super_json();
+  if (sub == "texts") return texts_json(a.size() >= 2 ? a[1] : "");
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
   if (sub == "answer" && a.size() >= 2) return act_and_wait(a[1] == "yes" ? Act::Yes : Act::No, 0, ok);
   if (sub == "pause" && a.size() >= 2)
-    return act_and_wait(a[1] == "quit_desktop" ? Act::QuitDesktop : Act::QuitTitle, 0, ok);
+    return act_and_wait(a[1] == "quit_desktop" ? Act::QuitDesktop : a[1] == "options" ? Act::Options : Act::QuitTitle, 0, ok);
   if (sub == "hide") {
     if (a.size() >= 2) g_hide_force.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
     wait_presents(3, 3000);
@@ -798,7 +853,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     if (a.size() >= 2) wait_presents(3, 3000);
     return cards_json();
   }
-  if (!sub.empty()) return lab_error(ok, "menu [tours | super | back | answer yes|no | pause quit_title|quit_desktop | hide on|off|auto | cards ...]");
+  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | answer yes|no | pause options|quit_title|quit_desktop | hide on|off|auto | cards ...]");
   Snap s;
   {
     std::lock_guard lk(g_snap_mu);
