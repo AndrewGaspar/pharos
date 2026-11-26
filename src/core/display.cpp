@@ -47,6 +47,8 @@ std::atomic<int> g_force_w{}, g_force_h{};
 std::atomic<float> g_view_aspect{0};  // video w/h from the latest touch viewport; 0 = no touch client
 std::atomic<int> g_rewrites{};
 std::atomic<bool> g_dirty{true};
+// Virtual size (experiment): WM_SIZE reaches the game with this size instead of the window's.
+std::atomic<int> g_virt_w{}, g_virt_h{};
 
 // Dialogue in portrait (`[touch] dialog_portrait=letterbox`). Odyssey frames its conversation and
 // narration cameras for the window's full height, then draws its 16:9 cinematic band over the
@@ -384,6 +386,10 @@ LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_SIZE:
       ACO_LOG("display: WM_SIZE %u %ux%u", unsigned(wp), unsigned(LOWORD(lp)), unsigned(HIWORD(lp)));
+      if (g_virt_w.load() > 0 && wp != SIZE_MINIMIZED) {
+        lp = MAKELPARAM(g_virt_w.load(), g_virt_h.load());
+        ACO_LOG("display: WM_SIZE to the game as %dx%d", g_virt_w.load(), g_virt_h.load());
+      }
       if (lab_active()) g_diag = 60;
       g_dirty = true;
       break;
@@ -438,6 +444,38 @@ LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       break;
   }
   return CallWindowProcW(g_prev_proc, hwnd, msg, wp, lp);
+}
+
+// The game's window as the game sees it: the virtual size while one is set. Odyssey checks its
+// window's rectangle every frame on the render thread and reads the client rectangle on its
+// workers (a WM_SIZE with a rewritten size alone resized nothing, nor did a client rectangle
+// faked from then on; live, aegis-perf r38-r46), not through its import table. Wine 11's
+// user32!GetClientRect and GetWindowRect are NtUserCallHwndParam(hwnd, &{RECT* rect, UINT dpi},
+// code), reached through user32's import table, which is hooked here. The codes are learned at
+// startup by calling both once (Wine 11: 14 and 13).
+using CallHwndParamFn = ULONG_PTR(WINAPI*)(HWND, DWORD_PTR, DWORD);
+CallHwndParamFn o_call_hwnd_param = nullptr;
+std::atomic<unsigned> g_code_client{~0u}, g_code_window{~0u};
+std::atomic<int> g_client_fakes{0};
+ULONG_PTR WINAPI hk_call_hwnd_param(HWND w, DWORD_PTR p, DWORD code) {
+  if ((t_learn == 3 || t_learn == 4) && p && *reinterpret_cast<ULONG_PTR*>(p) == t_learn_arg) {
+    (t_learn == 3 ? g_code_client : g_code_window) = code;
+    t_learn = 0;
+  }
+  ULONG_PTR r = o_call_hwnd_param(w, p, code);
+  if (!r || !p || t_real || !w || w != g_hwnd.load() || g_virt_w.load() <= 0) return r;
+  const bool client = code == g_code_client.load(), window = code == g_code_window.load();
+  if (!client && !window) return r;
+  auto* rc = *reinterpret_cast<RECT**>(p);
+  if (!rc) return r;
+  if (g_client_fakes.fetch_add(1) < 6)
+    ACO_LOG("display: %s %ldx%ld -> %dx%d for the game (thread %lu, game %s)", client ? "GetClientRect" : "GetWindowRect",
+            rc->right - rc->left, rc->bottom - rc->top, g_virt_w.load(), g_virt_h.load(), GetCurrentThreadId(),
+            game_callers().c_str());
+  if (client) rc->left = rc->top = 0;
+  rc->right = rc->left + g_virt_w.load();
+  rc->bottom = rc->top + g_virt_h.load();
+  return r;
 }
 
 // The monitor under the window's top-left corner (not MonitorFromWindow: the held window may be
@@ -522,6 +560,7 @@ void apply() {
   g_th = th;
   update_shown(tw > 0);
   RECT c{};
+  RealDisplay real_client;
   GetClientRect(w, &c);
   if (tw > 0 && (c.right != tw || c.bottom != th)) {
     ACO_LOG("display: window %ldx%ld -> %dx%d", c.right, c.bottom, tw, th);
@@ -629,6 +668,19 @@ void display_init() {
   if (!iat_hook(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserChangeDisplaySettings",
                 reinterpret_cast<void*>(hk_change_display), reinterpret_cast<void**>(&o_change_display)))
     ACO_LOG("display: user32 does not import win32u!NtUserChangeDisplaySettings");
+  if (iat_hook(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserCallHwndParam",
+               reinterpret_cast<void*>(hk_call_hwnd_param), reinterpret_cast<void**>(&o_call_hwnd_param))) {
+    RECT r{};
+    t_learn_arg = reinterpret_cast<ULONG_PTR>(&r);
+    t_learn = 3;
+    GetClientRect(GetDesktopWindow(), &r);
+    t_learn = 4;
+    GetWindowRect(GetDesktopWindow(), &r);
+    t_learn = 0;
+  }
+  ACO_LOG("display: GetClientRect / GetWindowRect are NtUserCallHwndParam codes %d / %d%s", int(g_code_client.load()),
+          int(g_code_window.load()),
+          g_code_client.load() == ~0u || g_code_window.load() == ~0u ? " (not found: no virtual window size)" : "");
   quiver_touch_on_viewport(on_view);
   lab_verb("display", [](const std::vector<std::string>& a, bool& ok) -> std::string {
     if (!g_hwnd.load()) return lab_error(ok, "no presenting window yet");
@@ -649,6 +701,9 @@ void display_init() {
       g_show_w = 0;
       g_show_h = 0;
       g_dirty = true;
+    }
+    else if (a.size() >= 3 && a[0] == "virt") {
+      display_set_virtual_size(atoi(a[1].c_str()), atoi(a[2].c_str()));
     }
     else if (a.size() >= 2 && a[0] == "dialog") {
       g_dialog_force = a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1;
@@ -699,6 +754,20 @@ void display_on_present(IDXGISwapChain* sc) {
   update_dialog();
   if (g_dirty.exchange(false) || n % 10 == 0) apply();
   if (n % 15 == 0) ini_check(false);
+}
+
+void display_set_virtual_size(int w, int h) {
+  if (g_virt_w.load() == w && g_virt_h.load() == h) return;
+  g_virt_w = w;
+  g_virt_h = h;
+  g_client_fakes = 0;
+  // The game resizes its swapchain at a WM_SIZE (its lParam is rewritten while a size is set).
+  if (HWND hw = g_hwnd.load()) {
+    RECT c{};
+    RealDisplay real;
+    GetClientRect(hw, &c);
+    PostMessageW(hw, WM_SIZE, SIZE_RESTORED, MAKELPARAM(c.right, c.bottom));
+  }
 }
 
 void display_shutdown() { ini_check(true, true); }

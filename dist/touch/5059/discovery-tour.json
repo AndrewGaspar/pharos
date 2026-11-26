@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 13,
+  "revision": 14,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, dialog, confirm, loading). README.md beside this file says how each binding was verified.",
@@ -202,7 +202,7 @@
     },
     {
       "name": "dialog",
-      "$comment": "Conversations and station narration. Tap clicks a dialogue choice (in narration a click toggles the subtitles); Skip is Space, Learn More is E.",
+      "$comment": "Conversations, station narration and other cinematics. Tap clicks a dialogue choice (in narration a click toggles the subtitles); Skip is Space, Learn More is E. In portrait, drag pans across the 16:9 shot (dlg.pan, a gesture stream; Aegis's [touch] dialog_portrait=pan). Phones without gesture streams get revision 1014, where drag does nothing here.",
       "when": {"context": ["dialog"]},
       "widgets": [
         {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "none"},
@@ -213,7 +213,7 @@
         "tap": {"mouse_click": "left", "at": "point"},
         "double_tap": null,
         "long_press": null,
-        "drag": null,
+        "drag": {"action": "dlg.pan", "at": "point"},
         "two_drag": null,
         "pinch": null
       }

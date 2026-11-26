@@ -17,6 +17,9 @@
 #include "core/log.h"
 #include "core/memtool.h"
 #include "world/world.h"
+#ifdef AEGIS_ODYSSEY
+#include "world/dialog_pan.h"
+#endif
 #include "core/shaders.h"
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
@@ -187,6 +190,9 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
     return;
   }
   if (c == ShaderClass::CamEffect && cam_effect_call(self, false, issue)) return;
+#ifdef AEGIS_ODYSSEY
+  if (c == ShaderClass::Dof) dialog_pan_note_dof(self);
+#endif
   if (c != ShaderClass::None && upscaler_on_draw(self, c, issue)) return;
   issue();
 }

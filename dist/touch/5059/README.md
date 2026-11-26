@@ -32,7 +32,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `map_card` (with map) | as map | Go to tour = right button where the pointer is |
 | `menu` | tap = left click, drag = wheel (scroll), long press = right click (Details) | Back (Esc), `avoid: none` |
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
-| `dialog` (also any shot of the world without the HUD compass) | tap = left click (picks a choice; in narration it hides the subtitles) | Close (Q), Skip (Space), Learn More (E) |
+| `dialog` (also any shot of the world without the HUD compass) | tap = left click (picks a choice; in narration it hides the subtitles); drag = `dlg.pan` (portrait: pans across the 16:9 shot) | Close (Q), Skip (Space), Learn More (E) |
 | `dialog_cards` (with dialog): Aegis draws the choices as cards and sends each as a tappable item (`dlg.c<set>.<n>`); only for a phone whose viewport says `items` | tap = nothing outside the cards (the cards are items, pressed by the phone) | as dialog |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `loading` | none | none |
@@ -62,7 +62,15 @@ older bindings: a left drag for one finger and the wheel for a pinch (360 per do
 pinch bound as in revision 10 (`mouse_drag` left, wheel 360 per doubling). A phone app from
 before gesture streams sends nothing for a pinch bound to an action.
 
+In portrait dialogue (Aegis's `[touch] dialog_portrait=pan`), drag pans across the 16:9 shot
+through the `dlg.pan` gesture stream (revision 14). Revision 1014, for phones without streams,
+unbinds that drag as well.
+
 ## Verification
+
+- **Revision 14** (portrait dialogue pan). The lab's hub got revision 14 from Aegis for a faked
+  phone with `streams`, and revision 1014 without (aegis-perf r51). `quiver touch action dlg.pan`
+  with press, values and release panned the slice 1:1 (r49). No real phone has dragged it yet.
 
 - **Revision 13** (dialogue cards). It validates with the installed `quiver touch validate`
   (17 layers, 54 widgets, 2026-11-25). The lab's hub got revision 13 from Aegis, and the

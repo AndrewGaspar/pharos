@@ -423,6 +423,16 @@ layouts and the live checks. This section covers the touch side.
   dropped.
 - **Older phones** (no `items`): no cards, no items, the game's own UI, `dialog_game`, and taps
   click as before (r21).
+- **Drag pans portrait dialogue** (layout revision 14). The `dialog` layer binds `drag` to
+  `{"action": "dlg.pan", "at": "point"}`, a gesture stream (see "The gesture stream"). While
+  `[touch] dialog_portrait=pan` shows a slice of the 16:9 shot (docs/PORTS.md, "Dialogue in
+  portrait"), the slice follows the centroid 1:1 from the Press. The layer `dialog-cards` sets
+  only `tap`, so the drag stays there too. A drag that starts on a card is the phone's to handle.
+  Phones without `"streams": true` get revision 1014, where the drag is unbound. A Press and a
+  Release alone can't pan, and a left drag would only move the game's pointer. Map's variant
+  scheme does this: `map_touch.cpp` builds both from `touch.json`. Live (aegis-perf r49–r51):
+  `quiver touch status` showed revision 14 for a viewport with `streams` and 1014 without.
+  `quiver touch action dlg.pan` (press, values, release) moved the slice 1:1.
 
 ## Reading the game's UI items (feasibility, not built)
 

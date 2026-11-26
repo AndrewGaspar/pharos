@@ -11,6 +11,9 @@
 #include "core/ctxhooks.h"
 #include "core/hook.h"
 #include "core/vtidx.h"
+#ifdef AEGIS_ODYSSEY
+#include "core/vswap.h"
+#endif
 
 #include <windows.h>
 #include <d3d11_4.h>
@@ -1662,6 +1665,7 @@ void trace_poll(ID3D11Texture2D* bb) {
 } // namespace
 
 bool fg12_proxy_on(IDXGISwapChain* sc) { return proxy_backbuffer(sc).Get() != nullptr; }
+ID3D11Texture2D* fg12_proxy_texture(IDXGISwapChain* sc) { return proxy_backbuffer(sc).Detach(); }
 
 // Also preserve a splash/auxiliary chain that requested a proxy before the
 // game renderer was identified, and Present1, which has no FG presenter.
@@ -1875,7 +1879,13 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
   update_toggle();
   // NGX/D3D12 are initialised whenever mode=d3d12 (also while toggled off, so F9 is instant).
   const bool want_init = cfg.fg_mode == "d3d12" && frames >= 300;
+  // Aegis's portrait dialogue: the game renders a 16:9 frame of which a crop is presented
+  // (core/vswap.h); its motion and depth don't match the presented frame, so no generation.
+#ifdef AEGIS_ODYSSEY
+  const bool want = want_init && g_fg_on && !vswap_active();
+#else
   const bool want = want_init && g_fg_on;
+#endif
   if (!want) S.reset = true;
   if (want_init && P.init_state == 0) {
     ID3D11Device* dev = nullptr;

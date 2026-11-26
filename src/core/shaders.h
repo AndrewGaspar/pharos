@@ -23,6 +23,7 @@ enum class ShaderClass : uint8_t {
   CamEffect,    // PS/CS with its own copy of the camera (SSR, fog, clouds...): per-eye in stereo
   UiMenu,       // Odyssey's main-menu background (the stereo cursor keeps it at screen depth)
   UiScreen,     // Odyssey shaders that tell which screen is up (core/screen: map, menus, conversations)
+  Dof,          // Odyssey depth of field PS ("DOFCommon_cbuffer"): the focus for portrait dialogue framing
 };
 
 struct ShaderInfo {

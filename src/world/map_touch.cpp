@@ -682,12 +682,16 @@ bool on_action(const char* id, int phase, float value, float x, float y) {
 // nothing for a pinch, so it gets the same layout with revision 10's map bindings instead (a left
 // drag and the wheel) as revision N + 1000: a variant needs its own revision, since the host drops
 // actions from any revision but the current one. A viewport with "streams": true selects revision
-// N. Long press, double tap and Clear marker stay actions in both (discrete gestures send Press and
+// N. The dialog layer's drag (dlg.pan, portrait dialogue's pan) is unbound in N + 1000. Long press, double tap and Clear marker stay actions in both (discrete gestures send Press and
 // Release on every phone app).
 constexpr const char* kStreamDrag = R"("drag": {"action": "map.gesture", "at": "point"})";
 constexpr const char* kStreamPinch = R"("pinch": {"action": "map.gesture", "at": "point"})";
 constexpr const char* kOldDrag = R"("drag": {"mouse_drag": "left"})";
 constexpr const char* kOldPinch = R"("pinch": {"wheel": {"per_doubling": 360}})";
+// The dialog layer's drag pans portrait dialogue (world/dialog_pan.h): a stream, so nothing there
+// for older phones (its Press and Release alone would do nothing useful).
+constexpr const char* kStreamDialogDrag = R"("drag": {"action": "dlg.pan", "at": "point"})";
+constexpr const char* kOldDialogDrag = R"("drag": null)";
 constexpr unsigned kOldRevisionAdd = 1000;
 std::string g_layout_new, g_layout_old;  // empty: no variants (touch.json missing or changed shape)
 std::mutex g_layout_mu;
@@ -711,7 +715,8 @@ void load_layouts() {
   unsigned rev = 0;
   if (r != std::string::npos) rev = unsigned(strtoul(a.c_str() + r + 11, nullptr, 10));
   const size_t rend = r == std::string::npos ? r : a.find_first_of(",}", r);
-  if (!rev || rend == std::string::npos || !replace_once(b, kStreamDrag, kOldDrag) || !replace_once(b, kStreamPinch, kOldPinch)) {
+  if (!rev || rend == std::string::npos || !replace_once(b, kStreamDrag, kOldDrag) || !replace_once(b, kStreamPinch, kOldPinch) ||
+      !replace_once(b, kStreamDialogDrag, kOldDialogDrag)) {
     ACO_LOG("map: touch.json has no map.gesture layer to vary; it goes to every phone as it is");
     return;
   }

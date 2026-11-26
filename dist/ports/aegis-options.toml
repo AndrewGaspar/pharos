@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.follow", "touch.dialog_portrait", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -85,8 +85,19 @@ apply = "live"
 [option."touch.dialog_portrait"]
 type = "enum"
 label = "Dialogue in portrait"
-values = [{value="letterbox", label="Landscape framing, letterboxed"}, {value="off", label="Odyssey's own band"}]
-help = "In portrait, Odyssey frames conversations and station narration for the whole portrait height but shows only a 16:9 band of it, a blurry close-up. Letterboxed renders those scenes at 16:9 across the phone's width, framed as in landscape."
+values = [{value="pan", label="Full screen, drag to pan"}, {value="letterbox", label="Landscape framing, letterboxed"}, {value="off", label="Odyssey's own band"}]
+help = "In portrait, Odyssey shows conversations, narration and other cinematics in a small 16:9 band. Full screen fills the phone's height with a slice of the whole shot, framed on what the shot focuses on, and a drag pans across it; Letterboxed shows the whole shot across the phone's width."
+apply = "live"
+
+[option."touch.dialog_pan_scale"]
+type = "float"
+label = "Dialogue sharpness (full screen)"
+min = 0
+max = 1
+step = 0.05
+precision = 2
+marks = [{value=0, label="Auto"}, {value=1, label="Phone's height"}]
+help = "With full-screen dialogue, Odyssey renders the 16:9 shot at this fraction of the phone's height, and the slice shown is scaled up to fill the screen. Auto keeps the cost of portrait play (about half the height on a 19.5:9 phone); 1 is sharpest and costs about four times as much."
 apply = "live"
 
 [option."touch.portrait"]

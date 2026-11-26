@@ -321,7 +321,16 @@ the phone's own letterbox and a window held smaller than the stream.
   Live (r23): with a full-screen portrait viewport (`video` = `screen`, 393 × 852 pt) and
   `quiver lab call touch-dt display dialog off`, the window was held at 332 × 720. The test set
   stacked bottom up in the lower third at 0.845 px/pt, with the line above it.
-- Portrait, with a landscape frame: this is what a phone in portrait gets today.
+  - Since dev.21 this is what a portrait phone gets in dialogue (`[touch] dialog_portrait=pan`,
+    the default; docs/PORTS.md, "Dialogue in portrait"). The game renders the 16:9 shot into a
+    texture of Aegis's while the swapchain keeps the phone's shape. Aegis presents a phone-shaped
+    slice framed on the shot's subject, then draws the cards over it at the phone's size. Live
+    (aegis-perf r49, a 1320 × 2868 window, Aspasia's tour): her three choices stacked bottom up
+    in the lower third, under the player's face in the shot that offers them. Her lines sat at the
+    bottom under her close-ups, below her face. A station's NARRATOR line sat at the bottom of the
+    flyover.
+- Portrait, with a landscape frame: what a phone in portrait gets with
+  `dialog_portrait=letterbox`, or with a layout that keeps the stream 16:9.
   - The layout's `"rotation": "fit"` keeps the stream 16:9 when the phone turns.
   - `[touch] dialog_portrait=letterbox` (dev.13) holds the window at 16:9 during dialogue when
     the stream is portrait.
@@ -330,9 +339,8 @@ the phone's own letterbox and a window held smaller than the stream.
     sits above them in 15 pt.
   - Live (r22): Aspasia's three choices and her intro, readable and tappable, but the cards
     cover most of the shot.
-  - The full-height layout with the shot framed as in landscape would need the game to render
-    16:9 into a texture of Aegis's while the swapchain keeps the phone's portrait shape. That
-    takes a fake window size for the game, as `sbs` stereo does for width. It isn't built.
+  - The full-height layout with the shot framed as in landscape is built since dev.21 (the
+    `pan` mode, above).
 
 **Stereo.** The cards are drawn into each eye's finished image before the eyes are composed
 (`stereo_set_overlay`), at the same place in both, which is screen depth. The game's own HUD

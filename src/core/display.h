@@ -6,4 +6,7 @@ namespace aco {
 void display_init();                         // lab verbs; the viewport subscription
 void display_on_present(IDXGISwapChain* sc);  // the presenting swapchain, every frame
 void display_shutdown();                      // process exit: the game's ini guard
+// The size the game is told its window's client area has (WM_SIZE, GetClientRect); 0, 0 = the
+// real one. A change posts a WM_SIZE, so the game resizes its swapchain to it (core/vswap.h).
+void display_set_virtual_size(int w, int h);
 }  // namespace aco

@@ -117,10 +117,11 @@ struct Config {
   bool stereo_markers = true;
   bool display_follow = true;
   std::string display_portrait = "box";  // [touch] portrait: box (the game's 16:9 band) | full (experimental)  // [touch] follow: the window takes a touch viewport's shape (core/display.h)
-  std::string display_dialog = "letterbox";  // [touch] dialog_portrait: letterbox (dialogue at 16:9, the phone's width) | off
+  std::string display_dialog = "pan";  // [touch] dialog_portrait: pan (full height, the game's bars removed, drag to pan; world/dialog_pan.h) | letterbox (dialogue at 16:9, the phone's width) | off
   std::string stereo_cursor = "game";   // [stereo] cursor: game | depth (hide the game's arrow, draw ours at scene depth)
   bool touch_walk_to = true;       // [touch] walk_to: a tap on the ground walks there (Aegis, world/walk_to.h)
   bool touch_map = true;           // [touch] map: direct (fingers drive the world map's camera, world/map_touch.h) | off
+  float touch_dialog_pan_scale = 0.0f;  // [touch] dialog_pan_scale: the 16:9 frame's height / the window's in portrait dialogue (0 = auto: the window's pixel count)
   float touch_map_zoom_out = 20000.0f;  // [touch] map_zoom_out: highest map camera height for the phone (Odyssey's own: 9200)
   bool touch_dialog_cards = true;  // [touch] dialog_cards: on = Aegis draws dialogue choices and subtitles as touch cards (world/dialogue.h)
   std::string cloth_mode = "game";  // [cloth] mode: game | render | scale (see cloth/cloth.h)

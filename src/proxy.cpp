@@ -43,6 +43,8 @@
 #include "world/walk_to.h"
 #include "world/map_touch.h"
 #include "world/dialogue.h"
+#include "world/dialog_pan.h"
+#include "core/vswap.h"
 #include "core/framedump.h"
 #include "core/mapstats.h"
 #include "core/peek.h"
@@ -185,6 +187,9 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     return real_present(self, sync, flags);
   }
   display_on_present(self);
+#ifdef AEGIS_ODYSSEY
+  dialog_pan_on_present(self);  // the dialogue slice into the presented frame, before overlays draw
+#endif
   stereo_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer));
 #ifdef AEGIS_ODYSSEY
   walk_on_present(self);
@@ -247,6 +252,9 @@ HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* self, UINT index, REFIID 
   auto real = orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer);
   const auto info = chain_device(self);
   bool eligible = render_chain(info);
+#ifdef AEGIS_ODYSSEY
+  if (eligible && vswap_get_buffer(self, index, riid, out)) return S_OK;
+#endif
   if (eligible && stereo_get_buffer(self, index, riid, out, real)) return S_OK;
   return fg12_get_buffer(self, index, riid, out, real, eligible && info.vendor == kNvidia);
 }
@@ -262,6 +270,14 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* self, UINT n, UINT w,
   if (info.vendor == kNvidia && n && config().fg_mode == "d3d12" && config().fg_buffers > 0 &&
       n < UINT(config().fg_buffers)) n = config().fg_buffers;
   ACO_LOG("ResizeBuffers %ux%u fmt=%d n=%u", w, h, f, n);
+#ifdef AEGIS_ODYSSEY
+  // To or from the virtual size of portrait dialogue: the real swapchain keeps its size.
+  if (vswap_resize(self, w, h, f)) {
+    reflex_on_resize();
+    if (g_present_device.load(std::memory_order_acquire) == info.dev) upscaler_on_resize(self);
+    return S_OK;
+  }
+#endif
   reflex_on_resize();
   fg12_before_resize(self);
   if (stereo_wide(self)) {
@@ -288,11 +304,17 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* self, UINT n, UINT w,
 HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* self, DXGI_SWAP_CHAIN_DESC* d) {
   HRESULT hr = orig<decltype(hk_GetDesc)>(self, SwapChain_GetDesc)(self, d);
   if (SUCCEEDED(hr) && d) stereo_adjust_desc(self, &d->BufferDesc.Width);
+#ifdef AEGIS_ODYSSEY
+  if (SUCCEEDED(hr) && d) vswap_adjust_desc(self, &d->BufferDesc.Width, &d->BufferDesc.Height);
+#endif
   return hr;
 }
 HRESULT STDMETHODCALLTYPE hk_GetDesc1(IDXGISwapChain1* self, DXGI_SWAP_CHAIN_DESC1* d) {
   HRESULT hr = orig<decltype(hk_GetDesc1)>(self, SwapChain1_GetDesc1)(self, d);
   if (SUCCEEDED(hr) && d) stereo_adjust_desc(self, &d->Width);
+#ifdef AEGIS_ODYSSEY
+  if (SUCCEEDED(hr) && d) vswap_adjust_desc(self, &d->Width, &d->Height);
+#endif
   return hr;
 }
 
@@ -456,6 +478,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     walk_init();
     map_touch_init();
     dialogue_init();
+    dialog_pan_init();
 #endif
     upscaler_preinit();
     fg_preinit();

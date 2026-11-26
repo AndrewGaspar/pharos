@@ -22,6 +22,7 @@
 #include "core/screen.h"
 #include "stereo/stereo.h"
 #include "ui/cards.h"
+#include "core/vswap.h"
 
 namespace aco {
 namespace {
@@ -487,7 +488,11 @@ void update_cards(IDXGISwapChain* sc) {
   g_cards_on.store(active && (cover_choices || cover_line));
   DXGI_SWAP_CHAIN_DESC d{};
   sc->GetDesc(&d);
-  const float W = float(d.BufferDesc.Width), H = float(d.BufferDesc.Height);
+  // The presented frame's size: the window's, also while the game renders portrait dialogue's
+  // 16:9 frame (core/vswap.h).
+  UINT rw = d.BufferDesc.Width, rh = d.BufferDesc.Height;
+  if (vswap_active()) vswap_real_size(sc, &rw, &rh);
+  const float W = float(rw), H = float(rh);
   const bool stereo = stereo_active();
   Mapping mp;
   const ui::Metrics m = metrics_for(have_view ? &view : nullptr, test, W, H, stereo, stereo && stereo_wide(sc), &mp);
@@ -525,7 +530,7 @@ void update_cards(IDXGISwapChain* sc) {
   quiver_touch_ui_set("dialog", visible ? regions : std::string());
   if (!stereo && !g_list.empty()) {
     ID3D11Texture2D* bb = nullptr;
-    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
+    if ((bb = vswap_frame(sc))) {
       ID3D11Device* dev = nullptr;
       bb->GetDevice(&dev);
       ID3D11DeviceContext* imm = nullptr;

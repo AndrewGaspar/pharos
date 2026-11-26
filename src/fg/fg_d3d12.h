@@ -4,6 +4,7 @@
 #include "fg/fg.h"
 
 struct _GUID;
+struct ID3D11Texture2D;
 
 namespace aco {
 
@@ -18,6 +19,8 @@ using PFN_GetBuffer = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, const _
 // Frame Generation's proxy back buffer + present thread is in use (decided at the first GetBuffer).
 bool fg12_proxy_on(IDXGISwapChain* sc);
 void fg12_copy_proxy(IDXGISwapChain* sc);
+// The proxy back buffer (AddRef'd), or null.
+ID3D11Texture2D* fg12_proxy_texture(IDXGISwapChain* sc);
 HRESULT fg12_get_buffer(IDXGISwapChain* sc, UINT index, const _GUID& riid, void** out, PFN_GetBuffer real, bool eligible);
 void fg12_before_resize(IDXGISwapChain* sc);
 void fg12_after_resize(IDXGISwapChain* sc);
