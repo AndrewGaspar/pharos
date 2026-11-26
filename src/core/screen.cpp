@@ -72,7 +72,9 @@ std::atomic<unsigned> g_bits{0};
 unsigned g_prev = 0;
 std::atomic<bool> g_on{false};
 std::string g_ctx, g_candidate;
-std::atomic<ScreenContextFilter> g_filter{nullptr};
+// Context filters, applied in registration order (core/screen.h).
+constexpr int kMaxFilters = 4;
+std::atomic<ScreenContextFilter> g_filters[kMaxFilters] = {};
 unsigned g_stable = 0;
 std::mutex g_ctx_mu;
 std::string g_reported;
@@ -236,7 +238,13 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   if (bit) g_bits.fetch_or(bit, std::memory_order_relaxed);
 }
 
-void screen_set_context_filter(ScreenContextFilter fn) { g_filter.store(fn); }
+void screen_set_context_filter(ScreenContextFilter fn) {
+  for (auto& f : g_filters) {
+    ScreenContextFilter none = nullptr;
+    if (f.load() == fn || f.compare_exchange_strong(none, fn)) return;
+  }
+  ACO_LOG("screen: no room for another context filter");
+}
 
 void screen_on_present() {
   if constexpr (title::origins) return;
@@ -258,7 +266,8 @@ void screen_on_present() {
   // Ikaros's return to the player is a ~2 s shot without the HUD (r16): stay ikaros, whose taps
   // do nothing, rather than dialog's, which click. Both end at the HUD's compass.
   if (want == "dialog" && (g_ctx.rfind("photo", 0) == 0 || g_ctx == "ikaros")) want = g_ctx;
-  if (const ScreenContextFilter f = g_filter.load()) want = f(want);
+  for (const auto& slot : g_filters)
+    if (const ScreenContextFilter f = slot.load()) want = f(want);
   if (want != g_candidate) {
     g_candidate = want;
     g_stable = 0;

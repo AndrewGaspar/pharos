@@ -25,7 +25,7 @@ int stereo_eye();                     // 0 while the game's own submission runs,
 // UI the mod draws over the finished frame (Aegis's touch cards): called at Present for each eye's
 // finished image (render-targetable, the game's size) before the two are composed, so it appears
 // in both at the same place (screen depth). Not called for a held pair (both images kept from
-// the frame before). One overlay; nullptr removes it.
+// the frame before). Up to 4, drawn in registration order; adding the same one twice is a no-op.
 using StereoOverlayFn = void (*)(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* eye_image, int eye);
 void stereo_set_overlay(StereoOverlayFn fn);
 
