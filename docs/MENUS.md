@@ -12,7 +12,16 @@ established:
 - **static**: decompiled, not run;
 - **live**: checked in the lab, with the run named.
 
-**Status:** static only. Phase 0, the live checks listed at the end, is next.
+**Status (2026-11-26):** built and checked live on touch-dt, runs r32–r38 (1280×720, real clock,
+30 fps cap, a faked phone via `quiver touch viewport landscape_right --hand right --items --groups
+--streams`). Aegis draws:
+- the Yes/No dialogs;
+- the Discovery Tour's pause;
+- the tour menu's Tours tab;
+- a category's list of tours.
+
+Each is behind `[touch] menu_cards` (default off). Section "Live results" below has the details. The
+static sections that follow were partly corrected by it.
 
 ## Design (agreed with the person, 2026-11-26)
 
@@ -212,28 +221,126 @@ wants.
   model. Also the cards' state.
 - `menu tours`: DiscoveryModeManager's categories and tours, with their titles and descriptions through
   `loc_text`.
-- `menu super`: the tour menu container: its sections and their labels, the tab strips' indices, and
-  the child page.
+- `menu super`: the tour menu container (SuperPage or MainMenuPage): its sections and their labels,
+  the tab strips' indices, and the child page.
+- `menu texts [filter]`: the text components on the heap, with the string id each shows (+0x124) and
+  its text.
 
 **Acting on the top page** (each queued for the UI thread, waits up to 1.5 s):
 - `menu back`: the page's back;
 - `menu answer yes|no`: answer the dialog;
-- `menu pause quit_title|quit_desktop`: run the pause command.
+- `menu pause options|quit_title|quit_desktop`: run PausePage's commands (the story's pause);
+- `menu row <n>`: activate row n of the Discovery Tour's pause (BladePage);
+- `menu item <n>`: activate item n of the Tours tab (0 the featured tour) or of a category's tours.
 
 **Hiding and the cards:**
-- `menu hide on|off|auto`: hide the top page's widgets, or follow the cards.
+- `menu hide on|off|auto [flag|setvisible|none]`: hide the top page's widgets, or follow the cards.
+  The method defaults to the game's hidden flag; SetVisible crashed (r32).
 - `menu cards on|off|auto`: draw Aegis's screen without a phone, never, or from the option and the phone.
 - `menu cards tap <key>`: send the phone's tap on item `<key>` of the drawn screen.
 
 `[touch] menu_cards` (default off) turns the screens on for phones. The hook goes in only when that
 option is on or in the lab.
 
-## Phase 0: live checks still needed
+## Live results (touch-dt r32–r38)
 
-1. The update hook runs on the UI thread, every frame in menus.
-2. The stacks and page types on: the title, main menu, pause, options, each tour-menu tab, Travel and Apply.
-3. A Yes/No's title and body, and its answer, on Travel and Apply. Where the YES and NO labels come from.
-4. Pause: back, and the commands (Quit to Desktop, then that box's No). How Options and Credits open.
-5. Hiding: the page keeps running while hidden, and its un-hide restores it.
-6. The tour manager's arrays (which count is done and which is total), the tab strips, the section labels.
-7. The drawn screens with a faked phone (`quiver touch viewport --items --groups`), in screenshots.
+**The frame:**
+- The MenuManagerGame update hook ran every frame from the title screen on.
+- It runs on worker threads that vary (624, 640, 644, …), not on one UI thread. The game's own calls
+  made from it worked: answers, row activations and the hidden flag.
+- The hub's main stack was read on every screen:
+
+| Screen | Page on top |
+| --- | --- |
+| press any key | PressStartPage |
+| the title and main menu | TitleScreenPage (not MainMenuPage) |
+| the Discovery Tour's pause | BladePage (vtable 0x4435700, not PausePage) |
+| the tour menu (Tab) | MainMenuPage, with the current tab's page at +0x178 |
+| Options | OptionsPage |
+| a Yes/No | MsgBoxPage on top of the page that asked |
+
+  In the world the stack was empty. The second stack stayed empty throughout.
+- **Handle pointers.** Most object fields hold a pointer to a handle, not the handle itself. This
+  covers a page's view model (+0x100, and +0x108 for MsgBoxPage), the tour menu's current tab
+  (+0x178), a tour's data (+0x18) and the list items. The exception is the Tours page's view model
+  (+0x150), which is a plain pointer.
+
+**Hiding:**
+- SetVisible (0x18fd580) on the title page's root entity crashed the game, in the protector's section
+  (r32).
+- The game's own hidden flag (0x18f7c20, the call it makes when it closes pages) hid the whole title
+  page, art included, and restored it cleanly (r33).
+- While a page is hidden, the game's keys for it stop: E did not change tabs in the hidden tour menu.
+  Esc still closed it.
+- So Aegis does two things:
+  - It hides the Yes/No dialogs and the pause, which it drives entirely by calls.
+  - It only covers the tour menu, with an opaque backdrop, so the menu's Q/E and Esc keep working.
+- A page under the top one stays hidden while the screens are on. Going pause → Options → back
+  doesn't flash the game's pause.
+
+**Text:**
+- `loc_text` resolved every id tried:
+  - the dialogs' titles and bodies;
+  - Travel ("Any unfinished Tour progress will be lost…");
+  - Quit to Desktop;
+  - the pause rows;
+  - the category and tour titles.
+- A text component keeps the id it shows at +0x124 (`menu texts`). Ids found that way:
+
+| Id | Text |
+| --- | --- |
+| 880588 | Options |
+| 880590 | Quit to Title Screen |
+| 2400961 | Quit to Desktop |
+| 546916 | Continue |
+| 2476215 | Discovery Tour |
+| 100016469 | Tours |
+| 100016466 | SUGGESTED |
+| 663085 | Options (the tour menu's) |
+
+- The dialogs' YES and NO, and the tour menu's other tab names, are set as text with no id (-1). Aegis
+  shows English for those.
+
+**The Discovery Tour's pause (BladePage):**
+- Its view model (BladePageViewModel, 0x4435990) lists Options, Credits and Quit to Title Screen as
+  BladeItemViewModels (+0x128, count +0x130 >> 17).
+- Each item has its label id at +0x70, the page hash it opens at +0x78 (0xde9bfe2f OptionsPage,
+  0x3157ebf1 CreditsPage, 0x8a2968e2) and its enabled flag at +0x7c.
+- A row's own callback (0x2f05e30, item) opened Options. Quit to Desktop (0x2efff90 on the view model)
+  opened its Yes/No. The page's back (0x2ecfce0) resumed the game.
+- Page hashes are the CRC32 of the type's name (`OptionsPage` = 0xde9bfe2f, `MsgBoxPage` = 0xed260607).
+
+**Yes/No:**
+- Read from MsgBoxViewModel: title, body and buttons 1|2.
+- Answered with 0x2f05010 / 0x2eff140: No returned to the pause and to the tour list. The Yes side
+  quits the game or travels, so it was not pressed.
+
+**The tour menu:**
+- DiscoveryModeManager holds 5 categories and 30 tours, with their titles. A tour's done flag is +0x5c,
+  so the first tour done gives 1/30.
+- The Tours tab's view model holds the featured tour (+0x20) and six items: five categories, with done
+  and total at +0x68 / +0x6c, and Options (title -1).
+- A category's primary call (vtable slot 26, 0x2f00fc0) opened its tours. The list is a
+  DiscoveryContentPageViewModel on the Tours page's stack +0x128, holding tour items.
+- A tour item's primary call (0x2eff640) opened the Travel Yes/No.
+- Through Aegis's screen:
+  - Esc closed the list.
+  - E and Q, sent with SendInput, changed tabs: Characters is DiscoveryCustomizationPage, and the
+    game's own UI shows there.
+- The list scrolled with a faked drag on its group (`quiver touch action mnu.<serial>.l --phase …`).
+
+**With the faked phone:**
+- `quiver touch status` showed context `menu_cards`, one group (`mnu.13.l`) and five items on the pause.
+- A portrait phone showing the 16:9 frame gets the game's own pages until menus have their portrait
+  framing.
+- Screenshots: `live-pause.png`, `live-confirm-quit.png`, `live-confirm-travel.png`, `live-tours.png`
+  and `live-tourlist.png`, in the session's scratch `menus/` folder.
+
+## Not built yet
+
+- The tour menu's other tabs: Map (map_touch already), Characters and Timeline.
+- The options screens.
+- The title screen.
+- Portrait framing.
+- Photos in rows.
+- The YES/NO and tab names in other languages.
