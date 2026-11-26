@@ -262,6 +262,19 @@
       }
     },
     {
+      "name": "menu-cards",
+      "$comment": "Aegis draws the menu page or Yes/No dialog itself (TOUCH-SDK 9.6 items, a scrolling group for lists, ids mnu.<serial>.<key>); it says this context, instead of menu or confirm, only for a phone whose viewport says items and groups. The drawn screen has its own Back, Close, Yes and No, so nothing else takes a touch.",
+      "when": {"context": ["menu_cards"]},
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": null,
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
       "name": "loading",
       "$comment": "Loading screens and anything unrecognised: nothing to touch.",
       "when": {"context": ["loading"]},

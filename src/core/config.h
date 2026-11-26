@@ -125,6 +125,7 @@ struct Config {
   float touch_dialog_pan_scale = 0.0f;  // [touch] dialog_pan_scale: the 16:9 frame's height / the window's in portrait dialogue (0 = auto: the window's pixel count)
   float touch_map_zoom_out = 20000.0f;  // [touch] map_zoom_out: highest map camera height for the phone (Odyssey's own: 9200)
   bool touch_dialog_cards = true;  // [touch] dialog_cards: on = Aegis draws dialogue choices and subtitles as touch cards (world/dialogue.h)
+  bool touch_menu_cards = false;   // [touch] menu_cards: on = Aegis draws menus and Yes/No dialogs for the phone (world/menus.h)
   std::string cloth_mode = "game";  // [cloth] mode: game | render | scale (see cloth/cloth.h)
   float cloth_scale = 1.0f;         // [cloth] scale (mode=scale, diagnostics)
 };

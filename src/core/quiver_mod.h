@@ -2,8 +2,8 @@
  *
  * Protocol 3 (design: Quiver's design/MOD-CONFIG.md section 5, design/SIGHT-HUD.md
  * sections 3.6 and 3.14, design/SIGHT.md section 15 for the stereo layout, design/TOUCH-SDK.md
- * for touch controls on a phone, 3.2, the game's UI regions, 3.3, and tappable items among
- * them, 3.4). Single header,
+ * for touch controls on a phone, 3.2, the game's UI regions, 3.3, tappable items among
+ * them, 3.4, and scroll groups and sliders, 3.5). Single header,
  * C89/C99/C++, Windows only (MinGW and MSVC), kernel32 only: no CRT calls, no allocation
  * on the hot path, no locks on the hot path.
  *
@@ -48,7 +48,7 @@ extern "C" {
 #endif
 
 #define QUIVER_MOD_PROTOCOL 3
-#define QUIVER_MOD_SDK "quiver_mod.h 3.4"
+#define QUIVER_MOD_SDK "quiver_mod.h 3.5"
 
 typedef struct quiver_mod quiver_mod; /* opaque */
 
@@ -146,6 +146,7 @@ typedef struct quiver_viewport {
     int items;                 /* 3.4: 1 = the phone presses "item" regions and sends their actions */
     int streams;               /* 3.4: 1 = a drag or pinch bound to an action streams PRESS, VALUEs
                                 * (the centroid; the pinch's log2(scale)/8), RELEASE (TOUCH-SDK 5) */
+    int groups;                /* 3.5: 1 = the phone scrolls "group" regions and streams "stream" items */
 } quiver_viewport;
 /* The phone's viewport: on connect if a touch client is streaming, on every rotation or
  * hand change, and with orientation "" when it leaves. Valid during the call only. */
@@ -177,14 +178,29 @@ int quiver_touch_context(quiver_mod *m, const char *names);
  * choices, a menu's entries), at most 32 more:
  *     {"kind":"item","x":0.1,"y":0.75,"w":0.8,"h":0.1,"id":"dlg.c17.2",
  *      "action":"dlg.choose","value":2,"enabled":true,"radius":0.02}
- * `id` (required, [a-z0-9_.-] at most 48 bytes, unique among the items); `action` (absent:
- * the id), `value` (an int16, absent 0) and `enabled` (absent true) say what a tap sends;
- * `radius` is the card's corner radius in fractions of the video's height (0..0.5, absent:
- * the phone's); `group` is reserved. When the viewport says `items` (quiver_viewport.items),
- * the phone draws a press on an enabled item and, on a lift inside it, calls your
+ * `id` (required, [a-z0-9_.-] at most 48 bytes, unique among the items and groups);
+ * `action` (absent: the id), `value` (an int16, absent 0) and `enabled` (absent true) say
+ * what a tap sends; `radius` is the card's corner radius in fractions of the video's height
+ * (0..0.5, absent: the phone's). When the viewport says `items` (quiver_viewport.items), the
+ * phone draws a press on an enabled item and, on a lift inside it, calls your
  * quiver_on_touch_action with the action, PRESS then RELEASE, `value` / 32767 (times 32767,
- * rounded, is the item's value again), and x, y at the item's centre. A lift outside, a scroll, a cancelled touch: nothing. Without `items` (an
- * older phone or Quiver) the phone treats items like "hud" regions: draw your own fallback. */
+ * rounded, is the item's value again), and x, y at the item's centre. A lift outside, a
+ * scroll, a cancelled touch: nothing. Without `items` (an older phone or Quiver) the phone
+ * treats items like "hud" regions: draw your own fallback.
+ *
+ * 3.5 (section 9.6): scroll groups and sliders, when the viewport says `groups`
+ * (quiver_viewport.groups). At most 4 groups, counted among the 32 regions:
+ *     {"kind":"group","x":0.05,"y":0.3,"w":0.9,"h":0.6,"id":"dlg.list","axis":"y","moving":false}
+ * `id` (required, unique among the items and groups), `axis` "y" (absent) or "x", `moving`
+ * (absent false: say true while your momentum or rubber band runs). An item's `group` names a
+ * group in the same message (else the message is refused): it is hit only inside the group's
+ * rect, and a drag past ~10 pt along the axis cancels its press and streams to the group's id
+ * (PRESS, VALUEs, RELEASE at the touch point, as section 5's gesture streams). You own the
+ * offset, rubber band and momentum: send the items again each frame while it scrolls, ids
+ * stable per row (a press in progress survives). An item's `stream` (absent false) makes a
+ * drag on it (across its group's axis, if in one) stream to its action at the touch point,
+ * and its tap PRESS and RELEASE at the touch point rather than the centre; `steps` (2..101,
+ * only with `stream`) are haptic ticks along its long side. */
 int quiver_touch_ui(quiver_mod *m, const char *json);
 
 typedef enum quiver_touch_phase { QUIVER_TOUCH_PRESS = 1, QUIVER_TOUCH_RELEASE = 2, QUIVER_TOUCH_VALUE = 3 } quiver_touch_phase;
@@ -1185,6 +1201,7 @@ static void qv_viewport(quiver_mod *m, const char *body, size_t n) {
             const char *is, *ie;
             v.items = qv_member(vs, vn, "items", &is, &ie) && ie - is >= 4 && is[0] == 't' && is[1] == 'r' && is[2] == 'u' && is[3] == 'e';
             v.streams = qv_member(vs, vn, "streams", &is, &ie) && ie - is >= 4 && is[0] == 't' && is[1] == 'r' && is[2] == 'u' && is[3] == 'e';
+            v.groups = qv_member(vs, vn, "groups", &is, &ie) && ie - is >= 4 && is[0] == 't' && is[1] == 'r' && is[2] == 'u' && is[3] == 'e';
         }
     } else {
         hand[0] = 0;

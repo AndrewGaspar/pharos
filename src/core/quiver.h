@@ -4,7 +4,7 @@
 
 namespace aco {
 
-// Quiver mod SDK (core/quiver_mod.h 3.4). Pharos still takes its options from
+// Quiver mod SDK (core/quiver_mod.h 3.5). Pharos still takes its options from
 // pharos.ini; the SDK channel tells Quiver how the presented frames are packed (stereo), so its
 // HUD and Sight panel are drawn once per eye, and carries the phone's touch controls. Inert when
 // not running under Quiver.
@@ -23,6 +23,7 @@ struct TouchView {
   float safe[4] = {}, video[4] = {};
   bool items = false;    // 3.4: the phone presses "item" regions and sends their actions (TOUCH-SDK §9.6)
   bool streams = false;  // 3.4: a drag or pinch bound to an action streams Press, Values, Release
+  bool groups = false;   // 3.5: the phone scrolls "group" regions and streams "stream" items (TOUCH-SDK §9.6)
   std::string json;  // the whole viewport
 };
 // Subscribers run on the SDK thread, on every viewport (connect, rotation, hand change, leave);

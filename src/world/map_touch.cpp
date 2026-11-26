@@ -844,7 +844,7 @@ void map_touch_on_present() {
     g_not_map = 0;
   } else if (++g_not_map > 2) {
     // A dialog over the map (Travel's Yes/No) keeps the hold; anything else hands it back.
-    if (H.on && !context_has("confirm")) restore("map closed");
+    if (H.on && !context_has("confirm") && !context_has("confirm_cards")) restore("map closed");
     G.down = false;
   }
   g_map = map;

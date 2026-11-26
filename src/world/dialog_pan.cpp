@@ -565,7 +565,8 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
   if (cfg.display_dialog == "pan" && aspect < 0.95f && !stereo_active()) {
     std::string ctx;
     if (quiver_touch_context_said(&ctx))
-      want = has_word(ctx, "dialog") || (S.on && (has_word(ctx, "menu") || has_word(ctx, "confirm")));
+      want = has_word(ctx, "dialog") ||
+             (S.on && (has_word(ctx, "menu") || has_word(ctx, "confirm") || has_word(ctx, "menu_cards")));
   }
   if (S.force >= 0) want = S.force == 1 && aspect < 0.95f && !stereo_active();
   static bool last = false;

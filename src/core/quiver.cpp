@@ -54,6 +54,7 @@ void on_viewport(void*, const quiver_viewport* v) {
   t.items = v->items != 0;
   t.streams = v->streams != 0;
   t.json = v->json ? v->json : "null";
+  t.groups = v->groups != 0;
   TouchViewFn fns[8];
   int n;
   {
@@ -63,10 +64,10 @@ void on_viewport(void*, const quiver_viewport* v) {
     n = g_view_n;
     for (int i = 0; i < n; i++) fns[i] = g_view_fns[i];
   }
-  ACO_LOG("quiver touch: viewport %s %.0fx%.0f (video %.0f,%.0f %.0fx%.0f, hand %s, scale %.1f%s%s)",
+  ACO_LOG("quiver touch: viewport %s %.0fx%.0f (video %.0f,%.0f %.0fx%.0f, hand %s, scale %.1f%s%s%s)",
           t.orientation.empty() ? "(none)" : t.orientation.c_str(), t.screen_w, t.screen_h, t.video[0],
           t.video[1], t.video[2], t.video[3], t.hand.c_str(), t.scale, t.items ? ", items" : "",
-          t.streams ? ", streams" : "");
+          t.streams ? ", streams" : "", t.groups ? ", groups" : "");
   for (int i = 0; i < n; i++) fns[i](t);
 }
 

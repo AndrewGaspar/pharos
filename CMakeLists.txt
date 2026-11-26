@@ -105,6 +105,8 @@ target_compile_definitions(aegis PRIVATE AEGIS_ODYSSEY PORT_NAME="aegis" PORT_EX
 target_sources(aegis PRIVATE src/world/walk_to.cpp src/world/odyssey_navigation.cpp
   src/world/odyssey_path.cpp src/world/odyssey_key_queue.cpp src/world/map_touch.cpp src/world/dialogue.cpp src/world/dialog_pan.cpp
   src/core/vswap.cpp src/core/memtool.cpp src/core/framedump.cpp src/ui/canvas.cpp src/ui/cards.cpp)
+# The menus for a phone (direction C): Yes/No dialogs and the pause menu.
+target_sources(aegis PRIVATE src/world/menus.cpp src/ui/menus.cpp)
 # Odyssey's localised strings by id, through the game's own lookup.
 target_sources(aegis PRIVATE src/world/loc.cpp)
 # The touch cards' fonts (src/ui/fonts, SIL OFL 1.1), embedded as RCDATA.

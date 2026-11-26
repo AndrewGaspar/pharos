@@ -1,0 +1,132 @@
+#pragma once
+// Odyssey's menus drawn by Aegis for a phone (direction C, docs/MENUS.md): game-styled, touch-sized
+// screens built from one shared set of parts, laid out for the thumb from the phone's viewport.
+//
+// - Landscape: a column on the thumb side (right for hand = right or both, mirrored for left) with
+//   a header, a scrolling list and a bar at the bottom (a round Close/Back button and the tab
+//   strip); the other side shows the focused item's title and text. A primary action (Resume, Go
+//   to Tour) sits in the bar's place when there are no tabs, or just above the bar.
+// - Portrait: the header at the top, the list, the primary action and the bar at the bottom.
+// - Rows are at least 56 pt; switches, steppers and sliders are drawn in the game's colours.
+// - Confirm dialogs (X-C1): the title and text centred, YES at the bottom on the thumb side, NO
+//   beside it (or at the other bottom corner for two hands).
+//
+// Everything is in the frame's pixels; Metrics (ui/cards.h) converts the phone's points. The list
+// scrolls under Aegis's control (Scroller): the phone streams the drag on the list's `group`
+// region (TOUCH-SDK §9.6) and Aegis moves, bands and coasts it.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "ui/canvas.h"
+#include "ui/cards.h"
+
+namespace aco::ui {
+
+// ---- what a screen shows (filled by the game side, or a preview) ----
+struct MenuRow {
+  enum class Kind : uint8_t { Plain, Toggle, Stepper, Slider };
+  enum class Icon : uint8_t { None, Gear, Emblem, EmblemDone, Lock };
+  Kind kind = Kind::Plain;
+  Icon icon = Icon::None;
+  std::u32string title, sub, value, kicker;  // value: right-aligned (plain) or the control's text
+  bool chevron = false;   // opens something
+  bool check = false;     // done (a gold tick)
+  bool selected = false;  // the focused or chosen row (the game's highlight look)
+  bool gold = false;      // featured (a gold border): Suggested
+  bool enabled = true;
+  bool on = false;        // Toggle
+  int index = 0, count = 0;  // Stepper: the choice and how many
+  float fraction = 0;     // Slider: 0..1
+  float progress = -1;    // 0..1: a thin bar under the subtitle (tours done)
+  std::string id;         // the phone's item id ("" = not an item)
+};
+
+struct MenuScreen {
+  std::u32string kicker, title, subtitle, right;  // the header (right: a short count, "1/30")
+  std::vector<MenuRow> rows;                      // the list, top to bottom
+  bool bottom_up = false;   // portrait: stack the rows from the bottom (pause, main menu)
+  std::string list_id;      // the list's group id (the phone streams its drag here)
+  std::u32string primary;   // the primary action ("" = none)
+  std::string primary_id;
+  enum class PrimaryIcon : uint8_t { None, Play, Check } primary_icon = PrimaryIcon::Play;
+  enum class Lead : uint8_t { None, Close, Back } lead = Lead::None;  // the round button in the bar
+  std::string lead_id;
+  std::vector<std::u32string> tabs;  // the tab strip ("" = none)
+  int tab = -1;
+  std::string tab_prefix;            // tab i is the item <tab_prefix>.<i>
+  std::u32string ghost;              // a rare, destructive action away from the thumb (Quit to Desktop)
+  std::string ghost_id;
+  // The focused item, on the side away from the thumb (landscape only).
+  std::u32string detail_kicker, detail_title, detail_body;
+};
+
+// One touch target for the phone, in frame pixels. stream: a slider (the phone streams the drag on
+// it, with `steps` positions); group: the list it scrolls with.
+struct MenuItem {
+  Rect r;
+  std::string id;
+  std::string group;
+  bool stream = false;
+  int steps = 0;
+  bool enabled = true;
+};
+struct MenuGroup {
+  Rect r;
+  std::string id;
+  bool moving = false;
+};
+struct MenuPlaced {
+  std::vector<MenuItem> items;
+  std::vector<MenuGroup> groups;
+  float radius_px = 0;  // the rows' corner radius
+  Rect list;            // the list's viewport (empty when there is no list)
+  float content_pt = 0; // the list's full height, points
+  float view_pt = 0;    // its viewport's height, points
+};
+
+// ---- the list's scrolling: offset in points, driven by the phone's drag stream ----
+// 1:1 with the finger, a rubber band past either end (as UIScrollView), momentum after a fling
+// (0.45 s time constant, as the map), a spring back (0.09 s). Times are seconds.
+class Scroller {
+ public:
+  void set_range(float max_pt);  // 0 = it all fits
+  void press(float y_pt, double t);
+  void move(float y_pt, double t);
+  void release(double t);
+  void catch_();           // a touch while coasting stops it
+  void tick(double t);     // advance momentum and springs to time t
+  float offset() const { return offset_; }
+  bool moving() const;     // coasting or springing back (the group's `moving`)
+  bool dragging() const { return drag_; }
+  void reset(float to = 0) { offset_ = to, vel_ = 0, drag_ = false; }
+  void reveal(float top_pt, float bottom_pt, float view_pt);  // scroll so [top, bottom] shows
+
+ private:
+  float banded(float raw) const;
+  float max_ = 0, offset_ = 0, vel_ = 0;
+  float anchor_y_ = 0, anchor_off_ = 0;
+  bool drag_ = false;
+  double last_t_ = 0;
+  struct Sample {
+    double t;
+    float y;
+  };
+  Sample hist_[8] = {};
+  int nhist_ = 0;
+};
+
+// Draws a list screen (header, list, primary action, bar, detail) and says where its targets went.
+// `scroll` is the list's offset in points (Scroller::offset).
+MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float scroll, bool moving = false);
+
+// A Yes/No dialog in the thumb layout (X-C1). both_hands: NO at the other bottom corner.
+struct ConfirmScreen {
+  std::u32string title, body, yes = U"YES", no = U"NO";
+  std::string yes_id, no_id;
+  bool has_no = true;
+};
+MenuPlaced draw_confirm(DrawList& dl, const Metrics& m, const ConfirmScreen& c, bool both_hands);
+
+}  // namespace aco::ui

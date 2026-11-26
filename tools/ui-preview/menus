@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Preview Aegis's menus (src/ui/menus) over a screenshot, on the CPU.
+#   tools/ui-preview/menus <background.png> <out.png> <scene> [landscape|portrait] [right|left|both] [scroll_pt]
+# Scenes: pause, tours, list, options, confirm. The output is the phone's screen at 2x its points
+# (852 x 393 landscape, 393 x 852 portrait); the background is scaled to cover it.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+bg=$1 out=$2 scene=$3 orient=${4:-landscape} hand=${5:-right} scroll=${6:-0}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+g++ -std=c++20 -O2 -DUI_HOST -I"$root/src" -o "$work/menus" "$root/tools/ui-preview/menus.cpp" \
+  "$root/src/ui/canvas.cpp" "$root/src/ui/cards.cpp" "$root/src/ui/menus.cpp"
+if [[ $orient == portrait ]]; then w=786 h=1704; else w=1704 h=786; fi
+python3 -I - "$bg" "$work/in.rgba" $w $h <<'EOF'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGBA')
+W, H = int(sys.argv[3]), int(sys.argv[4])
+s = max(W / im.width, H / im.height)
+im = im.resize((round(im.width * s), round(im.height * s)), Image.LANCZOS)
+x, y = (im.width - W) // 2, (im.height - H) // 2
+open(sys.argv[2], 'wb').write(im.crop((x, y, x + W, y + H)).tobytes())
+EOF
+UI_FONTS="$root/src/ui/fonts" "$work/menus" "$work/in.rgba" "$work/out.rgba" $w $h "$scene" "$hand" "$scroll"
+python3 -I - "$work/out.rgba" "$out" $w $h <<'EOF'
+import sys
+from PIL import Image
+w, h = int(sys.argv[3]), int(sys.argv[4])
+Image.frombytes('RGBA', (w, h), open(sys.argv[1], 'rb').read()).convert('RGB').save(sys.argv[2])
+EOF
+echo "$out"
