@@ -72,6 +72,7 @@ std::atomic<unsigned> g_bits{0};
 unsigned g_prev = 0;
 std::atomic<bool> g_on{false};
 std::string g_ctx, g_candidate;
+std::atomic<ScreenPhotoFn> g_photo_sink{nullptr};
 // Context filters, applied in registration order (core/screen.h).
 constexpr int kMaxFilters = 4;
 std::atomic<ScreenContextFilter> g_filters[kMaxFilters] = {};
@@ -222,7 +223,17 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     // The title, pause and options screens' backdrop picture. (Their smoke layer, PS
     // ab63cf5b0fe8f038, also draws behind in-world location and station-title banners.)
     else if (is(t70, 2048, 1024, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMenuBg;
-    else if (solid && is(t70, 1920, 1080, DXGI_FORMAT_BC7_UNORM, 1) && t70.Usage == D3D11_USAGE_IMMUTABLE) bit = kPhoto;
+    else if (solid && is(t70, 1920, 1080, DXGI_FORMAT_BC7_UNORM, 1) && t70.Usage == D3D11_USAGE_IMMUTABLE) {
+      bit = kPhoto;
+      if (const ScreenPhotoFn fn = g_photo_sink.load()) {
+        ComPtr<ID3D11ShaderResourceView> srv;
+        ctx->PSGetShaderResources(70, 1, &srv);
+        ComPtr<ID3D11Resource> r;
+        ComPtr<ID3D11Texture2D> t;
+        if (srv) srv->GetResource(&r);
+        if (r && SUCCEEDED(r.As(&t))) fn(t.Get());
+      }
+    }
     else if (solid && is(t70, 512, 512, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMapCard;
     else if (is(t69, 128, 128, DXGI_FORMAT_BC3_UNORM, 8) && is(t70, 256, 256, DXGI_FORMAT_BC7_UNORM)) bit = kTourCard;
     // The info card's panel: a 256x256 BC7 (9 mips) over a 16x16 BC1.
@@ -237,6 +248,8 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   }
   if (bit) g_bits.fetch_or(bit, std::memory_order_relaxed);
 }
+
+void screen_set_photo_sink(ScreenPhotoFn fn) { g_photo_sink.store(fn); }
 
 void screen_set_context_filter(ScreenContextFilter fn) {
   for (auto& f : g_filters) {

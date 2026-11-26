@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.learn_more_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -82,11 +82,18 @@ values = [{value="on", label="Touch cards"}, {value="off", label="Odyssey's own"
 help = "On a phone, conversation choices become large cards on your thumb's side, with readable subtitles, and a tap on a card picks it. Phone apps without tappable items keep Odyssey's own small list."
 apply = "live"
 
+[option."touch.learn_more_cards"]
+type = "enum"
+label = "Learn More pages (phone)"
+values = [{value="on", label="Phone reader"}, {value="off", label="Odyssey's own"}]
+help = "On a phone, a station's Learn More page becomes a reader: the photo, readable text that scrolls with your finger, and Transcript, Listen, Photo and Close under your thumb. Phone apps without tappable items keep Odyssey's own page."
+apply = "live"
+
 [option."touch.menu_cards"]
 type = "enum"
-label = "Menus (phone, preview)"
-values = [{value="off", label="Odyssey's own"}, {value="on", label="Touch screens"}]
-help = "Preview: on a phone, Yes/No dialogs and the pause menu become large touch screens drawn on your thumb's side. Phone apps without scrolling lists keep Odyssey's own menus."
+label = "Menus (phone)"
+values = [{value="on", label="Touch screens"}, {value="off", label="Odyssey's own"}]
+help = "On a phone, Yes/No dialogs, the pause menu and the tour menu's Tours become large touch screens on your thumb's side, with lists that scroll under your finger. Phone apps without scrolling lists keep Odyssey's own menus."
 apply = "live"
 
 [option."touch.follow"]

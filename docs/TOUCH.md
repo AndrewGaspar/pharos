@@ -23,6 +23,7 @@ Quiver SDK channel is connected or in the lab.
 | `ikaros` | flying Ikaros, the eagle (V) | Ikaros's flight shader |
 | `meditate` | meditation started by the phone's Meditate button (`dt.meditate`) | Aegis held M: the world without the compass within 4 s of it (below, "Meditation") |
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
+| `learn_more` | Learn More while Aegis draws its own page for the phone ([touch] learn_more_cards) | `tour_info`, refined by `src/world/learnmore.cpp` (below, "The Learn More page") |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
 | `loading` | loading screens, and anything else with no 3D world | the loading hint's key glyphs alone, or nothing |
@@ -513,6 +514,30 @@ layouts and the live checks. This section covers the touch side.
   scheme does this: `map_touch.cpp` builds both from `touch.json`. Live (aegis-perf r49–r51):
   `quiver touch status` showed revision 14 for a viewport with `streams` and 1014 without.
   `quiver touch action dlg.pan` (press, values, release) moved the slice 1:1.
+
+## The Learn More page (items and a gesture stream, layout revision 17)
+
+Since layout revision 17, a phone whose viewport says `"items": true` and `"streams": true` gets
+Aegis's own Learn More page instead of the game's. docs/DIALOGUE.md section 7 covers the reading,
+the photo, the layout and the live checks. This section covers the touch side.
+
+- **Context.** While the page is drawn, Aegis sends `learn_more` instead of `tour_info` (a
+  context filter). The `tour-info` layer's overlay buttons and the portrait `rotate-hint` key on
+  `tour_info`, so neither shows over the page. Phones without items or streams keep `tour_info`
+  and the game's page.
+- **Items.** Transcript, Listen, Photo and Close, the photo (`view`) and the viewer's Close
+  (`vclose`) go out as `item` regions `lm.p<page>.<name>`, with `.r` copies for the right eye in
+  stereo. The page number goes up at every opening, and a tap from another page is dropped.
+- **The `learn-more` layer.** `drag` and `pinch` are one gesture stream, `lm.gesture`
+  (`"at": "point"`, as the map's); `tap` and `double_tap` are `lm.tap` and `lm.tap2` at the
+  point; `long_press` and `two_drag` do nothing. A drag that starts on an item is the stream's, as
+  on the dialogue cards. Revision 1017 (phones without streams) carries the same layer, but such a
+  phone never sees `learn_more`.
+- **What Aegis does with the stream.** In the reader, a drag scrolls the text 1:1 with a rubber
+  band at the ends, and coasts after release from the last 100 ms of motion. In landscape a drag
+  that starts on the photo pans its crop. A pinch that starts on the photo opens the viewer under
+  the fingers. In the viewer the stream pans and zooms (1–6×) about the point it pressed, and at
+  1× a downward pull closes it.
 
 ## Reading the game's UI items (feasibility, not built)
 

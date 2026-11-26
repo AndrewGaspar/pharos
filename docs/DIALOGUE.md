@@ -4,7 +4,8 @@ This is a feasibility study for direction C of the phone UI. In direction C, Aeg
 touch-sized cards in the frame and hides the game's small dialogue UI. Everything here is about
 ACOdyssey.exe 1.5.6, the final version. Addresses are RVAs.
 
-**Built since:** the dialogue cards, section 6 (`[touch] dialog_cards`).
+**Built since:** the dialogue cards, section 6 (`[touch] dialog_cards`), and the Learn More page,
+section 7 (`[touch] learn_more_cards`).
 
 **Verdict: feasible.** The game keeps the current subtitle line and the offered choices as plain
 UTF-16 strings in its own objects, already in the player's language. One global points to the
@@ -82,7 +83,9 @@ read in r18; the fields read in r18 to r20.
   - `LocalizationManager` is at global 0x59ec020 (live).
   - The wrapper at 0x1789180 loads it and jumps to the lookup (static), with id in edx, an output
     string in r8 and r9b = 1. The lookup's body sits in the protector's section. It was not
-    analysed and Aegis doesn't call it.
+    analysed.
+  - Another entry, 0x18e4730 `(const u32* id, wchar_t** out, bool)`, is what the Learn More page
+    itself calls for its credits. Aegis calls it since section 7 (`world/loc.h`), live.
 - **Not found:** a link from a line to the speaking entity. Only the display name is known.
 
 ## 2. Choices
@@ -186,8 +189,8 @@ A shipping version should show the current set again when hiding is turned off: 
 | Screen | What was seen | Reachable? |
 | --- | --- | --- |
 | Tour menu, tour list | `DiscoveryToursPageViewModel`, `DiscoveryCategoryCardViewModel`, `DiscoveryTourCardViewModel`. Seven of the latter were live in the Agora, holding the call-to-action text "GO TO TOUR" (+0x40) and widget callbacks. Tile titles ("The Urban Household") were found only in text widgets during this study. | Likely. It needs per-screen field work and the string-id lookup. |
-| Station info card and tour panel | `HUDDiscoveryTourInfoViewModel` (live) holds numeric ids next to the subtitle ids (100006526, 100006527, 100014749), not text | Text needs the id lookup. Calling it means calling into the protector's section. Not tried. |
-| Learn More | `DiscoveryStationPageViewModel` (0x1b0) and `DiscoveryStationInfoViewModel` (0x48). None were live outside Learn More. | Static only. |
+| Station info card and tour panel | `HUDDiscoveryTourInfoViewModel` (live) holds numeric ids next to the subtitle ids (100006526, 100006527, 100014749), not text | Text needs the id lookup, which works since section 7 (`world/loc.h`). |
+| Learn More | `DiscoveryStationPageViewModel` (0x1b0) and `DiscoveryStationInfoViewModel` (0x48). None were live outside Learn More. | Yes: mapped and built, section 7. |
 | Confirm dialogs (Travel) | The text "Any unfinished Tour progress will be lost…" was found only in text widgets. No view-model type was identified. | Unknown. Yes/No are Space/Esc. |
 | Map tour card | `DiscoveryTourWorldMapCardViewModel`, `DiscoveryStationWorldMapCardViewModel` | Static only. |
 
@@ -383,6 +386,133 @@ items for the old-phone viewport (r21).
 **Skip.** Skip is still Space, the phone's Skip button. The game's skip entry point was not
 looked for again (section 3).
 
+## 7. The Learn More page (built, `[touch] learn_more_cards`)
+
+A station's Learn More page holds a photo, a title, a long text and four key legends (F
+transcript, E audio, Space hide text, Q close). On a portrait phone it was a 16:9 band with text
+a few points high, and the phone said "Turn sideways to read this" (the person's screenshot of The
+Pnyx, dev.21). Aegis now draws its own page for the phone: the game's photo, title and text, laid
+out to read, with thumb-sized controls. Code: `src/world/learnmore.cpp` (reading, the photo,
+input, the phone's items), `src/ui/learnmore.*` (the layout) and `src/world/loc.*` (ids to
+text). All checks below are live in the lab (`aegis-touch2`, 1280×720, real clock, 30 fps cap,
+Pottery in Athens, station 1 "Pottery Retrospective") unless marked static.
+
+**The game's page.** Odyssey's MVVM again (section "Types"):
+
+| What | Where | Status |
+| --- | --- | --- |
+| The page | `DiscoveryStationPage` (vtable 0x44420a0). Its slot 35 (0x2f299a0, `(page, station data)`) builds a new `DiscoveryStationPageViewModel` for every opening and keeps its handle at +0x100 | static; the hook saw one call per opening (r3: page 1 and page 2) |
+| The view model | `DiscoveryStationPageViewModel` (0x44422e8, second vtable 0x44423a8 at +0x10), 0x1b0 bytes. Its fill is 0x2f20f90 | live (r1) |
+| The photo's credit | view model +0xe0, a bindable string holding UTF-16 text | live: "Pinax with scene of a potter's workshop/625-600 BCE (Archaic Greece)/Paris, Louvre Museum/…" |
+| The text | view model +0x118: the article as UTF-16 text (paragraphs split by `\n\n`, no markup), or the transcript's string id while the transcript shows | live: the article, then id 100015498 after F |
+| Audio, text hidden, transcript | view model +0x150, +0x151, +0x152 (bytes) | live: each flipped with E, Space and F (r1) |
+| The three toggles | callbacks at +0x30 (audio, 0x2f2f1d0), +0x68 (hide, 0x2f2f230), +0xa0 (transcript, 0x2f2f520) | static |
+| Tour, station title, place in the tour | `DiscoveryStationInfoViewModel` (0x4441fd8) at the handle +0x20: ids at +0x20 (the tour) and +0x24 (the station), station n of m at +0x38 / +0x3c | live: 100011884 "Pottery in Athens", 100011806 "Pottery Retrospective", 1 of 5 |
+| Article and transcript ids | `DiscoveryStation` (0x4329c58) at the handle +0x178: +0x6c the article, +0x70 the transcript; +0x64/+0x68 are the article's format arguments | live: 100011811 and 100015498 |
+
+A bindable string (0x38 bytes, constructor 0x18c2e60) holds text when bit 0 of +0x8 is set: a
+`wchar_t*` at +0x0. Otherwise the u32 at +0xc is a string id (0x18f81f0 sets an id, 0x18fa810
+text). The page's widgets resolve ids themselves, which is why the transcript is only an id.
+
+**Ids to text** (`world/loc.h`). The page's own fill resolves its credit through 0x18e4730
+`(const u32* id, wchar_t** out, bool)`, which returns an engine-allocated UTF-16 buffer. Aegis
+calls the same function and copies the text, caching it per id. It doesn't free the buffer: that
+is one small buffer per id, once. Every 5 s one cached id is looked up again, and a different text
+(a language change) drops the cache. The function's first 24 bytes are checked once. Live (r2):
+from the lab verb's thread, 100011884, 100011806 and 100015498 resolved to the tour, the station
+and the whole transcript (about 700 characters), and the game carried on. The lookup takes the
+localisation manager's own lock, so a worker thread does these lookups once per page.
+
+**The photo.** The page's photograph is the 1920×1080 BC7 sprite at t70 that `core/screen.cpp`
+already recognises (docs/TOUCH.md, Signatures). Its draw hands the texture to Aegis
+(`screen_set_photo_sink`). At the next Present Aegis copies it into a texture of its own
+(CopyResource, once per picture) and samples that with a bilinear filter, and a 2×2 supersample
+where the photo is drawn smaller than 1:1. The game's own page is still drawn every frame, so the
+photo keeps being seen. Live (r3): `learnmore: photo copied (1920x1080, format 98)`.
+
+**When the page is used.** All of these must hold:
+
+- `[touch] learn_more_cards=on`, the default;
+- a phone streams, and its viewport says both `"items": true` and `"streams": true`;
+- the detector reads `tour_info`, and the view model reads (its vtables, as above);
+- the slot's code and the lookup's code match, and the fonts cover the text (a CJK or Arabic game
+  language keeps the game's page, static).
+
+Otherwise the game's own page shows, with the `tour-info` layer's overlay buttons. The page is
+opaque, so the game's Learn More stays behind it unseen: nothing of the game's needs hiding, and
+the game keeps its own state (the keys reach it). While the page is drawn the context is
+`learn_more` instead of `tour_info` (a context filter), so the `rotate-hint` and `tour-info`
+layers don't apply.
+
+**The layout** (`ui/learnmore.h`; mockups by `tools/ui-preview/learnmore`, which draws the same
+code on the CPU). Sizes in the phone's points. The type is Barlow, as on the dialogue cards.
+
+- Above the title: the tour and the station's place, in gold spaced capitals ("POTTERY IN ATHENS ·
+  1/5"). The title is 30 pt (26 pt in landscape) and the text 17 pt, with a 1.45 line height and
+  gaps between paragraphs. The transcript is marked by a gold TRANSCRIPT tag under the title.
+- Portrait: the photo spans the width at the top, under the status bar. It scrolls away at half
+  speed and stretches when the page is pulled down. Under it is the credit, cut to two lines; the
+  whole credit is repeated at the end of the text when it was cut. A title bar appears once the
+  photo has gone. Transcript, Listen/Stop, Photo and Close sit in a bar at the bottom, 62 pt high,
+  Close nearest the thumb (mirrored for `hand` = left).
+- Landscape: the photo fills the side away from the thumb, cropped to the pane. A drag pans it,
+  and a tap shows it whole. The text scrolls in the middle, and the four controls stand in a rail
+  72 pt wide at the thumb's edge, Close at the bottom.
+- The photo viewer: the whole photo on black, with its full credit and a 56 pt Close at the
+  thumb. Pinch zooms about the fingers (up to 6×, with a rubber band past 1× and 6×), a drag pans,
+  a double tap zooms in to 2.5× there or back out, a tap hides or shows the caption, and pulling
+  the photo down at 1× or pinching below 0.75× closes it.
+
+**The phone** (layout revision 17).
+
+- Each control and the photo is an `item`: `lm.p<page>.<name>` (`transcript`, `audio`, `photo`,
+  `close`, `view`, and `vclose` in the viewer), with `.r` for the right eye in stereo. A tap from an
+  older page is dropped.
+- The layer `learn-more` binds `drag` and `pinch` to one gesture stream, `lm.gesture` (TOUCH-SDK
+  §5). Aegis applies it at Present. In the reader, a drag scrolls 1:1 with a rubber band past the
+  ends. On release it coasts from the last 100 ms of motion (time constant 0.35 s) and springs
+  back from a band (0.09 s). In landscape a drag on the photo pans it. A pinch starting on the photo
+  opens the viewer under the fingers. In the viewer the stream pans and zooms about the anchor it
+  pressed. `tap` and `double_tap` are `lm.tap` and `lm.tap2` at the point.
+- Listen and Close press the game's E and Q (SendInput, held 90 ms: the game samples keys once a
+  frame). Transcript and Photo are Aegis's own: both texts are resolved up front, so switching
+  is instant and the game's own transcript flag stays as it was.
+- A phone without items or without streams keeps `tour_info`, the game's page and the `tour-info`
+  layer's buttons.
+
+**Live checks** (r3 and r6):
+
+- **No phone:** `tour_info`, the game's page (`why: no phone`, r6).
+- **A portrait phone** (a faked 440×956 pt viewport with `items` and `streams`; the window held
+  at 331×720, 0.75 px/pt; r3, r6). The context was `learn_more`, with the items `lm.p1.view …
+  lm.p1.close`. The page showed the game's photo, "POTTERY IN ATHENS · 1/5", "Pottery
+  Retrospective" and the article, all resolved live.
+  - A fling of 0.45 of the height in 120 ms at 120 Hz, past the end of the short article
+    (62 pt of scroll), reached 160 pt and sprang back to 61 within 0.5 s.
+  - Transcript switched the text (the end moved to 123 pt). A 38 pt fling in 80 ms coasted on to
+    the end (68 → 126 → 122 pt).
+  - Listen set the view model's audio flag, and the button turned into a gold Stop. Close
+    returned to the narration (`dialog,dialog_cards`).
+  - In r3, the play triangle filled its bounding box on the GPU. That is fixed (canvas commit
+    712ff0d), and r6 drew it right.
+- **A landscape phone** (956×440 pt, the window 1280×589). A fling of 44 pt in 100 ms coasted
+  from 73 to 203 pt over 1.1 s, inside the text. A drag on the photo panned its crop (r3).
+- **The viewer.** Tap on the photo, then a pinch of 0.12 (×1.95). A pinch back by 0.08 stayed
+  open at ×1.25; one by 0.2 closed it. At 1× a downward pull of 0.4 of the height closed it. A
+  double tap zoomed from ×2.3 back to ×1 (r3).
+- **Phones without streams.** With `items` but not `streams`, the hub got revision 1017, the
+  context stayed `tour_info` and Aegis said `the phone does not stream gestures`. The same page
+  then got revision 17, `learn_more` and the items `lm.p2.*` when the phone came back with
+  `streams` (r6).
+- **Stereo** was not checked live for this page. It uses the dialogue cards' path, which r23
+  checked: drawn into both eyes before they are composed, with the items sent for both halves.
+  In r7 (`[stereo] mode=sbs`), the lab's clicks didn't reach the main menu's Discovery Tour entry,
+  so the tour wasn't reached.
+
+**Not done.** The control labels and the TRANSCRIPT tag are English; the game's own legend strings
+(SHOW TRANSCRIPT and so on) have no known ids yet. No real phone has pressed the items or
+streamed the gesture yet.
+
 ## Lab verb
 
 `quiver lab call <i> dialog` (Aegis, lab only, `src/world/dialogue.cpp`):
@@ -404,3 +534,16 @@ looked for again (section 3).
 
 The hooks are installed once the subtitle manager exists, from Present. That happens in the
 lab, or when `[touch] dialog_cards=on`. Otherwise the file does nothing.
+
+`quiver lab call <i> learnmore` (Aegis, lab only, `src/world/learnmore.cpp`, section 7):
+
+- `learnmore` returns the page's state (active and why, drawn, the page number, pixels per point,
+  scroll and its end, viewer and zoom, transcript, photo, the hook's state and calls, the regions
+  sent) and the game's view model (`page`: flags, ids, credit, text, tour and title).
+- `learnmore page` returns the view model alone; `learnmore lookup <id>` resolves a string id.
+- `learnmore on|off|auto` forces the page on without a phone, off, or back to the option and the
+  phone. `learnmore orient portrait|landscape|auto` forces the layout.
+- `learnmore tap <name>` sends the phone's tap on an item (`transcript`, `audio`, `photo`,
+  `close`, `view`, `vclose`). `learnmore gesture press|value|release <x> <y> [value]` and
+  `learnmore tap1|tap2 <x> <y>` send the stream and the taps. `learnmore fling <x> <y0> <y1> <ms>`
+  sends a one-finger stream at 120 Hz and returns the scroll over the next 32 frames.
