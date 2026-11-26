@@ -35,6 +35,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
 | `dialog` (also any shot of the world without the HUD compass) | tap = left click (picks a choice; in narration it hides the subtitles); drag = `dlg.pan` (portrait: pans across the 16:9 shot) | Close (Q), Skip (Space), Learn More (E) |
 | `dialog_cards` (with dialog): Aegis draws the choices as cards and sends each as a tappable item (`dlg.c<set>.<n>`); only for a phone whose viewport says `items` | tap = nothing outside the cards (the cards are items, pressed by the phone) | as dialog |
+| `learn_more`: Aegis's own Learn More page (replaces `tour_info` while drawn); only for a phone whose viewport says `items` and `streams` | drag and pinch = `lm.gesture` (Aegis scrolls the text, pans the landscape photo, pans and zooms the photo viewer); tap = `lm.tap`, double tap = `lm.tap2` at the point; the page's controls are items (`lm.p<page>.<name>`) | none: Transcript, Listen, Photo and Close are drawn by Aegis |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `loading` | none | none |
 | `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog_game`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait. Not over Aegis's dialogue cards (`dialog_cards`), which are drawn for the phone |
@@ -68,6 +69,12 @@ through the `dlg.pan` gesture stream (revision 14). Revision 1014, for phones wi
 unbinds that drag as well.
 
 ## Verification
+
+- **Revision 17** (Learn More page). It validates with the installed `quiver touch validate`
+  (19 layers, 57 widgets). The lab's hub got revision 17 from Aegis, with the context
+  `learn_more` and the items `lm.p1.view … lm.p1.close` for faked phones with `items` and
+  `streams`, portrait and landscape (aegis-touch2 r3, r6; docs/DIALOGUE.md section 7). The items and
+  the stream were driven through Aegis's lab verb; a real phone has not pressed them yet.
 
 - **Revision 16** (Meditate). Odyssey meditates on a held M (Options > Controls > Customize
   Controls > Interactions > Meditate; a tap of M is the map). Live in the Discovery Tour (Agora of

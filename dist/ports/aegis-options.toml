@@ -86,7 +86,7 @@ apply = "live"
 type = "enum"
 label = "Learn More pages (phone)"
 values = [{value="on", label="Phone reader"}, {value="off", label="Odyssey's own"}]
-help = "On a phone, a station's Learn More page becomes a reader: the photo, then the text in a readable size that scrolls with your finger, with Transcript, Listen, Photo and Close under your thumb. Pinch the photo or tap it to see it whole. Phone apps without tappable items keep Odyssey's own page."
+help = "On a phone, a station's Learn More page becomes a reader: the photo, readable text that scrolls with your finger, and Transcript, Listen, Photo and Close under your thumb. Phone apps without tappable items keep Odyssey's own page."
 apply = "live"
 
 [option."touch.follow"]
