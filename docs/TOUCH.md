@@ -23,7 +23,7 @@ Quiver SDK channel is connected or in the lab.
 | `ikaros` | flying Ikaros, the eagle (V) | Ikaros's flight shader |
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
-| `dialog` | conversations, their choices, station narration, and any other view of the world without the HUD | conversation shader, or the 3D world with no compass |
+| `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
 | `loading` | loading screens, and anything else with no 3D world | the loading hint's key glyphs alone, or nothing |
 
 No 3D artifact viewer turned up in the Discovery Tour, so there is no `artifact` context.
@@ -391,6 +391,39 @@ With the layout's `"rotation": "fit"`, a faked portrait viewport (`quiver touch 
 portrait --lab aegis-perf`, r31) kept the 1280×720 frame and the camera's 16:9 aspect. The
 phone letterboxes that frame, so the video's fractions are the frame's, as in landscape.
 
+## Dialogue cards (items, layout revision 13)
+
+Since layout revision 13, a phone whose viewport says `"items": true` gets Aegis's own dialogue
+UI: game-styled cards for the choices and a large subtitle, drawn into the frame, each card a
+TouchUi `item` (Quiver TOUCH-SDK §9.6). docs/DIALOGUE.md section 6 covers the reading, drawing,
+layouts and the live checks. This section covers the touch side.
+
+- **Context, not a layout variant.** The dialog layer must not click when the cards take the
+  taps, but must click on an older phone. Aegis says which, through the context rather than a
+  second layout revision as for the map's gesture streams:
+  - it sends `dialog,dialog_cards` while the cards are drawn instead of the game's UI;
+  - it sends `dialog,dialog_game` otherwise;
+  - while choices are drawn and the detector reads `explore` (the compass during a
+    conversation), it sends `dialog,dialog_cards`.
+
+  The layer `dialog-cards` (`when: dialog_cards`) comes after `dialog` and sets `tap` to null.
+  Layers' gestures override per gesture (TOUCH-SDK §3.2), so only the cards take taps, and the
+  dialog layer's Close (Q), Skip (Space) and Learn More (E) stay. `rotate-hint` now keys on
+  `dialog_game`, so a portrait phone gets no "Turn sideways" over the cards. Live (touch-dt r21):
+  `quiver touch status` showed `context dialog, dialog_cards` with an items viewport, and
+  `dialog, dialog_game` after the viewport changed to one without items.
+- **Regions.** One `item` per card: `id` `dlg.c<set>.<n>`, `value` n (from 1), `radius` the
+  corner over the video's height. The line goes out as a `subtitle` region, so `avoid` widgets
+  keep clear of it. The set number goes up whenever the offered choices change, and a tap from
+  another set is dropped. An empty message clears them when nothing is drawn.
+  `quiver_touch_ui_set(key, members)` (core/quiver.h) joins every module's regions into the one
+  message that `quiver_touch_ui` takes.
+- **Taps.** Aegis acts on the item's Release and picks through the game's Confirm on its UI
+  thread. Live (r21–r22): landscape and portrait taps picked the choice, and a stale id was
+  dropped.
+- **Older phones** (no `items`): no cards, no items, the game's own UI, `dialog_game`, and taps
+  click as before (r21).
+
 ## Reading the game's UI items (feasibility, not built)
 
 - **How the UI is drawn.** Odyssey's UI sprites, panels and text use the engine's instanced
@@ -410,6 +443,7 @@ phone letterboxes that frame, so the video's fractions are the frame's, as in la
   the font's glyph table. There is no known route tonight.
   The CPU side has it instead: docs/DIALOGUE.md reads dialogue lines and choices as strings from
   the game's own view models, and picks a choice through the game's confirm call (live, r18–r20).
+  The dialogue cards above are built on that.
 - **Select item N without the pointer.**
   - Dialogue: the number keys (live).
   - Lists: Up/Down move the highlight in dialogue choices.

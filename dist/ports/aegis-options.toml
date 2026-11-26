@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.follow", "touch.dialog_portrait", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.follow", "touch.dialog_portrait", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -67,6 +67,13 @@ apply = "live"
 type = "enum"
 label = "NVIDIA Reflex"
 values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", label="On with boost"}]
+apply = "live"
+
+[option."touch.dialog_cards"]
+type = "enum"
+label = "Dialogue cards (phone)"
+values = [{value="on", label="Touch cards"}, {value="off", label="Odyssey's own"}]
+help = "On a phone, conversation choices become large cards on your thumb's side, with readable subtitles, and a tap on a card picks it. Phone apps without tappable items keep Odyssey's own small list."
 apply = "live"
 
 [option."touch.follow"]

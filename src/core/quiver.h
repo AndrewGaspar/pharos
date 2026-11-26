@@ -4,7 +4,7 @@
 
 namespace aco {
 
-// Quiver mod SDK (core/quiver_mod.h 3.3). Pharos still takes its options from
+// Quiver mod SDK (core/quiver_mod.h 3.4). Pharos still takes its options from
 // pharos.ini; the SDK channel tells Quiver how the presented frames are packed (stereo), so its
 // HUD and Sight panel are drawn once per eye, and carries the phone's touch controls. Inert when
 // not running under Quiver.
@@ -21,6 +21,8 @@ struct TouchView {
   std::string orientation, hand;
   float screen_w = 0, screen_h = 0, scale = 0;
   float safe[4] = {}, video[4] = {};
+  bool items = false;    // 3.4: the phone presses "item" regions and sends their actions (TOUCH-SDK §9.6)
+  bool streams = false;  // 3.4: a drag or pinch bound to an action streams Press, Values, Release
   std::string json;  // the whole viewport
 };
 // Subscribers run on the SDK thread, on every viewport (connect, rotation, hand change, leave);
@@ -39,6 +41,11 @@ void quiver_touch_context(const char* names);  // "explore", "map,menu", ... (""
 // Where the game draws UI now (TOUCH-SDK §9.2): {"regions":[{"kind","x","y","w","h"}]} in
 // fractions of the video; "" = none. Deduplicated; the SDK resends it after a reconnect.
 void quiver_touch_ui(const char* json);
+// Several modules own UI regions (the dialogue cards' items and subtitle; later the tour list).
+// Each sets its own members of the "regions" array under a key ("" = none: `{...},{...}`), and
+// the union goes out through quiver_touch_ui. Items must keep ids unique across keys (TOUCH-SDK
+// §9.6: at most 32 items besides 32 other regions, 16 KB in all).
+void quiver_touch_ui_set(const char* key, const std::string& members);
 // The contexts last said through quiver_touch_context; false = none said yet this session.
 bool quiver_touch_context_said(std::string* out);
 

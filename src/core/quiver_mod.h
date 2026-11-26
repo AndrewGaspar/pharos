@@ -2,7 +2,8 @@
  *
  * Protocol 3 (design: Quiver's design/MOD-CONFIG.md section 5, design/SIGHT-HUD.md
  * sections 3.6 and 3.14, design/SIGHT.md section 15 for the stereo layout, design/TOUCH-SDK.md
- * for touch controls on a phone, 3.2, and the game's UI regions, 3.3). Single header,
+ * for touch controls on a phone, 3.2, the game's UI regions, 3.3, and tappable items among
+ * them, 3.4). Single header,
  * C89/C99/C++, Windows only (MinGW and MSVC), kernel32 only: no CRT calls, no allocation
  * on the hot path, no locks on the hot path.
  *
@@ -47,7 +48,7 @@ extern "C" {
 #endif
 
 #define QUIVER_MOD_PROTOCOL 3
-#define QUIVER_MOD_SDK "quiver_mod.h 3.3"
+#define QUIVER_MOD_SDK "quiver_mod.h 3.4"
 
 typedef struct quiver_mod quiver_mod; /* opaque */
 
@@ -142,6 +143,9 @@ typedef struct quiver_viewport {
     int free_count; const char *const *free_names; const quiver_rect *free; /* "leading", "trailing", "top", "bottom" */
     const char *json;          /* the whole viewport, for fields this header doesn't know ("null" when none) */
     int reserved_count; const quiver_rect *reserved; /* spots the phone keeps (its menu button) */
+    int items;                 /* 3.4: 1 = the phone presses "item" regions and sends their actions */
+    int streams;               /* 3.4: 1 = a drag or pinch bound to an action streams PRESS, VALUEs
+                                * (the centroid; the pinch's log2(scale)/8), RELEASE (TOUCH-SDK 5) */
 } quiver_viewport;
 /* The phone's viewport: on connect if a touch client is streaming, on every rotation or
  * hand change, and with orientation "" when it leaves. Valid during the call only. */
@@ -160,19 +164,33 @@ int quiver_touch_layout(quiver_mod *m, const char *json);
 int quiver_touch_context(quiver_mod *m, const char *names);
 /* 3.3 (TOUCH-SDK section 9.2): where the game draws UI now, so the phone keeps its on-scene
  * controls off it and sends touches inside a panel or menu to the game. `json` is one object,
- * at most 4 KB:
+ * at most 16 KB (4 KB before 3.4):
  *     {"regions":[{"kind":"subtitle","x":0.1,"y":0.82,"w":0.8,"h":0.12}]}
  * x, y, w, h in fractions of the video (0..1, from the top left); kind "subtitle", "panel",
- * "menu", "prompt", "hud" or another [a-z0-9_.-] name; at most 32 regions. NULL, "" or no
- * regions = none. Call it whenever they change (latest wins; Quiver takes up to 30 a second);
- * the SDK sends the latest, and again after a reconnect. Quiver checks the rest and logs why
- * it refuses one (`quiver touch status` too). Returns 1 when kept for sending, 0 if it isn't
- * one JSON object with a "regions" array or is too big (nothing changes). */
+ * "menu", "prompt", "hud", "item" or another [a-z0-9_.-] name; at most 32 regions besides
+ * items. NULL, "" or no regions = none. Call it whenever they change (latest wins; Quiver takes
+ * up to 30 a second); the SDK sends the latest, and again after a reconnect. Quiver checks the
+ * rest and logs why it refuses one (`quiver touch status` too). Returns 1 when kept for
+ * sending, 0 if it isn't one JSON object with a "regions" array or is too big (nothing changes).
+ *
+ * 3.4 (TOUCH-SDK section 9.6): items, the touch targets of UI you draw yourself (a dialogue's
+ * choices, a menu's entries), at most 32 more:
+ *     {"kind":"item","x":0.1,"y":0.75,"w":0.8,"h":0.1,"id":"dlg.c17.2",
+ *      "action":"dlg.choose","value":2,"enabled":true,"radius":0.02}
+ * `id` (required, [a-z0-9_.-] at most 48 bytes, unique among the items); `action` (absent:
+ * the id), `value` (an int16, absent 0) and `enabled` (absent true) say what a tap sends;
+ * `radius` is the card's corner radius in fractions of the video's height (0..0.5, absent:
+ * the phone's); `group` is reserved. When the viewport says `items` (quiver_viewport.items),
+ * the phone draws a press on an enabled item and, on a lift inside it, calls your
+ * quiver_on_touch_action with the action, PRESS then RELEASE, `value` / 32767 (times 32767,
+ * rounded, is the item's value again), and x, y at the item's centre. A lift outside, a scroll, a cancelled touch: nothing. Without `items` (an
+ * older phone or Quiver) the phone treats items like "hud" regions: draw your own fallback. */
 int quiver_touch_ui(quiver_mod *m, const char *json);
 
 typedef enum quiver_touch_phase { QUIVER_TOUCH_PRESS = 1, QUIVER_TOUCH_RELEASE = 2, QUIVER_TOUCH_VALUE = 3 } quiver_touch_phase;
-/* A widget or gesture bound to { "action": id } (TOUCH-SDK section 5). `value` in -1..1 (a
- * stick or scroll strip), x, y in 0..1 of the video, < 0 = no point. */
+/* A widget or gesture bound to { "action": id } (TOUCH-SDK section 5), or a tap on one of
+ * your items (3.4, the item's action). `value` in -1..1 (a stick or scroll strip, an item's
+ * value / 32767), x, y in 0..1 of the video, < 0 = no point. */
 typedef void (*quiver_on_touch_action)(void *user, const char *action_id, quiver_touch_phase phase,
                                        float value, float x, float y);
 void quiver_on_touch_action_cb(quiver_mod *m, quiver_on_touch_action cb, void *user);
@@ -296,7 +314,7 @@ extern "C" {
 #define QV_READ 16384
 #define QV_TOUCH_MAX (QV_MAX_FRAME - 64) /* a layout's JSON, so its message fits a frame */
 #define QV_TOUCH_CTX 1024                 /* the contexts as a JSON array */
-#define QV_TOUCH_UI 4096                  /* the UI regions' JSON (3.3) */
+#define QV_TOUCH_UI 16384                 /* the UI regions' JSON (3.3; 16 KB from 3.4) */
 #define QV_VP_REGIONS 8
 #define QV_UNSENT (-1)
 #define QV_REFUSED (-2)
@@ -1163,6 +1181,11 @@ static void qv_viewport(quiver_mod *m, const char *body, size_t n) {
         v.free = free_r;
         v.reserved_count = qv_rect_list(vs, vn, "reserved", reserved, 0);
         v.reserved = reserved;
+        {
+            const char *is, *ie;
+            v.items = qv_member(vs, vn, "items", &is, &ie) && ie - is >= 4 && is[0] == 't' && is[1] == 'r' && is[2] == 'u' && is[3] == 'e';
+            v.streams = qv_member(vs, vn, "streams", &is, &ie) && ie - is >= 4 && is[0] == 't' && is[1] == 'r' && is[2] == 'u' && is[3] == 'e';
+        }
     } else {
         hand[0] = 0;
     }

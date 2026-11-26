@@ -1,0 +1,4 @@
+#include "ui/fonts.h"
+IDR_UI_FONT_BODY RCDATA "@ui_fonts@/BarlowSemiCondensed-Medium.ttf"
+IDR_UI_FONT_BOLD RCDATA "@ui_fonts@/BarlowSemiCondensed-SemiBold.ttf"
+IDR_UI_FONT_FALLBACK RCDATA "@ui_fonts@/NotoSans-SemiCondensedMedium.ttf"

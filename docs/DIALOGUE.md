@@ -4,6 +4,8 @@ This is a feasibility study for direction C of the phone UI. In direction C, Aeg
 touch-sized cards in the frame and hides the game's small dialogue UI. Everything here is about
 ACOdyssey.exe 1.5.6, the final version. Addresses are RVAs.
 
+**Built since:** the dialogue cards, section 6 (`[touch] dialog_cards`).
+
 **Verdict: feasible.** The game keeps the current subtitle line and the offered choices as plain
 UTF-16 strings in its own objects, already in the player's language. One global points to the
 active choice set. One game function selects and confirms choice N, the same function the number
@@ -242,6 +244,134 @@ Suggested order:
 4. Map the other screens one at a time (tour list first), falling back to the text-widget strings
    where a view model is unmapped.
 
+## 6. The dialogue cards (built, `[touch] dialog_cards`)
+
+Direction C for dialogue is built on sections 1–4. Code: `src/world/dialogue.cpp` (reading,
+hiding, picking, the phone's items), `src/ui/cards.*` (layouts and the card look) and
+`src/ui/canvas.*` (the renderer). It was checked live in the lab: `touch-dt`, runs r21–r23,
+1280×720, real clock, 30 fps cap, with a faked phone (`quiver touch viewport … --items
+--streams`); screenshots were taken of every case below.
+
+**When the cards are used.** All of these must hold, checked every Present:
+
+- `[touch] dialog_cards=on`;
+- a phone is streaming, and its viewport says `"items": true` (TOUCH-SDK §9.6; Quiver sets it
+  from the phone's caps);
+- the signatures of section "Stability" match and both update hooks are in;
+- the embedded fonts parse.
+
+Otherwise the game's own UI shows, and taps and number keys work as before. Live (r21): with a
+set of three choices on screen, switching the viewport to one without `items` turned the cards
+off, and the hook showed the game's own widget again (`SetVisible(entity, true)`) for that same
+set (log `the game's choice widget shown again`). Text that the bundled fonts can't draw (a CJK
+or Arabic game language) also keeps the game's UI. That case is static only: the lab's game is
+in English.
+
+**Reading.** The choice module's update hook (the game's UI thread) copies the offered set each
+frame: texts, flags, the highlight. A set counts as open while count > 0, picked < 0 and shown ≠ 0.
+The set counter goes up whenever an open set differs from the last open one. The line is read at
+Present with `TryEnterCriticalSection` on the subtitle lock. A busy lock keeps the last line, so
+the render thread never waits.
+
+**Hiding.** While the cards are used, the hooks of section 4 hide both widgets: the subtitle
+view model's hidden flag, and `SetVisible(entity, false)` on the choice widget. Live (r21–r23):
+no game subtitle or choice list was drawn during Aspasia's lines and choices or the Agora's
+station 1 narration, landscape, portrait and stereo.
+
+**Drawing.** The renderer draws at Present over the finished frame, after the game's HUD, with
+its own device context state:
+
+- one SDF shader for the rounded glass panels, gold borders, soft shadows, the diamond and the
+  faded subtitle band;
+- text from Barlow Semi Condensed Medium and SemiBold, with Noto Sans SemiCondensed Medium for
+  glyphs Barlow lacks (Greek, Cyrillic). All three are SIL OFL 1.1 (`src/ui/fonts`, embedded as
+  resources; the licences ship in the package).
+- Glyphs are rasterised by stb_truetype at the exact pixel size into a 2048² atlas, at
+  quarter-pixel positions, with kerning.
+
+Odyssey's own fonts sit in its `.forge` archives, and in memory only as a GPU atlas without its
+glyph table (docs/TOUCH.md, "Reading the game's UI items"). Barlow is a DIN-like face close to
+the DIN Pro that the game's choice markup names (`<font face='DINPro_Bold'>`).
+`tools/ui-preview/run` draws the same cards over a screenshot on the CPU, for design work
+without the game.
+
+**The look.** Each card is dark glass with a gold hairline border and a soft shadow.
+
+- Important options (flag 0x1) get a gold diamond, gold text and a stronger gold border.
+- Already seen options (0x2) have grey text.
+- The game's highlighted option gets a short gold bar inside its leading edge.
+- `<font>` and other tags, and entities, are stripped.
+- The line shows the speaker in gold spaced capitals above the text, on a dark band that fades
+  out at its ends.
+
+**Layout.** Sizes are the phone's points: the frame's pixels per point come from the
+viewport. The frame is fitted into the viewport's `video` rect and centred, which covers both
+the phone's own letterbox and a window held smaller than the stream.
+
+- Landscape: a column on the thumb side, the right edge for `hand` = both or right, mirrored
+  for left. It is about 40% of the safe width (240–460 pt) and sits at the bottom of the safe
+  area, below its top 64 pt. Rows are at least 56 pt, 8 pt apart, with up to three lines of 17 pt
+  text. With more than four choices, or when the column doesn't fit, rows drop to 48 pt and
+  15.5 pt text. Six choices still reach into the top 64 pt (live, r22: the test set at 393 pt):
+  scrolling lists are for later.
+- The subtitle sits at the bottom, beside the column's band, on the side away from the thumb.
+  The band is kept clear even without choices, so lines don't jump when the choices come.
+- Portrait, with a portrait frame: the cards fill the lower third, full width minus 16 pt
+  gutters, stacked bottom up, so the first choice is nearest the thumb, with the line above.
+  Live (r23): with a full-screen portrait viewport (`video` = `screen`, 393 × 852 pt) and
+  `quiver lab call touch-dt display dialog off`, the window was held at 332 × 720. The test set
+  stacked bottom up in the lower third at 0.845 px/pt, with the line above it.
+- Portrait, with a landscape frame: this is what a phone in portrait gets today.
+  - The layout's `"rotation": "fit"` keeps the stream 16:9 when the phone turns.
+  - `[touch] dialog_portrait=letterbox` (dev.13) holds the window at 16:9 during dialogue when
+    the stream is portrait.
+  - Either way Aegis owns only a band about 393 × 221 pt, so the cards go two to a row along the
+    band's bottom, first choice bottom left. A lone last choice takes the whole width. The line
+    sits above them in 15 pt.
+  - Live (r22): Aspasia's three choices and her intro, readable and tappable, but the cards
+    cover most of the shot.
+  - The full-height layout with the shot framed as in landscape would need the game to render
+    16:9 into a texture of Aegis's while the swapchain keeps the phone's portrait shape. That
+    takes a fake window size for the game, as `sbs` stereo does for width. It isn't built.
+
+**Stereo.** The cards are drawn into each eye's finished image before the eyes are composed
+(`stereo_set_overlay`), at the same place in both, which is screen depth. The game's own HUD
+sits at the same depth. Live (r23, `[stereo] mode=sbs`, output hsbs): the test set and the
+Agora station 1 narration drew identically in both halves. In stereo, items go to the phone for
+both halves (`dlg.c<set>.<n>` and `dlg.c<set>.<n>.r`).
+
+**The phone contract** (TOUCH-SDK §9.6, Quiver 5fd142a):
+
+- Each card goes out as `{"kind":"item","x","y","w","h","id":"dlg.c<set>.<n>","value":<n>,
+  "radius":…}`, n from 1. The radius is the card's corner radius over the video's height.
+- The line goes out as a `subtitle` region.
+- The regions are sent through `quiver_touch_ui_set("dialog", …)`, which joins each module's
+  regions into one message. An empty set is sent when nothing is drawn: no line or choices, or a
+  screen other than the world (menu, map, loading).
+- A tap arrives as Press then Release with the item id. Aegis acts on the Release: it queues
+  choice n − 1 for the set in the id. The next update of the choice module confirms it through
+  `Confirm` on the game's UI thread, as `dialog pick` does, but only if that set is still the
+  current one.
+- Live (r21): `quiver touch action dlg.c0.2` was dropped (`tap dlg.c0.2 dropped (the phone has
+  set 1)`). `dlg.c1.2` picked "What do you think of this place?" 12 ms later on thread 644;
+  Aspasia answered in three lines and set 2 came back. In portrait (r22), `dlg.c1.2` picked
+  "Who are you?" the same way.
+
+**Context.** Aegis refines the screen context (`screen_set_context_filter`):
+
+- `dialog` becomes `dialog,dialog_cards` while the cards replace the game's UI;
+- it becomes `dialog,dialog_game` while the game's own UI shows;
+- while choices are drawn, a reading of `explore` (the HUD's compass during a conversation) also
+  becomes `dialog,dialog_cards`.
+
+Layout revision 13's `dialog-cards` layer sets `tap` to null, so only the cards take taps, and
+the dialog layer's Close and Skip stay (docs/TOUCH.md). `quiver touch status` showed `context
+dialog, dialog_cards`, the items `dlg.c1.1 … dlg.c1.3`, and `dialog, dialog_game` with no
+items for the old-phone viewport (r21).
+
+**Skip.** Skip is still Space, the phone's Skip button. The game's skip entry point was not
+looked for again (section 3).
+
 ## Lab verb
 
 `quiver lab call <i> dialog` (Aegis, lab only, `src/world/dialogue.cpp`):
@@ -253,6 +383,13 @@ Suggested order:
   through `Confirm` on the game's UI thread. It returns `{"picked":n}`, or an error when no choices
   are offered or the module didn't update within 1.5 s.
 - `dialog hide on|off` hides or shows the game's subtitle and choice widgets.
+- `dialog cards` returns the cards' state: active and why, drawn or not, the set, the pixels
+  per point, the frame's rect in the video and the regions sent.
+- `dialog cards on|off|auto` forces the cards on without a phone, off, or back to the option and
+  the phone.
+- `dialog cards test [n] [landscape|portrait] [left|right]` draws a test set of n choices and a
+  line (n ≤ 6), whatever the game shows. `dialog cards test off` ends it.
+- `dialog cards tap <n>` sends the phone's tap on card n of the current set.
 
-The hooks are installed once the subtitle manager exists, from Present, only in the lab. Outside
-the lab the file does nothing.
+The hooks are installed once the subtitle manager exists, from Present. That happens in the
+lab, or when `[touch] dialog_cards=on`. Otherwise the file does nothing.

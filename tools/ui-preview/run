@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Preview Aegis's dialogue cards (src/ui) over a screenshot, on the CPU.
+#   tools/ui-preview/run <background.png> <out.png> [landscape|portrait] [right|left] [choices] [pt_h]
+# A portrait preview crops the background's middle to 9:19.5 first (a phone held upright).
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+bg=$1 out=$2 orient=${3:-landscape} hand=${4:-right} n=${5:-4} pth=${6:-}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+g++ -std=c++20 -O2 -DUI_HOST -I"$root/src" -o "$work/preview" "$root/tools/ui-preview/preview.cpp" \
+  "$root/src/ui/canvas.cpp" "$root/src/ui/cards.cpp"
+read -r w h < <(python3 -I - "$bg" "$work/in.rgba" "$orient" <<'EOF'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGBA')
+if sys.argv[3] == 'portrait':
+    w, h = im.size
+    pw = int(h * 9 / 19.5)
+    im = im.crop(((w - pw) // 2, 0, (w - pw) // 2 + pw, h))
+open(sys.argv[2], 'wb').write(im.tobytes())
+print(*im.size)
+EOF
+)
+UI_FONTS="$root/src/ui/fonts" "$work/preview" "$work/in.rgba" "$work/out.rgba" "$w" "$h" "$orient" "$hand" "$n" $pth
+python3 -I - "$work/out.rgba" "$out" "$w" "$h" <<'EOF'
+import sys
+from PIL import Image
+w, h = int(sys.argv[3]), int(sys.argv[4])
+Image.frombytes('RGBA', (w, h), open(sys.argv[1], 'rb').read()).convert('RGB').save(sys.argv[2])
+EOF
+echo "$out"

@@ -129,6 +129,14 @@ struct State {
 } S;
 
 std::atomic<int> g_eye{0};
+std::atomic<StereoOverlayFn> g_overlay{nullptr};
+
+// The mod's own UI over each finished eye image, before they are composed.
+void draw_overlay() {
+  const StereoOverlayFn fn = g_overlay.load();
+  if (!fn || !S.eye[0] || !S.eye[1]) return;
+  for (int i = 0; i < 2; ++i) fn(S.dev, S.imm, S.eye[i], i);
+}
 
 bool ensure_device_objects() {
   if (S.compose) return true;
@@ -193,7 +201,8 @@ bool ensure_targets(ID3D11Texture2D* bb) {
   t.Format = d.Format;
   t.SampleDesc = {1, 0};
   t.Usage = D3D11_USAGE_DEFAULT;
-  t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  // Render target too: the mod's touch cards are drawn into each eye (stereo_set_overlay).
+  t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
   for (int i = 0; i < 2; ++i) {
     if (FAILED(S.dev->CreateTexture2D(&t, nullptr, &S.eye[i]))) return false;
     if (FAILED(S.dev->CreateShaderResourceView(S.eye[i], nullptr, &S.eye_srv[i]))) return false;
@@ -292,6 +301,7 @@ void stereo_init(ID3D11Device* dev, ID3D11DeviceContext* imm) {
   tmp_init(dev, imm);
 }
 
+void stereo_set_overlay(StereoOverlayFn fn) { g_overlay.store(fn); }
 bool stereo_active() { return S.active; }
 bool stereo_wide(IDXGISwapChain* sc) { return sc && sc == S.wide_sc; }
 int stereo_eye() { return g_eye.load(std::memory_order_relaxed); }
@@ -498,6 +508,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
         if (prev) prev->Release();
       }
     }
+    draw_overlay();
     double t_replay = now_ms();
     if (wide) {
       bool sw = cfg.stereo_swap;
@@ -530,6 +541,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
         ++S.mono;
         S.imm->CopyResource(S.eye[0], bb);
         S.imm->CopyResource(S.eye[1], bb);
+        draw_overlay();
       }
       if (wide) compose_wide(sc, S.eye[cfg.stereo_swap], S.eye[!cfg.stereo_swap]);
       else compose(bb, false);
