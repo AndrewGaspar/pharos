@@ -122,7 +122,8 @@ std::string hex64(uint64_t v) {
   return buf;
 }
 
-void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* bytecode, size_t size) {
+void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* bytecode, size_t size,
+                      ShaderClass known_class) {
   if (!shader || !bytecode || size < 20) return;
   ShaderInfo info;
   info.kind = kind;
@@ -130,6 +131,7 @@ void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* by
   memcpy(&info.hash, static_cast<const uint8_t*>(bytecode) + 4, sizeof(info.hash));
   info.bytecode.assign(static_cast<const uint8_t*>(bytecode), static_cast<const uint8_t*>(bytecode) + size);
   info.cls = classify(kind, info.bytecode);
+  if (info.cls == ShaderClass::None) info.cls = known_class;
   if (kind == ShaderKind::PS) {
     if (!title::origins && (info.hash == 0x4a6d099e4d40262bULL || info.hash == 0x97091288f72ad57cULL))
       info.cls = ShaderClass::UiSprite;
@@ -199,6 +201,7 @@ const char* shader_class_name(ShaderClass c) {
     case ShaderClass::UiMenu: return "UI menu background";
     case ShaderClass::UiScreen: return "screen signature";
     case ShaderClass::Dof: return "depth of field";
+    case ShaderClass::PackedParticle: return "packed particle";
   }
   return "?";
 }

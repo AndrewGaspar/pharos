@@ -90,6 +90,19 @@ void framedump_on_present(IDXGISwapChain* sc) {
   dev->GetImmediateContext(&ctx);
   D3D11_TEXTURE2D_DESC d{};
   bb->GetDesc(&d);
+  const bool rgba = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  const bool bgra = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  if ((!rgba && !bgra) || d.SampleDesc.Count != 1 ||
+      (!g_frames.empty() && (d.Width != g_desc.Width || d.Height != g_desc.Height || d.Format != g_desc.Format))) {
+    ACO_LOG("framedump: capture stopped at a resized or unsupported backbuffer (%ux%u fmt %d)", d.Width, d.Height, d.Format);
+    for (auto& frame : g_frames) frame.tex->Release();
+    g_frames.clear();
+    g_want = 0;
+    ctx->Release();
+    dev->Release();
+    bb->Release();
+    return;
+  }
   g_desc = d;
   d.Usage = D3D11_USAGE_STAGING;
   d.BindFlags = 0;

@@ -58,6 +58,8 @@ Some fine moving edges still double on dev.6. A 3× HDR pan across a coastal sca
 
 The main Aegis build runs the Pharos D3D11 rendering path with Odyssey's texture slots, constant-buffer ranges, projection layout, config file and game settings path. Its default `aegis.ini` enables DLSS SR and 2× FG. To run stereo, set `[stereo] mode=sbs` before launch. The compositor and per-eye temporal histories use the same scene twice per simulation step. Aegis uses Odyssey’s icon controllers to read the world positions of tracked targets.
 
+Aegis 0.1.0-dev.22 shades four verified fire and particle materials at the internal scene resolution. At 50% render scale in the hilltop sanctuary, the old four-display-pixel grid fell to two pixels with the correction enabled (six-frame 1080p captures, `aegis-perf` r54). **High-resolution particles** is enabled by default and can be toggled while playing. [Measurements and captures](#fire-and-transparent-particles).
+
 Aegis 0.1.0-dev.21 shows dialogue and other cinematics full screen in portrait, with no letterbox ("Touch: full screen on a phone", Dialogue in portrait; live, `aegis-perf` r46–r49). It shows the game a 16:9 window at about 0.72 of the phone's height while the context is `dialog`. Odyssey then renders and culls the whole 16:9 shot without its cinematic bars, and Aegis presents a phone-shaped slice of it, scaled to the phone. The phone's own window and swapchain keep their size. The slice starts on the shot's subject: the part the depth of field is focused on (Aspasia in her close-ups, the player in the shot that offers choices, the house in a station's flyover). If there is no focus, it starts at the shot's centre. A drag pans it across the shot 1:1 (layout revision 14, `dlg.pan`). The dialogue cards use their full-height portrait stack. `[touch] dialog_portrait=pan` is the new default (`letterbox` and `off` remain), and `[touch] dialog_pan_scale` sets the 16:9 frame's height (0 = auto). Frame Generation pauses while the 16:9 frame is shown, and the pan is off while stereo runs.
 
 Aegis 0.1.0-dev.20 draws a conversation's choices and subtitles for a phone as game-styled cards (`[touch] dialog_cards`, on; layout revision 13; docs/DIALOGUE.md section 6, docs/TOUCH.md "Dialogue cards"). With a phone app that presses tappable items (its viewport says `items`), Aegis hides Odyssey's own choice list and subtitles and draws dark-glass cards with gold accents. In landscape they form a column on the thumb side. On a portrait phone, which shows a 16:9 band, they go two to a row along the band's bottom. The speaker and line are drawn in a readable size. Each card is a TouchUi item `dlg.c<set>.<n>`, and a tap picks that choice through the game's own Confirm. Important options are gold with a diamond, answered ones grey. The text uses Barlow Semi Condensed with a Noto Sans fallback (SIL OFL, embedded; licences in the package). In stereo the cards are drawn in both eyes at screen depth. Older phone apps keep Odyssey's own UI. Checked in `touch-dt` r21–r23 with faked phones:
@@ -102,6 +104,61 @@ On the RTX 5070 Laptop, the 66.7% benchmark rendered at 854×480 and presented a
 With `[stereo] cursor=depth`, the mouse follows Odyssey’s Windows client pointer. The left stick uses the position of its separately drawn map ring. Run r17 placed the mouse at x=783 on the map and the reconstructed eye centres at 776.7 and 789.3. Main-menu controls and their cursor had zero disparity. In r18, both projected positions of the gamepad sprite were captured before substitution. Their midpoint was (640,360), and the cursor landed at x=633.7 and 646.3 over terrain approximately 4.93 km from the map camera.
 
 Ikaros’s scanning ring samples the centre ray from the game depth buffer. With marker correction disabled its centre was x=319.75 in both 640-pixel half images. With the correction enabled over a distant ridge, the centres were x=314.5 and x=325.5. The compass and button hints use their original projections. The green tracked-location icon is a separate draw. Run r19 measured an unobstructed target at 182.5 m with terrain at 187.2 m. The icon chose the target. A different target was at 200.0 m behind geometry 2.19 m away and the icon chose 2.18 m. Their native billboard depths were 5.8–5.9 m.
+
+#### Fire and transparent particles
+
+At 1920×1080 and 50% scale, Odyssey renders the opaque scene at 960×540. In the
+`aegis-perf` r52 trace, PS `3db33c0d098b57ab` packs that HDR image into a
+480×270 RGBA16F target with four samples per texel. Billboard particle draws blend
+into it. CS `9eef03c3c40eb85a` then expands it back to 960×540, before tonemapping,
+TAA and DLSS. In the unpack shader's bytecode, the low bits of X and Y select the
+sample, so each sample corresponds to one internal scene pixel. A pixel-frequency
+particle shader can repeat one shade across all four even though the background colours
+at those pixels are distinct.
+
+At the hilltop brazier in the synced Discovery Tour save (r54), the before/after HDR
+dumps isolate the flame added by the transparency pass. Consecutive draw tiles
+in cap-004 show that `8e476cd88a18ddba` and `8f124b6c5bdd9df8` add most of
+the plume. `8400f74e361702eb` contributes to its base and `68d8235e1f0d2f57`
+draws flames near the rim. The same tile includes a blended flame layer
+(`eb77720f772ac4cb`) and a thin blue streak (`8224530b9ce2f0f5`) that
+already shade per sample. [Isolated particle draws](img/fire/odyssey-brazier-draws.png).
+
+With the camera still, the affected draws supplied colour but no separate particle motion or depth to
+DLSS. The geometry TAA input's R8 responsive mask was zero throughout the measured
+bright flame pixels. Aegis passes the tonemapped colour, game depth and decoded
+motion to NGX with both temporal masks unset (`evaluate_dlss`).
+[Same-frame colour, depth, motion and mask dumps](img/fire/odyssey-brazier-pipeline.png).
+
+With `[upscaler] enabled=0`, the native TAA output also showed a four-display-pixel
+grid in both directions at 50% scale in six successive r54 backbuffer dumps.
+With DLSS enabled, `particle_samples=1` gives recognised materials four independent
+shades in the existing packed target. `particle_samples=0` restores the original
+particle draws while keeping DLSS active.
+[Native TAA and both DLSS controls at 50%](img/fire/odyssey-brazier-50-backends.png).
+
+At both scales the lab rendered the same 1920×1080 nighttime view, with Ikaros on
+the player's arm. For each mode, a single frame yielded the HDR colour immediately
+before and after the packed pass. In the added flame signal, the table gives the
+ratio of the average gradient **inside** a 2×2 packed texel to the gradient
+**across** its boundary, horizontally and vertically. A ratio near one means that
+neighbours inside the texel recover as much variation as neighbours across its edge.
+
+| Render scale | Packed HDR target | Original particles + DLSS | Per-sample particles + DLSS | Game TAA |
+|---|---|---|---|---|
+| 50% (r54) | 480×270, 4 samples | 0.28 / 0.19 | 1.07 / 0.98 | 0.42 / 0.47 |
+| 100% (r55) | 960×540, 4 samples | 0.39 / 0.39 | 1.03 / 0.90 | 0.44 / 0.47 |
+
+The output panels use the third frame of each six-frame burst and the same crop.
+The gameplay camera retains a little idle sway and the flames animate between captures.
+[Matched 50% and 100% images](img/fire/odyssey-brazier-scales.png) ·
+[Trace events, regions and pixel measurements](img/fire/odyssey-brazier-traces.json).
+
+The lab's frame capture accepts `fire X Y` in the run's `capture` trigger file.
+X and Y are fractions of the game frame. The resulting `events.jsonl` names the HDR
+dumps before and after transparency, the four temporal inputs, and the 96×96 packed
+tiles sampled before each draw around that position. The next tile contains the
+previous draw's result. The command `fire` alone omits the tiles.
 
 #### Discovery Tour icons, the aimed marker and its label
 

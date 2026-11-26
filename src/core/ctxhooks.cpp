@@ -5,12 +5,14 @@
 
 #include <windows.h>
 #include <d3d11_1.h>
+#include <wrl/client.h>
 
 #include <atomic>
 #include <cstdio>
 #include <mutex>
 
 #include "core/cbshadow.h"
+#include "core/config.h"
 #include "core/d3d11_forward.h"
 #include "core/ctxgate.h"
 #include "core/hook.h"
@@ -23,6 +25,7 @@
 #include "core/shaders.h"
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
+#include "dlss/particle_sampling.h"
 #include "stereo/camera.h"
 #include "stereo/markers.h"
 #include "stereo/cursor.h"
@@ -52,6 +55,8 @@ void ctx_gate_wait() {
 namespace {
 
 using namespace vt;
+using Microsoft::WRL::ComPtr;
+constexpr GUID kParticleSampleShader = {0xaa03b727, 0x6d49, 0x457d, {0xb0,0x68,0x22,0xde,0xa7,0x3e,0x24,0x2a}};
 constexpr GUID kEngineRenderer = {0x7df65a03, 0x5113, 0x49f5, {0x84,0x40,0x31,0xb4,0x25,0x34,0x58,0xd6}};
 
 // Per-context class of the bound pixel shader. Contexts are few (immediate + ~9 deferred), so a
@@ -166,6 +171,47 @@ inline bool skip_this_draw(ID3D11DeviceContext* self, UINT count) {
   return hit;
 }
 
+// Each of the four samples in this target represents a different internal scene
+// pixel. The game's unpack CS preserves them. Only change shading in that pass.
+template <typename F>
+bool draw_sampled_particle(ID3D11DeviceContext* ctx, F&& issue) {
+  if (!config().enabled || !config().particle_samples) return false;
+  ComPtr<ID3D11RenderTargetView> color;
+  ComPtr<ID3D11DepthStencilView> depth;
+  ctx->OMGetRenderTargets(1, color.GetAddressOf(), depth.GetAddressOf());
+  if (!color || !depth) return false;
+  D3D11_RENDER_TARGET_VIEW_DESC rt{};
+  D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+  color->GetDesc(&rt);
+  depth->GetDesc(&ds);
+  if (rt.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2DMS || rt.Format != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+      ds.ViewDimension != D3D11_DSV_DIMENSION_TEXTURE2DMS || ds.Format != DXGI_FORMAT_D32_FLOAT_S8X24_UINT) return false;
+  ComPtr<ID3D11Resource> resource;
+  ComPtr<ID3D11Texture2D> texture;
+  color->GetResource(resource.GetAddressOf());
+  if (FAILED(resource.As(&texture))) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+  if (desc.SampleDesc.Count != 4) return false;
+
+  ComPtr<ID3D11PixelShader> game, sampled;
+  ctx->PSGetShader(game.GetAddressOf(), nullptr, nullptr);
+  UINT size = sizeof(ID3D11PixelShader*);
+  if (!game || FAILED(game->GetPrivateData(kParticleSampleShader, &size, sampled.GetAddressOf())) || !sampled)
+    return false;
+  auto bind = orig<decltype(hk_PSSetShader)>(ctx, Context_PSSetShader);
+  if (trace_capturing()) trace_note(ctx, "\"what\":\"particle-samples\",\"ps\":\"" + hex64(shader_hash(game.Get())) + "\"");
+  bind(ctx, sampled.Get(), nullptr, 0);
+  issue();
+  bind(ctx, game.Get(), nullptr, 0);
+  static std::once_flag first;
+  std::call_once(first, [&] {
+    ACO_LOG("particles: per-sample draw %016llx in %ux%u RGBA16F x4",
+            static_cast<unsigned long long>(shader_hash(game.Get())), desc.Width, desc.Height);
+  });
+  return true;
+}
+
 // Common draw path: trace, then let the upscaler intercept classified passes.
 template <typename F>
 inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* args, F&& issue) {
@@ -175,6 +221,7 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   trace_draw(self, op, args);
   ShaderClass c = ps_class(self);
   if (screen_wants(c) || screen_census()) screen_note_draw(self, c);
+  if (c == ShaderClass::PackedParticle && draw_sampled_particle(self, issue)) return;
   if (c == ShaderClass::LinearZ) screen_note_scene();
   if (c == ShaderClass::SceneTonemap && rig::armed()) rig::scene_color(self);
   if (c == ShaderClass::UiSprite || c == ShaderClass::UiPlain || c == ShaderClass::UiRichText || c == ShaderClass::UiTourIntro) {
@@ -262,20 +309,23 @@ void STDMETHODCALLTYPE hk_Dispatch(ID3D11DeviceContext* self, UINT x, UINT y, UI
   if (ACO_REC_WANT(self)) rec_dispatch(x, y, z);
   tmp_on_dispatch(self);
   ctx_gate(self);
+  bool capture_output = false;
   if (trace_capturing()) {
     char args[64];
     snprintf(args, sizeof(args), "%u,%u,%u", x, y, z);
-    trace_dispatch(self, "Dispatch", args);
-  } else {
-    trace_dispatch(self, "Dispatch", "");
+    capture_output = trace_dispatch(self, "Dispatch", args);
   }
+  auto issue = [&] {
+    ORIG(decltype(hk_Dispatch), Context_Dispatch)(self, x, y, z);
+    if (capture_output) trace_unpacked(self);
+  };
   if (title::origins && skinning_cs(self)) skin_count(uint64_t(x) * y * z);
   if (title::origins && culling_cs(self)) {
-    world_on_culling_dispatch(self, [&] { ORIG(decltype(hk_Dispatch), Context_Dispatch)(self, x, y, z); });
+    world_on_culling_dispatch(self, issue);
     return;
   }
-  if (cam_effect_call(self, true, [&] { ORIG(decltype(hk_Dispatch), Context_Dispatch)(self, x, y, z); })) return;
-  ORIG(decltype(hk_Dispatch), Context_Dispatch)(self, x, y, z);
+  if (cam_effect_call(self, true, issue)) return;
+  issue();
 }
 void STDMETHODCALLTYPE hk_DispatchIndirect(ID3D11DeviceContext* self, ID3D11Buffer* buf, UINT off) {
   if (ACO_REC_WANT(self)) rec_dispatch_indirect(buf, off);
@@ -384,7 +434,17 @@ HRESULT STDMETHODCALLTYPE hk_CreatePixelShader(ID3D11Device* self, const void* b
                                                ID3D11PixelShader** out) {
   HRESULT hr = ORIG(decltype(hk_CreatePixelShader), Device_CreatePixelShader)(self, bc, n, l, out);
   if (SUCCEEDED(hr) && out && *out) {
-    shaders_register(*out, ShaderKind::PS, bc, n);
+    ShaderClass material = ShaderClass::None;
+    std::vector<uint8_t> code;
+    if (!l && particle_sample_shader(bc, n, code)) {
+      ComPtr<ID3D11PixelShader> sampled;
+      auto create = ORIG(decltype(hk_CreatePixelShader), Device_CreatePixelShader);
+      if (SUCCEEDED(create(self, code.data(), code.size(), nullptr, sampled.GetAddressOf())) &&
+          SUCCEEDED((*out)->SetPrivateDataInterface(kParticleSampleShader, sampled.Get()))) {
+        material = ShaderClass::PackedParticle;
+      }
+    }
+    shaders_register(*out, ShaderKind::PS, bc, n, material);
     auto cls = shader_class_fast(*out);
     if (cls == ShaderClass::UIComposite || cls == ShaderClass::LinearZ || cls == ShaderClass::TemporalAA) {
       const BOOL game = TRUE;

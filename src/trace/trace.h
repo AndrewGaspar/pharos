@@ -11,6 +11,9 @@ namespace aco {
 // capture of the next frames into <out>\cap-<n>\events.jsonl (+ shaders\*.dxbc/.asm for every
 // referenced shader). <out>\cbwatch.txt lists shader-hash prefixes whose constant buffer contents
 // are dumped with each draw.
+// In the lab, write "fire" to capture for a one-frame HDR transparency and TAA input dump.
+// "fire <u> <v>" also resolves a 96x96 crop around the normalized point before each packed
+// transparency draw and before unpacking. Adjacent crops give the change caused by each draw.
 // Experiment aid: while <out>\skipdraw.txt exists, matching draws are dropped in core/ctxhooks.
 // Forms: "<ps-hash-prefix> [count]" (pixel-shader hash prefix, optional vertex/index/instance
 // count), "@<lo>-<hi>" (per-frame draw index range, all contexts), or "@<ctx>:<lo>-<hi>" /
@@ -23,7 +26,8 @@ void skipdraw_reset_ctx(ID3D11DeviceContext* ctx);  // per-context counter resta
 bool trace_capturing();
 void trace_set_immediate(ID3D11DeviceContext* ctx);
 void trace_draw(ID3D11DeviceContext* ctx, const char* op, const char* args);
-void trace_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args);
+bool trace_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args);
+void trace_unpacked(ID3D11DeviceContext* ctx);  // after a dispatch for which trace_dispatch returned true
 void trace_copy_resource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src);
 void trace_copy_subresource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
                             ID3D11Resource* src, UINT ssub, const D3D11_BOX* box);

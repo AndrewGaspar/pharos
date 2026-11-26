@@ -88,6 +88,40 @@ bilinearly. The TAA output is also read by the *next* frame's lighting passes (S
 
 Tonemap output / TAA output / TAA input rotate through 3 RGBA8 textures; TAA histories ping-pong.
 
+### How the transparent particle pass stores scene colour
+
+In the Origins r33 frame trace, PS `2b66252d3458938c` packs a 742×418 HDR scene into a
+371×209 RGBA16F target with four MSAA samples and a matching D32S8 depth target. The four
+samples carry the four neighbouring scene pixels. Captured particle PS `9513aabf5c233162`
+shades once per packed texel. CS `93818baa5e9166f1` reads the sample selected by the low
+bits of the scene pixel's X and Y and writes it back to the full internal-size HDR image.
+The same trace then records tonemap `0823878801c444cf` and TAA `569b35b0e69f0791`. The
+fire is already present in the colour supplied to either temporal resolve.
+
+The captured particle bytecode includes both pixel-frequency and sample-frequency material
+variants. For example, `5e9af7ca3a0696c9` already requests per-sample interpolation.
+The mod promotes the position and non-flat interpolants of recognised pixel-frequency
+variants only while drawing into the matching four-sample colour and depth targets.
+The unpack still uses the engine's original mapping.
+
+At an Alexandria market brazier (`pharos-perf` r3, 1280×720 output, 50% render
+scale), the flame draw depth-tested with depth writes off and added RGB to a
+320×180 four-sample target. It supplied no motion target. The responsive-AA
+input was zero on all 213 selected warm pixels with original particle shading,
+195 with sample shading, and 127 with the game's own TAA. These counts use the
+same internal crop, x245–279 and y158–181, and a red-minus-blue HDR gain above
+0.10. The images contain different instants of the fire animation.
+
+In r5, successive per-draw tiles show that `91e2b0245ee668b1`, which already
+shades per sample, supplied 64% of the warm fire contribution in the two stock
+captures. Where the corrected materials supplied the majority, the ratio of
+neighbouring-pixel gradients inside a packed texel to gradients across its boundary
+rose from 0.20 to 1.03 (36 and 37 pairs respectively across two frames per mode).
+This explains why the change is subtle on the whole brazier. The native-TAA control
+yielded just eight qualifying pairs in three frames. Pharos v28 exposes the live
+**High-resolution particles** option, enabled by default with the upscaler.
+[Alexandria brazier at 50%](img/fire/origins-brazier-50.png).
+
 ## TemporalAA resolve
 
 Bindings: `t86 TemporalAA_Color`, `t87 TemporalAA_Motion`, `t88 TemporalAA_Depth` (linear Z),

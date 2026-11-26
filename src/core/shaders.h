@@ -24,6 +24,7 @@ enum class ShaderClass : uint8_t {
   UiMenu,       // Odyssey's main-menu background (the stereo cursor keeps it at screen depth)
   UiScreen,     // Odyssey shaders that tell which screen is up (core/screen: map, menus, conversations)
   Dof,          // Odyssey depth of field PS ("DOFCommon_cbuffer"): the focus for portrait dialogue framing
+  PackedParticle,  // verified particle material with a sample-frequency variant
 };
 
 struct ShaderInfo {
@@ -34,7 +35,8 @@ struct ShaderInfo {
 };
 
 // Registry of every shader the game creates, keyed by the D3D object pointer.
-void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* bytecode, size_t size);
+void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* bytecode, size_t size,
+                      ShaderClass known_class = ShaderClass::None);
 // Returns 0 if unknown. Lock-free.
 uint64_t shader_hash(ID3D11DeviceChild* shader);
 const ShaderInfo* shader_info(ID3D11DeviceChild* shader);
