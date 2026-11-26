@@ -36,6 +36,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `dialog` (also any shot of the world without the HUD compass) | tap = left click (picks a choice; in narration it hides the subtitles); drag = `dlg.pan` (portrait: pans across the 16:9 shot) | Close (Q), Skip (Space), Learn More (E) |
 | `dialog_cards` (with dialog): Aegis draws the choices as cards and sends each as a tappable item (`dlg.c<set>.<n>`); only for a phone whose viewport says `items` | tap = nothing outside the cards (the cards are items, pressed by the phone) | as dialog |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
+| `menu_cards` (instead of `menu`; with `confirm_cards` instead of `confirm`): Aegis draws the page itself (`[touch] menu_cards`; the Discovery Tour's pause, Yes/No dialogs, the tour menu's Tours tab and a category's tours) and sends its targets as items `mnu.<serial>.<key>` and its list as a scroll group; only for a phone whose viewport says `items` and `groups` | none (the items and the group take every touch) | none (the drawn screen has its own Back, Close, Yes and No) |
 | `loading` | none | none |
 | `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog_game`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait. Not over Aegis's dialogue cards (`dialog_cards`), which are drawn for the phone |
 
