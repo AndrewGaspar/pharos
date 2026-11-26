@@ -129,13 +129,14 @@ struct State {
 } S;
 
 std::atomic<int> g_eye{0};
-std::atomic<StereoOverlayFn> g_overlay{nullptr};
+std::atomic<StereoOverlayFn> g_overlays[4] = {};  // drawn in registration order
 
 // The mod's own UI over each finished eye image, before they are composed.
 void draw_overlay() {
-  const StereoOverlayFn fn = g_overlay.load();
-  if (!fn || !S.eye[0] || !S.eye[1]) return;
-  for (int i = 0; i < 2; ++i) fn(S.dev, S.imm, S.eye[i], i);
+  if (!S.eye[0] || !S.eye[1]) return;
+  for (const auto& slot : g_overlays)
+    if (const StereoOverlayFn fn = slot.load())
+      for (int i = 0; i < 2; ++i) fn(S.dev, S.imm, S.eye[i], i);
 }
 
 bool ensure_device_objects() {
@@ -301,7 +302,12 @@ void stereo_init(ID3D11Device* dev, ID3D11DeviceContext* imm) {
   tmp_init(dev, imm);
 }
 
-void stereo_set_overlay(StereoOverlayFn fn) { g_overlay.store(fn); }
+void stereo_set_overlay(StereoOverlayFn fn) {
+  for (auto& slot : g_overlays) {
+    StereoOverlayFn none = nullptr;
+    if (slot.load() == fn || slot.compare_exchange_strong(none, fn)) return;
+  }
+}
 bool stereo_active() { return S.active; }
 bool stereo_wide(IDXGISwapChain* sc) { return sc && sc == S.wide_sc; }
 int stereo_eye() { return g_eye.load(std::memory_order_relaxed); }
