@@ -18,7 +18,7 @@ reload = "poll"
 id = "upscaling"
 title = "Upscaling"
 options = ["upscaler.enabled", "upscaler.preset", "upscaler.render_scale",
-           "upscaler.toggle_key", "upscaler.mip_bias", "upscaler.mip_bias_offset"]
+           "upscaler.particle_samples", "upscaler.toggle_key", "upscaler.mip_bias", "upscaler.mip_bias_offset"]
 
 [[page.group]]
 title = "Debugging"
@@ -176,6 +176,12 @@ step = 0.05
 precision = 2
 marks = [{ value = -1.0, label = "Flipped" }, { value = 1.0, label = "As is" }]
 level = "debug"
+apply = "live"
+
+[option."upscaler.particle_samples"]
+type = "bool"
+label = "High-resolution particles"
+help = "Shade each scene pixel covered by supported fire and particle effects. Dense effects can cost more GPU time."
 apply = "live"
 
 [option."upscaler.render_scale"]

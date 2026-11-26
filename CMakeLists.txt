@@ -47,6 +47,8 @@ set(D3D11_RENDER_SOURCES
   src/core/display.cpp
   src/dlss/ngx.cpp
   src/dlss/kernels.cpp
+  src/dlss/particle_sampling.cpp
+  src/world/lodpatch.cpp
   src/dlss/upscaler.cpp
   src/trace/bloom_probe.cpp
   src/trace/trace.cpp
@@ -57,7 +59,6 @@ add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
   src/core/tlsext.cpp
   src/core/memtool.cpp
   src/world/world.cpp
-  src/world/lodpatch.cpp
   src/world/npc.cpp
   src/world/npc_units.cpp
   src/world/teleport.cpp
@@ -103,7 +104,7 @@ add_stereo_splash(aegis src/ports/art/odyssey_splash_stereo.bmp)
 target_compile_definitions(aegis PRIVATE AEGIS_ODYSSEY PORT_NAME="aegis" PORT_EXE=L"ACOdyssey")
 target_sources(aegis PRIVATE src/world/walk_to.cpp src/world/odyssey_navigation.cpp
   src/world/odyssey_path.cpp src/world/odyssey_key_queue.cpp src/world/map_touch.cpp src/world/dialogue.cpp src/world/dialog_pan.cpp
-  src/core/vswap.cpp src/core/memtool.cpp src/ui/canvas.cpp src/ui/cards.cpp)
+  src/core/vswap.cpp src/core/memtool.cpp src/core/framedump.cpp src/ui/canvas.cpp src/ui/cards.cpp)
 # The touch cards' fonts (src/ui/fonts, SIL OFL 1.1), embedded as RCDATA.
 set(ui_fonts "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/fonts")
 configure_file(src/ui/fonts.rc.in "${CMAKE_CURRENT_BINARY_DIR}/aegis_fonts.rc" @ONLY)

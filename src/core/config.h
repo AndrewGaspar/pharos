@@ -32,6 +32,7 @@ struct Config {
   float jitter_x = 1.0f, jitter_y = 1.0f;
   float mv_x = 1.0f, mv_y = 1.0f;
   float render_scale = 0.0f;
+  bool particle_samples = true;
   std::string mip_bias = "auto";
   float mip_bias_offset = 0.0f;
   bool latency_log = false;

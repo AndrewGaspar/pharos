@@ -21,7 +21,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3) down the top trailing edge: quiet, `avoid: fade`; Interact (E) |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Interact (E) |
 | `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
 | `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
 | `photo_compose`: photo mode's camera | drag = turn (mouse motion ×2), pinch = zoom (wheel 360/doubling); taps do nothing (a left click switches modes) | a move stick (W/A/S/D) bottom leading; Settings (left button) above Hide UI; Grid (G), Reset (R) top trailing |
@@ -68,6 +68,16 @@ unbinds that drag as well.
 
 ## Verification
 
+- **Revision 15** (Torch). Odyssey toggles the torch on a held T (Options > Controls > Customize
+  Controls > Interactions > Torch; a tap of T is Switch Melee). Live in the Discovery Tour (Agora
+  of Athens, by day, touch-dt r25, real clock, 30 fps): holds of 300 and 500 ms did nothing, 800
+  and 1200 ms lit the torch and put it away. A phone tap is too short, so the button sends
+  `dt.torch` and Aegis holds T for 1 s (`src/world/walk_to.cpp`). Not yet
+  verified live: `dt.torch` itself (Aegis's held T) has not been pressed in the lab or from a phone.
+  In landscape (956 x 440 pt, `safe` 419 pt high) the trailing column ends at 328 pt, above Interact
+  (363 pt); in portrait it ends at 387 pt below the safe top. It validates with the installed
+  `quiver touch validate` (17 layers, 55 widgets).
+
 - **Revision 14** (portrait dialogue pan). The lab's hub got revision 14 from Aegis for a faked
   phone with `streams`, and revision 1014 without (aegis-perf r51). `quiver touch action dlg.pan`
   with press, values and release panned the slice 1:1 (r49). No real phone has dragged it yet.
@@ -113,4 +123,5 @@ From the first draft (live in the lab, and from Options > Controls):
 | F | transcript |
 | F3 | photo mode (Esc leaves; Space takes a photo; middle button Preview; left button edit mode, right button back) |
 | V | Ikaros (Esc returns; W dives, S climbs, A/D turn; left button Mark, right button Hover, Space Boost) |
+| T (held, about 0.8 s) | torch on / off (tapped: Switch Melee); the Torch button's `dt.torch` holds it 1 s |
 | R | Reset Progress in the tour menu: never bound |

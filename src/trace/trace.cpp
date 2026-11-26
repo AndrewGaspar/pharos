@@ -3,7 +3,9 @@
 #include <windows.h>
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
+#include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -15,7 +17,9 @@
 #include <vector>
 
 #include "core/cbshadow.h"
+#include "core/d3d11_title.h"
 #include "core/hook.h"
+#include "core/lab.h"
 #include "core/log.h"
 #include "core/shaders.h"
 #include "core/vtidx.h"
@@ -40,6 +44,128 @@ std::wstring g_cap_dir;
 int g_cap_index = 0;
 std::vector<std::string> g_cb_watch;  // shader hash prefixes whose constant buffer contents we dump
 bool g_preroll = false;               // shadowing enabled, capture starts next frame
+
+// "fire" in the lab's capture trigger saves the scene before and after the
+// packed transparency pass, plus the four inputs of the geometry TAA draw.
+// Copies belong to the recording context, so the GPU observes pass order.
+bool g_fire_probe = false;  // g_cap_mutex while recording
+enum class FirePass { other, pack, unpack, taa };
+std::unordered_map<uint64_t, FirePass> g_fire_classes;
+struct FireSnapshot {
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  std::string file;
+  UINT row_bytes, height;
+};
+std::vector<FireSnapshot> g_fire_snapshots;
+uint64_t g_fire_bytes = 0;
+float g_fire_x = -1.f, g_fire_y = -1.f;
+struct ResolveTarget {
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  UINT width, height;
+};
+std::vector<ResolveTarget> g_fire_resolves;
+
+FirePass fire_pass(ID3D11DeviceChild* shader) {
+  if (!g_fire_probe || !shader) return FirePass::other;
+  const auto hash = shader_hash(shader);
+  auto [it, inserted] = g_fire_classes.try_emplace(hash, FirePass::other);
+  if (inserted) {
+    if (const auto* info = shader_info(shader)) {
+      const auto& bytes = info->bytecode;
+      const auto has = [&](const char* name) {
+        return std::search(bytes.begin(), bytes.end(), name, name + strlen(name) + 1) != bytes.end();
+      };
+      if (has("MSAATransparentConvertToMSAA_sceneColor")) it->second = FirePass::pack;
+      else if (has("MSAATransparentConvertFromMSAA_msaaColor")) it->second = FirePass::unpack;
+      else if (has("TemporalAA_Color") && has("TemporalAA_Motion")) it->second = FirePass::taa;
+    }
+  }
+  return it->second;
+}
+
+void fire_snapshot(std::string& event, ID3D11DeviceContext* ctx, ID3D11View* view, const char* name,
+                   bool packed_tile = false) {
+  if (!view) return;
+  using Microsoft::WRL::ComPtr;
+  ComPtr<ID3D11Resource> resource;
+  ComPtr<ID3D11Texture2D> src;
+  view->GetResource(&resource);
+  if (FAILED(resource.As(&src))) return;
+  D3D11_TEXTURE2D_DESC d;
+  src->GetDesc(&d);
+  if (d.ArraySize != 1 || d.MipLevels != 1) return;
+  ComPtr<ID3D11Device> device;
+  ctx->GetDevice(&device);
+  D3D11_BOX crop{};
+  if (packed_tile) {
+    if (g_fire_x < 0.f || d.SampleDesc.Count != 4 || d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) return;
+    d.SampleDesc = {1, 0};
+    d.BindFlags = d.MiscFlags = d.CPUAccessFlags = 0;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    auto scratch = std::find_if(g_fire_resolves.begin(), g_fire_resolves.end(), [&](const ResolveTarget& t) {
+      return t.device.Get() == device.Get() && t.width == d.Width && t.height == d.Height;
+    });
+    if (scratch == g_fire_resolves.end()) {
+      ResolveTarget target{device, {}, d.Width, d.Height};
+      if (FAILED(device->CreateTexture2D(&d, nullptr, &target.texture))) return;
+      g_fire_resolves.push_back(std::move(target));
+      scratch = g_fire_resolves.end() - 1;
+    }
+    using Resolve = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11Resource*, UINT, ID3D11Resource*, UINT, DXGI_FORMAT);
+    orig<Resolve>(ctx, vt::Context_ResolveSubresource)(ctx, scratch->texture.Get(), 0, src.Get(), 0, d.Format);
+    src = scratch->texture;
+    const UINT width = std::min(96U, d.Width), height = std::min(96U, d.Height);
+    crop.left = std::clamp(int(g_fire_x * d.Width) - int(width / 2), 0, int(d.Width - width));
+    crop.top = std::clamp(int(g_fire_y * d.Height) - int(height / 2), 0, int(d.Height - height));
+    crop.right = crop.left + width; crop.bottom = crop.top + height; crop.back = 1;
+    d.Width = width; d.Height = height;
+    event += ",\"tile_origin\":[" + std::to_string(crop.left) + "," + std::to_string(crop.top) + "]";
+  }
+  UINT bpp;
+  switch (d.Format) {
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: bpp = 8; break;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R32_FLOAT: bpp = 4; break;
+    case DXGI_FORMAT_R8_UNORM: bpp = 1; break;
+    default: return;
+  }
+  const uint64_t bytes = uint64_t(d.Width) * d.Height * bpp;
+  if (d.SampleDesc.Count != 1 || g_fire_bytes + bytes > 256ULL * 1024 * 1024) return;
+  d.Usage = D3D11_USAGE_STAGING;
+  d.BindFlags = d.MiscFlags = 0;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  FireSnapshot shot;
+  if (FAILED(device->CreateTexture2D(&d, nullptr, &shot.texture))) return;
+  using Copy = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11Resource*, UINT, UINT, UINT, UINT,
+                                      ID3D11Resource*, UINT, const D3D11_BOX*);
+  orig<Copy>(ctx, vt::Context_CopySubresourceRegion)(ctx, shot.texture.Get(), 0, 0, 0, 0, src.Get(), 0,
+                                                     packed_tile ? &crop : nullptr);
+  shot.row_bytes = d.Width * bpp;
+  shot.height = d.Height;
+  shot.file = std::to_string(g_fire_snapshots.size()) + "-" + name + "-" + std::to_string(d.Width) + "x" +
+              std::to_string(d.Height) + "-f" + std::to_string(static_cast<unsigned>(d.Format)) + ".raw";
+  event += ",\"" + std::string(name) + "\":\"" + shot.file + "\"";
+  g_fire_snapshots.push_back(std::move(shot));
+  g_fire_bytes += bytes;
+}
+
+void write_fire_snapshots(const std::vector<FireSnapshot>& snapshots) {
+  using Map = HRESULT STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+  using Unmap = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11Resource*, UINT);
+  for (const auto& shot : snapshots) {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(orig<Map>(g_immediate, vt::Context_Map)(g_immediate, shot.texture.Get(), 0, D3D11_MAP_READ, 0, &m)))
+      continue;
+    const std::wstring path = g_cap_dir + L"\\" + std::wstring(shot.file.begin(), shot.file.end());
+    if (FILE* out = _wfopen(path.c_str(), L"wb")) {
+      const auto* data = static_cast<const uint8_t*>(m.pData);
+      for (UINT y = 0; y < shot.height; ++y) fwrite(data + size_t(y) * m.RowPitch, 1, shot.row_bytes, out);
+      fclose(out);
+    }
+    orig<Unmap>(g_immediate, vt::Context_Unmap)(g_immediate, shot.texture.Get(), 0);
+  }
+}
 
 bool cb_watched(ID3D11DeviceChild* sh) {
   if (!sh || g_cb_watch.empty()) return false;
@@ -326,9 +452,21 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const char* args) {
   ctx->PSGetShader(&ps, nullptr, nullptr);
   note_shader(s, "vs", vs);
   note_shader(s, "ps", ps);
+  const auto pass = fire_pass(ps);
+  if (pass == FirePass::pack || pass == FirePass::taa) {
+    ID3D11ShaderResourceView* inputs[4]{};
+    const UINT count = pass == FirePass::pack ? 1 : 4;
+    ctx->PSGetShaderResources(title::texture0, count, inputs);
+    const char* labels[] = {"taa-color", "taa-motion", "taa-linear-depth", "taa-responsive"};
+    for (UINT i = 0; i < count; ++i) {
+      fire_snapshot(s, ctx, inputs[i], pass == FirePass::pack ? "before-transparency" : labels[i]);
+      if (inputs[i]) inputs[i]->Release();
+    }
+  }
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
   ctx->OMGetRenderTargets(8, rtv, &dsv);
+  if (g_fire_probe && g_fire_x >= 0.f) fire_snapshot(s, ctx, rtv[0], "packed-tile", true);
   bool any = false;
   for (int i = 0; i < 8; ++i) {
     if (!rtv[i]) continue;
@@ -341,6 +479,27 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const char* args) {
   if (dsv) {
     s += ",\"ds\":";
     describe_dsv(s, dsv);
+    if (g_fire_probe) {
+      D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+      dsv->GetDesc(&view);
+      ID3D11DepthStencilState* state = nullptr;
+      ctx->OMGetDepthStencilState(&state, nullptr);
+      D3D11_DEPTH_STENCIL_DESC d{};
+      d.DepthEnable = TRUE;
+      d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+      if (state) { state->GetDesc(&d); state->Release(); }
+      appendf(s, ",\"depth_test\":%d,\"depth_write\":%d", int(d.DepthEnable),
+              int(d.DepthEnable && d.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO &&
+                  !(view.Flags & D3D11_DSV_READ_ONLY_DEPTH)));
+      ID3D11BlendState* blend = nullptr;
+      ctx->OMGetBlendState(&blend, nullptr, nullptr);
+      D3D11_BLEND_DESC b{};
+      b.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      if (blend) { blend->GetDesc(&b); blend->Release(); }
+      appendf(s, ",\"blend0\":[%d,%d,%d,%d,%u]", int(b.RenderTarget[0].BlendEnable),
+              int(b.RenderTarget[0].SrcBlend), int(b.RenderTarget[0].DestBlend),
+              int(b.RenderTarget[0].BlendOp), unsigned(b.RenderTarget[0].RenderTargetWriteMask));
+    }
     dsv->Release();
   }
   srv_list<ID3D11ShaderResourceView>(s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(a, b, v); }, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
@@ -357,23 +516,31 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const char* args) {
   stream_for(ctx).push_back(std::move(s));
 }
 
-void record_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args) {
+bool record_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args) {
   std::string s;
   appendf(s, "{\"op\":\"%s\",\"args\":[%s]", op, args);
   std::lock_guard lock(g_cap_mutex);
   ID3D11ComputeShader* cs = nullptr;
   ctx->CSGetShader(&cs, nullptr, nullptr);
   note_shader(s, "cs", cs);
+  const bool unpack = fire_pass(cs) == FirePass::unpack;
+  if (unpack && g_fire_x >= 0.f) {
+    ID3D11ShaderResourceView* samples = nullptr;
+    ctx->CSGetShaderResources(title::texture0, 1, &samples);
+    fire_snapshot(s, ctx, samples, "packed-tile", true);
+    if (samples) samples->Release();
+  }
   srv_list<ID3D11ShaderResourceView>(s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->CSGetShaderResources(a, b, v); }, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
   srv_list<ID3D11UnorderedAccessView>(s, "uav", [&](UINT a, UINT b, ID3D11UnorderedAccessView** v) { ctx->CSGetUnorderedAccessViews(a, b, v); }, 8);
   cb_list(s, "cscb", ctx, true, false, cb_watched(cs));
   s += "}";
   if (cs) cs->Release();
   stream_for(ctx).push_back(std::move(s));
+  return unpack;
 }
 
 void finish_capture() {
-  std::lock_guard lock(g_cap_mutex);
+  std::unique_lock lock(g_cap_mutex);
   std::wstring dir = g_cap_dir;
   std::wstring sdir = dir + L"\\shaders";
   CreateDirectoryW(sdir.c_str(), nullptr);
@@ -386,9 +553,18 @@ void finish_capture() {
   }
   for (auto* sh : g_used_shaders)
     if (auto* info = shader_info(sh)) shader_dump(*info, sdir);
-  ACO_LOG("capture %d written: %zu events, %zu shaders", g_cap_index, g_events.size(), g_used_shaders.size());
+  const size_t events = g_events.size(), shaders = g_used_shaders.size();
   g_events.clear();
   g_used_shaders.clear();
+  g_fire_probe = false;
+  g_fire_classes.clear();
+  g_fire_resolves.clear();
+  g_fire_bytes = 0;
+  std::vector<FireSnapshot> snapshots;
+  snapshots.swap(g_fire_snapshots);
+  lock.unlock();
+  write_fire_snapshots(snapshots);
+  ACO_LOG("capture %d written: %zu events, %zu shaders", g_cap_index, events, shaders);
 }
 
 } // namespace
@@ -432,8 +608,19 @@ void trace_draw(ID3D11DeviceContext* ctx, const char* op, const char* args) {
   if (capturing()) record_draw(ctx, op, args);
 }
 
-void trace_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args) {
-  if (capturing()) record_dispatch(ctx, op, args);
+bool trace_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args) {
+  return capturing() && record_dispatch(ctx, op, args);
+}
+
+void trace_unpacked(ID3D11DeviceContext* ctx) {
+  std::lock_guard lock(g_cap_mutex);
+  if (!g_fire_probe) return;
+  ID3D11UnorderedAccessView* output = nullptr;
+  ctx->CSGetUnorderedAccessViews(0, 1, &output);
+  std::string event = "{\"op\":\"Note\",\"what\":\"unpacked transparency\"";
+  fire_snapshot(event, ctx, output, "after-transparency");
+  if (output) output->Release();
+  stream_for(ctx).push_back(event + "}");
 }
 
 void trace_copy_resource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
@@ -549,9 +736,19 @@ void trace_on_present(IDXGISwapChain* sc) {
     std::wstring trig = out_dir() + L"\\capture";
     if (GetFileAttributesW(trig.c_str()) != INVALID_FILE_ATTRIBUTES) {
       g_capture_frames = kCaptureFrames;
+      bool fire = false;
+      float x = -1, y = -1;
       if (FILE* f = _wfopen(trig.c_str(), L"r")) {
         int n = 0;
-        if (fscanf(f, "%d", &n) == 1 && n > 0 && n <= 64) g_capture_frames = n;
+        char line[96]{}, token[24]{};
+        if (fgets(line, sizeof(line), f)) {
+          if (sscanf(line, "%d", &n) == 1 && n > 0 && n <= 64) g_capture_frames = n;
+          else if (lab_active() && sscanf(line, "%23s %f %f", token, &x, &y) >= 1 && !strcmp(token, "fire")) {
+            g_capture_frames = 1;
+            fire = true;
+            if (!(x >= 0.f && y >= 0.f && x <= 1.f && y <= 1.f)) x = y = -1.f;
+          }
+        }
         fclose(f);
       }
       DeleteFileW(trig.c_str());
@@ -565,6 +762,8 @@ void trace_on_present(IDXGISwapChain* sc) {
         g_deferred.clear();
         g_cmdlists.clear();
         g_used_shaders.clear();
+        g_fire_probe = fire;
+        g_fire_x = x; g_fire_y = y;
       }
       load_cb_watch();
       ACO_LOG("capture %d armed at frame %llu (%zu cb watch entries)", g_cap_index, (unsigned long long)frame, g_cb_watch.size());

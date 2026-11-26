@@ -1,7 +1,7 @@
 [[page]]
 id = "odyssey"
 title = "Odyssey"
-options = ["stereo.cursor", "stereo.markers", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
+options = ["stereo.cursor", "stereo.markers", "upscaler.particle_samples", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
 
 [option."touch.walk_to"]
 type = "enum"
@@ -44,6 +44,12 @@ apply = "live"
 type = "bool"
 label = "World marker and reticle depth"
 help = "Places tracked icons, tour stations, set markers and their distance labels at the target or the first obstruction. The scanning ring and the bow sight follow the surface under the sight."
+apply = "live"
+
+[option."upscaler.particle_samples"]
+type = "bool"
+label = "High-resolution particles"
+help = "Shade each scene pixel covered by supported fire and particle effects. Dense effects can cost more GPU time."
 apply = "live"
 
 [option."upscaler.render_scale"]
