@@ -719,6 +719,45 @@ std::string tours_json() {
   return out + b;
 }
 
+// The tour menu's container (SuperPage) and its child page, raw (phase 0: the layout, docs/MENUS.md).
+std::string super_json() {
+  const auto st = read_stacks(hub());
+  uintptr_t sp = 0;
+  for (const auto& p : st)
+    if (p.vt == 0x4432c80) sp = p.page;
+  if (!sp) return "null";
+  char b[512];
+  const uintptr_t vm = deref(sp + 0x120), strip_s = rd<uintptr_t>(sp + 0x108), strip_p = rd<uintptr_t>(sp + 0x110);
+  const uintptr_t child = deref(sp + 0x178);
+  snprintf(b, sizeof(b),
+           "{\"page\":\"%llx\",\"vm\":\"%llx\",\"vm_vt\":\"%llx\",\"section\":[%d,%d],\"target\":[%d,%d],"
+           "\"section_strip\":{\"at\":\"%llx\",\"sel\":%d,\"focus\":%d},\"page_strip\":{\"at\":\"%llx\",\"sel\":%d,\"focus\":%d},"
+           "\"last_page_id\":%u,\"child\":\"%llx\",\"child_vt\":\"%llx\",\"child_type\":%s",
+           static_cast<unsigned long long>(sp), static_cast<unsigned long long>(vm),
+           static_cast<unsigned long long>(vm ? vt_rva(vm) : 0), rd<int32_t>(sp + 0x168), rd<int32_t>(sp + 0x170),
+           rd<int32_t>(sp + 0x160), rd<int32_t>(sp + 0x164), static_cast<unsigned long long>(strip_s),
+           rd<int32_t>(strip_s + 0x2c8), rd<int32_t>(strip_s + 0x2cc), static_cast<unsigned long long>(strip_p),
+           rd<int32_t>(strip_p + 0x2c8), rd<int32_t>(strip_p + 0x2cc), rd<uint32_t>(base() + 0x5b06404),
+           static_cast<unsigned long long>(child), static_cast<unsigned long long>(child ? vt_rva(child) : 0),
+           child && type_name(vt_rva(child)) ? json_str(type_name(vt_rva(child))).c_str() : "null");
+  std::string out = b;
+  // The section view models: their label ids and text.
+  if (vm) {
+    const uintptr_t arr = rd<uintptr_t>(vm + 0x20);
+    const uint32_t n = rd<uint32_t>(vm + 0x28) >> 17;
+    out += ",\"sections\":[";
+    for (uint32_t i = 0; arr && i < n && i < 16; ++i) {
+      const uintptr_t s = rd<uintptr_t>(arr + i * 8);
+      const uint32_t id = rd<uint32_t>(s + 0x58);
+      snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"vt\":\"%llx\",\"label_id\":%u,\"label\":", i ? "," : "",
+               static_cast<unsigned long long>(s), static_cast<unsigned long long>(s ? vt_rva(s) : 0), id);
+      out += b + json_str(loc_text_utf8(id)) + "}";
+    }
+    out += "]";
+  }
+  return out + "}";
+}
+
 std::string cards_json() {
   std::lock_guard lk(g_status_mu);
   char b[256];
@@ -733,6 +772,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (!sigs_ok()) return lab_error(ok, "ACOdyssey.exe 1.5.6 signatures do not match");
   const std::string sub = a.empty() ? "" : a[0];
   if (sub == "tours") return tours_json();
+  if (sub == "super") return super_json();
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
   if (sub == "answer" && a.size() >= 2) return act_and_wait(a[1] == "yes" ? Act::Yes : Act::No, 0, ok);
   if (sub == "pause" && a.size() >= 2)
@@ -758,7 +798,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     if (a.size() >= 2) wait_presents(3, 3000);
     return cards_json();
   }
-  if (!sub.empty()) return lab_error(ok, "menu [tours | back | answer yes|no | pause quit_title|quit_desktop | hide on|off|auto | cards ...]");
+  if (!sub.empty()) return lab_error(ok, "menu [tours | super | back | answer yes|no | pause quit_title|quit_desktop | hide on|off|auto | cards ...]");
   Snap s;
   {
     std::lock_guard lk(g_snap_mu);
