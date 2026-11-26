@@ -21,6 +21,7 @@ Quiver SDK channel is connected or in the lab.
 | `map` / `map,map_card` | the world map; `map_card` while a tour's hover card is up | map terrain or icon shader; card photo |
 | `menu` | tour menu tabs (Tours, Characters, Timeline, Controls), title, pause, options | tab bar, or the title/pause backdrop picture |
 | `ikaros` | flying Ikaros, the eagle (V) | Ikaros's flight shader |
+| `meditate` | meditation started by the phone's Meditate button (`dt.meditate`) | Aegis held M: the world without the compass within 4 s of it (below, "Meditation") |
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
@@ -230,9 +231,72 @@ weapons, so the tap does nothing visible there.
 A phone button's press lasts as long as the finger, so a tap would not reach 800 ms. The explore
 layer's quiet Torch button (`top_trailing`, 280 pt down, under Photo mode) is bound to the action
 `dt.torch` instead. Aegis answers its Press by holding T for 1 s through the same SendInput path
-as the walk's keys (`src/world/walk_to.cpp`, `torch_toggle`), and drops presses during a hold.
+as the walk's keys (`src/world/walk_to.cpp`, `hold_key`), and drops presses during a hold.
 Not yet verified live: `dt.torch` has not been sent in the lab (`quiver touch action dt.torch
---lab <i>`) or pressed from a phone.
+--lab <i>`) or pressed from a phone. `dt.meditate` goes through the same `hold_key`, and was
+checked live (below).
+
+### Meditation (layout revision 16)
+
+**The binding.** Odyssey 1.5.6 binds Meditate to M in Options → Controls → Customize Controls →
+Interactions, with the held-action key icon (touch-dt r30). M is also the map, as a tap. Live in
+the Discovery Tour (Agora of Athens, touch-dt r30, 1280×720, real clock, 30 fps cap), with
+`quiver lab key touch-dt m --hold MS`:
+
+- A 500 ms hold opened the map.
+- Holds of 650, 800 and 1000 ms, and of 1.5 and 6 s, all meditated.
+
+So meditation exists in the Discovery Tour.
+
+**What it is.** Meditation in 1.5.6 is not a time-of-day wheel:
+
+- There's no screen to pick a time, confirm or cancel.
+- The camera tilts up to the sky while time runs on, then returns to the player. With the HUD,
+  that takes 7.5–8.5 s from the press (`dt.meditate` r31: 7.7 s and 7.6 s). How long M is held
+  doesn't change the skip: the shot after a 6 s hold was no longer.
+- Each meditation went on to the next morning or night. Four before/after screenshots in a row
+  went night → morning → night → evening light (r30). In r31 one went night → sunrise and one
+  morning → night.
+- Nothing ends it early:
+  - Space, Q, a left or right click, or W held for 600 ms, each 1.5 s in, left the remaining
+    time unchanged (5.6–6.2 s after the key, against 6.1 s with a no-op key).
+  - Esc opens the pause menu, and the meditation resumes when it closes.
+  - A tap of M during it is kept and opens the map once the shot ends.
+
+**Its signature.** It doesn't have one. The shot draws no UI at all. Its census (r30) had only the
+UI composite, with no texture bound. The scene draws that were only there (cloud and distant
+terrain shaders) depend on where the camera looks. The signatures alone read the shot as `dialog`
+(`dialog,dialog_game`), whose taps click and whose portrait slice (`dialog_portrait=pan`) would
+resize the game for a few seconds of sky.
+
+Aegis knows when it held M for the phone. `screen_expect_meditation()` arms the detector for 4 s.
+A `dialog` reading in that window becomes `meditate`, and it stays `meditate` until another screen
+shows. The pause menu doesn't end it (`menu`, then `meditate` again). Meditation started with a
+keyboard M still reads `dialog,dialog_game` (r31, 18 polls).
+
+**The phone.** Explore has a quiet Meditate text button (`bottom_leading`, 96×48 pt). The phone's
+glyph set has nothing for meditation, so it's a text label. The trailing column is full in
+landscape: it ends at 328 pt of the 419 pt safe height, above Interact at 363 pt. Top leading 56 pt
+down is where the tour card's Close and the info card's Hide go. Nothing else in explore uses the
+bottom leading corner, in either orientation.
+
+The button sends `dt.meditate`. Aegis holds M for 1 s and arms the detector. It refuses the press
+outside explore, because M opens or closes the map there. The `meditate` layer shows a
+"Meditating" label and takes no touches. There is nothing to choose and nothing ends it early.
+
+Live (touch-dt r31, the same settings, fake phone actions with `quiver touch action dt.meditate
+--lab touch-dt`, polled every ~0.45 s):
+
+| Step | Result |
+| --- | --- |
+| `dt.meditate` in explore | `meditate` from 1.07 s after the press (log: `walk: meditate (M held 1000 ms)`, `screen: meditate`), 16 polls, then `explore` 7.7 s after the press |
+| `dt.walk_to` at (0.5, 0.8), 2.5 s in | `refused: not in the world` |
+| Esc during it, then Esc again | `menu`, then `meditate` again, then `explore` |
+| `dt.meditate` on the map | `walk: meditate refused: not in the world (map)`; the map stayed |
+| a portrait viewport (`quiver touch viewport portrait`) | `meditate`; the dialogue pan didn't engage (no `dialog pan: on`) |
+| a viewport with `streams` | the hub showed revision 16 (1016 without) and `dt.meditate` read `meditate` for 16 polls |
+
+Not checked: a real phone pressing the button, and where the phone places it.
 
 ## Pointer input (live, touch-dt lab, 30 fps)
 

@@ -13,7 +13,7 @@ namespace aco {
 // (shader hashes plus the sizes and formats of the textures at t69/t70), combined at Present into
 // one context string sent with quiver_touch_context:
 //   confirm | map | map,map_card | menu | tour_info | explore | explore,tour_card |
-//   explore,info_card | ikaros | photo,photo_compose | photo,photo_edit | dialog | loading
+//   explore,info_card | ikaros | photo,photo_compose | photo,photo_edit | meditate | dialog | loading
 // docs/TOUCH.md lists the signatures and how each was established. Runs while a Quiver SDK
 // channel is connected or in the lab; `quiver lab call <i> screen [census]` reports it.
 void screen_init();
@@ -32,5 +32,9 @@ void screen_on_present();
 // with the detected context; returns the one to send. One filter; nullptr removes it.
 using ScreenContextFilter = std::string (*)(const std::string& detected);
 void screen_set_context_filter(ScreenContextFilter fn);
+// Aegis has just held M for the phone's Meditate button (`dt.meditate`, world/walk_to.cpp). The
+// meditation that follows is a sky shot without the HUD and without any UI, which the signatures
+// alone read as `dialog`; it reads `meditate` instead (docs/TOUCH.md, "Meditation").
+void screen_expect_meditation();
 
 } // namespace aco
