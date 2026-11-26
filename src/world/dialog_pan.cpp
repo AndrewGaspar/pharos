@@ -565,8 +565,10 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
   if (cfg.display_dialog == "pan" && aspect < 0.95f && !stereo_active()) {
     std::string ctx;
     if (quiver_touch_context_said(&ctx))
-      want = has_word(ctx, "dialog") ||
-             (S.on && (has_word(ctx, "menu") || has_word(ctx, "confirm") || has_word(ctx, "menu_cards")));
+      // Aegis's own menu screens (world/menus.h) also take the 16:9 frame in a portrait window: the
+      // game's page behind them is its landscape picture, not a portrait crop or band.
+      want = has_word(ctx, "dialog") || has_word(ctx, "menu_cards") ||
+             (S.on && (has_word(ctx, "menu") || has_word(ctx, "confirm")));
   }
   if (S.force >= 0) want = S.force == 1 && aspect < 0.95f && !stereo_active();
   static bool last = false;
