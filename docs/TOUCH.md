@@ -218,6 +218,22 @@ map, pause and the tour menu). Neither appears anywhere but its own mode. Ikaros
 (the UI sprite with t70 32×32/98) was not used: it is gone in stationary mode, and the pause and
 title menus draw it too.
 
+### The torch (layout revision 15)
+
+Odyssey 1.5.6 binds Torch to T in Options → Controls → Customize Controls → Interactions, with
+the key icon it uses for held actions (Call Mount, Meditate, Revelation). Switch Melee is also T,
+as a tap. Live in the Discovery Tour (Agora of Athens, by day, touch-dt r25, 1280×720, real
+clock, 30 fps cap), with `quiver lab key touch-dt t --hold MS`: a tap and holds of 300 and 500 ms
+left the torch as it was; holds of 800 and 1200 ms lit it and put it away again. The tour has no
+weapons, so the tap does nothing visible there.
+
+A phone button's press lasts as long as the finger, so a tap would not reach 800 ms. The explore
+layer's quiet Torch button (`top_trailing`, 280 pt down, under Photo mode) is bound to the action
+`dt.torch` instead. Aegis answers its Press by holding T for 1 s through the same SendInput path
+as the walk's keys (`src/world/walk_to.cpp`, `torch_toggle`), and drops presses during a hold.
+Not yet verified live: `dt.torch` has not been sent in the lab (`quiver touch action dt.torch
+--lab <i>`) or pressed from a phone.
+
 ## Pointer input (live, touch-dt lab, 30 fps)
 
 Odyssey samples mouse buttons once per frame.

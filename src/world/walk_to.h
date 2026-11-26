@@ -9,7 +9,7 @@ namespace aco {
 // video; the engine depth under it and the frame's camera give the ground there; the character is
 // follows the engine's pedestrian route when available. A gold marker stays on the picked point.
 // Lab verbs: `walk_to <x> <y>` (fractions of the frame), `walk_cancel`, `walk`, `where`, `mem`.
-void walk_init();                          // DllMain (after lab_init / quiver_init)
+void walk_init();                          // DllMain (after lab_init / quiver_init); also `dt.torch` (holds T 1 s)
 void walk_on_present(IDXGISwapChain* sc);  // Present, before the upscaler's frame advances
 bool walk_input_interrupts_navigation();   // checked by the game update before issuing movement
 
