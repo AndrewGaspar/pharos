@@ -390,9 +390,26 @@ Sliders are `stream` items with `steps` (2–101). Aegis maps the touch point ac
 snaps it to the option's step. Back from a section returns to the list; from the list it is the page's
 own back (0x2ed0360).
 
+## Characters and the phone's help (touch-dt r42–r44)
+
+**The Characters tab.** The page is DiscoveryCustomizationPage, with its view model at +0x168 (a
+plain pointer, 0x4440590). That view model holds the Character and Mount categories (+0x20). Aegis
+shows them as two rows. A row's primary call opens the category's list, the same
+DiscoveryContentPageViewModel the Tours page uses (on the page's stack at +0x128):
+- 35 characters, from DiscoveryCustomizationCharacterEntryViewModel;
+- 3 mounts.
+
+The list uses the tour list's screen, with Select as the primary. An entry's primary call (0x2eff450)
+selects it: live, the game's own list then marked Young Boy as chosen. The lab's choice was then put
+back.
+
+**The Controls tab** is the keyboard's diagram. Aegis shows "Playing on a phone" there instead: a
+text-only list of the phone's gestures and buttons. The tab strip has five tabs: Map, Tours,
+Characters, Timeline and Help (Controls). The Timeline stays the game's own, with touch.
+
 ## Not built yet
 
-- The tour menu's other tabs: Map (map_touch already), Characters and Timeline.
+- The Timeline tab (the game's own, with touch).
 - The title screen.
 - Portrait framing.
 - Photos in rows.
