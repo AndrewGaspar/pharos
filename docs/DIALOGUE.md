@@ -299,7 +299,10 @@ without the game.
 
 - Important options (flag 0x1) get a gold diamond, gold text and a stronger gold border.
 - Already seen options (0x2) have grey text.
-- The game's highlighted option gets a short gold bar inside its leading edge.
+- The game's highlighted option (its keyboard and controller focus, the first choice by default) is
+  not marked (dev.23). dev.20–22 drew a short gold bar inside its leading edge, which read as a
+  selection on the person's phone (2026-11-26). The renderer keeps the mark for the lab's test set
+  (`dialog cards test`).
 - `<font>` and other tags, and entities, are stripped.
 - The line shows the speaker in gold spaced capitals above the text, on a dark band that fades
   out at its ends.

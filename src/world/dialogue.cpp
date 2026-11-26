@@ -468,7 +468,9 @@ void update_cards(IDXGISwapChain* sc) {
         c.text = ui::decode_ui_text(snap.items[i].text);
         c.important = snap.items[i].flags & kFlagImportant;
         c.seen = snap.items[i].flags & kFlagSeen;
-        c.highlighted = int(i) == snap.highlighted;
+        // No mark for the game's highlighted option: it is the keyboard/controller focus (the first
+        // choice by default), meaningless on touch, and it read as a selection on the phone.
+        c.highlighted = false;
         cards.push_back(c);
       }
     sub.speaker = ui::decode_ui_text(line.speaker);

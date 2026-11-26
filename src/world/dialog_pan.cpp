@@ -17,6 +17,7 @@
 #include "core/cbshadow.h"
 #include "core/ctxgate.h"
 #include "core/config.h"
+#include "core/display.h"
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/quiver.h"
@@ -101,12 +102,29 @@ struct State {
   float mv_from = 0, mv_to = 0;
   double mv_t0 = 0;
   uint64_t moves = 0, snaps = 0;
+  float k_ui = 0;  // the shift the UI of the frame being presented was moved for
+  bool snapped = false;  // this frame: a new shot, cut at its own shift
   double t = 0;
   float frame_frac = 1;  // the window's share of the phone's video width
   float crop_x = 0;      // last blit's crop (virtual pixels)
 } S;
 
 std::atomic<bool> g_active{false};
+// The UI layer's shift for the next frame (virtual pixels: the slice's centre minus the frame's),
+// latched at Present with the shift the slice will be cut at, so the two match.
+std::atomic<float> g_ui_shift{0};
+std::atomic<UINT> g_ui_vw{0};
+std::atomic<uint64_t> g_ui_moves{0};
+struct UiCopy {
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  D3D11_TEXTURE2D_DESC desc{};
+  DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
+};
+std::mutex g_ui_mu;
+UiCopy g_ui;
+constexpr UINT kUiSlot = 85;  // UICompositingParameters_texture0 (shaders.tsv, PS/ui-composite)
 
 // Depth of field: DOFCommon (PS b6, 112 bytes; reflection: blurDir0-2, precomputedParameters,
 // cursorPosition, autoFocusParams, offset, lowResSizeInv), the latest seen at a DOF draw.
@@ -454,11 +472,11 @@ std::string info_locked() {
            "{\"on\":%s,\"force\":%d,\"window\":[%u,%u],\"virtual\":[%u,%u],\"active\":%s,\"in_use\":[%u,%u],"
            "\"crop\":[%.1f,%.1f],\"frame_frac\":%.4f,\"kmax\":%.4f,\"k\":%.4f,\"target\":%.4f,\"target_why\":\"%s\","
            "\"subject\":{\"valid\":%s,\"k\":%.3f,\"hits\":%u,\"total\":%u,\"focus\":%.2f,\"passes\":%llu},"
-           "\"cuts_framed\":%llu,\"speaker_moves\":%llu,\"speakers\":%llu,\"speaker\":%s,\"down\":%s,\"gestures\":%llu,\"values\":%llu,\"timeouts\":%llu,\"cuts\":%llu,\"option\":\"%s\",\"scale\":%.3f,"
+           "\"ui_moves\":%llu,\"cuts_framed\":%llu,\"speaker_moves\":%llu,\"speakers\":%llu,\"speaker\":%s,\"down\":%s,\"gestures\":%llu,\"values\":%llu,\"timeouts\":%llu,\"cuts\":%llu,\"option\":\"%s\",\"scale\":%.3f,"
            "\"stereo\":%s}",
            S.on ? "true" : "false", S.force, S.W, S.H, S.vw, S.vh, active ? "true" : "false", vw, vh, S.crop_x, cw,
            S.frame_frac, S.kmax, S.k, S.target, S.target_why, F.valid ? "true" : "false", F.k, F.hits, F.total, F.focus,
-           (unsigned long long)F.passes, (unsigned long long)S.snaps, (unsigned long long)S.moves,
+           (unsigned long long)F.passes, (unsigned long long)g_ui_moves.load(), (unsigned long long)S.snaps, (unsigned long long)S.moves,
            (unsigned long long)S.speakers, json_str(S.speaker).c_str(), S.down ? "true" : "false", (unsigned long long)S.gestures,
            (unsigned long long)S.values, (unsigned long long)S.timeouts, (unsigned long long)S.cuts,
            config().display_dialog.c_str(), config().touch_dialog_pan_scale, stereo_active() ? "true" : "false");
@@ -536,8 +554,12 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
   ++S.frame;
   S.W = W;
   S.H = H;
-  const float aspect = float(W) / float(H);
-  S.kmax = std::max(0.0f, (16.0f / 9.0f) / aspect - 1.0f);
+  // Portrait is the window's shape, not the swapchain's: while the game is shown the 16:9 window its
+  // ResizeBuffers don't reach the swapchain, so a window that turned landscape (the phone rotated,
+  // or left) must end the pan by itself.
+  int cw_ = 0, ch_ = 0;
+  const float aspect = display_real_client(&cw_, &ch_) ? float(cw_) / float(ch_) : float(W) / float(H);
+  S.kmax = std::max(0.0f, (16.0f / 9.0f) / (float(W) / float(H)) - 1.0f);
   const Config& cfg = config();
   bool want = false;
   if (cfg.display_dialog == "pan" && aspect < 0.95f && !stereo_active()) {
@@ -586,6 +608,7 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
       if (S.manual && t - S.last_touch > kHoldAfterTouch) S.manual = false;
       if (!S.down && !S.manual) {
         S.k = S.target;
+        S.snapped = true;
         ++S.snaps;
       }
       ACO_LOG("dialog pan: shot at frame %llu framed on the %s: shift %.3f%s (focus %.2f m)", (unsigned long long)S.frame,
@@ -650,9 +673,110 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
   float cw;
   if (vswap_size(&vw, &vh, &cw)) {
     const float k = S.on ? std::max(-S.kmax, std::min(S.kmax, S.k)) : 0.0f;
-    S.crop_x = (float(vw) - cw) * 0.5f - k * cw * 0.5f;
+    // The frame being presented had its UI moved for k_ui (latched a Present ago); cut it there too,
+    // so the UI sits centred, except on a new shot's first frame, which is cut at its own framing.
+    const float kc = S.snapped ? k : S.k_ui;
+    S.crop_x = (float(vw) - cw) * 0.5f - kc * cw * 0.5f;
     vswap_present(sc, S.crop_x);
+    S.k_ui = k;
+    g_ui_shift.store(-k * cw * 0.5f, std::memory_order_relaxed);
+    g_ui_vw.store(vw, std::memory_order_relaxed);
+  } else {
+    S.k_ui = 0;
+    g_ui_shift.store(0, std::memory_order_relaxed);
+    g_ui_vw.store(0, std::memory_order_relaxed);
   }
+  S.snapped = false;
+}
+
+bool dialog_pan_ui_begin(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** saved) {
+  const UINT vw = g_ui_vw.load(std::memory_order_relaxed);
+  const float shift = g_ui_shift.load(std::memory_order_relaxed);
+  if (!vw || std::fabs(shift) < 0.5f || !vswap_active()) return false;
+  ID3D11ShaderResourceView* ui = nullptr;
+  ctx->PSGetShaderResources(kUiSlot, 1, &ui);
+  if (!ui) return false;
+  ID3D11Resource* res = nullptr;
+  ui->GetResource(&res);
+  ID3D11Texture2D* src = nullptr;
+  if (!res || FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&src)))) {
+    if (res) res->Release();
+    ui->Release();
+    return false;
+  }
+  res->Release();
+  D3D11_TEXTURE2D_DESC d;
+  src->GetDesc(&d);
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+  ui->GetDesc(&sv);
+  bool ok = false;
+  {
+    std::lock_guard lk(g_ui_mu);
+    if (!g_ui.tex || g_ui.desc.Width != d.Width || g_ui.desc.Height != d.Height || g_ui.desc.Format != d.Format ||
+        g_ui.view != sv.Format) {
+      if (g_ui.srv) g_ui.srv->Release();
+      if (g_ui.rtv) g_ui.rtv->Release();
+      if (g_ui.tex) g_ui.tex->Release();
+      g_ui = {};
+      ID3D11Device* dev = nullptr;
+      ctx->GetDevice(&dev);
+      D3D11_TEXTURE2D_DESC td = d;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+      td.CPUAccessFlags = 0;
+      td.MiscFlags = 0;
+      if (dev && d.MipLevels == 1 && d.ArraySize == 1 && sv.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D &&
+          SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &g_ui.tex))) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC s2{};
+        s2.Format = sv.Format;
+        s2.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        s2.Texture2D.MipLevels = 1;
+        D3D11_RENDER_TARGET_VIEW_DESC r2{};
+        r2.Format = sv.Format;
+        r2.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        if (FAILED(dev->CreateShaderResourceView(g_ui.tex, &s2, &g_ui.srv)) ||
+            FAILED(dev->CreateRenderTargetView(g_ui.tex, &r2, &g_ui.rtv))) {
+          if (g_ui.srv) g_ui.srv->Release();
+          if (g_ui.rtv) g_ui.rtv->Release();
+          g_ui.tex->Release();
+          g_ui = {};
+        } else {
+          g_ui.desc = d;
+          g_ui.view = sv.Format;
+          ACO_LOG("dialog pan: UI layer copy %ux%u format %d (view %d)", d.Width, d.Height, d.Format, sv.Format);
+        }
+      }
+      if (dev) dev->Release();
+    }
+    if (g_ui.tex) {
+      // The UI layer may be smaller than the frame: the shift in its own pixels.
+      const int dx = int(std::lround(shift * float(d.Width) / float(vw)));
+      const UINT n = UINT(std::min<int>(int(d.Width), std::abs(dx)));
+      const float clear[4] = {0, 0, 0, 0};
+      ctx->ClearRenderTargetView(g_ui.rtv, clear);
+      if (n < d.Width) {
+        D3D11_BOX box{dx > 0 ? 0 : n, 0, 0, dx > 0 ? d.Width - n : d.Width, d.Height, 1};
+        ctx->CopySubresourceRegion(g_ui.tex, 0, dx > 0 ? n : 0, 0, 0, src, 0, &box);
+      }
+      ctx->PSSetShaderResources(kUiSlot, 1, &g_ui.srv);
+      g_ui_moves.fetch_add(1, std::memory_order_relaxed);
+      ok = true;
+    }
+  }
+  src->Release();
+  if (!ok) {
+    ui->Release();
+    return false;
+  }
+  *saved = ui;  // our reference, given back at end
+  return true;
+}
+
+void dialog_pan_ui_end(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* saved) {
+  ctx->PSSetShaderResources(kUiSlot, 1, &saved);
+  saved->Release();
 }
 
 }  // namespace aco
