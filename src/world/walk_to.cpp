@@ -23,6 +23,7 @@
 #include "core/log.h"
 #include "core/memtool.h"
 #include "core/quiver.h"
+#include "core/screen.h"
 #include "dlss/kernels.h"
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
@@ -1218,25 +1219,41 @@ void check_pending_walk(bool world, bool cancel) {
   ACO_LOG("walk: tap #%u %s", g_request.seq, why);
 }
 
-// The torch (`dt.torch`, the explore layer's Torch button): Odyssey 1.5.6 toggles it on a held T
-// (Customize Controls > Torch); a tap of T is Switch Melee. In the lab's Discovery Tour (touch-dt
-// r25, 30 fps) holds of 300 and 500 ms did nothing and 800 ms toggled it, so one press here holds T
-// for 1 s. Presses during a hold are dropped.
-std::atomic<bool> g_torch_busy{false};
-void torch_toggle() {
-  if (g_torch_busy.exchange(true)) return;
-  ACO_LOG("walk: torch (T held 1 s)");
-  std::thread([] {
-    send_key('T', true);
-    Sleep(1000);
-    send_key('T', false);
-    g_torch_busy = false;
+// Held keys for the explore layer's buttons. A phone button's press lasts as long as the finger,
+// so actions that Odyssey 1.5.6 takes only on a held key get a fixed hold here, through the same
+// SendInput path as the walk's keys. One hold at a time: presses during a hold are dropped.
+//  - The torch (`dt.torch`, Torch): toggled by a held T (Customize Controls > Torch); a tap of T is
+//    Switch Melee. In the lab's Discovery Tour (touch-dt r25, 30 fps) holds of 300 and 500 ms did
+//    nothing and 800 ms toggled it, so T is held for 1 s.
+//  - Meditation (`dt.meditate`, Meditate): a held M (Customize Controls > Meditate); a tap of M is
+//    the map. In the lab's Discovery Tour (touch-dt r30, 30 fps) a 500 ms hold opened the map and
+//    holds of 650 ms to 6 s meditated, so M is held for 1 s. Only from explore, since M opens or
+//    closes the map elsewhere. The screen detector is told, so the sky shot reads `meditate`.
+std::atomic<bool> g_hold_busy{false};
+bool hold_key(WORD vk, DWORD ms, const char* what) {
+  if (g_hold_busy.exchange(true)) return false;
+  ACO_LOG("walk: %s (%c held %lu ms)", what, char(vk), (unsigned long)ms);
+  std::thread([vk, ms] {
+    send_key(vk, true);
+    Sleep(ms);
+    send_key(vk, false);
+    g_hold_busy = false;
   }).detach();
+  return true;
 }
 
 bool on_touch(const char* id, int phase, float, float x, float y) {
   if (!strcmp(id, "dt.torch")) {
-    if (phase == 1) torch_toggle();
+    if (phase == 1) hold_key('T', 1000, "torch");
+    return true;
+  }
+  if (!strcmp(id, "dt.meditate")) {
+    if (phase != 1) return true;
+    std::string ctx;
+    if (quiver_touch_context_said(&ctx) && !ctx.empty() && ctx.find("explore") == std::string::npos)
+      ACO_LOG("walk: meditate refused: not in the world (%s)", ctx.c_str());
+    else if (hold_key('M', 1000, "meditate"))
+      screen_expect_meditation();
     return true;
   }
   if (strcmp(id, "dt.walk_to") && strcmp(id, "dt.walk_here")) return false;
