@@ -366,7 +366,7 @@ struct Snap {
 std::mutex g_snap_mu;
 Snap g_snap;
 
-enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full };
+enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
@@ -381,6 +381,7 @@ const char* act_name(Act a) {
     case Act::Tab: return "tab";
     case Act::Set: return "set";
     case Act::Full: return "full";
+    case Act::Section: return "section";
     default: return "none";
   }
 }
@@ -430,6 +431,88 @@ uintptr_t find_option(uintptr_t vm, uint32_t label) {
     }
   }
   return 0;
+}
+
+// The Options page's sections Aegis shows in full (live r39 titles): Gameplay, HUD, Sound, Language.
+// Display, Graphics and Controls stay the game's own (All settings): resolution and window modes
+// don't belong to a phone stream, and Controls is the keyboard's.
+const uint32_t kOptionSections[] = {2020142, 2408307, 456223, 2020141};
+std::atomic<int> g_opt_section{-1};  // Aegis's own: -1 the quick list, else the section shown
+std::atomic<int64_t> g_opt_section_want{-2};  // from a tap: a section's title id, -1 the quick list, -2 none
+
+uintptr_t section_at(uintptr_t vm, int i) {
+  const uint32_t ns = rd<uint32_t>(vm + kOvSectionsCount) >> 17;
+  if (i < 0 || uint32_t(i) >= ns) return 0;
+  return deref(rd<uintptr_t>(rd<uintptr_t>(vm + kOvSections) + size_t(i) * 8));
+}
+int section_index(uintptr_t vm, uint32_t title) {
+  const uint32_t ns = rd<uint32_t>(vm + kOvSectionsCount) >> 17;
+  for (uint32_t i = 0; i < ns && i < 16; ++i) {
+    const uintptr_t sec = section_at(vm, int(i));
+    if (sec && rd<uint32_t>(sec + kOsTitle) == title) return int(i);
+  }
+  return -1;
+}
+template <typename F>
+void for_each_option(uintptr_t sec, F f) {
+  if (!sec) return;
+  const uintptr_t opts = rd<uintptr_t>(sec + kOsOptions);
+  const uint32_t no = rd<uint32_t>(sec + kOsOptionsCount) >> 17;
+  for (uint32_t k = 0; opts && k < no && k < 64; ++k)
+    if (const uintptr_t o = deref(rd<uintptr_t>(opts + k * 8))) f(o);
+  const uintptr_t subs = rd<uintptr_t>(sec + kOsSubs);
+  const uint32_t nsub = rd<uint32_t>(sec + kOsSubsCount) >> 17;
+  for (uint32_t k = 0; subs && k < nsub && k < 16; ++k) {
+    const uintptr_t sub = deref(rd<uintptr_t>(subs + k * 8));
+    const uintptr_t so = sub ? rd<uintptr_t>(sub + 0x20) : 0;
+    const uint32_t sn = sub ? rd<uint32_t>(sub + 0x28) >> 17 : 0;
+    for (uint32_t m = 0; so && m < sn && m < 64; ++m)
+      if (const uintptr_t o = deref(rd<uintptr_t>(so + m * 8))) f(o);
+  }
+}
+
+// One option as a row: its label, family, range or choices, and value. False for what Aegis
+// doesn't offer: unknown kinds, options that wait for Apply, hidden ones, lists without choices
+// (the languages' lists are filled elsewhere).
+bool option_row(uintptr_t o, Row* r, float* v) {
+  if (!o) return false;
+  const OptFamily f = opt_family(vt_rva(o));
+  if (f == OptFamily::Other || rd<uint8_t>(o + kOpDeferred) || rd<uint8_t>(o + kOpHidden)) return false;
+  // The HUD's compass is how Aegis tells the world from menus and dialogue (core/screen.cpp): not
+  // offered here (the game's own options still have it).
+  if (rd<uint32_t>(o + kOpLabel) == 2408287) return false;
+  r->type = uint8_t(f);
+  r->id = rd<uint32_t>(o + kOpLabel);
+  r->enabled = true;
+  r->label = loc_text(r->id);
+  switch (f) {
+    case OptFamily::Bool: *v = rd<uint8_t>(o + 0x2bc); break;
+    case OptFamily::Float:
+      *v = rd<float>(o + 0x298), r->min = rd<float>(o + 0x29c), r->max = rd<float>(o + 0x2a0), r->step = rd<float>(o + 0x2a4);
+      break;
+    case OptFamily::Byte:
+      *v = rd<uint8_t>(o + 0x298), r->min = rd<uint8_t>(o + 0x299), r->max = rd<uint8_t>(o + 0x29a), r->step = 1;
+      break;
+    case OptFamily::Int:
+      *v = float(rd<int32_t>(o + 0x298)), r->min = float(rd<int32_t>(o + 0x29c)), r->max = float(rd<int32_t>(o + 0x2a0)),
+      r->step = 1;
+      break;
+    case OptFamily::List: {
+      *v = float(rd<int32_t>(o + 0x2c0));
+      const uintptr_t arr = rd<uintptr_t>(o + 0x2c4);
+      const uint32_t n = rd<uint32_t>(o + 0x2cc) >> 17;
+      for (uint32_t i = 0; arr && i < n && i < 16; ++i) {
+        const uintptr_t ch = deref(rd<uintptr_t>(arr + i * 8));
+        r->choices.push_back(ch ? bindable(ch + 0x20) : std::u16string());
+      }
+      bool named = !r->choices.empty();
+      for (const auto& c : r->choices) named = named && !c.empty();
+      if (!named) return false;
+      break;
+    }
+    default: return false;
+  }
+  return !r->label.empty();
 }
 
 // Option values the phone set, applied on the UI thread at the next menu update (latest wins).
@@ -537,44 +620,36 @@ void take_snapshot(const std::vector<StackPage>& st) {
     const uintptr_t vm = hptr(s.page + kPageVm);
     if (vm && vt_rva(vm) == kOptionsVmVt) {
       s.kind = Kind::Options;
-      for (const auto& q : kQuick) {
-        const uintptr_t o = find_option(vm, q.label);
-        const OptFamily f = o ? opt_family(vt_rva(o)) : OptFamily::Other;
-        // Only what applies at once (no Apply prompt) and isn't hidden.
-        if (!o || f == OptFamily::Other || rd<uint8_t>(o + kOpDeferred) || rd<uint8_t>(o + kOpHidden)) continue;
-        Row r;
-        r.type = uint8_t(f);
-        r.id = q.label;
-        r.enabled = true;
-        r.label = loc_text(q.label);
-        for (const char32_t* c = q.section; *c; ++c) r.sub.push_back(char16_t(*c));  // the section it starts (ASCII)
-        float v = 0;
-        switch (f) {
-          case OptFamily::Bool: v = rd<uint8_t>(o + 0x2bc); break;
-          case OptFamily::Float:
-            v = rd<float>(o + 0x298), r.min = rd<float>(o + 0x29c), r.max = rd<float>(o + 0x2a0), r.step = rd<float>(o + 0x2a4);
-            break;
-          case OptFamily::Byte:
-            v = rd<uint8_t>(o + 0x298), r.min = rd<uint8_t>(o + 0x299), r.max = rd<uint8_t>(o + 0x29a), r.step = 1;
-            break;
-          case OptFamily::Int:
-            v = float(rd<int32_t>(o + 0x298)), r.min = float(rd<int32_t>(o + 0x29c)), r.max = float(rd<int32_t>(o + 0x2a0)),
-            r.step = 1;
-            break;
-          case OptFamily::List: {
-            v = float(rd<int32_t>(o + 0x2c0));
-            const uintptr_t arr = rd<uintptr_t>(o + 0x2c4);
-            const uint32_t n = rd<uint32_t>(o + 0x2cc) >> 17;
-            for (uint32_t i = 0; arr && i < n && i < 16; ++i) {
-              const uintptr_t ch = deref(rd<uintptr_t>(arr + i * 8));
-              r.choices.push_back(ch ? bindable(ch + 0x20) : std::u16string());
-            }
-            break;
-          }
-          default: break;
+      const int sec = g_opt_section.load();
+      s.tab = sec;  // the screen's identity: the quick list (-1) or a section
+      if (sec < 0) {
+        for (const auto& q : kQuick) {
+          Row r;
+          float v = 0;
+          if (!option_row(find_option(vm, q.label), &r, &v)) continue;
+          for (const char32_t* c = q.section; *c; ++c) r.sub.push_back(char16_t(*c));  // the section it starts (ASCII)
+          s.rows.push_back(r);
+          s.vals.push_back(v);
         }
-        s.rows.push_back(r);
-        s.vals.push_back(v);
+        // Then the sections a phone player can change in full.
+        for (const uint32_t t : kOptionSections) {
+          if (section_index(vm, t) < 0) continue;
+          Row r;
+          r.type = 0x80;  // a section link
+          r.id = t;
+          r.label = loc_text(t);
+          s.rows.push_back(r);
+          s.vals.push_back(0);
+        }
+      } else {
+        s.title = loc_text(rd<uint32_t>(section_at(vm, sec) + kOsTitle));
+        for_each_option(section_at(vm, sec), [&](uintptr_t o) {
+          Row r;
+          float v = 0;
+          if (!option_row(o, &r, &v)) return;
+          s.rows.push_back(r);
+          s.vals.push_back(v);
+        });
       }
     }
   } else if (s.page && s.page_vt == kBladePageVt) {
@@ -756,7 +831,21 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
     bool there = false;
     for (const auto& p : st) there = there || (p.page == g_options_full_page && p.vt == kOptionsPageVt);
     if (!there) g_options_full.store(false), g_options_full_page = 0;
+  }
+  {
+    bool options = false;
+    for (const auto& p : st) options = options || p.vt == kOptionsPageVt;
+    if (!options) g_opt_section.store(-1), g_options_full_page = 0;
     else if (!g_options_full_page && !st.empty() && st.back().vt == kOptionsPageVt) g_options_full_page = st.back().page;
+  }
+  if (const int64_t want = g_opt_section_want.exchange(-2); want != -2) {
+    if (want < 0) {
+      g_opt_section.store(-1);
+    } else {
+      for (const auto& p : st)
+        if (p.vt == kOptionsPageVt)
+          if (const uintptr_t vm = hptr(p.page + kPageVm)) g_opt_section.store(section_index(vm, uint32_t(want)));
+    }
   }
   take_snapshot(st);
   Snap s;
@@ -1116,10 +1205,29 @@ void draw_screen(IDXGISwapChain* sc) {
       g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.55f), ui::rgba(4, 5, 7, 0.7f));
       ui::MenuScreen s;
       s.title = loc_or(kLocOptionsTitle, U"Options");
+      if (snap.tab >= 0) s.kicker = s.title, s.title = u32(snap.title);
       std::vector<Drawn::Slider> sliders;
+      bool links = false;
       for (size_t i = 0; i < snap.rows.size(); ++i) {
         const Row& w = snap.rows[i];
         const float v = i < snap.vals.size() ? snap.vals[i] : 0;
+        if (w.type == 0x80) {
+          // A section link: its full list.
+          if (!links) {
+            ui::MenuRow h;
+            h.kind = ui::MenuRow::Kind::Section;
+            h.title = U"More";
+            s.rows.push_back(h);
+            links = true;
+          }
+          ui::MenuRow r;
+          r.title = u32(w.label);
+          r.chevron = true;
+          r.id = pre + "r" + std::to_string(i);
+          keys.push_back({"r" + std::to_string(i), Act::Section, int(w.id)});
+          s.rows.push_back(r);
+          continue;
+        }
         if (!w.sub.empty()) {
           ui::MenuRow h;
           h.kind = ui::MenuRow::Kind::Section;
@@ -1162,14 +1270,15 @@ void draw_screen(IDXGISwapChain* sc) {
         s.rows.push_back(r);
       }
       ui::MenuRow full;
-      full.title = U"All settings";
+      full.title = U"All game options";
       full.chevron = true, full.icon = ui::MenuRow::Icon::Gear;
       full.id = pre + "all";
       keys.push_back({"all", Act::Full, 0});
       s.rows.push_back(full);
       s.list_id = pre + "l";
       s.lead = ui::MenuScreen::Lead::Back, s.lead_id = pre + "b";
-      keys.push_back({"b", Act::Back, 0});
+      // From a section, Back returns to the quick list (Aegis's own); from the list, it leaves.
+      keys.push_back({"b", snap.tab >= 0 ? Act::Section : Act::Back, -1});
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
       for (auto& sl : sliders)
@@ -1294,6 +1403,12 @@ bool on_action(const char* id, int phase, float, float x, float y) {
         std::lock_guard ls(g_set_mu);
         g_sets.push_back({uint32_t(k.index), k.value});
         ACO_LOG("menus: tap %s -> option %d = %.3f", id, k.index, k.value);
+        return true;
+      }
+      if (k.act == Act::Section) {
+        // index: a section's title id, or -1 for the quick list. The UI thread resolves the title.
+        g_opt_section_want.store(k.index);
+        ACO_LOG("menus: tap %s -> options section %d", id, k.index);
         return true;
       }
       if (k.act == Act::Full) {
