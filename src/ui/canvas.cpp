@@ -712,8 +712,9 @@ float4 ps(V i) : SV_Target {
     float2 P0 = q.shape.xy, P1 = q.shape.zw, P2 = q.uv.xy;
     float s = cross2(P1 - P0, P2 - P0) >= 0 ? 1 : -1;
     float2 e0 = P1 - P0, e1 = P2 - P1, e2 = P0 - P2;
-    float sd = max(max(-cross2(e0, i.px - P0) / max(length(e0), 1e-6), -cross2(e1, i.px - P1) / max(length(e1), 1e-6)),
-                   -cross2(e2, i.px - P2) / max(length(e2), 1e-6)) * s;
+    // Each edge's signed distance (positive outside, for either winding), the largest one.
+    float sd = max(max(-s * cross2(e0, i.px - P0) / max(length(e0), 1e-6), -s * cross2(e1, i.px - P1) / max(length(e1), 1e-6)),
+                   -s * cross2(e2, i.px - P2) / max(length(e2), 1e-6));
     float4 c = conv(q.c0);
     res = float4(c.rgb * c.a, c.a) * saturate(0.5 - sd);
   } else {
