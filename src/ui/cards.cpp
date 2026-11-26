@@ -174,16 +174,20 @@ Placed draw_dialogue(DrawList& dl, const Metrics& m, const std::vector<Card>& ca
     const float cw = snap((w_all - gap * float(cols - 1)) / float(cols));
     const size_t rows = (n + cols - 1) / cols;
     std::vector<float> row_h(rows, 0);
+    // A choice alone in its row (an odd count) takes the whole width.
+    auto width_of = [&](size_t i) { return (cols > 1 && i == n - 1 && n % cols) ? w_all : cw; };
     for (size_t i = 0; i < n; ++i) {
-      h[i] = measure_card(m, cw, cards[i], s.text_pt_many, s.row_min_many, 3, &ts[i], &tl[i]);
+      h[i] = measure_card(m, width_of(i), cards[i], s.text_pt_many, s.row_min_many, 3, &ts[i], &tl[i]);
       row_h[i / cols] = std::max(row_h[i / cols], h[i]);
     }
     float y = S.bottom() - 8 * k;
     out.cards.resize(n);
     for (size_t r = 0; r < rows; ++r) {
       y -= row_h[r];
-      for (size_t c = 0; c < cols && r * cols + c < n; ++c)
-        out.cards[r * cols + c] = snap(Rect{x0 + float(c) * (cw + gap), y, cw, row_h[r]});
+      for (size_t c = 0; c < cols && r * cols + c < n; ++c) {
+        const size_t i = r * cols + c;
+        out.cards[i] = snap(Rect{x0 + float(c) * (cw + gap), y, width_of(i), row_h[r]});
+      }
       y -= gap;
     }
     for (size_t i = 0; i < n; ++i) draw_card(dl, m, out.cards[i], cards[i], ts[i], tl[i]);

@@ -25,6 +25,11 @@ if [[ $target == aegis || $target == bifrost ]]; then
   mkdir -p "$pkg/files"
   cp "$out/$proxy.dll" "$out/nvngx_dlss.dll" "$out/nvngx_dlssg.dll" "$out/$target.ini" "$out/shaders.tsv" "$pkg/files/"
   if [[ -f $out/touch.json ]]; then cp "$out/touch.json" "$pkg/files/"; fi
+  if [[ $target == aegis ]]; then
+    # The touch cards' fonts are embedded in the DLL; their licences travel with it.
+    cp "$root/src/ui/fonts/OFL-Barlow.txt" "$root/src/ui/fonts/OFL-Noto.txt" "$out/"
+    cp "$out/OFL-Barlow.txt" "$out/OFL-Noto.txt" "$pkg/files/"
+  fi
   cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
   sed -e "s/@id@/$target/g" -e "s/@name@/${target^}/g" "$root/dist/ports/options.toml.in" > "$pkg/quiver-options.toml"
   if [[ -f "$root/dist/ports/$target-options.toml" ]]; then

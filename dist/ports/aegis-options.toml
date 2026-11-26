@@ -73,7 +73,7 @@ apply = "live"
 type = "enum"
 label = "Dialogue cards (phone)"
 values = [{value="on", label="Touch cards"}, {value="off", label="Odyssey's own"}]
-help = "Touch cards: on a phone, Aegis draws a conversation's choices as large cards on your thumb's side and its subtitles in a readable size, and a tap on a card picks it. Odyssey's own small choice list and subtitles are hidden while the cards show. Needs a phone app that supports tappable items; others keep Odyssey's own."
+help = "On a phone, conversation choices become large cards on your thumb's side, with readable subtitles, and a tap on a card picks it. Phone apps without tappable items keep Odyssey's own small list."
 apply = "live"
 
 [option."touch.follow"]

@@ -191,8 +191,8 @@ Config load() {
     c.touch_map_zoom_out = read_float(L"map_zoom_out", 20000.0f, L"touch");
   }
   {
-    const std::string v = read_str(L"dialog_cards", "off", L"touch");
-    c.touch_dialog_cards = !title::origins && (v == "on" || v == "1" || v == "true" || v == "yes");
+    const std::string v = read_str(L"dialog_cards", "on", L"touch");
+    c.touch_dialog_cards = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
   }
   c.cloth_mode = read_str(L"mode", "game", L"cloth");
   c.cloth_scale = read_float(L"scale", 1.0f, L"cloth");
