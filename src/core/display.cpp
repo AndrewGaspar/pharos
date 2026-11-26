@@ -756,6 +756,17 @@ void display_on_present(IDXGISwapChain* sc) {
   if (n % 15 == 0) ini_check(false);
 }
 
+bool display_real_client(int* w, int* h) {
+  HWND hw = g_hwnd.load();
+  if (!hw) return false;
+  RealDisplay real;
+  RECT c{};
+  if (!GetClientRect(hw, &c) || c.right <= 0 || c.bottom <= 0) return false;
+  *w = c.right;
+  *h = c.bottom;
+  return true;
+}
+
 void display_set_virtual_size(int w, int h) {
   if (g_virt_w.load() == w && g_virt_h.load() == h) return;
   g_virt_w = w;

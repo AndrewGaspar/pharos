@@ -468,7 +468,9 @@ void update_cards(IDXGISwapChain* sc) {
         c.text = ui::decode_ui_text(snap.items[i].text);
         c.important = snap.items[i].flags & kFlagImportant;
         c.seen = snap.items[i].flags & kFlagSeen;
-        c.highlighted = int(i) == snap.highlighted;
+        // No mark for the game's highlighted option: it is the keyboard/controller focus (the first
+        // choice by default), meaningless on touch, and it read as a selection on the phone.
+        c.highlighted = false;
         cards.push_back(c);
       }
     sub.speaker = ui::decode_ui_text(line.speaker);
@@ -724,6 +726,12 @@ void dialogue_init() {
   screen_set_context_filter(context_filter);
   stereo_set_overlay(overlay);
   if (lab_active()) lab_verb("dialog", verb);
+}
+
+bool dialogue_speaker(std::string* out) {
+  if (!g_hooked.load()) return false;
+  *out = g_line.text.empty() ? std::string() : g_line.speaker;
+  return true;
 }
 
 void dialogue_on_present(IDXGISwapChain* sc) {

@@ -9,4 +9,6 @@ void display_shutdown();                      // process exit: the game's ini gu
 // The size the game is told its window's client area has (WM_SIZE, GetClientRect); 0, 0 = the
 // real one. A change posts a WM_SIZE, so the game resizes its swapchain to it (core/vswap.h).
 void display_set_virtual_size(int w, int h);
+// The game's window's real client size (not the virtual one); false before the window exists.
+bool display_real_client(int* w, int* h);
 }  // namespace aco

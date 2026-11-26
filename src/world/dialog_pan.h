@@ -2,6 +2,7 @@
 
 struct IDXGISwapChain;
 struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
 
 namespace aco {
 
@@ -23,5 +24,12 @@ void dialog_pan_on_present(IDXGISwapChain* sc);  // Present, before the overlays
 bool dialog_pan_active();                        // the pan wants the 16:9 frame this frame
 // A depth-of-field draw (ShaderClass::Dof, any context): its DOFCommon constants, while the pan runs.
 void dialog_pan_note_dof(ID3D11DeviceContext* ctx);
+// The UI composite (ShaderClass::UIComposite, any context): while the slice is panned, the game's
+// UI layer (UICompositingParameters_texture0, PS t85) is replaced for this draw by a copy moved
+// sideways by the slice's offset from the frame's centre, so screen-anchored cinematic text (a
+// station's title) stays centred in the slice, with the game's own look and fades. begin returns
+// false when nothing is moved; end puts the game's view back (and releases *saved).
+bool dialog_pan_ui_begin(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** saved);
+void dialog_pan_ui_end(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* saved);
 
 }  // namespace aco

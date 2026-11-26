@@ -115,6 +115,30 @@ Rect draw_subtitle(DrawList& dl, const Metrics& m, const Subtitle& sub, float x,
 }
 }  // namespace
 
+Rect draw_title(DrawList& dl, const Metrics& m, const std::u32string& text, float alpha) {
+  if (text.empty() || !(alpha > 0.01f)) return {};
+  const float k = m.px_per_pt;
+  const Rect S = m.safe;
+  // Portrait: below the Close / Skip row (overlay offset 56 pt, 48 pt tall) and the phone's menu
+  // button; landscape: below the menu button only.
+  const float top = S.y + (m.portrait ? 116 : 64) * k;
+  const float margin = 20 * k;
+  const float w = std::max(40.0f, S.w - 2 * margin);
+  const float pt = m.portrait ? 30 : 34;
+  TextStyle ts{Face::Bold, pt * k, 0.01f * pt * k, 1.1f};
+  const TextLayout tl = layout_text(text, ts, w, 3);
+  if (tl.lines.empty()) return {};
+  const float x = S.x + margin;
+  // A soft dark haze behind the words (the game's title has a blurred shadow), then the text with
+  // a soft offset shadow.
+  const float pad_x = 28 * k, pad_y = 12 * k;
+  Rect band{x + (w - tl.width) * 0.5f - pad_x, top - pad_y, tl.width + 2 * pad_x, tl.height + 2 * pad_y};
+  dl.band(band, rgba(0, 0, 0, 0.30f * alpha), pad_x, pad_x, pad_y);
+  const float sh = std::max(1.0f, std::round(2 * k));
+  dl.text_shadowed(tl, ts, x, snap(top), w, Align::Center, rgba(248, 246, 240, alpha), rgba(0, 0, 0, 0.55f * alpha), 0, sh);
+  return snap(band);
+}
+
 Placed draw_dialogue(DrawList& dl, const Metrics& m, const std::vector<Card>& cards, const Subtitle* sub) {
   const Style& s = style();
   const float k = m.px_per_pt;

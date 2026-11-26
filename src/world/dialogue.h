@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 struct IDXGISwapChain;
 
 namespace aco {
@@ -19,5 +21,8 @@ namespace aco {
 // nothing is hooked and the game's UI stays.
 void dialogue_init();                         // DllMain, after lab_init and quiver_init
 void dialogue_on_present(IDXGISwapChain* sc);  // Present, after stereo (draws the mono frame)
+// The speaker of the subtitle line on screen ("" between lines); false when the line isn't read
+// (the hooks aren't in). Render thread; the line read at the last Present.
+bool dialogue_speaker(std::string* out);
 
 }  // namespace aco
