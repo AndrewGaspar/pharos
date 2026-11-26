@@ -49,12 +49,27 @@ constexpr uintptr_t kPauseQuitDesktop = 0x2efff90; // (vm) the "quit to desktop"
 // CRC32("OptionsPage"), +0x49c = 1). Static: high (page hashes are the CRC32 of the type's name).
 constexpr uintptr_t kPauseOptions = 0x2f05d10;
 
+// The pause menu of the Discovery Tour (and the story's Animus menu) is a BladePage (live, touch-dt
+// r33: Esc in the tour). Its view model lists the rows as BladeItemViewModels: label id (+0x70),
+// the page hash they open (+0x78: OptionsPage, CreditsPage, ...), enabled (+0x7c). A row's own
+// callback (2f05e30, item) pushes its page; Quit to Desktop is the view model's command (+0xb8,
+// 0x2efff90, the same function as PausePage's); back (slot 28, 0x2ecfce0) resumes the game.
+constexpr uintptr_t kBladePageVt = 0x4435700, kBladeVmVt = 0x4435990, kBladeItemVt = 0x44358b0;
+constexpr size_t kBladeItems = 0x128, kBladeItemsCount = 0x130;  // handle* array, count = u32 >> 17 (live: 3)
+constexpr size_t kBladeItemLabel = 0x70, kBladeItemPage = 0x78, kBladeItemEnabled = 0x7c;
+constexpr uintptr_t kBladeActivate = 0x2f05e30, kBladeBack = 0x2ecfce0;
+// String ids of labels the layout supplies (live r33, through loc_text and the text components).
+constexpr uint32_t kLocContinue = 546916, kLocQuitDesktop = 2400961, kLocDiscoveryTour = 2476215;
+
 constexpr uintptr_t kMsgBoxPageVt = 0x4448758, kMsgBoxVmVt = 0x4448a98;
-constexpr size_t kMsgPageVm = 0x108;               // weak handle to the MsgBoxViewModel
+constexpr size_t kMsgPageVm = 0x108;               // -> handle of the MsgBoxViewModel (live r33)
 constexpr size_t kMsgTitle = 0x108, kMsgBody = 0x140, kMsgButtons = 0x180;  // bindable strings; bits 1/2/4/8
 constexpr uintptr_t kMsgButton1 = 0x2f05010, kMsgButton2 = 0x2eff140;  // (vm) answer button 1 (Yes) / 2 (No)
 
 constexpr uintptr_t kSetVisible = 0x18fd580;  // UI entity visibility (entity, visible, immediate)
+// The hidden flag the game sets on a page's root entity when it closes it, and clears on the page
+// below (entity, hidden, immediate): entity +0x164 bit 6, notified as property 0xb0438131.
+constexpr uintptr_t kSetHidden = 0x18f7c20;
 
 constexpr uintptr_t kDiscoveryManagerPtr = 0x5afd758, kDiscoveryManagerVt = 0x431fd78;
 constexpr size_t kDmTours = 0x148, kDmToursCount = 0x150, kDmCategories = 0x160, kDmCategoriesCount = 0x168,
@@ -90,6 +105,9 @@ const Sig kSigs[] = {
     {kPauseQuitTitle, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x7c, 0x24, 0x10, 0x55, 0x48, 0x8d, 0x6c, 0x24, 0xa9}},
     {kPauseQuitDesktop, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05}},
     {kPauseOptions, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x15, 0xc3, 0x8d, 0xae, 0x02, 0x48, 0x8b, 0xd9}},
+    {kBladeActivate, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x80, 0x79, 0x7c, 0x00, 0x48, 0x8b, 0xd9, 0x74, 0x7e, 0xe8}},
+    {kBladeBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x80, 0xb9, 0x48, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xd9}},
+    {kSetHidden, {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa}},
     {kSetVisible, {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20, 0x41}},
 };
 
@@ -97,6 +115,7 @@ using UpdateFn = void(__fastcall*)(uintptr_t self);
 using VmFn = void(__fastcall*)(uintptr_t vm);
 using PageFn = void(__fastcall*)(uintptr_t page);
 using SetVisibleFn = uintptr_t(__fastcall*)(uintptr_t entity, bool visible, bool immediate);
+using SetHiddenFn = void(__fastcall*)(uintptr_t entity, bool hidden, bool immediate);
 
 uintptr_t base() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
 
@@ -118,6 +137,8 @@ uintptr_t deref(uintptr_t handle) {
   if (!readable(handle, 16)) return 0;
   return (rd<uint64_t>(handle + 8) & 0x80000000ull) ? rd<uintptr_t>(handle) : 0;
 }
+// Most object fields hold a pointer to a handle (live r33: page +0x100/+0x108, a tour's +0x18).
+uintptr_t hptr(uintptr_t field) { return deref(rd<uintptr_t>(field)); }
 uintptr_t vt_rva(uintptr_t obj) {
   const uintptr_t v = rd<uintptr_t>(obj);
   return v > base() ? v - base() : 0;
@@ -199,7 +220,14 @@ std::vector<StackPage> read_stacks(uintptr_t h) {
 }
 
 // ---- what the UI thread saw: the top page, copied out each update ----
-enum class Kind : uint8_t { None, Confirm, Pause };
+enum class Kind : uint8_t { None, Confirm, Pause, Blade };
+
+struct Row {
+  std::u16string label;
+  uint32_t page_hash = 0;
+  bool enabled = false;
+  bool operator==(const Row& o) const { return label == o.label && page_hash == o.page_hash && enabled == o.enabled; }
+};
 
 struct Snap {
   uintptr_t page = 0;
@@ -210,14 +238,17 @@ struct Snap {
   // Confirm
   std::u16string title, body;
   uint32_t buttons = 0;
+  // Blade
+  std::vector<Row> rows;
   bool operator==(const Snap& o) const {
-    return page == o.page && kind == o.kind && title == o.title && body == o.body && buttons == o.buttons;
+    return page == o.page && kind == o.kind && title == o.title && body == o.body && buttons == o.buttons &&
+           rows == o.rows;
   }
 };
 std::mutex g_snap_mu;
 Snap g_snap;
 
-enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options };
+enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
@@ -226,12 +257,14 @@ const char* act_name(Act a) {
     case Act::QuitTitle: return "quit_title";
     case Act::QuitDesktop: return "quit_desktop";
     case Act::Options: return "options";
+    case Act::Row: return "row";
     default: return "none";
   }
 }
 std::mutex g_act_mu;
 struct Pending {
   Act act = Act::None;
+  int index = 0;        // Act::Row: the row
   uint64_t serial = 0;  // 0 = whatever page is on top (the lab verb)
 } g_pending;
 std::atomic<int> g_act_result{0};  // 1 done, -1 refused
@@ -242,7 +275,7 @@ std::atomic<unsigned> g_updates{0};
 std::atomic<unsigned long> g_ui_thread{0};
 std::atomic<uintptr_t> g_hide_want{0};  // the page Aegis draws over (render thread), 0 = none
 std::atomic<int> g_hide_force{-1};      // lab: 1 hide the top page, 0 never, -1 follow the cards
-uintptr_t g_hidden_page = 0, g_hidden_entity = 0;  // UI thread
+std::atomic<int> g_hide_method{0};      // 0 the hidden flag (kSetHidden), 1 SetVisible, 2 none (Aegis covers it)
 
 void take_snapshot(const std::vector<StackPage>& st) {
   Snap s;
@@ -252,7 +285,7 @@ void take_snapshot(const std::vector<StackPage>& st) {
     s.state = rd<int32_t>(s.page + kPageState);
   }
   if (s.page && s.page_vt == kMsgBoxPageVt) {
-    const uintptr_t vm = deref(s.page + kMsgPageVm);
+    const uintptr_t vm = hptr(s.page + kMsgPageVm);
     if (vm && vt_rva(vm) == kMsgBoxVmVt) {
       s.kind = Kind::Confirm;
       s.title = bindable(vm + kMsgTitle);
@@ -260,8 +293,24 @@ void take_snapshot(const std::vector<StackPage>& st) {
       s.buttons = rd<uint32_t>(vm + kMsgButtons) & 0xf;
     }
   } else if (s.page && s.page_vt == kPausePageVt) {
-    const uintptr_t vm = deref(s.page + kPageVm);
+    const uintptr_t vm = hptr(s.page + kPageVm);
     if (vm && vt_rva(vm) == kPauseVmVt) s.kind = Kind::Pause;
+  } else if (s.page && s.page_vt == kBladePageVt) {
+    const uintptr_t vm = hptr(s.page + kPageVm);
+    if (vm && vt_rva(vm) == kBladeVmVt) {
+      s.kind = Kind::Blade;
+      const uintptr_t arr = rd<uintptr_t>(vm + kBladeItems);
+      const uint32_t n = rd<uint32_t>(vm + kBladeItemsCount) >> 17;
+      for (uint32_t i = 0; arr && i < n && i < 16; ++i) {
+        const uintptr_t it = deref(rd<uintptr_t>(arr + i * 8));
+        if (!it || vt_rva(it) != kBladeItemVt) {
+          s.kind = Kind::None;  // a list we can't read whole stays the game's
+          break;
+        }
+        s.rows.push_back({loc_text(rd<uint32_t>(it + kBladeItemLabel)), rd<uint32_t>(it + kBladeItemPage),
+                          rd<uint8_t>(it + kBladeItemEnabled) != 0});
+      }
+    }
   }
   std::lock_guard lk(g_snap_mu);
   s.serial = g_snap.serial;
@@ -273,21 +322,33 @@ void take_snapshot(const std::vector<StackPage>& st) {
   g_snap = std::move(s);
 }
 
-bool run_action(Act a, const Snap& s) {
+bool run_action(Act a, int index, const Snap& s) {
   if (!s.page || s.state != 3) return false;
   const uintptr_t b = base();
   switch (a) {
     case Act::Back: {
-      if (s.kind != Kind::Pause) return false;  // a dialog's back is a no-op; others unchecked
+      // A dialog's back is a no-op; other pages' backs are unchecked.
       const uintptr_t fn = rd<uintptr_t>(rd<uintptr_t>(s.page) + kPageBackSlot * 8);
-      if (fn != b + kPauseBack) return false;
+      if (!((s.kind == Kind::Pause && fn == b + kPauseBack) || (s.kind == Kind::Blade && fn == b + kBladeBack)))
+        return false;
       reinterpret_cast<PageFn>(fn)(s.page);
+      return true;
+    }
+    case Act::Row: {
+      if (s.kind != Kind::Blade) return false;
+      const uintptr_t vm = hptr(s.page + kPageVm);
+      if (!vm || vt_rva(vm) != kBladeVmVt) return false;
+      const uint32_t n = rd<uint32_t>(vm + kBladeItemsCount) >> 17;
+      if (index < 0 || uint32_t(index) >= n) return false;
+      const uintptr_t it = deref(rd<uintptr_t>(rd<uintptr_t>(vm + kBladeItems) + size_t(index) * 8));
+      if (!it || vt_rva(it) != kBladeItemVt || !rd<uint8_t>(it + kBladeItemEnabled)) return false;
+      reinterpret_cast<VmFn>(b + kBladeActivate)(it);
       return true;
     }
     case Act::Yes:
     case Act::No: {
       if (s.kind != Kind::Confirm) return false;
-      const uintptr_t vm = deref(s.page + kMsgPageVm);
+      const uintptr_t vm = hptr(s.page + kMsgPageVm);
       if (!vm || vt_rva(vm) != kMsgBoxVmVt) return false;
       const uint32_t bit = a == Act::Yes ? 1 : 2;
       if (!(rd<uint32_t>(vm + kMsgButtons) & bit)) return false;
@@ -297,8 +358,14 @@ bool run_action(Act a, const Snap& s) {
     case Act::QuitTitle:
     case Act::QuitDesktop:
     case Act::Options: {
+      if (s.kind == Kind::Blade && a == Act::QuitDesktop) {
+        const uintptr_t vm = hptr(s.page + kPageVm);
+        if (!vm || vt_rva(vm) != kBladeVmVt) return false;
+        reinterpret_cast<VmFn>(b + kPauseQuitDesktop)(vm);
+        return true;
+      }
       if (s.kind != Kind::Pause) return false;
-      const uintptr_t vm = deref(s.page + kPageVm);
+      const uintptr_t vm = hptr(s.page + kPageVm);
       if (!vm || vt_rva(vm) != kPauseVmVt) return false;
       const uintptr_t fn = a == Act::QuitTitle ? kPauseQuitTitle : a == Act::QuitDesktop ? kPauseQuitDesktop : kPauseOptions;
       reinterpret_cast<VmFn>(b + fn)(vm);
@@ -308,21 +375,50 @@ bool run_action(Act a, const Snap& s) {
   }
 }
 
-void apply_hiding(const Snap& s) {
-  const SetVisibleFn set_visible = reinterpret_cast<SetVisibleFn>(base() + kSetVisible);
+void hide_entity(uintptr_t entity, bool hide, int method) {
+  if (method == 0) reinterpret_cast<SetHiddenFn>(base() + kSetHidden)(entity, hide, true);
+  else if (method == 1) reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, !hide, true);
+}
+
+// The pages Aegis hid (UI thread): restored when they are no longer drawn over, forgotten when
+// popped (their entity goes with them). A page under the top one stays hidden while the screens are
+// on, so coming back to it (Options -> back to pause) doesn't flash the game's page.
+struct Hidden {
+  uintptr_t page, entity;
+  int method;
+};
+std::vector<Hidden> g_hidden;
+std::atomic<bool> g_cards_active{false};  // the screens are on (the option and the phone, or forced)
+
+void apply_hiding(const std::vector<StackPage>& st, const Snap& s) {
   const int force = g_hide_force.load();
-  const bool want = s.page && s.state == 3 && (force == 1 || (force < 0 && g_hide_want.load() == s.page));
-  if (g_hidden_page && g_hidden_page != s.page) g_hidden_page = g_hidden_entity = 0;  // popped: its entity is gone
-  const uintptr_t entity = s.page ? rd<uintptr_t>(s.page + kPageEntity) : 0;
-  if (want && entity && g_hidden_page != s.page) {
-    set_visible(entity, false, true);
-    g_hidden_page = s.page, g_hidden_entity = entity;
-    ACO_LOG("menus: [ui thread %lu] the game's page hidden", GetCurrentThreadId());
-  } else if (!want && g_hidden_page == s.page && g_hidden_entity) {
-    set_visible(g_hidden_entity, true, true);
-    ACO_LOG("menus: the game's page shown again");
-    g_hidden_page = g_hidden_entity = 0;
+  const uintptr_t want_top = s.page && s.state == 3 && (force == 1 || (force < 0 && g_hide_want.load() == s.page)) ? s.page : 0;
+  const bool keep_below = force == 1 || (force < 0 && g_cards_active.load());
+  for (size_t i = 0; i < g_hidden.size();) {
+    const Hidden h = g_hidden[i];
+    bool in_stack = false;
+    for (const auto& p : st) in_stack = in_stack || p.page == h.page;
+    const bool want = in_stack && (h.page == want_top || (h.page != s.page && keep_below));
+    if (want) {
+      ++i;
+      continue;
+    }
+    if (in_stack) {
+      hide_entity(h.entity, false, h.method);
+      ACO_LOG("menus: [ui thread %lu] the game's page shown again", GetCurrentThreadId());
+    }
+    g_hidden.erase(g_hidden.begin() + long(i));
   }
+  if (!want_top) return;
+  for (const auto& h : g_hidden)
+    if (h.page == want_top) return;
+  const uintptr_t entity = rd<uintptr_t>(want_top + kPageEntity);
+  if (!entity) return;
+  const int method = g_hide_method.load();
+  hide_entity(entity, true, method);
+  g_hidden.push_back({want_top, entity, method});
+  ACO_LOG("menus: [ui thread %lu] the game's page hidden (entity %llx, method %d)", GetCurrentThreadId(),
+          static_cast<unsigned long long>(entity), method);
 }
 
 void __fastcall mgr_update_hook(uintptr_t mgr) {
@@ -344,12 +440,12 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
     g_pending = {};
   }
   if (p.act != Act::None) {
-    const bool ok = (!p.serial || p.serial == s.serial) && run_action(p.act, s);
+    const bool ok = (!p.serial || p.serial == s.serial) && run_action(p.act, p.index, s);
     ACO_LOG("menus: [ui thread %lu] %s on serial %llu: %s", GetCurrentThreadId(), act_name(p.act),
             static_cast<unsigned long long>(s.serial), ok ? "done" : "refused");
     g_act_result.store(ok ? 1 : -1);
   }
-  apply_hiding(s);
+  apply_hiding(st, s);
 }
 
 bool hook_update() {
@@ -381,12 +477,12 @@ void install_hooks() {
 bool hooked() { return g_hooked.load() && g_mgr_update; }
 
 // Queue an action for the UI thread and wait for it (the lab verb).
-std::string act_and_wait(Act a, uint64_t serial, bool& ok) {
+std::string act_and_wait(Act a, uint64_t serial, bool& ok, int index = 0) {
   if (!hooked()) return lab_error(ok, "the menu update is not hooked");
   g_act_result.store(0);
   {
     std::lock_guard lk(g_act_mu);
-    g_pending = {a, serial};
+    g_pending = {a, index, serial};
   }
   for (int i = 0; i < 150 && g_act_result.load() == 0; ++i) Sleep(10);
   const int r = g_act_result.load();
@@ -403,7 +499,12 @@ std::string act_and_wait(Act a, uint64_t serial, bool& ok) {
 std::atomic<int> g_force{-1};  // lab: 1 cards without a phone, 0 never, -1 the option and the phone
 struct Drawn {
   uint64_t serial = 0;  // the snapshot drawn (0 = nothing)
-  std::vector<std::pair<std::string, Act>> keys;  // item key -> action
+  struct Key {
+    std::string key;
+    Act act;
+    int index;
+  };
+  std::vector<Key> keys;  // item key -> action
   ui::Scroller scroll;
   float map[4] = {0, 0, 1, 1};  // the frame in the video
   float k = 1, frame_h = 1;      // px per pt, the frame's height
@@ -478,6 +579,13 @@ void region(std::string& out, const char* kind, const ui::Rect& r, float W, floa
   out += extra + "}";
 }
 
+constexpr uint32_t kOptionsPageHash = 0xde9bfe2f, kCreditsPageHash = 0x3157ebf1;  // CRC32 of the type names
+// A label by its string id, or English when the lookup gives nothing.
+std::u32string loc_or(uint32_t id, const char32_t* fallback) {
+  const std::u32string t = u32(loc_text(id));
+  return t.empty() ? std::u32string(fallback) : t;
+}
+
 // The English labels the game's pause rows show, until their string ids are known (docs/MENUS.md).
 const char32_t* kPauseLabels[] = {U"Resume", U"Options", U"Quit to Title Screen", U"Quit to Desktop"};
 
@@ -494,19 +602,23 @@ void draw_screen(IDXGISwapChain* sc) {
   const bool supported = snap.kind != Kind::None && snap.state == 3;
   // Text the fonts can't draw (a CJK or Arabic game language) keeps the game's own UI.
   const bool covered = ui::fonts_cover(u32(snap.title)) && ui::fonts_cover(u32(snap.body));
-  const bool draw = active && supported && covered;
-  g_hide_want.store(draw ? snap.page : 0);
-  g_cards_on.store(draw);
   DXGI_SWAP_CHAIN_DESC d{};
   sc->GetDesc(&d);
   UINT rw = d.BufferDesc.Width, rh = d.BufferDesc.Height;
   if (vswap_active()) vswap_real_size(sc, &rw, &rh);
+  // A portrait phone showing the 16:9 frame (the layout's "rotation": "fit") gets the game's own
+  // page until menus have their portrait framing (docs/MENUS.md).
+  const bool band = have_view && view.orientation == "portrait" && rw > rh;
+  const bool draw = active && supported && covered && !band;
+  g_cards_active.store(active && !band);
+  g_hide_want.store(draw ? snap.page : 0);
+  g_cards_on.store(draw);
   const float W = float(rw), H = float(rh);
   float mp[4];
   const ui::Metrics m = metrics_for(have_view ? &view : nullptr, W, H, mp);
   g_list.clear();
   std::string regions, screen = "none";
-  std::vector<std::pair<std::string, Act>> keys;
+  std::vector<Drawn::Key> keys;
   const std::string pre = "mnu." + std::to_string(snap.serial) + ".";
   if (draw && W > 0 && H > 0) {
     ui::MenuPlaced placed;
@@ -522,7 +634,7 @@ void draw_screen(IDXGISwapChain* sc) {
       c.has_no = snap.buttons & 2;
       // The game's own labels are in its layout, not the view model: English until their ids are found.
       placed = ui::draw_confirm(g_list, m, c, view.hand == "both");
-      keys = {{"y", Act::Yes}, {"n", Act::No}};
+      keys = {{"y", Act::Yes, 0}, {"n", Act::No, 0}};
     } else if (snap.kind == Kind::Pause) {
       screen = "pause";
       // The game's page is hidden; its backdrop picture stays behind a light veil.
@@ -539,7 +651,30 @@ void draw_screen(IDXGISwapChain* sc) {
       s.list_id = pre + "l";
       s.primary = kPauseLabels[0], s.primary_id = pre + "p";
       s.ghost = kPauseLabels[3], s.ghost_id = pre + "g";
-      keys = {{"p", Act::Back}, {"r1", Act::Options}, {"r2", Act::QuitTitle}, {"g", Act::QuitDesktop}};
+      keys = {{"p", Act::Back, 0}, {"r1", Act::Options, 0}, {"r2", Act::QuitTitle, 0}, {"g", Act::QuitDesktop, 0}};
+      placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
+      g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
+    } else if (snap.kind == Kind::Blade) {
+      screen = "pause";
+      g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.35f), ui::rgba(4, 5, 7, 0.5f));
+      ui::MenuScreen s;
+      s.title = loc_or(kLocDiscoveryTour, U"Discovery Tour");
+      s.bottom_up = true;
+      for (size_t i = 0; i < snap.rows.size(); ++i) {
+        ui::MenuRow r;
+        r.title = u32(snap.rows[i].label);
+        r.enabled = snap.rows[i].enabled;
+        r.chevron = snap.rows[i].page_hash == kOptionsPageHash || snap.rows[i].page_hash == kCreditsPageHash;
+        if (snap.rows[i].page_hash == kOptionsPageHash) r.icon = ui::MenuRow::Icon::Gear;
+        r.id = pre + "r" + std::to_string(i);
+        keys.push_back({"r" + std::to_string(i), Act::Row, int(i)});
+        s.rows.push_back(r);
+      }
+      s.list_id = pre + "l";
+      s.primary = loc_or(kLocContinue, U"Resume"), s.primary_id = pre + "p";
+      s.ghost = loc_or(kLocQuitDesktop, U"Quit to Desktop"), s.ghost_id = pre + "g";
+      keys.push_back({"p", Act::Back, 0});
+      keys.push_back({"g", Act::QuitDesktop, 0});
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
     }
@@ -616,11 +751,11 @@ bool on_action(const char* id, int phase, float, float, float y) {
     return true;
   }
   if (phase != 2) return true;
-  for (const auto& [k, a] : g_drawn.keys)
-    if (k == key) {
+  for (const auto& k : g_drawn.keys)
+    if (k.key == key) {
       std::lock_guard la(g_act_mu);
-      g_pending = {a, serial};
-      ACO_LOG("menus: tap %s -> %s", id, act_name(a));
+      g_pending = {k.act, k.index, serial};
+      ACO_LOG("menus: tap %s -> %s %d", id, act_name(k.act), k.index);
       return true;
     }
   return true;
@@ -673,7 +808,7 @@ std::string top_json() {
            static_cast<unsigned long long>(rd<uintptr_t>(rd<uintptr_t>(page) + kPageBackSlot * 8) - base()));
   out = b;
   if (vt == kMsgBoxPageVt) {
-    const uintptr_t vm = deref(page + kMsgPageVm);
+    const uintptr_t vm = hptr(page + kMsgPageVm);
     snprintf(b, sizeof(b), ",\"vm\":\"%llx\",\"vm_vt\":\"%llx\",\"buttons\":%u", static_cast<unsigned long long>(vm),
              static_cast<unsigned long long>(vm ? vt_rva(vm) : 0), rd<uint32_t>(vm + kMsgButtons));
     out += b;
@@ -686,7 +821,7 @@ std::string top_json() {
       out += "]";
     }
   } else if (vt == kPausePageVt) {
-    const uintptr_t vm = deref(page + kPageVm);
+    const uintptr_t vm = hptr(page + kPageVm);
     snprintf(b, sizeof(b), ",\"vm\":\"%llx\",\"vm_vt\":\"%llx\",\"flag_100\":%u", static_cast<unsigned long long>(vm),
              static_cast<unsigned long long>(vm ? vt_rva(vm) : 0), rd<uint8_t>(vm + 0x100));
     out += b;
@@ -715,9 +850,9 @@ std::string tours_json() {
   const uint32_t nt = rd<uint32_t>(dm + kDmToursCount) >> 17;
   for (uint32_t i = 0; tours && i < nt && i < 64; ++i) {
     const uintptr_t t = deref(rd<uintptr_t>(tours + i * 8));
-    const uintptr_t data = deref(t + 0x18);
+    const uintptr_t data = hptr(t + 0x18);
     const uint32_t tid = rd<uint32_t>(data + 0x20);
-    const uintptr_t cat = deref(data + 0x18);
+    const uintptr_t cat = hptr(data + 0x18);
     snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"data\":\"%llx\",\"title_id\":%u,\"done\":%u,\"n\":%d,\"category\":%u,",
              i ? "," : "", static_cast<unsigned long long>(t), static_cast<unsigned long long>(data), tid,
              rd<uint8_t>(t + 0x5c), rd<int32_t>(t + 0x58), rd<uint32_t>(cat + 0x50));
@@ -725,7 +860,7 @@ std::string tours_json() {
     out += "\"title\":" + json_str(loc_text_utf8(tid)) + "}";
   }
   snprintf(b, sizeof(b), "],\"counts\":[%u,%u],\"current\":\"%llx\"}", nc, nt,
-           static_cast<unsigned long long>(deref(dm + kDmCurrentTour)));
+           static_cast<unsigned long long>(hptr(dm + kDmCurrentTour)));
   return out + b;
 }
 
@@ -758,6 +893,11 @@ std::string texts_json(const std::string& filter) {
             for (char16_t c : w) printable = printable && (c >= 0x20 || c == '\n');
             if (printable) text = utf8(w);
           }
+          const uint32_t sid = rd<uint32_t>(comp + 0x124);
+          const std::string lt = sid && sid != 0xffffffffu ? loc_text_utf8(sid) : std::string();
+          for (char16_t c : utf16z(rd<uintptr_t>(holder + 8), 4))
+            if (c >= 0x2000) text.clear();
+          if (!lt.empty()) text = lt;
           if (text.empty() || (!filter.empty() && text.find(filter) == std::string::npos)) continue;
           char b[160];
           snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"holder_vt\":\"%llx\",\"id\":%u,\"text\":", n ? "," : "",
@@ -778,11 +918,11 @@ std::string super_json() {
   const auto st = read_stacks(hub());
   uintptr_t sp = 0;
   for (const auto& p : st)
-    if (p.vt == 0x4432c80) sp = p.page;
+    if (p.vt == 0x4432c80 || p.vt == 0x4432ea0) sp = p.page;  // SuperPage, or the tour menu (MainMenuPage, live r33)
   if (!sp) return "null";
   char b[512];
-  const uintptr_t vm = deref(sp + 0x120), strip_s = rd<uintptr_t>(sp + 0x108), strip_p = rd<uintptr_t>(sp + 0x110);
-  const uintptr_t child = deref(sp + 0x178);
+  const uintptr_t vm = hptr(sp + 0x120) ? hptr(sp + 0x120) : deref(sp + 0x120), strip_s = rd<uintptr_t>(sp + 0x108), strip_p = rd<uintptr_t>(sp + 0x110);
+  const uintptr_t child = hptr(sp + 0x178);
   snprintf(b, sizeof(b),
            "{\"page\":\"%llx\",\"vm\":\"%llx\",\"vm_vt\":\"%llx\",\"section\":[%d,%d],\"target\":[%d,%d],"
            "\"section_strip\":{\"at\":\"%llx\",\"sel\":%d,\"focus\":%d},\"page_strip\":{\"at\":\"%llx\",\"sel\":%d,\"focus\":%d},"
@@ -829,13 +969,15 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (sub == "super") return super_json();
   if (sub == "texts") return texts_json(a.size() >= 2 ? a[1] : "");
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
+  if (sub == "row" && a.size() >= 2) return act_and_wait(Act::Row, 0, ok, atoi(a[1].c_str()));
   if (sub == "answer" && a.size() >= 2) return act_and_wait(a[1] == "yes" ? Act::Yes : Act::No, 0, ok);
   if (sub == "pause" && a.size() >= 2)
     return act_and_wait(a[1] == "quit_desktop" ? Act::QuitDesktop : a[1] == "options" ? Act::Options : Act::QuitTitle, 0, ok);
   if (sub == "hide") {
     if (a.size() >= 2) g_hide_force.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
+    if (a.size() >= 3) g_hide_method.store(a[2] == "setvisible" ? 1 : a[2] == "none" ? 2 : 0);
     wait_presents(3, 3000);
-    return "{\"hide\":" + std::to_string(g_hide_force.load()) + "}";
+    return "{\"hide\":" + std::to_string(g_hide_force.load()) + ",\"method\":" + std::to_string(g_hide_method.load()) + "}";
   }
   if (sub == "cards") {
     if (a.size() >= 2 && (a[1] == "on" || a[1] == "off" || a[1] == "auto")) g_force.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
@@ -853,7 +995,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     if (a.size() >= 2) wait_presents(3, 3000);
     return cards_json();
   }
-  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | answer yes|no | pause options|quit_title|quit_desktop | hide on|off|auto | cards ...]");
+  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | row <n> | answer yes|no | pause options|quit_title|quit_desktop | hide on|off|auto [flag|setvisible|none] | cards ...]");
   Snap s;
   {
     std::lock_guard lk(g_snap_mu);
