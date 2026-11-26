@@ -43,6 +43,7 @@
 #include "world/walk_to.h"
 #include "world/map_touch.h"
 #include "world/dialogue.h"
+#include "world/learnmore.h"
 #include "world/dialog_pan.h"
 #include "core/vswap.h"
 #include "core/framedump.h"
@@ -482,6 +483,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     map_touch_init();
     dialogue_init();
     dialog_pan_init();
+    learn_more_init();
 #endif
     upscaler_preinit();
     fg_preinit();

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Preview Aegis's Learn More page for the phone (src/ui/learnmore.*) on the CPU.
+#   tools/ui-preview/learnmore <photo.png|-> <page.txt> <out.png> [portrait|landscape] [right|left] [key=value ...]
+# The frame is an iPhone 16 Pro Max's (440 x 956 pt at 3 px/pt). Keys: see learnmore.cpp.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+photo=$1 page=$2 out=$3 orient=${4:-portrait} hand=${5:-right}
+shift $(( $# < 5 ? $# : 5 ))
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+g++ -std=c++20 -O2 -DUI_HOST -I"$root/src" -o "$work/lm" "$root/tools/ui-preview/learnmore.cpp" \
+  "$root/src/ui/canvas.cpp" "$root/src/ui/cards.cpp" "$root/src/ui/learnmore.cpp"
+if [[ $orient == portrait ]]; then W=1320 H=2868; else W=2868 H=1320; fi
+read -r pw ph < <(python3 -I - "$photo" "$work/photo.rgba" <<'PY'
+import sys
+from PIL import Image
+if sys.argv[1] == '-':
+    open(sys.argv[2], 'wb').close(); print(0, 0)
+else:
+    im = Image.open(sys.argv[1]).convert('RGBA')
+    open(sys.argv[2], 'wb').write(im.tobytes()); print(*im.size)
+PY
+)
+UI_FONTS="$root/src/ui/fonts" "$work/lm" "$work/photo.rgba" "$pw" "$ph" "$page" "$work/out.rgba" "$W" "$H" 3 \
+  "$orient" "$hand" "$@"
+python3 -I - "$work/out.rgba" "$out" "$W" "$H" <<'PY'
+import sys
+from PIL import Image
+w, h = int(sys.argv[3]), int(sys.argv[4])
+Image.frombytes('RGBA', (w, h), open(sys.argv[1], 'rb').read()).convert('RGB').save(sys.argv[2])
+PY
+echo "$out"
