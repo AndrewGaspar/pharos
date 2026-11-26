@@ -336,10 +336,63 @@ option is on or in the lab.
 - Screenshots: `live-pause.png`, `live-confirm-quit.png`, `live-confirm-travel.png`, `live-tours.png`
   and `live-tourlist.png`, in the session's scratch `menus/` folder.
 
+## Portrait and settings (touch-dt r39–r42)
+
+**Portrait.** With a full-screen portrait viewport (`quiver touch viewport --file` with `video` =
+`screen`, 393 × 852 pt), Aegis holds the window at 332 × 720. The menu screens then take dialogue's
+portrait path (world/dialog_pan.h): the context `menu_cards` makes the game render the 16:9 frame,
+and Aegis presents a phone-shaped slice of it (live: `pan` on, virtual 920 × 518). The screens use
+their portrait layout over that slice:
+- the pause as a bottom stack, with Continue nearest the thumb and Quit to Desktop at the top;
+- the Yes/No with NO and YES along the bottom;
+- Tours full height, with the tab bar at the bottom.
+
+There is no letterbox. A portrait phone that is shown the 16:9 frame (the band) still gets the game's
+pages.
+
+The lab's screenshots stretch the held window across the 1280 × 720 display. Scaled back to
+332 × 720, they show the layouts as drawn.
+
+**Quick settings.** The pause's Options opens Aegis's list rather than the game's page. The rows are
+found by label id in any section:
+
+| Section | Row | Control | Label id |
+| --- | --- | --- | --- |
+| Screen | Brightness | a slider, the byte 0–10, 11 steps | 456235 |
+| Subtitles | Subtitle Display | a switch | 456237 |
+| Subtitles | Subtitle Speaker Name | a switch | 2020172 |
+| Subtitles | Dialog Text Size | a stepper: Smaller Subtitles, Regular, Larger Choices (SubtitlesFontSizeViewModel) | 2447960 |
+| Subtitles | Dialog Text Background | a stepper: Off, Subtitles Only, On | 2447961 |
+| Sound | Voice Volume | a slider, the float 0–1 in 0.05 steps, 21 steps | 2419363 |
+| Sound | Music Volume | a slider, the same | 456230 |
+| Sound | Sound FX Volume | a slider, the same | 456231 |
+
+Below them, under "More", are links to the Gameplay, HUD, Sound and Language sections in full:
+- every switch, slider and stepper there that applies at once;
+- not the options that wait for Apply, the hidden ones, the language lists (their choices aren't in
+  the view model), or the HUD's Compass (Aegis's screen detection needs it).
+
+"All game options" shows the game's own page until it closes. Display, Graphics and Controls stay
+there.
+
+**Changing values (live r40).** The families' data-binding setters set, apply and refresh:
+- 0x2f277a0, switch;
+- 0x2f27860, float;
+- 0x2f27920, byte;
+- 0x2f279c0, int;
+- 0x18a85c0 on a list's container.
+
+Checked: a switch's tap turned Subtitle Display off; a faked drag on Brightness's slider set 7; the
+Text Size stepper's › set Regular. The values were still there after leaving and reopening Options,
+and were then put back.
+
+Sliders are `stream` items with `steps` (2–101). Aegis maps the touch point across the track and
+snaps it to the option's step. Back from a section returns to the list; from the list it is the page's
+own back (0x2ed0360).
+
 ## Not built yet
 
 - The tour menu's other tabs: Map (map_touch already), Characters and Timeline.
-- The options screens.
 - The title screen.
 - Portrait framing.
 - Photos in rows.
