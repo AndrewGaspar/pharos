@@ -12,7 +12,7 @@ established:
 - **static**: decompiled, not run;
 - **live**: checked in the lab, with the run named.
 
-**Status (2026-11-26):** built and checked live on touch-dt, runs r32–r38 (1280×720, real clock,
+**Status (2026-11-26):** dev.25–dev.27 shipped; built and checked live on touch-dt, runs r32–r44 (1280×720, real clock,
 30 fps cap, a faked phone via `quiver touch viewport landscape_right --hand right --items --groups
 --streams`). Aegis draws:
 - the Yes/No dialogs;
@@ -409,8 +409,155 @@ Characters, Timeline and Help (Controls). The Timeline stays the game's own, wit
 
 ## Not built yet
 
-- The Timeline tab (the game's own, with touch).
-- The title screen.
-- Portrait framing.
+- The Timeline tab (it stays the game's own, with touch).
+- The title/main menu (TitleScreenPage).
 - Photos in rows.
-- The YES/NO and tab names in other languages.
+- The YES/NO and the tab names in other languages.
+
+## Brief for the next agent: photos in rows, and the title menu
+
+The menu screens up to dev.27 are built and shipped. Read the sections above first. This section is
+what you need to carry on.
+
+### The code
+
+- `src/ui/menus.{h,cpp}` holds the shared UI, which is host-buildable:
+  - `MenuScreen`, `MenuRow` (Plain, Toggle, Stepper, Slider, Section), `draw_menu`, `draw_confirm`;
+  - `Scroller`: 1:1 drag, rubber band, momentum, spring.
+- `tools/ui-preview/menus` draws a sample screen over a screenshot on the CPU.
+- `src/world/menus.{h,cpp}` holds the game side:
+  - the MenuManagerGame update hook;
+  - the snapshot (`take_snapshot`, one `Kind` per screen);
+  - actions queued from the phone's taps (`Act`, `run_action`) and option sets (`apply_option_sets`);
+  - hiding (`apply_hiding`);
+  - drawing (`draw_screen`);
+  - the phone's items and groups;
+  - the context filter (`menu` → `menu_cards`, `confirm` → `confirm_cards,menu_cards`);
+  - the lab verb `menu`.
+- To add a screen:
+  1. Add a `Kind`.
+  2. Read it in `take_snapshot`. Keep values that change during a drag out of `Snap::operator==`, as
+     `Snap::vals` does, so item ids stay stable.
+  3. Draw it in `draw_screen` with item keys (`keys.push_back({key, Act, index})`).
+  4. Run its actions in `run_action` on the UI thread.
+  5. Decide whether the game's page is hidden (the flag) or covered (`g_hide_cover`: its keys must
+     keep working).
+
+### The gotchas (all seen live)
+
+- **SetVisible crashes.** `0x18fd580` (entity, false, true) on a page's root entity crashed the game,
+  inside the protector's section (touch-dt r32). Use the game's hidden flag `0x18f7c20`
+  (entity, hidden, immediate), which is what it uses itself when closing pages.
+- **A hidden page takes no keys.** Q/E stopped in the hidden tour menu (Esc still worked). Pages
+  driven only through calls (pause, dialogs, options) are hidden; the tour menu is covered by an
+  opaque backdrop so Esc, Q and E reach it.
+- **The update runs on worker threads.** MenuManagerGame's update (vtable 0x442d508 slot 25, hooked)
+  runs on threads that change (624, 640, 644…). The game's own calls worked from it. Read the page
+  stacks there, not at Present: the hub's lock is at +0x258.
+- **Handle pointers.** Most object fields hold a pointer to a handle `{object, meta}` (valid while
+  bit 31 of meta is set): `hptr(field) = deref(rd(field))`. Exceptions are plain pointers:
+  - the Tours page's view model (+0x150);
+  - the Characters page's view model (+0x168);
+  - array elements are pointers to handles: `deref(rd(arr + i * 8))`.
+- **Static RE is not always the live truth.** Here it got two things wrong:
+  - the Discovery Tour's pause is a BladePage, not a PausePage;
+  - the tour menu is a MainMenuPage, not a SuperPage.
+
+  Check page types with `menu` before trusting a static reading.
+- **Text:**
+  - `loc_text` (src/world/loc.h) resolves string ids from any thread.
+  - A text component shows the id at +0x124 (`menu texts <filter>` finds them).
+  - Some labels are set as text with id -1 (YES, NO, the tab names), so they have no id to look up.
+- **Lab screenshots in portrait.** With a portrait viewport the window is held at 332×720, and the
+  lab's screenshot stretches it across the 1280×720 display: scale it back to 332×720 to see it.
+- **Fake viewports persist across launches**, and a portrait one moves the game's clicks. Send
+  `quiver touch viewport none` before clicking through the title menu.
+
+### Lab recipes (touch-dt, 1280×720, real clock, 30 fps cap)
+
+In what follows, `Q` stands for `quiver --machine rayblaster lab`, and every command takes
+`--source agent:<you>`.
+
+1. **Build and deploy.**
+   - Build: `scripts/package-port odyssey ~/Games/ubi-library/assassins-creed-odyssey`. Symlink
+     `third_party` from the main checkout if your worktree lacks it.
+   - Add `fps_limit=30` under `[reflex]` in `build/ports/aegis/mod/aegis.ini`.
+   - Launch: `Q launch touch-dt --mod build/ports/aegis/mod --wait frame`. After a rebuild,
+     `cp build/ports/aegis/d3d11.dll build/ports/aegis/mod/` is enough.
+2. **Reach the title menu.** Press `Q key touch-dt space` about 8 times, with
+   `Q wait touch-dt frame --stable` between presses. Then poll `Q call touch-dt menu` until the top
+   page is TitleScreenPage (about 3 minutes from launch).
+3. **Enter the Discovery Tour.** `Q click touch-dt 0.15 0.51`, then `Q wait touch-dt in-world`. Esc
+   opens the pause; Tab opens the tour menu.
+4. **Fake a phone** (over `ssh rayblaster`, PATH with ~/.local/bin):
+   - landscape: `quiver touch viewport landscape_right --hand right --items --groups --streams --lab touch-dt`;
+   - portrait: `quiver touch viewport --file <json>`, a viewport with `video` equal to `screen`
+     393×852, safe 59/34, and items, streams and groups set to true;
+   - `quiver touch status --lab touch-dt` shows the context, groups and items.
+5. **Drive the screens.**
+   - `Q call touch-dt menu cards on|auto`;
+   - `menu cards tap <key>` (keys: `p`, `b`, `g`, `y`, `n`, `r<n>`, `r<n>.inc`, `t.<i>`, `all`);
+   - scroll or slide with `quiver touch action mnu.<serial>.l` (or `.r<n>`), `--phase press|value|release --at x,y`.
+6. **Read the game.**
+   - `menu`: stacks and top page;
+   - `menu tours`, `menu super`, `menu options`, `menu texts <filter>`;
+   - `mem rq <addr> <n>`, `mem rf …`, `mem vt <rva> [n]` (heap objects by vtable), `mem fp <value> 0`
+     (who points here).
+7. **Static RE.**
+   - Export the image from the Ghidra project with `ExportImg.java` (about 300 MB, in
+     scratch/menus-re; delete it afterwards).
+   - The helpers are in scratch/menus-re/scripts: `vt.py`, `vtcmp.py`, `props.py` (reflection
+     property tables: offsets, property hashes, setters), `xr.py`, `refs.py`, `sigs.py`.
+   - The `dc` wrapper decompiles read-only. Property and type hashes are CRC32 of their names; page
+     hashes are CRC32 of the page type's name.
+
+### Photos in rows: what is mapped, and the open question
+
+- **Static (fork C):**
+  - A Tours list item (DiscoveryContentItemViewModel) holds Image at +0x30 and Icon at +0x38 (engine
+    image handles).
+  - A category object (DiscoveryModeManager +0x160) holds its image at +0x18 and its icons at +0x20
+    and +0x28.
+  - A tour card (DiscoveryTourCardViewModel) holds its image at +0x260.
+  - The live dumps (r36) showed handle-like values at item +0x30/+0x38.
+  - No route from an engine image handle to a D3D11 texture is known.
+- **The likely route:** take the textures from the game's own draws, as Learn More does for its
+  photograph. `screen_set_photo_sink` (core/screen.h) hands over the 1920×1080 photo at its draw.
+  - The Tours page is covered, not hidden, so the game still draws its tiles under Aegis's backdrop.
+  - The tiles are UI sprites (VS `76b57ce1598793e5`, PS `97091288f72ad57c`) with t70 512×512 BC7
+    (docs/TOUCH.md, Signatures: "Map tour card photo t70 512×512/98").
+  - The open part is matching each draw to its row:
+    - draw order against item order;
+    - or the instance data's screen position (t80 `InstanceParams`, on the GPU);
+    - or comparing a handle's object with the texture.
+  - `DrawList::image` draws one image per list. More than one photo means one list per photo, or an
+    atlas copy.
+- **For tour lists and characters:** the game's list rows draw small emblems and portraits (64×64 BC7
+  and the like), and its right-hand panel the selected tour's photo. They are matched the same way.
+
+### The title menu: what is mapped
+
+- **Live:** the page on top at the main menu is TitleScreenPage (vtable 0x444f860, size 0x318, view
+  model TitleScreenViewModel 0x428), not MainMenuPage. PressStartPage (0x444e9b0) precedes it.
+- The hidden flag hides the whole title page, art included, and restores it (r33).
+- **Labels found (r33, via `menu texts`):**
+
+| Id | Text |
+| --- | --- |
+| 546916 | Continue |
+| 2476215 | Discovery Tour |
+| 880588 / 663085 | Options |
+| 2400961 | Quit to Desktop |
+| 2476357 | Assassin's Franchise |
+
+  New Game, Load Game, The Fate of Atlantis, Store, Benchmark, My Stories and Ubisoft Club still need
+  their ids.
+- **Static (fork A, on MainMenuPage):** commands at page +0x1f0 (0x2f1a9e0), +0x228 (0x2f1aa70) and
+  +0x260 (0x2eb0560), and a list-like member at vm +0x40. That was written for MainMenuPage; redo it
+  for TitleScreenPage.
+- **Open questions:**
+  - TitleScreenViewModel's rows: are they items like BladeItemViewModel, with a label id, a page hash
+    and a callback?
+  - How each row activates.
+  - Whether the Store, Club and Franchise links should be hidden.
+- Clicks on the game's own rows already work today. The Discovery Tour row is the one the person uses.
