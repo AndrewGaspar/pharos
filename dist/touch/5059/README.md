@@ -21,7 +21,8 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Interact (E) |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Meditate (`dt.meditate`: Aegis holds M for 1 s) bottom leading, quiet; Interact (E) |
+| `meditate`: meditation from the Meditate button (the camera on the sky while time runs on, 7–8 s from the press) | none: there's nothing to choose, and nothing ends it early | a "Meditating" label (takes no touches) |
 | `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
 | `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
 | `photo_compose`: photo mode's camera | drag = turn (mouse motion ×2), pinch = zoom (wheel 360/doubling); taps do nothing (a left click switches modes) | a move stick (W/A/S/D) bottom leading; Settings (left button) above Hide UI; Grid (G), Reset (R) top trailing |
@@ -67,6 +68,18 @@ through the `dlg.pan` gesture stream (revision 14). Revision 1014, for phones wi
 unbinds that drag as well.
 
 ## Verification
+
+- **Revision 16** (Meditate). Odyssey meditates on a held M (Options > Controls > Customize
+  Controls > Interactions > Meditate; a tap of M is the map). Live in the Discovery Tour (Agora of
+  Athens, touch-dt r30, real clock, 30 fps): a 500 ms hold opened the map, and holds of 650 ms to
+  6 s meditated. There is no time wheel. The camera turns to the sky while time runs on to the next
+  morning or night, then comes back, 7–8 s after the press. Nothing ends it early, and Esc only pauses it. The
+  button's `dt.meditate` holds M for 1 s, from explore only. Aegis reports the shot as `meditate`
+  rather than `dialog` (docs/TOUCH.md, "Meditation"). In r31, `quiver touch action dt.meditate`
+  meditated (`meditate` for ~7 s, then `explore`). It was refused on the map, and `dt.walk_to`
+  was refused during it. The hub showed revision 16 for a viewport with `streams` and 1016
+  without. It validates with the installed `quiver touch validate` (18 layers, 57 widgets). Not
+  checked: a real phone pressing the button, or its placement in the bottom leading corner.
 
 - **Revision 15** (Torch). Odyssey toggles the torch on a held T (Options > Controls > Customize
   Controls > Interactions > Torch; a tap of T is Switch Melee). Live in the Discovery Tour (Agora
@@ -119,7 +132,7 @@ From the first draft (live in the lab, and from Options > Controls):
 | Space | skip a line, Yes, hide Learn More text |
 | Esc | back / pause / No |
 | Tab | tour menu (on the map: tours only / all icons) |
-| M | map |
+| M | map (tapped); meditate (held, 650 ms or more: the time runs on to the next morning or night); the Meditate button's `dt.meditate` holds it 1 s |
 | F | transcript |
 | F3 | photo mode (Esc leaves; Space takes a photo; middle button Preview; left button edit mode, right button back) |
 | V | Ikaros (Esc returns; W dives, S climbs, A/D turn; left button Mark, right button Hover, Space Boost) |

@@ -246,6 +246,20 @@ void screen_set_context_filter(ScreenContextFilter fn) {
   ACO_LOG("screen: no room for another context filter");
 }
 
+namespace {
+// Meditation (held M): the camera turns to the sky while time runs on, then back to the player
+// (7-8 s from the press). That shot draws no UI and no compass, and its scene draws depend on the view, so
+// nothing in the draws tells it from a conversation's shot (touch-dt r30). Aegis knows when it
+// held M for the phone, so after `dt.meditate` a `dialog` reading within kMeditateArmMs is
+// meditation, and stays so until another screen shows. The pause menu (Esc pauses meditation,
+// which resumes after it) keeps it.
+constexpr ULONGLONG kMeditateArmMs = 4000;
+std::atomic<ULONGLONG> g_meditate_armed{0};
+bool g_meditating = false;
+}  // namespace
+
+void screen_expect_meditation() { g_meditate_armed.store(GetTickCount64()); }
+
 void screen_on_present() {
   if constexpr (title::origins) return;
   g_screen_census.store(g_census_want.exchange(false));  // one frame, from the Present after the ask
@@ -266,6 +280,16 @@ void screen_on_present() {
   // Ikaros's return to the player is a ~2 s shot without the HUD (r16): stay ikaros, whose taps
   // do nothing, rather than dialog's, which click. Both end at the HUD's compass.
   if (want == "dialog" && (g_ctx.rfind("photo", 0) == 0 || g_ctx == "ikaros")) want = g_ctx;
+  // Meditation (screen_expect_meditation): not `dialog`, whose taps click and whose portrait slice
+  // would resize the game for a few seconds of sky. Not `explore` either, so walk_to refuses.
+  if (const ULONGLONG armed = g_meditate_armed.load()) {
+    if (GetTickCount64() - armed > kMeditateArmMs) g_meditate_armed.store(0);
+    else if (want == "dialog") g_meditating = true, g_meditate_armed.store(0);
+  }
+  if (g_meditating) {
+    if (want == "dialog") want = "meditate";
+    else if (want != "menu") g_meditating = false;
+  }
   for (const auto& slot : g_filters)
     if (const ScreenContextFilter f = slot.load()) want = f(want);
   if (want != g_candidate) {
