@@ -27,7 +27,10 @@ struct TouchView {
   std::string json;  // the whole viewport
 };
 // Subscribers run on the SDK thread, on every viewport (connect, rotation, hand change, leave);
-// one registered after a viewport arrived is called once with it. At most 8.
+// one registered after a viewport arrived is called once with it. At most 8. A leave ("") is
+// held for [touch] viewport_grace_ms first (quiver.cpp): subscribers and quiver_touch_view() see
+// it only if no viewport came back by then, and one that comes back with the same shape is not
+// passed on at all.
 using TouchViewFn = void (*)(const TouchView& v);
 void quiver_touch_on_viewport(TouchViewFn fn);
 bool quiver_touch_view(TouchView* out);  // the latest viewport; false = none yet
