@@ -22,6 +22,35 @@ inline bool screen_wants(ShaderClass c) {
   return c == ShaderClass::UiSprite || c == ShaderClass::UiScreen || c == ShaderClass::UIComposite;
 }
 void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c);
+// The lab's `screen skip <t70 view>...`: drop those UI draws (after screen_note_draw has classified
+// them, so detection still sees them), to tell which draw is which.
+extern std::atomic<bool> g_screen_skipping;
+inline bool screen_skipping() { return g_screen_skipping.load(std::memory_order_relaxed); }
+bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c);  // true: don't draw it
+
+// Cutting the game's UI to a band of the frame: the game's UI sprites and text keep only the rows
+// [top, bottom] (fractions of the viewport), by a scissor, so its chrome along the top and bottom
+// edges never reaches the frame (Aegis's map tab, under its own bar: world/menus_map.cpp). The draws
+// still happen after classification, so detection sees them. top >= bottom turns it off.
+void screen_clip_band(float top, float bottom);
+extern std::atomic<bool> g_screen_clipping;
+struct ScreenClipSave {
+  ID3D11RasterizerState* rs = nullptr;  // the game's state (a reference)
+  D3D11_RECT rects[16]{};
+  UINT n = 0;
+};
+bool screen_clip_begin(ID3D11DeviceContext* ctx, ScreenClipSave* save);  // true: restore with _end
+void screen_clip_end(ID3D11DeviceContext* ctx, ScreenClipSave* save);
+struct ScreenClipScope {
+  ID3D11DeviceContext* ctx;
+  ScreenClipSave save;
+  bool on;
+  explicit ScreenClipScope(ID3D11DeviceContext* c)
+      : ctx(c), on(g_screen_clipping.load(std::memory_order_relaxed) && screen_clip_begin(c, &save)) {}
+  ~ScreenClipScope() {
+    if (on) screen_clip_end(ctx, &save);
+  }
+};
 // `screen census`: every draw of one frame is noted (lab diagnosis of new screens).
 extern std::atomic<bool> g_screen_census;
 inline bool screen_census() { return g_screen_census.load(std::memory_order_relaxed); }

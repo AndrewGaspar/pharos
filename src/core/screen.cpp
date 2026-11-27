@@ -24,6 +24,7 @@
 
 namespace aco {
 std::atomic<bool> g_screen_census{false};
+std::atomic<bool> g_screen_skipping{false};
 namespace {
 using Microsoft::WRL::ComPtr;
 
@@ -42,6 +43,9 @@ constexpr uint64_t kPanelPS = 0x5317c567aa422b99ULL;
 constexpr uint64_t kHudPS = 0x4a6d099e4d40262bULL;        // flat HUD sprites (compass)
 constexpr uint64_t kMapTerrainPS = 0x30702a002fff28a4ULL; // world map terrain
 constexpr uint64_t kMapIconPS = 0xdc97f51365db9f1bULL;    // world map icons
+// The menus' text (VS 0970382431fed6e6, t69 the 4096x4096 A8 glyph atlas): the tab bar's labels and
+// the key hints' words on the map (touch-dt r62, `screen order`).
+constexpr uint64_t kRichTextPS = 0x6c582fcd1f418a97ULL;
 constexpr uint64_t kCinemaPS = 0xb4a44393f70c4a98ULL;     // conversation camera (depth of field)
 // Drawn once a frame while Ikaros is flown (V), with VS 2b61e5b109a280a8: in every Ikaros census
 // (gliding, boosting, stationary mode, looking at the sky) and in none of the other screens'
@@ -89,6 +93,24 @@ unsigned g_last_bits = 0;
 std::atomic<bool> g_census_want{false};
 std::mutex g_census_mu;
 std::map<std::string, unsigned> g_census;  // signature -> draws
+std::vector<std::string> g_order;          // the same frame's draws in order (`screen order`)
+
+// Skipping draws (screen_skip_draw).
+std::mutex g_skip_mu;
+std::vector<uintptr_t> g_skip_lab;  // the lab's: t70 views to drop
+void skip_update() {
+  bool lab;
+  {
+    std::lock_guard lk(g_skip_mu);
+    lab = !g_skip_lab.empty();
+  }
+  g_screen_skipping.store(lab);
+}
+// Cutting the UI to a band (screen_clip_band).
+std::atomic<float> g_clip_top{0}, g_clip_bottom{1};
+// The pixel shaders cut: the UI sprite, the map's icons and labels, and the menus' text (found live:
+// docs/MENUS.md, "The map's chrome"); the lab can add others (`screen clip ps <hash>`).
+std::atomic<uint64_t> g_clip_ps[8] = {kSpritePS, kMapIconPS, kRichTextPS};
 
 D3D11_TEXTURE2D_DESC tex(ID3D11DeviceContext* ctx, UINT slot) {
   D3D11_TEXTURE2D_DESC d{};
@@ -298,18 +320,54 @@ void screen_init() {
     g_reported = "loading";
   }
   lab_verb("screen", [](const std::vector<std::string>& a, bool& ok) -> std::string {
-    if (!a.empty() && a[0] == "census") {
+    if (!a.empty() && (a[0] == "census" || a[0] == "order")) {
       {
         std::lock_guard lk(g_census_mu);
         g_census.clear();
+        g_order.clear();
       }
       g_census_want.store(true);
       // armed at the next Present, recorded until the one after
       if (!wait_presents(3, 5000)) return lab_error(ok, "no Present");
       std::lock_guard lk(g_census_mu);
+      if (a[0] == "order") {
+        std::string s = "[";
+        for (size_t i = 0; i < g_order.size(); ++i) s += std::string(i ? "," : "") + json_str(std::to_string(i) + " " + g_order[i]);
+        return s + "]";
+      }
       std::string s = "[";
       for (auto& [e, n] : g_census) s += std::string(s.size() > 1 ? "," : "") + json_str(std::to_string(n) + " " + e);
       return s + "]";
+    }
+    if (!a.empty() && a[0] == "skip") {
+      // screen skip <t70 view>... | off: drop the draws with those t70 views (lab diagnosis).
+      {
+        std::lock_guard lk(g_skip_mu);
+        g_skip_lab.clear();
+        for (size_t i = 1; i < a.size(); ++i)
+          if (a[i] != "off") g_skip_lab.push_back(uintptr_t(strtoull(a[i].c_str(), nullptr, 16)));
+      }
+      skip_update();
+      std::lock_guard lk(g_skip_mu);
+      return "{\"skipping\":" + std::to_string(g_skip_lab.size()) + "}";
+    }
+    if (!a.empty() && a[0] == "clip") {
+      // screen clip <top> <bottom> | off | ps <hash>: cut the UI to a band (lab), or cut that PS too.
+      if (a.size() >= 3 && a[1] == "ps") {
+        const uint64_t h = strtoull(a[2].c_str(), nullptr, 16);
+        for (auto& c : g_clip_ps) {
+          uint64_t z = 0;
+          if (c.load() == h || c.compare_exchange_strong(z, h)) break;
+        }
+      } else if (a.size() >= 3) {
+        screen_clip_band(std::stof(a[1]), std::stof(a[2]));
+      } else {
+        screen_clip_band(0, 1);
+      }
+      char b[96];
+      snprintf(b, sizeof(b), "{\"clipping\":%s,\"top\":%.3f,\"bottom\":%.3f}", g_screen_clipping.load() ? "true" : "false",
+               g_clip_top.load(), g_clip_bottom.load());
+      return b;
     }
     if (!a.empty() && a[0] == "probe") {
       {
@@ -367,6 +425,16 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
       snprintf(buf, sizeof(buf), "(other) vs %016llx ps %016llx", (unsigned long long)v, (unsigned long long)p);
     std::lock_guard lk(g_census_mu);
     ++g_census[buf];
+    // `screen order`: every draw of the frame in order, with its class and textures (lab diagnosis).
+    if (g_order.size() < 4000) {
+      ComPtr<ID3D11ShaderResourceView> s70;
+      ctx->PSGetShaderResources(70, 1, &s70);
+      char o[200];
+      snprintf(o, sizeof(o), "c%d vs %016llx ps %016llx t69 %ux%u/%d t70 %ux%u/%d/m%u %p", int(c), (unsigned long long)v,
+               (unsigned long long)p, t69.Width, t69.Height, (int)t69.Format, t70.Width, t70.Height, (int)t70.Format,
+               t70.MipLevels, static_cast<void*>(s70.Get()));
+      g_order.push_back(o);
+    }
     if (!screen_wants(c)) return;
   }
   if (bit) {
@@ -422,6 +490,82 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     if (is(t69, 512, 16, DXGI_FORMAT_BC3_UNORM)) bit = kCompass;
   }
   if (bit) g_bits.fetch_or(bit, std::memory_order_relaxed);
+}
+
+// ---- skipping draws (the lab's, state above) ----
+bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
+  if constexpr (title::origins) return false;
+  if (c == ShaderClass::UIComposite) return false;
+  ComPtr<ID3D11ShaderResourceView> s70;
+  ctx->PSGetShaderResources(70, 1, &s70);
+  std::lock_guard lk(g_skip_mu);
+  for (const uintptr_t v : g_skip_lab)
+    if (v == reinterpret_cast<uintptr_t>(s70.Get())) return true;
+  return false;
+}
+
+// ---- cutting the UI to a band (screen_clip_band) ----
+std::atomic<bool> g_screen_clipping{false};
+namespace {
+std::mutex g_clip_mu;
+std::map<ID3D11RasterizerState*, ID3D11RasterizerState*> g_clip_rs;  // the game's state -> with scissor
+ID3D11RasterizerState* scissor_state(ID3D11DeviceContext* ctx, ID3D11RasterizerState* game) {
+  std::lock_guard lk(g_clip_mu);
+  if (auto it = g_clip_rs.find(game); it != g_clip_rs.end()) return it->second;
+  if (g_clip_rs.size() > 64) return nullptr;
+  D3D11_RASTERIZER_DESC d{};
+  if (game) {
+    game->GetDesc(&d);
+  } else {
+    d.FillMode = D3D11_FILL_SOLID, d.CullMode = D3D11_CULL_BACK, d.DepthClipEnable = TRUE;
+  }
+  d.ScissorEnable = TRUE;
+  ComPtr<ID3D11Device> dev;
+  ctx->GetDevice(&dev);
+  ID3D11RasterizerState* s = nullptr;
+  if (!dev || FAILED(dev->CreateRasterizerState(&d, &s))) return nullptr;
+  if (game) game->AddRef();  // kept as the map's key while its clone lives
+  g_clip_rs[game] = s;
+  return s;
+}
+}  // namespace
+
+void screen_clip_band(float top, float bottom) {
+  g_clip_top.store(top), g_clip_bottom.store(bottom);
+  g_screen_clipping.store(top < bottom && (top > 0 || bottom < 1));
+}
+
+bool screen_clip_begin(ID3D11DeviceContext* ctx, ScreenClipSave* save) {
+  if constexpr (title::origins) return false;
+  ComPtr<ID3D11PixelShader> ps;
+  ctx->PSGetShader(&ps, nullptr, nullptr);
+  const uint64_t p = shader_hash(ps.Get());
+  bool cut = false;
+  for (const auto& h : g_clip_ps) cut = cut || (p && h.load(std::memory_order_relaxed) == p);
+  if (!cut) return false;
+  D3D11_VIEWPORT vp{};
+  UINT nv = 1;
+  ctx->RSGetViewports(&nv, &vp);
+  if (!nv || !(vp.Width > 0) || !(vp.Height > 0)) return false;
+  ctx->RSGetState(&save->rs);
+  ID3D11RasterizerState* s = scissor_state(ctx, save->rs);
+  if (!s) {
+    if (save->rs) save->rs->Release(), save->rs = nullptr;
+    return false;
+  }
+  save->n = 16;
+  ctx->RSGetScissorRects(&save->n, save->rects);
+  const D3D11_RECT r{LONG(vp.TopLeftX), LONG(vp.TopLeftY + g_clip_top.load() * vp.Height), LONG(vp.TopLeftX + vp.Width),
+                     LONG(vp.TopLeftY + g_clip_bottom.load() * vp.Height)};
+  ctx->RSSetState(s);
+  ctx->RSSetScissorRects(1, &r);
+  return true;
+}
+
+void screen_clip_end(ID3D11DeviceContext* ctx, ScreenClipSave* save) {
+  ctx->RSSetState(save->rs);
+  ctx->RSSetScissorRects(save->n, save->n ? save->rects : nullptr);
+  if (save->rs) save->rs->Release(), save->rs = nullptr;
 }
 
 void screen_set_photo_sink(ScreenPhotoFn fn) { g_photo_sink.store(fn); }

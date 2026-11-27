@@ -781,6 +781,32 @@ widgets, so the map layer's Back and the map-card layer's Go to Tour don't show.
 (`menus_ext::map_card_since`), after moving the pointer aside (`point_aside`, away from the window's
 edges: at the top edge the map scrolled itself, r13).
 
+**The map's chrome** (dev.31, the person: "can we hide the game's top bar and the control hints?").
+While Aegis draws the map tab, the game's tab bar and header along the top and its key hints along
+the bottom are cut off by a scissor (`screen_clip_band`, core/screen.h). The pages' hidden flag was
+no option here: on map-page entities it crashed the game (r11), as on the loading hint (dev.30, r60).
+- **Which draws.** One frame's draws in order (`screen order`, touch-dt r62) show the map's UI as
+  three pairs:
+  - the UI sprite (VS 76b57ce1598793e5, PS 97091288f72ad57c): icons, glyphs, panels;
+  - the map's labels (VS 0617b780b8e7c4c0, PS dc97f51365db9f1b, the 4096×4096 A8 glyph atlas);
+  - the menus' text (VS 0970382431fed6e6, PS 6c582fcd1f418a97): the tab names and the hints' words.
+
+  The UI's quads come from GPU buffers, so a draw's place on screen isn't known on the CPU. Instead,
+  draws with those three pixel shaders keep only the rows between 10.6 % and 95 % of the viewport.
+  They are still drawn after the screen detector has classified them, so its signals are unchanged
+  (r62: context `map_cards`, signals `map`, `tabs`).
+- **What it costs:** map icons and labels that pan into those strips are cut there too.
+- **Left alone:** a full-screen shade (VS 834d40ab7cff4910, PS 4d60969bdfd92092) that darkens the
+  map toward the edges. Cut to the band, it left bright strips (r62); left alone, the top keeps the
+  game's soft dark gradient, without the tabs.
+- **Lab:** `screen clip <top> <bottom> | off | ps <hash>`, `screen skip <t70 view>… | off`, `screen
+  order`.
+- **Checked live (touch-dt r63):** on the Map tab and on M, the tabs, Q/E, the header's line and the
+  bottom row of hints (Esc Back, Set Marker, Zoom, All Photos) were gone, with the map, its icons and
+  the game's card intact; the context stayed `map_cards` with the signals `map` and `tabs`. Travel's
+  Yes/No, the Timeline tab and the world (the HUD's tour title at the top) had no cut. Not cut: the
+  right column's Cycle Icons and Hide Completed (rows 600–660), mostly under Aegis's bar.
+
 **Portrait** keeps the game's own map tab (as before), since the map's touch works on the 16:9 frame
 (r14: a portrait viewport read `map`, nothing drawn).
 

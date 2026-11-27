@@ -65,6 +65,11 @@ inline std::string utf8(const std::u16string& w) {
   return s;
 }
 
+// The map tab's band that keeps the game's UI (fractions of the frame's height): above it the game's
+// tab bar and header, below it its key hints (touch-dt r62, 1280x720: the bar's underline is row 72,
+// the hints' words start at row 689).
+constexpr float kMapChromeTop = 0.106f, kMapChromeBottom = 0.95f;
+
 // The page types (vtables, ACOdyssey.exe 1.5.6).
 constexpr uintptr_t kTimelinePageVt = 0x44423e0;  // DiscoveryTimelinePage
 constexpr uintptr_t kWorldMapPageVt = 0x4453618;  // WorldMapPage

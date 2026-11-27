@@ -79,7 +79,11 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 ## Verification
 
 - **Revision 23** (the Map tab's `map-cards` layer, dev.31). It adds the `map-cards` layer: the map's
-  gestures with no widgets, for the context `map_cards`. LIVE_PENDING
+  gestures with no widgets, for the context `map_cards`. The installed `quiver touch validate`: 24
+  layers, 62 widgets. Live (touch-dt r63, a faked landscape phone with items, groups and streams):
+  the log says `touch layout revision 23 for phones with gesture streams, 1023 for older ones`, the
+  hub showed revision 23 and the context `map_cards` on the Map tab (docs/MENUS.md, "Map and
+  Timeline"). A real phone has not touched it yet.
 - **Revision 22, merged** (dev.30). One layout with revisions 19–22's changes: the explore move
   stick, the pinch on `dt.fov`, the `story-end` layer and the bare `loading` layer, `"rotation": "fit"`.
   The installed `quiver touch validate`: 23 layers, 62 widgets; Aegis's 1022 (rebuilt offline with

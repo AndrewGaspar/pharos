@@ -1723,6 +1723,10 @@ void draw_screen(IDXGISwapChain* sc) {
   const bool map_portrait = snap.kind == Kind::Map && (rh > rw || (have_view && view.orientation == "portrait"));
   const bool draw = active && supported && covered && !band && !map_portrait;
   g_map_drawn.store(draw && snap.kind == Kind::Map);
+  // Under Aegis's bar the game's own tab bar (the top 10 %) and key hints (the bottom 5 %) are cut
+  // off the map tab (core/screen.h, screen_clip_band; docs/MENUS.md, "The map's chrome").
+  if (draw && snap.kind == Kind::Map) screen_clip_band(menus_ext::kMapChromeTop, menus_ext::kMapChromeBottom);
+  else screen_clip_band(0, 1);
   g_cards_active.store(active && !band);
   // Covered, not hidden: the tour menu (its keys must work) and the title (its backdrop is taken
   // from its own draws).

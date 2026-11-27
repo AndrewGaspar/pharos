@@ -221,6 +221,8 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   trace_draw(self, op, args);
   ShaderClass c = ps_class(self);
   if (screen_wants(c) || screen_census()) screen_note_draw(self, c);
+  if (screen_skipping() && screen_skip_draw(self, c)) return;  // classified first, then dropped (lab)
+  const ScreenClipScope clip(self);  // the game's UI cut to a band (Aegis's map tab), restored after the draw
   if (c == ShaderClass::PackedParticle && draw_sampled_particle(self, issue)) return;
   if (c == ShaderClass::LinearZ) screen_note_scene();
   if (c == ShaderClass::SceneTonemap && rig::armed()) rig::scene_color(self);
