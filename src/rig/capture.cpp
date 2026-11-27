@@ -43,6 +43,7 @@ enum CaptureFlag : unsigned { Capturing = 1, ExpandMainVisibility = 2, IgnoreHzb
 struct Session {
   std::wstring dir;
   unsigned flags = Capturing;
+  float visibility_metres = 24.f;
   Anchor read = nullptr;
   unsigned hz = 0, count = 0, stride = 0, shutter = 0, paced = 0, tick = 0, warm = 8;
   Pose mount{};
@@ -96,11 +97,18 @@ bool configure() {
   File visibility{_wfopen((run.dir + L"\\visibility").c_str(), L"r"), fclose};
   if (visibility) {
     char mode[16]{}, extra{};
-    if (fscanf(visibility.get(), "%15s %c", mode, &extra) != 1 || ferror(visibility.get())) return false;
+    if (fscanf(visibility.get(), "%15s", mode) != 1) return false;
     if (!strcmp(mode, "cpu")) run.flags |= ExpandMainVisibility;
     else if (!strcmp(mode, "hzb")) run.flags |= IgnoreHzbReadback;
     else if (!strcmp(mode, "cpu+hzb")) run.flags |= ExpandMainVisibility | IgnoreHzbReadback;
     else return false;
+    float metres;
+    int fields = fscanf(visibility.get(), "%f %c", &metres, &extra);
+    if (ferror(visibility.get())) return false;
+    if (fields != EOF) {
+      if (fields != 1 || !(run.flags & ExpandMainVisibility) || !(metres >= 1.f && metres <= 128.f)) return false;
+      run.visibility_metres = metres;
+    }
   } else if (errno != ENOENT) {
     return false;
   }
@@ -179,6 +187,7 @@ bool mounted_body(Pose& body) {
 }
 void publish_visibility(const Pose* body) {
   VisibilityCorners next{};
+  next.axial_metres = run.visibility_metres;
   if (body && finite_pose(*body))
     for (const auto& camera : run.cameras) {
       const View& view = camera.local;
@@ -275,7 +284,8 @@ void poll() {
   }
   active_flags.store(run.flags, std::memory_order_release);
   if (run.flags != Capturing)
-    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d", id, expanded_main_visibility(), visibility_probe());
+    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d axial_m=%g", id, expanded_main_visibility(), visibility_probe(),
+            run.visibility_metres);
   ACO_LOG("rig: armed %s, %zu views, %u ticks at %u Hz", id, run.cameras.size(), run.count, run.hz);
 }
 void scene_color(ID3D11DeviceContext* ctx) {

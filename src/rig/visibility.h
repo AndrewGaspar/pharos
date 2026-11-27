@@ -9,11 +9,13 @@ namespace aco::rig {
 struct VisibilityCorners {
   std::array<Vec, 32 * 5> points{};
   unsigned count = 0;
+  float axial_metres = 24.f;
 
   void add(const Pose& lens, float sx, float sy) {
     if (count + 5 > points.size()) return;
     const float x = 1.f / sx, y = 1.f / sy;
-    const float z = std::min(24.f, 64.f / std::hypot(1.f, x, y));
+    const float corner_limit = axial_metres * (8.f / 3.f);
+    const float z = std::min(axial_metres, corner_limit / std::hypot(1.f, x, y));
     points[count++] = lens.p;
     for (float v : {-y, y})
       for (float u : {-x, x})
@@ -36,7 +38,7 @@ struct VisibilityCorners {
       }
       offsets[i] = std::min(w, -maximum - .25f * norm);
       // An optical pose far from the native scene may belong to a previous location.
-      if (w - offsets[i] > 96.f * norm) return false;
+      if (w - offsets[i] > (32.f + axial_metres * (8.f / 3.f)) * norm) return false;
       changed |= offsets[i] < w;
     }
     if (changed)
