@@ -204,12 +204,12 @@ struct SplashSurface {
   }
 };
 
-void show_stereo(HINSTANCE module, bool forced, bool swapped) {
-  if (!forced && !hypr_available()) return;
+// The stereo pair embedded in this module, or null (with the reason logged).
+const BITMAPINFO* stereo_artwork(HINSTANCE module) {
   auto resource = FindResourceW(module, MAKEINTRESOURCEW(IDB_STARTUP_SPLASH_STEREO), RT_BITMAP);
   if (!resource) {
     ACO_LOG("startup splash: stereo artwork resource unavailable (%lu)", GetLastError());
-    return;
+    return nullptr;
   }
   auto* image = static_cast<const BITMAPINFO*>(LockResource(LoadResource(module, resource)));
   if (!image || image->bmiHeader.biSize != sizeof(BITMAPINFOHEADER) ||
@@ -217,9 +217,26 @@ void show_stereo(HINSTANCE module, bool forced, bool swapped) {
       image->bmiHeader.biCompression != BI_RGB || image->bmiHeader.biClrUsed || image->bmiHeader.biHeight < 1 ||
       image->bmiHeader.biWidth < 2 || image->bmiHeader.biWidth % 2) {
     ACO_LOG("startup splash: invalid bitmap resource");
-    return;
+    return nullptr;
   }
-  ACO_LOG("startup splash: looking for the artwork window (%s)", forced ? "forced stereo" : "auto stereo");
+  return image;
+}
+
+enum class Mode { watch, detect, forced };
+
+// Seconds since the module was loaded (DllMain): the launch timeline in docs/PORTS.md.
+double seconds_since(ULONGLONG tick) { return double(GetTickCount64() - tick) / 1000.0; }
+
+void run_splash(HINSTANCE module, Mode mode, bool swapped, ULONGLONG loaded) {
+  // Every mode logs when the game's own artwork appears and goes: on a phone it is the first
+  // thing the stream shows. Only the stereo modes repaint it.
+  const bool stereo = mode == Mode::forced || (mode == Mode::detect && hypr_available());
+  const BITMAPINFO* image = stereo ? stereo_artwork(module) : nullptr;
+  if (image)
+    ACO_LOG("startup splash: looking for the artwork window (%s)", mode == Mode::forced ? "forced stereo" : "auto stereo");
+  else
+    ACO_LOG("startup splash: watching for the game's artwork window (%s)",
+            mode == Mode::watch ? "stereo off" : stereo ? "no stereo artwork" : "auto stereo without Hyprland");
 
   // The splash is optional in the engine. Stop looking once the main window is up, even
   // if a later game build registers a different splash class. This worker never gates startup.
@@ -230,23 +247,33 @@ void show_stereo(HINSTANCE module, bool forced, bool swapped) {
   ULONGLONG first_visible = 0;
   ULONGLONG main_since = 0;
   bool retain_native = false;
+  bool any = false;
   for (; GetTickCount64() < deadline; Sleep(seen ? 100 : 30)) {
     const auto windows = visible_game_windows();
     HWND window = windows.artwork;
     if (!window) {
+      if (seen)
+        ACO_LOG("startup splash: artwork window gone %.2f s after load (shown %.2f s)", seconds_since(loaded),
+                seconds_since(first_visible));
       seen = nullptr;
       if (!windows.main_visible) main_since = 0;
       else if (!main_since) main_since = GetTickCount64();
-      else if (GetTickCount64() - main_since > 300) return;
+      else if (GetTickCount64() - main_since > 300) {
+        ACO_LOG("startup splash: done, the game's window is up (%.2f s after load%s)", seconds_since(loaded),
+                any ? "" : ", no artwork window seen");
+        return;
+      }
       continue;
     }
     main_since = 0;
     if (seen != window) {
       seen = window;
+      any = true;
       first_visible = GetTickCount64();
-      retain_native = false;
+      retain_native = !image;
       drawn = {};
-      ACO_LOG("startup splash: native artwork window %p (%ldx%ld)", window, windows.size.cx, windows.size.cy);
+      ACO_LOG("startup splash: native artwork window %p (%ldx%ld), %.2f s after load", window, windows.size.cx,
+              windows.size.cy, seconds_since(loaded));
     }
     const SIZE size = windows.size;
     if (retain_native || (size.cx == drawn.cx && size.cy == drawn.cy)) continue;
@@ -256,7 +283,7 @@ void show_stereo(HINSTANCE module, bool forced, bool swapped) {
       continue;
     }
     bool added_tag = false;
-    if (!hypr_prepare_splash_stereo(window, forced, &added_tag)) {
+    if (!hypr_prepare_splash_stereo(window, mode == Mode::forced, &added_tag)) {
       // Xwayland can publish its window a moment after the Win32 show. On a confirmed
       // mono or missing output, leave the native art up instead of polling until handoff.
       if (GetTickCount64() - first_visible > 1500) {
@@ -279,11 +306,16 @@ void show_stereo(HINSTANCE module, bool forced, bool swapped) {
     ACO_LOG("startup splash: painted stereo artwork %ldx%ld, half side by side%s",
             size.cx, size.cy, swapped ? ", eyes swapped" : "");
   }
+  ACO_LOG("startup splash: stopped watching after 120 s");
 }
 } // namespace
 
 void start_stereo_splash(HINSTANCE module, bool forced, bool swapped) {
-  std::thread(show_stereo, module, forced, swapped).detach();
+  std::thread(run_splash, module, forced ? Mode::forced : Mode::detect, swapped, GetTickCount64()).detach();
+}
+
+void start_splash_watch(HINSTANCE module) {
+  std::thread(run_splash, module, Mode::watch, false, GetTickCount64()).detach();
 }
 
 } // namespace aco

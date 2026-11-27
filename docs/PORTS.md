@@ -44,6 +44,22 @@ correct after the compositor resized it.
 In the retail Valhalla launch, both the packed and original splash matched the
 expected artwork, including translucent edges. The title accepted input in both modes.
 
+**When it appears.** Pharos and Aegis log the game's artwork window in every stereo
+mode, timed from the DLL's load. The log shows `startup splash: native artwork window …,
+N s after load`, then `artwork window gone …` and `done, the game's window is up …`.
+With stereo off or no Hyprland, they leave the artwork alone. In the four Odyssey lab
+runs that logged it (aegis-perf r9, aegis-markers r9, aegis-touch2 r7, touch-dt r23),
+the window appeared 2.6–3.2 s after load. Each time was 1.35–1.38 s after the bridge
+logged the Denuvo game token: the game shows its splash only after the licence check.
+
+Three phone launches from Quiver (2026-11-27, quiverd's journal and the profile's
+aegis.log) loaded the DLL 6.7–7.9 s after Play. Before that, 4.3–5.6 s went to saves
+and 2.2 s to Proton. The token followed 0.2–2.8 s after load. That puts the splash at
+an estimated 9.8–12.4 s after Play. Odyssey's first swapchain followed 11 s after its
+D3D11 device (25.6 s after Play in one launch). From load until Aegis recognises the
+first screen, Aegis reports the touch context `loading` (layout revision 22), so the
+phone draws no buttons around the splash.
+
 ### Skip intro videos
 
 Each game has a separate Quiver fix for its startup logos and localized notices. Install it from the repository root with `quiver mods 5059 install dist/ports/odyssey-skip-intros` or `quiver mods 13504 install dist/ports/valhalla-skip-intros`. Add **Skip intro videos** to the profiles where you want it. Quiver hides the listed movies for that launch. Remove the fix from a profile to play the intros again.

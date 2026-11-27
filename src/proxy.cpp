@@ -475,6 +475,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     const auto& cfg = config();
     if (cfg.stereo_mode == "auto" || cfg.stereo_mode == "sbs")
       start_stereo_splash(inst, cfg.stereo_mode == "sbs", cfg.stereo_swap);
+    else
+      start_splash_watch(inst);
     lab_init();
     config_register_lab();
     if constexpr (title::origins) teleport_register();

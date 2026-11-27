@@ -154,6 +154,14 @@ void screen_init() {
       ACO_LOG("screen: touch layout touch.json (%zu bytes) sent", ss.str().size());
     }
   }
+  // From load until detection recognises a screen (the first Presents, after the game's own
+  // splash), the game is launching: `loading`, whose layer is bare, so no buttons sit around the
+  // splash. The SDK keeps it for the connection. Detection's first context replaces it.
+  if (quiver_sdk_opened()) {
+    quiver_touch_context("loading");
+    std::lock_guard lk(g_ctx_mu);
+    g_reported = "loading";
+  }
   lab_verb("screen", [](const std::vector<std::string>& a, bool& ok) -> std::string {
     if (!a.empty() && a[0] == "census") {
       {
