@@ -549,6 +549,7 @@ std::atomic<int> g_hide_method{0};      // 0 the hidden flag (kSetHidden), 1 Set
 // The safety net: a page on which the game refused one of Aegis's actions. It is not drawn over
 // again (its own page shows, with the layout's buttons) until it leaves the top of the stack.
 std::atomic<uintptr_t> g_undrivable{0};
+bool g_refused_by_design = false;  // UI thread: run_action refused on purpose (a locked character), not the safety net's case
 std::atomic<uintptr_t> g_top_vt{0};     // the active top page's vtable RVA (UI thread), 0 = none
 
 std::atomic<bool> g_options_full{false};  // the player chose the game's own Options page (until it closes)
@@ -978,6 +979,7 @@ bool run_action(Act a, int index, const Snap& s) {
           // Never the game's select for a locked character: its own list doesn't press one.
           ACO_LOG("menus: [ui thread %lu] select %d refused: locked", GetCurrentThreadId(), index);
           ui_sound(kUiSoundDenied, 0x150);
+          g_refused_by_design = true;  // the page is fine: no safety net
           return false;
         }
         for (const auto& t : kItemTypes)
@@ -1198,6 +1200,7 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
     g_act_result.store(-1);
   }
   if (p.act != Act::None) {
+    g_refused_by_design = false;
     const bool ok = (!p.serial || p.serial == s.serial) && run_action(p.act, p.index, s);
     ACO_LOG("menus: [ui thread %lu] %s on serial %llu: %s", GetCurrentThreadId(), act_name(p.act),
             static_cast<unsigned long long>(s.serial), ok ? "done" : "refused");
@@ -1205,7 +1208,9 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
     // The safety net: Aegis can't drive this page, so the person gets the game's own back at once
     // (shown again below, and not drawn over until it leaves the top), never a screen that does nothing.
     // (Only for the phone's taps: the lab's verbs probe pages and expect refusals.)
-    if (!ok && s.page && p.serial && p.serial == s.serial && g_undrivable.exchange(s.page) != s.page) {
+    // A refusal by design (a locked character: the game's own list refuses it too) isn't one.
+    if (!ok && !g_refused_by_design && s.page && p.serial && p.serial == s.serial &&
+        g_undrivable.exchange(s.page) != s.page) {
       g_hide_want.store(0);
       ACO_LOG("menus: [ui thread %lu] the game's own page takes over (%s refused)", GetCurrentThreadId(),
               act_name(p.act));
