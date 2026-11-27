@@ -748,7 +748,7 @@ real clock, 30 fps cap; the faked 440×956 pt portrait phone of the FOV runs, wi
 - Lab verb `station` (the flag, the bytes +0x238..+0x23f, the Qs sent); `station off|auto` turns the
   word and the Qs off for A/B; `station close` presses Q as a tap would.
 
-**Checked live** (r30, Gods of the Household, the faked portrait phone, Aegis's Learn More reader).
+**Checked live** (r30 and r32, Gods of the Household, the faked portrait phone, Aegis's Learn More reader).
 The sequence each time: a phone tap on the station's icon (the walk arrives and presses E: view,
 `explore,info_card,station`), E (Learn More, `learn_more`), the reader's Close (back to the view,
 `explore,info_card,station`), then one escape, then S held 1 s, M, Esc. Six sequences:
@@ -765,11 +765,12 @@ The sequence each time: a phone tap on the station's icon (the walk arrives and 
 - After a close, a tap on the statue 2.4 m away walked there without E (`no interaction, a
   station's view ended 26 s ago 2.4 m from there`) and the view stayed closed. (The window was 30 s
   then; two taps on the station's icon 31 and 33 s after a close walked to it and reopened the view,
-  so it is 60 s now.)
+  so it is 60 s now.) With 60 s (r32), a tap on the station's icon 16 s after a close walked to the
+  ground under it (`walk: #5 to the ground …`, no E) and the view stayed closed; the full sequence
+  above (tap escape) ran once more on that build.
 
-Not checked: a real phone; a tap on the station's icon inside the window (only a tap on the
-statue); a gamepad's B or stick in the view; landscape (the legend row fits there, and the Close
-button is the same layer).
+Not checked: a real phone; a gamepad's B or stick in the view; landscape (the legend row fits
+there, and the Close button is the same layer).
 
 ## Field of view (pinch, layout revision 20)
 
