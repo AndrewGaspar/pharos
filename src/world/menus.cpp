@@ -162,6 +162,41 @@ const QuickOption kQuick[] = {
 };
 constexpr uint32_t kLocOptionsTitle = 880588;
 
+// The title and main menu (live r33, r46): TitleScreenPage (vtable 0x444f860), its view model
+// TitleScreenViewModel (0x4450bd8) at the page's +0x100 (a handle pointer). The view model holds a
+// command per entry, each a 0x38-byte delegate (vtable 0x41ccfd0): +0x10 the view model, +0x18 the
+// function, which the game calls as fn(vm) (live r46 dump; static: the functions read the view model
+// at +0x358 and +0x3eb). What each opens (static, docs/MENUS.md): the page hashes they push are the
+// CRC32 of the page's type name.
+constexpr uintptr_t kTitlePageVt = 0x444f860, kTitleVmVt = 0x4450bd8, kDelegateVt = 0x41ccfd0;
+constexpr size_t kDelegateObj = 0x10, kDelegateFn = 0x18;
+struct TitleCmd {
+  uint16_t off;          // the delegate in the view model
+  uintptr_t fn;          // its function
+  uint32_t label;        // the row's string id (0: the fallback)
+  const char32_t* name;  // English, until the id is known
+  uint8_t role;          // 0 a row, 1 the primary (Discovery Tour), 2 the ghost (Quit to Desktop)
+  bool chevron;          // opens a page
+};
+// In landscape order, top to bottom (portrait reverses the rows: Continue nearest the thumb). Store,
+// Benchmark, Ubisoft Club and Assassin's Franchise are left to the game's own page (docs/MENUS.md).
+const TitleCmd kTitleCmds[] = {
+    {0x080, 0x2f99360, 546916, U"Continue", 0, false},             // live r49: loaded the story's last save
+    {0x0b8, 0x2f9bac0, 2028021, U"Load Game", 0, true},                  // SaveGamePage
+    {0x048, 0x2f9c440, 2034381, U"New Game", 0, false},                  // asks first when there are saves
+    {0x2e8, 0x2f9dd80, 2408501, U"The Fate of Atlantis", 0, true},       // NewDLC2WarningPage
+    {0x278, 0x2f9f930, 2447787, U"My Stories", 0, true},                 // UGCStoryModePage
+    {0x0f0, 0x2f9f8a0, 880588, U"Options", 0, true},               // OptionsPage
+    {0x198, 0x2fa0060, 2476215, U"Discovery Tour", 1, false},      // checks the mode, loads its save (2f9fd80)
+    {0x208, 0x2efff90, 2400961, U"Quit to Desktop", 2, false},     // its Yes/No, as the pause's
+};
+// The view model's other delegates, for the lab's `menu title call <offset>`: Benchmark (+0x1d0, live
+// r49: its Yes/No), UpsellPage (+0x2b0), TrialPage (+0x360).
+const uintptr_t kTitleOther[] = {0x2f9d2f0, 0x2f9e630, 0x2f9fa00};
+// The title's backdrop: the 2048x1024 BC7 pictures it draws over a 4x4 white (docs/TOUCH.md,
+// "Title/pause/options background"), taken from its draws while the title screen shows.
+std::atomic<bool> g_bg_want{false};
+
 constexpr uintptr_t kMsgBoxPageVt = 0x4448758, kMsgBoxVmVt = 0x4448a98;
 constexpr size_t kMsgPageVm = 0x108;               // -> handle of the MsgBoxViewModel (live r33)
 constexpr size_t kMsgTitle = 0x108, kMsgBody = 0x140, kMsgButtons = 0x180;  // bindable strings; bits 1/2/4/8
@@ -219,6 +254,14 @@ const Sig kSigs[] = {
     {kSetIndex, {0x40, 0x53, 0x57, 0x48, 0x83, 0xec, 0x38, 0x48, 0x8b, 0x01, 0x8b, 0xda, 0x48, 0x8b, 0xf9, 0xc7}},
     {kOptionsBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0xf2, 0x29, 0x02, 0x00, 0x48, 0x8b}},
     {kSetHidden, {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa}},
+    // The title menu's commands (kTitleCmds; live r49).
+    {0x2fa0060, {0x40, 0x57, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05, 0x50, 0xab, 0x6e, 0x02}},
+    {0x2f9bac0, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0x05, 0x2b, 0x89, 0x72, 0x02, 0xba, 0x08, 0x00}},
+    {0x2f9c440, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7c, 0x24, 0x18, 0x55}},
+    {0x2f9dd80, {0x33, 0xd2, 0xb9, 0x06, 0x84, 0xdb, 0x54, 0xe9, 0xf4, 0x22, 0x90, 0xfe, 0xcc, 0xcc, 0xcc, 0xcc}},
+    {0x2f9f930, {0x40, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xf9, 0x41, 0xb0, 0x01, 0x48, 0x8b, 0x0d, 0x55}},
+    {0x2f9f8a0, {0x48, 0x83, 0xec, 0x28, 0x4c, 0x8b, 0x05, 0x4d, 0x4b, 0x72, 0x02, 0xba, 0x08, 0x00, 0x00, 0x00}},
+    {0x2f99360, {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x81, 0x58, 0x03, 0x00, 0x00, 0x48, 0x8b, 0x48, 0x08, 0x48}},
     {kSetVisible, {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20, 0x41}},
 };
 
@@ -330,8 +373,39 @@ std::vector<StackPage> read_stacks(uintptr_t h) {
   return out;
 }
 
+// A delegate's function, if it is one of the view model's own.
+uintptr_t title_fn(uintptr_t vm, size_t off) {
+  if (!off || rd<uintptr_t>(vm + off) != base() + kDelegateVt || rd<uintptr_t>(vm + off + kDelegateObj) != vm) return 0;
+  return rd<uintptr_t>(vm + off + kDelegateFn);
+}
+
+// ---- the game's pictures (docs/MENUS.md, "Photos in rows") ----
+// A row's photo, emblem or portrait is an engine image handle in its view model (an item's +0x30
+// Image and +0x38 Icon; a category list's +0x20 photo). Through it (live, touch-dt r46): the image
+// (vtable 0x40b95a0; its +0x18 is a handle to the texture map) or the texture map itself (0x40b8020,
+// as a tour's icon), the map's platform texture at +0xe0 (0x40cdc60), and there the D3D11 texture
+// (+0x60) and its view (+0x68). These are only read here; the render thread uses a texture only
+// when the game draws that same view of that same texture (sprite_sink), and copies it then.
+constexpr uintptr_t kImageVt = 0x40b95a0, kTexMapVt = 0x40b8020, kTexPlatVt = 0x40cdc60;
+constexpr size_t kImageMap = 0x18, kTexMapPlat = 0xe0, kPlatTex = 0x60, kPlatSrv = 0x68;
+constexpr size_t kItImage = 0x30, kItIcon = 0x38, kCvPhoto = 0x20;
+struct PicRef {
+  uintptr_t srv = 0, tex = 0;
+  bool ok() const { return srv && tex; }
+  bool operator==(const PicRef& o) const { return srv == o.srv && tex == o.tex; }
+};
+PicRef pic_ref(uintptr_t field) {
+  uintptr_t o = hptr(field);
+  if (o && vt_rva(o) == kImageVt) o = hptr(o + kImageMap);
+  if (!o || vt_rva(o) != kTexMapVt) return {};
+  const uintptr_t pl = rd<uintptr_t>(o + kTexMapPlat);
+  if (!pl || vt_rva(pl) != kTexPlatVt) return {};
+  PicRef r{rd<uintptr_t>(pl + kPlatSrv), rd<uintptr_t>(pl + kPlatTex)};
+  return r.ok() ? r : PicRef{};
+}
+
 // ---- what the UI thread saw: the top page, copied out each update ----
-enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options, Custom, Controls };
+enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options, Custom, Controls, Title };
 
 struct Row {
   std::u16string label, sub;
@@ -370,7 +444,12 @@ struct Snap {
   // Blade, Tours
   std::vector<Row> rows;
   int tab = -1;  // Tours: the tab showing
+  bool over_title = false;  // a page under the top one is the title screen (a Yes/No asked there)
   std::vector<float> vals;  // Options: each row's value (not part of the screen's identity: a drag keeps its ids)
+  // Each row's photo and emblem or portrait, and the focused item's photo (not part of the identity
+  // either: they load after the page opens).
+  std::vector<PicRef> thumbs, pics;
+  PicRef detail;
   bool operator==(const Snap& o) const {
     return page == o.page && kind == o.kind && title == o.title && body == o.body && buttons == o.buttons &&
            rows == o.rows && tab == o.tab;
@@ -379,7 +458,8 @@ struct Snap {
 std::mutex g_snap_mu;
 Snap g_snap;
 
-enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section };
+enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section,
+                           Title, TitleCall };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
@@ -395,6 +475,8 @@ const char* act_name(Act a) {
     case Act::Set: return "set";
     case Act::Full: return "full";
     case Act::Section: return "section";
+    case Act::Title: return "title";
+    case Act::TitleCall: return "title_call";
     default: return "none";
   }
 }
@@ -603,6 +685,7 @@ void take_snapshot(const std::vector<StackPage>& st) {
     s.page_vt = st.back().vt;
     s.state = rd<int32_t>(s.page + kPageState);
   }
+  for (size_t i = 0; i + 1 < st.size(); ++i) s.over_title = s.over_title || st[i].vt == kTitlePageVt;
   if (s.page && s.page_vt == kMsgBoxPageVt) {
     const uintptr_t vm = hptr(s.page + kMsgPageVm);
     if (vm && vt_rva(vm) == kMsgBoxVmVt) {
@@ -632,7 +715,11 @@ void take_snapshot(const std::vector<StackPage>& st) {
         r.label = loc_text(rd<uint32_t>(it + kItTitle));
         if (r.type == 4) r.done = rd<uint8_t>(hptr(it + kItCategory) + kTourDone);
         s.rows.push_back(r);
+        // A tour's row: its category's emblem (its Icon). A character or mount: its portrait (Image).
+        s.thumbs.push_back({});
+        s.pics.push_back(pic_ref(it + (r.type == 4 ? kItIcon : kItImage)));
       }
+      s.detail = pic_ref(cvm + kCvPhoto);  // the category's photo, behind the game's list
     } else if (child && vt_rva(child) == kCustomPageVt) {
       // The Characters tab: the Character and Mount categories.
       s.kind = Kind::Custom;
@@ -642,6 +729,8 @@ void take_snapshot(const std::vector<StackPage>& st) {
         r.enabled = true;
         r.label = loc_text(rd<uint32_t>(it + kItTitle));
         s.rows.push_back(r);
+        s.thumbs.push_back(pic_ref(it + kItImage));
+        s.pics.push_back({});
       }
       if (s.rows.empty()) s.kind = Kind::None;
     } else if (child && vt_rva(child) == kControlsPageVt) {
@@ -662,15 +751,21 @@ void take_snapshot(const std::vector<StackPage>& st) {
         }
         return r;
       };
+      // Each tile's photo (its Image) and emblem (its Icon); Options has neither.
+      auto add = [&](uintptr_t it, uint8_t type) {
+        s.rows.push_back(item_row(it, type));
+        s.thumbs.push_back(type == 3 ? PicRef{} : pic_ref(it + kItImage));
+        s.pics.push_back(type == 3 ? PicRef{} : pic_ref(it + kItIcon));
+      };
       const uintptr_t feat = hptr(vm + kTvFeatured);
-      if (feat) s.rows.push_back(item_row(feat, 1));
+      if (feat) add(feat, 1);
       const uintptr_t arr = rd<uintptr_t>(vm + kTvItems);
       const uint32_t n = rd<uint32_t>(vm + kTvItemsCount) >> 17;
       for (uint32_t i = 0; arr && i < n && i < 16; ++i) {
         const uintptr_t it = deref(rd<uintptr_t>(arr + i * 8));
         if (!it) continue;
         const uintptr_t v = vt_rva(it);
-        s.rows.push_back(item_row(it, v == 0x4441190 ? 2 : v == 0x44416e0 ? 3 : 4));
+        add(it, v == 0x4441190 ? 2 : v == 0x44416e0 ? 3 : 4);
       }
     }
   } else if (s.page && s.page_vt == kOptionsPageVt && !g_options_full.load()) {
@@ -707,6 +802,19 @@ void take_snapshot(const std::vector<StackPage>& st) {
           s.rows.push_back(r);
           s.vals.push_back(v);
         });
+      }
+    }
+  } else if (s.page && s.page_vt == kTitlePageVt) {
+    const uintptr_t vm = hptr(s.page + kPageVm);
+    if (vm && vt_rva(vm) == kTitleVmVt) {
+      s.kind = Kind::Title;
+      for (const auto& t : kTitleCmds) {
+        Row r;
+        r.label = t.label ? loc_text(t.label) : std::u16string();
+        r.page_hash = t.off;
+        r.type = t.role;
+        r.enabled = t.fn && title_fn(vm, t.off) == base() + t.fn;
+        s.rows.push_back(r);
       }
     }
   } else if (s.page && s.page_vt == kBladePageVt) {
@@ -802,6 +910,29 @@ bool run_action(Act a, int index, const Snap& s) {
           return true;
         }
       return false;
+    }
+    case Act::Title:
+    case Act::TitleCall: {
+      // Title: entry `index` of kTitleCmds. TitleCall (the lab): the delegate at offset `index`, if its
+      // function is one of the view model's known ones.
+      if (s.kind != Kind::Title) return false;
+      const uintptr_t vm = hptr(s.page + kPageVm);
+      if (!vm || vt_rva(vm) != kTitleVmVt) return false;
+      size_t off = 0;
+      uintptr_t want = 0;
+      if (a == Act::Title) {
+        if (index < 0 || size_t(index) >= std::size(kTitleCmds)) return false;
+        off = kTitleCmds[index].off, want = kTitleCmds[index].fn;
+      } else {
+        off = size_t(index);
+        const uintptr_t f = title_fn(vm, off);
+        for (const uintptr_t k : kTitleOther) want = f == b + k ? k : want;
+        for (const auto& t : kTitleCmds) want = t.fn && f == b + t.fn ? t.fn : want;
+      }
+      const uintptr_t fn = title_fn(vm, off);
+      if (!want || fn != b + want) return false;
+      reinterpret_cast<VmFn>(fn)(vm);
+      return true;
     }
     case Act::Row: {
       if (s.kind != Kind::Blade) return false;
@@ -1005,6 +1136,258 @@ std::string act_and_wait(Act a, uint64_t serial, bool& ok, int index = 0) {
   return "{\"done\":" + json_str(act_name(a)) + "}";
 }
 
+// ---- the game's pictures, taken from its own draws (render and drawing threads) ----
+// The screen wants some pictures (PicRef: a view and its texture, found on the UI thread). The
+// sprite sink sees every UI sprite draw's t69/t70 views; a wanted view whose resource is the wanted
+// texture is AddRef'd there and copied at the next Present into an atlas (BC7, the format of the
+// game's photos, emblems and portraits), which ui::render samples. A texture is never touched unless
+// the game is drawing it in that frame.
+std::mutex g_pic_mu;  // g_pic_want, g_pic_seen
+struct Want {
+  PicRef ref;
+  bool have = false;  // in the atlas, or taken at a draw and waiting for the copy
+};
+std::vector<Want> g_pic_want;
+struct Seen {
+  PicRef ref;
+  ID3D11Texture2D* tex;  // AddRef'd at the draw
+};
+std::vector<Seen> g_pic_seen;
+std::atomic<bool> g_pic_any{false};
+// The title's backdrop layers as the game draws them (g_bg_want), in draw order; under g_pic_mu.
+PicRef g_bg_refs[2];
+int g_bg_n = 0;
+bool is_desc(ID3D11ShaderResourceView* v, UINT w, UINT h, DXGI_FORMAT f, UINT mips, uintptr_t* tex) {
+  ID3D11Resource* res = nullptr;
+  v->GetResource(&res);
+  if (!res) return false;
+  *tex = reinterpret_cast<uintptr_t>(res);
+  ID3D11Texture2D* t = nullptr;
+  D3D11_TEXTURE2D_DESC d{};
+  if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+    t->GetDesc(&d);
+    t->Release();
+  }
+  res->Release();
+  return d.Width == w && d.Height == h && d.Format == f && (!mips || d.MipLevels == mips);
+}
+
+// Lab recording of the draws themselves (`menu draws`).
+std::mutex g_spr_mu;
+std::atomic<int> g_spr_state{0};  // 1 armed (from the next Present), 2 recording, 0 off
+struct SprRec {
+  uintptr_t srv[2], tex[2];
+  D3D11_TEXTURE2D_DESC d[2];
+  unsigned first, n;
+};
+std::vector<SprRec> g_spr_log;
+unsigned g_spr_seq = 0;
+
+void record_sprite(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70) {
+  SprRec r{};
+  ID3D11ShaderResourceView* v[2] = {t69, t70};
+  for (int i = 0; i < 2; ++i) {
+    r.srv[i] = reinterpret_cast<uintptr_t>(v[i]);
+    if (!v[i]) continue;
+    ID3D11Resource* res = nullptr;
+    v[i]->GetResource(&res);
+    if (!res) continue;
+    r.tex[i] = reinterpret_cast<uintptr_t>(res);
+    ID3D11Texture2D* t = nullptr;
+    if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+      t->GetDesc(&r.d[i]);
+      t->Release();
+    }
+    res->Release();
+  }
+  std::lock_guard lk(g_spr_mu);
+  const unsigned seq = g_spr_seq++;
+  for (auto& e : g_spr_log)
+    if (e.srv[1] == r.srv[1] && e.srv[0] == r.srv[0]) {
+      ++e.n;
+      return;
+    }
+  if (g_spr_log.size() >= 256) return;
+  r.first = seq, r.n = 1;
+  g_spr_log.push_back(r);
+}
+
+void sprite_sink(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70) {
+  if (g_spr_state.load(std::memory_order_relaxed) == 2) record_sprite(t69, t70);
+  if (g_bg_want.load(std::memory_order_relaxed) && t69 && t70) {
+    uintptr_t tex69 = 0, tex70 = 0;
+    if (is_desc(t69, 4, 4, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0, &tex69) &&
+        is_desc(t70, 2048, 1024, DXGI_FORMAT_BC7_UNORM, 1, &tex70)) {
+      const PicRef r{reinterpret_cast<uintptr_t>(t70), tex70};
+      std::lock_guard lk(g_pic_mu);
+      bool known = false;
+      for (int i = 0; i < g_bg_n; ++i) known = known || g_bg_refs[i] == r;
+      if (!known && g_bg_n < 2) g_bg_refs[g_bg_n++] = r;
+    }
+  }
+  if (!g_pic_any.load(std::memory_order_relaxed)) return;
+  for (ID3D11ShaderResourceView* v : {t69, t70}) {
+    if (!v) continue;
+    std::lock_guard lk(g_pic_mu);
+    for (auto& w : g_pic_want) {
+      if (w.have || w.ref.srv != reinterpret_cast<uintptr_t>(v)) continue;
+      ID3D11Resource* res = nullptr;
+      v->GetResource(&res);
+      ID3D11Texture2D* t = nullptr;
+      if (res && reinterpret_cast<uintptr_t>(res) == w.ref.tex &&
+          SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+        g_pic_seen.push_back({w.ref, t});  // keeps the QueryInterface reference
+        w.have = true;
+      }
+      if (res) res->Release();
+      break;
+    }
+  }
+}
+
+// The atlas (render thread): shelves of pictures, 4 texels apart (BC blocks).
+constexpr int kAtlasW = 4096, kAtlasH = 4096, kAtlasPad = 4;  // 16 MB, only while menus show
+struct Cell {
+  PicRef ref;
+  int x, y, w, h;
+};
+struct Atlas {
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11ShaderResourceView* srv = nullptr;
+  std::vector<Cell> cells;
+  int sx = 0, sy = 0, sh = 0;  // the open shelf
+  std::vector<PicRef> want;    // the last set asked for
+  unsigned idle = 0;           // Presents with nothing wanted
+  unsigned copies = 0, fails = 0;
+} g_atlas;
+std::atomic<unsigned> g_pic_stat_want{0}, g_pic_stat_cells{0}, g_pic_stat_copies{0}, g_pic_stat_fails{0};
+
+void atlas_release() {
+  if (g_atlas.srv) g_atlas.srv->Release();
+  if (g_atlas.tex) g_atlas.tex->Release();
+  g_atlas = {};
+}
+bool atlas_place(int w, int h, int* x, int* y) {
+  Atlas& A = g_atlas;
+  if (A.sx + w > kAtlasW) A.sy += A.sh + kAtlasPad, A.sx = 0, A.sh = 0;
+  if (A.sy + h > kAtlasH || w > kAtlasW) return false;
+  *x = A.sx, *y = A.sy;
+  A.sx += w + kAtlasPad;
+  A.sh = std::max(A.sh, h);
+  return true;
+}
+bool bc7(DXGI_FORMAT f) {
+  return f == DXGI_FORMAT_BC7_UNORM || f == DXGI_FORMAT_BC7_UNORM_SRGB || f == DXGI_FORMAT_BC7_TYPELESS;
+}
+
+// Asks for `want` (in any order, no duplicates needed) and copies what the game drew since.
+void pics_update(ID3D11Device* dev, ID3D11DeviceContext* imm, std::vector<PicRef> want) {
+  Atlas& A = g_atlas;
+  std::sort(want.begin(), want.end(), [](const PicRef& a, const PicRef& b) {
+    return a.srv != b.srv ? a.srv < b.srv : a.tex < b.tex;
+  });
+  want.erase(std::unique(want.begin(), want.end()), want.end());
+  auto wanted = [&](const PicRef& r) { return std::find(want.begin(), want.end(), r) != want.end(); };
+  std::vector<Seen> seen;
+  {
+    std::lock_guard lk(g_pic_mu);
+    if (want != A.want) {
+      // A new set: forget pictures no longer shown (their textures may be freed and their
+      // addresses reused), keep the rest, and wait for the game to draw the new ones.
+      A.cells.erase(std::remove_if(A.cells.begin(), A.cells.end(), [&](const Cell& c) { return !wanted(c.ref); }),
+                    A.cells.end());
+      for (auto& s : g_pic_seen)
+        if (!wanted(s.ref)) s.tex->Release(), s.tex = nullptr;
+      g_pic_seen.erase(std::remove_if(g_pic_seen.begin(), g_pic_seen.end(), [](const Seen& s) { return !s.tex; }),
+                       g_pic_seen.end());
+      g_pic_want.clear();
+      for (const auto& r : want) {
+        bool have = false;
+        for (const auto& c : A.cells) have = have || c.ref == r;
+        for (const auto& s : g_pic_seen) have = have || s.ref == r;
+        g_pic_want.push_back({r, have});
+      }
+      A.want = want;
+      g_pic_any.store(!want.empty());
+    }
+    seen.swap(g_pic_seen);
+  }
+  A.idle = want.empty() ? A.idle + 1 : 0;
+  g_pic_stat_want.store(unsigned(want.size()));
+  g_pic_stat_cells.store(unsigned(A.cells.size()));
+  g_pic_stat_copies.store(A.copies);
+  g_pic_stat_fails.store(A.fails);
+  if (A.idle > 300 && A.tex) {
+    atlas_release();  // ten seconds without menus: give the memory back
+    return;
+  }
+  if (seen.empty()) return;
+  if (!A.tex) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = kAtlasW, d.Height = kAtlasH, d.MipLevels = 1, d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_BC7_TYPELESS;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format = DXGI_FORMAT_BC7_UNORM;  // the stored values as they are: display values, as the photo's
+    v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    v.Texture2D.MipLevels = 1;
+    if (FAILED(dev->CreateTexture2D(&d, nullptr, &A.tex)) || FAILED(dev->CreateShaderResourceView(A.tex, &v, &A.srv))) {
+      ACO_LOG("menus: the picture atlas could not be made");
+      atlas_release();
+      for (auto& s : seen) s.tex->Release();
+      return;
+    }
+    ACO_LOG("menus: picture atlas %dx%d", kAtlasW, kAtlasH);
+  }
+  bool full = false;
+  for (auto& s : seen) {
+    D3D11_TEXTURE2D_DESC d{};
+    s.tex->GetDesc(&d);
+    int x = 0, y = 0;
+    const bool fits = bc7(d.Format) && d.SampleDesc.Count == 1 && d.ArraySize == 1 && d.Width % 4 == 0 &&
+                      d.Height % 4 == 0 && d.Width >= 4 && d.Height >= 4;
+    if (fits && !full && atlas_place(int(d.Width), int(d.Height), &x, &y)) {
+      imm->CopySubresourceRegion(A.tex, 0, UINT(x), UINT(y), 0, s.tex, 0, nullptr);
+      A.cells.push_back({s.ref, x, y, int(d.Width), int(d.Height)});
+      ++A.copies;
+    } else if (fits) {
+      full = true;
+    } else {
+      ++A.fails;
+    }
+    s.tex->Release();
+  }
+  if (full) {
+    // Out of room: start again; the game draws them again within a frame.
+    ACO_LOG("menus: picture atlas full (%zu pictures): reset", A.cells.size());
+    A.cells.clear();
+    A.sx = A.sy = A.sh = 0;
+    std::lock_guard lk(g_pic_mu);
+    for (auto& w : g_pic_want) w.have = false;
+    for (auto& s : g_pic_seen) s.tex->Release();
+    g_pic_seen.clear();
+  }
+}
+
+// Where a picture is in the atlas (none until the game has drawn it).
+ui::MenuPic pic_for(const PicRef& r, float focus_y = 0.5f, float focus_x = 0.5f) {
+  ui::MenuPic p;
+  if (!r.ok() || !g_atlas.srv) return p;
+  for (const auto& c : g_atlas.cells)
+    if (c.ref == r) {
+      // Half a texel in from the edges: bilinear sampling stays inside the picture. The game's UI
+      // textures are stored bottom row first (live r47: photos and emblems came out upside down).
+      p.uv[0] = (float(c.x) + 0.5f) / kAtlasW, p.uv[3] = (float(c.y) + 0.5f) / kAtlasH;
+      p.uv[2] = (float(c.x + c.w) - 0.5f) / kAtlasW, p.uv[1] = (float(c.y + c.h) - 0.5f) / kAtlasH;
+      p.aspect = float(c.w) / float(c.h);
+      p.focus_y = focus_y, p.focus_x = focus_x;
+      break;
+    }
+  return p;
+}
+
 // ---- the screen (render thread) ----
 std::atomic<int> g_force{-1};  // lab: 1 cards without a phone, 0 never, -1 the option and the phone
 struct Drawn {
@@ -1151,13 +1534,58 @@ void draw_screen(IDXGISwapChain* sc) {
   const bool band = have_view && view.orientation == "portrait" && rw > rh;
   const bool draw = active && supported && covered && !band;
   g_cards_active.store(active && !band);
+  // Covered, not hidden: the tour menu (its keys must work) and the title (its backdrop is taken
+  // from its own draws).
   g_hide_cover.store(snap.kind == Kind::Tours || snap.kind == Kind::TourList || snap.kind == Kind::Custom ||
-                     snap.kind == Kind::Controls);
+                     snap.kind == Kind::Controls || snap.kind == Kind::Title);
+  // The title's art, also behind a Yes/No it asks (Quit to Desktop, New Game).
+  const bool title_art = draw && (snap.kind == Kind::Title || (snap.kind == Kind::Confirm && snap.over_title));
+  if (g_bg_want.exchange(title_art) != title_art) {
+    std::lock_guard lk(g_pic_mu);
+    g_bg_n = 0;  // a new title screen: find its backdrop again
+  }
   g_hide_want.store(draw ? snap.page : 0);
   g_cards_on.store(draw);
   const float W = float(rw), H = float(rh);
   float mp[4];
   const ui::Metrics m = metrics_for(have_view ? &view : nullptr, W, H, mp);
+  // The pictures this screen shows, taken from the game's draws of them (pics_update).
+  {
+    std::vector<PicRef> want;
+    if (draw) {
+      for (const auto* v : {&snap.thumbs, &snap.pics})
+        for (const auto& r : *v)
+          if (r.ok()) want.push_back(r);
+      if (snap.detail.ok()) want.push_back(snap.detail);
+      if (title_art) {
+        std::lock_guard lk(g_pic_mu);
+        for (int i = 0; i < g_bg_n; ++i) want.push_back(g_bg_refs[i]);
+      }
+    }
+    ID3D11Device* dev = nullptr;
+    if (SUCCEEDED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) && dev) {
+      ID3D11DeviceContext* imm = nullptr;
+      dev->GetImmediateContext(&imm);
+      if (imm) pics_update(dev, imm, std::move(want)), imm->Release();
+      dev->Release();
+    }
+  }
+  // The title's art (its layers in draw order, landscape moved a fifth of the width away from the
+  // column so its figures stay in view) over a dark backdrop.
+  auto title_backdrop = [&] {
+    PicRef bg[2];
+    int nbg = 0;
+    {
+      std::lock_guard lk(g_pic_mu);
+      nbg = g_bg_n;
+      for (int i = 0; i < nbg; ++i) bg[i] = g_bg_refs[i];
+    }
+    g_list.panel({0, 0, W, H}, 0, ui::rgba(16, 19, 24), ui::rgba(7, 8, 11));
+    const float shift = m.portrait ? 0 : (m.left_hand ? 0.2f : -0.2f) * W;
+    for (int i = 0; i < nbg; ++i) ui::draw_picture(g_list, {shift, 0, W, H}, pic_for(bg[i]));
+  };
+  auto thumb = [&](size_t i) { return i < snap.thumbs.size() ? pic_for(snap.thumbs[i]) : ui::MenuPic{}; };
+  auto pic = [&](size_t i, float focus = 0.5f) { return i < snap.pics.size() ? pic_for(snap.pics[i], focus) : ui::MenuPic{}; };
   g_list.clear();
   std::string regions, screen = "none";
   std::vector<Drawn::Key> keys;
@@ -1175,6 +1603,7 @@ void draw_screen(IDXGISwapChain* sc) {
       c.yes_id = pre + "y", c.no_id = pre + "n";
       c.has_no = snap.buttons & 2;
       // The game's own labels are in its layout, not the view model: English until their ids are found.
+      if (snap.over_title) title_backdrop();  // the title's own widgets stay covered
       placed = ui::draw_confirm(g_list, m, c, view.hand == "both");
       keys = {{"y", Act::Yes, 0}, {"n", Act::No, 0}};
     } else if (snap.kind == Kind::Pause) {
@@ -1211,6 +1640,9 @@ void draw_screen(IDXGISwapChain* sc) {
         r.chevron = true;
         r.id = pre + "r" + std::to_string(i);
         r.icon = ui::MenuRow::Icon::Emblem;
+        // The tile's photo with its emblem over the corner, as the game's tiles.
+        r.thumb = thumb(i), r.picture = pic(i);
+        if (r.thumb.ok() || r.picture.ok()) r.icon = ui::MenuRow::Icon::Picture;
         if (w.type == 1) {
           r.kicker = loc_or(kLocSuggested, U"Suggested");
           r.sub = u32(w.sub);
@@ -1231,6 +1663,13 @@ void draw_screen(IDXGISwapChain* sc) {
       char b[32];
       snprintf(b, sizeof(b), "%d/%d", done, total);
       s.right = ui::utf32(b);
+      // Landscape's far side: the suggested tour, with its photo.
+      if (!snap.rows.empty() && snap.rows[0].type == 1) {
+        s.detail_kicker = loc_or(kLocSuggested, U"Suggested");
+        s.detail_title = u32(snap.rows[0].label);
+        s.detail_body = u32(snap.rows[0].sub);
+        if (!m.portrait) s.detail_pic = thumb(0);  // portrait: no banner, the row shows it
+      }
       s.list_id = pre + "l";
       s.lead = ui::MenuScreen::Lead::Close, s.lead_id = pre + "b";
       keys.push_back({"b", Act::Esc, 0});
@@ -1261,6 +1700,9 @@ void draw_screen(IDXGISwapChain* sc) {
         ui::MenuRow r;
         r.title = u32(w.label);
         r.icon = w.type != 4 ? ui::MenuRow::Icon::None : w.done ? ui::MenuRow::Icon::EmblemDone : ui::MenuRow::Icon::Emblem;
+        // The game's emblem (a tour's category) or portrait (a character, a mount).
+        r.picture = pic(i, 0.3f);
+        if (r.picture.ok()) r.icon = ui::MenuRow::Icon::Picture;
         r.check = w.done;
         r.selected = int(i) == g_selected;
         r.id = pre + "r" + std::to_string(i);
@@ -1274,6 +1716,19 @@ void draw_screen(IDXGISwapChain* sc) {
       if (!snap.rows.empty()) {
         s.detail_kicker = s.title;
         s.detail_title = u32(snap.rows[size_t(g_selected)].label);
+        // A tour's: its category's photo, whose left part the game's own list darkens. A character's
+        // or mount's: its portrait, small (the game's is 128 px).
+        if (snap.rows[0].type == 4) {
+          // Only its right 62%: the game darkens the rest for its list (live r50).
+          s.detail_pic = pic_for(snap.detail);
+          if (s.detail_pic.ok()) {
+            s.detail_pic.uv[0] += (s.detail_pic.uv[2] - s.detail_pic.uv[0]) * 0.38f;
+            s.detail_pic.aspect *= 0.62f;
+          }
+        } else {
+          s.detail_pic = pic(size_t(g_selected), 0.3f);
+          s.detail_pic_w = 128;
+        }
         s.primary = snap.rows[0].type == 4 ? U"Go to tour" : U"Select", s.primary_id = pre + "p";
         s.primary_icon = snap.rows[0].type == 4 ? ui::MenuScreen::PrimaryIcon::Play : ui::MenuScreen::PrimaryIcon::Check;
         keys.push_back({"p", Act::Item, g_selected});
@@ -1382,6 +1837,8 @@ void draw_screen(IDXGISwapChain* sc) {
         for (size_t i = 0; i < snap.rows.size(); ++i) {
           ui::MenuRow r;
           r.title = u32(snap.rows[i].label);
+          r.thumb = thumb(i);
+          r.thumb.focus_y = 0.2f;  // a figure standing: keep the head
           r.chevron = true;
           r.id = pre + "r" + std::to_string(i);
           keys.push_back({"r" + std::to_string(i), Act::Item, int(i)});
@@ -1399,6 +1856,51 @@ void draw_screen(IDXGISwapChain* sc) {
       s.lead = ui::MenuScreen::Lead::Close, s.lead_id = pre + "b";
       keys.push_back({"b", Act::Esc, 0});
       add_tabs(s, keys, snap.tab, pre);
+      placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
+      g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
+    } else if (snap.kind == Kind::Title) {
+      screen = "title";
+      // The game's own title art (its layers in draw order), else a dark backdrop, and a veil that
+      // darkens toward the column.
+      title_backdrop();
+      g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.3f), ui::rgba(4, 5, 7, 0.55f));
+      if (!m.portrait) {
+        const bool lh = m.left_hand;
+        g_list.band({lh ? 0 : W * 0.45f, 0, W * 0.55f, H}, ui::rgba(4, 5, 7, 0.62f), lh ? 0 : W * 0.2f, lh ? W * 0.2f : 0);
+      } else {
+        g_list.band({0, H * 0.35f, W, H * 0.65f}, ui::rgba(4, 5, 7, 0.62f), 0, 0, H * 0.12f);
+      }
+      ui::MenuScreen s;
+      s.kicker = U"Assassin's Creed";
+      s.title = U"ODYSSEY";
+      s.title_pt = m.portrait ? 40 : 36, s.title_track = 0.16f;
+      s.bottom_up = m.portrait;
+      std::vector<size_t> order;
+      for (size_t i = 0; i < snap.rows.size() && i < std::size(kTitleCmds); ++i)
+        if (kTitleCmds[i].role == 0 && snap.rows[i].enabled) order.push_back(i);
+      if (m.portrait) std::reverse(order.begin(), order.end());  // Continue nearest the thumb
+      for (const size_t i : order) {
+        ui::MenuRow r;
+        const std::u32string t = u32(snap.rows[i].label);
+        r.title = t.empty() ? std::u32string(kTitleCmds[i].name) : t;
+        r.chevron = kTitleCmds[i].chevron;
+        r.id = pre + "r" + std::to_string(i);
+        keys.push_back({"r" + std::to_string(i), Act::Title, int(i)});
+        s.rows.push_back(r);
+      }
+      s.list_id = pre + "l";
+      for (size_t i = 0; i < snap.rows.size() && i < std::size(kTitleCmds); ++i) {
+        if (!snap.rows[i].enabled) continue;
+        const std::u32string t = u32(snap.rows[i].label);
+        const std::u32string label = t.empty() ? std::u32string(kTitleCmds[i].name) : t;
+        if (kTitleCmds[i].role == 1) {
+          s.primary = label, s.primary_id = pre + "p";
+          keys.push_back({"p", Act::Title, int(i)});
+        } else if (kTitleCmds[i].role == 2) {
+          s.ghost = label, s.ghost_id = pre + "g";
+          keys.push_back({"g", Act::Title, int(i)});
+        }
+      }
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
     } else if (snap.kind == Kind::Blade) {
@@ -1458,7 +1960,7 @@ void draw_screen(IDXGISwapChain* sc) {
       bb->GetDevice(&dev);
       ID3D11DeviceContext* imm = nullptr;
       if (dev) dev->GetImmediateContext(&imm);
-      if (imm) ui::render(dev, imm, bb, g_list);
+      if (imm) ui::render(dev, imm, bb, g_list, 0, g_atlas.srv);
       if (imm) imm->Release();
       if (dev) dev->Release();
       bb->Release();
@@ -1832,7 +2334,67 @@ std::string cards_json() {
            g_status.active ? "true" : "false", json_str(g_status.why).c_str(), g_status.drawn ? "true" : "false",
            json_str(g_status.screen).c_str(), static_cast<unsigned long long>(g_status.serial), g_status.px_per_pt,
            g_force.load());
-  return std::string(b) + "\"regions\":[" + g_status.regions + "]}";
+  char p[160];
+  snprintf(p, sizeof(p), "\"pictures\":{\"want\":%u,\"in_atlas\":%u,\"copies\":%u,\"not_bc7\":%u},", g_pic_stat_want.load(),
+           g_pic_stat_cells.load(), g_pic_stat_copies.load(), g_pic_stat_fails.load());
+  return std::string(b) + p + "\"regions\":[" + g_status.regions + "]}";
+}
+
+std::string draws_json() {
+  {
+    std::lock_guard lk(g_spr_mu);
+    g_spr_log.clear();
+    g_spr_seq = 0;
+  }
+  g_spr_state.store(1);
+  wait_presents(4, 5000);
+  g_spr_state.store(0);
+  std::lock_guard lk(g_spr_mu);
+  std::string out = "[";
+  for (const auto& e : g_spr_log) {
+    char b[400];
+    snprintf(b, sizeof(b),
+             "%s{\"first\":%u,\"n\":%u,\"t69\":{\"srv\":\"%llx\",\"tex\":\"%llx\",\"wh\":[%u,%u],\"fmt\":%d,\"mips\":%u},"
+             "\"t70\":{\"srv\":\"%llx\",\"tex\":\"%llx\",\"wh\":[%u,%u],\"fmt\":%d,\"mips\":%u,\"use\":%d}}",
+             out.size() > 1 ? "," : "", e.first, e.n, (unsigned long long)e.srv[0], (unsigned long long)e.tex[0],
+             e.d[0].Width, e.d[0].Height, int(e.d[0].Format), e.d[0].MipLevels, (unsigned long long)e.srv[1],
+             (unsigned long long)e.tex[1], e.d[1].Width, e.d[1].Height, int(e.d[1].Format), e.d[1].MipLevels,
+             int(e.d[1].Usage));
+    out += b;
+  }
+  return out + "]";
+}
+// The items behind the current screen's rows, raw (lab: `menu items`): where the photos may be.
+std::string items_json() {
+  Snap s;
+  {
+    std::lock_guard lk(g_snap_mu);
+    s = g_snap;
+  }
+  std::vector<uintptr_t> items;
+  if (s.kind == Kind::TourList || s.kind == Kind::Custom) items = screen_items(s.kind, s.page);
+  else if (s.kind == Kind::Tours) {
+    const uintptr_t child = hptr(s.page + kTmChild);
+    const uintptr_t vm = child ? rd<uintptr_t>(child + kToursVm) : 0;
+    if (vm && vt_rva(vm) == kToursVmVt) {
+      if (const uintptr_t f = hptr(vm + kTvFeatured)) items.push_back(f);
+      const uintptr_t arr = rd<uintptr_t>(vm + kTvItems);
+      const uint32_t n = rd<uint32_t>(vm + kTvItemsCount) >> 17;
+      for (uint32_t i = 0; arr && i < n && i < 16; ++i)
+        if (const uintptr_t it = deref(rd<uintptr_t>(arr + i * 8))) items.push_back(it);
+    }
+  }
+  std::string out = "{\"kind\":" + std::to_string(int(s.kind)) + ",\"items\":[";
+  for (size_t i = 0; i < items.size(); ++i) {
+    const uintptr_t it = items[i];
+    char b[300];
+    snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"vt\":\"%llx\",\"title\":%u,\"q30\":\"%llx\",\"q38\":\"%llx\",\"h30\":\"%llx\",\"h38\":\"%llx\"}",
+             i ? "," : "", (unsigned long long)it, (unsigned long long)vt_rva(it), rd<uint32_t>(it + kItTitle),
+             (unsigned long long)rd<uintptr_t>(it + 0x30), (unsigned long long)rd<uintptr_t>(it + 0x38),
+             (unsigned long long)hptr(it + 0x30), (unsigned long long)hptr(it + 0x38));
+    out += b;
+  }
+  return out + "]}";
 }
 
 std::string verb(const std::vector<std::string>& a, bool& ok) {
@@ -1842,6 +2404,10 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (sub == "super") return super_json();
   if (sub == "texts") return texts_json(a.size() >= 2 ? a[1] : "");
   if (sub == "options") return options_json();
+  if (sub == "draws") return draws_json();
+  if (sub == "title" && a.size() >= 3 && a[1] == "call")
+    return act_and_wait(Act::TitleCall, 0, ok, int(strtol(a[2].c_str(), nullptr, 16)));
+  if (sub == "items") return items_json();
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
   if (sub == "row" && a.size() >= 2) return act_and_wait(Act::Row, 0, ok, atoi(a[1].c_str()));
   if (sub == "item" && a.size() >= 2) return act_and_wait(Act::Item, 0, ok, atoi(a[1].c_str()));
@@ -1887,11 +2453,13 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
 
 void menus_init() {
   quiver_touch_on_action(on_action);
+  screen_set_sprite_sink(sprite_sink);
   screen_set_context_filter(context_filter);
   if (lab_active()) lab_verb("menu", verb);
 }
 
 void menus_on_present(IDXGISwapChain* sc) {
+  if (g_spr_state.load() == 1) g_spr_state.store(2);
   // The hook goes in once the option is on (or in the lab); it only reads, hides and calls the
   // game's own functions on its UI thread.
   if (!lab_active() && !config().touch_menu_cards && !g_hooked.load()) return;

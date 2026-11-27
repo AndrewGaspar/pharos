@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Preview Aegis's menus (src/ui/menus) over a screenshot, on the CPU.
 #   tools/ui-preview/menus <background.png> <out.png> <scene> [landscape|portrait] [right|left|both] [scroll_pt]
-# Scenes: pause, tours, list, options, confirm. The output is the phone's screen at 2x its points
+# Scenes: pause, tours, list, options, confirm, title. The output is the phone's screen at 2x its points
 # (852 x 393 landscape, 393 x 852 portrait); the background is scaled to cover it.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)

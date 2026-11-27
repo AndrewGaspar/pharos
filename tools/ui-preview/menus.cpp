@@ -4,7 +4,7 @@
 //
 //   menus <in.rgba> <out.rgba> <w> <h> <scene> <right|left|both> [scroll_pt]
 //
-// Scenes: pause, tours, list, options, confirm. The frame is the phone's screen (portrait when
+// Scenes: pause, tours, list, options, confirm, title. The frame is the phone's screen (portrait when
 // h > w), 393 points on its short side, with an iPhone 15 Pro's safe area.
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +125,22 @@ int main(int argc, char** argv) {
       s.lead = MenuScreen::Lead::Back, s.lead_id = "mnu.back";
       s.detail_kicker = U"Brightness";
       s.detail_body = U"The game's own description of the focused setting.";
+    } else if (scene == "title") {
+      s.kicker = U"Assassin's Creed", s.title = U"ODYSSEY";
+      s.title_pt = portrait ? 40 : 36, s.title_track = 0.16f;
+      s.bottom_up = portrait;
+      std::vector<const char32_t*> rows = {U"Continue", U"Load Game", U"New Game", U"The Fate of Atlantis", U"My Stories",
+                                           U"Options"};
+      if (portrait) rows.assign(rows.rbegin(), rows.rend());
+      for (size_t i = 0; i < rows.size(); ++i) {
+        MenuRow r;
+        r.title = rows[i], r.chevron = rows[i] != std::u32string(U"Continue") && rows[i] != std::u32string(U"New Game");
+        r.id = "mnu.c5." + std::to_string(i);
+        s.rows.push_back(r);
+      }
+      s.list_id = "mnu.l5";
+      s.primary = U"Discovery Tour", s.primary_id = "mnu.c5.p";
+      s.ghost = U"Quit to Desktop", s.ghost_id = "mnu.c5.g";
     } else {
       fprintf(stderr, "unknown scene %s\n", scene.c_str());
       return 2;

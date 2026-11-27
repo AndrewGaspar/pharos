@@ -126,6 +126,27 @@ void icon_emblem(const Pen& p, float cx, float cy, float s, bool done) {
   p.dl.diamond(cx * p.k, cy * p.k, s * 0.24f * p.k, done ? kGold : rgba(214, 220, 228, 0.85f));
 }
 
+// The part of a picture that covers a w x h box: a centred crop (vertically about focus_y).
+void cover_uv(const MenuPic& pic, float w, float h, float* uv) {
+  for (int i = 0; i < 4; ++i) uv[i] = pic.uv[i];
+  const float box = w / std::max(h, 1e-3f), a = std::max(pic.aspect, 1e-3f);
+  if (a > box) {
+    const float cut = (uv[2] - uv[0]) * (1 - box / a);
+    uv[0] += cut * pic.focus_x, uv[2] -= cut * (1 - pic.focus_x);
+  } else if (a < box) {
+    const float cut = (uv[3] - uv[1]) * (1 - a / box);
+    uv[1] += cut * pic.focus_y, uv[3] -= cut * (1 - pic.focus_y);
+  }
+}
+// A picture filling r (points), cropped to it, with rounded corners and optional fades (points).
+void picture(const Pen& p, Rect r, const MenuPic& pic, float radius, float alpha = 1, float fade_r = 0,
+             float fade_b = 0) {
+  float uv[4];
+  cover_uv(pic, r.w, r.h, uv);
+  p.dl.image(p.P(r), uv[0], uv[1], uv[2], uv[3], radius * p.k, rgba(255, 255, 255, alpha), 0, fade_r * p.k, 0,
+             fade_b * p.k);
+}
+
 void round_button(const Pen& p, Rect r, MenuScreen::Lead kind) {
   const float k = p.k;
   p.dl.shadow(p.P({r.x, r.y + 2, r.w, r.h}), (r.h / 2 + 2) * k, 14 * k, rgba(0, 0, 0, 0.5f));
@@ -183,6 +204,7 @@ float ghost_width(const Pen& p, const std::u32string& label) {
 float row_height(const MenuRow& w) {
   if (w.kind == MenuRow::Kind::Section) return 24;
   if (w.kind == MenuRow::Kind::Slider) return 72;
+  if (w.thumb.ok()) return 76;
   if (w.id.empty() && !w.sub.empty()) return 80;  // a text row (help): its line wraps
   if (!w.kicker.empty() || (!w.sub.empty() && w.progress >= 0)) return 64;
   return kRow;
@@ -201,11 +223,31 @@ void draw_row(const Pen& p, Rect r, const MenuRow& w, const std::string& group, 
   const TextStyle tst = p.ts(Face::Body, 17, 0, 1.15f), sst = p.ts(Face::Body, 13.5f), kst = p.ts(Face::Bold, 10.5f, 0.14f),
                   vst = p.ts(Face::Body, 15);
   float x = r.x + 16;
+  if (w.thumb.ok()) {
+    // The game's photo at the leading edge, fading into the glass; the frame drawn again over it.
+    const float tw = std::min(r.h * 1.45f, r.w * 0.36f);
+    picture(p, {r.x, r.y, tw, r.h}, w.thumb, kRadius, a, tw * 0.28f);
+    const Color edge = w.selected ? rgba(255, 244, 220, 0.75f) : w.gold ? with_alpha(kGold, 0.85f) : kEdge;
+    p.dl.panel(p.P(r), kRadius * k, {}, {}, std::max(1.0f, (w.selected || w.gold ? 1.25f : 1.0f) * k), edge);
+    x = r.x + tw + 6;
+  }
   switch (w.icon) {
     case MenuRow::Icon::Gear: icon_gear(p, r.x + 26, r.y + r.h / 2, 22, with_alpha(kMuted, a), hole), x = r.x + 50; break;
     case MenuRow::Icon::Emblem:
     case MenuRow::Icon::EmblemDone:
       icon_emblem(p, r.x + 30, r.y + r.h / 2, 36, w.icon == MenuRow::Icon::EmblemDone), x = r.x + 60;
+      break;
+    case MenuRow::Icon::Picture:
+      if (w.picture.ok() && w.thumb.ok()) {
+        // Over the photo's corner, as the game's tiles carry their category's emblem.
+        picture(p, {r.x + 7, r.bottom() - 7 - 26, 26, 26}, w.picture, 4, a);
+      } else if (w.picture.ok()) {
+        const float s = std::min(44.0f, r.h - 12);
+        picture(p, {r.x + 8, r.y + (r.h - s) / 2, s, s}, w.picture, 6, a);
+        x = r.x + 8 + s + 12;
+      } else if (!w.thumb.ok()) {
+        icon_emblem(p, r.x + 30, r.y + r.h / 2, 36, false), x = r.x + 60;
+      }
       break;
     default: break;
   }
@@ -296,7 +338,8 @@ void draw_row(const Pen& p, Rect r, const MenuRow& w, const std::string& group, 
 
 // A header: a gold kicker over the title, an optional line; returns its height.
 float header(const Pen& p, float x, float y, float w, const MenuScreen& s, float title_pt, bool draw) {
-  const TextStyle ks = p.ts(Face::Bold, 11.5f, 0.16f), ts = p.ts(Face::Bold, title_pt, 0, 1.1f),
+  if (s.title_pt > 0) title_pt = s.title_pt;
+  const TextStyle ks = p.ts(Face::Bold, 11.5f, 0.16f), ts = p.ts(Face::Bold, title_pt, s.title_track, 1.1f),
                   ss = p.ts(Face::Body, 14, 0, 1.3f), rs = p.ts(Face::Body, 14);
   float h = 0;
   if (!s.kicker.empty()) h += p.h(p.lay(upper(s.kicker), ks, w, 1)) + 2;
@@ -323,6 +366,13 @@ void scrollbar(const Pen& p, float x, float top, float bottom, float view, float
 }
 
 }  // namespace
+
+void draw_picture(DrawList& dl, Rect r, const MenuPic& pic, float radius_px, float alpha) {
+  if (!pic.ok()) return;
+  float uv[4];
+  cover_uv(pic, r.w, r.h, uv);
+  dl.image(r, uv[0], uv[1], uv[2], uv[3], radius_px, rgba(255, 255, 255, alpha));
+}
 
 // ---- Scroller ----
 void Scroller::set_range(float max_pt) { max_ = std::max(0.0f, max_pt); }
@@ -460,11 +510,24 @@ MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float 
     head_y = list_top - 14 - head_h;
   }
   const float view = std::max(0.0f, list_bottom - list_top);
+  if (!L && s.detail_pic.ok() && s.detail_pic_w <= 0 && !s.bottom_up) {
+    // Portrait: the photo behind the header, from the top of the screen, dimmed and fading out.
+    const float bh = list_top - 4;
+    picture(p, {0, 0, m.frame_w / k, bh}, s.detail_pic, 0, 0.6f, 0, bh * 0.55f);
+  }
   header(p, cx + 4, head_y, cw - 8, s, title_pt, true);
   // The focused item, on the far side (landscape).
-  if (L && (!s.detail_title.empty() || !s.detail_body.empty())) {
+  if (L && (!s.detail_title.empty() || !s.detail_body.empty() || s.detail_pic.ok())) {
     const float dx = left ? cx + cw + 24 : S.x + 16, dw = S.w - cw - kEdgeGap - 16 - 24;
     float y = S.y + 70;
+    if (s.detail_pic.ok()) {
+      // The photo at the top, as wide as the side (or detail_pic_w), at most half its height; the text below.
+      const float pw = s.detail_pic_w > 0 ? std::min(s.detail_pic_w, dw) : dw;
+      const float ph = std::min(pw / std::max(s.detail_pic.aspect, 0.5f), S.h * 0.5f);
+      p.dl.shadow(p.P({dx, S.y + 14 + 3, pw, ph}), 14 * k, 16 * k, rgba(0, 0, 0, 0.5f));
+      picture(p, {dx, S.y + 14, pw, ph}, s.detail_pic, 12, 1, 0, s.detail_pic_w > 0 ? 0 : ph * 0.18f);
+      y = S.y + 14 + ph + 18;
+    }
     if (!s.detail_kicker.empty())
       y += p.text(upper(s.detail_kicker), p.ts(Face::Bold, 11.5f, 0.16f), dx, y, dw, Align::Left, kGold, 1) + 6;
     if (!s.detail_title.empty()) y += p.text(s.detail_title, p.ts(Face::Bold, 24, 0, 1.1f), dx, y, dw, Align::Left, kText, 2) + 8;

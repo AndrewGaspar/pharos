@@ -38,6 +38,11 @@ void screen_set_context_filter(ScreenContextFilter fn);
 // keeps. One sink (Aegis's Learn More page, world/learnmore.h).
 using ScreenPhotoFn = void (*)(ID3D11Texture2D* photo);
 void screen_set_photo_sink(ScreenPhotoFn fn);
+// Every UI sprite draw (VS 76b57ce1598793e5 with PS 97091288f72ad57c, docs/TOUCH.md): fn gets the
+// SRVs at t69 and t70 (either may be null) on the drawing thread, while detection runs. It AddRefs
+// what it keeps. One sink (Aegis's menus: the photos in rows, world/menus.cpp).
+using ScreenSpriteFn = void (*)(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70);
+void screen_set_sprite_sink(ScreenSpriteFn fn);
 // Aegis has just held M for the phone's Meditate button (`dt.meditate`, world/walk_to.cpp). The
 // meditation that follows is a sky shot without the HUD and without any UI, which the signatures
 // alone read as `dialog`; it reads `meditate` instead (docs/TOUCH.md, "Meditation").

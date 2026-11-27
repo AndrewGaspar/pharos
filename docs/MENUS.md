@@ -12,16 +12,18 @@ established:
 - **static**: decompiled, not run;
 - **live**: checked in the lab, with the run named.
 
-**Status (2026-11-26):** dev.25–dev.27 shipped; built and checked live on touch-dt, runs r32–r44 (1280×720, real clock,
-30 fps cap, a faked phone via `quiver touch viewport landscape_right --hand right --items --groups
---streams`). Aegis draws:
+**Status (2026-11-27):** dev.25–dev.27 shipped; dev.28 adds the photos in rows and the title menu. Built
+and checked live on touch-dt, runs r32–r52 (1280×720, real clock, 30 fps cap, a faked phone via
+`quiver touch viewport landscape_right --hand right --items --groups --streams`). Aegis draws:
 - the Yes/No dialogs;
-- the Discovery Tour's pause;
-- the tour menu's Tours tab;
-- a category's list of tours.
+- the Discovery Tour's pause and quick settings;
+- the tour menu's Tours and Characters tabs, with the game's photos, emblems and portraits;
+- a category's list of tours, and the lists of characters and mounts;
+- the title and main menu, with the game's title art and Discovery Tour as the gold button.
 
-Each is behind `[touch] menu_cards` (default off). Section "Live results" below has the details. The
-static sections that follow were partly corrected by it.
+Each is behind `[touch] menu_cards` (shipped on in dist/aegis.ini) and a phone whose viewport says
+`items` and `groups`. Section "Live results" below has the details. The static sections that follow
+were partly corrected by it.
 
 ## Design (agreed with the person, 2026-11-26)
 
@@ -49,7 +51,8 @@ mod) and X-C1 (the thumb layout for Yes/No).
 - YES is a large gold button at the bottom on the thumb side. NO sits beside it, or at the other bottom
   corner when `hand` is `both`.
 
-**Photos:** the first build has emblem-only rows; photos come later.
+**Photos:** the game's own pictures in the rows since dev.28 (section "Photos in rows"); the mockups'
+photo thumbnails at the rows' leading edge, the emblem over the photo's corner as the game's tiles have it.
 
 ## The phone contract (TOUCH-SDK §9.6, quiver_mod.h 3.5)
 
@@ -232,6 +235,17 @@ wants.
 - `menu pause options|quit_title|quit_desktop`: run PausePage's commands (the story's pause);
 - `menu row <n>`: activate row n of the Discovery Tour's pause (BladePage);
 - `menu item <n>`: activate item n of the Tours tab (0 the featured tour) or of a category's tours.
+- `menu title call <hex offset>`: call the title view model's delegate at that offset, if its function
+  is one of the known ones (kTitleCmds, kTitleOther).
+
+**Reading the pictures:**
+- `menu draws`: three frames of the game's UI sprite draws (VS `76b57ce1598793e5`, PS
+  `97091288f72ad57c`): first draw index, count, and the t69/t70 views and textures with their size,
+  format and mips.
+- `menu items`: the current screen's items with their +0x30 (Image) and +0x38 (Icon) handles, raw and
+  dereferenced.
+- `menu cards` reports `pictures`: how many the screen wants, how many are in the atlas, copies so far,
+  and pictures refused for not being BC7.
 
 **Hiding and the cards:**
 - `menu hide on|off|auto [flag|setvisible|none]`: hide the top page's widgets, or follow the cards.
@@ -407,16 +421,116 @@ back.
 text-only list of the phone's gestures and buttons. The tab strip has five tabs: Map, Tours,
 Characters, Timeline and Help (Controls). The Timeline stays the game's own, with touch.
 
+## Photos in rows (touch-dt r46–r52, dev.28)
+
+**Where a picture is (live, r46).** Each list item's view model holds engine image handles: +0x30 Image
+and +0x38 Icon (handle pointers; the empty one is the sentinel at 0x56c0cd0). From a handle:
+1. it points to an image (vtable 0x40b95a0), whose +0x18 is a handle to its texture map, or straight
+   to the texture map (vtable 0x40b8020; a tour item's Icon);
+2. the texture map has its size at +0x28 and its platform texture at +0xe0 (vtable 0x40cdc60);
+3. the platform texture has its size at +0x30, the `ID3D11Texture2D*` at +0x60 and its view at +0x68.
+
+Found by recording the frame's UI sprite draws (`menu draws`), then `mem fp` on a drawn view and
+texture: the only engine object holding both was the platform texture, and its texture map was the
+target of the handle at the Daily Life item's +0x30. The featured tour's 512×512 photo, the categories'
+256×256 photos and 128×128 emblems, and the characters' 128×128 portraits all resolved that way to
+the exact view the game drew.
+
+| Screen | Row picture | Other |
+| --- | --- | --- |
+| Tours tab | featured tour: Image 512×512 photo, Icon its category's emblem; a category: Image 256×256 photo, Icon 128×128 emblem | Options has neither |
+| A category's tours | a tour item: Icon, its category's 128×128 emblem (its Image is empty) | the list's view model +0x20: the category's 1920×1080 photo, drawn behind the game's list |
+| Characters tab | the Character and Mount categories: Image 1024×1024 | |
+| Characters, mounts | an entry: Image, a 128×128 portrait | |
+
+The game draws every row's picture while its page shows, off-screen rows included (all 35 portraits,
+r46). A tour's own photo (tour object +0x28, a handle) is loaded only for the featured tour; the
+others' handles were empty (r46), so tour rows show their category's emblem, as the game's list does.
+
+**How Aegis uses them** (`world/menus.cpp`, "the game's pictures"):
+- On the UI thread the snapshot follows the chain for each row (reads only, with vtable checks at
+  each step) and keeps the view and texture pointers. They are not part of the screen's identity, so
+  item ids don't change when a picture loads.
+- The screen detector's sprite sink (`screen_set_sprite_sink`, core/screen.h) sees every UI sprite
+  draw's t69 and t70 views. A view the screen wants, whose resource is the wanted texture, is
+  AddRef'd there. A texture is never touched unless the game is drawing it in that frame.
+- At the next Present it is copied (CopySubresourceRegion) into an atlas, 4096×4096 BC7, in shelves
+  4 texels apart; the atlas is what `ui::render` samples. Only BC7 (UNORM, sRGB or typeless) is copied;
+  all the pictures above are BC7_UNORM.
+- When the wanted set changes, pictures no longer wanted are forgotten: addresses are reused
+  (r46: the featured photo's texture address later held a portrait). Out of room, the atlas starts
+  again, and the game's next draw fills it. With nothing wanted for 300 Presents it is released.
+- The game's UI textures are stored bottom row first: the first build showed every photo upside
+  down (r47); the atlas coordinates are flipped.
+
+**On screen** (`ui/menus.cpp`, `MenuPic`):
+- A row with a photo is 76 pt tall; the photo fills its leading edge (1.45 × its height, at most 36%
+  of the row), cropped to fit, fading into the glass, with the emblem over its corner.
+- Emblems and portraits take the icon's place (44 pt).
+- Landscape's far side: on the Tours tab the suggested tour (photo, title, category); in a tour list
+  the category's photo (its right 62%: the game darkens the rest under its list) over the selected
+  tour; in a character or mount list the selected portrait, 128 pt.
+- Portrait: a tour list has the category's photo behind its header, dimmed and fading out.
+
+Checked live (r48–r52), landscape and portrait: the Tours tab (11 pictures), Art, Religion and Myths'
+and Daily Life's tours, the Characters tab (2) and Character Selection (35), each with
+`in_atlas` equal to `want` and none refused.
+
+## The title menu (touch-dt r49–r52, dev.28)
+
+**The page** (live): TitleScreenPage (vtable 0x444f860), with its view model TitleScreenViewModel
+(0x4450bd8) behind a handle pointer at +0x100. The view model holds one command per entry: 0x38-byte
+delegates (vtable 0x41ccfd0) with the view model at +0x10 and the function at +0x18, called as
+`fn(vm)`. What each opens was found statically: most push a page by hash, and the hashes are CRC32s of
+page type names (crc.py over the image's strings), or a hash of a type name string next to them.
+
+| Delegate | Function | Entry | How it was established |
+| --- | --- | --- | --- |
+| +0x048 | 0x2f9c440 | New Game | static: asks first when saves exist, else starts one |
+| +0x080 | 0x2f99360 | Continue | live r49: loaded the story's last save |
+| +0x0b8 | 0x2f9bac0 | Load Game | static: SaveGamePage |
+| +0x0f0 | 0x2f9f8a0 | Options | static: OptionsPage (0xde9bfe2f) |
+| +0x128 | 0x2f9f990 | Ubisoft Club | static: UClubPage (0x18a98d55) |
+| +0x160 | 0x2f9f8f0 | Store | static: EStoreHighlightsPage (0x1de950e8) |
+| +0x198 | 0x2fa0060 | Discovery Tour | live r50, r52: the phone's tap loaded the Discovery Tour (22 s to the world) |
+| +0x1d0 | 0x2f9d2f0 | Benchmark | live r49: "Run Benchmark?" |
+| +0x208 | 0x2efff90 | Quit to Desktop | live r51, r52: its Yes/No (answered No) |
+| +0x278 | 0x2f9f930 | My Stories | static: UGCStoryModePage |
+| +0x2b0 | 0x2f9fa00 | ? | static: UpsellPage (probably Assassin's Franchise) |
+| +0x2e8 | 0x2f9dd80 | The Fate of Atlantis | static: NewDLC2WarningPage (0x54db8406) |
+| +0x360 | 0x2f9e630 | ? | static: TrialPage (0x33fa1bbe) |
+
+Label ids (`menu texts`, r49): New Game 2034381, Load Game 2028021, The Fate of Atlantis 2408501, My
+Stories 2447787, Benchmark 2020325, Store 880587, Ubisoft Club 880589; Continue 546916, Discovery Tour
+2476215, Options 880588, Quit to Desktop 2400961, Assassin's Franchise 2476357 (r33).
+
+**Aegis's screen** (per the mockups main-landscape and main-portrait):
+- The rows Continue, Load Game, New Game, The Fate of Atlantis, My Stories and Options. Portrait
+  stacks them from the bottom with Continue nearest the thumb. Store, Benchmark, Ubisoft Club and
+  Assassin's Franchise are left out, as in the mockups.
+- Discovery Tour is the gold primary under the thumb; Quit to Desktop a ghost button away from it.
+- An entry shows only when its delegate holds the expected function, and each function's first 16
+  bytes are checked once (kSigs).
+- The header is "ASSASSIN'S CREED / ODYSSEY" (English brand text).
+- The backdrop is the game's own title art: the 2048×1024 BC7 layers the title draws over a 4×4 white
+  (docs/TOUCH.md, "Title/pause/options background"), taken from its draws through the same sink and
+  atlas, in draw order. Landscape moves it a fifth of the width away from the column so the figures
+  stay in view. The page is covered, not hidden, so it keeps drawing the art; a Yes/No it asks (Quit
+  to Desktop, New Game) gets the same backdrop.
+
+Checked live (r50–r52): landscape and portrait drawn as the mockups; Discovery Tour's tap entered the
+tour; Quit to Desktop's Yes/No over the art, answered No.
+
 ## Not built yet
 
 - The Timeline tab (it stays the game's own, with touch).
-- The title/main menu (TitleScreenPage).
-- Photos in rows.
 - The YES/NO and the tab names in other languages.
+- Locked characters: the game's list says "8/35 Unlocked" (r46); Aegis shows all 35 without a lock.
+- PressStartPage ("press any key") stays the game's, with the layout's tap.
 
-## Brief for the next agent: photos in rows, and the title menu
+## Brief for the next agent
 
-The menu screens up to dev.27 are built and shipped. Read the sections above first. This section is
+The menu screens up to dev.28 are built and shipped. Read the sections above first. This section is
 what you need to carry on.
 
 ### The code
@@ -433,7 +547,8 @@ what you need to carry on.
   - drawing (`draw_screen`);
   - the phone's items and groups;
   - the context filter (`menu` → `menu_cards`, `confirm` → `confirm_cards,menu_cards`);
-  - the lab verb `menu`.
+  - the lab verb `menu`;
+  - the game's pictures: `pic_ref` (the chain), `sprite_sink`, `pics_update` and the atlas, `pic_for`.
 - To add a screen:
   1. Add a `Kind`.
   2. Read it in `take_snapshot`. Keep values that change during a drag out of `Snap::operator==`, as
@@ -470,6 +585,11 @@ what you need to carry on.
   - Some labels are set as text with id -1 (YES, NO, the tab names), so they have no id to look up.
 - **Lab screenshots in portrait.** With a portrait viewport the window is held at 332×720, and the
   lab's screenshot stretches it across the 1280×720 display: scale it back to 332×720 to see it.
+- **The game's UI textures are upside down** (stored bottom row first, r47): flip v when sampling them.
+- **Texture addresses are reused** (r46): never keep a picture keyed only by its pointers across
+  screens; the atlas forgets pictures as soon as a screen stops wanting them.
+- **`quiver lab kill` says "nothing runs" even when it stopped the game** (r46–r52, the logs end at the
+  kill): don't read it as a crash.
 - **Fake viewports persist across launches**, and a portrait one moves the game's clicks. Send
   `quiver touch viewport none` before clicking through the title menu.
 
@@ -511,53 +631,14 @@ In what follows, `Q` stands for `quiver --machine rayblaster lab`, and every com
    - The `dc` wrapper decompiles read-only. Property and type hashes are CRC32 of their names; page
      hashes are CRC32 of the page type's name.
 
-### Photos in rows: what is mapped, and the open question
+### What is open
 
-- **Static (fork C):**
-  - A Tours list item (DiscoveryContentItemViewModel) holds Image at +0x30 and Icon at +0x38 (engine
-    image handles).
-  - A category object (DiscoveryModeManager +0x160) holds its image at +0x18 and its icons at +0x20
-    and +0x28.
-  - A tour card (DiscoveryTourCardViewModel) holds its image at +0x260.
-  - The live dumps (r36) showed handle-like values at item +0x30/+0x38.
-  - No route from an engine image handle to a D3D11 texture is known.
-- **The likely route:** take the textures from the game's own draws, as Learn More does for its
-  photograph. `screen_set_photo_sink` (core/screen.h) hands over the 1920×1080 photo at its draw.
-  - The Tours page is covered, not hidden, so the game still draws its tiles under Aegis's backdrop.
-  - The tiles are UI sprites (VS `76b57ce1598793e5`, PS `97091288f72ad57c`) with t70 512×512 BC7
-    (docs/TOUCH.md, Signatures: "Map tour card photo t70 512×512/98").
-  - The open part is matching each draw to its row:
-    - draw order against item order;
-    - or the instance data's screen position (t80 `InstanceParams`, on the GPU);
-    - or comparing a handle's object with the texture.
-  - `DrawList::image` draws one image per list. More than one photo means one list per photo, or an
-    atlas copy.
-- **For tour lists and characters:** the game's list rows draw small emblems and portraits (64×64 BC7
-  and the like), and its right-hand panel the selected tour's photo. They are matched the same way.
-
-### The title menu: what is mapped
-
-- **Live:** the page on top at the main menu is TitleScreenPage (vtable 0x444f860, size 0x318, view
-  model TitleScreenViewModel 0x428), not MainMenuPage. PressStartPage (0x444e9b0) precedes it.
-- The hidden flag hides the whole title page, art included, and restores it (r33).
-- **Labels found (r33, via `menu texts`):**
-
-| Id | Text |
-| --- | --- |
-| 546916 | Continue |
-| 2476215 | Discovery Tour |
-| 880588 / 663085 | Options |
-| 2400961 | Quit to Desktop |
-| 2476357 | Assassin's Franchise |
-
-  New Game, Load Game, The Fate of Atlantis, Store, Benchmark, My Stories and Ubisoft Club still need
-  their ids.
-- **Static (fork A, on MainMenuPage):** commands at page +0x1f0 (0x2f1a9e0), +0x228 (0x2f1aa70) and
-  +0x260 (0x2eb0560), and a list-like member at vm +0x40. That was written for MainMenuPage; redo it
-  for TitleScreenPage.
-- **Open questions:**
-  - TitleScreenViewModel's rows: are they items like BladeItemViewModel, with a label id, a page hash
-    and a callback?
-  - How each row activates.
-  - Whether the Store, Club and Franchise links should be hidden.
-- Clicks on the game's own rows already work today. The Discovery Tour row is the one the person uses.
+- **Locked characters.** Find the entry's locked flag (DiscoveryCustomizationCharacterEntryViewModel)
+  and show a lock; check what Select does on a locked one.
+- **The Timeline tab** (DiscoveryTimelinePage): still the game's own.
+- **Labels with no id** (YES, NO, the tab names) are English.
+- **Pictures:** tour rows can only show their category's emblem, since a tour's own photo isn't loaded
+  until it is featured (r46). The Characters tab's landscape far side is empty.
+- **The title:** Continue could carry the save's name and date (the slot at the view model's +0x358,
+  unread). The delegates at +0x2b0 and +0x360 were not run.
+- **No real phone** has pressed any of this yet; all checks used the faked viewport.

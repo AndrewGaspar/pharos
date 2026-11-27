@@ -25,9 +25,21 @@
 namespace aco::ui {
 
 // ---- what a screen shows (filled by the game side, or a preview) ----
+// One of the game's own pictures (a photo, an emblem, a portrait) in the image that ui::render
+// samples (an atlas): its texture coordinates there and its width / height. focus_x, focus_y:
+// where a crop to a narrower or wider box centres (0 the left or top, 0.5 the middle; a standing
+// figure keeps its head, a category's photo the side the game's list doesn't cover).
+struct MenuPic {
+  float uv[4] = {0, 0, 0, 0};
+  float aspect = 1;
+  float focus_x = 0.5f, focus_y = 0.5f;
+  bool ok() const { return uv[2] != uv[0] && uv[3] != uv[1]; }  // v1 < v0: stored upside down
+};
+
 struct MenuRow {
   enum class Kind : uint8_t { Plain, Toggle, Stepper, Slider, Section };  // Section: a header above a group of rows
-  enum class Icon : uint8_t { None, Gear, Emblem, EmblemDone, Lock };
+  // Picture: `picture` in the icon's place (the game's emblem or a portrait), else Emblem.
+  enum class Icon : uint8_t { None, Gear, Emblem, EmblemDone, Lock, Picture };
   Kind kind = Kind::Plain;
   Icon icon = Icon::None;
   std::u32string title, sub, value, kicker;  // value: right-aligned (plain) or the control's text
@@ -41,10 +53,13 @@ struct MenuRow {
   float fraction = 0;     // Slider: 0..1
   float progress = -1;    // 0..1: a thin bar under the subtitle (tours done)
   std::string id;         // the phone's item id ("" = not an item)
+  MenuPic thumb;          // a photo filling the row's leading edge (a taller row), fading into its glass
+  MenuPic picture;        // Icon::Picture
 };
 
 struct MenuScreen {
   std::u32string kicker, title, subtitle, right;  // the header (right: a short count, "1/30")
+  float title_pt = 0, title_track = 0;            // the title's size (0 = the default) and tracking (em)
   std::vector<MenuRow> rows;                      // the list, top to bottom
   bool bottom_up = false;   // portrait: stack the rows from the bottom (pause, main menu)
   std::string list_id;      // the list's group id (the phone streams its drag here)
@@ -60,6 +75,8 @@ struct MenuScreen {
   std::string ghost_id;
   // The focused item, on the side away from the thumb (landscape only).
   std::u32string detail_kicker, detail_title, detail_body;
+  MenuPic detail_pic;  // a photo above the focused item's text (landscape), behind the header (portrait)
+  float detail_pic_w = 0;  // points: the landscape photo's width (0 = the side's), e.g. a small portrait
 };
 
 // One touch target for the phone, in frame pixels. stream: a slider (the phone streams the drag on
@@ -120,6 +137,9 @@ class Scroller {
 // Draws a list screen (header, list, primary action, bar, detail) and says where its targets went.
 // `scroll` is the list's offset in points (Scroller::offset).
 MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float scroll, bool moving = false);
+
+// A picture covering r (pixels), cropped to it about its focus, times alpha (a backdrop).
+void draw_picture(DrawList& dl, Rect r, const MenuPic& pic, float radius_px = 0, float alpha = 1);
 
 // A Yes/No dialog in the thumb layout (X-C1). both_hands: NO at the other bottom corner.
 struct ConfirmScreen {

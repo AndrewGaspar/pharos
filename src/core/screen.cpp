@@ -73,6 +73,7 @@ unsigned g_prev = 0;
 std::atomic<bool> g_on{false};
 std::string g_ctx, g_candidate;
 std::atomic<ScreenPhotoFn> g_photo_sink{nullptr};
+std::atomic<ScreenSpriteFn> g_sprite_sink{nullptr};
 // Context filters, applied in registration order (core/screen.h).
 constexpr int kMaxFilters = 4;
 std::atomic<ScreenContextFilter> g_filters[kMaxFilters] = {};
@@ -219,6 +220,13 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   } else if (v == kBackdropVS && p == kSpritePS) {
     bit = kBackdrop;
   } else if (v == kSpriteVS && p == kSpritePS) {
+    if (const ScreenSpriteFn fn = g_sprite_sink.load(std::memory_order_relaxed)) {
+      ID3D11ShaderResourceView* srv[2]{};
+      ctx->PSGetShaderResources(69, 2, srv);
+      fn(srv[0], srv[1]);
+      for (auto* r : srv)
+        if (r) r->Release();
+    }
     if (solid && is(t70, 128, 128, DXGI_FORMAT_BC7_UNORM, 8)) bit = kTabs;
     // The title, pause and options screens' backdrop picture. (Their smoke layer, PS
     // ab63cf5b0fe8f038, also draws behind in-world location and station-title banners.)
@@ -250,6 +258,7 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
 }
 
 void screen_set_photo_sink(ScreenPhotoFn fn) { g_photo_sink.store(fn); }
+void screen_set_sprite_sink(ScreenSpriteFn fn) { g_sprite_sink.store(fn); }
 
 void screen_set_context_filter(ScreenContextFilter fn) {
   for (auto& f : g_filters) {
