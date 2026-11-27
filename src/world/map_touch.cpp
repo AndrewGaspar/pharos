@@ -23,6 +23,7 @@
 #include "core/quiver.h"
 #include "dlss/upscaler.h"
 #include "fg/camera.h"
+#include "world/fov_touch.h"
 
 namespace aco {
 namespace {
@@ -746,6 +747,7 @@ void load_layouts() {
     ACO_LOG("map: touch.json has no map.gesture layer to vary; it goes to every phone as it is");
     return;
   }
+  fov_touch_old_layout(b);  // the explore layer's pinch (dt.fov) is a stream too
   b.replace(r, rend - r, "\"revision\": " + std::to_string(rev + kOldRevisionAdd));
   g_layout_new = a;
   g_layout_old = b;
