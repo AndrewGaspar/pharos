@@ -100,13 +100,13 @@ Yes/No buttons).
 **Contexts:** while Aegis's screen replaces the game's page, the screen context is `menu_cards`, or
 `confirm_cards,menu_cards` for a Yes/No, whatever the detector reads. The layout's `menu-cards` layer then
 nulls every gesture, and the `menu`, `confirm` and `rotate-hint` layers don't match. `map_touch` (a Travel
-dialog over the map keeps its camera hold) and `dialog_pan` accept the new words. Until dev.29 only
+dialog over the map keeps its camera hold) and `dialog_pan` accept the new words. Until dev.30 only
 `menu` and `confirm` were mapped, but a hidden page takes its detector signals with it. On the person's
 phone (2026-11-26) the drawn pause read `dialog,dialog_cards`, and the drawn "Exit story?" read `tour_info`
 from the story end screen's backdrop behind it. The dialogue's and Learn More's buttons then sat over
 Aegis's screen.
 
-**The safety net (dev.29).** If the game refuses an action tapped on Aegis's screen, Aegis stops drawing
+**The safety net (dev.30).** If the game refuses an action tapped on Aegis's screen, Aegis stops drawing
 over that page at once and shows the game's own page again, with the layout's buttons for it. It draws
 over that page again only once the page has left the top of the stack (`menu cards` reports the page as
 `undrivable`). A Yes/No is drawn only when its Yes is enabled and it has no buttons other than 1 and 2,
@@ -209,14 +209,14 @@ wants.
   which is UGCQuestResultPage by its TypeInfo (`vt.json`). That page is "STORY CANCELLED" with Rating,
   Tags and the legends Esc EXIT STORY, F1 RESTART, F2 REPORT. Esc, then the game's own Yes (Space),
   returned to the pause and then to the world (19:38:41–46).
-- Since dev.29 the row is labelled **Quit Tour**, with the subtitle "Ends this tour and shows its end
+- Since dev.30 the row is labelled **Quit Tour**, with the subtitle "Ends this tour and shows its end
   screen". The tap still shows the game's own question and text first. +0x20 isn't offered until the lab
   has read its question (`menu pause cmd20`, then `menu`, then `menu answer no`).
 - Built: Resume, Options, Quit Tour, Quit to Desktop, with English labels until their ids are found.
 
 **The story's end screen** (UGCQuestResultPage, vtable 0x44527c0, its view model
 UGCQuestResultPageViewModel 0x44526f8) stays the game's own. Its full-screen backdrop made it read as
-`tour_info`, and that layer's buttons (Q, F, E, Space) do nothing on it. Since dev.29 the context is
+`tour_info`, and that layer's buttons (Q, F, E, Space) do nothing on it. Since dev.30 the context is
 `story_end` while it is the top page. The layout (revision 21) gives it Exit (Esc, primary), Restart
 (F1) and a quiet Report (F2). Esc asks the game's "Exit story?", which Aegis draws when it can answer it
 and otherwise leaves as the game's own (the `confirm` layer: Yes = Space, No = Esc).
@@ -557,7 +557,7 @@ person's request: "i probably wouldn't privilege Discovery Tour in the main menu
 - No row is gold. The game shows no entry focused at rest (r10: none highlighted, a Down key changed
   nothing), so nothing gets the accent; `TitleCmd::role` 1 would mark one if it did.
 - Quit to Desktop stays a small ghost button away from the thumb.
-- Dev.28 (until dev.29) had Discovery Tour as the gold primary under the thumb, and Continue first in
+- Dev.28 (until dev.30) had Discovery Tour as the gold primary under the thumb, and Continue first in
   portrait's bottom-up stack.
 - An entry shows only when its delegate holds the expected function, and each function's first 16
   bytes are checked once (kSigs).
