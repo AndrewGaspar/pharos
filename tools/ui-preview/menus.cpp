@@ -45,13 +45,20 @@ int main(int argc, char** argv) {
   MenuPlaced placed;
   const std::vector<std::u32string> tour_tabs = {U"Map", U"Tours", U"Characters", U"Timeline", U"Help"};
   if (scene == "map" || scene == "mapempty") {
-    // The Map tab (world/menus_map.cpp): the bar, Clear marker and, with a tour's card up (the game's,
-    // beside its icon), Go to Tour.
+    // The Map tab (world/menus_map.cpp): the bar, Clear marker and, with a tour's card up, Aegis's card
+    // at the far side and Go to Tour.
     MenuScreen s;
     s.lead = MenuScreen::Lead::Close, s.lead_id = "mnu.c6.b";
     s.tabs = tour_tabs, s.tab = 0, s.tab_prefix = "mnu.c6.t";
     s.ghost = U"Clear marker", s.ghost_id = "mnu.c6.g", s.ghost_close = true;
-    if (scene == "map") s.primary = U"Go to tour", s.primary_id = "mnu.c6.p";
+    if (scene == "map") {
+      s.primary = U"Go to tour", s.primary_id = "mnu.c6.p";
+      // The tour's card at the far side (M-C1); no picture here, so its place shows.
+      s.card.on = true, s.card.id = "mnu.c6.c";
+      s.card.kicker = U"Daily Life", s.card.title = U"The Urban Household";
+      s.card.meta = U"8 stations \u00b7 16 min", s.card.done = true;
+      s.card.body = U"Explore a typical Athenian home.";
+    }
     placed = draw_menu(dl, m, s, 0);
   } else if (scene == "confirm") {
     ConfirmScreen c;

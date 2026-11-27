@@ -772,8 +772,10 @@ setter 0x2fb7130 notifies the binding 0xd5e50495). A tour's card is DiscoveryTou
 without Go to Tour.
 
 **What Aegis draws:** the bar (Close and the tabs), Clear marker as the ghost button away from the
-thumb (`map_touch_clear_marker`, the same as the map layer's), and, while a tour's card is up, Go to
-Tour as the primary under the thumb. No backdrop: the map, its icons and the game's card stay. The
+thumb (`map_touch_clear_marker`, the same as the map layer's), and, while a tour's card is up, its own
+card at the side away from the thumb and Go to Tour as the primary under the thumb (section "The card
+at one side (M-C1)" below). No backdrop: the map and its icons stay, and so does the game's card for
+sites and places (a card Aegis doesn't read). The
 context is `map_cards` instead of `map` or `map,map_card`. Layout revision 23's `map-cards` layer
 binds the map's gestures (map.gesture, map.zoom_in, map.hold, tap = move the pointer) with no
 widgets, so the map layer's Back and the map-card layer's Go to Tour don't show. `map_touch` treats
@@ -800,13 +802,14 @@ no option here: on map-page entities it crashed the game (r11), as on the loadin
   map toward the edges. Cut to the band, it left bright strips (r62); left alone, the top keeps the
   game's soft dark gradient, without the tabs.
 - **Lab:** `screen clip <top> <bottom> | off | ps <hash>`, `screen skip <t70 view>… | off`, `screen
-  order`.
+  order` (each draw with its context, `imm` or `def`).
 - **Modules' skip sets.** The same skip also takes a module's own set,
   `screen_skip_set(owner, views, pixel shaders)` (core/screen.h): Aegis's startup screen and the
   loading hint's card leave the game's copies out of the frame with it (docs/TOUCH.md, "The startup
   screen" and "Loading hints"). `screen skip` (no views) also lists each owner's set and its dropped
   draws. The screen detector's sprite sink takes up to four sinks now (the menus' pictures, the
-  startup screen, the loading hint's key glyphs).
+  startup screen, the loading hint's key glyphs). A set can also be a run (`screen_skip_run`): the
+  map's card, section "The card at one side (M-C1)".
 - **Checked live (touch-dt r63):** on the Map tab and on M, the tabs, Q/E, the header's line and the
   bottom row of hints (Esc Back, Set Marker, Zoom, All Photos) were gone, with the map, its icons and
   the game's card intact; the context stayed `map_cards` with the signals `map` and `tabs`. Travel's
@@ -822,24 +825,79 @@ Tour; its tap asked Travel in Aegis's Yes/No, and NO came back to the map tab. `
 set a marker, Clear marker removed it (`cleared`); `map_hold` on the icon asked Travel (log: "Go to
 Tour"). Close left the menu (`explore`).
 
-**M-C1 (the card fixed at one side) is not built**: the game's card couldn't be hidden.
+### The card at one side (M-C1)
+
+The person chose mockup M-C1: the tour's card fixed at one side of the screen, not beside the tapped
+icon. Aegis draws it and drops the game's card at the draw (touch-dt r65–r68).
+
+**Why at the draw.** The game's card couldn't be hidden in the engine (aegis-touch2 r11–r13):
 - Its widgets are plain Entity / EntityGroup objects, not the pages' UI entities (vtable 0x41c5d90).
   The pages' hidden flag (0x18f7c20) on a WorldMapPage entity group (+0x158) crashed the game in r11
   (ACOdyssey.exe+0x18a04b0).
 - Emptying +0xf0 through the game's setter (a reference kept on the card) left the widget up (r13).
 - Writing the entity group's +0x139 (1 while the card is closed) left it up too; the closed card's
   groups also had bit 0x4000 (and 0x40) set in +0x78 (r13).
-- A lead not yet tried: the entity visibility call the dialogue uses on its choice widget
-  (0x18fd580, docs/DIALOGUE.md §4), on the card's root entity group. The root has no parent pointer
-  (+0x70 is 0); live it was found only by scanning text components for the card's title and following
-  +0x10 (owner) and +0x70 (parent).
+- Not tried, and no longer needed: the entity visibility call the dialogue uses on its choice widget
+  (0x18fd580, docs/DIALOGUE.md §4), on the card's root entity group. The same call crashed on a page's
+  root (gotchas), and the root is found only by scanning text components for the card's title.
 
-A preview with an Aegis-drawn card fixed in the thumb column was built (r11, `draw_menu_card`) and
-looked right, but with the game's card beside it, so it was taken out.
+**Which draws are the card** (live, touch-dt r65, `screen order` with the pointer on The Urban
+Household's icon and then off it):
+- The frames differ by 27 draws. 25 of them are one run at the very end of the UI pass, between the
+  last of the map's UI and the UI composite (VS fb7fdd4f6320831f, PS 5317c567aa422b99): UI sprites
+  (the frame pieces, the emblem, the photo) and the menus' text (title, category, tags, details, the
+  hint), interleaved. The other two are a sprite that moved (the Icon texture, also drawn in the
+  region panel) and the shade's leftover binding.
+- The run opens with a UI sprite whose t69 and t70 are both 64×64 BC7 (the same texture for every
+  card). No other draw on the map has it. Pottery in Athens' card had the same run, with its own
+  photo and emblem; the Unexplored site's card (vtable 0x44417d0) opens the same way (r65).
+- The card's photo is its Image (+0x260, a 512×512 BC7, the draw that sets the detector's
+  `map_card`), and the emblem in its corner is its Icon (+0x268, 128×128 BC7).
+
+**Dropping it** (`menus_ext::skip_game_card`): the card is a run in the modules' skip sets
+(`screen_skip_run`, owner `map-card`, core/screen.h). A set of views or pixel shaders can't take it:
+its text has the same pixel shader and t70 as the tab names, the hints and the region panel's text,
+its panel pieces share the 16×16 BC1 frame texture with the map's other panels, and its opener and
+photo are views known only at run time. So while the run is set, from the opening draw up to the UI
+composite, the UI sprite, text and screen draws on that context are skipped (ctxhooks' existing
+skip, after classification). A run still open a whole frame later ends at the Present.
+`screen skip` lists it with `"run": true`, the runs opened and the draws dropped. The detector and the
+menus' picture sink see the draws before they are dropped, so `map_card` and the photo still come
+through (r66: context `map_cards`, signals `map`, `tabs`, `map_card`; 1 run of 25 draws dropped a
+frame; r68, as a skip-set run: 243 runs, 6055 draws, about 25 a run). Aegis turns it on while it draws the map tab and the card up is a tour's; it stays on while
+the card closes (the view model empties before the game's card fades), and goes off when a card that
+isn't a tour's comes up or the map tab goes. So a site's or a place's card stays the game's (r66).
+
+**Aegis's card** (`ui::MenuScreen::SideCard`, drawn by `draw_menu`):
+- at the far side from the thumb (left for `hand` right or both, right for left), 320 pt wide at most,
+  from the top of the safe area down to above Clear marker;
+- the game's photo across the top (2.1:1, fading into the glass), the category's emblem over its
+  corner, then the category, the title, "8 stations · 16 min" (a gold tick when the tour is done) and
+  the card's Description. When the side is short the text gives up lines first, then the photo shrinks
+  to 2.8:1, then it goes;
+- an item `mnu.<serial>.c` without an action, so a tap on the card stays off the map under it (a tap on
+  the map moves the pointer, and off the icon the card closes);
+- Go to Tour is the primary under the thumb, as before.
+
+**Checked live (touch-dt r66, landscape faked phone, hand right):** on The Urban Household's icon the
+game's card was gone and Aegis's showed its photo, emblem, DAILY LIFE, the title, "8 stations · 16
+min" and "Explore a typical Athenian home." Moving off the icon closed it with nothing left behind;
+back on it, it showed again with no frame of the game's card in the screenshots. An Unexplored site
+kept the game's card (skip off). Go to Tour asked Travel in Aegis's Yes/No; NO came back to the map
+with the card. A tap on the card's item (`quiver touch action mnu.7.c`, press and release) left the
+card up (log: "not a target"). r67, hand left: the card at the right, Go to Tour and the bar at the
+left. r68 (rebased on dev.32, the skip-set run): the same for The Urban Household and Pottery in
+Athens (5 stations · 13 min, its two-line description), and the site kept the game's card. The done
+tick is CPU preview only (`tools/ui-preview/menus … map`): no done tour's icon was tried.
+- **Seen, not changed:** with `hand` left, the game's right-column hints Cycle Icons and Hide
+  Completed (rows 600–660) show beside Clear marker; for the right hand they are under the bar.
+
+**Portrait** is not built: the map tab stays the game's in portrait (above), so a bottom sheet would
+have no screen of Aegis's to sit in. The game's card shows there, as before.
 
 ## Not built yet
 
-- The map card fixed at one side (M-C1): see "The Map tab".
+- The map card as a bottom sheet in portrait (the portrait map tab is the game's).
 - The Timeline's pictures.
 - The YES/NO and the tab names in other languages.
 - PressStartPage ("press any key") stays the game's, with the layout's tap.
@@ -959,7 +1017,8 @@ In what follows, `Q` stands for `quiver --machine rayblaster lab`, and every com
   or play the generic accept that Aegis plays?
 - **Labels:** "N/M Unlocked", "Current", "Selected", "Locked" and "Select" are English; find their
   string ids (`menu texts Unlocked`).
-- **The map card at one side (M-C1)** and **the Timeline's pictures**: section "Map and Timeline".
+- **The Timeline's pictures**: section "Map and Timeline". **The map card** in portrait, and for
+  sites and places (they keep the game's card): section "The card at one side (M-C1)".
 - **Labels with no id** (YES, NO, the tab names) are English.
 - **Pictures:** tour rows can only show their category's emblem, since a tour's own photo isn't loaded
   until it is featured (r46). The Characters tab's landscape far side is empty.

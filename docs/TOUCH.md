@@ -547,12 +547,13 @@ the map; a pending switch waits for a later Present. When the phone leaves, the 
 
 ### The tour menu's Map tab (layout revision 23)
 
-On a phone with items and groups, Aegis draws its own tab bar, Close, Clear marker and the tour card's
-Go to Tour over the map tab (M opens the same tab). It reports `map_cards` instead of `map` or
+On a phone with items and groups, Aegis draws its own tab bar, Close, Clear marker, a tour's card at
+the side away from the thumb (M-C1; the game's card is dropped at the draw) and the card's Go to Tour
+over the map tab (M opens the same tab). It reports `map_cards` instead of `map` or
 `map,map_card`, and cuts the game's tab bar and key hints off the frame. The `map-cards` layer
 carries the map's gestures without the map layer's widgets, and map_touch treats `map_cards` as
 the map. docs/MENUS.md, "Map and Timeline", has the details and the live checks (aegis-touch2
-r11–r14, touch-dt r62–r63).
+r11–r14, touch-dt r62–r66).
 
 ### Latency
 

@@ -34,6 +34,19 @@ bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c);  // true: don't 
 // screen and loading hint, world/loadscreen.h). hits counts the owner's dropped draws.
 void screen_skip_set(const char* owner, const std::vector<uintptr_t>& views, const std::vector<uint64_t>& ps = {});
 unsigned screen_skip_hits(const char* owner);
+// A set can instead be a run of draws, for a UI element that shares its textures and shaders with the
+// rest of the screen but is drawn as one block (the map's card, world/menus_map.cpp; docs/MENUS.md,
+// "The card at one side"): from the first draw that matches `opens` up to the UI composite, every UI
+// sprite, text and screen draw on that context is dropped. A run still open a whole frame later ends
+// at the Present. Null removes the owner's run. A set is views and shaders or a run, not both.
+struct ScreenDrawSig {
+  uint64_t vs = 0, ps = 0;  // shader_hash of both
+  UINT w69 = 0, h69 = 0;    // the textures at t69 and t70 (size and format; any mip count)
+  DXGI_FORMAT f69 = DXGI_FORMAT_UNKNOWN;
+  UINT w70 = 0, h70 = 0;
+  DXGI_FORMAT f70 = DXGI_FORMAT_UNKNOWN;
+};
+void screen_skip_run(const char* owner, const ScreenDrawSig* opens);
 
 // Cutting the game's UI to a band of the frame: the game's UI sprites and text keep only the rows
 // [top, bottom] (fractions of the viewport), by a scissor, so its chrome along the top and bottom

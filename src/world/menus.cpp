@@ -822,7 +822,10 @@ void take_snapshot(const std::vector<StackPage>& st) {
       s.kind = Kind::Map;
       s.ext_page = child;
       menus_ext::Entry e;
-      if (menus_ext::map_card(child, &e)) s.ext.push_back(e);
+      if (menus_ext::map_card(child, &e)) {
+        s.ext.push_back(e);
+        s.thumbs.push_back(pic_ref(e.image)), s.pics.push_back(pic_ref(e.icon));  // its photo and emblem
+      }
     } else if (vm && vt_rva(vm) == kToursVmVt && !opened) {
       // The Tours tab's own list.
       s.kind = Kind::Tours;
@@ -1727,6 +1730,19 @@ void draw_screen(IDXGISwapChain* sc) {
   // off the map tab (core/screen.h, screen_clip_band; docs/MENUS.md, "The map's chrome").
   if (draw && snap.kind == Kind::Map) screen_clip_band(menus_ext::kMapChromeTop, menus_ext::kMapChromeBottom);
   else screen_clip_band(0, 1);
+  // M-C1: with a tour's card up, Aegis draws it at the side away from the thumb and the game's card
+  // (beside the tapped icon) is dropped at the draw (menus_ext::skip_game_card). It stays
+  // dropped while the card closes (the view model empties first), until the game shows a card that
+  // isn't a tour's (a site's, which stays the game's) or the map tab goes.
+  {
+    static bool tour_last = false;
+    const bool map_drawn = draw && snap.kind == Kind::Map;
+    if (!map_drawn) tour_last = false;
+    else if (!snap.ext.empty()) tour_last = snap.ext[0].travel;
+    else if (menus_ext::map_card_up()) tour_last = false;  // a card Aegis doesn't read
+    // (no card: closing, keep what the last one was)
+    menus_ext::skip_game_card(map_drawn && tour_last);
+  }
   g_cards_active.store(active && !band);
   // Covered, not hidden: the tour menu (its keys must work) and the title (its backdrop is taken
   // from its own draws).
@@ -2157,9 +2173,9 @@ void draw_screen(IDXGISwapChain* sc) {
         if (g_drawn.serial != snap.serial) g_drawn.scroll.reveal(sel_top, sel_top + 56.0f, placed.view_pt);
       } else {
         screen = "map";
-        // No backdrop: the game's map, its icons and its tour card stay (menus_map.cpp).
+        // No backdrop: the game's map and its icons stay; a tour's card is Aegis's (menus_map.cpp).
         const menus_ext::Entry* card = snap.ext.empty() ? nullptr : &snap.ext[0];
-        s = menus_ext::map_screen(card, pre, &ek);
+        s = menus_ext::map_screen(card, thumb(0), pic(0), pre, &ek);
         if (snap.tab >= 0) add_tabs(s, keys, snap.tab, pre);
         keys.push_back({"b", Act::Esc, 0});
         for (const auto& k : ek) keys.push_back({k.key, ext_act(k.what), k.index});

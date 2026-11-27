@@ -10,9 +10,11 @@
 // 0x2ef6d60(card), bound by its setup (slot 27, 0x2eda630). Stations, places and world stations have
 // their own cards (no Go to Tour).
 //
-// The game's card stays on screen beside its icon: its widgets are plain entity groups, which the
+// The game's card couldn't be hidden in the engine: its widgets are plain entity groups, which the
 // pages' hidden flag doesn't take (r11: the flag on one crashed the game), and emptying +0xf0 through
-// its setter left the widget up (r13). Aegis draws the bar and Go to Tour under the thumb.
+// its setter left the widget up (r13). Its draws are dropped instead (core/screen.h,
+// screen_skip_run; touch-dt r65), and Aegis draws a tour's card at the side away from the thumb
+// (M-C1), with the bar and Go to Tour under the thumb.
 
 #include <atomic>
 #include <cstdio>
@@ -22,6 +24,7 @@
 
 #include "core/lab.h"
 #include "core/log.h"
+#include "core/screen.h"
 #include "world/loc.h"
 #include "world/menus_ext.h"
 
@@ -130,6 +133,15 @@ bool map_travel(uintptr_t page) {
 }
 
 bool map_card_up() { return g_card_up.load(); }
+
+void skip_game_card(bool on) {
+  // The draw every card on the map opens with: a UI sprite (VS 76b57ce1598793e5, PS 97091288f72ad57c)
+  // over two 64x64 BC7 textures, the same for tours and sites, and drawn nowhere else on the map
+  // (touch-dt r65, `screen order`). The run ends at the UI composite.
+  static const ScreenDrawSig kOpens{0x76b57ce1598793e5ULL, 0x97091288f72ad57cULL, 64, 64, DXGI_FORMAT_BC7_UNORM,
+                                    64, 64, DXGI_FORMAT_BC7_UNORM};
+  screen_skip_run("map-card", on ? &kOpens : nullptr);
+}
 bool map_card_since(double t) { return g_new_at.load() >= t; }
 double map_now() { return now_s(); }
 
@@ -191,14 +203,31 @@ std::string verb(const std::vector<std::string>& a, uintptr_t child, uintptr_t t
 }
 
 // ---- drawing ----
-ui::MenuScreen map_screen(const Entry* card, const std::string& pre, std::vector<Key>* keys) {
+ui::MenuScreen map_screen(const Entry* card, const ui::MenuPic& photo, const ui::MenuPic& emblem,
+                          const std::string& pre, std::vector<Key>* keys) {
   ui::MenuScreen s;
   s.lead = ui::MenuScreen::Lead::Close, s.lead_id = pre + "b";
   // The map layer's Clear marker, away from the thumb (world/map_touch.cpp: it clicks the marker).
   s.ghost = U"Clear marker", s.ghost_id = pre + "g", s.ghost_close = true;
   keys->push_back({"g", Do::ClearMarker, 0});
   if (card && card->travel) {
-    // The game's card shows the tour beside its icon; Go to Tour comes under the thumb.
+    // M-C1: the tour's card at the side away from the thumb (the game's is dropped at the draw), Go
+    // to Tour under the thumb. The card is an item without an action, so a tap on it doesn't move
+    // the pointer off the tour's icon (which would close the card).
+    auto u = [](const std::u16string& w) { return ui::decode_ui_text(utf8(w)); };
+    ui::MenuScreen::SideCard& c = s.card;
+    c.on = true, c.id = pre + "c";
+    c.kicker = u(card->category.empty() ? card->sub : card->category);
+    c.title = u(card->title);
+    char b[64] = "";
+    if (card->stations > 0 && card->stations < 1000) {
+      snprintf(b, sizeof(b), "%d station%s", card->stations, card->stations == 1 ? "" : "s");
+      if (card->minutes > 0 && card->minutes < 10000) snprintf(b + strlen(b), sizeof(b) - strlen(b), " \xc2\xb7 %d min", card->minutes);
+    }
+    c.meta = ui::utf32(b);
+    c.done = card->done;
+    c.body = u(card->body);
+    c.photo = photo, c.emblem = emblem;
     s.primary = U"Go to tour", s.primary_id = pre + "p";
     keys->push_back({"p", Do::Travel, 0});
   }

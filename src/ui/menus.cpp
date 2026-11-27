@@ -397,6 +397,63 @@ void scrollbar(const Pen& p, float x, float top, float bottom, float view, float
   p.dl.panel(p.P({x, top + (track - len) * t, 3, len}), 1.5f * p.k, rgba(255, 255, 255, 0.45f), rgba(255, 255, 255, 0.45f));
 }
 
+// The card at the side away from the thumb (MenuScreen::SideCard), between the safe area's top and
+// max_bottom, beside the column (cx, cw). Returns where it went (points; w = 0 when it doesn't fit).
+Rect side_card(const Pen& p, Rect S, float cx, float cw, float max_bottom, bool left, const MenuScreen::SideCard& c) {
+  constexpr float kPad = 14, kCardRadius = 12;
+  const float k = p.k;
+  // The far side: from the safe edge to the column, a gap from each.
+  const float room = left ? S.right() - kEdgeGap - (cx + cw + 24) : cx - 24 - (S.x + kEdgeGap);
+  const float w = std::min(320.0f, room);
+  const float x = left ? S.right() - kEdgeGap - w : S.x + kEdgeGap, top = S.y + kEdgeGap;
+  const float max_h = max_bottom - top;
+  if (w < 200 || max_h < 120) return {};
+  const float tw = w - 2 * kPad;
+  const TextStyle ks = p.ts(Face::Bold, 11.5f, 0.16f), ts = p.ts(Face::Bold, 22, 0, 1.1f), ms = p.ts(Face::Body, 14),
+                  bs = p.ts(Face::Body, 15, 0, 1.35f);
+  const std::u32string K = upper(c.kicker);
+  const float kh = K.empty() ? 0 : p.h(p.lay(K, ks, tw, 1)) + 4;
+  const float th = c.title.empty() ? 0 : p.h(p.lay(c.title, ts, tw, 2));
+  const float mh = c.meta.empty() && !c.done ? 0 : 6 + p.h(p.lay(U"0", ms, tw, 1));
+  // The photo as wide as the card at 2.1:1, shrinking to 2.8:1, then gone; the text keeps 1 to 4 lines.
+  float ph = w / 2.1f;
+  int lines = 4;
+  auto body_h = [&](int n) { return c.body.empty() || n <= 0 ? 0.0f : 8 + p.h(p.lay(c.body, bs, tw, n)); };
+  auto total = [&](float photo, int n) { return photo + kPad + kh + th + mh + body_h(n) + kPad; };
+  while (lines > 1 && total(ph, lines) > max_h) --lines;
+  while (ph > w / 2.8f && total(ph, lines) > max_h) ph = std::max(w / 2.8f, ph - 4);
+  if (total(ph, lines) > max_h) ph = 0;
+  if (total(ph, lines) > max_h) lines = 0;
+  const float h = std::min(max_h, total(ph, lines));
+  const Rect r{x, top, w, h};
+  glass(p, r, kCardRadius, Glass::Normal);
+  if (ph > 0) {
+    // The game's photo across the top, fading into the glass; a dark place for it until it's in.
+    const Rect pr{x, top, w, ph};
+    if (c.photo.ok()) picture(p, pr, c.photo, kCardRadius, 1, 0, ph * 0.22f);
+    else p.dl.panel(p.P(pr), kCardRadius * k, rgba(40, 42, 48, 0.6f), rgba(22, 24, 28, 0.2f));
+    p.dl.panel(p.P(r), kCardRadius * k, {}, {}, std::max(1.0f, k), kEdge);  // the frame again, over the photo
+    if (c.emblem.ok()) {
+      // The category's emblem over the photo's corner, as the game's tiles carry it.
+      const float e = 38;
+      picture(p, {x + 10, top + ph - 10 - e, e, e}, c.emblem, 6);
+    }
+  }
+  float y = top + ph + kPad;
+  if (!K.empty()) y += p.text(K, ks, x + kPad, y, tw, Align::Left, kGold, 1) + 4;
+  if (!c.title.empty()) y += p.text(c.title, ts, x + kPad, y, tw, Align::Left, kText, 2);
+  if (mh > 0) {
+    y += 6;
+    float mx = x + kPad;
+    if (c.done) icon_check(p, mx + 7, y + 9, 14, kGold), mx += 20;
+    p.text(c.meta, ms, mx, y, tw - (mx - x - kPad), Align::Left, kMuted, 1);
+    y += mh - 6;
+  }
+  if (lines > 0 && !c.body.empty())
+    p.text(c.body, bs, x + kPad, y + 8, tw, Align::Left, rgba(226, 222, 214), lines);
+  return r;
+}
+
 }  // namespace
 
 void draw_picture(DrawList& dl, Rect r, const MenuPic& pic, float radius_px, float alpha) {
@@ -564,6 +621,10 @@ MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float 
       y += p.text(upper(s.detail_kicker), p.ts(Face::Bold, 11.5f, 0.16f), dx, y, dw, Align::Left, kGold, 1) + 6;
     if (!s.detail_title.empty()) y += p.text(s.detail_title, p.ts(Face::Bold, 24, 0, 1.1f), dx, y, dw, Align::Left, kText, 2) + 8;
     p.text(s.detail_body, p.ts(Face::Body, 16, 0, 1.35f), dx, y, dw * 0.92f, Align::Left, rgba(226, 222, 214), 8);
+  }
+  if (L && s.card.on) {
+    const Rect r = side_card(p, S, cx, cw, bottom - (s.ghost.empty() ? 0 : 44 + 12), left, s.card);
+    if (!s.card.id.empty() && r.w > 0) out.items.push_back({p.P(r), s.card.id, "", false, 0, true});
   }
   // The list, clipped to its viewport and offset by the scroll.
   if (!s.rows.empty() && view > 0) {

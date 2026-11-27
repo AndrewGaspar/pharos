@@ -83,6 +83,17 @@ struct MenuScreen {
   std::u32string detail_kicker, detail_title, detail_body;
   MenuPic detail_pic;  // a photo above the focused item's text (landscape), behind the header (portrait)
   float detail_pic_w = 0;  // points: the landscape photo's width (0 = the side's), e.g. a small portrait
+  // A card fixed at the side away from the thumb, over a live view (the map's tour card, M-C1):
+  // a glass card with the photo on top (the emblem over its corner), then the kicker, the title, a
+  // short line of facts (and a gold tick when done) and the text. Landscape only. Its height fits
+  // the content, down to the top of the ghost button.
+  struct SideCard {
+    bool on = false;
+    std::u32string kicker, title, meta, body;
+    bool done = false;
+    MenuPic photo, emblem;  // the photo's place is kept (a dark glass) until the picture is in
+    std::string id;         // an item over the card, so a tap on it stays off what is under it
+  } card;
 };
 
 // One touch target for the phone, in frame pixels. stream: a slider (the phone streams the drag on

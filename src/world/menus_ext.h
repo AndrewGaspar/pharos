@@ -6,8 +6,9 @@
 //   the game builds for it (title, date line, text, picture), drawn as a list grouped by era, and
 //   Travel through the card's own Go to Tour (the game's Travel Yes/No, which Aegis then draws).
 // - Map (world/menus_map.cpp): the tour menu's Map tab is WorldMapPage over the same WorldMapManager
-//   map that world/map_touch.cpp drives. Aegis keeps the map, its icons and the game's tour card, and
-//   draws its tab bar, Close, Clear marker and the card's Go to Tour under the thumb.
+//   map that world/map_touch.cpp drives. Aegis keeps the map and its icons, and draws its tab bar,
+//   Close, Clear marker, a tour's card at the side away from the thumb (the game's own card is
+//   dropped at the draw: skip_game_card) and the card's Go to Tour under the thumb.
 //
 // Every read checks vtables; every call checks the function's first bytes once (sigs_ok).
 
@@ -106,6 +107,10 @@ bool map_card(uintptr_t page, Entry* out);  // the card the game shows (the icon
 bool map_travel(uintptr_t page);            // UI thread: that card's Go to Tour
 std::string map_json(uintptr_t page);       // lab: the page's view model, card and entities, raw
 bool map_card_up();  // a card is up on the map
+// Drop the game's card from the frame (render thread, while Aegis draws its own: M-C1): every card on
+// the map is one run of UI draws before the UI composite, opened by the same sprite (touch-dt r65), so
+// it is a run in core/screen.h's skip sets (screen_skip_run, owner "map-card").
+void skip_game_card(bool on);
 // The game brought up a card at or after map_now() time t (world/map_touch.cpp's long press: the
 // context doesn't say map_card on Aegis's map tab).
 bool map_card_since(double t);
@@ -126,8 +131,10 @@ struct Key {
 ui::MenuScreen timeline_screen(const std::vector<Entry>& rows, const std::vector<std::u16string>& eras, int selected,
                                const std::vector<ui::MenuPic>& pics, const std::string& pre, bool portrait,
                                std::vector<Key>* keys, float* selected_top);
-// The Map: the bar and Clear marker and, with a tour's card up, Go to Tour above the bar.
-ui::MenuScreen map_screen(const Entry* card, const std::string& pre, std::vector<Key>* keys);
+// The Map: the bar and Clear marker and, with a tour's card up, Aegis's card at the side away from
+// the thumb (M-C1: its photo and emblem, if the game has drawn them) and Go to Tour above the bar.
+ui::MenuScreen map_screen(const Entry* card, const ui::MenuPic& photo, const ui::MenuPic& emblem,
+                          const std::string& pre, std::vector<Key>* keys);
 
 // Lab: `menu timeline`, `menu map`, `menu entity <hex> hide|show` (the hidden flag, on the UI thread).
 // `child`: the tour menu's current tab page (0 if none); `top`: the page on top of the stack.

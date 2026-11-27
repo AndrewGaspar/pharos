@@ -106,18 +106,29 @@ struct SkipSet {
   std::vector<uintptr_t> views;
   std::vector<uint64_t> ps;
   unsigned hits = 0;
+  // A run (screen_skip_run): its opening draw, the context it is open on, and whether it was
+  // already open at the last Present.
+  bool run = false;
+  ScreenDrawSig opens;
+  ID3D11DeviceContext* open_on = nullptr;
+  bool open_at_present = false;
+  unsigned runs = 0;  // runs opened
 };
 std::vector<SkipSet> g_skip_sets;
 bool g_skip_by_ps = false;  // some set names pixel shaders (under g_skip_mu)
+bool g_skip_runs = false;   // some set is a run (under g_skip_mu)
+bool g_skip_by_view = false;  // the lab or some set names views or shaders (under g_skip_mu)
 void skip_update() {
   bool on;
   {
     std::lock_guard lk(g_skip_mu);
     on = !g_skip_lab.empty();
-    g_skip_by_ps = false;
+    g_skip_by_ps = false, g_skip_runs = false, g_skip_by_view = !g_skip_lab.empty();
     for (const SkipSet& s : g_skip_sets) {
-      on = on || !s.views.empty() || !s.ps.empty();
+      on = on || !s.views.empty() || !s.ps.empty() || s.run;
       g_skip_by_ps = g_skip_by_ps || !s.ps.empty();
+      g_skip_runs = g_skip_runs || s.run;
+      g_skip_by_view = g_skip_by_view || !s.views.empty() || !s.ps.empty();
     }
   }
   g_screen_skipping.store(on);
@@ -368,8 +379,12 @@ void screen_init() {
       std::string sets = "[";
       for (const SkipSet& s : g_skip_sets) {
         char b[160];
-        snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"views\":%zu,\"ps\":%zu,\"hits\":%u}", sets.size() > 1 ? "," : "",
-                 s.owner.c_str(), s.views.size(), s.ps.size(), s.hits);
+        if (s.run)
+          snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"run\":true,\"runs\":%u,\"hits\":%u}",
+                   sets.size() > 1 ? "," : "", s.owner.c_str(), s.runs, s.hits);
+        else
+          snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"views\":%zu,\"ps\":%zu,\"hits\":%u}",
+                   sets.size() > 1 ? "," : "", s.owner.c_str(), s.views.size(), s.ps.size(), s.hits);
         sets += b;
       }
       return "{\"skipping\":" + std::to_string(g_skip_lab.size()) + ",\"sets\":" + sets + "]}";
@@ -452,10 +467,11 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     if (g_order.size() < 4000) {
       ComPtr<ID3D11ShaderResourceView> s70;
       ctx->PSGetShaderResources(70, 1, &s70);
-      char o[200];
-      snprintf(o, sizeof(o), "c%d vs %016llx ps %016llx t69 %ux%u/%d t70 %ux%u/%d/m%u %p", int(c), (unsigned long long)v,
-               (unsigned long long)p, t69.Width, t69.Height, (int)t69.Format, t70.Width, t70.Height, (int)t70.Format,
-               t70.MipLevels, static_cast<void*>(s70.Get()));
+      char o[220];
+      snprintf(o, sizeof(o), "c%d vs %016llx ps %016llx t69 %ux%u/%d t70 %ux%u/%d/m%u %p %s%p", int(c),
+               (unsigned long long)v, (unsigned long long)p, t69.Width, t69.Height, (int)t69.Format, t70.Width,
+               t70.Height, (int)t70.Format, t70.MipLevels, static_cast<void*>(s70.Get()),
+               ctx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE ? "imm " : "def ", static_cast<void*>(ctx));
       g_order.push_back(o);
     }
     if (!screen_wants(c)) return;
@@ -517,9 +533,46 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
 }
 
 // ---- skipping draws (the lab's and the modules', state above) ----
+namespace {
+bool sig_matches(ID3D11DeviceContext* ctx, const ScreenDrawSig& g) {
+  ComPtr<ID3D11PixelShader> ps;
+  ctx->PSGetShader(&ps, nullptr, nullptr);
+  if (shader_hash(ps.Get()) != g.ps) return false;
+  ComPtr<ID3D11VertexShader> vs;
+  ctx->VSGetShader(&vs, nullptr, nullptr);
+  if (shader_hash(vs.Get()) != g.vs) return false;
+  return is(tex(ctx, 69), g.w69, g.h69, g.f69) && is(tex(ctx, 70), g.w70, g.h70, g.f70);
+}
+}  // namespace
+
 bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   if constexpr (title::origins) return false;
-  if (c == ShaderClass::UIComposite) return false;
+  bool runs, by_view;
+  {
+    std::lock_guard lk(g_skip_mu);
+    runs = g_skip_runs, by_view = g_skip_by_view;
+  }
+  if (runs) {
+    // Runs (screen_skip_run) take the UI draws from their opening draw and end at the UI composite.
+    const bool ui = c == ShaderClass::UiSprite || c == ShaderClass::UiRichText || c == ShaderClass::UiScreen;
+    if (c == ShaderClass::UIComposite || ui) {
+      std::lock_guard lk(g_skip_mu);
+      for (SkipSet& s : g_skip_sets) {
+        if (!s.run) continue;
+        if (c == ShaderClass::UIComposite) {
+          if (s.open_on == ctx) s.open_on = nullptr;
+        } else if (s.open_on == ctx) {
+          ++s.hits;
+          return true;
+        } else if (!s.open_on && c == ShaderClass::UiSprite && sig_matches(ctx, s.opens)) {
+          s.open_on = ctx, s.open_at_present = false;
+          ++s.runs, ++s.hits;
+          return true;
+        }
+      }
+    }
+  }
+  if (c == ShaderClass::UIComposite || !by_view) return false;
   ComPtr<ID3D11ShaderResourceView> s70;
   ctx->PSGetShaderResources(70, 1, &s70);
   const uintptr_t view = reinterpret_cast<uintptr_t>(s70.Get());
@@ -561,6 +614,25 @@ void screen_skip_set(const char* owner, const std::vector<uintptr_t>& views, con
     }
     if (it->views == views && it->ps == ps) return;
     it->views = views, it->ps = ps;
+  }
+  skip_update();
+}
+
+void screen_skip_run(const char* owner, const ScreenDrawSig* opens) {
+  if constexpr (title::origins) return;
+  {
+    std::lock_guard lk(g_skip_mu);
+    auto it = std::find_if(g_skip_sets.begin(), g_skip_sets.end(), [&](const SkipSet& s) { return s.owner == owner; });
+    if (it == g_skip_sets.end()) {
+      if (!opens) return;
+      g_skip_sets.push_back({owner, {}, {}, 0});
+      it = g_skip_sets.end() - 1;
+    }
+    if (it->run == (opens != nullptr) && (!opens || !memcmp(&it->opens, opens, sizeof(*opens)))) return;
+    it->views.clear(), it->ps.clear();
+    it->run = opens != nullptr;
+    if (opens) it->opens = *opens;
+    it->open_on = nullptr;
   }
   skip_update();
 }
@@ -726,6 +798,16 @@ void screen_expect_meditation() { g_meditate_armed.store(GetTickCount64()); }
 void screen_on_present() {
   if constexpr (title::origins) return;
   g_screen_census.store(g_census_want.exchange(false));  // one frame, from the Present after the ask
+  {
+    // A run (screen_skip_run) still open a whole frame after it opened never met the UI composite:
+    // end it (a deferred context may record across a Present, so not at the first).
+    std::lock_guard lk(g_skip_mu);
+    for (SkipSet& s : g_skip_sets)
+      if (s.run && s.open_on) {
+        if (s.open_at_present) s.open_on = nullptr, s.open_at_present = false;
+        else s.open_at_present = true;
+      }
+  }
   static unsigned frames = 0;
   // Check the channel twice a second; detection runs only while someone can use it.
   if (frames++ % 30 == 0) g_on.store(quiver_sdk_connected() || lab_active());
