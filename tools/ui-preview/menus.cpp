@@ -162,14 +162,13 @@ int main(int argc, char** argv) {
       s.kicker = U"Assassin's Creed", s.title = U"ODYSSEY";
       s.title_pt = portrait ? 40 : 36, s.title_track = 0.16f;
       s.bottom_up = portrait;
-      // The game's entries in its order, all equal rows; Continue (its first focus) in gold.
-      std::vector<const char32_t*> rows = {U"Continue", U"New Game", U"Load Game", U"Discovery Tour",
-                                           U"The Fate of Atlantis", U"My Stories", U"Options"};
+      // The game's entries in its order, all equal rows, none put above the others.
+      std::vector<const char32_t*> rows = {U"Continue", U"New Game", U"Load Game", U"The Fate of Atlantis",
+                                           U"Discovery Tour", U"My Stories", U"Options"};
       for (size_t i = 0; i < rows.size(); ++i) {
         MenuRow r;
         const std::u32string t = rows[i];
         r.title = t, r.chevron = t != U"Continue" && t != U"New Game" && t != U"Discovery Tour";
-        r.gold = i == 0;
         r.id = "mnu.c5." + std::to_string(i);
         s.rows.push_back(r);
       }

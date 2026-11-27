@@ -186,18 +186,20 @@ struct TitleCmd {
   uintptr_t fn;          // its function
   uint32_t label;        // the row's string id (0: the fallback)
   const char32_t* name;  // English, until the id is known
-  uint8_t role;          // 0 a row, 1 the row the game focuses first (its highlight: gold), 2 the ghost (Quit to Desktop)
+  uint8_t role;          // 0 a row, 1 a row the game shows focused at rest (gold; none, live r10), 2 the ghost (Quit to Desktop)
   bool chevron;          // opens a page
 };
-// The game's own order, top to bottom, all equal rows (portrait stacks them from the bottom in the
-// same order). Store, Benchmark, Ubisoft Club and Assassin's Franchise are left to the game's own
-// page (docs/MENUS.md).
+// The game's own order, top to bottom (aegis-touch2 r10: Continue, New Game, Load Game, The Fate of
+// Atlantis, Discovery Tour, Store, Benchmark, My Stories, Options, Ubisoft Club, Quit to Desktop),
+// all as equal rows; portrait stacks them from the bottom in the same order. The game shows no entry
+// focused until the pointer or a pad moves, so none is gold. Store, Benchmark, Ubisoft Club and
+// Assassin's Franchise are left to the game's own page (docs/MENUS.md).
 const TitleCmd kTitleCmds[] = {
-    {0x080, 0x2f99360, 546916, U"Continue", 1, false},             // live r49: loaded the story's last save
+    {0x080, 0x2f99360, 546916, U"Continue", 0, false},             // live r49: loaded the story's last save
     {0x048, 0x2f9c440, 2034381, U"New Game", 0, false},                  // asks first when there are saves
     {0x0b8, 0x2f9bac0, 2028021, U"Load Game", 0, true},                  // SaveGamePage
-    {0x198, 0x2fa0060, 2476215, U"Discovery Tour", 0, false},      // checks the mode, loads its save (2f9fd80)
     {0x2e8, 0x2f9dd80, 2408501, U"The Fate of Atlantis", 0, true},       // NewDLC2WarningPage
+    {0x198, 0x2fa0060, 2476215, U"Discovery Tour", 0, false},      // checks the mode, loads its save (2f9fd80)
     {0x278, 0x2f9f930, 2447787, U"My Stories", 0, true},                 // UGCStoryModePage
     {0x0f0, 0x2f9f8a0, 880588, U"Options", 0, true},               // OptionsPage
     {0x208, 0x2efff90, 2400961, U"Quit to Desktop", 2, false},     // its Yes/No, as the pause's
@@ -912,9 +914,10 @@ std::atomic<double> g_applied_t{0};
 void after_select(uintptr_t it, int index, const Snap& s) {
   const bool applied = rd<uint8_t>(it + kItFlags) & kItSelected;
   const uint32_t ev = applied ? ui_sound(kUiSoundAccept, 0x128) : ui_sound(kUiSoundDenied, 0x150);
-  ACO_LOG("menus: [ui thread %lu] select %d (%s): %s; the game's %s sound, event %u", GetCurrentThreadId(), index,
-          utf8(loc_text(rd<uint32_t>(it + kItTitle))).c_str(), applied ? "now the current choice" : "did not apply",
-          applied ? "accept" : "denied", ev);
+  ACO_LOG("menus: [ui thread %lu] select %d (%s): %s; the game's %s sound, event %u (sound switches %u %u)",
+          GetCurrentThreadId(), index, utf8(loc_text(rd<uint32_t>(it + kItTitle))).c_str(),
+          applied ? "now the current choice" : "did not apply", applied ? "accept" : "denied", ev,
+          rd<uint8_t>(base() + 0x4feec00), rd<uint8_t>(base() + 0x4fed973));
   if (applied) {
     g_applied_serial.store(s.serial), g_applied_index.store(index), g_applied_t.store(now_s());
   }
@@ -1055,7 +1058,10 @@ bool run_action(Act a, int index, const Snap& s) {
     case Act::Sound: {
       // The lab: the game's generic accept (0) or denied (1) sound.
       const uint32_t ev = index ? ui_sound(kUiSoundDenied, 0x150) : ui_sound(kUiSoundAccept, 0x128);
-      ACO_LOG("menus: [ui thread %lu] the game's %s sound, event %u", GetCurrentThreadId(), index ? "denied" : "accept", ev);
+      // The two switches 0x1825cb0 checks before it posts an event (static): sound on, and its
+      // engine up. Without an audio device (the lab) either may be off.
+      ACO_LOG("menus: [ui thread %lu] the game's %s sound, event %u (sound switches %u %u)", GetCurrentThreadId(),
+              index ? "denied" : "accept", ev, rd<uint8_t>(b + 0x4feec00), rd<uint8_t>(b + 0x4fed973));
       return ev != 0;
     }
     default: return false;
@@ -1998,8 +2004,8 @@ void draw_screen(IDXGISwapChain* sc) {
       s.title = U"ODYSSEY";
       s.title_pt = m.portrait ? 40 : 36, s.title_track = 0.16f;
       s.bottom_up = m.portrait;
-      // Every entry the game offers as an equal row, in its order; the one it focuses first carries
-      // its highlight (gold). No primary button: no entry is put above the others.
+      // Every entry the game offers as an equal row, in its order. No primary button: no entry is
+      // put above the others (role 1, a row the game shows focused, would be gold: none is).
       for (size_t i = 0; i < snap.rows.size() && i < std::size(kTitleCmds); ++i) {
         if (kTitleCmds[i].role == 2 || !snap.rows[i].enabled) continue;
         ui::MenuRow r;
