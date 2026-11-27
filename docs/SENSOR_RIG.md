@@ -63,6 +63,12 @@ In r19 the full-visibility diagnostic copied the 742×418 RGBA16F scene input be
 
 The distant harbour is visible through gaps between nearer objects. Two independent aligned r18 depth captures identified 567 rays hitting a horizontal plane at world Z = 200 m within 1.5 cm. In the full r19 capture at gameplay yaw −5°, 20 of those rays hit the plane in both views, with a p90 luminance difference of 0.146 EV. On 412 other rays the aligned view hit the plane and the turned view returned background depth. Their p90 luminance difference was 2.618 EV. At 180° the corresponding counts were 12 and 477, with p90 values of 0.299 and 2.625 EV. Depth identifies the disappearance of the surface. The material producing that surface still needs independent identification.
 
+### Sun flare in volumetric fog
+
+Origins modulates distant fog with a sun occlusion texture. The native transparency pack maps a screen pixel into that texture with a matrix built for the gameplay camera. During optical replay Pharos recovers the sun direction and its two tangent axes from that matrix and projects them through the sensor lens, including its roll. The shader hash, reflected layout and numerical checks select the supported transform.
+
+In the Framework r31 Alexandria harbour test, three identical optical views rendered on one simulation tick with the correction applied only to the middle view. On 325 registered shore pixels with matching depth and material across headings, the median lighting error versus the bracketing aligned views was −0.099, +0.012 and −0.099 stops. At the 180° gameplay heading, 318 matched pixels measured −0.258, −0.119 and −0.258 stops. Readback of the earlier r30 fog volume located a separate heading-dependent change in the lighting of the fog itself.
+
 ### Direct cloud integration
 
 An Origins rig session can request a native cloud march for every optical view. Put `PHAROS_DIRECT_CLOUDS_1` in a file named `direct-clouds` alongside the session configuration. Append `views 1` to select only view index 1 (zero based). Omitting the file uses the game's native angular atlas. Three identical lens records with the middle view selected allow a stock, direct, stock comparison on one simulation tick.

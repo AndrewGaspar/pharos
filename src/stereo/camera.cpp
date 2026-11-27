@@ -565,6 +565,8 @@ const FxCbuffer kFxCbuffers[] = {
      {{"PlaneTopLeft", kFxRayTL}, {"PlaneRight", kFxRayR}, {"PlaneUp", kFxRayUp}}},
     {"ShadowMaskStabilization_cbuffer", kGrShadow, {{"LastSSToWS", kFxSS2WSPrev}, {"SSToWS", kFxSS2WS}}},
     {"SunFlareOcclusion_cbuffer", kGrFlare, {{"ViewProj", kFxVP}}},
+    {"MSAATransparentConvertToMSAA_cbuffer", kGrRigLighting, {{"loadCoordFactorAndBufferMaxSize", kFxTileLighting}},
+     rig::LightingField::FogFlare},
     {"SSBCCommon_cbuffer", kGrRigOcclusion, {{"temporalRotationVector", kFxRigOcclusion}}},
     {"DeferredLightingTileClassification_cbuffer", kGrRigLighting,
      {{"cascadeInnerPlanes", kFxTileLighting}, {"cascadeOuterPlanes", kFxTileLighting},
@@ -578,6 +580,7 @@ const FxCbuffer kFxCbuffers[] = {
 };
 
 bool rig_effect_matches(const FxCbuffer& c, uint64_t hash) {
+  if (c.lighting == rig::LightingField::FogFlare) return title::origins && hash == 0x2b66252d3458938cULL;
   if (c.group == kGrRigOcclusion) return title::origins && hash == rig::occlusion_shader_hash;
   if (c.group == kGrRigLighting || c.fields[0].kind == kFxCurrentFrameBlend) return title::origins;
   return true;
@@ -740,6 +743,12 @@ bool parse_fx(const uint8_t* bc, size_t n, FxShader* fx) {
       } else if (want.group == kGrRigLighting && want.lighting == rig::LightingField::IndoorPlanes) {
         if (fs.fields.size() != 2 || fs.fields[1].offset != fs.fields[0].offset + rig::indoor_plane_count * 16) break;
         fs.fields.resize(1);
+      } else if (want.lighting == rig::LightingField::FogFlare) {
+        UINT projection, intensity, near_z;
+        if (n != 7432 || slot != 5 || r.u32(cd + 12) != 112 || fs.fields.size() != 1 || fs.fields[0].offset != 0 ||
+            !find_var(r, cd, "Proj2FlareUV", &projection) || projection != 32 ||
+            !find_var(r, cd, "FlareIntensityScaleBias", &intensity) || intensity != 96 ||
+            !find_var(r, cd, "NearFogVolumeZ", &near_z) || near_z != 108) break;
       }
       if (!fs.fields.empty()) {
         auto pass = cloud_pass(r, cd, slot, want.group, fx->hash);
@@ -1441,6 +1450,7 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
   bool use[CamFx::kMax] = {};
   std::vector<Chunk::RigSlot> fields[CamFx::kMax];
   bool imm = ctx == g_imm;
+  auto* immediate_eye_data = imm && stereo_eye() ? rb : lb;
   {
     std::lock_guard lock(cs->mutex);
     MainView mv;
@@ -1523,7 +1533,8 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
         }
       } else if (const auto* v = rig::replay_view()) {
         if (lighting)
-          rig::project_lighting_tiles(rb[i].data() + tiles.offset, tiles.camera, v->pose, v->sx, v->sy, tiles.field);
+          rig::project_lighting_tiles(immediate_eye_data[i].data() + tiles.offset, tiles.camera, v->pose, v->sx, v->sy,
+                                     tiles.field);
         for (auto field : fields[i])
           rig::project(field.kind, rb[i].data() + field.offset, *v, field.depth_a, field.depth_b);
       }
@@ -1538,7 +1549,7 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
     }
     ID3D11Buffer* target = g_pool;
     if (imm) {
-      target = imm_fx_buffer(st, bd.sl->slot, stereo_eye() ? rb[i].data() : lb[i].data(), pbytes[i]);
+      target = imm_fx_buffer(st, bd.sl->slot, immediate_eye_data[i].data(), pbytes[i]);
       if (!target) {
         bd.b->Release();
         continue;
