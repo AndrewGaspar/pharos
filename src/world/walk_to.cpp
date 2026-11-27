@@ -1020,9 +1020,12 @@ void step(const View& cam, bool world, bool cancel) {
   if (t - W.window > kStuckWindow) {
     if (W.window_best - W.best < kStuckProgress) {
       if (++W.stuck >= 3) return stop("stuck", dist);
-      // Only while she moves (against a wall): a frozen picture may be a screen the detector
-      // missed, where A or Space would press something.
-      if (t - W.moved_at < 0.3) {
+      // While she moves (against a wall), or frozen while the detector says the world: a frozen
+      // picture with no context may be a screen the detector missed, where A or Space would press
+      // something. Odyssey stops her dead against a waist-high wall (a planter: no slide, the
+      // position bit-identical; touch-dt r57), so moving alone never jumped there.
+      const bool world = ctx_known && ctx.compare(0, 7, "explore") == 0;
+      if (t - W.moved_at < 0.3 || world) {
         W.jump_until = t + 0.4;
         ACO_LOG("walk: #%u no progress at %.2f m: jumping", W.seq, dist);
       }

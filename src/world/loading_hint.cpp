@@ -44,6 +44,12 @@ const uint8_t kSetVisibleSig[16] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x
 
 using UpdateFn = void(__fastcall*)(uintptr_t module);
 using SetVisibleFn = uintptr_t(__fastcall*)(uintptr_t entity, bool visible, bool immediate);
+// The hidden flag the game sets on a page's root entity when it closes it (world/menus.cpp):
+// entity +0x164 bit 6. SetVisible crashed on page roots (docs/MENUS.md), so it is the default here.
+constexpr uintptr_t kSetHidden = 0x18f7c20;
+const uint8_t kSetHiddenSig[16] = {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec,
+                                   0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa};
+using SetHiddenFn = void(__fastcall*)(uintptr_t entity, bool hidden, bool immediate);
 
 uintptr_t base() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
 bool readable(uintptr_t p, size_t n) {
@@ -125,6 +131,13 @@ std::atomic<bool> g_want_hidden{false};  // our card is drawn: keep the game's w
 std::atomic<bool> g_restore{false};      // a loading screen without our card: show the widget again
 std::atomic<int> g_lab_hide{-1};         // lab: 1 hide, 0 show, -1 as the card says
 std::atomic<int> g_entity_mode{1};       // how +0x1f0 holds the widget: 1 a handle, 0 the object
+std::atomic<int> g_hide_method{0};       // 0 the game's hidden flag (kSetHidden), 1 SetVisible (lab)
+void hide_widget(uintptr_t entity, bool hide) {
+  if (g_hide_method.load(std::memory_order_relaxed) == 1)
+    reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, !hide, true);
+  else
+    reinterpret_cast<SetHiddenFn>(base() + kSetHidden)(entity, hide, true);
+}
 uintptr_t g_hidden = 0;                  // the widget we hid (UI thread)
 std::atomic<unsigned> g_hides{0}, g_shows{0};
 
@@ -162,13 +175,13 @@ void __fastcall update_hook(uintptr_t module) {
   const int lab = g_lab_hide.load(std::memory_order_relaxed);
   const bool hide = lab >= 0 ? lab == 1 : g_want_hidden.load(std::memory_order_relaxed);
   if (hide && vm) {
-    reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, false, true);
+    hide_widget(entity, true);
     if (g_hidden != entity) g_hides.fetch_add(1, std::memory_order_relaxed);
     g_hidden = entity;
   } else if (!hide && g_hidden == entity && (lab == 0 || g_restore.load(std::memory_order_relaxed))) {
     // Our card went away (the phone left, turned, or the option went off) on a loading screen:
     // the game's hint shows again.
-    reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, true, true);
+    hide_widget(entity, false);
     g_hidden = 0;
     g_shows.fetch_add(1, std::memory_order_relaxed);
     ACO_LOG("hint: the game's hint shown again");
@@ -181,6 +194,7 @@ bool install_hook() {
   auto* slot = reinterpret_cast<uintptr_t*>(b + kModuleVt + kUpdateSlot * 8);
   const bool ok = readable(b + kUpdate, 16) && !memcmp(reinterpret_cast<void*>(b + kUpdate), kUpdateSig, 16) &&
                   readable(b + kSetVisible, 16) && !memcmp(reinterpret_cast<void*>(b + kSetVisible), kSetVisibleSig, 16) &&
+                  readable(b + kSetHidden, 16) && !memcmp(reinterpret_cast<void*>(b + kSetHidden), kSetHiddenSig, 16) &&
                   readable(reinterpret_cast<uintptr_t>(slot), 8) && *slot == b + kUpdate;
   DWORD old;
   if (!ok || !VirtualProtect(slot, 8, PAGE_READWRITE, &old)) {
@@ -434,7 +448,7 @@ std::string status_json() {
            "{\"hook\":%d,\"updates\":%u,\"since_update_ms\":%llu,\"module\":\"%llx\",\"vm\":\"%llx\",\"entity\":\"%llx\","
            "\"entity_raw\":\"%llx\",\"entity_raw_vt\":\"%llx\",\"entity_mode\":%d,\"hides\":%u,\"shows\":%u,\"ids\":[%u,%u],"
            "\"change\":%llu,\"active\":%s,\"why\":%s,\"loading\":%s,\"drawn\":%s,\"card\":%llu,\"taps\":%u,"
-           "\"px_per_pt\":%.3f,\"frame\":[%.0f,%.0f],\"force\":%d,\"lab_hide\":%d,",
+           "\"px_per_pt\":%.3f,\"frame\":[%.0f,%.0f],\"force\":%d,\"lab_hide\":%d,\"method\":%d,",
            g_hook_state.load(), g_updates.load(), static_cast<unsigned long long>(GetTickCount64() - g_last_update.load()),
            static_cast<unsigned long long>(s.module), static_cast<unsigned long long>(s.vm),
            static_cast<unsigned long long>(s.entity), static_cast<unsigned long long>(raw),
@@ -442,7 +456,7 @@ std::string status_json() {
            g_hides.load(), g_shows.load(), s.title_id, s.desc_id, static_cast<unsigned long long>(s.change),
            g_status.active ? "true" : "false", json_str(g_status.why).c_str(), g_status.loading ? "true" : "false",
            g_status.drawn ? "true" : "false", static_cast<unsigned long long>(g_status.seq), g_taps.load(),
-           g_status.px_per_pt, g_status.frame[0], g_status.frame[1], g_force.load(), g_lab_hide.load());
+           g_status.px_per_pt, g_status.frame[0], g_status.frame[1], g_force.load(), g_lab_hide.load(), g_hide_method.load());
   std::u32string tt = tx.title, tb = tx.body;
   std::string t8, b8;
   for (char32_t c : tt) t8 += c < 0x80 ? char(c) : '?';
@@ -452,12 +466,14 @@ std::string status_json() {
 }
 
 std::string verb(const std::vector<std::string>& a, bool& ok) {
-  // hint [on|off|auto | hide on|off|auto | entity handle|object | tap prev|next]
+  // hint [on|off|auto | hide on|off|auto | method flag|setvisible | entity handle|object | tap prev|next]
   if (a.empty()) return status_json();
   if (a[0] == "on" || a[0] == "off" || a[0] == "auto") {
     g_force.store(a[0] == "on" ? 1 : a[0] == "off" ? 0 : -1);
   } else if (a[0] == "hide" && a.size() >= 2) {
     g_lab_hide.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
+  } else if (a[0] == "method" && a.size() >= 2) {
+    g_hide_method.store(a[1] == "setvisible" ? 1 : 0);
   } else if (a[0] == "entity" && a.size() >= 2) {
     g_entity_mode.store(a[1] == "handle" ? 1 : 0);
   } else if (a[0] == "tap" && a.size() >= 2) {
@@ -465,7 +481,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     on_action(id.c_str(), 1, 0, -1, -1);
     on_action(id.c_str(), 2, 0, -1, -1);
   } else {
-    return lab_error(ok, "hint [on|off|auto | hide on|off|auto | entity handle|object | tap prev|next]");
+    return lab_error(ok, "hint [on|off|auto | hide on|off|auto | method flag|setvisible | entity handle|object | tap prev|next]");
   }
   wait_presents(3, 3000);
   return status_json();
