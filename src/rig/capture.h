@@ -15,6 +15,7 @@ bool cluster_visibility_probe();
 bool terrain_visibility_probe();
 bool cpu_occlusion_probe();
 bool water_visibility_probe();
+bool terrain_tile_visibility_probe();
 bool shadow_visibility_probe();
 bool shadow_caster_probe();
 bool native_visibility();

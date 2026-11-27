@@ -95,6 +95,37 @@ bool pointers(Span span, unsigned limit, std::vector<Address>& values) {
   values.resize(span.count);
   return values.empty() || copy(span.data, values.data(), values.size() * sizeof(Address));
 }
+
+// VisualTerrainComponent rebuilds these request lists in the primary display
+// update. The terrain streamer walks the same lists for up to four ticks after
+// their stamp. A request is evidence of selection, separate from residency.
+bool terrain_requests(std::ostream& out, Address component) {
+  const unsigned char stamp[]{0xe8,0x54,0xe7,0xbf,0,0x41,0x89,0x86,0xb4,3,0,0};
+  const unsigned char age[]{0xe8,0xde,0xde,0xbf,0,0x2b,0x86,0xb4,3,0,0,0x83,0xf8,5};
+  const unsigned char clock[]{0x48,0x8b,5,0x91,0xae,0x62,3,0x8b,0x80,0xf0,1,0,0,0xc3};
+  static const bool supported_lists = signature(0xa002c7,stamp) && signature(0xa00b3d,age) &&
+                                      signature(0x15fea20,clock);
+  if (!supported_lists || ptr(component) != image + 0x35b2cb8) return false;
+  // +0x3a8 is a 12-byte packed array; +0x3b4 is the producer's tick.
+  struct List { Address data; uint32_t packed_size; uint32_t tick; };
+  List start{}, end{};
+  uint32_t now{};
+  if (!get(component + 0x3a8, start) || !get(ptr(image + 0x4c298b8) + 0x1f0, now)) return false;
+  unsigned tiers = start.packed_size >> 17;
+  std::array<Address,16> lists{};
+  if (tiers > lists.size() || (tiers && !copy(start.data, lists.data(), tiers * sizeof(Address)))) return false;
+  std::array<uint32_t,16> sizes{}, again{};
+  for (unsigned i = 0; i < tiers; ++i)
+    if (!get(lists[i] + 8, sizes[i]) || (sizes[i] >> 17) > (sizes[i] & 0x7fff)) return false;
+  for (unsigned i = 0; i < tiers; ++i)
+    if (!get(lists[i] + 8, again[i]) || sizes[i] != again[i]) return false;
+  if (!get(component + 0x3a8, end) || end.data != start.data || end.packed_size != start.packed_size ||
+      end.tick != start.tick) return false;
+  out << "{\"stamp\":" << start.tick << ",\"sample_tick\":" << now << ",\"counts_by_level\":[";
+  for (unsigned i = 0; i < tiers; ++i) out << (i ? "," : "") << (sizes[i] >> 17);
+  out << "]}";
+  return true;
+}
 template <typename T, size_t N> T field(const std::array<unsigned char,N>& bytes, size_t offset) {
   T v;
   std::memcpy(&v, bytes.data() + offset, sizeof(v));
@@ -268,6 +299,8 @@ std::string sample(const std::vector<std::string>& args, bool& ok) {
   out << ",\"terrain_resource_link_enabled\":";
   if (terrain && get(terrain+8, flag)) out << (flag ? "true" : "false");
   else out << "null";
+  out << ",\"terrain_requests\":";
+  if (!terrain || !flag || link.flags >= 0 || !terrain_requests(out, link.object)) out << "null";
 
   Scan scan;
   bool counted = census(meta, target, input[3], scan);

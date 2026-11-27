@@ -1,6 +1,7 @@
 #include "world/rig_water_visibility.h"
 
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -166,15 +167,22 @@ int water_shape(const Volume* stock, const void* shape) {
   return result;
 }
 
-bool supported() {
+bool supported_image() {
   const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
   if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
   const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
   if (pe->Signature != IMAGE_NT_SIGNATURE || pe->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
       pe->FileHeader.TimeDateStamp != 0x677d66da || pe->OptionalHeader.SizeOfImage != 0xf390000) return false;
-  auto bytes = [](Address rva, const auto& expected) {
-    return std::memcmp(reinterpret_cast<const void*>(image + rva), expected, sizeof(expected)) == 0;
-  };
+  return true;
+}
+
+template <size_t N>
+bool bytes(Address rva, const unsigned char (&expected)[N]) {
+  return std::memcmp(reinterpret_cast<const void*>(image + rva), expected, N) == 0;
+}
+
+bool supported() {
+  if (!supported_image()) return false;
   const unsigned char box[]{0x44,0x88,0x7d,0x20,0xe8,0x9c,0x34,0xf0,0xff,0x41,0x8b,0x4e,4,0x83,0xf8,2};
   const unsigned char shape[]{0x48,0x8d,0x8e,0x70,0x22,0,0,0xe8,0x9b,0xda,0xfd,0xff,0x4c,0x8d,0x45,0x20};
   const unsigned char context[]{0x48,0x89,0x7d,0xa0};
@@ -187,12 +195,12 @@ bool supported() {
          *reinterpret_cast<const uint32_t*>(image + 0x3d6af68 + 0x10) == 0x5e0;
 }
 
-// These are the two water-only calls above. Both rel32 operands fit within one
-// aligned 8-byte word. An atomic exchange leaves adjacent instructions intact.
-struct WaterCall { Address site; LONG64 original, replacement{}; bool installed{}; };
-std::array<WaterCall, 2> calls{{{0xa1acaf, 0x044e8b41fff0349cLL}, {0xa36930, 0x458d4cfffdda9be8LL}}};
+// Each classifier call operand fits within one aligned 8-byte word.
+struct ClassifierCall { Address site; LONG64 original, replacement{}; bool installed{}; };
+std::array<ClassifierCall, 2> calls{{{0xa1acaf, 0x044e8b41fff0349cLL}, {0xa36930, 0x458d4cfffdda9be8LL}}};
 
-bool prepare_calls() {
+template<size_t N>
+bool prepare_calls(std::array<ClassifierCall,N>& sites, const std::array<Address,N>& targets) {
   unsigned char* relays = nullptr;
   const Address lower = image > 0x70000000 ? image - 0x70000000 : 0x10000;
   for (Address p = image & ~Address(0xffff); p > lower; p -= 0x10000) {
@@ -201,9 +209,8 @@ bool prepare_calls() {
     if (relays) break;
   }
   if (!relays) return false;
-  const Address targets[]{reinterpret_cast<Address>(water_box), reinterpret_cast<Address>(water_shape)};
-  for (size_t i = 0; i < calls.size(); ++i) {
-    auto& c = calls[i];
+  for (size_t i = 0; i < sites.size(); ++i) {
+    auto& c = sites[i];
     auto* relay = relays + i * 16;
     const unsigned char jump[]{0xff,0x25,0,0,0,0};
     std::memcpy(relay, jump, sizeof(jump));
@@ -217,13 +224,13 @@ bool prepare_calls() {
   }
   DWORD old{};
   if (!VirtualProtect(relays, 0x1000, PAGE_EXECUTE_READ, &old)) { VirtualFree(relays, 0, MEM_RELEASE); return false; }
-  FlushInstructionCache(GetCurrentProcess(), relays, 32);
+  FlushInstructionCache(GetCurrentProcess(), relays, N * 16);
   // A native worker may already be entering a relay when the call is restored.
   // The one small allocation is kept until process exit and reused on rearm.
   return true;
 }
 
-bool set_call(WaterCall& c, bool install) {
+bool set_call(ClassifierCall& c, bool install) {
   if (c.installed == install) return true;
   auto* word = reinterpret_cast<LONG64*>((image + c.site + 1) & ~Address(7));
   DWORD old{};
@@ -236,10 +243,166 @@ bool set_call(WaterCall& c, bool install) {
   if (ok) c.installed = install;
   return ok;
 }
+// VisualTerrainComponent's ordinary display update runs fifteen synchronous
+// gathers. Only slot zero may add entries to the component's streaming request
+// list (+0x3a8). Preserve the exact stock call for all fourteen auxiliary passes.
+constexpr Address kTerrainUpdate = 0xa002b0, kTerrainSlot = 0x35b2f30, kTerrainClass = 0x35b2cb8;
+std::array<ClassifierCall,1> terrain_calls{{{0xabe11f, 0x0f02f883ffe6002cLL}}};
+std::atomic<bool> terrain_enabled{}, terrain_logged_range{};
+bool terrain_slot_installed{};
+std::atomic<unsigned> terrain_components{}, terrain_owner_skips{}, terrain_alias_skips{},
+    terrain_range_skips{}, terrain_lens_skips{}, terrain_plans{};
+std::atomic<uint64_t> terrain_aux{}, terrain_boxes{}, terrain_out{}, terrain_added{};
+std::atomic<float> terrain_near{}, terrain_far{};
+
+struct TerrainPass {
+  const Volume* primary{};
+  alignas(16) rig::VisibilityPlan plan;
+};
+static_assert(offsetof(TerrainPass, plan) % 16 == 0);
+thread_local const TerrainPass* terrain_pass{};
+
+bool terrain_plan(Address self, Address args, TerrainPass& pass) {
+  ++terrain_components;
+  const Address descriptor = ptr(args);
+  const Address view = ptr(descriptor + 0x5c0);
+  if (ptr(self) != image + kTerrainClass || !descriptor || descriptor != ptr(image + 0x4c23d88) ||
+      !view || ptr(view + 0x5398) != descriptor) { ++terrain_owner_skips; return false; }
+  std::array<const Volume*,15> volumes{};
+  if (!read(args + 0x30, volumes) || !volumes.front()) { ++terrain_owner_skips; return false; }
+  pass.primary = volumes.front();
+  if (std::find(volumes.begin()+1, volumes.end(), pass.primary) != volumes.end()) {
+    ++terrain_alias_skips; return false;
+  }
+  Volume stock{};
+  float eye[4]{}, config_near{}, override_near{}, config_far{};
+  if (!read(reinterpret_cast<Address>(pass.primary), stock) || !read(descriptor + 0x30, eye) ||
+      !read(descriptor + 0x268, config_near) || !read(descriptor + 0x734, override_near) ||
+      !read(descriptor + 0x26c, config_far)) { ++terrain_owner_skips; return false; }
+  if (std::fabs(override_near) > 1.e-5f) config_near = override_near;
+  // Use the finite clipping interval of *this terrain pass*. World-space
+  // outward Z planes permit either near/far order. The eye has signed
+  // distances +near and -far. Cap the optical interval at the display range.
+  const auto& a = stock.planes[0];
+  const auto& b = stock.planes[5];
+  const float dot = a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  auto distance = [&eye](const float (&p)[4]) {
+    return float(double(eye[0])*p[0] + double(eye[1])*p[1] + double(eye[2])*p[2] + p[3]);
+  };
+  const float first = distance(a), last = distance(b);
+  const float near_m = std::max(config_near, std::max(first, last));
+  const float far_m = std::min(config_far, -std::min(first, last));
+  bool valid = std::isfinite(first) && std::isfinite(last) && dot < -.995f &&
+               std::isfinite(config_near) && config_near > 0.f && std::isfinite(config_far) &&
+               far_m > near_m;
+  for (const auto& v : stock.planes) {
+    const float norm = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+    valid = valid && std::fabs(norm - 1.f) < .01f && std::isfinite(v[3]);
+  }
+  if (!valid) {
+    ++terrain_range_skips;
+    if (!terrain_logged_range.exchange(true))
+      ACO_LOG("rig terrain tiles: rejected clip configured=%g..%g eye=(%g,%g,%g) "
+              "depth planes=(%g,%g,%g,%g)/(%g,%g,%g,%g) signed=%g/%g dot=%g",
+              config_near, config_far, eye[0], eye[1], eye[2],
+              a[0],a[1],a[2],a[3],b[0],b[1],b[2],b[3],first,last,dot);
+    return false;
+  }
+  if (!rig::native_visibility_plan(stock.planes, near_m, far_m, pass.plan)) {
+    ++terrain_lens_skips; return false;
+  }
+  terrain_near.store(near_m); terrain_far.store(far_m); ++terrain_plans;
+  return true;
+}
+
+void terrain_update(Address self, Address args) {
+  TerrainPass pass;
+  const auto* previous = terrain_pass;
+  terrain_pass = terrain_enabled.load(std::memory_order_acquire) && rig::terrain_tile_visibility_probe() &&
+                 terrain_plan(self, args, pass) ? &pass : nullptr;
+  reinterpret_cast<void (*)(Address,Address)>(image + kTerrainUpdate)(self, args);
+  terrain_pass = previous;
+}
+
+int terrain_box(const Volume* stock, const void* lo, const void* hi, unsigned char* hint) {
+  const auto original = reinterpret_cast<BoxTest>(image + kBoxTest);
+  const int result = original(stock, lo, hi, hint);
+  if (!terrain_enabled.load(std::memory_order_acquire) || !rig::terrain_tile_visibility_probe()) return result;
+  const auto* pass = terrain_pass;
+  if (!pass || pass->primary != stock) { ++terrain_aux; return result; }
+  ++terrain_boxes;
+  if (result != 2) return result;
+  ++terrain_out;
+  for (unsigned i = 0; i < pass->plan.count; ++i) {
+    unsigned char optical_hint{};
+    const int optical = original(&pass->plan.optical[i], lo, hi, &optical_hint);
+    if (optical != 2) { ++terrain_added; return optical; }
+  }
+  return result;
+}
+
+bool terrain_supported() {
+  const unsigned char dispatch[]{0x48,0x89,0x54,0x24,0x10,0x53,0x55,0x56,0x41,0x56,0x48,0x81,0xec,0x78,1,0};
+  const unsigned char passes[]{0x4d,0x63,0xfd,0x4a,0x8b,0x44,0xf8,0x30};
+  const unsigned char streaming[]{0x45,0x85,0xed,0x75,0x19,0x45,0x39,0xae,0x58,1,0,0,0x49,0x8d,0xae,0xa8,3,0,0};
+  const unsigned char gather[]{0xe8,0x84,0xde,0x0b,0};
+  const unsigned char bounds[]{0x0f,0x29,0x4d,0xa0,0xe8,0x2c,0,0xe6,0xff,0x83,0xf8,2,0x0f,0x84};
+  const unsigned char child[]{0xe8,0x43,0xfc,0xff,0xff};
+  return supported_image() && ptr(image + kTerrainSlot) == image + kTerrainUpdate &&
+         *reinterpret_cast<const uint32_t*>(image + 0x3d5b1a8 + 0x10) == 0x3c0 &&
+         bytes(kTerrainUpdate,dispatch) && bytes(0xa005c8,passes) && bytes(0xa00718,streaming) &&
+         bytes(0xa007c7,gather) && bytes(0xabe11b,bounds) && bytes(0xabe458,child);
+}
+
+bool terrain_slot(bool install) {
+  if (terrain_slot_installed == install) return true;
+  auto** slot = reinterpret_cast<void**>(image + kTerrainSlot);
+  auto* original = reinterpret_cast<void*>(image + kTerrainUpdate);
+  auto* hook = reinterpret_cast<void*>(terrain_update);
+  auto* expected = install ? original : hook;
+  DWORD old{}, ignored{};
+  if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) return false;
+  const bool ok = InterlockedCompareExchangePointer(slot, install ? hook : original, expected) == expected;
+  VirtualProtect(slot, sizeof(*slot), old, &ignored);
+  if (ok) terrain_slot_installed = install;
+  return ok;
+}
+
+void terrain_on_present() {
+  const bool request = rig::native_visibility() && rig::terrain_tile_visibility_probe();
+  static bool requested{};
+  if (request == requested) {
+    if (!request) { set_call(terrain_calls[0], false); terrain_slot(false); }
+    return;
+  }
+  requested = request;
+  if (request) {
+    static const bool supported_build = lab_active() && terrain_supported() &&
+        prepare_calls(terrain_calls, std::array<Address,1>{reinterpret_cast<Address>(terrain_box)});
+    const bool ready = supported_build && terrain_slot(true) && set_call(terrain_calls[0], true);
+    if (!ready) { set_call(terrain_calls[0], false); terrain_slot(false); }
+    terrain_logged_range.store(false);
+    terrain_enabled.store(ready, std::memory_order_release);
+    ACO_LOG("rig terrain tiles: selected terrain gather %s", ready ? "armed" : "skipped");
+  } else {
+    terrain_enabled.store(false, std::memory_order_release);
+    set_call(terrain_calls[0], false);
+    terrain_slot(false);
+    ACO_LOG("rig terrain tiles: components=%u owner_skips=%u alias_skips=%u range_skips=%u "
+            "lens_skips=%u plans=%u last_clip=%g..%g primary=%llu stock_out=%llu optical_added=%llu "
+            "other=%llu restored=%d", terrain_components.exchange(0), terrain_owner_skips.exchange(0),
+            terrain_alias_skips.exchange(0), terrain_range_skips.exchange(0), terrain_lens_skips.exchange(0),
+            terrain_plans.exchange(0), double(terrain_near.load()), double(terrain_far.load()),
+            (unsigned long long)terrain_boxes.exchange(0), (unsigned long long)terrain_out.exchange(0),
+            (unsigned long long)terrain_added.exchange(0), (unsigned long long)terrain_aux.exchange(0),
+            !terrain_calls[0].installed && !terrain_slot_installed);
+  }
+}
 }  // namespace
 
 void rig_water_visibility_on_present() {
   std::lock_guard lock(install_lock);
+  terrain_on_present();
   const bool request = rig::native_visibility() && rig::water_visibility_probe();
   static bool requested{};
   if (request == requested) {
@@ -248,7 +411,8 @@ void rig_water_visibility_on_present() {
   }
   requested = request;
   if (request) {
-    static const bool supported_build = lab_active() && supported() && prepare_calls();
+    static const bool supported_build = lab_active() && supported() &&
+        prepare_calls(calls, std::array<Address,2>{reinterpret_cast<Address>(water_box), reinterpret_cast<Address>(water_shape)});
     const bool ready = supported_build && set_call(calls[0], true) && set_call(calls[1], true);
     if (!ready) for (auto& call : calls) set_call(call, false);
     ++generation;
