@@ -241,6 +241,14 @@ void cover_uv(float aspect, Rect r, float pan, float* u) {
   }
 }
 
+// The photo's part u0 v0 u1 v1 (the picture's own coordinates, upright) into r, sampled as stored.
+void photo_image(DrawList& dl, const LearnMorePage& p, Rect r, float u0, float v0, float u1, float v1,
+                 float fade_l = 0, float fade_r = 0, float fade_t = 0, float fade_b = 0) {
+  if (p.photo_flip_u) u0 = 1 - u0, u1 = 1 - u1;
+  if (p.photo_flip_v) v0 = 1 - v0, v1 = 1 - v1;
+  dl.image(r, u0, v0, u1, v1, 0, rgba(255, 255, 255), fade_l, fade_r, fade_t, fade_b);
+}
+
 LearnMorePlaced draw_viewer(DrawList& dl, const Metrics& m, const LearnMorePage& p, const LearnMoreView& v) {
   const float k = m.px_per_pt, W = m.frame_w, H = m.frame_h;
   const Rect S = m.safe;
@@ -255,7 +263,7 @@ LearnMorePlaced draw_viewer(DrawList& dl, const Metrics& m, const LearnMorePage&
   Rect r = learn_more_viewer_rect(m, p.photo_aspect, v.zoom, &cx, &cy);
   r.y += pull;
   out.photo = r;
-  if (p.photo) dl.image(r, 0, 0, 1, 1, 0, rgba(255, 255, 255));
+  if (p.photo) photo_image(dl, p, r, 0, 0, 1, 1);
   const float a = std::clamp(v.chrome, 0.0f, 1.0f) * (1 - std::clamp(std::fabs(pull) / (120 * k), 0.0f, 1.0f));
   if (a > 0.01f) {
     // The caption on a dark gradient at the bottom, beside Close at the thumb.
@@ -332,7 +340,7 @@ LearnMorePlaced draw_learn_more(DrawList& dl, const Metrics& m, const LearnMoreP
     out.photo = photo;
     if (p.photo) {
       const float* u = out.photo_uv;
-      dl.image(photo, u[0], u[1], u[2], u[3], 0, rgba(255, 255, 255), 0, 0, 0, 28 * k);
+      photo_image(dl, p, photo, u[0], u[1], u[2], u[3], 0, 0, 0, 28 * k);
     }
     // Keeps the phone's status bar and menu button readable over a bright photo.
     dl.panel({0, 0, W, S.y + 36 * k}, 0, rgba(0, 0, 0, 0.5f), rgba(0, 0, 0, 0));
@@ -402,7 +410,7 @@ LearnMorePlaced draw_learn_more(DrawList& dl, const Metrics& m, const LearnMoreP
   cover_uv(p.photo_aspect, pane, v.photo_pan, out.photo_uv);
   if (p.photo) {
     const float* u = out.photo_uv;
-    dl.image(pane, u[0], u[1], u[2], u[3], 0, rgba(255, 255, 255), left ? 36 * k : 0, left ? 0 : 36 * k);
+    photo_image(dl, p, pane, u[0], u[1], u[2], u[3], left ? 36 * k : 0, left ? 0 : 36 * k);
   }
   // The caption over the photo's foot, and the expand hint at its top.
   TextStyle cs{Face::Body, 12 * k, 0, 1.3f};

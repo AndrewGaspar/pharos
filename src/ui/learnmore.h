@@ -29,6 +29,9 @@ struct LearnMorePage {
   bool audio = false;       // the narration plays
   bool photo = false;       // the photo is available to draw (DrawList::image)
   float photo_aspect = 16.0f / 9.0f;
+  // The image is stored mirrored that way (the game's draw says so): photo coordinates here (the
+  // layout's, LearnMorePlaced::photo_uv) stay the picture's, upright; only the sampling flips.
+  bool photo_flip_u = false, photo_flip_v = false;
   // The controls' labels (the caller's language).
   std::u32string l_transcript = U"Transcript", l_listen = U"Listen", l_stop = U"Stop", l_photo = U"Photo",
                  l_close = U"Close", l_photo_head = U"PHOTO",

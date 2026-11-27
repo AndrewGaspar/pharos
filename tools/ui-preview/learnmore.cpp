@@ -6,7 +6,7 @@
 //
 // page.txt: "title: …", "kicker: …", "credit: …" lines, then "---" and the body (paragraphs are
 // separated by blank lines). Keys: scroll, scrollbar, transcript, audio, viewer, zoom, cx, cy, pan,
-// chrome, pressed (transcript|audio|photo|close|viewer_close).
+// chrome, flip (u, v or uv: the photo is stored mirrored that way), pressed (transcript|audio|photo|close|viewer_close).
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -65,6 +65,7 @@ int main(int argc, char** argv) {
     else if (key == "cy") v.cy = f;
     else if (key == "pan") v.photo_pan = f;
     else if (key == "chrome") v.chrome = f;
+    else if (key == "flip") p.photo_flip_u = val.find('u') != std::string::npos, p.photo_flip_v = val.find('v') != std::string::npos;
     else if (key == "pressed")
       v.pressed = val == "transcript" ? int(LmItem::Transcript) : val == "audio" ? int(LmItem::Audio)
                 : val == "photo" ? int(LmItem::Photo) : val == "close" ? int(LmItem::Close)

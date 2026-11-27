@@ -34,10 +34,20 @@ void screen_on_present();
 using ScreenContextFilter = std::string (*)(const std::string& detected);
 void screen_set_context_filter(ScreenContextFilter fn);
 // The 1920x1080 photograph that Learn More and a station's info card draw (docs/TOUCH.md,
-// Signatures): fn gets its texture on the drawing thread, while detection runs; it AddRefs what it
-// keeps. One sink (Aegis's Learn More page, world/learnmore.h).
-using ScreenPhotoFn = void (*)(ID3D11Texture2D* photo);
+// Signatures): fn gets its texture on the drawing thread, while detection runs, with the draw's
+// material constants (the sprite PS's b3 and its first byte, for screen_sprite_uv_*); it AddRefs
+// what it keeps. One sink (Aegis's Learn More page, world/learnmore.h).
+using ScreenPhotoFn = void (*)(ID3D11Texture2D* photo, ID3D11Buffer* material, UINT material_first_byte);
 void screen_set_photo_sink(ScreenPhotoFn fn);
+// How a UI sprite draw maps its picture (docs/DIALOGUE.md section 7, "The photo's orientation"):
+// the game stores some pictures top row first and others bottom row first, and each draw's
+// material says which way to read it (its Layer0 UV matrix). Render thread, immediate context:
+// begin copies the material's constants into a staging buffer (null if it can't); poll reads it
+// without waiting: 0 not yet, 1 read (flip_u / flip_v: sample the picture mirrored that way),
+// -1 unusable (the caller keeps the picture as stored). Poll releases the staging buffer once it
+// returns non-zero.
+ID3D11Buffer* screen_sprite_uv_begin(ID3D11DeviceContext* imm, ID3D11Buffer* material, UINT first_byte);
+int screen_sprite_uv_poll(ID3D11DeviceContext* imm, ID3D11Buffer*& staging, bool* flip_u, bool* flip_v);
 // Every UI sprite draw (VS 76b57ce1598793e5 with PS 97091288f72ad57c, docs/TOUCH.md): fn gets the
 // SRVs at t69 and t70 (either may be null) on the drawing thread, while detection runs. It AddRefs
 // what it keeps. One sink (Aegis's menus: the photos in rows, world/menus.cpp).

@@ -1,8 +1,11 @@
 #include "core/screen.h"
 
 #include <wrl/client.h>
+#include <d3d11_1.h>
+#include <cstring>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <map>
@@ -239,7 +242,13 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
         ComPtr<ID3D11Resource> r;
         ComPtr<ID3D11Texture2D> t;
         if (srv) srv->GetResource(&r);
-        if (r && SUCCEEDED(r.As(&t))) fn(t.Get());
+        // The material's constants (MaterialParams, b3), with the range bound.
+        ComPtr<ID3D11Buffer> mat;
+        UINT first = 0, num = 0;
+        ComPtr<ID3D11DeviceContext1> c1;
+        if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&c1)))) c1->PSGetConstantBuffers1(3, 1, &mat, &first, &num);
+        else ctx->PSGetConstantBuffers(3, 1, &mat);
+        if (r && SUCCEEDED(r.As(&t))) fn(t.Get(), mat.Get(), first * 16);
       }
     }
     else if (solid && is(t70, 512, 512, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMapCard;
@@ -259,6 +268,62 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
 
 void screen_set_photo_sink(ScreenPhotoFn fn) { g_photo_sink.store(fn); }
 void screen_set_sprite_sink(ScreenSpriteFn fn) { g_sprite_sink.store(fn); }
+
+// The sprite pair's MaterialParams (VS 76b57ce1598793e5's reflection, docs/DIALOGUE.md section 7):
+// the Layer0 texture (t70) is sampled at UVLayer0 * (uv - c, 1) + c, uv the quad's own, c the
+// rotation centre. Rows of the 3x3 at 256 and 272; Layer0localuvorScreen at 16 and Layer0UVisMeter
+// at 64 (both 0: the quad's uv, not the screen's or a gauge's).
+constexpr UINT kMatBytes = 288, kMatLocalOrScreen = 16 / 4, kMatMeter = 64 / 4, kMatRow0 = 256 / 4, kMatRow1 = 272 / 4;
+
+ID3D11Buffer* screen_sprite_uv_begin(ID3D11DeviceContext* imm, ID3D11Buffer* material, UINT first_byte) {
+  if (!imm || !material) return nullptr;
+  D3D11_BUFFER_DESC md;
+  material->GetDesc(&md);
+  if (first_byte + kMatBytes > md.ByteWidth) return nullptr;
+  ComPtr<ID3D11Device> dev;
+  imm->GetDevice(&dev);
+  D3D11_BUFFER_DESC d{};
+  d.ByteWidth = kMatBytes;
+  d.Usage = D3D11_USAGE_STAGING;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Buffer* st = nullptr;
+  if (FAILED(dev->CreateBuffer(&d, nullptr, &st))) return nullptr;
+  const D3D11_BOX box{first_byte, 0, 0, first_byte + kMatBytes, 1, 1};
+  imm->CopySubresourceRegion(st, 0, 0, 0, 0, material, 0, &box);
+  return st;
+}
+
+int screen_sprite_uv_poll(ID3D11DeviceContext* imm, ID3D11Buffer*& staging, bool* flip_u, bool* flip_v) {
+  *flip_u = *flip_v = false;
+  if (!staging) return -1;
+  D3D11_MAPPED_SUBRESOURCE m{};
+  const HRESULT hr = imm->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+  if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return 0;
+  int res = -1;
+  if (SUCCEEDED(hr)) {
+    float f[kMatBytes / 4];
+    memcpy(f, m.pData, sizeof(f));
+    imm->Unmap(staging, 0);
+    const float a = f[kMatRow0], b = f[kMatRow0 + 1], c = f[kMatRow1], d = f[kMatRow1 + 1];
+    bool finite = true;
+    for (float x : {a, b, c, d}) finite = finite && std::isfinite(x);
+    // Only a scale (and offset) per axis: no rotation, and the quad's own uv.
+    const bool plain = finite && f[kMatLocalOrScreen] == 0 && f[kMatMeter] == 0 && std::fabs(a) > 1e-4f &&
+                       std::fabs(d) > 1e-4f && std::fabs(b) < 1e-3f * std::fabs(a) &&
+                       std::fabs(c) < 1e-3f * std::fabs(d);
+    if (plain) {
+      *flip_u = a < 0, *flip_v = d < 0;
+      res = 1;
+    }
+    ACO_LOG("screen: sprite uv u=(%g %g %g) v=(%g %g %g) local/screen %g meter %g -> %s", a, b, f[kMatRow0 + 2], c, d,
+            f[kMatRow1 + 2], f[kMatLocalOrScreen], f[kMatMeter],
+            !plain ? "unusable" : *flip_v ? (*flip_u ? "flipped both ways" : "flipped vertically")
+                                          : (*flip_u ? "flipped horizontally" : "as stored"));
+  }
+  staging->Release();
+  staging = nullptr;
+  return res;
+}
 
 void screen_set_context_filter(ScreenContextFilter fn) {
   for (auto& f : g_filters) {
