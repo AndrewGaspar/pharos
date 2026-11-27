@@ -19,7 +19,12 @@ and checked live on touch-dt, runs r32–r52 (1280×720, real clock, 30 fps cap,
 - the Discovery Tour's pause and quick settings;
 - the tour menu's Tours and Characters tabs, with the game's photos, emblems and portraits;
 - a category's list of tours, and the lists of characters and mounts;
-- the title and main menu, with the game's title art and Discovery Tour as the gold button.
+- the title and main menu, with the game's title art; since dev.30 its entries are equal rows in the
+  game's order.
+
+Dev.30 (section "Characters: locked, current, and the game's sound"): locked characters can't be
+selected, the current one is marked apart from the highlighted row, and an applied Select plays the
+game's accept sound. It is built and previewed on the CPU, not yet checked live.
 
 Each is behind `[touch] menu_cards` (shipped on in dist/aegis.ini) and a phone whose viewport says
 `items` and `groups`. Section "Live results" below has the details. The static sections that follow
@@ -252,6 +257,9 @@ wants.
   The method defaults to the game's hidden flag; SetVisible crashed (r32).
 - `menu cards on|off|auto`: draw Aegis's screen without a phone, never, or from the option and the phone.
 - `menu cards tap <key>`: send the phone's tap on item `<key>` of the drawn screen.
+- `menu sound [accept|denied]`: play the game's generic UI sound on the UI thread. The log gives its
+  event id and the two switches the game checks before posting.
+- `menu items` also gives each item's flags byte (+0x48: 1 IsLocked, 4 IsSelected, 0x10 IsAvailable).
 
 `[touch] menu_cards` (default off) turns the screens on for phones. The hook goes in only when that
 option is on or in the lab.
@@ -504,11 +512,20 @@ Label ids (`menu texts`, r49): New Game 2034381, Load Game 2028021, The Fate of 
 Stories 2447787, Benchmark 2020325, Store 880587, Ubisoft Club 880589; Continue 546916, Discovery Tour
 2476215, Options 880588, Quit to Desktop 2400961, Assassin's Franchise 2476357 (r33).
 
-**Aegis's screen** (per the mockups main-landscape and main-portrait):
-- The rows Continue, Load Game, New Game, The Fate of Atlantis, My Stories and Options. Portrait
-  stacks them from the bottom with Continue nearest the thumb. Store, Benchmark, Ubisoft Club and
-  Assassin's Franchise are left out, as in the mockups.
-- Discovery Tour is the gold primary under the thumb; Quit to Desktop a ghost button away from it.
+**Aegis's screen** (per the mockups main-landscape and main-portrait; changed in dev.30 at the
+person's request: "i probably wouldn't privilege Discovery Tour in the main menu"):
+- The game's own order (aegis-touch2 r10, the game's page with no phone): Continue, New Game, Load
+  Game, The Fate of Atlantis, Discovery Tour, Store, Benchmark, My Stories, Options, Ubisoft Club,
+  Quit to Desktop, and Assassin's Franchise apart under the art.
+- Aegis shows Continue, New Game, Load Game, The Fate of Atlantis, Discovery Tour, My Stories and
+  Options in that order, as equal rows; there is no primary button. Portrait stacks them from the
+  bottom, in the same order. Store, Benchmark, Ubisoft Club and Assassin's Franchise are left out, as
+  in the mockups.
+- No row is gold. The game shows no entry focused at rest (r10: none highlighted, a Down key changed
+  nothing), so nothing gets the accent; `TitleCmd::role` 1 would mark one if it did.
+- Quit to Desktop stays a small ghost button away from the thumb.
+- Dev.28 (until dev.29) had Discovery Tour as the gold primary under the thumb, and Continue first in
+  portrait's bottom-up stack.
 - An entry shows only when its delegate holds the expected function, and each function's first 16
   bytes are checked once (kSigs).
 - The header is "ASSASSIN'S CREED / ODYSSEY" (English brand text).
@@ -519,13 +536,101 @@ Stories 2447787, Benchmark 2020325, Store 880587, Ubisoft Club 880589; Continue 
   to Desktop, New Game) gets the same backdrop.
 
 Checked live (r50–r52): landscape and portrait drawn as the mockups; Discovery Tour's tap entered the
-tour; Quit to Desktop's Yes/No over the art, answered No.
+tour; Quit to Desktop's Yes/No over the art, answered No. The dev.30 layout (equal rows, the game's
+order) is checked only in the CPU preview (`tools/ui-preview/menus … title`) so far.
+
+## Characters: locked, current, and the game's sound (dev.30)
+
+Reported by the person on the phone (dev.28): "our menu seems to let you select characters you
+haven't actually unlocked" (the game says 8/35 Unlocked), and "it also doesn't give very good
+feedback on the selection actually applying - should probably play some sort of sound".
+
+**The flags (static).** DiscoveryContentItemViewModel's reflection table names six bools, all bits of
+the byte at +0x48 (each setter flips one bit and notifies its property hash; names by CRC32):
+
+| Bit | Property | Setter |
+| --- | --- | --- |
+| 0x01 | IsLocked | 0x2f22000 |
+| 0x02 | IsCompleted | 0x2f219a0 |
+| 0x04 | IsSelected | 0x2f22500 |
+| 0x08 | IsSuggested | 0x2f22610 |
+| 0x10 | IsAvailable | 0x2f21890 |
+| 0x20 | IsNew | 0x2f22120 |
+
+- The character list is built by 0x2f08e80: one DiscoveryCustomizationCharacterEntryViewModel per
+  DiscoveryModeManager+0x178 character. Its init (0x2ed8c20) sets IsAvailable from the character's
+  unlock state (0x25eebf0: the byte at +0x20 behind the character's +0x10 handle, true when there is
+  none) and IsLocked to its inverse.
+- IsSelected is the current choice. The entry's refresh (vtable slot 29: 0x2f0f9b0 for a character,
+  0x2f0fa50 for a mount) sets it when the entry's character (+0x68) is the one the page's owner holds
+  (+0x140; a mount's +0x138).
+- The select (slot 26, 0x2eff450, calls the delegate at +0x70; for a character 0x2ef4170) stores the
+  entry's character in the owner and refreshes every entry (0x2f0f900), so IsSelected reads back at
+  once. **It does not check IsLocked**: the game's layout keeps a locked entry's button from
+  pressing. Dev.28 called it for any row, so a locked character could be applied (the person's
+  session: Select on rows 25, 10, 9, 11 and 17 at 19:16, each "done").
+
+**What Aegis does now** (`world/menus.cpp`, take_snapshot, after_select; `ui/menus.cpp`, draw_row):
+- Locked rows are dimmed with a lock at the trailing edge, and their items say `"enabled": false`
+  (the phone's soft "can't" haptic, no action). A locked row has no tap target. `run_action` also
+  refuses the game's select for an entry whose IsLocked is set, plays the game's denied sound, and
+  logs `select N refused: locked`.
+- The header shows "N/M Unlocked" (the unlocked rows over all), as the game's.
+- Two distinct states:
+  - **Current** (the game's IsSelected, read every update): a gold edge, a gold bar inside the
+    leading edge, and a gold "CURRENT" pill.
+  - **Highlighted** (the row the last tap chose; Select acts on it): a lighter, warm fill with a
+    bright white edge and a white leading bar.
+
+  A row that is both keeps the light fill with the gold edge and pill. The list opens with the
+  current row highlighted.
+- The primary follows the highlighted row: Select; "Selected" (muted, disabled) when it is already
+  the current one; "Locked" (muted, with a lock) for a locked one; "Selecting" while a tap waits for
+  the UI thread (over 0.12 s).
+- After the game's select, Aegis reads IsSelected back from the entry:
+  - Set: it plays the game's accept sound, and the row glows gold for 0.8 s. It is also now "Current"
+    from the game's own flag, and the primary turns to "Selected".
+  - Not set: it plays the game's denied sound and logs `did not apply`.
+- The current state is kept out of the screen's identity (`Snap::chosen`, like `Snap::vals`), so a
+  Select doesn't change item ids or scroll the list.
+
+**The game's UI sounds (static).**
+- ButtonComponent's press (0x186f7b0) runs the button's callbacks. When the button has no sound of
+  its own, it plays a generic one from UIGenericSounds (11 SoundInstances, +0x10 to +0x1a0):
+  - an enabled press: 0x189e460 (the accept, +0x128), or 0x189e280 / 0x189e3c0 for two particular
+    inputs (0x19, 0x1a);
+  - a disabled press: 0x189e320 (+0x150).
+- Each of those functions takes no arguments. It gets the UI settings (0x18e1e00, the global
+  0x59f0ee0) and their UIGenericSounds behind the handle at +0x250, or the default at +0x258 when the
+  override has no event id. It posts the SoundInstance (its Wwise event id at +0x10) with 0x1825c80.
+- Aegis calls 0x189e460 or 0x189e320 itself from the menu update, as the game calls them from its
+  widgets' input; their first 16 bytes are in kSigs.
+- Whether the game's character list plays the generic accept or a sound of its own (a SoundUIAction
+  on the button, vtable 0x41c08a0, slot 24 0x18ac330 plays it) was not established. The generic
+  accept is what any of its buttons without one play.
+- The lab has no audio device (no PulseAudio or PipeWire in the container), so nothing can be heard
+  there. The log line gives the event id posted and the two switches 0x1825cb0 checks before posting
+  (bytes 0x4feec00 and 0x4fed973: "sound switches 1 1" means it posts).
+
+**The person's "stall" (aegis.log, 19:15:23–19:16:18).** It was not a stall:
+- Frames ran at 91 fps throughout, the menu update ran, and the Select at 19:16:18 ran on the UI
+  thread 11 ms after its tap.
+- A row tap (`tap mnu.32.rN -> select N`) only moves Aegis's own highlight. By design it queues no
+  UI-thread work and changes nothing in the game, so no "top page" line follows it.
+- The dev.28 highlight (a thin pale edge and a small gold bar) was too faint on the phone, and the
+  current choice wasn't shown at all. Taps looked as if nothing happened, and the person pressed
+  Select twice for rows 25 and 10.
+
+Dev.30 also drops a phone tap the UI thread hasn't run within 2 s (a load), rather than acting on it
+late: `… from N s ago dropped`.
+
+Checked: the CPU preview (`tools/ui-preview/menus … chars|chars-locked`). Not yet checked live
+(aegis-touch2 r10 reached the tour, then the instance was taken for another run).
 
 ## Not built yet
 
 - The Timeline tab (it stays the game's own, with touch).
 - The YES/NO and the tab names in other languages.
-- Locked characters: the game's list says "8/35 Unlocked" (r46); Aegis shows all 35 without a lock.
 - PressStartPage ("press any key") stays the game's, with the layout's tap.
 
 ## Brief for the next agent
@@ -633,8 +738,14 @@ In what follows, `Q` stands for `quiver --machine rayblaster lab`, and every com
 
 ### What is open
 
-- **Locked characters.** Find the entry's locked flag (DiscoveryCustomizationCharacterEntryViewModel)
-  and show a lock; check what Select does on a locked one.
+- **Characters, live.** Dev.30's locked rows, the current mark, the accept sound and the read-back
+  are static RE plus a CPU preview. Check them live. Also check whether mounts set IsLocked (their
+  init wasn't read) and how the game says how to unlock a character: its card view model (+0x28)
+  has a description and a DiscoveryObjectiveProgressViewModel at +0x280.
+- **The game's own select sound.** Does the character list's button carry a SoundUIAction of its own,
+  or play the generic accept that Aegis plays?
+- **Labels:** "N/M Unlocked", "Current", "Selected", "Locked" and "Select" are English; find their
+  string ids (`menu texts Unlocked`).
 - **The Timeline tab** (DiscoveryTimelinePage): still the game's own.
 - **Labels with no id** (YES, NO, the tab names) are English.
 - **Pictures:** tour rows can only show their category's emblem, since a tour's own photo isn't loaded

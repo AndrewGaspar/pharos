@@ -100,6 +100,17 @@ constexpr uintptr_t kCustomPageVt = 0x4440a10, kCustomVmVt = 0x4440590, kControl
 constexpr size_t kCustomVm = 0x168, kCvmCats = 0x20, kCvmCatsCount = 0x28;
 constexpr uintptr_t kCharEntryVt = 0x4440760, kMountEntryVt = 0x4440d00, kCharCatVt = 0x4440658, kMountCatVt = 0x4440bf8;
 constexpr size_t kCvTitle = 0x28, kCvItems = 0x68, kCvItemsCount = 0x70, kTourDone = 0x5c;
+// An item's flags byte (+0x48, kItFlags), from the setters in DiscoveryContentItemViewModel's
+// reflection table (static: each setter flips one bit and notifies the property's hash):
+// IsLocked 1 (0x2f22000), IsCompleted 2, IsSelected 4 (0x2f22500), IsSuggested 8, IsAvailable 0x10, IsNew 0x20.
+// A character entry (static, 0x2ed8c20 when the list is built by 0x2f08e80): IsAvailable is its
+// DiscoveryCharacter's unlock state, IsLocked its inverse. IsSelected is the current choice: the
+// entry's refresh (slot 29: 0x2f0f9b0 for a character, 0x2f0fa50 for a mount) sets it when the
+// entry's character (+0x68) is the one the page's owner holds (+0x140; a mount +0x138). The
+// select (slot 26 -> the delegate at +0x70: 0x2ef4170 for a character) stores the entry's
+// character there and refreshes every entry, so the bit reads back at once. It does not check
+// IsLocked: the game's layout keeps a locked entry's button from pressing.
+constexpr uint8_t kItLocked = 0x01, kItSelected = 0x04;
 constexpr uint32_t kLocGoToTour = 0;  // the card's "GO TO TOUR" is a resolved string in the card, not an id
 constexpr uint32_t kLocSuggested = 100016466, kLocTours = 100016469, kLocOptions = 663085;
 
@@ -175,19 +186,22 @@ struct TitleCmd {
   uintptr_t fn;          // its function
   uint32_t label;        // the row's string id (0: the fallback)
   const char32_t* name;  // English, until the id is known
-  uint8_t role;          // 0 a row, 1 the primary (Discovery Tour), 2 the ghost (Quit to Desktop)
+  uint8_t role;          // 0 a row, 1 a row the game shows focused at rest (gold; none, live r10), 2 the ghost (Quit to Desktop)
   bool chevron;          // opens a page
 };
-// In landscape order, top to bottom (portrait reverses the rows: Continue nearest the thumb). Store,
-// Benchmark, Ubisoft Club and Assassin's Franchise are left to the game's own page (docs/MENUS.md).
+// The game's own order, top to bottom (aegis-touch2 r10: Continue, New Game, Load Game, The Fate of
+// Atlantis, Discovery Tour, Store, Benchmark, My Stories, Options, Ubisoft Club, Quit to Desktop),
+// all as equal rows; portrait stacks them from the bottom in the same order. The game shows no entry
+// focused until the pointer or a pad moves, so none is gold. Store, Benchmark, Ubisoft Club and
+// Assassin's Franchise are left to the game's own page (docs/MENUS.md).
 const TitleCmd kTitleCmds[] = {
     {0x080, 0x2f99360, 546916, U"Continue", 0, false},             // live r49: loaded the story's last save
-    {0x0b8, 0x2f9bac0, 2028021, U"Load Game", 0, true},                  // SaveGamePage
     {0x048, 0x2f9c440, 2034381, U"New Game", 0, false},                  // asks first when there are saves
+    {0x0b8, 0x2f9bac0, 2028021, U"Load Game", 0, true},                  // SaveGamePage
     {0x2e8, 0x2f9dd80, 2408501, U"The Fate of Atlantis", 0, true},       // NewDLC2WarningPage
+    {0x198, 0x2fa0060, 2476215, U"Discovery Tour", 0, false},      // checks the mode, loads its save (2f9fd80)
     {0x278, 0x2f9f930, 2447787, U"My Stories", 0, true},                 // UGCStoryModePage
     {0x0f0, 0x2f9f8a0, 880588, U"Options", 0, true},               // OptionsPage
-    {0x198, 0x2fa0060, 2476215, U"Discovery Tour", 1, false},      // checks the mode, loads its save (2f9fd80)
     {0x208, 0x2efff90, 2400961, U"Quit to Desktop", 2, false},     // its Yes/No, as the pause's
 };
 // The view model's other delegates, for the lab's `menu title call <offset>`: Benchmark (+0x1d0, live
@@ -206,6 +220,16 @@ constexpr uintptr_t kSetVisible = 0x18fd580;  // UI entity visibility (entity, v
 // The hidden flag the game sets on a page's root entity when it closes it, and clears on the page
 // below (entity, hidden, immediate): entity +0x164 bit 6, notified as property 0xb0438131.
 constexpr uintptr_t kSetHidden = 0x18f7c20;
+
+// The game's generic UI sounds (static): ButtonComponent's press (0x186f7b0) plays one when the
+// button has no sound of its own: 0x189e460 for a plain enabled press (the accept), 0x189e320 for a
+// disabled one. Each takes the UIGenericSounds (vtable 0x41cc660) behind the UI settings' handle
+// at +0x250 (else the default at +0x258; settings from 0x18e1e00 = the global 0x59f0ee0) and posts
+// its SoundInstance (+0x128 accept, +0x150 disabled) through 0x1825c80. Called with no arguments,
+// from the menu update as the game calls them from its widgets' input.
+constexpr uintptr_t kUiSoundAccept = 0x189e460, kUiSoundDenied = 0x189e320;
+constexpr uintptr_t kUiSettingsPtr = 0x59f0ee0, kUiGenericSoundsVt = 0x41cc660;
+constexpr size_t kUiSoundsOverride = 0x250, kUiSoundsDefault = 0x258;
 
 constexpr uintptr_t kDiscoveryManagerPtr = 0x5afd758, kDiscoveryManagerVt = 0x431fd78;
 constexpr size_t kDmTours = 0x148, kDmToursCount = 0x150, kDmCategories = 0x160, kDmCategoriesCount = 0x168,
@@ -254,6 +278,9 @@ const Sig kSigs[] = {
     {kSetIndex, {0x40, 0x53, 0x57, 0x48, 0x83, 0xec, 0x38, 0x48, 0x8b, 0x01, 0x8b, 0xda, 0x48, 0x8b, 0xf9, 0xc7}},
     {kOptionsBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0xf2, 0x29, 0x02, 0x00, 0x48, 0x8b}},
     {kSetHidden, {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec, 0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa}},
+    {kUiSoundAccept, {0x40, 0x53, 0x48, 0x81, 0xec, 0x40, 0x02, 0x00, 0x00, 0x48, 0x8b, 0x05, 0x50, 0xc7, 0xde, 0x03}},
+    {kUiSoundDenied, {0x40, 0x53, 0x48, 0x81, 0xec, 0x40, 0x02, 0x00, 0x00, 0x48, 0x8b, 0x05, 0x90, 0xc8, 0xde, 0x03}},
+    {0x18e1e00, {0x48, 0x8b, 0x05, 0xd9, 0xf0, 0x10, 0x04, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc}},
     // The title menu's commands (kTitleCmds; live r49).
     {0x2fa0060, {0x40, 0x57, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05, 0x50, 0xab, 0x6e, 0x02}},
     {0x2f9bac0, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0x05, 0x2b, 0x89, 0x72, 0x02, 0xba, 0x08, 0x00}},
@@ -411,13 +438,15 @@ struct Row {
   std::u16string label, sub;
   uint32_t page_hash = 0;  // Blade: the page it opens
   bool enabled = false;
-  uint8_t type = 0;        // Tours: 1 featured, 2 category, 3 options, 4 tour; Options: OptFamily
+  bool locked = false;     // a character or mount not unlocked yet (its IsLocked)
+  uint8_t type = 0;        // Tours: 1 featured, 2 category, 3 options, 4 tour, 5 character, 6 mount; Options: OptFamily
   int done = 0, total = 0;
   uint32_t id = 0;         // Options: the option's label id
   float min = 0, max = 0, step = 0;
   std::vector<std::u16string> choices;
   bool operator==(const Row& o) const {
-    return label == o.label && sub == o.sub && page_hash == o.page_hash && enabled == o.enabled && type == o.type &&
+    return label == o.label && sub == o.sub && page_hash == o.page_hash && enabled == o.enabled && locked == o.locked &&
+           type == o.type &&
            done == o.done && total == o.total && id == o.id && min == o.min && max == o.max && choices == o.choices;
   }
 };
@@ -446,6 +475,9 @@ struct Snap {
   int tab = -1;  // Tours: the tab showing
   bool over_title = false;  // a page under the top one is the title screen (a Yes/No asked there)
   std::vector<float> vals;  // Options: each row's value (not part of the screen's identity: a drag keeps its ids)
+  // A character or mount list: each row's IsSelected, the game's current choice (not part of the
+  // identity either: a Select changes it and must keep the list where it is).
+  std::vector<uint8_t> chosen;
   // Each row's photo and emblem or portrait, and the focused item's photo (not part of the identity
   // either: they load after the page opens).
   std::vector<PicRef> thumbs, pics;
@@ -459,7 +491,7 @@ std::mutex g_snap_mu;
 Snap g_snap;
 
 enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section,
-                           Title, TitleCall };
+                           Title, TitleCall, Sound };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
@@ -477,6 +509,7 @@ const char* act_name(Act a) {
     case Act::Section: return "section";
     case Act::Title: return "title";
     case Act::TitleCall: return "title_call";
+    case Act::Sound: return "sound";
     default: return "none";
   }
 }
@@ -485,6 +518,7 @@ struct Pending {
   Act act = Act::None;
   int index = 0;        // Act::Row: the row
   uint64_t serial = 0;  // 0 = whatever page is on top (the lab verb)
+  double t = 0;         // when the phone asked (0 = the lab verb): a tap the UI thread hasn't run in 2 s is dropped
 } g_pending;
 std::atomic<int> g_act_result{0};  // 1 done, -1 refused
 
@@ -711,10 +745,13 @@ void take_snapshot(const std::vector<StackPage>& st) {
         Row r;
         const uintptr_t v = vt_rva(it);
         r.type = v == kTourItemVt ? 4 : v == kCharEntryVt ? 5 : 6;
-        r.enabled = true;
         r.label = loc_text(rd<uint32_t>(it + kItTitle));
         if (r.type == 4) r.done = rd<uint8_t>(hptr(it + kItCategory) + kTourDone);
+        const uint8_t flags = r.type == 4 ? 0 : rd<uint8_t>(it + kItFlags);
+        r.locked = flags & kItLocked;
+        r.enabled = !r.locked;
         s.rows.push_back(r);
+        s.chosen.push_back(flags & kItSelected ? 1 : 0);
         // A tour's row: its category's emblem (its Icon). A character or mount: its portrait (Image).
         s.thumbs.push_back({});
         s.pics.push_back(pic_ref(it + (r.type == 4 ? kItIcon : kItImage)));
@@ -847,6 +884,45 @@ void take_snapshot(const std::vector<StackPage>& st) {
   g_snap = std::move(s);
 }
 
+double now_s();
+
+// The game's generic UI sound `fn` (kUiSoundAccept, kUiSoundDenied), if its sound set is there.
+// Returns the Wwise event id it posts (0 = not played). `inst`: the SoundInstance's offset in
+// UIGenericSounds (+0x128 accept, +0x150 denied); the function takes the override's when its event
+// id is set, else the default's, as it checks.
+uint32_t ui_sound(uintptr_t fn, size_t inst) {
+  const uintptr_t ui = rd<uintptr_t>(base() + kUiSettingsPtr);
+  uintptr_t g = ui ? hptr(ui + kUiSoundsOverride) : 0;
+  if (!g || vt_rva(g) != kUiGenericSoundsVt || !rd<uint32_t>(g + inst + 0x10)) g = ui ? hptr(ui + kUiSoundsDefault) : 0;
+  const uint32_t id = g && vt_rva(g) == kUiGenericSoundsVt ? rd<uint32_t>(g + inst + 0x10) : 0;
+  if (!id) {
+    static bool said = false;
+    if (!said) ACO_LOG("menus: the game's UI sounds are not there (settings %llx): no sound", (unsigned long long)ui);
+    said = true;
+    return 0;
+  }
+  reinterpret_cast<void(__fastcall*)()>(base() + fn)();
+  return id;
+}
+
+// A Select that applied (the game's IsSelected read back on its entry): its row flashes.
+std::atomic<uint64_t> g_applied_serial{0};
+std::atomic<int> g_applied_index{-1};
+std::atomic<double> g_applied_t{0};
+
+// After a character's or mount's select: read the game's choice back and say so with its sound.
+void after_select(uintptr_t it, int index, const Snap& s) {
+  const bool applied = rd<uint8_t>(it + kItFlags) & kItSelected;
+  const uint32_t ev = applied ? ui_sound(kUiSoundAccept, 0x128) : ui_sound(kUiSoundDenied, 0x150);
+  ACO_LOG("menus: [ui thread %lu] select %d (%s): %s; the game's %s sound, event %u (sound switches %u %u)",
+          GetCurrentThreadId(), index, utf8(loc_text(rd<uint32_t>(it + kItTitle))).c_str(),
+          applied ? "now the current choice" : "did not apply", applied ? "accept" : "denied", ev,
+          rd<uint8_t>(base() + 0x4feec00), rd<uint8_t>(base() + 0x4fed973));
+  if (applied) {
+    g_applied_serial.store(s.serial), g_applied_index.store(index), g_applied_t.store(now_s());
+  }
+}
+
 bool run_action(Act a, int index, const Snap& s) {
   if (!s.page || s.state != 3) return false;
   const uintptr_t b = base();
@@ -869,9 +945,17 @@ bool run_action(Act a, int index, const Snap& s) {
         if (index < 0 || size_t(index) >= items.size()) return false;
         const uintptr_t it = items[size_t(index)];
         const uintptr_t fn = rd<uintptr_t>(rd<uintptr_t>(it) + kItemPrimarySlot * 8);
+        const bool entry = vt_rva(it) == kCharEntryVt || vt_rva(it) == kMountEntryVt;
+        if (entry && (rd<uint8_t>(it + kItFlags) & kItLocked)) {
+          // Never the game's select for a locked character: its own list doesn't press one.
+          ACO_LOG("menus: [ui thread %lu] select %d refused: locked", GetCurrentThreadId(), index);
+          ui_sound(kUiSoundDenied, 0x150);
+          return false;
+        }
         for (const auto& t : kItemTypes)
           if (vt_rva(it) == t.vt && fn == b + t.primary) {
             reinterpret_cast<VmFn>(fn)(it);
+            if (entry) after_select(it, index, s);
             return true;
           }
         return false;
@@ -971,6 +1055,15 @@ bool run_action(Act a, int index, const Snap& s) {
       reinterpret_cast<VmFn>(b + fn)(vm);
       return true;
     }
+    case Act::Sound: {
+      // The lab: the game's generic accept (0) or denied (1) sound.
+      const uint32_t ev = index ? ui_sound(kUiSoundDenied, 0x150) : ui_sound(kUiSoundAccept, 0x128);
+      // The two switches 0x1825cb0 checks before it posts an event (static): sound on, and its
+      // engine up. Without an audio device (the lab) either may be off.
+      ACO_LOG("menus: [ui thread %lu] the game's %s sound, event %u (sound switches %u %u)", GetCurrentThreadId(),
+              index ? "denied" : "accept", ev, rd<uint8_t>(b + 0x4feec00), rd<uint8_t>(b + 0x4fed973));
+      return ev != 0;
+    }
     default: return false;
   }
 }
@@ -1058,6 +1151,12 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
     std::lock_guard lk(g_act_mu);
     p = g_pending;
     g_pending = {};
+  }
+  if (p.act != Act::None && p.t > 0 && now_s() - p.t > 2.0) {
+    // The menu update didn't run for a while (a load): a late tap would surprise, so it's dropped.
+    ACO_LOG("menus: [ui thread %lu] %s from %.1f s ago dropped", GetCurrentThreadId(), act_name(p.act), now_s() - p.t);
+    p.act = Act::None;
+    g_act_result.store(-1);
   }
   if (p.act != Act::None) {
     const bool ok = (!p.serial || p.serial == s.serial) && run_action(p.act, p.index, s);
@@ -1680,21 +1779,33 @@ void draw_screen(IDXGISwapChain* sc) {
     } else if (snap.kind == Kind::TourList) {
       screen = "tour list";
       g_list.panel({0, 0, W, H}, 0, ui::rgba(16, 19, 24), ui::rgba(7, 8, 11));
+      const bool entries = !snap.rows.empty() && snap.rows[0].type != 4;  // characters or mounts
+      auto is_chosen = [&](size_t i) { return i < snap.chosen.size() && snap.chosen[i]; };
       if (g_selected_serial != snap.serial) {
-        // Start on the first tour not done yet.
+        // Start on the first tour not done yet; in a character or mount list on the current one.
         g_selected = 0;
         for (size_t i = 0; i < snap.rows.size(); ++i)
-          if (!snap.rows[i].done) {
+          if (entries ? is_chosen(i) : !snap.rows[i].done) {
             g_selected = int(i);
             break;
           }
         g_selected_serial = snap.serial;
       }
       g_selected = std::clamp(g_selected, 0, std::max(0, int(snap.rows.size()) - 1));
+      // A Select that just applied: its row glows for 0.8 s.
+      const double since = g_applied_serial.load() == snap.serial ? now_s() - g_applied_t.load() : 1e9;
+      const int flashed = since < 0.8 ? g_applied_index.load() : -1;
+      // A Select the UI thread hasn't run yet (it runs at the next menu update).
+      bool busy = false;
+      {
+        std::lock_guard la(g_act_mu);
+        busy = g_pending.act == Act::Item && g_pending.serial == snap.serial && g_pending.t > 0 &&
+               now_s() - g_pending.t > 0.12;
+      }
       ui::MenuScreen s;
       s.kicker = snap.tab == 2 ? std::u32string(U"Characters") : loc_or(kLocTours, U"Tours");
       s.title = u32(snap.title);
-      int done = 0;
+      int done = 0, unlocked = 0;
       for (size_t i = 0; i < snap.rows.size(); ++i) {
         const Row& w = snap.rows[i];
         ui::MenuRow r;
@@ -1704,18 +1815,29 @@ void draw_screen(IDXGISwapChain* sc) {
         r.picture = pic(i, 0.3f);
         if (r.picture.ok()) r.icon = ui::MenuRow::Icon::Picture;
         r.check = w.done;
+        // The highlighted row (a tap) and, distinct from it, the game's current choice (read back).
         r.selected = int(i) == g_selected;
+        r.chosen = entries && is_chosen(i);
+        if (r.chosen) r.tag = U"Current";
+        if (int(i) == flashed) r.flash = float(1.0 - since / 0.8);
+        // A locked one: dimmed with a lock, and an item the phone answers with its "can't".
+        r.locked = w.locked, r.enabled = !w.locked;
         r.id = pre + "r" + std::to_string(i);
-        keys.push_back({"r" + std::to_string(i), Act::None, int(i)});
+        if (!w.locked) keys.push_back({"r" + std::to_string(i), Act::None, int(i)});
         s.rows.push_back(r);
         done += w.done ? 1 : 0;
+        unlocked += w.locked ? 0 : 1;
       }
-      char b[32];
-      snprintf(b, sizeof(b), "%d/%zu", done, snap.rows.size());
-      if (snap.rows.empty() || snap.rows[0].type == 4) s.right = ui::utf32(b);
+      char b[48];
+      // As the game's header for characters: "8/35 Unlocked"; tours done for a tour list.
+      if (entries) snprintf(b, sizeof(b), "%d/%zu Unlocked", unlocked, snap.rows.size());
+      else snprintf(b, sizeof(b), "%d/%zu", done, snap.rows.size());
+      s.right = ui::utf32(b);
       if (!snap.rows.empty()) {
-        s.detail_kicker = s.title;
-        s.detail_title = u32(snap.rows[size_t(g_selected)].label);
+        const Row& sel = snap.rows[size_t(g_selected)];
+        const bool sel_chosen = entries && is_chosen(size_t(g_selected));
+        s.detail_kicker = sel_chosen ? std::u32string(U"Current") : entries && sel.locked ? std::u32string(U"Locked") : s.title;
+        s.detail_title = u32(sel.label);
         // A tour's: its category's photo, whose left part the game's own list darkens. A character's
         // or mount's: its portrait, small (the game's is 128 px).
         if (snap.rows[0].type == 4) {
@@ -1731,7 +1853,14 @@ void draw_screen(IDXGISwapChain* sc) {
         }
         s.primary = snap.rows[0].type == 4 ? U"Go to tour" : U"Select", s.primary_id = pre + "p";
         s.primary_icon = snap.rows[0].type == 4 ? ui::MenuScreen::PrimaryIcon::Play : ui::MenuScreen::PrimaryIcon::Check;
-        keys.push_back({"p", Act::Item, g_selected});
+        if (entries && sel.locked) {
+          s.primary = U"Locked", s.primary_icon = ui::MenuScreen::PrimaryIcon::Lock, s.primary_enabled = false;
+        } else if (sel_chosen) {
+          s.primary = U"Selected", s.primary_enabled = false;  // already the current one
+        } else if (busy) {
+          s.primary = U"Selecting", s.primary_icon = ui::MenuScreen::PrimaryIcon::None, s.primary_enabled = false;
+        }
+        if (s.primary_enabled) keys.push_back({"p", Act::Item, g_selected});
       }
       s.list_id = pre + "l";
       s.lead = ui::MenuScreen::Lead::Back, s.lead_id = pre + "b";
@@ -1875,15 +2004,15 @@ void draw_screen(IDXGISwapChain* sc) {
       s.title = U"ODYSSEY";
       s.title_pt = m.portrait ? 40 : 36, s.title_track = 0.16f;
       s.bottom_up = m.portrait;
-      std::vector<size_t> order;
-      for (size_t i = 0; i < snap.rows.size() && i < std::size(kTitleCmds); ++i)
-        if (kTitleCmds[i].role == 0 && snap.rows[i].enabled) order.push_back(i);
-      if (m.portrait) std::reverse(order.begin(), order.end());  // Continue nearest the thumb
-      for (const size_t i : order) {
+      // Every entry the game offers as an equal row, in its order. No primary button: no entry is
+      // put above the others (role 1, a row the game shows focused, would be gold: none is).
+      for (size_t i = 0; i < snap.rows.size() && i < std::size(kTitleCmds); ++i) {
+        if (kTitleCmds[i].role == 2 || !snap.rows[i].enabled) continue;
         ui::MenuRow r;
         const std::u32string t = u32(snap.rows[i].label);
         r.title = t.empty() ? std::u32string(kTitleCmds[i].name) : t;
         r.chevron = kTitleCmds[i].chevron;
+        r.gold = kTitleCmds[i].role == 1;
         r.id = pre + "r" + std::to_string(i);
         keys.push_back({"r" + std::to_string(i), Act::Title, int(i)});
         s.rows.push_back(r);
@@ -1893,10 +2022,7 @@ void draw_screen(IDXGISwapChain* sc) {
         if (!snap.rows[i].enabled) continue;
         const std::u32string t = u32(snap.rows[i].label);
         const std::u32string label = t.empty() ? std::u32string(kTitleCmds[i].name) : t;
-        if (kTitleCmds[i].role == 1) {
-          s.primary = label, s.primary_id = pre + "p";
-          keys.push_back({"p", Act::Title, int(i)});
-        } else if (kTitleCmds[i].role == 2) {
+        if (kTitleCmds[i].role == 2) {
           s.ghost = label, s.ghost_id = pre + "g";
           keys.push_back({"g", Act::Title, int(i)});
         }
@@ -2048,10 +2174,11 @@ bool on_action(const char* id, int phase, float, float x, float y) {
         return true;
       }
       std::lock_guard la(g_act_mu);
-      g_pending = {k.act, k.index, serial};
+      g_pending = {k.act, k.index, serial, now_s()};
       ACO_LOG("menus: tap %s -> %s %d", id, act_name(k.act), k.index);
       return true;
     }
+  ACO_LOG("menus: tap %s: not a target (disabled)", id);
   return true;
 }
 
@@ -2388,9 +2515,9 @@ std::string items_json() {
   for (size_t i = 0; i < items.size(); ++i) {
     const uintptr_t it = items[i];
     char b[300];
-    snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"vt\":\"%llx\",\"title\":%u,\"q30\":\"%llx\",\"q38\":\"%llx\",\"h30\":\"%llx\",\"h38\":\"%llx\"}",
+    snprintf(b, sizeof(b), "%s{\"at\":\"%llx\",\"vt\":\"%llx\",\"title\":%u,\"flags\":%u,\"q30\":\"%llx\",\"q38\":\"%llx\",\"h30\":\"%llx\",\"h38\":\"%llx\"}",
              i ? "," : "", (unsigned long long)it, (unsigned long long)vt_rva(it), rd<uint32_t>(it + kItTitle),
-             (unsigned long long)rd<uintptr_t>(it + 0x30), (unsigned long long)rd<uintptr_t>(it + 0x38),
+             rd<uint8_t>(it + kItFlags), (unsigned long long)rd<uintptr_t>(it + 0x30), (unsigned long long)rd<uintptr_t>(it + 0x38),
              (unsigned long long)hptr(it + 0x30), (unsigned long long)hptr(it + 0x38));
     out += b;
   }
@@ -2408,6 +2535,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (sub == "title" && a.size() >= 3 && a[1] == "call")
     return act_and_wait(Act::TitleCall, 0, ok, int(strtol(a[2].c_str(), nullptr, 16)));
   if (sub == "items") return items_json();
+  if (sub == "sound") return act_and_wait(Act::Sound, 0, ok, a.size() >= 2 && a[1] == "denied" ? 1 : 0);
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
   if (sub == "row" && a.size() >= 2) return act_and_wait(Act::Row, 0, ok, atoi(a[1].c_str()));
   if (sub == "item" && a.size() >= 2) return act_and_wait(Act::Item, 0, ok, atoi(a[1].c_str()));
