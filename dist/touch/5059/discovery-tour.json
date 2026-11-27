@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 18,
+  "revision": 19,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, loading). README.md beside this file says how each binding was verified.",
@@ -25,7 +25,7 @@
     },
     {
       "name": "explore",
-      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Quiet Pause, Map, Tours, Ikaros (V), Photo mode (F3), Torch (dt.torch) and Meditate (dt.meditate) buttons fade over the game's UI; Interact stays.",
+      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Quiet Pause, Map, Tours, Ikaros (V), Photo mode (F3), Torch (dt.torch) and Meditate (dt.meditate) buttons fade over the game's UI; Interact stays. The move stick is in the explore-move layers below; Meditate sits just above its zone (the zone is 200 pt high in both orientations). Interact is listed before the stick so the phone places it first and the zone stays clear of it.",
       "when": {"context": ["explore"]},
       "widgets": [
         {"id": "pause", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "pause"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
@@ -34,7 +34,7 @@
         {"id": "ikaros", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 168], "size": [48, 48], "label": {"text": "Ikaros", "glyph": "eye"}, "binding": {"key": "KEY_V"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "photo", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 224], "size": [48, 48], "label": {"text": "Photo mode", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
         {"id": "torch", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 280], "size": [48, 48], "label": {"text": "Torch"}, "binding": {"action": "dt.torch"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "fade"},
-        {"id": "meditate", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "size": [96, 48], "label": {"text": "Meditate"}, "binding": {"action": "dt.meditate"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "fade"},
+        {"id": "meditate", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -212], "size": [96, 48], "label": {"text": "Meditate"}, "binding": {"action": "dt.meditate"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "fade"},
         {"id": "interact", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "size": [56, 56], "label": {"glyph": "interact"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "secondary"}, "haptic": "medium", "avoid": "move"}
       ],
       "gestures": {
@@ -45,6 +45,22 @@
         "two_drag": null,
         "pinch": null
       }
+    },
+    {
+      "name": "explore-move-landscape",
+      "$comment": "A move stick on W/A/S/D (the person, 2026-11-26: a way out where tap to walk can't go). In overlay its size is its zone (quiver-mobile touch.rs): it floats only inside the 300x200 pt bottom-leading rect and rests in that corner; drags elsewhere still turn the camera. Any push cancels a tap's walk (Aegis stops on held WASD). Phones without gesture streams get revision 1019, with four W/A/S/D buttons here instead.",
+      "when": {"context": ["explore"], "orientation": ["landscape_left", "landscape_right"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [300, 200], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"}
+      ]
+    },
+    {
+      "name": "explore-move-portrait",
+      "$comment": "As explore-move-landscape, along the bottom in portrait: a 280x200 pt zone from the leading edge, which leaves room for Interact (56 pt) at the trailing edge on a 375 pt wide phone (the phone places Interact first; a zone that touches it is pushed up).",
+      "when": {"context": ["explore"], "orientation": ["portrait"]},
+      "widgets": [
+        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [280, 200], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"}
+      ]
     },
     {
       "name": "tour-card",

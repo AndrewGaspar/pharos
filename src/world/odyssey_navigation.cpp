@@ -136,14 +136,24 @@ void tick() {
   // can revoke this sequence, and validate ownership again before any movement.
   const bool valid_player = player_handle(req.player) != 0;
   bool available = valid_player;
-  if (need_plan && available) {
-    available = on_foot(req.player);
+  if (need_plan) {
+    const char* why = valid_player ? nullptr : "no player handle";
+    if (available) {
+      available = on_foot(req.player);
+      if (!available) why = "not on foot";
+    }
     if (available) {
       generation = *reinterpret_cast<const uint32_t*>(req.player + 0x1a8);
       corner = 0;
-      available = odyssey_path::plan(position(req.player), req.target, corners) == odyssey_path::Status::ready &&
-                  !corners.empty();
+      const auto status = odyssey_path::plan(position(req.player), req.target, corners);
+      available = status == odyssey_path::Status::ready && !corners.empty();
+      if (!available)
+        why = status == odyssey_path::Status::no_route ? "no route"
+              : status == odyssey_path::Status::ready  ? "no corners"
+                                                       : "navmesh query unavailable";
     }
+    // Which check refused it (the person's log, 2026-11-26, had only "engine unavailable").
+    if (!available) ACO_LOG("walk: native #%u unavailable: %s", req.seq, why);
   } else if (available) {
     available = *reinterpret_cast<const uint32_t*>(req.player + 0x1a8) == generation;
   }
@@ -166,8 +176,10 @@ void tick() {
   const float scale = distance > 0.01f ? 1.f / distance : 0.f;
   // A +X-facing camera has +Y on its left. Recompute at each simulation
   // update so a drag can turn the camera freely while the route stays fixed.
-  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale))
+  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale)) {
+    ACO_LOG("walk: native #%u unavailable: no keyboard queue (game window or queue not found)", req.seq);
     return finish(State::unavailable);
+  }
   response = final_leg ? State::approaching : State::moving;
   if (lab_active() && (need_plan || previous != corner))
     ACO_LOG("walk: native #%u corner %zu/%zu at (%.2f, %.2f, %.2f)", req.seq, corner + 1, corners.size(), p.x, p.y, p.z);
