@@ -45,7 +45,10 @@ const uint8_t kSetVisibleSig[16] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x
 using UpdateFn = void(__fastcall*)(uintptr_t module);
 using SetVisibleFn = uintptr_t(__fastcall*)(uintptr_t entity, bool visible, bool immediate);
 // The hidden flag the game sets on a page's root entity when it closes it (world/menus.cpp):
-// entity +0x164 bit 6. SetVisible crashed on page roots (docs/MENUS.md), so it is the default here.
+// entity +0x164 bit 6. On this widget it crashed the game (touch-dt r60: an access violation at
+// +0x18a04b0 on the UI thread a moment after the first hide); SetVisible didn't crash in r57 but
+// left the game's hint on screen. The widget at +0x1f0 is likely not the entity these take, so
+// [touch] loading_hint_cards is off by default; lab `hint method flag` keeps the flag reachable.
 constexpr uintptr_t kSetHidden = 0x18f7c20;
 const uint8_t kSetHiddenSig[16] = {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec,
                                    0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa};
@@ -131,7 +134,7 @@ std::atomic<bool> g_want_hidden{false};  // our card is drawn: keep the game's w
 std::atomic<bool> g_restore{false};      // a loading screen without our card: show the widget again
 std::atomic<int> g_lab_hide{-1};         // lab: 1 hide, 0 show, -1 as the card says
 std::atomic<int> g_entity_mode{1};       // how +0x1f0 holds the widget: 1 a handle, 0 the object
-std::atomic<int> g_hide_method{0};       // 0 the game's hidden flag (kSetHidden), 1 SetVisible (lab)
+std::atomic<int> g_hide_method{1};       // 1 SetVisible (the branch's own; no crash seen), 0 the hidden flag (lab: crashed)
 void hide_widget(uintptr_t entity, bool hide) {
   if (g_hide_method.load(std::memory_order_relaxed) == 1)
     reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, !hide, true);

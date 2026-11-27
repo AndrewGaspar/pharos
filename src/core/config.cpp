@@ -206,7 +206,7 @@ Config load() {
     c.touch_fov = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
   }
   {
-    const std::string v = read_str(L"loading_hint_cards", "on", L"touch");
+    const std::string v = read_str(L"loading_hint_cards", "off", L"touch");
     c.touch_loading_hint_cards = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
   }
   {
