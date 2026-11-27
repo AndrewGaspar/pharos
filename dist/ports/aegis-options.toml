@@ -79,7 +79,7 @@ apply = "live"
 type = "enum"
 label = "Pinch to zoom (phone)"
 values = [{value="pinch", label="Field of view"}, {value="off", label="Off"}]
-help = "On a phone, a pinch while walking the Discovery Tour zooms the camera: spread your fingers for a narrower view, pinch for a wider one, within Odyssey's Field of View range. It lasts until you leave the game, and never changes the Field of View saved in Odyssey's options."
+help = "On a phone, a pinch while walking the Discovery Tour zooms the camera: spread your fingers for a narrower view, pinch for a wider one, within Odyssey's Field of View range (in portrait it goes wider still, since a tall screen shows a narrow slice of the view). It lasts until you leave the game, and never changes the Field of View saved in Odyssey's options."
 apply = "live"
 
 [option."touch.dialog_cards"]

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/config.h"
+#include "core/display.h"
 #include "core/d3d11_title.h"
 #include "core/lab.h"
 #include "core/log.h"
@@ -37,10 +38,23 @@ constexpr uintptr_t kIniLoadSigRva = 0x36f4671;  // xorps xmm1,xmm1; cvtsd2ss xm
 constexpr uint8_t kIniLoadSig[] = {0x0f, 0x57, 0xc9, 0xf2, 0x0f, 0x5a, 0xc8, 0xf3, 0x0f, 0x11, 0x8b, 0x44, 0x03, 0x00, 0x00};
 
 // The Options page's Field of View range (FieldOfViewOptionViewModel, vtable 0x443a7a0: value, min,
-// max and step at +0x298..+0x2a4 from the page's data, not in the code). NOT YET READ LIVE: a
-// placeholder until `menu options` shows the option's min and max (docs/TOUCH.md, "Field of view").
-// The saved value always lies inside the range used (lo/hi widen to it).
+// max and step at +0x298..+0x2a4 from the page's data, not in the code). Read live with
+// `menu options`: 0.85..1.15, step 0.01. The saved value always lies inside the range used
+// (lo/hi widen to it).
 constexpr float kFovMin = 0.85f, kFovMax = 1.15f;
+
+// The wide end follows the window's shape (docs/TOUCH.md, "Field of view", "Portrait"). Odyssey
+// keeps the vertical angle whatever the aspect (Hor+, live): the frame's vertical FOV is the
+// camera's own angle x the scale, so a portrait phone (9:19.5) saw 24-28 degrees across at
+// 1.0-1.15. A window narrower than 16:9 may widen until its horizontal angle is the one a 16:9
+// window gets at the option's maximum (about 89 degrees), up to kFovCap. Landscape at 16:9 or
+// wider keeps the option's own range.
+constexpr double kBaseVfovDeg = 50.3;  // live: the camera's vertical angle at scale 1 (45.0 in some states)
+constexpr double kWideAspect = 16.0 / 9.0;
+// The widest scale in any shape. Live in portrait (331x720): 2.0 is 90-100.6 degrees tall and
+// 49-58 across, with nothing missing at the edges; 2.4 (108-121 tall) visibly stretches the
+// picture's top and bottom. The game takes any scale (2.9 gave 130.5 degrees), so this is taste.
+constexpr float kFovCap = 2.0f;
 
 constexpr double kGestureTimeout = 0.25;  // no Value for this long ends a gesture (a lost Release)
 
@@ -85,7 +99,10 @@ struct State {
   double last = 0;
   // diagnostics
   unsigned presses = 0, values = 0, releases = 0, timeouts = 0, adopted = 0, restores = 0;
-  float frame_fov = 0;  // the frame camera's vertical field of view, degrees
+  float frame_fov = 0;     // the frame camera's vertical field of view, degrees
+  float frame_aspect = 0;  // and its aspect (width / height)
+  float aspect = 0;        // the game window's client aspect (0 = not known)
+  bool probe = false;      // lab: `fov probe` writes a scale outside the range
 } S;
 
 float* fov_ptr() {
@@ -99,8 +116,19 @@ float* fov_ptr() {
   return std::isfinite(*f) && *f > 0.3f && *f < 3.0f ? f : nullptr;
 }
 
+constexpr double kPi = 3.14159265358979;
+double rad(double deg) { return deg * kPi / 180.0; }
+
+// The widest scale for a window of this aspect (width / height).
+float wide_end(float aspect) {
+  if (!(aspect > 0.05f) || aspect >= kWideAspect) return kFovMax;
+  const double t = std::tan(rad(kBaseVfovDeg * kFovMax) / 2) * kWideAspect;  // 16:9's widest: tan(h / 2)
+  const double v = 2 * std::atan(t / aspect) * 180.0 / kPi;                   // the vertical angle giving it
+  return std::clamp(float(v / kBaseVfovDeg), kFovMax, kFovCap);
+}
+
 float lo() { return std::min(kFovMin, S.saved > 0 ? S.saved : kFovMin); }
-float hi() { return std::max(kFovMax, S.saved); }
+float hi() { return std::max(wide_end(S.aspect), S.saved); }
 
 // Screens where the pinched view stays: the world, Ikaros, meditation and photo mode (which copies
 // the scale as it opens). Everything else gets the saved value: menus (the Options page among
@@ -124,6 +152,11 @@ void sync(float* f) {
   }
   if (!S.written) S.saved = *f;
   const bool want = S.allowed && S.session > 0 && config().touch_fov;
+  if (want && !S.probe && S.session > hi()) {
+    // The window turned wider (portrait to landscape): the session's view into the new range.
+    ACO_LOG("fov: the window is %.3f wide: the session's %.3f clamped to %.3f", S.aspect, S.session, hi());
+    S.session = hi();
+  }
   if (want) {
     if (!S.written || S.wrote != S.session) {
       *f = S.session;
@@ -139,6 +172,7 @@ void sync(float* f) {
 }
 
 void set_session(float v) {
+  S.probe = false;
   S.session = std::clamp(v, lo(), hi());
   sync(fov_ptr());
 }
@@ -175,6 +209,7 @@ void on_viewport(const TouchView& v) {
   if (S.session > 0) ACO_LOG("fov: the phone left: the saved view back");
   S.session = 0;
   S.down = false;
+  S.probe = false;
   sync(fov_ptr());
 }
 
@@ -186,20 +221,27 @@ void read_frame_fov() {
   if (!upscaler_pick_source(&depth, &w, &h, &fc, &age)) return;
   depth->Release();
   const CamOut c = camera_from(fc, true);
-  if (c.ok && age <= 1 && c.fov > 0.05f && c.fov < 3.0f) S.frame_fov = c.fov * 57.29578f;
+  if (c.ok && age <= 1 && c.fov > 0.05f && c.fov < 3.0f) {
+    S.frame_fov = c.fov * 57.29578f;
+    S.frame_aspect = c.aspect;
+  }
 }
 
 std::string status_json() {
   float* f = fov_ptr();
   std::string ctx;
   quiver_touch_context_said(&ctx);
-  char b[768];
+  const double hfov = S.frame_fov > 0 && S.frame_aspect > 0
+                          ? 2 * std::atan(std::tan(rad(S.frame_fov) / 2) * S.frame_aspect) * 180.0 / kPi
+                          : 0;
+  char b[1024];
   snprintf(b, sizeof(b),
            "{\"sig\":%d,\"on\":%d,\"game\":%.4f,\"saved\":%.4f,\"session\":%.4f,\"written\":%d,\"allowed\":%d,"
-           "\"context\":%s,\"range\":[%.3f,%.3f],\"frame_fov_deg\":%.3f,\"down\":%d,"
+           "\"context\":%s,\"range\":[%.3f,%.3f],\"window_aspect\":%.4f,\"probe\":%d,\"frame_fov_deg\":%.3f,"
+           "\"frame_aspect\":%.4f,\"frame_hfov_deg\":%.3f,\"down\":%d,"
            "\"events\":{\"press\":%u,\"value\":%u,\"release\":%u,\"timeout\":%u,\"adopted\":%u,\"restores\":%u}}",
            g_sig_ok, config().touch_fov, f ? *f : 0.0f, S.saved, S.session, S.written, S.allowed,
-           json_str(ctx).c_str(), lo(), hi(), S.frame_fov, S.down, S.presses, S.values, S.releases, S.timeouts,
+           json_str(ctx).c_str(), lo(), hi(), S.aspect, S.probe, S.frame_fov, S.frame_aspect, hfov, S.down, S.presses, S.values, S.releases, S.timeouts,
            S.adopted, S.restores);
   return b;
 }
@@ -219,8 +261,11 @@ void fov_touch_on_present() {
   if (!g_sig_ok) return;
   std::string ctx;
   const bool said = quiver_touch_context_said(&ctx);
+  int cw = 0, ch = 0;
+  const float aspect = display_real_client(&cw, &ch) ? float(cw) / float(ch) : 0.0f;
   std::lock_guard lk(g_mu);
   S.allowed = said && world_context(ctx);
+  S.aspect = aspect;
   if (S.down && now_s() - S.last > kGestureTimeout) {
     S.down = false;
     ++S.timeouts;
@@ -251,22 +296,32 @@ void fov_touch_init() {
   quiver_touch_on_action(on_action);
   quiver_touch_on_viewport(on_viewport);
   if (!lab_active()) return;
-  // fov | fov set <scale> | fov clear | fov gesture <press|value|release> <v>
+  // fov | fov set <scale> | fov probe <scale> | fov clear | fov gesture <press|value|release> <v>
   lab_verb("fov", [](const std::vector<std::string>& a, bool& ok) -> std::string {
     if (!a.empty() && a[0] == "set" && a.size() > 1) {
       std::lock_guard lk(g_mu);
       if (!fov_ptr()) return lab_error(ok, "no GameSetting");
       sync(fov_ptr());
       set_session(float(atof(a[1].c_str())));
+    } else if (!a.empty() && a[0] == "probe" && a.size() > 1) {
+      // A scale outside the range (still inside fov_ptr's sanity range), to see how the game
+      // takes it; the next set, clear or gesture ends it.
+      std::lock_guard lk(g_mu);
+      if (!fov_ptr()) return lab_error(ok, "no GameSetting");
+      sync(fov_ptr());
+      S.session = std::clamp(float(atof(a[1].c_str())), 0.31f, 2.99f);
+      S.probe = true;
+      sync(fov_ptr());
     } else if (!a.empty() && a[0] == "clear") {
       std::lock_guard lk(g_mu);
       S.session = 0;
+      S.probe = false;
       sync(fov_ptr());
     } else if (!a.empty() && a[0] == "gesture" && a.size() > 1) {
       const int ph = a[1] == "press" ? 1 : a[1] == "release" ? 2 : 3;
       on_action("dt.fov", ph, a.size() > 2 ? float(atof(a[2].c_str())) : 0.0f, 0.5f, 0.5f);
     } else if (!a.empty()) {
-      return lab_error(ok, "fov [set <scale> | clear | gesture <press|value|release> <v>]");
+      return lab_error(ok, "fov [set <scale> | probe <scale> | clear | gesture <press|value|release> <v>]");
     }
     std::lock_guard lk(g_mu);
     return status_json();

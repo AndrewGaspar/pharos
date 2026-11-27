@@ -6,7 +6,8 @@ namespace aco {
 
 // Pinch to zoom the camera's field of view on a phone ([touch] fov; docs/TOUCH.md, "Field of view").
 // The explore layer binds `pinch` to the gesture stream `dt.fov` (layout revision 20): spread
-// narrows the view, pinch widens it, within the game's own Field of View range. Aegis writes the
+// narrows the view, pinch widens it, within the game's own Field of View range in landscape and
+// out to 2.0 in a window narrower than 16:9 (portrait sees a narrow strip). Aegis writes the
 // game's live FOV scale, GameSetting::FOVMultiplier (+0x344; the value the Options page's Field of
 // View and ACOdyssey.ini's [Options] FOVScale hold), so the game's camera, its CPU culling and
 // photo mode all see the same view. The change is for the session only: Aegis never calls the

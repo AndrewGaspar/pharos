@@ -722,14 +722,87 @@ it not be saved. `src/world/fov_touch.cpp` ([touch] fov=pinch) does it for the s
 - **The gesture.** The explore layer binds `pinch` to `{"action": "dt.fov", "at": "point"}`, a
   pinch alone on an action (TOUCH-SDK §5): Press, Values with value = log2(span / span0) / 8,
   Release. Each Value sets scale = scale at Press / 2^(8 × value), so spreading the fingers to
-  twice their span halves the scale (a narrower view, things bigger), clamped to the option's
-  range. A gesture ends after 250 ms without a Value; a later Value carries on from the same
-  anchor, as on the map. The drag stays the camera's mouse motion.
+  twice their span halves the scale (a narrower view, things bigger), clamped to the range
+  (below: the option's in landscape, wider in portrait). A gesture ends after 250 ms without a
+  Value; a later Value carries on from the same anchor, as on the map. The drag stays the
+  camera's mouse motion.
 - **Older phones.** Revision 1020 has `"pinch": null` in explore, as before (map_touch.cpp's
   variant builder calls `fov_touch_old_layout`).
 - **Checks.** At init: the getter's 8 bytes and the ini loader's 15 (so +0x344 is still
   FOVScale); at every use: GameSetting's vtable, a writable page and a finite value in 0.3..3.
   On a mismatch nothing is written and `dt.fov` does nothing.
+
+### Portrait: a wider range
+
+The person, pinching out on the phone in portrait: "the most zoomed-out view still feels a bit
+claustrophobic". The cause is Odyssey's projection.
+
+**Odyssey keeps the vertical angle (Hor+), live.** aegis-touch2 r27–r28 (1280×720 display, real
+clock, 30 fps cap, a faked 440×956 pt portrait phone with `video` = `screen`, so the window was
+held at 331×720, aspect 0.46). `fov` reports the frame camera's vertical angle, its aspect and
+the horizontal angle from them (`frame_hfov_deg`):
+
+| scale | vertical | horizontal, portrait 0.46 | horizontal, 16:9 | horizontal, phone landscape 2.17 |
+| --- | --- | --- | --- | --- |
+| 1.0 | 50.3° | 24.4° | 79.7° | |
+| 1.15 (the option's max) | 57.8° | 28.5° | 89° | 100.4° |
+| 2.0 | 100.6° | 57.9° | | |
+
+- The vertical angle at a given scale was the same at 16:9 and 0.46, so a portrait phone saw
+  about a quarter of landscape's width.
+- The vertical angle is the camera's own angle × the scale. That angle was 50.3° or 45.0°
+  depending on the camera's state. The same run gave 50.3° at first and 45.0° a minute later
+  with the scale unchanged (1.6 → 72.0°, 2.0 → 90.0°, 2.4 → 108.0°), and 50.3° again after
+  photo mode. So every angle here is ±10% with the camera's state.
+- The game takes any scale: a probe at 2.9 gave 130.5° (base 45°). It doesn't clamp, so the
+  cap below is taste, not a limit.
+
+**What Aegis does now.** The range's wide end follows the game window's real client aspect
+(`display_real_client`, read each Present; the dialogue and menu slices' virtual 16:9 size
+doesn't count):
+- At 16:9 or wider: the option's 1.15, as before. A phone in landscape (2.17) already sees
+  100° across at 1.15, and 16:9 sees 89°.
+- Narrower: the scale at which the window sees 89° across (16:9's widest), taking the
+  camera's angle as 50.3°, between 1.15 and the cap. 4:3 gets 1.45. Square gets 1.77.
+  Portrait phones hit the cap.
+- **The cap is 2.0**: 90–100.6° tall and 49–58° across in portrait, about twice the old width.
+  Live sweep in portrait (1.0, 1.15, 1.4, 1.6, 1.8, 2.0, 2.4, 2.9): up to 2.0 the picture
+  holds. 2.4 (108–121° tall) visibly stretches the top and bottom of the frame and shrinks the
+  player. 2.9 is a fisheye.
+- The zoom-in end stays 0.85. The saved value still widens the range if it lies outside.
+- **Rotation.** When the window turns wider, the session's value is clamped to the new wide end
+  at the next Present in the world. The log says `fov: the window is 2.173 wide: the session's
+  2.000 clamped to 1.150`. Turning back to portrait keeps the clamped 1.15. The session value
+  isn't raised again.
+- The pinch's mapping, session-only semantics and checks are unchanged. The sanity range stays
+  0.3..3.
+
+**Checked live at 2.0 in portrait** (r27 with `fov probe`, r28 with the phone's pinch):
+- The phone path: Press, Values −0.02, −0.08 and −0.2, then Release, gave 1.117, 1.558
+  (= 2^(8 × 0.08)) and 2.0, the clamp. `range` read [0.85, 2.0] in portrait and [0.85, 1.15]
+  in landscape and at 16:9.
+- Nothing was missing at the frame's edges (the Urban Household courtyard: trees, walls,
+  stalls). The game's CPU culling follows its own camera, which takes the scale.
+- The camera pushed into a planter by turning it towards the wall: near leaves fade with the
+  game's own dither, as at 1.0, and nothing clips into a wall.
+- DLSS 220×480 → 331×720 and 2× FG (30 + 30, fail 0) throughout.
+- The game's compass and station markers sit on their targets.
+- Tap to walk: a tap at (0.3, 0.6) picked the ground 2.4 m away and arrived 0.97 m from it in
+  0.7 s. The pick reads the frame's own depth through its own camera, so the FOV doesn't
+  matter.
+- Esc gave the saved 1.0 in the pause (`menu_cards`), and back in explore 2.0 again.
+- **Photo mode** copies the scale at entry (+0x288) and multiplies its own angle by it. At entry
+  the view matched the world's (100.6° tall). Its zoom then runs from 52.9° (wheel in) to
+  149° tall (wheel out): its widest is 74.5° × the scale, against 85.7° at the old 1.15. 149°
+  is a strong fisheye, but it rendered with DLSS and FG up. It is the person's own zoom in
+  photo mode, so Aegis leaves it.
+
+Not checked: a real phone (only the faked 0.46 window); a scene with long straight lines near
+the edges at 2.0; Ikaros and meditation at 2.0.
+
+Lab verb `fov probe <scale>` writes a scale outside the range (inside 0.3..3) until the next
+`set`, `clear` or gesture. The status's `window_aspect`, `frame_aspect` and `frame_hfov_deg`
+are new.
 
 ### Status and the check still to run
 
