@@ -4,7 +4,7 @@
   "revision": 22,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
-  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, loading). README.md beside this file says how each binding was verified.",
+  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, story_end, loading). README.md beside this file says how each binding was verified.",
   "layers": [
     {
       "name": "default",
@@ -304,6 +304,24 @@
       }
     },
     {
+      "name": "story-end",
+      "$comment": "The end screen of a tour (the game's UGCQuestResultPage: STORY CANCELLED or completed, Rating, Tags). Its legends aren't buttons: Exit (Esc, the game then asks Exit story?), Restart (F1) and Report (F2, quiet, away from the thumb) are overlay buttons; taps on the stars and tags do nothing.",
+      "when": {"context": ["story_end"]},
+      "widgets": [
+        {"id": "exit", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [-72, -16], "size": [120, 56], "label": {"text": "Exit"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "none"},
+        {"id": "restart", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [72, -16], "size": [120, 56], "label": {"text": "Restart"}, "binding": {"key": "KEY_F1"}, "avoid": "none"},
+        {"id": "report", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"text": "Report"}, "binding": {"key": "KEY_F2"}, "style": {"prominence": "quiet"}, "avoid": "none"}
+      ],
+      "gestures": {
+        "tap": null,
+        "double_tap": null,
+        "long_press": null,
+        "drag": {"wheel": {"scale": 1.0}},
+        "two_drag": null,
+        "pinch": null
+      }
+    },
+    {
       "name": "loading",
       "$comment": "Loading screens and anything unrecognised: nothing to touch.",
       "when": {"context": ["loading"]},
@@ -319,7 +337,7 @@
     {
       "name": "rotate-hint",
       "$comment": "Portrait: these screens stay in a 16:9 box and are unreadable at portrait width (docs/PORTS.md, Touch). A label only; it takes no touches. Dialogue only while the game's own UI shows it (dialog_game); Aegis's cards (dialog_cards) are drawn for the phone.",
-      "when": {"orientation": ["portrait"], "context": ["menu", "confirm", "tour_info", "dialog_game"]},
+      "when": {"orientation": ["portrait"], "context": ["menu", "confirm", "tour_info", "dialog_game", "story_end"]},
       "widgets": [
         {"id": "rotate", "kind": "label", "region": "overlay", "anchor": "top", "offset": [0, 56], "label": {"text": "Turn sideways to read this"}, "avoid": "move"}
       ]
