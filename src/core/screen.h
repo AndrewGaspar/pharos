@@ -83,20 +83,35 @@ void screen_on_present();
 using ScreenContextFilter = std::string (*)(const std::string& detected);
 void screen_set_context_filter(ScreenContextFilter fn);
 // The 1920x1080 photograph that Learn More and a station's info card draw (docs/TOUCH.md,
-// Signatures): fn gets its texture on the drawing thread, while detection runs, with the draw's
-// material constants (the sprite PS's b3 and its first byte, for screen_sprite_uv_*); it AddRefs
-// what it keeps. One sink (Aegis's Learn More page, world/learnmore.h).
-using ScreenPhotoFn = void (*)(ID3D11Texture2D* photo, ID3D11Buffer* material, UINT material_first_byte);
+// Signatures): fn gets its texture on the drawing thread, while detection runs; it AddRefs what it
+// keeps. One sink (Aegis's Learn More page, world/learnmore.h).
+using ScreenPhotoFn = void (*)(ID3D11Texture2D* photo);
 void screen_set_photo_sink(ScreenPhotoFn fn);
-// How a UI sprite draw maps its picture (docs/DIALOGUE.md section 7, "The photo's orientation"):
-// the game stores some pictures top row first and others bottom row first, and each draw's
-// material says which way to read it (its Layer0 UV matrix). Render thread, immediate context:
-// begin copies the material's constants into a staging buffer (null if it can't); poll reads it
-// without waiting: 0 not yet, 1 read (flip_u / flip_v: sample the picture mirrored that way),
-// -1 unusable (the caller keeps the picture as stored). Poll releases the staging buffer once it
-// returns non-zero.
-ID3D11Buffer* screen_sprite_uv_begin(ID3D11DeviceContext* imm, ID3D11Buffer* material, UINT first_byte);
-int screen_sprite_uv_poll(ID3D11DeviceContext* imm, ID3D11Buffer*& staging, bool* flip_u, bool* flip_v);
+// How the game maps the photo onto the screen (docs/DIALOGUE.md section 7, "The photo's
+// orientation"): the photo's next draw is issued once more with a stream-out geometry shader that
+// records its vertices' positions and Layer0 uvs as the game's vertex shader computes them (vertex
+// data, instance transform and material together). Render thread, immediate context: arm names
+// the texture; poll (each Present) returns 0 while waiting, 1 with the mapping, -1 when it could not
+// be read (no draw within 300 frames, nothing streamed out, or a turned mapping).
+struct ScreenPhotoUv {
+  int tris = 0;                       // triangles streamed out
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // their bounds on screen (NDC, y down)
+  float u0 = 0, v0 = 0, u1 = 0, v1 = 0;  // the part of the picture they sample
+  float j[4] = {};                       // du/dx, du/dy, dv/dx, dv/dy (screen y down)
+  bool plain = false;                 // a scale per axis, no turn
+  bool flip_u = false, flip_v = false;  // the game reads it mirrored that way (u falls rightward, v downward)
+};
+bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo);
+int screen_photo_uv_poll(ID3D11DeviceContext* imm, ScreenPhotoUv* out);
+void screen_photo_uv_cancel();
+// The draw path's side (ctxhooks): screen_note_draw marks the armed photo's draw on its thread;
+// begin (true) binds the capture for one more issue of the same draw, end restores the state.
+void screen_uv_note_photo_draw(ID3D11Texture2D* t);
+struct ScreenUvSave {
+  ID3D11GeometryShader* gs = nullptr;
+};
+bool screen_uv_begin(ID3D11DeviceContext* ctx, ScreenUvSave* s);
+void screen_uv_end(ID3D11DeviceContext* ctx, ScreenUvSave* s);
 // Every UI sprite draw (VS 76b57ce1598793e5 with PS 97091288f72ad57c, docs/TOUCH.md): fn gets the
 // SRVs at t69 and t70 (either may be null) on the drawing thread, while detection runs. It AddRefs
 // what it keeps. Up to 4 sinks, called in registration order (Aegis's menus: the photos in rows,

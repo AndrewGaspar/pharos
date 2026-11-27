@@ -637,18 +637,54 @@ the photo, the layout and the live checks. This section covers the touch side.
   the fingers. In the viewer the stream pans and zooms (1–6×) about the point it pressed, and at
   1× a downward pull closes it.
 
-### The photo's orientation (dev.30: still wrong for "Greek House")
+### The photo's orientation (fixed after dev.33: read from the game's vertex shader output)
 
-Dev.30 samples the copied photo mirrored as the draw's material says (MaterialParams b3, the
-Layer0 UV rows at bytes 256 and 272; `screen: sprite uv …`, `learnmore` `photo_flip`). Live in
-the integration pass (touch-dt r58, The Urban Household station 1, "Greek House", portrait and the
-landscape viewer): the material read `u=(1 -0 0) v=(0 1 0) … -> as stored`, and Aegis's photo was
-upside down (the women's heads at the bottom), while the game's own page (`learnmore off`) showed
-it upright. So the UV rows don't carry this photo's flip. `screen probe 1920 1080` on the game's
-page caught a 1920×1080 sprite draw with the same identity rows, an instance record whose
-"world" rows are a 90° turn about z placed at (667, 1211, 223), and unreadable vertex uvs; whether
-that draw is the page's photo, and where the game's flip lives, is open. Pottery in Athens 1 was
-not reached. A menu row picture was not probed.
+**What was wrong.** Dev.30 to dev.33 sampled the copied photo mirrored as the draw's material
+said (MaterialParams b3, the Layer0 UV rows at bytes 256 and 272). Those rows are the identity on
+every page that was read, so the photo was drawn as stored. It was stored bottom row first, so it
+showed upside down. In the person's dev.33 report, "Gods of the Household" showed its amphora foot
+first. In touch-dt r58, "Greek House" showed the women's heads at the bottom. "Pottery in Athens"
+was never right either. Its photo is a worn pinax (a clay plaque) on a plain ground, which looks
+plausible either way up. Drawn as stored, its potter is upside down too (r69).
+
+**Where the flip lives** (static: the sprite VS `76b57ce1598793e5`, from a disassembly of the
+dumped bytecode). The Layer0 uv, which is TEXCOORD0.xy and where the PS samples t70, is
+`UVLayer0 * (uv - c, 1) + c`. With the page's flags, `uv` is the vertex's own uv: a pair of int16
+values / 2048, word 5 of its 7-dword record in t81. So the matrix is identity and the flip is in
+the vertex data. The vertices are found through the instance stream (t80) and SV_VertexID. The
+lab's `screen probe` read one instance record without the draw's instance offset, which was
+probably the wrong one.
+
+**What Aegis does now** (`core/screen.h`, `screen_photo_uv_*`). Once per picture, when Aegis
+copies the photo, it arms a capture for that texture. The next sprite draw that binds it is issued
+a second time on the same context (ctxhooks `draw_common`). That second draw has a geometry shader
+that streams out each triangle's vertices (position / w, and TEXCOORD0.xy) and no rasterized
+stream, so it writes nothing but a 12 KB buffer. The game's own draw is unchanged. Two Presents
+later the buffer is copied and read without waiting. The largest triangle gives du/dx, du/dy, dv/dx
+and dv/dy on screen (y down). When there is no turn, a negative du/dx means u is mirrored and a
+negative dv/dy means v is (`screen: photo drawn as …` in the log; `photo_uv` and `photo_flip` in
+`learnmore`). Only the sampling is mirrored. The layout's photo coordinates
+(`LearnMorePlaced::photo_uv`, `cover_uv`, the viewer's zoom anchor `reader_photo_uv`) stay the
+picture's own, upright. A turned mapping, nothing streamed out after five tries, or no draw within
+300 frames is logged; the photo is then shown bottom row first, as every read so far found it.
+
+**Live** (touch-dt r69 and r70, 1280×720, real clock, 30 fps cap; r70 is the committed build).
+Every page streamed out a draw that covers the whole frame (NDC −1..1) and samples uv 0..0.9995 in
+both axes, with `du/dx 0.4998 dv/dy -0.4998` and both cross terms 0, which reads "bottom row at the
+top". The draw had 32 or more triangles in r69 (the buffer then held only 32) and 64 in r70, and
+all of them agreed. Each page was compared with the game's own page (`learnmore off`):
+
+| Page | Tour, station | Game's page | As stored (`learnmore flip none`) | Aegis (the draw's mapping) |
+| --- | --- | --- | --- | --- |
+| Greek House | The Urban Household 1/8 | upright | women upside down | upright: landscape pane, portrait, viewer, viewer zoomed 2.5× at a head |
+| Gods of the Household | Perikles's Residence (a place, not a station) | upright | amphora foot first (the report) | upright: portrait, landscape pane (panned), viewer |
+| Pottery Retrospective | Pottery in Athens 1/5 | upright | potter upside down | upright: viewer |
+| Clay Extraction and Vase Shaping | Pottery in Athens 2/5 | upright | (not shot) | upright: portrait, landscape pane, viewer (r70) |
+
+The portrait layout was forced with `learnmore orient portrait`, with a faked portrait phone in
+the 1280×720 window, because the window wasn't held at a phone's width. A double tap in the
+viewer at a head zoomed about that head. So the anchor maps upright coordinates as it should with
+the flip. The menus' pictures are drawn the same way (docs/MENUS.md: stored bottom row first, r47).
 
 ### Stuck at Perikles's Residence (the person's log, 2026-11-26 19:28–19:36; not reproduced)
 
