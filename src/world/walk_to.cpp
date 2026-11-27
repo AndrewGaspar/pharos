@@ -30,6 +30,7 @@
 #include "world/marker_targets.h"
 #include "world/odyssey_key_queue.h"
 #include "world/odyssey_navigation.h"
+#include "world/station.h"
 
 namespace aco {
 namespace {
@@ -750,6 +751,21 @@ void stop(const char* why, float dist) {
   set_status(why, dist);
 }
 
+// A world station's view (world/station.h) just ended here: where the player stood when it began,
+// and when it ended. For kStationQuiet after that, a tap doesn't snap to an icon within
+// kStationRadius of that spot, and a walk that ends there doesn't press E: the player still stands
+// in the station's ring, so E would open its view again (the person's log, 2026-11-26 22:10:36: a
+// tap on the statue 3.4 m away walked "then interact" and the station reopened).
+constexpr double kStationQuiet = 60.0;
+constexpr float kStationRadius = 4.0f;
+float g_station_spot[3] = {};
+bool g_station_spot_set = false;
+double g_station_closed_at = -1e9;
+bool near_closed_station(const float p[3]) {
+  return g_station_spot_set && now_s() - g_station_closed_at < kStationQuiet &&
+         std::hypot(p[0] - g_station_spot[0], p[1] - g_station_spot[1]) < kStationRadius;
+}
+
 // A tap on a tracked icon (a tour station, the tour's next waypoint, the horse): walk to the
 // thing and interact. The controllers report the place on the ground (a tour station's at its
 // ring); the game draws the icon about 2.5 m above it (the next-station diamond in lab r17). A tap
@@ -775,7 +791,8 @@ bool icon_hit(const Pick& req, const float pl[3], float out[3]) {
   for (size_t i = 0; i < n; ++i) {
     const float flat = std::hypot(t[i].x - pl[0], t[i].y - pl[1]);
     float a[2], b[2];
-    if (flat < 1.5f || flat > 80.0f || !screen(t[i].x, t[i].y, t[i].z, a) ||
+    const float ip[3] = {t[i].x, t[i].y, t[i].z};
+    if (flat < 1.5f || flat > 80.0f || near_closed_station(ip) || !screen(t[i].x, t[i].y, t[i].z, a) ||
         !screen(t[i].x, t[i].y, t[i].z + 3.0f, b))
       continue;
     const float ab[2] = {b[0] - a[0], b[1] - a[1]}, at[2] = {tap[0] - a[0], tap[1] - a[1]};
@@ -820,6 +837,16 @@ void begin(const PickResult& r, const Pick& req) {
     set_status("refused: no player");
     return;
   }
+  // A world station's view holds the player until its Close (Q) and ignores the walk's keys: the
+  // tap closes the view instead, with the game's own Q. The point was seen through the station's
+  // camera, so nothing walks; the next tap does.
+  if (station_view()) {
+    const bool closing = station_close("a tap");
+    ACO_LOG("walk: tap #%u %s", req.seq,
+            closing ? "closes the station view (Q) instead of walking" : "dropped: the station view is closing");
+    set_status("refused: station view (closing it)");
+    return;
+  }
   float icon[3];
   if (icon_hit(req, pl, icon)) {
     start(icon, true, std::hypot(icon[0] - pl[0], icon[1] - pl[1]), 0, req, "an icon");
@@ -851,6 +878,11 @@ void begin(const PickResult& r, const Pick& req) {
     ACO_LOG("walk: tap #%u refused: %s (%.1f m, slope %.0f)", req.seq, refuse, r.dist, r.slope);
     set_status(std::string("refused: ") + refuse);
     return;
+  }
+  if (interact && near_closed_station(r.p)) {
+    interact = false;
+    ACO_LOG("walk: tap #%u: no interaction, a station's view ended %.0f s ago %.1f m from there", req.seq,
+            now_s() - g_station_closed_at, std::hypot(r.p[0] - g_station_spot[0], r.p[1] - g_station_spot[1]));
   }
   start(r.p, interact, flat, r.slope, req, "the ground");
 }
@@ -1596,6 +1628,14 @@ void walk_on_present(IDXGISwapChain* sc) {
     } else {
       set_status("refused: not in the world");
     }
+  }
+  {
+    static bool was = false;
+    const bool in_view = station_view();
+    float pl[3];
+    if (in_view && !was && player_pos(pl)) memcpy(g_station_spot, pl, sizeof(pl)), g_station_spot_set = true;
+    if (!in_view && was) g_station_closed_at = now_s();
+    was = in_view;
   }
   odyssey_navigation::camera(view.yaw, world && !L.on && !cancel);
   step(view, world, cancel);

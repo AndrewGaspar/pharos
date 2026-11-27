@@ -25,7 +25,7 @@ Quiver SDK channel is connected or in the lab.
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
 | `story_end` | a tour's end screen ("STORY CANCELLED" or completed: Rating, Tags, Esc EXIT STORY, F1 RESTART, F2 REPORT), since layout revision 21 | the top page is UGCQuestResultPage (`src/world/menus.cpp`; its backdrop alone reads `tour_info`). Static, and from the person's log; the end screen was not detected live |
 | `learn_more` | Learn More while Aegis draws its own page for the phone ([touch] learn_more_cards) | `tour_info`, refined by `src/world/learnmore.cpp` (below, "The Learn More page") |
-| `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
+| `explore` / `explore,tour_card` / `explore,info_card` / `…,station` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up; `station` while a world station's view holds the camera and the player until Q (layout revision 24) | HUD compass; card art; the info card's panel; `station` from the game's DiscoveryModeManager +0x239 (`src/world/station.cpp`, below, "World stations: the station view") |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
 | `loading` / `loading,startup` | the launch, from load until the first screen is recognised, and the world the game renders before its first page; loading screens, and anything else with no 3D world; `startup` while Aegis draws the startup screen for the phone | said by `screen_init` at load when Quiver offers an SDK channel (the SDK sends it on connect); then the loading hint's key glyphs alone, or nothing; before the first page, `dialog` becomes `loading`, and on PressStartPage `menu` becomes `loading,startup` (`src/world/loadscreen.cpp`, below, "The startup screen") |
 
@@ -686,7 +686,10 @@ the 1280×720 window, because the window wasn't held at a phone's width. A doubl
 viewer at a head zoomed about that head. So the anchor maps upright coordinates as it should with
 the flip. The menus' pictures are drawn the same way (docs/MENUS.md: stored bottom row first, r47).
 
-### Stuck at Perikles's Residence (the person's log, 2026-11-26 19:28–19:36; not reproduced)
+### Stuck at Perikles's Residence (the person's log, 2026-11-26 19:28–19:36; explained below)
+
+This was the world station's view, which only Q closes: see "World stations: the station view".
+The original reading of the log follows.
 
 From 19:28:50 to 19:36 the player didn't move. Every tap-to-walk switched to the stick fallback and
 stopped with `cancelled: the game is paused`, which means the position didn't change for 10 frames
@@ -714,6 +717,96 @@ looks like a scripted or interaction state, not like anything Aegis held. What r
 lab: the same tour (Tours tab, item 0, the featured tour that evening; its station 1 was Learn More
 tour id 100011982), the Perikles's Residence place near (643, 1234, 212). Tap its icon so the walk
 presses E, play the audio, close the page with the reader, then try W, the stick and M.
+
+## World stations: the station view (layout revision 24)
+
+**The lock.** On the person's phone (2026-11-26, portrait), closing a place's Learn More twice left
+the player stuck: at Perikles's Residence (above) and at the Greek house's "Gods of the Household"
+(22:10–22:12, The Urban Household tour running). The camera stayed close on the place's subject, a
+statue filling the portrait screen. The stick, tap to walk, M and Tab did nothing; Esc and E worked,
+and E reopened the place's Learn More. Aegis's context read `explore`.
+
+**The cause: the game's own station view, closed only by Q** (live, aegis-touch2 r29–r30, 1280×720,
+real clock, 30 fps cap; the faked 440×956 pt portrait phone of the FOV runs, window 331×720).
+- The Discovery Tour's *places* (a purple beam and "E Interact": Perikles's Residence at (643, 1234,
+  212), Gods of the Household at (661, 1232, 213)) are world stations, not tour stations: their Learn
+  More reads `station 0 of 0` with no tour id. E there turns the camera to the subject and holds it,
+  with an info card whose legends are **E LEARN MORE · (mouse) HIDE · (mouse) LOOK · Q CLOSE**.
+- In that view, W held 2 s left the player's position bit-identical; M and Tab didn't change the
+  screen. E opened Learn More. Q on Learn More (the game's key, and what the reader's Close presses)
+  closed the page and **returned to the station view**, not to the world. A right click (the
+  info-card layer's Hide) hid the card: the context became plain `explore`, the camera still held
+  (the person's `explore,info_card` → `explore` at 22:10:30). Q, with the card shown or hidden, ended
+  the view, and W then moved her.
+- In portrait the card's legend row is wider than the window: Q CLOSE is cut off at the right edge
+  (only the Q key cap shows), and the phone's explore layer had no Q. So nothing on the phone could
+  leave the view. The 16:9 window during the page's exit (`dialog,dialog_cards`, the dialogue pan's
+  vswap) and the reader's Q were not the cause: the game's page (`learnmore off`, no phone, r29)
+  closed into the same view.
+- The person's later taps fit it: walk #3 (22:10:36) went to the statue "then interact" and the page
+  opened 85 ms later (E in the view is Learn More; the explore layer's double tap is E too), and walk
+  #4 saw `no movement from the keys`.
+
+**Where the game keeps it** (static, ACOdyssey.exe 1.5.6; read live in r29–r30).
+- DiscoveryModeManager (TypeInfo 0x5333a48, 0x490 bytes, vtable 0x431fd78; the instance at
+  0x5afd758) byte **+0x239** is the view. The type DiscoveryModeIsWorldStationPlayingCondition tests
+  it (0x26004a0: `cmp byte [manager+0x239], 0`; its neighbours test +0x23b, camera follow, and +0x23c,
+  first person).
+- The manager's delegate at +0x260 (0x25dfae0) begins a world station (the station's +0x77 set): it
+  clears +0x23e and sets +0x239. The one at +0x280 (0x25dff10) ends a station: for a world station it
+  clears +0x239, for a tour station it calls 0x258d3e0; then it sets +0x23e and +0x23a. Live, the
+  bytes +0x238..+0x23f read `00 00 01 01 00 00 01 00` in the world and `00 01 01 01 00 00 00 00` in
+  the view (the info card shown, hidden, or Learn More up), and went back at Q. A tour station's info
+  card after its narration left +0x239 at 0 (r30, The Urban Household station 1).
+
+**What Aegis does** (`src/world/station.cpp`, `walk_to.cpp`).
+- **Context.** While +0x239 is set and the context is explore, Aegis adds `station`
+  (`explore,station`, `explore,info_card,station`). Layout revision 24's `station` layer has a
+  **Close** button (Q, primary, bottom centre above Learn more) and unbinds double tap, so a double
+  tap can't reopen the view as it closes. Info card's Hide now shows an eye, not a cross.
+- **Tap.** A tap to walk in the view presses Q (90 ms, as the reader's Close) and walks nowhere: the
+  point was seen through the station's camera. The log says `walk: tap #n closes the station view
+  (Q) instead of walking`. The next tap walks.
+- **Move stick.** W/A/S/D (or arrows) held 0.25 s in the view, 0.5 s or more after it began, press Q
+  once (`station: closing the station view (Q) for the move stick`). The game ignores them there
+  anyway. This applies only while a phone's viewport is up (or in the lab): a desk player has Q.
+- At most one Q per 1.5 s, only while the view is up and the context's first word is `explore`
+  (not over Learn More, a conversation or a menu). Pressing Q is the game's own Close; Aegis calls
+  nothing in the game and writes nothing.
+- **No reopening by a tap.** For 60 s after a view ends, a tap doesn't match an icon within 4 m of
+  where the player stood when it began, and a walk that ends within 4 m of there doesn't press E
+  (`walk: tap #n: no interaction, a station's view ended …`). The player still stands in the
+  station's ring, so E would open the view again. The Interact button and the info card's Learn more
+  still do.
+- Both escapes follow `[touch] walk_to`. The checks: the condition's 14 bytes (and its rip-relative
+  load of 0x5afd758), the begin handler's two stores and the end handler's test and store (13–14
+  bytes each), once; the manager's vtable at every read. On a mismatch, no `station` and no Q.
+- Lab verb `station` (the flag, the bytes +0x238..+0x23f, the Qs sent); `station off|auto` turns the
+  word and the Qs off for A/B; `station close` presses Q as a tap would.
+
+**Checked live** (r30 and r32, Gods of the Household, the faked portrait phone, Aegis's Learn More reader).
+The sequence each time: a phone tap on the station's icon (the walk arrives and presses E: view,
+`explore,info_card,station`), E (Learn More, `learn_more`), the reader's Close (back to the view,
+`explore,info_card,station`), then one escape, then S held 1 s, M, Esc. Six sequences:
+- Escape by a tap, three times: the view ended 0.1 s after the tap (`station: the station view
+  ended`), `explore`.
+- Hide (right click), then a tap: `explore,station` after Hide, then `explore`.
+- The move stick (D held 0.8 s): `explore`; the rest of the push moved her.
+- Close (Q).
+- After each, S moved her 1.5–5 m in 1 s, M opened the map and Esc closed it back to `explore`.
+- Perikles's Residence once, as in the person's log: Learn More, Listen, the reader's Close (back to
+  the view), then W held 1 s: `explore`, she moved 6 m, M opened the map.
+- A/B with `station off`: after the reader's Close, W held 2 s didn't move her, M and Tab did
+  nothing, and the context read `explore,info_card`, then `explore` after Hide: the person's lock.
+- After a close, a tap on the statue 2.4 m away walked there without E (`no interaction, a
+  station's view ended 26 s ago 2.4 m from there`) and the view stayed closed. (The window was 30 s
+  then; two taps on the station's icon 31 and 33 s after a close walked to it and reopened the view,
+  so it is 60 s now.) With 60 s (r32), a tap on the station's icon 16 s after a close walked to the
+  ground under it (`walk: #5 to the ground …`, no E) and the view stayed closed; the full sequence
+  above (tap escape) ran once more on that build.
+
+Not checked: a real phone; a gamepad's B or stick in the view; landscape (the legend row fits
+there, and the Close button is the same layer).
 
 ## Field of view (pinch, layout revision 20)
 
