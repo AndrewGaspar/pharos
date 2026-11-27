@@ -57,7 +57,9 @@ void glass(const Pen& p, Rect r, float rad, Glass g, float alpha = 1) {
     p.dl.shadow(p.P({r.x - 1, r.y + 2, r.w + 2, r.h + 2}), (rad + 2) * k, 14 * k, A(rgba(0, 0, 0, 0.45f)));
   Color top = rgba(22, 24, 28, 0.84f), bot = rgba(10, 11, 14, 0.90f), edge = kEdge;
   float ew = 1;
-  if (g == Glass::Selected) edge = rgba(255, 244, 220, 0.75f), ew = 1.25f;
+  // The highlight: lighter, warm glass and a bright edge, so a tap always shows.
+  if (g == Glass::Selected)
+    top = rgba(78, 74, 66, 0.9f), bot = rgba(48, 45, 40, 0.92f), edge = rgba(255, 248, 232, 0.95f), ew = 1.75f;
   if (g == Glass::Gold) edge = with_alpha(kGold, 0.85f), ew = 1.25f;
   if (g == Glass::Ghost) top = rgba(12, 13, 16, 0.5f), bot = rgba(12, 13, 16, 0.6f), edge = rgba(255, 255, 255, 0.16f);
   if (g == Glass::Primary) {
@@ -66,10 +68,11 @@ void glass(const Pen& p, Rect r, float rad, Glass g, float alpha = 1) {
     top = rgba(74, 60, 34, 0.92f), bot = rgba(40, 32, 18, 0.95f), edge = kGold, ew = 1.5f;
   }
   p.dl.panel(p.P(r), rad * k, A(top), A(bot), std::max(1.0f, ew * k), A(edge));
-  p.dl.panel(p.P({r.x, r.y, r.w, r.h * 0.55f}), rad * k, A(rgba(255, 255, 255, g == Glass::Primary ? 0.10f : 0.06f)),
+  p.dl.panel(p.P({r.x, r.y, r.w, r.h * 0.55f}), rad * k,
+             A(rgba(255, 255, 255, g == Glass::Primary ? 0.10f : g == Glass::Selected ? 0.12f : 0.06f)),
              A(rgba(255, 255, 255, 0)));
-  if (g == Glass::Selected)  // the game's highlight mark: a short gold bar inside the leading edge
-    p.dl.panel(p.P({r.x + 4, r.y + r.h * 0.25f, 2.5f, r.h * 0.5f}), 1.25f * k, A(kGold), A(kGold));
+  if (g == Glass::Selected)  // the highlight mark: a bar inside the leading edge
+    p.dl.panel(p.P({r.x + 4, r.y + r.h * 0.2f, 3.5f, r.h * 0.6f}), 1.75f * k, A(rgba(255, 248, 232)), A(rgba(236, 226, 206)));
 }
 
 // ---- icons, centred at (cx, cy) points, about s points across ----
@@ -178,15 +181,19 @@ void tab_strip(const Pen& p, Rect r, const MenuScreen& s, std::vector<MenuItem>&
 }
 
 void primary_button(const Pen& p, Rect r, const MenuScreen& s) {
-  glass(p, r, kPrimaryRadius, Glass::Primary);
+  // Disabled (the highlighted character is locked, or already the current one): plain glass, muted.
+  const bool on = s.primary_enabled;
+  glass(p, r, kPrimaryRadius, on ? Glass::Primary : Glass::Normal);
+  const Color c = on ? kGoldText : kMuted;
   const TextStyle st = p.ts(Face::Bold, 16, 0.1f);
   const std::u32string L = upper(s.primary);
   const float tw = p.w(L, st) + 2;
   const float iw = s.primary_icon == MenuScreen::PrimaryIcon::None ? 0 : 26;
   const float x = r.x + (r.w - tw - iw) / 2;
-  if (s.primary_icon == MenuScreen::PrimaryIcon::Play) icon_play(p, x + 9, r.y + r.h / 2, 18, kGoldText);
-  if (s.primary_icon == MenuScreen::PrimaryIcon::Check) icon_check(p, x + 9, r.y + r.h / 2, 16, kGoldText);
-  p.text(L, st, x + iw, r.y + (r.h - p.h(p.lay(L, st, tw + 4, 1))) / 2, tw + 4, Align::Left, kGoldText, 1);
+  if (s.primary_icon == MenuScreen::PrimaryIcon::Play) icon_play(p, x + 9, r.y + r.h / 2, 18, c);
+  if (s.primary_icon == MenuScreen::PrimaryIcon::Check) icon_check(p, x + 9, r.y + r.h / 2, 16, c);
+  if (s.primary_icon == MenuScreen::PrimaryIcon::Lock) icon_lock(p, x + 9, r.y + r.h / 2, 16, c);
+  p.text(L, st, x + iw, r.y + (r.h - p.h(p.lay(L, st, tw + 4, 1))) / 2, tw + 4, Align::Left, c, 1);
 }
 
 void ghost_button(const Pen& p, Rect r, const std::u32string& label) {
@@ -212,24 +219,36 @@ float row_height(const MenuRow& w) {
 
 void draw_row(const Pen& p, Rect r, const MenuRow& w, const std::string& group, std::vector<MenuItem>& items) {
   const float k = p.k;
-  const float a = w.enabled ? 1 : 0.5f;
+  const float a = w.enabled ? 1 : w.locked ? 0.42f : 0.5f;
   if (w.kind == MenuRow::Kind::Section) {
     // A gold spaced-capitals header at the bottom of its band, nothing to press.
     p.text(upper(w.title), p.ts(Face::Bold, 11.5f, 0.14f), r.x + 4, r.bottom() - 17, r.w - 8, Align::Left, kGold, 1);
     return;
   }
   const Color hole = rgba(18, 19, 23);
-  glass(p, r, kRadius, w.selected ? Glass::Selected : w.gold ? Glass::Gold : Glass::Normal, w.enabled ? 1 : 0.8f);
+  if (w.flash > 0)  // a choice just applied: a gold glow around the row, fading
+    p.dl.shadow(p.P({r.x - 4, r.y - 4, r.w + 8, r.h + 8}), (kRadius + 4) * k, 16 * k, with_alpha(kGold, 0.55f * w.flash));
+  glass(p, r, kRadius, w.selected ? Glass::Selected : (w.gold || w.chosen) ? Glass::Gold : Glass::Normal,
+        w.enabled ? 1 : w.locked ? 0.7f : 0.8f);
+  if (w.flash > 0)
+    p.dl.panel(p.P(r), kRadius * k, with_alpha(kGold, 0.32f * w.flash), with_alpha(kGold, 0.16f * w.flash));
   const TextStyle tst = p.ts(Face::Body, 17, 0, 1.15f), sst = p.ts(Face::Body, 13.5f), kst = p.ts(Face::Bold, 10.5f, 0.14f),
                   vst = p.ts(Face::Body, 15);
+  // The row's frame: the highlight's bright edge, the current choice's gold one (gold wins: a
+  // highlighted current row keeps the light fill and the gold edge).
+  const Color edge = w.chosen || w.gold ? with_alpha(kGold, w.chosen ? 1.0f : 0.85f)
+                     : w.selected      ? rgba(255, 248, 232, 0.95f)
+                                       : kEdge;
+  const float edge_w = w.chosen ? 2.0f : w.selected ? 1.75f : w.gold ? 1.25f : 1.0f;
   float x = r.x + 16;
   if (w.thumb.ok()) {
     // The game's photo at the leading edge, fading into the glass; the frame drawn again over it.
     const float tw = std::min(r.h * 1.45f, r.w * 0.36f);
     picture(p, {r.x, r.y, tw, r.h}, w.thumb, kRadius, a, tw * 0.28f);
-    const Color edge = w.selected ? rgba(255, 244, 220, 0.75f) : w.gold ? with_alpha(kGold, 0.85f) : kEdge;
-    p.dl.panel(p.P(r), kRadius * k, {}, {}, std::max(1.0f, (w.selected || w.gold ? 1.25f : 1.0f) * k), edge);
+    p.dl.panel(p.P(r), kRadius * k, {}, {}, std::max(1.0f, edge_w * k), edge);
     x = r.x + tw + 6;
+  } else if (w.chosen) {
+    p.dl.panel(p.P(r), kRadius * k, {}, {}, std::max(1.0f, edge_w * k), edge);
   }
   switch (w.icon) {
     case MenuRow::Icon::Gear: icon_gear(p, r.x + 26, r.y + r.h / 2, 22, with_alpha(kMuted, a), hole), x = r.x + 50; break;
@@ -308,7 +327,19 @@ void draw_row(const Pen& p, Rect r, const MenuRow& w, const std::string& group, 
     icon_check(p, right - 11, r.y + r.h / 2, 13, kGoldText);
     right -= 30;
   }
-  if (w.icon == MenuRow::Icon::Lock) icon_lock(p, right - 9, r.y + r.h / 2, 18, kMuted), right -= 28;
+  if (w.icon == MenuRow::Icon::Lock || w.locked) icon_lock(p, right - 9, r.y + r.h / 2 + 1, 18, kMuted), right -= 28;
+  if (!w.tag.empty()) {
+    // A gold pill: "CURRENT".
+    const TextStyle gs = p.ts(Face::Bold, 10.5f, 0.14f);
+    const std::u32string T = upper(w.tag);
+    const float gw = p.w(T, gs) + 16, gh = 20;
+    const Rect g{right - gw, r.y + (r.h - gh) / 2, gw, gh};
+    p.dl.panel(p.P(g), gh / 2 * k, with_alpha(kGold, 0.24f), with_alpha(kGold, 0.16f), std::max(1.0f, k), kGold);
+    p.text(T, gs, g.x, g.y + (gh - p.h(p.lay(T, gs, gw, 1))) / 2, gw, Align::Center, kGoldText, 1);
+    right -= gw + 10;
+  }
+  if (w.chosen)  // the current choice's mark: a gold bar inside the leading edge
+    p.dl.panel(p.P({r.x + 4, r.y + r.h * 0.2f, 3.5f, r.h * 0.6f}), 1.75f * k, kGold, rgba(180, 146, 80));
   if (w.kind == MenuRow::Kind::Plain && !w.value.empty()) {
     const float vw = p.w(w.value, vst) + 2;
     p.text(w.value, vst, right - vw, r.y + (r.h - p.h(p.lay(w.value, vst, vw, 1))) / 2, vw, Align::Right,
@@ -553,7 +584,7 @@ MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float 
   if (has_primary) {
     const Rect r{cx, y_primary, cw, kRow};
     primary_button(p, r, s);
-    out.items.push_back({p.P(r), s.primary_id, "", false, 0, true});
+    out.items.push_back({p.P(r), s.primary_id, "", false, 0, s.primary_enabled});
   }
   if (has_bar) {
     float tx = cx, tw = cw;

@@ -104,6 +104,39 @@ int main(int argc, char** argv) {
       s.tabs = tour_tabs, s.tab = 1, s.tab_prefix = "mnu.tab";
       s.detail_kicker = U"Famous Cities", s.detail_title = U"The Agora of Athens";
       s.detail_body = U"The tour's description, from the game.";
+    } else if (scene == "chars") {
+      // Character Selection: the current one (gold, "Current", just applied), a highlighted one,
+      // locked ones dimmed with a lock; the primary is Select for the highlighted row.
+      s.kicker = U"Characters", s.title = U"Character Selection", s.right = U"8/35 Unlocked";
+      const char32_t* names[] = {U"Kassandra", U"Alexios", U"Young Boy", U"Young Girl", U"Athenian Soldier",
+                                 U"Spartan Soldier", U"Hippokrates", U"Herodotos", U"Sokrates", U"Perikles"};
+      for (int i = 0; i < 10; ++i) {
+        MenuRow r;
+        r.title = names[i], r.id = "mnu.c6.r" + std::to_string(i);
+        r.chosen = i == 2, r.selected = i == 4, r.locked = i >= 6, r.enabled = !r.locked;
+        if (r.chosen) r.tag = U"Current", r.flash = 0.6f;
+        s.rows.push_back(r);
+      }
+      s.list_id = "mnu.l6";
+      s.primary = U"Select", s.primary_id = "mnu.c6.p", s.primary_icon = MenuScreen::PrimaryIcon::Check;
+      s.lead = MenuScreen::Lead::Back, s.lead_id = "mnu.back";
+      s.tabs = tour_tabs, s.tab = 2, s.tab_prefix = "mnu.tab";
+      s.detail_kicker = U"Character Selection", s.detail_title = U"Athenian Soldier";
+    } else if (scene == "chars-locked") {
+      s.kicker = U"Characters", s.title = U"Character Selection", s.right = U"8/35 Unlocked";
+      const char32_t* names[] = {U"Kassandra", U"Alexios", U"Young Boy", U"Hippokrates", U"Herodotos"};
+      for (int i = 0; i < 5; ++i) {
+        MenuRow r;
+        r.title = names[i], r.id = "mnu.c7.r" + std::to_string(i);
+        r.chosen = i == 0, r.selected = i == 3, r.locked = i >= 3, r.enabled = !r.locked;
+        if (r.chosen) r.tag = U"Current";
+        s.rows.push_back(r);
+      }
+      s.list_id = "mnu.l7";
+      s.primary = U"Locked", s.primary_id = "mnu.c7.p", s.primary_icon = MenuScreen::PrimaryIcon::Lock;
+      s.primary_enabled = false;
+      s.lead = MenuScreen::Lead::Back, s.lead_id = "mnu.back";
+      s.tabs = tour_tabs, s.tab = 2, s.tab_prefix = "mnu.tab";
     } else if (scene == "options") {
       s.kicker = U"Settings", s.title = U"Quick settings";
       MenuRow b;
@@ -129,17 +162,18 @@ int main(int argc, char** argv) {
       s.kicker = U"Assassin's Creed", s.title = U"ODYSSEY";
       s.title_pt = portrait ? 40 : 36, s.title_track = 0.16f;
       s.bottom_up = portrait;
-      std::vector<const char32_t*> rows = {U"Continue", U"Load Game", U"New Game", U"The Fate of Atlantis", U"My Stories",
-                                           U"Options"};
-      if (portrait) rows.assign(rows.rbegin(), rows.rend());
+      // The game's entries in its order, all equal rows; Continue (its first focus) in gold.
+      std::vector<const char32_t*> rows = {U"Continue", U"New Game", U"Load Game", U"Discovery Tour",
+                                           U"The Fate of Atlantis", U"My Stories", U"Options"};
       for (size_t i = 0; i < rows.size(); ++i) {
         MenuRow r;
-        r.title = rows[i], r.chevron = rows[i] != std::u32string(U"Continue") && rows[i] != std::u32string(U"New Game");
+        const std::u32string t = rows[i];
+        r.title = t, r.chevron = t != U"Continue" && t != U"New Game" && t != U"Discovery Tour";
+        r.gold = i == 0;
         r.id = "mnu.c5." + std::to_string(i);
         s.rows.push_back(r);
       }
       s.list_id = "mnu.l5";
-      s.primary = U"Discovery Tour", s.primary_id = "mnu.c5.p";
       s.ghost = U"Quit to Desktop", s.ghost_id = "mnu.c5.g";
     } else {
       fprintf(stderr, "unknown scene %s\n", scene.c_str());

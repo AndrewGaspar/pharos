@@ -45,9 +45,13 @@ struct MenuRow {
   std::u32string title, sub, value, kicker;  // value: right-aligned (plain) or the control's text
   bool chevron = false;   // opens something
   bool check = false;     // done (a gold tick)
-  bool selected = false;  // the focused or chosen row (the game's highlight look)
+  bool selected = false;  // the highlighted row (a tap, the primary acts on it): a light fill, a white edge and bar
+  bool chosen = false;    // what the game has applied (the current character): a gold edge and bar, and `tag`
   bool gold = false;      // featured (a gold border): Suggested
   bool enabled = true;
+  bool locked = false;    // not unlocked yet: dimmed, with a lock at the trailing edge (and `enabled` false)
+  std::u32string tag;     // a short gold label at the trailing edge ("Current")
+  float flash = 0;        // 0..1: a gold glow that fades (a choice just applied)
   bool on = false;        // Toggle
   int index = 0, count = 0;  // Stepper: the choice and how many
   float fraction = 0;     // Slider: 0..1
@@ -65,7 +69,8 @@ struct MenuScreen {
   std::string list_id;      // the list's group id (the phone streams its drag here)
   std::u32string primary;   // the primary action ("" = none)
   std::string primary_id;
-  enum class PrimaryIcon : uint8_t { None, Play, Check } primary_icon = PrimaryIcon::Play;
+  enum class PrimaryIcon : uint8_t { None, Play, Check, Lock } primary_icon = PrimaryIcon::Play;
+  bool primary_enabled = true;  // false: drawn muted, and its item says "enabled": false (the phone's "can't")
   enum class Lead : uint8_t { None, Close, Back } lead = Lead::None;  // the round button in the bar
   std::string lead_id;
   std::vector<std::u32string> tabs;  // the tab strip ("" = none)
