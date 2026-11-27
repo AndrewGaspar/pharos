@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d11.h>
 
+#include <cstdint>
 #include <functional>
 
 #include "rig/pose.h"
@@ -17,6 +18,8 @@ bool cpu_occlusion_probe();
 bool water_visibility_probe();
 bool terrain_tile_visibility_probe();
 bool sector_visibility();
+bool splash_visibility();
+uint64_t visibility_lens_revision();
 bool shadow_visibility_probe();
 bool shadow_caster_probe();
 bool native_visibility();

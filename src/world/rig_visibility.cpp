@@ -292,6 +292,17 @@ bool exchange_dispatch(bool enable) {
 }
 }  // namespace
 
+bool rig_visibility_splash_plan(uintptr_t view, uintptr_t camera, const float planes[6][4],
+                               rig::VisibilityPlan& out) {
+  // Sprite simulation precedes the render gather. Use the selected display's current
+  // native clip distances and currently published world lenses, independently of its last MainPass.
+  float near_m{}, far_m{};
+  return rig::splash_visibility() && view && camera && is_primary(camera) &&
+         field(camera + 0x5c0) == view && field(view + 0x5398) == camera &&
+         native_range(view, camera, near_m, far_m) &&
+         rig::native_visibility_plan(planes, near_m, far_m, out);
+}
+
 const rig::VisibilityPlan* rig_visibility_primary_plan(uintptr_t view, uint32_t frame) {
   const MainPass* pass = current_pass();
   if (!pass || !view || pass->view != view || pass->frame != frame ||

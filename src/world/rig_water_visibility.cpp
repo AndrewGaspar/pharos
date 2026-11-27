@@ -519,12 +519,133 @@ void on_present() {
 }
 }  // namespace sector
 
+// R33 showed the ordinary Splash display builder holding live sprites while its
+// last AABB test dropped the completed index list when gameplay faced away.
+namespace splash {
+constexpr Address kBuild = 0xb51c00, kBuilderVtable = 0x35c33d8;
+using Build = unsigned (*)(Address, unsigned, Address, Address, Address, bool, bool, Address, Address);
+std::array<ClassifierCall, 2> sites{{{0xb87189, static_cast<LONG64>(0x8b48fffcaa72e820ULL)},
+                                     {0xb52279, static_cast<LONG64>(0xf883ffdcbed2e840ULL)}}};
+std::atomic<unsigned> generation{}, rechecked{}, added{};
+std::atomic<bool> enabled{};
+struct Scope { Address camera; unsigned generation; };
+thread_local const Scope* current{};
+
+unsigned build(Address emitters, unsigned reserve, Address camera, Address scratch, Address fade,
+               bool bounds, bool alpha, Address offset_a, Address offset_b) {
+  const Scope scope{camera, generation.load(std::memory_order_acquire)};
+  struct RestoreScope {
+    const Scope* previous;
+    ~RestoreScope() { current = previous; }
+  } restore{current};
+  // The ordinary b87080 callback supplies receiver+0x4a as its first argument.
+  // Other consumers of b51c00 must never inherit this callback's camera.
+  current = bounds && enabled.load(std::memory_order_acquire) && rig::splash_visibility() &&
+      camera && ptr(emitters - 0x4a) == image + kBuilderVtable ? &scope : nullptr;
+  return reinterpret_cast<Build>(image + kBuild)(
+      emitters, reserve, camera, scratch, fade, bounds, alpha, offset_a, offset_b);
+}
+
+struct PlanCache {
+  Address camera{}, view{};
+  unsigned frame{}, generation{};
+  uint64_t revision{};
+  bool valid{};
+  alignas(16) rig::VisibilityPlan plan{};
+};
+thread_local PlanCache plan_cache{};
+int box(const Volume* stock, const void* lower, const void* upper, unsigned char* hint) {
+  const auto original = reinterpret_cast<BoxTest>(image + kBoxTest);
+  const int result = original(stock, lower, upper, hint);
+  const Scope* scope = current;
+  if (result != 2 || !scope || Address(stock) != scope->camera + 0x460) return result;
+  const auto& lo = *static_cast<const rig::Vec*>(lower);
+  const auto& hi = *static_cast<const rig::Vec*>(upper);
+  // The builder also tests its inverted accumulator when no sprite survived.
+  if (!(lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z &&
+        std::isfinite(lo.x) && std::isfinite(lo.y) && std::isfinite(lo.z) &&
+        std::isfinite(hi.x) && std::isfinite(hi.y) && std::isfinite(hi.z))) return result;
+  const Address camera = scope->camera;
+  if (!rig::splash_visibility() || camera != *reinterpret_cast<const volatile Address*>(image + 0x4c23d88))
+    return result;
+  const unsigned frame = *reinterpret_cast<const volatile unsigned*>(image + 0x48bdd38);
+  const uint64_t revision = rig::visibility_lens_revision();
+  auto& cache = plan_cache;
+  const Address view = ptr(camera + 0x5c0);
+  if (!view || ptr(view + 0x5398) != camera || std::memcmp(stock, reinterpret_cast<const void*>(view + 0xd0), sizeof(Volume)))
+    return result;
+  if (!cache.valid || cache.frame != frame || cache.camera != camera || cache.view != view ||
+      cache.generation != scope->generation || cache.revision != revision ||
+      std::memcmp(stock, &cache.plan.gameplay, sizeof(Volume)) != 0) {
+    cache.frame = frame;
+    cache.camera = camera;
+    cache.view = view;
+    cache.generation = scope->generation;
+    cache.revision = revision;
+    cache.valid = rig_visibility_splash_plan(view, camera, stock->planes, cache.plan);
+  }
+  if (!cache.valid) return result;
+  rechecked.fetch_add(1, std::memory_order_relaxed);
+  for (unsigned i = 0; i < cache.plan.count; ++i) {
+    unsigned char optical_hint{};
+    const int optical = original(&cache.plan.optical[i], lower, upper, &optical_hint);
+    if ((optical == 1 || optical == 3) && rig::splash_visibility() && enabled.load(std::memory_order_acquire) &&
+        generation.load(std::memory_order_acquire) == scope->generation && rig::visibility_lens_revision() == revision &&
+        camera == *reinterpret_cast<const volatile Address*>(image + 0x4c23d88)) {
+      added.fetch_add(1, std::memory_order_relaxed);
+      return optical;
+    }
+  }
+  return result;
+}
+
+bool supported_splash() {
+  const unsigned char builder[]{0x49,0x8d,0x4e,0x4a,0x48,0x89,0x44,0x24,0x20,0xe8,0x72,0xaa,0xfc,0xff};
+  const unsigned char count[]{0x41,0x89,0x46,0x44,0x85,0xc0,0x74,0x25};
+  const unsigned char camera_planes[]{0x41,0x0f,0x14,0xdc,0x49,0x8d,0x8e,0x60,4,0,0,0x41,0x0f,0x14,0xd1};
+  const unsigned char last_box[]{0x0f,0x29,0x5c,0x24,0x40,0xe8,0xd2,0xbe,0xdc,0xff,0x83,0xf8,2,
+                                 0x75,4,0x33,0xc0,0xeb,6,0x48,0x8b,3,0x8b,0x40,8};
+  const unsigned char classifier[]{0x48,0x89,0x5c,0x24,8,0x57,0x48,0x83,0xec,0x20,0x0f,0x28,5,0x9f,0xe1,0xc4,2};
+  return supported_image() && ptr(image + kBuilderVtable + 0x20) == image + 0xb87080 &&
+         bytes(0xb87180, builder) && bytes(0xb871a6, count) && bytes(0xb52230, camera_planes) &&
+         bytes(0xb52274, last_box) && bytes(0x91e150, classifier);
+}
+void restore() {
+  set_call(sites[1], false);
+  set_call(sites[0], false);
+}
+void on_present() {
+  static bool requested{};
+  const bool request = rig::native_visibility() && rig::splash_visibility();
+  if (requested == request) {
+    if (!request) restore();
+    return;
+  }
+  requested = request;
+  generation.fetch_add(1, std::memory_order_acq_rel);
+  if (request) {
+    static const bool ready = lab_active() && supported_splash() &&
+        prepare_calls(sites, std::array<Address,2>{Address(build), Address(box)});
+    const bool installed = ready && set_call(sites[0], true) && set_call(sites[1], true);
+    if (!installed) restore();
+    enabled.store(installed, std::memory_order_release);
+    ACO_LOG("rig splash: particle bounds %s", installed ? "armed" : "skipped");
+  } else {
+    enabled.store(false, std::memory_order_release);
+    restore();
+    ACO_LOG("rig splash: rechecked=%u optical_added=%u restored=%d", rechecked.exchange(0),
+            added.exchange(0), !sites[0].installed && !sites[1].installed);
+  }
+}
+}  // namespace splash
+
 }  // namespace
 
 void rig_water_visibility_on_present() {
   std::lock_guard lock(install_lock);
   terrain_on_present();
   sector::on_present();
+  splash::on_present();
   const bool request = rig::native_visibility() && rig::water_visibility_probe();
   static bool requested{};
   if (request == requested) {

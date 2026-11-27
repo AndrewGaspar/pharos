@@ -46,7 +46,7 @@ enum CaptureFlag : unsigned {
   Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4, NativeVisibility = 8,
   AllClusterFaces = 16, TerrainVisibility = 32, IgnoreCpuOcclusion = 64,
   WaterVisibility = 128, ObserveShadowVisibility = 256, ExtendShadowCasters = 512,
-  TerrainTileVisibility = 1024, SectorVisibility = 2048
+  TerrainTileVisibility = 1024, SectorVisibility = 2048, SplashVisibility = 4096
 };
 struct Session {
   std::wstring dir;
@@ -79,6 +79,7 @@ std::mutex visibility_lock;
 VisibilityCorners visibility_corners{};
 std::array<View, 32> world_lenses{};
 unsigned world_lens_count{};
+std::atomic<uint64_t> lens_revision{};
 thread_local const View* current_view = nullptr;
 std::mutex color_lock;
 ComPtr<ID3D11Texture2D> color, staging;
@@ -94,6 +95,7 @@ void finish(const char* status) {
   active_flags.store(0, std::memory_order_release);
   {
     std::lock_guard lock(visibility_lock);
+    lens_revision.fetch_add(1, std::memory_order_release);
     visibility_corners.count = 0;
     world_lens_count = 0;
   }
@@ -122,6 +124,7 @@ bool configure_visibility(FILE* f) {
     else if (!strcmp(p, "clusters")) flag = AllClusterFaces;
     else if (!strcmp(p, "terrain")) flag = TerrainVisibility;
     else if (!strcmp(p, "terrain-tiles")) flag = TerrainTileVisibility;
+    else if (!strcmp(p, "splash-bounds") && title::origins) flag = SplashVisibility;
     else if (!strcmp(p, "sector-box")) flag = SectorVisibility;
     else if (!strcmp(p, "occlusion")) flag = IgnoreCpuOcclusion;
     else if (!strcmp(p, "water")) flag = WaterVisibility;
@@ -133,7 +136,7 @@ bool configure_visibility(FILE* f) {
     p = next;
   } while (p);
   constexpr unsigned native_only = IgnoreCpuOcclusion | WaterVisibility | ObserveShadowVisibility |
-                                   ExtendShadowCasters | TerrainTileVisibility | SectorVisibility;
+                                   ExtendShadowCasters | TerrainTileVisibility | SectorVisibility | SplashVisibility;
   if ((run.flags & native_only) && (fields != 2 || strcmp(range, "native"))) return false;
   if (fields == 1) return true;
   if (!(run.flags & ExpandMainVisibility)) return false;
@@ -242,6 +245,7 @@ void publish_visibility(const Pose* body) {
       else next.add(world.pose, world.sx, world.sy);
     }
   visibility_corners = next;
+  lens_revision.fetch_add(1, std::memory_order_release);
 }
 float half(uint16_t h) {
   static const auto lookup = [] {
@@ -306,6 +310,8 @@ bool cluster_visibility_probe() { return active_flags.load(std::memory_order_acq
 bool terrain_visibility_probe() { return active_flags.load(std::memory_order_acquire) & TerrainVisibility; }
 bool cpu_occlusion_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreCpuOcclusion; }
 bool water_visibility_probe() { return active_flags.load(std::memory_order_acquire) & WaterVisibility; }
+bool splash_visibility() { return active_flags.load(std::memory_order_acquire) & SplashVisibility; }
+uint64_t visibility_lens_revision() { return lens_revision.load(std::memory_order_acquire); }
 bool sector_visibility() { return active_flags.load(std::memory_order_acquire) & SectorVisibility; }
 bool terrain_tile_visibility_probe() { return active_flags.load(std::memory_order_acquire) & TerrainTileVisibility; }
 bool shadow_visibility_probe() {
