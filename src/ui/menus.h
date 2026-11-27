@@ -78,6 +78,7 @@ struct MenuScreen {
   std::string tab_prefix;            // tab i is the item <tab_prefix>.<i>
   std::u32string ghost;              // a rare, destructive action away from the thumb (Quit to Desktop)
   std::string ghost_id;
+  bool ghost_close = false;          // the ghost's icon: a cross (Clear marker), not power
   // The focused item, on the side away from the thumb (landscape only).
   std::u32string detail_kicker, detail_title, detail_body;
   MenuPic detail_pic;  // a photo above the focused item's text (landscape), behind the header (portrait)

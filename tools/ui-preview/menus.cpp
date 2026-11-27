@@ -38,11 +38,22 @@ int main(int argc, char** argv) {
   m.safe = portrait ? Rect{0, 59 * k, float(W), float(H) - (59 + 34) * k}
                     : Rect{59 * k, 0, float(W) - 118 * k, float(H) - 21 * k};
   DrawList dl;
-  // The game's frame behind a mod-drawn menu is dimmed a little, as the game's own pages are.
-  dl.panel({0, 0, float(W), float(H)}, 0, rgba(4, 5, 7, 0.45f), rgba(4, 5, 7, 0.55f));
+  // The game's frame behind a mod-drawn menu is dimmed a little, as the game's own pages are (not the
+  // map, which stays the game's).
+  if (scene != "map" && scene != "mapempty")
+    dl.panel({0, 0, float(W), float(H)}, 0, rgba(4, 5, 7, 0.45f), rgba(4, 5, 7, 0.55f));
   MenuPlaced placed;
-  const std::vector<std::u32string> tour_tabs = {U"Map", U"Tours", U"Characters", U"Timeline"};
-  if (scene == "confirm") {
+  const std::vector<std::u32string> tour_tabs = {U"Map", U"Tours", U"Characters", U"Timeline", U"Help"};
+  if (scene == "map" || scene == "mapempty") {
+    // The Map tab (world/menus_map.cpp): the bar, Clear marker and, with a tour's card up (the game's,
+    // beside its icon), Go to Tour.
+    MenuScreen s;
+    s.lead = MenuScreen::Lead::Close, s.lead_id = "mnu.c6.b";
+    s.tabs = tour_tabs, s.tab = 0, s.tab_prefix = "mnu.c6.t";
+    s.ghost = U"Clear marker", s.ghost_id = "mnu.c6.g", s.ghost_close = true;
+    if (scene == "map") s.primary = U"Go to tour", s.primary_id = "mnu.c6.p";
+    placed = draw_menu(dl, m, s, 0);
+  } else if (scene == "confirm") {
     ConfirmScreen c;
     c.title = U"Travel";
     c.body = U"Your character will be moved to this location.";

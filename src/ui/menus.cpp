@@ -196,9 +196,10 @@ void primary_button(const Pen& p, Rect r, const MenuScreen& s) {
   p.text(L, st, x + iw, r.y + (r.h - p.h(p.lay(L, st, tw + 4, 1))) / 2, tw + 4, Align::Left, c, 1);
 }
 
-void ghost_button(const Pen& p, Rect r, const std::u32string& label) {
+void ghost_button(const Pen& p, Rect r, const std::u32string& label, bool cross = false) {
   glass(p, r, r.h / 2, Glass::Ghost);
-  icon_power(p, r.x + 24, r.y + r.h / 2, 18, kMuted, rgba(14, 15, 18));
+  if (cross) icon_close(p, r.x + 24, r.y + r.h / 2, 20, kMuted);
+  else icon_power(p, r.x + 24, r.y + r.h / 2, 18, kMuted, rgba(14, 15, 18));
   const TextStyle st = p.ts(Face::Body, 15);
   p.text(label, st, r.x + 42, r.y + (r.h - p.h(p.lay(label, st, r.w - 50, 1))) / 2, r.w - 50, Align::Left, kMuted, 1);
 }
@@ -603,7 +604,7 @@ MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float 
     Rect g;
     if (L) g = {left ? S.right() - 12 - gw : S.x + 12, bottom - 44, gw, 44};
     else g = {left ? S.right() - kGutter - gw : S.x + kGutter, S.y + 8, gw, 44};
-    ghost_button(p, g, s.ghost);
+    ghost_button(p, g, s.ghost, s.ghost_close);
     out.items.push_back({p.P(g), s.ghost_id, "", false, 0, true});
   }
   return out;

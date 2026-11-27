@@ -25,6 +25,8 @@
 #include "stereo/stereo.h"
 #include "ui/menus.h"
 #include "world/loc.h"
+#include "world/map_touch.h"
+#include "world/menus_ext.h"
 
 namespace aco {
 namespace {
@@ -265,6 +267,7 @@ const PageType kPageTypes[] = {
     {0x44481b0, "LegendPage"},             {0x4446c28, "HelpPage"},
     {0x4255040, "CreditsPage"},            {0x41c69f0, "EmptyPage"},
     {kStoryResultVt, "UGCQuestResultPage"}, {0x44529d8, "UGCQuestStartPage"},
+    {menus_ext::kWorldMapPageVt, "WorldMapPage"},
 };
 
 struct Sig {
@@ -447,7 +450,7 @@ PicRef pic_ref(uintptr_t field) {
 }
 
 // ---- what the UI thread saw: the top page, copied out each update ----
-enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options, Custom, Controls, Title };
+enum class Kind : uint8_t { None, Confirm, Pause, Blade, Tours, TourList, Options, Custom, Controls, Title, Timeline, Map };
 
 struct Row {
   std::u16string label, sub;
@@ -497,18 +500,27 @@ struct Snap {
   // either: they load after the page opens).
   std::vector<PicRef> thumbs, pics;
   PicRef detail;
+  // The Timeline's entries and eras, or the Map's card (world/menus_ext.h).
+  std::vector<menus_ext::Entry> ext;
+  std::vector<std::u16string> eras;
+  uintptr_t ext_page = 0;  // the Timeline or Map page
   bool operator==(const Snap& o) const {
     return page == o.page && kind == o.kind && title == o.title && body == o.body && buttons == o.buttons &&
-           rows == o.rows && tab == o.tab;
+           rows == o.rows && tab == o.tab && ext == o.ext && eras == o.eras;
   }
 };
 std::mutex g_snap_mu;
 Snap g_snap;
 
 enum class Act : uint8_t { None, Back, Yes, No, QuitTour, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section,
-                           Title, TitleCall, Sound, PauseCmd20 };
+                           Title, TitleCall, Sound, PauseCmd20, Travel, Marker };
+// The Map and Timeline screens' keys (world/menus_ext.h).
+Act ext_act(menus_ext::Do d) {
+  return d == menus_ext::Do::Travel ? Act::Travel : d == menus_ext::Do::ClearMarker ? Act::Marker : Act::None;
+}
 const char* act_name(Act a) {
   switch (a) {
+    case Act::Marker: return "clear_marker";
     case Act::Back: return "back";
     case Act::Yes: return "yes";
     case Act::No: return "no";
@@ -526,6 +538,7 @@ const char* act_name(Act a) {
     case Act::Title: return "title";
     case Act::TitleCall: return "title_call";
     case Act::Sound: return "sound";
+    case Act::Travel: return "travel";
     default: return "none";
   }
 }
@@ -553,6 +566,7 @@ bool g_refused_by_design = false;  // UI thread: run_action refused on purpose (
 std::atomic<uintptr_t> g_top_vt{0};     // the active top page's vtable RVA (UI thread), 0 = none
 
 std::atomic<bool> g_options_full{false};  // the player chose the game's own Options page (until it closes)
+std::atomic<bool> g_map_drawn{false};     // Aegis draws its bar over the Map tab
 uintptr_t g_options_full_page = 0;          // ... for this page (UI thread)
 
 // An option of the Options page by its label id (any section or subsection), or 0.
@@ -796,6 +810,19 @@ void take_snapshot(const std::vector<StackPage>& st) {
       if (s.rows.empty()) s.kind = Kind::None;
     } else if (child && vt_rva(child) == kControlsPageVt) {
       s.kind = Kind::Controls;  // the keyboard's diagram: Aegis shows the phone's controls instead
+    } else if (child && vt_rva(child) == menus_ext::kTimelinePageVt && menus_ext::sigs_ok()) {
+      // The Timeline: its tours by era (world/menus_timeline.cpp).
+      s.kind = Kind::Timeline;
+      s.ext = menus_ext::timeline_read(child, &s.eras);
+      s.ext_page = child;
+      for (const auto& e : s.ext) s.thumbs.push_back(pic_ref(e.image)), s.pics.push_back(pic_ref(e.icon));
+      if (s.ext.empty()) s.kind = Kind::None;
+    } else if (child && vt_rva(child) == menus_ext::kWorldMapPageVt && menus_ext::sigs_ok()) {
+      // The Map: the game's map, icons and card under Aegis's bar (world/menus_map.cpp).
+      s.kind = Kind::Map;
+      s.ext_page = child;
+      menus_ext::Entry e;
+      if (menus_ext::map_card(child, &e)) s.ext.push_back(e);
     } else if (vm && vt_rva(vm) == kToursVmVt && !opened) {
       // The Tours tab's own list.
       s.kind = Kind::Tours;
@@ -1025,6 +1052,12 @@ bool run_action(Act a, int index, const Snap& s) {
         }
       return false;
     }
+    case Act::Travel:
+      // The Timeline's entry `index`, or the Map's card: the card's own Go to Tour (Travel's Yes/No).
+      if (s.kind == Kind::Timeline)
+        return index >= 0 && size_t(index) < s.ext.size() && menus_ext::timeline_travel(s.ext_page, s.ext[size_t(index)].raw);
+      if (s.kind == Kind::Map) return menus_ext::map_travel(s.ext_page);
+      return false;
     case Act::Title:
     case Act::TitleCall: {
       // Title: entry `index` of kTitleCmds. TitleCall (the lab): the delegate at offset `index`, if its
@@ -1218,6 +1251,7 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
   }
   apply_option_sets(s);
   apply_hiding(st, s);
+  menus_ext::on_ui_thread();
 }
 
 bool hook_update() {
@@ -1685,12 +1719,16 @@ void draw_screen(IDXGISwapChain* sc) {
   // A portrait phone showing the 16:9 frame (the layout's "rotation": "fit") gets the game's own
   // page until menus have their portrait framing (docs/MENUS.md).
   const bool band = have_view && view.orientation == "portrait" && rw > rh;
-  const bool draw = active && supported && covered && !band;
+  // The Map tab stays the game's in portrait: the map's touch works on the whole 16:9 frame.
+  const bool map_portrait = snap.kind == Kind::Map && (rh > rw || (have_view && view.orientation == "portrait"));
+  const bool draw = active && supported && covered && !band && !map_portrait;
+  g_map_drawn.store(draw && snap.kind == Kind::Map);
   g_cards_active.store(active && !band);
   // Covered, not hidden: the tour menu (its keys must work) and the title (its backdrop is taken
   // from its own draws).
   g_hide_cover.store(snap.kind == Kind::Tours || snap.kind == Kind::TourList || snap.kind == Kind::Custom ||
-                     snap.kind == Kind::Controls || snap.kind == Kind::Title);
+                     snap.kind == Kind::Controls || snap.kind == Kind::Title || snap.kind == Kind::Timeline ||
+                     snap.kind == Kind::Map);
   // The title's art, also behind a Yes/No it asks (Quit to Desktop, New Game).
   const bool title_art = draw && (snap.kind == Kind::Title || (snap.kind == Kind::Confirm && snap.over_title));
   if (g_bg_want.exchange(title_art) != title_art) {
@@ -2085,6 +2123,44 @@ void draw_screen(IDXGISwapChain* sc) {
       }
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
+    } else if (snap.kind == Kind::Timeline || snap.kind == Kind::Map) {
+      // world/menus_ext.h builds these; the bar's Close and the tabs are added here, as above.
+      std::vector<menus_ext::Key> ek;
+      ui::MenuScreen s;
+      if (snap.kind == Kind::Timeline) {
+        screen = "timeline";
+        g_list.panel({0, 0, W, H}, 0, ui::rgba(16, 19, 24), ui::rgba(7, 8, 11));
+        if (g_selected_serial != snap.serial) {
+          // Start on the first tour not done yet.
+          g_selected = 0;
+          for (size_t i = 0; i < snap.ext.size(); ++i)
+            if (!snap.ext[i].done) {
+              g_selected = int(i);
+              break;
+            }
+          g_selected_serial = snap.serial;
+        }
+        g_selected = std::clamp(g_selected, 0, std::max(0, int(snap.ext.size()) - 1));
+        std::vector<ui::MenuPic> pics;
+        for (size_t i = 0; i < snap.ext.size(); ++i) pics.push_back(thumb(i).ok() ? thumb(i) : pic(i));
+        float sel_top = 0;
+        s = menus_ext::timeline_screen(snap.ext, snap.eras, g_selected, pics, pre, m.portrait, &ek, &sel_top);
+        add_tabs(s, keys, snap.tab, pre);
+        keys.push_back({"b", Act::Esc, 0});
+        for (const auto& k : ek) keys.push_back({k.key, ext_act(k.what), k.index});
+        placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
+        g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
+        if (g_drawn.serial != snap.serial) g_drawn.scroll.reveal(sel_top, sel_top + 56.0f, placed.view_pt);
+      } else {
+        screen = "map";
+        // No backdrop: the game's map, its icons and its tour card stay (menus_map.cpp).
+        const menus_ext::Entry* card = snap.ext.empty() ? nullptr : &snap.ext[0];
+        s = menus_ext::map_screen(card, pre, &ek);
+        if (snap.tab >= 0) add_tabs(s, keys, snap.tab, pre);
+        keys.push_back({"b", Act::Esc, 0});
+        for (const auto& k : ek) keys.push_back({k.key, ext_act(k.what), k.index});
+        placed = ui::draw_menu(g_list, m, s, 0);
+      }
     } else if (snap.kind == Kind::Blade) {
       screen = "pause";
       g_list.panel({0, 0, W, H}, 0, ui::rgba(4, 5, 7, 0.35f), ui::rgba(4, 5, 7, 0.5f));
@@ -2216,6 +2292,11 @@ bool on_action(const char* id, int phase, float, float x, float y) {
         ACO_LOG("menus: tap %s -> the game's own options", id);
         return true;
       }
+      if (k.act == Act::Marker) {
+        map_touch_clear_marker();  // the Map tab's Clear marker (world/map_touch.cpp)
+        ACO_LOG("menus: tap %s -> clear the map's marker", id);
+        return true;
+      }
       if (k.act == Act::None) {
         // A tour list's row: select it (the primary button goes there).
         g_selected = k.index;
@@ -2247,6 +2328,10 @@ bool on_action(const char* id, int phase, float, float x, float y) {
 // The story's end screen (UGCQuestResultPage, the game's own) is `story_end`: its backdrop reads
 // `tour_info`, whose buttons (Q, F, E, Space) do nothing there; the layout gives it Esc, F1 and F2.
 std::string context_filter(const std::string& d) {
+  // The Map tab: the layout's map-cards layer keeps the map's gestures without the map layer's Back
+  // and Go to Tour buttons (Aegis draws its own bar and Go to Tour); world/map_touch.cpp takes
+  // map_cards as the map.
+  if (g_cards_on.load() && g_map_drawn.load()) return "map_cards";
   if (g_cards_on.load()) return g_cards_confirm.load() ? "confirm_cards,menu_cards" : "menu_cards";
   if (g_top_vt.load() == kStoryResultVt && d != "loading") return "story_end";
   return d;
@@ -2598,6 +2683,12 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     return act_and_wait(Act::TitleCall, 0, ok, int(strtol(a[2].c_str(), nullptr, 16)));
   if (sub == "items") return items_json();
   if (sub == "sound") return act_and_wait(Act::Sound, 0, ok, a.size() >= 2 && a[1] == "denied" ? 1 : 0);
+  if (sub == "timeline" || sub == "map" || sub == "entity") {
+    const auto st = read_stacks(hub());
+    const uintptr_t top = st.empty() ? 0 : st.back().page;
+    const uintptr_t child = top && st.back().vt == kTourMenuVt ? hptr(top + kTmChild) : 0;
+    return menus_ext::verb(a, child, top, ok);
+  }
   if (sub == "back") return act_and_wait(Act::Back, 0, ok);
   if (sub == "row" && a.size() >= 2) return act_and_wait(Act::Row, 0, ok, atoi(a[1].c_str()));
   if (sub == "item" && a.size() >= 2) return act_and_wait(Act::Item, 0, ok, atoi(a[1].c_str()));

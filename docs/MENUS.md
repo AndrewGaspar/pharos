@@ -20,7 +20,9 @@ and checked live on touch-dt, runs r32–r52 (1280×720, real clock, 30 fps cap,
 - the tour menu's Tours and Characters tabs, with the game's photos, emblems and portraits;
 - a category's list of tours, and the lists of characters and mounts;
 - the title and main menu, with the game's title art; since dev.30 its entries are equal rows in the
-  game's order.
+  game's order;
+- since dev.31 (aegis-touch2 r11–r14): the Timeline tab, as a list by era with Go to Tour, and the
+  Map tab's bar, Clear marker and Go to Tour over the game's map (section "Map and Timeline").
 
 Dev.30 (section "Characters: locked, current, and the game's sound"): locked characters can't be
 selected, the current one is marked apart from the highlighted row, and an applied Select plays the
@@ -282,6 +284,12 @@ and otherwise leaves as the game's own (the `confirm` layer: Yes = Space, No = E
 - `menu title call <hex offset>`: call the title view model's delegate at that offset, if its function
   is one of the known ones (kTitleCmds, kTitleOther).
 
+**The Map and Timeline tabs** (`world/menus_map.cpp`):
+- `menu timeline`: the Timeline page's entries, raw (entity, tour, view model, card, its ids, texts);
+- `menu map`: the Map tab's view model and the card under the pointer;
+- `menu entity <hex> hide|show`: the pages' hidden flag on an entity, on the UI thread; refused unless
+  the entity has the top page's root entity's type (another kind crashed the game, r11).
+
 **Reading the pictures:**
 - `menu draws`: three frames of the game's UI sprite draws (VS `76b57ce1598793e5`, PS
   `97091288f72ad57c`): first draw index, count, and the t69/t70 views and textures with their size,
@@ -466,7 +474,8 @@ back.
 
 **The Controls tab** is the keyboard's diagram. Aegis shows "Playing on a phone" there instead: a
 text-only list of the phone's gestures and buttons. The tab strip has five tabs: Map, Tours,
-Characters, Timeline and Help (Controls). The Timeline stays the game's own, with touch.
+Characters, Timeline and Help (Controls). Map and Timeline are Aegis's since dev.31 (section "Map and
+Timeline").
 
 ## Photos in rows (touch-dt r46–r52, dev.28)
 
@@ -688,9 +697,118 @@ integration pass (touch-dt r57, landscape faked phone):
   accept is silent in the Discovery Tour too; a sound for Select needs one of those, or the
   list button's own SoundUIAction. The lab has no audio device, so nothing was heard either way.
 
+## Map and Timeline (aegis-touch2 r11–r14, dev.31)
+
+Both tabs are in their own files, `src/world/menus_timeline.cpp` and `src/world/menus_map.cpp`, behind
+`src/world/menus_ext.h`. `world/menus.cpp` only reads them into its snapshot (`Kind::Timeline`,
+`Kind::Map`), adds the bar's Close and tabs, and runs `Act::Travel` and `Act::Marker`. Both are gated
+like the other screens: `[touch] menu_cards` and a phone with items and groups.
+
+### The Timeline
+
+**The data** (static: the page's reflection table and its open function 0x2f03070; live r12):
+- DiscoveryTimelinePage (vtable 0x44423e0) holds 8 entries at +0x138 (count +0x140 >> 17), 0x18 bytes
+  each (DiscoveryTimeLineEntry):
+
+| Field | Holds |
+| --- | --- |
+| +0x00 | the EntityGroup on the timeline picture (handle pointer) |
+| +0x08 | the DiscoveryTour (handle pointer; vtable 0x4329250) |
+| +0x10 | its DiscoveryModeTimelineEntryViewModel (a handle; vtable 0x4441d08), made when the page opens |
+
+- The entry view model's +0x20 is the tour's DiscoveryTourTimelineCardViewModel (vtable 0x4441dd0,
+  handle pointer). It has DiscoveryTourCardViewModel's layout, which the map's card shares:
+
+| Field | Property (CRC32 of the name) |
+| --- | --- |
+| +0x260 / +0x268 | Image, Icon (image handles) |
+| +0x270 / +0x274 / +0x278 | Title, SubTitle (the category), Description: string ids |
+| +0x280 | Tour (handle pointer) |
+| +0x288 / +0x28c | TotalStations, EstimatedTime (minutes) |
+
+- So every entry is a tour. Live (r12), in the array's order: Knossos, The Olympic Games, Thermopylai,
+  Democracy in Athens, Battle of Marathon, The Oracle of Delphi, Battle of Amphipolis, Mycenae.
+- **The picture's labels, dates and eras** are not in the view models. They are the layout's text
+  components, each with a string id (`menu texts`, r12): the eras Bronze Age (100016938, 3000–1100 BCE
+  100016939), Geometric Period (100016940/1), Archaic Period (100016942/3) and Classical Greece
+  (100016944/5), and one label and date per entry. Which tour each label belongs to was read from the
+  card the game shows while the pointer rests on its figure (r12: Herodotos is The Oracle of Delphi,
+  Greco-Persian Wars is Battle of Marathon, Peloponnesian War is Battle of Amphipolis, Perikles'
+  Democratic Reforms is Democracy in Athens). `kPlaced` in menus_timeline.cpp maps a card's Title id
+  (the same in every language) to its label id, date id, era and start year. A tour it doesn't know is
+  listed last, under its category.
+
+**Travel.** The card's setup (vtable slot 27, 0x2eda1c0) binds Go to Tour to 0x2ef6d60(card): it asks
+DiscoveryModeManager (+0x120, 0x26286c0) for the Travel Yes/No with the callback 0x2ef6e30(card,
+answer). Unless the answer is No, that fast-travels to card +0x280's tour (0x2f06250: the tour's
+DiscoveryEntry +0x10, a FastTravelEntry, through MenuManagerGame 0x2f1a840). The Tours list's tour
+items use the same pair with their +0x60 (0x2eff640, 0x2ef6df0). Aegis calls 0x2ef6d60 on the
+selected entry's card on the UI thread; the Yes/No is then Aegis's.
+
+**The screen:** the column lists the entries oldest first under their eras ("BRONZE AGE · 3000-1100
+BCE"), each row the picture's label with its date and the tour ("2700-1350 BCE · Knossos"). The far
+side shows the selected row's tour: its category, title, text and "8 stations · 15 min". Go to Tour
+is the primary. The game's page is covered, not hidden, so Q, E and Esc keep working.
+
+**Checked live (r13):** the screen as above; Olympic Games' Go to Tour asked "Travel" ("Any unfinished
+Tour progress will be lost…") in Aegis's Yes/No, and YES travelled to the Sanctuary of Olympia.
+
+**Pictures:** none yet. The rows want the card's Icon (the category's emblem) and Image, but the game
+draws them only in its own card, which shows while the pointer rests on a figure; the figures
+themselves (the Minotaur, Herodotos…) are the entries' entity groups' images, not yet followed.
+
+### The Map tab
+
+**Same map.** The tour menu's Map tab is WorldMapPage (vtable 0x4453618, MainMenuPage +0x178), over the
+same WorldMapManager map that `world/map_touch.cpp` drives: the screen detector reads `map` there
+(r11), and in r14 a pinch streamed through `map_stream` zoomed it out to the whole of Greece (camera
+5189 → 20001). M opens the same screen: MainMenuPage on its Map tab (r14).
+
+**The card** (static, live r11–r12): WorldMapPage +0x5d0 is its WorldMapPageViewModel (vtable
+0x4454ec8, handle pointer). Its +0xf0 is the card shown for the icon under the pointer (a handle; the
+setter 0x2fb7130 notifies the binding 0xd5e50495). A tour's card is DiscoveryTourWorldMapCardViewModel
+(vtable 0x4441a68) with the layout above; its setup (slot 27, 0x2eda630) binds the same Go to Tour,
+0x2ef6d60. Stations, places and world stations have other cards (0x44417d0, 0x44418b0, 0x4441990),
+without Go to Tour.
+
+**What Aegis draws:** the bar (Close and the tabs), Clear marker as the ghost button away from the
+thumb (`map_touch_clear_marker`, the same as the map layer's), and, while a tour's card is up, Go to
+Tour as the primary under the thumb. No backdrop: the map, its icons and the game's card stay. The
+context is `map_cards` instead of `map` or `map,map_card`. Layout revision 23's `map-cards` layer
+binds the map's gestures (map.gesture, map.zoom_in, map.hold, tap = move the pointer) with no
+widgets, so the map layer's Back and the map-card layer's Go to Tour don't show. `map_touch` treats
+`map_cards` as the map. Its long press there waits for the card's view model rather than the context
+(`menus_ext::map_card_since`), after moving the pointer aside (`point_aside`, away from the window's
+edges: at the top edge the map scrolled itself, r13).
+
+**Portrait** keeps the game's own map tab (as before), since the map's touch works on the 16:9 frame
+(r14: a portrait viewport read `map`, nothing drawn).
+
+**Checked live (r14, landscape faked phone):** the bar, Clear marker and context `map_cards` with 8
+items; resting the pointer on a tour icon (Gods and Love) brought up the game's card and Aegis's Go to
+Tour; its tap asked Travel in Aegis's Yes/No, and NO came back to the map tab. `map_hold` on the sea
+set a marker, Clear marker removed it (`cleared`); `map_hold` on the icon asked Travel (log: "Go to
+Tour"). Close left the menu (`explore`).
+
+**M-C1 (the card fixed at one side) is not built**: the game's card couldn't be hidden.
+- Its widgets are plain Entity / EntityGroup objects, not the pages' UI entities (vtable 0x41c5d90).
+  The pages' hidden flag (0x18f7c20) on a WorldMapPage entity group (+0x158) crashed the game in r11
+  (ACOdyssey.exe+0x18a04b0).
+- Emptying +0xf0 through the game's setter (a reference kept on the card) left the widget up (r13).
+- Writing the entity group's +0x139 (1 while the card is closed) left it up too; the closed card's
+  groups also had bit 0x4000 (and 0x40) set in +0x78 (r13).
+- A lead not yet tried: the entity visibility call the dialogue uses on its choice widget
+  (0x18fd580, docs/DIALOGUE.md §4), on the card's root entity group. The root has no parent pointer
+  (+0x70 is 0); live it was found only by scanning text components for the card's title and following
+  +0x10 (owner) and +0x70 (parent).
+
+A preview with an Aegis-drawn card fixed in the thumb column was built (r11, `draw_menu_card`) and
+looked right, but with the game's card beside it, so it was taken out.
+
 ## Not built yet
 
-- The Timeline tab (it stays the game's own, with touch).
+- The map card fixed at one side (M-C1): see "The Map tab".
+- The Timeline's pictures.
 - The YES/NO and the tab names in other languages.
 - PressStartPage ("press any key") stays the game's, with the layout's tap.
 
@@ -715,6 +833,8 @@ what you need to carry on.
   - the context filter (`menu` → `menu_cards`, `confirm` → `confirm_cards,menu_cards`);
   - the lab verb `menu`;
   - the game's pictures: `pic_ref` (the chain), `sprite_sink`, `pics_update` and the atlas, `pic_for`.
+- `src/world/menus_ext.h`, `menus_timeline.cpp`, `menus_map.cpp`: the Timeline and Map tabs (reading,
+  Travel, their screens, the lab's `menu timeline|map|entity`). menus.cpp reads them into `Snap::ext`.
 - To add a screen:
   1. Add a `Kind`.
   2. Read it in `take_snapshot`. Keep values that change during a drag out of `Snap::operator==`, as
@@ -807,7 +927,7 @@ In what follows, `Q` stands for `quiver --machine rayblaster lab`, and every com
   or play the generic accept that Aegis plays?
 - **Labels:** "N/M Unlocked", "Current", "Selected", "Locked" and "Select" are English; find their
   string ids (`menu texts Unlocked`).
-- **The Timeline tab** (DiscoveryTimelinePage): still the game's own.
+- **The map card at one side (M-C1)** and **the Timeline's pictures**: section "Map and Timeline".
 - **Labels with no id** (YES, NO, the tab names) are English.
 - **Pictures:** tour rows can only show their category's emblem, since a tour's own photo isn't loaded
   until it is featured (r46). The Characters tab's landscape far side is empty.

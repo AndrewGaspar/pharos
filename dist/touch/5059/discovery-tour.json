@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 22,
+  "revision": 23,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
-  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, story_end, loading). README.md beside this file says how each binding was verified.",
+  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, story_end, loading, and menu_cards, confirm_cards and map_cards while Aegis draws a menu screen itself). README.md beside this file says how each binding was verified.",
   "layers": [
     {
       "name": "default",
@@ -173,6 +173,19 @@
       "widgets": [
         {"id": "go", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -8], "size": [148, 52], "label": {"text": "Go to tour", "glyph": "tour"}, "binding": {"mouse": "right"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"}
       ]
+    },
+    {
+      "name": "map-cards",
+      "$comment": "The tour menu's Map tab while Aegis draws its own tab bar, Close, Clear marker and the tour card's Go to Tour under the thumb (context map_cards, instead of map and map_card; only for a phone whose viewport says items and groups). The map's gestures are the map layer's: Aegis drives the camera from map.gesture; a tap moves the pointer, and resting on a tour icon brings up the game's card beside it; double tap zooms in; long press is Go to Tour on an icon, else a marker. Aegis's bar and buttons are items, so they take their own taps.",
+      "when": {"context": ["map_cards"]},
+      "gestures": {
+        "tap": {"mouse_move": "point"},
+        "double_tap": {"action": "map.zoom_in", "at": "point"},
+        "long_press": {"action": "map.hold", "at": "point"},
+        "drag": {"action": "map.gesture", "at": "point"},
+        "two_drag": null,
+        "pinch": {"action": "map.gesture", "at": "point"}
+      }
     },
     {
       "name": "menu",

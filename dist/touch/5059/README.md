@@ -39,6 +39,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `learn_more`: Aegis's own Learn More page (replaces `tour_info` while drawn); only for a phone whose viewport says `items` and `streams` | drag and pinch = `lm.gesture` (Aegis scrolls the text, pans the landscape photo, pans and zooms the photo viewer); tap = `lm.tap`, double tap = `lm.tap2` at the point; the page's controls are items (`lm.p<page>.<name>`) | none: Transcript, Listen, Photo and Close are drawn by Aegis |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `menu_cards` (instead of `menu`; with `confirm_cards` instead of `confirm`): Aegis draws the page itself (`[touch] menu_cards`; the Discovery Tour's pause, Yes/No dialogs, the tour menu's Tours tab and a category's tours) and sends its targets as items `mnu.<serial>.<key>` and its list as a scroll group; only for a phone whose viewport says `items` and `groups` | none (the items and the group take every touch) | none (the drawn screen has its own Back, Close, Yes and No) |
+| `map_cards` (instead of `map` and `map_card`): the tour menu's Map tab while Aegis draws its tab bar, Close, Clear marker and the tour card's Go to Tour (`[touch] menu_cards`; landscape only; a phone whose viewport says `items` and `groups`) | as `map` (map.gesture, map.zoom_in, map.hold; tap moves the pointer, and resting on a tour icon brings up the game's card) | none (Aegis's bar and buttons are items) |
 | `loading`: loading screens, and the launch (Aegis says it from load until the first screen is recognised, over the game's splash) | none | none |
 | `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog_game`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait. Not over Aegis's dialogue cards (`dialog_cards`), which are drawn for the phone |
 
@@ -77,6 +78,8 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 23** (the Map tab's `map-cards` layer, dev.31). It adds the `map-cards` layer: the map's
+  gestures with no widgets, for the context `map_cards`. LIVE_PENDING
 - **Revision 22, merged** (dev.30). One layout with revisions 19–22's changes: the explore move
   stick, the pinch on `dt.fov`, the `story-end` layer and the bare `loading` layer, `"rotation": "fit"`.
   The installed `quiver touch validate`: 23 layers, 62 widgets; Aegis's 1022 (rebuilt offline with

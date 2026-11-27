@@ -24,6 +24,7 @@
 #include "dlss/upscaler.h"
 #include "fg/camera.h"
 #include "world/fov_touch.h"
+#include "world/menus_ext.h"
 
 namespace aco {
 namespace {
@@ -416,6 +417,11 @@ void button(bool right, bool down) {
                         : (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
   SendInput(1, &in, sizeof(in));
 }
+// A spot beside (fx, fy), off an icon there, and away from the window's edges (at an edge the map
+// scrolls itself: aegis-touch2 r13, the top edge panned it).
+void point_aside(float fx, float fy) {
+  point_at(fx + (fx < 0.5f ? 0.05f : -0.05f), std::min(0.85f, std::max(0.15f, fy)));
+}
 void click(float fx, float fy, bool right) {
   if (!point_at(fx, fy)) return;
   Sleep(60);
@@ -440,9 +446,15 @@ bool context_has(const char* name) {
 // click); elsewhere a left click sets a marker (or removes the one there).
 void hold(float fx, float fy) {
   std::thread([fx, fy] {
+    // On Aegis's map tab the context is map_cards, without map_card (world/menus.cpp): a card the
+    // game brings up after the pointer moved (its view model, world/menus_map.cpp) says it instead.
+    const bool own = context_has("map_cards");
+    if (own) point_aside(fx, fy), Sleep(80);  // off the icon it was on, so its card comes up again
+    const double t0 = menus_ext::map_now();
     if (!point_at(fx, fy)) return;
-    for (int i = 0; i < 12 && !context_has("map_card"); ++i) Sleep(25);  // the card needs ~4 frames
-    const bool card = context_has("map_card");
+    auto card_up = [own, t0] { return own ? menus_ext::map_card_since(t0) : context_has("map_card"); };
+    for (int i = 0; i < 12 && !card_up(); ++i) Sleep(25);  // the card needs ~4 frames
+    const bool card = card_up();
     ACO_LOG("map: long press at (%.3f, %.3f): %s", fx, fy, card ? "Go to Tour" : "marker");
     Sleep(30);
     button(card, true);
@@ -622,6 +634,19 @@ void fallback_gesture(int phase, float value, float x, float y) {
   }
 }
 
+void clear_marker_async() {
+  if (!g_sig_ok) return;
+  {
+    std::lock_guard lk(g_mu);
+    ++S.clears;
+  }
+  std::thread([] {
+    const std::string r = clear_marker();
+    std::lock_guard lk(g_mu);
+    S.last = r;
+  }).detach();
+}
+
 bool on_action(const char* id, int phase, float value, float x, float y) {
   if (strncmp(id, "map.", 4) != 0) return false;
   const bool direct = config().touch_map && g_sig_ok;
@@ -664,14 +689,7 @@ bool on_action(const char* id, int phase, float value, float x, float y) {
     return true;
   }
   if (!strcmp(id, "map.clear_marker")) {
-    if (phase == 1 && g_sig_ok) {
-      ++S.clears;
-      std::thread([] {
-        const std::string r = clear_marker();
-        std::lock_guard lk(g_mu);
-        S.last = r;
-      }).detach();
-    }
+    if (phase == 1) clear_marker_async();
     return true;
   }
   return false;
@@ -732,6 +750,12 @@ int replace_widgets(std::string& s, const std::string& head, const std::string& 
   }
   return n;
 }
+// Every occurrence (the map layer and the map-cards layer bind the same stream); false if none.
+bool replace_all(std::string& s, const std::string& a, const std::string& b) {
+  size_t n = 0;
+  for (size_t i = s.find(a); i != std::string::npos; i = s.find(a, i + b.size())) s.replace(i, a.size(), b), ++n;
+  return n > 0;
+}
 void load_layouts() {
   std::ifstream f(std::filesystem::path(module_dir() + L"\\touch.json"), std::ios::binary);
   if (!f) return;
@@ -742,7 +766,7 @@ void load_layouts() {
   unsigned rev = 0;
   if (r != std::string::npos) rev = unsigned(strtoul(a.c_str() + r + 11, nullptr, 10));
   const size_t rend = r == std::string::npos ? r : a.find_first_of(",}", r);
-  if (!rev || rend == std::string::npos || !replace_once(b, kStreamDrag, kOldDrag) || !replace_once(b, kStreamPinch, kOldPinch) ||
+  if (!rev || rend == std::string::npos || !replace_all(b, kStreamDrag, kOldDrag) || !replace_all(b, kStreamPinch, kOldPinch) ||
       !replace_once(b, kStreamDialogDrag, kOldDialogDrag) || replace_widgets(b, kStreamMoveStick, kOldMoveButtons) < 0) {
     ACO_LOG("map: touch.json has no map.gesture layer to vary; it goes to every phone as it is");
     return;
@@ -867,7 +891,8 @@ void map_touch_on_present() {
   if (g_layout_dirty.load(std::memory_order_relaxed)) send_layout(G.down);
   std::lock_guard lk(g_mu);
   ++g_presents;
-  const bool map = context_has("map");
+  // map_cards: the tour menu's Map tab while Aegis draws its bar and card (world/menus_map.cpp).
+  const bool map = context_has("map") || context_has("map_cards");
   if (map) {
     g_not_map = 0;
   } else if (++g_not_map > 2) {
@@ -925,6 +950,11 @@ void map_touch_on_present() {
       }
     }
   }
+}
+
+void map_touch_clear_marker() {
+  if (title::origins) return;
+  clear_marker_async();
 }
 
 void map_touch_init() {

@@ -18,5 +18,6 @@ namespace aco {
 // `map_clear`, `map_hold <x> <y>`.
 void map_touch_init();        // DllMain, after quiver_init
 void map_touch_on_present();  // Present, before the upscaler's frame advances
+void map_touch_clear_marker();  // as `map.clear_marker` (the tour menu's Map tab, world/menus_map.cpp)
 
 }  // namespace aco
