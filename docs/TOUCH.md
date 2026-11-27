@@ -27,7 +27,7 @@ Quiver SDK channel is connected or in the lab.
 | `learn_more` | Learn More while Aegis draws its own page for the phone ([touch] learn_more_cards) | `tour_info`, refined by `src/world/learnmore.cpp` (below, "The Learn More page") |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
-| `loading` | loading screens, and anything else with no 3D world | the loading hint's key glyphs alone, or nothing |
+| `loading` | the launch, from load until the first screen is recognised; loading screens, and anything else with no 3D world | said by `screen_init` at load when Quiver offers an SDK channel (the SDK sends it on connect); then the loading hint's key glyphs alone, or nothing |
 
 No 3D artifact viewer turned up in the Discovery Tour, so there is no `artifact` context.
 

@@ -9,8 +9,8 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
   context, inside `safe`, in the corners or at the bottom centre, so the same anchors work in
   both orientations. The phone's menu button is at the top trailing corner, so buttons there
   start 56 pt down.
-- **Where the contexts come from.** Aegis reports them (`docs/TOUCH.md`). Before Aegis
-  connects, or with no mod, only the `default` layer applies.
+- **Where the contexts come from.** Aegis reports them (`docs/TOUCH.md`), starting with
+  `loading` at load. Before Aegis connects, or with no mod, only the `default` layer applies.
 - **How it is delivered.**
   - `scripts/package-port odyssey` copies the layout into the mod as `touch.json`, and Aegis
     sends it with `quiver_touch_layout` at start.
@@ -39,7 +39,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `learn_more`: Aegis's own Learn More page (replaces `tour_info` while drawn); only for a phone whose viewport says `items` and `streams` | drag and pinch = `lm.gesture` (Aegis scrolls the text, pans the landscape photo, pans and zooms the photo viewer); tap = `lm.tap`, double tap = `lm.tap2` at the point; the page's controls are items (`lm.p<page>.<name>`) | none: Transcript, Listen, Photo and Close are drawn by Aegis |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `menu_cards` (instead of `menu`; with `confirm_cards` instead of `confirm`): Aegis draws the page itself (`[touch] menu_cards`; the Discovery Tour's pause, Yes/No dialogs, the tour menu's Tours tab and a category's tours) and sends its targets as items `mnu.<serial>.<key>` and its list as a scroll group; only for a phone whose viewport says `items` and `groups` | none (the items and the group take every touch) | none (the drawn screen has its own Back, Close, Yes and No) |
-| `loading` | none | none |
+| `loading`: loading screens, and the launch (Aegis says it from load until the first screen is recognised, over the game's splash) | none | none |
 | `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog_game`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait. Not over Aegis's dialogue cards (`dialog_cards`), which are drawn for the phone |
 
 \* **Map tap.** A tap on the map only moves the pointer (`"tap": {"mouse_move": "point"}`, on
@@ -77,6 +77,12 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 22** (a bare launch). Aegis says `loading` from load (`screen_init`, when Quiver
+  offers an SDK channel) until its screen detection recognises the first screen, so the phone
+  draws no `default` buttons around the game's splash. The `loading` layer now lists no widgets
+  explicitly. It validates with the installed `quiver touch validate` (20 layers, 57 widgets).
+  Revision 1022 is the variant for phones without streams. Not yet checked live: the integration
+  pass should see `context loading` in `quiver touch status` from the mod's connection.
 - **Revision 21** (the tour's end screen). It validates with the installed `quiver touch validate`
   (21 layers, 60 widgets). It adds the `story-end` layer and `story_end` in the portrait rotate hint.
   The context comes from the person's log (2026-11-26 19:36: the top page after Quit Tour had

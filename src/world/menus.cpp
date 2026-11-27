@@ -1644,7 +1644,7 @@ void add_tabs(ui::MenuScreen& s, Keys& keys, int tab, const std::string& pre) {
   for (int t = 0; t < 5; ++t) keys.push_back({"t." + std::to_string(t), Act::Tab, t - tab});
 }
 
-// The phone's controls in the Discovery Tour (layout revision 18, dist/touch/5059/README.md).
+// The phone's controls in the Discovery Tour (layout revision 22, dist/touch/5059/README.md).
 const char32_t* kHelp[][2] = {
     {U"Tap the ground", U"Walk there; tap a person or object to go up to it"},
     {U"Drag", U"Look around"},

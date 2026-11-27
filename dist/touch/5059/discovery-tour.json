@@ -48,7 +48,7 @@
     },
     {
       "name": "explore-move-landscape",
-      "$comment": "A move stick on W/A/S/D (the person, 2026-11-26: a way out where tap to walk can't go). In overlay its size is its zone (quiver-mobile touch.rs): it floats only inside the 300x200 pt bottom-leading rect and rests in that corner; drags elsewhere still turn the camera. Any push cancels a tap's walk (Aegis stops on held WASD). Phones without gesture streams get revision 1019, with four W/A/S/D buttons here instead.",
+      "$comment": "A move stick on W/A/S/D (the person, 2026-11-26: a way out where tap to walk can't go). In overlay its size is its zone (quiver-mobile touch.rs): it floats only inside the 300x200 pt bottom-leading rect and rests in that corner; drags elsewhere still turn the camera. Any push cancels a tap's walk (Aegis stops on held WASD). Phones without gesture streams get the 1000 + revision variant (1022), with four W/A/S/D buttons here instead.",
       "when": {"context": ["explore"], "orientation": ["landscape_left", "landscape_right"]},
       "widgets": [
         {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [300, 200], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"}
@@ -236,7 +236,7 @@
     },
     {
       "name": "dialog",
-      "$comment": "Conversations, station narration and other cinematics. Tap clicks a dialogue choice (in narration a click toggles the subtitles); Skip is Space, Learn More is E. In portrait, drag pans across the 16:9 shot (dlg.pan, a gesture stream; Aegis's [touch] dialog_portrait=pan). Phones without gesture streams get revision 1014, where drag does nothing here.",
+      "$comment": "Conversations, station narration and other cinematics. Tap clicks a dialogue choice (in narration a click toggles the subtitles); Skip is Space, Learn More is E. In portrait, drag pans across the 16:9 shot (dlg.pan, a gesture stream; Aegis's [touch] dialog_portrait=pan). Phones without gesture streams get the 1000 + revision variant (1022), where drag does nothing here.",
       "when": {"context": ["dialog"]},
       "widgets": [
         {"id": "close", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [48, 48], "label": {"glyph": "close"}, "binding": {"key": "KEY_Q"}, "avoid": "none"},
@@ -323,8 +323,9 @@
     },
     {
       "name": "loading",
-      "$comment": "Loading screens and anything unrecognised: nothing to touch.",
+      "$comment": "The launch (Aegis says it from load: the game's splash, until the first screen is recognised), loading screens and anything unrecognised: bare, no buttons and nothing to touch.",
       "when": {"context": ["loading"]},
+      "widgets": [],
       "gestures": {
         "tap": null,
         "double_tap": null,

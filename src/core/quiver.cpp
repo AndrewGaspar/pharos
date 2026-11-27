@@ -182,6 +182,8 @@ void quiver_stereo_layout(const char* layout) {
 }
 
 bool quiver_sdk_connected() { return g_q && quiver_connected(g_q); }
+// quiver_open hands back an inert handle when Quiver offers no channel (QUIVER_MODS_PIPE unset).
+bool quiver_sdk_opened() { return QV_LIVE(g_q); }
 
 void quiver_touch_on_viewport(TouchViewFn fn) {
   TouchView t;
