@@ -49,6 +49,13 @@ constexpr float kMoveMin = 0.5f;          // shift units (a quarter of the windo
 constexpr double kSettle = 0.5;
 constexpr double kSpringTau = 0.09;       // s, back inside the shot after a drag past its edge
 constexpr double kGestureTimeout = 0.25;  // s without a Value ends a gesture (as the map's)
+// While the slice is shown for a cinematic, the top band of the game's UI layer (kUiTopBand of its
+// height) also moves down by the phone's top safe inset (status bar, camera cutout) plus
+// kTitleMarginPt, so a station's title at the top centre clears the Dynamic Island. The rest of the
+// layer stays where the game put it: what it anchors lower (subtitles, prompts) isn't pushed toward
+// the home indicator. The band's last rows (the inset's height above kUiTopBand) are dropped.
+constexpr float kTitleMarginPt = 6.0f;
+constexpr float kUiTopBand = 0.25f;
 
 double now_s() {
   LARGE_INTEGER c, f;
@@ -106,6 +113,8 @@ struct State {
   bool snapped = false;  // this frame: a new shot, cut at its own shift
   double t = 0;
   float frame_frac = 1;  // the window's share of the phone's video width
+  float top_frac = 0;    // the phone's top safe inset plus kTitleMarginPt, a fraction of the window's height
+  bool menu_cards = false;  // the slice is up for Aegis's own menu screens, not a cinematic
   float crop_x = 0;      // last blit's crop (virtual pixels)
 } S;
 
@@ -114,6 +123,7 @@ std::atomic<bool> g_active{false};
 // latched at Present with the shift the slice will be cut at, so the two match.
 std::atomic<float> g_ui_shift{0};
 std::atomic<UINT> g_ui_vw{0};
+std::atomic<float> g_ui_dy{0};  // the top band's move down, a fraction of the layer's height
 std::atomic<uint64_t> g_ui_moves{0};
 struct UiCopy {
   ID3D11Texture2D* tex = nullptr;
@@ -366,9 +376,16 @@ float rubber(float raw, float lim) {
 void update_frame_frac() {
   TouchView v;
   S.frame_frac = 1;
+  S.top_frac = 0;
   if (!quiver_touch_view(&v) || v.orientation.empty() || !(v.video[2] > 0) || !(v.video[3] > 0) || !S.H) return;
   const float va = v.video[2] / v.video[3], fa = float(S.W) / float(S.H);
   if (fa < va) S.frame_frac = fa / va;  // the frame is fitted by height and centred
+  // The safe area's top edge in the frame (as world/dialogue.cpp maps it): points -> video -> frame.
+  const float fh = fa >= va ? va / fa : 1.0f, fy = (1 - fh) * 0.5f;
+  if (v.safe[2] > 0 && v.safe[3] > 0) {
+    const float y0 = ((v.safe[1] - v.video[1]) / v.video[3] - fy) / fh;
+    if (y0 > 0) S.top_frac = std::min(0.15f, y0 + kTitleMarginPt / (v.video[3] * fh));
+  }
 }
 
 // Phone: dlg.pan, a gesture stream (TOUCH-SDK §5): Press at the centroid, Values (x, y), Release.
@@ -472,11 +489,11 @@ std::string info_locked() {
            "{\"on\":%s,\"force\":%d,\"window\":[%u,%u],\"virtual\":[%u,%u],\"active\":%s,\"in_use\":[%u,%u],"
            "\"crop\":[%.1f,%.1f],\"frame_frac\":%.4f,\"kmax\":%.4f,\"k\":%.4f,\"target\":%.4f,\"target_why\":\"%s\","
            "\"subject\":{\"valid\":%s,\"k\":%.3f,\"hits\":%u,\"total\":%u,\"focus\":%.2f,\"passes\":%llu},"
-           "\"ui_moves\":%llu,\"cuts_framed\":%llu,\"speaker_moves\":%llu,\"speakers\":%llu,\"speaker\":%s,\"down\":%s,\"gestures\":%llu,\"values\":%llu,\"timeouts\":%llu,\"cuts\":%llu,\"option\":\"%s\",\"scale\":%.3f,"
+           "\"ui_dy\":%.4f,\"ui_moves\":%llu,\"cuts_framed\":%llu,\"speaker_moves\":%llu,\"speakers\":%llu,\"speaker\":%s,\"down\":%s,\"gestures\":%llu,\"values\":%llu,\"timeouts\":%llu,\"cuts\":%llu,\"option\":\"%s\",\"scale\":%.3f,"
            "\"stereo\":%s}",
            S.on ? "true" : "false", S.force, S.W, S.H, S.vw, S.vh, active ? "true" : "false", vw, vh, S.crop_x, cw,
            S.frame_frac, S.kmax, S.k, S.target, S.target_why, F.valid ? "true" : "false", F.k, F.hits, F.total, F.focus,
-           (unsigned long long)F.passes, (unsigned long long)g_ui_moves.load(), (unsigned long long)S.snaps, (unsigned long long)S.moves,
+           (unsigned long long)F.passes, g_ui_dy.load(), (unsigned long long)g_ui_moves.load(), (unsigned long long)S.snaps, (unsigned long long)S.moves,
            (unsigned long long)S.speakers, json_str(S.speaker).c_str(), S.down ? "true" : "false", (unsigned long long)S.gestures,
            (unsigned long long)S.values, (unsigned long long)S.timeouts, (unsigned long long)S.cuts,
            config().display_dialog.c_str(), config().touch_dialog_pan_scale, stereo_active() ? "true" : "false");
@@ -562,9 +579,11 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
   S.kmax = std::max(0.0f, (16.0f / 9.0f) / (float(W) / float(H)) - 1.0f);
   const Config& cfg = config();
   bool want = false;
+  std::string ctx;
+  const bool said = quiver_touch_context_said(&ctx);
+  S.menu_cards = said && has_word(ctx, "menu_cards");
   if (cfg.display_dialog == "pan" && aspect < 0.95f && !stereo_active()) {
-    std::string ctx;
-    if (quiver_touch_context_said(&ctx))
+    if (said)
       // Aegis's own menu screens (world/menus.h) also take the 16:9 frame in a portrait window: the
       // game's page behind them is its landscape picture, not a portrait crop or band.
       want = has_word(ctx, "dialog") || has_word(ctx, "menu_cards") ||
@@ -683,10 +702,12 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
     vswap_present(sc, S.crop_x);
     S.k_ui = k;
     g_ui_shift.store(-k * cw * 0.5f, std::memory_order_relaxed);
+    g_ui_dy.store(S.on && !S.menu_cards ? S.top_frac : 0.0f, std::memory_order_relaxed);
     g_ui_vw.store(vw, std::memory_order_relaxed);
   } else {
     S.k_ui = 0;
     g_ui_shift.store(0, std::memory_order_relaxed);
+    g_ui_dy.store(0, std::memory_order_relaxed);
     g_ui_vw.store(0, std::memory_order_relaxed);
   }
   S.snapped = false;
@@ -695,7 +716,8 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
 bool dialog_pan_ui_begin(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** saved) {
   const UINT vw = g_ui_vw.load(std::memory_order_relaxed);
   const float shift = g_ui_shift.load(std::memory_order_relaxed);
-  if (!vw || std::fabs(shift) < 0.5f || !vswap_active()) return false;
+  const float dyf = g_ui_dy.load(std::memory_order_relaxed);
+  if (!vw || (std::fabs(shift) < 0.5f && !(dyf > 0)) || !vswap_active()) return false;
   ID3D11ShaderResourceView* ui = nullptr;
   ctx->PSGetShaderResources(kUiSlot, 1, &ui);
   if (!ui) return false;
@@ -757,11 +779,22 @@ bool dialog_pan_ui_begin(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** sa
       // The UI layer may be smaller than the frame: the shift in its own pixels.
       const int dx = int(std::lround(shift * float(d.Width) / float(vw)));
       const UINT n = UINT(std::min<int>(int(d.Width), std::abs(dx)));
+      // The top band moves down by dy as well (kUiTopBand); the slice is the frame's full height.
+      const UINT band = UINT(std::lround(kUiTopBand * float(d.Height)));
+      const UINT dy = std::min(band, UINT(std::lround(std::max(0.0f, dyf) * float(d.Height))));
+      const UINT top = dy ? band : 0;  // rows [0, top) are the moved band
       const float clear[4] = {0, 0, 0, 0};
       ctx->ClearRenderTargetView(g_ui.rtv, clear);
       if (n < d.Width) {
-        D3D11_BOX box{dx > 0 ? 0 : n, 0, 0, dx > 0 ? d.Width - n : d.Width, d.Height, 1};
-        ctx->CopySubresourceRegion(g_ui.tex, 0, dx > 0 ? n : 0, 0, 0, src, 0, &box);
+        const UINT x0 = dx > 0 ? 0 : n, x1 = dx > 0 ? d.Width - n : d.Width, to_x = dx > 0 ? n : 0;
+        if (top < d.Height) {
+          D3D11_BOX box{x0, top, 0, x1, d.Height, 1};
+          ctx->CopySubresourceRegion(g_ui.tex, 0, to_x, top, 0, src, 0, &box);
+        }
+        if (dy < top) {
+          D3D11_BOX box{x0, 0, 0, x1, top - dy, 1};
+          ctx->CopySubresourceRegion(g_ui.tex, 0, to_x, dy, 0, src, 0, &box);
+        }
       }
       ctx->PSSetShaderResources(kUiSlot, 1, &g_ui.srv);
       g_ui_moves.fetch_add(1, std::memory_order_relaxed);

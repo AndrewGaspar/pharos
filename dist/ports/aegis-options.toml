@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.dialog_cards", "touch.learn_more_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -94,6 +94,13 @@ type = "enum"
 label = "Learn More pages (phone)"
 values = [{value="on", label="Phone reader"}, {value="off", label="Odyssey's own"}]
 help = "On a phone, a station's Learn More page becomes a reader: the photo, readable text that scrolls with your finger, and Transcript, Listen, Photo and Close under your thumb. Phone apps without tappable items keep Odyssey's own page."
+apply = "live"
+
+[option."touch.loading_hint_cards"]
+type = "enum"
+label = "Loading hints (phone)"
+values = [{value="on", label="Phone card"}, {value="off", label="Odyssey's own"}]
+help = "On a phone held upright, a loading screen's hint becomes a readable card that fits the screen, with buttons for the previous and next hint. Phone apps without tappable items keep Odyssey's own hint."
 apply = "live"
 
 [option."touch.menu_cards"]
