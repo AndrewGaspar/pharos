@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 23,
+  "revision": 24,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, story_end, loading, and menu_cards, confirm_cards and map_cards while Aegis draws a menu screen itself). README.md beside this file says how each binding was verified.",
@@ -205,12 +205,21 @@
     },
     {
       "name": "info-card",
-      "$comment": "A station's in-world info card (context info_card, with explore): title, photo, caption and the legends E Learn More and (right mouse button) Hide. The world stays live, so explore's tap-to-walk and camera drag apply. Only a right click hides the card (it toggles); Q does nothing there.",
+      "$comment": "A station's info card (context info_card, with explore): title, photo, caption and the legends E Learn More and (right mouse button) Hide. After a tour station's narration the world stays live, so explore's tap-to-walk and camera drag apply, and Q does nothing. At a world station (a place's E Interact) the card comes with the station's view, which only Q closes: the station layer below adds Close. A right click hides the card (it toggles).",
       "when": {"context": ["info_card"]},
       "widgets": [
         {"id": "learn", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -8], "size": [132, 52], "label": {"text": "Learn more", "glyph": "info"}, "binding": {"key": "KEY_E"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"},
-        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [64, 48], "label": {"text": "Hide", "glyph": "close"}, "binding": {"mouse": "right"}, "avoid": "move"}
+        {"id": "hide", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [64, 48], "label": {"text": "Hide", "glyph": "eye"}, "binding": {"mouse": "right"}, "avoid": "move"}
       ]
+    },
+    {
+      "name": "station",
+      "$comment": "A world station's view (context station, with explore; Aegis reads it from the game, docs/TOUCH.md 'World stations'): a place's E Interact turned the camera to its subject and holds the player until Q (the game's Q CLOSE legend), also after its Learn More closes. Close is Q. A tap or a push of the move stick also closes it (Aegis presses Q; nothing walks). Double tap is unbound here, so a double tap can't reopen the view as it closes; Learn more (E) and Interact stay.",
+      "when": {"context": ["station"]},
+      "widgets": [
+        {"id": "close", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -68], "size": [132, 52], "label": {"text": "Close", "glyph": "close"}, "binding": {"key": "KEY_Q"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"}
+      ],
+      "gestures": {"double_tap": null}
     },
     {
       "name": "tour-info",
