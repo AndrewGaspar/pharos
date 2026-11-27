@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "core/quiver.h"
 #include "core/config.h"
+#include "core/ctxgate.h"
 
 #include <filesystem>
 #include <fstream>
@@ -104,6 +105,137 @@ bool is(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h, DXGI_FORMAT f, UINT mips 
   return d.Width == w && d.Height == h && d.Format == f && (!mips || d.MipLevels == mips);
 }
 
+// ---- lab probe (diagnosis): a sprite draw's material, instance and vertex data ----
+struct Probe {
+  std::atomic<int> want{0};  // 1 armed
+  UINT w = 0, h = 0;
+  std::mutex mu;
+  std::atomic<bool> got{false};
+  ComPtr<ID3D11Buffer> cb3, cb4;
+  UINT cb3_off = 0, cb4_off = 0;
+  ComPtr<ID3D11ShaderResourceView> t80, t81;
+  ComPtr<ID3D11Buffer> vb;
+  UINT vb_off = 0, vb_stride = 0;
+  D3D11_TEXTURE2D_DESC t69d{}, t70d{};
+  void reset() {
+    got = false;
+    cb3.Reset(), cb4.Reset(), t80.Reset(), t81.Reset(), vb.Reset();
+  }
+} g_probe;
+
+void probe_capture(ID3D11DeviceContext* ctx, const D3D11_TEXTURE2D_DESC& t69, const D3D11_TEXTURE2D_DESC& t70) {
+  if (g_probe.want.load(std::memory_order_relaxed) != 1) return;
+  if (t70.Width != g_probe.w || t70.Height != g_probe.h) return;
+  std::lock_guard lk(g_probe.mu);
+  if (g_probe.got) return;
+  ComPtr<ID3D11DeviceContext1> c1;
+  if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&c1)))) return;
+  UINT first = 0, num = 0;
+  c1->PSGetConstantBuffers1(3, 1, &g_probe.cb3, &first, &num);
+  g_probe.cb3_off = first * 16;
+  c1->VSGetConstantBuffers1(4, 1, &g_probe.cb4, &first, &num);
+  g_probe.cb4_off = first * 16;
+  ctx->VSGetShaderResources(80, 1, &g_probe.t80);
+  ctx->VSGetShaderResources(81, 1, &g_probe.t81);
+  ctx->IAGetVertexBuffers(0, 1, &g_probe.vb, &g_probe.vb_stride, &g_probe.vb_off);
+  g_probe.t69d = t69, g_probe.t70d = t70;
+  g_probe.got = true;
+}
+
+bool read_buf(ID3D11DeviceContext* imm, ID3D11Buffer* src, UINT off, UINT size, void* out) {
+  if (!src || !size) return false;
+  D3D11_BUFFER_DESC sd;
+  src->GetDesc(&sd);
+  if (off + size > sd.ByteWidth) return false;
+  ComPtr<ID3D11Device> dev;
+  imm->GetDevice(&dev);
+  D3D11_BUFFER_DESC d{};
+  d.ByteWidth = (size + 15) & ~15u;
+  d.Usage = D3D11_USAGE_STAGING;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Buffer> st;
+  if (FAILED(dev->CreateBuffer(&d, nullptr, &st))) return false;
+  D3D11_BOX box{off, 0, 0, off + size, 1, 1};
+  imm->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, src, 0, &box);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (FAILED(imm->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+  memcpy(out, m.pData, size);
+  imm->Unmap(st.Get(), 0);
+  return true;
+}
+// Element e of a buffer SRV (elem bytes each), n elements.
+bool read_srv(ID3D11DeviceContext* imm, ID3D11ShaderResourceView* v, UINT elem, UINT e, UINT n, void* out) {
+  if (!v) return false;
+  D3D11_SHADER_RESOURCE_VIEW_DESC vd;
+  v->GetDesc(&vd);
+  UINT firstel = vd.ViewDimension == D3D11_SRV_DIMENSION_BUFFEREX ? vd.BufferEx.FirstElement : vd.Buffer.FirstElement;
+  ComPtr<ID3D11Resource> r;
+  v->GetResource(&r);
+  ComPtr<ID3D11Buffer> b;
+  if (FAILED(r.As(&b))) return false;
+  return read_buf(imm, b.Get(), (firstel + e) * elem, n * elem, out);
+}
+
+std::string probe_report() {
+  std::string s;
+  auto app = [&](const char* fmt, auto... a) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), fmt, a...);
+    s += buf;
+  };
+  ComPtr<ID3D11Device> dev;
+  g_probe.cb3->GetDevice(&dev);
+  ComPtr<ID3D11DeviceContext> imm;
+  dev->GetImmediateContext(&imm);
+  ++g_ctx_gate_exempt;
+  float cb3[308]{};
+  uint32_t cb4[128]{};
+  const bool h3 = read_buf(imm.Get(), g_probe.cb3.Get(), g_probe.cb3_off, sizeof(cb3), cb3);
+  const bool h4 = g_probe.cb4 && read_buf(imm.Get(), g_probe.cb4.Get(), g_probe.cb4_off, sizeof(cb4), cb4);
+  app("{\"t69\":[%u,%u,%d],\"t70\":[%u,%u,%d],\"cb3\":[", g_probe.t69d.Width, g_probe.t69d.Height,
+      int(g_probe.t69d.Format), g_probe.t70d.Width, g_probe.t70d.Height, int(g_probe.t70d.Format));
+  for (int i = 0; h3 && i < 308; ++i) app("%s%.6g", i ? "," : "", cb3[i]);
+  app("],\"cb4\":[");
+  for (int i = 0; h4 && i < 128; ++i) app("%s%u", i ? "," : "", cb4[i]);
+  app("]");
+  uint32_t vb[4]{};
+  if (g_probe.vb && read_buf(imm.Get(), g_probe.vb.Get(), g_probe.vb_off, 16, vb))
+    app(",\"vb\":[%u,%u,%u,%u],\"vb_stride\":%u", vb[0], vb[1], vb[2], vb[3], g_probe.vb_stride);
+  if (h4) {
+    const uint32_t inst = vb[0];
+    const uint32_t rec = inst * 2 + cb4[77];  // cb4[19].y
+    uint32_t r[8]{};
+    if (read_srv(imm.Get(), g_probe.t80.Get(), 16, rec, 2, r)) {
+      app(",\"rec\":%u,\"recd\":[%u,%u,%u,%u,%u,%u,%u,%u]", rec, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+      float m[12]{};
+      if (read_srv(imm.Get(), g_probe.t80.Get(), 16, r[1], 3, m)) {
+        app(",\"world\":[");
+        for (int i = 0; i < 12; ++i) app("%s%.6g", i ? "," : "", m[i]);
+        app("]");
+      }
+      float bb[12]{};
+      if (read_srv(imm.Get(), g_probe.t80.Get(), 16, r[0], 3, bb)) {
+        app(",\"cluster\":[");
+        for (int i = 0; i < 12; ++i) app("%s%.6g", i ? "," : "", bb[i]);
+        app("]");
+      }
+      const uint32_t vbase = r[4];
+      uint32_t vx[28]{};
+      if (read_srv(imm.Get(), g_probe.t81.Get(), 4, vbase, 28, vx)) {
+        app(",\"vbase\":%u,\"verts\":[", vbase);
+        for (int i = 0; i < 4; ++i) {
+          const uint32_t* q = vx + 7 * i;
+          app("%s{\"raw\":[%u,%u,%u,%u,%u,%u,%u],\"uv\":[%.5f,%.5f]}", i ? "," : "", q[0], q[1], q[2], q[3], q[4], q[5],
+              q[6], int16_t(q[5] & 0xffff) / 2048.0, int16_t(q[5] >> 16) / 2048.0);
+        }
+        app("]");
+      }
+    }
+  }
+  --g_ctx_gate_exempt;
+  return s + "}";
+}
+
 std::string decide(unsigned b) {
   // The confirm signature is the topmost element being a key glyph. The loading screen's Q/E
   // hint and the world's key prompts look the same, so a dialog counts only over the map and
@@ -171,6 +303,23 @@ void screen_init() {
       for (auto& [e, n] : g_census) s += std::string(s.size() > 1 ? "," : "") + json_str(std::to_string(n) + " " + e);
       return s + "]";
     }
+    if (!a.empty() && a[0] == "probe") {
+      {
+        std::lock_guard lk(g_probe.mu);
+        g_probe.reset();
+      }
+      g_probe.w = a.size() > 2 ? std::stoul(a[1]) : 1920;
+      g_probe.h = a.size() > 2 ? std::stoul(a[2]) : 1080;
+      g_probe.want.store(1);
+      for (int i = 0; i < 30 && !g_probe.got; ++i) wait_presents(1, 2000);
+      g_probe.want.store(0);
+      if (!g_probe.got) return lab_error(ok, "no such draw");
+      std::string r;
+      if (!on_present([&] { r = probe_report(); })) return lab_error(ok, "no Present");
+      std::lock_guard lk(g_probe.mu);
+      g_probe.reset();
+      return r;
+    }
     std::lock_guard lk(g_ctx_mu);
     return "{\"context\":" + json_str(g_reported) + ",\"signals\":" + bits_json(g_last_bits) +
            ",\"active\":" + (g_on.load() ? "true" : "false") + "}";
@@ -223,6 +372,7 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   } else if (v == kBackdropVS && p == kSpritePS) {
     bit = kBackdrop;
   } else if (v == kSpriteVS && p == kSpritePS) {
+    probe_capture(ctx, t69, t70);
     if (const ScreenSpriteFn fn = g_sprite_sink.load(std::memory_order_relaxed)) {
       ID3D11ShaderResourceView* srv[2]{};
       ctx->PSGetShaderResources(69, 2, srv);
