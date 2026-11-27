@@ -1,4 +1,5 @@
 #include "rig/capture.h"
+#include "rig/clouds.h"
 #include "rig/ring.h"
 #include "rig/visibility.h"
 
@@ -49,6 +50,7 @@ enum CaptureFlag : unsigned {
 struct Session {
   std::wstring dir;
   unsigned flags = Capturing;
+  clouds::Selection cloud_selection;
   float visibility_metres = 24.f;
   Anchor read = nullptr;
   unsigned hz = 0, count = 0, stride = 0, shutter = 0, paced = 0, tick = 0, warm = 8;
@@ -85,6 +87,7 @@ bool read_pose(FILE* f, Pose& p) {
          finite_pose(p);
 }
 void finish(const char* status) {
+  if (run.cloud_selection.enabled) clouds::set_session(false);
   active_flags.store(0, std::memory_order_release);
   {
     std::lock_guard lock(visibility_lock);
@@ -159,6 +162,9 @@ bool configure() {
       run.shutter > run.stride || !views || views > 32 || pixels > 8000000 ||
       (run.native_rgb ? (views != 1 || pixels != 0) : !pixels) ||
       !read_pose(f.get(), run.mount))
+    return false;
+  File sky{_wfopen((run.dir + L"\\direct-clouds").c_str(), L"r"), fclose};
+  if (sky ? (!title::origins || !clouds::read_selection(sky.get(), views, run.cloud_selection)) : errno != ENOENT)
     return false;
   run.read = anchor->second;
   run.cameras.resize(views);
@@ -338,6 +344,7 @@ void poll() {
     finish("invalid configuration, existing capture, or unsupported anchor");
     return;
   }
+  if (run.cloud_selection.enabled) clouds::set_session(true);
   active_flags.store(run.flags, std::memory_order_release);
   if (run.flags != Capturing)
     ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d clusters=%d native=%d terrain=%d occlusion=%d "
@@ -428,9 +435,17 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
       v.pose = body * v.pose;
       const float clear[4] = {-65504, -65504, -65504, -65504};
       ctx->ClearRenderTargetView(target.Get(), clear);
+      bool direct = run.cloud_selection.includes(unsigned(&cam - run.cameras.data()));
+      if (direct) clouds::begin_view(true);
       current_view = &v;
       replay();
       current_view = nullptr;
+      if (direct) {
+        if (const char* failure = clouds::finish_view()) {
+          finish(failure);
+          return;
+        }
+      }
       if (!sample(ctx, cam, tex.Get(), cpu.Get())) {
         finish("HDR pass missing from replay");
         return;

@@ -16,6 +16,7 @@
 
 #include "core/config.h"
 #include "rig/capture.h"
+#include "rig/clouds.h"
 #include "rig/lighting.h"
 #include "rig/occlusion.h"
 #include "core/hook.h"
@@ -313,6 +314,7 @@ struct Chunk {
     float depth_a, depth_b;
   };
   std::vector<RigSlot> rig_slots;
+  std::vector<rig::clouds::Field> cloud_fields;
   struct LightingSlot {
     UINT offset;
     rig::LightingCamera camera;
@@ -485,6 +487,7 @@ void upload_chunk(ID3D11DeviceContext* imm, const Chunk& ch, int eye) {
   thread_local std::vector<uint8_t> projected;
   if (const auto* view = rig::replay_view(); view && (!ch.rig_slots.empty() || !ch.lighting_slots.empty())) {
     projected.assign(bytes, bytes + ch.used);
+    for (const auto& field : ch.cloud_fields) rig::clouds::project(field, projected.data() + field.offset, *view);
     for (const auto& slot : ch.rig_slots)
       rig::project(slot.kind, projected.data() + slot.offset, *view, slot.depth_a, slot.depth_b);
     for (const auto& slot : ch.lighting_slots)
@@ -591,6 +594,7 @@ struct FxSlot {
   rig::LightingField lighting;
 };
 struct FxShader {
+  rig::clouds::Pass cloud_pass = rig::clouds::Pass::None;
   uint64_t hash = 0;
   std::vector<FxSlot> slots;
 };
@@ -678,6 +682,22 @@ bool find_var(const Rdef& r, uint32_t cb, const char* name, UINT* out) {
   return false;
 }
 
+rig::clouds::Pass cloud_pass(const Rdef& r, uint32_t cd, unsigned slot, FxGroup group, uint64_t hash) {
+  using namespace rig::clouds;
+  if (!title::origins || slot != 6) return Pass::None;
+  auto member = [&](const char* name, UINT expected) {
+    UINT offset;
+    return find_var(r, cd, name, &offset) && offset == expected;
+  };
+  if (group == kGrCloudMarch && (hash == local_shader || hash == far_shader) && r.u32(cd + 12) == 4640 &&
+      member("CylinderMinMaxDistance", 16) && member("PSRScale", 32) && member("PlaneRight", 112) &&
+      member("PlaneUp", 128) && member("PlaneTopLeft", 144) && member("ViewRange", 156))
+    return hash == local_shader ? Pass::Local : Pass::Far;
+  if (group == kGrClouds && hash == composite_shader && r.u32(cd + 12) == 12448 &&
+      member("Proj2World", 12288) && member("RingTileHeight", 12432)) return Pass::Composite;
+  return Pass::None;
+}
+
 bool parse_fx(const uint8_t* bc, size_t n, FxShader* fx) {
   Rdef r;
   if (!find_rdef(bc, n, &r) || !r.ok(0, 28)) return false;
@@ -721,7 +741,11 @@ bool parse_fx(const uint8_t* bc, size_t n, FxShader* fx) {
         if (fs.fields.size() != 2 || fs.fields[1].offset != fs.fields[0].offset + rig::indoor_plane_count * 16) break;
         fs.fields.resize(1);
       }
-      if (!fs.fields.empty()) fx->slots.push_back(std::move(fs));
+      if (!fs.fields.empty()) {
+        auto pass = cloud_pass(r, cd, slot, want.group, fx->hash);
+        if (pass != rig::clouds::Pass::None) fx->cloud_pass = pass;
+        fx->slots.push_back(std::move(fs));
+      }
       break;
     }
   }
@@ -1382,6 +1406,10 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
     if (fit == g_fx.end()) return;
     fs = fit->second;
   }
+  using rig::clouds::Pass;
+  const auto cloud = st == kCS ? fs.cloud_pass : Pass::None;
+  const bool requested_cloud = cloud != Pass::None && rig::clouds::requested();
+  const auto weather = requested_cloud ? rig::clouds::source(ctx, cloud) : rig::clouds::Source{};
   st_fx_draws.fetch_add(1, std::memory_order_relaxed);
   CamCtx* cs = ctx_state(ctx);
   if (!cs) return;
@@ -1456,6 +1484,7 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
       rb[i].assign(pbytes[i], 0);
       memcpy(lb[i].data(), sh->data.data() + off, bytes);
       memcpy(rb[i].data(), sh->data.data() + off, bytes);
+      if (cloud == Pass::Far && weather && bd.sl->slot == 6) rig::clouds::record_far(weather, lb[i].data(), bytes);
       const bool lighting = bd.sl->group == kGrRigLighting;
       Chunk::LightingSlot tiles{};
       if (lighting) {
@@ -1473,6 +1502,17 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
       if (!imm) {
         poff[i] = put_slot(cs, lb[i].data(), rb[i].data(), pbytes[i]);
         auto& chunk = *cs->chunks.back();
+        if (requested_cloud && bd.sl->slot == 6) {
+          for (const auto& f : fields[i]) {
+            bool local = cloud == Pass::Local && bytes >= 160 && f.kind == rig::Slot::RayTopLeft && f.offset == 144;
+            bool composite = cloud == Pass::Composite && bytes >= 12436 &&
+                             f.kind == rig::Slot::CloudProjection && f.offset == 12288;
+            if (local || composite) {
+              chunk.cloud_fields.push_back({poff[i] - chunk.base, cloud, weather});
+              break;
+            }
+          }
+        }
         if (lighting) {
           tiles.offset += poff[i] - chunk.base;
           chunk.lighting_slots.push_back(tiles);
@@ -1698,6 +1738,7 @@ bool cam_cursor_view(float* m00, float clip_to_view[4][4]) {
 }
 
 void cam_on_present(bool stereo_on) {
+  rig::clouds::next_present();
   if (stereo_on && !g_pool && !g_pool_failed && g_dev) create_pool();  // only once stereo runs
   g_cam_on.store(stereo_on && g_pool && !g_pool_failed, std::memory_order_relaxed);
   marker_targets_frame(stereo_on && config().stereo_markers);
