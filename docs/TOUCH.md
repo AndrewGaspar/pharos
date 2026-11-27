@@ -542,6 +542,19 @@ the photo, the layout and the live checks. This section covers the touch side.
   the fingers. In the viewer the stream pans and zooms (1–6×) about the point it pressed, and at
   1× a downward pull closes it.
 
+### The photo's orientation (dev.30: still wrong for "Greek House")
+
+Dev.30 samples the copied photo mirrored as the draw's material says (MaterialParams b3, the
+Layer0 UV rows at bytes 256 and 272; `screen: sprite uv …`, `learnmore` `photo_flip`). Live in
+the integration pass (touch-dt r58, The Urban Household station 1, "Greek House", portrait and the
+landscape viewer): the material read `u=(1 -0 0) v=(0 1 0) … -> as stored`, and Aegis's photo was
+upside down (the women's heads at the bottom), while the game's own page (`learnmore off`) showed
+it upright. So the UV rows don't carry this photo's flip. `screen probe 1920 1080` on the game's
+page caught a 1920×1080 sprite draw with the same identity rows, an instance record whose
+"world" rows are a 90° turn about z placed at (667, 1211, 223), and unreadable vertex uvs; whether
+that draw is the page's photo, and where the game's flip lives, is open. Pottery in Athens 1 was
+not reached. A menu row picture was not probed.
+
 ### Stuck at Perikles's Residence (the person's log, 2026-11-26 19:28–19:36; not reproduced)
 
 From 19:28:50 to 19:36 the player didn't move. Every tap-to-walk switched to the stick fallback and
@@ -625,9 +638,27 @@ it not be saved. `src/world/fov_touch.cpp` ([touch] fov=pinch) does it for the s
 
 ### Status and the check still to run
 
-Built (mingw, `scripts/package-port odyssey`; options lint clean), **not yet run live**: the
-person was playing Odyssey on rayblaster during the work, and the check moved to the integration
-pass. Still open, in order of risk:
+**Live, the integration pass (dev.30, touch-dt r56–r58, 1280×720, real clock, 30 fps):**
+- The Options page's Field of View row (`menu options`, Display): value 1.0, min 0.85, max 1.15,
+  step 0.01. `kFovMin`/`kFovMax` were right.
+- `fov set 0.85`, `1.15`, `1`: `game` followed each time and the frame camera's vertical FOV settled
+  at 42.7°, 57.8° and 50.3° (50.3° × the scale); screenshots showed the narrower and wider view
+  with nothing missing at the edges; DLSS and FG stayed up.
+- The phone path (`quiver touch action dt.fov`): press, Values 0.01 and 0.02 gave 0.895
+  (= 2^(−8 × 0.02)); a Value of −0.05 clamped to 1.15; press/value/release counted. A Release
+  sent without `--value` reads as value 0 and puts the anchor back; the phone sends the last
+  value with Release (TOUCH-SDK §5), so that is only the CLI's default.
+- Not saved: Esc gave `game` 1.0 at once (`fov: the saved 1.000 back (left the world)`), the
+  Options row read 1.0, and back in explore `game` was the pinched 1.15 again. `viewport none`
+  kept the pinch through the 3000 ms grace and then put 1.0 back (`fov: the phone left`, the
+  display released in the same ms).
+- Kill from explore with 0.85 written, and Quit to Desktop with 1.15 pinched: ACOdyssey.ini kept
+  its hash and `FOVScale=1.00000` (last written 2026-11-26 11:20), and each relaunch read
+  `saved` 1.0. `1.save` and `16.save` changed in those runs, but their write times match the
+  game's own saves (the title screen, closing the Options page while 1.0 was restored, starting a
+  tour), not a kill or the quit.
+
+The original notes, before the live pass. Still open, in order of risk:
 - whether a write to +0x344 changes the camera at once in the Discovery Tour (the static trail
   shows the frame's camera data reading it every frame, not how the angle is built from it);
 - the option's real range (`kFovMin`/`kFovMax` = 0.85/1.15 are placeholders);

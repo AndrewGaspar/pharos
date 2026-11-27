@@ -213,6 +213,12 @@ wants.
   screen". The tap still shows the game's own question and text first. +0x20 isn't offered until the lab
   has read its question (`menu pause cmd20`, then `menu`, then `menu answer no`).
 - Built: Resume, Options, Quit Tour, Quit to Desktop, with English labels until their ids are found.
+- **Not reached in the lab** (integration pass, touch-dt r56–r58): Esc in the Discovery Tour gave
+  the BladePage pause (vtable 0x4435700: Options, Credits, Quit to Title Screen) outside a tour,
+  after the suggested tour's travel, after "I would like to begin the tour." with its guide, and
+  with that tour in progress (Tour Stations 0/8). So Quit Tour, `menu pause cmd20`, the
+  `story_end` layer and its Exit Yes/No are still unchecked live; what makes the game use
+  PausePage (the person's 19:36 session) is open.
 
 **The story's end screen** (UGCQuestResultPage, vtable 0x44527c0, its view model
 UGCQuestResultPageViewModel 0x44526f8) stays the game's own. Its full-screen backdrop made it read as
@@ -570,7 +576,12 @@ person's request: "i probably wouldn't privilege Discovery Tour in the main menu
 
 Checked live (r50–r52): landscape and portrait drawn as the mockups; Discovery Tour's tap entered the
 tour; Quit to Desktop's Yes/No over the art, answered No. The dev.30 layout (equal rows, the game's
-order) is checked only in the CPU preview (`tools/ui-preview/menus … title`) so far.
+order) was checked in the CPU preview (`tools/ui-preview/menus … title`), then live in the
+integration pass (touch-dt r56–r61, landscape): Continue, New Game, Load Game, The Fate of
+Atlantis, Discovery Tour as equal rows (My Stories and Options below the fold), no gold row, Quit to
+Desktop apart; the Discovery Tour row's tap entered the tour every time. The Travel Yes/No (portrait)
+and its Yes, the Tours tab, a category's list, the BladePage pause and its Options and Quit to
+Desktop (with its Yes/No) also worked as before.
 
 ## Characters: locked, current, and the game's sound (dev.30)
 
@@ -657,8 +668,25 @@ the byte at +0x48 (each setter flips one bit and notifies its property hash; nam
 Dev.30 also drops a phone tap the UI thread hasn't run within 2 s (a load), rather than acting on it
 late: `… from N s ago dropped`.
 
-Checked: the CPU preview (`tools/ui-preview/menus … chars|chars-locked`). Not yet checked live
-(aegis-touch2 r10 reached the tour, then the instance was taken for another run).
+Checked: the CPU preview (`tools/ui-preview/menus … chars|chars-locked`), then live in the
+integration pass (touch-dt r57, landscape faked phone):
+- Character Selection read "8/35 Unlocked"; locked rows (Brasidas, Archidamos II, …) were dimmed
+  with a lock, and their items came to the hub as `(disabled)`. `menu item 9` on one logged
+  `select 9 refused: locked` and, through the safety net, did not hand the page to the game
+  (`undrivable` stayed 0; since the integration a refusal by design doesn't trip it).
+- The current choice (Kassandra - Pirate) opened highlighted with the gold edge and CURRENT pill;
+  a tap on Alexios - Mercenary gave the white highlight beside the gold current row, and Select
+  logged `select 1 (Alexios - Mercenary): now the current choice`; Select on row 0 put the lab's
+  Kassandra - Pirate back.
+- Mounts set IsLocked too: "4/15 Unlocked", the current mount (Phobos White) marked and scrolled
+  into view.
+- **The accept sound posts nothing**: `event 0`, and once `the game's UI sounds are not there`.
+  The UI settings (0x59f0ee0) hold a UIGenericSounds at +0x250 and its default at +0x258, both of
+  the expected vtable, but in both the SoundInstances at +0x128 (accept) and +0x150 (denied) have
+  no event id; only those at +0x10 (0x6b6440cb), +0x38 (0xdd0c3931), +0x60 (0x11cbe39e) and
+  +0x100 (0x992b5dbb) of the default carry one (`mem rq`, r57). So the game's own generic
+  accept is silent in the Discovery Tour too; a sound for Select needs one of those, or the
+  list button's own SoundUIAction. The lab has no audio device, so nothing was heard either way.
 
 ## Not built yet
 

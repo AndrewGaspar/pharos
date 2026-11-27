@@ -77,6 +77,12 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 22, merged** (dev.30). One layout with revisions 19–22's changes: the explore move
+  stick, the pinch on `dt.fov`, the `story-end` layer and the bare `loading` layer, `"rotation": "fit"`.
+  The installed `quiver touch validate`: 23 layers, 62 widgets; Aegis's 1022 (rebuilt offline with
+  map_touch.cpp's replacements and fov_touch's pinch) 23 layers, 68 widgets. Live (touch-dt r56–r57):
+  the hub showed revision 22 for a faked phone with streams and 1022 without; the log says
+  `touch layout revision 22 for phones with gesture streams, 1022 for older ones`.
 - **Revision 22** (a bare launch). Aegis says `loading` from load (`screen_init`, when Quiver
   offers an SDK channel) until its screen detection recognises the first screen, so the phone
   draws no `default` buttons around the game's splash. The `loading` layer now lists no widgets
