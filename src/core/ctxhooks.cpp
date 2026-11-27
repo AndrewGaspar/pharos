@@ -220,7 +220,15 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   tmp_on_draw(self);
   trace_draw(self, op, args);
   ShaderClass c = ps_class(self);
-  if (screen_wants(c) || screen_census()) screen_note_draw(self, c);
+  if (screen_wants(c) || screen_census()) {
+    screen_note_draw(self, c);
+    // Once per Learn More photo: the same draw again, its vertices streamed out (core/screen.h).
+    ScreenUvSave uvs;
+    if (screen_uv_begin(self, &uvs)) {
+      issue();
+      screen_uv_end(self, &uvs);
+    }
+  }
   if (screen_skipping() && screen_skip_draw(self, c)) return;  // classified first, then dropped (lab)
   const ScreenClipScope clip(self);  // the game's UI cut to a band (Aegis's map tab), restored after the draw
   if (c == ShaderClass::PackedParticle && draw_sampled_particle(self, issue)) return;

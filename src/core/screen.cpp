@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <mutex>
 #include <map>
@@ -19,6 +20,7 @@
 #include "core/quiver.h"
 #include "core/config.h"
 #include "core/ctxgate.h"
+#include "dlss/kernels.h"
 
 #include <filesystem>
 #include <fstream>
@@ -508,13 +510,10 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
         ComPtr<ID3D11Resource> r;
         ComPtr<ID3D11Texture2D> t;
         if (srv) srv->GetResource(&r);
-        // The material's constants (MaterialParams, b3), with the range bound.
-        ComPtr<ID3D11Buffer> mat;
-        UINT first = 0, num = 0;
-        ComPtr<ID3D11DeviceContext1> c1;
-        if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&c1)))) c1->PSGetConstantBuffers1(3, 1, &mat, &first, &num);
-        else ctx->PSGetConstantBuffers(3, 1, &mat);
-        if (r && SUCCEEDED(r.As(&t))) fn(t.Get(), mat.Get(), first * 16);
+        if (r && SUCCEEDED(r.As(&t))) {
+          screen_uv_note_photo_draw(t.Get());
+          fn(t.Get());
+        }
       }
     }
     else if (solid && is(t70, 512, 512, DXGI_FORMAT_BC7_UNORM, 1)) bit = kMapCard;
@@ -717,60 +716,205 @@ void screen_set_sprite_sink(ScreenSpriteFn fn) {
   ACO_LOG("screen: no room for another sprite sink");
 }
 
-// The sprite pair's MaterialParams (VS 76b57ce1598793e5's reflection, docs/DIALOGUE.md section 7):
-// the Layer0 texture (t70) is sampled at UVLayer0 * (uv - c, 1) + c, uv the quad's own, c the
-// rotation centre. Rows of the 3x3 at 256 and 272; Layer0localuvorScreen at 16 and Layer0UVisMeter
-// at 64 (both 0: the quad's uv, not the screen's or a gauge's).
-constexpr UINT kMatBytes = 288, kMatLocalOrScreen = 16 / 4, kMatMeter = 64 / 4, kMatRow0 = 256 / 4, kMatRow1 = 272 / 4;
+// ---- the photo's draw as the game's vertex shader outputs it (stream out) ----
+// docs/DIALOGUE.md section 7, "The photo's orientation". Once per picture the photo's next sprite
+// draw is issued a second time with a geometry shader that streams out every vertex's position
+// (NDC) and Layer0 uv (the VS's TEXCOORD0.xy, where the PS samples t70) and no rasterized stream:
+// the game's own draw is untouched, and the second one writes nothing but that buffer.
+namespace {
+const char kUvGs[] = R"(
+struct VIn { float4 pos : SV_Position; float4 uv : TEXCOORD0; };
+struct VOut { float4 v : TEXCOORD0; };
+[maxvertexcount(3)]
+void main(triangle VIn p[3], inout PointStream<VOut> s) {
+  [unroll] for (int i = 0; i < 3; ++i) {
+    VOut o;
+    o.v = float4(p[i].pos.xy / p[i].pos.w, p[i].uv.xy);
+    s.Append(o);
+  }
+}
+)";
+constexpr UINT kUvTris = 256, kUvBytes = kUvTris * 3 * 16;
+struct UvCap {
+  // 0 idle, 1 armed, 2 taken by a drawing thread, 3 issued, 4 copied to staging.
+  std::atomic<int> state{0};
+  std::atomic<ID3D11Texture2D*> want{nullptr};  // compared only: no reference
+  ID3D11GeometryShader* gs = nullptr;
+  ID3D11Buffer* so = nullptr;
+  ID3D11Buffer* stage = nullptr;
+  bool failed = false;
+  int polls = 0, tries = 0;
+} g_uv;
+thread_local bool t_uv_take = false;
 
-ID3D11Buffer* screen_sprite_uv_begin(ID3D11DeviceContext* imm, ID3D11Buffer* material, UINT first_byte) {
-  if (!imm || !material) return nullptr;
-  D3D11_BUFFER_DESC md;
-  material->GetDesc(&md);
-  if (first_byte + kMatBytes > md.ByteWidth) return nullptr;
-  ComPtr<ID3D11Device> dev;
-  imm->GetDevice(&dev);
-  D3D11_BUFFER_DESC d{};
-  d.ByteWidth = kMatBytes;
-  d.Usage = D3D11_USAGE_STAGING;
-  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ID3D11Buffer* st = nullptr;
-  if (FAILED(dev->CreateBuffer(&d, nullptr, &st))) return nullptr;
-  const D3D11_BOX box{first_byte, 0, 0, first_byte + kMatBytes, 1, 1};
-  imm->CopySubresourceRegion(st, 0, 0, 0, 0, material, 0, &box);
-  return st;
+void uv_fill_nan(ID3D11DeviceContext* imm) {
+  static const std::vector<float> nan(kUvBytes / 4, std::numeric_limits<float>::quiet_NaN());
+  imm->UpdateSubresource(g_uv.so, 0, nullptr, nan.data(), 0, 0);
+}
+}  // namespace
+
+void screen_uv_note_photo_draw(ID3D11Texture2D* t) {
+  if (g_uv.state.load(std::memory_order_relaxed) != 1 || t != g_uv.want.load(std::memory_order_relaxed)) return;
+  int armed = 1;
+  if (g_uv.state.compare_exchange_strong(armed, 2)) t_uv_take = true;
 }
 
-int screen_sprite_uv_poll(ID3D11DeviceContext* imm, ID3D11Buffer*& staging, bool* flip_u, bool* flip_v) {
-  *flip_u = *flip_v = false;
-  if (!staging) return -1;
-  D3D11_MAPPED_SUBRESOURCE m{};
-  const HRESULT hr = imm->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
-  if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return 0;
-  int res = -1;
-  if (SUCCEEDED(hr)) {
-    float f[kMatBytes / 4];
-    memcpy(f, m.pData, sizeof(f));
-    imm->Unmap(staging, 0);
-    const float a = f[kMatRow0], b = f[kMatRow0 + 1], c = f[kMatRow1], d = f[kMatRow1 + 1];
-    bool finite = true;
-    for (float x : {a, b, c, d}) finite = finite && std::isfinite(x);
-    // Only a scale (and offset) per axis: no rotation, and the quad's own uv.
-    const bool plain = finite && f[kMatLocalOrScreen] == 0 && f[kMatMeter] == 0 && std::fabs(a) > 1e-4f &&
-                       std::fabs(d) > 1e-4f && std::fabs(b) < 1e-3f * std::fabs(a) &&
-                       std::fabs(c) < 1e-3f * std::fabs(d);
-    if (plain) {
-      *flip_u = a < 0, *flip_v = d < 0;
-      res = 1;
-    }
-    ACO_LOG("screen: sprite uv u=(%g %g %g) v=(%g %g %g) local/screen %g meter %g -> %s", a, b, f[kMatRow0 + 2], c, d,
-            f[kMatRow1 + 2], f[kMatLocalOrScreen], f[kMatMeter],
-            !plain ? "unusable" : *flip_v ? (*flip_u ? "flipped both ways" : "flipped vertically")
-                                          : (*flip_u ? "flipped horizontally" : "as stored"));
+bool screen_uv_begin(ID3D11DeviceContext* ctx, ScreenUvSave* s) {
+  if (!t_uv_take) return false;
+  t_uv_take = false;
+  D3D11_PRIMITIVE_TOPOLOGY topo{};
+  ctx->IAGetPrimitiveTopology(&topo);
+  ComPtr<ID3D11HullShader> hs;
+  ctx->HSGetShader(&hs, nullptr, nullptr);
+  ID3D11Buffer* bound[4]{};
+  ctx->SOGetTargets(4, bound);
+  bool occupied = false;
+  for (auto* b : bound)
+    if (b) occupied = true, b->Release();
+  ctx->GSGetShader(&s->gs, nullptr, nullptr);
+  if (hs || occupied || s->gs ||
+      (topo != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topo != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)) {
+    if (s->gs) s->gs->Release(), s->gs = nullptr;
+    g_uv.state.store(1);  // another draw of the photo may suit
+    return false;
   }
-  staging->Release();
-  staging = nullptr;
-  return res;
+  const UINT zero = 0;
+  ctx->GSSetShader(g_uv.gs, nullptr, 0);
+  ctx->SOSetTargets(1, &g_uv.so, &zero);
+  return true;
+}
+
+void screen_uv_end(ID3D11DeviceContext* ctx, ScreenUvSave* s) {
+  ctx->SOSetTargets(0, nullptr, nullptr);
+  ctx->GSSetShader(s->gs, nullptr, 0);
+  if (s->gs) s->gs->Release(), s->gs = nullptr;
+  int taken = 2;  // unless the photo was let go or armed again meanwhile
+  g_uv.state.compare_exchange_strong(taken, 3);
+}
+
+bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo) {
+  if (g_uv.failed || !imm || !photo) return false;
+  if (!g_uv.gs) {
+    ComPtr<ID3D11Device> dev;
+    imm->GetDevice(&dev);
+    ComPtr<ID3DBlob> code;
+    code.Attach(kernels::compile_code(kUvGs, sizeof(kUvGs) - 1, "aco_photo_uv.hlsl", "gs_5_0"));
+    const D3D11_SO_DECLARATION_ENTRY entry{0, "TEXCOORD", 0, 0, 4, 0};
+    const UINT stride = 16;
+    if (code)
+      dev->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), &entry, 1, &stride, 1,
+                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &g_uv.gs);
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = kUvBytes;
+    bd.BindFlags = D3D11_BIND_STREAM_OUTPUT;
+    dev->CreateBuffer(&bd, nullptr, &g_uv.so);
+    bd.BindFlags = 0;
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    dev->CreateBuffer(&bd, nullptr, &g_uv.stage);
+    if (!g_uv.gs || !g_uv.so || !g_uv.stage) {
+      ACO_LOG("screen: the photo's uv capture could not be set up");
+      g_uv.failed = true;
+      return false;
+    }
+  }
+  g_uv.state.store(0);
+  uv_fill_nan(imm);
+  g_uv.polls = 0, g_uv.tries = 0;
+  g_uv.want.store(photo);
+  g_uv.state.store(1);
+  return true;
+}
+
+void screen_photo_uv_cancel() {
+  g_uv.state.store(0);
+  g_uv.want.store(nullptr);
+}
+
+int screen_photo_uv_poll(ID3D11DeviceContext* imm, ScreenPhotoUv* out) {
+  *out = {};
+  const int st = g_uv.state.load();
+  if (st == 0) return -1;
+  ++g_uv.polls;
+  if (st == 1 || st == 2) {
+    if (g_uv.polls < 300) return 0;
+    ACO_LOG("screen: the photo was not drawn within 300 frames; its uv is unknown");
+    screen_photo_uv_cancel();
+    return -1;
+  }
+  if (st == 3) {
+    // Two Presents, for a deferred context's command list to have run.
+    if (g_uv.polls < 3) return 0;
+    imm->CopyResource(g_uv.stage, g_uv.so);
+    g_uv.state.store(4);
+    return 0;
+  }
+  D3D11_MAPPED_SUBRESOURCE m{};
+  const HRESULT hr = imm->Map(g_uv.stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+  if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return 0;
+  if (FAILED(hr)) {
+    screen_photo_uv_cancel();
+    return -1;
+  }
+  std::vector<float> f(kUvBytes / 4);
+  memcpy(f.data(), m.pData, kUvBytes);
+  imm->Unmap(g_uv.stage, 0);
+  // Each triangle's uv as an affine function of the screen (x right, y down, both in NDC units):
+  // the largest one's derivatives say how the game reads the picture.
+  ScreenPhotoUv& r = *out;
+  r.u0 = r.v0 = r.x0 = r.y0 = 1e9f;
+  r.u1 = r.v1 = r.x1 = r.y1 = -1e9f;
+  float best = 0, J[4]{};
+  bool agree = true;
+  int signs = -1;
+  for (UINT t = 0; t < kUvTris; ++t) {
+    const float* p = f.data() + t * 12;
+    bool fin = true;
+    for (int i = 0; i < 12; ++i) fin = fin && std::isfinite(p[i]);
+    if (!fin) break;
+    ++r.tris;
+    float x[3], y[3], u[3], v[3];
+    for (int i = 0; i < 3; ++i) {
+      x[i] = p[4 * i], y[i] = -p[4 * i + 1], u[i] = p[4 * i + 2], v[i] = p[4 * i + 3];
+      r.x0 = std::min(r.x0, x[i]), r.x1 = std::max(r.x1, x[i]), r.y0 = std::min(r.y0, y[i]), r.y1 = std::max(r.y1, y[i]);
+      r.u0 = std::min(r.u0, u[i]), r.u1 = std::max(r.u1, u[i]), r.v0 = std::min(r.v0, v[i]), r.v1 = std::max(r.v1, v[i]);
+    }
+    const float ax = x[1] - x[0], ay = y[1] - y[0], bx = x[2] - x[0], by = y[2] - y[0];
+    const float det = ax * by - bx * ay;
+    if (std::fabs(det) < 1e-7f) continue;
+    const float du1 = u[1] - u[0], du2 = u[2] - u[0], dv1 = v[1] - v[0], dv2 = v[2] - v[0];
+    const float j[4] = {(du1 * by - du2 * ay) / det, (ax * du2 - bx * du1) / det,   // du/dx, du/dy
+                        (dv1 * by - dv2 * ay) / det, (ax * dv2 - bx * dv1) / det};  // dv/dx, dv/dy
+    const int sg = (j[0] < 0) | ((j[3] < 0) << 1);
+    if (signs >= 0 && sg != signs) agree = false;
+    signs = sg;
+    if (std::fabs(det) > best) best = std::fabs(det), memcpy(J, j, sizeof(J));
+  }
+  if (r.tris == 0) {
+    // Nothing reached the buffer: the draw went elsewhere. Try the next one a few times.
+    if (++g_uv.tries < 5) {
+      uv_fill_nan(imm);
+      g_uv.polls = 0;
+      g_uv.state.store(1);
+      return 0;
+    }
+    ACO_LOG("screen: the photo's draw streamed nothing out; its uv is unknown");
+    screen_photo_uv_cancel();
+    return -1;
+  }
+  memcpy(r.j, J, sizeof(J));
+  // Only a scale per axis (no turn): then each axis's sign says whether the game mirrors it.
+  r.plain = best > 0 && agree && std::fabs(J[1]) < 0.01f * std::fabs(J[0]) && std::fabs(J[2]) < 0.01f * std::fabs(J[3]);
+  r.flip_u = r.plain && J[0] < 0, r.flip_v = r.plain && J[3] < 0;
+  ACO_LOG("screen: photo drawn as %d%s triangles over x %.3f..%.3f y %.3f..%.3f (NDC, y down), uv %.4f..%.4f x "
+          "%.4f..%.4f; du/dx %.4g du/dy %.4g dv/dx %.4g dv/dy %.4g%s -> %s",
+          r.tris, r.tris == int(kUvTris) ? " (or more)" : "", r.x0, r.x1, r.y0, r.y1, r.u0, r.u1, r.v0, r.v1, J[0], J[1], J[2], J[3],
+          agree ? "" : " (triangles disagree)",
+          !r.plain ? "unusable" : r.flip_v ? (r.flip_u ? "mirrored both ways" : "bottom row at the top")
+                                           : (r.flip_u ? "mirrored left to right" : "as stored"));
+  g_uv.state.store(0);
+  g_uv.want.store(nullptr);
+  return r.plain ? 1 : -1;
 }
 
 void screen_set_context_filter(ScreenContextFilter fn) {

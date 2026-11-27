@@ -564,7 +564,7 @@ void host_render(const DrawList& list, uint8_t* rgba, int W, int H, const uint8_
             // A 2x2 supersample when minifying, as the shader does.
             const float du = (q.uv[2] - q.uv[0]) / std::max(q.shape[2] - q.shape[0], 1.0f) * iw;
             float c[4] = {0, 0, 0, 0};
-            if (du > 1.2f) {
+            if (std::fabs(du) > 1.2f) {
               const float ou = 0.25f * (q.uv[2] - q.uv[0]) / std::max(q.shape[2] - q.shape[0], 1.0f);
               const float ov = 0.25f * (q.uv[3] - q.uv[1]) / std::max(q.shape[3] - q.shape[1], 1.0f);
               for (int t = 0; t < 4; ++t) {
@@ -725,7 +725,7 @@ float4 ps(V i) : SV_Target {
     Img.GetDimensions(iw, ih);
     float2 step = (q.uv.zw - q.uv.xy) / max(q.shape.zw - q.shape.xy, 1);
     float4 t;
-    if (step.x * iw > 1.2) {
+    if (abs(step.x) * iw > 1.2) {
       float2 o = 0.25 * step;
       t = 0.25 * (img(uv + float2(-o.x, -o.y)) + img(uv + float2(o.x, -o.y)) + img(uv + float2(-o.x, o.y)) + img(uv + o));
     } else {

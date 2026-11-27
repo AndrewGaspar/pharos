@@ -430,6 +430,15 @@ already recognises (docs/TOUCH.md, Signatures). Its draw hands the texture to Ae
 where the photo is drawn smaller than 1:1. The game's own page is still drawn every frame, so the
 photo keeps being seen. Live (r3): `learnmore: photo copied (1920x1080, format 98)`.
 
+**The photo's orientation.** The photographs are stored bottom row first, and the game's sprite
+draw flips them through its vertex uvs, not its material. Aegis reads the mapping from the draw
+itself: the photo's draw is issued once more with a stream-out geometry shader, and the signs of
+du/dx and dv/dy on screen decide how the copy is sampled. The layout keeps upright coordinates.
+Live (touch-dt r69–r70): Greek House, Gods of the Household, Pottery Retrospective, and Clay
+Extraction and Vase Shaping all read `bottom row at the top`, and Aegis's reader, landscape pane
+and viewer matched the game's own page. docs/TOUCH.md, "The photo's orientation", has the
+details.
+
 **When the page is used.** All of these must hold:
 
 - `[touch] learn_more_cards=on`, the default;
@@ -543,6 +552,9 @@ lab, or when `[touch] dialog_cards=on`. Otherwise the file does nothing.
 - `learnmore page` returns the view model alone; `learnmore lookup <id>` resolves a string id.
 - `learnmore on|off|auto` forces the page on without a phone, off, or back to the option and the
   phone. `learnmore orient portrait|landscape|auto` forces the layout.
+- `learnmore flip auto|none|u|v|uv` samples the photo as the game's draw says (`auto`), or as
+  told, for comparisons. The status's `photo_uv` is the draw's mapping (`from`: draw, pending or
+  fallback; `rect` on screen in NDC, `uv` sampled, `j` = du/dx, du/dy, dv/dx, dv/dy).
 - `learnmore tap <name>` sends the phone's tap on an item (`transcript`, `audio`, `photo`,
   `close`, `view`, `vclose`). `learnmore gesture press|value|release <x> <y> [value]` and
   `learnmore tap1|tap2 <x> <y>` send the stream and the taps. `learnmore fling <x> <y0> <y1> <ms>`
