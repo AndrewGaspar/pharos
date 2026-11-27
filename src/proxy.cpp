@@ -42,6 +42,7 @@
 #include "world/world.h"
 #include "world/walk_to.h"
 #include "world/map_touch.h"
+#include "world/fov_touch.h"
 #include "world/dialogue.h"
 #include "world/menus.h"
 #include "world/learnmore.h"
@@ -196,6 +197,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
 #ifdef AEGIS_ODYSSEY
   walk_on_present(self);
   map_touch_on_present();
+  fov_touch_on_present();
   dialogue_on_present(self);
   menus_on_present(self);
   learn_more_on_present(self);
@@ -455,7 +457,7 @@ extern "C" {
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_DETACH) {
 #ifdef AEGIS_ODYSSEY
-    if (port::active()) display_shutdown();
+    if (port::active()) fov_touch_shutdown(), display_shutdown();
 #else
     display_shutdown();
 #endif
@@ -484,6 +486,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
 #ifdef AEGIS_ODYSSEY
     walk_init();
     map_touch_init();
+    fov_touch_init();
     dialogue_init();
     menus_init();
     dialog_pan_init();

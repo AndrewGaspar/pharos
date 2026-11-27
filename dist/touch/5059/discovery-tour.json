@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 18,
+  "revision": 20,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, loading). README.md beside this file says how each binding was verified.",
@@ -25,7 +25,7 @@
     },
     {
       "name": "explore",
-      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Quiet Pause, Map, Tours, Ikaros (V), Photo mode (F3), Torch (dt.torch) and Meditate (dt.meditate) buttons fade over the game's UI; Interact stays.",
+      "$comment": "Walking the world. Tap = walk there (the mod's dt.walk_to); drag swings the camera; double tap interacts (E: talk, Learn More, mount). Pinch zooms the camera's field of view for the session (the mod's dt.fov stream: spread = narrower, pinch = wider, within the game's Field of View range). Quiet Pause, Map, Tours, Ikaros (V), Photo mode (F3), Torch (dt.torch) and Meditate (dt.meditate) buttons fade over the game's UI; Interact stays.",
       "when": {"context": ["explore"]},
       "widgets": [
         {"id": "pause", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "pause"}, "binding": {"key": "KEY_ESC"}, "style": {"prominence": "quiet"}, "avoid": "fade"},
@@ -43,7 +43,7 @@
         "long_press": null,
         "drag": {"mouse_motion": {"scale": 2.0}},
         "two_drag": null,
-        "pinch": null
+        "pinch": {"action": "dt.fov", "at": "point"}
       }
     },
     {

@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.dialog_cards", "touch.learn_more_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.dialog_cards", "touch.learn_more_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -73,6 +73,13 @@ apply = "live"
 type = "enum"
 label = "NVIDIA Reflex"
 values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", label="On with boost"}]
+apply = "live"
+
+[option."touch.fov"]
+type = "enum"
+label = "Pinch to zoom (phone)"
+values = [{value="pinch", label="Field of view"}, {value="off", label="Off"}]
+help = "On a phone, a pinch while walking the Discovery Tour zooms the camera: spread your fingers for a narrower view, pinch for a wider one, within Odyssey's Field of View range. It lasts until you leave the game, and never changes the Field of View saved in Odyssey's options."
 apply = "live"
 
 [option."touch.dialog_cards"]

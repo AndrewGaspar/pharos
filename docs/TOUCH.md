@@ -539,6 +539,99 @@ the photo, the layout and the live checks. This section covers the touch side.
   the fingers. In the viewer the stream pans and zooms (1–6×) about the point it pressed, and at
   1× a downward pull closes it.
 
+## Field of view (pinch, layout revision 20)
+
+The person asked for a pinch that changes the camera's field of view on the phone, and then that
+it not be saved. `src/world/fov_touch.cpp` ([touch] fov=pinch) does it for the session only.
+
+### Where Odyssey keeps it (static, Odyssey 1.5.6)
+
+- **The option.** Options → Field of View is a FieldOfViewOptionViewModel (TypeInfo size 0x2b0,
+  vtable 0x443a7a0, constructor 0x2e62f80), one of the float family in `world/menus.cpp`. Its
+  deserialiser (slot 2, 0x2eb7ad0) reads value, min, max and step into +0x298..+0x2a4 from the
+  page's data, so the range is not in the code.
+- **The live value.** ACOdyssey.ini's `[Options] FOVScale` (the lab's: `FOVScale=1.00000`,
+  `AutoFOV=0`) is read by the ini loader 0x36f396b: GetPrivateProfileStringW on the key (UTF-16
+  string at 0x449f558, its only reference), then `cvtsd2ss; movss [rbx+0x344]` (0x36f4671), where
+  rbx is GameSetting from 0x18e1950 (`mov rax, [0x59f0ec0]; ret`). GameSetting's reflection table
+  names +0x344 `FOVMultiplier` (CRC32 0xc8adf5ef; TypeInfo size 0x3b0, vtable 0x4168228). AutoFOV
+  goes to +0x396.
+- **Who reads it.** The 121 calls of 0x18e1950 were searched for a +0x344 access within 0x200
+  bytes: the frame's camera data takes it every frame beside the camera's own angle (0x1a1815b,
+  in 0x1a17ff0); photo mode copies it as it opens (PhotoModeManager +0x288, 0x2c3afcb); the
+  Options page's Reset writes 1.0 (0x2f1bfc6) and a view model compares with 1.0 (0x2e935b0); a
+  telemetry line prints it (0x2c314ba).
+- **The option's setter** (0x2f27860, the float family's "Value") stores +0x298, calls the vm's
+  slot 32 (a no-op for this type), notifies property 0xdcb67730 and runs the option's listeners
+  (+0x148, each one's slot 25). None of the functions above is that listener, so the Options
+  page reaches GameSetting another way (probably through its binding); Aegis does not use it.
+
+### What Aegis does
+
+- **No option, no save.** Aegis writes GameSetting +0x344 only: never the option's setter, the
+  page or the ini. It keeps `saved` (the value the game holds while Aegis has written nothing)
+  and `session` (the pinched one).
+- **Where the session's view shows.** While the context's first word is `explore`, `ikaros`,
+  `meditate` or `photo`. Every other screen gets `saved` back at its first Present: menus (so
+  the pause, quick settings and the Options page show and keep the saved value), the map,
+  dialogue and cinematics, Learn More, loading. Back in the world the session's value returns.
+- **The game's own writes win.** If +0x344 holds anything but what Aegis wrote, the game set it
+  (Options, Reset, an ini reload): that becomes `saved` and the pinch is dropped.
+- **When it ends.** The phone leaving (an empty viewport), `[touch] fov=off`, and
+  DLL_PROCESS_DETACH put `saved` back.
+- **The gesture.** The explore layer binds `pinch` to `{"action": "dt.fov", "at": "point"}`, a
+  pinch alone on an action (TOUCH-SDK §5): Press, Values with value = log2(span / span0) / 8,
+  Release. Each Value sets scale = scale at Press / 2^(8 × value), so spreading the fingers to
+  twice their span halves the scale (a narrower view, things bigger), clamped to the option's
+  range. A gesture ends after 250 ms without a Value; a later Value carries on from the same
+  anchor, as on the map. The drag stays the camera's mouse motion.
+- **Older phones.** Revision 1020 has `"pinch": null` in explore, as before (map_touch.cpp's
+  variant builder calls `fov_touch_old_layout`).
+- **Checks.** At init: the getter's 8 bytes and the ini loader's 15 (so +0x344 is still
+  FOVScale); at every use: GameSetting's vtable, a writable page and a finite value in 0.3..3.
+  On a mismatch nothing is written and `dt.fov` does nothing.
+
+### Status and the check still to run
+
+Built (mingw, `scripts/package-port odyssey`; options lint clean), **not yet run live**: the
+person was playing Odyssey on rayblaster during the work, and the check moved to the integration
+pass. Still open, in order of risk:
+- whether a write to +0x344 changes the camera at once in the Discovery Tour (the static trail
+  shows the frame's camera data reading it every frame, not how the angle is built from it);
+- the option's real range (`kFovMin`/`kFovMax` = 0.85/1.15 are placeholders);
+- whether anything writes FOVScale to the ini outside the Options page (the ini writer for
+  FOVScale was not found statically; the lab's ACOdyssey.ini was last written at 11:20 on
+  2026-11-26 despite many lab runs after, so exit alone does not seem to write it).
+
+The integration pass (rayblaster, real clock, `[reflex] fps_limit=30`, Discovery Tour, explore):
+
+1. Before launch, record `sha256sum` of the instance's `prefix/drive_c/users/steamuser/Documents/Assassin's Creed Odyssey/ACOdyssey.ini`
+   and its `savegames/.../5059/*.save`, and the ini's `FOVScale`.
+2. Options → Display (or Controls), with `quiver lab call <i> menu options`: the Field of View row
+   (FieldOfViewOptionViewModel, family 2: value, min, max, step). Put min/max into `kFovMin`/`kFovMax`
+   if they differ. Leave the Options page with Esc and no changes.
+3. In explore: `quiver lab call <i> fov`: `sig` 1, `game` = the ini's FOVScale, `saved` the same,
+   `context` "explore", `frame_fov_deg` the camera's vertical FOV.
+4. `fov set <min>`, `fov set <max>`, `fov set 1`: each time `game` follows, `frame_fov_deg` changes
+   in the next frames, and a screenshot (`--settle 2`) shows a wider / narrower view with no missing
+   geometry at the edges. Check `quiver lab status` / pharos log for DLSS and FG staying up.
+5. The phone path: `quiver touch viewport landscape_right --streams --items --groups --lab <i>`
+   (status shows revision 20; without `--streams`, 1020), then `quiver touch action dt.fov --phase
+   press --at 0.5,0.5 --lab <i>`, several `--phase value --value 0.05` (and −0.05), `--phase release`.
+   `fov` counts press/value/release; `session` = saved / 2^(8 × value), clamped.
+6. Not saved: Esc (pause; `fov` shows `game` back at `saved`, log `fov: the saved … back (left the
+   world)`), open Options: the Field of View row shows the saved value (`menu options`); Esc out;
+   back in explore `game` returns to `session`. Then `quiver touch viewport none` (the phone
+   leaves): `game` = `saved`, `session` 0.
+7. Pinch again, then kill the game from explore (`quiver lab kill`), and once more quit through
+   Quit to Desktop; after each, the ini's and saves' hashes are unchanged and a relaunch's `fov`
+   shows the old `saved`.
+8. A changed option: pinch, then pause → Options → Field of View to another value, back to explore:
+   `saved` is the new value and the pinch's `session` returns on top of it (Aegis had restored before
+   the page opened, so the game's write is just tracked). Put the lab's option back to its value from
+   step 1.
+
+
 ## Reading the game's UI items (feasibility, not built)
 
 - **How the UI is drawn.** Odyssey's UI sprites, panels and text use the engine's instanced
