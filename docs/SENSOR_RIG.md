@@ -41,3 +41,33 @@ To add a game, register its named animated joint provider with `rig::register_an
 ## Native color capture
 
 Use `PHAROS_RGB_RING_1` for a single color camera. Use the version 1 configuration with one view and zero output pixels. The camera transform and projection set the rendered view. Omit the ray table. Create the shared ring as above. The byte stream starts with `PHARRGB1`. Every tick carries the same index and body pose as the luminance stream. On image ticks these are followed by two little-endian uint32 dimensions (width, height) and exactly width × height × 8 bytes. Pixels are row-major RGBA binary16, little-endian, without row padding. Origins provides relative linear scene RGB. The device client controls the shutter, optical geometry, response and output encoding. Backpressure can span an image larger than the ring.
+
+## Origins scene visibility experiments
+
+At the Alexandria quay, two stone floor triangles can disappear from the sensor image when the gameplay camera turns. The optical pose and projection stay fixed. In Framework lab `pharos-local-waterfront` r10, a geometry shader recorded the primitives submitted by the stone material before rasterization. It found the triangles at +40° gameplay pitch and neither triangle at level. A second check projects 503 optical rays against those recorded world vertices. Of these rays, 61 intersect one of the two triangles. A hit counts when the rendered axial depth agrees within 10 cm. A nearer object is counted separately.
+
+| Gameplay FOVScale | Measured horizontal FOV at level | Floor hits at level | Floor hits at +40° |
+| --- | ---: | ---: | ---: |
+| 1.0 (r11) | 72.7° | 0/61 | 61/61 |
+| 1.5 (r13) | 99.8° | 61/61 | 61/61 |
+| 2.0 (r12) | 121.3° | 61/61 | 0/61 |
+
+At scale 1.5 the same 61 rays also hit the floor at −30° and after returning to level. Across the full 503-ray quay patch, no axial depth changed by more than 20 cm between level and +40° at scale 1.5, compared with 112 rays at both 1.0 and 2.0. At level, increasing the scale from 1.0 to 2.0 increased the nonempty indexed-indirect packets for this stone material in the measured G-buffer selection from 208 to 356. Projecting the measured triangles from the recorded gameplay camera puts them outside its right plane even in that wider view, assuming zero camera roll. The wider FOV changes which geometry reaches replay, possibly through the bounds of a containing object or cluster. Scale 1.5 is a repeatable control for this location.
+
+Static analysis of the Origins 1.62 image places the main CPU visibility volume at view + `0x19b0`. The native producer copies the render camera's volume into it. Both the coarse visual quadtree traversal and partial-node traversal consume the first six planes. Sun-shadow visibility has its own setup. Separately, a GPU trace from Origins r42 shows compute shader `68e7cc98aeb34779` testing scene bounding boxes against hierarchical depth and copying 97 visibility results to CPU-readable staging. The trace identifies a possible later rejection stage. It does not establish which boxes correspond to the floor.
+
+For a paired lab run, put a text file named `visibility` in the **capture session directory** before publishing `rig.request`. Omit it for the control. The mode applies through the eight warm-up presents and capture. It uses the existing rig or native RGB transport. Unknown modes invalidate the request.
+
+| File contents | Experiment |
+| --- | --- |
+| `cpu` | Expand the six planes of the native main visual pass to enclose the nearby portions of all configured optical views. |
+| `hzb` | Report visible for every box already dispatched to the identified scene HZB readback shader. The group count, output indices and copy to staging follow the original dispatch. |
+| `cpu+hzb` | Enable both changes in one capture. |
+
+In the CPU experiment, Pharos samples the mounted pose at Present for the next visibility pass. Each lens contributes its origin and four corners at 24 m axial depth, capped to a 64 m corner distance. A 25 cm margin covers small inter-frame movements. The six-plane enclosure also admits some geometry between disjoint views. A proposed expansion greater than 96 m on any plane leaves that pass alone. The experiment operates on the main pass's candidate set. Asset streaming, LOD selection, separate occlusion tests, lighting and shadow coverage still depend on native engine decisions. Large head movements between the pose sample and the next scene traversal can exceed the margin.
+
+Use `pharos.log` to check that the requested intervention ran. For `cpu`, the end-of-session counters distinguish the named setup, primary view, fresh plane copy and successful expansion. For `hzb`, look for a nonzero count of scene HZB readback dispatches forced visible. A successful capture status confirms the transport completed. It does not confirm that a particular test ran.
+
+The stock-FOV r15 lab test used one instrumented DLL, one world-space sensor pose and the same rays in every condition. At level, the control and `hzb` each returned 0/61 surveyed floor hits, with both witnesses reaching the wall behind. The `cpu` and `cpu+hzb` settings each returned 61/61. With `cpu` the median absolute floor depth error was 1.76 cm. At +40° the control returned 61/61 and a clear `cpu` repeat returned 61/61. Nearer geometry occluded 40 of the expected floor hits in the first `cpu` exposure at this pitch. All eight primary setup jobs expanded the planes in the level and +40° CPU tests. These results isolate main CPU visibility as a cause of this particular missing mesh.
+
+Residency is a separate variable in a far-harbour test. Static analysis of `Graphic::LODSelectorStreamingManager` found an axis-aligned positional query, with an optional additional entity position and radius on two of six update phases. A turn in place leaves that interest position unchanged. In earlier teleport tests, collision took roughly a second and textures and LODs several seconds to settle. Let the location settle before both comparison runs, keep the optical pose fixed, and measure geometry depth as well as RGB. The eight capture warm-up presents only prime replay.

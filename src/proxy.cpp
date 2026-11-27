@@ -38,6 +38,7 @@
 #include "core/tlsext.h"
 #include "world/npc.h"
 #include "world/npc_units.h"
+#include "world/rig_visibility.h"
 #include "world/teleport.h"
 #include "world/world.h"
 #include "world/walk_to.h"
@@ -220,6 +221,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     memtool_poll();
     tlsext_poll();
     world_on_present();
+    rig_visibility_on_present();
     npc_on_present();
     npc_units_on_present();
     framedump_on_present(self);

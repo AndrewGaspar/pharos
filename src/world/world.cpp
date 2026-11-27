@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <d3d11_1.h>
+#include <wrl/client.h>
 
 #include <atomic>
 #include <cstring>
@@ -11,10 +12,13 @@
 #include <vector>
 
 #include "core/cbshadow.h"
+#include "core/hook.h"
+#include "core/vtidx.h"
 #include "core/config.h"
 #include "core/log.h"
 #include "core/shaders.h"
 #include "world/lodpatch.h"
+#include "world/visibility_query.h"
 
 namespace aco {
 
@@ -39,6 +43,60 @@ struct PerShader {
 };
 std::mutex g_stats_mutex;
 std::unordered_map<uint64_t, PerShader> g_stats;
+
+
+using Microsoft::WRL::ComPtr;
+constexpr GUID kVisibleQueryShader = {0xb3eea4b6, 0xa8bc, 0x4ddf, {0xb6,0xed,0xba,0x0c,0xc9,0x42,0x85,0x58}};
+std::atomic<unsigned> g_visible_queries{0};
+
+bool scene_query_hzb(ID3D11DeviceContext* ctx) {
+  ComPtr<ID3D11ShaderResourceView> view;
+  ctx->CSGetShaderResources(99, 1, &view);
+  if (!view) return false;
+  ComPtr<ID3D11Resource> resource;
+  ComPtr<ID3D11Texture2D> texture;
+  view->GetResource(&resource);
+  if (FAILED(resource.As(&texture))) return false;
+  D3D11_TEXTURE2D_DESC d{};
+  texture->GetDesc(&d);
+  // r42: t99 is a mipmapped R32 scene pyramid with RTV/SRV/UAV access.
+  // The cascaded-shadow pyramid (SRV/UAV) and dummy (SRV) have different bindings.
+  return d.Format == DXGI_FORMAT_R32_FLOAT && d.ArraySize == 1 && d.SampleDesc.Count == 1 && d.MipLevels > 1 &&
+         d.BindFlags == (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+}
+
+ComPtr<ID3D11ComputeShader> visible_query_shader(ID3D11ComputeShader* game) {
+  ComPtr<ID3D11ComputeShader> shader;
+  UINT bytes = sizeof(ID3D11ComputeShader*);
+  if (SUCCEEDED(game->GetPrivateData(kVisibleQueryShader, &bytes, shader.GetAddressOf()))) return shader;
+  const auto* info = shader_info(game);
+  std::vector<uint8_t> code;
+  if (!info || !build_visible_hzb_query(info->bytecode, code)) return {};
+  ComPtr<ID3D11Device> device;
+  game->GetDevice(&device);
+  if (FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) return {};
+  game->SetPrivateDataInterface(kVisibleQueryShader, shader.Get());
+  return shader;
+}
+
+void issue_hzb_query(ID3D11DeviceContext* ctx, ID3D11ComputeShader* game, const std::function<void()>& dispatch) {
+  ComPtr<ID3D11ComputeShader> variant;
+  if (rig::visibility_probe() && scene_query_hzb(ctx)) variant = visible_query_shader(game);
+  if (!variant) {
+    dispatch();
+    return;
+  }
+  // The recorder already captured the game's dispatch; don't record these
+  // transient binds as extra application commands after it.
+  using SetCS = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11ComputeShader*, ID3D11ClassInstance* const*, UINT);
+  auto bind = orig<SetCS>(ctx, vt::Context_CSSetShader);
+  bind(ctx, variant.Get(), nullptr, 0);
+  dispatch();
+  bind(ctx, game, nullptr, 0);
+  g_visible_queries.fetch_add(1, std::memory_order_relaxed);
+  static std::once_flag first;
+  std::call_once(first, [] { ACO_LOG("rig: forcing CPU-readback scene HZB query results visible (68e7cc98aeb34779)"); });
+}
 
 bool skip_hash(const std::string& list, uint64_t hash) {
   if (list.empty() || !hash) return false;
@@ -130,16 +188,20 @@ void f_set(uint8_t* p, UINT off, float v) { memcpy(p + off, &v, 4); }
 } // namespace
 
 void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<void()>& dispatch) {
+  ID3D11ComputeShader* cs = nullptr;
+  ctx->CSGetShader(&cs, nullptr, nullptr);
+  uint64_t hash = cs ? shader_hash(cs) : 0;
+  if (hash == kHzbQueryHash) {
+    issue_hzb_query(ctx, cs, dispatch);
+    cs->Release();
+    return;
+  }
   const Config& cfg = config();
   g_dispatches.fetch_add(1, std::memory_order_relaxed);
   bool active = cfg.world_lod_distance != 1.0f && cfg.world_lod_distance > 0.0f;
   // far: patched shaders extend only the far end of LOD ranges (k > 1). k < 1 (shorter draw distance)
   // keeps the old behaviour: every range scaled through the cbuffer.
   bool far_mode = cfg.world_lod_mode != "all" && cfg.world_lod_distance > 1.0f;
-  uint64_t hash = 0;
-  ID3D11ComputeShader* cs = nullptr;
-  ctx->CSGetShader(&cs, nullptr, nullptr);
-  if (cs) hash = shader_hash(cs);
   bool skip = skip_hash(cfg.world_lod_skip, hash);
   if (skip) active = false;
 
@@ -230,6 +292,8 @@ void world_on_present() {
   ULONGLONG now = GetTickCount64();
   if (now - last < 2000) return;
   if (last) {
+    auto queries = g_visible_queries.exchange(0, std::memory_order_relaxed);
+    if (queries) ACO_LOG("rig: %u scene HZB readback dispatches forced visible", queries);
     const Config& cfg = config();
     ACO_LOG("world: %u culling dispatches, %u patched, %u unshadowed | game LODDistanceScale=%g bias=%g "
             "FOVDistanceFactor=%g MinTriangleArea=%g | lod_distance=%g lod_mode=%s",

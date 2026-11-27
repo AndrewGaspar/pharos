@@ -1,5 +1,6 @@
 #include "rig/capture.h"
 #include "rig/ring.h"
+#include "rig/visibility.h"
 
 #include <wrl/client.h>
 #include <fcntl.h>
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -37,8 +39,10 @@ struct Camera {
   View local;
   std::vector<Pixel> pixels;
 };
+enum CaptureFlag : unsigned { Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4 };
 struct Session {
   std::wstring dir;
+  unsigned flags = Capturing;
   Anchor read = nullptr;
   unsigned hz = 0, count = 0, stride = 0, shutter = 0, paced = 0, tick = 0, warm = 8;
   Pose mount{};
@@ -59,7 +63,9 @@ struct Session {
 };
 Session run;
 std::map<std::string, Anchor> anchors;
-std::atomic<bool> requested{false};
+std::atomic<unsigned> active_flags{0};
+std::mutex visibility_lock;
+VisibilityCorners visibility_corners{};
 thread_local const View* current_view = nullptr;
 std::mutex color_lock;
 ComPtr<ID3D11Texture2D> color, staging;
@@ -70,7 +76,11 @@ bool read_pose(FILE* f, Pose& p) {
          finite_pose(p);
 }
 void finish(const char* status) {
-  requested.store(false);
+  active_flags.store(0, std::memory_order_release);
+  {
+    std::lock_guard lock(visibility_lock);
+    visibility_corners.count = 0;
+  }
   if (run.output && fclose(run.output.release()) != 0) status = "output close failed";
   std::wstring tmp = run.dir + L"\\status.tmp";
   if (File f{_wfopen(tmp.c_str(), L"w"), fclose}) fprintf(f.get(), "%s\n", status);
@@ -83,6 +93,17 @@ void finish(const char* status) {
   run = Session{};
 }
 bool configure() {
+  File visibility{_wfopen((run.dir + L"\\visibility").c_str(), L"r"), fclose};
+  if (visibility) {
+    char mode[16]{}, extra{};
+    if (fscanf(visibility.get(), "%15s %c", mode, &extra) != 1 || ferror(visibility.get())) return false;
+    if (!strcmp(mode, "cpu")) run.flags |= ExpandMainVisibility;
+    else if (!strcmp(mode, "hzb")) run.flags |= IgnoreHzbReadback;
+    else if (!strcmp(mode, "cpu+hzb")) run.flags |= ExpandMainVisibility | IgnoreHzbReadback;
+    else return false;
+  } else if (errno != ENOENT) {
+    return false;
+  }
   File f{_wfopen((run.dir + L"\\config").c_str(), L"r"), fclose};
   char name[64]{}, magic[32]{};
   unsigned views = 0, pixels = 0;
@@ -144,6 +165,28 @@ bool configure() {
   if (!run.output) _close(fd);
   return run.output && fwrite("PHARRIG1", 1, 8, run.output.get()) == 8;
 }
+bool mounted_body(Pose& body) {
+  Pose anchor;
+  if (!run.read(anchor)) return false;
+  if (run.tick && run.turn_limit)
+    anchor.q = limit_turn(run.previous, anchor.q, run.turn_limit * 0.01745329252f / run.hz);
+  run.previous = anchor.q;
+  body = anchor * run.mount;
+  if (run.tick && run.speed_limit > 0)
+    body.p = limit_translation(run.previous_position, body.p, run.speed_limit / run.hz);
+  run.previous_position = body.p;
+  return true;
+}
+void publish_visibility(const Pose* body) {
+  VisibilityCorners next{};
+  if (body && finite_pose(*body))
+    for (const auto& camera : run.cameras) {
+      const View& view = camera.local;
+      next.add(*body * view.pose, view.sx, view.sy);
+    }
+  std::lock_guard lock(visibility_lock);
+  visibility_corners = next;
+}
 float half(uint16_t h) {
   static const auto lookup = [] {
     std::vector<float> a(65536);
@@ -196,7 +239,13 @@ bool sample(ID3D11DeviceContext* ctx, const Camera& camera, ID3D11Texture2D* tex
 }
 }  // namespace
 void register_anchor(const char* name, Anchor reader) { anchors[name] = reader; }
-bool armed() { return requested.load(std::memory_order_acquire); }
+bool armed() { return active_flags.load(std::memory_order_acquire) & Capturing; }
+bool expanded_main_visibility() { return active_flags.load(std::memory_order_acquire) & ExpandMainVisibility; }
+bool expand_main_planes(float planes[6][4]) {
+  std::lock_guard lock(visibility_lock);
+  return expanded_main_visibility() && visibility_corners.expand(planes);
+}
+bool visibility_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreHzbReadback; }
 const View* replay_view() { return current_view; }
 void abort_capture(const char* reason) {
   if (armed()) finish(reason);
@@ -224,7 +273,9 @@ void poll() {
     finish("invalid configuration, existing capture, or unsupported anchor");
     return;
   }
-  requested.store(true, std::memory_order_release);
+  active_flags.store(run.flags, std::memory_order_release);
+  if (run.flags != Capturing)
+    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d", id, expanded_main_visibility(), visibility_probe());
   ACO_LOG("rig: armed %s, %zu views, %u ticks at %u Hz", id, run.cameras.size(), run.count, run.hz);
 }
 void scene_color(ID3D11DeviceContext* ctx) {
@@ -271,21 +322,19 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
     return;
   }
   if (run.warm) {
+    if (expanded_main_visibility()) {
+      Pose body;
+      publish_visibility(mounted_body(body) ? &body : nullptr);
+    }
     --run.warm;
     return;
   }
-  Pose anchor;
-  if (!run.read(anchor)) {
+  Pose body;
+  if (!mounted_body(body)) {
     finish("face anchor unavailable");
     return;
   }
-  if (run.tick && run.turn_limit)
-    anchor.q = limit_turn(run.previous, anchor.q, run.turn_limit * 0.01745329252f / run.hz);
-  run.previous = anchor.q;
-  auto body = anchor * run.mount;
-  if (run.tick && run.speed_limit > 0)
-    body.p = limit_translation(run.previous_position, body.p, run.speed_limit / run.hz);
-  run.previous_position = body.p;
+  if (expanded_main_visibility()) publish_visibility(&body);
   if (!run.tick) run.start = Clock::now();
   bool image = run.tick % run.stride < run.shutter;
   if (image) {
