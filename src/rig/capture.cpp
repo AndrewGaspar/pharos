@@ -40,8 +40,11 @@ struct Camera {
   View local;
   std::vector<Pixel> pixels;
 };
-enum CaptureFlag : unsigned { Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4,
-                              NativeVisibility = 8, AllClusterFaces = 16, TerrainVisibility = 32, IgnoreCpuOcclusion = 64 };
+enum CaptureFlag : unsigned {
+  Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4, NativeVisibility = 8,
+  AllClusterFaces = 16, TerrainVisibility = 32, IgnoreCpuOcclusion = 64,
+  WaterVisibility = 128, ObserveShadowVisibility = 256, ExtendShadowCasters = 512
+};
 struct Session {
   std::wstring dir;
   unsigned flags = Capturing;
@@ -112,12 +115,16 @@ bool configure_visibility(FILE* f) {
     else if (!strcmp(p, "clusters")) flag = AllClusterFaces;
     else if (!strcmp(p, "terrain")) flag = TerrainVisibility;
     else if (!strcmp(p, "occlusion")) flag = IgnoreCpuOcclusion;
+    else if (!strcmp(p, "water")) flag = WaterVisibility;
+    else if (!strcmp(p, "shadow-read")) flag = ObserveShadowVisibility;
+    else if (!strcmp(p, "shadow-casters")) flag = ExtendShadowCasters;
     else return false;
     if (run.flags & flag) return false;
     run.flags |= flag;
     p = next;
   } while (p);
-  if ((run.flags & IgnoreCpuOcclusion) && (fields != 2 || strcmp(range, "native"))) return false;
+  constexpr unsigned native_only = IgnoreCpuOcclusion | WaterVisibility | ObserveShadowVisibility | ExtendShadowCasters;
+  if ((run.flags & native_only) && (fields != 2 || strcmp(range, "native"))) return false;
   if (fields == 1) return true;
   if (!(run.flags & ExpandMainVisibility)) return false;
   if (!strcmp(range, "native")) {
@@ -282,6 +289,11 @@ bool visibility_probe() { return active_flags.load(std::memory_order_acquire) & 
 bool cluster_visibility_probe() { return active_flags.load(std::memory_order_acquire) & AllClusterFaces; }
 bool terrain_visibility_probe() { return active_flags.load(std::memory_order_acquire) & TerrainVisibility; }
 bool cpu_occlusion_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreCpuOcclusion; }
+bool water_visibility_probe() { return active_flags.load(std::memory_order_acquire) & WaterVisibility; }
+bool shadow_visibility_probe() {
+  return active_flags.load(std::memory_order_acquire) & (ObserveShadowVisibility | ExtendShadowCasters);
+}
+bool shadow_caster_probe() { return active_flags.load(std::memory_order_acquire) & ExtendShadowCasters; }
 bool native_visibility() { return active_flags.load(std::memory_order_acquire) & NativeVisibility; }
 bool native_visibility_plan(const float stock[6][4], float z_near, float z_far, VisibilityPlan& out) {
   std::lock_guard lock(visibility_lock);
@@ -324,9 +336,11 @@ void poll() {
   }
   active_flags.store(run.flags, std::memory_order_release);
   if (run.flags != Capturing)
-    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d clusters=%d native=%d terrain=%d occlusion=%d bounded_m=%g", id,
+    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d clusters=%d native=%d terrain=%d occlusion=%d "
+            "water=%d shadow_read=%d shadow_casters=%d bounded_m=%g", id,
             expanded_main_visibility(), visibility_probe(), cluster_visibility_probe(), native_visibility(),
-            terrain_visibility_probe(), cpu_occlusion_probe(), run.visibility_metres);
+            terrain_visibility_probe(), cpu_occlusion_probe(), water_visibility_probe(), shadow_visibility_probe(),
+            shadow_caster_probe(), run.visibility_metres);
   ACO_LOG("rig: armed %s, %zu views, %u ticks at %u Hz", id, run.cameras.size(), run.count, run.hz);
 }
 void scene_color(ID3D11DeviceContext* ctx) {

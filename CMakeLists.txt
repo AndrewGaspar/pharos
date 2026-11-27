@@ -61,6 +61,8 @@ add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
   src/core/memtool.cpp
   src/world/world.cpp
   src/world/rig_visibility.cpp
+  src/world/rig_water_visibility.cpp
+  src/world/rig_shadow_visibility.cpp
   src/world/rig_streaming.cpp
   src/world/npc.cpp
   src/world/npc_units.cpp

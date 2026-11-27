@@ -16,6 +16,7 @@
 #include "rig/capture.h"
 #include "rig/visibility.h"
 #include "world/rig_occlusion.h"
+#include "world/rig_shadow_visibility.h"
 
 namespace aco {
 namespace {
@@ -215,6 +216,8 @@ bool full_range_pass(Address view, Address descriptor, float planes[6][4]) {
     ++slot_skips;
     return false;
   }
+  if (rig::shadow_visibility_probe())
+    rig_shadow_visibility::on_main(image, view, planes, next->plan.bounds, rig::shadow_caster_probe());
   std::memcpy(planes, next->plan.bounds, sizeof(next->plan.bounds));
   publish(std::move(next));
   ++plans;
@@ -315,6 +318,7 @@ void rig_visibility_on_present() {
               (unsigned long long)stamped_during.exchange(0));
     }
     rig_cpu_occlusion::report();
+    rig_shadow_visibility::report();
   }
 }
 }  // namespace aco

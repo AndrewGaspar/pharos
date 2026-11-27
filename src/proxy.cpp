@@ -39,6 +39,7 @@
 #include "world/npc.h"
 #include "world/npc_units.h"
 #include "world/rig_visibility.h"
+#include "world/rig_water_visibility.h"
 #include "world/rig_streaming.h"
 #include "world/teleport.h"
 #include "world/world.h"
@@ -223,6 +224,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     tlsext_poll();
     world_on_present();
     rig_visibility_on_present();
+    rig_water_visibility_on_present();
     npc_on_present();
     npc_units_on_present();
     framedump_on_present(self);
