@@ -27,8 +27,11 @@ void dialog_pan_note_dof(ID3D11DeviceContext* ctx);
 // The UI composite (ShaderClass::UIComposite, any context): while the slice is panned, the game's
 // UI layer (UICompositingParameters_texture0, PS t85) is replaced for this draw by a copy moved
 // sideways by the slice's offset from the frame's centre, so screen-anchored cinematic text (a
-// station's title) stays centred in the slice, with the game's own look and fades. begin returns
-// false when nothing is moved; end puts the game's view back (and releases *saved).
+// station's title) stays centred in the slice, with the game's own look and fades. For a cinematic
+// (not Aegis's menu screens), the layer's top quarter also moves down by the phone's top safe inset
+// plus a small margin, so a title at the top clears the camera cutout; the rest stays, clear of the
+// home indicator. begin returns false when nothing is moved; end puts the game's view back (and
+// releases *saved).
 bool dialog_pan_ui_begin(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** saved);
 void dialog_pan_ui_end(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* saved);
 
