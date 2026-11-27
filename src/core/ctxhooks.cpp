@@ -1,4 +1,5 @@
 #include "rig/capture.h"
+#include "rig/occlusion.h"
 #include "core/d3d11_title.h"
 #include "core/ctxhooks.h"
 #include "core/screen.h"
@@ -68,6 +69,7 @@ struct CtxState {
   // The bound shader when it is a CamEffect (stereo camera copies), else null.
   std::atomic<ID3D11DeviceChild*> ps_fx{nullptr};
   std::atomic<ID3D11DeviceChild*> cs_fx{nullptr};
+  std::atomic<bool> cs_has_classes{false};
 };
 constexpr size_t kMaxContexts = 64;
 CtxState g_ctx[kMaxContexts];
@@ -120,6 +122,7 @@ void STDMETHODCALLTYPE hk_CSSetShader(ID3D11DeviceContext* self, ID3D11ComputeSh
   if (CtxState* s = state_for(self)) {
     ShaderClass c = shader_class_fast(cs);
     s->cs.store(c, std::memory_order_relaxed);
+    s->cs_has_classes.store(n != 0, std::memory_order_relaxed);
     s->cs_fx.store(c == ShaderClass::CamEffect ? cs : nullptr, std::memory_order_relaxed);
   }
   ORIG(decltype(hk_CSSetShader), Context_CSSetShader)(self, cs, ci, n);
@@ -127,7 +130,7 @@ void STDMETHODCALLTYPE hk_CSSetShader(ID3D11DeviceContext* self, ID3D11ComputeSh
 
 // A draw/dispatch with a CamEffect shader bound: its camera copies per eye around the call.
 template <typename F>
-inline bool cam_effect_call(ID3D11DeviceContext* ctx, bool compute, F&& issue) {
+inline bool cam_effect_call(ID3D11DeviceContext* ctx, bool compute, F&& issue, const UINT* groups = nullptr) {
   if (!g_cam_on.load(std::memory_order_relaxed)) return false;
   CtxState* s = state_for(ctx);
   ID3D11DeviceChild* sh = s ? (compute ? s->cs_fx : s->ps_fx).load(std::memory_order_relaxed) : nullptr;
@@ -135,6 +138,8 @@ inline bool cam_effect_call(ID3D11DeviceContext* ctx, bool compute, F&& issue) {
   CamFx fx;
   cam_effect_begin(ctx, compute ? kCS : kPS, sh, &fx);
   issue();
+  if (title::origins && groups && fx.optical_occlusion && rig::armed() && !s->cs_has_classes.load(std::memory_order_relaxed))
+    rig::dispatch_occlusion(ctx, static_cast<ID3D11ComputeShader*>(sh), groups[0], groups[1], groups[2]);
   cam_effect_end(ctx, &fx);
   return true;
 }
@@ -341,10 +346,11 @@ void STDMETHODCALLTYPE hk_Dispatch(ID3D11DeviceContext* self, UINT x, UINT y, UI
   };
   if (title::origins && skinning_cs(self)) skin_count(uint64_t(x) * y * z);
   if (title::origins && culling_cs(self)) {
-    world_on_culling_dispatch(self, issue);
+    world_on_culling_dispatch(self, issue, y == 1 ? z : 0);
     return;
   }
-  if (cam_effect_call(self, true, issue)) return;
+  const UINT groups[] = {x, y, z};
+  if (cam_effect_call(self, true, issue, groups)) return;
   issue();
 }
 void STDMETHODCALLTYPE hk_DispatchIndirect(ID3D11DeviceContext* self, ID3D11Buffer* buf, UINT off) {

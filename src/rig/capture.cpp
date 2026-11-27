@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -39,7 +40,8 @@ struct Camera {
   View local;
   std::vector<Pixel> pixels;
 };
-enum CaptureFlag : unsigned { Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4 };
+enum CaptureFlag : unsigned { Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4,
+                              NativeVisibility = 8, AllClusterFaces = 16, TerrainVisibility = 32, IgnoreCpuOcclusion = 64 };
 struct Session {
   std::wstring dir;
   unsigned flags = Capturing;
@@ -67,6 +69,8 @@ std::map<std::string, Anchor> anchors;
 std::atomic<unsigned> active_flags{0};
 std::mutex visibility_lock;
 VisibilityCorners visibility_corners{};
+std::array<View, 32> world_lenses{};
+unsigned world_lens_count{};
 thread_local const View* current_view = nullptr;
 std::mutex color_lock;
 ComPtr<ID3D11Texture2D> color, staging;
@@ -81,6 +85,7 @@ void finish(const char* status) {
   {
     std::lock_guard lock(visibility_lock);
     visibility_corners.count = 0;
+    world_lens_count = 0;
   }
   if (run.output && fclose(run.output.release()) != 0) status = "output close failed";
   std::wstring tmp = run.dir + L"\\status.tmp";
@@ -93,25 +98,41 @@ void finish(const char* status) {
   clear_target.Reset();
   run = Session{};
 }
+bool configure_visibility(FILE* f) {
+  char features[64]{}, range[32]{}, extra{};
+  const int fields = fscanf(f, "%63s %31s %c", features, range, &extra);
+  if (fields < 1 || fields > 2 || ferror(f)) return false;
+  char* p = features;
+  do {
+    char* next = strchr(p, '+');
+    if (next) *next++ = 0;
+    unsigned flag;
+    if (!strcmp(p, "cpu")) flag = ExpandMainVisibility;
+    else if (!strcmp(p, "hzb")) flag = IgnoreHzbReadback;
+    else if (!strcmp(p, "clusters")) flag = AllClusterFaces;
+    else if (!strcmp(p, "terrain")) flag = TerrainVisibility;
+    else if (!strcmp(p, "occlusion")) flag = IgnoreCpuOcclusion;
+    else return false;
+    if (run.flags & flag) return false;
+    run.flags |= flag;
+    p = next;
+  } while (p);
+  if ((run.flags & IgnoreCpuOcclusion) && (fields != 2 || strcmp(range, "native"))) return false;
+  if (fields == 1) return true;
+  if (!(run.flags & ExpandMainVisibility)) return false;
+  if (!strcmp(range, "native")) {
+    run.flags |= NativeVisibility;
+    return true;
+  }
+  char* end;
+  float metres = strtof(range, &end);
+  if (*end || !(metres >= 1.f && metres <= 128.f)) return false;
+  run.visibility_metres = metres;
+  return true;
+}
 bool configure() {
   File visibility{_wfopen((run.dir + L"\\visibility").c_str(), L"r"), fclose};
-  if (visibility) {
-    char mode[16]{}, extra{};
-    if (fscanf(visibility.get(), "%15s", mode) != 1) return false;
-    if (!strcmp(mode, "cpu")) run.flags |= ExpandMainVisibility;
-    else if (!strcmp(mode, "hzb")) run.flags |= IgnoreHzbReadback;
-    else if (!strcmp(mode, "cpu+hzb")) run.flags |= ExpandMainVisibility | IgnoreHzbReadback;
-    else return false;
-    float metres;
-    int fields = fscanf(visibility.get(), "%f %c", &metres, &extra);
-    if (ferror(visibility.get())) return false;
-    if (fields != EOF) {
-      if (fields != 1 || !(run.flags & ExpandMainVisibility) || !(metres >= 1.f && metres <= 128.f)) return false;
-      run.visibility_metres = metres;
-    }
-  } else if (errno != ENOENT) {
-    return false;
-  }
+  if (visibility ? !configure_visibility(visibility.get()) : errno != ENOENT) return false;
   File f{_wfopen((run.dir + L"\\config").c_str(), L"r"), fclose};
   char name[64]{}, magic[32]{};
   unsigned views = 0, pixels = 0;
@@ -188,12 +209,15 @@ bool mounted_body(Pose& body) {
 void publish_visibility(const Pose* body) {
   VisibilityCorners next{};
   next.axial_metres = run.visibility_metres;
+  std::lock_guard lock(visibility_lock);
+  world_lens_count = 0;
   if (body && finite_pose(*body))
     for (const auto& camera : run.cameras) {
       const View& view = camera.local;
-      next.add(*body * view.pose, view.sx, view.sy);
+      View world{*body * view.pose, view.sx, view.sy};
+      if (run.flags & NativeVisibility) world_lenses[world_lens_count++] = world;
+      else next.add(world.pose, world.sx, world.sy);
     }
-  std::lock_guard lock(visibility_lock);
   visibility_corners = next;
 }
 float half(uint16_t h) {
@@ -255,6 +279,22 @@ bool expand_main_planes(float planes[6][4]) {
   return expanded_main_visibility() && visibility_corners.expand(planes);
 }
 bool visibility_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreHzbReadback; }
+bool cluster_visibility_probe() { return active_flags.load(std::memory_order_acquire) & AllClusterFaces; }
+bool terrain_visibility_probe() { return active_flags.load(std::memory_order_acquire) & TerrainVisibility; }
+bool cpu_occlusion_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreCpuOcclusion; }
+bool native_visibility() { return active_flags.load(std::memory_order_acquire) & NativeVisibility; }
+bool native_visibility_plan(const float stock[6][4], float z_near, float z_far, VisibilityPlan& out) {
+  std::lock_guard lock(visibility_lock);
+  if (!native_visibility() || !world_lens_count) return false;
+  out.count = 0;
+  memcpy(out.gameplay.planes, stock, sizeof(out.gameplay.planes));
+  memcpy(out.bounds, stock, sizeof(out.bounds));
+  for (unsigned i = 0; i < world_lens_count; ++i) {
+    const View& v = world_lenses[i];
+    if (!out.add(v.pose, v.sx, v.sy, z_near, z_far)) return false;
+  }
+  return true;
+}
 const View* replay_view() { return current_view; }
 void abort_capture(const char* reason) {
   if (armed()) finish(reason);
@@ -284,8 +324,9 @@ void poll() {
   }
   active_flags.store(run.flags, std::memory_order_release);
   if (run.flags != Capturing)
-    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d axial_m=%g", id, expanded_main_visibility(), visibility_probe(),
-            run.visibility_metres);
+    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d clusters=%d native=%d terrain=%d occlusion=%d bounded_m=%g", id,
+            expanded_main_visibility(), visibility_probe(), cluster_visibility_probe(), native_visibility(),
+            terrain_visibility_probe(), cpu_occlusion_probe(), run.visibility_metres);
   ACO_LOG("rig: armed %s, %zu views, %u ticks at %u Hz", id, run.cameras.size(), run.count, run.hz);
 }
 void scene_color(ID3D11DeviceContext* ctx) {

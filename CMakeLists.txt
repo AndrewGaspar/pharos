@@ -30,6 +30,7 @@ set(D3D11_RENDER_SOURCES
   src/fg/fg_d3d12.cpp
   src/fg/vk_device_ext.cpp
   src/core/ctxhooks.cpp
+  src/rig/occlusion.cpp
   src/rig/capture.cpp
   src/rig/projection.cpp
   src/stereo/record.cpp
@@ -60,6 +61,7 @@ add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
   src/core/memtool.cpp
   src/world/world.cpp
   src/world/rig_visibility.cpp
+  src/world/rig_streaming.cpp
   src/world/npc.cpp
   src/world/npc_units.cpp
   src/world/teleport.cpp

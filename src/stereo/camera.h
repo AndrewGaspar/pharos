@@ -43,6 +43,7 @@ void cam_register_effect(ID3D11DeviceChild* sh, uint64_t hash, const void* bc, s
 struct CamFx {
   static constexpr int kMax = 4;
   int n = 0;
+  bool optical_occlusion = false;
   struct Saved {
     int st;
     UINT slot;
@@ -52,6 +53,8 @@ struct CamFx {
 };
 void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage stage, ID3D11DeviceChild* shader, CamFx* fx);
 void cam_effect_end(ID3D11DeviceContext* ctx, CamFx* fx);
+// The immediate renderer keeps these two optical camera bindings in separate dynamic buffers.
+bool cam_owns_immediate_occlusion(ID3D11DeviceContext* ctx, ID3D11Buffer* main, ID3D11Buffer* ssbc);
 
 void cam_finish_command_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 void cam_before_execute(ID3D11DeviceContext* imm, ID3D11CommandList* cl, int eye);

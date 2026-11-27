@@ -136,6 +136,8 @@ void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* by
   if (title::origins && kind == ShaderKind::CS && info.hash == kHzbQueryHash &&
       contains(info.bytecode, "HZBCommonCompute_BVComputeResults"))
     info.cls = ShaderClass::Culling;
+  if (title::origins && kind == ShaderKind::CS && info.hash == kTerrainClassifierHash &&
+      contains(info.bytecode, "TerrainClassifierParams_cbuffer")) info.cls = ShaderClass::Culling;
   if (kind == ShaderKind::PS) {
     if (!title::origins && (info.hash == 0x4a6d099e4d40262bULL || info.hash == 0x97091288f72ad57cULL))
       info.cls = ShaderClass::UiSprite;

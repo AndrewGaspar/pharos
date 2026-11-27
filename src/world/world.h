@@ -22,7 +22,7 @@ namespace aco {
 // (MinTriangleArea is 0 in this game, i.e. unused.) lod_mode=all applies per dispatch: the game's
 // b8 contents (read through the CB shadow) are copied into our own constant buffer with the scale
 // changed, bound for that dispatch only, and the game's binding is restored.
-void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<void()>& dispatch);
+void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<void()>& dispatch, unsigned terrain_tiles = 0);
 void world_on_present();
 
 } // namespace aco

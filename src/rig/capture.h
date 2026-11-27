@@ -11,6 +11,12 @@ bool armed();
 bool expanded_main_visibility();
 bool expand_main_planes(float planes[6][4]);
 bool visibility_probe();
+bool cluster_visibility_probe();
+bool terrain_visibility_probe();
+bool cpu_occlusion_probe();
+bool native_visibility();
+struct VisibilityPlan;
+bool native_visibility_plan(const float stock[6][4], float z_near, float z_far, VisibilityPlan& out);
 void poll();
 void abort_capture(const char* reason);
 void scene_color(ID3D11DeviceContext* ctx);
@@ -24,6 +30,8 @@ enum class Slot {
   ScreenToWorld,
   EyePosition,
   CloudProjection,
+  CurrentFrameBlend,
+  AmbientOcclusion,
   RayTopLeft,
   RayRight,
   RayUp

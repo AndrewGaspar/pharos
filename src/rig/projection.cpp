@@ -2,6 +2,7 @@
 
 #include "core/d3d11_title.h"
 #include "rig/capture.h"
+#include "rig/occlusion.h"
 
 namespace aco::rig {
 namespace {
@@ -25,6 +26,18 @@ Matrix get(float (*c)[4], int reg) {
 // All engine matrices here use column vectors and rows in registers.
 // Keep gameplay projection separate from the reverse-Z depth reconstruction.
 void project(Slot kind, void* data, const View& view, float depth_a, float depth_b) {
+  if (kind == Slot::AmbientOcclusion) {
+    auto* field = static_cast<float*>(data);
+    field[0] = view.sx;
+    field[1] = view.sy;
+    memcpy(field + 3, &occlusion_tag, sizeof(occlusion_tag));
+    return;
+  }
+  if (kind == Slot::CurrentFrameBlend) {
+    // Clouds and volumetric fog use this weight for the current view's lighting.
+    *static_cast<float*>(data) = 1.f;
+    return;
+  }
   auto c = static_cast<float (*)[4]>(data);
   Vec right = view.pose.q.rotate({1, 0, 0}), up = view.pose.q.rotate({0, -1, 0}),
       back = view.pose.q.rotate({0, 0, -1});

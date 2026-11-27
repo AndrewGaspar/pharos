@@ -47,7 +47,21 @@ std::unordered_map<uint64_t, PerShader> g_stats;
 
 using Microsoft::WRL::ComPtr;
 constexpr GUID kVisibleQueryShader = {0xb3eea4b6, 0xa8bc, 0x4ddf, {0xb6,0xed,0xba,0x0c,0xc9,0x42,0x85,0x58}};
+constexpr GUID kFullClusterShader = {0x02377842, 0xeb32, 0x4a71, {0x95,0xa1,0x74,0x76,0xd0,0x5f,0xb8,0x2b}};
+constexpr GUID kTerrainShader = {0x261e531f, 0x5763, 0x4492, {0x9d,0xc7,0x6c,0x43,0x7a,0x39,0x96,0x2e}};
 std::atomic<unsigned> g_visible_queries{0};
+struct ClusterCounts { std::atomic<unsigned> eligible{0}, applied{0}; };
+ClusterCounts g_cluster_counts[2];
+std::atomic<unsigned> g_terrain_applied{0}, g_terrain_unbound{0}, g_terrain_unshadowed{0}, g_terrain_capacity{0}, g_terrain_shader_failed{0};
+std::atomic<unsigned> g_terrain_stages{0}, g_cluster_stages[2]{};
+
+// A short capture can start and finish before the periodic Present report.
+// Identify the first successful source and replay dispatch in its own log.
+void note_stage(std::atomic<unsigned>& seen, const char* pass) {
+  const unsigned stage = rig::replay_view() ? 2 : 1;
+  if (!(seen.load(std::memory_order_relaxed) & stage) && !(seen.fetch_or(stage, std::memory_order_relaxed) & stage))
+    ACO_LOG("rig: %s applied on %s dispatch", pass, stage == 2 ? "optical replay" : "source");
+}
 
 bool scene_query_hzb(ID3D11DeviceContext* ctx) {
   ComPtr<ID3D11ShaderResourceView> view;
@@ -65,23 +79,23 @@ bool scene_query_hzb(ID3D11DeviceContext* ctx) {
          d.BindFlags == (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
 }
 
-ComPtr<ID3D11ComputeShader> visible_query_shader(ID3D11ComputeShader* game) {
+using BuildVariant = bool (*)(const std::vector<uint8_t>&, std::vector<uint8_t>&);
+ComPtr<ID3D11ComputeShader> cached_variant(ID3D11ComputeShader* game, const GUID& key, BuildVariant build) {
   ComPtr<ID3D11ComputeShader> shader;
   UINT bytes = sizeof(ID3D11ComputeShader*);
-  if (SUCCEEDED(game->GetPrivateData(kVisibleQueryShader, &bytes, shader.GetAddressOf()))) return shader;
+  if (SUCCEEDED(game->GetPrivateData(key, &bytes, shader.GetAddressOf()))) return shader;
   const auto* info = shader_info(game);
   std::vector<uint8_t> code;
-  if (!info || !build_visible_hzb_query(info->bytecode, code)) return {};
+  if (!info || !build(info->bytecode, code)) return {};
   ComPtr<ID3D11Device> device;
   game->GetDevice(&device);
   if (FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) return {};
-  game->SetPrivateDataInterface(kVisibleQueryShader, shader.Get());
+  game->SetPrivateDataInterface(key, shader.Get());
   return shader;
 }
 
-void issue_hzb_query(ID3D11DeviceContext* ctx, ID3D11ComputeShader* game, const std::function<void()>& dispatch) {
-  ComPtr<ID3D11ComputeShader> variant;
-  if (rig::visibility_probe() && scene_query_hzb(ctx)) variant = visible_query_shader(game);
+void issue_variant(ID3D11DeviceContext* ctx, ID3D11ComputeShader* game, ID3D11ComputeShader* variant,
+                   const std::function<void()>& dispatch) {
   if (!variant) {
     dispatch();
     return;
@@ -90,12 +104,71 @@ void issue_hzb_query(ID3D11DeviceContext* ctx, ID3D11ComputeShader* game, const 
   // transient binds as extra application commands after it.
   using SetCS = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11ComputeShader*, ID3D11ClassInstance* const*, UINT);
   auto bind = orig<SetCS>(ctx, vt::Context_CSSetShader);
-  bind(ctx, variant.Get(), nullptr, 0);
+  bind(ctx, variant, nullptr, 0);
   dispatch();
   bind(ctx, game, nullptr, 0);
+}
+
+void issue_hzb_query(ID3D11DeviceContext* ctx, ID3D11ComputeShader* game, const std::function<void()>& dispatch) {
+  ComPtr<ID3D11ComputeShader> variant;
+  if (rig::visibility_probe() && scene_query_hzb(ctx)) variant = cached_variant(game, kVisibleQueryShader, build_visible_hzb_query);
+  issue_variant(ctx, game, variant.Get(), dispatch);
+  if (!variant) return;
   g_visible_queries.fetch_add(1, std::memory_order_relaxed);
   static std::once_flag first;
   std::call_once(first, [] { ACO_LOG("rig: forcing CPU-readback scene HZB query results visible (68e7cc98aeb34779)"); });
+}
+
+UINT terrain_view_elements(ID3D11UnorderedAccessView* view, DXGI_FORMAT format, UINT bind, UINT misc, UINT element_bytes) {
+  if (!view) return 0;
+  D3D11_UNORDERED_ACCESS_VIEW_DESC vd{};
+  view->GetDesc(&vd);
+  if (vd.ViewDimension != D3D11_UAV_DIMENSION_BUFFER || vd.Format != format ||
+      vd.Buffer.FirstElement || vd.Buffer.Flags) return 0;
+  ComPtr<ID3D11Resource> resource;
+  ComPtr<ID3D11Buffer> buffer;
+  view->GetResource(&resource);
+  if (FAILED(resource.As(&buffer))) return 0;
+  D3D11_BUFFER_DESC d{};
+  buffer->GetDesc(&d);
+  if (d.BindFlags != bind || d.MiscFlags != misc || d.StructureByteStride ||
+      vd.Buffer.NumElements > d.ByteWidth / element_bytes) return 0;
+  return vd.Buffer.NumElements;
+}
+
+ComPtr<ID3D11ComputeShader> terrain_variant(ID3D11DeviceContext* ctx, ID3D11ComputeShader* game, UINT tiles) {
+  ComPtr<ID3D11DeviceContext1> c1;
+  ComPtr<ID3D11Buffer> cb;
+  UINT first = 0, num = 0;
+  if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&c1)))) c1->CSGetConstantBuffers1(5, 1, &cb, &first, &num);
+  ComPtr<ID3D11UnorderedAccessView> index_view, args_view;
+  ctx->CSGetUnorderedAccessViews(0, 1, &index_view);
+  ctx->CSGetUnorderedAccessViews(1, 1, &args_view);
+  UINT indices = terrain_view_elements(index_view.Get(), DXGI_FORMAT_R16_UINT,
+      D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_INDEX_BUFFER, 0, 2);
+  UINT args = terrain_view_elements(args_view.Get(), DXGI_FORMAT_R32_UINT,
+      D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 4);
+  uint32_t params[165]; // b5 through NumberPrimitives[5], offset 656 inclusive
+  if (!cb || num * uint64_t(16) < sizeof(params) || !indices || !args) {
+    g_terrain_unbound.fetch_add(1, std::memory_order_relaxed);
+    return {};
+  }
+  D3D11_BUFFER_DESC d{};
+  cb->GetDesc(&d);
+  // The tile table is a common allocation size (2 KiB in r42). Track this
+  // particular resource so the experiment does not copy every CB of that size.
+  cbshadow_watch(cb.Get());
+  if (first * uint64_t(16) + sizeof(params) > d.ByteWidth || !cbshadow_read(ctx, cb.Get(), first * 16, sizeof(params), params)) {
+    g_terrain_unshadowed.fetch_add(1, std::memory_order_relaxed);
+    return {};
+  }
+  if (!terrain_ranges_fit(params, tiles, indices, args)) {
+    g_terrain_capacity.fetch_add(1, std::memory_order_relaxed);
+    return {};
+  }
+  auto variant = cached_variant(game, kTerrainShader, build_terrain_visibility);
+  (variant ? g_terrain_applied : g_terrain_shader_failed).fetch_add(1, std::memory_order_relaxed);
+  return variant;
 }
 
 bool skip_hash(const std::string& list, uint64_t hash) {
@@ -187,12 +260,21 @@ void f_set(uint8_t* p, UINT off, float v) { memcpy(p + off, &v, 4); }
 
 } // namespace
 
-void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<void()>& dispatch) {
+void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<void()>& dispatch, unsigned terrain_tiles) {
   ID3D11ComputeShader* cs = nullptr;
   ctx->CSGetShader(&cs, nullptr, nullptr);
   uint64_t hash = cs ? shader_hash(cs) : 0;
   if (hash == kHzbQueryHash) {
     issue_hzb_query(ctx, cs, dispatch);
+    cs->Release();
+    return;
+  }
+  if (hash == kTerrainClassifierHash) {
+    ComPtr<ID3D11ComputeShader> variant;
+    if (rig::terrain_visibility_probe()) variant = terrain_variant(ctx, cs, terrain_tiles);
+    else g_terrain_stages.store(0, std::memory_order_relaxed);
+    issue_variant(ctx, cs, variant.Get(), dispatch);
+    if (variant) note_stage(g_terrain_stages, "terrain classifier a6f72cdac5815f4b");
     cs->Release();
     return;
   }
@@ -238,6 +320,32 @@ void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<voi
   // The display camera's visibility and hierarchical depth buffer cannot cull
   // the other directions of a sensor rig. Leave square shadow-map jobs alone.
   bool rig_views = rig::armed() && have && f_at(data, kVPosToUV + 8) != f_at(data, kVPosToUV + 12);
+  ComPtr<ID3D11ComputeShader> full_masks;
+  const bool cluster_probe = rig::cluster_visibility_probe();
+  const bool cluster_pass = hash == kGbufferClusterHash || hash == kPrepassClusterHash;
+  if (cluster_pass && !cluster_probe) g_cluster_stages[hash == kPrepassClusterHash].store(0, std::memory_order_relaxed);
+  if (have && cluster_probe && cluster_pass) {
+    uint32_t flags;
+    memcpy(&flags, data + kCullingFlags, sizeof(flags));
+    const float width = f_at(data, kVPosToUV + 8), height = f_at(data, kVPosToUV + 12);
+    // The depth prepass uses a dummy t99 even for shadow draws, so retain the
+    // nonsquare gate there. The G-buffer pass supplies a verifiable main HZB,
+    // including when the pyramid or the image is square.
+    bool main_job = hash == kGbufferClusterHash ? scene_query_hzb(ctx) : rig_views;
+    if (width > 0 && height > 0 && !(flags & 3) && main_job) {
+      auto& counts = g_cluster_counts[hash == kPrepassClusterHash];
+      counts.eligible.fetch_add(1, std::memory_order_relaxed);
+      full_masks = cached_variant(cs, kFullClusterShader, build_full_cluster_masks);
+    }
+  }
+  auto issue = [&] {
+    issue_variant(ctx, cs, full_masks.Get(), dispatch);
+    if (full_masks) {
+      bool depth = hash == kPrepassClusterHash;
+      g_cluster_counts[depth].applied.fetch_add(1, std::memory_order_relaxed);
+      note_stage(g_cluster_stages[depth], depth ? "full cluster mask e92e8b4af208a49f" : "full cluster mask f102fd20b5eef90b");
+    }
+  };
   if (rig_views) {
     uint32_t flags;
     memcpy(&flags, data + kCullingFlags, 4);
@@ -255,7 +363,7 @@ void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<voi
       ctx->CSSetShader(cs, nullptr, 0);
       g_patched.fetch_add(1, std::memory_order_relaxed);
     } else {
-      dispatch();
+      issue();
     }
     if (cs) cs->Release();
     return;
@@ -264,8 +372,8 @@ void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<voi
   if (!own) {
     cb->Release();
     if (c1) c1->Release();
+    issue();
     if (cs) cs->Release();
-    dispatch();
     return;
   }
   if (cfg.world_lod_distance > 0.0f)
@@ -276,11 +384,11 @@ void world_on_culling_dispatch(ID3D11DeviceContext* ctx, const std::function<voi
     memcpy(m.pData, data, kOwnBytes);
     ctx->Unmap(own, 0);
     ctx->CSSetConstantBuffers(kSlot, 1, &own);
-    dispatch();
+    issue();
     c1->CSSetConstantBuffers1(kSlot, 1, &cb, &first, &num);
     g_patched.fetch_add(1, std::memory_order_relaxed);
   } else {
-    dispatch();
+    issue();
   }
   cb->Release();
   c1->Release();
@@ -294,6 +402,17 @@ void world_on_present() {
   if (last) {
     auto queries = g_visible_queries.exchange(0, std::memory_order_relaxed);
     if (queries) ACO_LOG("rig: %u scene HZB readback dispatches forced visible", queries);
+    unsigned terrain = g_terrain_applied.exchange(0), bindings = g_terrain_unbound.exchange(0);
+    unsigned shadow = g_terrain_unshadowed.exchange(0), range = g_terrain_capacity.exchange(0), shader = g_terrain_shader_failed.exchange(0);
+    if (terrain || bindings || shadow || range || shader)
+      ACO_LOG("rig: terrain classifier a6f72cdac5815f4b applied=%u skipped(bindings=%u cb=%u capacity=%u shader=%u)",
+              terrain, bindings, shadow, range, shader);
+    for (unsigned i = 0; i < 2; ++i) {
+      unsigned eligible = g_cluster_counts[i].eligible.exchange(0, std::memory_order_relaxed);
+      unsigned applied = g_cluster_counts[i].applied.exchange(0, std::memory_order_relaxed);
+      if (eligible) ACO_LOG("rig: full cluster mask %s: %u/%u eligible dispatches",
+                            i ? "e92e8b4af208a49f" : "f102fd20b5eef90b", applied, eligible);
+    }
     const Config& cfg = config();
     ACO_LOG("world: %u culling dispatches, %u patched, %u unshadowed | game LODDistanceScale=%g bias=%g "
             "FOVDistanceFactor=%g MinTriangleArea=%g | lod_distance=%g lod_mode=%s",
