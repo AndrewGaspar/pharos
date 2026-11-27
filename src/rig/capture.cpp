@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -46,6 +47,9 @@ struct Session {
   float turn_limit = 0, speed_limit = 0;
   std::vector<Camera> cameras;
   std::vector<float> luminance;
+  bool native_rgb = false;
+  uint32_t width = 0, height = 0;
+  std::vector<uint16_t> rgba;
   File output{nullptr, fclose};
   std::unique_ptr<RingWriter> ring;
   bool write(const void* data, size_t bytes) {
@@ -87,11 +91,13 @@ bool configure() {
     return false;
   const std::string protocol(magic);
   bool bounded = protocol == "PHAROS_RIG_2" || protocol == "PHAROS_RIG_RING_2";
-  bool streamed = protocol == "PHAROS_RIG_RING_1" || protocol == "PHAROS_RIG_RING_2";
+  run.native_rgb = protocol == "PHAROS_RGB_RING_1";
+  bool streamed = run.native_rgb || protocol == "PHAROS_RIG_RING_1" || protocol == "PHAROS_RIG_RING_2";
   if (!bounded && !streamed && protocol != "PHAROS_RIG_1") return false;
   auto anchor = anchors.find(name);
-  if (anchor == anchors.end() || !run.hz || run.hz > 2000 || !run.count || !run.stride || !run.shutter ||
-      run.shutter > run.stride || !views || views > 32 || !pixels || pixels > 8000000 ||
+  if (anchor == anchors.end() || !run.hz || run.hz > 10000 || !run.count || !run.stride || !run.shutter ||
+      run.shutter > run.stride || !views || views > 32 || pixels > 8000000 ||
+      (run.native_rgb ? (views != 1 || pixels != 0) : !pixels) ||
       !read_pose(f.get(), run.mount))
     return false;
   run.read = anchor->second;
@@ -107,6 +113,10 @@ bool configure() {
   if (bounded && (fscanf(f.get(), "%f", &run.speed_limit) != 1 || !std::isfinite(run.speed_limit) ||
                   run.speed_limit < 0))
     return false;
+  if (run.native_rgb) {
+    run.ring = RingWriter::open(run.dir + L"\\capture.ring");
+    return run.ring && run.write("PHARRGB1", 8);
+  }
   File rays{_wfopen((run.dir + L"\\rays").c_str(), L"rb"), fclose};
   run.luminance.resize(pixels);
   for (unsigned i = 0; i < pixels; ++i) {
@@ -155,6 +165,18 @@ bool sample(ID3D11DeviceContext* ctx, const Camera& camera, ID3D11Texture2D* tex
   if (FAILED(ctx->Map(cpu, 0, D3D11_MAP_READ, 0, &m))) return false;
   auto data = static_cast<const uint8_t*>(m.pData);
   bool copied = *reinterpret_cast<const uint16_t*>(data) != 0xfbff;  // sentinel cleared before replay
+  if (run.native_rgb) {
+    if (copied) {
+      run.width = d.Width;
+      run.height = d.Height;
+      const size_t row_values = size_t(d.Width) * 4;
+      run.rgba.resize(row_values * d.Height);
+      for (unsigned y = 0; y < d.Height; ++y)
+        std::memcpy(run.rgba.data() + y * row_values, data + y * size_t(m.RowPitch), row_values * sizeof(uint16_t));
+    }
+    ctx->Unmap(cpu, 0);
+    return copied;
+  }
   auto lum = [&](unsigned x, unsigned y) {
     auto p = reinterpret_cast<const uint16_t*>(data + y * m.RowPitch) + 4 * x;
     return .2126f * half(p[0]) + .7152f * half(p[1]) + .0722f * half(p[2]);
@@ -297,9 +319,15 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
       }
     }
   }
+  auto write_image = [&]() {
+    if (run.native_rgb)
+      return run.write(&run.width, 4) && run.write(&run.height, 4) &&
+             run.write(run.rgba.data(), sizeof(uint16_t) * run.rgba.size());
+    return run.write(run.luminance.data(), sizeof(float) * run.luminance.size());
+  };
   static_assert(sizeof(body) == 28);
   if (!run.write(&run.tick, 4) || !run.write(&body, sizeof(body)) ||
-      (image && !run.write(run.luminance.data(), 4 * run.luminance.size())) ||
+      (image && !write_image()) ||
       (run.output && fflush(run.output.get()) != 0)) {
     finish("capture write failed");
     return;
