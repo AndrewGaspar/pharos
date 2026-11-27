@@ -127,6 +127,7 @@ struct Config {
   bool touch_dialog_cards = true;  // [touch] dialog_cards: on = Aegis draws dialogue choices and subtitles as touch cards (world/dialogue.h)
   bool touch_menu_cards = true;    // [touch] menu_cards: on = Aegis draws menus and Yes/No dialogs for the phone (world/menus.h)
   bool touch_learn_more_cards = true;  // [touch] learn_more_cards: on = Aegis draws a station's Learn More page for the phone (world/learnmore.h)
+  bool touch_loading_hint_cards = true;  // [touch] loading_hint_cards: on = Aegis draws a portrait loading screen's hint for the phone (world/loading_hint.h)
   std::string cloth_mode = "game";  // [cloth] mode: game | render | scale (see cloth/cloth.h)
   float cloth_scale = 1.0f;         // [cloth] scale (mode=scale, diagnostics)
 };

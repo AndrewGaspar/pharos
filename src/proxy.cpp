@@ -45,6 +45,7 @@
 #include "world/dialogue.h"
 #include "world/menus.h"
 #include "world/learnmore.h"
+#include "world/loading_hint.h"
 #include "world/dialog_pan.h"
 #include "core/vswap.h"
 #include "core/framedump.h"
@@ -199,6 +200,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   dialogue_on_present(self);
   menus_on_present(self);
   learn_more_on_present(self);
+  loading_hint_on_present(self);
   if (lab_active()) {
     memtool_poll();
     framedump_on_present(self);
@@ -488,6 +490,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     menus_init();
     dialog_pan_init();
     learn_more_init();
+    loading_hint_init();
 #endif
     upscaler_preinit();
     fg_preinit();
