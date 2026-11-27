@@ -27,7 +27,7 @@ Quiver SDK channel is connected or in the lab.
 | `learn_more` | Learn More while Aegis draws its own page for the phone ([touch] learn_more_cards) | `tour_info`, refined by `src/world/learnmore.cpp` (below, "The Learn More page") |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
-| `loading` | the launch, from load until the first screen is recognised; loading screens, and anything else with no 3D world | said by `screen_init` at load when Quiver offers an SDK channel (the SDK sends it on connect); then the loading hint's key glyphs alone, or nothing |
+| `loading` / `loading,startup` | the launch, from load until the first screen is recognised, and the world the game renders before its first page; loading screens, and anything else with no 3D world; `startup` while Aegis draws the startup screen for the phone | said by `screen_init` at load when Quiver offers an SDK channel (the SDK sends it on connect); then the loading hint's key glyphs alone, or nothing; before the first page, `dialog` becomes `loading`, and on PressStartPage `menu` becomes `loading,startup` (`src/world/loadscreen.cpp`, below, "The startup screen") |
 
 No 3D artifact viewer turned up in the Discovery Tour, so there is no `artifact` context.
 
@@ -301,6 +301,91 @@ Live (touch-dt r31, the same settings, fake phone actions with `quiver touch act
 | a viewport with `streams` | the hub showed revision 16 (1016 without) and `dt.meditate` read `meditate` for 16 polls |
 
 Not checked: a real phone pressing the button, and where the phone places it.
+
+## The startup screen (`[touch] loading_cards`, on)
+
+**What the phone showed** (the person's phone, 2026-11-27, dev.30, portrait 1320×2868): the startup
+screen's emblem and logo cropped at both sides ("SSASSIN'S", "DYSSE"), the status line "Checking for
+additional content…" at the bottom, and the layout's "Turn sideways to read this".
+
+**Why** (the person's aegis.log of that launch, and aegis-touch2 r15–r23):
+- From the window's first frame until the game's first page (2.3 s on the phone, 37 s in the lab) the
+  game renders a world with no UI, so the detector read `dialog,dialog_game`. That started the portrait
+  dialogue slice (`dialog pan: on`, the game shown a 3670×2064 window) and put the rotate hint up.
+- The page is PressStartPage (vtable 0x444e9b0). It reads `menu` (the title art's 2048×1024 picture,
+  `menu_bg`), so the rotate hint stayed, with the menu layer's Back button. The slice, once started,
+  stays on through `menu`, so the page was the centre of the 16:9 composition.
+- Without the slice (`pan off`, r15) the game lays the page out for 16:9 scaled to the window's height
+  and crops it the same way; its art covers the portrait frame.
+- The page shows "PRESS ANY KEY" (string id 2020713) and waits for a key; after one, "Checking for
+  additional content..." (2410574) until the title (36 s in the lab). On the phone the menu layer's tap
+  (a click) was the key.
+
+**What Aegis does** (`src/world/loadscreen.cpp`, `src/ui/loadscreen.cpp`), while PressStartPage is on
+top of the page stacks, the window is portrait and the phone presses items:
+- The context is `loading,startup`: the bare `loading` layer, no rotate hint, no Back.
+- The emblem and the logo are copied from the game's own sprite draws (the screen detector's sprite
+  sink) and drawn stacked: the logo at the safe width less 20 pt gutters, the emblem at 56% of the safe
+  width above it, the pair a little above the middle. The status line is the page's own (view model
+  +0x50, through `loc_text`), in the cards' type, centred 44 pt above the safe area's bottom.
+- The game's emblem, logos and text on that page are left out of the frame while Aegis's are drawn
+  (`screen_skip_set`, by t70 view and by the menus' text PS). The art stays: the game's own portrait crop.
+  So does the game's spinner beside the status line while it checks.
+- The whole screen is one TouchUi item, `ls.<n>.start`; its Release presses Space.
+- Before the first page, `dialog` reads `loading` whether or not a phone is connected, so the launch no
+  longer starts the dialogue slice.
+
+**The page's pictures** (live, r16–r21, sprite sink and skipping each in turn, English):
+
+| Picture (t70 over t69) | Draws a frame | What it is |
+| --- | --- | --- |
+| 512×512 BC7 over 512×512 BC7 | 1 | the emblem |
+| 1024×512 BC7 over the 4×4 white, seen first | 1 | the Russian logo: dropping it changes nothing on screen |
+| 1024×512 BC7 over the 4×4 white, seen second | 1 | the logo, with a faint Japanese line below the letters: dropping it removes the logo |
+| 1024×512 BC7 over the 4×4 white | 2 | an effect over the logo's letters: dropping it changes nothing visible |
+| 16×16 BC1 | 2–3 | nothing visible changes |
+
+The two logos have the same material constants, scissor, viewport, blend factor and indirect
+arguments (192 indices, one instance each), so which one shows isn't read from the draw. Aegis takes
+the Russian one when the status line is Cyrillic and the other one otherwise. Only the English game
+was checked. The logo is drawn from the part of its picture that holds the letters
+(`kLogoCrop`: without the Japanese line, which the English screen doesn't show).
+
+**Checked live** (aegis-touch2 r22–r26, 1280×720, real clock, 30 fps cap, viewport 440×956 pt
+portrait with items; window 331×720):
+- "PRESS ANY KEY", then "Checking for additional content..." after the tap, emblem and logo whole;
+  context `loading,startup` and the single item in `quiver touch status`.
+- `quiver touch action ls.1.start` (Press, Release) pressed Space; the title followed after the check
+  (`menu_cards`).
+- `loadscreen off` gave back the game's own page and `menu`; `auto` brought Aegis's back.
+- r24: the world before the page read `loading` for 37 s and the slice stayed off until the title.
+
+Not checked: a real phone, at its resolution (the emblem's picture is 512 texels wide and is drawn
+about 740 px wide on a 1320-pixel-wide phone); another language; landscape, where the game's own page
+fits and Aegis does nothing. Lab verb: `loadscreen [on|off|auto | show <i>|all|off | loc <id> | tap]`
+(`show` draws the pictures seen over magenta).
+
+## Loading hints (`[touch] loading_hint_cards`, on)
+
+A loading screen (Discovery Tour entry, travel) draws the Animus vortex and the hint: a gold title, a
+paragraph and "Q E CYCLE HINTS", laid out for 16:9, so the paragraph runs off a portrait window's
+right edge. In portrait with a phone that presses items, Aegis draws the hint as a card in the lower
+third with Previous and Next (`lh.<n>.prev|next`, pressing Q and E; `src/world/loading_hint.cpp`).
+
+**Leaving the game's hint out.** Hiding the hint's widget didn't work: SetVisible (0x18fd580) left it
+on screen (touch-dt r57), and the hidden flag (0x18f7c20) crashed the game at ACOdyssey.exe+0x18a04b0
+on the UI thread (r60). A loading screen's UI is only the hint (`screen order`, aegis-touch2 r23):
+three draws of the menus' text (PS 6c582fcd1f418a97) and two UI sprites with the Q and E glyphs
+(64×64 BC3 over the 4×4 white). While the card is drawn, those are dropped after the detector has
+seen them (`screen_skip_set("loading_hint", glyph views, text PS)`). The glyphs' views come from the
+sprite sink during the loading screen. The context stays `loading`: the UI composite still has the
+glyph bound. The set is emptied when the card goes (0.6 s after the loading screen).
+
+**Checked live** (aegis-touch2 r24 and r26, same setup): the Discovery Tour's entry ("A Drink of Choice",
+"Unusual Distance Markers", "The Athenian Golden Age") and a travel from the tour menu's suggested tour
+("Gods Bless You"): the card alone, no game hint; `quiver touch action lh.2.next` pressed E and the next
+hint ("The Art of Speech") came 70 ms later; in the world the skip set was empty and the HUD's text was
+drawn. Not checked: a real phone, Previous, a long hint that fills the card.
 
 ## Pointer input (live, touch-dt lab, 30 fps)
 

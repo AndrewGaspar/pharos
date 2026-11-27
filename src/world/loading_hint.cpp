@@ -19,6 +19,7 @@
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/quiver.h"
+#include "core/screen.h"
 #include "core/vswap.h"
 #include "stereo/stereo.h"
 #include "ui/hint.h"
@@ -34,25 +35,18 @@ constexpr uintptr_t kUpdate = 0x2e557f0;    // notifies Title and Description on
 // push rdi; sub rsp,0x20; cmp byte [rip+0x2b96ddc],0; mov rdi,rcx
 const uint8_t kUpdateSig[16] = {0x40, 0x57, 0x48, 0x83, 0xec, 0x20, 0x80, 0x3d,
                                 0xdc, 0x6d, 0xb9, 0x02, 0x00, 0x48, 0x8b, 0xf9};
-constexpr size_t kModEntity = 0x1f0;  // Entity (the widget)
 constexpr size_t kModVm = 0x210;      // HintViewModel (a handle)
 constexpr uintptr_t kVmVt = 0x4425428;  // HUDHintViewModel
 constexpr size_t kVmTitle = 0x20, kVmDesc = 0x58;  // Title, Description (UIStringEx, 0x38 bytes)
-constexpr uintptr_t kSetVisible = 0x18fd580;       // UI entity visibility (entity, visible, immediate)
-const uint8_t kSetVisibleSig[16] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74,
-                                    0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20, 0x41};
 
 using UpdateFn = void(__fastcall*)(uintptr_t module);
-using SetVisibleFn = uintptr_t(__fastcall*)(uintptr_t entity, bool visible, bool immediate);
-// The hidden flag the game sets on a page's root entity when it closes it (world/menus.cpp):
-// entity +0x164 bit 6. On this widget it crashed the game (touch-dt r60: an access violation at
-// +0x18a04b0 on the UI thread a moment after the first hide); SetVisible didn't crash in r57 but
-// left the game's hint on screen. The widget at +0x1f0 is likely not the entity these take, so
-// [touch] loading_hint_cards is off by default; lab `hint method flag` keeps the flag reachable.
-constexpr uintptr_t kSetHidden = 0x18f7c20;
-const uint8_t kSetHiddenSig[16] = {0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xec,
-                                   0x20, 0x45, 0x0f, 0xb6, 0xf8, 0x0f, 0xb6, 0xfa};
-using SetHiddenFn = void(__fastcall*)(uintptr_t entity, bool hidden, bool immediate);
+// The game's hint is not hidden but left out of the frame while Aegis's card is drawn: its text (the
+// menus' text PS) and its key glyphs (the UI sprite with a 64x64 BC3 over the 4x4 white) are the only
+// UI a loading screen draws (aegis-touch2 r23, `screen order`: three text draws, Q and E), and both
+// are dropped after the screen detector has seen them (core/screen.h, screen_skip_set). Hiding the
+// widget didn't work: SetVisible (0x18fd580) left it on screen (touch-dt r57), and the hidden flag
+// (0x18f7c20) crashed the game at +0x18a04b0 on the UI thread (r60).
+constexpr uint64_t kTextPS = 0x6c582fcd1f418a97ULL;
 
 uintptr_t base() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
 bool readable(uintptr_t p, size_t n) {
@@ -117,9 +111,9 @@ double now_s() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// ---- the module's update (the game's UI thread): the hint, copied out, and the widget hidden ----
+// ---- the module's update (the game's UI thread): the hint, copied out ----
 struct Snap {
-  uintptr_t module = 0, vm = 0, entity = 0;
+  uintptr_t module = 0, vm = 0;
   std::u16string title, desc;
   uint32_t title_id = 0, desc_id = 0;
   uint64_t change = 0;  // bumped whenever the hint differs
@@ -130,23 +124,32 @@ UpdateFn g_update = nullptr;
 std::atomic<int> g_hook_state{0};  // 0 not tried, 1 hooked, -1 mismatch
 std::atomic<unsigned> g_updates{0};
 std::atomic<ULONGLONG> g_last_update{0};
-std::atomic<bool> g_want_hidden{false};  // our card is drawn: keep the game's widget hidden
-std::atomic<bool> g_restore{false};      // a loading screen without our card: show the widget again
-std::atomic<int> g_lab_hide{-1};         // lab: 1 hide, 0 show, -1 as the card says
-std::atomic<int> g_entity_mode{1};       // how +0x1f0 holds the widget: 1 a handle, 0 the object
-std::atomic<int> g_hide_method{1};       // 1 SetVisible (the branch's own; no crash seen), 0 the hidden flag (lab: crashed)
-void hide_widget(uintptr_t entity, bool hide) {
-  if (g_hide_method.load(std::memory_order_relaxed) == 1)
-    reinterpret_cast<SetVisibleFn>(base() + kSetVisible)(entity, !hide, true);
-  else
-    reinterpret_cast<SetHiddenFn>(base() + kSetHidden)(entity, hide, true);
-}
-uintptr_t g_hidden = 0;                  // the widget we hid (UI thread)
-std::atomic<unsigned> g_hides{0}, g_shows{0};
+std::atomic<bool> g_skipping{false};  // our card is drawn: the game's hint is left out of the frame
 
-uintptr_t entity_of(uintptr_t module) {
-  const uintptr_t p = rd<uintptr_t>(module + kModEntity);
-  return g_entity_mode.load(std::memory_order_relaxed) ? deref(p) : p;
+// The key glyphs' views, from the screen detector's sprite sink (drawing threads) while a loading
+// screen shows. Only compared, never used; forgotten when the card goes away.
+std::mutex g_glyph_mu;
+std::vector<uintptr_t> g_glyphs;
+std::atomic<bool> g_collect{false};
+void sprite_sink(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70) {
+  if (!g_collect.load(std::memory_order_relaxed) || !t70 || !t69) return;
+  auto desc = [](ID3D11ShaderResourceView* v) {
+    D3D11_TEXTURE2D_DESC d{};
+    ID3D11Resource* r = nullptr;
+    v->GetResource(&r);
+    ID3D11Texture2D* t = nullptr;
+    if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
+      t->GetDesc(&d);
+      t->Release();
+    }
+    if (r) r->Release();
+    return d;
+  };
+  const D3D11_TEXTURE2D_DESC g = desc(t70), m = desc(t69);
+  if (g.Width != 64 || g.Height != 64 || g.Format != DXGI_FORMAT_BC3_UNORM || m.Width != 4 || m.Height != 4) return;
+  const uintptr_t v = reinterpret_cast<uintptr_t>(t70);
+  std::lock_guard lk(g_glyph_mu);
+  if (std::find(g_glyphs.begin(), g_glyphs.end(), v) == g_glyphs.end() && g_glyphs.size() < 8) g_glyphs.push_back(v);
 }
 
 void __fastcall update_hook(uintptr_t module) {
@@ -163,7 +166,6 @@ void __fastcall update_hook(uintptr_t module) {
   }
   if (!s.title.empty() || !s.desc.empty() || s.title_id || s.desc_id) {
     g_last_update.store(GetTickCount64(), std::memory_order_relaxed);
-    s.entity = entity_of(module);
     std::lock_guard lk(g_snap_mu);
     s.change = g_snap.change;
     if (s.title != g_snap.title || s.desc != g_snap.desc || s.title_id != g_snap.title_id || s.desc_id != g_snap.desc_id) {
@@ -173,22 +175,6 @@ void __fastcall update_hook(uintptr_t module) {
     }
     g_snap = std::move(s);
   }
-  const uintptr_t entity = entity_of(module);
-  if (!entity) return;
-  const int lab = g_lab_hide.load(std::memory_order_relaxed);
-  const bool hide = lab >= 0 ? lab == 1 : g_want_hidden.load(std::memory_order_relaxed);
-  if (hide && vm) {
-    hide_widget(entity, true);
-    if (g_hidden != entity) g_hides.fetch_add(1, std::memory_order_relaxed);
-    g_hidden = entity;
-  } else if (!hide && g_hidden == entity && (lab == 0 || g_restore.load(std::memory_order_relaxed))) {
-    // Our card went away (the phone left, turned, or the option went off) on a loading screen:
-    // the game's hint shows again.
-    hide_widget(entity, false);
-    g_hidden = 0;
-    g_shows.fetch_add(1, std::memory_order_relaxed);
-    ACO_LOG("hint: the game's hint shown again");
-  }
 }
 
 bool install_hook() {
@@ -196,8 +182,6 @@ bool install_hook() {
   const uintptr_t b = base();
   auto* slot = reinterpret_cast<uintptr_t*>(b + kModuleVt + kUpdateSlot * 8);
   const bool ok = readable(b + kUpdate, 16) && !memcmp(reinterpret_cast<void*>(b + kUpdate), kUpdateSig, 16) &&
-                  readable(b + kSetVisible, 16) && !memcmp(reinterpret_cast<void*>(b + kSetVisible), kSetVisibleSig, 16) &&
-                  readable(b + kSetHidden, 16) && !memcmp(reinterpret_cast<void*>(b + kSetHidden), kSetHiddenSig, 16) &&
                   readable(reinterpret_cast<uintptr_t>(slot), 8) && *slot == b + kUpdate;
   DWORD old;
   if (!ok || !VirtualProtect(slot, 8, PAGE_READWRITE, &old)) {
@@ -395,8 +379,18 @@ void update(IDXGISwapChain* sc) {
     ACO_LOG("hint: card %llu off (%s%s%s%s)", static_cast<unsigned long long>(g_c.seq), active ? "" : why.c_str(),
             in_loading ? "" : " not loading", fresh ? "" : " no hint update", portrait ? "" : " not portrait");
   }
-  g_want_hidden.store(draw);
-  g_restore.store(!draw && loading);
+  // The game's hint stays out of the frame while ours is drawn; its glyphs are collected meanwhile.
+  g_collect.store(in_loading);
+  std::vector<uintptr_t> glyphs;
+  if (draw) {
+    std::lock_guard lk(g_glyph_mu);
+    glyphs = g_glyphs;
+  } else if (!in_loading) {
+    std::lock_guard lk(g_glyph_mu);
+    g_glyphs.clear();
+  }
+  screen_skip_set("loading_hint", glyphs, draw ? std::vector<uint64_t>{kTextPS} : std::vector<uint64_t>{});
+  g_skipping.store(draw);
   Mapping mp;
   const ui::Metrics m = metrics_for(have_view ? &view : nullptr, W, H, &mp);
   g_list.clear();
@@ -445,21 +439,24 @@ std::string status_json() {
     tx = g_texts;
   }
   std::lock_guard lk(g_status_mu);
-  const uintptr_t raw = s.module ? rd<uintptr_t>(s.module + kModEntity) : 0;
+  size_t glyphs;
+  {
+    std::lock_guard gl(g_glyph_mu);
+    glyphs = g_glyphs.size();
+  }
   char b[1024];
   snprintf(b, sizeof(b),
-           "{\"hook\":%d,\"updates\":%u,\"since_update_ms\":%llu,\"module\":\"%llx\",\"vm\":\"%llx\",\"entity\":\"%llx\","
-           "\"entity_raw\":\"%llx\",\"entity_raw_vt\":\"%llx\",\"entity_mode\":%d,\"hides\":%u,\"shows\":%u,\"ids\":[%u,%u],"
+           "{\"hook\":%d,\"updates\":%u,\"since_update_ms\":%llu,\"module\":\"%llx\",\"vm\":\"%llx\","
+           "\"glyphs\":%zu,\"skipping\":%s,\"skipped\":%u,\"ids\":[%u,%u],"
            "\"change\":%llu,\"active\":%s,\"why\":%s,\"loading\":%s,\"drawn\":%s,\"card\":%llu,\"taps\":%u,"
-           "\"px_per_pt\":%.3f,\"frame\":[%.0f,%.0f],\"force\":%d,\"lab_hide\":%d,\"method\":%d,",
+           "\"px_per_pt\":%.3f,\"frame\":[%.0f,%.0f],\"force\":%d,",
            g_hook_state.load(), g_updates.load(), static_cast<unsigned long long>(GetTickCount64() - g_last_update.load()),
-           static_cast<unsigned long long>(s.module), static_cast<unsigned long long>(s.vm),
-           static_cast<unsigned long long>(s.entity), static_cast<unsigned long long>(raw),
-           static_cast<unsigned long long>(raw && rd<uintptr_t>(raw) ? rd<uintptr_t>(raw) - base() : 0), g_entity_mode.load(),
-           g_hides.load(), g_shows.load(), s.title_id, s.desc_id, static_cast<unsigned long long>(s.change),
+           static_cast<unsigned long long>(s.module), static_cast<unsigned long long>(s.vm), glyphs,
+           g_skipping.load() ? "true" : "false", screen_skip_hits("loading_hint"), s.title_id, s.desc_id,
+           static_cast<unsigned long long>(s.change),
            g_status.active ? "true" : "false", json_str(g_status.why).c_str(), g_status.loading ? "true" : "false",
            g_status.drawn ? "true" : "false", static_cast<unsigned long long>(g_status.seq), g_taps.load(),
-           g_status.px_per_pt, g_status.frame[0], g_status.frame[1], g_force.load(), g_lab_hide.load(), g_hide_method.load());
+           g_status.px_per_pt, g_status.frame[0], g_status.frame[1], g_force.load());
   std::u32string tt = tx.title, tb = tx.body;
   std::string t8, b8;
   for (char32_t c : tt) t8 += c < 0x80 ? char(c) : '?';
@@ -469,22 +466,16 @@ std::string status_json() {
 }
 
 std::string verb(const std::vector<std::string>& a, bool& ok) {
-  // hint [on|off|auto | hide on|off|auto | method flag|setvisible | entity handle|object | tap prev|next]
+  // hint [on|off|auto | tap prev|next]
   if (a.empty()) return status_json();
   if (a[0] == "on" || a[0] == "off" || a[0] == "auto") {
     g_force.store(a[0] == "on" ? 1 : a[0] == "off" ? 0 : -1);
-  } else if (a[0] == "hide" && a.size() >= 2) {
-    g_lab_hide.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
-  } else if (a[0] == "method" && a.size() >= 2) {
-    g_hide_method.store(a[1] == "setvisible" ? 1 : 0);
-  } else if (a[0] == "entity" && a.size() >= 2) {
-    g_entity_mode.store(a[1] == "handle" ? 1 : 0);
   } else if (a[0] == "tap" && a.size() >= 2) {
     const std::string id = "lh." + std::to_string(g_items_seq.load()) + "." + a[1];
     on_action(id.c_str(), 1, 0, -1, -1);
     on_action(id.c_str(), 2, 0, -1, -1);
   } else {
-    return lab_error(ok, "hint [on|off|auto | hide on|off|auto | method flag|setvisible | entity handle|object | tap prev|next]");
+    return lab_error(ok, "hint [on|off|auto | tap prev|next]");
   }
   wait_presents(3, 3000);
   return status_json();
@@ -494,11 +485,12 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
 
 void loading_hint_init() {
   quiver_touch_on_action(on_action);
+  screen_set_sprite_sink(sprite_sink);
   if (lab_active()) lab_verb("hint", verb);
 }
 
 void loading_hint_on_present(IDXGISwapChain* sc) {
-  if (!lab_active() && !config().touch_loading_hint_cards && !g_want_hidden.load()) return;
+  if (!lab_active() && !config().touch_loading_hint_cards && !g_skipping.load()) return;
   if (!install_hook()) return;
   update(sc);
 }

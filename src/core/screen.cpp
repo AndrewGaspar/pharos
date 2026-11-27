@@ -3,6 +3,8 @@
 #include <wrl/client.h>
 #include <d3d11_1.h>
 #include <cstring>
+#include <algorithm>
+#include <vector>
 
 #include <atomic>
 #include <cmath>
@@ -81,7 +83,7 @@ unsigned g_prev = 0;
 std::atomic<bool> g_on{false};
 std::string g_ctx, g_candidate;
 std::atomic<ScreenPhotoFn> g_photo_sink{nullptr};
-std::atomic<ScreenSpriteFn> g_sprite_sink{nullptr};
+std::atomic<ScreenSpriteFn> g_sprite_sinks[4] = {};  // screen_set_sprite_sink
 // Context filters, applied in registration order (core/screen.h).
 constexpr int kMaxFilters = 4;
 std::atomic<ScreenContextFilter> g_filters[kMaxFilters] = {};
@@ -98,13 +100,27 @@ std::vector<std::string> g_order;          // the same frame's draws in order (`
 // Skipping draws (screen_skip_draw).
 std::mutex g_skip_mu;
 std::vector<uintptr_t> g_skip_lab;  // the lab's: t70 views to drop
+// The modules' own (screen_skip_set): t70 views and pixel shaders, by owner.
+struct SkipSet {
+  std::string owner;
+  std::vector<uintptr_t> views;
+  std::vector<uint64_t> ps;
+  unsigned hits = 0;
+};
+std::vector<SkipSet> g_skip_sets;
+bool g_skip_by_ps = false;  // some set names pixel shaders (under g_skip_mu)
 void skip_update() {
-  bool lab;
+  bool on;
   {
     std::lock_guard lk(g_skip_mu);
-    lab = !g_skip_lab.empty();
+    on = !g_skip_lab.empty();
+    g_skip_by_ps = false;
+    for (const SkipSet& s : g_skip_sets) {
+      on = on || !s.views.empty() || !s.ps.empty();
+      g_skip_by_ps = g_skip_by_ps || !s.ps.empty();
+    }
   }
-  g_screen_skipping.store(lab);
+  g_screen_skipping.store(on);
 }
 // Cutting the UI to a band (screen_clip_band).
 std::atomic<float> g_clip_top{0}, g_clip_bottom{1};
@@ -349,7 +365,14 @@ void screen_init() {
       }
       skip_update();
       std::lock_guard lk(g_skip_mu);
-      return "{\"skipping\":" + std::to_string(g_skip_lab.size()) + "}";
+      std::string sets = "[";
+      for (const SkipSet& s : g_skip_sets) {
+        char b[160];
+        snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"views\":%zu,\"ps\":%zu,\"hits\":%u}", sets.size() > 1 ? "," : "",
+                 s.owner.c_str(), s.views.size(), s.ps.size(), s.hits);
+        sets += b;
+      }
+      return "{\"skipping\":" + std::to_string(g_skip_lab.size()) + ",\"sets\":" + sets + "]}";
     }
     if (!a.empty() && a[0] == "clip") {
       // screen clip <top> <bottom> | off | ps <hash>: cut the UI to a band (lab), or cut that PS too.
@@ -449,10 +472,11 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     bit = kBackdrop;
   } else if (v == kSpriteVS && p == kSpritePS) {
     probe_capture(ctx, t69, t70);
-    if (const ScreenSpriteFn fn = g_sprite_sink.load(std::memory_order_relaxed)) {
+    if (g_sprite_sinks[0].load(std::memory_order_relaxed)) {
       ID3D11ShaderResourceView* srv[2]{};
       ctx->PSGetShaderResources(69, 2, srv);
-      fn(srv[0], srv[1]);
+      for (const auto& slot : g_sprite_sinks)
+        if (const ScreenSpriteFn fn = slot.load(std::memory_order_relaxed)) fn(srv[0], srv[1]);
       for (auto* r : srv)
         if (r) r->Release();
     }
@@ -492,16 +516,60 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   if (bit) g_bits.fetch_or(bit, std::memory_order_relaxed);
 }
 
-// ---- skipping draws (the lab's, state above) ----
+// ---- skipping draws (the lab's and the modules', state above) ----
 bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   if constexpr (title::origins) return false;
   if (c == ShaderClass::UIComposite) return false;
   ComPtr<ID3D11ShaderResourceView> s70;
   ctx->PSGetShaderResources(70, 1, &s70);
+  const uintptr_t view = reinterpret_cast<uintptr_t>(s70.Get());
+  uint64_t p = 0;
+  bool by_ps;
+  {
+    std::lock_guard lk(g_skip_mu);
+    by_ps = g_skip_by_ps;
+  }
+  if (by_ps) {
+    ComPtr<ID3D11PixelShader> ps;
+    ctx->PSGetShader(&ps, nullptr, nullptr);
+    p = ps ? shader_hash(ps.Get()) : 0;
+  }
   std::lock_guard lk(g_skip_mu);
   for (const uintptr_t v : g_skip_lab)
-    if (v == reinterpret_cast<uintptr_t>(s70.Get())) return true;
+    if (view && v == view) return true;
+  for (SkipSet& s : g_skip_sets) {
+    bool hit = false;
+    for (const uintptr_t v : s.views) hit = hit || (view && v == view);
+    for (const uint64_t h : s.ps) hit = hit || (p && h == p);
+    if (hit) {
+      ++s.hits;
+      return true;
+    }
+  }
   return false;
+}
+
+void screen_skip_set(const char* owner, const std::vector<uintptr_t>& views, const std::vector<uint64_t>& ps) {
+  if constexpr (title::origins) return;
+  {
+    std::lock_guard lk(g_skip_mu);
+    auto it = std::find_if(g_skip_sets.begin(), g_skip_sets.end(), [&](const SkipSet& s) { return s.owner == owner; });
+    if (it == g_skip_sets.end()) {
+      if (views.empty() && ps.empty()) return;
+      g_skip_sets.push_back({owner, {}, {}, 0});
+      it = g_skip_sets.end() - 1;
+    }
+    if (it->views == views && it->ps == ps) return;
+    it->views = views, it->ps = ps;
+  }
+  skip_update();
+}
+
+unsigned screen_skip_hits(const char* owner) {
+  std::lock_guard lk(g_skip_mu);
+  for (const SkipSet& s : g_skip_sets)
+    if (s.owner == owner) return s.hits;
+  return 0;
 }
 
 // ---- cutting the UI to a band (screen_clip_band) ----
@@ -569,7 +637,13 @@ void screen_clip_end(ID3D11DeviceContext* ctx, ScreenClipSave* save) {
 }
 
 void screen_set_photo_sink(ScreenPhotoFn fn) { g_photo_sink.store(fn); }
-void screen_set_sprite_sink(ScreenSpriteFn fn) { g_sprite_sink.store(fn); }
+void screen_set_sprite_sink(ScreenSpriteFn fn) {
+  for (auto& f : g_sprite_sinks) {
+    ScreenSpriteFn none = nullptr;
+    if (f.load() == fn || f.compare_exchange_strong(none, fn)) return;
+  }
+  ACO_LOG("screen: no room for another sprite sink");
+}
 
 // The sprite pair's MaterialParams (VS 76b57ce1598793e5's reflection, docs/DIALOGUE.md section 7):
 // the Layer0 texture (t70) is sampled at UVLayer0 * (uv - c, 1) + c, uv the quad's own, c the

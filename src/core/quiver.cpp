@@ -31,7 +31,8 @@ std::string g_layout;  // last layout said
 std::mutex g_touch_mu;
 TouchViewFn g_view_fns[8];
 int g_view_n = 0;
-TouchActionFn g_action_fns[8];
+constexpr int kMaxActionFns = 16;
+TouchActionFn g_action_fns[kMaxActionFns];
 int g_action_n = 0;
 TouchView g_view;
 bool g_have_view = false;
@@ -143,7 +144,7 @@ void on_viewport(void*, const quiver_viewport* v) {
 }
 
 void on_action(void*, const char* id, quiver_touch_phase phase, float value, float x, float y) {
-  TouchActionFn fns[8];
+  TouchActionFn fns[kMaxActionFns];
   int n;
   {
     std::lock_guard<std::mutex> lk(g_touch_mu);
@@ -206,7 +207,8 @@ bool quiver_touch_view(TouchView* out) {
 
 void quiver_touch_on_action(TouchActionFn fn) {
   std::lock_guard<std::mutex> lk(g_touch_mu);
-  if (g_action_n < 8) g_action_fns[g_action_n++] = fn;
+  if (g_action_n < kMaxActionFns) g_action_fns[g_action_n++] = fn;
+  else ACO_LOG("quiver touch: no room for another action handler");
 }
 
 void quiver_touch_layout(const char* json) {

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 #include "core/shaders.h"
 
@@ -27,6 +28,12 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c);
 extern std::atomic<bool> g_screen_skipping;
 inline bool screen_skipping() { return g_screen_skipping.load(std::memory_order_relaxed); }
 bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c);  // true: don't draw it
+// A module's own set of UI draws to drop, the same way: draws whose t70 view is one of `views` or
+// whose pixel shader is one of `ps` (the UI composite never). The set replaces the owner's previous
+// one; empty lists remove it. Set it only while the module draws its own replacement (Aegis's startup
+// screen and loading hint, world/loadscreen.h). hits counts the owner's dropped draws.
+void screen_skip_set(const char* owner, const std::vector<uintptr_t>& views, const std::vector<uint64_t>& ps = {});
+unsigned screen_skip_hits(const char* owner);
 
 // Cutting the game's UI to a band of the frame: the game's UI sprites and text keep only the rows
 // [top, bottom] (fractions of the viewport), by a scissor, so its chrome along the top and bottom
@@ -79,7 +86,8 @@ ID3D11Buffer* screen_sprite_uv_begin(ID3D11DeviceContext* imm, ID3D11Buffer* mat
 int screen_sprite_uv_poll(ID3D11DeviceContext* imm, ID3D11Buffer*& staging, bool* flip_u, bool* flip_v);
 // Every UI sprite draw (VS 76b57ce1598793e5 with PS 97091288f72ad57c, docs/TOUCH.md): fn gets the
 // SRVs at t69 and t70 (either may be null) on the drawing thread, while detection runs. It AddRefs
-// what it keeps. One sink (Aegis's menus: the photos in rows, world/menus.cpp).
+// what it keeps. Up to 4 sinks, called in registration order (Aegis's menus: the photos in rows,
+// world/menus.cpp; its startup screen: the emblem and logo, world/loadscreen.cpp).
 using ScreenSpriteFn = void (*)(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70);
 void screen_set_sprite_sink(ScreenSpriteFn fn);
 // Aegis has just held M for the phone's Meditate button (`dt.meditate`, world/walk_to.cpp). The

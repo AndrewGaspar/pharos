@@ -801,6 +801,12 @@ no option here: on map-page entities it crashed the game (r11), as on the loadin
   game's soft dark gradient, without the tabs.
 - **Lab:** `screen clip <top> <bottom> | off | ps <hash>`, `screen skip <t70 view>… | off`, `screen
   order`.
+- **Modules' skip sets.** The same skip also takes a module's own set,
+  `screen_skip_set(owner, views, pixel shaders)` (core/screen.h): Aegis's startup screen and the
+  loading hint's card leave the game's copies out of the frame with it (docs/TOUCH.md, "The startup
+  screen" and "Loading hints"). `screen skip` (no views) also lists each owner's set and its dropped
+  draws. The screen detector's sprite sink takes up to four sinks now (the menus' pictures, the
+  startup screen, the loading hint's key glyphs).
 - **Checked live (touch-dt r63):** on the Map tab and on M, the tabs, Q/E, the header's line and the
   bottom row of hints (Esc Back, Set Marker, Zoom, All Photos) were gone, with the map, its icons and
   the game's card intact; the context stayed `map_cards` with the signals `map` and `tabs`. Travel's

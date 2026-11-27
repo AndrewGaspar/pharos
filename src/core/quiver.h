@@ -39,7 +39,7 @@ bool quiver_touch_view(TouchView* out);  // the latest viewport; false = none ye
 // Action handlers run on the SDK thread, in registration order, until one returns true.
 // phase: 1 press, 2 release, 3 value. value -1..1; x, y in 0..1 of the video, < 0 = no point.
 using TouchActionFn = bool (*)(const char* id, int phase, float value, float x, float y);
-void quiver_touch_on_action(TouchActionFn fn);  // at most 8
+void quiver_touch_on_action(TouchActionFn fn);  // at most 16
 
 void quiver_touch_layout(const char* json);    // replace the layout (copied; resent on reconnect)
 void quiver_touch_context(const char* names);  // "explore", "map,menu", ... ("" = default); deduplicated

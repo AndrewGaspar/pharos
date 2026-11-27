@@ -66,6 +66,11 @@ read `loading` until then, `quiver lab call touch-dt screen` answered `"context"
 after load (before the D3D11 device), and with `[stereo] mode=sbs` the splash was painted side by
 side (`painted stereo artwork 700x360, half side by side`, and a screenshot).
 
+After the artwork, the game renders a world with no UI until its first page (PressStartPage), 2.3 s on
+the person's phone and 37 s in the lab. That read `dialog` and started the portrait dialogue slice at
+every launch; it now reads `loading` (aegis-touch2 r24). The page itself is drawn for a portrait phone
+as `loading,startup` (docs/TOUCH.md, "The startup screen").
+
 ### Skip intro videos
 
 Each game has a separate Quiver fix for its startup logos and localized notices. Install it from the repository root with `quiver mods 5059 install dist/ports/odyssey-skip-intros` or `quiver mods 13504 install dist/ports/valhalla-skip-intros`. Add **Skip intro videos** to the profiles where you want it. Quiver hides the listed movies for that launch. Remove the fix from a profile to play the intros again.
