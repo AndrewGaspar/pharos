@@ -69,6 +69,14 @@ Origins modulates distant fog with a sun occlusion texture. The native transpare
 
 In the Framework r31 Alexandria harbour test, three identical optical views rendered on one simulation tick with the correction applied only to the middle view. On 325 registered shore pixels with matching depth and material across headings, the median lighting error versus the bracketing aligned views was −0.099, +0.012 and −0.099 stops. At the 180° gameplay heading, 318 matched pixels measured −0.258, −0.119 and −0.258 stops. Readback of the earlier r30 fog volume located a separate heading-dependent change in the lighting of the fog itself.
 
+### Local point and spot lights
+
+A capture file named `local-lights` containing `PHAROS_LOCAL_LIGHTS_1` enables optical light grids. Append `views 1` to apply the change only to lens index 1. The ordinary frame trace on Framework r20 linked the native shading pass to four compute shaders that place light spheres and spotlight cones into grid cells. During optical replay Pharos transforms the submitted lights and grid parameters into each selected lens, then runs those shaders. On the GPU it saves and restores the six native buffers once per image tick. Their combined size in r31 was 5,430,276 bytes.
+
+In the Framework r31 harbour test, three co-located views rendered one simulation tick. Twelve registered surfaces lay inside a warm light’s four-metre radius. The two stock views omitted the light at all twelve. The corrected middle view included it at all twelve, raising median red, green and blue by 0.465, 0.406 and 0.173 stops. Turning the gameplay camera changed which lights the engine supplied. Only lights present in its current list can contribute to optical replay.
+
+The D3D11 test in `tools/interop-test/rig_local_lights_test.cpp` replays the five native compute shaders named in its source. From the capture directory it reads `cb5.bin`, `cb7coarse.bin`, `cb7fine.bin`, `cb8.bin`, and `t67.bin`. It reads the ordinary LightingCamera and optical View structures from `game.bin` and `optic.bin`. The expected inputs for slots 64–66 are named `expected-stock64.bin` through `expected-stock66.bin` and `expected-corrected64.bin` through `expected-corrected66.bin`. The test checks light membership, source validation and restoration after an interrupted replay.
+
 ### Direct cloud integration
 
 An Origins rig session can request a native cloud march for every optical view. Put `PHAROS_DIRECT_CLOUDS_1` in a file named `direct-clouds` alongside the session configuration. Append `views 1` to select only view index 1 (zero based). Omitting the file uses the game's native angular atlas. Three identical lens records with the middle view selected allow a stock, direct, stock comparison on one simulation tick.

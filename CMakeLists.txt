@@ -32,6 +32,7 @@ set(D3D11_RENDER_SOURCES
   src/core/ctxhooks.cpp
   src/rig/occlusion.cpp
   src/rig/capture.cpp
+  src/rig/local_lights.cpp
   src/rig/clouds.cpp
   src/rig/projection.cpp
   src/stereo/record.cpp

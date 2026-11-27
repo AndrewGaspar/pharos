@@ -1,5 +1,6 @@
 #include "rig/capture.h"
 #include "rig/clouds.h"
+#include "rig/local_lights.h"
 #include "rig/ring.h"
 #include "rig/visibility.h"
 
@@ -51,6 +52,7 @@ struct Session {
   std::wstring dir;
   unsigned flags = Capturing;
   clouds::Selection cloud_selection;
+  local_lights::Selection light_selection;
   float visibility_metres = 24.f;
   Anchor read = nullptr;
   unsigned hz = 0, count = 0, stride = 0, shutter = 0, paced = 0, tick = 0, warm = 8;
@@ -88,6 +90,7 @@ bool read_pose(FILE* f, Pose& p) {
 }
 void finish(const char* status) {
   if (run.cloud_selection.enabled) clouds::set_session(false);
+  if (run.light_selection.enabled) local_lights::set_session(false);
   active_flags.store(0, std::memory_order_release);
   {
     std::lock_guard lock(visibility_lock);
@@ -166,6 +169,9 @@ bool configure() {
     return false;
   File sky{_wfopen((run.dir + L"\\direct-clouds").c_str(), L"r"), fclose};
   if (sky ? (!title::origins || !clouds::read_selection(sky.get(), views, run.cloud_selection)) : errno != ENOENT)
+    return false;
+  File light{_wfopen((run.dir + L"\\local-lights").c_str(), L"r"), fclose};
+  if (light ? (!title::origins || !local_lights::read_selection(light.get(), views, run.light_selection)) : errno != ENOENT)
     return false;
   run.read = anchor->second;
   run.cameras.resize(views);
@@ -347,6 +353,7 @@ void poll() {
     return;
   }
   if (run.cloud_selection.enabled) clouds::set_session(true);
+  if (run.light_selection.enabled) local_lights::set_session(true);
   active_flags.store(run.flags, std::memory_order_release);
   if (run.flags != Capturing)
     ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d clusters=%d native=%d terrain=%d occlusion=%d "
@@ -432,16 +439,30 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
       finish("HDR scene unavailable");
       return;
     }
+    local_lights::Frame lights(run.light_selection.enabled);
+    if (!lights.begin(ctx)) {
+      finish("native local-light grid unavailable");
+      return;
+    }
     for (const auto& cam : run.cameras) {
       View v = cam.local;
       v.pose = body * v.pose;
       const float clear[4] = {-65504, -65504, -65504, -65504};
       ctx->ClearRenderTargetView(target.Get(), clear);
-      bool direct = run.cloud_selection.includes(unsigned(&cam - run.cameras.data()));
+      const unsigned index = unsigned(&cam - run.cameras.data());
+      bool direct = run.cloud_selection.includes(index);
+      if (!lights.select(v, run.light_selection.includes(index))) {
+        finish("optical local-light projection invalid");
+        return;
+      }
       if (direct) clouds::begin_view(true);
       current_view = &v;
       replay();
       current_view = nullptr;
+      if (!lights.complete()) {
+        finish("incomplete native local-light grid");
+        return;
+      }
       if (direct) {
         if (const char* failure = clouds::finish_view()) {
           finish(failure);

@@ -18,6 +18,7 @@
 #include "rig/capture.h"
 #include "rig/clouds.h"
 #include "rig/lighting.h"
+#include "rig/local_lights.h"
 #include "rig/occlusion.h"
 #include "core/hook.h"
 #include "core/log.h"
@@ -162,6 +163,8 @@ void fill_main(MainView& mv, const F4* c) {
 }
 
 std::mutex g_main_mutex;
+rig::LightingCamera g_light_source_camera{};
+bool g_light_source_valid=false;
 F4 g_main_v2w[3];        // latest main view's viewToWorld rows (mono)
 F4 g_main_c2v[4];        // and its ClipXYZToViewPos rows (cursor depth)
 float g_main_m00 = 0;    // and its projection's m00
@@ -178,6 +181,13 @@ void note_main(const F4* c, const MainView& mv) {
   memcpy(g_main_c2v, c + kClipToView, sizeof(g_main_c2v));
   g_main_m00 = c[kProj].x;
   if (c[kEyePos].x || c[kEyePos].y || c[kEyePos].z) {
+    if (rig::local_lights::requested.load(std::memory_order_relaxed)) {
+      g_light_source_camera={{{mv.right[0],mv.right[1],mv.right[2]},
+                              {mv.c1[0]*mv.m11,mv.c1[1]*mv.m11,mv.c1[2]*mv.m11},
+                              {-mv.look[0],-mv.look[1],-mv.look[2]}},
+                             {mv.pos[0],mv.pos[1],mv.pos[2]},mv.m00,mv.m11};
+      g_light_source_valid=mv.valid;
+    }
     memcpy(g_scene_vp, c + kViewProj, sizeof(g_scene_vp));
     memcpy(g_scene_camera.pos, mv.pos, sizeof(mv.pos));
     memcpy(g_scene_camera.look, mv.look, sizeof(mv.look));
@@ -1738,6 +1748,13 @@ bool cam_right_aim() { return aim_bias.load(std::memory_order_relaxed) < 0; }
 MarkerCamera cam_marker_view() {
   std::lock_guard lock(g_main_mutex);
   return g_scene_camera;
+}
+
+bool rig::local_lights::game_camera(rig::LightingCamera& out) {
+  std::lock_guard lock(g_main_mutex);
+  if (!g_light_source_valid) return false;
+  out=g_light_source_camera;
+  return true;
 }
 
 bool cam_cursor_view(float* m00, float clip_to_view[4][4]) {
