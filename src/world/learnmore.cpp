@@ -215,39 +215,78 @@ void resolve(uint64_t seq, uint32_t tour, uint32_t title, uint32_t transcript, u
 // ---- the photo: the page's own photograph draw, copied once per picture ----
 std::mutex g_photo_mu;
 ID3D11Texture2D* g_photo_seen = nullptr;  // AddRef'd: the last photograph drawn
+ID3D11Buffer* g_photo_mat = nullptr;      // AddRef'd: its draw's material constants
+UINT g_photo_mat_at = 0;
 std::atomic<unsigned> g_photo_draws{0};
-void photo_sink(ID3D11Texture2D* t) {
+void photo_forget_seen() {  // under g_photo_mu
+  if (g_photo_seen) g_photo_seen->Release();
+  if (g_photo_mat) g_photo_mat->Release();
+  g_photo_seen = nullptr, g_photo_mat = nullptr;
+}
+void photo_sink(ID3D11Texture2D* t, ID3D11Buffer* mat, UINT mat_at) {
   g_photo_draws.fetch_add(1, std::memory_order_relaxed);
   std::lock_guard lk(g_photo_mu);
   if (t == g_photo_seen) return;
   t->AddRef();
-  if (g_photo_seen) g_photo_seen->Release();
-  g_photo_seen = t;
+  if (mat) mat->AddRef();
+  photo_forget_seen();
+  g_photo_seen = t, g_photo_mat = mat, g_photo_mat_at = mat_at;
 }
 struct Photo {
   ID3D11Texture2D* src = nullptr;  // AddRef'd: what was copied
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
+  ID3D11Buffer* uv_read = nullptr;  // its draw's material on the way back (core/screen.h)
+  bool uv_known = false, flip_u = false, flip_v = false;
   float aspect = 16.0f / 9.0f;
 } g_photo;
 void photo_release() {
   if (g_photo.srv) g_photo.srv->Release();
   if (g_photo.tex) g_photo.tex->Release();
   if (g_photo.src) g_photo.src->Release();
+  if (g_photo.uv_read) g_photo.uv_read->Release();
   g_photo = {};
+}
+// The immediate context from the render thread at Present (as the photo's copy).
+template <class F>
+void on_imm(ID3D11DeviceContext* imm, F&& f) {
+  ID3D10Multithread* mt = nullptr;
+  if (FAILED(imm->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(&mt)))) mt = nullptr;
+  if (mt) mt->Enter();
+  ++g_ctx_gate_exempt;
+  f();
+  --g_ctx_gate_exempt;
+  if (mt) {
+    mt->Leave();
+    mt->Release();
+  }
+}
+// The game stores some photographs top row first and others bottom row first; the draw's material
+// says which (core/screen.h, screen_sprite_uv_*). The photo shows once that is read back, a frame
+// or two after the copy.
+bool photo_ready(ID3D11DeviceContext* imm) {
+  if (!g_photo.srv) return false;
+  if (!g_photo.uv_known)
+    on_imm(imm, [&] {
+      g_photo.uv_known = screen_sprite_uv_poll(imm, g_photo.uv_read, &g_photo.flip_u, &g_photo.flip_v) != 0;
+    });
+  return g_photo.uv_known;
 }
 // Render thread: brings our copy up to the last photograph drawn. True = a photo to show.
 bool photo_update(ID3D11Device* dev, ID3D11DeviceContext* imm) {
   ID3D11Texture2D* seen = nullptr;
+  ID3D11Buffer* mat = nullptr;
+  UINT mat_at = 0;
   {
     std::lock_guard lk(g_photo_mu);
-    seen = g_photo_seen;
+    seen = g_photo_seen, mat = g_photo_mat, mat_at = g_photo_mat_at;
     if (seen) seen->AddRef();
+    if (mat) mat->AddRef();
   }
-  if (!seen) return g_photo.srv != nullptr;
-  if (seen == g_photo.src) {
-    seen->Release();
-    return g_photo.srv != nullptr;
+  if (!seen || seen == g_photo.src) {
+    if (seen) seen->Release();
+    if (mat) mat->Release();
+    return photo_ready(imm);
   }
   D3D11_TEXTURE2D_DESC d;
   seen->GetDesc(&d);
@@ -258,23 +297,19 @@ bool photo_update(ID3D11Device* dev, ID3D11DeviceContext* imm) {
   d.MiscFlags = 0;
   if (SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &g_photo.tex)) &&
       SUCCEEDED(dev->CreateShaderResourceView(g_photo.tex, nullptr, &g_photo.srv))) {
-    ID3D10Multithread* mt = nullptr;
-    if (FAILED(imm->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(&mt)))) mt = nullptr;
-    if (mt) mt->Enter();
-    ++g_ctx_gate_exempt;
-    imm->CopyResource(g_photo.tex, seen);
-    --g_ctx_gate_exempt;
-    if (mt) {
-      mt->Leave();
-      mt->Release();
-    }
+    on_imm(imm, [&] {
+      imm->CopyResource(g_photo.tex, seen);
+      g_photo.uv_read = screen_sprite_uv_begin(imm, mat, mat_at);
+    });
+    if (mat) mat->Release();
     g_photo.src = seen;  // keeps the reference
     g_photo.aspect = float(d.Width) / float(std::max<UINT>(1, d.Height));
     ACO_LOG("learnmore: photo copied (%ux%u, format %d)", d.Width, d.Height, int(d.Format));
-    return true;
+    return photo_ready(imm);
   }
   ACO_LOG("learnmore: the photo could not be copied");
   seen->Release();
+  if (mat) mat->Release();
   photo_release();
   return false;
 }
@@ -431,7 +466,7 @@ struct Status {
   std::string regions;
   float px_per_pt = 0;
   float scroll = 0, scroll_max = 0;
-  bool viewer = false, transcript = false, photo = false;
+  bool viewer = false, transcript = false, photo = false, flip_u = false, flip_v = false;
   float zoom = 1;
 } g_status;
 std::mutex g_status_mu;
@@ -704,8 +739,7 @@ void update(IDXGISwapChain* sc) {
       // The new page's photograph is drawn from the next frame on.
       {
         std::lock_guard lk(g_photo_mu);
-        if (g_photo_seen) g_photo_seen->Release();
-        g_photo_seen = nullptr;
+        photo_forget_seen();
       }
       photo_release();
       {
@@ -756,6 +790,7 @@ void update(IDXGISwapChain* sc) {
   if (dev) dev->GetImmediateContext(&imm);
   p.photo = draw && imm && photo_update(dev, imm);
   p.photo_aspect = g_photo.aspect;
+  p.photo_flip_u = g_photo.flip_u, p.photo_flip_v = g_photo.flip_v;
   // Input, then motion, then the page.
   std::vector<Event> evs;
   {
@@ -802,6 +837,7 @@ void update(IDXGISwapChain* sc) {
   g_status.regions = regions, g_status.px_per_pt = g_m.px_per_pt;
   g_status.scroll = R.view.scroll, g_status.scroll_max = placed.scroll_max, g_status.viewer = R.view.viewer;
   g_status.transcript = R.transcript, g_status.photo = p.photo, g_status.zoom = R.view.zoom;
+  g_status.flip_u = p.photo_flip_u, g_status.flip_v = p.photo_flip_v;
   if (changed)
     ACO_LOG("learnmore: %s (%s), %s, page %llu, %zu items, %.2f px/pt", active ? "on" : "off", why.c_str(),
             draw ? "drawn" : "not drawn", static_cast<unsigned long long>(R.seq), placed.items.size(), g_m.px_per_pt);
@@ -834,12 +870,12 @@ std::string status_json() {
   char b[512];
   snprintf(b, sizeof(b),
            "{\"active\":%s,\"why\":%s,\"drawn\":%s,\"page\":%llu,\"px_per_pt\":%.3f,\"scroll\":%.1f,\"scroll_max\":%.1f,"
-           "\"viewer\":%s,\"zoom\":%.3f,\"transcript\":%s,\"photo\":%s,\"photo_draws\":%u,\"hook\":%d,\"shows\":%u,"
+           "\"viewer\":%s,\"zoom\":%.3f,\"transcript\":%s,\"photo\":%s,\"photo_flip\":\"%s%s\",\"photo_draws\":%u,\"hook\":%d,\"shows\":%u,"
            "\"force\":%d,\"orient\":%d,",
            g_status.active ? "true" : "false", json_str(g_status.why).c_str(), g_status.drawn ? "true" : "false",
            static_cast<unsigned long long>(g_status.seq), g_status.px_per_pt, g_status.scroll, g_status.scroll_max,
            g_status.viewer ? "true" : "false", g_status.zoom, g_status.transcript ? "true" : "false",
-           g_status.photo ? "true" : "false", g_photo_draws.load(), g_hook_state.load(), g_shows.load(), g_force.load(),
+           g_status.photo ? "true" : "false", g_status.flip_u ? "u" : "", g_status.flip_v ? "v" : "", g_photo_draws.load(), g_hook_state.load(), g_shows.load(), g_force.load(),
            g_orient.load());
   return std::string(b) + "\"regions\":[" + g_status.regions + "]}";
 }
