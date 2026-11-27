@@ -36,7 +36,7 @@ constexpr size_t kStackA = 0x288, kStackACount = 0x290, kStackB = 0x294, kStackB
 // PressStartPage (TypeInfo: size 0x308; its constructor 0x2f3f3e0 sets the vtable and an empty
 // handle at +0x198) and its view model PressStartViewModel (size 0xd0, constructor 0x2f3d670),
 // behind the handle pointer at +0x198 (live, aegis-touch2 r15: the one page field that reaches it).
-// The view model's +0x50 is the status line's string id (live r16: 2020713 "PRESS ANY KEY").
+// The view model's +0x50 is the status line's string id (live r16: 2020713 "PRESS ANY KEY", shown as "TAP TO START" on a phone in English).
 constexpr uintptr_t kPressStartVt = 0x444e9b0, kPressStartVmVt = 0x444f798;
 constexpr size_t kPsVm = 0x198, kVmText = 0x50;
 constexpr WORD kStartKey = VK_SPACE;  // the page waits for any key
@@ -274,7 +274,12 @@ void text_update(uint32_t id) {
     g_text_want = id;
   }
   std::thread([id] {
-    const std::u32string t = ui::decode_ui_text(loc_text_utf8(id));
+    std::u32string t = ui::decode_ui_text(loc_text_utf8(id));
+    // "PRESS ANY KEY" (2020713) on a phone: the whole screen is a tap target, so say so. Only
+    // replaced when the game's text is plain ASCII (English); other languages keep the game's line.
+    constexpr uint32_t kPressAnyKey = 2020713;
+    if (id == kPressAnyKey && !t.empty() && std::all_of(t.begin(), t.end(), [](char32_t c) { return c < 0x80; }))
+      t = U"TAP TO START";
     std::lock_guard lk(g_text_mu);
     if (g_text_want != id) return;
     g_text_id = id, g_text = t;
