@@ -97,6 +97,14 @@ At a second optical mount displaced 52 m from the aligned gameplay camera, all 9
 
 ![The turned harbour wall with ordinary lighting, reconstructed lighting and the aligned native reference](img/harbour-optical-indirect-light.png)
 
+An Origins capture can opt in by placing `PHAROS_OPTICAL_GI_1` in a file named `optical-gi` beside its configuration. Append `views 1` to select only the second lens. The rig uses visible receivers to request up to 256 probe pages from the native indirect-light writer. It uses a page for a native cascade miss only when the current exposure and all eight probes supporting the sample are valid. Tick zero gathers demand for subsequent ticks.
+
+Framework r44 measured final pre-tone luminance through the normal rig output at the 688 positions registered in r39. The aligned reference passed the repeat and temporal stability thresholds at 88 positions. Turning on optical GI brought 68 closer to the reference, left 18 unchanged and moved two farther away. At a 0.001 EV reporting threshold, 65 improved, 23 were within the threshold and none worsened beyond it. Median absolute error for the 88 fell from 0.610 to 0.420 EV. Of 375 measurable changes across the 688 positions, 369 followed the direction seen in r39’s isolated directional-light draw. All 192 pre-registered stock controls stayed within their own repeat variation. At the displaced pier, all six beacon rays first changed consistently on tick one. Variation between aligned captures prevented grading their final brightness against that reference.
+
+At 742×418, r44 timed four 24-tick captures in off/on/on/off order. With GI on the middle of three lenses, the steady interval between completed readbacks rose from 44.13 to 45.97 ms. This measures the capture and transfer together. The r39 GPU measurement above covers just the private probe writer.
+
+The two retail shader transforms can be regenerated with `consumer.py RETAIL_PS OUTPUT_INC` and `support.py RETAIL_CS OUTPUT_INC` under `tools/shaders/origins_optical_gi/`. Both tools verify the input and output SHA-256. In the same directory, `authored.py --compiler-dll PATH` recompiles and compares the five companion compute shaders.
+
 ### Direct cloud integration
 
 An Origins rig session can request a native cloud march for every optical view. Put `PHAROS_DIRECT_CLOUDS_1` in a file named `direct-clouds` alongside the session configuration. Append `views 1` to select only view index 1 (zero based). Omitting the file uses the game's native angular atlas. Three identical lens records with the middle view selected allow a stock, direct, stock comparison on one simulation tick.

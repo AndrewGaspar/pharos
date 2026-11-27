@@ -28,7 +28,7 @@ bool native_visibility_plan(const float stock[6][4], float z_near, float z_far, 
 void poll();
 void abort_capture(const char* reason);
 void scene_color(ID3D11DeviceContext* ctx);
-void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, const char* unavailable);
+void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, const char* unavailable, uint64_t recorder_serial);
 
 enum class Slot {
   Main,

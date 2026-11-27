@@ -1,6 +1,7 @@
 #include "rig/capture.h"
 #include "rig/clouds.h"
 #include "rig/local_lights.h"
+#include "rig/optical_gi/frame.h"
 #include "rig/ring.h"
 #include "rig/visibility.h"
 
@@ -53,6 +54,7 @@ struct Session {
   unsigned flags = Capturing;
   clouds::Selection cloud_selection;
   local_lights::Selection light_selection;
+  optical_gi::Selection gi_selection;
   float visibility_metres = 24.f;
   Anchor read = nullptr;
   unsigned hz = 0, count = 0, stride = 0, shutter = 0, paced = 0, tick = 0, warm = 8;
@@ -90,7 +92,9 @@ bool read_pose(FILE* f, Pose& p) {
          finite_pose(p);
 }
 void finish(const char* status) {
+  if (run.light_selection.enabled || run.gi_selection.enabled) observe_lighting_camera(false);
   if (run.cloud_selection.enabled) clouds::set_session(false);
+  if (run.gi_selection.enabled) optical_gi::stop();
   if (run.light_selection.enabled) local_lights::set_session(false);
   active_flags.store(0, std::memory_order_release);
   {
@@ -175,6 +179,9 @@ bool configure() {
     return false;
   File light{_wfopen((run.dir + L"\\local-lights").c_str(), L"r"), fclose};
   if (light ? (!title::origins || !local_lights::read_selection(light.get(), views, run.light_selection)) : errno != ENOENT)
+    return false;
+  File gi{_wfopen((run.dir + L"\\optical-gi").c_str(), L"r"), fclose};
+  if (gi ? (!title::origins || !optical_gi::read_selection(gi.get(),views,run.gi_selection)) : errno != ENOENT)
     return false;
   run.read = anchor->second;
   run.cameras.resize(views);
@@ -359,6 +366,7 @@ void poll() {
     return;
   }
   if (run.cloud_selection.enabled) clouds::set_session(true);
+  if (run.light_selection.enabled || run.gi_selection.enabled) observe_lighting_camera(true);
   if (run.light_selection.enabled) local_lights::set_session(true);
   active_flags.store(run.flags, std::memory_order_release);
   if (run.flags != Capturing)
@@ -407,12 +415,13 @@ void scene_color(ID3D11DeviceContext* ctx) {
   color->GetDesc(&stored);
   if (stored.Width == d.Width && stored.Height == d.Height) ctx->CopyResource(color.Get(), texture.Get());
 }
-void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, const char* unavailable) {
+void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, const char* unavailable, uint64_t recorder_serial) {
   if (run.ring && run.ring->cancelled()) {
     finish("stream reader disconnected");
     return;
   }
   if (run.warm) {
+    if (run.warm==8 && run.gi_selection.enabled && !optical_gi::open(ctx,run.gi_selection.only ? 1u : unsigned(run.cameras.size()))) { finish("optical GI setup failed");return; }
     if (expanded_main_visibility()) {
       Pose body;
       publish_visibility(mounted_body(body) ? &body : nullptr);
@@ -445,6 +454,7 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
       finish("HDR scene unavailable");
       return;
     }
+    optical_gi::Frame gi(ctx,run.tick,recorder_serial,run.gi_selection.enabled);
     local_lights::Frame lights(run.light_selection.enabled);
     if (!lights.begin(ctx)) {
       finish("native local-light grid unavailable");
@@ -461,10 +471,12 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
         finish("optical local-light projection invalid");
         return;
       }
+      gi.select(index,v,run.gi_selection.includes(index));
       if (direct) clouds::begin_view(true);
       current_view = &v;
       replay();
       current_view = nullptr;
+      gi.finish_lens();
       if (!lights.complete()) {
         finish("incomplete native local-light grid");
         return;
@@ -480,6 +492,7 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
         return;
       }
     }
+    gi.finish();
   }
   auto write_image = [&]() {
     if (run.native_rgb)

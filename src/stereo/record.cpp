@@ -97,6 +97,7 @@ const T* ptr_or_null(const std::vector<T>& v) {
 }  // namespace
 
 struct RecFrame {
+  uint64_t serial=0;
   std::vector<RecFn> cmds;
   std::vector<uint8_t> kinds;  // RecKind per command
   size_t bytes = 0;
@@ -611,6 +612,8 @@ struct MapShadow {
 std::map<std::pair<ID3D11Resource*, UINT>, MapShadow> g_shadows;
 uint64_t g_epoch = 0;   // bumped when recording starts after a gap (mirrors may be stale)
 uint64_t g_frame_no = 0;
+std::atomic<uint64_t> gi_recording_serial{};
+thread_local uint64_t gi_replay_serial{};
 uint64_t g_stopped_at = ~0ull;
 
 struct OpenMap {
@@ -1195,6 +1198,8 @@ void rec_start() {
   for (auto& a : g_arenas) a.used = 0;
   for (auto& t : g_texsnaps) t.used = false;
   ++g_frame_no;
+  g_cur->serial=g_frame_no;
+  gi_recording_serial.store(g_frame_no,std::memory_order_release);
   // Drop shadows of buffers not mapped for a while (releases the resources).
   if (g_frame_no % 256 == 0)
     for (auto it = g_shadows.begin(); it != g_shadows.end();)
@@ -1213,6 +1218,7 @@ RecFrame* rec_stop(bool wait_for_uploads) {
       })) {
     g_uploaded.wait_for(lock, std::chrono::milliseconds(250), ready);
   }
+  gi_recording_serial.store(0,std::memory_order_release);
   g_rec_on.store(false, std::memory_order_release);
   RecFrame* f = g_cur;
   g_cur = nullptr;
@@ -1228,6 +1234,10 @@ RecFrame* rec_stop(bool wait_for_uploads) {
   return f;
 }
 
+uint64_t rec_source_serial(){
+  return gi_replay_serial?gi_replay_serial:gi_recording_serial.load(std::memory_order_acquire);
+}
+uint64_t rec_frame_serial(const RecFrame* frame){return frame?frame->serial:0;}
 bool rec_frame_ok(const RecFrame* f, const char** why) {
   if (!f) {
     *why = "no frame";
@@ -1241,10 +1251,12 @@ size_t rec_frame_bytes(const RecFrame* f) { return f ? f->bytes : 0; }
 
 void rec_replay(const RecFrame* f, ID3D11DeviceContext* ctx, unsigned skip_mask) {
   if (!f) return;
+  const auto previous_gi_serial=gi_replay_serial;gi_replay_serial=f->serial;
   ++g_rec_replaying;
   for (size_t i = 0; i < f->cmds.size(); ++i)
     if (!(skip_mask & (1u << f->kinds[i]))) f->cmds[i](ctx);
   --g_rec_replaying;
+  gi_replay_serial=previous_gi_serial;
 }
 
 void rec_free(RecFrame* f) { delete f; }

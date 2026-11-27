@@ -164,6 +164,7 @@ void fill_main(MainView& mv, const F4* c) {
 
 std::mutex g_main_mutex;
 rig::LightingCamera g_light_source_camera{};
+bool g_observe_light_source = false;
 bool g_light_source_valid=false;
 F4 g_main_v2w[3];        // latest main view's viewToWorld rows (mono)
 F4 g_main_c2v[4];        // and its ClipXYZToViewPos rows (cursor depth)
@@ -181,7 +182,7 @@ void note_main(const F4* c, const MainView& mv) {
   memcpy(g_main_c2v, c + kClipToView, sizeof(g_main_c2v));
   g_main_m00 = c[kProj].x;
   if (c[kEyePos].x || c[kEyePos].y || c[kEyePos].z) {
-    if (rig::local_lights::requested.load(std::memory_order_relaxed)) {
+    if (g_observe_light_source) {
       g_light_source_camera={{{mv.right[0],mv.right[1],mv.right[2]},
                               {mv.c1[0]*mv.m11,mv.c1[1]*mv.m11,mv.c1[2]*mv.m11},
                               {-mv.look[0],-mv.look[1],-mv.look[2]}},
@@ -1748,6 +1749,12 @@ bool cam_right_aim() { return aim_bias.load(std::memory_order_relaxed) < 0; }
 MarkerCamera cam_marker_view() {
   std::lock_guard lock(g_main_mutex);
   return g_scene_camera;
+}
+
+void rig::observe_lighting_camera(bool enabled) {
+  std::lock_guard lock(g_main_mutex);
+  g_observe_light_source = enabled;
+  g_light_source_valid = false;
 }
 
 bool rig::local_lights::game_camera(rig::LightingCamera& out) {

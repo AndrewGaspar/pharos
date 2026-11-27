@@ -24,6 +24,8 @@ struct LightingCamera {
   Vec position;
   float sx, sy;
 };
+// Start each lighting capture with an empty gameplay-camera observation.
+void observe_lighting_camera(bool enabled);
 
 // Origins' fog pack projects a screen pixel into the sun's occlusion texture.
 // Recover the two solar tangent axes and the forward axis from the native

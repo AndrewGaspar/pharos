@@ -33,6 +33,11 @@ set(D3D11_RENDER_SOURCES
   src/rig/occlusion.cpp
   src/rig/capture.cpp
   src/rig/local_lights.cpp
+  src/rig/optical_gi/gather.cpp
+  src/rig/optical_gi/pages.cpp
+  src/rig/optical_gi/frame.cpp
+  src/rig/optical_gi/freshness.cpp
+  src/rig/gi_consumer.cpp
   src/rig/clouds.cpp
   src/rig/projection.cpp
   src/stereo/record.cpp

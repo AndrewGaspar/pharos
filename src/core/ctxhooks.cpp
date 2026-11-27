@@ -1,5 +1,8 @@
 #include "rig/capture.h"
 #include "rig/local_lights.h"
+#include "rig/optical_gi/gather.h"
+#include "rig/optical_gi/pages.h"
+#include "rig/gi_consumer.h"
 #include "rig/occlusion.h"
 #include "core/d3d11_title.h"
 #include "core/ctxhooks.h"
@@ -334,7 +337,13 @@ void STDMETHODCALLTYPE hk_DrawInstancedIndirect(ID3D11DeviceContext* self, ID3D1
   char args[64] = "";
   if (trace_capturing()) snprintf(args, sizeof(args), "\"%p\",%u", static_cast<void*>(buf), off);
   draw_common(self, "DrawInstancedIndirect", args,
-              [&] { ORIG(decltype(hk_DrawInstancedIndirect), Context_DrawInstancedIndirect)(self, buf, off); });
+              [&] {
+                if (gi_pages::enabled()) {
+                  rig::gi_gather::draw(self,off);
+                  if (rig::gi_consumer::issue(self,buf,off,gi_pages::bindings))return;
+                }
+                ORIG(decltype(hk_DrawInstancedIndirect), Context_DrawInstancedIndirect)(self, buf, off);
+              });
 }
 void STDMETHODCALLTYPE hk_Dispatch(ID3D11DeviceContext* self, UINT x, UINT y, UINT z) {
   if (ACO_REC_WANT(self)) rec_dispatch(x, y, z);
@@ -392,6 +401,7 @@ void STDMETHODCALLTYPE hk_DispatchIndirect(ID3D11DeviceContext* self, ID3D11Buff
   if (cam_effect_call(self, true, [&] { ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off); }))
     return;
   ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off);
+  if (gi_pages::enabled())gi_pages::issue(self,off,rec_source_serial());
 }
 void STDMETHODCALLTYPE hk_CopyResource(ID3D11DeviceContext* self, ID3D11Resource* dst, ID3D11Resource* src) {
   if (ACO_REC_WANT(self)) rec_copy_resource(dst, src);
