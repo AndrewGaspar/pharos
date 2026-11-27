@@ -33,6 +33,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `map_card` (with map) | as map | Go to tour = right button where the pointer is |
 | `menu` | tap = left click, drag = wheel (scroll), long press = right click (Details) | Back (Esc), `avoid: none` |
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
+| `story_end`: a tour's end screen ("STORY CANCELLED" or completed: Rating, Tags), the game's own page; Aegis says it while the top page is UGCQuestResultPage | drag = wheel; taps do nothing (its legends aren't buttons) | Exit (Esc; the game then asks "Exit story?") and Restart (F1) at the bottom, a quiet Report (F2) top leading, `avoid: none` |
 | `dialog` (also any shot of the world without the HUD compass) | tap = left click (picks a choice; in narration it hides the subtitles); drag = `dlg.pan` (portrait: pans across the 16:9 shot) | Close (Q), Skip (Space), Learn More (E) |
 | `dialog_cards` (with dialog): Aegis draws the choices as cards and sends each as a tappable item (`dlg.c<set>.<n>`); only for a phone whose viewport says `items` | tap = nothing outside the cards (the cards are items, pressed by the phone) | as dialog |
 | `learn_more`: Aegis's own Learn More page (replaces `tour_info` while drawn); only for a phone whose viewport says `items` and `streams` | drag and pinch = `lm.gesture` (Aegis scrolls the text, pans the landscape photo, pans and zooms the photo viewer); tap = `lm.tap`, double tap = `lm.tap2` at the point; the page's controls are items (`lm.p<page>.<name>`) | none: Transcript, Listen, Photo and Close are drawn by Aegis |
@@ -70,6 +71,13 @@ through the `dlg.pan` gesture stream (revision 14). Revision 1014, for phones wi
 unbinds that drag as well.
 
 ## Verification
+
+- **Revision 21** (the tour's end screen). It validates with the installed `quiver touch validate`
+  (21 layers, 60 widgets). It adds the `story-end` layer and `story_end` in the portrait rotate hint.
+  The context comes from the person's log (2026-11-26 19:36: the top page after Quit Tour had
+  UGCQuestResultPage's vtable, and its backdrop read `tour_info`). Not yet checked live. The layout keeps
+  `"rotation": "fit"` until Quiver's NVENC-recovery fix is on rayblaster. Then switching it to
+  `"resize"` is the only change left (docs/PORTS.md, Rotation).
 
 - **Revision 17** (Learn More page). It validates with the installed `quiver touch validate`
   (19 layers, 57 widgets). The lab's hub got revision 17 from Aegis, with the context

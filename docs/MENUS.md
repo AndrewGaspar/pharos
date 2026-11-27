@@ -92,10 +92,24 @@ Yes/No buttons).
 
 **Sliders:** `stream: true` items, with `steps` for discrete values. The phone sends the touch point.
 
-**Contexts:** while Aegis's screen replaces the game's page, the screen context's `menu` becomes
-`menu_cards` and `confirm` becomes `confirm_cards,menu_cards`. The layout's `menu-cards` layer then nulls
-every gesture, and the `menu`, `confirm` and `rotate-hint` layers don't match. `map_touch` (a Travel
-dialog over the map keeps its camera hold) and `dialog_pan` accept the new words.
+**Contexts:** while Aegis's screen replaces the game's page, the screen context is `menu_cards`, or
+`confirm_cards,menu_cards` for a Yes/No, whatever the detector reads. The layout's `menu-cards` layer then
+nulls every gesture, and the `menu`, `confirm` and `rotate-hint` layers don't match. `map_touch` (a Travel
+dialog over the map keeps its camera hold) and `dialog_pan` accept the new words. Until dev.29 only
+`menu` and `confirm` were mapped, but a hidden page takes its detector signals with it. On the person's
+phone (2026-11-26) the drawn pause read `dialog,dialog_cards`, and the drawn "Exit story?" read `tour_info`
+from the story end screen's backdrop behind it. The dialogue's and Learn More's buttons then sat over
+Aegis's screen.
+
+**The safety net (dev.29).** If the game refuses an action tapped on Aegis's screen, Aegis stops drawing
+over that page at once and shows the game's own page again, with the layout's buttons for it. It draws
+over that page again only once the page has left the top of the stack (`menu cards` reports the page as
+`undrivable`). A Yes/No is drawn only when its Yes is enabled and it has no buttons other than 1 and 2,
+which are the ones Aegis can answer. Every Yes/No logs its title and buttons. The reason: on the person's
+phone (19:38:14–18) the story's "Exit story?" was drawn, the game's page was hidden, and each of ten taps
+on YES logged `yes on serial 83: refused`. `run_action` refuses Yes only when the box's button-1 enabled bit
+(+0x180) is clear, so that box did not have Yes as button 1. Its actual buttons were not logged; the
+integration pass reads them.
 
 ## The menu frame (static, fork A of the feasibility study)
 
@@ -174,14 +188,33 @@ wants.
 
 | Field | Function | What it does |
 | --- | --- | --- |
-| +0xc8 | 0x2f08810 (vm) | a Yes/No; Yes pushes page hash 0xeb7294e2. Most likely Quit to Title Screen (medium confidence) |
+| +0xc8 | 0x2f08810 (vm) | **Quit Tour**: a Yes/No; Yes pushes page hash 0xeb7294e2 = CRC32("UGCQuestResultPage"), the story's end screen. Static, and live on the person's phone (below). Not Quit to Title Screen |
 | +0x90 | 0x2efff90 (vm) | a Yes/No; Yes sets the quit flag. Quit to Desktop (medium-high confidence) |
-| +0x20 | 0x2f089a0 | unclear |
-| +0x58 | 0x2f05d10 | unclear: a menu transition request |
+| +0x20 | 0x2f089a0 (vm) | a Yes/No (texts at +0x38/+0x34 of the string table at [0x5adfe50], the table Quit to Desktop's texts come from); Yes calls the game-flow manager [0x59ee598] slot 30 (+0xf0). Perhaps the game's Quit to Title Screen (static: low) |
+| +0x58 | 0x2f05d10 (vm) | Options: a menu transition request with page hash 0xde9bfe2f (OptionsPage) (static: high) |
 
 - Resume is the page's back.
-- Options and Credits are probably data-driven page links; how to open them is a phase 0 item.
-- Built so far: Resume, Quit to Title Screen, Quit to Desktop, with English labels until the ids are found.
+- PausePage is the pause **of a tour in progress**. A tour runs as a Story Creator story (UGC quest)
+  underneath. The Discovery Tour's pause outside a tour is a BladePage (below).
+- 0x2f08810's Yes/No takes one of two text pairs from the string table at [0x5adfe60] (+0x290/+0x28c or
+  +0x298/+0x294), depending on a story flag (0x2e25e60: [0x5b06170]+0x530, +0xe4 bit 0). Its Yes
+  (0x2f08990) queues a transition to UGCQuestResultPage with UGCQuestResultPageSettings (static).
+- **Live, the person's phone (2026-11-26 19:36).** Aegis labelled +0xc8 "Quit to Title Screen" up to
+  dev.28. The tap (`quit_title`) opened a Yes/No. Its Yes led to an unnamed page with vtable 0x44527c0,
+  which is UGCQuestResultPage by its TypeInfo (`vt.json`). That page is "STORY CANCELLED" with Rating,
+  Tags and the legends Esc EXIT STORY, F1 RESTART, F2 REPORT. Esc, then the game's own Yes (Space),
+  returned to the pause and then to the world (19:38:41–46).
+- Since dev.29 the row is labelled **Quit Tour**, with the subtitle "Ends this tour and shows its end
+  screen". The tap still shows the game's own question and text first. +0x20 isn't offered until the lab
+  has read its question (`menu pause cmd20`, then `menu`, then `menu answer no`).
+- Built: Resume, Options, Quit Tour, Quit to Desktop, with English labels until their ids are found.
+
+**The story's end screen** (UGCQuestResultPage, vtable 0x44527c0, its view model
+UGCQuestResultPageViewModel 0x44526f8) stays the game's own. Its full-screen backdrop made it read as
+`tour_info`, and that layer's buttons (Q, F, E, Space) do nothing on it. Since dev.29 the context is
+`story_end` while it is the top page. The layout (revision 21) gives it Exit (Esc, primary), Restart
+(F1) and a quiet Report (F2). Esc asks the game's "Exit story?", which Aegis draws when it can answer it
+and otherwise leaves as the game's own (the `confirm` layer: Yes = Space, No = Esc).
 
 ## The tour menu (static, fork C)
 
@@ -232,7 +265,7 @@ wants.
 **Acting on the top page** (each queued for the UI thread, waits up to 1.5 s):
 - `menu back`: the page's back;
 - `menu answer yes|no`: answer the dialog;
-- `menu pause options|quit_title|quit_desktop`: run PausePage's commands (the story's pause);
+- `menu pause options|quit_tour|quit_desktop|cmd20`: run PausePage's commands (a tour's pause; `quit_title` is the old name of `quit_tour`, and `cmd20` opens the +0x20 Yes/No);
 - `menu row <n>`: activate row n of the Discovery Tour's pause (BladePage);
 - `menu item <n>`: activate item n of the Tours tab (0 the featured tour) or of a category's tours.
 - `menu title call <hex offset>`: call the title view model's delegate at that offset, if its function

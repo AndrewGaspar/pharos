@@ -44,7 +44,20 @@ constexpr unsigned kPageBackSlot = 28;             // page->vtbl[28](page): back
 
 constexpr uintptr_t kPausePageVt = 0x4449580, kPauseVmVt = 0x4449730;
 constexpr uintptr_t kPauseBack = 0x2ed0390;        // PausePage's back: the base's, unless a transition is pending
-constexpr uintptr_t kPauseQuitTitle = 0x2f08810;   // (vm) the "quit to the main menu" Yes/No (static: medium)
+// PausePage is the pause of a tour in progress: the tour runs as a Story Creator story underneath.
+// (vm) Quit Tour (+0xc8): a Yes/No whose Yes ends the story and pushes page hash 0xeb7294e2 =
+// CRC32("UGCQuestResultPage"), the "STORY CANCELLED" screen with Rating and Tags (static; seen on the
+// person's phone, 2026-11-26 19:36: Yes led to UGCQuestResultPage). It is not Quit to Title Screen.
+constexpr uintptr_t kPauseQuitTour = 0x2f08810;
+// (vm) the delegate at +0x20: a Yes/No whose Yes calls the game-flow manager's (0x59ee598) slot 30
+// (+0xf0). Probably the game's own Quit to Title Screen (static: low). The lab verb `menu pause cmd20`
+// opens its Yes/No so that its text can be read; the phone doesn't offer it until that is known.
+constexpr uintptr_t kPauseCmd20 = 0x2f089a0;
+constexpr size_t kPauseCmd20Off = 0x20;
+// The story's end screen ("STORY CANCELLED", or the end of a tour): Rating, Tags and the legends
+// Esc EXIT STORY, F1 RESTART, F2 REPORT. The type from the engine's TypeInfo; the top page after Quit
+// Tour on the person's phone (2026-11-26 19:36).
+constexpr uintptr_t kStoryResultVt = 0x44527c0;  // UGCQuestResultPage
 constexpr uintptr_t kPauseQuitDesktop = 0x2efff90; // (vm) the "quit to desktop" Yes/No (static: medium-high)
 // (vm) a menu transition to OptionsPage: it writes MenuManagerGame's request (+0x4a8 = 0xde9bfe2f,
 // CRC32("OptionsPage"), +0x49c = 1). Static: high (page hashes are the CRC32 of the type's name).
@@ -227,6 +240,7 @@ const PageType kPageTypes[] = {
     {0x44420a0, "DiscoveryStationPage"},   {0x4448f20, "HDRSettingsPage"},
     {0x44481b0, "LegendPage"},             {0x4446c28, "HelpPage"},
     {0x4255040, "CreditsPage"},            {0x41c69f0, "EmptyPage"},
+    {kStoryResultVt, "UGCQuestResultPage"}, {0x44529d8, "UGCQuestStartPage"},
 };
 
 struct Sig {
@@ -238,9 +252,10 @@ const Sig kSigs[] = {
     {kMsgButton1, {0xf6, 0x81, 0x80, 0x01, 0x00, 0x00, 0x01, 0x74, 0x24, 0x48, 0x8d, 0x81, 0x88, 0x01, 0x00, 0x00}},
     {kMsgButton2, {0xf6, 0x81, 0x80, 0x01, 0x00, 0x00, 0x02, 0x74, 0x24, 0x48, 0x8d, 0x81, 0x88, 0x01, 0x00, 0x00}},
     {kPauseBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0xc2, 0x4d, 0xf5, 0xff, 0x84, 0xc0}},
-    {kPauseQuitTitle, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x7c, 0x24, 0x10, 0x55, 0x48, 0x8d, 0x6c, 0x24, 0xa9}},
+    {kPauseQuitTour, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x7c, 0x24, 0x10, 0x55, 0x48, 0x8d, 0x6c, 0x24, 0xa9}},
     {kPauseQuitDesktop, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05}},
     {kPauseOptions, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x15, 0xc3, 0x8d, 0xae, 0x02, 0x48, 0x8b, 0xd9}},
+    {kPauseCmd20, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05}},
     {kBladeActivate, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x80, 0x79, 0x7c, 0x00, 0x48, 0x8b, 0xd9, 0x74, 0x7e, 0xe8}},
     {kBladeBack, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x80, 0xb9, 0x48, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xd9}},
     {0x2f00fc0, {0x48, 0x8b, 0x41, 0x50, 0x48, 0x8b, 0xd1, 0x48, 0x8b, 0x48, 0x08, 0x48, 0xc1, 0xe1, 0x20, 0x48}},
@@ -458,14 +473,15 @@ struct Snap {
 std::mutex g_snap_mu;
 Snap g_snap;
 
-enum class Act : uint8_t { None, Back, Yes, No, QuitTitle, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section,
-                           Title, TitleCall };
+enum class Act : uint8_t { None, Back, Yes, No, QuitTour, QuitDesktop, Options, Row, Item, Esc, Tab, Set, Full, Section,
+                           Title, TitleCall, PauseCmd20 };
 const char* act_name(Act a) {
   switch (a) {
     case Act::Back: return "back";
     case Act::Yes: return "yes";
     case Act::No: return "no";
-    case Act::QuitTitle: return "quit_title";
+    case Act::QuitTour: return "quit_tour";
+    case Act::PauseCmd20: return "pause_cmd20";
     case Act::QuitDesktop: return "quit_desktop";
     case Act::Options: return "options";
     case Act::Row: return "row";
@@ -496,6 +512,10 @@ std::atomic<uintptr_t> g_hide_want{0};  // the page Aegis draws over (render thr
 std::atomic<int> g_hide_force{-1};      // lab: 1 hide the top page, 0 never, -1 follow the cards
 std::atomic<bool> g_hide_cover{false};  // the drawn screen covers the page: leave it visible (its keys work)
 std::atomic<int> g_hide_method{0};      // 0 the hidden flag (kSetHidden), 1 SetVisible, 2 none (Aegis covers it)
+// The safety net: a page on which the game refused one of Aegis's actions. It is not drawn over
+// again (its own page shows, with the layout's buttons) until it leaves the top of the stack.
+std::atomic<uintptr_t> g_undrivable{0};
+std::atomic<uintptr_t> g_top_vt{0};     // the active top page's vtable RVA (UI thread), 0 = none
 
 std::atomic<bool> g_options_full{false};  // the player chose the game's own Options page (until it closes)
 uintptr_t g_options_full_page = 0;          // ... for this page (UI thread)
@@ -689,10 +709,13 @@ void take_snapshot(const std::vector<StackPage>& st) {
   if (s.page && s.page_vt == kMsgBoxPageVt) {
     const uintptr_t vm = hptr(s.page + kMsgPageVm);
     if (vm && vt_rva(vm) == kMsgBoxVmVt) {
-      s.kind = Kind::Confirm;
       s.title = bindable(vm + kMsgTitle);
       s.body = bindable(vm + kMsgBody);
       s.buttons = rd<uint32_t>(vm + kMsgButtons) & 0xf;
+      // Aegis answers buttons 1 (Yes) and 2 (No) only. A box without Yes enabled, or with buttons 4
+      // or 8, stays the game's own (the layout's confirm layer: Space, Esc): drawing a YES the game
+      // refuses left the person stuck on the story's "Exit story?" (2026-11-26 19:38).
+      if ((s.buttons & 1) && !(s.buttons & ~3u)) s.kind = Kind::Confirm;
     }
   } else if (s.page && s.page_vt == kPausePageVt) {
     const uintptr_t vm = hptr(s.page + kPageVm);
@@ -837,12 +860,17 @@ void take_snapshot(const std::vector<StackPage>& st) {
       }
     }
   }
+  g_top_vt.store(s.page && s.state == 3 ? s.page_vt : 0);
+  if (g_undrivable.load() && g_undrivable.load() != s.page) g_undrivable.store(0);  // that page is gone
   std::lock_guard lk(g_snap_mu);
   s.serial = g_snap.serial;
   if (!(s == g_snap)) {
     ++s.serial;
     ACO_LOG("menus: top page %s (%llx), serial %llu", type_name(s.page_vt) ? type_name(s.page_vt) : "?",
             static_cast<unsigned long long>(s.page_vt), static_cast<unsigned long long>(s.serial));
+    if (s.page_vt == kMsgBoxPageVt)
+      ACO_LOG("menus: the Yes/No \"%s\" has buttons %u: %s", utf8(s.title).c_str(), s.buttons,
+              s.kind == Kind::Confirm ? "Aegis answers it" : "the game's own");
   }
   g_snap = std::move(s);
 }
@@ -955,7 +983,15 @@ bool run_action(Act a, int index, const Snap& s) {
       reinterpret_cast<VmFn>(b + (a == Act::Yes ? kMsgButton1 : kMsgButton2))(vm);
       return true;
     }
-    case Act::QuitTitle:
+    case Act::PauseCmd20: {
+      // The lab only: the delegate must hold the expected function.
+      if (s.kind != Kind::Pause) return false;
+      const uintptr_t vm = hptr(s.page + kPageVm);
+      if (!vm || vt_rva(vm) != kPauseVmVt || title_fn(vm, kPauseCmd20Off) != b + kPauseCmd20) return false;
+      reinterpret_cast<VmFn>(b + kPauseCmd20)(vm);
+      return true;
+    }
+    case Act::QuitTour:
     case Act::QuitDesktop:
     case Act::Options: {
       if (s.kind == Kind::Blade && a == Act::QuitDesktop) {
@@ -967,7 +1003,7 @@ bool run_action(Act a, int index, const Snap& s) {
       if (s.kind != Kind::Pause) return false;
       const uintptr_t vm = hptr(s.page + kPageVm);
       if (!vm || vt_rva(vm) != kPauseVmVt) return false;
-      const uintptr_t fn = a == Act::QuitTitle ? kPauseQuitTitle : a == Act::QuitDesktop ? kPauseQuitDesktop : kPauseOptions;
+      const uintptr_t fn = a == Act::QuitTour ? kPauseQuitTour : a == Act::QuitDesktop ? kPauseQuitDesktop : kPauseOptions;
       reinterpret_cast<VmFn>(b + fn)(vm);
       return true;
     }
@@ -992,7 +1028,10 @@ std::atomic<bool> g_cards_active{false};  // the screens are on (the option and 
 
 void apply_hiding(const std::vector<StackPage>& st, const Snap& s) {
   const int force = g_hide_force.load();
-  const uintptr_t want_top = s.page && s.state == 3 && (force == 1 || (force < 0 && g_hide_want.load() == s.page)) ? s.page : 0;
+  const uintptr_t want_top = s.page && s.state == 3 && (force == 1 || (force < 0 && g_hide_want.load() == s.page &&
+                                                                       g_undrivable.load() != s.page))
+                                 ? s.page
+                                 : 0;
   const bool keep_below = force == 1 || (force < 0 && g_cards_active.load());
   for (size_t i = 0; i < g_hidden.size();) {
     const Hidden h = g_hidden[i];
@@ -1064,6 +1103,14 @@ void __fastcall mgr_update_hook(uintptr_t mgr) {
     ACO_LOG("menus: [ui thread %lu] %s on serial %llu: %s", GetCurrentThreadId(), act_name(p.act),
             static_cast<unsigned long long>(s.serial), ok ? "done" : "refused");
     g_act_result.store(ok ? 1 : -1);
+    // The safety net: Aegis can't drive this page, so the person gets the game's own back at once
+    // (shown again below, and not drawn over until it leaves the top), never a screen that does nothing.
+    // (Only for the phone's taps: the lab's verbs probe pages and expect refusals.)
+    if (!ok && s.page && p.serial && p.serial == s.serial && g_undrivable.exchange(s.page) != s.page) {
+      g_hide_want.store(0);
+      ACO_LOG("menus: [ui thread %lu] the game's own page takes over (%s refused)", GetCurrentThreadId(),
+              act_name(p.act));
+    }
   }
   apply_option_sets(s);
   apply_hiding(st, s);
@@ -1416,6 +1463,7 @@ Drawn g_drawn;
 int g_selected = 0;              // a tour list's selected row (Aegis's own), under g_drawn_mu
 uint64_t g_selected_serial = 0;  // the list it belongs to
 std::atomic<bool> g_cards_on{false};
+std::atomic<bool> g_cards_confirm{false};  // the drawn screen is a Yes/No
 ui::DrawList g_list;
 struct Status {
   bool active = false, drawn = false;
@@ -1509,8 +1557,9 @@ const char32_t* kHelp[][2] = {
     {U"Menus", U"Big rows like these; lists scroll under your finger"},
 };
 
-// The English labels the game's pause rows show, until their string ids are known (docs/MENUS.md).
-const char32_t* kPauseLabels[] = {U"Resume", U"Options", U"Quit to Title Screen", U"Quit to Desktop"};
+// The English labels of the tour's pause rows, until their string ids are known (docs/MENUS.md).
+// The third ends the tour (kPauseQuitTour): the game then shows the story's end screen, not the title.
+const char32_t* kPauseLabels[] = {U"Resume", U"Options", U"Quit Tour", U"Quit to Desktop"};
 
 void draw_screen(IDXGISwapChain* sc) {
   TouchView view;
@@ -1522,7 +1571,7 @@ void draw_screen(IDXGISwapChain* sc) {
     std::lock_guard lk(g_snap_mu);
     snap = g_snap;
   }
-  const bool supported = snap.kind != Kind::None && snap.state == 3;
+  const bool supported = snap.kind != Kind::None && snap.state == 3 && snap.page != g_undrivable.load();
   // Text the fonts can't draw (a CJK or Arabic game language) keeps the game's own UI.
   const bool covered = ui::fonts_cover(u32(snap.title)) && ui::fonts_cover(u32(snap.body));
   DXGI_SWAP_CHAIN_DESC d{};
@@ -1545,6 +1594,7 @@ void draw_screen(IDXGISwapChain* sc) {
     g_bg_n = 0;  // a new title screen: find its backdrop again
   }
   g_hide_want.store(draw ? snap.page : 0);
+  g_cards_confirm.store(draw && snap.kind == Kind::Confirm);
   g_cards_on.store(draw);
   const float W = float(rw), H = float(rh);
   float mp[4];
@@ -1618,11 +1668,12 @@ void draw_screen(IDXGISwapChain* sc) {
       s.rows.push_back(r);
       r = {};
       r.title = kPauseLabels[2], r.id = pre + "r2";
+      r.sub = U"Ends this tour and shows its end screen";
       s.rows.push_back(r);
       s.list_id = pre + "l";
       s.primary = kPauseLabels[0], s.primary_id = pre + "p";
       s.ghost = kPauseLabels[3], s.ghost_id = pre + "g";
-      keys = {{"p", Act::Back, 0}, {"r1", Act::Options, 0}, {"r2", Act::QuitTitle, 0}, {"g", Act::QuitDesktop, 0}};
+      keys = {{"p", Act::Back, 0}, {"r1", Act::Options, 0}, {"r2", Act::QuitTour, 0}, {"g", Act::QuitDesktop, 0}};
       placed = ui::draw_menu(g_list, m, s, g_drawn.scroll.offset(), g_drawn.scroll.moving());
       g_drawn.scroll.set_range(std::max(0.0f, placed.content_pt - placed.view_pt));
     } else if (snap.kind == Kind::Tours) {
@@ -2058,10 +2109,14 @@ bool on_action(const char* id, int phase, float, float x, float y) {
 // While Aegis's screen replaces the game's page, `menu` becomes `menu_cards` and `confirm` becomes
 // `confirm_cards,menu_cards`: the layout's menu and confirm layers (their Back, Yes and No buttons,
 // their clicks) don't match then, and its menu-cards layer leaves every touch to the items.
+// Whatever the detector reads: a hidden page takes its signals with it, so the pause read `dialog`
+// and the story's "Exit story?" read `tour_info` by the end screen's backdrop behind it (the
+// person's phone, 2026-11-26), which put the dialogue's or Learn More's buttons over Aegis's screen.
+// The story's end screen (UGCQuestResultPage, the game's own) is `story_end`: its backdrop reads
+// `tour_info`, whose buttons (Q, F, E, Space) do nothing there; the layout gives it Esc, F1 and F2.
 std::string context_filter(const std::string& d) {
-  if (!g_cards_on.load()) return d;
-  if (d == "menu") return "menu_cards";
-  if (d == "confirm") return "confirm_cards,menu_cards";
+  if (g_cards_on.load()) return g_cards_confirm.load() ? "confirm_cards,menu_cards" : "menu_cards";
+  if (g_top_vt.load() == kStoryResultVt && d != "loading") return "story_end";
   return d;
 }
 
@@ -2337,7 +2392,9 @@ std::string cards_json() {
   char p[160];
   snprintf(p, sizeof(p), "\"pictures\":{\"want\":%u,\"in_atlas\":%u,\"copies\":%u,\"not_bc7\":%u},", g_pic_stat_want.load(),
            g_pic_stat_cells.load(), g_pic_stat_copies.load(), g_pic_stat_fails.load());
-  return std::string(b) + p + "\"regions\":[" + g_status.regions + "]}";
+  char u[64];
+  snprintf(u, sizeof(u), "\"undrivable\":\"%llx\",", static_cast<unsigned long long>(g_undrivable.load()));
+  return std::string(b) + p + u + "\"regions\":[" + g_status.regions + "]}";
 }
 
 std::string draws_json() {
@@ -2412,8 +2469,16 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
   if (sub == "row" && a.size() >= 2) return act_and_wait(Act::Row, 0, ok, atoi(a[1].c_str()));
   if (sub == "item" && a.size() >= 2) return act_and_wait(Act::Item, 0, ok, atoi(a[1].c_str()));
   if (sub == "answer" && a.size() >= 2) return act_and_wait(a[1] == "yes" ? Act::Yes : Act::No, 0, ok);
-  if (sub == "pause" && a.size() >= 2)
-    return act_and_wait(a[1] == "quit_desktop" ? Act::QuitDesktop : a[1] == "options" ? Act::Options : Act::QuitTitle, 0, ok);
+  if (sub == "pause" && a.size() >= 2) {
+    // quit_title: the old name of quit_tour.
+    const Act pa = a[1] == "quit_desktop"                       ? Act::QuitDesktop
+                   : a[1] == "options"                          ? Act::Options
+                   : a[1] == "cmd20"                            ? Act::PauseCmd20
+                   : a[1] == "quit_tour" || a[1] == "quit_title" ? Act::QuitTour
+                                                                : Act::None;
+    if (pa == Act::None) return lab_error(ok, "menu pause options|quit_tour|quit_desktop|cmd20");
+    return act_and_wait(pa, 0, ok);
+  }
   if (sub == "hide") {
     if (a.size() >= 2) g_hide_force.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
     if (a.size() >= 3) g_hide_method.store(a[2] == "setvisible" ? 1 : a[2] == "none" ? 2 : 0);
@@ -2436,7 +2501,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     if (a.size() >= 2) wait_presents(3, 3000);
     return cards_json();
   }
-  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | row <n> | item <n> | answer yes|no | pause options|quit_title|quit_desktop | hide on|off|auto [flag|setvisible|none] | cards ...]");
+  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | row <n> | item <n> | answer yes|no | pause options|quit_tour|quit_desktop|cmd20 | hide on|off|auto [flag|setvisible|none] | cards ...]");
   Snap s;
   {
     std::lock_guard lk(g_snap_mu);

@@ -23,6 +23,7 @@ Quiver SDK channel is connected or in the lab.
 | `ikaros` | flying Ikaros, the eagle (V) | Ikaros's flight shader |
 | `meditate` | meditation started by the phone's Meditate button (`dt.meditate`) | Aegis held M: the world without the compass within 4 s of it (below, "Meditation") |
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
+| `story_end` | a tour's end screen ("STORY CANCELLED" or completed: Rating, Tags, Esc EXIT STORY, F1 RESTART, F2 REPORT), since layout revision 21 | the top page is UGCQuestResultPage (`src/world/menus.cpp`; its backdrop alone reads `tour_info`). Static, and from the person's log; the end screen was not detected live |
 | `learn_more` | Learn More while Aegis draws its own page for the phone ([touch] learn_more_cards) | `tour_info`, refined by `src/world/learnmore.cpp` (below, "The Learn More page") |
 | `explore` / `explore,tour_card` / `explore,info_card` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up | HUD compass; card art; the info card's panel |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
@@ -142,7 +143,9 @@ the card, so it is `explore,info_card`.
 
 Portrait: since layout revision 6 (`"rotation": "fit"`) the game isn't resized for a portrait
 phone. `quiver touch viewport portrait --lab touch-dt` held the 1280×720 frame, with the video at
-393×221 inside 393×852. Detection sees the same frame as in landscape.
+393×221 inside 393×852. Detection sees the same frame as in landscape. The layout's switch back to
+`"rotation": "resize"` is waiting for Quiver (docs/PORTS.md, "Touch: full screen on a phone",
+Rotation).
 
 Live check of dev.14's detector (r13, one launch, 1280×720, real clock, 30 fps cap). Each
 screen read as follows, by `quiver lab call touch-dt screen` and a poll every ~0.3 s:
@@ -538,6 +541,35 @@ the photo, the layout and the live checks. This section covers the touch side.
   that starts on the photo pans its crop. A pinch that starts on the photo opens the viewer under
   the fingers. In the viewer the stream pans and zooms (1–6×) about the point it pressed, and at
   1× a downward pull closes it.
+
+### Stuck at Perikles's Residence (the person's log, 2026-11-26 19:28–19:36; not reproduced)
+
+From 19:28:50 to 19:36 the player didn't move. Every tap-to-walk switched to the stick fallback and
+stopped with `cancelled: the game is paused`, which means the position didn't change for 10 frames
+under a pushed stick. W/A/S/D from the phone's keyboard, Map (M) and Meditate (M held 1 s, 19:35:44)
+did nothing either. Interact (E) and Esc still worked. E opened the place's Learn More five more
+times, and Esc opened the pause (19:35:52). Read from the log:
+- **The page stacks were empty** (`menus: top page ? (0)` after each Learn More closed). Aegis's screens
+  weren't drawn (`cards on (on), not drawn none`), and nothing was hidden. Every page Aegis hid with the
+  game's flag that day was popped by the game or shown again: the Travel Yes/No at 19:18:23 (answered
+  Yes, popped) and the Options Yes/No at 19:19:51 (shown again at 19:19:54). The tour menu is covered,
+  not hidden (method 2).
+- **No key or stick of Aegis's was held.** The walk's E (19:27:01.02) is released 0.15 s later. The
+  Learn More reader's Close is one Q, 90 ms down. Torch and Meditate are 1 s holds that end on their
+  own. Each stopped walk clears the injected stick and buttons (`release_driver`). After the first
+  stick walk, the XInput hook reports a connected, centred pad when no real pad is there
+  (`g_synthetic`). That was already so from 19:14, through walks that moved.
+- **What came before.** Walk #11 (19:26:58) went to "an icon" 9.8 m away and pressed E 0.6 s after
+  arriving, which opened that place's Learn More (`station 0 of 0`, no tour id: a place, not a tour
+  station). The person tapped audio (19:27:30), and closed the page through Aegis's reader at 19:28:43.
+  From then on the player was frozen. Station 1's Learn More (19:23:58–19:26:55) had been closed the
+  same way (audio also playing), and walk #11 moved normally right after it.
+
+So the game was blocking movement, the map and meditation, but not interact or the pause. That
+looks like a scripted or interaction state, not like anything Aegis held. What remains to try in the
+lab: the same tour (Tours tab, item 0, the featured tour that evening; its station 1 was Learn More
+tour id 100011982), the Perikles's Residence place near (643, 1234, 212). Tap its icon so the walk
+presses E, play the audio, close the page with the reader, then try W, the stick and M.
 
 ## Reading the game's UI items (feasibility, not built)
 
