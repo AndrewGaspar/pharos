@@ -1,4 +1,5 @@
 #include "world/rig_water_visibility.h"
+#include "world/rig_visibility.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -398,11 +399,132 @@ void terrain_on_present() {
             !terrain_calls[0].installed && !terrain_slot_installed);
   }
 }
+// The mesh and impostor gathers share af3f60. It tests resident child sectors
+// against a pass bitmap, distance and finally the view's frustum. Only the last
+// test needs the optical union. The other native consumers include shadow passes.
+namespace sector {
+constexpr Address kMeshGather = 0xb029e0, kImpostorGather = 0xb5c3c0;
+constexpr Address kMeshVtable = 0x35c2428, kImpostorVtable = 0x35c2ca8;
+using Gather = void (*)(Address, Address, Address, Address, Address, Address, Address);
+std::array<ClassifierCall, 1> classifier{{{0xaf4238, static_cast<LONG64>(0xb48b48ffe29f13e8ULL)}}};
+std::atomic<unsigned> generation{}, calls{}, additions{};
+std::atomic<bool> enabled{};
+bool mesh_installed{}, impostor_installed{};
+
+struct Scope {
+  Address view{};
+  unsigned frame{}, generation{};
+};
+thread_local const Scope* current{};
+
+template<Address Method, Address Vtable>
+void gather(Address proxy, Address context, Address filter, Address variant, Address pass,
+            Address metadata, Address output) {
+  const auto original = reinterpret_cast<Gather>(image + Method);
+  Scope scope{};
+  if (enabled.load(std::memory_order_acquire) && rig::sector_visibility()) {
+    unsigned cascade{}, role{};
+    const Address descriptor = ptr(image + 0x4c23d88);
+    const Address view = ptr(context + 0x38);
+    const Address record = ptr(metadata) & ~Address(7);
+    if (descriptor && view && ptr(descriptor + 0x5c0) == view && ptr(view + 0x5398) == descriptor &&
+        ptr(proxy) == image + Vtable && record && ptr(record) && (ptr(record + 8) & ~Address(1)) == proxy &&
+        read(context + 0x5e4, cascade) && cascade >= 4 && read(context + 0x4c, role) && (role == 2 || role == 3)) {
+      scope.view = view;
+      scope.frame = *reinterpret_cast<const volatile unsigned*>(image + 0x48bdd38);
+      scope.generation = generation.load(std::memory_order_acquire);
+    }
+  }
+  // A nested auxiliary gather must conceal its caller's otherwise eligible scope.
+  const Scope* previous = current;
+  current = scope.view ? &scope : nullptr;
+  original(proxy, context, filter, variant, pass, metadata, output);
+  current = previous;
+}
+
+int box(const Volume* stock, const void* lo, const void* hi, unsigned char* hint) {
+  const auto original = reinterpret_cast<BoxTest>(image + kBoxTest);
+  const int result = original(stock, lo, hi, hint);
+  const Scope* scope = current;
+  if (result != 2 || !scope || !enabled.load(std::memory_order_acquire) || !rig::sector_visibility() ||
+      reinterpret_cast<Address>(stock) != scope->view + 0xd0) return result;
+  const auto* plan = rig_visibility_primary_plan(scope->view, scope->frame);
+  if (!plan || generation.load(std::memory_order_acquire) != scope->generation) return result;
+  calls.fetch_add(1, std::memory_order_relaxed);
+  for (unsigned i = 0; i < plan->count; ++i) {
+    unsigned char optical_hint{};
+    const int optical = original(&plan->optical[i], lo, hi, &optical_hint);
+    if ((optical & 1) != 0 && rig::sector_visibility() &&
+        generation.load(std::memory_order_acquire) == scope->generation) {
+      additions.fetch_add(1, std::memory_order_relaxed);
+      return optical;
+    }
+  }
+  return result;
+}
+
+bool supported_sector() {
+  const unsigned char render_pass[]{0x41,0xb9,0x28,0x18,0,0,0x41,0xba,0x88,0x18,0,0};
+  const unsigned char cascade[]{0x8b,0x85,0xe4,5,0,0,0x88,0x8c,0x24,0xd0};
+  const unsigned char primary_plane[]{0x48,0x8d,0x82,0xd0,0,0,0,0x48,0x89,0x44,0x24,0x30};
+  const unsigned char child_test[]{0x48,0x8b,0xd5,0xe8,0x13,0x9f,0xe2,0xff};
+  return supported_image() && bytes(0xaf4056, render_pass) && bytes(0xaf4071, cascade) &&
+         bytes(0xaf40ad, primary_plane) && bytes(0xaf4235, child_test) &&
+         ptr(image + kMeshVtable + 0x48) == image + kMeshGather &&
+         ptr(image + kImpostorVtable + 0x48) == image + kImpostorGather;
+}
+
+template<Address Method, Address Vtable>
+bool set_gather(bool install, bool& installed) {
+  if (installed == install) return true;
+  auto** slot = reinterpret_cast<void**>(image + Vtable + 0x48);
+  auto* original = reinterpret_cast<void*>(image + Method);
+  auto* hook = reinterpret_cast<void*>(gather<Method, Vtable>);
+  void* expected = install ? original : hook;
+  DWORD old{}, ignored{};
+  if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old)) return false;
+  const bool ok = InterlockedCompareExchangePointer(slot, install ? hook : original, expected) == expected;
+  VirtualProtect(slot, sizeof(*slot), old, &ignored);
+  if (ok) installed = install;
+  return ok;
+}
+void restore() {
+  set_call(classifier[0], false);
+  set_gather<kMeshGather, kMeshVtable>(false, mesh_installed);
+  set_gather<kImpostorGather, kImpostorVtable>(false, impostor_installed);
+}
+void on_present() {
+  static bool requested{};
+  const bool request = rig::native_visibility() && rig::sector_visibility();
+  if (request == requested) {
+    if (!request) restore();
+    return;
+  }
+  requested = request;
+  generation.fetch_add(1, std::memory_order_acq_rel);
+  if (request) {
+    static const bool supported = lab_active() && supported_sector() &&
+        prepare_calls(classifier, std::array<Address,1>{reinterpret_cast<Address>(box)});
+    const bool ready = supported && set_gather<kMeshGather, kMeshVtable>(true, mesh_installed) &&
+        set_gather<kImpostorGather, kImpostorVtable>(true, impostor_installed) && set_call(classifier[0], true);
+    if (!ready) restore();
+    enabled.store(ready, std::memory_order_release);
+    ACO_LOG("rig sectors: selected mesh and impostor gathers %s", ready ? "armed" : "skipped");
+  } else {
+    enabled.store(false, std::memory_order_release);
+    restore();
+    ACO_LOG("rig sectors: checked=%u optical_added=%u restored=%d", calls.exchange(0),
+            additions.exchange(0), !classifier[0].installed && !mesh_installed && !impostor_installed);
+  }
+}
+}  // namespace sector
+
 }  // namespace
 
 void rig_water_visibility_on_present() {
   std::lock_guard lock(install_lock);
   terrain_on_present();
+  sector::on_present();
   const bool request = rig::native_visibility() && rig::water_visibility_probe();
   static bool requested{};
   if (request == requested) {

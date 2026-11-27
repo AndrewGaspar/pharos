@@ -102,8 +102,10 @@ bool leaf_contract_supported() {
 
 struct MainPass {
   Address view{};
-  rig::VisibilityPlan plan{};
+  uint32_t frame{};
+  alignas(16) rig::VisibilityPlan plan{};
 };
+static_assert(offsetof(rig::VisibilityPlan, optical) % 16 == 0);
 std::atomic<std::shared_ptr<const MainPass>> published;
 std::atomic<uint64_t> publication{};
 std::atomic<unsigned> range_skips{}, plan_skips{}, slot_skips{}, plans{};
@@ -208,6 +210,7 @@ bool full_range_pass(Address view, Address descriptor, float planes[6][4]) {
   last_far.store(far_m, std::memory_order_relaxed);
   auto next = std::make_shared<MainPass>();
   next->view = view;
+  next->frame = *reinterpret_cast<const volatile uint32_t*>(image + 0x48bdd38);
   if (!rig::native_visibility_plan(planes, near_m, far_m, next->plan)) {
     ++plan_skips;
     return false;
@@ -288,6 +291,17 @@ bool exchange_dispatch(bool enable) {
   return swapped;
 }
 }  // namespace
+
+const rig::VisibilityPlan* rig_visibility_primary_plan(uintptr_t view, uint32_t frame) {
+  const MainPass* pass = current_pass();
+  if (!pass || !view || pass->view != view || pass->frame != frame ||
+      !pass->plan.count || pass->plan.count > pass->plan.optical.size()) return nullptr;
+  const Address descriptor = field(view + 0x5398);
+  if (!descriptor || !is_primary(descriptor) || field(descriptor + 0x5c0) != view ||
+      std::memcmp(reinterpret_cast<const void*>(view + 0xd0), pass->plan.gameplay.planes,
+                  sizeof(pass->plan.gameplay.planes)) != 0) return nullptr;
+  return &pass->plan;
+}
 
 void rig_visibility_on_present() {
   bool requested = rig::expanded_main_visibility();
