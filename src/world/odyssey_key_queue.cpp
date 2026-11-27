@@ -17,7 +17,7 @@ struct Key {
   USHORT scan;
   USHORT vk;
 };
-constexpr Key keys[]{{1, 0x11, 'W'}, {2, 0x1e, 'A'}, {4, 0x1f, 'S'}, {8, 0x20, 'D'}};
+constexpr Key keys[]{{1, 0x11, 'W'}, {2, 0x1e, 'A'}, {4, 0x1f, 'S'}, {8, 0x20, 'D'}, {16, 0x39, VK_SPACE}};
 constexpr UINT producer = 0x9d6e90;
 std::mutex lock;
 std::atomic<HWND> game_window{};
@@ -203,7 +203,7 @@ bool interrupted() {
   return lost_focus.load();
 }
 
-bool set(float right, float forward) {
+bool set(float right, float forward, bool jump) {
   if (!std::isfinite(right) || !std::isfinite(forward)) {
     stop();
     return false;
@@ -215,6 +215,7 @@ bool set(float right, float forward) {
     if (std::abs(right) >= edge) next |= right > 0 ? 8 : 2;
     if (std::abs(forward) >= edge) next |= forward > 0 ? 1 : 4;
   }
+  if (jump) next |= 16;
   std::lock_guard guard(lock);
   const HWND window = game_window.load();
   if (lost_focus.load() || (window && !focused(window))) {

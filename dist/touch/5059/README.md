@@ -21,7 +21,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Meditate (`dt.meditate`: Aegis holds M for 1 s) bottom leading, quiet; Interact (E) |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; a move stick on W/A/S/D, floating in its own bottom-leading zone (300×200 pt landscape, 280×200 pt portrait; `avoid: none`; four buttons for phones without streams); Meditate (`dt.meditate`: Aegis holds M for 1 s) just above that zone, quiet; Interact (E) |
 | `meditate`: meditation from the Meditate button (the camera on the sky while time runs on, 7–8 s from the press) | none: there's nothing to choose, and nothing ends it early | a "Meditating" label (takes no touches) |
 | `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
 | `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
@@ -69,7 +69,27 @@ In portrait dialogue (Aegis's `[touch] dialog_portrait=pan`), drag pans across t
 through the `dlg.pan` gesture stream (revision 14). Revision 1014, for phones without streams,
 unbinds that drag as well.
 
+The explore move stick (revision 19) is a zoned stick: an `overlay` stick's size is its zone, and
+only quiver-mobile with gesture streams floats it there (`crates/quiver-mobile/src/touch.rs`). An
+older app would float it over the whole overlay and take the camera's drag, so revision 1019 has
+four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap between them).
+
 ## Verification
+
+- **Revision 19** (move stick). The person was stuck at Perikles's Residence: every tap's walk
+  stopped after 0.5 s and asked for a stick as an escape (2026-11-26). In explore, a stick on
+  W/A/S/D (`"keys"`) with a 300×200 pt zone at the bottom leading corner in landscape and 280×200 pt
+  in portrait. Drags outside the zone still turn the camera. Held W/A/S/D cancel a tap's walk, as
+  physical keys always have. Meditate moved up to sit 12 pt above the zone (`offset [0, -212]`).
+  Interact is listed first, so the phone places it before the zone. Both variants validate with the
+  installed `quiver touch validate`: 19 has 22 layers and 59 widgets, 1019 has 22 layers and 65
+  widgets. Placement was checked with quiver-mobile's own `deck()`, built against
+  `~/code/ubisoft-linux` on 2026-11-26, at 440×956 and 375×812 portrait and 956×440 and 667×375
+  landscape, in explore and explore + info_card. Nothing was dropped. The zone stayed at the
+  bottom, clear of Interact, and the stick rested in its corner. In portrait the card's Learn more
+  moved up beside Meditate. A first try with a 290 pt portrait zone touched Interact on the
+  375 pt phone and was pushed up the screen. The four 1019 buttons formed a cross. A real phone
+  hasn't been tested.
 
 - **Revision 17** (Learn More page). It validates with the installed `quiver touch validate`
   (19 layers, 57 widgets). The lab's hub got revision 17 from Aegis, with the context

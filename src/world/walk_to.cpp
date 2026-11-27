@@ -28,6 +28,7 @@
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
 #include "world/marker_targets.h"
+#include "world/odyssey_key_queue.h"
 #include "world/odyssey_navigation.h"
 
 namespace aco {
@@ -482,6 +483,18 @@ void install_pad_hook() {
   ACO_LOG("walk: left stick %s (%d XInput entries patched)", g_pad_hooked ? "ready" : "unavailable", patched);
 }
 
+// The game polls XInput (slot 0) now: a poll in the last second. Odyssey polls once a frame in the
+// lab (r11). On the person's phone (2026-11-26) the stick walked four times, then from Perikles's
+// Residence on moved nothing, and a smoke test without a pad saw the same; so the stick is used
+// only while polls are seen.
+std::atomic<double> g_poll_seen_at{-1e9};
+void note_polls() {
+  static unsigned last = 0;
+  const unsigned n = g_polls.load(std::memory_order_relaxed);
+  if (n != last) last = n, g_poll_seen_at.store(now_s());
+}
+bool xinput_polled() { return g_pad_hooked && now_s() - g_poll_seen_at.load() < 1.0; }
+
 int pack_stick(float x, float y) {  // -1..1, y up / forward
   auto q = [](float v) { return int(std::lround((v < -1 ? -1 : v > 1 ? 1 : v) * 32767.0f)); };
   return int((unsigned(q(x)) << 16) | (unsigned(q(y)) & 0xffff));
@@ -676,7 +689,16 @@ void bars_update(IDXGISwapChain* sc, ID3D11Device* dev, ID3D11DeviceContext* imm
 }
 
 // ---- the walk -----------------------------------------------------------------------------------
-enum class Driver { choose, engine, stick };
+// engine: the game's navmesh route, steered with the keyboard queue (odyssey_navigation).
+// keys: straight at the target through the same keyboard queue (no route: off the navmesh, or a
+// spot the solver refuses). stick: straight at the target with the XInput stick, only while the
+// game polls XInput (at Perikles's Residence on the person's phone, 2026-11-26, it moved nothing).
+enum class Driver { choose, engine, keys, stick };
+const char* driver_name(Driver d) {
+  return d == Driver::engine ? "engine" : d == Driver::keys ? "keys" : d == Driver::stick ? "stick" : "none";
+}
+// Lab: force a backend (walk_driver auto|keys|stick) to test the fallbacks anywhere.
+std::atomic<int> g_force_driver{0};  // 0 auto, else int(Driver)
 struct Walk {
   bool active = false;
   Driver driver = Driver::choose;
@@ -713,6 +735,7 @@ void set_status(const std::string& s, float dist = 0) {
 
 void release_driver() {
   if (W.driver == Driver::engine) odyssey_navigation::cancel(W.seq);
+  if (W.driver == Driver::keys) odyssey_key_queue::stop();
   g_inject.store(false);
   g_buttons.store(0);
   g_rstick.store(0);
@@ -874,6 +897,32 @@ int camera_look(const View& cam) {
   return pack_stick(ey > 0 ? -sx : sx, ep > 0 ? sy : -sy);
 }
 
+// No engine route: steer straight at the target with the game's keyboard queue (what the engine
+// route steers with), else with the XInput stick while the game polls it. False: neither.
+bool start_fallback(double t, float dist, const char* engine) {
+  const int forced = g_force_driver.load();
+  Driver d = Driver::choose;
+  if (forced != int(Driver::stick)) {
+    odyssey_key_queue::begin();
+    if (odyssey_key_queue::set(0, 0)) d = Driver::keys;
+    else odyssey_key_queue::stop();
+  }
+  if (d == Driver::choose && forced != int(Driver::keys) && (xinput_polled() || forced == int(Driver::stick)) && g_pad_hooked)
+    d = Driver::stick;
+  ACO_LOG("walk: #%u engine %s at %.2f m; %s", W.seq, engine, dist,
+          d == Driver::keys    ? "steering with the keyboard queue"
+          : d == Driver::stick ? "steering with the stick (the game polls XInput)"
+                               : (g_pad_hooked ? "no keyboard queue, and the game isn't polling XInput"
+                                               : "no keyboard queue and no stick"));
+  if (d == Driver::choose) return false;
+  W.driver = d;
+  W.best = W.window_best = dist;
+  W.window = W.moved_at = t;
+  W.frozen = 0;
+  W.stuck = 0;
+  return true;
+}
+
 void step(const View& cam, bool world, bool cancel) {
   const double t = now_s();
   float pl[3];
@@ -912,9 +961,15 @@ void step(const View& cam, bool world, bool cancel) {
   if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
   using odyssey_navigation::State;
+  const int forced = g_force_driver.load();
   if (W.driver == Driver::choose) {
-    W.driver = odyssey_navigation::start(W.seq, W.target, find_player()) ? Driver::engine : Driver::stick;
-    ACO_LOG("walk: #%u requested %s", W.seq, W.driver == Driver::engine ? "engine navigation" : "stick fallback");
+    const bool engine = !forced && odyssey_navigation::start(W.seq, W.target, find_player());
+    if (engine) {
+      W.driver = Driver::engine;
+      ACO_LOG("walk: #%u requested engine navigation", W.seq);
+    } else if (!start_fallback(t, dist, forced ? "skipped (lab)" : "not started")) {
+      return stop("refused: no way to steer", dist);
+    }
   }
   const State native = W.driver == Driver::engine ? odyssey_navigation::state(W.seq) : State::unavailable;
   if (native == State::cancelled) return stop("cancelled: engine", dist);
@@ -924,31 +979,33 @@ void step(const View& cam, bool world, bool cancel) {
     if (W.interact) W.key_down_at = t + 0.6;
     return stop(W.interact ? "arrived, interacting" : "arrived", dist);
   }
-  if (W.driver == Driver::engine) {
-    if (native == State::unavailable || native == State::finished) {
-      release_driver();
-      W.driver = Driver::stick;
-      W.best = W.window_best = dist;
-      W.window = W.moved_at = t;
-      W.frozen = 0;
-      ACO_LOG("walk: #%u engine %s at %.2f m; using stick fallback", W.seq,
-              native == State::unavailable ? "unavailable" : "finished", dist);
-    }
+  if (W.driver == Driver::engine && (native == State::unavailable || native == State::finished)) {
+    release_driver();
+    if (!start_fallback(t, dist, native == State::unavailable ? "unavailable" : "finished"))
+      return stop("refused: no way to steer", dist);
   }
-  if (W.driver == Driver::stick && !g_pad_hooked) return stop("refused: no stick fallback", dist);
-  if (W.driver == Driver::stick && dist < kArrive) return stop("stuck: target on another level", dist);
+  if (W.driver != Driver::engine && dist < kArrive) return stop("stuck: target on another level", dist);
   // Progress: a window without kStuckProgress of it is stuck. First jump (a low wall, a step),
   // then give up.
   if (dist < W.best) W.best = dist;
-  // A position that doesn't change at all for 10 frames under a pushed stick is a paused game
-  // (a menu over the world, which the stick and A would navigate): stop before pressing anything.
+  // The paused game. Its pause menu reads as `menu` to the screen detector, which ends the walk
+  // through `world` above, so a position that doesn't change is no evidence of a pause while the
+  // context is known: the walk is blocked (dev.28 took 0.5 s of it for a pause, and every tap at
+  // Perikles's Residence on the person's phone stopped that way when the stick moved nothing).
+  // Without a known context, 10 frames and 0.5 s of a bit-identical position under a pushed stick
+  // is still taken for a pause (a menu over the world, which the stick and A would navigate).
+  std::string ctx;
+  const bool ctx_known = quiver_touch_context_said(&ctx) && !ctx.empty();
   if (native == State::pending) {
     W.frozen = 0;
     W.moved_at = t;
   } else if (!memcmp(pl, W.last_pos, sizeof(pl))) {
     ++W.frozen;
-    if (W.driver == Driver::stick && W.frozen >= 10 && t - W.moved_at > 0.5)
+    if (W.driver != Driver::engine && !ctx_known && W.frozen >= 10 && t - W.moved_at > 0.5)
       return stop("cancelled: the game is paused", dist);
+    if (W.driver != Driver::engine && t - W.moved_at > 3.0)
+      return stop(W.driver == Driver::keys ? "cancelled: no movement from the keys" : "cancelled: no movement from the stick",
+                  dist);
     if (W.driver == Driver::engine && t - W.moved_at > 5.0)
       return stop("cancelled: no movement from engine", dist);
   } else {
@@ -963,18 +1020,36 @@ void step(const View& cam, bool world, bool cancel) {
   if (t - W.window > kStuckWindow) {
     if (W.window_best - W.best < kStuckProgress) {
       if (++W.stuck >= 3) return stop("stuck", dist);
-      W.jump_until = t + 0.4;
-      ACO_LOG("walk: #%u no progress at %.2f m: jumping", W.seq, dist);
+      // Only while she moves (against a wall): a frozen picture may be a screen the detector
+      // missed, where A or Space would press something.
+      if (t - W.moved_at < 0.3) {
+        W.jump_until = t + 0.4;
+        ACO_LOG("walk: #%u no progress at %.2f m: jumping", W.seq, dist);
+      }
     } else {
       W.stuck = 0;
     }
     W.window = t;
     W.window_best = W.best;
   }
-  // Stick: the direction to the target in the camera's frame (the game moves relative to it).
+  // The direction to the target in the camera's frame (the game moves relative to it).
   float fx = std::cos(cam.yaw / kDeg), fy = std::sin(cam.yaw / kDeg);
   float dx = (W.target[0] - pl[0]) / dist, dy = (W.target[1] - pl[1]) / dist;
   float forward = dx * fx + dy * fy, right = dx * fy - dy * fx;
+  if (W.driver == Driver::keys) {
+    // As the engine route: the keyboard's nearest octant, recomputed every frame, so a drag turns
+    // the camera as normal mouse look. Focus loss cancels, as for the engine route.
+    if (odyssey_key_queue::interrupted()) return stop("cancelled: the game lost focus", dist);
+    if (!odyssey_key_queue::set(right, forward, t < W.jump_until)) {
+      odyssey_key_queue::stop();
+      if (!xinput_polled() || g_force_driver.load() == int(Driver::keys)) return stop("refused: keyboard queue lost", dist);
+      W.driver = Driver::stick;
+      ACO_LOG("walk: #%u keyboard queue lost; using the stick", W.seq);
+    } else {
+      set_status(W.interact ? "walking (interact)" : "walking", dist);
+      return;
+    }
+  }
   float mag = dist > kSlowDown ? 1.0f : 0.45f + 0.55f * (dist - kArrive) / (kSlowDown - kArrive);
   set_stick(right * mag, forward * mag);
   g_rstick.store(camera_look(cam));
@@ -1294,7 +1369,7 @@ std::string status_json() {
   std::string s = "{\"status\":" + json_str(g_status) + ",\"dist\":" + num(g_status_dist);
   if (g_status.rfind("walking", 0) == 0) s += ",\"target\":" + vec(g_status_target);
   if (g_status_driver != Driver::choose)
-    s += std::string(",\"backend\":\"") + (g_status_driver == Driver::engine ? "engine" : "stick") + "\"";
+    s += std::string(",\"backend\":\"") + driver_name(g_status_driver) + "\"";
   return s + "}";
 }
 
@@ -1342,6 +1417,19 @@ void walk_init() {
     });
   }
   lab_verb("walk", [](const std::vector<std::string>&, bool&) { return status_json(); });
+  // walk_driver [auto|keys|stick]: skip the engine route and use a fallback (the next walk on),
+  // and report whether the game is polling XInput.
+  lab_verb("walk_driver", [](const std::vector<std::string>& a, bool& ok) -> std::string {
+    if (!a.empty()) {
+      if (a[0] == "auto") g_force_driver.store(0);
+      else if (a[0] == "keys") g_force_driver.store(int(Driver::keys));
+      else if (a[0] == "stick") g_force_driver.store(int(Driver::stick));
+      else return lab_error(ok, "walk_driver [auto|keys|stick]");
+    }
+    const int f = g_force_driver.load();
+    return std::string("{\"forced\":\"") + (f ? driver_name(Driver(f)) : "auto") + "\",\"xinput_polled\":" +
+           (xinput_polled() ? "true" : "false") + ",\"polls\":" + std::to_string(g_polls.load()) + "}";
+  });
   // walk_at <x> <y> <z>: walk to a world point (no pick), as a tap on the ground there.
   lab_verb("walk_at", [](const std::vector<std::string>& a, bool& ok) -> std::string {
     if (a.size() < 3) return lab_error(ok, "walk_at <x> <y> <z>");
@@ -1443,6 +1531,7 @@ void walk_on_present(IDXGISwapChain* sc) {
   }
   install_pad_hook();
   install_mouse_hook();
+  note_polls();
   ID3D11Device* dev = nullptr;
   if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev))) || !dev) {
     odyssey_navigation::camera(0, false);

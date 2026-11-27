@@ -682,8 +682,9 @@ bool on_action(const char* id, int phase, float value, float x, float y) {
 // nothing for a pinch, so it gets the same layout with revision 10's map bindings instead (a left
 // drag and the wheel) as revision N + 1000: a variant needs its own revision, since the host drops
 // actions from any revision but the current one. A viewport with "streams": true selects revision
-// N. The dialog layer's drag (dlg.pan, portrait dialogue's pan) is unbound in N + 1000. Long press, double tap and Clear marker stay actions in both (discrete gestures send Press and
-// Release on every phone app).
+// N. The dialog layer's drag (dlg.pan, portrait dialogue's pan) is unbound in N + 1000, and the
+// explore move stick becomes four buttons. Long press, double tap and Clear marker stay actions in
+// both (discrete gestures send Press and Release on every phone app).
 constexpr const char* kStreamDrag = R"("drag": {"action": "map.gesture", "at": "point"})";
 constexpr const char* kStreamPinch = R"("pinch": {"action": "map.gesture", "at": "point"})";
 constexpr const char* kOldDrag = R"("drag": {"mouse_drag": "left"})";
@@ -692,6 +693,15 @@ constexpr const char* kOldPinch = R"("pinch": {"wheel": {"per_doubling": 360}})"
 // for older phones (its Press and Release alone would do nothing useful).
 constexpr const char* kStreamDialogDrag = R"("drag": {"action": "dlg.pan", "at": "point"})";
 constexpr const char* kOldDialogDrag = R"("drag": null)";
+// The explore layers' move stick (revision 19) has a zone only on a phone with gesture streams
+// (quiver-mobile: an overlay stick floats only in its own rect). An older app would float it over
+// the whole overlay and take the camera's drag, so N + 1000 has four held W/A/S/D buttons there.
+constexpr const char* kStreamMoveStick = R"({"id": "move", "kind": "stick")";
+constexpr const char* kOldMoveButtons =
+    R"({"id": "move_fwd", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [60, -120], "size": [52, 52], "label": {"glyph": "up"}, "binding": {"key": "KEY_W"}, "avoid": "none"},
+        {"id": "move_left", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -60], "size": [52, 52], "label": {"glyph": "left"}, "binding": {"key": "KEY_A"}, "avoid": "none"},
+        {"id": "move_right", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [120, -60], "size": [52, 52], "label": {"glyph": "right"}, "binding": {"key": "KEY_D"}, "avoid": "none"},
+        {"id": "move_back", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [60, 0], "size": [52, 52], "label": {"glyph": "down"}, "binding": {"key": "KEY_S"}, "avoid": "none"})";
 constexpr unsigned kOldRevisionAdd = 1000;
 std::string g_layout_new, g_layout_old;  // empty: no variants (touch.json missing or changed shape)
 std::mutex g_layout_mu;
@@ -705,6 +715,22 @@ bool replace_once(std::string& s, const std::string& a, const std::string& b) {
   s.replace(i, a.size(), b);
   return true;
 }
+// Every widget object starting with `head` (to its matching brace) becomes `with`; the count.
+int replace_widgets(std::string& s, const std::string& head, const std::string& with) {
+  int n = 0;
+  for (size_t i = s.find(head); i != std::string::npos; i = s.find(head, i + with.size())) {
+    int depth = 0;
+    size_t j = i;
+    for (; j < s.size(); ++j) {
+      if (s[j] == '{') ++depth;
+      else if (s[j] == '}' && --depth == 0) break;
+    }
+    if (j >= s.size()) return -1;
+    s.replace(i, j + 1 - i, with);
+    ++n;
+  }
+  return n;
+}
 void load_layouts() {
   std::ifstream f(std::filesystem::path(module_dir() + L"\\touch.json"), std::ios::binary);
   if (!f) return;
@@ -716,7 +742,7 @@ void load_layouts() {
   if (r != std::string::npos) rev = unsigned(strtoul(a.c_str() + r + 11, nullptr, 10));
   const size_t rend = r == std::string::npos ? r : a.find_first_of(",}", r);
   if (!rev || rend == std::string::npos || !replace_once(b, kStreamDrag, kOldDrag) || !replace_once(b, kStreamPinch, kOldPinch) ||
-      !replace_once(b, kStreamDialogDrag, kOldDialogDrag)) {
+      !replace_once(b, kStreamDialogDrag, kOldDialogDrag) || replace_widgets(b, kStreamMoveStick, kOldMoveButtons) < 0) {
     ACO_LOG("map: touch.json has no map.gesture layer to vary; it goes to every phone as it is");
     return;
   }
