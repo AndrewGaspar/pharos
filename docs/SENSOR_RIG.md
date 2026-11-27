@@ -40,6 +40,17 @@ To add a game, register its named animated joint provider with `rig::register_an
 
 ## Native color capture
 
+Origins also supplies a stationary `world` anchor. The provider returns zero translation and the identity quaternion, so the mount line in `config` sets `world_from_body` directly. The next line still sets the lens relative to the body. This lets the recorder hold both transforms fixed while the gameplay camera turns (source: the `world` provider in `teleport.cpp` and the pose composition in `rig/capture.cpp`).
+
+For example, this configuration takes one native HDR exposure at the fixed upright harbour optical pose from tick 164 of XREAL’s 240 Hz trace, with the recorder's upright 68° horizontal and 87° vertical field of view. As in the Ray-Ban client, the per-view line rolls the native landscape render by +90° and exchanges the projection scales. Rotate the returned raster clockwise once for an upright comparison. Publish it with the usual RGB ring request in an in-world Origins lab running at 240 Hz.
+
+```text
+PHAROS_RGB_RING_1 world 240 1 1 1 0 1 0
+-688.620789 3568.690918 208.551132 0.19526371 -0.74506662 0.63688548 0.03353661
+0 0 0 0 0 0.707106781 0.707106781 1.053780125 1.482560969
+0
+```
+
 Use `PHAROS_RGB_RING_1` for a single color camera. Use the version 1 configuration with one view and zero output pixels. The camera transform and projection set the rendered view. Omit the ray table. Create the shared ring as above. The byte stream starts with `PHARRGB1`. Every tick carries the same index and body pose as the luminance stream. On image ticks these are followed by two little-endian uint32 dimensions (width, height) and exactly width × height × 8 bytes. Pixels are row-major RGBA binary16, little-endian, without row padding. Origins provides relative linear scene RGB. The device client controls the shutter, optical geometry, response and output encoding. Backpressure can span an image larger than the ring.
 
 ## Origins scene visibility experiments
