@@ -296,6 +296,7 @@ Holes g_holes_land{2, {{false, 0, 30, 430, 120}, {true, -380, 10, 760, 110}}};
 Holes g_holes_port{2, {{false, 0, 120, 900, 180}, {false, 0, 50, 1080, 190}}};
 std::mutex g_holes_mu;
 std::atomic<bool> g_cut{false};  // the HUD is drawn: cut the game's out
+std::atomic<unsigned> g_hole_mask{~0u};  // which holes apply now (hole 0, the tour panel, not over the guide's card)
 std::atomic<unsigned> g_cuts{0};
 constexpr UINT kUiSlot = 85;  // UICompositingParameters_texture0 (PS ui-composite)
 struct Layer {
@@ -319,6 +320,7 @@ struct State {
   unsigned serial = 1;
   float card_fade = 0;
   double last = 0;
+  double shown_since = 0;  // the HUD with its chip has been drawn since
 } g_st;
 constexpr double kAutoCard = 4.0, kTapCard = 6.0, kTrayIdle = 8.0;
 
@@ -327,7 +329,9 @@ struct Seen {
   bool known = false, active = false;
   uint32_t title = 0;
   int done = 0;
+  double since = 0;  // the tracker came back (a load): its first readings are no events
 } g_seen;
+constexpr double kLoadGrace = 10.0, kPendingFor = 60.0, kSettle = 0.8;
 
 std::atomic<int> g_force{-1};  // lab: 1 drawn without a phone, 0 never, -1 the option and the phone
 std::atomic<bool> g_wanted{false};   // the HUD replaces the game's on this phone (the context filter)
@@ -386,7 +390,7 @@ bool on_action(const char* id, int phase, float, float, float) {
     close_card(), close_tray();
     if (!world) ACO_LOG("hud: map refused: not in the world (%s)", ctx.c_str());
     else press_key('M');
-  } else if (key == "tour") {
+  } else if (key == "tour" && world) {
     if (g_st.card_until > t) {
       close_card();
     } else {
@@ -399,7 +403,7 @@ bool on_action(const char* id, int phase, float, float, float) {
   } else if (key == "card.tours" || key == "t.tours") {
     close_card(), close_tray();
     if (world) press_key(VK_TAB);
-  } else if (key == "tools") {
+  } else if (key == "tools" && world) {
     if (g_st.tray) {
       close_tray();
     } else {
@@ -515,9 +519,17 @@ void update(IDXGISwapChain* sc) {
   std::string ctx;
   const bool said = quiver_touch_context_said(&ctx);
   const bool explore = said ? ctx.rfind("explore", 0) == 0 : g_force.load() == 1;
-  // The game's card or a station's view is up: only the strip (their buttons sit where the chip,
-  // the card and the tray would).
-  const bool plain = explore && !has_word(ctx, "tour_card") && !has_word(ctx, "info_card") && !has_word(ctx, "station");
+  // The game's tour card or a station's info card is up: their buttons (Start tour, Learn more at the
+  // bottom centre, Close and Hide 56 pt down at the top leading corner) sit where the tray would, and in
+  // portrait where the chip's row is. A station's view (Close above Learn more): the strip alone.
+  const bool portrait = have_view && view.orientation == "portrait";
+  const bool game_card = has_word(ctx, "tour_card") || has_word(ctx, "info_card");
+  const bool plain = explore && !game_card && !has_word(ctx, "station");
+  // The guide's tour card fills the top left, where the game's tour panel is: the panel's cut stays
+  // off and the chip with it (live, touch-dt r72: the card's photo was cut).
+  const bool guide = has_word(ctx, "tour_card");
+  g_hole_mask.store(guide ? ~1u : ~0u);
+  const bool chip_ok = plain || (explore && game_card && !guide && !portrait && !has_word(ctx, "station"));
   Compass c;
   Tour tr;
   {
@@ -527,7 +539,9 @@ void update(IDXGISwapChain* sc) {
   }
   const ULONGLONG tick = GetTickCount64();
   const bool fresh = c.updates && tick - c.at < 500;
-  const bool draw = active && explore && fresh;
+  // Portrait beside a guide: the game's tour card may reach into the compass's band (not checked live), so the
+  // game's HUD stays for that moment.
+  const bool draw = active && explore && fresh && !(portrait && guide);
 
   // The tour: its stations (+0x2c) and those done (+0x30), active from +0x35.
   const bool tour_on = tr.vm && tr.flags[1] && tick - tr.at < 2000;
@@ -535,16 +549,33 @@ void update(IDXGISwapChain* sc) {
   {
     std::lock_guard lk(g_st_mu);
     if (tr.vm && tick - tr.at < 2000) {
-      if (g_seen.known && tour_on && (!g_seen.active || g_seen.title != tr.title || done > g_seen.done)) {
-        g_st.card_pending = true, g_st.pending_at = t;
-        ACO_LOG("hud: %s (%d/%d): the card opens", !g_seen.active || g_seen.title != tr.title ? "a tour started" : "a station is done",
-                done, total);
+      if (!g_seen.known) g_seen.since = t;
+      const bool started = !g_seen.active || g_seen.title != tr.title;
+      if (g_seen.known && tour_on && (started || done > g_seen.done)) {
+        if (t - g_seen.since < kLoadGrace) {
+          ACO_LOG("hud: the tour read %s after a load (%d/%d): no card", started ? "active" : "on", done, total);
+        } else {
+          g_st.card_pending = true, g_st.pending_at = t;
+          ACO_LOG("hud: %s (%d/%d): the card opens", started ? "a tour started" : "a station is done", done, total);
+        }
       }
-      g_seen = {true, tour_on, tr.title, done};
+      const double since = g_seen.known ? g_seen.since : t;
+      g_seen = {true, tour_on, tr.title, done, since};
+    } else if (tr.updates && tick - tr.at >= 2000) {
+      g_seen.known = false;  // the tracker stopped (a loading screen): the next readings start afresh
     }
-    if (g_st.card_pending && draw && plain) {
+    // The card opens by itself once the HUD has shown for a moment (a tour starts at the guide's tour
+    // card, just before the guide's conversation), and waits again if the HUD goes before it closes.
+    if (!(draw && chip_ok)) g_st.shown_since = 0;
+    else if (!g_st.shown_since) g_st.shown_since = t;
+    const bool settled = g_st.shown_since && t - g_st.shown_since > kSettle;
+    if (g_st.card_auto && g_st.card_until > t && !(draw && chip_ok)) {
+      g_st.card_until = 0, g_st.card_auto = false, ++g_st.serial;
+      g_st.card_pending = true, g_st.pending_at = t;
+    }
+    if (g_st.card_pending && settled) {
       g_st.card_pending = false;
-      if (t - g_st.pending_at < 20 && g_st.card_until < t + kAutoCard) {
+      if (t - g_st.pending_at < kPendingFor && g_st.card_until < t + kAutoCard) {
         if (g_st.tray) g_st.tray = false;
         g_st.card_until = t + kAutoCard, g_st.card_auto = true;
         ++g_st.serial;
@@ -554,7 +585,7 @@ void update(IDXGISwapChain* sc) {
       if (g_st.tray) g_st.tray = false, ++g_st.serial;
     }
     if (g_st.tray && t > g_st.tray_until && t - g_st.last > kTrayIdle) g_st.tray = false, ++g_st.serial;
-    const bool open = g_st.card_until > t && tour_on && plain;
+    const bool open = g_st.card_until > t && tour_on && chip_ok;
     if (!open && g_st.card_until > 0 && g_st.card_until <= t) g_st.card_until = 0, ++g_st.serial;
     const float target = open ? 1.0f : 0.0f;
     g_st.card_fade += std::clamp(target - g_st.card_fade, -0.25f, 0.25f);
@@ -601,11 +632,12 @@ void update(IDXGISwapChain* sc) {
   ui::HudState hs;
   {
     std::lock_guard lk(g_st_mu);
-    hs.card = plain ? g_st.card_fade : 0;
+    hs.card = chip_ok ? g_st.card_fade : 0;
     hs.tray_open = g_st.tray && plain;
     hs.serial = std::to_string(g_st.serial);
   }
-  hs.chip = hs.tools = plain;
+  hs.chip = chip_ok;
+  hs.tools = plain;
   g_list.clear();
   ui::HudPlaced placed;
   if (draw && W > 0 && H > 0) {
@@ -826,7 +858,9 @@ bool hud_ui_begin(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView** saved) {
       const float W = float(d.Width), H = float(d.Height), u = std::min(W, H) / 1080.0f;
       D3D11_RECT rects[kHoles];
       UINT n = 0;
+      const unsigned mask = g_hole_mask.load(std::memory_order_relaxed);
       for (int i = 0; i < hs.n; ++i) {
+        if (!(mask >> i & 1)) continue;
         const Hole& h = hs.h[i];
         const float x0 = (h.centre ? W / 2 : 0) + h.x * u, y0 = h.y * u;
         const LONG l = LONG(std::clamp(x0, 0.0f, W)), t = LONG(std::clamp(y0, 0.0f, H));

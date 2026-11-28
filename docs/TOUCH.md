@@ -1008,6 +1008,10 @@ choices (2026-11-28, the hud-odyssey mockups, L3/L4 and P3/P4 with the L2/P2/P4 
   second row in portrait. A tap toggles **the card**: the category when known, the title, the pips and
   "Tour Stations n/N", "Next station 26 m", and Map (M) and Tour menu (Tab). The card opens by itself
   for 4 s when a tour starts and when a station is done, and closes 6 s after the last touch on it.
+  The automatic card waits until the HUD has shown for 0.8 s (a tour starts at the guide's tour card,
+  just before the guide's conversation; a station is done during its narration), for up to 60 s, and
+  waits again if the HUD goes before it closes. The tour read active or a station count changing within
+  10 s of the tracker appearing (a load) opens nothing.
 - **The tools tray** at the bottom right, above Interact: Tours (Tab), Ikaros (V), Photo (F3), Torch
   (`dt.torch`) and Meditate (`dt.meditate`), the explore layer's old actions. No Map button: the
   strip and the card's Map open it.
@@ -1020,9 +1024,14 @@ choices (2026-11-28, the hud-odyssey mockups, L3/L4 and P3/P4 with the L2/P2/P4 
 
   On the phone the stick's zone is a widget above every item (`TouchDeck.swift`: items under the
   widgets in the deck's stack), so a drag that starts there is the stick's whatever is drawn (static).
-- **While the game's own card or a station's view is up** (`tour_card`, `info_card`, `station`), only
-  the strip shows: their buttons (Close, Hide, Start tour, Learn more) sit where the chip, card and
-  tray would.
+- **While the game's own card or a station's view is up** (`tour_card`, `info_card`, `station`), the
+  tray's button is off: their buttons (Learn more, Start tour, Close) sit at the bottom centre. The chip
+  and card stay in landscape with a station's info card (it sits at the bottom left, its Hide 56 pt down
+  at the top leading corner), and go in portrait, where Hide and Close are on the chip's row. The
+  guide's tour card fills the top left, where the game's tour panel is: there the chip goes and the
+  panel's cut is off (live, touch-dt r72: the cut took the card's title and photo). In portrait beside
+  a guide Aegis's HUD isn't drawn at all (the tour card may reach into the compass's band; not checked
+  live).
 - **Items** `hud.<serial>.<key>`: `compass`, `tour`, `card` (the card's body: a tap there keeps it
   open), `card.map`, `card.tours`, `tools`, `t.tours`, `t.ikaros`, `t.photo`, `t.torch`,
   `t.meditate`; `.r` copies for the right eye in stereo. Every one is at least 44 pt; `radius` is the
@@ -1087,7 +1096,45 @@ that draw samples a copy of the layer with two rectangles cleared (`ClearView`):
 the top left and the compass at the top centre (landscape), the top band and the panel (portrait).
 Every UI draw still happens and is classified first, so the `compass` signal and every context are
 unchanged. The rectangles are in units of the layer's short side / 1080, from the left edge or the
-centre; `quiver lab call <i> hud hole …` changes them live.
+centre; `quiver lab call <i> hud hole …` changes them live:
+- landscape: the panel 0–430 × 30–150 from the left, the compass ±380 × 10–120 from the centre;
+- portrait: the panel 0–900 × 120–300 and the compass's band 0–1080 × 50–240, both from the left.
+
+They were placed from the game's own HUD in the lab (below) and checked by screenshot at 1280×720,
+1280×590 (19.5:9) and 332×720 (9:19.5): the panel's emblem, title and "Tour Stations n/N", and the
+compass's line, icons and distance were gone, nothing else at the top was cut but the guide's tour
+card (handled above). Off-screen pointers (the horse, a station at the screen's edge) are the game's
+and stay. The cut costs one copy of the UI layer a frame while the HUD is drawn.
+
+### Live checks (touch-dt r71–r73, 1280×720 display, real clock, 30 fps cap)
+
+Faked phones: `quiver touch viewport --file` with 852×393 pt landscape (safe 59/21, the window held
+at 1280×590) and 393×852 pt portrait (safe 59/34, 332×720), `items`, `streams` and `groups` on.
+- **The reads against the game's HUD** (Pottery in Athens, then The Urban Household and Wine): the
+  game showed "Pottery in Athens · Tour Stations 1/5" and the station 12 m away on its compass; `hud`
+  read title id 100011884 → "Pottery in Athens", +0x2c 5, +0x30 1, +0x35 1, and one icon in range at
+  12.48 m with +0x46 set. The half width +0x260 read 1.0472 (60° in radians: Angle is in radians). The
+  cardinal point with direction (0, 1) read Angle −0.5012 with the view's direction (0.4805, 0.877),
+  i.e. −28.7° against a heading of 28.7° from +Y: north is +Y, Angle is positive to the right. After
+  stations, the count went 1/5 → 2/5 → 3/5 with the game's. A travel to another tour left the old one
+  inactive (no chip), and the new tour read active (0/8, then Wine 0/5) at its guide's Start Tour.
+- **Detection with the HUD cut** (each read by `screen` and the log): explore (signals still
+  `compass`), photo,photo_compose, map / map_cards, menu_cards (Tab), ikaros, meditate, dialog,
+  dialog_cards (narration, a guide's conversation), explore,info_card, explore,tour_card and loading
+  (Travel).
+- **Taps** (`hud tap`, the same handler as the phone's items): compass → the map (portrait and
+  landscape); card.tours and t.tours → the tour menu; t.ikaros → ikaros; t.photo → photo mode;
+  t.meditate → meditate (`walk: meditate (M held 1000 ms)`); t.torch → `walk: torch (T held 1000 ms)`
+  and the torch lit; tour → the card; tools → the tray, and a tool closes it. `dt.walk_to` elsewhere
+  still walked (landscape 0.9 m and portrait 0.9 m from the target, arrived) with the HUD up.
+- **Automatic card:** after station 2's narration (`a station is done (2/5)`) and station 3's (with
+  the info card up, landscape), it opened for 4 s; on Wine's guide, after the conversation (`a tour
+  started (0/5)`). After each load the log said `the tour read active after a load: no card`.
+- **Older phones:** a viewport without `items`/`streams` got revision 1025 and `explore, hud_game`
+  (`quiver touch status`), and the game's HUD came back; `[touch] hud=game` (`cfg touch.hud game`)
+  likewise, live.
+- Not checked live: a real phone (item presses, the stick's zone), stereo, a world station's view
+  (`station`), portrait beside a guide, the tray and card on a 440 pt phone (the preview covers it).
 
 ### Lab verb
 

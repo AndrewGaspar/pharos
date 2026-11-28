@@ -391,7 +391,7 @@ HudPlaced draw_hud(DrawList& dl, const Metrics& m, const HudCompass& c, const Hu
   if (m.portrait) {
     comp = {ph.pause.right() + kGap, o.y + 6, ph.more.x - kGap - ph.pause.right() - kGap, 34};
   } else {
-    const float w = std::min(280.0f, o.w * 0.36f);
+    const float w = std::clamp(o.w * 0.32f, 200.0f, 280.0f);
     comp = {W / 2 - w / 2, o.y + 6, w, 34};
   }
   // About half a degree a point: a wider field than the screen's, as the game's own compass.
