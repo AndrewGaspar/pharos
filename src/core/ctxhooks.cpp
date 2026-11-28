@@ -21,6 +21,7 @@
 #include "world/world.h"
 #ifdef AEGIS_ODYSSEY
 #include "world/dialog_pan.h"
+#include "world/hud.h"
 #endif
 #include "core/shaders.h"
 #include "core/vtidx.h"
@@ -252,12 +253,16 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   // Portrait dialogue: the game's UI layer, moved to where the slice is (world/dialog_pan.h).
   ID3D11ShaderResourceView* ui_saved = nullptr;
   const bool ui_moved = c == ShaderClass::UIComposite && dialog_pan_ui_begin(self, &ui_saved);
+  // In the world on a phone: the game's compass and tour panel cut out of that layer (world/hud.h).
+  const bool ui_cut = !ui_moved && c == ShaderClass::UIComposite && hud_ui_begin(self, &ui_saved);
   if (c != ShaderClass::None && upscaler_on_draw(self, c, issue)) {
     if (ui_moved) dialog_pan_ui_end(self, ui_saved);
+    if (ui_cut) hud_ui_end(self, ui_saved);
     return;
   }
   issue();
   if (ui_moved) dialog_pan_ui_end(self, ui_saved);
+  if (ui_cut) hud_ui_end(self, ui_saved);
 #else
   if (c != ShaderClass::None && upscaler_on_draw(self, c, issue)) return;
   issue();

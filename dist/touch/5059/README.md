@@ -21,7 +21,8 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2), pinch = `dt.fov` (a stream: Aegis zooms the camera's field of view for the session, spread = narrower; unbound for phones without streams) | Pause (Esc) top leading; Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; a move stick on W/A/S/D, floating in its own bottom-leading zone (300×200 pt landscape, 280×200 pt portrait; `avoid: none`; four buttons for phones without streams); Meditate (`dt.meditate`: Aegis holds M for 1 s) just above that zone, quiet; Interact (E) |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2), pinch = `dt.fov` (a stream: Aegis zooms the camera's field of view for the session, spread = narrower; unbound for phones without streams) | Pause (Esc) top leading; a move stick on W/A/S/D, floating in its own bottom-leading zone (300×200 pt landscape, 280×200 pt portrait; `avoid: none`; four buttons for phones without streams); Interact (E). For a phone that presses items, Aegis draws the rest (`[touch] hud=aegis`, docs/TOUCH.md "The HUD"): a compass strip (tap: the map), the tour chip and its card (Map, Tour menu), and a tools tray above Interact (Tours, Ikaros, Photo, Torch, Meditate), all items `hud.<serial>.<key>` |
+| `hud_game` (with explore): Aegis's HUD isn't drawn (`[touch] hud=game`, a phone without items); in revision N + 1000 (phones without gesture streams) the layer shows in every explore context | as explore | the `explore-tools` layer: Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Meditate (`dt.meditate`: Aegis holds M for 1 s) just above the stick's zone, quiet |
 | `meditate`: meditation from the Meditate button (the camera on the sky while time runs on, 7–8 s from the press) | none: there's nothing to choose, and nothing ends it early | a "Meditating" label (takes no touches) |
 | `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
 | `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
@@ -79,9 +80,9 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
-- **Revision 25** (the map's Tours only and All photos). The game's map legends TOURS ONLY (Tab, the
+- **Revision 26** (the map's Tours only and All photos). The game's map legends TOURS ONLY (Tab, the
   icon filter) and ALL PHOTOS (F3) had no phone button; the person asked for both once Aegis hides the
-  legends on a phone. They are added to the `map` and `map-cards` layers; Aegis's revision 1025 (phones
+  legends on a phone. They are added to the `map` and `map-cards` layers; Aegis's revision 1026 (phones
   without streams) is built from this file as before, so both variants carry them. The installed
   `quiver touch validate`: 25 layers, 67 widgets. Not yet pressed live.
 - **Revision 23** (the Map tab's `map-cards` layer, dev.31). It adds the `map-cards` layer: the map's

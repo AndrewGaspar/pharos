@@ -128,6 +128,7 @@ struct Config {
   bool touch_menu_cards = true;    // [touch] menu_cards: on = Aegis draws menus and Yes/No dialogs for the phone (world/menus.h)
   bool touch_learn_more_cards = true;  // [touch] learn_more_cards: on = Aegis draws a station's Learn More page for the phone (world/learnmore.h)
   int touch_viewport_grace_ms = 3000;  // [touch] viewport_grace_ms: a lost viewport is held this long before subscribers see "none" (core/quiver.cpp)
+  bool touch_hud = true;           // [touch] hud: aegis = Aegis draws the world's HUD for a phone, the game's compass and tour panel left out (world/hud.h) | game
   bool touch_fov = true;           // [touch] fov: pinch = a pinch in the world zooms the camera's field of view for the session (world/fov_touch.h) | off
   bool touch_loading_cards = true;  // [touch] loading_cards: on = Aegis lays the startup screen out for a portrait phone (world/loadscreen.h)
   bool touch_loading_hint_cards = true;  // [touch] loading_hint_cards: on = Aegis draws a portrait loading screen's hint for the phone, the game's left out of the frame (world/loading_hint.h)

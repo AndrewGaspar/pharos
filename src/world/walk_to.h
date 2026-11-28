@@ -14,5 +14,8 @@ namespace aco {
 void walk_init();                          // DllMain (after lab_init / quiver_init); also `dt.torch` (holds T 1 s), `dt.meditate` (M 1 s)
 void walk_on_present(IDXGISwapChain* sc);  // Present, before the upscaler's frame advances
 bool walk_input_interrupts_navigation();   // checked by the game update before issuing movement
+// The phone's `dt.torch` and `dt.meditate` from elsewhere (Aegis's HUD tray, world/hud.h): as a Press of
+// that action.
+void walk_tool(const char* action);
 
 }  // namespace aco
