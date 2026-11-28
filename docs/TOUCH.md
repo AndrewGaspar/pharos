@@ -639,6 +639,14 @@ carries the map's gestures without the map layer's widgets, and map_touch treats
 the map. docs/MENUS.md, "Map and Timeline", has the details and the live checks (aegis-touch2
 r11–r14, touch-dt r62–r66).
 
+Since layout revision 27 the same holds in portrait (docs/MENUS.md, "The map in portrait"; aegis-touch2
+r40–r44): the game renders the map at the window's shape, Aegis's bar is at the bottom and a tour's
+card is a bottom sheet above it, and the phone's Filter icons and Photos go down the top edge away
+from the thumb (`map-cards-portrait`, `map-cards-portrait-left`; `map-cards-landscape` keeps them at
+the bottom leading corner). map_touch moves a card's icon up out from under the sheet
+(`map_touch_sheet`), puts back the view the person left when Travel's Yes/No closes, and brings a
+pointer left outside the portrait window back to its middle (the game scrolled the map toward it).
+
 ### Latency
 
 Aegis writes the camera on the SDK thread as each Value arrives. It times each write to the
@@ -653,6 +661,9 @@ latency come on top and were not measured here: no phone streamed in these runs.
 With the layout's `"rotation": "fit"`, a faked portrait viewport (`quiver touch viewport
 portrait --lab aegis-perf`, r31) kept the 1280×720 frame and the camera's 16:9 aspect. The
 phone letterboxes that frame, so the video's fractions are the frame's, as in landscape.
+A full-screen portrait viewport (the window held at the phone's shape) renders the map in portrait,
+and the same gestures hold there (live, aegis-touch2 r40–r43: a drag and a pinch moved the camera
+exactly as the frame's fov and aspect 0.4611 predict; docs/MENUS.md, "The map in portrait").
 
 ## Dialogue cards (items, layout revision 13)
 

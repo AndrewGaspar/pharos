@@ -80,6 +80,15 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 27** (the map tab in portrait). Aegis draws its map tab in portrait too (docs/MENUS.md,
+  "The map in portrait"), with its bar and the tour card's bottom sheet along the bottom, so the
+  phone's Filter icons (Tab) and Photos (F3) leave the `map-cards` layer: `map-cards-landscape` keeps
+  them at the bottom leading corner as in revision 26, `map-cards-portrait` puts them down the top
+  trailing edge (hand right or both) and `map-cards-portrait-left` down the top leading edge (hand
+  left), away from Aegis's Clear marker. The installed `quiver touch validate`: 29 layers, 71 widgets.
+  Live (aegis-touch2 r42, a faked portrait phone with items, groups and streams): `quiver touch status`
+  showed revision 27 and context `map_cards` on the portrait map. Where the phone draws the buttons
+  was not seen (no phone in the lab).
 - **Revision 26** (the map's filters). The game's map legends for its icon filter (Tab) and its photo
   filter (F3) had no phone button; the person asked for both once Aegis hides the legends on a phone.
   Live (touch-dt r77, the game's map in landscape): Tab cycles the icon filter, and its legend names the

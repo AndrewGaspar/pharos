@@ -136,7 +136,8 @@ ui::MenuScreen timeline_screen(const std::vector<Entry>& rows, const std::vector
                                const std::vector<ui::MenuPic>& pics, const std::string& pre, bool portrait,
                                std::vector<Key>* keys, float* selected_top);
 // The Map: the bar and Clear marker and, with a tour's card up, Aegis's card at the side away from
-// the thumb (M-C1: its photo and emblem, if the game has drawn them) and Go to Tour above the bar.
+// the thumb (M-C1; in portrait a bottom sheet above the bar; its photo and emblem, if the game has
+// drawn them) and Go to Tour above the bar.
 ui::MenuScreen map_screen(const Entry* card, const ui::MenuPic& photo, const ui::MenuPic& emblem,
                           const std::string& pre, std::vector<Key>* keys);
 

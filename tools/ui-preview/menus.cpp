@@ -4,8 +4,9 @@
 //
 //   menus <in.rgba> <out.rgba> <w> <h> <scene> <right|left|both> [scroll_pt]
 //
-// Scenes: pause, tours, list, options, confirm, title. The frame is the phone's screen (portrait when
-// h > w), 393 points on its short side, with an iPhone 15 Pro's safe area.
+// Scenes: pause, tours, list, options, confirm, title, map (in portrait the card is a bottom sheet),
+// mapempty. The frame is the phone's screen (portrait when h > w), 393 points on its short side,
+// with an iPhone 15 Pro's safe area.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

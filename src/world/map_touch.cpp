@@ -913,8 +913,8 @@ void animate(const Engine& e, double t) {
   write_centre(e, M.cx, M.cy);
 }
 
-// The pointer, as a fraction of the game window's client area.
-bool pointer_frac(float* fx, float* fy) {
+// The pointer, as a fraction of the game window's client area (pointer_raw: also outside it).
+bool pointer_raw(float* fx, float* fy) {
   HWND w = game_window();
   POINT p;
   RECT r;
@@ -922,7 +922,10 @@ bool pointer_frac(float* fx, float* fy) {
     return false;
   *fx = float(p.x) / float(r.right);
   *fy = float(p.y) / float(r.bottom);
-  return *fx >= 0 && *fx <= 1 && *fy >= 0 && *fy <= 1;
+  return true;
+}
+bool pointer_frac(float* fx, float* fy) {
+  return pointer_raw(fx, fy) && *fx >= 0 && *fx < 1 && *fy >= 0 && *fy < 1;
 }
 
 // The game's window is portrait (taller than wide).
@@ -1016,10 +1019,13 @@ void map_touch_on_present() {
   // the map's edge (aegis-touch2 r41). The pointer goes back to the middle, as the game puts it
   // when the map opens.
   if (map && !G.down && g_presents % 15 == 0) {
-    float fx, fy;
-    if (tall_window() && !pointer_frac(&fx, &fy)) {
+    float fx = 0.5f, fy = 0.5f;
+    // Outside, or held on the edge's last pixels (the game keeps the pointer in its window).
+    const bool edge = pointer_raw(&fx, &fy) && (fx < 0.005f || fx > 0.995f || fy < 0.003f || fy > 0.997f);
+    if (edge && tall_window()) {
       point_at(0.5f, 0.5f);
-      ACO_LOG("map: the pointer was outside the portrait window: back to its middle");
+      ACO_LOG("map: the pointer was at (%.3f, %.3f), outside or on the edge of the portrait window: back to its middle",
+              fx, fy);
     }
   }
   Engine e;
@@ -1125,7 +1131,14 @@ void map_touch_init() {
              2 * std::atan(g_cam.tanv) * 57.29578f, g_cam.aspect, G.down, M.coast, M.spring, M.vx, M.vy, M.d,
              S.presses, S.values, S.releases, S.timeouts, S.flings, S.holds, S.clears, L.n, L.n ? L.sum / L.n : 0.0,
              L.max, json_str(S.last).c_str(), g_sheet_top.load(), R.n);
-    return buf;
+    std::string out = buf;
+    float px = -1, py = -1;
+    if (pointer_raw(&px, &py)) {
+      char b[64];
+      snprintf(b, sizeof(b), ",\"pointer\":[%.3f,%.3f]", px, py);
+      out.insert(out.size() - 1, b);
+    }
+    return out;
   });
   // map_gesture <press|value|release> <value> <x> <y>: one event, as the phone's action.
   lab_verb("map_gesture", [](const std::vector<std::string>& a, bool& ok) -> std::string {

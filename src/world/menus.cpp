@@ -1748,11 +1748,11 @@ void draw_screen(IDXGISwapChain* sc) {
   const bool game_tall = rh > rw && !vswap_active();
   g_map_tall.store(draw && snap.kind == Kind::Map && game_tall);
   // Travel's Yes/No over the portrait map keeps the portrait frame (dialog_pan stays off for it:
-  // menus_portrait_map_confirm) and the map's cut, so the map behind it doesn't change.
-  const bool confirm_on_map = draw && snap.kind == Kind::Confirm && snap.over_map && rh > rw;
-  g_confirm_on_map.store(confirm_on_map);
-  if ((draw && snap.kind == Kind::Map && game_tall) || (confirm_on_map && game_tall))
-    screen_clip_band(g_pmap_top.load(), g_pmap_bottom.load());
+  // menus_portrait_map_confirm), so the map behind it doesn't change. Not the map's cut: it would
+  // also cut the game's shade behind the Yes/No, leaving bright strips (aegis-touch2 r43); the
+  // dimmed tabs show instead, as in landscape.
+  g_confirm_on_map.store(draw && snap.kind == Kind::Confirm && snap.over_map && rh > rw);
+  if (draw && snap.kind == Kind::Map && game_tall) screen_clip_band(g_pmap_top.load(), g_pmap_bottom.load());
   else if (draw && snap.kind == Kind::Map) screen_clip_band(menus_ext::kMapChromeTop, menus_ext::kMapChromeBottom);
   else screen_clip_band(0, 1);
   // M-C1: with a tour's card up, Aegis draws it at the side away from the thumb and the game's card

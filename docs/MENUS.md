@@ -816,8 +816,8 @@ no option here: on map-page entities it crashed the game (r11), as on the loadin
   Yes/No, the Timeline tab and the world (the HUD's tour title at the top) had no cut. Not cut: the
   right column's Cycle Icons and Hide Completed (rows 600–660), mostly under Aegis's bar.
 
-**Portrait** keeps the game's own map tab (as before), since the map's touch works on the 16:9 frame
-(r14: a portrait viewport read `map`, nothing drawn).
+**Portrait** is Aegis's too since layout revision 27 (section "The map in portrait" below). Until
+then it kept the game's own map tab (r14: a portrait viewport read `map`, nothing drawn).
 
 **Checked live (r14, landscape faked phone):** the bar, Clear marker and context `map_cards` with 8
 items; resting the pointer on a tour icon (Gods and Love) brought up the game's card and Aegis's Go to
@@ -892,12 +892,105 @@ tick is CPU preview only (`tools/ui-preview/menus … map`): no done tour's icon
 - **Seen, not changed:** with `hand` left, the game's right-column hints Cycle Icons and Hide
   Completed (rows 600–660) show beside Clear marker; for the right hand they are under the bar.
 
-**Portrait** is not built: the map tab stays the game's in portrait (above), so a bottom sheet would
-have no screen of Aegis's to sit in. The game's card shows there, as before.
+**Portrait:** the card is a bottom sheet (next section).
+
+### The map in portrait
+
+The person chose (2026-11-28) to have Aegis draw the whole map in portrait as well, so the game's tab
+bar and hints go there too. Both the in-world map (M, the compass's tap) and the tour menu's Map tab
+get it. Landscape is unchanged. Built and checked in aegis-touch2 r40–r44 (faked portrait phone 393 ×
+852 pt, safe 59/34, hand right, items, groups and streams; window held at 332 × 720; real clock, 30
+fps cap); the screenshots below are scaled back to 332 × 720.
+
+**The frame is the game's portrait render.** world/menus.cpp no longer leaves the map tab to the game
+when the window is portrait (`map_portrait` is now only the lab's `menu pmap game`). The context is
+`map_cards`, which has no `menu_cards` in it, so dialogue's pan (world/dialog_pan.h) stays off and the
+game renders its map at the window's shape: the map fills the phone, not a slice of a 16:9 frame.
+From the Tours tab (which takes the 16:9 frame) the pan ends 0.8 s after the Map tab comes up, as for
+the game's own map before. map_touch already worked from the frame's camera (fov 50° vertical,
+aspect 0.4611 read live), so the fingers drive the map as in landscape:
+- **Drag** (r40, `map_stream` at 120 Hz): 0.2 of the height at camera distance 2489 moved the centre
+  464.3 units, which is 0.2 × 2 tan 25° × 2489; at 4979, 928.7 (r43).
+- **Pinch** ×2 about (0.5, 0.4) halved the distance (5189 → 2699 camera height) and moved the centre
+  232 toward the point, which kept it still (r40); ×0.5 about (0.3, 0.6) doubled it and moved the
+  centre by (214, 232), the point's offset at aspect 0.4611 (r40).
+
+**The game's chrome in portrait** (r40, `menu pmap aegis 0 1` and the game's own page with `menu pmap
+game`): the game lays its map page out again for the narrow frame. Its tab strip (cut off at both
+sides) sits on a line at 10 % of the height; the right column's hints (Tours Only) start at 89.6 %, the
+bottom row (Esc Back, Set Marker, Zoom, All Photos) at 96 %. The band kept is 10.6–88.5 %
+(`kMapChromeTopPortrait`, `kMapChromeBottomPortrait`, menus_ext.h; the lab's `menu pmap <top>
+<bottom>`): the strip below it is under Aegis's bar (88.5–95 %) or the home indicator. Since dev.38
+master also drops the key prompts' glyphs on the map (`[touch] key_prompts`). Not cut: the region
+panel ("Region Objectives", 0/1 Tours, 0/7 Discovery Sites) that the game shows mid-right while no card
+is up. It opens with the same 64 × 64 BC7 sprite as the cards (r41 `screen order`: draws 400–406), so
+the card's skip run takes it while a tour's card is up and leaves it otherwise, as in landscape, where
+it sits under Aegis's column.
+
+**The layout** (src/ui/menus.cpp, `draw_menu` in portrait over a live view):
+- the bar at the bottom (Close and the tabs), as on the other portrait screens;
+- Clear marker as the ghost at the top, away from the thumb (top leading; trailing for the left hand);
+- with a tour's card up, a **bottom sheet** (`bottom_sheet`, M-C1's portrait form): across the width
+  above the bar, the game's photo on top at 2.6:1 (shrinking to 3.4:1, then gone), the emblem over its
+  corner, the category, the title, "9 stations · 21 min", up to three lines of the Description, and Go
+  to Tour at its foot, nearest the thumb. It is at most 40 % of the safe height above Go to Tour (about
+  the lower 54 % of the screen with the bar). The whole sheet is the item `mnu.<serial>.c`, so a tap
+  on it stays off the map; Go to Tour is its own item on top. CPU preview: `tools/ui-preview/menus
+  <png> <out> map portrait right`.
+- The phone's own Filter icons (Tab) and Photos (F3) go down the top trailing edge (`map-cards-portrait`,
+  layout revision 27; the top leading edge for the left hand, `map-cards-portrait-left`), since the
+  bar and the sheet fill the bottom; landscape keeps them at the bottom leading corner
+  (`map-cards-landscape`). The lab has no phone to draw them: static (`quiver touch validate`, and
+  `quiver touch status` showed revision 27 and context `map_cards`, r42).
+
+**Keeping the icon in view** (world/map_touch.cpp, `map_touch_sheet`, `reveal`). The game's card is
+the one for the icon under the resting pointer, and the map opens with the pointer in its middle
+(on the player, often a tour's icon), so the sheet would cover the icon its card is about. When a new
+card's sheet comes up and the pointer is less than 4 % above the sheet's top or under it, Aegis takes
+the map's camera (as at a gesture), moves the centre over 0.35 s (a smoothstep) so the icon lands at
+55 % of the sheet's top (at least 20 % of the height), within the map's edges, and moves the pointer
+with the icon every frame, so the game keeps the card. Live: on M, Gods of Olympia's icon went from
+(0.497, 0.499) to 0.255 with the card up throughout (r41–r43: one `menus: cards` serial, log `map: the
+sheet covers the card's icon …`); The Battles of Pylos and Sphakteria from 0.718 up to 0.40, where
+the map's south edge stopped it, still above the sheet (r41); Gods and Love from 0.568 to 0.25 (r43);
+the Tours tab's Map tab the same as M (r43).
+
+**Travel's Yes/No keeps the portrait map.** Go to Tour's Yes/No (`confirm_cards,menu_cards`) used to
+start dialogue's pan, so the game re-rendered at 16:9 for the dialog and at portrait again after it.
+Now `menus_portrait_map_confirm()` (a Yes/No whose page below is the tour menu on its Map tab,
+`Snap::over_map`, in a portrait window) keeps the pan off: the map behind the Yes/No is the one the
+person was looking at (r42–r44: `pan` off throughout). The map's cut is off under the Yes/No, as in
+landscape: with it on, it also cut the game's shade, leaving bright strips at the top and bottom
+(r43); now the dimmed tab names show at the top. **The game also re-centres the map when the Yes/No
+closes** (on the player: r41, in portrait and in landscape: −758 from 0 after NO). In a portrait
+window map_touch puts back the view the person left (`map: back from a Yes/No: the view kept`; r42:
+(−5429, −590) before and after; r43 after a drag and a pinch: (−3445, −1331) before and after, with the
+card back up). Landscape keeps the game's re-centring (not changed here; the same code would do it).
+
+**A pointer outside the portrait window.** Turning the phone upright with the map open leaves the
+pointer where the landscape window had it, outside the narrow one, and the game scrolled the map
+toward it to the map's edge (r41: from (−4331, 551) to (4547, 6359)). In a portrait window, while no
+finger is down, map_touch now checks the pointer every 15 presents and puts it back in the middle when
+it is outside or on the window's last pixels (r43: pointer at 3.584 of the width after the turn, back to
+the middle; the centre held at (−3445, 638)).
+
+**Checked live in portrait (r40–r44):** M and the Tours tab's Map tab open as Aegis's (no tab bar or
+hints; context `map_cards`; `menu pmap` says `tall`); drag and pinch as above; a resting pointer on a
+tour icon brings up the sheet (Gods of Olympia, The Oracle of Delphi, Pylos and Sphakteria, Gods and
+Love); Go to Tour (`menu cards tap p`) asks Travel in Aegis's portrait Yes/No, NO comes back to the
+same view with the card, YES travelled (r44: `travel on serial 12: done`, the world, the map handed
+back); a long press on Delphi's icon asked Travel (log `long press … Go to Tour`), on land it set a
+marker, and Clear marker removed it (`cleared`, r40, r43); Close left for the world (`explore`); the
+Map tab back to Tours took the 16:9 pan and the Tours list again. **Landscape** (r41, r44, same
+builds): the bar, Clear marker, the side card at the left and Go to Tour as in "The card at one side",
+no sheet (`sheet` 0) and no reveal.
+
+**Not checked:** a real phone (its Filter icons and Photos buttons in the portrait layers, and how
+`avoid: move` treats Aegis's items); the left hand in portrait; a done tour's tick in the sheet (CPU
+preview only); the Timeline tab and Help from the portrait map (unchanged code paths).
 
 ## Not built yet
 
-- The map card as a bottom sheet in portrait (the portrait map tab is the game's).
 - The Timeline's pictures.
 - The YES/NO and the tab names in other languages.
 - PressStartPage ("press any key") stays the game's, with the layout's tap.
@@ -1017,8 +1110,9 @@ In what follows, `Q` stands for `quiver --machine rayblaster lab`, and every com
   or play the generic accept that Aegis plays?
 - **Labels:** "N/M Unlocked", "Current", "Selected", "Locked" and "Select" are English; find their
   string ids (`menu texts Unlocked`).
-- **The Timeline's pictures**: section "Map and Timeline". **The map card** in portrait, and for
-  sites and places (they keep the game's card): section "The card at one side (M-C1)".
+- **The Timeline's pictures**: section "Map and Timeline". **The map card** for sites and
+  places (they keep the game's card): section "The card at one side (M-C1)". The region panel on the
+  portrait map, and keeping the view after a Yes/No in landscape: section "The map in portrait".
 - **Labels with no id** (YES, NO, the tab names) are English.
 - **Pictures:** tour rows can only show their category's emblem, since a tour's own photo isn't loaded
   until it is featured (r46). The Characters tab's landscape far side is empty.

@@ -14,7 +14,8 @@
 // pages' hidden flag doesn't take (r11: the flag on one crashed the game), and emptying +0xf0 through
 // its setter left the widget up (r13). Its draws are dropped instead (core/screen.h,
 // screen_skip_run; touch-dt r65), and Aegis draws a tour's card at the side away from the thumb
-// (M-C1), with the bar and Go to Tour under the thumb.
+// (M-C1; in portrait a bottom sheet above the bar, docs/MENUS.md "The map in portrait"), with the
+// bar and Go to Tour under the thumb.
 
 #include <atomic>
 #include <cstdio>
