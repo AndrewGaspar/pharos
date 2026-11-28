@@ -337,9 +337,10 @@ void draw_card(const Pen& p, HudPlaced& out, Rect card, const HudTour& t, const 
     p.text(lab, lst, lx + 26, b.y + 12, lw, Align::Left, fade(kText, a), 1);
   }
   if (a > 0.5f) {  // a fading card takes no taps
+    // The body first: the phone stacks items in their order, the last on top, so the buttons win.
+    add_item(out, p, card, s, "card");
     add_item(out, p, b1, s, "card.map");
     add_item(out, p, b2, s, "card.tours");
-    add_item(out, p, card, s, "card");
   }
   out.card = p.P(card);
 }

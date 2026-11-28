@@ -51,7 +51,8 @@ constexpr uintptr_t kTrackerVmVt = 0x4423f08;  // HUDDiscoveryModeTourTrackerVie
 // Module: +0x1f0 the camera's position, +0x23c the view direction (x, y, normalised), +0x260 the
 // compass's half width (the Angle units).
 // Tour tracker module: +0x1f8 its view model (a handle): +0x20 TourIcon, +0x28 TourTitle (a string
-// id), +0x2c and +0x30 the stations (done, total: read live), +0x34..+0x36 flags (+0x35 IsTourActive).
+// id), +0x2c StationCount (the tour's stations), +0x30 the stations done (counted up to the first not
+// done: 0x2e5d08c), +0x34 all done, +0x35 IsTourActive, +0x36 (set as the panel hides).
 const uint8_t kCompassSig[16] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0x12, 0xbe, 0x0d, 0x00, 0x80, 0xbb};
 const uint8_t kTrackerSig[16] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0xe8, 0x72, 0xb9, 0x0d, 0x00, 0x80, 0xbb};
 const uint8_t kIconSig[16] = {0x48, 0x89, 0x5c, 0x24, 0x20, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x60, 0x48, 0x8b};
@@ -140,24 +141,32 @@ UpdateFn g_compass_update = nullptr, g_tracker_update = nullptr;
 EntryFn g_icon_update = nullptr, g_point_update = nullptr;
 std::atomic<int> g_hooked{0};  // 0 not tried, 1 in, -1 mismatch
 
+// Each object is checked readable once, then read directly (this runs for every entry, every frame).
+template <typename T>
+T at(uintptr_t p) {
+  T v;
+  memcpy(&v, reinterpret_cast<const void*>(p), sizeof(T));
+  return v;
+}
 Icon read_entry(uintptr_t e, bool point) {
   Icon ic;
   ic.entry = e;
   ic.point = point;
-  ic.out = rd<uint8_t>(e + 0x21) != 0;
-  const uintptr_t vm = deref(rd<uintptr_t>(e + 0x18));
-  if (vm && vt_rva(vm) == kIconVmVt) {
+  if (!readable(e, 0x38)) return ic;
+  ic.out = at<uint8_t>(e + 0x21) != 0;
+  const uintptr_t vm = deref(at<uintptr_t>(e + 0x18));
+  if (vm && readable(vm, 0x50) && at<uintptr_t>(vm) == base() + kIconVmVt) {
     ic.vm = vm;
-    ic.texture = rd<uint64_t>(vm + 0x20);
-    ic.dist = rd<float>(vm + 0x30), ic.range = rd<float>(vm + 0x34);
-    ic.angle = rd<float>(vm + 0x38), ic.height = rd<float>(vm + 0x3c);
-    for (int i = 0; i < 9; ++i) ic.flags[i] = rd<uint8_t>(vm + 0x40 + i);
+    ic.texture = at<uint64_t>(vm + 0x20);
+    ic.dist = at<float>(vm + 0x30), ic.range = at<float>(vm + 0x34);
+    ic.angle = at<float>(vm + 0x38), ic.height = at<float>(vm + 0x3c);
+    memcpy(ic.flags, reinterpret_cast<const void*>(vm + 0x40), sizeof(ic.flags));
   }
   if (point) {
-    ic.dir[0] = rd<float>(e + 0x2c), ic.dir[1] = rd<float>(e + 0x30);
-  } else if (const uintptr_t c = deref(rd<uintptr_t>(e + 0x28))) {
+    ic.dir[0] = at<float>(e + 0x2c), ic.dir[1] = at<float>(e + 0x30);
+  } else if (const uintptr_t c = deref(at<uintptr_t>(e + 0x28)); c && readable(c, 0x50)) {
     ic.ctrl_vt = vt_rva(c);
-    ic.type = rd<int>(c + 0x48);
+    ic.type = at<int>(c + 0x48);
   }
   return ic;
 }
@@ -520,9 +529,9 @@ void update(IDXGISwapChain* sc) {
   const bool fresh = c.updates && tick - c.at < 500;
   const bool draw = active && explore && fresh;
 
-  // The tour: done / total from the tracker (+0x2c, +0x30), active from +0x35.
+  // The tour: its stations (+0x2c) and those done (+0x30), active from +0x35.
   const bool tour_on = tr.vm && tr.flags[1] && tick - tr.at < 2000;
-  const int done = std::min(tr.a, tr.b), total = std::max(tr.a, tr.b);
+  const int done = tr.b, total = tr.a;
   {
     std::lock_guard lk(g_st_mu);
     if (tr.vm && tick - tr.at < 2000) {
