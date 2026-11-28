@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -492,6 +493,7 @@ struct Snap {
   std::vector<Row> rows;
   int tab = -1;  // Tours: the tab showing
   bool over_title = false;  // a page under the top one is the title screen (a Yes/No asked there)
+  bool over_map = false;    // ... is the tour menu on its Map tab (Travel's Yes/No, asked by Go to Tour)
   std::vector<float> vals;  // Options: each row's value (not part of the screen's identity: a drag keeps its ids)
   // A character or mount list: each row's IsSelected, the game's current choice (not part of the
   // identity either: a Select changes it and must keep the list where it is).
@@ -567,6 +569,12 @@ std::atomic<uintptr_t> g_top_vt{0};     // the active top page's vtable RVA (UI 
 
 std::atomic<bool> g_options_full{false};  // the player chose the game's own Options page (until it closes)
 std::atomic<bool> g_map_drawn{false};     // Aegis draws its bar over the Map tab
+// Lab (`menu pmap`): the Map tab in a portrait window, -1 Aegis's (the default), 0 the game's (as
+// before), and the band of the game's UI kept there (menus_ext::kMapChromeTopPortrait).
+std::atomic<int> g_pmap_force{-1};
+std::atomic<float> g_pmap_top{menus_ext::kMapChromeTopPortrait}, g_pmap_bottom{menus_ext::kMapChromeBottomPortrait};
+std::atomic<bool> g_map_tall{false};  // the map tab drawn over the game's portrait frame
+std::atomic<bool> g_confirm_on_map{false};  // Aegis draws a Yes/No over the map tab in a portrait window
 uintptr_t g_options_full_page = 0;          // ... for this page (UI thread)
 
 // An option of the Options page by its label id (any section or subsection), or 0.
@@ -754,7 +762,11 @@ void take_snapshot(const std::vector<StackPage>& st) {
     s.page_vt = st.back().vt;
     s.state = rd<int32_t>(s.page + kPageState);
   }
-  for (size_t i = 0; i + 1 < st.size(); ++i) s.over_title = s.over_title || st[i].vt == kTitlePageVt;
+  for (size_t i = 0; i + 1 < st.size(); ++i) {
+    s.over_title = s.over_title || st[i].vt == kTitlePageVt;
+    if (st[i].vt == kTourMenuVt)
+      if (const uintptr_t c = hptr(st[i].page + kTmChild)) s.over_map = s.over_map || vt_rva(c) == menus_ext::kWorldMapPageVt;
+  }
   if (s.page && s.page_vt == kMsgBoxPageVt) {
     const uintptr_t vm = hptr(s.page + kMsgPageVm);
     if (vm && vt_rva(vm) == kMsgBoxVmVt) {
@@ -1722,13 +1734,26 @@ void draw_screen(IDXGISwapChain* sc) {
   // A portrait phone showing the 16:9 frame (the layout's "rotation": "fit") gets the game's own
   // page until menus have their portrait framing (docs/MENUS.md).
   const bool band = have_view && view.orientation == "portrait" && rw > rh;
-  // The Map tab stays the game's in portrait: the map's touch works on the whole 16:9 frame.
-  const bool map_portrait = snap.kind == Kind::Map && (rh > rw || (have_view && view.orientation == "portrait"));
+  // The Map tab is Aegis's in portrait too (docs/MENUS.md, "The map in portrait"); the lab's
+  // `menu pmap game` gives it back to the game there, as before.
+  const bool map_portrait =
+      snap.kind == Kind::Map && g_pmap_force.load() == 0 && (rh > rw || (have_view && view.orientation == "portrait"));
   const bool draw = active && supported && covered && !band && !map_portrait;
   g_map_drawn.store(draw && snap.kind == Kind::Map);
-  // Under Aegis's bar the game's own tab bar (the top 10 %) and key hints (the bottom 5 %) are cut
-  // off the map tab (core/screen.h, screen_clip_band; docs/MENUS.md, "The map's chrome").
-  if (draw && snap.kind == Kind::Map) screen_clip_band(menus_ext::kMapChromeTop, menus_ext::kMapChromeBottom);
+  if (!(draw && snap.kind == Kind::Map)) map_touch_sheet(0, 0);
+  // Under Aegis's bar the game's own tab bar and header and its key hints are cut off the map tab
+  // (core/screen.h, screen_clip_band; docs/MENUS.md, "The map's chrome"). The game lays its map page
+  // out again for a portrait frame, so the band there is its own. While dialogue's pan still shows
+  // the game a 16:9 frame (just after the Tours tab), the frame is landscape.
+  const bool game_tall = rh > rw && !vswap_active();
+  g_map_tall.store(draw && snap.kind == Kind::Map && game_tall);
+  // Travel's Yes/No over the portrait map keeps the portrait frame (dialog_pan stays off for it:
+  // menus_portrait_map_confirm) and the map's cut, so the map behind it doesn't change.
+  const bool confirm_on_map = draw && snap.kind == Kind::Confirm && snap.over_map && rh > rw;
+  g_confirm_on_map.store(confirm_on_map);
+  if ((draw && snap.kind == Kind::Map && game_tall) || (confirm_on_map && game_tall))
+    screen_clip_band(g_pmap_top.load(), g_pmap_bottom.load());
+  else if (draw && snap.kind == Kind::Map) screen_clip_band(menus_ext::kMapChromeTop, menus_ext::kMapChromeBottom);
   else screen_clip_band(0, 1);
   // M-C1: with a tour's card up, Aegis draws it at the side away from the thumb and the game's card
   // (beside the tapped icon) is dropped at the draw (menus_ext::skip_game_card). It stays
@@ -2180,6 +2205,14 @@ void draw_screen(IDXGISwapChain* sc) {
         keys.push_back({"b", Act::Esc, 0});
         for (const auto& k : ek) keys.push_back({k.key, ext_act(k.what), k.index});
         placed = ui::draw_menu(g_list, m, s, 0);
+        // Portrait: the bottom sheet's top, so the map keeps the card's icon above it (map_touch).
+        float sheet = 0;
+        if (m.portrait && s.card.on)
+          for (const auto& it : placed.items)
+            if (it.id == s.card.id) sheet = it.r.y / H;
+        unsigned sheet_card = 0;
+        if (sheet > 0) sheet_card = unsigned(std::hash<std::u16string>{}(card->title)) | 1u;
+        map_touch_sheet(sheet, sheet_card);
       }
     } else if (snap.kind == Kind::Blade) {
       screen = "pause";
@@ -2729,6 +2762,20 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     wait_presents(3, 3000);
     return "{\"hide\":" + std::to_string(g_hide_force.load()) + ",\"method\":" + std::to_string(g_hide_method.load()) + "}";
   }
+  if (sub == "pmap") {
+    // menu pmap [aegis|game] [<top> <bottom>]: the portrait map tab, and the game's UI band kept there.
+    const bool mode = a.size() >= 2 && (a[1] == "aegis" || a[1] == "game");
+    if (mode) g_pmap_force.store(a[1] == "game" ? 0 : -1);
+    const size_t i = mode ? 2 : 1;
+    if (a.size() >= i + 2) g_pmap_top.store(std::stof(a[i])), g_pmap_bottom.store(std::stof(a[i + 1]));
+    else if (a.size() > i) return lab_error(ok, "menu pmap [aegis|game] [<top> <bottom>]");
+    if (a.size() >= 2) wait_presents(3, 3000);
+    char b[160];
+    snprintf(b, sizeof(b), "{\"pmap\":\"%s\",\"top\":%.3f,\"bottom\":%.3f,\"tall\":%s}",
+             g_pmap_force.load() == 0 ? "game" : "aegis", g_pmap_top.load(), g_pmap_bottom.load(),
+             g_map_tall.load() ? "true" : "false");
+    return b;
+  }
   if (sub == "cards") {
     if (a.size() >= 2 && (a[1] == "on" || a[1] == "off" || a[1] == "auto")) g_force.store(a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1);
     else if (a.size() >= 3 && a[1] == "tap") {
@@ -2745,7 +2792,7 @@ std::string verb(const std::vector<std::string>& a, bool& ok) {
     if (a.size() >= 2) wait_presents(3, 3000);
     return cards_json();
   }
-  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | row <n> | item <n> | answer yes|no | pause options|quit_tour|quit_desktop|cmd20 | hide on|off|auto [flag|setvisible|none] | cards ...]");
+  if (!sub.empty()) return lab_error(ok, "menu [tours | super | texts [filter] | back | row <n> | item <n> | answer yes|no | pause options|quit_tour|quit_desktop|cmd20 | hide on|off|auto [flag|setvisible|none] | cards ... | pmap ...]");
   Snap s;
   {
     std::lock_guard lk(g_snap_mu);
@@ -2766,6 +2813,8 @@ void menus_init() {
   screen_set_context_filter(context_filter);
   if (lab_active()) lab_verb("menu", verb);
 }
+
+bool menus_portrait_map_confirm() { return g_confirm_on_map.load(); }
 
 void menus_on_present(IDXGISwapChain* sc) {
   if (g_spr_state.load() == 1) g_spr_state.store(2);

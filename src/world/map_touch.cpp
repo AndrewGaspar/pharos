@@ -172,6 +172,28 @@ struct Stats {
   std::string last;
 } S;
 
+// Portrait: Aegis's bottom sheet for a tour's card (world/menus.cpp) covers the lower half of the
+// map. When a sheet comes up for an icon under it, the map moves the icon up above the sheet and the
+// pointer goes with it (the game keeps the card while the pointer rests on the icon), as a phone's
+// maps app brings a selected pin into view.
+std::atomic<float> g_sheet_top{0};      // the sheet's top (fraction of the frame), 0 none
+std::atomic<uint32_t> g_sheet_card{0};  // which card it shows (a hash of its title)
+struct Reveal {
+  bool on = false;
+  uint32_t card = 0;      // the card last seen (a reveal starts when it changes to a new one)
+  float wx = 0, wy = 0;   // the icon's map point
+  float c0x = 0, c0y = 0, c1x = 0, c1y = 0;  // the centre at the start and the end
+  double t0 = 0;
+  unsigned n = 0;         // reveals started (lab)
+} R;
+constexpr double kRevealTime = 0.35;  // s, a smoothstep
+
+// The view kept while a Yes/No is over the map (map_touch_on_present).
+struct Keep {
+  bool have = false, confirm = false;
+  float x = 0, y = 0;
+} K;
+
 float plane_z(const Engine& e) { return fptr(e.ent + kEntityPos)[2]; }
 float dmin(const Engine& e) { return H.orig_min + kLowAdd - plane_z(e); }
 float dmax(const Engine& e) {
@@ -891,7 +913,79 @@ void animate(const Engine& e, double t) {
   write_centre(e, M.cx, M.cy);
 }
 
+// The pointer, as a fraction of the game window's client area.
+bool pointer_frac(float* fx, float* fy) {
+  HWND w = game_window();
+  POINT p;
+  RECT r;
+  if (!w || !GetCursorPos(&p) || !ScreenToClient(w, &p) || !GetClientRect(w, &r) || r.right <= 0 || r.bottom <= 0)
+    return false;
+  *fx = float(p.x) / float(r.right);
+  *fy = float(p.y) / float(r.bottom);
+  return *fx >= 0 && *fx <= 1 && *fy >= 0 && *fy <= 1;
+}
+
+// The game's window is portrait (taller than wide).
+bool tall_window() {
+  HWND w = game_window();
+  RECT r;
+  return w && GetClientRect(w, &r) && r.bottom > r.right;
+}
+
+// Portrait's bottom sheet (Reveal, above): start when a new card's sheet covers the pointer, then
+// move the centre along a smoothstep and the pointer with the icon.
+void reveal(double t) {
+  const float top = g_sheet_top.load();
+  const uint32_t card = top > 0 ? g_sheet_card.load() : 0;
+  Engine e;
+  if (G.down || !g_map || !g_cam.ok || !engine(&e)) {
+    R.on = false;
+    R.card = card;
+    return;
+  }
+  if (card != R.card) {
+    R.card = card;
+    float fx, fy;
+    if (card && !R.on && pointer_frac(&fx, &fy) && fy > top - 0.04f) {
+      take_over(e);
+      const float* p = fptr(e.ent + kEntityPos);
+      const float d = cam_height(e) - plane_z(e);
+      float ox, oy;
+      offset(fx, fy, d, &ox, &oy);
+      R.wx = p[0] + ox, R.wy = p[1] + oy;
+      // The icon to the middle of the map left above the sheet (below the safe area's top).
+      const float to = std::max(0.2f, 0.55f * top);
+      offset(fx, to, d, &ox, &oy);
+      R.c0x = R.c1x = p[0];
+      R.c0y = p[1];
+      R.c1y = clamp_c(R.wy - oy, true, d);
+      if (std::fabs(R.c1y - R.c0y) > 1) {
+        M.coast = M.spring = false;
+        M.d = d;
+        R.on = true;
+        R.t0 = t;
+        ++R.n;
+        ACO_LOG("map: the sheet covers the card's icon at (%.3f, %.3f): moving it up to %.3f", fx, fy, to);
+      }
+    }
+  }
+  if (!R.on) return;
+  const float u = float(std::min(1.0, (t - R.t0) / kRevealTime)), s = u * u * (3 - 2 * u);
+  M.cx = M.raw_cx = R.c0x + (R.c1x - R.c0x) * s;
+  M.cy = M.raw_cy = R.c0y + (R.c1y - R.c0y) * s;
+  write_centre(e, M.cx, M.cy);
+  // The pointer follows the icon to where the centre written now puts it.
+  const float d = cam_height(e) - plane_z(e), k = 2.0f * g_cam.tanv * d;
+  if (k > 0) point_at(0.5f + (R.wx - M.cx) / (k * g_cam.aspect), 0.5f - (R.wy - M.cy) / k);
+  if (u >= 1) R.on = false;
+}
+
 }  // namespace
+
+void map_touch_sheet(float top, unsigned card) {
+  g_sheet_top.store(top);
+  g_sheet_card.store(card);
+}
 
 void map_touch_on_present() {
   if (title::origins) return;
@@ -916,9 +1010,43 @@ void map_touch_on_present() {
     read_camera();
   else
     g_cam.ok = false;
+  reveal(now_s());
+  // A portrait window that the pointer is outside of (the phone turned upright with the map open:
+  // the pointer stays where the landscape window had it): the game scrolls the map toward it until
+  // the map's edge (aegis-touch2 r41). The pointer goes back to the middle, as the game puts it
+  // when the map opens.
+  if (map && !G.down && g_presents % 15 == 0) {
+    float fx, fy;
+    if (tall_window() && !pointer_frac(&fx, &fy)) {
+      point_at(0.5f, 0.5f);
+      ACO_LOG("map: the pointer was outside the portrait window: back to its middle");
+    }
+  }
   Engine e;
   if (!H.on || !engine(&e)) return;
   const double t = now_s();
+  // Travel's Yes/No over the map: when it closes (NO), the game puts the map back where it opened
+  // (on the player; aegis-touch2 r41, in portrait and in landscape). In a portrait window Aegis puts
+  // back the view the person left (landscape keeps the game's way for now).
+  {
+    const float* c = fptr(e.ent + kEntityPos);
+    if (map) {
+      if (K.confirm && K.have && tall_window()) {
+        M.cx = M.raw_cx = K.x;
+        M.cy = M.raw_cy = K.y;
+        M.coast = M.spring = false;
+        M.pin = 20;
+        ACO_LOG("map: back from a Yes/No: the view kept at (%.0f, %.0f)", K.x, K.y);
+      } else if (!M.coast && !M.spring && !G.down && !R.on) {
+        K.x = c[0], K.y = c[1], K.have = true;
+      }
+      K.confirm = false;
+    } else if (context_has("confirm") || context_has("confirm_cards")) {
+      K.confirm = true;
+    } else {
+      K.have = K.confirm = false;
+    }
+  }
   if (G.down && t - G.last > kGestureTimeout) {
     ++S.timeouts;
     release(e, t);
@@ -991,12 +1119,12 @@ void map_touch_init() {
              "\"hw\":%.2f,\"off\":%.3f,\"cam\":{\"ok\":%d,\"x\":%.2f,\"y\":%.2f,\"h\":%.2f,\"fov\":%.3f,\"aspect\":%.4f},"
              "\"down\":%d,\"coast\":%d,\"spring\":%d,\"v\":[%.1f,%.1f],\"d\":%.2f,"
              "\"events\":{\"press\":%u,\"value\":%u,\"release\":%u,\"timeout\":%u,\"fling\":%u,\"hold\":%u,\"clear\":%u},"
-             "\"latency_ms\":{\"n\":%u,\"avg\":%.1f,\"max\":%.1f},\"last\":%s}",
+             "\"latency_ms\":{\"n\":%u,\"avg\":%.1f,\"max\":%.1f},\"last\":%s,\"sheet\":%.3f,\"reveals\":%u}",
              g_sig_ok, ok, g_map, H.on, p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0, ok ? *fptr(e.mgr + kMgrMinH) : 0,
              ok ? *fptr(e.mgr + kMgrMaxH) : 0, H.hw, H.off, g_cam.ok, g_cam.x, g_cam.y, g_cam.h,
              2 * std::atan(g_cam.tanv) * 57.29578f, g_cam.aspect, G.down, M.coast, M.spring, M.vx, M.vy, M.d,
              S.presses, S.values, S.releases, S.timeouts, S.flings, S.holds, S.clears, L.n, L.n ? L.sum / L.n : 0.0,
-             L.max, json_str(S.last).c_str());
+             L.max, json_str(S.last).c_str(), g_sheet_top.load(), R.n);
     return buf;
   });
   // map_gesture <press|value|release> <value> <x> <y>: one event, as the phone's action.

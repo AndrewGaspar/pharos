@@ -6,7 +6,8 @@
 //   a header, a scrolling list and a bar at the bottom (a round Close/Back button and the tab
 //   strip); the other side shows the focused item's title and text. A primary action (Resume, Go
 //   to Tour) sits in the bar's place when there are no tabs, or just above the bar.
-// - Portrait: the header at the top, the list, the primary action and the bar at the bottom.
+// - Portrait: the header at the top, the list, the primary action and the bar at the bottom (over
+//   a live view, a side card becomes a bottom sheet above the bar, the primary at its foot).
 // - Rows are at least 56 pt; switches, steppers and sliders are drawn in the game's colours.
 // - Confirm dialogs (X-C1): the title and text centred, YES at the bottom on the thumb side, NO
 //   beside it (or at the other bottom corner for two hands).
@@ -85,8 +86,9 @@ struct MenuScreen {
   float detail_pic_w = 0;  // points: the landscape photo's width (0 = the side's), e.g. a small portrait
   // A card fixed at the side away from the thumb, over a live view (the map's tour card, M-C1):
   // a glass card with the photo on top (the emblem over its corner), then the kicker, the title, a
-  // short line of facts (and a gold tick when done) and the text. Landscape only. Its height fits
-  // the content, down to the top of the ghost button.
+  // short line of facts (and a gold tick when done) and the text. Landscape: its height fits the
+  // content, down to the top of the ghost button. Portrait: a bottom sheet across the width above
+  // the bar, with the primary action at its foot, at most 40 % of the safe height above it.
   struct SideCard {
     bool on = false;
     std::u32string kicker, title, meta, body;

@@ -19,5 +19,11 @@ namespace aco {
 void map_touch_init();        // DllMain, after quiver_init
 void map_touch_on_present();  // Present, before the upscaler's frame advances
 void map_touch_clear_marker();  // as `map.clear_marker` (the tour menu's Map tab, world/menus_map.cpp)
+// Portrait: Aegis's bottom sheet for a tour's card is up with its top at `top` (a fraction of the
+// frame; 0 = none), for card `card` (any id that changes with the card). When a new card's sheet
+// covers the pointer (the icon), the map brings the icon up above the sheet over 0.35 s and moves
+// the pointer with it, so the game keeps the card (world/menus.cpp; docs/MENUS.md, "The map in
+// portrait").
+void map_touch_sheet(float top, unsigned card);
 
 }  // namespace aco

@@ -454,6 +454,63 @@ Rect side_card(const Pen& p, Rect S, float cx, float cw, float max_bottom, bool 
   return r;
 }
 
+// Portrait's equivalent of the side card: a bottom sheet across the column, its content above the
+// primary action (drawn over the sheet's foot by the caller, so the first thing nearest the thumb is
+// Go to Tour), at most max_h tall above it. The photo is wider than the side card's (2.6:1, shrinking
+// to 3.4:1, then gone) so more of the map stays in view; the text keeps 1 to 3 lines. Returns the
+// sheet's rect (its glass reaches under the primary), empty when there is no room.
+Rect bottom_sheet(const Pen& p, float cx, float cw, float y_primary, bool has_primary, float max_h,
+                  const MenuScreen::SideCard& c) {
+  constexpr float kPad = 14, kCardRadius = 14;
+  const float k = p.k;
+  const float x = cx - 8, w = cw + 16, tw = w - 2 * kPad;
+  // The sheet's foot: under the primary (with the sheet's padding round it), else its own bottom.
+  const float foot = has_primary ? y_primary + kRow + 8 : y_primary;
+  const float content_bottom = has_primary ? y_primary - 10 : y_primary;
+  if (max_h < 100 || w < 200) return {};
+  const TextStyle ks = p.ts(Face::Bold, 11.5f, 0.16f), ts = p.ts(Face::Bold, 22, 0, 1.1f), ms = p.ts(Face::Body, 14),
+                  bs = p.ts(Face::Body, 15, 0, 1.35f);
+  const std::u32string K = upper(c.kicker);
+  const float kh = K.empty() ? 0 : p.h(p.lay(K, ks, tw, 1)) + 4;
+  const float th = c.title.empty() ? 0 : p.h(p.lay(c.title, ts, tw, 2));
+  const float mh = c.meta.empty() && !c.done ? 0 : 6 + p.h(p.lay(U"0", ms, tw, 1));
+  float ph = w / 2.6f;
+  int lines = 3;
+  auto body_h = [&](int n) { return c.body.empty() || n <= 0 ? 0.0f : 8 + p.h(p.lay(c.body, bs, tw, n)); };
+  auto total = [&](float photo, int n) { return photo + kPad + kh + th + mh + body_h(n) + 4; };
+  while (lines > 1 && total(ph, lines) > max_h) --lines;
+  while (ph > w / 3.4f && total(ph, lines) > max_h) ph = std::max(w / 3.4f, ph - 4);
+  if (total(ph, lines) > max_h) ph = 0;
+  if (total(ph, lines) > max_h) lines = 0;
+  const float h = std::min(max_h, total(ph, lines));
+  const float top = content_bottom - h;
+  const Rect r{x, top, w, foot - top};
+  glass(p, r, kCardRadius, Glass::Normal);
+  if (ph > 0) {
+    const Rect pr{x, top, w, ph};
+    if (c.photo.ok()) picture(p, pr, c.photo, kCardRadius, 1, 0, ph * 0.22f);
+    else p.dl.panel(p.P(pr), kCardRadius * k, rgba(40, 42, 48, 0.6f), rgba(22, 24, 28, 0.2f));
+    p.dl.panel(p.P(r), kCardRadius * k, {}, {}, std::max(1.0f, k), kEdge);  // the frame again, over the photo
+    if (c.emblem.ok()) {
+      const float e = 38;
+      picture(p, {x + 10, top + ph - 10 - e, e, e}, c.emblem, 6);
+    }
+  }
+  float y = top + ph + kPad;
+  if (!K.empty()) y += p.text(K, ks, x + kPad, y, tw, Align::Left, kGold, 1) + 4;
+  if (!c.title.empty()) y += p.text(c.title, ts, x + kPad, y, tw, Align::Left, kText, 2);
+  if (mh > 0) {
+    y += 6;
+    float mx = x + kPad;
+    if (c.done) icon_check(p, mx + 7, y + 9, 14, kGold), mx += 20;
+    p.text(c.meta, ms, mx, y, tw - (mx - x - kPad), Align::Left, kMuted, 1);
+    y += mh - 6;
+  }
+  if (lines > 0 && !c.body.empty())
+    p.text(c.body, bs, x + kPad, y + 8, tw, Align::Left, rgba(226, 222, 214), lines);
+  return r;
+}
+
 }  // namespace
 
 void draw_picture(DrawList& dl, Rect r, const MenuPic& pic, float radius_px, float alpha) {
@@ -576,6 +633,7 @@ MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float 
   float y_bar = bottom - kRow, y_primary = 0, list_bottom;
   if (has_bar) {
     y_primary = y_bar - kGap - kRow;
+    if (!L && s.card.on) y_primary -= 10;  // the bottom sheet's foot fits under the primary, clear of the bar
     list_bottom = (has_primary ? y_primary : y_bar) - 10;
   } else {
     y_primary = y_bar;
@@ -624,6 +682,14 @@ MenuPlaced draw_menu(DrawList& dl, const Metrics& m, const MenuScreen& s, float 
   }
   if (L && s.card.on) {
     const Rect r = side_card(p, S, cx, cw, bottom - (s.ghost.empty() ? 0 : 44 + 12), left, s.card);
+    if (!s.card.id.empty() && r.w > 0) out.items.push_back({p.P(r), s.card.id, "", false, 0, true});
+  } else if (s.card.on) {
+    // Portrait: a bottom sheet above the bar, the primary at its foot; at most 40 % of the safe
+    // height above the primary, so the upper half of the map stays in view.
+    const float above = has_primary ? y_primary - 10 : (has_bar ? y_bar - kGap : bottom);
+    const float ghost_bottom = s.ghost.empty() ? S.y : S.y + 8 + 44 + 12;
+    const float max_h = std::min(0.4f * S.h, above - ghost_bottom);
+    const Rect r = bottom_sheet(p, cx, cw, has_primary ? y_primary : above, has_primary, max_h, s.card);
     if (!s.card.id.empty() && r.w > 0) out.items.push_back({p.P(r), s.card.id, "", false, 0, true});
   }
   // The list, clipped to its viewport and offset by the scroll.

@@ -26,6 +26,7 @@
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
 #include "world/dialogue.h"
+#include "world/menus.h"
 
 namespace aco {
 namespace {
@@ -585,8 +586,10 @@ void dialog_pan_on_present(IDXGISwapChain* sc) {
   if (cfg.display_dialog == "pan" && aspect < 0.95f && !stereo_active()) {
     if (said)
       // Aegis's own menu screens (world/menus.h) also take the 16:9 frame in a portrait window: the
-      // game's page behind them is its landscape picture, not a portrait crop or band.
-      want = has_word(ctx, "dialog") || has_word(ctx, "menu_cards") ||
+      // game's page behind them is its landscape picture, not a portrait crop or band. Not Travel's
+      // Yes/No over Aegis's portrait map: the map behind it stays as it was (docs/MENUS.md, "The map
+      // in portrait").
+      want = has_word(ctx, "dialog") || (has_word(ctx, "menu_cards") && !(menus_portrait_map_confirm() && !S.on)) ||
              (S.on && (has_word(ctx, "menu") || has_word(ctx, "confirm")));
   }
   if (S.force >= 0) want = S.force == 1 && aspect < 0.95f && !stereo_active();

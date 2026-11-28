@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 25,
+  "revision": 27,
   "rotation": "fit",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, hud_game, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, story_end, loading, and menu_cards, confirm_cards and map_cards while Aegis draws a menu screen itself). README.md beside this file says how each binding was verified.",
@@ -193,6 +193,33 @@
         "two_drag": null,
         "pinch": {"action": "map.gesture", "at": "point"}
       }
+    },
+    {
+      "name": "map-cards-landscape",
+      "$comment": "Aegis's map tab in landscape: the map's Tours only (Tab) and All photos (F3) at the bottom leading corner, away from Aegis's column on the thumb side.",
+      "when": {"context": ["map_cards"], "orientation": ["landscape_left", "landscape_right"]},
+      "widgets": [
+        {"id": "tours-only", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -56], "size": [132, 48], "label": {"text": "Tours only"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"},
+        {"id": "all-photos", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "size": [132, 48], "label": {"text": "All photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"}
+      ]
+    },
+    {
+      "name": "map-cards-portrait",
+      "$comment": "Aegis's map tab in portrait (docs/MENUS.md, \"The map in portrait\"): Aegis's bar and the tour's bottom sheet fill the bottom and its Clear marker sits at the top leading corner (trailing for the left hand), so Tours only (Tab) and All photos (F3) go down the other top corner, away from the thumb.",
+      "when": {"context": ["map_cards"], "orientation": ["portrait"], "hand": ["right", "both"]},
+      "widgets": [
+        {"id": "tours-only", "kind": "button", "region": "overlay", "anchor": "top_trailing", "size": [132, 48], "label": {"text": "Tours only"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"},
+        {"id": "all-photos", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [132, 48], "label": {"text": "All photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"}
+      ]
+    },
+    {
+      "name": "map-cards-portrait-left",
+      "$comment": "As map-cards-portrait, for the left hand: Aegis's Clear marker is at the top trailing corner, so these go down the top leading one.",
+      "when": {"context": ["map_cards"], "orientation": ["portrait"], "hand": ["left"]},
+      "widgets": [
+        {"id": "tours-only", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [132, 48], "label": {"text": "Tours only"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"},
+        {"id": "all-photos", "kind": "button", "region": "overlay", "anchor": "top_leading", "offset": [0, 56], "size": [132, 48], "label": {"text": "All photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"}
+      ]
     },
     {
       "name": "menu",

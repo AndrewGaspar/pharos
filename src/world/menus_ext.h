@@ -70,6 +70,10 @@ inline std::string utf8(const std::u16string& w) {
 // tab bar and header, below it its key hints (touch-dt r62, 1280x720: the bar's underline is row 72,
 // the hints' words start at row 689).
 constexpr float kMapChromeTop = 0.106f, kMapChromeBottom = 0.95f;
+// The same for the game's map page in a portrait frame (aegis-touch2 r40, 332x720: the tabs' underline
+// at 10 %, the right column's Tours Only hint from 89.6 %, the bottom row of hints at 96 %; Aegis's bar
+// covers 88.5-95 %). docs/MENUS.md, "The map in portrait".
+constexpr float kMapChromeTopPortrait = 0.106f, kMapChromeBottomPortrait = 0.885f;
 
 // The page types (vtables, ACOdyssey.exe 1.5.6).
 constexpr uintptr_t kTimelinePageVt = 0x44423e0;  // DiscoveryTimelinePage

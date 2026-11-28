@@ -17,5 +17,8 @@ namespace aco {
 // Tour's tours and categories, back, answer, hide, and `menu cards ...`.
 void menus_init();                         // DllMain, after lab_init and quiver_init
 void menus_on_present(IDXGISwapChain* sc);  // Present, after the dialogue cards
+// Aegis draws a Yes/No (Travel's) over the map tab in a portrait window: world/dialog_pan.cpp keeps
+// the game's portrait frame for it rather than the 16:9 one its other menu screens take.
+bool menus_portrait_map_confirm();
 
 }  // namespace aco
