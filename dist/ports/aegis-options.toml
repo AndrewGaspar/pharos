@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -101,6 +101,13 @@ type = "enum"
 label = "Startup screen (phone)"
 values = [{value="on", label="Phone layout"}, {value="off", label="Odyssey's own"}]
 help = "On a phone held upright, the startup screen shows the whole Odyssey emblem and logo across the screen and its status line at the bottom, and a tap anywhere starts. Phone apps without tappable items keep Odyssey's own screen."
+apply = "live"
+
+[option."touch.hud"]
+type = "enum"
+label = "World HUD (phone)"
+values = [{value="aegis", label="Touch HUD"}, {value="game", label="Odyssey's own"}]
+help = "On a phone, a compass strip (tap: the map), a tour chip that opens into a card, and a tools tray above Interact replace Odyssey's compass and tour panel. Phone apps without tappable items keep Odyssey's HUD."
 apply = "live"
 
 [option."touch.loading_hint_cards"]

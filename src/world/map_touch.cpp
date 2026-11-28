@@ -721,6 +721,8 @@ constexpr const char* kOldMoveButtons =
         {"id": "move_left", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -60], "size": [52, 52], "label": {"glyph": "left"}, "binding": {"key": "KEY_A"}, "avoid": "none"},
         {"id": "move_right", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [120, -60], "size": [52, 52], "label": {"glyph": "right"}, "binding": {"key": "KEY_D"}, "avoid": "none"},
         {"id": "move_back", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [60, 0], "size": [52, 52], "label": {"glyph": "down"}, "binding": {"key": "KEY_S"}, "avoid": "none"})";
+constexpr const char* kHudToolsWhen = R"("when": {"context": ["hud_game"]})";
+constexpr const char* kOldToolsWhen = R"("when": {"context": ["explore"]})";
 constexpr unsigned kOldRevisionAdd = 1000;
 std::string g_layout_new, g_layout_old;  // empty: no variants (touch.json missing or changed shape)
 std::mutex g_layout_mu;
@@ -772,6 +774,11 @@ void load_layouts() {
     return;
   }
   fov_touch_old_layout(b);  // the explore layer's pinch (dt.fov) is a stream too
+  // The phone's own tool buttons (Map, Tours, Ikaros, Photo mode, Torch, Meditate) show only while
+  // Aegis's HUD isn't drawn (context hud_game, world/hud.h). An older phone app never gets the HUD, so
+  // in N + 1000 they are part of every explore context, whatever the context says.
+  if (!replace_once(b, kHudToolsWhen, kOldToolsWhen))
+    ACO_LOG("map: touch.json has no explore-tools layer: older phones get the layout's own");
   b.replace(r, rend - r, "\"revision\": " + std::to_string(rev + kOldRevisionAdd));
   g_layout_new = a;
   g_layout_old = b;

@@ -1375,6 +1375,11 @@ bool on_touch(const char* id, int phase, float, float x, float y) {
   return true;
 }
 
+}  // namespace
+
+void walk_tool(const char* action) { on_touch(action, 1, 0, -1, -1); }
+
+namespace {
 // ---- lab helpers ---------------------------------------------------------------------------------
 std::string num(float v) {
   char b[32];

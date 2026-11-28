@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Preview Aegis's in-world HUD (src/ui/hud) over a screenshot, on the CPU.
+#   tools/ui-preview/hud <background.png> <out.png> <scene> [landscape|portrait] [card 0..1] [tray 0|1] [pt_short]
+# Scenes: before (the phone's buttons as today, over the game's HUD), hud (Aegis's HUD; the stick's zone is outlined). The output is the phone's screen at 2x its
+# points (pt_short, default 440: an iPhone 16 Pro Max at 956 x 440); the background is scaled to cover it.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+bg=$1 out=$2 scene=$3 orient=${4:-landscape} card=${5:-0} tray=${6:-0} pts=${7:-440}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+g++ -std=c++20 -O2 -DUI_HOST -I"$root/src" -o "$work/hud" "$root/tools/ui-preview/hud.cpp" \
+  "$root/src/ui/canvas.cpp" "$root/src/ui/cards.cpp" "$root/src/ui/hud.cpp"
+long=$(python3 -c "print(round($pts * 2 * 956 / 440))")
+if [[ $orient == portrait ]]; then w=$((pts * 2)) h=$long; else w=$long h=$((pts * 2)); fi
+python3 -I - "$bg" "$work/in.rgba" $w $h <<'EOF'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGBA')
+W, H = int(sys.argv[3]), int(sys.argv[4])
+s = max(W / im.width, H / im.height)
+im = im.resize((round(im.width * s), round(im.height * s)), Image.LANCZOS)
+# Landscape keeps the top (the game's HUD is anchored there); portrait crops the middle.
+x, y = (im.width - W) // 2, 0 if W > H else (im.height - H) // 2
+open(sys.argv[2], 'wb').write(im.crop((x, y, x + W, y + H)).tobytes())
+EOF
+UI_FONTS="$root/src/ui/fonts" "$work/hud" "$work/in.rgba" "$work/out.rgba" $w $h "$scene" "$card" "$tray" "$pts"
+python3 -I - "$work/out.rgba" "$out" $w $h <<'EOF'
+import sys
+from PIL import Image
+w, h = int(sys.argv[3]), int(sys.argv[4])
+Image.frombytes('RGBA', (w, h), open(sys.argv[1], 'rb').read()).convert('RGB').save(sys.argv[2])
+EOF
+echo "$out"

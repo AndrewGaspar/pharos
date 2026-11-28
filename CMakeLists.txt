@@ -109,6 +109,8 @@ target_sources(aegis PRIVATE src/world/walk_to.cpp src/world/odyssey_navigation.
   src/ui/hint.cpp src/ui/loadscreen.cpp)
 # The menus for a phone (direction C): Yes/No dialogs, the pause menu, the tour menu.
 target_sources(aegis PRIVATE src/world/menus.cpp src/world/menus_map.cpp src/world/menus_timeline.cpp src/ui/menus.cpp)
+# The in-world HUD for a phone (direction C): the compass strip, the tour chip and card, the tools tray.
+target_sources(aegis PRIVATE src/world/hud.cpp src/ui/hud.cpp)
 # Odyssey's localised strings by id, through the game's own lookup.
 target_sources(aegis PRIVATE src/world/loc.cpp)
 # The touch cards' fonts (src/ui/fonts, SIL OFL 1.1), embedded as RCDATA.
