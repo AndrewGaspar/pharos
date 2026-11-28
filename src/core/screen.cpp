@@ -118,7 +118,7 @@ struct SkipSet {
   unsigned runs = 0;  // runs opened
   // A lead (screen_skip_lead): its openers, how many text draws follow one, and per context the
   // text draws still to drop.
-  std::vector<ScreenDrawSig> leads;
+  std::vector<ScreenDrawSig> leads, joins;  // glyphs; the pieces between a legend's glyphs ("+")
   int follow = 0;
   int before = 0;
   unsigned lead_glyphs = 0, lead_texts = 0;
@@ -419,9 +419,9 @@ void screen_init() {
           if (c.load() == h || c.compare_exchange_strong(z, h)) break;
         }
       } else if (a.size() >= 3) {
-        screen_clip_band(std::stof(a[1]), std::stof(a[2]), "lab");
+        screen_clip_band(std::stof(a[1]), std::stof(a[2]));
       } else {
-        screen_clip_band(0, 1, "lab");
+        screen_clip_band(0, 1);
       }
       char b[96];
       snprintf(b, sizeof(b), "{\"clipping\":%s,\"top\":%.3f,\"bottom\":%.3f}", g_screen_clipping.load() ? "true" : "false",
@@ -577,6 +577,7 @@ struct LeadPass {
   uint64_t hash = 1469598103934665603ull;
   int pos = 0;
   int after_left = 0;
+  bool last_glyph = false;  // the last UI draw was a glyph
   std::vector<std::pair<int, uint64_t>> run;         // the texts since the last other UI draw
   std::vector<std::pair<int, uint64_t>> mark, drop;  // seen before a glyph in this pass; to drop in this one
 } g_lp;
@@ -601,31 +602,35 @@ bool screen_lead_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     if (g_lp.ctx == ctx || !g_lp.ctx) {
       g_lp.drop.swap(g_lp.mark);
       g_lp.mark.clear(), g_lp.run.clear();
-      g_lp.hash = 1469598103934665603ull, g_lp.pos = 0, g_lp.after_left = 0, g_lp.ctx = nullptr;
+      g_lp.hash = 1469598103934665603ull, g_lp.pos = 0, g_lp.after_left = 0, g_lp.last_glyph = false, g_lp.ctx = nullptr;
     }
     return false;
   }
   const bool text = c == ShaderClass::UiRichText;
-  if (!text && c != ShaderClass::UiSprite && c != ShaderClass::UiScreen && c != ShaderClass::UiPlain) return false;
+  // Only the UI pass's sprites and text: the screen signatures (UiScreen) include the conversation shader, which
+  // draws characters in the 3D world on other contexts.
+  if (!text && c != ShaderClass::UiSprite && c != ShaderClass::UiPlain) return false;
   // The draw's signature, read outside the lock.
   ComPtr<ID3D11VertexShader> vs;
   ctx->VSGetShader(&vs, nullptr, nullptr);
   const auto t69 = tex(ctx, 69), t70 = tex(ctx, 70);
   uint64_t item = fnv(fnv(uint64_t(c), shader_hash(vs.Get())), (uint64_t(t69.Width) << 48) | (uint64_t(t69.Height) << 32) | t69.Format);
   item = fnv(item, (uint64_t(t70.Width) << 48) | (uint64_t(t70.Height) << 32) | t70.Format);
-  std::vector<ScreenDrawSig> sigs;
+  std::vector<ScreenDrawSig> sigs, joins;
   int before = 0, follow = 0;
   {
     std::lock_guard lk(g_skip_mu);
     for (const SkipSet& s : g_skip_sets)
       if (!s.leads.empty()) {
-        sigs = s.leads, before = s.before, follow = s.follow;
+        sigs = s.leads, joins = s.joins, before = s.before, follow = s.follow;
         break;
       }
   }
-  bool glyph = false;
-  if (c == ShaderClass::UiSprite)
+  bool glyph = false, join = false;
+  if (c == ShaderClass::UiSprite) {
     for (const ScreenDrawSig& g : sigs) glyph = glyph || sig_matches(ctx, g);
+    for (const ScreenDrawSig& g : joins) join = join || (!glyph && sig_matches(ctx, g));
+  }
   std::lock_guard lk(g_skip_mu);
   SkipSet* set = nullptr;
   for (SkipSet& s : g_skip_sets)
@@ -638,14 +643,16 @@ bool screen_lead_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   g_lp.ctx = ctx;
   const std::pair<int, uint64_t> here{g_lp.pos, g_lp.hash};
   g_lp.hash = fnv(g_lp.hash, item), ++g_lp.pos;
-  if (text) {
+  if (text || join) {
+    // Texts and joiners wait in the run for a glyph; a joiner right after a glyph goes with it.
     if (g_lp.run.size() < 16) g_lp.run.push_back(here);
     bool hit = false;
-    if (g_lp.after_left > 0) --g_lp.after_left, hit = true;
+    if (g_lp.after_left > 0 || (join && g_lp.last_glyph)) --g_lp.after_left, hit = true;
     for (const auto& d : g_lp.drop) hit = hit || d == here;
     if (hit) ++set->lead_texts, ++set->hits;
     return hit;
   }
+  g_lp.last_glyph = glyph;
   if (glyph) {
     const size_t n = std::min(g_lp.run.size(), size_t(std::max(0, before)));
     for (size_t i = g_lp.run.size() - n; i < g_lp.run.size(); ++i)
@@ -759,7 +766,8 @@ void screen_skip_run(const char* owner, const ScreenDrawSig* opens) {
   skip_update();
 }
 
-void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, int before, int follow) {
+void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, const std::vector<ScreenDrawSig>& joins,
+                      int before, int follow) {
   if constexpr (title::origins) return;
   {
     std::lock_guard lk(g_skip_mu);
@@ -770,10 +778,12 @@ void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens
       it = g_skip_sets.end() - 1;
     }
     const bool same = it->follow == follow && it->before == before && it->leads.size() == opens.size() &&
+                      it->joins.size() == joins.size() &&
+                      (joins.empty() || !memcmp(it->joins.data(), joins.data(), joins.size() * sizeof(ScreenDrawSig))) &&
                       (opens.empty() || !memcmp(it->leads.data(), opens.data(), opens.size() * sizeof(ScreenDrawSig)));
     if (same) return;
     it->views.clear(), it->ps.clear(), it->run = false;
-    it->leads = opens, it->follow = follow, it->before = before;
+    it->leads = opens, it->joins = joins, it->follow = follow, it->before = before;
   }
   skip_update();
 }
@@ -818,17 +828,9 @@ ID3D11RasterizerState* scissor_state(ID3D11DeviceContext* ctx, ID3D11RasterizerS
 }
 }  // namespace
 
-void screen_clip_band(float top, float bottom, const char* owner) {
-  // Each owner's band; the rows inside all of them are kept.
-  static std::mutex mu;
-  static std::map<std::string, std::pair<float, float>> bands;
-  std::lock_guard lk(mu);
-  if (top < bottom && (top > 0 || bottom < 1)) bands[owner] = {top, bottom};
-  else bands.erase(owner);
-  float t = 0, b = 1;
-  for (const auto& [o, v] : bands) t = std::max(t, v.first), b = std::min(b, v.second);
-  g_clip_top.store(t), g_clip_bottom.store(b);
-  g_screen_clipping.store(!bands.empty() && t < b);
+void screen_clip_band(float top, float bottom) {
+  g_clip_top.store(top), g_clip_bottom.store(bottom);
+  g_screen_clipping.store(top < bottom && (top > 0 || bottom < 1));
 }
 
 bool screen_clip_begin(ID3D11DeviceContext* ctx, ScreenClipSave* save) {

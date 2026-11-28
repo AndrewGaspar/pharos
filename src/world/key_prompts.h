@@ -1,7 +1,5 @@
 #pragma once
 
-struct IDXGISwapChain;
-
 namespace aco {
 
 // Odyssey's keyboard prompts, left out of the frame while a phone drives the game ([touch]
@@ -15,6 +13,6 @@ namespace aco {
 // (core/screen.h, screen_skip_lead), so the contexts and the confirm signal are unchanged. Nothing in the
 // game is written or called. Desktop play (no viewport) keeps every prompt. Lab verb `prompts`.
 void key_prompts_init();        // DllMain, after screen_init
-void key_prompts_on_present(IDXGISwapChain* sc);  // Present (after the context filters have run at the detector)
+void key_prompts_on_present();  // Present
 
 }  // namespace aco

@@ -54,17 +54,18 @@ void screen_skip_run(const char* owner, const ScreenDrawSig* opens);
 // place (the same position and the same UI draws before them): a new prompt's label shows for one
 // frame (Aegis's key prompts, world/key_prompts.cpp; docs/TOUCH.md, "Key prompts"). An empty list
 // removes the owner's lead. A set is views and shaders, a run or a lead, not both.
-void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, int before, int follow);
+// `joins` are the small pieces drawn between a legend's glyphs (the "+" of Alt + mouse): they go with
+// the glyphs around them, like text.
+void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, const std::vector<ScreenDrawSig>& joins,
+                      int before, int follow);
 // The draws a lead set dropped: glyphs and the text after them.
 void screen_skip_lead_hits(const char* owner, unsigned* glyphs, unsigned* texts);
 
 // Cutting the game's UI to a band of the frame: the game's UI sprites and text keep only the rows
 // [top, bottom] (fractions of the viewport), by a scissor, so its chrome along the top and bottom
 // edges never reaches the frame (Aegis's map tab, under its own bar: world/menus_map.cpp). The draws
-// still happen after classification, so detection sees them. top >= bottom (or 0, 1) turns it off.
-// Each owner has its own band (the menus' map tab; the key prompts' map legends, world/key_prompts.cpp);
-// the frame keeps the rows inside all of them.
-void screen_clip_band(float top, float bottom, const char* owner = "menus");
+// still happen after classification, so detection sees them. top >= bottom turns it off.
+void screen_clip_band(float top, float bottom);
 extern std::atomic<bool> g_screen_clipping;
 struct ScreenClipSave {
   ID3D11RasterizerState* rs = nullptr;  // the game's state (a reference)

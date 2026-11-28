@@ -163,8 +163,8 @@
       "widgets": [
         {"id": "back", "kind": "button", "region": "overlay", "anchor": "top_leading", "size": [48, 48], "label": {"glyph": "back"}, "binding": {"key": "KEY_ESC"}, "avoid": "none"},
         {"id": "clear-marker", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 56], "size": [132, 48], "label": {"text": "Clear marker", "glyph": "close"}, "binding": {"action": "map.clear_marker"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "none"},
-        {"id": "tours-only", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [132, 48], "label": {"text": "Tours only"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "none"},
-        {"id": "all-photos", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 168], "size": [132, 48], "label": {"text": "All photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "none"}
+        {"id": "icon-filter", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 112], "size": [132, 48], "label": {"text": "Filter icons"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "none"},
+        {"id": "photo-filter", "kind": "button", "region": "overlay", "anchor": "top_trailing", "offset": [0, 168], "size": [132, 48], "label": {"text": "Photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "none"}
       ],
       "gestures": {
         "tap": {"mouse_move": "point"},
@@ -188,8 +188,8 @@
       "$comment": "The tour menu's Map tab while Aegis draws its own tab bar, Close, Clear marker and the tour card's Go to Tour under the thumb (context map_cards, instead of map and map_card; only for a phone whose viewport says items and groups). The map's gestures are the map layer's: Aegis drives the camera from map.gesture; a tap moves the pointer, and resting on a tour icon brings up the game's card beside it; double tap zooms in; long press is Go to Tour on an icon, else a marker. Aegis's bar and buttons are items, so they take their own taps.",
       "when": {"context": ["map_cards"]},
       "widgets": [
-        {"id": "tours-only", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -56], "size": [132, 48], "label": {"text": "Tours only"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"},
-        {"id": "all-photos", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "size": [132, 48], "label": {"text": "All photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"}
+        {"id": "icon-filter", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "offset": [0, -56], "size": [132, 48], "label": {"text": "Filter icons"}, "binding": {"key": "KEY_TAB"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"},
+        {"id": "photo-filter", "kind": "button", "region": "overlay", "anchor": "bottom_leading", "size": [132, 48], "label": {"text": "Photos", "glyph": "photo"}, "binding": {"key": "KEY_F3"}, "style": {"prominence": "quiet"}, "haptic": "light", "avoid": "move"}
       ],
       "gestures": {
         "tap": {"mouse_move": "point"},
