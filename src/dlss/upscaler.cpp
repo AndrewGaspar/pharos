@@ -11,6 +11,7 @@
 #include <shlobj.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -200,6 +201,10 @@ struct State {
   ID3D11UnorderedAccessView* out_uav = nullptr;
   ID3D11ShaderResourceView* out_srv = nullptr;
   uint32_t out_w = 0, out_h = 0;
+  // DLSS's own output when the render is larger than the output on one axis (see evaluate_dlss).
+  ID3D11Texture2D* mid = nullptr;
+  ID3D11ShaderResourceView* mid_srv = nullptr;
+  uint32_t mid_w = 0, mid_h = 0;
   std::unordered_map<ID3D11Resource*, ID3D11ShaderResourceView*> srv_cache;
   ngx::Params create_params, eval_params;
   // One DLSS feature (history) per eye; [1] is only used by stereo's second pass.
@@ -316,6 +321,34 @@ bool ensure_output(uint32_t w, uint32_t h) {
   return true;
 }
 
+// Render thread.
+bool ensure_mid(uint32_t w, uint32_t h) {
+  if (S.mid_srv && S.mid_w == w && S.mid_h == h) return true;
+  safe_release(S.mid_srv);
+  safe_release(S.mid);
+  S.mid_w = S.mid_h = 0;
+  D3D11_TEXTURE2D_DESC d = {};
+  d.Width = w;
+  d.Height = h;
+  d.MipLevels = 1;
+  d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_DEFAULT;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  if (FAILED(S.dev->CreateTexture2D(&d, nullptr, &S.mid)) ||
+      FAILED(S.dev->CreateShaderResourceView(S.mid, nullptr, &S.mid_srv))) {
+    safe_release(S.mid_srv);
+    safe_release(S.mid);
+    return false;
+  }
+  S.mid_w = w;
+  S.mid_h = h;
+  ACO_LOG("upscaler: DLSS output %ux%u, box-filtered to %ux%u (the render is larger than the output on one axis)", w, h,
+          S.out_w, S.out_h);
+  return true;
+}
+
 ID3D11ShaderResourceView* srv_for(ID3D11Resource* r, DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN) {
   auto it = S.srv_cache.find(r);
   if (it != S.srv_cache.end()) return it->second;
@@ -404,7 +437,15 @@ bool evaluate_dlss(const Job& job, uint64_t frame) {
   if (S.ngx_unavailable || !job.depth) return false;
   int eye = stereo_eye();
   auto& F = S.feat[eye];
-  if (!ensure_feature(eye, job.render_w, job.render_h, S.out_w, S.out_h)) return false;
+  // DLSS doesn't scale down: a feature whose output is smaller than its input on either axis fails
+  // with InvalidParameter. Odyssey in windowed mode renders at its ini's resolution times
+  // PixelDensity whatever its window, so a portrait window gets a landscape render (3402x1912 for
+  // 1320x2868, the person's log, 2026-11-28): the portrait view squeezed into a landscape target.
+  // Then DLSS outputs at the larger size on each axis and a box filter brings that to the output.
+  const uint32_t fw = std::max(job.render_w, S.out_w), fh = std::max(job.render_h, S.out_h);
+  const bool down = fw != S.out_w || fh != S.out_h;
+  if (down && !ensure_mid(fw, fh)) return false;
+  if (!ensure_feature(eye, job.render_w, job.render_h, fw, fh)) return false;
   const Config& cfg = config();
   ngx::Params& p = S.eval_params;
   if (!p) p = ngx::alloc_params();
@@ -418,7 +459,7 @@ bool evaluate_dlss(const Job& job, uint64_t frame) {
   bool reset = F.reset_next || frame > F.last_job_frame + 1;
 
   p.set(NVSDK_NGX_Parameter_Color, job.color);
-  p.set(NVSDK_NGX_Parameter_Output, static_cast<ID3D11Resource*>(S.out));
+  p.set(NVSDK_NGX_Parameter_Output, static_cast<ID3D11Resource*>(down ? S.mid : S.out));
   p.set(NVSDK_NGX_Parameter_Depth, job.depth);
   p.set(NVSDK_NGX_Parameter_MotionVectors, static_cast<ID3D11Resource*>(job.mv.Get()));
   p.set(NVSDK_NGX_Parameter_Jitter_Offset_X, job.jitter_x * cfg.jitter_x);
@@ -453,6 +494,7 @@ bool evaluate_dlss(const Job& job, uint64_t frame) {
   }
   F.reset_next = false;
   F.last_job_frame = frame;
+  if (down && !blit(S.mid_srv, fw, fh, kernels::kBlitDown, 1.0f)) return false;
   static bool logged = false;
   if (!logged) {
     logged = true;
@@ -660,6 +702,14 @@ bool on_taa(ID3D11DeviceContext* ctx) {
     return false;
   }
   uint32_t rw = static_cast<uint32_t>(tc.low_res_size[0]), rh = static_cast<uint32_t>(tc.low_res_size[1]);
+  {
+    // The TAA's sizes, logged when they change (render -> the game's own TAA output).
+    static std::atomic<uint64_t> last{0};
+    const uint64_t key = (uint64_t(rw) << 48) | (uint64_t(rh) << 32) | (uint64_t(uint32_t(tc.full_res_size[0])) << 16) |
+                         uint32_t(tc.full_res_size[1]);
+    if (last.exchange(key) != key)
+      ACO_LOG("upscaler: the game's TAA %ux%u -> %gx%g", rw, rh, tc.full_res_size[0], tc.full_res_size[1]);
+  }
 
   ID3D11Resource* color = resource_of(srv[0]);
   ID3D11Resource* lin = resource_of(srv[2]);

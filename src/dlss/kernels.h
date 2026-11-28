@@ -30,6 +30,7 @@ enum BlitMode : UINT {
   kBlitColor = 0,     // bilinear upscale of src
   kBlitMotion = 1,    // visualise motion vectors
   kBlitDepth = 2,     // visualise device depth
+  kBlitDown = 3,      // box-filtered downscale of src (each output pixel averages its footprint)
 };
 
 struct BlitParams {

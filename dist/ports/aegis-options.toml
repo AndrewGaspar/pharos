@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -129,6 +129,13 @@ type = "bool"
 label = "Fill the phone's screen"
 help = "While a phone streams the game, Odyssey renders at the phone's shape in either orientation (wider in landscape, narrow in portrait). Off keeps the display's shape."
 apply = "live"
+
+[option."touch.window_mode"]
+type = "enum"
+label = "Window mode on a phone"
+values = [{value="borderless", label="Borderless"}, {value="keep", label="Odyssey's setting"}]
+help = "While a phone streams, Odyssey runs borderless so it renders at the phone's shape and DLSS and frame generation work (windowed renders a landscape picture squeezed into the phone). Odyssey's own setting is left as it is."
+apply = "restart"
 
 [option."touch.dialog_portrait"]
 type = "enum"
