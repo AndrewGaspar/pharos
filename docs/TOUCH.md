@@ -390,6 +390,87 @@ glyph bound. The set is emptied when the card goes (0.6 s after the loading scre
 hint ("The Art of Speech") came 70 ms later; in the world the skip set was empty and the HUD's text was
 drawn. Not checked: a real phone, Previous, a long hint that fills the card.
 
+## Key prompts (`[touch] key_prompts`, hide)
+
+**What the phone showed** (the person's phone, 2026-11-28, portrait): the game's "E Interact" at a tour
+station's beam, over the world, while the phone's own Interact button does the same. Their map
+screenshot had the game's legends along the bottom (Esc Back, Zoom, Tours Only, All Photos F3).
+
+**What Aegis does** (`src/world/key_prompts.cpp`, `screen_skip_lead` in `core/screen.cpp`). While a
+phone's viewport is up (the same test as the station view) and the context Aegis sends has one of the
+words below, the game's key glyphs and their labels are left out of the frame. They are dropped after
+the screen detector has classified them, so every signal is unchanged. The UI composite still has the
+last glyph bound, so `confirm` is unchanged too. Aegis calls nothing in the game and writes nothing. Tap
+to walk is unaffected: its icons come from the game's marker controllers, not from draws. Desktop play
+(no viewport) and `key_prompts=show` keep everything. Lab verb: `prompts` (on, why, and the glyphs
+and texts dropped in each context); `prompts on|off|auto` for A/B; `prompts before|follow <n>`.
+
+| Context word | The game's prompts there | The phone's buttons |
+| --- | --- | --- |
+| `explore` | E Interact at a beam, a place, a person | Interact (E), double tap |
+| `info_card`, `station` | E Learn More, (mouse) Hide; the station view's (mouse) Look, Q Close | Learn more, Hide, Close; drag looks |
+| `tour_card` | E Start Tour, Q Close | Start tour, Close |
+| `dialog` | narration's E Learn More, (mouse) Hide, Space Skip | Learn More, a tap (Hide), Skip, Close |
+| `tour_info` | Learn More's F, E, Space, Q (the game's page, for phones without items) | Transcript, Audio, Hide text, Close |
+| `ikaros` | Set Marker, Stationary Mode, Boost, Back | Mark, Hover, Boost, Back |
+| `photo` | every legend: Preview, Take Photo, Move, Rotate, Offset, Orbit, Tilt, Zoom, Reset, Cycle Grids, Back, Switch to Edit Mode, the edit mode's | Take photo, Hide UI, the stick, drag and pinch, Settings, Grid, Reset, Camera, ▲▼ +−, Preset, Reset, Back |
+| `story_end` | Esc Exit Story, F1 Restart, F2 Report | Exit, Restart, Report |
+| `map`, `map_card`, `map_cards` | Esc Back, Set Marker, Zoom, the icon filter (Tab), the photo filter (F3); Q/E beside the tab bar | Back, long press, pinch, Filter icons, Photos (layout revision 26) |
+
+Kept: Yes/No dialogs (`confirm`: the glyphs are the answers), menus (`menu`: the tour menu's Q/E tab
+hints; Aegis's own menus replace them on phones with items), and loading screens (`loading`: "Q E
+CYCLE HINTS"; a portrait phone gets Aegis's hint card, a landscape phone has no Previous/Next).
+
+**The signatures** (live, touch-dt r74–r80, `screen order`, Odyssey 1.5.6, 1280×720 and the portrait
+331×720 window):
+- **The glyph** is the UI sprite (VS 76b57ce1598793e5, PS 97091288f72ad57c) with a 64×64 BC3 at t70 (7
+  mips; a few one-mip ones, such as the mouse wheel) over the 4×4 white at t69. At the beam: `4006 c7
+  t69 4x4/91 t70 64x64/77/m7`. The censuses of r8–r17 agree (static reading): Ikaros drew four (its four
+  legends), photo mode 17, the info card two. The map's 165 icons are 64×64 BC7, and the photo-mode
+  settings rows put the same BC3 over a 512×512 atlas, not the white; neither matches.
+- **The label comes before its glyph.** At the beam the UI pass drew text, text, then the E glyph.
+  `screen drop 3` (the lab's: drop the k-th text after the UI composite) took "Interact" away; `drop 2`
+  changed nothing visible. The narration, info card, Ikaros and map legends drew the same way: Aegis
+  hid all of them with "one text before each glyph".
+- **Not more than one.** On the info card, the caption and the date come right before the first legend's
+  text (r79). Two texts before a glyph took the caption too.
+- **Photo mode is different.** Some labels sit two texts before their glyph (TILT and ZOOM before the
+  Alt), and a "+" (a 32×32 BC3 over the white) joins two glyphs (left + mouse OFFSET). There, up to four
+  texts right before a glyph go, and a "+" goes with the glyphs around it. Photo mode shows nothing
+  else but its settings rows, whose text isn't next to a glyph. Its legend box (a 32×32 BC1 over a
+  32×32 BC3, the detector's `photo_mode` signal, classified first) is dropped with it.
+
+**How the label is dropped.** A draw can't be taken back once it is issued, and the label comes before
+the glyph. So Aegis remembers the label's place in the UI pass: its position, and a hash of every UI
+sprite and text draw before it since the last UI composite (class, VS, and t69/t70 size and format). The
+next pass drops the text drawn at the same place. A prompt's label therefore shows for one frame when it
+first appears. The counts bear it out: at the beam, 281 glyphs and 279 labels were dropped over the
+same frames. The hash leaves out the screen signatures (UiScreen): the conversation shader draws
+characters in the world on other contexts, and with it the places never matched (r77).
+
+**Map.** A clip of the bottom rows, like the map tab's, was not needed: the glyph leads took every
+legend on the game's map in landscape and in portrait (r78–r79), and the map's own labels along the
+bottom stay. The Q/E glyphs beside the tab bar go too; the tab names stay (the phone has no tab
+buttons on the game's map). The tab bar itself stays in portrait: the portrait map is the game's own
+(`menus.cpp`, `map_portrait`), see docs/MENUS.md.
+
+**Checked live** (touch-dt r77–r80, real clock, 30 fps cap). The before/after screenshots compare
+`prompts off` with a faked phone or `prompts on`:
+- Landscape (`prompts on`): the beam's E Interact, narration (E Learn More, Hide, Skip), the info card
+  (its legends gone, its caption kept), Ikaros, photo mode (all but ZOOM, OFFSET and ORBIT before the
+  photo rules above), and the game's map (every legend, also without a clip). The map tab drawn by
+  Aegis (`map_cards`, a landscape phone with items): the right column's HIDE COMPLETED gone.
+- Portrait (a faked 440×956 pt phone with items, streams and groups; window 331×720): the beam's E
+  Interact, the info card, the map, Ikaros and photo mode (r80: every legend gone). The context, the
+  HUD's items (`hud.1.compass`, `hud.1.tour`, `hud.1.tools`), DLSS (166×360 → 331×720 in explore) and
+  the dialogue pan (`dialog pan: on`, `off`, `on` over a narration) were as before.
+- Desktop (no viewport, r80): `prompts` says `no phone`, and E Interact shows.
+
+Not checked: a real phone; the station view's legends (no world station on the Wine tour) and the tour
+card's (same glyphs, not shot); `tour_info` and `story_end` (the game's pages, shown only on phones
+without items); the map's Filter icons and Photos buttons pressed from a phone (Tab and F3 were checked
+with keys). Photo mode still shows a faint band where its legend row was.
+
 ## Pointer input (live, touch-dt lab, 30 fps)
 
 Odyssey samples mouse buttons once per frame.
