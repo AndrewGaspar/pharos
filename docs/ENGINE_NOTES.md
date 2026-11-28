@@ -274,6 +274,39 @@ cull an instance whose projected bounds don't straddle a pixel centre at that re
 objects below ~1 render pixel (2 display pixels at Performance). That is the only screen-size test
 and it only affects sub-pixel objects; it is not what hid the planters.
 
+### Bright gaps in the buried hall's ceiling south-east of Siwa are vanilla
+
+User report (Pharos v28, prologue story): in the first tomb after the Siwa prologue, the dark
+torch-lit pillared hall shows long white-blue strips between its ceiling slabs. The hall lies at
+Egypt-world (-5642, -1550), floor z ≈ 156 (`tools/locations.txt`: `siwa-buried-hall`). It sits
+about 35 m under the desert sand (the surface above it is at z ≈ 197). Next to it is an open-air
+sunken courtyard at (-5583, -1694), which the user's camera passed through on the way in. The
+strips appear where slabs are missing or cracked. The floor below them gets no sunlight.
+
+Measured live in the lab (2026-11-27, 1280x720 Ultra High, PixelDensity 0.58, story fixture
+`story-siwa`, same camera pose: yaw 98.8°, pitch 39.6° behind the player). The pose was
+reproduced to within about 0.5°. Each run gave the same strips:
+
+- Pharos with the user's settings: DLSS preset M, mip bias auto (−0.79), Frame Generation,
+  Reflex, `npc_density=40`, `npc_units=8`, `cloth.mode=render`, `stereo.mode=auto`, and
+  `lod_distance=1`.
+- With DLSS and FG then turned off live, followed by NPC density and units, cloth, stereo, Reflex
+  and particle sampling.
+- After a fresh launch with `upscaler.enabled=0`, which also leaves the samplers unbiased, and
+  every other feature off.
+- **The vanilla game**: `quiver lab launch --no-mod`. The run log has no `pharos.log`, and the game
+  loaded `d3d11.dll` from system32 (DXVK), not the proxy. The player was placed by a single
+  host-side write of the entity position through `/proc/<pid>/mem` (the chain in the next
+  section). The camera was turned with `quiver lab mouse` in a loop on the render camera's
+  forward vector. The count of bright pixels (> 230) in the ceiling crop was within ±10% across
+  all runs; the differences come from pose, Bayek's idle animation and the time of day.
+
+With the upscaler on, Pharos's `debug=depth` view shows depth in the gaps only a few per cent
+beyond the slabs, not the far plane. The bright strips are therefore a surface just above the roof
+(level content), not sky seen through a culled occluder. The world LOD patch was inert throughout
+(`lod_distance=1`: "0 patched", as in the user's log). No Pharos feature causes this, so Pharos has
+no fix for it.
+
 ## Player entity, camera and teleport (`src/world/teleport.cpp`, `quiver lab teleport`, `tools/lab/teleport`)
 
 World coordinates are metres, **Z up**; Alexandria is around (-700, 3570), Giza (900, 160), Memphis

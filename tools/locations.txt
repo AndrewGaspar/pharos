@@ -14,3 +14,4 @@ desert-black       -4564.138 -3518.307 227.835  150.1 -8   # Black Desert, open 
 siwa               -6398.568  -260.095 129.999   52.8 -8   # Siwa village temple avenue (DT "Ancient Egyptian Hieroglyphs")
 cyrene             -5778.489  3724.313 260.520    8.0 -8   # Cyrene: Greek city street towards the hippodrome (fast travel point)
 giza-story          866.300   178.600 235.339  -32.0 -8   # Giza for STORY mode (sand is ~20 m higher there; from a game respawn point near the Sphinx)
+siwa-buried-hall   -5642.300 -1547.500 155.500   98.8 39.6 # STORY: buried pillared hall SE of Siwa (first prologue tomb), looking up at the broken ceiling (vanilla bright gaps, ENGINE_NOTES)
