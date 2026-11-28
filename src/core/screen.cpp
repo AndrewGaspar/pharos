@@ -28,6 +28,7 @@
 
 namespace aco {
 std::atomic<bool> g_screen_census{false};
+std::string screen_lead_debug();  // below
 std::atomic<bool> g_screen_skipping{false};
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -119,11 +120,7 @@ struct SkipSet {
   // text draws still to drop.
   std::vector<ScreenDrawSig> leads;
   int follow = 0;
-  struct Lead {
-    ID3D11DeviceContext* ctx;
-    int left;
-  };
-  std::vector<Lead> open_leads;
+  int before = 0;
   unsigned lead_glyphs = 0, lead_texts = 0;
 };
 std::vector<SkipSet> g_skip_sets;
@@ -131,11 +128,12 @@ bool g_skip_by_ps = false;  // some set names pixel shaders (under g_skip_mu)
 bool g_skip_runs = false;   // some set is a run (under g_skip_mu)
 bool g_skip_leads = false;  // some set leads (under g_skip_mu)
 bool g_skip_by_view = false;  // the lab or some set names views or shaders (under g_skip_mu)
+std::atomic<int> g_lab_drop{0};  // the lab's `screen drop <k>` (0 off)
 void skip_update() {
   bool on;
   {
     std::lock_guard lk(g_skip_mu);
-    on = !g_skip_lab.empty();
+    on = !g_skip_lab.empty() || g_lab_drop.load() > 0;
     g_skip_by_ps = false, g_skip_runs = false, g_skip_leads = false, g_skip_by_view = !g_skip_lab.empty();
     for (const SkipSet& s : g_skip_sets) {
       on = on || !s.views.empty() || !s.ps.empty() || s.run || !s.leads.empty();
@@ -397,14 +395,20 @@ void screen_init() {
           snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"run\":true,\"runs\":%u,\"hits\":%u}",
                    sets.size() > 1 ? "," : "", s.owner.c_str(), s.runs, s.hits);
         else if (!s.leads.empty())
-          snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"leads\":%zu,\"follow\":%d,\"glyphs\":%u,\"texts\":%u}",
-                   sets.size() > 1 ? "," : "", s.owner.c_str(), s.leads.size(), s.follow, s.lead_glyphs, s.lead_texts);
+          snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"leads\":%zu,\"before\":%d,\"follow\":%d,\"glyphs\":%u,\"texts\":%u}",
+                   sets.size() > 1 ? "," : "", s.owner.c_str(), s.leads.size(), s.before, s.follow, s.lead_glyphs, s.lead_texts);
         else
           snprintf(b, sizeof(b), "%s{\"owner\":\"%s\",\"views\":%zu,\"ps\":%zu,\"hits\":%u}",
                    sets.size() > 1 ? "," : "", s.owner.c_str(), s.views.size(), s.ps.size(), s.hits);
         sets += b;
       }
-      return "{\"skipping\":" + std::to_string(g_skip_lab.size()) + ",\"sets\":" + sets + "]}";
+      return "{\"skipping\":" + std::to_string(g_skip_lab.size()) + ",\"sets\":" + sets + "],\"lead\":" + screen_lead_debug() + "}";
+    }
+    if (!a.empty() && a[0] == "drop") {
+      // screen drop <k> | off: drop the k-th text draw after each UI composite, per context (lab diagnosis).
+      g_lab_drop.store(a.size() >= 2 && a[1] != "off" ? std::stoi(a[1]) : 0);
+      skip_update();
+      return "{\"drop\":" + std::to_string(g_lab_drop.load()) + "}";
     }
     if (!a.empty() && a[0] == "clip") {
       // screen clip <top> <bottom> | off | ps <hash>: cut the UI to a band (lab), or cut that PS too.
@@ -481,7 +485,8 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     std::lock_guard lk(g_census_mu);
     ++g_census[buf];
     // `screen order`: every draw of the frame in order, with its class and textures (lab diagnosis).
-    if (g_order.size() < 4000) {
+    // The world draws more than 4000: past that only the UI classes are kept (they come last).
+    if (g_order.size() < 4000 || ((screen_wants(c) || c == ShaderClass::UiRichText) && g_order.size() < 8000)) {
       ComPtr<ID3D11ShaderResourceView> s70;
       ctx->PSGetShaderResources(70, 1, &s70);
       char o[220];
@@ -559,6 +564,101 @@ bool sig_matches(ID3D11DeviceContext* ctx, const ScreenDrawSig& g) {
 }
 }  // namespace
 
+// ---- leads (screen_skip_lead): a key glyph and the text drawn just before and after it ----
+namespace {
+// One UI pass at a time (the UI is recorded on one context a frame). Each UI draw adds its signature
+// to a running hash from the last UI composite, so a draw's place in the pass is (position, hash of
+// everything before it). Text right after a glyph is dropped as it comes; text right before a glyph
+// can only be known once the glyph comes, so its place is remembered and the text drawn at the same
+// place in the next pass (same position, same hash before it) is dropped. A prompt's label therefore
+// shows for one frame when it first appears.
+struct LeadPass {
+  ID3D11DeviceContext* ctx = nullptr;
+  uint64_t hash = 1469598103934665603ull;
+  int pos = 0;
+  int after_left = 0;
+  std::vector<std::pair<int, uint64_t>> run;         // the texts since the last other UI draw
+  std::vector<std::pair<int, uint64_t>> mark, drop;  // seen before a glyph in this pass; to drop in this one
+} g_lp;
+uint64_t fnv(uint64_t h, uint64_t v) {
+  for (int i = 0; i < 8; ++i) h = (h ^ ((v >> (8 * i)) & 0xff)) * 1099511628211ull;
+  return h;
+}
+}  // namespace
+
+std::string screen_lead_debug() {
+  // Called under g_skip_mu (the `screen skip` verb): the places marked in this pass and dropped from it.
+  std::string s = "\"marked";
+  for (const auto& m : g_lp.mark) s += " " + std::to_string(m.first) + ":" + std::to_string(m.second % 100000);
+  s += " dropping";
+  for (const auto& m : g_lp.drop) s += " " + std::to_string(m.first) + ":" + std::to_string(m.second % 100000);
+  return s + " pos " + std::to_string(g_lp.pos) + "\"";
+}
+
+bool screen_lead_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
+  if (c == ShaderClass::UIComposite) {
+    std::lock_guard lk(g_skip_mu);
+    if (g_lp.ctx == ctx || !g_lp.ctx) {
+      g_lp.drop.swap(g_lp.mark);
+      g_lp.mark.clear(), g_lp.run.clear();
+      g_lp.hash = 1469598103934665603ull, g_lp.pos = 0, g_lp.after_left = 0, g_lp.ctx = nullptr;
+    }
+    return false;
+  }
+  const bool text = c == ShaderClass::UiRichText;
+  if (!text && c != ShaderClass::UiSprite && c != ShaderClass::UiScreen && c != ShaderClass::UiPlain) return false;
+  // The draw's signature, read outside the lock.
+  ComPtr<ID3D11VertexShader> vs;
+  ctx->VSGetShader(&vs, nullptr, nullptr);
+  const auto t69 = tex(ctx, 69), t70 = tex(ctx, 70);
+  uint64_t item = fnv(fnv(uint64_t(c), shader_hash(vs.Get())), (uint64_t(t69.Width) << 48) | (uint64_t(t69.Height) << 32) | t69.Format);
+  item = fnv(item, (uint64_t(t70.Width) << 48) | (uint64_t(t70.Height) << 32) | t70.Format);
+  std::vector<ScreenDrawSig> sigs;
+  int before = 0, follow = 0;
+  {
+    std::lock_guard lk(g_skip_mu);
+    for (const SkipSet& s : g_skip_sets)
+      if (!s.leads.empty()) {
+        sigs = s.leads, before = s.before, follow = s.follow;
+        break;
+      }
+  }
+  bool glyph = false;
+  if (c == ShaderClass::UiSprite)
+    for (const ScreenDrawSig& g : sigs) glyph = glyph || sig_matches(ctx, g);
+  std::lock_guard lk(g_skip_mu);
+  SkipSet* set = nullptr;
+  for (SkipSet& s : g_skip_sets)
+    if (!s.leads.empty()) {
+      set = &s;
+      break;
+    }
+  if (!set) return false;
+  if (g_lp.ctx && g_lp.ctx != ctx) return false;  // another context's UI mid-pass: leave it
+  g_lp.ctx = ctx;
+  const std::pair<int, uint64_t> here{g_lp.pos, g_lp.hash};
+  g_lp.hash = fnv(g_lp.hash, item), ++g_lp.pos;
+  if (text) {
+    if (g_lp.run.size() < 16) g_lp.run.push_back(here);
+    bool hit = false;
+    if (g_lp.after_left > 0) --g_lp.after_left, hit = true;
+    for (const auto& d : g_lp.drop) hit = hit || d == here;
+    if (hit) ++set->lead_texts, ++set->hits;
+    return hit;
+  }
+  if (glyph) {
+    const size_t n = std::min(g_lp.run.size(), size_t(std::max(0, before)));
+    for (size_t i = g_lp.run.size() - n; i < g_lp.run.size(); ++i)
+      if (g_lp.mark.size() < 64) g_lp.mark.push_back(g_lp.run[i]);
+    g_lp.after_left = follow;
+    ++set->lead_glyphs, ++set->hits;
+  } else {
+    g_lp.after_left = 0;
+  }
+  g_lp.run.clear();
+  return glyph;
+}
+
 bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
   if constexpr (title::origins) return false;
   bool runs, leads, by_view;
@@ -566,47 +666,14 @@ bool screen_skip_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     std::lock_guard lk(g_skip_mu);
     runs = g_skip_runs, leads = g_skip_leads, by_view = g_skip_by_view;
   }
-  if (leads) {
-    // Leads (screen_skip_lead): a key glyph, then the text draws right after it on the same context.
-    // Signatures are read outside the lock; a glyph's textures are bound before its draw.
-    const bool text = c == ShaderClass::UiRichText;
-    std::vector<ScreenDrawSig> want;
-    bool open = false;
-    {
-      std::lock_guard lk(g_skip_mu);
-      for (SkipSet& s : g_skip_sets) {
-        if (s.leads.empty()) continue;
-        for (size_t i = 0; i < s.open_leads.size(); ++i) {
-          auto& l = s.open_leads[i];
-          if (l.ctx != ctx) continue;
-          if (text && l.left > 0) {
-            --l.left, ++s.lead_texts, ++s.hits;
-            return true;
-          }
-          s.open_leads.erase(s.open_leads.begin() + ptrdiff_t(i));  // anything else ends the lead
-          break;
-        }
-        if (c == ShaderClass::UiSprite && !open) want.insert(want.end(), s.leads.begin(), s.leads.end()), open = true;
-      }
-    }
-    if (open) {
-      int hit = -1;
-      for (size_t i = 0; i < want.size() && hit < 0; ++i)
-        if (sig_matches(ctx, want[i])) hit = int(i);
-      if (hit >= 0) {
-        std::lock_guard lk(g_skip_mu);
-        for (SkipSet& s : g_skip_sets) {
-          if (s.leads.empty()) continue;
-          bool mine = false;
-          for (const ScreenDrawSig& g : s.leads) mine = mine || !memcmp(&g, &want[size_t(hit)], sizeof(g));
-          if (!mine) continue;
-          ++s.lead_glyphs, ++s.hits;
-          if (s.follow > 0 && s.open_leads.size() < 16) s.open_leads.push_back({ctx, s.follow});
-          return true;
-        }
-      }
-    }
+  if (const int k = g_lab_drop.load(std::memory_order_relaxed); k > 0) {
+    // The lab's `screen drop <k>`: the k-th text draw on a context after its last UI composite.
+    static std::map<ID3D11DeviceContext*, int> n;
+    std::lock_guard lk(g_skip_mu);
+    if (c == ShaderClass::UIComposite) n[ctx] = 0;
+    else if (c == ShaderClass::UiRichText && ++n[ctx] == k) return true;
   }
+  if (leads && screen_lead_draw(ctx, c)) return true;
   if (runs) {
     // Runs (screen_skip_run) take the UI draws from their opening draw and end at the UI composite.
     const bool ui = c == ShaderClass::UiSprite || c == ShaderClass::UiRichText || c == ShaderClass::UiScreen;
@@ -692,7 +759,7 @@ void screen_skip_run(const char* owner, const ScreenDrawSig* opens) {
   skip_update();
 }
 
-void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, int follow) {
+void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, int before, int follow) {
   if constexpr (title::origins) return;
   {
     std::lock_guard lk(g_skip_mu);
@@ -702,12 +769,11 @@ void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens
       g_skip_sets.push_back({owner, {}, {}, 0});
       it = g_skip_sets.end() - 1;
     }
-    const bool same = it->follow == follow && it->leads.size() == opens.size() &&
+    const bool same = it->follow == follow && it->before == before && it->leads.size() == opens.size() &&
                       (opens.empty() || !memcmp(it->leads.data(), opens.data(), opens.size() * sizeof(ScreenDrawSig)));
     if (same) return;
     it->views.clear(), it->ps.clear(), it->run = false;
-    it->leads = opens, it->follow = follow;
-    it->open_leads.clear();
+    it->leads = opens, it->follow = follow, it->before = before;
   }
   skip_update();
 }

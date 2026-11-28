@@ -40,8 +40,7 @@ std::vector<ScreenDrawSig> glyph_sigs() {
   v.push_back(g);
   return v;
 }
-// The label follows its glyph as one text draw.
-constexpr int kFollow = 1;
+constexpr int kBefore = 1, kFollow = 0;  // texts dropped before and after each glyph (to be measured live)
 
 // The contexts (words of the context Aegis sends) whose layer has a phone button for every key
 // prompt the game shows there (dist/touch/5059/discovery-tour.json). Anything else keeps the game's
@@ -69,7 +68,7 @@ bool has_word(const std::string& list, const char* word) {
 std::atomic<float> g_map_bottom[2] = {0.95f, 0.95f};  // landscape, portrait
 
 std::atomic<int> g_force{-1};  // lab: -1 auto, 0 off, 1 on (as if a phone were up)
-std::atomic<int> g_follow{kFollow};
+std::atomic<int> g_before{kBefore}, g_follow{kFollow};
 std::mutex g_mu;
 struct Status {
   bool active = false, hiding = false;
@@ -98,10 +97,10 @@ std::string status_json() {
   }
   char b[640];
   snprintf(b, sizeof(b),
-           "{\"active\":%s,\"why\":%s,\"context\":%s,\"hiding\":%s,\"follow\":%d,\"map_cut\":%.3f,\"portrait\":%s,"
+           "{\"active\":%s,\"why\":%s,\"context\":%s,\"hiding\":%s,\"before\":%d,\"follow\":%d,\"map_cut\":%.3f,\"portrait\":%s,"
            "\"map_bottom\":[%.3f,%.3f],\"dropped\":{\"glyphs\":%u,\"texts\":%u},\"by_context\":",
            g_st.active ? "true" : "false", json_str(g_st.why).c_str(), json_str(g_st.context).c_str(),
-           g_st.hiding ? "true" : "false", g_follow.load(), g_st.map_cut, g_st.portrait ? "true" : "false",
+           g_st.hiding ? "true" : "false", g_before.load(), g_follow.load(), g_st.map_cut, g_st.portrait ? "true" : "false",
            g_map_bottom[0].load(), g_map_bottom[1].load(), g_st.glyphs, g_st.texts);
   return std::string(b) + by + "}}";
 }
@@ -117,12 +116,13 @@ void key_prompts_init() {
     if (!a.empty()) {
       if (a[0] == "on" || a[0] == "off" || a[0] == "auto") g_force.store(a[0] == "on" ? 1 : a[0] == "off" ? 0 : -1);
       else if (a[0] == "follow" && a.size() >= 2) g_follow.store(std::stoi(a[1]));
+      else if (a[0] == "before" && a.size() >= 2) g_before.store(std::stoi(a[1]));
       else if (a[0] == "map" && a.size() >= 3) g_map_bottom[a[1] == "portrait" ? 1 : 0].store(std::stof(a[2]));
       else if (a[0] == "reset") {
         std::lock_guard lk(g_mu);
         g_st.by.clear();
       } else
-        return lab_error(ok, "prompts [on|off|auto | follow <n> | map landscape|portrait <bottom> | reset]");
+        return lab_error(ok, "prompts [on|off|auto | before <n> | follow <n> | map landscape|portrait <bottom> | reset]");
       wait_presents(3, 3000);
     }
     return status_json();
@@ -158,7 +158,7 @@ void key_prompts_on_present(IDXGISwapChain* sc) {
                   : "the game's key prompts drawn",
             why.c_str(), ctx.c_str());
   }
-  screen_skip_lead("key_prompts", hide ? glyph_sigs() : std::vector<ScreenDrawSig>{}, g_follow.load());
+  screen_skip_lead("key_prompts", hide ? glyph_sigs() : std::vector<ScreenDrawSig>{}, g_before.load(), g_follow.load());
   unsigned glyphs = 0, texts = 0;
   screen_skip_lead_hits("key_prompts", &glyphs, &texts);
   std::lock_guard lk(g_mu);
