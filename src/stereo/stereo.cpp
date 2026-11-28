@@ -321,15 +321,17 @@ UINT stereo_swapchain_scale(HWND hwnd) {
   // whether this session may show stereo.
   if (cfg.stereo_mode == "auto") {
     int ds = hypr_display_stereo_now(hwnd);
-    ACO_LOG("stereo: mode=auto, display at swapchain creation: %s", ds == 1 ? "stereo" : ds == 0 ? "mono" : "unknown");
+    ACO_LOG("stereo: mode=auto, display at swapchain creation: %s%s", ds == 1 ? "stereo" : ds == 0 ? "mono" : "unknown",
+            display_hint_sbs() ? " (hint QUIVER_DISPLAY_STEREO=sbs)" : "");
     if (ds != 1) return 1;
     config_block_fg();
   }
-  // auto = hsbs under DXVK: a 2x swapchain needs Wine to allow a Vulkan swapchain larger than the
-  // window AND the D3D layer to create it at the buffer size; DXVK follows the surface's
-  // currentExtent (the window) and would scale the 2x buffer down to the window (a filtered half
-  // side by side). See docs/STEREO.md.
-  return cfg.stereo_output == "sbs" ? 2 : 1;
+  // On the desktop auto = hsbs under DXVK: a 2x swapchain needs Wine to allow a Vulkan swapchain
+  // larger than the window AND the D3D layer to create it at the buffer size; DXVK follows the
+  // surface's currentExtent (the window) and would scale the 2x buffer down to the window (a
+  // filtered half side by side). In a side-by-side stream (Quiver's display hint) the window is the
+  // display's full width, so auto = sbs is 1:1 there. See docs/STEREO.md.
+  return stereo_output_full(cfg.stereo_output) ? 2 : 1;
 }
 
 void stereo_swapchain_created(IDXGISwapChain* sc, UINT game_w, UINT game_h) {

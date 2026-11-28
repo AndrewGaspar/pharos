@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/hook.h"
+#include "core/hyprland.h"
 #include "core/startup_splash.h"
 #include "dlss/ngx.h"
 #include "ports/bifrost_present.h"
@@ -243,6 +244,8 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
     auto mode = bifrost::option_text(L"stereo", L"mode", L"off");
     if (mode == L"auto" || mode == L"sbs") {
       log_init(L"bifrost.log");
+      const auto output = bifrost::option_text(L"stereo", L"output", L"auto");
+      aco::display_hint_log(mode == L"auto" ? "auto" : "sbs", output == L"auto" ? "auto" : output == L"sbs" ? "sbs" : "hsbs");
       start_stereo_splash(module, mode == L"sbs", bifrost::option(L"stereo", L"swap", 0) != 0);
     }
   }

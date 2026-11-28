@@ -26,6 +26,7 @@
 #include "core/config.h"
 #include "core/content_loader.h"
 #include "core/startup_splash.h"
+#include "core/hyprland.h"
 #include "core/ctxhooks.h"
 #include "core/latency.h"
 #include "reflex/reflex.h"
@@ -358,6 +359,8 @@ HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* self, IUnknown* dev, 
     ACO_LOG("fg: swapchain buffer count %u -> %d", desc->BufferCount, config().fg_buffers);
     desc->BufferCount = config().fg_buffers;
   }
+  // A side-by-side stream: the game's window is shown one eye wide from here on (core/display.cpp).
+  if (eligible && display_hint_sbs()) display_on_window(info.window);
   UINT scale = eligible ? stereo_swapchain_scale(info.window) : 1, gw = 0, gh = 0;
   if (scale > 1) {
     gw = desc->BufferDesc.Width;
@@ -381,7 +384,9 @@ HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* self, IUnknown* dev, 
 }
 HRESULT STDMETHODCALLTYPE hk_CreateSwapChainForHwnd(IDXGIFactory2* self, IUnknown* dev, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc,
                                                     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* o, IDXGISwapChain1** out) {
-  UINT scale = desc && render_chain(creating_chain(dev, hwnd)) ? stereo_swapchain_scale(hwnd) : 1, gw = 0, gh = 0;
+  const bool eligible = desc && render_chain(creating_chain(dev, hwnd));
+  if (eligible && display_hint_sbs()) display_on_window(hwnd);
+  UINT scale = eligible ? stereo_swapchain_scale(hwnd) : 1, gw = 0, gh = 0;
   DXGI_SWAP_CHAIN_DESC1 d1{};
   if (scale > 1) {
     d1 = *desc;
@@ -481,6 +486,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     ACO_LOG("%s loaded into %ls", title::name, exe);
     config_reload();
     const auto& cfg = config();
+    display_hint_log(cfg.stereo_mode, cfg.stereo_output);
     if (cfg.stereo_mode == "auto" || cfg.stereo_mode == "sbs")
       start_stereo_splash(inst, cfg.stereo_mode == "sbs", cfg.stereo_swap);
     else

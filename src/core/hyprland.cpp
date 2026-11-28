@@ -363,6 +363,34 @@ void thread_main() {
 
 bool hypr_available() { return !env("HYPRLAND_INSTANCE_SIGNATURE").empty() && !instance_root().empty(); }
 
+bool display_hint_sbs() {
+  static const bool sbs = [] {
+    const std::string v = env("QUIVER_DISPLAY_STEREO");
+    if (!v.empty() && v != "sbs")
+      ACO_LOG("stereo: display hint QUIVER_DISPLAY_STEREO=%s not understood; deciding as on the desktop", v.c_str());
+    return v == "sbs";
+  }();
+  return sbs;
+}
+
+void display_hint_log(const std::string& mode, const std::string& output) {
+  static std::atomic<bool> logged{false};
+  if (!display_hint_sbs() || logged.exchange(true)) return;
+  const char* m = mode == "auto" ? "auto = stereo (the display is side by side)"
+                  : mode == "sbs" ? "sbs (stereo)"
+                                  : "off (kept: 2D)";
+  const char* o = output == "auto" ? "auto = sbs (full side by side, a 2x-wide swapchain)"
+                  : output == "sbs" ? "sbs (full side by side)"
+                                    : "hsbs (kept)";
+  ACO_LOG("stereo: display hint QUIVER_DISPLAY_STEREO=sbs (a side-by-side stream): mode %s, output %s; "
+          "Hyprland not asked, no window tag",
+          m, o);
+}
+
+bool stereo_output_full(const std::string& output) {
+  return output == "sbs" || (output == "auto" && display_hint_sbs());
+}
+
 std::string hypr_request(const std::string& req) {
   static bool wsa = [] {
     WSADATA w;
@@ -385,6 +413,7 @@ std::string hypr_request(const std::string& req) {
 
 void hypr_start() {
   if (g_thread.exchange(true)) return;
+  if (display_hint_sbs()) return;  // a stream's display: nothing to ask, no window to tag
   if (!hypr_available()) {
     ACO_LOG("hyprland: not running under Hyprland (no HYPRLAND_INSTANCE_SIGNATURE)");
     return;  // g_thread stays true: don't retry
@@ -393,6 +422,7 @@ void hypr_start() {
 }
 
 void hypr_set_window_tag(const std::string& tag) {
+  if (display_hint_sbs()) return;  // the stream client tags its own window
   {
     std::lock_guard lk(g_mu);
     g_want = tag;
@@ -401,11 +431,12 @@ void hypr_set_window_tag(const std::string& tag) {
   hypr_start();
 }
 
-int hypr_display_stereo() { return g_display_stereo.load(); }
+int hypr_display_stereo() { return display_hint_sbs() ? 1 : g_display_stereo.load(); }
 
 std::string process_env(const char* name) { return env(name); }
 
 int hypr_display_stereo_now(HWND hwnd) {
+  if (display_hint_sbs()) return g_display_stereo = 1;
   if (!hypr_available()) return -1;
   if (hwnd) g_swapchain_window = hwnd;
   Client me;
@@ -417,6 +448,7 @@ int hypr_display_stereo_now(HWND hwnd) {
 bool hypr_prepare_splash_stereo(HWND hwnd, bool forced, bool* added_tag) {
   if (added_tag) *added_tag = false;
   if (!IsWindowVisible(hwnd)) return false;
+  if (display_hint_sbs()) return true;  // the stream's display is side by side; no tag to add
   if (!hypr_available()) return forced;
   Client me;
   int ds = display_stereo(hwnd, me, true);
@@ -444,7 +476,7 @@ bool hypr_prepare_splash_stereo(HWND hwnd, bool forced, bool* added_tag) {
 }
 
 void hypr_clear_splash_stereo(HWND hwnd) {
-  if (!IsWindow(hwnd) || !hypr_available()) return;
+  if (!IsWindow(hwnd) || display_hint_sbs() || !hypr_available()) return;
   Client me = owned_client(hwnd, clients(hypr_request("j/clients")), true);
   if (me.mapped && me.stereo == "hsbs") tag_request("-stereo-hsbs", me.address);
 }

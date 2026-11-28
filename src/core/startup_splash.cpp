@@ -230,7 +230,7 @@ double seconds_since(ULONGLONG tick) { return double(GetTickCount64() - tick) / 
 void run_splash(HINSTANCE module, Mode mode, bool swapped, ULONGLONG loaded) {
   // Every mode logs when the game's own artwork appears and goes: on a phone it is the first
   // thing the stream shows. Only the stereo modes repaint it.
-  const bool stereo = mode == Mode::forced || (mode == Mode::detect && hypr_available());
+  const bool stereo = mode == Mode::forced || (mode == Mode::detect && (hypr_available() || display_hint_sbs()));
   const BITMAPINFO* image = stereo ? stereo_artwork(module) : nullptr;
   if (image)
     ACO_LOG("startup splash: looking for the artwork window (%s)", mode == Mode::forced ? "forced stereo" : "auto stereo");

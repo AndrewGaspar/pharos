@@ -38,4 +38,16 @@ void hypr_clear_splash_stereo(HWND hwnd);
 // An environment variable from Windows or, for variables Wine omits, its Unix environment.
 std::string process_env(const char* name);
 
+// Quiver's display hint (its design/MOD-CONFIG.md, "The display hint"): a game started into a
+// side-by-side 3D stream's display gets QUIVER_DISPLAY_STEREO=sbs. The display (the stream's
+// headless gamescope, no Hyprland) is then side by side at full resolution per eye: a window twice
+// an eye's width. Read once; unset or any other value = no hint (decide as on the desktop).
+// Under the hint the functions above answer stereo without asking Hyprland and apply no window
+// tag (the stream client tags its own window).
+bool display_hint_sbs();
+// Logs, once, that the hint was read and what it decides for these [stereo] values.
+void display_hint_log(const std::string& mode, const std::string& output);
+// [stereo] output = auto under the hint is full side by side (a 2x-wide swapchain); else hsbs.
+bool stereo_output_full(const std::string& output);
+
 }  // namespace aco

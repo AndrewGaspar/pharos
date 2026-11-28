@@ -87,6 +87,7 @@ apply = "live"
 type = "enum"
 label = "Stereo rendering"
 values = [{value="off", label="Off"}, {value="auto", label="Detect stereo display"}, {value="sbs", label="On"}]
+stereo = { auto = "auto", sbs = "sbs", off = "off" }
 help = "Renders a pair of eyes per game frame. Stereo and frame generation use separate presentation modes."
 apply = "restart"
 
@@ -94,6 +95,7 @@ apply = "restart"
 type = "enum"
 label = "Side-by-side packing"
 values = [{value="auto", label="Automatic"}, {value="hsbs", label="Half width"}, {value="sbs", label="Full width"}]
+stereo = { auto = "auto", sbs = "sbs" }
 apply = "restart"
 
 [option."stereo.separation"]

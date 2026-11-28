@@ -12,6 +12,7 @@
 
 #include "core/config.h"
 #include "core/d3d11_title.h"
+#include "core/hyprland.h"
 #include "core/iat.h"
 #include "core/lab.h"
 #include "core/log.h"
@@ -50,6 +51,19 @@ std::atomic<bool> g_dirty{true};
 // Virtual size (experiment): WM_SIZE reaches the game with this size instead of the window's.
 std::atomic<int> g_virt_w{}, g_virt_h{};
 
+// A side-by-side 3D stream (Quiver's display hint, core/hyprland.h) with stereo on: the display is
+// both eyes (3840x1080 for 1920x1080 eyes) and the game's window, which the stream's gamescope
+// forces to the display's size, is one eye wide to the game. Without this Origins follows its
+// window to 3840x1080 per eye (its ACO.ini says 1920x1080): mode changes to 2560x1080, 1920x1080
+// and 3840x1080, ResizeBuffers 3840x1080, a 7680-wide stereo swapchain (live, lab r66). With it:
+// the game's own GetClientRect / GetWindowRect of its window and its WM_SIZE say half the width
+// while the window covers the whole display, and its mode changes are answered without changing
+// the mode; ResizeBuffers 1920x1080, a 3840x1080 swapchain, DXVK's buffer 3840x1080 (r73).
+// The monitor itself is not shown one eye wide: with that (portrait=full's hooks) the game put its
+// window at 1920x1080 and, even with the window held at 3840, DXVK's surface stayed 1920 wide and
+// both eyes were squeezed into the left half (r67-r72).
+std::atomic<bool> g_eye_split{false};
+
 // Dialogue in portrait (`[touch] dialog_portrait=letterbox`). Odyssey frames its conversation and
 // narration cameras for the window's full height, then draws its 16:9 cinematic band over the
 // middle of the frame: on a portrait window the band shows a small piece of the shot, enlarged
@@ -75,6 +89,20 @@ std::atomic<int> g_cds{1};
 std::atomic<int> g_cds_startup{1};  // the same, before the window exists while a touch viewport is up
 std::atomic<ULONGLONG> g_settle_until{};  // and for a moment after the window is let go (stale WM_SIZEs)
 
+// Called directly from the game's executable (user32 between), not from Wine, DXVK or this mod: only the
+// nearest frames count, since DXVK and this mod run inside the game's own calls (Present).
+bool called_by_game() {
+  void* frames[3];
+  USHORT n = RtlCaptureStackBackTrace(1, 3, frames, nullptr);
+  static const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  static const uintptr_t end =
+      base + reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew)
+                 ->OptionalHeader.SizeOfImage;
+  for (USHORT i = 0; i < n; ++i)
+    if (reinterpret_cast<uintptr_t>(frames[i]) >= base && reinterpret_cast<uintptr_t>(frames[i]) < end) return true;
+  return false;
+}
+
 // The game's frames on the stack (RVAs in the exe), for the log.
 std::string game_callers() {
   void* frames[24];
@@ -96,12 +124,14 @@ std::string game_callers() {
 LONG WINAPI hk_change_display(void* dev, DEVMODEW* mode, HWND hwnd, DWORD flags, void* lp) {
   bool held = g_tw.load() > 0 || GetTickCount64() < g_settle_until.load();
   bool early = !held && !g_hwnd.load() && g_view_aspect.load() > 0 && config().display_follow;
-  int answer = held ? g_cds.load() : early ? g_cds_startup.load() : 2;
+  const bool split = g_eye_split.load();
+  int answer = split ? 1 : held ? g_cds.load() : early ? g_cds_startup.load() : 2;
   if (answer != 2 && !(flags & CDS_TEST) && mode) {
     if (g_refused.fetch_add(1) < 24)
       ACO_LOG("display: %s a display mode change to %lux%lu (fields 0x%lx, flags 0x%lx, %s; game %s)",
               answer == 1 ? "answered success without" : "refused", mode->dmPelsWidth, mode->dmPelsHeight,
-              mode->dmFields, flags, held ? "window held" : "before the window, touch viewport up",
+              mode->dmFields, flags,
+              split ? "side-by-side stream" : held ? "window held" : "before the window, touch viewport up",
               game_callers().c_str());
     return answer == 1 ? DISP_CHANGE_SUCCESSFUL : DISP_CHANGE_BADMODE;
   }
@@ -389,6 +419,9 @@ LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (g_virt_w.load() > 0 && wp != SIZE_MINIMIZED) {
         lp = MAKELPARAM(g_virt_w.load(), g_virt_h.load());
         ACO_LOG("display: WM_SIZE to the game as %dx%d", g_virt_w.load(), g_virt_h.load());
+      } else if (g_eye_split.load() && wp != SIZE_MINIMIZED && LOWORD(lp) == g_real_r.load() - g_real_l.load()) {
+        lp = MAKELPARAM(LOWORD(lp) / 2, HIWORD(lp));
+        ACO_LOG("display: WM_SIZE to the game as %ux%u (one eye)", unsigned(LOWORD(lp)), unsigned(HIWORD(lp)));
       }
       if (lab_active()) g_diag = 60;
       g_dirty = true;
@@ -463,6 +496,21 @@ ULONG_PTR WINAPI hk_call_hwnd_param(HWND w, DWORD_PTR p, DWORD code) {
     t_learn = 0;
   }
   ULONG_PTR r = o_call_hwnd_param(w, p, code);
+  if (r && p && !t_real && w && w == g_hwnd.load() && g_eye_split.load() && g_virt_w.load() <= 0 &&
+      (code == g_code_client.load() || code == g_code_window.load())) {
+    // Side-by-side stream: the game's window covering the whole display is one eye wide to the game
+    // (only to it: Wine and DXVK size the window's surface from the real rectangle).
+    auto* rc = *reinterpret_cast<RECT**>(p);
+    const long dw = g_real_r.load() - g_real_l.load();
+    if (rc && dw > 0 && rc->right - rc->left == dw && called_by_game()) {
+      if (g_client_fakes.fetch_add(1) < 6)
+        ACO_LOG("display: %s %ldx%ld -> %ldx%ld for the game (one eye; thread %lu, game %s)",
+                code == g_code_client.load() ? "GetClientRect" : "GetWindowRect", rc->right - rc->left,
+                rc->bottom - rc->top, dw / 2, rc->bottom - rc->top, GetCurrentThreadId(), game_callers().c_str());
+      rc->right = rc->left + dw / 2;
+    }
+    return r;
+  }
   if (!r || !p || t_real || !w || w != g_hwnd.load() || g_virt_w.load() <= 0) return r;
   const bool client = code == g_code_client.load(), window = code == g_code_window.load();
   if (!client && !window) return r;
@@ -664,7 +712,15 @@ std::string info() {
 }  // namespace
 
 void display_init() {
+  g_eye_split = display_hint_sbs() && config().stereo_mode != "off";
   if (config().display_portrait == "full") install_display_hooks();
+  if (g_eye_split.load()) {
+    update_shown(false);  // the real display's rectangle
+    const long dw = g_real_r.load() - g_real_l.load(), dh = g_real_b.load() - g_real_t.load();
+    ACO_LOG("display: side-by-side stream: the game's window over the whole %ldx%ld display is %ldx%ld to the game "
+            "(one eye); its display mode changes are answered without changing the mode",
+            dw, dh, dw / 2, dh);
+  }
   if (!iat_hook(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserChangeDisplaySettings",
                 reinterpret_cast<void*>(hk_change_display), reinterpret_cast<void**>(&o_change_display)))
     ACO_LOG("display: user32 does not import win32u!NtUserChangeDisplaySettings");
@@ -731,20 +787,22 @@ void display_init() {
   });
 }
 
+void display_on_window(HWND hwnd) {
+  if (!hwnd || g_hwnd.load() == hwnd) return;
+  g_hwnd = hwnd;
+  g_dirty = true;
+  if (!g_prev_proc) {
+    g_prev_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(observe_proc)));
+    ACO_LOG("display: window %p (%ux%u)", static_cast<void*>(hwnd), g_bw.load(), g_bh.load());
+  }
+}
+
 void display_on_present(IDXGISwapChain* sc) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(sc->GetDesc(&d))) return;
   g_bw = d.BufferDesc.Width;
   g_bh = d.BufferDesc.Height;
-  if (g_hwnd.load() != d.OutputWindow) {
-    g_hwnd = d.OutputWindow;
-    g_dirty = true;
-    if (!g_prev_proc) {
-      g_prev_proc = reinterpret_cast<WNDPROC>(
-          SetWindowLongPtrW(d.OutputWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(observe_proc)));
-      ACO_LOG("display: window %p (%ux%u)", static_cast<void*>(d.OutputWindow), g_bw.load(), g_bh.load());
-    }
-  }
+  display_on_window(d.OutputWindow);
 #ifdef AEGIS_ODYSSEY
   if (config().touch_walk_to) odyssey_key_queue::attach(d.OutputWindow);
 #endif

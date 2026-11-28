@@ -1191,9 +1191,10 @@ label = "Stereo 3D"
 help = "Both eyes drawn from the same game frame and shown side by side (experimental). The frame is drawn twice, so expect a bit over half the frame rate; Frame Generation stays off for the session."
 values = [
   { value = "off", label = "Off" },
-  { value = "auto", label = "On stereo displays", help = "When the game's display is a HypXRland side-by-side stereo output (XREAL glasses in 3D mode)." },
+  { value = "auto", label = "On stereo displays", help = "When the game's display is a HypXRland side-by-side stereo output (XREAL glasses in 3D mode), or a side-by-side 3D stream to one." },
   { value = "sbs", label = "Always" },
 ]
+stereo = { auto = "auto", sbs = "sbs", off = "off" }
 level = "basic"
 apply = "live"
 
@@ -1202,10 +1203,11 @@ type = "enum"
 label = "Packing"
 help = "How the two eyes reach the display."
 values = [
-  { value = "auto", label = "Automatic", help = "Half side by side." },
+  { value = "auto", label = "Automatic", help = "Half side by side; full side by side in a side-by-side 3D stream." },
   { value = "hsbs", label = "Half side by side", help = "Each eye squeezed into half the window; HypXRland stretches it back." },
   { value = "sbs", label = "Full side by side", help = "A swapchain twice the window's width, each eye at full resolution. Needs a Proton whose DXVK makes a Vulkan swapchain larger than the window; with stock DXVK it is scaled down like half side by side." },
 ]
+stereo = { auto = "auto", sbs = "sbs" }
 level = "basic"
 apply = "at"
 at = "swapchain creation (game start)"

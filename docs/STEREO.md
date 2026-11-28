@@ -248,6 +248,66 @@ frame-generation back buffer, a fresh game launch is required to switch to stere
 Frame generation uses its own back buffer. An explicit `[stereo] mode=sbs`, or auto mode that
 detects a stereo output at swapchain creation, disables frame generation for the session.
 
+### A side-by-side stream: Quiver's display hint
+
+A game streamed from another machine to XREAL glasses runs in the host's headless gamescope, where
+there is no Hyprland to ask. Quiver tells the game instead (its design/MOD-CONFIG.md, "The display
+hint", and design/REMOTE.md §16): a launch into a side-by-side stream gets
+`QUIVER_DISPLAY_STEREO=sbs`, its display is both eyes (3840x1080 for 1920x1080 eyes), and Quiver sets
+ACO.ini's size keys to one eye. Pharos reads the variable once (`display_hint_sbs`,
+`core/hyprland.cpp`). Unset, or any other value, changes nothing (another value is logged and ignored).
+With `sbs`:
+
+- `mode = auto` counts the display as stereo: the swapchain-creation check, the per-present check and
+  the startup splash answer stereo without asking Hyprland, so Frame Generation is off for the
+  session as for a detected HypXRland output. `mode = off` stays off; `sbs` is unchanged.
+- `output = auto` is full side by side (a 2x-wide swapchain, each eye 1:1). The stream's window is
+  the display's width, so DXVK's buffer is the whole 3840x1080 and nothing is scaled. On the desktop
+  `auto` stays `hsbs`. An explicit `hsbs` or `sbs` is kept.
+- No Hyprland window tag (the stream client tags its own window). Sight is still told
+  `quiver_set_stereo_layout("sbs")`, so it draws in each eye.
+- The game's window is one eye wide to the game (`core/display.cpp`, `g_eye_split`). gamescope forces
+  the window to the display's 3840x1080, and Origins follows its window. Without this it changed the
+  display mode to 2560x1080, 1920x1080 and 3840x1080, created a probe D3D11 device, and called
+  ResizeBuffers 3840x1080. That would give a 7680-wide swapchain with 3840x1080 per eye. With the hint,
+  while the window covers the whole display, the game's own `GetClientRect`/`GetWindowRect` of its
+  window and its `WM_SIZE` report half the width. Its display mode changes are answered as successful
+  without changing the mode. Wine's, DXVK's and Pharos's own queries see the real size. The window is
+  watched from swapchain creation, since the game's resize comes before its first Present.
+- `pharos.log`: `stereo: display hint QUIVER_DISPLAY_STEREO=sbs (a side-by-side stream): mode auto =
+  stereo …, output auto = sbs …`, then `stereo: mode=auto, display at swapchain creation: stereo
+  (hint QUIVER_DISPLAY_STEREO=sbs)` and `display: side-by-side stream: …`.
+
+**The black-scene risk** (REMOTE.md §10: a probe device made after an outside resize took DLSS) no
+longer applies here. Since v24 Pharos binds its upscaler and stereo to the first presenting engine
+device (`renderer: bound presenting device`), not to the newest one. The probe device in the hint-less
+run above (r66) stayed unbound. With the hint the game is never resized from outside, so it made
+no device after its swapchain (r73, r74).
+
+Verified live in the lab, `origins` instance (GE-Proton11-12, gamescope headless with
+`display=3840x1080@60+fs` as in a stream, ACO.ini 1920x1080, `env.QUIVER_DISPLAY_STEREO=sbs`,
+`stereo.mode=auto stereo.output=auto`):
+- **Hint-less baseline** (r66, `mode=sbs output=sbs`, what Quiver's session values give an older
+  Pharos): the resize chain above, `game sees 3840x1080`.
+- **With the hint** (r73, r74): `ResizeBuffers 1920x1080`, `full side-by-side swapchain`, DXVK
+  `Buffer size: 3840x1080`, `Frame Generation off for this session (stereo)`, no `hyprland:` line,
+  `quiver SDK: stereo layout sbs`. Screenshots show two 1920-wide eyes side by side at the title and
+  in Discovery Tour, with DLSS on.
+- **With the hint, in the world** (r74): Discovery Tour at Giza, DLSS 1114x626 -> 1920x1080 per
+  eye, 300/300 frames replayed, 30 fps at the lab cap, the scene lit in both eyes. `tools/lab/dt`
+  can't read a side-by-side screen. Its screen check worked on the left eye's crop, with the click
+  at half its x.
+- **Without the variable** (r75, same display and ini): no hint or `side-by-side` line.
+  `mode=auto` reports `unknown` (no Hyprland), the swapchain isn't widened, and nothing blocks FG.
+  Sight is told `mono`. The game follows its window to 3840x1080 as before.
+- Two attempts, kept as notes. Showing the game a 1920-wide *monitor* as well (the `portrait=full`
+  hooks) made it put its window at 1920x1080. DXVK's surface then stayed 1920 wide even with the
+  window held at 3840, so both eyes were squeezed into the left half (r67-r72). The first hint build,
+  without the one-eye window, hung once before its first Present (r65), and didn't recur.
+- Not yet seen: a real stream to the glasses (the person's check, REMOTE.md §16). The ports
+  declare the hint too (`dist/ports/options.toml.in`). Aegis shares this code. Bifrost (D3D12) reads it for
+  mode, output and the tag, but it has no one-eye window. Neither port is checked in a stream.
+
 ## Performance (measured, t1, Discovery Tour courtyard, GPU to itself)
 
 | render → output | mono | stereo | GPU busy (stereo) |

@@ -1,6 +1,7 @@
 #include "ports/bifrost_wide.h"
 #include <mutex>
 #include "core/hook.h"
+#include "core/hyprland.h"
 #include "core/vtidx.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_present.h"
@@ -63,7 +64,11 @@ HRESULT WINAPI get_desc1(IDXGISwapChain1* chain, DXGI_SWAP_CHAIN_DESC1* d) {
 }
 }  // namespace
 bool requested() {
-  static const bool enabled = dual::enabled() && option_text(L"stereo", L"output", L"auto") == L"sbs";
+  // auto: full width in a side-by-side stream (Quiver's display hint), else half (core/hyprland.h).
+  static const bool enabled = [] {
+    const auto output = option_text(L"stereo", L"output", L"auto");
+    return dual::enabled() && (output == L"sbs" || (output == L"auto" && aco::display_hint_sbs()));
+  }();
   return enabled;
 }
 UINT width(HWND window, UINT game_width) {
