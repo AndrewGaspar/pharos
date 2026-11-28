@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -124,11 +124,25 @@ values = [{value="on", label="Touch screens"}, {value="off", label="Odyssey's ow
 help = "On a phone, Yes/No dialogs, the pause menu and the tour menu's Tours become large touch screens on your thumb's side, with lists that scroll under your finger. Phone apps without scrolling lists keep Odyssey's own menus."
 apply = "live"
 
+[option."touch.key_prompts"]
+type = "enum"
+label = "Keyboard prompts (phone)"
+values = [{value="hide", label="Hide"}, {value="show", label="Show"}]
+help = "While a phone plays, Odyssey's keyboard prompts that the phone has its own button for are not drawn: \"E Interact\" at a tour station, and the key legends under cards and narration, in Ikaros, in photo mode and on the map. Yes/No answers, the tour menu's tab hints and loading-screen hints stay. Show keeps them all."
+apply = "live"
+
 [option."touch.follow"]
 type = "bool"
 label = "Fill the phone's screen"
 help = "While a phone streams the game, Odyssey renders at the phone's shape in either orientation (wider in landscape, narrow in portrait). Off keeps the display's shape."
 apply = "live"
+
+[option."touch.window_mode"]
+type = "enum"
+label = "Window mode on a phone"
+values = [{value="borderless", label="Borderless"}, {value="keep", label="Odyssey's setting"}]
+help = "While a phone streams, Odyssey runs borderless so it renders at the phone's shape and DLSS and frame generation work (windowed renders a landscape picture squeezed into the phone). Odyssey's own setting is left as it is."
+apply = "restart"
 
 [option."touch.dialog_portrait"]
 type = "enum"

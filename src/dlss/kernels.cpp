@@ -87,7 +87,18 @@ void main(uint2 id : SV_DispatchThreadID)
 {
     float2 uv = (float2(id) + 0.5) * dst_size_inv;
     float4 c = Src.SampleLevel(LinearClamp, uv, 0);
-    if (mode == 1)      // motion vectors (UV units) -> pixels, visualised around grey
+    if (mode == 3) {    // box filter over the output pixel's footprint in src (up to 8 taps per axis)
+        float2 ratio = src_size * dst_size_inv;
+        uint2 n = min(uint2(ceil(ratio - 0.001)), 8u);
+        float2 step = dst_size_inv / float2(n);
+        float2 base = float2(id) * dst_size_inv + 0.5 * step;
+        c = 0;
+        for (uint y = 0; y < n.y; ++y)
+            for (uint x = 0; x < n.x; ++x)
+                c += Src.SampleLevel(LinearClamp, base + float2(x, y) * step, 0);
+        c /= float(n.x * n.y);
+    }
+    else if (mode == 1)      // motion vectors (UV units) -> pixels, visualised around grey
         c = float4(saturate(0.5 + c.xy * src_size * scale), 0.5, 1.0);
     else if (mode == 2) // reversed-Z device depth
         c = float4(pow(saturate(c.xxx), scale), 1.0);

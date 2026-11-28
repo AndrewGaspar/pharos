@@ -285,6 +285,47 @@ void ini_check(bool force, bool exiting = false) {
           g_ini_saved.last_fullscreen, ok ? "ok" : "FAILED");
 }
 
+// Borderless while a phone streams (`[touch] window_mode=borderless`, the default). In windowed
+// mode (WindowMode=2) Odyssey renders at its ini's FullscreenWidth x FullscreenHeight times
+// PixelDensity whatever its window: on the person's phone (2026-11-28, ini 5100x2868, 0.667) the
+// portrait window 1320x2868 got a landscape render of 3402x1912, the portrait view squeezed into
+// it: 1.7 times the window's pixels and 3.9 times those of a borderless render (880x1912). DLSS
+// can't scale that render down to 1320 wide, so the game's TAA ran instead, and Frame Generation
+// stopped with it. Borderless renders at the window's shape (docs/PORTS.md, "Touch").
+// The game doesn't read its ini through the GetPrivateProfile* in its import table (hooked there,
+// they were never called for WindowMode; aegis-touch2 r35). So when a phone's viewport is up
+// before the game has a window, the file says WindowMode=3 until the game's window exists, and
+// then gets the person's values back (`g_ini_saved`; the guard above keeps them from then on).
+bool g_ini_lent = false;  // the file says 3 for the game's startup; put back at the first window
+
+void ini_lend_borderless() {
+#ifdef AEGIS_ODYSSEY
+  if (config().display_window_mode != "borderless" || !config().display_follow) return;
+  ini_snapshot();  // the person's values, before anything here changes the file
+  std::lock_guard lock(g_ini_mu);
+  if (g_ini_lent || g_ini_path.empty() || g_ini_saved.window_mode == 3) return;
+  std::string t;
+  if (!read_file(g_ini_path, t)) return;
+  const IniMode person = g_ini_saved;
+  g_ini_saved.window_mode = 3;  // restore_ini writes g_ini_saved: here, the lent value
+  bool ok = restore_ini(t);
+  g_ini_saved = person;
+  g_ini_lent = ok;
+  ACO_LOG("display: a phone streams: the game's ini says WindowMode=3 (borderless) until its window exists "
+          "(the person's %d is put back then): %s", person.window_mode, ok ? "ok" : "FAILED");
+#endif
+}
+
+void ini_take_back() {
+  std::lock_guard lock(g_ini_mu);
+  if (!g_ini_lent) return;
+  g_ini_lent = false;
+  std::string t;
+  bool ok = read_file(g_ini_path, t) && restore_ini(t);
+  ACO_LOG("display: the game's ini has the person's WindowMode=%d LastUsedFullscreenMode=%d back: %s",
+          g_ini_saved.window_mode, g_ini_saved.last_fullscreen, ok ? "ok" : "FAILED");
+}
+
 // Odyssey boxes its whole frame to 16:9 on a display narrower than 16:9 (a 590x1280 display:
 // world and menus in a 590x332 band, render 360x640; live r16), but renders a narrow window on a
 // 16:9 display at the window's full shape (332x720 on 1280x720: render 222x480, live r15).
@@ -640,6 +681,7 @@ void on_view(const TouchView& v) {
   g_view_aspect = v.orientation.empty() || !(w > 0) || !(h > 0) ? 0.f : w / h;
   g_dirty = true;
   if (!g_hwnd.load()) update_shown(g_view_aspect.load() > 0 && config().display_follow);
+  if (!g_hwnd.load() && g_view_aspect.load() > 0) ini_lend_borderless();
 }
 
 bool has_word(const std::string& list, const char* word) {
@@ -791,6 +833,7 @@ void display_on_window(HWND hwnd) {
   if (!hwnd || g_hwnd.load() == hwnd) return;
   g_hwnd = hwnd;
   g_dirty = true;
+  ini_take_back();
   if (!g_prev_proc) {
     g_prev_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(observe_proc)));
     ACO_LOG("display: window %p (%ux%u)", static_cast<void*>(hwnd), g_bw.load(), g_bh.load());

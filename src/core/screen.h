@@ -47,6 +47,19 @@ struct ScreenDrawSig {
   DXGI_FORMAT f70 = DXGI_FORMAT_UNKNOWN;
 };
 void screen_skip_run(const char* owner, const ScreenDrawSig* opens);
+// A set can instead lead: a UI sprite draw matching one of `opens` (a key glyph) is dropped, and so
+// are the prompt's label, which shares its pixel shader and font atlas with every other text on screen:
+// up to `follow` text draws (UiRichText) right after the glyph, and up to `before` text draws right
+// before it. Those come before the glyph is seen, so they are dropped from the next UI pass at the same
+// place (the same position and the same UI draws before them): a new prompt's label shows for one
+// frame (Aegis's key prompts, world/key_prompts.cpp; docs/TOUCH.md, "Key prompts"). An empty list
+// removes the owner's lead. A set is views and shaders, a run or a lead, not both.
+// `joins` are the small pieces drawn between a legend's glyphs (the "+" of Alt + mouse): they go with
+// the glyphs around them, like text.
+void screen_skip_lead(const char* owner, const std::vector<ScreenDrawSig>& opens, const std::vector<ScreenDrawSig>& joins,
+                      int before, int follow);
+// The draws a lead set dropped: glyphs and the text after them.
+void screen_skip_lead_hits(const char* owner, unsigned* glyphs, unsigned* texts);
 
 // Cutting the game's UI to a band of the frame: the game's UI sprites and text keep only the rows
 // [top, bottom] (fractions of the viewport), by a scissor, so its chrome along the top and bottom

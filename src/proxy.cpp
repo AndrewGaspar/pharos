@@ -48,6 +48,7 @@
 #include "world/menus.h"
 #include "world/learnmore.h"
 #include "world/loading_hint.h"
+#include "world/key_prompts.h"
 #include "world/hud.h"
 #include "world/loadscreen.h"
 #include "world/dialog_pan.h"
@@ -208,6 +209,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   menus_on_present(self);
   learn_more_on_present(self);
   loading_hint_on_present(self);
+  key_prompts_on_present();
   hud_on_present(self);
   loadscreen_on_present(self);
   if (lab_active()) {
@@ -508,6 +510,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     dialog_pan_init();
     learn_more_init();
     loading_hint_init();
+    key_prompts_init();
     loadscreen_init();
     station_init();  // after the other context filters: it refines explore
     hud_init();      // after station: its context word goes last
