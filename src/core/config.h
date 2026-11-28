@@ -131,6 +131,7 @@ struct Config {
   bool touch_fov = true;           // [touch] fov: pinch = a pinch in the world zooms the camera's field of view for the session (world/fov_touch.h) | off
   bool touch_loading_cards = true;  // [touch] loading_cards: on = Aegis lays the startup screen out for a portrait phone (world/loadscreen.h)
   bool touch_loading_hint_cards = true;  // [touch] loading_hint_cards: on = Aegis draws a portrait loading screen's hint for the phone, the game's left out of the frame (world/loading_hint.h)
+  bool touch_key_prompts_hide = true;  // [touch] key_prompts: hide = while a phone drives the game, the game's keyboard prompts the phone has a button for are left out of the frame (world/key_prompts.h) | show
   std::string cloth_mode = "game";  // [cloth] mode: game | render | scale (see cloth/cloth.h)
   float cloth_scale = 1.0f;         // [cloth] scale (mode=scale, diagnostics)
 };

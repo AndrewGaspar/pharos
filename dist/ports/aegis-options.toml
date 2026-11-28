@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts","touch.follow", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -115,6 +115,13 @@ type = "enum"
 label = "Menus (phone)"
 values = [{value="on", label="Touch screens"}, {value="off", label="Odyssey's own"}]
 help = "On a phone, Yes/No dialogs, the pause menu and the tour menu's Tours become large touch screens on your thumb's side, with lists that scroll under your finger. Phone apps without scrolling lists keep Odyssey's own menus."
+apply = "live"
+
+[option."touch.key_prompts"]
+type = "enum"
+label = "Keyboard prompts (phone)"
+values = [{value="hide", label="Hide"}, {value="show", label="Show"}]
+help = "While a phone plays, Odyssey's keyboard prompts that the phone has its own button for, such as \"E Interact\" at a tour station, are not drawn. Show keeps them."
 apply = "live"
 
 [option."touch.follow"]
