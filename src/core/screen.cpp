@@ -415,9 +415,9 @@ void screen_init() {
           if (c.load() == h || c.compare_exchange_strong(z, h)) break;
         }
       } else if (a.size() >= 3) {
-        screen_clip_band(std::stof(a[1]), std::stof(a[2]));
+        screen_clip_band(std::stof(a[1]), std::stof(a[2]), "lab");
       } else {
-        screen_clip_band(0, 1);
+        screen_clip_band(0, 1, "lab");
       }
       char b[96];
       snprintf(b, sizeof(b), "{\"clipping\":%s,\"top\":%.3f,\"bottom\":%.3f}", g_screen_clipping.load() ? "true" : "false",
@@ -752,9 +752,17 @@ ID3D11RasterizerState* scissor_state(ID3D11DeviceContext* ctx, ID3D11RasterizerS
 }
 }  // namespace
 
-void screen_clip_band(float top, float bottom) {
-  g_clip_top.store(top), g_clip_bottom.store(bottom);
-  g_screen_clipping.store(top < bottom && (top > 0 || bottom < 1));
+void screen_clip_band(float top, float bottom, const char* owner) {
+  // Each owner's band; the rows inside all of them are kept.
+  static std::mutex mu;
+  static std::map<std::string, std::pair<float, float>> bands;
+  std::lock_guard lk(mu);
+  if (top < bottom && (top > 0 || bottom < 1)) bands[owner] = {top, bottom};
+  else bands.erase(owner);
+  float t = 0, b = 1;
+  for (const auto& [o, v] : bands) t = std::max(t, v.first), b = std::min(b, v.second);
+  g_clip_top.store(t), g_clip_bottom.store(b);
+  g_screen_clipping.store(!bands.empty() && t < b);
 }
 
 bool screen_clip_begin(ID3D11DeviceContext* ctx, ScreenClipSave* save) {

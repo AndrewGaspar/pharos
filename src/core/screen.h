@@ -59,8 +59,10 @@ void screen_skip_lead_hits(const char* owner, unsigned* glyphs, unsigned* texts)
 // Cutting the game's UI to a band of the frame: the game's UI sprites and text keep only the rows
 // [top, bottom] (fractions of the viewport), by a scissor, so its chrome along the top and bottom
 // edges never reaches the frame (Aegis's map tab, under its own bar: world/menus_map.cpp). The draws
-// still happen after classification, so detection sees them. top >= bottom turns it off.
-void screen_clip_band(float top, float bottom);
+// still happen after classification, so detection sees them. top >= bottom (or 0, 1) turns it off.
+// Each owner has its own band (the menus' map tab; the key prompts' map legends, world/key_prompts.cpp);
+// the frame keeps the rows inside all of them.
+void screen_clip_band(float top, float bottom, const char* owner = "menus");
 extern std::atomic<bool> g_screen_clipping;
 struct ScreenClipSave {
   ID3D11RasterizerState* rs = nullptr;  // the game's state (a reference)

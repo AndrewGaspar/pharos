@@ -208,7 +208,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   menus_on_present(self);
   learn_more_on_present(self);
   loading_hint_on_present(self);
-  key_prompts_on_present();
+  key_prompts_on_present(self);
   loadscreen_on_present(self);
   if (lab_active()) {
     memtool_poll();

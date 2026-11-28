@@ -30,7 +30,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `tour_card` (with explore) | as explore | Start tour (E), Close (Q) |
 | `info_card` (with explore): a station's in-world card (title, photo, caption, "E LEARN MORE", "HIDE") | as explore | Learn more (E), Hide = right button (the card's only dismiss; it toggles; after a tour station's narration Q does nothing there) |
 | `station` (with explore, and `info_card` unless hidden): a world station's view (a place's E Interact: the camera on its subject, the player held until Q, also after its Learn More closes; docs/TOUCH.md "World stations") | as explore, but a tap or a push of the move stick closes the view (Aegis presses Q; nothing walks), and double tap is unbound | Close (Q), primary, bottom centre above Learn more |
-| `map` | tap = move the pointer only (hover)*; drag and pinch = `map.gesture` (one stream for one or two fingers: Aegis moves the map's camera under them, with momentum and a rubber band); double tap = `map.zoom_in` (×2 there); long press = `map.hold` (Go to Tour on a tour icon, else a marker there, or off if one is there) | Back (Esc); Clear marker (`map.clear_marker`) top trailing; `avoid: none` |
+| `map` | tap = move the pointer only (hover)*; drag and pinch = `map.gesture` (one stream for one or two fingers: Aegis moves the map's camera under them, with momentum and a rubber band); double tap = `map.zoom_in` (×2 there); long press = `map.hold` (Go to Tour on a tour icon, else a marker there, or off if one is there) | Back (Esc); Clear marker (`map.clear_marker`), Tours only (Tab) and All photos (F3) down the top trailing edge, quiet; `avoid: none`. On a phone Aegis leaves the game's own legends along the bottom out of the frame (`[touch] key_prompts`, docs/TOUCH.md "Key prompts") |
 | `map_card` (with map) | as map | Go to tour = right button where the pointer is |
 | `menu` | tap = left click, drag = wheel (scroll), long press = right click (Details) | Back (Esc), `avoid: none` |
 | `tour_info` | drag = wheel; taps do nothing (its legends aren't buttons) | Close (Q), Transcript (F), Audio (E), Hide text (Space), `avoid: none` |
@@ -40,7 +40,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `learn_more`: Aegis's own Learn More page (replaces `tour_info` while drawn); only for a phone whose viewport says `items` and `streams` | drag and pinch = `lm.gesture` (Aegis scrolls the text, pans the landscape photo, pans and zooms the photo viewer); tap = `lm.tap`, double tap = `lm.tap2` at the point; the page's controls are items (`lm.p<page>.<name>`) | none: Transcript, Listen, Photo and Close are drawn by Aegis |
 | `confirm` | none (the dialog ignores clicks) | Yes (Space), No (Esc), `avoid: none` |
 | `menu_cards` (instead of `menu`; with `confirm_cards` instead of `confirm`): Aegis draws the page itself (`[touch] menu_cards`; the Discovery Tour's pause, Yes/No dialogs, the tour menu's Tours tab and a category's tours) and sends its targets as items `mnu.<serial>.<key>` and its list as a scroll group; only for a phone whose viewport says `items` and `groups` | none (the items and the group take every touch) | none (the drawn screen has its own Back, Close, Yes and No) |
-| `map_cards` (instead of `map` and `map_card`): the tour menu's Map tab while Aegis draws its tab bar, Close, Clear marker and the tour card's Go to Tour (`[touch] menu_cards`; landscape only; a phone whose viewport says `items` and `groups`) | as `map` (map.gesture, map.zoom_in, map.hold; tap moves the pointer, and resting on a tour icon brings up the game's card) | none (Aegis's bar and buttons are items) |
+| `map_cards` (instead of `map` and `map_card`): the tour menu's Map tab while Aegis draws its tab bar, Close, Clear marker and the tour card's Go to Tour (`[touch] menu_cards`; landscape only; a phone whose viewport says `items` and `groups`) | as `map` (map.gesture, map.zoom_in, map.hold; tap moves the pointer, and resting on a tour icon brings up the game's card) | Tours only (Tab) and All photos (F3), quiet, bottom leading, `avoid: move` (Aegis's bar, Clear marker and Go to Tour are items) |
 | `loading`: loading screens, and the launch (Aegis says it from load until the first screen is recognised, over the game's splash, and for the world before the game's first page); `loading,startup` while Aegis draws the startup screen for a portrait phone, whose whole screen is its item `ls.<n>.start` (Space); a loading screen's hint card has `lh.<n>.prev|next` (docs/TOUCH.md) | none (the items are Aegis's) | none |
 | `rotate-hint` (portrait, over `menu`, `confirm`, `tour_info`, `dialog_game`) | as the context | a "Turn sideways to read this" label (takes no touches): these screens stay in a 16:9 box in portrait. Not over Aegis's dialogue cards (`dialog_cards`), which are drawn for the phone |
 
@@ -79,6 +79,11 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 25** (the map's Tours only and All photos). The game's map legends TOURS ONLY (Tab, the
+  icon filter) and ALL PHOTOS (F3) had no phone button; the person asked for both once Aegis hides the
+  legends on a phone. They are added to the `map` and `map-cards` layers; Aegis's revision 1025 (phones
+  without streams) is built from this file as before, so both variants carry them. The installed
+  `quiver touch validate`: 25 layers, 67 widgets. Not yet pressed live.
 - **Revision 23** (the Map tab's `map-cards` layer, dev.31). It adds the `map-cards` layer: the map's
   gestures with no widgets, for the context `map_cards`. The installed `quiver touch validate`: 24
   layers, 62 widgets. Live (touch-dt r63, a faked landscape phone with items, groups and streams):
