@@ -144,11 +144,12 @@ right click, which toggles it. Q, left and middle clicks don't hide it (r9, Agor
 E opens Learn More. A right click inside Learn More does nothing. The world stays live behind
 the card, so it is `explore,info_card`.
 
-Portrait: since layout revision 6 (`"rotation": "fit"`) the game isn't resized for a portrait
+Portrait: from layout revision 6 to 27 (`"rotation": "fit"`) the game wasn't resized for a portrait
 phone. `quiver touch viewport portrait --lab touch-dt` held the 1280×720 frame, with the video at
-393×221 inside 393×852. Detection sees the same frame as in landscape. The layout's switch back to
-`"rotation": "resize"` is waiting for Quiver (docs/PORTS.md, "Touch: full screen on a phone",
-Rotation).
+393×221 inside 393×852. Detection sees the same frame as in landscape. Revision 28 (2026-11-28)
+switches back to `"rotation": "resize"`: Quiver's NVENC recovery (its 48d0edf, on both machines) puts
+the display back at its previous size if the turned size's encoder can't start, and the stream goes
+on letterboxed (docs/PORTS.md, "Touch: full screen on a phone", Rotation).
 
 Live check of dev.14's detector (r13, one launch, 1280×720, real clock, 30 fps cap). Each
 screen read as follows, by `quiver lab call touch-dt screen` and a poll every ~0.3 s:
@@ -332,8 +333,9 @@ top of the page stacks, the window is portrait and the phone presses items:
   width above it, the pair a little above the middle. The status line is the page's own (view model
   +0x50, through `loc_text`), in the cards' type, centred 44 pt above the safe area's bottom.
 - The game's emblem, logos and text on that page are left out of the frame while Aegis's are drawn
-  (`screen_skip_set`, by t70 view and by the menus' text PS). The art stays: the game's own portrait crop.
-  So does the game's spinner beside the status line while it checks.
+  (`screen_skip_set`, by t70 view and by the menus' text PS). The art stays: the game's own portrait crop,
+  enlarged to the frame's edges (below, "The black bar along the bottom"). So does the game's spinner
+  beside the status line while it checks.
 - The whole screen is one TouchUi item, `ls.<n>.start`; its Release presses Space.
 - Before the first page, `dialog` reads `loading` whether or not a phone is connected, so the launch no
   longer starts the dialogue slice.
@@ -365,8 +367,8 @@ portrait with items; window 331×720):
 
 Not checked: a real phone, at its resolution (the emblem's picture is 512 texels wide and is drawn
 about 740 px wide on a 1320-pixel-wide phone); another language; landscape, where the game's own page
-fits and Aegis does nothing. Lab verb: `loadscreen [on|off|auto | show <i>|all|off | loc <id> | tap]`
-(`show` draws the pictures seen over magenta).
+fits and Aegis does nothing. Lab verb: `loadscreen [on|off|auto | show <i>|all|off | fit on|off | loc <id> | tap]`
+(`show` draws the pictures seen over magenta; `fit off` leaves the art as the game lays it out).
 
 **Checked again after dev.39** (the person's phone showed the game's page stretched and cropped,
 2026-11-28; the cause was the swapchain, not this page: docs/PORTS.md, "Borderless while a phone
@@ -377,6 +379,39 @@ additional content..." under DLSS 220×480 → 331×720 and FG 30 + 30, then the
 From `loadscreen: start tapped` to `menus: top page TitleScreenPage` in aegis.log: 38.4 s (r45) and
 37.2 s (r48); the status line changed 2.1 s and 0.9 s after the tap. The check is the game's own: the person's 80 s at 4–8 fps (a GPU starved by another
 process) fits a check that runs per frame (not measured).
+
+**The black bar along the bottom (fixed after dev.40).** The person's phone showed the page with a
+black strip along its bottom edge, 56 px of 2868 (1.95%); the title screen had none. Lab shots had it
+too, 14 px of 720 (1.94%), with Aegis's drawing on and with the game's own page (`loadscreen off`).
+- **Cause** (live, aegis-touch2 r49 and r51, faked 440×956 pt portrait phone, 331×720 window; a
+  one-frame trace and the lab's `screen uv <w> <h> [n]`, which streams out where a UI picture's draw
+  lands): the page draws its art (the 2048×1024 BC7) into the 331×720 UI layer over a 512×512 BC1 mask,
+  after a dark plate (a 16×16 BC1 over the same mask). Once the page has settled, the art covers NDC
+  y −0.961..0.961 (x ±3.686) and the plate y ±0.975: in portrait the game lays the page out at about
+  0.96 of what covers the frame, centred. The UI layer is empty above and below, and the UI composite
+  shows what's under it there: a dark grey band along the top (rows 0–13), black along the bottom
+  (rows 706–719). In landscape (no phone, 1280×720, the game's own page) the art covers y ±0.9995 and
+  the frame's last row is the art's own dark edge (mean 1.7, no black rows), so the strip is the game's
+  portrait layout of this page. The same picture is also drawn over the 4×4 white into a small target
+  (427×240 or 110×240), not the one on screen. The page's layout also changes over its first seconds
+  and right after a resize: the first read gave y ±0.9995 x ±0.991, and after the window was held
+  portrait again y ±0.9995 x ±3.834, both before it settled at ±0.961.
+- **What Aegis does** (`src/world/loadscreen.cpp`, `src/core/screen.cpp`): while it draws the startup
+  screen, the art and its mask are taken from the sprite sink, and where the art lands in the UI layer
+  is read every 30 frames with the photo's stream-out capture (`screen_photo_uv_arm`, now matched on
+  the mask at t69 too). The art and the plate, the draws over that mask, are drawn with their viewport
+  scaled about its centre (`screen_stretch_set`) by the factor that takes the art to every edge, plus
+  a pixel: 1.0468 at 331×720. They keep their place in the UI pass, so the game's spinner still draws
+  over them. A factor above 1.25 or an off-centre picture is left alone. The art is about 4.7% larger
+  than the game's portrait crop.
+- **Checked live** (aegis-touch2 r52, 1280×720 display, faked portrait phone set before launch,
+  borderless as shipped, DLSS and FG as shipped, real clock, 30 fps cap): with the fit, the startup
+  screen had no black rows at the bottom (last row mean 3.9, max 14: the art's own dark edge), "TAP TO
+  START", then "Checking for additional content..." with the spinner, then the title. `loadscreen fit
+  off` in the same run gave rows 706–719 black again. The phone leaving (landscape, the game's page)
+  and the portrait phone coming back gave the fit again, settled 0.4 s after the page came back (`loadscreen: the art
+  lands on ...` in aegis.log). Not checked: a real phone at 1320×2868 (the factor is read for each frame
+  size, so it doesn't assume 331×720).
 
 ## Loading hints (`[touch] loading_hint_cards`, on)
 

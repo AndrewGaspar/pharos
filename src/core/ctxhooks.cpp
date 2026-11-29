@@ -232,6 +232,7 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   }
   if (screen_skipping() && screen_skip_draw(self, c)) return;  // classified first, then dropped (lab)
   const ScreenClipScope clip(self);  // the game's UI cut to a band (Aegis's map tab), restored after the draw
+  const ScreenStretchScope stretch(self, c);  // a UI picture enlarged to the frame's edges (Aegis's startup screen)
   if (c == ShaderClass::PackedParticle && draw_sampled_particle(self, issue)) return;
   if (c == ShaderClass::LinearZ) screen_note_scene();
   if (c == ShaderClass::SceneTonemap && rig::armed()) rig::scene_color(self);
