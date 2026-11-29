@@ -371,6 +371,15 @@ in portrait"). The cause and the fix, and how each was established:
   follows the ini live (`cfg touch.portrait_shadows game|wide`), and the lab verb
   `shadows [on|off]` reports `installed`, `on` and the stub's rewrite count. The game ran for
   about 7 minutes with the patch, through window changes and two captures, without a fault.
+- **Soak** (live, touch-dt r84, merged with dev.41, real clock, 30 fps cap): 30 minutes with a
+  faked portrait phone (393×852 pt, held at 332×720) and the fix on. The run included six tour
+  travels with their loading screens (Olympia → Mycenae, Agora, Delphi, Piraeus, Epidauros,
+  Olympia), the phone leaving for each, a held 1280×720 frame and back, the phone turned to
+  landscape and back, and `shadows off`/`on`. The splits read 4 / 16 / 48 / 128 at every check
+  in portrait and in landscape, and 15.4 / 61.7 / 185 / 493 only while switched off. The stub
+  counted 38,674 rewrites. The game kept presenting to the end. `fg12_exceptions.txt` was empty,
+  and neither aegis.log nor game.log had an exception or fault. Outdoor daylight in portrait
+  (Mycenae, Delphi, Piraeus) looked normal.
 
 ## Player entity, camera and teleport (`src/world/teleport.cpp`, `quiver lab teleport`, `tools/lab/teleport`)
 
