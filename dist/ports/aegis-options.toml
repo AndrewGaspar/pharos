@@ -17,6 +17,13 @@ values = [{value="off", label="Off"}, {value="on", label="On"}]
 help = "On: a tapped walk climbs walls, vaults and drops down the way the game's free-run does, instead of going round or refusing a wall or a rooftop. Off keeps walks on foot."
 apply = "live"
 
+[option."touch.stick_run"]
+type = "enum"
+label = "Push the stick hard to free-run"
+values = [{value="on", label="On"}, {value="off", label="Off"}]
+help = "On a phone, pushing the move stick to its edge holds Shift, so she free-runs and climbs a wall she runs into. Easing off or letting go stops it."
+apply = "live"
+
 [option."touch.map"]
 type = "enum"
 label = "World map (phone)"
@@ -38,7 +45,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.walk_parkour", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.portrait_shadows", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.stick_run", "touch.walk_parkour", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.portrait_shadows", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"

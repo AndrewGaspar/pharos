@@ -21,7 +21,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | Context | Gestures | Overlay buttons |
 | --- | --- | --- |
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
-| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2), pinch = `dt.fov` (a stream: Aegis zooms the camera's field of view for the session, spread = narrower; unbound for phones without streams) | Pause (Esc) top leading; a move stick on W/A/S/D, floating in its own bottom-leading zone (300×200 pt landscape, 280×200 pt portrait; `avoid: none`; four buttons for phones without streams); Interact (E). For a phone that presses items, Aegis draws the rest (`[touch] hud=aegis`, docs/TOUCH.md "The HUD"): a compass strip (tap: the map), the tour chip and its card (Map, Tour menu), and a tools tray above Interact (Tours, Ikaros, Photo, Torch, Meditate), all items `hud.<serial>.<key>` |
+| `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2), pinch = `dt.fov` (a stream: Aegis zooms the camera's field of view for the session, spread = narrower; unbound for phones without streams) | Pause (Esc) top leading; a move stick on W/A/S/D (since revision 30 chorded with `dt.move`: pushed to 0.9 of its radius, Aegis holds Left Shift to free-run, `[touch] stick_run`), floating in its own bottom-leading zone (300×200 pt landscape, 280×200 pt portrait; `avoid: none`; four buttons for phones without streams); Interact (E). For a phone that presses items, Aegis draws the rest (`[touch] hud=aegis`, docs/TOUCH.md "The HUD"): a compass strip (tap: the map), the tour chip and its card (Map, Tour menu), and a tools tray above Interact (Tours, Ikaros, Photo, Torch, Meditate), all items `hud.<serial>.<key>` |
 | `hud_game` (with explore): Aegis's HUD isn't drawn (`[touch] hud=game`, a phone without items); in revision N + 1000 (phones without gesture streams) the layer shows in every explore context | as explore | the `explore-tools` layer: Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Meditate (`dt.meditate`: Aegis holds M for 1 s) just above the stick's zone, quiet |
 | `climb` (with explore): the player climbs, hangs or perches (Aegis reads her locomotion mode; docs/TOUCH.md "Climbing") | as explore | Climb up (Left Shift) and Climb down (C), 56 pt held buttons: a row left of Interact in landscape (`climb-landscape`), a column above it in portrait (`climb-portrait`); Aegis's tools tray button stays out meanwhile |
 | `meditate`: meditation from the Meditate button (the camera on the sky while time runs on, 7–8 s from the press) | none: there's nothing to choose, and nothing ends it early | a "Meditating" label (takes no touches) |
@@ -81,6 +81,13 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 30** (push the stick hard). The explore-move layers' stick binds the chord
+  `[{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}]` (Quiver b323df0: a stick
+  chords one axis with one action, and an action stick sends Press, a Value per move with x, y and the
+  magnitude, and Release). The installed `quiver touch validate`: 31 layers, 75 widgets. Live
+  (aegis-touch2 r66, faked landscape phone with items, streams and groups): the hub showed revision 30
+  from Aegis, and `quiver touch action dt.move --stick 0,-1` held Left Shift, which climbed a wall W
+  alone didn't (docs/TOUCH.md, "Push the stick hard to run and climb"). Untested on a real phone.
 - **Revision 29** (climbing). The person asked for climbing buttons; the game's keyboard has Climb Up
   (Left Shift) and Climb Down (C) (Options > Controls > Customize Controls, live, aegis-touch2 r53) and
   draws no legend while climbing. Aegis adds `climb` to explore while the player is on a wall, and the

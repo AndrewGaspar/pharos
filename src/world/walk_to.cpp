@@ -1526,6 +1526,8 @@ unsigned g_world_frames = 0;  // consecutive frames in the world (present thread
 
 }  // namespace
 
+bool walk_active() { return g_active.load(); }
+
 bool walk_input_interrupts_navigation() {
   return g_user_stick.load() || g_stick_held.load() || g_cancel_request.load() || movement_keys();
 }

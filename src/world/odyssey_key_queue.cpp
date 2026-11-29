@@ -17,7 +17,8 @@ struct Key {
   USHORT scan;
   USHORT vk;
 };
-// Shift (left, scan 0x2a) and C (0x2e) are held only by the option-gated parkour walk.
+// Shift (left, scan 0x2a) and C (0x2e) are held only by the option-gated parkour walk, and Shift
+// also by the move stick pushed hard (set_run, world/stick_run.h).
 constexpr Key keys[]{{1, 0x11, 'W'},  {2, 0x1e, 'A'},        {4, 0x1f, 'S'}, {8, 0x20, 'D'},
                      {16, 0x39, VK_SPACE}, {32, 0x2a, VK_SHIFT}, {64, 0x2e, 'C'}};
 constexpr UINT producer = 0x9d6e90;
@@ -28,6 +29,10 @@ std::atomic<HWND> game_window{};
 struct Observer { WNDPROC previous{}; bool destroying{}; };
 std::unordered_map<HWND, Observer> observers;
 unsigned wanted{}, owned{};
+constexpr unsigned kShift = 32;
+const Key& shift_key = keys[5];
+bool run{};  // set_run: Left Shift wanted beside the walk's keys (never while a walk is active)
+unsigned target() { return wanted | (run ? kShift : 0); }
 Address owned_queue{};
 bool posted{}, retry{}, active{};
 std::atomic<bool> lost_focus{};
@@ -97,6 +102,7 @@ void apply() {
   const Address queue = keyboard_queue();
   if (!queue) {
     wanted = 0;
+    run = false;
     retry = owned != 0;
     return;
   }
@@ -104,19 +110,19 @@ void apply() {
   owned_queue = queue;
   // The game's upcoming raw key-up or repeat owns a physically held direction.
   for (const auto& key : keys) {
-    if (!(owned & key.mask) || (wanted & key.mask)) continue;
+    if (!(owned & key.mask) || (target() & key.mask)) continue;
     if (!physical(key)) transition(key, false);
     owned &= ~key.mask;
   }
   for (const auto& key : keys) {
-    if (!(wanted & key.mask) || (owned & key.mask) || physical(key)) continue;
+    if (!(target() & key.mask) || (owned & key.mask) || physical(key)) continue;
     transition(key, true);
     owned |= key.mask;
   }
 }
 
 bool schedule() {
-  if (posted || wanted == owned) return true;
+  if (posted || target() == owned) return true;
   const auto message = wakeup();
   const HWND window = game_window.load();
   posted = window && message && PostMessageW(window, message, 0, 0);
@@ -136,6 +142,7 @@ bool focused(HWND window) {
 void interrupt_route() {
   if (active) lost_focus.store(true);
   wanted = 0;
+  run = false;
 }
 
 LRESULT CALLBACK key_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -153,8 +160,8 @@ LRESULT CALLBACK key_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
       const bool leaving = msg == WM_KILLFOCUS || msg == WM_NCDESTROY || (msg == WM_ACTIVATEAPP && !wp);
       if (dispatch || leaving || retry) {
         posted = retry = false;
-        if (leaving || (wanted && !focused(window))) interrupt_route();
-        if (wanted != owned) apply();
+        if (leaving || (target() && !focused(window))) interrupt_route();
+        if (target() != owned) apply();
         if (msg == WM_NCDESTROY) game_window.store(nullptr);
       }
     }
@@ -197,6 +204,7 @@ void attach(HWND window) {
 void begin() {
   std::lock_guard guard(lock);
   active = true;
+  run = false;  // the walk owns the queue's keys
   const HWND window = game_window.load();
   lost_focus.store(window && !focused(window));
 }
@@ -241,5 +249,41 @@ void stop() {
   active = false;
   wanted = 0;
   schedule();
+}
+}  // namespace aco::odyssey_key_queue
+
+namespace aco::odyssey_key_queue {
+bool set_run(bool on) {
+  std::lock_guard guard(lock);
+  if (!on) {
+    run = false;
+    schedule();
+    return true;
+  }
+  const HWND window = game_window.load();
+  if (active || !window || !focused(window) || !keyboard_queue()) {
+    run = false;
+    schedule();
+    return false;
+  }
+  run = true;
+  return schedule();
+}
+
+void run_tick() {
+  std::lock_guard guard(lock);
+  if (!run) return;
+  if (owned & kShift) {
+    // The player holds Shift too (the climb layer's Climb up): the game's raw key-up will be the
+    // player's, so the queue gives up its claim without a release of its own.
+    if (physical(shift_key)) owned &= ~kShift;
+  } else if (!physical(shift_key)) {
+    schedule();  // pressed again once the player's Shift is up
+  }
+}
+
+unsigned run_state() {
+  std::lock_guard guard(lock);
+  return (run ? 1u : 0u) | ((owned & kShift) ? 2u : 0u) | (physical(shift_key) ? 4u : 0u);
 }
 }  // namespace aco::odyssey_key_queue

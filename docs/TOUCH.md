@@ -1046,51 +1046,96 @@ Faked phones: `quiver touch viewport landscape_right` and `portrait` (852×393 a
 - Swimming, a horse and ladders. Mounting failed in the lab, and on a horse the mode wasn't read.
 - Whether a C held through the landing toggles Crouch, which is also C.
 - The gap: Climb up shows only once she is on a wall, but starting a climb from the ground needs Shift
-  too. A tap on a wall walks there; the walker's stick fallback presses the pad's A when stuck.
+  too. Since layout revision 30 a hard push of the stick holds Shift (below), and a tap on a wall walks there.
 
-### Push the stick hard to run and climb (`[touch] stick_run`: designed, blocked on Quiver)
+### Push the stick hard to run and climb (`[touch] stick_run`, on; layout revision 30)
 
 The person chose this for the gap above: while the move stick is pushed near full deflection, Aegis
-holds Left Shift, so a hard push runs (high profile) and climbs what she meets, as a controller's
-high profile does. What Quiver offers today was read in its source (static, ubisoft-linux at 48d0edf):
-- **The `keys` stick sends no magnitude.** `TouchDeck.swift` (`DeckStick.out`) presses each of the
-  four keys past 0.38 of the radius and sends nothing else to the host.
-- **A stick can't be a chord.** The phone loops over a widget's bindings, so a stick on
-  `[{"keys": […]}, {"action": "dt.move"}]` would send both. But the host's check
-  (`quiver-stream-proto/src/touch.rs`, `check_widget`) wants exactly one target on a stick:
-  `quiver touch validate` refuses that layout ("a stick binds one pad_axis (left or right), four keys
-  (up, left, down, right) or one action"; checked with a test file).
-- **An action stick carries only x.** On an action the phone sends a Value with
-  `value = x · 32767` on every move, no Press, and a Release when the thumb lifts. y and the
-  magnitude aren't sent, and x and y on the wire are "no point". A push straight up reads 0, so
-  "how hard" can't be told from it, and the keys would have to be pressed by the mod from x alone.
-- **No other field.** A widget has no outer-ring key, run threshold or second binding per zone.
-- **`pad_axis: left`** would give Aegis the full deflection (its XInput filter sees the stick), but
-  with the pad's stick in use Odyssey goes into gamepad mode, ignores mouse look (docs/PORTS.md, r43)
-  and shows pad glyphs (r11), and the phone's drag is mouse look. So it was not used.
+holds Left Shift, so a hard push free-runs (high profile) and climbs what she meets, as a controller's
+high profile does.
 
-So Aegis has nothing to read the push with, and nothing is built. The design, for when Quiver sends
-the deflection:
-- Layout (revision 30): the explore-move layers' stick becomes the chord
-  `[{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}]`. The keys still drive
-  her with no added latency, and the action only tells Aegis how hard. A phone that sends no
-  deflection (x and y "no point") never presses Shift.
-- Aegis (`[touch] stick_run = on`, dist/aegis.ini and dist/ports/aegis-options.toml): on `dt.move`
-  Values, the deflection at 0.9 or more presses Left Shift through `odyssey_key_queue` (the walk's
-  queue, a modifier bit beside W A S D, Space and C), and below 0.8 releases it. It is also released
-  on a Release, when Values stop for 300 ms, on a context change away from `explore`, on focus loss
-  (the queue's own `interrupt_route`) and when a tap's walk starts (the walk owns the queue's keys).
-  The queue never presses Shift while it is physically held (the climb layer's Climb up), and it
-  releases only the Shift it pressed, so the button keeps working. On a wall Shift with the stick is
-  what the button does anyway.
-- What Quiver would need (asked of the Quiver session, 2026-11-29): the host's check lets a stick
-  chord one `keys` (or `pad_axis`) binding with one `action`, and the phone sends an action stick's
-  deflection: a Press when the thumb lands, a Value on each move with the stick's x and y in the
-  Action's `x`/`y` (−1..1 mapped to 0..65534, centre 32767; the SDK's callback gives them as 0..1)
-  and `value` = the magnitude, and a Release when it lifts. `quiver touch action --at` already sends
-  x and y, so the lab can test it.
-- Unrelated to the stick: with `[touch] walk_parkour` on, a tap on a wall now climbs it (Shift
-  through the queue, docs/PORTS.md "Parkour for tap to walk"), so a tap fills part of the gap.
+**What Quiver sends** (Quiver master b323df0, 2026-11-29; read in its source and TOUCH-SDK §3.2, §5, §6,
+static). Until then a stick couldn't chord its keys with an action, and an action stick sent only
+`value = x · 32767` with no point. Now a stick binds one axis (`keys` or `pad_axis` left/right), one
+`action`, or a chord of one of each. On an action the phone (`TouchDeck.swift`, `DeckStick.out`) sends
+a Press as the thumb lands (value 0, x = y = centre), a Value on each move (`x`, `y` the stick, each
+−1..1 as 0..65534 with 32767 the centre, down positive; `value` the magnitude 0..32767) and a Release
+as it lifts. The mod gets value / 32767 and x, y / 65535. The `keys` part is pressed past 0.38 of the
+radius, as before. The Values come from SwiftUI's drag `onChanged`, so a thumb that doesn't move
+sends none (see the 300 ms rule below).
+
+**Layout (revision 30).** The explore-move layers' stick is the chord
+`[{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}]`, in landscape and portrait.
+The keys still drive her with no added latency; the action only says how hard. Revision 1030 (phones
+without streams) has the four W/A/S/D buttons there as before, so no `dt.move`. `quiver touch
+validate`: 31 layers, 75 widgets.
+
+**What Aegis does** (`src/world/stick_run.cpp`; `[touch] stick_run=on` by default, Options "Push the
+stick hard to free-run").
+- From a deflection of 0.9 Aegis asks the keyboard queue (`odyssey_key_queue::set_run`) for Left
+  Shift; below 0.8 it lets go. Between the two it keeps what it had.
+- It also lets go on the stick's Release, when no Value has come for 300 ms (checked at Present, so
+  300–333 ms at 30 fps), when the context isn't `explore…` or is a station's view (a push there
+  closes the view), when a tap's walk is under way, and when the queue drops it. The queue drops it
+  on a focus loss (its `interrupt_route`), when a walk begins (`begin()`: the walk owns the queue's
+  keys) and when it loses the game's keyboard queue. While the stick is still hard, the next Value
+  or Present asks again.
+- A Value without a point (a phone app from before b323df0) is ignored, so it never presses Shift.
+- The queue's Shift is a separate bit beside the walk's keys, and is refused while a walk owns the
+  queue. As for the walk's keys, the queue never presses Shift while the player physically holds it
+  (`GetAsyncKeyState`; the climb layer's Climb up). When the player presses Shift while the queue
+  holds it, the queue gives up its claim without sending a key-up, so the player's release is the
+  game's. Once the player's Shift is up and the stick is still hard, the queue presses it again
+  (`run_tick` at Present).
+- Lab verb `stick_run`: the stick as Aegis last heard it (down, hard, the deflection, ms since the last
+  Value), whether Shift is held, the queue's view (wanted, owned, physically down), counts, and why
+  Shift was last let go. The log says `stick_run: Shift held (1.00)` and `stick_run: Shift let go
+  (<why>; <deflection>)`.
+
+**Checked live** (aegis-touch2 r66, 2026-11-29, Athens in the Discovery Tour, the tour's avatar,
+1280×720, real clock, 30 fps cap). The phone was faked with `quiver touch viewport landscape_right
+--items --groups --streams`, and the hub had revision 30 from Aegis. The stick's action was driven
+with `quiver touch action dt.move --phase press|value|release --stick x,y`, a Value every 80–100 ms
+from a loop on rayblaster. The chord's keys part was `quiver lab key w --down`, since `quiver touch
+action` sends only the action. Positions came from `where`, the mode from `climb`, Shift from
+`stick_run`.
+- **Hard on open ground (test 1).** At 1.0 Shift was held within the first Values (`held`, the queue
+  owning Shift), and at 0.85 it stayed held. At 0.6 it was let go (`eased off`). The speed didn't
+  change: 6.40 m/s with W alone, 6.12 m/s with W and the stick at 1.0, 6.24 m/s at 0.6. A physical
+  Shift_L + W gave 6.25 m/s too. So on flat ground W is already this avatar's top speed, and Shift's
+  effect is free-running (below), not speed. Whether the story's Kassandra/Alexios sprints faster was
+  not checked (story saves aren't used).
+- **Hard at a wall's foot (test 2).** At the terrace wall north of the pottery yard (foot at 519.3,
+  1858.7, 207.6), W alone held her at the foot for 3 s in mode 1. From the same spot, W with the stick
+  at 1.0: she jumped at the wall (mode 0, up to 210.1 m) and was on it 3.6 s later (mode 2,
+  `explore, climb`, hanging at 209.1 m under the ivy). At a ledge nearby (521.6, 1854.1, 209.1), with
+  `stick_run=off` W and the stick at 1.0 left her there for 7 s in mode 1. With it back on (a live
+  reload), from the same spot, she climbed to 215.6 m in about 3 s and ran on over the top (mode
+  2 → 1 → 0 → 1, 217.1 m before dropping off the far side).
+- **Release and the 300 ms rule (test 3).** Values stopped: Shift was still held 258 ms after the last
+  Value and let go by 508 ms (`no Value for 300 ms`). It was held again on the next Value, and let go
+  on the Release (`released`). The pause (Esc, context `menu_cards`) let it go (`not in explore`);
+  back in `explore` with the stick still hard, it was held again.
+- **`stick_run=off` (test 4).** The Values arrived (deflection 1.00) and nothing was held. The ledge
+  above is the behaviour.
+- **Climb up with the stick hard (test 5).** At a ledge's foot, without W: the stick at 1.0 (the queue
+  owning Shift), then a physical Shift_L down (`quiver lab key Shift_L --down`, the key Climb up
+  sends). The queue gave up its claim (owned false, physical true). The stick lifted and Aegis let go
+  without a key-up. Then W with the player's Shift climbed (mode 2, 207.9 → 213.1 m), so the game still
+  had the player's Shift. In the other order (the player's Shift first, then the stick), the queue
+  didn't press. When the player's Shift came up it pressed (owned true), and the stick's Release let
+  it go.
+- **A tap's walk.** With the stick at 1.0 and no W (held keys would cancel the walk), `walk_to`
+  started an engine walk, and Shift was let go 13 ms later (`dropped by the queue`). When the walk
+  arrived 0.9 s later it was held again, since the stick was still hard.
+
+**Not checked.**
+- A real phone: the phone app has the action stick (b323df0), but this is untested on a real phone.
+  In particular: whether a thumb held still at the edge sends Values often enough. A still thumb sends
+  none, and after 300 ms Aegis lets go of Shift until the next Value. If that shows on the phone, the
+  fix is to count the chord's held W/A/S/D (physically down) as the thumb still being there.
+- Portrait (the same widget and code; only landscape was faked), focus loss (no way to take focus in
+  the lab), the station view's exclusion, and the story's characters.
 
 ## Field of view (pinch, layout revision 20)
 

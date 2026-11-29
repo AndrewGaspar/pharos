@@ -55,6 +55,7 @@
 #include "world/dialog_pan.h"
 #include "world/station.h"
 #include "world/climb.h"
+#include "world/stick_run.h"
 #include "core/vswap.h"
 #include "core/framedump.h"
 #include "core/mapstats.h"
@@ -206,6 +207,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   station_on_present();
   climb_on_present();
   walk_on_present(self);
+  stick_run_on_present();  // after the walk: a walk that just started lets go of Shift
   map_touch_on_present();
   fov_touch_on_present();
   portrait_shadows_on_present();
@@ -507,6 +509,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     display_init();
 #ifdef AEGIS_ODYSSEY
     walk_init();
+    stick_run_init();
     map_touch_init();
     fov_touch_init();
     portrait_shadows_init();
