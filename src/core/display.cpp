@@ -453,6 +453,39 @@ void install_display_hooks() {
 RECT monitor_rect(HWND w);
 RECT target_rect(HWND w);
 
+// DXVK's fullscreen present rectangle. Odyssey's borderless mode (WindowMode=3) puts its DXGI swapchain
+// in fullscreen, and DXVK's win32 WSI then gives Wine the monitor as the window's present rectangle
+// (D3DKMTEscape D3DKMT_ESCAPE_SET_PRESENT_RECT_WINE, on entering fullscreen and on each mode change).
+// While a window has one, Wine (win32u) keeps its X window over the whole monitor whatever its Win32
+// rectangle, so the Vulkan surface, and DXVK's swapchain images, stay at the monitor's size: the held
+// 331x720 back buffer was presented stretched over a 1280x720 swapchain (DXVK "Buffer size: 1280x720",
+// X window 1280x720, live aegis-touch2 r46), on the person's phone 1320x2868 over 5100x2868. So while the
+// window is held, its present rectangle is emptied at every move of the window (DXVK sets it right
+// before moving the window to the monitor, and the game's own SetWindowPos calls recompute the X
+// window from it), and the X window follows the Win32 one as in windowed mode.
+using KmtEscapeFn = LONG(WINAPI*)(const void*);
+struct KmtEscape {  // D3DKMT_ESCAPE
+  UINT adapter, device, type, flags;
+  void* data;
+  UINT size, context;
+};
+constexpr UINT kEscapeSetPresentRectWine = 0x80000001;
+std::atomic<int> g_present_clears{};
+std::atomic<bool> g_present_keep{false};  // lab: `display present keep` leaves DXVK's rectangle alone
+void clear_present_rect(HWND hwnd) {
+  static const auto fn =
+      reinterpret_cast<KmtEscapeFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTEscape")));
+  if (!fn || g_present_keep.load()) return;
+  RECT empty{};
+  KmtEscape e{};
+  e.type = kEscapeSetPresentRectWine;
+  e.data = &empty;
+  e.size = sizeof(empty);
+  e.context = HandleToUlong(hwnd);
+  const LONG r = fn(&e);
+  if (g_present_clears.fetch_add(1) == 0) ACO_LOG("display: held: the window's present rectangle emptied -> 0x%lx", r);
+}
+
 LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_SIZE:
@@ -490,6 +523,7 @@ LRESULT CALLBACK observe_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           g_dirty = true;
         }
       }
+      if (tw > 0) clear_present_rect(hwnd);
       if (tw > 0 && !(p->flags & SWP_NOSIZE)) {
         int th = g_th.load(), tx = g_tx.load(), ty = g_ty.load();
         if (p->cx != tw || p->cy != th) {
@@ -744,10 +778,10 @@ std::string info() {
   char buf[768];
   snprintf(buf, sizeof(buf),
            "{\"window\":[%ld,%ld,%ld,%ld],\"client\":[%ld,%ld],\"monitor\":[%ld,%ld,%ld,%ld],\"buffer\":[%u,%u],"
-           "\"held\":[%d,%d],\"dialog\":%d,\"cds\":%d,\"shown\":[%d,%d],\"viewport_aspect\":%.4f,\"rewrites\":%d,\"screen\":[%d,%d],\"monitors\":[%s]}",
+           "\"held\":[%d,%d],\"dialog\":%d,\"cds\":%d,\"shown\":[%d,%d],\"viewport_aspect\":%.4f,\"rewrites\":%d,\"present_clears\":%d,\"screen\":[%d,%d],\"monitors\":[%s]}",
            wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top, cr.right, cr.bottom, m.left, m.top,
            m.right - m.left, m.bottom - m.top, g_bw.load(), g_bh.load(), g_tw.load(), g_th.load(), int(g_dialog_box.load()), g_cds.load(), g_fake_w.load(), g_fake_h.load(),
-           g_view_aspect.load(), g_rewrites.load(), GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+           g_view_aspect.load(), g_rewrites.load(), g_present_clears.load(), GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
            mons.c_str());
   return buf;
 }
@@ -802,6 +836,14 @@ void display_init() {
     }
     else if (a.size() >= 3 && a[0] == "virt") {
       display_set_virtual_size(atoi(a[1].c_str()), atoi(a[2].c_str()));
+    }
+    else if (a.size() >= 2 && a[0] == "present") {
+      g_present_keep = a[1] == "keep";
+      if (!g_present_keep.load() && g_tw.load() > 0) {
+        clear_present_rect(g_hwnd.load());
+        SetWindowPos(g_hwnd.load(), nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+      }
     }
     else if (a.size() >= 2 && a[0] == "dialog") {
       g_dialog_force = a[1] == "on" ? 1 : a[1] == "off" ? 0 : -1;

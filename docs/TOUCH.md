@@ -368,6 +368,16 @@ about 740 px wide on a 1320-pixel-wide phone); another language; landscape, wher
 fits and Aegis does nothing. Lab verb: `loadscreen [on|off|auto | show <i>|all|off | loc <id> | tap]`
 (`show` draws the pictures seen over magenta).
 
+**Checked again after dev.39** (the person's phone showed the game's page stretched and cropped,
+2026-11-28; the cause was the swapchain, not this page: docs/PORTS.md, "Borderless while a phone
+streams"). Live, aegis-touch2 r45 (dev.39) and r48 (with the present-rectangle fix), 1280×720 display,
+faked 440×956 pt portrait phone set before launch, borderless as shipped, DLSS and FG as shipped,
+real clock, 30 fps cap: Aegis's stacked emblem and logo with "TAP TO START", then "Checking for
+additional content..." under DLSS 220×480 → 331×720 and FG 30 + 30, then the title as menu cards.
+From `loadscreen: start tapped` to `menus: top page TitleScreenPage` in aegis.log: 38.4 s (r45) and
+37.2 s (r48); the status line changed 2.1 s and 0.9 s after the tap. The check is the game's own: the person's 80 s at 4–8 fps (a GPU starved by another
+process) fits a check that runs per frame (not measured).
+
 ## Loading hints (`[touch] loading_hint_cards`, on)
 
 A loading screen (Discovery Tour entry, travel) draws the Animus vortex and the hint: a gold title, a
