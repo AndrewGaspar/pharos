@@ -1065,8 +1065,11 @@ void step(const View& cam, bool world, bool cancel) {
   const float arrive = W.climb ? kArrive + kClimbInto : W.interact && !W.icon ? kArriveInteract : kArrive;
   const bool final_leg = native == State::unavailable || native == State::approaching || native == State::finished;
   // A tapped wall is reached on top of it (on the ground there), at any height above the hit.
-  // (And above where the walk began, so the wall's foot never counts.)
-  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && pl[2] > W.start_z + 0.5f && grounded
+  // (And above where the walk began, so the wall's foot never counts.) Perched on the wall's top
+  // (mode 0 with her height steady for 0.5 s) counts too: on a terrace's balustrade she stayed in
+  // mode 0 for 5 s at the top and the walk ended as stuck (live r64).
+  const bool on_top = grounded || (mode == 0 && W.level && pl[2] > W.target[2] + 0.5f);
+  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && pl[2] > W.start_z + 0.5f && on_top
                                 : std::fabs(W.target[2] - pl[2]) < 2.2f;
   if (final_leg && dist < arrive && level_ok) {
     if (W.interact) W.key_down_at = t + 0.6;
