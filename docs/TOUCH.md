@@ -1061,8 +1061,8 @@ static). Until then a stick couldn't chord its keys with an action, and an actio
 a Press as the thumb lands (value 0, x = y = centre), a Value on each move (`x`, `y` the stick, each
 −1..1 as 0..65534 with 32767 the centre, down positive; `value` the magnitude 0..32767) and a Release
 as it lifts. The mod gets value / 32767 and x, y / 65535. The `keys` part is pressed past 0.38 of the
-radius, as before. The Values come from SwiftUI's drag `onChanged`, so a thumb that doesn't move
-sends none (see the 300 ms rule below).
+radius, as before. The Values come from SwiftUI's drag `onChanged`, so a thumb pinned at the rim
+sends none, which is the normal way to play (hence the keys in the 300 ms rule below).
 
 **Layout (revision 30).** The explore-move layers' stick is the chord
 `[{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}]`, in landscape and portrait.
@@ -1074,9 +1074,17 @@ validate`: 31 layers, 75 widgets.
 stick hard to free-run").
 - From a deflection of 0.9 Aegis asks the keyboard queue (`odyssey_key_queue::set_run`) for Left
   Shift; below 0.8 it lets go. Between the two it keeps what it had.
-- It also lets go on the stick's Release, when no Value has come for 300 ms (checked at Present, so
-  300–333 ms at 30 fps), when the context isn't `explore…` or is a station's view (a push there
-  closes the view), when a tap's walk is under way, and when the queue drops it. The queue drops it
+- It lets go at once on the stick's Release, when the context isn't `explore…` or is a station's
+  view (a push there closes the view), when a tap's walk is under way, when the queue drops it, and
+  with `stick_run=off`.
+- **The quiet stick.** It also lets go when no Value has come for 300 ms *and* none of the chord's
+  W/A/S/D is held. A thumb pinned at the rim sends no Values, but its keys stay down until it lifts,
+  so this only catches a lost Release. The keys are read with `GetAsyncKeyState`, the keyboard state
+  Wine keeps from X. That is where the host's injected keys land (the phone's chord, `quiver lab
+  key`) and a physical keyboard's too. They are looked up by scan code (0x11, 0x1e, 0x1f, 0x20 through
+  `MapVirtualKeyExW`), so another layout reads the keys the phone presses. The keyboard queue's own
+  keys go straight to the game's raw-input producer and never show there. Checked at Present, so the
+  let-go comes within a frame of the last key coming up once the 300 ms have passed. The queue drops it
   on a focus loss (its `interrupt_route`), when a walk begins (`begin()`: the walk owns the queue's
   keys) and when it loses the game's keyboard queue. While the stick is still hard, the next Value
   or Present asks again.
@@ -1112,9 +1120,14 @@ action` sends only the action. Positions came from `where`, the mode from `climb
   `stick_run=off` W and the stick at 1.0 left her there for 7 s in mode 1. With it back on (a live
   reload), from the same spot, she climbed to 215.6 m in about 3 s and ran on over the top (mode
   2 → 1 → 0 → 1, 217.1 m before dropping off the far side).
-- **Release and the 300 ms rule (test 3).** Values stopped: Shift was still held 258 ms after the last
-  Value and let go by 508 ms (`no Value for 300 ms`). It was held again on the next Value, and let go
-  on the Release (`released`). The pause (Esc, context `menu_cards`) let it go (`not in explore`);
+- **Release and the 300 ms rule (test 3, r66, before the keys counted).** With no W held, Values
+  stopped: Shift was still held 258 ms after the last Value and let go by 508 ms. It was held again
+  on the next Value, and let go on the Release (`released`).
+- **The quiet stick with its keys held (aegis-touch2 r67, same setup).** W held, the stick at 1.0 for
+  seven Values, then none: Shift stayed held (`keys` true, the queue owning Shift) for 8.9 s, sampled
+  every 0.6 s, until W was lifted without a Release. Aegis let go at 22:05:31.228 (`no Value for 300 ms
+  and no W/A/S/D held`), 211 ms after `quiver lab key w --up` was issued (it returned 102 ms after
+  that line). With W held, a Release let go 8 ms after it was sent (`released`). The pause (Esc, context `menu_cards`) let it go (`not in explore`);
   back in `explore` with the stick still hard, it was held again.
 - **`stick_run=off` (test 4).** The Values arrived (deflection 1.00) and nothing was held. The ledge
   above is the behaviour.
@@ -1130,10 +1143,9 @@ action` sends only the action. Positions came from `where`, the mode from `climb
   arrived 0.9 s later it was held again, since the stick was still hard.
 
 **Not checked.**
-- A real phone: the phone app has the action stick (b323df0), but this is untested on a real phone.
-  In particular: whether a thumb held still at the edge sends Values often enough. A still thumb sends
-  none, and after 300 ms Aegis lets go of Shift until the next Value. If that shows on the phone, the
-  fix is to count the chord's held W/A/S/D (physically down) as the thumb still being there.
+- A real phone: the phone app has the action stick (b323df0), but this is untested on a real phone,
+  including that the host's injected W/A/S/D show in `GetAsyncKeyState` on the person's stream as they
+  do in the lab (where `quiver lab key` stood in for them).
 - Portrait (the same widget and code; only landscape was faked), focus loss (no way to take focus in
   the lab), the station view's exclusion, and the story's characters.
 

@@ -42,13 +42,29 @@ bool context_ok() {
   return ctx.find("station") == std::string::npos;
 }
 
+// The chord's keys part: W, A, S or D down in the keyboard state Windows (Wine) keeps, which is
+// what the host's injected keys from the phone (and a physical keyboard) set. The keyboard queue's own
+// keys go straight to the game's raw-input producer and never show here. By scan code, so a non-QWERTY
+// layout reads the same keys the phone presses (evdev KEY_W/A/S/D).
+bool chord_keys_held() {
+  const HKL layout = GetKeyboardLayout(0);
+  for (UINT scan : {0x11u, 0x1eu, 0x1fu, 0x20u}) {
+    const UINT vk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, layout);
+    if (vk && (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000)) return true;
+  }
+  return false;
+}
+
 // Under g_mu. Holds or lets go of Shift as the stick and the game's state say.
 void decide(ULONGLONG now) {
   const char* why = nullptr;
   if (!config().touch_stick_run) why = "stick_run off";
   else if (!g_down) why = "released";
   else if (!g_hard) why = "eased off";
-  else if (now - g_value_at > kQuietMs) why = "no Value for 300 ms";
+  // The phone sends a Value only when the thumb moves, so a thumb pinned at the rim goes quiet. While
+  // the chord's keys are held the thumb is still down (they come up with it), so the quiet only counts
+  // once none is: a lost Release.
+  else if (now - g_value_at > kQuietMs && !chord_keys_held()) why = "no Value for 300 ms and no W/A/S/D held";
   else if (walk_active()) why = "a walk started";
   else if (!context_ok()) why = "not in explore";
   if (g_held && !(odyssey_key_queue::run_state() & 1)) {
@@ -114,11 +130,11 @@ std::string status_json() {
   const ULONGLONG now = GetTickCount64();
   char b[512];
   snprintf(b, sizeof(b),
-           "{\"on\":%s,\"down\":%s,\"hard\":%s,\"mag\":%.3f,\"since_value_ms\":%llu,\"held\":%s,"
+           "{\"on\":%s,\"down\":%s,\"hard\":%s,\"mag\":%.3f,\"since_value_ms\":%llu,\"held\":%s,\"keys\":%s,"
            "\"queue\":{\"wanted\":%s,\"owned\":%s,\"physical\":%s},\"presses\":%u,\"values\":%u,\"holds\":%u,"
            "\"last_let_go\":\"%s\"}",
            config().touch_stick_run ? "true" : "false", g_down ? "true" : "false", g_hard ? "true" : "false", g_mag,
-           static_cast<unsigned long long>(g_value_at ? now - g_value_at : 0), g_held ? "true" : "false",
+           static_cast<unsigned long long>(g_value_at ? now - g_value_at : 0), g_held ? "true" : "false", chord_keys_held() ? "true" : "false",
            q & 1 ? "true" : "false", q & 2 ? "true" : "false", q & 4 ? "true" : "false", g_presses, g_values,
            g_holds, g_why.c_str());
   return b;
