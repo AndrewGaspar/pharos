@@ -209,7 +209,13 @@ void tick() {
   }
   // A +X-facing camera has +Y on its left. Recompute at each simulation
   // update so a drag can turn the camera freely while the route stays fixed.
-  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale, false, modifiers)) {
+  float right = (dx * fy - dy * fx) * scale, forward = (dx * fx + dy * fy) * scale;
+  // On a wall (climb mode 2) below the corner, W climbs (live r55). Steering at the corner's
+  // ground position there shimmied her along the face under it instead (live r59, corner 18:
+  // 1.2-1.9 m below it for 25 s).
+  if (req.parkour && climb_mode() == 2 && p.z > here.z + 0.3f)
+    right = 0, forward = 1, modifiers = odyssey_key_queue::kParkourUp;
+  if (!odyssey_key_queue::set(right, forward, false, modifiers)) {
     ACO_LOG("walk: native #%u unavailable: no keyboard queue (game window or queue not found)", req.seq);
     return finish(State::unavailable);
   }

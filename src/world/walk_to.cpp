@@ -1047,11 +1047,15 @@ void step(const View& cam, bool world, bool cancel) {
   using odyssey_navigation::State;
   const int forced = g_force_driver.load();
   if (W.driver == Driver::choose) {
-    const bool engine = !forced && odyssey_navigation::start(W.seq, W.target, find_player(), W.parkour);
+    // A tapped wall goes straight at the face on the keys: its target (1 m beyond the face, at the
+    // hit's height) is inside the building, and the navmesh routed there through the door and up
+    // the workshop's scaffolding instead of up the wall (live r60, Phidias's workshop).
+    const bool wall = W.climb && !W.replans;
+    const bool engine = !forced && !wall && odyssey_navigation::start(W.seq, W.target, find_player(), W.parkour);
     if (engine) {
       W.driver = Driver::engine;
       ACO_LOG("walk: #%u requested engine navigation", W.seq);
-    } else if (!start_fallback(t, dist, forced ? "skipped (lab)" : "not started")) {
+    } else if (!start_fallback(t, dist, forced ? "skipped (lab)" : wall ? "skipped (a wall: straight at it)" : "not started")) {
       return stop("refused: no way to steer", dist);
     }
   }
@@ -1168,6 +1172,10 @@ void step(const View& cam, bool world, bool cancel) {
               descend ? "on a wall above a lower target: climbing down (C)" : "climbing down ended", pl[2] - W.target[2]);
     }
     if (descend) right = forward = 0, modifiers = odyssey_key_queue::kParkourDown;
+    // On a wall below the target (or on a tapped wall, until she stands on top), W climbs (live
+    // r55); the target's ground direction would shimmy her along the face (live r59).
+    else if (W.parkour && mode == 2 && (W.climb || W.target[2] > pl[2] + 0.3f))
+      right = 0, forward = 1, modifiers = odyssey_key_queue::kParkourUp;
     if (!odyssey_key_queue::set(right, forward, !W.parkour && t < W.jump_until, modifiers)) {
       odyssey_key_queue::stop();
       if (!xinput_polled() || g_force_driver.load() == int(Driver::keys)) return stop("refused: keyboard queue lost", dist);
