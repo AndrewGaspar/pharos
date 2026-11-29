@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 29,
+  "revision": 30,
   "rotation": "resize",
   "title": "Odyssey Discovery Tour",
   "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, hud_game, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, climb, dialog, learn_more, confirm, story_end, loading, and menu_cards, confirm_cards and map_cards while Aegis draws a menu screen itself). README.md beside this file says how each binding was verified.",
@@ -42,10 +42,10 @@
     },
     {
       "name": "explore-move-landscape",
-      "$comment": "A move stick on W/A/S/D (the person, 2026-11-26: a way out where tap to walk can't go). In overlay its size is its zone (quiver-mobile touch.rs): it floats only inside the 300x200 pt bottom-leading rect and rests in that corner; drags elsewhere still turn the camera. Any push cancels a tap's walk (Aegis stops on held WASD). Phones without gesture streams get the 1000 + revision variant (1022), with four W/A/S/D buttons here instead.",
+      "$comment": "A move stick on W/A/S/D (the person, 2026-11-26: a way out where tap to walk can't go). In overlay its size is its zone (quiver-mobile touch.rs): it floats only inside the 300x200 pt bottom-leading rect and rests in that corner; drags elsewhere still turn the camera. Any push cancels a tap's walk (Aegis stops on held WASD). Since revision 30 it is a chord with dt.move, which tells Aegis how hard it is pushed: from 0.9 of the radius Aegis holds Left Shift (free-run; at a wall's foot it climbs), [touch] stick_run. Phones without gesture streams get the 1000 + revision variant (1022), with four W/A/S/D buttons here instead.",
       "when": {"context": ["explore"], "orientation": ["landscape_left", "landscape_right"]},
       "widgets": [
-        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [300, 200], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"}
+        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [300, 200], "label": {"glyph": "walk"}, "binding": [{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}], "avoid": "none"}
       ]
     },
     {
@@ -53,7 +53,7 @@
       "$comment": "As explore-move-landscape, along the bottom in portrait: a 280x200 pt zone from the leading edge, which leaves room for Interact (56 pt) at the trailing edge on a 375 pt wide phone (the phone places Interact first; a zone that touches it is pushed up).",
       "when": {"context": ["explore"], "orientation": ["portrait"]},
       "widgets": [
-        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [280, 200], "label": {"glyph": "walk"}, "binding": {"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, "avoid": "none"}
+        {"id": "move", "kind": "stick", "region": "overlay", "anchor": "bottom_leading", "size": [280, 200], "label": {"glyph": "walk"}, "binding": [{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}], "avoid": "none"}
       ]
     },
     {

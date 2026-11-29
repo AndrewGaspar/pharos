@@ -125,6 +125,7 @@ struct Config {
   std::string stereo_cursor = "game";   // [stereo] cursor: game | depth (hide the game's arrow, draw ours at scene depth)
   bool touch_walk_to = true;       // [touch] walk_to: a tap on the ground walks there (Aegis, world/walk_to.h)
   bool touch_walk_parkour = false; // [touch] walk_parkour: on = tap to walk climbs and free-runs (keyboard parkour keys) instead of detouring or refusing walls (experimental)
+  bool touch_stick_run = true;     // [touch] stick_run: on = the move stick pushed hard holds Left Shift (free-run; climbs at a wall's foot) (world/stick_run.h)
   bool touch_map = true;           // [touch] map: direct (fingers drive the world map's camera, world/map_touch.h) | off
   float touch_dialog_pan_scale = 0.0f;  // [touch] dialog_pan_scale: the 16:9 frame's height / the window's in portrait dialogue (0 = auto: the window's pixel count)
   float touch_map_zoom_out = 20000.0f;  // [touch] map_zoom_out: highest map camera height for the phone (Odyssey's own: 9200)
