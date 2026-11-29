@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -140,12 +141,26 @@ D3D11_TEXTURE2D_DESC tex_desc(ID3D11ShaderResourceView* v, ID3D11Texture2D** out
 }
 bool is(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h, DXGI_FORMAT f) { return d.Width == w && d.Height == h && d.Format == f; }
 
+// The page's art in the UI layer: the 2048x1024 BC7 over a 512x512 BC1 mask at t69 (the same
+// picture is also drawn over the 4x4 white into a small target, 427x240 or 110x240, which isn't the
+// one on screen; aegis-touch2 r49, r51). Its view and the mask's, AddRef'd, for the fit below.
+std::atomic<ID3D11ShaderResourceView*> g_art{nullptr}, g_art_mask{nullptr};
+
 void sprite_sink(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70) {
   if (!g_watch.load(std::memory_order_relaxed) || !t70) return;
   ID3D11Texture2D* t = nullptr;
   const D3D11_TEXTURE2D_DESC d = tex_desc(t70, &t);
   if (!t) return;
-  if (!is(d, 2048, 1024, DXGI_FORMAT_BC7_UNORM)) {
+  if (is(d, 2048, 1024, DXGI_FORMAT_BC7_UNORM)) {
+    if (t69 && !g_art.load() && is(tex_desc(t69), 512, 512, DXGI_FORMAT_BC1_UNORM)) {
+      ID3D11ShaderResourceView* none = nullptr;
+      if (g_art_mask.compare_exchange_strong(none, t69)) {
+        t69->AddRef();
+        t70->AddRef();
+        g_art.store(t70);
+      }
+    }
+  } else {
     std::lock_guard lk(g_seen_mu);
     int i = 0;
     while (i < g_nseen && g_seen[i].tex != t) ++i;
@@ -161,6 +176,11 @@ void sprite_sink(ID3D11ShaderResourceView* t69, ID3D11ShaderResourceView* t70) {
 }
 
 void forget_seen() {
+  // The art's views (the sink sets the mask first, then the art).
+  if (ID3D11ShaderResourceView* v = g_art.exchange(nullptr)) {
+    v->Release();
+    if (ID3D11ShaderResourceView* m = g_art_mask.exchange(nullptr)) m->Release();
+  }
   std::lock_guard lk(g_seen_mu);
   for (int i = 0; i < g_nseen; ++i) {
     if (g_seen[i].srv) g_seen[i].srv->Release();
@@ -353,6 +373,106 @@ ui::Metrics metrics_for(const TouchView* v, float W, float H, Mapping* map) {
   return m;
 }
 
+// ---- the art to the frame's edges ----
+// In portrait the game lays the page out at about 0.96 of its 16:9 size, centred: the art (and the
+// dark plate under it, drawn over the same mask) stops short of the frame's top and bottom by about
+// 2% each (14 px of 720; live, aegis-touch2 r49 and r51: the art over NDC y -0.961..0.961 in the
+// 331x720 UI layer, settled; for its first frames, and after a resize, the page is still laid out
+// otherwise), and the UI layer, empty there, shows the scene under it: black at the bottom. Where
+// the art lands is read from its draw (core/screen.h's capture) every kFitEvery frames while the
+// page is up, and both draws are enlarged about the middle by the factor that takes the art to every
+// edge (screen_stretch_set), in their place in the UI pass: the game's spinner still draws over them.
+constexpr int kFitEvery = 30;
+struct Fit {
+  bool reading = false;
+  int since = 0;      // frames since the last read began
+  int fails = 0;      // reads that gave nothing, in a row
+  float w = 0, h = 0;  // the frame it was read for
+  float x0 = 0, x1 = 0, y0 = 0, y1 = 0;  // NDC, y down
+  float s = 0;        // the factor in use: 0 not known yet, 1 none
+  unsigned reads = 0;
+} g_fit;
+std::atomic<bool> g_fit_off{false};  // lab: `loadscreen fit off`
+
+// The factor about the middle that takes [x0, x1] x [y0, y1] (NDC) over [-1, 1] in both axes, with a
+// pixel to spare; 1 when it already covers, or when it can't be had (a picture off centre, or > 1.25).
+float cover_scale(const Fit& f) {
+  if (!(f.x0 < 0 && f.x1 > 0 && f.y0 < 0 && f.y1 > 0)) return 1;
+  const float s = std::max({1.0f, -1 / f.x0, 1 / f.x1, -1 / f.y0, 1 / f.y1});
+  if (s <= 1) return 1;
+  const float px = 2 / std::max(1.0f, std::min(f.w, f.h));  // one pixel in NDC
+  const float out = s * (1 + px);
+  return out <= 1.25f ? out : 1;
+}
+
+void fit_update(IDXGISwapChain* sc, bool active, float W, float H) {
+  if (!active) {
+    if (g_fit.reading) screen_photo_uv_cancel();
+    g_fit = {};
+    screen_stretch_set({}, 1);
+    return;
+  }
+  ID3D11ShaderResourceView* const art = g_art.load();
+  ID3D11ShaderResourceView* const mask = g_art_mask.load();
+  if (!art || !mask) return;
+  if (g_fit.w != W || g_fit.h != H) {  // a new frame size: read it afresh
+    if (g_fit.reading) screen_photo_uv_cancel();
+    g_fit = {};
+    g_fit.w = W, g_fit.h = H, g_fit.since = kFitEvery;
+  }
+  ++g_fit.since;
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* imm = nullptr;
+  sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&dev));
+  if (dev) dev->GetImmediateContext(&imm);
+  if (imm && !g_fit.reading && g_fit.fails < 3 && g_fit.since >= kFitEvery) {
+    ID3D11Texture2D *ta = nullptr, *tm = nullptr;
+    tex_desc(art, &ta);
+    tex_desc(mask, &tm);
+    struct A {
+      ID3D11Texture2D *art, *mask;
+      bool ok;
+    } a{ta, tm, false};
+    if (ta && tm)
+      on_imm(imm, [](ID3D11DeviceContext* x, void* p) {
+        A& q = *static_cast<A*>(p);
+        q.ok = screen_photo_uv_arm(x, q.art, q.mask);
+      }, &a);
+    if (ta) ta->Release();
+    if (tm) tm->Release();
+    g_fit.since = 0;
+    g_fit.reading = a.ok;
+    if (!a.ok && ++g_fit.fails == 3) ACO_LOG("loadscreen: where the art lands can't be read; it stays as the game lays it out");
+  } else if (imm && g_fit.reading) {
+    struct B {
+      ScreenPhotoUv r;
+      int got;
+    } b{};
+    on_imm(imm, [](ID3D11DeviceContext* x, void* p) {
+      B& q = *static_cast<B*>(p);
+      q.got = screen_photo_uv_poll(x, &q.r);
+    }, &b);
+    if (b.got != 0) {
+      g_fit.reading = false;
+      if (b.r.tris > 0) {
+        g_fit.fails = 0, ++g_fit.reads;
+        g_fit.x0 = b.r.x0, g_fit.x1 = b.r.x1, g_fit.y0 = b.r.y0, g_fit.y1 = b.r.y1;
+        const float s = cover_scale(g_fit);
+        if (std::fabs(s - g_fit.s) > 0.001f)
+          ACO_LOG("loadscreen: the art lands on x %.3f..%.3f y %.3f..%.3f (NDC) of %.0fx%.0f: %s %.4f", g_fit.x0,
+                  g_fit.x1, g_fit.y0, g_fit.y1, W, H, s > 1 ? "enlarged" : "as laid out, factor", s);
+        g_fit.s = s;
+      } else if (++g_fit.fails == 3) {
+        ACO_LOG("loadscreen: the art's draw wasn't read; it stays as the game lays it out");
+      }
+    }
+  }
+  if (imm) imm->Release();
+  if (dev) dev->Release();
+  const bool on = g_fit.s > 1 && !g_fit_off.load();
+  screen_stretch_set(on ? std::vector<uintptr_t>{reinterpret_cast<uintptr_t>(mask)} : std::vector<uintptr_t>{}, g_fit.s);
+}
+
 // ---- the context (a core/screen.h filter) ----
 // 0 as detected; 1 the world before the first page (`dialog` -> `loading`); 2 Aegis's startup screen
 // (`menu`, `dialog` or `loading` -> `loading,startup`).
@@ -492,7 +612,8 @@ void update(IDXGISwapChain* sc) {
     ACO_LOG("loadscreen: startup screen %llu off (%s%s%s)", static_cast<unsigned long long>(g_seq),
             want ? "" : why.c_str(), startup ? "" : " the page is gone", portrait ? "" : " not portrait");
   }
-  if (!startup && (g_emblem.src || g_logo.src || g_nseen)) {  // the page is gone: forget its pictures
+  fit_update(sc, active, W, H);
+  if (!startup && (g_emblem.src || g_logo.src || g_nseen || g_art.load())) {  // the page is gone: forget its pictures
     copy_release(g_emblem);
     copy_release(g_logo);
     forget_seen();
@@ -586,25 +707,30 @@ std::string status_json() {
            json_str(s.why).c_str(), s.drawn ? "true" : "false", static_cast<unsigned long long>(s.seq),
            static_cast<unsigned long long>(s.vm), s.text_id, g_ctx_mode.load(), s.emblem, s.logo,
            screen_skip_hits("loadscreen"), g_taps.load(), s.px_per_pt, s.frame[0], s.frame[1], g_force.load());
-  return std::string(b) + "\"text\":" + json_str(t8) + ",\"placed\":{\"emblem\":" + rect_json(s.placed.emblem) +
+  char fit[200];
+  snprintf(fit, sizeof(fit), "\"fit\":{\"reads\":%u,\"scale\":%.4f,\"x\":[%.4f,%.4f],\"y\":[%.4f,%.4f],\"off\":%s},",
+           g_fit.reads, g_fit.s, g_fit.x0, g_fit.x1, g_fit.y0, g_fit.y1, g_fit_off.load() ? "true" : "false");
+  return std::string(b) + fit + "\"text\":" + json_str(t8) + ",\"placed\":{\"emblem\":" + rect_json(s.placed.emblem) +
          ",\"logo\":" + rect_json(s.placed.logo) + ",\"status\":" + rect_json(s.placed.status) + "},\"pictures\":" +
          pics + ",\"regions\":[" + s.regions + "]}";
 }
 
 std::string verb(const std::vector<std::string>& a, bool& ok) {
-  // loadscreen [on|off|auto | show <i>|all|off | loc <id> | tap]
+  // loadscreen [on|off|auto | show <i>|all|off | fit on|off | loc <id> | tap]
   if (a.empty()) return status_json();
   if (a[0] == "on" || a[0] == "off" || a[0] == "auto") {
     g_force.store(a[0] == "on" ? 1 : a[0] == "off" ? 0 : -1);
   } else if (a[0] == "show" && a.size() >= 2) {
     g_show.store(a[1] == "off" ? -1 : a[1] == "all" ? 99 : std::atoi(a[1].c_str()));
+  } else if (a[0] == "fit" && a.size() >= 2) {
+    g_fit_off.store(a[1] == "off");
   } else if (a[0] == "loc" && a.size() >= 2) {
     return json_str(loc_text_utf8(uint32_t(std::strtoul(a[1].c_str(), nullptr, 0))));
   } else if (a[0] == "tap") {
     const std::string id = "ls." + std::to_string(g_items_seq.load()) + ".start";
     on_action(id.c_str(), 2, 0, -1, -1);
   } else {
-    return lab_error(ok, "loadscreen [on|off|auto | show <i>|all|off | loc <id> | tap]");
+    return lab_error(ok, "loadscreen [on|off|auto | show <i>|all|off | fit on|off | loc <id> | tap]");
   }
   wait_presents(3, 3000);
   return status_json();

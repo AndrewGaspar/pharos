@@ -336,6 +336,18 @@ std::string bits_json(unsigned b) {
 }
 }  // namespace
 
+// Lab (`screen uv <w> <h> [n]`): the stream-out capture below armed for the n-th sprite draw of a frame
+// whose t70 is w x h, whichever texture it is (where a UI picture lands on screen).
+static std::atomic<uint32_t> g_uv_lab_size{0};  // w << 16 | h, 0 off
+static std::atomic<int> g_uv_lab_nth{0}, g_uv_lab_seen{0};
+static std::atomic<ID3D11Device*> g_uv_lab_dev{nullptr};  // the drawing device, no reference (lives as long as the game)
+static ID3D11Device* screen_lab_device() { return g_uv_lab_dev.load(); }
+static void uv_note_sprite(ID3D11DeviceContext* ctx, const D3D11_TEXTURE2D_DESC& t70);
+static bool screen_uv_armed();
+static ID3D11Texture2D* const kUvLabAny = reinterpret_cast<ID3D11Texture2D*>(uintptr_t(1));  // compared only
+static float g_uv_lab_vp[4];
+static UINT g_uv_lab_rt[2];
+
 void screen_init() {
   if constexpr (title::origins) return;
   // The touch layout these contexts drive (dist/touch/5059, packaged as touch.json beside the
@@ -428,6 +440,37 @@ void screen_init() {
                g_clip_top.load(), g_clip_bottom.load());
       return b;
     }
+    if (!a.empty() && a[0] == "uv" && a.size() >= 3) {
+      // screen uv <w> <h> [n]: where the n-th sprite draw of a w x h picture lands (stream out, lab diagnosis).
+      g_uv_lab_size.store(uint32_t(std::stoul(a[1])) << 16 | uint32_t(std::stoul(a[2])));
+      g_uv_lab_nth.store(a.size() >= 4 ? std::stoi(a[3]) : 0);
+      g_uv_lab_seen.store(0);
+      for (int i = 0; !g_uv_lab_dev.load() && i < 60; ++i) wait_presents(1, 2000);
+      bool armed = false;
+      on_present([&] {
+        ComPtr<ID3D11DeviceContext> imm;
+        if (ID3D11Device* dev = screen_lab_device()) dev->GetImmediateContext(&imm);
+        armed = imm && screen_photo_uv_arm(imm.Get(), kUvLabAny);
+      });
+      int got = 0;
+      ScreenPhotoUv r;
+      for (int i = 0; armed && got == 0 && i < 400; ++i)
+        if (!on_present([&] {
+              ComPtr<ID3D11DeviceContext> imm;
+              if (ID3D11Device* dev = screen_lab_device()) dev->GetImmediateContext(&imm);
+              got = imm ? screen_photo_uv_poll(imm.Get(), &r) : -1;
+            }))
+          break;
+      g_uv_lab_size.store(0);
+      if (!armed) return lab_error(ok, "the capture could not be armed");
+      char b[500];
+      snprintf(b, sizeof(b),
+               "{\"got\":%d,\"seen\":%d,\"tris\":%d,\"x\":[%.4f,%.4f],\"y\":[%.4f,%.4f],\"u\":[%.4f,%.4f],\"v\":[%.4f,%.4f],"
+               "\"j\":[%.4g,%.4g,%.4g,%.4g],\"viewport\":[%.1f,%.1f,%.1f,%.1f],\"target\":[%u,%u]}",
+               got, g_uv_lab_seen.load(), r.tris, r.x0, r.x1, r.y0, r.y1, r.u0, r.u1, r.v0, r.v1, r.j[0], r.j[1], r.j[2], r.j[3],
+               g_uv_lab_vp[0], g_uv_lab_vp[1], g_uv_lab_vp[2], g_uv_lab_vp[3], g_uv_lab_rt[0], g_uv_lab_rt[1]);
+      return b;
+    }
     if (!a.empty() && a[0] == "probe") {
       {
         std::lock_guard lk(g_probe.mu);
@@ -510,6 +553,14 @@ void screen_note_draw(ID3D11DeviceContext* ctx, ShaderClass c) {
     bit = kBackdrop;
   } else if (v == kSpriteVS && p == kSpritePS) {
     probe_capture(ctx, t69, t70);
+    if (g_uv_lab_size.load(std::memory_order_relaxed) || screen_uv_armed()) {
+      if (!g_uv_lab_dev.load(std::memory_order_relaxed)) {
+        ComPtr<ID3D11Device> d;
+        ctx->GetDevice(&d);
+        g_uv_lab_dev.store(d.Get());
+      }
+      uv_note_sprite(ctx, t70);
+    }
     if (g_sprite_sinks[0].load(std::memory_order_relaxed)) {
       ID3D11ShaderResourceView* srv[2]{};
       ctx->PSGetShaderResources(69, 2, srv);
@@ -866,6 +917,57 @@ void screen_clip_end(ID3D11DeviceContext* ctx, ScreenClipSave* save) {
   if (save->rs) save->rs->Release(), save->rs = nullptr;
 }
 
+// ---- enlarging UI pictures (screen_stretch_set) ----
+std::atomic<bool> g_screen_stretching{false};
+namespace {
+std::mutex g_stretch_mu;
+std::vector<uintptr_t> g_stretch_views;  // t69 or t70 views, compared only
+float g_stretch_s = 1;
+}  // namespace
+
+void screen_stretch_set(const std::vector<uintptr_t>& views, float s) {
+  std::lock_guard lk(g_stretch_mu);
+  const bool on = !views.empty() && s > 1;
+  g_stretch_views = on ? views : std::vector<uintptr_t>{};
+  if (g_stretch_views.size() > 4) g_stretch_views.resize(4);
+  g_stretch_s = on ? s : 1;
+  g_screen_stretching.store(on);
+}
+
+bool screen_stretch_begin(ID3D11DeviceContext* ctx, ShaderClass c, ScreenStretchSave* save) {
+  if constexpr (title::origins) return false;
+  if (c != ShaderClass::UiSprite) return false;
+  ID3D11ShaderResourceView* srv[2]{};
+  ctx->PSGetShaderResources(69, 2, srv);
+  const uintptr_t v69 = reinterpret_cast<uintptr_t>(srv[0]), v70 = reinterpret_cast<uintptr_t>(srv[1]);
+  for (auto* r : srv)
+    if (r) r->Release();
+  float s = 1;
+  {
+    std::lock_guard lk(g_stretch_mu);
+    auto has = [](uintptr_t v) {
+      return v && std::find(g_stretch_views.begin(), g_stretch_views.end(), v) != g_stretch_views.end();
+    };
+    if (!has(v69) && !has(v70)) return false;
+    s = g_stretch_s;
+  }
+  save->n = 16;
+  ctx->RSGetViewports(&save->n, save->vp);
+  if (!save->n || !(save->vp[0].Width > 0) || !(save->vp[0].Height > 0)) return false;
+  D3D11_VIEWPORT vp[16];
+  std::copy(save->vp, save->vp + save->n, vp);
+  // Scaled about its centre: NDC p lands where p * s did. A viewport may reach past the target.
+  for (UINT i = 0; i < save->n; ++i) {
+    const float cx = vp[i].TopLeftX + 0.5f * vp[i].Width, cy = vp[i].TopLeftY + 0.5f * vp[i].Height;
+    vp[i].Width *= s, vp[i].Height *= s;
+    vp[i].TopLeftX = cx - 0.5f * vp[i].Width, vp[i].TopLeftY = cy - 0.5f * vp[i].Height;
+  }
+  ctx->RSSetViewports(save->n, vp);
+  return true;
+}
+
+void screen_stretch_end(ID3D11DeviceContext* ctx, ScreenStretchSave* save) { ctx->RSSetViewports(save->n, save->vp); }
+
 void screen_set_photo_sink(ScreenPhotoFn fn) { g_photo_sink.store(fn); }
 void screen_set_sprite_sink(ScreenSpriteFn fn) {
   for (auto& f : g_sprite_sinks) {
@@ -898,6 +1000,7 @@ struct UvCap {
   // 0 idle, 1 armed, 2 taken by a drawing thread, 3 issued, 4 copied to staging.
   std::atomic<int> state{0};
   std::atomic<ID3D11Texture2D*> want{nullptr};  // compared only: no reference
+  std::atomic<ID3D11Texture2D*> mask{nullptr};  // and its t69, when set (compared only)
   ID3D11GeometryShader* gs = nullptr;
   ID3D11Buffer* so = nullptr;
   ID3D11Buffer* stage = nullptr;
@@ -951,7 +1054,7 @@ void screen_uv_end(ID3D11DeviceContext* ctx, ScreenUvSave* s) {
   g_uv.state.compare_exchange_strong(taken, 3);
 }
 
-bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo) {
+bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo, ID3D11Texture2D* mask) {
   if (g_uv.failed || !imm || !photo) return false;
   if (!g_uv.gs) {
     ComPtr<ID3D11Device> dev;
@@ -981,8 +1084,54 @@ bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo) {
   uv_fill_nan(imm);
   g_uv.polls = 0, g_uv.tries = 0;
   g_uv.want.store(photo);
+  g_uv.mask.store(mask);
   g_uv.state.store(1);
   return true;
+}
+
+// The armed picture's draw, for the capture. Lab: armed for a size, not a texture (`screen uv`);
+// the texture is taken at its n-th draw, with the draw's viewport and render target.
+// Any other armed picture is matched by its texture (screen_uv_note_photo_draw).
+static bool screen_uv_armed() { return g_uv.state.load(std::memory_order_relaxed) == 1; }
+static void uv_note_sprite(ID3D11DeviceContext* ctx, const D3D11_TEXTURE2D_DESC& t70) {
+  if (g_uv.state.load() != 1) return;
+  const bool lab = g_uv.want.load() == kUvLabAny;
+  const uint32_t sz = g_uv_lab_size.load(std::memory_order_relaxed);
+  if (lab && (!sz || t70.Width != (sz >> 16) || t70.Height != (sz & 0xffff))) return;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ctx->PSGetShaderResources(70, 1, &srv);
+  ComPtr<ID3D11Resource> r;
+  ComPtr<ID3D11Texture2D> t;
+  if (srv) srv->GetResource(&r);
+  if (!r || FAILED(r.As(&t))) return;
+  if (ID3D11Texture2D* const m = g_uv.mask.load(); !lab && m) {
+    ComPtr<ID3D11ShaderResourceView> s69;
+    ctx->PSGetShaderResources(69, 1, &s69);
+    ComPtr<ID3D11Resource> r69;
+    if (s69) s69->GetResource(&r69);
+    ComPtr<ID3D11Texture2D> t69;
+    if (!r69 || FAILED(r69.As(&t69)) || t69.Get() != m) return;
+  }
+  if (lab) {
+    if (g_uv_lab_seen.fetch_add(1) != g_uv_lab_nth.load()) return;
+    ID3D11Texture2D* any = kUvLabAny;
+    if (!g_uv.want.compare_exchange_strong(any, t.Get())) return;
+    UINT n = 1;
+    D3D11_VIEWPORT vp{};
+    ctx->RSGetViewports(&n, &vp);
+    g_uv_lab_vp[0] = vp.TopLeftX, g_uv_lab_vp[1] = vp.TopLeftY, g_uv_lab_vp[2] = vp.Width, g_uv_lab_vp[3] = vp.Height;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ctx->OMGetRenderTargets(1, &rtv, nullptr);
+    ComPtr<ID3D11Resource> rr;
+    ComPtr<ID3D11Texture2D> rt;
+    if (rtv) rtv->GetResource(&rr);
+    if (rr && SUCCEEDED(rr.As(&rt))) {
+      D3D11_TEXTURE2D_DESC d;
+      rt->GetDesc(&d);
+      g_uv_lab_rt[0] = d.Width, g_uv_lab_rt[1] = d.Height;
+    }
+  }
+  screen_uv_note_photo_draw(t.Get());
 }
 
 void screen_photo_uv_cancel() {
@@ -1065,12 +1214,13 @@ int screen_photo_uv_poll(ID3D11DeviceContext* imm, ScreenPhotoUv* out) {
   // Only a scale per axis (no turn): then each axis's sign says whether the game mirrors it.
   r.plain = best > 0 && agree && std::fabs(J[1]) < 0.01f * std::fabs(J[0]) && std::fabs(J[2]) < 0.01f * std::fabs(J[3]);
   r.flip_u = r.plain && J[0] < 0, r.flip_v = r.plain && J[3] < 0;
-  ACO_LOG("screen: photo drawn as %d%s triangles over x %.3f..%.3f y %.3f..%.3f (NDC, y down), uv %.4f..%.4f x "
-          "%.4f..%.4f; du/dx %.4g du/dy %.4g dv/dx %.4g dv/dy %.4g%s -> %s",
-          r.tris, r.tris == int(kUvTris) ? " (or more)" : "", r.x0, r.x1, r.y0, r.y1, r.u0, r.u1, r.v0, r.v1, J[0], J[1], J[2], J[3],
-          agree ? "" : " (triangles disagree)",
-          !r.plain ? "unusable" : r.flip_v ? (r.flip_u ? "mirrored both ways" : "bottom row at the top")
-                                           : (r.flip_u ? "mirrored left to right" : "as stored"));
+  if (!g_uv.mask.load())  // a masked read (Aegis's startup screen, every second) logs its own result
+    ACO_LOG("screen: photo drawn as %d%s triangles over x %.3f..%.3f y %.3f..%.3f (NDC, y down), uv %.4f..%.4f x "
+            "%.4f..%.4f; du/dx %.4g du/dy %.4g dv/dx %.4g dv/dy %.4g%s -> %s",
+            r.tris, r.tris == int(kUvTris) ? " (or more)" : "", r.x0, r.x1, r.y0, r.y1, r.u0, r.u1, r.v0, r.v1, J[0], J[1], J[2], J[3],
+            agree ? "" : " (triangles disagree)",
+            !r.plain ? "unusable" : r.flip_v ? (r.flip_u ? "mirrored both ways" : "bottom row at the top")
+                                             : (r.flip_u ? "mirrored left to right" : "as stored"));
   g_uv.state.store(0);
   g_uv.want.store(nullptr);
   return r.plain ? 1 : -1;

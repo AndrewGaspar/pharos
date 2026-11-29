@@ -84,6 +84,28 @@ struct ScreenClipScope {
     if (on) screen_clip_end(ctx, &save);
   }
 };
+// Enlarging UI pictures about the middle of the viewport: the UI sprite draws whose t69 or t70 view
+// is one of `views` (up to 4) are drawn with their viewport scaled by `s` about its centre, so a picture the
+// game lays out short of the frame's edges reaches them, in its place in the draw order (Aegis's
+// startup screen in portrait: the page's art, world/loadscreen.cpp). Empty views or s <= 1 turn it off.
+void screen_stretch_set(const std::vector<uintptr_t>& views, float s);
+extern std::atomic<bool> g_screen_stretching;
+struct ScreenStretchSave {
+  D3D11_VIEWPORT vp[16]{};
+  UINT n = 0;
+};
+bool screen_stretch_begin(ID3D11DeviceContext* ctx, ShaderClass c, ScreenStretchSave* save);  // true: restore with _end
+void screen_stretch_end(ID3D11DeviceContext* ctx, ScreenStretchSave* save);
+struct ScreenStretchScope {
+  ID3D11DeviceContext* ctx;
+  ScreenStretchSave save;
+  bool on;
+  ScreenStretchScope(ID3D11DeviceContext* x, ShaderClass c)
+      : ctx(x), on(g_screen_stretching.load(std::memory_order_relaxed) && screen_stretch_begin(x, c, &save)) {}
+  ~ScreenStretchScope() {
+    if (on) screen_stretch_end(ctx, &save);
+  }
+};
 // `screen census`: every draw of one frame is noted (lab diagnosis of new screens).
 extern std::atomic<bool> g_screen_census;
 inline bool screen_census() { return g_screen_census.load(std::memory_order_relaxed); }
@@ -114,7 +136,9 @@ struct ScreenPhotoUv {
   bool plain = false;                 // a scale per axis, no turn
   bool flip_u = false, flip_v = false;  // the game reads it mirrored that way (u falls rightward, v downward)
 };
-bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo);
+// Any UI sprite picture can be read the same way, from its draw over `mask` at t69 when that is given
+// (Aegis's startup screen: where the page's art lands in the UI layer).
+bool screen_photo_uv_arm(ID3D11DeviceContext* imm, ID3D11Texture2D* photo, ID3D11Texture2D* mask = nullptr);
 int screen_photo_uv_poll(ID3D11DeviceContext* imm, ScreenPhotoUv* out);
 void screen_photo_uv_cancel();
 // The draw path's side (ctxhooks): screen_note_draw marks the armed photo's draw on its thread;
