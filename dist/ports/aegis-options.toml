@@ -142,7 +142,7 @@ apply = "live"
 type = "enum"
 label = "Keyboard prompts (phone)"
 values = [{value="hide", label="Hide"}, {value="show", label="Show"}]
-help = "While a phone plays, Odyssey's keyboard prompts that the phone has its own button for are not drawn: \"E Interact\" at a tour station, and the key legends under cards and narration, in Ikaros, in photo mode and on the map. Yes/No answers, the tour menu's tab hints and loading-screen hints stay. Show keeps them all."
+help = "While a phone plays, keyboard prompts the phone has its own button for (\"E Interact\", card and narration key legends) are not drawn; Yes/No answers, tab hints and loading hints stay. Show keeps them all."
 apply = "live"
 
 [option."touch.follow"]
