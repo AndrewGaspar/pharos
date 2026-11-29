@@ -2,7 +2,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +15,7 @@
 
 #include "core/lab.h"
 #include "core/log.h"
+#include "world/climb.h"
 #include "world/odyssey_path.h"
 #include "world/odyssey_key_queue.h"
 #include "world/walk_to.h"
@@ -62,6 +65,7 @@ struct Request {
   uintptr_t player = 0;
   odyssey_path::Point target{};
   DWORD posted = 0;
+  bool parkour = false;
 };
 std::mutex mailbox;
 Request request;
@@ -80,6 +84,12 @@ std::atomic<std::shared_ptr<PathProbe>> path_probe;
 std::vector<odyssey_path::Point> corners;
 size_t corner = 0;
 uint32_t generation = 0;
+// Parkour links: where the route began (the first corner's predecessor), and progress on a
+// climb, checked each second (a second without 0.25 m of it is logged in the lab).
+odyssey_path::Point origin{};
+size_t link_corner = SIZE_MAX;
+DWORD link_window = 0;
+float link_best = 0;
 
 uintptr_t player_handle(uintptr_t p) {
   if (!p || pointer(pointer(base + kPlayerRoot) + 8) != p || !readable(p, 0x1b0) ||
@@ -145,7 +155,9 @@ void tick() {
     if (available) {
       generation = *reinterpret_cast<const uint32_t*>(req.player + 0x1a8);
       corner = 0;
-      const auto status = odyssey_path::plan(position(req.player), req.target, corners);
+      origin = position(req.player);
+      link_corner = SIZE_MAX;
+      const auto status = odyssey_path::plan(origin, req.target, corners, nullptr, req.parkour);
       available = status == odyssey_path::Status::ready && !corners.empty();
       if (!available)
         why = status == odyssey_path::Status::no_route ? "no route"
@@ -169,14 +181,52 @@ void tick() {
   const bool final_leg = corner + 1 == corners.size();
   if (final_leg && near_corner(here, p)) return finish(State::finished);
 
-  const float dx = p.x - here.x, dy = p.y - here.y;
-  const float distance = std::hypot(dx, dy);
+  const float distance = std::hypot(p.x - here.x, p.y - here.y);
+  // Parkour: a corner above her and almost straight up (the top of a parapet she stands against)
+  // gives no direction to push in, and she stood still against the parapet's side (live r62). Steer
+  // at the first corner at least 1.5 m away along the route instead: across the obstacle.
+  auto aim = p;
+  if (req.parkour && p.z > here.z + 0.5f && distance < 1.5f)
+    for (size_t i = corner; i < corners.size(); ++i)
+      if (aim = corners[i]; std::hypot(aim.x - here.x, aim.y - here.y) >= 1.5f) break;
+  const float dx = aim.x - here.x, dy = aim.y - here.y;
   const float heading = yaw.load() * (3.14159265f / 180.f);
   const float fx = std::cos(heading), fy = std::sin(heading);
-  const float scale = distance > 0.01f ? 1.f / distance : 0.f;
+  const float aimed = std::hypot(dx, dy);
+  const float scale = aimed > 0.01f ? 1.f / aimed : 0.f;
+  // Parkour: hold the climb key (Left Shift) toward the top of a steep rise.
+  // A drop is walked off (Odyssey drops from a ledge by itself).
+  unsigned modifiers = 0;
+  // Also while she is still well below the corner she heads for: the route's corners can pass a
+  // link's top while she is at its foot (live r62: corners 3-6 passed in 0.8 s at the parapet).
+  if (req.parkour &&
+      (odyssey_path::link(corner ? corners[corner - 1] : origin, p) == odyssey_path::Link::up ||
+       p.z > here.z + 0.5f)) {
+    modifiers = odyssey_key_queue::kParkourUp;
+    const DWORD now = GetTickCount();
+    const float left = std::hypot(distance, p.z - here.z);
+    if (link_corner != corner) {
+      link_corner = corner, link_window = now, link_best = left;
+      if (lab_active())
+        ACO_LOG("walk: native #%u climbing to corner %zu (%.2f m up)", req.seq, corner + 1, p.z - here.z);
+    } else if (now - link_window >= 1000) {
+      // Shift+direction is what climbs (live aegis-touch2 r54-r56); Space is Dodge on the keyboard
+      // and would roll her away from the face, so a stall is only logged.
+      if (link_best - left < 0.25f && lab_active())
+        ACO_LOG("walk: native #%u stalled below corner %zu (%.2f m left, mode %d)", req.seq, corner + 1, left,
+                climb_mode());
+      link_window = now, link_best = left;
+    }
+  }
   // A +X-facing camera has +Y on its left. Recompute at each simulation
   // update so a drag can turn the camera freely while the route stays fixed.
-  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale)) {
+  float right = (dx * fy - dy * fx) * scale, forward = (dx * fx + dy * fy) * scale;
+  // On a wall (climb mode 2), unless the corner is well below her, W climbs and mantles over a
+  // ledge (live r55). Steering at the corner's ground position there shimmied her along the face
+  // (live r59, corner 18: 1.2-1.9 m below it for 25 s) or left her hanging on a parapet (r62).
+  if (req.parkour && climb_mode() == 2 && p.z > here.z - 1.0f)
+    right = 0, forward = 1, modifiers = odyssey_key_queue::kParkourUp;
+  if (!odyssey_key_queue::set(right, forward, false, modifiers)) {
     ACO_LOG("walk: native #%u unavailable: no keyboard queue (game window or queue not found)", req.seq);
     return finish(State::unavailable);
   }
@@ -242,13 +292,13 @@ bool install() {
 }
 }  // namespace
 
-bool start(unsigned seq, const float target[3], uintptr_t player) {
+bool start(unsigned seq, const float target[3], uintptr_t player, bool parkour) {
   if (!seq || !player || !std::isfinite(target[0]) || !std::isfinite(target[1]) ||
       !std::isfinite(target[2]) || !install()) return false;
   std::lock_guard lock(mailbox);
   if (active.load()) finish(State::cancelled);
   odyssey_key_queue::begin();
-  request = {seq, player, {target[0], target[1], target[2]}, GetTickCount()};
+  request = {seq, player, {target[0], target[1], target[2]}, GetTickCount(), parkour};
   response = State::pending;
   active.store(true);
   return true;

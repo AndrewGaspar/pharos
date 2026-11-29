@@ -111,6 +111,7 @@ std::string status_json() {
 }  // namespace
 
 bool climbing() { return g_climb.load(); }
+int climb_mode() { return g_mode.load(); }  // stays -1 unless the code checked out
 
 void climb_init() {
   if (title::origins) return;

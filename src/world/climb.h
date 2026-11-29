@@ -19,5 +19,8 @@ namespace aco {
 void climb_init();        // DllMain, after station_init and before hud_init (its word goes before hud_game)
 void climb_on_present();  // Present
 bool climbing();          // this Present's reading (held through 0 as above)
+// The raw mode at the last Present: 1 on the ground, 2 on a wall, 0 in between, -1 unknown (no
+// player, a menu, a load, or the checks failed). The parkour walk (world/walk_to.cpp) uses it.
+int climb_mode();
 
 }  // namespace aco
