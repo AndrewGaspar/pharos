@@ -144,11 +144,12 @@ right click, which toggles it. Q, left and middle clicks don't hide it (r9, Agor
 E opens Learn More. A right click inside Learn More does nothing. The world stays live behind
 the card, so it is `explore,info_card`.
 
-Portrait: since layout revision 6 (`"rotation": "fit"`) the game isn't resized for a portrait
+Portrait: from layout revision 6 to 27 (`"rotation": "fit"`) the game wasn't resized for a portrait
 phone. `quiver touch viewport portrait --lab touch-dt` held the 1280×720 frame, with the video at
-393×221 inside 393×852. Detection sees the same frame as in landscape. The layout's switch back to
-`"rotation": "resize"` is waiting for Quiver (docs/PORTS.md, "Touch: full screen on a phone",
-Rotation).
+393×221 inside 393×852. Detection sees the same frame as in landscape. Revision 28 (2026-11-28)
+switches back to `"rotation": "resize"`: Quiver's NVENC recovery (its 48d0edf, on both machines) puts
+the display back at its previous size if the turned size's encoder can't start, and the stream goes
+on letterboxed (docs/PORTS.md, "Touch: full screen on a phone", Rotation).
 
 Live check of dev.14's detector (r13, one launch, 1280×720, real clock, 30 fps cap). Each
 screen read as follows, by `quiver lab call touch-dt screen` and a poll every ~0.3 s:
