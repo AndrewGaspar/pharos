@@ -10,6 +10,13 @@ values = [{value="on", label="On"}, {value="off", label="Off"}]
 help = "On a phone, a tap on the ground in the Discovery Tour walks there, and a tap on a nearby person or object walks up and interacts. Moving yourself, a menu, the map or another tap stops or changes the walk."
 apply = "live"
 
+[option."touch.walk_parkour"]
+type = "enum"
+label = "Parkour on tap to walk (experimental)"
+values = [{value="off", label="Off"}, {value="on", label="On"}]
+help = "On: a tapped walk climbs walls, vaults and drops down the way the game's free-run does, instead of going round or refusing a wall or a rooftop. Off keeps walks on foot."
+apply = "live"
+
 [option."touch.map"]
 type = "enum"
 label = "World map (phone)"
@@ -31,7 +38,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.walk_parkour", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"

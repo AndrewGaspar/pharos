@@ -188,6 +188,11 @@ Config load() {
     c.touch_walk_to = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
   }
   {
+    // off | on. Experimental: holds Odyssey's parkour keys on climbs (docs/PORTS.md, "Parkour for tap to walk").
+    const std::string v = read_str(L"walk_parkour", "off", L"touch");
+    c.touch_walk_parkour = !title::origins && (v == "on" || v == "1" || v == "true" || v == "yes");
+  }
+  {
     const std::string v = read_str(L"map", "direct", L"touch");
     c.touch_map = !title::origins && v != "off" && v != "0" && v != "false" && v != "no";
     c.touch_map_zoom_out = read_float(L"map_zoom_out", 20000.0f, L"touch");
@@ -244,7 +249,7 @@ bool same(const Config& a, const Config& b) {
          a.stereo_convergence == b.stereo_convergence && a.stereo_show == b.stereo_show &&
          a.stereo_diff_gain == b.stereo_diff_gain && a.stereo_swap == b.stereo_swap && a.stereo_skip == b.stereo_skip && a.stereo_effects == b.stereo_effects && a.stereo_cursor == b.stereo_cursor &&
          a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_portrait == b.display_portrait && a.display_dialog == b.display_dialog && a.display_window_mode == b.display_window_mode &&
-         a.touch_walk_to == b.touch_walk_to && a.touch_map == b.touch_map && a.touch_map_zoom_out == b.touch_map_zoom_out && a.touch_dialog_pan_scale == b.touch_dialog_pan_scale &&
+         a.touch_walk_to == b.touch_walk_to && a.touch_walk_parkour == b.touch_walk_parkour && a.touch_map == b.touch_map && a.touch_map_zoom_out == b.touch_map_zoom_out && a.touch_dialog_pan_scale == b.touch_dialog_pan_scale &&
          a.touch_dialog_cards == b.touch_dialog_cards && a.touch_menu_cards == b.touch_menu_cards && a.touch_learn_more_cards == b.touch_learn_more_cards && a.touch_viewport_grace_ms == b.touch_viewport_grace_ms &&
          a.touch_fov == b.touch_fov && a.touch_hud == b.touch_hud &&
          a.touch_loading_hint_cards == b.touch_loading_hint_cards && a.touch_key_prompts_hide == b.touch_key_prompts_hide && a.touch_loading_cards == b.touch_loading_cards &&

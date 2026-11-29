@@ -1102,3 +1102,11 @@ quiver lab kill origins && quiver lab down origins
   one pass), `callsite.py` (the call before a return address and its function), `fstart.py`,
   `callargs.py` (immediates before each call), `ctorof.py` (TypeInfo records / tables using a
   ctor), `rtti.py` (MSVC RTTI -> vtable).
+- Odyssey 1.5.6 without a running game (docs/PORTS.md, "Parkour for tap to walk"): the installed
+  ACOdyssey.exe maps file offset to RVA section by section (`.data1` 0x1000, `.idata`, `.sbss`,
+  `.pdata`, `.reloc` 0x65fe000), and the TypeInfo records in `.sbss` already hold their name, size and
+  constructor in the file. `tools/re/odyssey/oi.py` then works on that image. Most engine function
+  bodies are in `.reloc`, behind 5-byte jumps in `.data1`. Protector code is interleaved after
+  some function ends there: stop at the function's `ret`. A rel32 scan of all 240 MB of code has to
+  be chunked (a few MB at a time, `np.isin` over the targets): one whole-image int64 pass needs
+  several GB.

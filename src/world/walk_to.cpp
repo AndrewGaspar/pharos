@@ -49,6 +49,14 @@ constexpr double kStuckWindow = 1.5;    // progress checked this often
 constexpr float kStuckProgress = 0.3f;  // less progress than this in a window counts as stuck
 constexpr double kTimeout = 180.0;
 constexpr float kMapCamera = 12.0f;     // camera farther from the player: the map, a station or a cinematic
+// [touch] walk_parkour (experimental, docs/PORTS.md "Parkour for tap to walk"): the walk holds
+// Odyssey's climb key and may change levels, within these limits.
+constexpr float kClimbInto = 1.0f;      // a tapped wall's target: this far beyond the face, at the hit's height
+constexpr float kFallGuard = 4.0f;      // below both the start and the target by more: stop (a fall, water)
+constexpr float kRiseGuard = 6.0f;      // above both by more (40 m for a tapped wall): stop
+constexpr float kRiseGuardWall = 40.0f;
+constexpr double kReplan = 3.0;         // on the keys, ask for a route again this often once on the target's level
+constexpr int kMaxReplans = 4;
 
 double now_s() {
   LARGE_INTEGER c, f;
@@ -706,6 +714,14 @@ struct Walk {
   float target[3] = {};
   bool interact = false;
   bool icon = false;  // the target is a tracked icon's place (reached like the ground)
+  bool parkour = false;  // [touch] walk_parkour when the walk began
+  bool climb = false;    // the target is a tapped wall: reached on top of it
+  float start_z = 0;
+  float level_z = 0;     // height 0.5 s ago (is she climbing or falling?)
+  double level_at = 0;
+  bool level = false;    // her height held within 0.15 m over the last 0.5 s
+  int replans = 0;
+  double replan_at = 0;
   unsigned seq = 0;
   double start = 0, window = 0;
   float window_best = 0, best = 0;
@@ -821,12 +837,17 @@ void start(const float p[3], bool interact, float flat, float slope, const Pick&
   W.seq = req.seq;
   W.start = W.window = W.moved_at = now_s();
   W.best = W.window_best = flat;
+  W.parkour = config().touch_walk_parkour;
+  float here[3];
+  W.start_z = W.level_z = player_pos(here) ? here[2] : p[2];
+  W.level_at = W.start;
+  W.replan_at = W.start + kReplan;
   W.mouse_x = g_mouse_dx.load();
   W.mouse_y = g_mouse_dy.load();
   g_user_stick.store(false);
   g_active.store(true);
-  ACO_LOG("walk: #%u to %s (%.2f, %.2f, %.2f), %.1f m away, slope %.0f%s", req.seq, what, p[0], p[1], p[2], flat,
-          slope, interact ? ", then interact" : "");
+  ACO_LOG("walk: #%u to %s (%.2f, %.2f, %.2f), %.1f m away, slope %.0f%s%s", req.seq, what, p[0], p[1], p[2], flat,
+          slope, interact ? ", then interact" : "", W.parkour ? " (parkour)" : "");
   set_status(interact ? "walking (interact)" : "walking", flat);
 }
 
@@ -871,8 +892,10 @@ void begin(const PickResult& r, const Pick& req) {
     // A steep surface: a person, an object, a wall. Close enough, walk up and interact. (An
     // unknown slope, at a depth edge, is walked to without interacting.)
     else if (flat < kInteractReach) interact = true;
-    // Farther, the 2-4 pixel cross is coarse: stairs measured 48° at 29 m (lab r19).
-    else if (r.slope > kWall) refuse = "steep";
+    // Farther, the 2-4 pixel cross is coarse: stairs measured 48° at 29 m (lab r19). With parkour
+    // a wall (or an upper level's face seen from below) is climbed: the target moves kClimbInto
+    // beyond the face, at the hit's height, and is reached on top.
+    else if (r.slope > kWall && !config().touch_walk_parkour) refuse = "steep";
   }
   if (refuse) {
     ACO_LOG("walk: tap #%u refused: %s (%.1f m, slope %.0f)", req.seq, refuse, r.dist, r.slope);
@@ -883,6 +906,12 @@ void begin(const PickResult& r, const Pick& req) {
     interact = false;
     ACO_LOG("walk: tap #%u: no interaction, a station's view ended %.0f s ago %.1f m from there", req.seq,
             now_s() - g_station_closed_at, std::hypot(r.p[0] - g_station_spot[0], r.p[1] - g_station_spot[1]));
+  }
+  if (config().touch_walk_parkour && !interact && r.slope > kWall && flat > 0.1f) {
+    const float into[3] = {r.p[0] + kClimbInto * dx / flat, r.p[1] + kClimbInto * dy / flat, r.p[2]};
+    start(into, false, flat + kClimbInto, r.slope, req, "the top of a wall");
+    W.climb = true;
+    return;
   }
   start(r.p, interact, flat, r.slope, req, "the ground");
 }
@@ -948,7 +977,7 @@ bool start_fallback(double t, float dist, const char* engine) {
                                                : "no keyboard queue and no stick"));
   if (d == Driver::choose) return false;
   W.driver = d;
-  W.best = W.window_best = dist;
+  W.best = W.window_best = W.parkour ? INFINITY : dist;
   W.window = W.moved_at = t;
   W.frozen = 0;
   W.stuck = 0;
@@ -983,7 +1012,7 @@ void step(const View& cam, bool world, bool cancel) {
     W.key_up_at = 0;
   }
   if (!W.active) return;
-  const float dist = have ? std::hypot(W.target[0] - pl[0], W.target[1] - pl[1]) : W.best;
+  const float dist = have ? std::hypot(W.target[0] - pl[0], W.target[1] - pl[1]) : std::isfinite(W.best) ? W.best : 0;
   if (cancel) return stop("cancelled", dist);
   if (!config().touch_walk_to) return stop("cancelled: off", dist);
   if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
@@ -992,10 +1021,25 @@ void step(const View& cam, bool world, bool cancel) {
   if (L.on) return stop("cancelled: cinematic (a conversation or cutscene)", dist);
   if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
+  if (W.parkour) {
+    // Off a route (the keys or the stick steer straight), never chase a fall: below both ends of
+    // the walk is a drop, a cliff or water. Above both by far, she is climbing something other
+    // than the target. (A navmesh route may dip into a valley; it is left to its corners.)
+    const float low = std::fmin(W.start_z, W.target[2]), high = std::fmax(W.start_z, W.target[2]);
+    if (W.driver != Driver::engine && pl[2] < low - kFallGuard)
+      return stop("stopped: fell below the start and the target", dist);
+    if (W.driver != Driver::engine && pl[2] > high + (W.climb ? kRiseGuardWall : kRiseGuard))
+      return stop("stopped: climbed past the target", dist);
+    if (t - W.level_at >= 0.5) {
+      W.level = std::fabs(pl[2] - W.level_z) < 0.15f;
+      W.level_z = pl[2];
+      W.level_at = t;
+    }
+  }
   using odyssey_navigation::State;
   const int forced = g_force_driver.load();
   if (W.driver == Driver::choose) {
-    const bool engine = !forced && odyssey_navigation::start(W.seq, W.target, find_player());
+    const bool engine = !forced && odyssey_navigation::start(W.seq, W.target, find_player(), W.parkour);
     if (engine) {
       W.driver = Driver::engine;
       ACO_LOG("walk: #%u requested engine navigation", W.seq);
@@ -1007,7 +1051,9 @@ void step(const View& cam, bool world, bool cancel) {
   if (native == State::cancelled) return stop("cancelled: engine", dist);
   const float arrive = W.interact && !W.icon ? kArriveInteract : kArrive;
   const bool final_leg = native == State::unavailable || native == State::approaching || native == State::finished;
-  if (final_leg && dist < arrive && std::fabs(W.target[2] - pl[2]) < 2.2f) {
+  // A tapped wall is reached on top of it, at any height above the hit.
+  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && W.level : std::fabs(W.target[2] - pl[2]) < 2.2f;
+  if (final_leg && dist < arrive && level_ok) {
     if (W.interact) W.key_down_at = t + 0.6;
     return stop(W.interact ? "arrived, interacting" : "arrived", dist);
   }
@@ -1016,10 +1062,29 @@ void step(const View& cam, bool world, bool cancel) {
     if (!start_fallback(t, dist, native == State::unavailable ? "unavailable" : "finished"))
       return stop("refused: no way to steer", dist);
   }
-  if (W.driver != Driver::engine && dist < kArrive) return stop("stuck: target on another level", dist);
+  if (W.driver != Driver::engine && dist < kArrive) {
+    // Parkour: under the target she keeps pushing (she climbs the face); above an ordinary
+    // target, she stops. A tapped wall's top is reached by the arrival test above once she
+    // stands still on it.
+    if (!W.parkour || (!W.climb && pl[2] > W.target[2])) return stop("stuck: target on another level", dist);
+  }
+  // Parkour on the keys: once on the target's level and steady, ask the navmesh again (a roof's
+  // own mesh, the street beyond a wall), at most kMaxReplans times.
+  if (W.parkour && W.driver != Driver::engine && !forced && t >= W.replan_at && W.replans < kMaxReplans &&
+      dist > 3.0f && W.level && std::fabs(pl[2] - W.target[2]) < 1.5f) {
+    ++W.replans;
+    W.replan_at = t + kReplan;
+    ACO_LOG("walk: #%u on the target's level at %.2f m: planning again (%d)", W.seq, dist, W.replans);
+    release_driver();
+    W.driver = Driver::choose;
+    set_status(W.interact ? "walking (interact)" : "walking", dist);
+    return;
+  }
   // Progress: a window without kStuckProgress of it is stuck. First jump (a low wall, a step),
   // then give up.
-  if (dist < W.best) W.best = dist;
+  // With parkour, height still to gain counts too, so a climb up a face is progress.
+  const float remaining = W.parkour ? std::hypot(dist, std::fmax(0.0f, W.target[2] - 1.0f - pl[2])) : dist;
+  if (remaining < W.best) W.best = remaining;
   // The paused game. Its pause menu reads as `menu` to the screen detector, which ends the walk
   // through `world` above, so a position that doesn't change is no evidence of a pause while the
   // context is known: the walk is blocked (dev.28 took 0.5 s of it for a pause, and every tap at
@@ -1051,7 +1116,7 @@ void step(const View& cam, bool world, bool cancel) {
   }
   if (t - W.window > kStuckWindow) {
     if (W.window_best - W.best < kStuckProgress) {
-      if (++W.stuck >= 3) return stop("stuck", dist);
+      if (++W.stuck >= (W.parkour ? 4 : 3)) return stop(W.parkour && !W.level ? "stuck while climbing" : "stuck", dist);
       // While she moves (against a wall), or frozen while the detector says the world: a frozen
       // picture with no context may be a screen the detector missed, where A or Space would press
       // something. Odyssey stops her dead against a waist-high wall (a planter: no slide, the
@@ -1075,7 +1140,11 @@ void step(const View& cam, bool world, bool cancel) {
     // As the engine route: the keyboard's nearest octant, recomputed every frame, so a drag turns
     // the camera as normal mouse look. Focus loss cancels, as for the engine route.
     if (odyssey_key_queue::interrupted()) return stop("cancelled: the game lost focus", dist);
-    if (!odyssey_key_queue::set(right, forward, t < W.jump_until)) {
+    // Parkour: the climb key is held (Odyssey free-runs and climbs what she runs into), except
+    // for the last few metres on the target's own level.
+    const bool close_in = dist < kSlowDown && std::fabs(W.target[2] - pl[2]) < 1.5f;
+    const unsigned modifiers = W.parkour && !close_in ? odyssey_key_queue::kParkourUp : 0;
+    if (!odyssey_key_queue::set(right, forward, t < W.jump_until, modifiers)) {
       odyssey_key_queue::stop();
       if (!xinput_polled() || g_force_driver.load() == int(Driver::keys)) return stop("refused: keyboard queue lost", dist);
       W.driver = Driver::stick;
