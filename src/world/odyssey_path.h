@@ -22,7 +22,7 @@ Link link(Point from, Point to);
 // Odyssey 1.5.6, simulation thread only. Copies the native navmesh route in travel order.
 // The caller owns the corners. Every unsuccessful call clears them.
 // `parkour` keeps the native route's steep links unless a walking detour is no longer than
-// 1.5 times the direct route plus 6 m; off, a route with a steep link needs a walking detour.
+// 1.2 times the direct route plus 1 m; off, a route with a steep link needs a walking detour.
 Status plan(Point start, Point target, std::vector<Point>& corners, PlanInfo* info = nullptr,
             bool parkour = false);
 

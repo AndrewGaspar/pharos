@@ -204,13 +204,15 @@ Status walking_route(Point start, Point target, std::vector<Point>& corners, Pla
   }
   const size_t bad = steep_segment(start, corners);
   if (bad == corners.size()) return Status::ready;
-  // Parkour: the direct route, links and all, unless a walking detour turns out about as short.
+  // Parkour: the direct route, links and all, unless a walking detour turns out about as short
+  // (at most 1.2 times plus 1 m: at r53's parapet 1.5 times plus 6 m still took the 6.55 m detour,
+  // live aegis-touch2 r61).
   std::vector<Point> links_route;
   if (parkour) links_route = corners;
   auto keep_direct = [&](Status walked) {
     if (!parkour) return walked;
     const float straight = length(start, links_route);
-    if (walked == Status::ready && length(start, corners) <= 1.5f * straight + 6.0f) return walked;
+    if (walked == Status::ready && length(start, corners) <= 1.2f * straight + 1.0f) return walked;
     corners = std::move(links_route);
     info.detour = false;
     Point from = start;

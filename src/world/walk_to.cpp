@@ -1172,9 +1172,10 @@ void step(const View& cam, bool world, bool cancel) {
               descend ? "on a wall above a lower target: climbing down (C)" : "climbing down ended", pl[2] - W.target[2]);
     }
     if (descend) right = forward = 0, modifiers = odyssey_key_queue::kParkourDown;
-    // On a wall below the target (or on a tapped wall, until she stands on top), W climbs (live
-    // r55); the target's ground direction would shimmy her along the face (live r59).
-    else if (W.parkour && mode == 2 && (W.climb || W.target[2] > pl[2] + 0.3f))
+    // On a wall, unless the target is well below her (and on a tapped wall until she stands on top),
+    // W climbs and mantles over a ledge (live r55); the target's ground direction shimmied her along
+    // the face (live r59) or left her hanging on the parapet (r62).
+    else if (W.parkour && mode == 2 && (W.climb || W.target[2] > pl[2] - 1.0f))
       right = 0, forward = 1, modifiers = odyssey_key_queue::kParkourUp;
     if (!odyssey_key_queue::set(right, forward, !W.parkour && t < W.jump_until, modifiers)) {
       odyssey_key_queue::stop();

@@ -181,16 +181,27 @@ void tick() {
   const bool final_leg = corner + 1 == corners.size();
   if (final_leg && near_corner(here, p)) return finish(State::finished);
 
-  const float dx = p.x - here.x, dy = p.y - here.y;
-  const float distance = std::hypot(dx, dy);
+  const float distance = std::hypot(p.x - here.x, p.y - here.y);
+  // Parkour: a corner above her and almost straight up (the top of a parapet she stands against)
+  // gives no direction to push in, and she stood still against the parapet's side (live r62). Steer
+  // at the first corner at least 1.5 m away along the route instead: across the obstacle.
+  auto aim = p;
+  if (req.parkour && p.z > here.z + 0.5f && distance < 1.5f)
+    for (size_t i = corner; i < corners.size(); ++i)
+      if (aim = corners[i]; std::hypot(aim.x - here.x, aim.y - here.y) >= 1.5f) break;
+  const float dx = aim.x - here.x, dy = aim.y - here.y;
   const float heading = yaw.load() * (3.14159265f / 180.f);
   const float fx = std::cos(heading), fy = std::sin(heading);
-  const float scale = distance > 0.01f ? 1.f / distance : 0.f;
+  const float aimed = std::hypot(dx, dy);
+  const float scale = aimed > 0.01f ? 1.f / aimed : 0.f;
   // Parkour: hold the climb key (Left Shift) toward the top of a steep rise.
   // A drop is walked off (Odyssey drops from a ledge by itself).
   unsigned modifiers = 0;
+  // Also while she is still well below the corner she heads for: the route's corners can pass a
+  // link's top while she is at its foot (live r62: corners 3-6 passed in 0.8 s at the parapet).
   if (req.parkour &&
-      odyssey_path::link(corner ? corners[corner - 1] : origin, p) == odyssey_path::Link::up) {
+      (odyssey_path::link(corner ? corners[corner - 1] : origin, p) == odyssey_path::Link::up ||
+       p.z > here.z + 0.5f)) {
     modifiers = odyssey_key_queue::kParkourUp;
     const DWORD now = GetTickCount();
     const float left = std::hypot(distance, p.z - here.z);
@@ -210,10 +221,10 @@ void tick() {
   // A +X-facing camera has +Y on its left. Recompute at each simulation
   // update so a drag can turn the camera freely while the route stays fixed.
   float right = (dx * fy - dy * fx) * scale, forward = (dx * fx + dy * fy) * scale;
-  // On a wall (climb mode 2) below the corner, W climbs (live r55). Steering at the corner's
-  // ground position there shimmied her along the face under it instead (live r59, corner 18:
-  // 1.2-1.9 m below it for 25 s).
-  if (req.parkour && climb_mode() == 2 && p.z > here.z + 0.3f)
+  // On a wall (climb mode 2), unless the corner is well below her, W climbs and mantles over a
+  // ledge (live r55). Steering at the corner's ground position there shimmied her along the face
+  // (live r59, corner 18: 1.2-1.9 m below it for 25 s) or left her hanging on a parapet (r62).
+  if (req.parkour && climb_mode() == 2 && p.z > here.z - 1.0f)
     right = 0, forward = 1, modifiers = odyssey_key_queue::kParkourUp;
   if (!odyssey_key_queue::set(right, forward, false, modifiers)) {
     ACO_LOG("walk: native #%u unavailable: no keyboard queue (game window or queue not found)", req.seq);
