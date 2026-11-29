@@ -16,7 +16,7 @@ namespace aco {
 // Shadowing applies to constant buffers up to kMaxShadowBytes that are either globally enabled
 // (cbshadow_set_all, used while tracing) or watched, individually (cbshadow_watch) or by size
 // (cbshadow_watch_size).
-constexpr uint32_t kMaxShadowBytes = 8192;
+constexpr uint32_t kMaxShadowBytes = 65536;  // D3D11's largest constant buffer (Odyssey's FrameParams is 16 KB)
 
 void cbshadow_install(ID3D11DeviceContext* ctx);  // hooks Map/Unmap/UpdateSubresource
 void cbshadow_set_all(bool enabled);

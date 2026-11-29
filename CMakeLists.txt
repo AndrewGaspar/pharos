@@ -103,7 +103,7 @@ configure_d3d11_renderer(aegis)
 add_stereo_splash(aegis src/ports/art/odyssey_splash_stereo.bmp)
 target_compile_definitions(aegis PRIVATE AEGIS_ODYSSEY PORT_NAME="aegis" PORT_EXE=L"ACOdyssey")
 target_sources(aegis PRIVATE src/world/walk_to.cpp src/world/odyssey_navigation.cpp
-  src/world/odyssey_path.cpp src/world/odyssey_key_queue.cpp src/world/map_touch.cpp src/world/fov_touch.cpp src/world/dialogue.cpp src/world/dialog_pan.cpp src/world/learnmore.cpp src/world/station.cpp src/world/climb.cpp
+  src/world/odyssey_path.cpp src/world/odyssey_key_queue.cpp src/world/map_touch.cpp src/world/fov_touch.cpp src/world/portrait_shadows.cpp src/world/dialogue.cpp src/world/dialog_pan.cpp src/world/learnmore.cpp src/world/station.cpp src/world/climb.cpp
   src/world/loading_hint.cpp src/world/loadscreen.cpp src/world/key_prompts.cpp
   src/core/vswap.cpp src/core/memtool.cpp src/core/framedump.cpp src/ui/canvas.cpp src/ui/cards.cpp src/ui/learnmore.cpp
   src/ui/hint.cpp src/ui/loadscreen.cpp)

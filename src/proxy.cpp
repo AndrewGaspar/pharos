@@ -44,6 +44,7 @@
 #include "world/walk_to.h"
 #include "world/map_touch.h"
 #include "world/fov_touch.h"
+#include "world/portrait_shadows.h"
 #include "world/dialogue.h"
 #include "world/menus.h"
 #include "world/learnmore.h"
@@ -207,6 +208,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   walk_on_present(self);
   map_touch_on_present();
   fov_touch_on_present();
+  portrait_shadows_on_present();
   dialogue_on_present(self);
   menus_on_present(self);
   learn_more_on_present(self);
@@ -507,6 +509,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     walk_init();
     map_touch_init();
     fov_touch_init();
+    portrait_shadows_init();
     dialogue_init();
     menus_init();
     dialog_pan_init();

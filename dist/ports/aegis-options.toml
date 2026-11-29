@@ -31,7 +31,7 @@ apply = "live"
 [[page]]
 id = "touch"
 title = "Phone"
-options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
+options = ["touch.walk_to", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.portrait_shadows", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -80,6 +80,13 @@ type = "enum"
 label = "Pinch to zoom (phone)"
 values = [{value="pinch", label="Field of view"}, {value="off", label="Off"}]
 help = "On a phone, a pinch while walking the Discovery Tour zooms the camera: spread your fingers for a narrower view, pinch for a wider one, within Odyssey's Field of View range (in portrait it goes wider still, since a tall screen shows a narrow slice of the view). It lasts until you leave the game, and never changes the Field of View saved in Odyssey's options."
+apply = "live"
+
+[option."touch.portrait_shadows"]
+type = "enum"
+label = "Shadows in portrait"
+values = [{value="wide", label="As in landscape"}, {value="game", label="Odyssey's own"}]
+help = "In a window taller than it is wide, Odyssey spreads its sun shadows much further and thinner, so interiors fill with sunlight and haze. As in landscape gives a tall window the shadows of a 16:9 screen; landscape is never changed."
 apply = "live"
 
 [option."touch.dialog_cards"]
