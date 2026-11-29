@@ -27,6 +27,7 @@
 #include "dlss/kernels.h"
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
+#include "world/climb.h"
 #include "world/marker_targets.h"
 #include "world/odyssey_key_queue.h"
 #include "world/odyssey_navigation.h"
@@ -719,7 +720,8 @@ struct Walk {
   float start_z = 0;
   float level_z = 0;     // height 0.5 s ago (is she climbing or falling?)
   double level_at = 0;
-  bool level = false;    // her height held within 0.15 m over the last 0.5 s
+  bool level = false;    // her height held within 0.15 m over the last 0.5 s (when the mode is unread)
+  bool descending = false;  // Climb down (C) held: on a wall above a lower target
   int replans = 0;
   double replan_at = 0;
   unsigned seq = 0;
@@ -1036,6 +1038,12 @@ void step(const View& cam, bool world, bool cancel) {
       W.level_at = t;
     }
   }
+  // The player's locomotion mode (world/climb.h, Human +0x2b8): 1 on the ground, 2 on a wall, 0 in
+  // between (a leap, a perch, a mantle, a fall). `climbing()` holds from 2 through 0 until 1.
+  // Unread (-1: the checks failed), her height holding still for 0.5 s stands in for the ground.
+  const int mode = W.parkour ? climb_mode() : -1;
+  const bool grounded = mode >= 0 ? mode == 1 : W.level;
+  const bool climbing_now = mode >= 0 ? climbing() : !W.level;
   using odyssey_navigation::State;
   const int forced = g_force_driver.load();
   if (W.driver == Driver::choose) {
@@ -1051,8 +1059,8 @@ void step(const View& cam, bool world, bool cancel) {
   if (native == State::cancelled) return stop("cancelled: engine", dist);
   const float arrive = W.interact && !W.icon ? kArriveInteract : kArrive;
   const bool final_leg = native == State::unavailable || native == State::approaching || native == State::finished;
-  // A tapped wall is reached on top of it, at any height above the hit.
-  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && W.level : std::fabs(W.target[2] - pl[2]) < 2.2f;
+  // A tapped wall is reached on top of it (on the ground there), at any height above the hit.
+  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && grounded : std::fabs(W.target[2] - pl[2]) < 2.2f;
   if (final_leg && dist < arrive && level_ok) {
     if (W.interact) W.key_down_at = t + 0.6;
     return stop(W.interact ? "arrived, interacting" : "arrived", dist);
@@ -1071,7 +1079,7 @@ void step(const View& cam, bool world, bool cancel) {
   // Parkour on the keys: once on the target's level and steady, ask the navmesh again (a roof's
   // own mesh, the street beyond a wall), at most kMaxReplans times.
   if (W.parkour && W.driver != Driver::engine && !forced && t >= W.replan_at && W.replans < kMaxReplans &&
-      dist > 3.0f && W.level && std::fabs(pl[2] - W.target[2]) < 1.5f) {
+      dist > 3.0f && grounded && std::fabs(pl[2] - W.target[2]) < 1.5f) {
     ++W.replans;
     W.replan_at = t + kReplan;
     ACO_LOG("walk: #%u on the target's level at %.2f m: planning again (%d)", W.seq, dist, W.replans);
@@ -1116,13 +1124,17 @@ void step(const View& cam, bool world, bool cancel) {
   }
   if (t - W.window > kStuckWindow) {
     if (W.window_best - W.best < kStuckProgress) {
-      if (++W.stuck >= (W.parkour ? 4 : 3)) return stop(W.parkour && !W.level ? "stuck while climbing" : "stuck", dist);
+      if (++W.stuck >= (W.parkour ? 4 : 3)) return stop(W.parkour && climbing_now ? "stuck while climbing" : "stuck", dist);
       // While she moves (against a wall), or frozen while the detector says the world: a frozen
       // picture with no context may be a screen the detector missed, where A or Space would press
       // something. Odyssey stops her dead against a waist-high wall (a planter: no slide, the
       // position bit-identical; touch-dt r57), so moving alone never jumped there.
+      // With parkour on the keys Shift is held already (Shift+W climbs), and on the keyboard Space
+      // is Dodge (Options > Controls, live aegis-touch2 r53), which rolls her away from the wall.
       const bool world = ctx_known && ctx.compare(0, 7, "explore") == 0;
-      if (t - W.moved_at < 0.3 || world) {
+      if (W.parkour && W.driver == Driver::keys) {
+        ACO_LOG("walk: #%u no progress at %.2f m (%s, mode %d)", W.seq, dist, climbing_now ? "climbing" : "on foot", mode);
+      } else if (t - W.moved_at < 0.3 || world) {
         W.jump_until = t + 0.4;
         ACO_LOG("walk: #%u no progress at %.2f m: jumping", W.seq, dist);
       }
@@ -1143,8 +1155,20 @@ void step(const View& cam, bool world, bool cancel) {
     // Parkour: the climb key is held (Odyssey free-runs and climbs what she runs into), except
     // for the last few metres on the target's own level.
     const bool close_in = dist < kSlowDown && std::fabs(W.target[2] - pl[2]) < 1.5f;
-    const unsigned modifiers = W.parkour && !close_in ? odyssey_key_queue::kParkourUp : 0;
-    if (!odyssey_key_queue::set(right, forward, t < W.jump_until, modifiers)) {
+    unsigned modifiers = W.parkour && !close_in ? odyssey_key_queue::kParkourUp : 0;
+    // On a wall above a target lower than where the walk began (the street from a roof: she hangs
+    // from its edge), Climb down (C) held with no direction takes her down the face (C held 2-2.5 s
+    // reached the ground from a wall, live r55). A target on the start's level beyond a wall is
+    // reached over it, so C isn't used there.
+    const bool descend = W.parkour && !W.climb && mode == 2 && W.target[2] < W.start_z - 1.5f &&
+                         pl[2] > W.target[2] + 1.5f;
+    if (descend != W.descending) {
+      W.descending = descend;
+      ACO_LOG("walk: #%u %s, %.2f m above the target", W.seq,
+              descend ? "on a wall above a lower target: climbing down (C)" : "climbing down ended", pl[2] - W.target[2]);
+    }
+    if (descend) right = forward = 0, modifiers = odyssey_key_queue::kParkourDown;
+    if (!odyssey_key_queue::set(right, forward, !W.parkour && t < W.jump_until, modifiers)) {
       odyssey_key_queue::stop();
       if (!xinput_polled() || g_force_driver.load() == int(Driver::keys)) return stop("refused: keyboard queue lost", dist);
       W.driver = Driver::stick;

@@ -1045,6 +1045,44 @@ Faked phones: `quiver touch viewport landscape_right` and `portrait` (852×393 a
 - The gap: Climb up shows only once she is on a wall, but starting a climb from the ground needs Shift
   too. A tap on a wall walks there; the walker's stick fallback presses the pad's A when stuck.
 
+### Push the stick hard to run and climb (`[touch] stick_run`: designed, blocked on Quiver)
+
+The person chose this for the gap above: while the move stick is pushed near full deflection, Aegis
+holds Left Shift, so a hard push runs (high profile) and climbs what she meets, as a controller's
+high profile does. What Quiver offers today was read in its source (static, ubisoft-linux at 48d0edf):
+- **The `keys` stick sends no magnitude.** `TouchDeck.swift` (`DeckStick.out`) presses each of the
+  four keys past 0.38 of the radius and sends nothing else to the host.
+- **A stick can't be a chord.** The phone loops over a widget's bindings, so a stick on
+  `[{"keys": […]}, {"action": "dt.move"}]` would send both. But the host's check
+  (`quiver-stream-proto/src/touch.rs`, `check_widget`) wants exactly one target on a stick:
+  `quiver touch validate` refuses that layout ("a stick binds one pad_axis (left or right), four keys
+  (up, left, down, right) or one action"; checked with a test file).
+- **An action stick carries only x.** On an action the phone sends a Value with
+  `value = x · 32767` on every move, no Press, and a Release when the thumb lifts. y and the
+  magnitude aren't sent, and x and y on the wire are "no point". A push straight up reads 0, so
+  "how hard" can't be told from it, and the keys would have to be pressed by the mod from x alone.
+- **No other field.** A widget has no outer-ring key, run threshold or second binding per zone.
+- **`pad_axis: left`** would give Aegis the full deflection (its XInput filter sees the stick), but
+  with the pad's stick in use Odyssey goes into gamepad mode, ignores mouse look (docs/PORTS.md, r43)
+  and shows pad glyphs (r11), and the phone's drag is mouse look. So it was not used.
+
+So Aegis has nothing to read the push with, and nothing is built. The design, for when Quiver sends
+the deflection:
+- Layout (revision 30): the explore-move layers' stick becomes the chord
+  `[{"keys": ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]}, {"action": "dt.move"}]`. The keys still drive
+  her with no added latency, and the action only tells Aegis how hard. Phones without the feature
+  keep the plain stick.
+- Aegis (`[touch] stick_run = on`, dist/aegis.ini and dist/ports/aegis-options.toml): on `dt.move`
+  Values, the deflection at 0.9 or more presses Left Shift through `odyssey_key_queue` (the walk's
+  queue, a modifier bit beside W A S D, Space and C), and below 0.8 releases it. It is also released
+  on a Release, when Values stop for 300 ms, on a context change away from `explore`, on focus loss
+  (the queue's own `interrupt_route`) and when a tap's walk starts (the walk owns the queue's keys).
+  The queue never presses Shift while it is physically held (the climb layer's Climb up), and it
+  releases only the Shift it pressed, so the button keeps working. On a wall Shift with the stick is
+  what the button does anyway.
+- Quiver request: see the Quiver session's ask in the Aegis report of 2026-11-29 (a stick may chord
+  `keys` with one `action`, and an action stick sends x and y, or the magnitude, not only x).
+
 ## Field of view (pinch, layout revision 20)
 
 The person asked for a pinch that changes the camera's field of view on the phone, and then that

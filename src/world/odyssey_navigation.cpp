@@ -15,6 +15,7 @@
 
 #include "core/lab.h"
 #include "core/log.h"
+#include "world/climb.h"
 #include "world/odyssey_path.h"
 #include "world/odyssey_key_queue.h"
 #include "world/walk_to.h"
@@ -84,10 +85,10 @@ std::vector<odyssey_path::Point> corners;
 size_t corner = 0;
 uint32_t generation = 0;
 // Parkour links: where the route began (the first corner's predecessor), and progress on a
-// climb, checked each second; a second without 0.25 m of it pulses Space for 0.4 s.
+// climb, checked each second (a second without 0.25 m of it is logged in the lab).
 odyssey_path::Point origin{};
 size_t link_corner = SIZE_MAX;
-DWORD link_window = 0, jump_until = 0;
+DWORD link_window = 0;
 float link_best = 0;
 
 uintptr_t player_handle(uintptr_t p) {
@@ -156,7 +157,6 @@ void tick() {
       corner = 0;
       origin = position(req.player);
       link_corner = SIZE_MAX;
-      jump_until = 0;
       const auto status = odyssey_path::plan(origin, req.target, corners, nullptr, req.parkour);
       available = status == odyssey_path::Status::ready && !corners.empty();
       if (!available)
@@ -186,10 +186,9 @@ void tick() {
   const float heading = yaw.load() * (3.14159265f / 180.f);
   const float fx = std::cos(heading), fy = std::sin(heading);
   const float scale = distance > 0.01f ? 1.f / distance : 0.f;
-  // Parkour: hold the climb key toward the top of a steep rise, and jump when she stalls on it.
+  // Parkour: hold the climb key (Left Shift) toward the top of a steep rise.
   // A drop is walked off (Odyssey drops from a ledge by itself).
   unsigned modifiers = 0;
-  bool jump = false;
   if (req.parkour &&
       odyssey_path::link(corner ? corners[corner - 1] : origin, p) == odyssey_path::Link::up) {
     modifiers = odyssey_key_queue::kParkourUp;
@@ -200,14 +199,17 @@ void tick() {
       if (lab_active())
         ACO_LOG("walk: native #%u climbing to corner %zu (%.2f m up)", req.seq, corner + 1, p.z - here.z);
     } else if (now - link_window >= 1000) {
-      if (link_best - left < 0.25f) jump_until = now + 400;
+      // Shift+direction is what climbs (live aegis-touch2 r54-r56); Space is Dodge on the keyboard
+      // and would roll her away from the face, so a stall is only logged.
+      if (link_best - left < 0.25f && lab_active())
+        ACO_LOG("walk: native #%u stalled below corner %zu (%.2f m left, mode %d)", req.seq, corner + 1, left,
+                climb_mode());
       link_window = now, link_best = left;
     }
-    jump = now < jump_until;
   }
   // A +X-facing camera has +Y on its left. Recompute at each simulation
   // update so a drag can turn the camera freely while the route stays fixed.
-  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale, jump, modifiers)) {
+  if (!odyssey_key_queue::set((dx * fy - dy * fx) * scale, (dx * fx + dy * fy) * scale, false, modifiers)) {
     ACO_LOG("walk: native #%u unavailable: no keyboard queue (game window or queue not found)", req.seq);
     return finish(State::unavailable);
   }
