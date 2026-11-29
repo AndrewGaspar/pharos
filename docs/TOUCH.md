@@ -25,7 +25,7 @@ Quiver SDK channel is connected or in the lab.
 | `tour_info` | a station's Learn More panel, in every form | Learn More's backdrop sprite, no compass |
 | `story_end` | a tour's end screen ("STORY CANCELLED" or completed: Rating, Tags, Esc EXIT STORY, F1 RESTART, F2 REPORT), since layout revision 21 | the top page is UGCQuestResultPage (`src/world/menus.cpp`; its backdrop alone reads `tour_info`). Static, and from the person's log; the end screen was not detected live |
 | `learn_more` | Learn More while Aegis draws its own page for the phone ([touch] learn_more_cards) | `tour_info`, refined by `src/world/learnmore.cpp` (below, "The Learn More page") |
-| `explore` / `explore,tour_card` / `explore,info_card` / `…,station` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up; `station` while a world station's view holds the camera and the player until Q (layout revision 24) | HUD compass; card art; the info card's panel; `station` from the game's DiscoveryModeManager +0x239 (`src/world/station.cpp`, below, "World stations: the station view") |
+| `explore` / `explore,tour_card` / `explore,info_card` / `…,station` / `…,climb` | walking the world; `tour_card` while the guide's tour card is up; `info_card` while a station's in-world card is up; `station` while a world station's view holds the camera and the player until Q (layout revision 24); `climb` while the player climbs, hangs or perches (layout revision 29) | HUD compass; card art; the info card's panel; `station` from the game's DiscoveryModeManager +0x239 (`src/world/station.cpp`, below, "World stations: the station view"); `climb` from the player's locomotion mode (`src/world/climb.cpp`, below, "Climbing") |
 | `dialog,dialog_cards` / `dialog,dialog_game` | conversations, their choices, station narration, and any other view of the world without the HUD; `dialog_cards` while Aegis's cards replace the game's dialogue UI, `dialog_game` while the game's own shows | conversation shader, or the 3D world with no compass; the second word from `src/world/dialogue.cpp` (below) |
 | `loading` / `loading,startup` | the launch, from load until the first screen is recognised, and the world the game renders before its first page; loading screens, and anything else with no 3D world; `startup` while Aegis draws the startup screen for the phone | said by `screen_init` at load when Quiver offers an SDK channel (the SDK sends it on connect); then the loading hint's key glyphs alone, or nothing; before the first page, `dialog` becomes `loading`, and on PressStartPage `menu` becomes `loading,startup` (`src/world/loadscreen.cpp`, below, "The startup screen") |
 
@@ -453,6 +453,7 @@ and texts dropped in each context); `prompts on|off|auto` for A/B; `prompts befo
 | Context word | The game's prompts there | The phone's buttons |
 | --- | --- | --- |
 | `explore` | E Interact at a beam, a place, a person | Interact (E), double tap |
+| `climb` (with `explore`) | none: the game draws no prompt while climbing (r56) | Climb up (Left Shift), Climb down (C) (layout revision 29, "Climbing") |
 | `info_card`, `station` | E Learn More, (mouse) Hide; the station view's (mouse) Look, Q Close | Learn more, Hide, Close; drag looks |
 | `tour_card` | E Start Tour, Q Close | Start tour, Close |
 | `dialog` | narration's E Learn More, (mouse) Hide, Space Skip | Learn More, a tap (Hide), Skip, Close |
@@ -947,6 +948,102 @@ The sequence each time: a phone tap on the station's icon (the walk arrives and 
 
 Not checked: a real phone; a gamepad's B or stick in the view; landscape (the legend row fits
 there, and the Close button is the same layer).
+
+## Climbing (context `climb`, layout revision 29)
+
+The person, on a phone in the Discovery Tour: "We need on screen controls for climbing up/down." The stick
+moves her on a wall, but nothing on the phone pressed the keyboard's climbing keys.
+
+### The keys (live, aegis-touch2 r53–r56, Odyssey 1.5.6, default bindings)
+
+- **Options > Controls** shows the keyboard map with **Climb Up: Shift**, **Climb Down / Crouch: C** and
+  **Dodge: Space**. **Customize Controls > Navigation** lists Move Forward/Backward/Left/Right (W S A D),
+  **Climb Up (Shift)**, **Climb Down (C)**, Crouch (C), Walk (Ctrl), Auto Movement (Z). The page has no
+  eject, back-eject, drop or let-go entry. (Space is Dodge on foot, so it is not a climbing key on the
+  keyboard.)
+- **Climb Up (Left Shift) starts a climb.** At a wall's foot, W held 2.5 s walked into it and stayed on
+  the ground (r55); Shift+W climbed it (r54: 266.6 → 273.8 m in about 2 s). On the wall, Shift alone (a
+  tap or 1.5 s) did nothing. W alone climbed (+3.4 m in 1.5 s), Shift+W climbed too, and Shift+A or
+  Shift+D moved her along and up the wall between holds (r55, r56).
+- **Climb Down (C) lets go.** On the wall, each C tap (300 ms) let go to the hold below (279.8 → 276.8
+  → 271.3 m, r55). C held 2–2.5 s took her to the ground (271 → 266.6 m). On a perch (a banner pole), a
+  C tap hung her from it.
+- **No legend.** While climbing the game drew no key prompt. With a phone up, Aegis's key-prompt filter
+  dropped no glyph in `explore,climb` (r56, `prompts`: 0 glyphs, 0 texts), and screenshots without a
+  phone showed none either. So the phone's buttons are the only on-screen hint.
+
+### What Aegis reads (static and live)
+
+- **The mode.** The player's Human (TypeInfo size 0x6f0, vtable 0x4260010) holds a dword at +0x2b8. It
+  reads 1 on the ground, 2 on a wall and 0 in between (r54–r55, polled every 40 ms from the host with
+  `/proc/<pid>/mem` through climbs, drops, a roof, a jump off a stall and a seated whistle). The 0 cases:
+  a leap between holds (0.3–0.5 s), a perch on a pole (for as long as she stays), a mantle or vault, a
+  fall until landing, and the seated idle after Whistle (X held). Climbing a 13 m wall read 2 throughout
+  (r54: 3.3 s to 9.3 s, 267 → 280 m). At the top she stood on the roof and it read 1.
+- **How it was found.** Snapshots of the player's Entity, its components and the objects they point to,
+  taken on the ground (standing, crouched, on a ledge) and on a wall, were diffed. Bytes that agreed
+  within each class and differed between them were then polled through the sequences above. Human +0x2b8
+  was the only one that kept to "on a wall". Others either followed it only on the wall (KinoComponent
+  +0x309), stayed set on a roof (the navigation's +0x175/+0x1aa), or were set during mantles too
+  (CapsuleComponent's +0xa3).
+- **The chain** (static, checked live). The player Entity is `[[base + 0x59ea880] + 0x8]` (walk_to.cpp).
+  Its component array is at +0x98, and the byte at +0x1d2 (49 live) indexes BhvAssassin (vtable 0x426b5c8,
+  docs/PORTS.md). BhvAssassin +0x30 is the Human, whose +0x8 and +0x2b0 both point back to the Entity.
+  Human's vtable slot 15 (0x209f7a0) calls 0x209f860, which copies +0x8 into +0x2b0 and clears +0x2b8 (and
+  0x20a1420 clears it again). The writer of 2 was not found statically: these are only the setup and the
+  reset.
+
+### What Aegis does (`src/world/climb.cpp`)
+
+- **Context.** While the context's first word is `explore`, Aegis adds `climb` once the mode reads 2 and
+  keeps it through 0, so a leap or a perch doesn't drop the buttons. It leaves at 1 (she is on the
+  ground) or after 15 s of 0, which covers a long perch and a seated idle reached from a wall. Examples:
+  `explore,climb`, `explore,station,climb`. The words are ordered station, climb, then hud_game. Live
+  (r56), the context followed the mode within 70 ms (`climb: on a wall (mode 2)` →
+  `quiver touch: context explore,climb`).
+- **Layout revision 29.** `climb-landscape` and `climb-portrait`, `when` context `climb`. **Climb up**
+  (Left Shift, primary) and **Climb down** (C) are 56 pt held buttons (key down while the finger is down,
+  as the keys are read: Shift+stick climbs, a C tap steps down and C held climbs down), `avoid: move`.
+  - Landscape: a row to the left of Interact (offset −64 and −128). The stick's zone is at the other end,
+    and the column above is the explore-tools' (hud_game).
+  - Portrait: a column above Interact (offset −64 and −128, Climb up nearest the thumb). A row would
+    reach the 280 pt stick zone on a 375 pt phone.
+  - No hand variants: Interact and the stick don't move with the hand.
+  - Explore's tap, double tap, drag, pinch, stick and Interact stay.
+- **The HUD.** The tools tray's button sits above Interact, where portrait's column goes. While `climb`
+  is in the context the tray stays shut and its button and item (`hud.<n>.tools`) are left out. Live
+  (r55, r56): the items went `compass, tour, tools` → `compass, tour` on the wall and back on the ground,
+  in both orientations.
+- **Checks.** At init: 20 bytes of 0x209f860 (the +0x2b0 copy) and 6 bytes (the +0x2b8 clear), and
+  Human's vtable slot 15. At every read: the Entity's, BhvAssassin's and Human's vtables, and Human's two
+  back pointers. On a mismatch there is no `climb` (`climb: off, signature mismatch at +…`). Aegis calls
+  nothing in the game and writes nothing.
+- **Lab verb** `climb`: the mode, the reading, the Human's address and the count of climbs.
+  `climb on|off|auto` forces the word on (as if on a wall), off, or back to the game's mode. Screen
+  detection's room for context filters went from 6 to 8: the seventh is this one.
+
+### Checked live (aegis-touch2 r55–r56, Gods of Olympia, Phidias's Workshop, 1280×720, real clock)
+
+Faked phones: `quiver touch viewport landscape_right` and `portrait` (852×393 and 393×852 pt), with
+`--items --streams --groups`. The hub had revision 29 from Aegis.
+- **Landscape** (r55, r56): Shift+W at the workshop's wall and at the balustrade read `explore, climb`.
+  W, Shift+W and Shift+A/D moved her on the wall. C taps stepped down. C held took her to the ground and
+  the context went back to `explore`.
+- **Portrait** (r55, r56): the same at the same walls, with `explore, climb` on the wall and `explore` on
+  the ground.
+- **Tap to walk on a wall** (r55): no walk. A tap on the wall in front was refused as the player (5.6 m,
+  slope 86°). Three taps on the ground 16–26 m below were refused as steep (the pick read 70–73° there), so
+  she stayed on the wall. These are the walker's own rules, unchanged.
+
+**Not checked.**
+- A real phone: placement, and that its held buttons send Left Shift and C (the lab pressed the same keys
+  with `quiver lab key`; `quiver touch action` can't press a key-bound button).
+- Revision 1029, for phones without streams. It is generated as before, and the climb layers are the
+  same in it.
+- Swimming, a horse and ladders. Mounting failed in the lab, and on a horse the mode wasn't read.
+- Whether a C held through the landing toggles Crouch, which is also C.
+- The gap: Climb up shows only once she is on a wall, but starting a climb from the ground needs Shift
+  too. A tap on a wall walks there; the walker's stick fallback presses the pad's A when stuck.
 
 ## Field of view (pinch, layout revision 20)
 

@@ -53,6 +53,7 @@
 #include "world/loadscreen.h"
 #include "world/dialog_pan.h"
 #include "world/station.h"
+#include "world/climb.h"
 #include "core/vswap.h"
 #include "core/framedump.h"
 #include "core/mapstats.h"
@@ -202,6 +203,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   stereo_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer));
 #ifdef AEGIS_ODYSSEY
   station_on_present();
+  climb_on_present();
   walk_on_present(self);
   map_touch_on_present();
   fov_touch_on_present();
@@ -513,7 +515,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     key_prompts_init();
     loadscreen_init();
     station_init();  // after the other context filters: it refines explore
-    hud_init();      // after station: its context word goes last
+    climb_init();    // after station: it refines explore too
+    hud_init();      // after station and climb: its context word goes last
 #endif
     upscaler_preinit();
     fg_preinit();

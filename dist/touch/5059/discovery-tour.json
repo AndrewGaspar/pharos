@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "id": "aco-odyssey-discovery-tour",
-  "revision": 28,
+  "revision": 29,
   "rotation": "resize",
   "title": "Odyssey Discovery Tour",
-  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, hud_game, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, dialog, learn_more, confirm, story_end, loading, and menu_cards, confirm_cards and map_cards while Aegis draws a menu screen itself). README.md beside this file says how each binding was verified.",
+  "description": "Full-screen touch controls for Assassin's Creed Odyssey's Discovery Tour (Ubisoft 5059), TOUCH-SDK.md §9: the game draws its own menus and the pointer drives them; the phone draws only the overlay buttons each context lists. Aegis reports the contexts (explore, hud_game, map, map_card, menu, tour_info, tour_card, info_card, ikaros, photo, photo_compose, photo_edit, meditate, climb, dialog, learn_more, confirm, story_end, loading, and menu_cards, confirm_cards and map_cards while Aegis draws a menu screen itself). README.md beside this file says how each binding was verified.",
   "layers": [
     {
       "name": "default",
@@ -256,6 +256,24 @@
         {"id": "close", "kind": "button", "region": "overlay", "anchor": "bottom", "offset": [0, -68], "size": [132, 52], "label": {"text": "Close", "glyph": "close"}, "binding": {"key": "KEY_Q"}, "style": {"prominence": "primary"}, "haptic": "medium", "avoid": "move"}
       ],
       "gestures": {"double_tap": null}
+    },
+    {
+      "name": "climb-landscape",
+      "$comment": "Climbing, hanging or perched (context climb, with explore; Aegis reads it from the player's locomotion mode, docs/TOUCH.md 'Climbing'). The game's two climbing keys, which the phone otherwise lacks (Options > Controls > Customize Controls): Climb up (Left Shift; with the stick she climbs and leaps between holds) and Climb down (C; a tap lets go to the hold below, held she climbs down to the ground). Both are held buttons (key down while the finger is down), as the keys are. In a row to the left of Interact, by the thumb: the stick's zone is at the other end, and the trailing column above is the tools' (explore-tools). The game draws no key legend while climbing. Tap to walk, the stick and Interact stay as in explore.",
+      "when": {"context": ["climb"], "orientation": ["landscape_left", "landscape_right"]},
+      "widgets": [
+        {"id": "climb_up", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [-64, 0], "size": [56, 56], "label": {"text": "Climb up", "glyph": "up"}, "binding": {"key": "KEY_LEFTSHIFT"}, "style": {"prominence": "primary"}, "haptic": "light", "avoid": "move"},
+        {"id": "climb_down", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [-128, 0], "size": [56, 56], "label": {"text": "Climb down", "glyph": "down"}, "binding": {"key": "KEY_C"}, "style": {"prominence": "secondary"}, "haptic": "light", "avoid": "move"}
+      ]
+    },
+    {
+      "name": "climb-portrait",
+      "$comment": "As climb-landscape, in portrait: a column above Interact (Climb up nearest the thumb), since a row to its left would reach the stick's zone on a 375 pt phone. Aegis leaves its HUD tools button (also above Interact) out while climbing.",
+      "when": {"context": ["climb"], "orientation": ["portrait"]},
+      "widgets": [
+        {"id": "climb_up", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -64], "size": [56, 56], "label": {"text": "Climb up", "glyph": "up"}, "binding": {"key": "KEY_LEFTSHIFT"}, "style": {"prominence": "primary"}, "haptic": "light", "avoid": "move"},
+        {"id": "climb_down", "kind": "button", "region": "overlay", "anchor": "bottom_trailing", "offset": [0, -128], "size": [56, 56], "label": {"text": "Climb down", "glyph": "down"}, "binding": {"key": "KEY_C"}, "style": {"prominence": "secondary"}, "haptic": "light", "avoid": "move"}
+      ]
     },
     {
       "name": "tour-info",

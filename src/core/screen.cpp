@@ -88,7 +88,7 @@ std::string g_ctx, g_candidate;
 std::atomic<ScreenPhotoFn> g_photo_sink{nullptr};
 std::atomic<ScreenSpriteFn> g_sprite_sinks[4] = {};  // screen_set_sprite_sink
 // Context filters, applied in registration order (core/screen.h).
-constexpr int kMaxFilters = 6;
+constexpr int kMaxFilters = 8;
 std::atomic<ScreenContextFilter> g_filters[kMaxFilters] = {};
 unsigned g_stable = 0;
 std::mutex g_ctx_mu;

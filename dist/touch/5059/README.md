@@ -23,6 +23,7 @@ Discovery Tour (`ubisoft:5059`) streamed full screen to a phone, in portrait and
 | `default` | tap = left click at the point, long press = right click, drag = camera, pinch = wheel | Back (Esc), Map (M), OK (Space), Interact (E) |
 | `explore` | tap = `dt.walk_to` at the point, double tap = E, drag = camera (mouse motion ×2), pinch = `dt.fov` (a stream: Aegis zooms the camera's field of view for the session, spread = narrower; unbound for phones without streams) | Pause (Esc) top leading; a move stick on W/A/S/D, floating in its own bottom-leading zone (300×200 pt landscape, 280×200 pt portrait; `avoid: none`; four buttons for phones without streams); Interact (E). For a phone that presses items, Aegis draws the rest (`[touch] hud=aegis`, docs/TOUCH.md "The HUD"): a compass strip (tap: the map), the tour chip and its card (Map, Tour menu), and a tools tray above Interact (Tours, Ikaros, Photo, Torch, Meditate), all items `hud.<serial>.<key>` |
 | `hud_game` (with explore): Aegis's HUD isn't drawn (`[touch] hud=game`, a phone without items); in revision N + 1000 (phones without gesture streams) the layer shows in every explore context | as explore | the `explore-tools` layer: Map (M), Tours (Tab), Ikaros (V), Photo mode (F3), Torch (`dt.torch`: Aegis holds T for 1 s) down the top trailing edge: quiet, `avoid: fade`; Meditate (`dt.meditate`: Aegis holds M for 1 s) just above the stick's zone, quiet |
+| `climb` (with explore): the player climbs, hangs or perches (Aegis reads her locomotion mode; docs/TOUCH.md "Climbing") | as explore | Climb up (Left Shift) and Climb down (C), 56 pt held buttons: a row left of Interact in landscape (`climb-landscape`), a column above it in portrait (`climb-portrait`); Aegis's tools tray button stays out meanwhile |
 | `meditate`: meditation from the Meditate button (the camera on the sky while time runs on, 7–8 s from the press) | none: there's nothing to choose, and nothing ends it early | a "Meditating" label (takes no touches) |
 | `ikaros`: flying the eagle | drag = look and steer (mouse motion ×2); taps do nothing | Back (Esc) top leading; a stick on W/A/S/D (W dives, S climbs, A/D turn) bottom leading; Boost (Space), Hover (right button, held), Mark (left button) up the bottom trailing edge |
 | `photo` (with `photo_compose` or `photo_edit`): photo mode | per sub-context | Back (Esc) top leading; Take photo (Space), Hide UI (middle button, the game's Preview) bottom trailing |
@@ -80,6 +81,15 @@ four held W/A/S/D buttons in its place (60 pt apart, the placer's 8 pt gap betwe
 
 ## Verification
 
+- **Revision 29** (climbing). The person asked for climbing buttons; the game's keyboard has Climb Up
+  (Left Shift) and Climb Down (C) (Options > Controls > Customize Controls, live, aegis-touch2 r53) and
+  draws no legend while climbing. Aegis adds `climb` to explore while the player is on a wall, and the
+  `climb-landscape` and `climb-portrait` layers hold Climb up and Climb down beside Interact. The installed
+  `quiver touch validate`: 31 layers, 75 widgets. Live (aegis-touch2 r55–r56, faked landscape and portrait
+  phones with items, streams and groups): the hub showed revision 29 and `explore, climb` on a wall,
+  `explore` on the ground; Left Shift + W climbed, C taps stepped down and C held reached the ground, pressed
+  with `quiver lab key` (the phone's buttons send the same keys; `quiver touch action` can't press a
+  key-bound button). Placement on a phone was not seen.
 - **Revision 27** (the map tab in portrait). Aegis draws its map tab in portrait too (docs/MENUS.md,
   "The map in portrait"), with its bar and the tour card's bottom sheet along the bottom, so the
   phone's Filter icons (Tab) and Photos (F3) leave the `map-cards` layer: `map-cards-landscape` keeps
@@ -199,10 +209,12 @@ From the first draft (live in the lab, and from Options > Controls):
 | Key | Action |
 | --- | --- |
 | W A S D | move |
+| Left Shift | Climb Up: with W/A/S/D at a wall's foot it starts a climb (W alone doesn't), on a wall it climbs and leaps between holds; the climb layer's Climb up holds it |
+| C | Climb Down on a wall (a tap lets go to the hold below, held to the ground; on a perch it hangs from it); Crouch on the ground (toggle); the climb layer's Climb down holds it |
 | Z | auto-move |
 | E | interact, Start Tour, Learn More, Play Audio, next menu tab |
 | Q | close a card or Learn More, previous menu tab |
-| Space | skip a line, Yes, hide Learn More text |
+| Space | skip a line, Yes, hide Learn More text; Dodge on foot |
 | Esc | back / pause / No |
 | Tab | tour menu (on the map: the icon filter, cycling Hide Completed, Hide All Icons, Tours Only, All Icons) |
 | M | map (tapped); meditate (held, 650 ms or more: the time runs on to the next morning or night); the Meditate button's `dt.meditate` holds it 1 s |

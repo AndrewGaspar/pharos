@@ -114,7 +114,7 @@ void screen_on_present();
 // Modules that know more than the draw signatures refine the context before it is sent (Aegis's
 // dialogue cards: `dialog,dialog_cards` or `dialog,dialog_game`; its Learn More page: `learn_more`;
 // docs/TOUCH.md). Called at Present with the detected context, each filter's result passed to the
-// next in registration order; the last one's is sent. Up to 6; adding the same one twice is a no-op.
+// next in registration order; the last one's is sent. Up to 8; adding the same one twice is a no-op.
 using ScreenContextFilter = std::string (*)(const std::string& detected);
 void screen_set_context_filter(ScreenContextFilter fn);
 // The 1920x1080 photograph that Learn More and a station's info card draw (docs/TOUCH.md,

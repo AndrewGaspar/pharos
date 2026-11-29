@@ -530,6 +530,9 @@ void update(IDXGISwapChain* sc) {
   const bool guide = has_word(ctx, "tour_card");
   g_hole_mask.store(guide ? ~1u : ~0u);
   const bool chip_ok = plain || (explore && game_card && !guide && !portrait && !has_word(ctx, "station"));
+  // Climbing (world/climb.h): the climb layer's buttons take the column above Interact in portrait,
+  // where the tray's button is, so the tray stays shut and its button out until she is down.
+  const bool tray_ok = plain && !has_word(ctx, "climb");
   Compass c;
   Tour tr;
   {
@@ -633,11 +636,11 @@ void update(IDXGISwapChain* sc) {
   {
     std::lock_guard lk(g_st_mu);
     hs.card = chip_ok ? g_st.card_fade : 0;
-    hs.tray_open = g_st.tray && plain;
+    hs.tray_open = g_st.tray && tray_ok;
     hs.serial = std::to_string(g_st.serial);
   }
   hs.chip = chip_ok;
-  hs.tools = plain;
+  hs.tools = tray_ok;
   g_list.clear();
   ui::HudPlaced placed;
   if (draw && W > 0 && H > 0) {
