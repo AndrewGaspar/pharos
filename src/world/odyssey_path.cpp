@@ -166,12 +166,15 @@ bool within(Point a, Point b, float xy, float z) {
 // The native r53 path gained 1.65 m over 0.73 m at a parapet where walking
 // stalled. Ordinary stairs in the recorded r50 route have gentler segments.
 // Allow a riser or surface-sampling noise before applying the 45-degree check.
+bool steep(Point from, Point to) {
+  const float change = std::fabs(to.z - from.z);
+  return change > 0.5f && change > 0.15f + std::hypot(to.x - from.x, to.y - from.y);
+}
+
 size_t steep_segment(Point start, const std::vector<Point>& points) {
   for (size_t i = 0; i < points.size(); ++i) {
-    const Point p = points[i];
-    const float change = std::fabs(p.z - start.z);
-    if (change > 0.5f && change > 0.15f + std::hypot(p.x - start.x, p.y - start.y)) return i;
-    start = p;
+    if (steep(start, points[i])) return i;
+    start = points[i];
   }
   return points.size();
 }
@@ -186,7 +189,7 @@ float length(Point from, const std::vector<Point>& points) {
 }
 
 Status walking_route(Point start, Point target, std::vector<Point>& corners, PlanInfo& info,
-                     Clock::time_point deadline) {
+                     Clock::time_point deadline, bool parkour) {
   auto query = [&](Point a, Point b, std::vector<Point>& leg) {
     ++info.queries;
     return native_query(a, b, leg);
@@ -201,6 +204,22 @@ Status walking_route(Point start, Point target, std::vector<Point>& corners, Pla
   }
   const size_t bad = steep_segment(start, corners);
   if (bad == corners.size()) return Status::ready;
+  // Parkour: the direct route, links and all, unless a walking detour turns out about as short.
+  std::vector<Point> links_route;
+  if (parkour) links_route = corners;
+  auto keep_direct = [&](Status walked) {
+    if (!parkour) return walked;
+    const float straight = length(start, links_route);
+    if (walked == Status::ready && length(start, corners) <= 1.5f * straight + 6.0f) return walked;
+    corners = std::move(links_route);
+    info.detour = false;
+    Point from = start;
+    for (Point p : corners) {
+      info.links += steep(from, p);
+      from = p;
+    }
+    return Status::ready;
+  };
 
   // Ask the game to go round either end of this link. A candidate never
   // becomes a motor waypoint until BOTH legs have passed the native solver.
@@ -224,7 +243,7 @@ Status walking_route(Point start, Point target, std::vector<Point>& corners, Pla
     if (Clock::now() >= deadline) break;
     const Point candidate{approach.x - lateral * dy, approach.y + lateral * dx, from.z};
     const Status first_status = query(start, candidate, first);
-    if (first_status == Status::unavailable) { corners.clear(); return first_status; }
+    if (first_status == Status::unavailable) { corners.clear(); return keep_direct(first_status); }
     if (first_status != Status::ready || !within(start, first.front(), 1.25f, 0.85f) ||
         !within(candidate, first.back(), 1.0f, 0.75f) || steep_segment(start, first) != first.size())
       continue;
@@ -232,7 +251,7 @@ Status walking_route(Point start, Point target, std::vector<Point>& corners, Pla
     const Point via = first.back();  // actual mesh location, never the requested seed
     if (Clock::now() >= deadline) break;
     const Status second_status = query(via, target, second);
-    if (second_status == Status::unavailable) { corners.clear(); return second_status; }
+    if (second_status == Status::unavailable) { corners.clear(); return keep_direct(second_status); }
     if (second_status != Status::ready || !within(via, second.front(), 0.30f, 0.30f) ||
         !within(target, second.back(), 1.25f, 2.2f) || steep_segment(via, second) != second.size() ||
         first.size() + second.size() > 512) continue;
@@ -244,20 +263,28 @@ Status walking_route(Point start, Point target, std::vector<Point>& corners, Pla
     corners.insert(corners.end(), second.begin(), second.end());
   }
   info.detour = !corners.empty();
-  return info.detour ? Status::ready : Status::no_route;
+  return keep_direct(info.detour ? Status::ready : Status::no_route);
 }
 }  // namespace
 
-Status plan(Point start, Point target, std::vector<Point>& corners, PlanInfo* info) {
+Link link(Point from, Point to) {
+  return !steep(from, to) ? Link::walk : to.z > from.z ? Link::up : Link::down;
+}
+
+Status plan(Point start, Point target, std::vector<Point>& corners, PlanInfo* info, bool parkour) {
   const auto began = Clock::now();
   PlanInfo result{};
   // A single native call runs to completion. Stop issuing new calls once the
   // simulation-thread budget expires; at most thirteen fit the candidate set.
-  const Status status = walking_route(start, target, corners, result, began + std::chrono::milliseconds(12));
+  const Status status =
+      walking_route(start, target, corners, result, began + std::chrono::milliseconds(12), parkour);
   result.milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
   if (info) *info = result;
   if (lab_active() && result.queries > 1) {
-    if (result.detour)
+    if (result.links)
+      ACO_LOG("walk: parkour route, %zu corners with %u steep links, %u queries in %.2f ms", corners.size(),
+              result.links, result.queries, result.milliseconds);
+    else if (result.detour)
       ACO_LOG("walk: pedestrian detour via %.2f %.2f %.2f, %zu corners, %u queries in %.2f ms",
               result.via.x, result.via.y, result.via.z, corners.size(), result.queries, result.milliseconds);
     else

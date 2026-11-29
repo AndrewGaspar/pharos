@@ -17,7 +17,9 @@ struct Key {
   USHORT scan;
   USHORT vk;
 };
-constexpr Key keys[]{{1, 0x11, 'W'}, {2, 0x1e, 'A'}, {4, 0x1f, 'S'}, {8, 0x20, 'D'}, {16, 0x39, VK_SPACE}};
+// Shift (left, scan 0x2a) and C (0x2e) are held only by the option-gated parkour walk.
+constexpr Key keys[]{{1, 0x11, 'W'},  {2, 0x1e, 'A'},        {4, 0x1f, 'S'}, {8, 0x20, 'D'},
+                     {16, 0x39, VK_SPACE}, {32, 0x2a, VK_SHIFT}, {64, 0x2e, 'C'}};
 constexpr UINT producer = 0x9d6e90;
 std::mutex lock;
 std::atomic<HWND> game_window{};
@@ -203,7 +205,7 @@ bool interrupted() {
   return lost_focus.load();
 }
 
-bool set(float right, float forward, bool jump) {
+bool set(float right, float forward, bool jump, unsigned modifiers) {
   if (!std::isfinite(right) || !std::isfinite(forward)) {
     stop();
     return false;
@@ -216,6 +218,8 @@ bool set(float right, float forward, bool jump) {
     if (std::abs(forward) >= edge) next |= forward > 0 ? 1 : 4;
   }
   if (jump) next |= 16;
+  if (modifiers & kParkourUp) next |= 32;
+  if (modifiers & kParkourDown) next |= 64;
   std::lock_guard guard(lock);
   const HWND window = game_window.load();
   if (lost_focus.load() || (window && !focused(window))) {
