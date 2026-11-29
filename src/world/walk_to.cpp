@@ -1061,10 +1061,13 @@ void step(const View& cam, bool world, bool cancel) {
   }
   const State native = W.driver == Driver::engine ? odyssey_navigation::state(W.seq) : State::unavailable;
   if (native == State::cancelled) return stop("cancelled: engine", dist);
-  const float arrive = W.interact && !W.icon ? kArriveInteract : kArrive;
+  // A tapped wall's target is kClimbInto beyond the face: on top, within that much more counts.
+  const float arrive = W.climb ? kArrive + kClimbInto : W.interact && !W.icon ? kArriveInteract : kArrive;
   const bool final_leg = native == State::unavailable || native == State::approaching || native == State::finished;
   // A tapped wall is reached on top of it (on the ground there), at any height above the hit.
-  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && grounded : std::fabs(W.target[2] - pl[2]) < 2.2f;
+  // (And above where the walk began, so the wall's foot never counts.)
+  const bool level_ok = W.climb ? pl[2] > W.target[2] - 1.0f && pl[2] > W.start_z + 0.5f && grounded
+                                : std::fabs(W.target[2] - pl[2]) < 2.2f;
   if (final_leg && dist < arrive && level_ok) {
     if (W.interact) W.key_down_at = t + 0.6;
     return stop(W.interact ? "arrived, interacting" : "arrived", dist);
@@ -1157,8 +1160,9 @@ void step(const View& cam, bool world, bool cancel) {
     // the camera as normal mouse look. Focus loss cancels, as for the engine route.
     if (odyssey_key_queue::interrupted()) return stop("cancelled: the game lost focus", dist);
     // Parkour: the climb key is held (Odyssey free-runs and climbs what she runs into), except
-    // for the last few metres on the target's own level.
-    const bool close_in = dist < kSlowDown && std::fabs(W.target[2] - pl[2]) < 1.5f;
+    // for the last few metres on the target's own level. Not for a tapped wall: there W alone
+    // walks into the face and stops (live r63, as r55).
+    const bool close_in = !W.climb && dist < kSlowDown && std::fabs(W.target[2] - pl[2]) < 1.5f;
     unsigned modifiers = W.parkour && !close_in ? odyssey_key_queue::kParkourUp : 0;
     // On a wall above a target lower than where the walk began (the street from a roof: she hangs
     // from its edge), Climb down (C) held with no direction takes her down the face (C held 2-2.5 s
