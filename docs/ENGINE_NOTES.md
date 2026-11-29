@@ -307,6 +307,71 @@ beyond the slabs, not the far plane. The bright strips are therefore a surface j
 (`lod_distance=1`: "0 patched", as in the user's log). No Pharos feature causes this, so Pharos has
 no fix for it.
 
+## Odyssey: sun shadow distance follows the frame's aspect (Aegis, `src/world/portrait_shadows.cpp`)
+
+ACOdyssey.exe 1.5.6, RVAs. A portrait window loses the roof's shadow indoors: in Phidias's Workshop
+(Gods of Olympia) the far walls go white and the air fills with lit haze (docs/PORTS.md, "Lighting
+in portrait"). The cause and the fix, and how each was established:
+
+- **Test pose** (live, touch-dt r81–r83, 1280×720 display, the lab's ini: Shadow=2, PixelDensity
+  0.5, real clock, 30 fps cap): from the tour's arrival point, tap-to-walk through the workshop's
+  door (`walk_to 0.42 0.445` with the camera at yaw 177) and on to player (-5473.8, 558.1, 266.8),
+  camera yaw 0, pitch −10, looking back at the doors. `quiver lab call touch-dt display target W 720`
+  holds the window at W×720 on the same pose. Landscape is dark with sun patches; 332 wide is
+  washed white, 540 wide has bright patches.
+- **The shadow constants** (live, frame captures r82 cap-001/002, landscape and 332×720, same pose;
+  the layout from the shaders' reflection, static). The deferred shadow mask (PS `082409f126e939d9`,
+  output `float`) picks one of four cascades in a 2048² atlas (t55, viewports 1024/768/512/512) by
+  `FrameParams.sun.shadow.scales[i]` / `offsets[i]` against `cascadesRangesMax`, else the far shadow
+  map array (t57, four `farWorldAABB` regions). In portrait every cascade was about twice as wide:
+  `scales` 0.200 / 0.0396 / 0.00827 / 0.00342 (half widths 5 / 25 / 121 / 293 m) became 0.0916 /
+  0.0198 / 0.00442 / 0.00178 (11 / 50 / 226 / 563 m), and the near shadows' fade (`fadeParams`,
+  fade = d²·x + y) moved from 96–128 m to 461–493 m. The main projection differed only in P00
+  (1.198 → 4.620); the vertical angle was the same.
+- **The split distances** (live, host reads of the game's memory, `ody.py` below). The cbuffer's
+  `scales[0]` and `fadeParams` bit patterns were found in a CPU struct (sun shadow state, rebuilt
+  each frame) that also holds the four split distances, 4 / 16 / 48 / 128 m at 16:9. With the window
+  held at each width (r82): 1600 → 102.4, 1280 → 128, 960 → 170.7, 720 → 227.6, 540 → 303.4,
+  332 → 493.5 m for the last split, i.e. **splits = (4, 16, 48, 128) × (16/9) / aspect**, the first
+  three in proportion. The FOV scale does not enter: GameSetting +0x344 written to 0.6, 0.85, 1.15
+  and 1.0 left them at 128 in landscape. So the earlier observations fit: 960 and 720 wide (171 and
+  228 m) looked right, 540 (303 m) partly wrong, 332 (494 m) wrong. Why a wider pinch helped in
+  portrait (aegis-touch2 r35–r39) was not traced: the splits don't follow the FOV.
+  Draws into the cascade atlas at 332×720 (r83 captures): 18,228 with Odyssey's splits, 11,587
+  with 16:9's.
+- **Who writes them.** A hardware write watchpoint (gdb from the rayblaster host on the game's
+  process, `gw.sh` below) on the last split hit at 0xb0529e3 (writes 0) and 0xb06bfb5 (writes
+  128.0), both in the protector's section (RVA 0x65fe000 onwards), on worker threads. That code
+  was not analysed.
+- **What aspect they read.** In memory, eight floats held 16/9 in landscape and 332/720 in
+  portrait. Read watchpoints, one address at a time, for 4 s each (r82): the camera's +0x2fc has
+  many readers (engine and protector code); the copy in a view's info at +0x28 has three: its writer
+  (0x1956ae0, engine code: `mov ecx, [rax+0x2fc]; mov [rdi+0x28], ecx`, rax = the camera, rdi = the
+  view info, whose +0x20/+0x24 are the view's width and height), 0x19894b1 in 0x1989450 (engine
+  code) and 0xb069c4c in the protector's section, next to the split writer.
+- **The proof** (live, r82): a gdb hardware breakpoint at 0x1956ae3 that stored 16/9 into
+  view info +0x28 after the engine's own store, with the window at 332×720, made the splits
+  4 / 16 / 48 / 128 at once, and the screenshot showed the dark hall with sun patches of landscape,
+  with the same framing (the camera, the projection and the frustum are not built from the copy).
+- **The other reader** (static): 0x1989450 computes
+  `clamp(clamp(height/1080, 1, 2) · clamp(aspect · 9/16, 1, 2), 1, 2) − 1` (constants 1/1080 at
+  0x40ca854, 9/16 at 0x40bace0, 1 and 2 at 0x4076294 / 0x40762c0) to pick between two tables of
+  counts. Any aspect up to 16/9 gives the same 1, so replacing a portrait aspect with 16/9 does not
+  change it.
+- **The fix** (`[touch] portrait_shadows=wide`, the default). At DLL attach, before the render
+  thread runs, Aegis checks the 15 bytes at 0x1956ad7 (`48 8b 03 8b 88 fc 02 00 00 89 4f 28 48 8b
+  03`) and replaces the 9 bytes at 0x1956ada with a jump to a stub near the image. The stub does
+  the two original moves and, when the option is on and the aspect's bits are in (0, 1.0f), stores
+  16/9 at +0x28, then jumps back to 0x1956ae3 (rcx is reloaded at 0x1956ae6 and the flags are next
+  set at 0x1956b28, so both are free). Landscape and square frames are never written. On a
+  mismatch nothing is patched and the log says so. Live (r83, same pose): with the fix the splits
+  stayed 4 / 16 / 48 / 128 at 332 and 540 wide, the 332×720 frame's mean luminance went from 144
+  to 69 (landscape: 73), its top third from 213 to 78, and both portrait shots showed the
+  landscape's shading; landscape was unchanged (the same splits, no rewrites counted). The option
+  follows the ini live (`cfg touch.portrait_shadows game|wide`), and the lab verb
+  `shadows [on|off]` reports `installed`, `on` and the stub's rewrite count. The game ran for
+  about 7 minutes with the patch, through window changes and two captures, without a fault.
+
 ## Player entity, camera and teleport (`src/world/teleport.cpp`, `quiver lab teleport`, `tools/lab/teleport`)
 
 World coordinates are metres, **Z up**; Alexandria is around (-700, 3570), Giza (900, 160), Memphis
@@ -1102,3 +1167,14 @@ quiver lab kill origins && quiver lab down origins
   one pass), `callsite.py` (the call before a return address and its function), `fstart.py`,
   `callargs.py` (immediates before each call), `ctorof.py` (TypeInfo records / tables using a
   ctor), `rtti.py` (MSVC RTTI -> vtable).
+- Odyssey on the lab machine (`tools/re/odyssey/`, copy the folder and `tools/npc-re/hwwatch.py`
+  there): `mem.py` (host reads of the game's memory: find float or byte patterns, read floats and
+  qwords, find pointers into a struct), `gw.sh` (gdb hardware watchpoints, as above; attaching works
+  on rayblaster with Yama ptrace_scope 1), `hpatch.py` (a gdb hardware breakpoint that writes a float
+  at a register + offset on every hit, to try a change at an exact point of the frame before
+  patching code). Used for the sun shadow distance above.
+- Frame captures (`core/trace`): `cbwatch.txt` prefixes now match the vertex shader too (depth-only
+  passes have no pixel shader), each (stage, shader, bound buffers) is dumped once per capture, and
+  `core/cbshadow` shadows constant buffers up to 64 KB (Odyssey's FrameParams is 16 KB). With a
+  portrait window held (`display target W H`), two captures at one pose compare a constant between
+  shapes.

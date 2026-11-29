@@ -9,8 +9,8 @@ namespace aco {
 
 // Frame tracer (recording API; hooks live in core/ctxhooks). Creating the file <out>\capture arms a
 // capture of the next frames into <out>\cap-<n>\events.jsonl (+ shaders\*.dxbc/.asm for every
-// referenced shader). <out>\cbwatch.txt lists shader-hash prefixes whose constant buffer contents
-// are dumped with each draw.
+// referenced shader). <out>\cbwatch.txt lists shader-hash prefixes (pixel, vertex or compute) whose
+// constant buffer contents are dumped, once per capture for each distinct set of bound buffers.
 // In the lab, write "fire" to capture for a one-frame HDR transparency and TAA input dump.
 // "fire <u> <v>" also resolves a 96x96 crop around the normalized point before each packed
 // transparency draw and before unpacking. Adjacent crops give the change caused by each draw.

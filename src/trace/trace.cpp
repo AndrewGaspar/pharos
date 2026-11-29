@@ -43,6 +43,7 @@ std::set<ID3D11DeviceChild*> g_used_shaders;
 std::wstring g_cap_dir;
 int g_cap_index = 0;
 std::vector<std::string> g_cb_watch;  // shader hash prefixes whose constant buffer contents we dump
+std::set<std::string> g_cb_dumped;     // (stage, shader, bound buffers) already dumped in this capture
 bool g_preroll = false;               // shadowing enabled, capture starts next frame
 
 // "fire" in the lab's capture trigger saves the scene before and after the
@@ -388,7 +389,8 @@ void srv_list(std::string& s, const char* key, Fn getter, UINT count) {
   if (!first) s += "}";
 }
 
-void cb_list(std::string& s, const char* key, ID3D11DeviceContext* ctx, bool compute, bool pixel, bool data = false) {
+void cb_list(std::string& s, const char* key, ID3D11DeviceContext* ctx, bool compute, bool pixel, bool data = false,
+             ID3D11DeviceChild* sh = nullptr) {
   ID3D11DeviceContext1* c1 = nullptr;
   ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1));
   ID3D11Buffer* b[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
@@ -406,6 +408,14 @@ void cb_list(std::string& s, const char* key, ID3D11DeviceContext* ctx, bool com
   }
   bool any = false;
   std::string dump;
+  if (data) {
+    // Dump each (stage, shader, bound buffer ranges) once per capture: a watched shadow-pass vertex
+    // shader runs thousands of draws with the same few buffers.
+    std::string sig = std::string(key) + hex64(sh ? shader_hash(sh) : 0);
+    for (UINT i = 0; i < n; ++i)
+      if (b[i]) appendf(sig, ",%u:%p:%u", i, static_cast<void*>(b[i]), first[i]);
+    if (!g_cb_dumped.insert(sig).second) data = false;
+  }
   for (UINT i = 0; i < n; ++i) {
     if (!b[i]) continue;
     D3D11_BUFFER_DESC d;
@@ -503,9 +513,9 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const char* args) {
     dsv->Release();
   }
   srv_list<ID3D11ShaderResourceView>(s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(a, b, v); }, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
-  bool watched = cb_watched(ps);
-  cb_list(s, "pscb", ctx, false, true, watched);
-  cb_list(s, "vscb", ctx, false, false, watched);
+  bool watched = cb_watched(ps) || cb_watched(vs);  // depth-only passes have no PS
+  cb_list(s, "pscb", ctx, false, true, watched, ps);
+  cb_list(s, "vscb", ctx, false, false, watched, vs);
   D3D11_VIEWPORT vp[1];
   UINT nvp = 1;
   ctx->RSGetViewports(&nvp, vp);
@@ -532,7 +542,7 @@ bool record_dispatch(ID3D11DeviceContext* ctx, const char* op, const char* args)
   }
   srv_list<ID3D11ShaderResourceView>(s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->CSGetShaderResources(a, b, v); }, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
   srv_list<ID3D11UnorderedAccessView>(s, "uav", [&](UINT a, UINT b, ID3D11UnorderedAccessView** v) { ctx->CSGetUnorderedAccessViews(a, b, v); }, 8);
-  cb_list(s, "cscb", ctx, true, false, cb_watched(cs));
+  cb_list(s, "cscb", ctx, true, false, cb_watched(cs), cs);
   s += "}";
   if (cs) cs->Release();
   stream_for(ctx).push_back(std::move(s));
@@ -762,6 +772,7 @@ void trace_on_present(IDXGISwapChain* sc) {
         g_deferred.clear();
         g_cmdlists.clear();
         g_used_shaders.clear();
+        g_cb_dumped.clear();
         g_fire_probe = fire;
         g_fire_x = x; g_fire_y = y;
       }
