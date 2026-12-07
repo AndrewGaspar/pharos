@@ -32,7 +32,9 @@ struct State {
 int64_t qpc(int64_t us) { return us / 1000000 * g.qpc_per_s + us % 1000000 * g.qpc_per_s / 1000000; }
 
 // Twice a second: rendered and generated frames per second and the multiplier, the stand-ins a
-// Quiver without a ring reads (SIGHT-HUD 3.18, "Rates").
+// Quiver without a ring reads (SIGHT-HUD 3.18, "Rates"). Called at rendered frames only, so a
+// window holds whole frames with their generated ones (at 2x it read 1.9x when a window ended
+// between a generated frame and its real one).
 void publish(int64_t now_us) {
   int64_t start = g.window_start.load(std::memory_order_relaxed);
   if (!start) {
@@ -113,7 +115,7 @@ void frame_metrics_init() {
 void frame_metrics_present(FrameKind kind, int64_t game_present_us, int64_t call_us, int64_t ret_us) {
   if (!g.on.load(std::memory_order_acquire)) return;
   (kind == FrameKind::generated ? g.n_generated : g.n_real).fetch_add(1, std::memory_order_relaxed);
-  publish(ret_us);
+  if (kind != FrameKind::generated) publish(ret_us);
   if (!quiver_perf_wanted(g.q)) return;
   quiver_frame fr{};
   fr.key = g.seq.fetch_add(1, std::memory_order_relaxed) + 1;
