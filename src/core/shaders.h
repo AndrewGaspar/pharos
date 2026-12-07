@@ -25,6 +25,7 @@ enum class ShaderClass : uint8_t {
   UiScreen,     // Odyssey shaders that tell which screen is up (core/screen: map, menus, conversations)
   Dof,          // Odyssey depth of field PS ("DOFCommon_cbuffer"): the focus for portrait dialogue framing
   PackedParticle,  // verified particle material with a sample-frequency variant
+  DirectDisplay,   // Odyssey's immediate-mode quads ("DirectDisplayConsts_cbuffer"): the cinematic bars among them
 };
 
 struct ShaderInfo {

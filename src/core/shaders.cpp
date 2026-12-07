@@ -103,6 +103,7 @@ ShaderClass classify(ShaderKind kind, const std::vector<uint8_t>& bc) {
   if (contains(bc, "UICompositingParameters_cbuffer")) return ShaderClass::UIComposite;
   if (cam_effect_bytecode(bc.data(), bc.size())) return ShaderClass::CamEffect;
   if (!title::origins && contains(bc, "DOFCommon_cbuffer")) return ShaderClass::Dof;
+  if (!title::origins && contains(bc, "DirectDisplayConsts_cbuffer")) return ShaderClass::DirectDisplay;
   return ShaderClass::None;
 }
 
@@ -202,6 +203,7 @@ const char* shader_class_name(ShaderClass c) {
     case ShaderClass::UiScreen: return "screen signature";
     case ShaderClass::Dof: return "depth of field";
     case ShaderClass::PackedParticle: return "packed particle";
+    case ShaderClass::DirectDisplay: return "DirectDisplay";
   }
   return "?";
 }

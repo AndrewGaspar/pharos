@@ -27,6 +27,7 @@
 #include "dlss/kernels.h"
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
+#include "world/cinefill.h"
 #include "world/climb.h"
 #include "world/marker_targets.h"
 #include "world/odyssey_key_queue.h"
@@ -698,6 +699,10 @@ void bars_update(IDXGISwapChain* sc, ID3D11Device* dev, ID3D11DeviceContext* imm
   bb->Release();
 }
 
+// A cinematic: the bars' black edges, or (with [display] cinematic_bars=fill, where the bars are
+// gone) the bars Aegis removed in the last few frames (world/cinefill.h).
+bool cinematic() { return L.on || cinefill_bars_recent(); }
+
 // ---- the walk -----------------------------------------------------------------------------------
 // engine: the game's navmesh route, steered with the keyboard queue (odyssey_navigation).
 // keys: straight at the target through the same keyboard queue (no route: off the navmesh, or a
@@ -998,7 +1003,7 @@ void step(const View& cam, bool world, bool cancel) {
       std::lock_guard lk(g_mu);
       retarget = g_request.walk && g_request.seq != W.seq;
     }
-    if (cancel || retarget || g_user_stick.load() || movement_keys() || L.on || !world ||
+    if (cancel || retarget || g_user_stick.load() || movement_keys() || cinematic() || !world ||
         !have || !cam.ok || !camera_near(cam, pl)) {
       W.key_down_at = 0;
       ACO_LOG("walk: #%u interaction cancelled", W.seq);
@@ -1020,7 +1025,7 @@ void step(const View& cam, bool world, bool cancel) {
   if (g_user_stick.exchange(false)) return stop("cancelled: stick", dist);
   if (movement_keys()) return stop("cancelled: keys", dist);
   if (have && cam.ok && !camera_near(cam, pl)) return stop("cancelled: camera away (map, station, cinematic)", dist);
-  if (L.on) return stop("cancelled: cinematic (a conversation or cutscene)", dist);
+  if (cinematic()) return stop("cancelled: cinematic (a conversation or cutscene)", dist);
   if (!have || !world) return stop("cancelled: not in the world", dist);
   if (t - W.start > kTimeout) return stop("timed out", dist);
   if (W.parkour) {
@@ -1424,7 +1429,7 @@ void check_pending_walk(bool world, bool cancel) {
   if (!g_request.walk || (g_request.seq == g_done_seq && !(R.pending && R.req.seq == g_request.seq))) return;
   const char* why = nullptr;
   if (cancel) why = "cancelled";
-  else if (L.on) why = "refused: cinematic";
+  else if (cinematic()) why = "refused: cinematic";
   else if (!world) why = "refused: not in the world";
   else if (g_stick_held.load() || movement_keys()) why = "cancelled: manual input";
   if (!why) return;
@@ -1753,9 +1758,9 @@ void walk_on_present(IDXGISwapChain* sc) {
     if (!in_view && was) g_station_closed_at = now_s();
     was = in_view;
   }
-  odyssey_navigation::camera(view.yaw, world && !L.on && !cancel);
+  odyssey_navigation::camera(view.yaw, world && !cinematic() && !cancel);
   step(view, world, cancel);
-  if (W.active && cam.valid && !stereo_active() && !L.on) draw_marker(sc, dev, imm, cam);
+  if (W.active && cam.valid && !stereo_active() && !cinematic()) draw_marker(sc, dev, imm, cam);
   imm->Release();
   dev->Release();
 }
