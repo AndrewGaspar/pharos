@@ -42,6 +42,7 @@
 #include "dlss/ngx.h"
 #include "dlss/upscaler.h"
 #include "reflex/reflex.h"
+#include "core/frame_metrics.h"
 
 namespace aco {
 
@@ -1209,6 +1210,7 @@ void present_loop() {
       trace_end(ti);
       if (j.gate) g_ctx_gate.fetch_sub(1);
       prev_ret = now_us();
+      frame_metrics_present(FrameKind::generated, j.arrive_us, c1, prev_ret);
       prev_call = c1;
       if (!shown) t_first = c0, t_gen_ret = prev_ret;
       copy_g += c1 - c0;
@@ -1238,6 +1240,7 @@ void present_loop() {
       P.last_real_call = t4;
       HRESULT h2 = j.present(j.sc, j.sync, j.flags);
       trace_end(ti);
+      frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, j.arrive_us, t4, now_us());
       if (j.gate) g_ctx_gate.fetch_sub(1);
       if (SUCCEEDED(hr)) hr = h2;
     }
@@ -1973,11 +1976,15 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
               if (cfg.fg_sync != "gpu") wait_eval(st.gen_v[k], S.game_event, 200);
               if (k && step > 0) wait_until(now_us() + step);
               fill(dst, true, cfg.fg_show, st, k);
+              const int64_t call = now_us();
               *hr = real(sc, sync, flags);
+              frame_metrics_present(FrameKind::generated, arrive, call, now_us());
             }
             if (step > 0) wait_until(now_us() + step);
             fill(dst, false, cfg.fg_show, st, 0);
+            const int64_t call = now_us();
             *hr = real(sc, sync, flags);
+            frame_metrics_present(st.n_gen ? FrameKind::real : FrameKind::alone, arrive, call, now_us());
             if (proxy) dst->Release();
           }
         }
@@ -2003,8 +2010,10 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
       ti = trace_begin('N', frames, arrive, 0, swap_bb, P.ctx);
       swap_bb->Release();
     }
+    const int64_t call = now_us();
     *hr = real(sc, sync, flags);
     trace_end(ti);
+    frame_metrics_present(FrameKind::alone, arrive, call, now_us());
     done = true;
   }
   safe_release(bb);

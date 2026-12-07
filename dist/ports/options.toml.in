@@ -129,3 +129,56 @@ label = "Eye view"
 values = [{value="sbs", label="Side by side"}, {value="left", label="Left eye"}, {value="right", label="Right eye"}, {value="diff", label="Difference"}]
 level = "debug"
 apply = "live"
+
+# ---------------------------------------------------------------- metrics (Quiver SIGHT-HUD 3.18)
+# Every present the mod makes, so Quiver's HUD shows the base frame rate and the frame-generation
+# multiplier without Reflex (src/core/frame_metrics.cpp declares the same descriptors; keep them
+# together). `frame` carries the ring records (real, generated, real alone); the gauges stand in
+# for a Quiver without a ring.
+
+[metric.frame]
+kind = "frame"
+label = "Presents"
+help = "One record per Present the mod makes: generated, real after generated, or real alone."
+clock = "qpc"
+key = "present_seq"
+fields = ["game_present", "present_call", "present_return"]
+sample = "per-frame"
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.real"]
+kind = "gauge"
+label = "Rendered FPS"
+short = "BASE"
+help = "Frames the game rendered per second."
+unit = "fps"
+format = { precision = 0 }
+better = "higher"
+sample = 2
+roles = ["fps.base"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.generated"]
+kind = "gauge"
+label = "Generated FPS"
+short = "GEN"
+help = "Generated frames presented per second."
+unit = "fps"
+format = { precision = 0 }
+sample = 2
+roles = ["fps.generated"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fg.multiplier"]
+kind = "gauge"
+label = "FG multiplier"
+help = "Presents per rendered frame; 1 while no frames are generated."
+unit = "x"
+format = { precision = 1 }
+sample = 2
+roles = ["fg.ratio"]
+group = "Frame generation"
+level = "advanced"

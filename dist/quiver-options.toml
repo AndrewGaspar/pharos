@@ -1029,20 +1029,59 @@ label = "Busy cities"
 help = "About 3-4x the people in towns and cities, 2x in the countryside, enemies unchanged. Costs CPU."
 set = { "world.npc_density" = 40, "world.npc_units" = 8, "world.npc_units_rural" = 2, "world.npc_units_hostile" = 1, "world.tls_extend" = true }
 
-# ---------------------------------------------------------------- metrics (SIGHT-HUD §3.15)
-# Pharos's own metrics (aco-dlss.*). The generic roles (fps.base/generated, fg.state, latency,
-# upscaler, resolutions) come only from Quiver's mod-independent sources (SIGHT-HUD §3.17).
+# ---------------------------------------------------------------- metrics (SIGHT-HUD §3.15, §3.18)
+# Pharos's own metrics (aco-dlss.*). `frame` (one record per present: real, generated, real alone)
+# and the fps.real / fps.generated / fg.multiplier gauges stand in for the HUD's base FPS and FG
+# multiplier while Quiver's own count (the Sight layer's, from Reflex sleeps) has none (§3.18);
+# src/core/frame_metrics.cpp declares the same descriptors (keep them together). The other generic
+# roles (latency, upscaler, resolutions) come only from Quiver's mod-independent sources (§3.17).
 
 [metric.frame]
 kind = "frame"
-label = "DLSS frames"
-help = "One record per DXGI Present the mod makes: real frames with FG off or on, and generated frames."
+label = "Presents"
+help = "One record per Present the mod makes: generated, real after generated, or real alone."
 clock = "qpc"
 key = "present_seq"
 fields = ["game_present", "present_call", "present_return"]
 sample = "per-frame"
-level = "advanced"
 group = "Frame generation"
+level = "advanced"
+
+[metric."fps.real"]
+kind = "gauge"
+label = "Rendered FPS"
+short = "BASE"
+help = "Frames the game rendered per second."
+unit = "fps"
+format = { precision = 0 }
+better = "higher"
+sample = 2
+roles = ["fps.base"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.generated"]
+kind = "gauge"
+label = "Generated FPS"
+short = "GEN"
+help = "Generated frames presented per second."
+unit = "fps"
+format = { precision = 0 }
+sample = 2
+roles = ["fps.generated"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fg.multiplier"]
+kind = "gauge"
+label = "FG multiplier"
+help = "Presents per rendered frame; 1 while no frames are generated."
+unit = "x"
+format = { precision = 1 }
+sample = 2
+roles = ["fg.ratio"]
+group = "Frame generation"
+level = "advanced"
 
 [metric."fg.state"]
 kind = "state"

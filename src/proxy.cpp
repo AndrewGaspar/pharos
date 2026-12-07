@@ -61,6 +61,7 @@
 #include "core/framedump.h"
 #include "core/mapstats.h"
 #include "core/peek.h"
+#include "core/frame_metrics.h"
 #include "cloth/cloth.h"
 #include "dlss/upscaler.h"
 #include "trace/trace.h"
@@ -248,12 +249,20 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   LARGE_INTEGER a, b, f;
   QueryPerformanceCounter(&a);
   HRESULT hr = S_OK;
-  if (info.vendor != kNvidia || stereo_active() || stereo_wide(self) || !fg_present(self, sync, flags, real_present, &hr))
-    hr = real_present(self, sync, flags);
+  const bool plain =
+      info.vendor != kNvidia || stereo_active() || stereo_wide(self) || !fg_present(self, sync, flags, real_present, &hr);
+  LARGE_INTEGER call;
+  QueryPerformanceCounter(&call);
+  if (plain) hr = real_present(self, sync, flags);
   QueryPerformanceCounter(&b);
+  QueryPerformanceFrequency(&f);
+  // Frame Generation reports its own presents (core/frame_metrics.h); this one is the game's frame alone.
+  if (plain) {
+    auto us = [&](LARGE_INTEGER t) { return t.QuadPart / f.QuadPart * 1000000 + t.QuadPart % f.QuadPart * 1000000 / f.QuadPart; };
+    frame_metrics_present(FrameKind::alone, us(a), us(call), us(b));
+  }
   latency_on_present_end();
   reflex_on_present_end();
-  QueryPerformanceFrequency(&f);
   g_present_ms += 1000.0 * double(b.QuadPart - a.QuadPart) / double(f.QuadPart);
   if (++g_present_n == 128) {
     ACO_LOG("perf: Present() avg %.2f ms (sync=%u)", g_present_ms / g_present_n, sync);
@@ -308,6 +317,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* self, UINT n, UINT w,
 #endif
   reflex_on_resize();
   fg12_before_resize(self);
+  frame_metrics_swapchain();
   if (stereo_wide(self)) {
     UINT gw = w, gh = h;
     if (!gw || !gh) {  // window size
@@ -507,6 +517,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     config_register_lab();
     if constexpr (title::origins) teleport_register();
     quiver_init();
+    frame_metrics_init();
     screen_init();  // after quiver_init: it hands the SDK the touch layout
     display_init();
 #ifdef AEGIS_ODYSSEY

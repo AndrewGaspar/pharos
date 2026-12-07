@@ -28,6 +28,7 @@
 #include "fg/vk_device_ext.h"
 #include "fg/fg_d3d12.h"
 #include "core/iat.h"
+#include "core/frame_metrics.h"
 
 namespace aco {
 
@@ -1033,6 +1034,7 @@ bool fg_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real,
   }
   if (in.frame != S.last_input_frame + 1) S.reset = true;
   S.last_input_frame = in.frame;
+  const int64_t arrive = now_us();
 
   ID3D11Texture2D* bb = nullptr;
   bool done = false;
@@ -1057,8 +1059,10 @@ bool fg_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real,
         } else {
           S.imm->CopyResource(bb, display(cfg.fg_show == "real" ? S.real : cfg.fg_show == "outreal" ? S.outreal : S.interp));
         }
+        const int64_t call = now_us();
         *hr = real(sc, sync, flags);
         int64_t t_gen = now_us();
+        frame_metrics_present(FrameKind::generated, arrive, call, t_gen);
         ++S.perf_generated;
         // ... then the real frame, half a frame interval later.
         if (cfg.fg_pacing && S.frame_interval_us > 0)
@@ -1074,7 +1078,9 @@ bool fg_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real,
           }
           bb2->Release();
         }
+        const int64_t call_real = now_us();
         *hr = real(sc, sync, flags);
+        frame_metrics_present(FrameKind::real, arrive, call_real, now_us());
         done = true;
       } else {
         ++S.perf_fail;
