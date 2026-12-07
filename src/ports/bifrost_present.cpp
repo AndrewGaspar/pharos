@@ -16,6 +16,7 @@
 #include "core/hook.h"
 #include "core/function_key.h"
 #include "core/hyprland.h"
+#include "core/frame_metrics.h"
 #include "core/quiver.h"
 #include "ports/bifrost_resources.h"
 #include "world/marker_targets.h"
@@ -150,6 +151,7 @@ class Session final : public IUnknown {
       reset_history = true;
       stereo.invalidate();
       dual::backbuffers(chain, queue.Get());
+      frame_metrics_swapchain();
       refresh_checked = false;
       period = {};
       next_flip = {};
@@ -164,11 +166,20 @@ class Session final : public IUnknown {
   // Fullscreen flip-model chains expose the current physical buffer to D3D12.
   // Queue both copies around the extra flip so the second present carries the untouched real frame.
   template <class Flip>
-  HRESULT present(IDXGISwapChain* chain, UINT interval, UINT flags, Flip&& flip) {
+  HRESULT present(IDXGISwapChain* chain, UINT interval, UINT flags, Flip&& show) {
     std::lock_guard guard(lock);
-    if (flags & DXGI_PRESENT_TEST) return flip();
-    if (!pacer && (flags & (DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART))) return flip();
+    if (flags & DXGI_PRESENT_TEST) return show();
     const int64_t arrive = now_us();
+    // Every present made on this thread, for Quiver's HUD (core/frame_metrics.h); the present
+    // thread reports its own (Pacer::show).
+    FrameKind kind = FrameKind::alone;
+    auto flip = [&] {
+      const int64_t call = now_us();
+      const HRESULT hr = show();
+      frame_metrics_present(kind, arrive, call, now_us());
+      return hr;
+    };
+    if (!pacer && (flags & (DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART))) return flip();
     if (pacer)
       pacer->trace_poll();
     else
@@ -277,7 +288,9 @@ class Session final : public IUnknown {
         pace(chain);
         const int event = trace::begin('G', frame_id, arrive, int(i), int(generated_count + 1), period.count() / 1000, 0);
         const int64_t call = now_us();
+        kind = FrameKind::generated;
         auto extra = flip();
+        kind = FrameKind::alone;
         trace::end(event, call, now_us());
         if (extra != S_OK) {
           reset_history = true;
@@ -298,6 +311,7 @@ class Session final : public IUnknown {
     ++real_presents;
     const int event = trace::begin('R', frame_id, arrive, 0, int(generated_count + 1), period.count() / 1000, 0);
     const int64_t call = now_us();
+    kind = flipped ? FrameKind::real : FrameKind::alone;
     const auto hr = flip();
     trace::end(event, call, now_us());
     return hr;
@@ -1005,9 +1019,14 @@ HRESULT create_chain(IUnknown* device, HWND hwnd, Desc* d, UINT* w, Chain** out,
   if (SUCCEEDED(hr) && *out) {
     if (full) wide::attach(*out, hwnd);
     attach(device, *out, std::move(pacer));
+    // Quiver's SDK (inert outside Quiver): the stereo layout, and every present for its HUD.
+    static std::once_flag sdk;
+    std::call_once(sdk, [] {
+      quiver_init();
+      frame_metrics_init();
+    });
+    frame_metrics_swapchain();
     if (dual::enabled() || eye::alternating()) {
-      static std::once_flag sdk;
-      std::call_once(sdk, quiver_init);
       quiver_stereo_layout(full ? "sbs" : "hsbs");
       hypr_set_window_tag(full ? "stereo-sbs" : "stereo-hsbs");
     }

@@ -43,6 +43,7 @@ set(D3D11_RENDER_SOURCES
   src/stereo/temporal.cpp
   src/core/hyprland.cpp
   src/core/quiver.cpp
+  src/core/frame_metrics.cpp
   src/core/screen.cpp
   src/core/display.cpp
   src/dlss/ngx.cpp
@@ -127,6 +128,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/world/marker_targets.cpp
   src/ports/bifrost_markers.cpp
   src/core/quiver.cpp
+  src/core/frame_metrics.cpp
   src/core/hyprland.cpp
   src/ports/bifrost_wide.cpp
   src/fg/camera.cpp

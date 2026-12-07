@@ -190,7 +190,9 @@ HRESULT Pacer::present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int
   const int event = trace::begin('N', 0, arrive, 0, 1, 0, 0);
   const int64_t call = now_us();
   const HRESULT hr = real_present(chain, interval, flags);
-  trace::end(event, call, now_us());
+  const int64_t ret = now_us();
+  trace::end(event, call, ret);
+  aco::frame_metrics_present(aco::FrameKind::alone, arrive, call, ret);
   // The present thread is idle: the next generated frame starts a new interval chain.
   last_produced = last_real_call = 0;
   prev_call = 0;
@@ -279,7 +281,7 @@ void Pacer::loop() {
 }
 
 int64_t Pacer::show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATES state, UINT64 ready, char kind,
-                    int gi, int64_t step, HRESULT& hr) {
+                    aco::FrameKind reported, int gi, int64_t step, HRESULT& hr) {
   int stamp = -1;
   {
     std::lock_guard guard(record);
@@ -307,6 +309,7 @@ int64_t Pacer::show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATE
     hr = real_present(job.chain, job.interval, job.flags);
     const int64_t ret = now_us();
     trace::end(event, call, ret);
+    aco::frame_metrics_present(reported, job.arrive, call, ret);
     if (prev_call && call - prev_call < 100000) {
       const double gap = double(call - prev_call) / 1000;
       gap_sum += gap;
@@ -375,7 +378,8 @@ void Pacer::run(const Job& job, HANDLE event) {
         hold(now_us(), prev + step);
       }
     }
-    prev = show(job, job.generated[k], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, job.ready[k], 'G', int(k) + 1, step, hr);
+    prev = show(job, job.generated[k], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, job.ready[k], 'G',
+                aco::FrameKind::generated, int(k) + 1, step, hr);
     ++shown;
   }
   if (!n) {
@@ -384,7 +388,8 @@ void Pacer::run(const Job& job, HANDLE event) {
   }
   if (shown && step > 0) hold(now_us(), prev + step);
   wait_fence(job.fence, job.real_ready, event, 100);
-  last_real_call = show(job, job.real, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, job.real_ready, 'R', 0, step, hr);
+  last_real_call = show(job, job.real, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, job.real_ready, 'R',
+                        shown ? aco::FrameKind::real : aco::FrameKind::alone, 0, step, hr);
   set_read[job.set] = present_value;
   report(now_us());
 }

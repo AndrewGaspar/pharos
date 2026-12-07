@@ -12,6 +12,8 @@
 #include <thread>
 #include <vector>
 
+#include "core/frame_metrics.h"
+
 namespace bifrost {
 int64_t now_us();
 void wait_until(int64_t t_us);
@@ -79,8 +81,8 @@ class Pacer {
   };
   void loop();
   void run(const Job& job, HANDLE event);
-  int64_t show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATES state, UINT64 ready, char kind, int gi,
-               int64_t step, HRESULT& hr);
+  int64_t show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATES state, UINT64 ready, char kind,
+               aco::FrameKind reported, int gi, int64_t step, HRESULT& hr);
   ID3D12GraphicsCommandList* begin();
   UINT64 submit();
   ID3D12Resource* swap_buffer(IDXGISwapChain* chain);

@@ -2,6 +2,8 @@
 
 #include <string>
 
+struct quiver_mod;
+
 namespace aco {
 
 // Quiver mod SDK (core/quiver_mod.h 3.5). Pharos still takes its options from
@@ -13,6 +15,7 @@ void quiver_init();
 void quiver_stereo_layout(const char* layout);
 bool quiver_sdk_connected();  // a Quiver SDK channel is up now
 bool quiver_sdk_opened();     // Quiver offered an SDK channel (it launched us), connected yet or not
+quiver_mod* quiver_sdk();     // the SDK handle (null before quiver_init; the no-op handle outside Quiver)
 
 // ---- Touch (Quiver design/TOUCH-SDK.md; a phone streaming the game) ----
 
