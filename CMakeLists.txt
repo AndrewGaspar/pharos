@@ -147,6 +147,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/ports/bifrost_resources.cpp
   src/ports/bifrost_uploads.cpp
   src/ports/bifrost_slots.cpp
+  src/ports/bifrost_config.cpp
   src/ports/bifrost.def)
 target_link_libraries(bifrost PRIVATE ws2_32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
