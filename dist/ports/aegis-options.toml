@@ -1,7 +1,21 @@
 [[page]]
 id = "odyssey"
 title = "Odyssey"
-options = ["stereo.cursor", "stereo.markers", "upscaler.particle_samples", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
+options = ["display.cinematic_bars", "display.ui_area", "stereo.cursor", "stereo.markers", "upscaler.particle_samples", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
+
+[option."display.cinematic_bars"]
+type = "enum"
+label = "Cinematics on a wide or tall screen"
+values = [{value="game", label="Black bars (Odyssey's own)"}, {value="fill", label="Fill the screen"}]
+help = "On a screen that isn't 16:9, Odyssey shows conversations, narration and cutscenes as a 16:9 picture between black bars. Fill the screen keeps that picture exactly as it was and shows more of the scene in place of the bars."
+apply = "live"
+
+[option."display.ui_area"]
+type = "enum"
+label = "HUD on an ultrawide screen"
+values = [{value="game", label="Odyssey's setting"}, {value="16:9", label="Centre 16:9 area"}, {value="full", label="Whole screen"}]
+help = "On a screen wider than 16:9, Centre 16:9 area keeps the compass, panels and prompts in the middle 16:9 of the screen, and Whole screen spreads them to its edges. Aegis sets Odyssey's own WideAspectStretchedHUDMode in its ini, so the change shows from the next start."
+apply = "restart"
 
 [option."touch.walk_to"]
 type = "enum"

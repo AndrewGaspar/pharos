@@ -20,6 +20,7 @@
 #include "core/memtool.h"
 #include "world/world.h"
 #ifdef AEGIS_ODYSSEY
+#include "world/cinefill.h"
 #include "world/dialog_pan.h"
 #include "world/hud.h"
 #endif
@@ -237,6 +238,9 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   if (c == ShaderClass::LinearZ) screen_note_scene();
   if (c == ShaderClass::SceneTonemap && rig::armed()) rig::scene_color(self);
   if (c == ShaderClass::UiSprite || c == ShaderClass::UiPlain || c == ShaderClass::UiRichText || c == ShaderClass::UiTourIntro) {
+#ifdef AEGIS_ODYSSEY
+    cinefill_note_ui(self);  // the game's 16:9 cinematic box (world/cinefill.h)
+#endif
     UINT caption_offset;
     if (c != ShaderClass::UiRichText && panel_begin(self, c, &caption_offset)) {
       issue();
@@ -250,7 +254,16 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   }
   if (c == ShaderClass::CamEffect && cam_effect_call(self, false, issue)) return;
 #ifdef AEGIS_ODYSSEY
+  if (c == ShaderClass::DirectDisplay) {
+    // Cinematic bars: dropped by a geometry shader where they lie outside the 16:9 box (world/cinefill.h).
+    CinefillSave cs;
+    const bool culled = cinefill_draw_begin(self, &cs);
+    issue();
+    if (culled) cinefill_draw_end(self, &cs);
+    return;
+  }
   if (c == ShaderClass::Dof) dialog_pan_note_dof(self);
+  if (c == ShaderClass::UIComposite) cinefill_note_composite(self);  // the UI layer, for the menu test
   // Portrait dialogue: the game's UI layer, moved to where the slice is (world/dialog_pan.h).
   ID3D11ShaderResourceView* ui_saved = nullptr;
   const bool ui_moved = c == ShaderClass::UIComposite && dialog_pan_ui_begin(self, &ui_saved);

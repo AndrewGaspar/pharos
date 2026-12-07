@@ -53,6 +53,7 @@
 #include "world/hud.h"
 #include "world/loadscreen.h"
 #include "world/dialog_pan.h"
+#include "world/cinefill.h"
 #include "world/station.h"
 #include "world/climb.h"
 #include "world/stick_run.h"
@@ -211,6 +212,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   map_touch_on_present();
   fov_touch_on_present();
   portrait_shadows_on_present();
+  cinefill_on_present(self);
   dialogue_on_present(self);
   menus_on_present(self);
   learn_more_on_present(self);
@@ -516,6 +518,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     dialogue_init();
     menus_init();
     dialog_pan_init();
+    cinefill_init();
     learn_more_init();
     loading_hint_init();
     key_prompts_init();

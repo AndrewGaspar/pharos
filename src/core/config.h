@@ -121,6 +121,13 @@ struct Config {
   // [touch] window_mode: borderless (the default: while a phone streams, Odyssey reads WindowMode=3 from its
   // ini, so it renders at its window's shape; core/display.cpp) | keep (the ini's own mode)
   std::string display_window_mode = "borderless";
+  // [display] cinematic_bars: game | fill (a window that isn't 16:9: the game's bars around a cinematic's
+  // 16:9 shot are removed and the scene it renders under them shows; world/cinefill.h)
+  std::string display_cinematic_bars = "game";
+  // [display] ui_area: game (ACOdyssey.ini's own WideAspectStretchedHUDMode) | full (the HUD to the
+  // window's edges) | 16:9 (the HUD in the centred 16:9 box of a wider window); written into the game's
+  // ini at startup (world/cinefill.h)
+  std::string display_ui_area = "game";
   std::string display_dialog = "pan";  // [touch] dialog_portrait: pan (full height, the game's bars removed, drag to pan; world/dialog_pan.h) | letterbox (dialogue at 16:9, the phone's width) | off
   std::string stereo_cursor = "game";   // [stereo] cursor: game | depth (hide the game's arrow, draw ours at scene depth)
   bool touch_walk_to = true;       // [touch] walk_to: a tap on the ground walks there (Aegis, world/walk_to.h)

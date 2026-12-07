@@ -743,6 +743,12 @@ layouts and the live checks. This section covers the touch side.
   dropped.
 - **Older phones** (no `items`): no cards, no items, the game's own UI, `dialog_game`, and taps
   click as before (r21).
+- **A phone in landscape is wider than 16:9.** With `[display] cinematic_bars=fill` a
+  conversation fills it with no pillarbox, and the game's subtitles stay in the centred 16:9
+  box (docs/PORTS.md, "Cinematics and the HUD on a wide or tall screen"). The cards come from
+  the game's dialogue items, not from the bars (static). A tap on the scene stays refused,
+  because the walk guard counts the bars Aegis removed (live at 32:9 on a desktop display, r90).
+  Fill has not been tried on a phone.
 - **Drag pans portrait dialogue** (layout revision 14). The `dialog` layer binds `drag` to
   `{"action": "dlg.pan", "at": "point"}`, a gesture stream (see "The gesture stream"). While
   `[touch] dialog_portrait=pan` shows a slice of the 16:9 shot (docs/PORTS.md, "Dialogue in
