@@ -583,6 +583,22 @@ was the steadiest single setting measured (sd 0.31 ms, residual 1.7 px). 5x/6x o
 360–500 Hz displays (set `count=auto` with `count_max=6`, or the count), and need a GPU that can
 afford 8–10+ ms of DLSS-G per real frame at that resolution.
 
+### Base rate and multiplier in Quiver's HUD (2026-12-07)
+
+Quiver's Sight layer counts game frames from Reflex sleeps (one `vkLatencySleepNV` per game frame) and
+shows the base rate and the multiplier from them (Quiver design/SIGHT-HUD.md 3.17). That works for
+Pharos and Aegis while Reflex sleeps. It shows no FG number with `[reflex] mode=off`, in the first 240
+frames, or after a sleep overrun, because the watchdog then skips sleeps (read in SIGHT-HUD 3.17's
+"Pharos" table and in `src/reflex/reflex.cpp`, not measured). Pharos and Aegis now report every
+present through the mod SDK, as Bifrost does (`src/core/frame_metrics.cpp`, SIGHT-HUD 3.18). They send
+one `frame` ring record per present and the stand-in gauges `fps.real`, `fps.generated` and
+`fg.multiplier`. The D3D12 route reports from the present thread, the inline path
+(`present_thread=0`) and its normal present, `mode=on` reports its two presents, and the proxy reports
+the game's own presents when FG doesn't present (FG off, menus, stereo). Quiver's own count wins while
+it has one, so this only fills the gaps. Pharos and Aegis builds compile and their options files lint.
+They were not run in a lab: the Ubisoft login was in use on another device. The shared code was checked
+live with Bifrost (docs/PORTS.md, Bifrost, "Quiver's HUD").
+
 ## Vulkan route (`mode=on`, not working)
 
 Everything up to the generated image works: DLSS-G is created and evaluated on DXVK's VkDevice every
