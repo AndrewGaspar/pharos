@@ -1,7 +1,7 @@
 [[page]]
 id = "valhalla"
 title = "Valhalla"
-options = ["stereo.cursor", "stereo.markers", "stereo.aim_eye", "upscaler.preset"]
+options = ["stereo.cursor", "stereo.markers", "stereo.aim_eye", "upscaler.preset", "fg.limit", "fg.present_thread"]
 
 [option."stereo.cursor"]
 type = "enum"
@@ -28,3 +28,15 @@ type = "enum"
 label = "DLSS model preset"
 values = [{value="default", label="Driver default"}, {value="K", label="K"}, {value="L", label="L"}, {value="M", label="M"}]
 apply = "live"
+
+[option."fg.limit"]
+type = "bool"
+label = "Hold the frame rate to the target"
+help = "With frame generation, keeps the game at the target rate divided by the multiplier, so every generated and real frame reaches the display."
+apply = "live"
+
+[option."fg.present_thread"]
+type = "bool"
+label = "Present from a separate thread"
+help = "Shows generated and real frames evenly spaced while the game works on its next frame. Stereo always presents from the game thread."
+apply = "restart"

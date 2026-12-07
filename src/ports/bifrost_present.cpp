@@ -8,6 +8,8 @@
 #include <chrono>
 #include <array>
 #include <algorithm>
+#include <memory>
+#include <utility>
 #include <thread>
 #include <mutex>
 
@@ -23,7 +25,9 @@
 #include "dlss/ngx.h"
 #include "fg/camera.h"
 #include "ports/bifrost_scene.h"
+#include "ports/bifrost_pacer.h"
 #include "ports/bifrost_rate.h"
+#include "ports/bifrost_trace.h"
 #include "ports/bifrost_replay.h"
 #include "ports/bifrost_eye.h"
 #include "ports/bifrost_dual.h"
@@ -38,7 +42,7 @@ using Microsoft::WRL::ComPtr;
 using namespace aco;
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace port {
-extern const size_t execute, resize1;
+extern const size_t execute, resize1, current_index;
 }
 namespace bifrost {
 namespace {
@@ -102,11 +106,15 @@ struct Toggle {
   }
 };
 
+thread_local bool in_present = false;
+// The swapchain's own Present, outside Bifrost's hook (any thread).
+HRESULT real_present(IDXGISwapChain* chain, UINT interval, UINT flags);
+
 // Owned by the swapchain. Holding its queue and device does not keep the
 // swapchain alive.
 class Session final : public IUnknown {
  public:
-  explicit Session(ID3D12CommandQueue* q) : queue(q) {
+  Session(ID3D12CommandQueue* q, std::unique_ptr<Pacer> paced) : pacer(std::move(paced)), queue(q) {
     fg_switch.read(L"fg", L"F9", true);
     sr_switch.read(L"upscaler", L"F10", true);
     enable_sr(q, sr_switch.value);
@@ -130,6 +138,7 @@ class Session final : public IUnknown {
   template <class Resize>
   HRESULT resize(IDXGISwapChain* chain, Resize&& resize_buffers) {
     std::lock_guard guard(lock);
+    if (pacer) pacer->release_buffers();
     if (!drain() || !stereo.drain()) return DXGI_ERROR_DEVICE_RESET;
     HRESULT hr = resize_buffers();
     if (SUCCEEDED(hr)) {
@@ -147,18 +156,36 @@ class Session final : public IUnknown {
     }
     return hr;
   }
+  Pacer* pacing() const { return pacer.get(); }
+  HRESULT buffer(IDXGISwapChain* chain, UINT index, REFIID iid, void** out) {
+    std::lock_guard guard(lock);
+    return pacer->get_buffer(chain, index, iid, out);
+  }
   // Fullscreen flip-model chains expose the current physical buffer to D3D12.
   // Queue both copies around the extra flip so the second present carries the untouched real frame.
   template <class Flip>
-  HRESULT present(IDXGISwapChain* chain, UINT flags, Flip&& flip) {
+  HRESULT present(IDXGISwapChain* chain, UINT interval, UINT flags, Flip&& flip) {
     std::lock_guard guard(lock);
-    if (flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) return flip();
+    if (flags & DXGI_PRESENT_TEST) return flip();
+    if (!pacer && (flags & (DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART))) return flip();
+    const int64_t arrive = now_us();
+    if (pacer)
+      pacer->trace_poll();
+    else
+      trace::poll([this] { drain(); }, nullptr);
     replay::present();
     hud_capture_present();
     finish_sr_frame(queue.Get());
     controls();
     if (dual::enabled()) marker_targets_frame(track_markers);
-    if ((!fg_switch.value || eye::enabled()) && !eye::alternating() && !dual::enabled()) return flip();
+    if (pacer) return paced(chain, interval, flags, arrive);
+    if ((!fg_switch.value || eye::enabled()) && !eye::alternating() && !dual::enabled()) {
+      const int event = trace::begin('N', 0, arrive, 0, 1, 0, 0);
+      const int64_t call = now_us();
+      const auto hr = flip();
+      trace::end(event, call, now_us());
+      return hr;
+    }
     Scene scene;
     Pair pair{};
     {
@@ -199,25 +226,246 @@ class Session final : public IUnknown {
     auto bd = bb->GetDesc();
     FeatureDesc wanted{UINT(bd.Width), bd.Height, scene.info.width, scene.info.height, bd.Format};
     if (wanted != last) prepare(wanted);
-    if (!feature || !real_frame || !generated || !begin()) return flip();
+    if (!feature || !sets[0].real || !sets[0].generated[0] || !begin()) return flip();
     auto camera = camera_from(scene.info.camera, true);
     if (!camera.ok) {
       list->Close();
       reset_history = true;
       return flip();
     }
-    const bool check = verify && !reset_history && (frame_id % 60 == 0) && verifier.begin(list.Get(), real_frame.Get());
+    const bool check = verify && !reset_history && (frame_id % 60 == 0) && verifier.begin(list.Get(), sets[0].real.Get());
     transition(list.Get(), bb.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    transition(list.Get(), real_frame.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+    transition(list.Get(), sets[0].real.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                D3D12_RESOURCE_STATE_COPY_DEST);
-    list->CopyResource(real_frame.Get(), bb.Get());
-    transition(list.Get(), real_frame.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+    list->CopyResource(sets[0].real.Get(), bb.Get());
+    transition(list.Get(), sets[0].real.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     transition(list.Get(), bb.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
     ngx::Params p(raw_params);
-    p.reset();
-    p.set(NVSDK_NGX_DLSSG_Parameter_Backbuffer, real_frame.Get());
     const bool use_hudless = hudless && scene.output && scene.output->GetDesc().Format == bd.Format;
+    fg_params(p, sets[0].real.Get(), scene, camera, wanted, use_hudless);
+    p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, sets[0].generated[0].Get());
+    rate.frame(period.count() ? 1e9 / double(period.count()) : 0, std::exchange(own_wait, {}));
+    const UINT generated_count = rate.count() - 1;
+    p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
+    const bool insert = !reset_history;
+    bool flipped = false;
+    for (unsigned i = 1; i <= generated_count; ++i) {
+      p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, i);
+      auto result = evaluate(list.Get(), feature, p.get(), nullptr);
+      if (i == 1 && (frame_id <= 3 || frame_id % 300 == 0))
+        ACO_LOG(
+            "Bifrost: FG evaluate #%u %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
+            "HUD-less %d",
+            frame_id, ngx::result_str(result), generated_count + 1, scene.info.jitter[0], scene.info.jitter[1],
+            camera.pos[0], camera.pos[1], camera.pos[2], real_presents, generated_presents, use_hudless);
+      if (NVSDK_NGX_FAILED(result)) {
+        list->Close();
+        reset_history = true;
+        if (!flipped) return flip();
+        if (!begin()) return DXGI_ERROR_DEVICE_RESET;
+        break;
+      }
+      bool sample = check && i == (generated_count + 1) / 2;
+      if (sample) verifier.finish(list.Get(), sets[0].generated[0].Get(), sets[0].real.Get());
+      if (insert) copy_to_buffer(bb.Get(), sets[0].generated[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (!submit()) return DXGI_ERROR_DEVICE_RESET;
+      slots[current].scene = scene;
+      if (sample && wait_for(submitted)) verifier.report();
+      reset_history = false;
+      if (insert) {
+        pace(chain);
+        const int event = trace::begin('G', frame_id, arrive, int(i), int(generated_count + 1), period.count() / 1000, 0);
+        const int64_t call = now_us();
+        auto extra = flip();
+        trace::end(event, call, now_us());
+        if (extra != S_OK) {
+          reset_history = true;
+          return extra;
+        }
+        ++generated_presents;
+        flipped = true;
+        bb.Reset();
+        if (FAILED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&bb)))) return DXGI_ERROR_DEVICE_RESET;
+      }
+      if ((insert || i < generated_count) && !begin()) return DXGI_ERROR_DEVICE_RESET;
+    }
+    if (flipped) {
+      copy_to_buffer(bb.Get(), sets[0].real.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      if (!submit()) return DXGI_ERROR_DEVICE_RESET;
+    }
+    pace(chain);
+    ++real_presents;
+    const int event = trace::begin('R', frame_id, arrive, 0, int(generated_count + 1), period.count() / 1000, 0);
+    const int64_t call = now_us();
+    const auto hr = flip();
+    trace::end(event, call, now_us());
+    return hr;
+  }
+
+ private:
+  // Present thread (Pacer): the game's frame is in Bifrost's backbuffer; its generated frames and
+  // the real one are presented by the pacer while this thread returns to the game.
+  HRESULT paced(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive) {
+    HRESULT hr = S_OK;
+    const bool generated = fg_switch.value && !(flags & (DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) &&
+                           generate(chain, interval, flags, arrive, hr);
+    if (!generated) {
+      rate.cancel();
+      continued = false;
+      last_release = 0;
+      own_wait = {};
+      hr = pacer->present_now(chain, interval, flags, arrive);
+    }
+    pacer->advance(chain);
+    return hr;
+  }
+  bool generate(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive, HRESULT& hr) {
+    Scene scene;
+    {
+      std::lock_guard handoff_guard(handoff);
+      scene = recorded_scene(queue.Get());
+    }
+    if (!scene.info.serial || scene.info.serial == seen || !scene.motion || !scene.depth) {
+      reset_history = true;
+      return false;
+    }
+    seen = scene.info.serial;
+    auto* proxy = pacer->game_buffer();
+    if (!proxy) return false;
+    const auto bd = proxy->GetDesc();
+    FeatureDesc wanted{UINT(bd.Width), bd.Height, scene.info.width, scene.info.height, bd.Format};
+    if (wanted != last) {
+      pacer->join(0);
+      prepare(wanted);
+    }
+    if (!feature || !sets[1].real || !begin()) return false;
+    auto camera = camera_from(scene.info.camera, true);
+    if (!camera.ok) {
+      list->Close();
+      reset_history = true;
+      return false;
+    }
+    const int s = int(fg_frames & 1);
+    auto& set = sets[s];
+    // The job that read this set two frames ago has presented; its copies precede the evaluation.
+    // Waiting here is the GPU (or the display) not keeping up with the game, so unlike the limiter it
+    // stays in the frame's work for count=auto.
+    pacer->join(1);
+    pacer->guard_set(s);
+    const bool check = verify && !reset_history && (frame_id % 60 == 0) && pacer->join(0) &&
+                       verifier.begin(list.Get(), sets[1 - s].real.Get());
+    const int stamp = pacer->stamp_slot();
+    pacer->stamp(list.Get(), stamp, 0);
+    transition(list.Get(), proxy, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition(list.Get(), set.real.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+               D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyResource(set.real.Get(), proxy);
+    transition(list.Get(), set.real.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    transition(list.Get(), proxy, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    ngx::Params p(raw_params);
+    const bool use_hudless = hudless && scene.output && scene.output->GetDesc().Format == bd.Format;
+    fg_params(p, set.real.Get(), scene, camera, wanted, use_hudless);
+    const double target = target_rate(chain);
+    rate.frame(target, std::exchange(own_wait, {}));
+    const UINT multiplier = rate.count(), generated_count = multiplier - 1;
+    p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
+    Pacer::Job job;
+    job.chain = chain;
+    job.interval = interval;
+    job.flags = flags;
+    job.fence = fence.Get();
+    job.real = set.real.Get();
+    job.multiplier = multiplier;
+    job.set = s;
+    job.stamp = stamp;
+    job.arrive = arrive;
+    job.frame = ++fg_frames;
+    job.continued = continued;
+    unsigned done = 0;
+    for (unsigned i = 1; i <= generated_count; ++i) {
+      p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, i);
+      p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, set.generated[i - 1].Get());
+      auto result = evaluate(list.Get(), feature, p.get(), nullptr);
+      if (i == 1 && (frame_id <= 3 || frame_id % 300 == 0))
+        ACO_LOG(
+            "Bifrost: FG evaluate #%u %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
+            "HUD-less %d",
+            frame_id, ngx::result_str(result), multiplier, scene.info.jitter[0], scene.info.jitter[1], camera.pos[0],
+            camera.pos[1], camera.pos[2], real_presents, generated_presents, use_hudless);
+      if (NVSDK_NGX_FAILED(result)) {
+        list->Close();
+        reset_history = true;
+        if (i == 1) return false;
+        break;
+      }
+      if (i == 1) pacer->stamp(list.Get(), stamp, 1);
+      const bool sample = check && i == (generated_count + 1) / 2;
+      if (sample) verifier.finish(list.Get(), set.generated[i - 1].Get(), set.real.Get());
+      if (!submit()) {
+        hr = DXGI_ERROR_DEVICE_RESET;
+        return true;
+      }
+      slots[current].scene = scene;
+      job.generated[i - 1] = set.generated[i - 1].Get();
+      job.ready[i - 1] = submitted;
+      ++done;
+      if (sample && wait_for(submitted)) verifier.report();
+      if (i < generated_count && !begin()) {
+        hr = DXGI_ERROR_DEVICE_RESET;
+        return true;
+      }
+    }
+    job.real_ready = job.ready[0];
+    // The evaluation after a reset only starts DLSS-G's history: show the real frame alone.
+    job.generated_count = reset_history ? 0 : done;
+    reset_history = false;
+    generated_presents += job.generated_count;
+    ++real_presents;
+    pacer->enqueue(job);
+    continued = true;
+    hr = pacer->status();
+    // Presents at most at the target rate: the real frame rate is capped at target / multiplier.
+    const double cap = limit ? rate.cap(target) : 0;
+    const int64_t now = now_us();
+    if (cap > 0 && last_release) {
+      const int64_t next = last_release + int64_t(1e6 / cap);
+      if (next > now && next - now < 100000) {
+        wait_until(next);
+        const int64_t waited = now_us() - now;
+        own_wait += std::chrono::microseconds(waited);
+        pacer->game_waited(waited);
+      }
+    }
+    last_release = now_us();
+    return true;
+  }
+  // Presents per second to aim for: [fg] target_hz, else the display's refresh.
+  double target_rate(IDXGISwapChain* chain) {
+    if (!refresh_checked) {
+      refresh_checked = true;
+      display_hz = target_hz ? target_hz : refresh_rate(chain);
+      ACO_LOG("Bifrost: frame generation targets %u presents per second", display_hz);
+    }
+    return display_hz;
+  }
+  static UINT refresh_rate(IDXGISwapChain* chain) {
+    ComPtr<IDXGIOutput> output;
+    DXGI_OUTPUT_DESC output_desc{};
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (SUCCEEDED(chain->GetContainingOutput(&output)) && SUCCEEDED(output->GetDesc(&output_desc)) &&
+        EnumDisplaySettingsW(output_desc.DeviceName, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1 &&
+        mode.dmDisplayFrequency <= 1000)
+      return mode.dmDisplayFrequency;
+    return 0;
+  }
+  using Clock = std::chrono::steady_clock;
+  void fg_params(ngx::Params& p, ID3D12Resource* real, const Scene& scene, CamOut& camera,
+                 const FeatureDesc& wanted, bool use_hudless) {
+    p.reset();
+    p.set(NVSDK_NGX_DLSSG_Parameter_Backbuffer, real);
     if (use_hudless) {
       p.set(NVSDK_NGX_DLSSG_Parameter_HUDLess, scene.output.Get());
       p.set(NVSDK_NGX_DLSSG_Parameter_HUDLessSubrectWidth, wanted.width);
@@ -225,7 +473,6 @@ class Session final : public IUnknown {
     }
     p.set(NVSDK_NGX_DLSSG_Parameter_Depth, scene.depth.Get());
     p.set(NVSDK_NGX_DLSSG_Parameter_MVecs, scene.motion.Get());
-    p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, generated.Get());
     p.set(NVSDK_NGX_DLSSG_Parameter_ClipToCameraView, static_cast<void*>(camera.clip_to_view));
     p.set(NVSDK_NGX_DLSSG_Parameter_CameraViewToClip, static_cast<void*>(camera.view_to_clip));
     p.set(NVSDK_NGX_DLSSG_Parameter_ClipToPrevClip, static_cast<void*>(camera.clip_to_prev));
@@ -253,59 +500,7 @@ class Session final : public IUnknown {
     p.set(NVSDK_NGX_DLSSG_Parameter_InputBackbufferSubrectHeight, wanted.height);
     p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolatedSubrectWidth, wanted.width);
     p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolatedSubrectHeight, wanted.height);
-    rate.frame(period);
-    const UINT generated_count = rate.count() - 1;
-    p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
-    const bool insert = !reset_history;
-    bool flipped = false;
-    for (unsigned i = 1; i <= generated_count; ++i) {
-      p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, i);
-      auto result = evaluate(list.Get(), feature, p.get(), nullptr);
-      if (i == 1 && (frame_id <= 3 || frame_id % 300 == 0))
-        ACO_LOG(
-            "Bifrost: FG evaluate #%u %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
-            "HUD-less %d",
-            frame_id, ngx::result_str(result), generated_count + 1, scene.info.jitter[0], scene.info.jitter[1],
-            camera.pos[0], camera.pos[1], camera.pos[2], real_presents, generated_presents, use_hudless);
-      if (NVSDK_NGX_FAILED(result)) {
-        list->Close();
-        reset_history = true;
-        if (!flipped) return flip();
-        if (!begin()) return DXGI_ERROR_DEVICE_RESET;
-        break;
-      }
-      bool sample = check && i == (generated_count + 1) / 2;
-      if (sample) verifier.finish(list.Get(), generated.Get(), real_frame.Get());
-      if (insert) copy_to_buffer(bb.Get(), generated.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      if (!submit()) return DXGI_ERROR_DEVICE_RESET;
-      slots[current].scene = scene;
-      if (sample && wait_for(submitted)) verifier.report();
-      reset_history = false;
-      if (insert) {
-        pace(chain);
-        auto extra = flip();
-        if (extra != S_OK) {
-          reset_history = true;
-          return extra;
-        }
-        ++generated_presents;
-        flipped = true;
-        bb.Reset();
-        if (FAILED(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&bb)))) return DXGI_ERROR_DEVICE_RESET;
-      }
-      if ((insert || i < generated_count) && !begin()) return DXGI_ERROR_DEVICE_RESET;
-    }
-    if (flipped) {
-      copy_to_buffer(bb.Get(), real_frame.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      if (!submit()) return DXGI_ERROR_DEVICE_RESET;
-    }
-    pace(chain);
-    ++real_presents;
-    return flip();
   }
-
- private:
-  using Clock = std::chrono::steady_clock;
   void controls() {
     const bool old_fg = fg_switch.value, old_sr = sr_switch.value;
     auto now = GetTickCount64();
@@ -325,6 +520,7 @@ class Session final : public IUnknown {
         rate.cancel();
       }
       hudless = option(L"fg", L"hudless", 1) && !option(L"upscaler", L"compare", 0);
+      limit = option(L"fg", L"limit", 1) != 0;
       if (driver_limit) configure_rate();
     }
     if (!eye::enabled()) fg_switch.poll();
@@ -362,7 +558,7 @@ class Session final : public IUnknown {
       const auto before = now;
       std::this_thread::sleep_until(next_flip);
       now = Clock::now();
-      rate.slept(now - before);
+      own_wait += now - before;
     }
     next_flip = (now > next_flip + period ? now : next_flip) + period;
   }
@@ -371,20 +567,24 @@ class Session final : public IUnknown {
     if (!open_commands()) return;
     if (!drain()) return;
     reset_history = true;
-    real_frame.Reset();
-    generated.Reset();
+    for (auto& set : sets) set = {};
     if (feature) {
       release(feature);
       feature = nullptr;
     }
     ComPtr<ID3D12Device> dev;
-    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&dev))) ||
-        FAILED(make_texture(dev.Get(), wanted.width, wanted.height, wanted.format, D3D12_RESOURCE_FLAG_NONE,
-                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, real_frame.GetAddressOf())) ||
-        FAILED(make_texture(dev.Get(), wanted.width, wanted.height, wanted.format,
-                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                            generated.GetAddressOf())))
-      return;
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&dev)))) return;
+    const unsigned set_count = pacer ? 2 : 1, outputs = pacer ? rate.capacity() - 1 : 1;
+    for (unsigned k = 0; k < set_count; ++k) {
+      if (FAILED(make_texture(dev.Get(), wanted.width, wanted.height, wanted.format, D3D12_RESOURCE_FLAG_NONE,
+                              D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, sets[k].real.GetAddressOf())))
+        return;
+      for (unsigned i = 0; i < outputs; ++i)
+        if (FAILED(make_texture(dev.Get(), wanted.width, wanted.height, wanted.format,
+                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                sets[k].generated[i].GetAddressOf())))
+          return;
+    }
     if (!begin()) return;
     ngx::Params p(raw_params);
     p.reset();
@@ -415,6 +615,7 @@ class Session final : public IUnknown {
 
  private:
   ~Session() {
+    pacer.reset();
     drain();
     if (feature) release(feature);
     if (raw_params) destroy(raw_params);
@@ -516,12 +717,25 @@ class Session final : public IUnknown {
   };
   std::array<Slot, 8> slots;
   size_t current{};
-  ComPtr<ID3D12Resource> real_frame, generated;
+  // Real frame copies and DLSS-G outputs. The legacy path uses set 0 and one output; the present
+  // thread alternates sets so the game queue can evaluate the next frame while the previous one is
+  // still being presented.
+  struct FgSet {
+    ComPtr<ID3D12Resource> real;
+    ComPtr<ID3D12Resource> generated[Pacer::max_generated];
+  };
+  std::array<FgSet, 2> sets;
+  UINT64 fg_frames{};
+  bool continued{}, limit = true;
+  int64_t last_release{};
+  std::chrono::nanoseconds own_wait{};
+  UINT display_hz{};
   bool reset_history = true;
   UINT frame_id{}, real_presents{}, generated_presents{};
   UINT64 seen{};
   std::atomic<ULONG> refs{1};
   std::mutex lock;
+  std::unique_ptr<Pacer> pacer;
   ComPtr<ID3D12CommandQueue> queue;
   ComPtr<ID3D12GraphicsCommandList> list;
   ComPtr<ID3D12Fence> fence;
@@ -533,27 +747,52 @@ class Session final : public IUnknown {
   ReleaseFeature release{};
   FeatureDesc last{};
 };
-thread_local bool in_present = false;
+Session* session_of(IDXGISwapChain* chain, ComPtr<IUnknown>& holder) {
+  UINT n = sizeof(void*);
+  if (FAILED(chain->GetPrivateData(session_tag, &n, holder.GetAddressOf())) || !holder) return nullptr;
+  return static_cast<Session*>(holder.Get());
+}
 template <class Flip>
-HRESULT on_present(IDXGISwapChain* chain, UINT flags, Flip&& flip) {
+HRESULT on_present(IDXGISwapChain* chain, UINT interval, UINT flags, Flip&& flip) {
   // A DXGI implementation may implement Present via Present1 (or vice versa).
 
   ComPtr<IUnknown> session;
   UINT n = sizeof(void*);
   if (in_present || FAILED(chain->GetPrivateData(session_tag, &n, session.GetAddressOf())) || !session) return flip();
   in_present = true;
-  HRESULT hr = static_cast<Session*>(session.Get())->present(chain, flags, flip);
+  HRESULT hr = static_cast<Session*>(session.Get())->present(chain, interval, flags, flip);
   in_present = false;
   return hr;
 }
 HRESULT WINAPI present(IDXGISwapChain* chain, UINT interval, UINT flags) {
-  return on_present(chain, flags,
+  return on_present(chain, interval, flags,
                     [&] { return orig<decltype(present)>(chain, vt::SwapChain_Present)(chain, interval, flags); });
+}
+HRESULT real_present(IDXGISwapChain* chain, UINT interval, UINT flags) {
+  const bool outer = in_present;
+  in_present = true;
+  const HRESULT hr = orig<decltype(present)>(chain, vt::SwapChain_Present)(chain, interval, flags);
+  in_present = outer;
+  return hr;
+}
+// With the present thread the game renders into Bifrost's backbuffers (Pacer::get_buffer).
+HRESULT WINAPI get_buffer(IDXGISwapChain* chain, UINT index, REFIID iid, void** out) {
+  ComPtr<IUnknown> holder;
+  Session* session = in_present ? nullptr : session_of(chain, holder);
+  if (!session || !session->pacing())
+    return orig<decltype(get_buffer)>(chain, vt::SwapChain_GetBuffer)(chain, index, iid, out);
+  return session->buffer(chain, index, iid, out);
+}
+UINT WINAPI current_index(IDXGISwapChain3* chain) {
+  ComPtr<IUnknown> holder;
+  Session* session = in_present ? nullptr : session_of(chain, holder);
+  if (!session || !session->pacing()) return orig<decltype(current_index)>(chain, port::current_index)(chain);
+  return session->pacing()->current_index();
 }
 HRESULT WINAPI present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
   if (params && (params->DirtyRectsCount || params->pScrollRect))
     return orig<decltype(present1)>(chain, vt::SwapChain1_Present1)(chain, interval, flags, params);
-  return on_present(chain, flags, [&] {
+  return on_present(chain, interval, flags, [&] {
     return orig<decltype(present1)>(chain, vt::SwapChain1_Present1)(chain, interval, flags, params);
   });
 }
@@ -671,20 +910,32 @@ HRESULT WINAPI resize(IDXGISwapChain* chain, UINT count, UINT w, UINT h, DXGI_FO
 HRESULT WINAPI resize1(IDXGISwapChain3* chain, UINT count, UINT w, UINT h, DXGI_FORMAT format, UINT flags,
                        const UINT* masks, IUnknown* const* queues) {
   if (!in_resize) w = wide::resize_width(chain, w);
+  // The swapchain belongs to the present thread's queue: its buffers are made for that queue.
+  std::vector<IUnknown*> own;
+  ComPtr<IUnknown> holder;
+  Session* session = queues ? session_of(chain, holder) : nullptr;
+  if (session && session->pacing()) {
+    DXGI_SWAP_CHAIN_DESC d{};
+    UINT n = count;
+    if (!n && SUCCEEDED(chain->GetDesc(&d))) n = d.BufferCount;
+    own.assign(n, session->pacing()->queue());
+    queues = own.data();
+  }
   return on_resize(chain, [&] {
     return orig<decltype(resize1)>(chain, port::resize1)(chain, count, w, h, format, flags, masks, queues);
   });
 }
-void attach(IUnknown* creator, IDXGISwapChain* chain) {
+void attach(IUnknown* creator, IDXGISwapChain* chain, std::unique_ptr<Pacer> pacer) {
   ComPtr<ID3D12CommandQueue> queue;
   if (!creator || !chain || FAILED(creator->QueryInterface(IID_PPV_ARGS(&queue))) ||
       queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
     return;
+  const bool paced = pacer != nullptr;
   DXGI_SWAP_CHAIN_DESC desc{};
   if (SUCCEEDED(chain->GetDesc(&desc)))
     attach_sr(queue.Get(), desc.BufferDesc.Width, desc.BufferDesc.Height);
   dual::backbuffers(chain, queue.Get());
-  auto* session = new Session(queue.Get());
+  auto* session = new Session(queue.Get(), std::move(pacer));
   const auto hr = chain->SetPrivateDataInterface(session_tag, session);
   session->Release();
   if (FAILED(hr)) return;
@@ -697,6 +948,11 @@ void attach(IUnknown* creator, IDXGISwapChain* chain) {
   if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&sc3)))) {
     hook_vtable(sc3.Get(), vt::SwapChain_ResizeBuffers, reinterpret_cast<void*>(resize));
     hook_vtable(sc3.Get(), port::resize1, reinterpret_cast<void*>(resize1));
+    if (paced) hook_vtable(sc3.Get(), port::current_index, reinterpret_cast<void*>(current_index));
+  }
+  if (paced) {
+    hook_vtable(chain, vt::SwapChain_GetBuffer, reinterpret_cast<void*>(get_buffer));
+    if (sc3) hook_vtable(sc3.Get(), vt::SwapChain_GetBuffer, reinterpret_cast<void*>(get_buffer));
   }
   ComPtr<IDXGISwapChain1> sc1;
   if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&sc1)))) {
@@ -707,24 +963,48 @@ void attach(IUnknown* creator, IDXGISwapChain* chain) {
 }
 thread_local bool creating_swapchain{};
 // DXGI may implement the older factory method through the newer one.
+// The present thread's queue: same type and priority as the game's, on the same device.
+std::unique_ptr<Pacer> make_pacer(IUnknown* device) {
+  ComPtr<ID3D12CommandQueue> game, present;
+  ComPtr<ID3D12Device> dev;
+  if (!Pacer::wanted() || !device || FAILED(device->QueryInterface(IID_PPV_ARGS(&game)))) return nullptr;
+  auto desc = game->GetDesc();
+  if (desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT || FAILED(game->GetDevice(IID_PPV_ARGS(&dev))) ||
+      FAILED(dev->CreateCommandQueue(&desc, IID_PPV_ARGS(&present))))
+    return nullptr;
+  present->SetName(L"Bifrost present queue");
+  auto pacer = std::make_unique<Pacer>(game.Get(), present.Get(), real_present);
+  if (!pacer->ready()) {
+    ACO_LOG("Bifrost: present thread unavailable, presenting on the game thread");
+    return nullptr;
+  }
+  return pacer;
+}
 template<class Desc, class Chain, class Create>
 HRESULT create_chain(IUnknown* device, HWND hwnd, Desc* d, UINT* w, Chain** out, Create create) {
-  if (creating_swapchain || !d || !out) return create(d);
+  if (creating_swapchain || !d || !out) return create(d, device);
   creating_swapchain = true;
+  auto pacer = make_pacer(device);
+  IUnknown* owner = pacer ? static_cast<IUnknown*>(pacer->queue()) : device;
   UINT wide_width = wide::requested() ? wide::width(hwnd, *w) : 0;
   HRESULT hr = E_FAIL;
   if (wide_width) {
     auto old = *w;
     *w = wide_width;
-    hr = create(d);
+    hr = create(d, owner);
     *w = old;
   }
   bool full = SUCCEEDED(hr);
-  if (!full) hr = create(d);
+  if (!full) hr = create(d, owner);
+  if (FAILED(hr) && pacer) {
+    ACO_LOG("Bifrost: swapchain on the present queue failed (0x%08lx), presenting on the game thread", hr);
+    pacer.reset();
+    hr = create(d, device);
+  }
   creating_swapchain = false;
   if (SUCCEEDED(hr) && *out) {
     if (full) wide::attach(*out, hwnd);
-    attach(device, *out);
+    attach(device, *out, std::move(pacer));
     if (dual::enabled() || eye::alternating()) {
       static std::once_flag sdk;
       std::call_once(sdk, quiver_init);
@@ -739,7 +1019,7 @@ HRESULT WINAPI swap(IDXGIFactory* f, IUnknown* device, DXGI_SWAP_CHAIN_DESC* des
   if (!desc) return fn(f, device, desc, out);
   auto local = *desc;
   return create_chain(device, local.OutputWindow, &local, &local.BufferDesc.Width, out,
-                      [&](auto* d) { return fn(f, device, d, out); });
+                      [&](auto* d, IUnknown* owner) { return fn(f, owner, d, out); });
 }
 HRESULT WINAPI swap_hwnd(IDXGIFactory2* f, IUnknown* device, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc,
                          const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* restrict_to, IDXGISwapChain1** out) {
@@ -747,7 +1027,7 @@ HRESULT WINAPI swap_hwnd(IDXGIFactory2* f, IUnknown* device, HWND hwnd, const DX
   if (!desc) return fn(f, device, hwnd, desc, fs, restrict_to, out);
   auto local = *desc;
   return create_chain(device, hwnd, &local, &local.Width, out,
-                      [&](auto* d) { return fn(f, device, hwnd, d, fs, restrict_to, out); });
+                      [&](auto* d, IUnknown* owner) { return fn(f, owner, hwnd, d, fs, restrict_to, out); });
 }
 }  // namespace
 UINT option(const wchar_t* section, const wchar_t* key, UINT fallback) {
