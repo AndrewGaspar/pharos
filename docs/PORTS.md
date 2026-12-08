@@ -4,6 +4,8 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Gaslight 0.1.0-dev.3: Syndicate no longer quits at startup with a small render scale on a desktop of unusual shape. On the user's phone stream (2868×1320), Performance and Ultra Performance quit the game about 3 s in; on 32:9, Ultra Performance did. Gaslight now raises the scale there until a common-aspect mode is 720 lines tall (0.600 at 2868×1320, 0.500 at 5120×1440) and logs it. Lab r51, r66, r75 and r76 reached the world with 0 DLSS failures. Quality and render scale still apply at the next start.
+
 ## Build and run
 
 Use the Pharos build prerequisites and pass the directory containing the installed game's shader bank. The packager reads that bank and writes a signature table beside the proxy. Regenerate the table after a game update. The package contains no game shader bytecode.
