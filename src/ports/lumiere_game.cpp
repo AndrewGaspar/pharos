@@ -1,0 +1,413 @@
+// Unity's own display and graphics settings (docs/LUMIERE.md, "The game's settings code").
+//
+// ACU.exe (the Ubisoft Connect build the lab runs) is packed; its code was read from a lab
+// process's memory (run r34). The settings live in three copies of one 0x890-byte object, all with
+// the ACU.ini [Graphics] fields at the same offsets: the current settings, the copy the game applies
+// (its menus edit it) and the committed copy the Display page reverts to. A job of the game's own,
+// once a frame, applies the second copy when its byte +0x84 is set: Settings::Apply loads the
+// quality preset the object names (+0x24, 5 = custom) over its fields, hands the object to the
+// renderer, resolves the display mode from DisplayWidth/Height/RefreshRate when the mode index is
+// -1, and posts WM_APP to the game's window, whose handler switches the mode. Lumière writes the
+// fields (with the values the game's own setters derive from them, and the preset that matches)
+// into the three copies and sets the byte; it never calls into the game.
+//
+// Every address is an RVA of this build; each is checked against the code's bytes first, and a
+// mismatch turns the feature off with a log line.
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "core/log.h"
+#include "ports/anvil11_config.h"
+#include "ports/anvil11_profile.h"
+
+namespace lumiere_game {
+namespace {
+
+uintptr_t g_base = 0;
+
+bool readable(uintptr_t a, size_t n) {
+  const uintptr_t end = a + n;
+  while (a < end) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !mbi.Protect)
+      return false;
+    a = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+  }
+  return true;
+}
+
+// pattern: hex bytes separated by blanks, ?? for any.
+bool match(uintptr_t rva, const char* pattern) {
+  std::vector<int> want;
+  for (const char* p = pattern; *p;) {
+    while (*p == ' ') ++p;
+    if (!*p) break;
+    if (p[0] == '?') {
+      want.push_back(-1);
+      p += 2;
+    } else {
+      want.push_back(int(strtoul(std::string(p, 2).c_str(), nullptr, 16)));
+      p += 2;
+    }
+  }
+  if (!readable(g_base + rva, want.size())) return false;
+  auto* b = reinterpret_cast<const uint8_t*>(g_base + rva);
+  for (size_t i = 0; i < want.size(); ++i)
+    if (want[i] >= 0 && b[i] != want[i]) return false;
+  return true;
+}
+// The RVA an instruction at `rva` refers to through the rel32 at rva + at, the instruction being len long.
+uintptr_t rel_target(uintptr_t rva, int at, int len) {
+  int32_t d;
+  memcpy(&d, reinterpret_cast<const void*>(g_base + rva + at), 4);
+  return uintptr_t(int64_t(rva) + len + d);
+}
+
+// ---- the settings object (ACU.ini [Graphics]; field offsets from the game's ACU.ini writer) ----
+constexpr size_t kSize = 0x890;
+constexpr int kPreset = 0x24, kModeIndex = 0x18, kWindowMode = 0x20, kWidth = 0x40, kHeight = 0x44, kRefresh = 0x48;
+constexpr int kApply = 0x84;    // in the applied copy: Settings::Apply wanted (the game's job runs it)
+constexpr int kIniPath = 0x86;  // the ACU.ini path, UTF-16
+
+struct Field {
+  const wchar_t* key;  // ACU.ini [Graphics]
+  const char* name;    // Lumière's ini ([graphics])
+  int off;
+  bool byte;
+  int max;
+};
+// Checked in the ACU.ini writer (RVA 0x217ba90): each value is read from the object right before its key.
+constexpr Field kFields[] = {
+    {L"EnvironmentQuality", "environment", 0x70, false, 4},
+    {L"TextureQuality", "texture", 0x74, false, 2},
+    {L"ShadowQuality", "shadow", 0x78, false, 2},
+    {L"SSAO", "ssao", 0x38, false, 2},
+    {L"AntiAliasingMode", "antialiasing", 0x3c, false, 5},
+    {L"Bloom", "bloom", 0x7e, true, 1},
+    {L"Tessellation", "tessellation", 0x7f, true, 1},
+    {L"VSync", "vsync", 0x7c, true, 1},
+    {L"Stretching", "stretching", 0x7d, true, 1},
+    {L"WindowMode", "window_mode", kWindowMode, false, 2},
+};
+constexpr int kEnv = 0, kShadow = 2, kAA = 4;
+constexpr int kNumFields = int(sizeof(kFields) / sizeof(kFields[0]));
+
+struct Check {
+  uintptr_t rva;
+  const char* bytes;
+};
+constexpr Check kChecks[] = {
+    // the ACU.ini writer: the field it reads before each key
+    {0x217bbb9, "8b 4f 40"}, {0x217bc1e, "8b 4f 44"}, {0x217bc83, "8b 4f 48"}, {0x217bce8, "8b 4f 20"},
+    {0x217bd47, "80 7f 7c 00"}, {0x217bd72, "80 7f 7d 00"}, {0x217bda3, "8b 4f 70"}, {0x217be08, "8b 4f 74"},
+    {0x217be6d, "8b 4f 78"}, {0x217befa, "8b 4f 38"}, {0x217bf31, "80 7f 7e 00"}, {0x217bf62, "8b 4f 3c"},
+    {0x217bfc1, "80 7f 7f 00"}, {0x217baef, "48 8d 9f 86 00 00 00"},
+    // the preset matcher: preset i matches when environment, SSAO, AA, bloom, shadow and texture equal its fields
+    {0x2170310, "40 53 48 83 ec 20 44 8b 59 70"},
+    {0x2170350, "4d 63 11 49 8b c2 48 69 c0 90 08 00 00 48 03 c3 44 3b 58 70 75 29 8b 48 38 39 4a 38 75 21 8b 48 3c "
+                "39 4a 3c 75 19 0f b6 48 7e 38 4a 7e 75 10 8b 48 78 39 4a 78 75 08 8b 48 74 39 4a 74 74 18"},
+    {0x2170396, "41 83 f8 05 72 b4 b8 05 00 00 00"},
+    // the environment setter: +0x60, +0x64 and the byte +0x81 for each level (0..4)
+    {0x217d8c0, "40 53 48 83 ec 20 33 c0 85 d2 48 8b d9 0f 44 d0 b8 04 00 00 00 3b d0 0f 43 d0 89 51 70"},
+    {0x217d8e5, "c6 81 81 00 00 00 01"},
+    {0x217d8f4, "c7 41 60 32 00 00 00 c7 41 64 46 00 00 00"},
+    {0x217d910, "c7 41 60 2d 00 00 00 c7 41 64 41 00 00 00"},
+    {0x217d92c, "c7 41 60 28 00 00 00 c7 41 64 3c 00 00 00"},
+    {0x217d948, "c7 41 60 23 00 00 00 c7 41 64 37 00 00 00"},
+    {0x217d958, "c7 41 60 1e 00 00 00 c7 41 64 32 00 00 00 c6 81 81 00 00 00 00"},
+    // the shadow setter: +0x68, +0x6c and the float +0x50 for each level (0..2)
+    {0x217e950, "40 53 48 83 ec 20 33 c0 85 d2 48 8b d9 0f 44 d0 b8 02 00 00 00 3b d0 0f 43 d0 89 51 78"},
+    {0x217e979, "c7 41 68 15 00 00 00 c7 41 6c 28 00 00 00 c7 41 50 00 00 00 40"},
+    {0x217e99c, "c7 41 68 0f 00 00 00 c7 41 6c 1e 00 00 00 c7 41 50 00 00 80 3f"},
+    {0x217e9bf, "c7 41 68 09 00 00 00 c7 41 6c 14 00 00 00 c7 41 50 00 00 00 3f"},
+    // Settings::Apply (0x215adb0): the preset loader skips 5 (custom); the mode resolves from the size
+    // when the index is -1; then PostMessage(window, WM_APP, &settings, 0)
+    {0x215af71, "8b 53 24 48 8b cb e8"},
+    {0x215b0b0, "83 fa 05 0f 84"},
+    {0x215b07c, "48 8b 44 24 40 45 33 c9 48 8b 88 f0 06 00 00 4c 8b c3 ba 00 80 00 00"},
+    {0x216c830, "48 89 5c 24 18 57 48 83 ec 30 0f b7 05 ?? ?? ?? ?? 48 8b f9 8b 49 14 3b c8"},
+    {0x216c885, "8b 4f 18 0f b7 43 0a 3b c8"},
+    // WM_APP handler: ChangeDisplayMode(renderer, ResolveMode(settings), window mode +0x20)
+    {0x2178f80, "81 fa 00 80 00 00 0f 85 ?? ?? ?? ?? 57 48 83 ec 20 48 89 5c 24 30 48 8b 1d ?? ?? ?? ?? 48 8b f9 e8 "
+                "?? ?? ?? ?? 44 8b 47 20"},
+};
+
+uint8_t* g_settings = nullptr;   // the current settings
+uint8_t* g_applied = nullptr;    // the copy the job applies (the menus edit it)
+uint8_t* g_committed = nullptr;  // the Display page's copy of what was last kept
+const uint8_t* g_presets = nullptr;  // five objects: low .. ultra
+bool g_ok = false;
+
+uint8_t* copies(int i) { return i == 0 ? g_settings : i == 1 ? g_applied : g_committed; }
+
+bool check_settings() {
+  constexpr uintptr_t kGetter = 0x216b8e0, kGetApplied = 0x216e710, kJob = 0x21dc830, kCommit = 0x217c030,
+                      kApplyFn = 0x215adb0, kPresetLea = 0x2170348;
+  for (const auto& c : kChecks)
+    if (!match(c.rva, c.bytes)) {
+      ACO_LOG("game: ACU.exe's settings code at 0x%llx differs", (unsigned long long)c.rva);
+      return false;
+    }
+  // Settings getters: lea rax, [object]; ret
+  if (!match(kGetter, "48 8d 05 ?? ?? ?? ?? c3") || !match(kGetApplied, "48 8d 05 ?? ?? ?? ?? c3")) return false;
+  const uintptr_t settings = rel_target(kGetter, 3, 7), applied = rel_target(kGetApplied, 3, 7);
+  // The game's job: if (applied.+0x84) { Settings::Apply(&applied); applied.+0x84 = 0; }
+  if (!match(kJob, "48 83 ec 28 e8 ?? ?? ?? ?? e8 ?? ?? ?? ?? 80 b8 84 00 00 00 00 74 19 e8 ?? ?? ?? ?? 48 8b c8 e8 "
+                   "?? ?? ?? ?? e8 ?? ?? ?? ?? c6 80 84 00 00 00 00") ||
+      rel_target(kJob + 9, 1, 5) != kGetApplied || rel_target(kJob + 23, 1, 5) != kGetApplied ||
+      rel_target(kJob + 31, 1, 5) != kApplyFn || rel_target(kJob + 36, 1, 5) != kGetApplied)
+    return false;
+  if (rel_target(0x215af77, 1, 5) != 0x215b0b0) return false;
+  // The committed copy: lea rdx, [settings]; lea rcx, [committed]; jmp copy
+  if (!match(kCommit, "48 8d 15 ?? ?? ?? ?? 48 8d 0d ?? ?? ?? ?? e9") || rel_target(kCommit, 3, 7) != settings)
+    return false;
+  const uintptr_t committed = rel_target(kCommit + 7, 3, 7);
+  if (!match(kPresetLea, "48 8d 1d")) return false;
+  const uintptr_t presets = rel_target(kPresetLea, 3, 7);
+  if (!readable(g_base + settings, kSize) || !readable(g_base + applied, kSize) ||
+      !readable(g_base + committed, kSize) || !readable(g_base + presets, 5 * kSize))
+    return false;
+  g_settings = reinterpret_cast<uint8_t*>(g_base + settings);
+  g_applied = reinterpret_cast<uint8_t*>(g_base + applied);
+  g_committed = reinterpret_cast<uint8_t*>(g_base + committed);
+  g_presets = reinterpret_cast<const uint8_t*>(g_base + presets);
+  ACO_LOG("game: settings object at RVA 0x%llx (applied copy 0x%llx, committed 0x%llx, presets 0x%llx)",
+          (unsigned long long)settings, (unsigned long long)applied, (unsigned long long)committed,
+          (unsigned long long)presets);
+  return true;
+}
+
+int get(const uint8_t* o, const Field& f) {
+  if (f.byte) return o[f.off];
+  int v;
+  memcpy(&v, o + f.off, 4);
+  return v;
+}
+void put(uint8_t* o, const Field& f, int v) {
+  if (f.byte)
+    o[f.off] = uint8_t(v);
+  else
+    memcpy(o + f.off, &v, 4);
+}
+int geti(const uint8_t* o, int off) {
+  int v;
+  memcpy(&v, o + off, 4);
+  return v;
+}
+void puti(uint8_t* o, int off, int v) { memcpy(o + off, &v, 4); }
+
+// What the game's setters derive from a value (checked above), then the preset the fields match.
+void derive(uint8_t* o, int field) {
+  if (field == kEnv) {
+    static constexpr int a[] = {0x1e, 0x23, 0x28, 0x2d, 0x32}, b[] = {0x32, 0x37, 0x3c, 0x41, 0x46};
+    const int e = std::min(std::max(geti(o, 0x70), 0), 4);
+    puti(o, 0x60, a[e]);
+    puti(o, 0x64, b[e]);
+    o[0x81] = e >= 2;
+  } else if (field == kShadow) {
+    static constexpr int a[] = {9, 0xf, 0x15}, b[] = {0x14, 0x1e, 0x28};
+    static constexpr float c[] = {0.5f, 1.0f, 2.0f};
+    const int s = std::min(std::max(geti(o, 0x78), 0), 2);
+    puti(o, 0x68, a[s]);
+    puti(o, 0x6c, b[s]);
+    memcpy(o + 0x50, &c[s], 4);
+  }
+}
+int preset_of(const uint8_t* o) {
+  for (int i = 0; i < 5; ++i) {
+    const uint8_t* p = g_presets + i * kSize;
+    if (geti(o, 0x70) == geti(p, 0x70) && geti(o, 0x38) == geti(p, 0x38) && geti(o, 0x3c) == geti(p, 0x3c) &&
+        o[0x7e] == p[0x7e] && geti(o, 0x78) == geti(p, 0x78) && geti(o, 0x74) == geti(p, 0x74))
+      return i;
+  }
+  return 5;
+}
+void set_field(int i, int v) {
+  for (int c = 0; c < 3; ++c) {
+    uint8_t* o = copies(c);
+    put(o, kFields[i], v);
+    derive(o, i);
+    puti(o, kPreset, preset_of(o));
+  }
+}
+
+std::wstring acu_ini() {
+  const wchar_t* p = reinterpret_cast<const wchar_t*>(g_settings + kIniPath);
+  std::wstring s;
+  for (int i = 0; i < 260 && p[i]; ++i) s += p[i];
+  if (s.size() < 7 || _wcsicmp(s.c_str() + s.size() - 7, L"ACU.ini") != 0) return {};
+  return s;
+}
+
+// ---- options ([graphics] in lumiere.ini) ----
+struct Want {
+  bool set = false;  // false: "game" (the game's setting)
+  int value = 0;
+};
+Want g_last[kNumFields];  // the options as last applied
+bool g_first = true;
+unsigned g_seen_gen = ~0u;
+int g_saved_aa = -1;  // the game's AA before Lumière switched it off for DLSS
+uint64_t g_ini_check = 0;
+std::mutex g_mu;
+std::string g_status = "{}";
+uint64_t g_count = 0;
+std::string g_last_change;
+
+bool busy() { return g_applied[kApply] != 0; }
+
+Want read_want(const Field& f) {
+  std::string v = anvil11::ini_read(L"graphics", std::wstring(f.name, f.name + strlen(f.name)).c_str(), "game");
+  Want w;
+  if (v.empty() || v == "game") return w;
+  char* end = nullptr;
+  long n = strtol(v.c_str(), &end, 10);
+  if (end == v.c_str() || n < 0 || n > f.max) {
+    ACO_LOG("game: [graphics] %s=%s is not 0..%d or game: ignored", f.name, v.c_str(), f.max);
+    return w;
+  }
+  w.set = true;
+  w.value = int(n);
+  return w;
+}
+
+void write_ini(const std::wstring& ini, const Field& f, int v) {
+  if (ini.empty()) return;
+  wchar_t buf[16];
+  swprintf(buf, 16, L"%d", v);
+  WritePrivateProfileStringW(L"Graphics", f.key, buf, ini.c_str());
+}
+
+void present_impl(uint64_t frame) {
+  // The game has read ACU.ini and applied its mode, and nothing of its own is pending.
+  if (frame < 120 || geti(g_settings, kModeIndex) < 0 || busy()) return;
+  // While the game's AA is off for DLSS, ACU.ini keeps the person's choice: the game rewrites the
+  // file from its settings object when its menus apply something, and that object has AA off.
+  if (g_saved_aa > 0 && frame >= g_ini_check) {
+    g_ini_check = frame + 300;
+    const std::wstring ini = acu_ini();
+    if (!ini.empty() && int(GetPrivateProfileIntW(L"Graphics", kFields[kAA].key, -1, ini.c_str())) != g_saved_aa) {
+      write_ini(ini, kFields[kAA], g_saved_aa);
+      ACO_LOG("game: ACU.ini AntiAliasingMode set back to %d (the game wrote its DLSS-time 0)", g_saved_aa);
+    }
+  }
+  const unsigned gen = anvil11::config_generation();
+  if (gen == g_seen_gen) return;
+  g_seen_gen = gen;
+  const auto& cfg = anvil11::config();
+  const std::wstring ini = acu_ini();
+  std::string changes, opts;
+  bool any = false;
+  for (int i = 0; i < kNumFields; ++i) {
+    const Field& f = kFields[i];
+    Want w = read_want(f);
+    const bool changed = g_first ? w.set : (w.set != g_last[i].set || w.value != g_last[i].value);
+    g_last[i] = w;
+    if (changed) opts += std::string(" ") + f.name + "=" + (w.set ? std::to_string(w.value) : "game");
+    if (!changed || !w.set) continue;
+    const int cur = get(g_settings, f);
+    if (cur == w.value && get(g_applied, f) == w.value) continue;
+    set_field(i, w.value);
+    write_ini(ini, f, w.value);
+    if (i == kAA) g_saved_aa = -1;
+    any = true;
+    changes += std::string(changes.empty() ? "" : ", ") + f.name + " " + std::to_string(cur) + " -> " +
+               std::to_string(w.value);
+  }
+  // DLSS replaces the game's anti-aliasing: switched off while DLSS is enabled, given back after
+  // (not written to ACU.ini, so the person's choice stays theirs).
+  const Field& aa = kFields[kAA];
+  const bool aa_off = cfg.sr_enabled && cfg.game_aa_off;
+  const int cur_aa = get(g_settings, aa);
+  if (aa_off && cur_aa != 0) {
+    g_saved_aa = cur_aa;
+    set_field(kAA, 0);
+    any = true;
+    changes += std::string(changes.empty() ? "" : ", ") + "antialiasing " + std::to_string(cur_aa) + " -> 0 (DLSS)";
+  } else if (!aa_off && g_saved_aa > 0 && cur_aa == 0) {
+    set_field(kAA, g_saved_aa);
+    any = true;
+    changes += std::string(changes.empty() ? "" : ", ") + "antialiasing 0 -> " + std::to_string(g_saved_aa) +
+               " (DLSS off)";
+    g_saved_aa = -1;
+  }
+  g_first = false;
+  if (!opts.empty()) ACO_LOG("config: [graphics]%s", opts.c_str());
+  if (!any) return;
+  std::atomic_thread_fence(std::memory_order_release);
+  g_applied[kApply] = 1;
+  ++g_count;
+  g_last_change = changes;
+  ACO_LOG("game: graphics options applied through the game's own path: %s (preset %d)", changes.c_str(),
+          geti(g_applied, kPreset));
+}
+
+// ---- GameHooks ----
+bool init() {
+  g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  g_ok = check_settings();
+  if (!g_ok) {
+    ACO_LOG("game: ACU.exe's settings code differs from the build Lumière knows: live render scale and "
+            "graphics options off, the render scale applies at the next start");
+    return false;
+  }
+  return true;
+}
+
+bool request_mode(unsigned w, unsigned h, unsigned refresh) {
+  if (!g_ok || busy()) return false;
+  for (int c = 0; c < 2; ++c) {
+    uint8_t* o = copies(c);
+    puti(o, kWidth, int(w));
+    puti(o, kHeight, int(h));
+    if (refresh) puti(o, kRefresh, int(refresh));
+    puti(o, kModeIndex, -1);  // Settings::Apply resolves it from the size and refresh rate
+  }
+  std::atomic_thread_fence(std::memory_order_release);
+  g_applied[kApply] = 1;
+  ACO_LOG("game: display mode %ux%u @%d requested through the game's apply path (window mode %d)", w, h,
+          geti(g_applied, kRefresh), geti(g_applied, kWindowMode));
+  return true;
+}
+
+void present(uint64_t frame) {
+  if (!g_ok) return;
+  std::lock_guard lk(g_mu);
+  present_impl(frame);
+}
+
+const char* status() {
+  std::lock_guard lk(g_mu);
+  if (!g_ok) return "{\"ok\":false}";
+  std::string s = "{\"ok\":true,\"applied\":" + std::to_string(g_count) + ",\"pending\":" +
+                  std::to_string(g_applied[kApply]) + ",\"mode\":[";
+  for (int c = 0; c < 2; ++c) {
+    const uint8_t* o = copies(c);
+    s += std::string(c ? "," : "") + "[" + std::to_string(geti(o, 0x14)) + "," + std::to_string(geti(o, kModeIndex)) +
+         "," + std::to_string(geti(o, kWidth)) + "," + std::to_string(geti(o, kHeight)) + "," +
+         std::to_string(geti(o, kRefresh)) + "]";
+  }
+  s += "],\"preset\":[" + std::to_string(geti(g_settings, kPreset)) + "," + std::to_string(geti(g_applied, kPreset)) +
+       "],\"saved_aa\":" + std::to_string(g_saved_aa) + ",\"graphics\":{";
+  for (int i = 0; i < kNumFields; ++i)
+    s += std::string(i ? "," : "") + "\"" + kFields[i].name + "\":[" + std::to_string(get(g_settings, kFields[i])) +
+         "," + std::to_string(get(g_applied, kFields[i])) + "]";
+  s += "},\"last\":\"" + g_last_change + "\"}";
+  g_status = s;
+  return g_status.c_str();
+}
+
+}  // namespace
+
+extern const anvil11::GameHooks kHooks;
+const anvil11::GameHooks kHooks = {init, request_mode, present, status};
+}  // namespace lumiere_game

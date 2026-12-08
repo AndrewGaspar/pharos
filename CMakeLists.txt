@@ -192,4 +192,4 @@ add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/ga
   src/ports/gaslight_game.cpp)
 # Lumiere: Assassin's Creed Unity (D3D11, ACU.exe): the same, with Unity's passes and camera layout.
 add_anvil11_port(lumiere ACU Lumiere "Assassin's Creed Unity" src/ports/lumiere_profile.cpp
-  src/ports/lumiere_desktop.cpp src/core/iat.cpp)
+  src/ports/lumiere_desktop.cpp src/ports/lumiere_game.cpp src/core/iat.cpp)

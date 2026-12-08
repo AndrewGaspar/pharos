@@ -1896,8 +1896,13 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     g_scale = want;
   }
   reenumerate();  // the game lists the modes again, now shown at the new scale (and the floor is redone)
+  // The size the game is asked for, entered in the newest list so it maps back to the real mode: a
+  // game that does not list the modes again (Unity: it takes the desktop's size, told scaled, live
+  // r42) asks for exactly this size. Syndicate has just listed them: the same entry.
+  UINT sw = real.w, shh = real.h;
+  show_mode(&sw, &shh);
   const float s = cur_scale();
-  const Size shown = s >= 1.0f ? real : Size{scaled_by(real.w, s), scaled_by(real.h, s)};
+  const Size shown{sw, shh};
   // The game takes one display change at a time: while one of its own is pending, the next request
   // (30 frames on) tries again.
   if (!g_game->request_mode(shown.w, shown.h, hz)) {
