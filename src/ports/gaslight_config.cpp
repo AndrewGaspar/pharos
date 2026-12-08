@@ -65,17 +65,19 @@ void reload_config() {
   c.scale = float(atof(read(ini, L"upscaler", L"scale", "0").c_str()));
   c.compare = truthy(read(ini, L"upscaler", L"compare", "0"));
   c.jitter = truthy(read(ini, L"upscaler", L"jitter", "1"));
+  c.min_mode_h = atoi(read(ini, L"upscaler", L"min_mode_h", "720").c_str());
   c.jitter_x = float(atof(read(ini, L"upscaler", L"jitter_x", "1").c_str()));
   c.jitter_y = float(atof(read(ini, L"upscaler", L"jitter_y", "1").c_str()));
   bool changed = !g_loaded || c.sr_enabled != g_config.sr_enabled || c.preset != g_config.preset ||
                  c.quality != g_config.quality || c.scale != g_config.scale || c.compare != g_config.compare ||
                  c.jitter != g_config.jitter || c.jitter_x != g_config.jitter_x || c.jitter_y != g_config.jitter_y ||
-                 c.toggle_key != g_config.toggle_key;
+                 c.toggle_key != g_config.toggle_key ||
+                 c.min_mode_h != g_config.min_mode_h;
   if (changed)
     ACO_LOG("config: [upscaler] enabled=%d toggle_key=%s preset=%s quality=%s scale=%g (render scale %.3f) compare=%d "
-            "jitter=%d (%g,%g)",
+            "jitter=%d (%g,%g) min_mode_h=%d",
             c.sr_enabled, c.toggle_key.c_str(), c.preset.c_str(), c.quality.c_str(), c.scale, c.render_scale(),
-            c.compare, c.jitter, c.jitter_x, c.jitter_y);
+            c.compare, c.jitter, c.jitter_x, c.jitter_y, c.min_mode_h);
   g_config = c;
   g_loaded = true;
 }

@@ -37,7 +37,7 @@ apply = "live"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The render resolution as a share of the display's, on each axis."
+help = "The render resolution as a share of the display's, on each axis. On a display of an unusual shape (not 16:9, 16:10, 4:3, 5:4 or 21:9, such as a phone's or 32:9) the game refuses small resolutions, so Gaslight raises the scale to the smallest it accepts (about 60% at 2868x1320, 50% at 5120x1440) and says so in gaslight.log."
 apply = "restart"
 
 [option."upscaler.scale"]

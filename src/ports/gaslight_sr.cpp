@@ -151,21 +151,78 @@ std::atomic<int64_t> g_last_eval_us{0};
 // ---- the swapchain ----
 std::mutex g_mu;  // swapchain and SR resources (render thread, lab thread)
 
-// The render scale, fixed at startup: the game picks its resolution from the display modes, which
-// it reads once, so a change of quality or scale applies at the next start.
-float g_scale = 1.0f;
-UINT scaled(UINT v) { return std::max(1u, UINT(std::lround(double(v) * g_scale))); }
-// Display modes as the game is shown them (scaled) and the real ones, so its choice maps back.
+// The render scale (live). The game picks its resolution from the display modes it is shown, so a
+// new scale reaches the render size when the game next enumerates the modes and resizes
+// (docs/GASLIGHT.md, "Live render scale"). Guarded by g_modes_mu.
 std::mutex g_modes_mu;
-std::vector<std::pair<std::pair<UINT, UINT>, std::pair<UINT, UINT>>> g_modes;  // shown -> real
+float g_scale = 1.0f;     // the scale the options ask for
+float g_floor = 0;        // the smallest scale the game survives with the current display (below)
+UINT scaled_by(UINT v, float s) { return std::max(1u, UINT(std::lround(double(v) * s))); }
+float safe_scale(float s, float floor) { return s < 1.0f && s < floor ? std::min(1.0f, floor) : s; }
+float cur_scale() {
+  std::lock_guard lk(g_modes_mu);
+  return safe_scale(g_scale, g_floor);
+}
+// The smallest render scale (docs/GASLIGHT.md, "Smallest render size"; measured, runs r20-r76).
+// On a desktop of a shape the game knows it takes any scaled mode (0.333 runs on 16:9, 16:10, 4:3,
+// 5:4, 64:27, 43:18 and 12:5 desktops). On any other shape (2868x1320, a phone's; 5120x1440, 32:9)
+// it exits during startup unless the list holds a 4:3, 5:4, 16:9 or 16:10 mode at least 720 lines
+// tall: on 2868x1320 0.6 runs (1600x1200 and 1920x1200 shown 720 tall) and 0.598 exits. So on
+// such a desktop the scale is raised until its tallest common-aspect mode is shown min_mode_h tall.
+bool aspect_near(UINT w, UINT h, double a) { return h && std::fabs(double(w) / double(h) / a - 1.0) < 0.015; }
+bool common_aspect(UINT w, UINT h) {
+  return aspect_near(w, h, 4.0 / 3) || aspect_near(w, h, 5.0 / 4) || aspect_near(w, h, 16.0 / 9) ||
+         aspect_near(w, h, 16.0 / 10);
+}
+bool known_desktop_aspect(UINT w, UINT h) {
+  return common_aspect(w, h) || aspect_near(w, h, 64.0 / 27) || aspect_near(w, h, 43.0 / 18) ||
+         aspect_near(w, h, 12.0 / 5);
+}
+float scale_floor(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
+  const int min_h = config().min_mode_h;
+  if (min_h <= 0 || !desk_w || known_desktop_aspect(desk_w, desk_h)) return 0;
+  UINT tallest = 0;
+  for (auto& [w, h] : modes)
+    if (common_aspect(w, h)) tallest = std::max(tallest, h);
+  if (tallest <= UINT(min_h)) return 1.0f;
+  float s = float(double(min_h) / double(tallest));  // the smallest scale that shows it min_h tall
+  while (scaled_by(tallest, s) < UINT(min_h)) s = std::nextafter(s, 2.0f);
+  return s;
+}
+UINT scaled(UINT v) { return scaled_by(v, cur_scale()); }
+// Display modes as the game was shown them (scaled) and the real ones, so its choice maps back. One
+// generation per scale the game enumerated the modes at, newest last: a shown size is looked up in
+// the newest generation first (the list the game has now), then in older ones (a size the game
+// kept from before a scale change).
+struct Size {
+  UINT w = 0, h = 0;
+  bool operator==(const Size& o) const { return w == o.w && h == o.h; }
+};
+struct ModeGen {
+  float scale;
+  std::vector<std::pair<Size, Size>> map;  // shown -> real
+};
+std::vector<ModeGen> g_gens;
+// The mode the game last resized to, as it asked for it and as the swapchain got it. The game keeps
+// its mode and asks for it again whenever it re-enters fullscreen (focus regained), whatever the
+// list says now (live, r19): that size keeps its real mode, even if the newest list maps it to
+// another one.
+Size g_game_mode, g_game_real;
+float g_logged_scale = 0;  // the configured scale last logged (before_present)
 bool real_of(UINT w, UINT h, UINT* rw, UINT* rh) {
   std::lock_guard lk(g_modes_mu);
-  for (auto& [shown, real] : g_modes)
-    if (shown.first == w && shown.second == h) {
-      *rw = real.first;
-      *rh = real.second;
-      return true;
-    }
+  if (g_game_real.w && g_game_mode == Size{w, h}) {
+    *rw = g_game_real.w;
+    *rh = g_game_real.h;
+    return true;
+  }
+  for (auto g = g_gens.rbegin(); g != g_gens.rend(); ++g)
+    for (auto& [shown, real] : g->map)
+      if (shown == Size{w, h}) {
+        *rw = real.w;
+        *rh = real.h;
+        return true;
+      }
   return false;
 }
 struct Chain {
@@ -1150,7 +1207,11 @@ using GetBufferFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, REFIID, v
 using GetDescFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
 using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 
-void setup_chain(IDXGISwapChain* sc, const char* why) {
+// The render scale the options ask for: 1 (the display size) while [upscaler] enabled is off.
+float wanted_scale() { return config().sr_enabled ? std::clamp(config().render_scale(), 0.25f, 1.0f) : 1.0f; }
+
+// req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
+void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
   C.sc = sc;
@@ -1162,8 +1223,8 @@ void setup_chain(IDXGISwapChain* sc, const char* why) {
   C.real_bb.Reset();
   C.real_rtv.Reset();
   C.virt = false;
-  C.rw = scaled(C.dw);
-  C.rh = scaled(C.dh);
+  C.rw = req.w ? req.w : scaled(C.dw);
+  C.rh = req.h ? req.h : scaled(C.dh);
   if (C.rw >= C.dw && C.rh >= C.dh) {
     C.rw = C.dw;
     C.rh = C.dh;
@@ -1225,9 +1286,14 @@ void install(ID3D11Device* dev) {
   hook_vtable(g_imm, Context_RSSetScissorRects, reinterpret_cast<void*>(hk_RSSetScissorRects));
   hook_vtable(g_imm, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
   g_toggle.sync();
-  g_scale = config().sr_enabled ? std::clamp(config().render_scale(), 0.25f, 1.0f) : 1.0f;
+  const float s = wanted_scale();
+  {
+    std::lock_guard lk(g_modes_mu);
+    g_scale = s;
+    g_logged_scale = s;
+  }
   g_installed = true;
-  ACO_LOG("sr: installed (SR %s at startup, render scale %.3f)", config().sr_enabled ? "on" : "off", g_scale);
+  ACO_LOG("sr: installed (SR %s at startup, render scale %.3f)", config().sr_enabled ? "on" : "off", s);
 }
 
 void swapchain_created(IDXGISwapChain* sc) {
@@ -1259,25 +1325,55 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
           mapped ? " (a scaled display mode: the swapchain gets the real size)" : "", *hr);
   if (mapped) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
-  setup_chain(sc, "resized");
+  {
+    std::lock_guard ml(g_modes_mu);
+    if (w && h) {
+      g_game_mode = {w, h};
+      g_game_real = mapped ? Size{dw, dh} : Size{};
+    }
+  }
+  // The game sizes its targets from the mode it asked for: that is the render size.
+  setup_chain(sc, "resized", w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{});
   return true;
 }
 
-bool scaling_modes() { return g_installed && g_scale < 1.0f; }
+bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
+void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
+  if (!g_installed) return;
+  std::lock_guard lk(g_modes_mu);
+  const float floor = scale_floor(desk_w, desk_h, modes);
+  if (floor != g_floor && g_scale < 1.0f && g_scale < floor)
+    ACO_LOG("sr: render scale %.3f is too small for a %ux%u desktop: the game exits at startup unless a 4:3, 5:4, "
+            "16:9 or 16:10 display mode is shown at least %d lines tall; rendering at %.3f instead",
+            g_scale, desk_w, desk_h, config().min_mode_h, safe_scale(g_scale, floor));
+  g_floor = floor;
+}
 
 void show_mode(UINT* w, UINT* h) {
-  if (!scaling_modes() || !w || !h) return;
+  if (!g_installed || !w || !h) return;
   std::lock_guard lk(g_modes_mu);
-  std::pair<UINT, UINT> real{*w, *h}, shown{scaled(*w), scaled(*h)};
+  const float s = safe_scale(g_scale, g_floor);
+  if (s >= 1.0f && g_gens.empty()) return;  // SR never scaled the modes: inert
+  if (g_gens.empty() || g_gens.back().scale != s) {
+    g_gens.push_back({s, {}});
+    if (g_gens.size() > 8) g_gens.erase(g_gens.begin());
+    ACO_LOG("sr: display modes shown at render scale %.3f (mode list %zu)", s, g_gens.size());
+  }
+  Size real{*w, *h}, shown{scaled_by(*w, s), scaled_by(*h, s)};
+  auto& map = g_gens.back().map;
   bool known = false;
-  for (auto& e : g_modes) known |= e.first == shown;
-  if (!known) g_modes.push_back({shown, real});
-  *w = shown.first;
-  *h = shown.second;
+  for (auto& e : map) known |= e.first == shown;
+  if (!known) {
+    map.push_back({shown, real});
+    if (map.size() <= 48)
+      ACO_LOG("sr: mode list %zu: %ux%u shown as %ux%u", g_gens.size(), real.w, real.h, shown.w, shown.h);
+  }
+  *w = shown.w;
+  *h = shown.h;
 }
 
 bool real_mode(UINT* w, UINT* h) {
-  if (!scaling_modes() || !w || !h) return false;
+  if (!g_installed || !w || !h) return false;
   return real_of(*w, *h, w, h);
 }
 
@@ -1309,6 +1405,13 @@ void before_present(IDXGISwapChain* sc) {
     std::lock_guard lk(g_mu);
     g_toggle.sync();
     flipped = g_toggle.poll();
+    // The render scale is read once, at startup: the game picks its mode only then (docs/GASLIGHT.md,
+    // "Live render scale").
+    const float want = wanted_scale();
+    if (want != g_logged_scale) {
+      g_logged_scale = want;
+      ACO_LOG("sr: render scale %.3f in the config: it takes effect at the next start (now %.3f)", want, cur_scale());
+    }
     g_routing = C.virt || g_toggle.value;
     // Jitter only while DLSS runs: the first DLSS frames after a switch, a resize or a menu are
     // unjittered, and a frame that falls back to the spatial scale stops it within a few frames.
@@ -1543,8 +1646,18 @@ std::string status_json() {
     std::lock_guard lk(g_depth_mu);
     depth = g_depth != nullptr;
   }
+  float scale, floor;
+  Size game_mode;
+  size_t lists;
+  {
+    std::lock_guard ml(g_modes_mu);
+    scale = g_scale;
+    floor = g_floor;
+    game_mode = g_game_mode;
+    lists = g_gens.size();
+  }
   std::lock_guard lk(g_mu);
-  char buf[1400];
+  char buf[1600];
   float jx = 0, jy = 0;
   jitter_px(g_frame.load(), &jx, &jy);
   snprintf(buf, sizeof(buf),
@@ -1553,7 +1666,8 @@ std::string status_json() {
            "\"depth\":%s,\"ui_learned\":%s,\"ui_twin\":%s,\"composites\":%llu,\"dlss_ok\":%llu,\"dlss_fail\":%llu,"
            "\"spatial\":%llu,\"copies\":%llu,\"present_blits\":%llu,\"ui_redirects\":%llu,\"ui_unjitter\":%llu,"
            "\"cam_imm\":%llu,\"cam_def\":%llu,\"jit_imm\":%llu,\"jit_def\":%llu,\"cam_other\":%llu,\"updates\":%llu,"
-           "\"lists_match\":%llu,\"lists_off\":%llu,\"last_us\":%lld,\"gpu_us\":%d}",
+           "\"lists_match\":%llu,\"lists_off\":%llu,\"last_us\":%lld,\"gpu_us\":%d,\"scale\":%.4f,"
+           "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu}",
            g_toggle.value ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
            (unsigned long long)g_frame.load(), S.ngx_ok ? "true" : "false", S.feat ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
@@ -1566,7 +1680,7 @@ std::string status_json() {
            (unsigned long long)st.jit_imm.load(), (unsigned long long)st.jit_def.load(),
            (unsigned long long)st.cam_other.load(), (unsigned long long)st.updates.load(),
            (unsigned long long)st.lists_match.load(), (unsigned long long)st.lists_mismatch.load(),
-           (long long)g_last_eval_us.load(), g_gpu_us.load());
+           (long long)g_last_eval_us.load(), g_gpu_us.load(), scale, floor, game_mode.w, game_mode.h, lists);
   return buf;
 }
 

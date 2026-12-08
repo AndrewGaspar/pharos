@@ -10,6 +10,7 @@
 #include <dxgi1_2.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -42,6 +43,115 @@ void describe_swapchain(IDXGISwapChain* sc, const char* why) {
           d.SwapEffect, d.Windowed, r.right - r.left, r.bottom - r.top);
 }
 
+// The game's caller in ACS.exe (an RVA), for the log.
+unsigned long long game_caller(void* ret) {
+  auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  auto a = reinterpret_cast<uintptr_t>(ret);
+  return a >= base ? (unsigned long long)(a - base) : 0;
+}
+
+extern std::atomic<int> g_desc_out_logs;
+
+// ---- the game's window: what it is told, and nudges that make it pick its display mode again ----
+HWND g_hwnd = nullptr;
+WNDPROC g_prev_proc = nullptr;
+std::atomic<int> g_msg_logs{0};
+
+const char* msg_name(UINT m) {
+  switch (m) {
+    case WM_SIZE: return "WM_SIZE";
+    case WM_MOVE: return "WM_MOVE";
+    case WM_DISPLAYCHANGE: return "WM_DISPLAYCHANGE";
+    case WM_ACTIVATEAPP: return "WM_ACTIVATEAPP";
+    case WM_ACTIVATE: return "WM_ACTIVATE";
+    case WM_SETFOCUS: return "WM_SETFOCUS";
+    case WM_KILLFOCUS: return "WM_KILLFOCUS";
+    case WM_WINDOWPOSCHANGED: return "WM_WINDOWPOSCHANGED";
+    case WM_SYSCOMMAND: return "WM_SYSCOMMAND";
+    case WM_ENTERSIZEMOVE: return "WM_ENTERSIZEMOVE";
+    case WM_EXITSIZEMOVE: return "WM_EXITSIZEMOVE";
+    case WM_SHOWWINDOW: return "WM_SHOWWINDOW";
+    case WM_SETTINGCHANGE: return "WM_SETTINGCHANGE";
+    default: return nullptr;
+  }
+}
+
+LRESULT CALLBACK hk_WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (const char* name = msg_name(m); name && g_msg_logs.fetch_add(1) < 400) {
+    RECT r{};
+    GetClientRect(h, &r);
+    ACO_LOG("window: %s wParam=0x%llx lParam=0x%llx (client %ldx%ld)", name, (unsigned long long)w,
+            (unsigned long long)l, r.right - r.left, r.bottom - r.top);
+  }
+  return CallWindowProcW(g_prev_proc, h, m, w, l);
+}
+
+void watch_window(HWND h) {
+  if (!h || g_hwnd == h) return;
+  g_hwnd = h;
+  g_prev_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(h, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(hk_WndProc)));
+  ACO_LOG("window %p: messages watched (previous procedure %p)", static_cast<void*>(h),
+          reinterpret_cast<void*>(g_prev_proc));
+}
+
+IDXGISwapChain* g_sc = nullptr;       // the game's swapchain (identity)
+std::atomic<int> g_occlude{0};        // Presents left to answer DXGI_STATUS_OCCLUDED without presenting
+std::atomic<int> g_windowed_lies{0};  // GetFullscreenState calls left to answer "windowed"
+std::atomic<int> g_fs_calls{0};
+
+inline size_t get_fs_slot() { return SwapChain_SetFullscreenState + 1; }  // IDXGISwapChain: Get follows Set
+using GetFullscreenStateFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, BOOL*, IDXGIOutput**);
+HRESULT STDMETHODCALLTYPE hk_GetFullscreenState(IDXGISwapChain* sc, BOOL* fs, IDXGIOutput** o) {
+  HRESULT hr = reinterpret_cast<GetFullscreenStateFn>(original(sc, get_fs_slot()))(sc, fs, o);
+  int n = g_fs_calls.fetch_add(1);
+  bool lie = SUCCEEDED(hr) && fs && g_windowed_lies.load() > 0 && g_windowed_lies.fetch_sub(1) > 0;
+  if (lie) *fs = FALSE;
+  if (n < 16 || lie)
+    ACO_LOG("swapchain GetFullscreenState -> %d%s (call %d, caller 0x%llx)", fs ? int(*fs) : -1,
+            lie ? " (lie: windowed)" : "", n + 1, game_caller(__builtin_return_address(0)));
+  return hr;
+}
+
+// Nudges by name: the lab verb `sr poke` (docs/GASLIGHT.md, "Live render scale").
+std::string poke(const std::string& what, const std::vector<std::string>& args) {
+  auto arg = [&](size_t i, long long def) { return args.size() > i ? strtoll(args[i].c_str(), nullptr, 0) : def; };
+  if (!g_hwnd || !g_sc) return "no window or swapchain yet";
+  RECT r{};
+  GetClientRect(g_hwnd, &r);
+  const LPARAM client = MAKELPARAM(r.right - r.left, r.bottom - r.top);
+  const int sw = GetSystemMetrics(SM_CXSCREEN), shh = GetSystemMetrics(SM_CYSCREEN);
+  ACO_LOG("poke: %s", what.c_str());
+  if (what == "displaychange") {
+    PostMessageW(g_hwnd, WM_DISPLAYCHANGE, WPARAM(arg(0, 32)), MAKELPARAM(arg(1, sw), arg(2, shh)));
+  } else if (what == "size") {
+    PostMessageW(g_hwnd, WM_SIZE, SIZE_RESTORED, args.size() >= 2 ? MAKELPARAM(arg(0, 0), arg(1, 0)) : client);
+  } else if (what == "activateapp") {
+    PostMessageW(g_hwnd, WM_ACTIVATEAPP, FALSE, 0);
+    PostMessageW(g_hwnd, WM_ACTIVATEAPP, TRUE, 0);
+  } else if (what == "activate") {
+    PostMessageW(g_hwnd, WM_ACTIVATE, WA_INACTIVE, 0);
+    PostMessageW(g_hwnd, WM_ACTIVATE, WA_ACTIVE, 0);
+  } else if (what == "focus") {
+    PostMessageW(g_hwnd, WM_KILLFOCUS, 0, 0);
+    PostMessageW(g_hwnd, WM_SETFOCUS, 0, 0);
+  } else if (what == "post") {  // post MSG WPARAM LPARAM
+    PostMessageW(g_hwnd, UINT(arg(0, 0)), WPARAM(arg(1, 0)), LPARAM(arg(2, 0)));
+  } else if (what == "send") {
+    SendMessageW(g_hwnd, UINT(arg(0, 0)), WPARAM(arg(1, 0)), LPARAM(arg(2, 0)));
+  } else if (what == "occlude") {
+    g_occlude = int(arg(0, 30));
+  } else if (what == "lie") {
+    g_windowed_lies = int(arg(0, 1));
+  } else if (what == "windowed" || what == "fullscreen") {
+    BOOL fs = what == "fullscreen";
+    if (!on_present([&] { g_sc->SetFullscreenState(fs, nullptr); })) return "no present";
+  } else {
+    return "unknown: displaychange [bpp w h] | size [w h] | activateapp | activate | focus | post|send MSG W L | "
+           "occlude [n] | lie [n] | windowed | fullscreen";
+  }
+  return "ok";
+}
+
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
   uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
@@ -49,14 +159,8 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) 
   gaslight::sr::before_present(sc);
   if (g_traced.load(std::memory_order_relaxed)) gaslight::trace::on_present();
   lab_on_present();
+  if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) return DXGI_STATUS_OCCLUDED;
   return orig<decltype(hk_Present)>(sc, SwapChain_Present)(sc, sync, flags);
-}
-
-// The game's caller in ACS.exe (an RVA), for the log.
-unsigned long long game_caller(void* ret) {
-  auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-  auto a = reinterpret_cast<uintptr_t>(ret);
-  return a >= base ? (unsigned long long)(a - base) : 0;
 }
 
 // Called from ACS.exe itself (not DXVK, whose swapchain calls the output's methods too).
@@ -125,25 +229,37 @@ HRESULT STDMETHODCALLTYPE hk_ResizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DE
 
 // Display modes (gaslight::sr::show_mode): the game picks its resolution from these.
 std::atomic<int> g_mode_logs{0};
+std::atomic<int> g_desc_out_logs{0};
+HRESULT STDMETHODCALLTYPE hk_OutputGetDesc(IDXGIOutput* o, DXGI_OUTPUT_DESC* d);
 template <class Mode>
-void show_modes(const char* what, Mode* modes, UINT* n, HRESULT hr, bool game) {
+void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT hr, bool game) {
   if (FAILED(hr) || !n || !game) return;
-  if (modes)
+  if (modes) {
+    DXGI_OUTPUT_DESC desc{};
+    UINT dw = 0, dh = 0;
+    if (SUCCEEDED(orig<decltype(hk_OutputGetDesc)>(o, Output_GetDesc)(o, &desc))) {
+      dw = UINT(desc.DesktopCoordinates.right - desc.DesktopCoordinates.left);
+      dh = UINT(desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top);
+    }
+    std::vector<std::pair<UINT, UINT>> real;
+    for (UINT i = 0; i < *n; ++i) real.push_back({modes[i].Width, modes[i].Height});
+    gaslight::sr::begin_modes(dw, dh, real);
     for (UINT i = 0; i < *n; ++i) gaslight::sr::show_mode(&modes[i].Width, &modes[i].Height);
-  if (g_mode_logs.fetch_add(1) < 12)
+  }
+  if (g_mode_logs.fetch_add(1) < 64)
     ACO_LOG("output %s: %u modes%s%s (caller 0x%llx)", what, *n, modes ? "" : " (count)",
             modes && gaslight::sr::scaling_modes() ? ", shown scaled" : "", game_caller(__builtin_return_address(0)));
 }
 
 HRESULT STDMETHODCALLTYPE hk_GetDisplayModeList(IDXGIOutput* o, DXGI_FORMAT f, UINT flags, UINT* n, DXGI_MODE_DESC* d) {
   HRESULT hr = orig<decltype(hk_GetDisplayModeList)>(o, Output_GetDisplayModeList)(o, f, flags, n, d);
-  show_modes("GetDisplayModeList", d, n, hr, from_game(__builtin_return_address(0)));
+  show_modes("GetDisplayModeList", o, d, n, hr, from_game(__builtin_return_address(0)));
   return hr;
 }
 
 HRESULT STDMETHODCALLTYPE hk_GetDisplayModeList1(IDXGIOutput1* o, DXGI_FORMAT f, UINT flags, UINT* n, DXGI_MODE_DESC1* d) {
   HRESULT hr = orig<decltype(hk_GetDisplayModeList1)>(o, Output1_GetDisplayModeList1)(o, f, flags, n, d);
-  show_modes("GetDisplayModeList1", d, n, hr, from_game(__builtin_return_address(0)));
+  show_modes("GetDisplayModeList1", o, d, n, hr, from_game(__builtin_return_address(0)));
   return hr;
 }
 
@@ -159,7 +275,7 @@ HRESULT closest_mode(const char* what, Fn fn, const Mode* want, Mode* out, bool 
   if (SUCCEEDED(hr) && out) {
     UINT w = out->Width, h = out->Height;
     gaslight::sr::show_mode(&out->Width, &out->Height);
-    if (g_mode_logs.fetch_add(1) < 12)
+    if (g_mode_logs.fetch_add(1) < 64)
       ACO_LOG("output %s(%ux%u) -> %ux%u, shown %ux%u", what, want ? want->Width : 0, want ? want->Height : 0, w, h,
               out->Width, out->Height);
   }
@@ -183,7 +299,7 @@ HRESULT STDMETHODCALLTYPE hk_FindClosestMatchingMode1(IDXGIOutput1* o, const DXG
 
 HRESULT STDMETHODCALLTYPE hk_OutputGetDesc(IDXGIOutput* o, DXGI_OUTPUT_DESC* d) {
   HRESULT hr = orig<decltype(hk_OutputGetDesc)>(o, Output_GetDesc)(o, d);
-  if (SUCCEEDED(hr) && d && g_mode_logs.fetch_add(1) < 12) {
+  if (SUCCEEDED(hr) && d && g_desc_out_logs.fetch_add(1) < 64) {
     const RECT& r = d->DesktopCoordinates;
     ACO_LOG("output GetDesc: desktop %ldx%ld (caller 0x%llx)", r.right - r.left, r.bottom - r.top,
             game_caller(__builtin_return_address(0)));
@@ -211,6 +327,12 @@ void install_output_hooks(IDXGIAdapter* adapter) {
 
 void install_swapchain(IDXGISwapChain* sc) {
   describe_swapchain(sc, "created");
+  g_sc = sc;
+  DXGI_SWAP_CHAIN_DESC d{};
+  if (lab_active()) {  // diagnostics for the lab verb `sr poke` (docs/GASLIGHT.md, "Live render scale")
+    if (SUCCEEDED(sc->GetDesc(&d))) watch_window(d.OutputWindow);
+    hook_vtable(sc, get_fs_slot(), reinterpret_cast<void*>(hk_GetFullscreenState));
+  }
   hook_vtable(sc, SwapChain_Present, reinterpret_cast<void*>(hk_Present));
   hook_vtable(sc, SwapChain_ResizeBuffers, reinterpret_cast<void*>(hk_ResizeBuffers));
   hook_vtable(sc, SwapChain_GetDesc, reinterpret_cast<void*>(hk_GetDesc));
@@ -274,7 +396,11 @@ void register_lab_verbs() {
     return json_str(gaslight::trace::arm(frames, all));
   });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return gaslight::config_json(); });
-  lab_verb("sr", [](const std::vector<std::string>&, bool&) { return gaslight::sr::status_json(); });
+  lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
+    if (args.size() >= 2 && args[0] == "poke")
+      return json_str(poke(args[1], std::vector<std::string>(args.begin() + 2, args.end())));
+    return gaslight::sr::status_json();
+  });
 }
 
 }  // namespace

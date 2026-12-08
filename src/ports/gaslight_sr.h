@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 // DLSS Super Resolution for Syndicate (docs/GASLIGHT.md, "DLSS Super Resolution").
 //
@@ -32,6 +34,9 @@ void adjust_desc(IDXGISwapChain* sc, UINT* w, UINT* h);
 // Display modes: while SR renders below the display size, the game is shown every mode scaled by
 // the render scale, so it picks the render size as its resolution and sizes its targets from it.
 bool scaling_modes();
+// A mode list for the game follows: the desktop size and the real modes (they set the smallest
+// render scale the game survives; docs/GASLIGHT.md, "Smallest render size").
+void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes);
 void show_mode(UINT* w, UINT* h);  // a real mode's size -> the size the game is shown
 bool real_mode(UINT* w, UINT* h);  // a shown mode's real size (false: not one we showed)
 void before_present(IDXGISwapChain* sc);
