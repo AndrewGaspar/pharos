@@ -264,6 +264,7 @@ uint64_t g_count = 0;
 std::string g_last_change;
 
 bool busy() { return g_applied[kApply] != 0; }
+std::atomic<bool> g_mode_sync{false};  // a mode request is applied: copy the mode the game resolved to the current settings
 
 Want read_want(const Field& f) {
   std::string v = anvil11::ini_read(L"graphics", std::wstring(f.name, f.name + strlen(f.name)).c_str(), "game");
@@ -289,7 +290,12 @@ void write_ini(const std::wstring& ini, const Field& f, int v) {
 
 void present_impl(uint64_t frame) {
   // The game has read ACU.ini and applied its mode, and nothing of its own is pending.
-  if (frame < 120 || geti(g_settings, kModeIndex) < 0 || busy()) return;
+  if (frame < 120 || busy()) return;
+  if (g_mode_sync) {  // as the menus' Apply copies the applied copy to the current settings
+    g_mode_sync = false;
+    for (int off : {0x14, kModeIndex, 0x1c, kWidth, kHeight, kRefresh}) puti(g_settings, off, geti(g_applied, off));
+  }
+  if (geti(g_settings, kModeIndex) < 0) return;
   // While the game's AA is off for DLSS, ACU.ini keeps the person's choice: the game rewrites the
   // file from its settings object when its menus apply something, and that object has AA off.
   if (g_saved_aa > 0 && frame >= g_ini_check) {
@@ -365,13 +371,11 @@ bool init() {
 
 bool request_mode(unsigned w, unsigned h, unsigned refresh) {
   if (!g_ok || busy()) return false;
-  for (int c = 0; c < 2; ++c) {
-    uint8_t* o = copies(c);
-    puti(o, kWidth, int(w));
-    puti(o, kHeight, int(h));
-    if (refresh) puti(o, kRefresh, int(refresh));
-    puti(o, kModeIndex, -1);  // Settings::Apply resolves it from the size and refresh rate
-  }
+  puti(g_applied, kWidth, int(w));
+  puti(g_applied, kHeight, int(h));
+  if (refresh) puti(g_applied, kRefresh, int(refresh));
+  puti(g_applied, kModeIndex, -1);  // Settings::Apply resolves it from the size and refresh rate
+  g_mode_sync = true;                // then the current settings take the mode it found (present)
   std::atomic_thread_fence(std::memory_order_release);
   g_applied[kApply] = 1;
   ACO_LOG("game: display mode %ux%u @%d requested through the game's apply path (window mode %d)", w, h,

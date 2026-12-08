@@ -16,7 +16,7 @@ options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["display.resolution", "display.refresh", "graphics.window_mode", "graphics.stretching"]
+options = ["graphics.window_mode", "graphics.stretching"]
 
 [[page]]
 id = "graphics"
@@ -78,20 +78,6 @@ label = "Game anti-aliasing off with DLSS"
 help = "While DLSS is on, the game's own anti-aliasing is switched off (DLSS replaces it; MSAA and TXAA cost time, FXAA blurs DLSS's input). ACU.ini keeps your choice, and it is back when DLSS is off."
 apply = "live"
 
-[option."display.resolution"]
-type = "string"
-pattern = '^(game|desktop|[0-9]+x[0-9]+)$'
-label = "Resolution"
-help = "game: the game's choice (in fullscreen Unity takes the desktop's size); desktop: the display's own size; WxH: one of the display's modes. DLSS's render scale applies on top."
-apply = "live"
-
-[option."display.refresh"]
-type = "string"
-pattern = '^(game|max|[0-9]+)$'
-label = "Refresh rate"
-help = "game: the game's choice. max: the highest the mode has. A number in Hz: the highest rate at or below it."
-apply = "live"
-
 [option."graphics.window_mode"]
 type = "enum"
 label = "Window mode"
@@ -123,7 +109,7 @@ apply = "live"
 [option."graphics.shadow"]
 type = "enum"
 label = "Shadow quality"
-values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="High"}, {value="2", label="Soft Shadows (PCSS)"}]
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="High"}, {value="2", label="Soft Shadows"}]
 help = "The game's Shadow Quality (ACU.ini ShadowQuality)."
 apply = "live"
 
@@ -137,8 +123,8 @@ apply = "live"
 [option."graphics.antialiasing"]
 type = "enum"
 label = "Anti-aliasing"
-values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="FXAA"}, {value="2", label="MSAA 2x"}, {value="3", label="MSAA 4x"}, {value="4", label="MSAA 8x"}, {value="5", label="TXAA"}]
-help = "The game's Anti-aliasing (ACU.ini AntiAliasingMode). While DLSS runs it is off (see 'Game anti-aliasing off with DLSS')."
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="FXAA"}, {value="2", label="MSAA-2x"}, {value="3", label="MSAA-4x"}, {value="4", label="MSAA-8x"}, {value="5", label="TXAA"}]
+help = "The game's Anti-Aliasing Quality (ACU.ini AntiAliasingMode). While DLSS runs it is off (see 'Game anti-aliasing off with DLSS')."
 apply = "live"
 
 [option."graphics.bloom"]
@@ -152,7 +138,7 @@ apply = "live"
 type = "enum"
 label = "Tessellation"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
-help = "The game's Tessellation (ACU.ini Tessellation)."
+help = "ACU.ini Tessellation; not on the game's menu."
 apply = "live"
 
 [option."graphics.vsync"]

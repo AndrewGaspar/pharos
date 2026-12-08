@@ -496,7 +496,9 @@ That handler:
 1. makes the game enumerate the display modes again, by sending its window procedure the
    `WM_DISPLAYCHANGE` it handles (the new list is shown at the new scale);
 2. writes the shown size of the current real mode into the game's settings object
-   (DisplayWidth/Height) and sets its mode index to -1 ("resolve from the size");
+   (DisplayWidth/Height) and sets its mode index to -1 ("resolve from the size"); the engine
+   also enters that size in the newest mode list itself, since Unity does not enumerate again
+   (docs/LUMIERE.md, "Graphics options"; for Syndicate it is the entry step 1 already made);
 3. raises the game's two flags, "display changed" and "apply settings".
 
 The game's own job then runs Settings::Apply, which resolves the mode and posts `WM_APP` to the
