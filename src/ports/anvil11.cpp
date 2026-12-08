@@ -1,10 +1,12 @@
-// Gaslight: the Assassin's Creed Syndicate port (ACS.exe, AnvilNext 2.0, Direct3D 11).
+// The Direct3D 11 AnvilNext ports: Gaslight (Assassin's Creed Syndicate, ACS.exe) and Lumiere
+// (Assassin's Creed Unity, ACU.exe). Each port is this file, the shared recorder and config, and
+// its own SR module (ports/gaslight_sr.cpp, ports/lumiere_sr.cpp) behind ports/anvil11_sr.h.
 //
 // A d3d11.dll proxy, like Aegis: loaded from the game folder (WINEDLLOVERRIDES=d3d11=n,b), it
 // forwards to the system d3d11 (DXVK under Proton) and hooks the game's device, its contexts, the
-// DXGI factory and the swapchain. It logs (gaslight.log), reads gaslight.ini (the Quiver options
-// surface "gaslight"), runs DLSS Super Resolution (ports/gaslight_sr) and, in the Quiver lab,
-// records frames for the rendering research in docs/GASLIGHT.md (ports/gaslight_trace, whose
+// DXGI factory and the swapchain. It logs (<port>.log), reads <port>.ini (the Quiver options
+// surface of the same name), runs DLSS Super Resolution and, in the Quiver lab, records frames for
+// the rendering research in docs/GASLIGHT.md and docs/LUMIERE.md (ports/anvil11_trace, whose
 // device and context hooks SR shares).
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -21,9 +23,9 @@
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "ports/common.h"
-#include "ports/gaslight_config.h"
-#include "ports/gaslight_sr.h"
-#include "ports/gaslight_trace.h"
+#include "ports/anvil11_config.h"
+#include "ports/anvil11_sr.h"
+#include "ports/anvil11_trace.h"
 
 using namespace aco;
 using namespace aco::vt;
@@ -43,7 +45,7 @@ void describe_swapchain(IDXGISwapChain* sc, const char* why) {
           d.SwapEffect, d.Windowed, r.right - r.left, r.bottom - r.top);
 }
 
-// The game's caller in ACS.exe (an RVA), for the log.
+// The game's caller in the game's executable (an RVA), for the log.
 unsigned long long game_caller(void* ret) {
   auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   auto a = reinterpret_cast<uintptr_t>(ret);
@@ -155,15 +157,15 @@ std::string poke(const std::string& what, const std::vector<std::string>& args) 
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
   uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
-  if (n % 64 == 0) gaslight::reload_config();
-  gaslight::sr::before_present(sc);
-  if (g_traced.load(std::memory_order_relaxed)) gaslight::trace::on_present();
+  if (n % 64 == 0) anvil11::reload_config();
+  anvil11::sr::before_present(sc);
+  if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) return DXGI_STATUS_OCCLUDED;
   return orig<decltype(hk_Present)>(sc, SwapChain_Present)(sc, sync, flags);
 }
 
-// Called from ACS.exe itself (not DXVK, whose swapchain calls the output's methods too).
+// Called from the game's executable itself (not DXVK, whose swapchain calls the output's methods too).
 bool from_game(void* ret) {
   static const auto [lo, hi] = [] {
     auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -177,7 +179,7 @@ bool from_game(void* ret) {
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
   HRESULT hr = E_FAIL;
-  if (!gaslight::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
+  if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
     hr = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
   if (SUCCEEDED(hr)) describe_swapchain(sc, "resized");
   return hr;
@@ -188,7 +190,7 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d
   HRESULT hr = orig<decltype(hk_GetDesc)>(sc, SwapChain_GetDesc)(sc, d);
   if (SUCCEEDED(hr) && d) {
     UINT w = d->BufferDesc.Width, h = d->BufferDesc.Height;
-    gaslight::sr::adjust_desc(sc, &d->BufferDesc.Width, &d->BufferDesc.Height);
+    anvil11::sr::adjust_desc(sc, &d->BufferDesc.Width, &d->BufferDesc.Height);
     if (g_desc_logs.fetch_add(1) < 8)
       ACO_LOG("swapchain GetDesc %ux%u -> %ux%u for the game (caller 0x%llx)", w, h, d->BufferDesc.Width,
               d->BufferDesc.Height, game_caller(__builtin_return_address(0)));
@@ -198,12 +200,12 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d
 
 HRESULT STDMETHODCALLTYPE hk_GetDesc1(IDXGISwapChain1* sc, DXGI_SWAP_CHAIN_DESC1* d) {
   HRESULT hr = orig<decltype(hk_GetDesc1)>(sc, SwapChain1_GetDesc1)(sc, d);
-  if (SUCCEEDED(hr) && d) gaslight::sr::adjust_desc(sc, &d->Width, &d->Height);
+  if (SUCCEEDED(hr) && d) anvil11::sr::adjust_desc(sc, &d->Width, &d->Height);
   return hr;
 }
 
 HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out) {
-  if (gaslight::sr::get_buffer(sc, index, riid, out)) return S_OK;
+  if (anvil11::sr::get_buffer(sc, index, riid, out)) return S_OK;
   return orig<decltype(hk_GetBuffer)>(sc, SwapChain_GetBuffer)(sc, index, riid, out);
 }
 
@@ -218,7 +220,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DE
   const DXGI_MODE_DESC* m = want;
   if (want) {
     real = *want;
-    if (gaslight::sr::real_mode(&real.Width, &real.Height)) m = &real;
+    if (anvil11::sr::real_mode(&real.Width, &real.Height)) m = &real;
   }
   HRESULT hr = orig<decltype(hk_ResizeTarget)>(sc, SwapChain_ResizeTarget)(sc, m);
   ACO_LOG("swapchain ResizeTarget(%ux%u @%u/%u fmt %d) -> 0x%08lx (caller 0x%llx)", m ? m->Width : 0, m ? m->Height : 0,
@@ -227,7 +229,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DE
   return hr;
 }
 
-// Display modes (gaslight::sr::show_mode): the game picks its resolution from these.
+// Display modes (anvil11::sr::show_mode): the game picks its resolution from these.
 std::atomic<int> g_mode_logs{0};
 std::atomic<int> g_desc_out_logs{0};
 HRESULT STDMETHODCALLTYPE hk_OutputGetDesc(IDXGIOutput* o, DXGI_OUTPUT_DESC* d);
@@ -258,12 +260,12 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
       }
       ACO_LOG("output %s sizes:%s", what, line.c_str());
     }
-    gaslight::sr::begin_modes(dw, dh, real);
-    for (UINT i = 0; i < *n; ++i) gaslight::sr::show_mode(&modes[i].Width, &modes[i].Height);
+    anvil11::sr::begin_modes(dw, dh, real);
+    for (UINT i = 0; i < *n; ++i) anvil11::sr::show_mode(&modes[i].Width, &modes[i].Height);
   }
   if (g_mode_logs.fetch_add(1) < 64)
     ACO_LOG("output %s: %u modes%s%s (caller 0x%llx)", what, *n, modes ? "" : " (count)",
-            modes && gaslight::sr::scaling_modes() ? ", shown scaled" : "", game_caller(caller));
+            modes && anvil11::sr::scaling_modes() ? ", shown scaled" : "", game_caller(caller));
 }
 
 HRESULT STDMETHODCALLTYPE hk_GetDisplayModeList(IDXGIOutput* o, DXGI_FORMAT f, UINT flags, UINT* n, DXGI_MODE_DESC* d) {
@@ -284,12 +286,12 @@ HRESULT closest_mode(const char* what, Fn fn, const Mode* want, Mode* out, bool 
   Mode real{};
   if (want) {
     real = *want;
-    gaslight::sr::real_mode(&real.Width, &real.Height);
+    anvil11::sr::real_mode(&real.Width, &real.Height);
   }
   HRESULT hr = fn(want ? &real : nullptr, out);
   if (SUCCEEDED(hr) && out) {
     UINT w = out->Width, h = out->Height;
-    gaslight::sr::show_mode(&out->Width, &out->Height);
+    anvil11::sr::show_mode(&out->Width, &out->Height);
     if (g_mode_logs.fetch_add(1) < 64)
       ACO_LOG("output %s(%ux%u) -> %ux%u, shown %ux%u", what, want ? want->Width : 0, want ? want->Height : 0, w, h,
               out->Width, out->Height);
@@ -359,7 +361,7 @@ void install_swapchain(IDXGISwapChain* sc) {
     hook_vtable(sc1, SwapChain1_GetDesc1, reinterpret_cast<void*>(hk_GetDesc1));
     sc1->Release();
   }
-  gaslight::sr::swapchain_created(sc);
+  anvil11::sr::swapchain_created(sc);
 }
 
 HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc,
@@ -408,14 +410,14 @@ void register_lab_verbs() {
     if (!g_traced) return lab_error(ok, "the frame recorder is off ([trace] enabled)");
     int frames = args.empty() ? 2 : atoi(args[0].c_str());
     bool all = args.size() > 1 && args[1] == "all";
-    return json_str(gaslight::trace::arm(frames, all));
+    return json_str(anvil11::trace::arm(frames, all));
   });
-  lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return gaslight::config_json(); });
+  lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
     if (args.size() >= 2 && args[0] == "poke")
       return json_str(poke(args[1], std::vector<std::string>(args.begin() + 2, args.end())));
-    if (!args.empty() && args[0] == "probe") return gaslight::sr::probe(args.size() > 1 ? args[1] : "");
-    return gaslight::sr::status_json();
+    if (!args.empty() && args[0] == "probe") return anvil11::sr::probe(args.size() > 1 ? args[1] : "");
+    return anvil11::sr::status_json();
   });
 }
 
@@ -432,19 +434,19 @@ void d3d11_device_created(ID3D11Device* dev, const char* via) {
   static std::atomic<int> devices{0};
   int n = ++devices;
   if (n == 1) {
-    log_init(L"gaslight.log");
-    ACO_LOG("Gaslight %s for Assassin's Creed Syndicate", PORT_VERSION);
+    log_init(PORT_WNAME L".log");
+    ACO_LOG("%s %s for %s", PORT_TITLE, PORT_VERSION, PORT_GAME);
     lab_init();
-    gaslight::reload_config();
+    anvil11::reload_config();
     register_lab_verbs();
   }
   ACO_LOG("device %d: %s, feature level 0x%x", n, via, dev->GetFeatureLevel());
   install_factory_hooks(dev);
   // The recorder's device and context hooks are SR's too; recording itself needs [trace].
   if (n == 1) {
-    g_traced = gaslight::config().trace;
-    gaslight::trace::install(dev);
-    gaslight::sr::install(dev);
+    g_traced = anvil11::config().trace;
+    anvil11::trace::install(dev);
+    anvil11::sr::install(dev);
   }
 }
 

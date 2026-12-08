@@ -1,17 +1,17 @@
 #pragma once
 #include <string>
 
-// gaslight.ini, next to the DLL (Quiver's options surface "gaslight" writes it). Re-read every 64
-// presents.
-namespace gaslight {
+// <port>.ini (gaslight.ini, lumiere.ini), next to the DLL (Quiver's options surface of the same name
+// writes it). Re-read every 64 presents.
+namespace anvil11 {
 struct Config {
   // [trace] enabled: auto = the frame recorder runs in the Quiver lab only | on | off. Read once,
   // when the game's first device is created.
   bool trace = false;
 
-  // [upscaler] (docs/GASLIGHT.md, "DLSS Super Resolution").
+  // [upscaler] (docs/GASLIGHT.md and docs/LUMIERE.md, "DLSS Super Resolution").
   // enabled: DLSS SR on (live; toggle_key flips it during play). When it is off at startup the
-  // game renders at the display's size and Gaslight changes nothing.
+  // game renders at the display's size and the port changes nothing.
   bool sr_enabled = true;
   std::string toggle_key = "F10";
   // preset: default (the driver's choice) | K | L | M ... (live)
@@ -36,4 +36,4 @@ struct Config {
 const Config& config();
 void reload_config();
 std::string config_json();
-}  // namespace gaslight
+}  // namespace anvil11

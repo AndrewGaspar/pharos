@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Assemble a lab overlay and its installable Quiver package.
 set -euo pipefail
-if [[ $# != 2 ]]; then echo "usage: $0 odyssey|odyssey-probe|valhalla|syndicate GAME_INSTALL" >&2; exit 2; fi
+if [[ $# != 2 ]]; then echo "usage: $0 odyssey|odyssey-probe|valhalla|syndicate|unity GAME_INSTALL" >&2; exit 2; fi
 case $1 in
   odyssey) target=aegis; proxy=d3d11;;
   odyssey-probe) target=aegis-probe; proxy=d3d11;;
   valhalla) target=bifrost; proxy=d3d12;;
   syndicate) target=gaslight; proxy=d3d11;;
-  *) echo "expected odyssey, odyssey-probe, valhalla or syndicate" >&2; exit 2;;
+  unity) target=lumiere; proxy=d3d11;;
+  *) echo "expected odyssey, odyssey-probe, valhalla, syndicate or unity" >&2; exit 2;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 build=$root/build
@@ -16,8 +17,9 @@ cmake --build "$build" --target "$target"
 out=$build/ports/$target/mod
 mkdir -p "$out"
 cp "$build/ports/$target/$proxy.dll" "$out/"
-if [[ $target == gaslight ]]; then
-  # No shader table (docs/GASLIGHT.md: the passes are recognised by shader hash at runtime).
+if [[ $target == gaslight || $target == lumiere ]]; then
+  # No shader table (docs/GASLIGHT.md, docs/LUMIERE.md: the passes are recognised by shader hash at
+  # runtime).
   sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
   cp "$root/dist/$target.ini" "$sdk/nvngx_dlss.dll" "$out/"
   pkg=$build/ports/$target/package

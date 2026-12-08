@@ -1,4 +1,4 @@
-#include "ports/gaslight_config.h"
+#include "ports/anvil11_config.h"
 
 #include <windows.h>
 
@@ -12,7 +12,7 @@
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
-namespace gaslight {
+namespace anvil11 {
 namespace {
 Config g_config;
 bool g_loaded = false;
@@ -21,7 +21,7 @@ std::wstring ini_path() {
   wchar_t buf[MAX_PATH];
   GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), buf, MAX_PATH);
   std::wstring p = buf;
-  return p.substr(0, p.find_last_of(L"\\/")) + L"\\gaslight.ini";
+  return p.substr(0, p.find_last_of(L"\\/")) + L"\\" PORT_WNAME L".ini";
 }
 
 std::string read(const std::wstring& ini, const wchar_t* section, const wchar_t* key, const char* fallback) {
@@ -93,4 +93,4 @@ std::string config_json() {
            g_config.jitter_y);
   return buf;
 }
-}  // namespace gaslight
+}  // namespace anvil11

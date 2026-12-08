@@ -1,4 +1,4 @@
-#include "ports/gaslight_trace.h"
+#include "ports/anvil11_trace.h"
 
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -20,12 +20,12 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "core/vtidx.h"
-#include "ports/gaslight_sr.h"
+#include "ports/anvil11_sr.h"
 
 using namespace aco;
 using namespace aco::vt;
 
-namespace gaslight::trace {
+namespace anvil11::trace {
 namespace {
 
 // {6a1c1e44-3f51-4a59-9d0e-52a8f1c0b7d3}: the shader's hash, stored on the shader object.
@@ -45,8 +45,8 @@ std::atomic<bool> g_pending_all{false};
 std::atomic<uint64_t> g_frame{0};
 ID3D11DeviceContext* g_immediate = nullptr;
 thread_local bool t_internal = false;
-// Gaslight's own calls (SR) are not recorded either.
-inline bool internal() { return t_internal || gaslight::sr::t_internal; }
+// The port's own calls (SR) are not recorded either.
+inline bool internal() { return t_internal || anvil11::sr::t_internal; }
 
 std::mutex g_mu;  // everything below
 std::vector<std::string> g_events;
@@ -801,4 +801,4 @@ void on_present() {
   }
 }
 
-}  // namespace gaslight::trace
+}  // namespace anvil11::trace

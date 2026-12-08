@@ -7,7 +7,10 @@
 #include <utility>
 #include <vector>
 
-// DLSS Super Resolution for Syndicate (docs/GASLIGHT.md, "DLSS Super Resolution").
+// DLSS Super Resolution: the interface the shared proxy (anvil11.cpp) and recorder (anvil11_trace.cpp)
+// call. Each port links one implementation: Syndicate's in gaslight_sr.cpp, Unity's in lumiere_sr.cpp.
+//
+// Syndicate (docs/GASLIGHT.md, "DLSS Super Resolution"):
 //
 //  * Render size. While SR is on, the game is shown a back buffer of the render size R (ours) and
 //    the swapchain's description says R; the real swapchain stays at the display size D.
@@ -17,15 +20,15 @@
 //    and previous cameras, DLSS from the graded scene at R to D, then the composite and the final
 //    copy run at D into the real back buffer. The UI pass itself is redirected to a D-sized copy
 //    of its 2x MSAA target with scaled viewports, so the HUD is drawn sharp at D.
-namespace gaslight::sr {
+namespace anvil11::sr {
 
-// True while Gaslight issues its own D3D11 calls: the context hooks pass straight through.
+// True while the port issues its own D3D11 calls: the context hooks pass straight through.
 extern thread_local bool t_internal;
 
-void install(ID3D11Device* dev);  // the game's device, once its hooks are in (gaslight_trace)
+void install(ID3D11Device* dev);  // the game's device, once its hooks are in (anvil11_trace)
 bool installed();
 
-// Swapchain (gaslight.cpp).
+// Swapchain (anvil11.cpp).
 void swapchain_created(IDXGISwapChain* sc);
 // The game's ResizeBuffers: returns true when handled here (the result in *hr).
 bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, HRESULT* hr);
@@ -41,14 +44,14 @@ void show_mode(UINT* w, UINT* h);  // a real mode's size -> the size the game is
 bool real_mode(UINT* w, UINT* h);  // a shown mode's real size (false: not one we showed)
 void before_present(IDXGISwapChain* sc);
 
-// From the shared device and context hooks (gaslight_trace.cpp).
+// From the shared device and context hooks (anvil11_trace.cpp).
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash);
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m);
 void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r);
 // UpdateSubresource of a whole constant buffer: the data to pass on (scratch holds a jittered copy).
 const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D11_BOX* box, const void* data,
                           void* scratch, size_t scratch_size);
-// Draw (non-indexed): true when Gaslight issued it itself.
+// Draw (non-indexed): true when the port issued it itself.
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start);
 ID3D11RenderTargetView* clear_rtv(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v);
 ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v);
@@ -58,4 +61,4 @@ void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 std::string status_json();
 // The flicker probe (lab): "on", "off" or "" (state only); returns its counters as JSON.
 std::string probe(const std::string& arg);
-}  // namespace gaslight::sr
+}  // namespace anvil11::sr

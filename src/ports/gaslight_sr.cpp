@@ -1,4 +1,4 @@
-#include "ports/gaslight_sr.h"
+#include "ports/anvil11_sr.h"
 
 #include <d3d10.h>
 #include <d3d11_1.h>
@@ -24,13 +24,13 @@
 #include "core/vtidx.h"
 #include "dlss/ngx.h"
 #include "dlss/sr_settings.h"
-#include "ports/gaslight_config.h"
+#include "ports/anvil11_config.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace aco;
 using namespace aco::vt;
 
-namespace gaslight::sr {
+namespace anvil11::sr {
 thread_local bool t_internal = false;
 
 namespace {
@@ -2074,4 +2074,4 @@ std::string status_json() {
   return buf;
 }
 
-}  // namespace gaslight::sr
+}  // namespace anvil11::sr

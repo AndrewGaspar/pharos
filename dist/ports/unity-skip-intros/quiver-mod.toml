@@ -1,0 +1,26 @@
+id = "unity-skip-intros"
+name = "Skip intro videos"
+version = "1"
+kind = "fix"
+description = "Skip the startup logos and the localized disclaimer and autosave videos in Assassin's Creed Unity."
+save_compatible = true
+products = [857]
+
+[files]
+delete = [
+    "videos/UbisoftLogo.bk2", "videos/pc_TWIMTBP.bk2",
+    "videos/br/pc_WarningSaving.bk2", "videos/br/warning_disclaimer.bk2",
+    "videos/cz/pc_WarningSaving.bk2", "videos/cz/warning_disclaimer.bk2",
+    "videos/de/pc_WarningSaving.bk2", "videos/de/warning_disclaimer.bk2",
+    "videos/du/pc_WarningSaving.bk2", "videos/du/warning_disclaimer.bk2",
+    "videos/en/pc_WarningSaving.bk2", "videos/en/warning_disclaimer.bk2",
+    "videos/fr/pc_WarningSaving.bk2", "videos/fr/warning_disclaimer.bk2",
+    "videos/it/pc_WarningSaving.bk2", "videos/it/warning_disclaimer.bk2",
+    "videos/jp/pc_WarningSaving.bk2", "videos/jp/warning_disclaimer.bk2",
+    "videos/ko/pc_WarningSaving.bk2", "videos/ko/warning_disclaimer.bk2",
+    "videos/mx/pc_WarningSaving.bk2", "videos/mx/warning_disclaimer.bk2",
+    "videos/pl/pc_WarningSaving.bk2", "videos/pl/warning_disclaimer.bk2",
+    "videos/ru/pc_WarningSaving.bk2", "videos/ru/warning_disclaimer.bk2",
+    "videos/sp/pc_WarningSaving.bk2", "videos/sp/warning_disclaimer.bk2",
+    "videos/tw/pc_WarningSaving.bk2", "videos/tw/warning_disclaimer.bk2",
+]

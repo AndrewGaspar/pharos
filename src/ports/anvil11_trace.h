@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-// Gaslight's frame recorder (Syndicate research). Writes the same events.jsonl schema as Pharos's
+// The ports' frame recorder (Syndicate and Unity research). Writes the same events.jsonl schema as Pharos's
 // trace/trace.cpp, so tools/capsum.py and tools/passes.py read its captures.
 //
 // Arm it with `quiver lab call <i> capture [frames]` or by creating <out>\capture (its content, if
@@ -13,7 +13,7 @@
 // disassemble). Constant-buffer contents ("vscbd"/"pscbd"/"cscbd") are written once per (stage,
 // shader, buffer, contents) for: full-screen draws (Draw with at most 6 vertices), every dispatch,
 // shaders listed by hash prefix in <out>\cbwatch.txt, and every draw with `capture N all`.
-namespace gaslight::trace {
+namespace anvil11::trace {
 // Device and context hooks. Call for the game's device before it records anything.
 void install(ID3D11Device* device);
 // From the swapchain's Present.
@@ -23,4 +23,4 @@ std::string arm(int frames, bool all_cbs);
 // Shader hash (the first 8 bytes of the DXBC checksum) of a shader created through the hooks; 0 if unknown.
 uint64_t shader_hash(ID3D11DeviceChild* shader);
 std::string hex64(uint64_t v);
-}  // namespace gaslight::trace
+}  // namespace anvil11::trace

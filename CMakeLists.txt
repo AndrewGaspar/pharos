@@ -176,7 +176,16 @@ target_link_libraries(bifrost PRIVATE ws2_32 shell32 ole32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
 target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA)
 port_version(bifrost bifrost)
+# The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
+# (src/ports/anvil11*.cpp); each links its own SR module (src/ports/anvil11_sr.h). The log and
+# options files are <name>.log and <name>.ini.
+function(add_anvil11_port name executable title game)
+  add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp
+    src/ports/anvil11_trace.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def ${ARGN})
+  target_compile_definitions(${name} PRIVATE PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
+  port_version(${name} ${name})
+endfunction()
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
-add_anvil_port(gaslight ACS d3d11 src/ports/gaslight.cpp src/ports/gaslight_config.cpp
-  src/ports/gaslight_trace.cpp src/ports/gaslight_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def)
-port_version(gaslight gaslight)
+add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/gaslight_sr.cpp)
+# Lumiere: Assassin's Creed Unity (D3D11, ACU.exe): the same, with Unity's SR module.
+add_anvil11_port(lumiere ACU Lumiere "Assassin's Creed Unity" src/ports/lumiere_sr.cpp)
