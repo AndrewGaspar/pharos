@@ -1,0 +1,26 @@
+#pragma once
+#include <d3d11.h>
+
+#include <cstdint>
+#include <string>
+
+// Gaslight's frame recorder (Syndicate research). Writes the same events.jsonl schema as Pharos's
+// trace/trace.cpp, so tools/capsum.py and tools/passes.py read its captures.
+//
+// Arm it with `quiver lab call <i> capture [frames]` or by creating <out>\capture (its content, if
+// any, is the frame count). The next frames go to <out>\cap-<n>\events.jsonl, with every shader they
+// use in cap-<n>\shaders\<hash>.<vs|ps|cs>.dxbc (and .asm when the prefix's d3dcompiler can
+// disassemble). Constant-buffer contents ("vscbd"/"pscbd"/"cscbd") are written once per (stage,
+// shader, buffer, contents) for: full-screen draws (Draw with at most 6 vertices), every dispatch,
+// shaders listed by hash prefix in <out>\cbwatch.txt, and every draw with `capture N all`.
+namespace gaslight::trace {
+// Device and context hooks. Call for the game's device before it records anything.
+void install(ID3D11Device* device);
+// From the swapchain's Present.
+void on_present();
+// Arms a capture of `frames` frames; `all_cbs` dumps constant buffers for every draw.
+std::string arm(int frames, bool all_cbs);
+// Shader hash (the first 8 bytes of the DXBC checksum) of a shader created through the hooks; 0 if unknown.
+uint64_t shader_hash(ID3D11DeviceChild* shader);
+std::string hex64(uint64_t v);
+}  // namespace gaslight::trace

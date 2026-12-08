@@ -1,0 +1,787 @@
+#include "ports/gaslight_trace.h"
+
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <set>
+#include <shared_mutex>
+#include <type_traits>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "core/hook.h"
+#include "core/log.h"
+#include "core/vtidx.h"
+
+using namespace aco;
+using namespace aco::vt;
+
+namespace gaslight::trace {
+namespace {
+
+// {6a1c1e44-3f51-4a59-9d0e-52a8f1c0b7d3}: the shader's hash, stored on the shader object.
+const GUID kHashTag = {0x6a1c1e44, 0x3f51, 0x4a59, {0x9d, 0x0e, 0x52, 0xa8, 0xf1, 0xc0, 0xb7, 0xd3}};
+
+struct Shader {
+  const char* kind;
+  std::vector<uint8_t> bytecode;
+};
+std::shared_mutex g_shaders_mu;
+std::unordered_map<uint64_t, Shader> g_shaders;
+
+std::atomic<int> g_left{0};     // frames left to record
+std::atomic<bool> g_shadow{false};  // constant-buffer shadowing (one frame before recording, and during it)
+std::atomic<int> g_pending{0};  // frames requested by arm(), started at the next Present
+std::atomic<bool> g_pending_all{false};
+std::atomic<uint64_t> g_frame{0};
+ID3D11DeviceContext* g_immediate = nullptr;
+thread_local bool t_internal = false;
+
+std::mutex g_mu;  // everything below
+std::vector<std::string> g_events;
+std::unordered_map<ID3D11DeviceContext*, std::vector<std::string>> g_deferred;
+std::unordered_map<ID3D11CommandList*, std::vector<std::string>> g_lists;
+std::set<uint64_t> g_used;
+std::set<std::string> g_dumped;
+std::vector<std::string> g_watch;
+bool g_all_cbs = false;
+std::wstring g_dir;
+int g_index = 0;
+struct CbShadow {
+  std::vector<uint8_t> bytes;
+  uint32_t version = 0;
+};
+std::unordered_map<ID3D11Buffer*, CbShadow> g_cbs;
+std::map<std::pair<ID3D11DeviceContext*, ID3D11Resource*>, void*> g_maps;
+
+// Recording runs through the shadow frame too, so command lists the game records a frame ahead
+// of executing them are complete in the first recorded frame; the immediate stream restarts.
+bool capturing() { return g_left.load(std::memory_order_relaxed) > 0 || g_shadow.load(std::memory_order_relaxed); }
+
+void appendf(std::string& s, const char* fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+void appendf(std::string& s, const char* fmt, ...) {
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n > 0) s.append(buf, std::min<size_t>(n, sizeof(buf) - 1));
+}
+
+void describe_resource(std::string& s, ID3D11Resource* r) {
+  D3D11_RESOURCE_DIMENSION dim;
+  r->GetType(&dim);
+  appendf(s, "\"r\":\"%p\"", static_cast<void*>(r));
+  if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+    D3D11_TEXTURE2D_DESC d;
+    static_cast<ID3D11Texture2D*>(r)->GetDesc(&d);
+    appendf(s, ",\"t\":\"2d\",\"w\":%u,\"h\":%u,\"arr\":%u,\"mips\":%u,\"fmt\":%d,\"ms\":%u,\"bind\":%u,\"use\":%d",
+            d.Width, d.Height, d.ArraySize, d.MipLevels, d.Format, d.SampleDesc.Count, d.BindFlags, d.Usage);
+  } else if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
+    D3D11_TEXTURE3D_DESC d;
+    static_cast<ID3D11Texture3D*>(r)->GetDesc(&d);
+    appendf(s, ",\"t\":\"3d\",\"w\":%u,\"h\":%u,\"d\":%u,\"mips\":%u,\"fmt\":%d,\"bind\":%u", d.Width, d.Height,
+            d.Depth, d.MipLevels, d.Format, d.BindFlags);
+  } else if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+    D3D11_BUFFER_DESC d;
+    static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+    appendf(s, ",\"t\":\"buf\",\"size\":%u,\"stride\":%u,\"bind\":%u,\"misc\":%u,\"use\":%d", d.ByteWidth,
+            d.StructureByteStride, d.BindFlags, d.MiscFlags, d.Usage);
+  } else if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE1D) {
+    D3D11_TEXTURE1D_DESC d;
+    static_cast<ID3D11Texture1D*>(r)->GetDesc(&d);
+    appendf(s, ",\"t\":\"1d\",\"w\":%u,\"fmt\":%d", d.Width, d.Format);
+  }
+}
+
+void describe_view(std::string& s, ID3D11View* v, int vfmt, int mip, int slice) {
+  ID3D11Resource* r = nullptr;
+  v->GetResource(&r);
+  s += "{";
+  describe_resource(s, r);
+  appendf(s, ",\"vfmt\":%d,\"mip\":%d,\"slice\":%d}", vfmt, mip, slice);
+  r->Release();
+}
+void describe_srv(std::string& s, ID3D11ShaderResourceView* v) {
+  D3D11_SHADER_RESOURCE_VIEW_DESC d;
+  v->GetDesc(&d);
+  int mip = d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? int(d.Texture2D.MostDetailedMip) : -1;
+  describe_view(s, v, d.Format, mip, -1);
+}
+void describe_uav(std::string& s, ID3D11UnorderedAccessView* v) {
+  D3D11_UNORDERED_ACCESS_VIEW_DESC d;
+  v->GetDesc(&d);
+  int mip = d.ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2D ? int(d.Texture2D.MipSlice) : -1;
+  describe_view(s, v, d.Format, mip, -1);
+}
+void describe_rtv(std::string& s, ID3D11RenderTargetView* v) {
+  D3D11_RENDER_TARGET_VIEW_DESC d;
+  v->GetDesc(&d);
+  int mip = -1, slice = -1;
+  if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) mip = d.Texture2D.MipSlice;
+  if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY) {
+    mip = d.Texture2DArray.MipSlice;
+    slice = d.Texture2DArray.FirstArraySlice;
+  }
+  describe_view(s, v, d.Format, mip, slice);
+}
+void describe_dsv(std::string& s, ID3D11DepthStencilView* v) {
+  D3D11_DEPTH_STENCIL_VIEW_DESC d;
+  v->GetDesc(&d);
+  int mip = d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D ? int(d.Texture2D.MipSlice) : -1;
+  describe_view(s, v, d.Format, mip, d.Flags);  // "slice" carries the read-only flags here
+}
+
+uint64_t note_shader(std::string& s, const char* key, ID3D11DeviceChild* sh) {
+  if (!sh) return 0;
+  uint64_t h = shader_hash(sh);
+  appendf(s, ",\"%s\":\"%s\"", key, hex64(h).c_str());
+  g_used.insert(h);
+  return h;
+}
+
+bool watched(uint64_t hash) {
+  if (!hash) return false;
+  std::string h = hex64(hash);
+  for (auto& w : g_watch)
+    if (!w.empty() && h.compare(0, w.size(), w) == 0) return true;
+  return false;
+}
+
+std::vector<std::string>& stream_for(ID3D11DeviceContext* ctx) {
+  return ctx == g_immediate ? g_events : g_deferred[ctx];
+}
+
+// Contents of a constant buffer: the shadow if it was written while shadowing, else (immediate
+// context only) a staging read-back.
+bool read_cb(ID3D11DeviceContext* ctx, ID3D11Buffer* b, std::vector<uint8_t>& out, uint32_t& version) {
+  auto it = g_cbs.find(b);
+  if (it != g_cbs.end()) {
+    out = it->second.bytes;
+    version = it->second.version;
+    return true;
+  }
+  if (ctx != g_immediate) return false;
+  D3D11_BUFFER_DESC d;
+  b->GetDesc(&d);
+  ID3D11Device* dev = nullptr;
+  ctx->GetDevice(&dev);
+  D3D11_BUFFER_DESC sd{};
+  sd.ByteWidth = d.ByteWidth;
+  sd.Usage = D3D11_USAGE_STAGING;
+  sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Buffer* staging = nullptr;
+  bool ok = false;
+  if (SUCCEEDED(dev->CreateBuffer(&sd, nullptr, &staging))) {
+    t_internal = true;
+    orig<void WINAPI(ID3D11DeviceContext*, ID3D11Resource*, ID3D11Resource*)>(ctx, Context_CopyResource)(ctx, staging, b);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    using MapFn = HRESULT WINAPI(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+    if (SUCCEEDED(orig<MapFn>(ctx, Context_Map)(ctx, staging, 0, D3D11_MAP_READ, 0, &m))) {
+      out.assign(static_cast<uint8_t*>(m.pData), static_cast<uint8_t*>(m.pData) + d.ByteWidth);
+      orig<void WINAPI(ID3D11DeviceContext*, ID3D11Resource*, UINT)>(ctx, Context_Unmap)(ctx, staging, 0);
+      ok = true;
+    }
+    t_internal = false;
+    staging->Release();
+  }
+  dev->Release();
+  // Remember it: static buffers are read back once per capture.
+  if (ok) g_cbs[b] = {out, 0};
+  version = 0;
+  return ok;
+}
+
+enum class Stage { vs, ps, cs };
+
+void cb_list(std::string& s, ID3D11DeviceContext* ctx, Stage stage, uint64_t shader, bool data) {
+  const char* key = stage == Stage::vs ? "vscb" : stage == Stage::ps ? "pscb" : "cscb";
+  constexpr UINT n = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+  ID3D11Buffer* b[n] = {};
+  UINT first[n] = {}, num[n] = {};
+  ID3D11DeviceContext1* c1 = nullptr;
+  if (SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1)))) {
+    if (stage == Stage::vs) c1->VSGetConstantBuffers1(0, n, b, first, num);
+    else if (stage == Stage::ps) c1->PSGetConstantBuffers1(0, n, b, first, num);
+    else c1->CSGetConstantBuffers1(0, n, b, first, num);
+    c1->Release();
+  } else if (stage == Stage::vs) {
+    ctx->VSGetConstantBuffers(0, n, b);
+  } else if (stage == Stage::ps) {
+    ctx->PSGetConstantBuffers(0, n, b);
+  } else {
+    ctx->CSGetConstantBuffers(0, n, b);
+  }
+  bool any = false;
+  std::string dump;
+  for (UINT i = 0; i < n; ++i) {
+    if (!b[i]) continue;
+    D3D11_BUFFER_DESC d;
+    b[i]->GetDesc(&d);
+    appendf(s, "%s\"%u\":[\"%p\",%u,%u,%u]", any ? "," : (std::string(",\"") + key + "\":{").c_str(), i,
+            static_cast<void*>(b[i]), d.ByteWidth, first[i] * 16, num[i] * 16);
+    any = true;
+    if (data) {
+      std::vector<uint8_t> bytes;
+      uint32_t version = 0;
+      if (read_cb(ctx, b[i], bytes, version)) {
+        std::string sig;
+        appendf(sig, "%s:%s:%u:%p:%u:%u", key, hex64(shader).c_str(), i, static_cast<void*>(b[i]), first[i], version);
+        if (g_dumped.insert(sig).second) {
+          uint32_t off = first[i] * 16, size = num[i] ? num[i] * 16 : uint32_t(bytes.size());
+          if (off > bytes.size()) off = uint32_t(bytes.size());
+          if (off + size > bytes.size()) size = uint32_t(bytes.size()) - off;
+          size = std::min<uint32_t>(size, 64 * 1024);
+          appendf(dump, "%s\"%u\":[", dump.empty() ? "" : ",", i);
+          for (uint32_t k = 0; k + 4 <= size; k += 4) {
+            float f;
+            memcpy(&f, bytes.data() + off + k, 4);
+            if (k) dump += ",";
+            if (std::isfinite(f)) appendf(dump, "%.9g", f);
+            else dump += "null";
+          }
+          dump += "]";
+        }
+      }
+    }
+    b[i]->Release();
+  }
+  if (any) s += "}";
+  if (!dump.empty()) s += std::string(",\"") + key + "d\":{" + dump + "}";
+}
+
+template <typename T, typename Fn>
+void view_list(std::string& s, const char* key, Fn getter, UINT count) {
+  std::vector<T*> v(count, nullptr);
+  getter(0, count, v.data());
+  bool first = true;
+  for (UINT i = 0; i < count; ++i) {
+    if (!v[i]) continue;
+    appendf(s, "%s\"%u\":", first ? (std::string(",\"") + key + "\":{").c_str() : ",", i);
+    first = false;
+    if constexpr (std::is_same_v<T, ID3D11ShaderResourceView>) describe_srv(s, v[i]);
+    else describe_uav(s, v[i]);
+    v[i]->Release();
+  }
+  if (!first) s += "}";
+}
+
+void record_draw(ID3D11DeviceContext* ctx, const char* op, const std::string& args, bool fullscreen) {
+  std::string s;
+  appendf(s, "{\"op\":\"%s\",\"args\":[%s]", op, args.c_str());
+  std::lock_guard lock(g_mu);
+  ID3D11VertexShader* vs = nullptr;
+  ID3D11PixelShader* ps = nullptr;
+  ctx->VSGetShader(&vs, nullptr, nullptr);
+  ctx->PSGetShader(&ps, nullptr, nullptr);
+  uint64_t vh = note_shader(s, "vs", vs), ph = note_shader(s, "ps", ps);
+  ID3D11RenderTargetView* rtv[8] = {};
+  ID3D11DepthStencilView* dsv = nullptr;
+  ctx->OMGetRenderTargets(8, rtv, &dsv);
+  bool any = false;
+  for (int i = 0; i < 8; ++i) {
+    if (!rtv[i]) continue;
+    appendf(s, "%s\"%d\":", any ? "," : ",\"rt\":{", i);
+    describe_rtv(s, rtv[i]);
+    rtv[i]->Release();
+    any = true;
+  }
+  if (any) s += "}";
+  if (dsv) {
+    s += ",\"ds\":";
+    describe_dsv(s, dsv);
+    dsv->Release();
+    ID3D11DepthStencilState* state = nullptr;
+    UINT ref = 0;
+    ctx->OMGetDepthStencilState(&state, &ref);
+    if (state) {
+      D3D11_DEPTH_STENCIL_DESC d;
+      state->GetDesc(&d);
+      appendf(s, ",\"depth\":[%d,%d,%d,%d]", int(d.DepthEnable), int(d.DepthWriteMask), int(d.DepthFunc),
+              int(d.StencilEnable));
+      state->Release();
+    }
+  }
+  ID3D11BlendState* blend = nullptr;
+  ctx->OMGetBlendState(&blend, nullptr, nullptr);
+  if (blend) {
+    D3D11_BLEND_DESC b;
+    blend->GetDesc(&b);
+    auto& r = b.RenderTarget[0];
+    appendf(s, ",\"blend0\":[%d,%d,%d,%d,%u]", int(r.BlendEnable), int(r.SrcBlend), int(r.DestBlend), int(r.BlendOp),
+            unsigned(r.RenderTargetWriteMask));
+    blend->Release();
+  }
+  view_list<ID3D11ShaderResourceView>(
+      s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(a, b, v); }, 32);
+  view_list<ID3D11ShaderResourceView>(
+      s, "vsrv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->VSGetShaderResources(a, b, v); }, 16);
+  bool data = g_all_cbs || fullscreen || watched(ph) || watched(vh);
+  cb_list(s, ctx, Stage::ps, ph, data);
+  cb_list(s, ctx, Stage::vs, vh, data);
+  D3D11_VIEWPORT vp[1];
+  UINT nvp = 1;
+  ctx->RSGetViewports(&nvp, vp);
+  if (nvp) appendf(s, ",\"vp\":[%g,%g,%g,%g,%g,%g]", vp[0].TopLeftX, vp[0].TopLeftY, vp[0].Width, vp[0].Height,
+                   vp[0].MinDepth, vp[0].MaxDepth);
+  D3D11_RECT sc[1];
+  UINT nsc = 1;
+  ctx->RSGetScissorRects(&nsc, sc);
+  if (nsc) appendf(s, ",\"sc\":[%ld,%ld,%ld,%ld]", sc[0].left, sc[0].top, sc[0].right, sc[0].bottom);
+  s += "}";
+  if (vs) vs->Release();
+  if (ps) ps->Release();
+  stream_for(ctx).push_back(std::move(s));
+}
+
+void record_dispatch(ID3D11DeviceContext* ctx, const char* op, const std::string& args) {
+  std::string s;
+  appendf(s, "{\"op\":\"%s\",\"args\":[%s]", op, args.c_str());
+  std::lock_guard lock(g_mu);
+  ID3D11ComputeShader* cs = nullptr;
+  ctx->CSGetShader(&cs, nullptr, nullptr);
+  uint64_t h = note_shader(s, "cs", cs);
+  view_list<ID3D11ShaderResourceView>(
+      s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->CSGetShaderResources(a, b, v); }, 32);
+  view_list<ID3D11UnorderedAccessView>(
+      s, "uav", [&](UINT a, UINT b, ID3D11UnorderedAccessView** v) { ctx->CSGetUnorderedAccessViews(a, b, v); }, 8);
+  cb_list(s, ctx, Stage::cs, h, true);
+  s += "}";
+  if (cs) cs->Release();
+  stream_for(ctx).push_back(std::move(s));
+}
+
+void record(ID3D11DeviceContext* ctx, std::string&& line) {
+  std::lock_guard lock(g_mu);
+  stream_for(ctx).push_back(std::move(line));
+}
+
+using Disassemble = HRESULT(WINAPI*)(const void*, SIZE_T, UINT, const char*, ID3DBlob**);
+Disassemble disassembler() {
+  static Disassemble fn = [] {
+    for (auto dll : {L"d3dcompiler_47.dll", L"d3dcompiler_43.dll"})
+      if (HMODULE m = LoadLibraryW(dll))
+        if (auto p = reinterpret_cast<Disassemble>(GetProcAddress(m, "D3DDisassemble"))) return p;
+    return Disassemble(nullptr);
+  }();
+  return fn;
+}
+
+void finish() {
+  std::unique_lock lock(g_mu);
+  std::wstring dir = g_dir, sdir = dir + L"\\shaders";
+  CreateDirectoryW(sdir.c_str(), nullptr);
+  if (FILE* f = _wfopen((dir + L"\\events.jsonl").c_str(), L"wb")) {
+    for (auto& e : g_events) {
+      fwrite(e.data(), 1, e.size(), f);
+      fputc('\n', f);
+    }
+    fclose(f);
+  }
+  std::set<uint64_t> used;
+  used.swap(g_used);
+  size_t events = g_events.size();
+  g_events.clear();
+  g_cbs.clear();
+  lock.unlock();
+  std::shared_lock slock(g_shaders_mu);
+  for (uint64_t h : used) {
+    auto it = g_shaders.find(h);
+    if (it == g_shaders.end()) continue;
+    std::string base = hex64(h) + "." + it->second.kind;
+    std::wstring wbase(base.begin(), base.end());
+    if (FILE* f = _wfopen((sdir + L"\\" + wbase + L".dxbc").c_str(), L"wb")) {
+      fwrite(it->second.bytecode.data(), 1, it->second.bytecode.size(), f);
+      fclose(f);
+    }
+    if (auto dis = disassembler()) {
+      ID3DBlob* blob = nullptr;
+      if (SUCCEEDED(dis(it->second.bytecode.data(), it->second.bytecode.size(), 0, nullptr, &blob)) && blob) {
+        if (FILE* f = _wfopen((sdir + L"\\" + wbase + L".asm").c_str(), L"wb")) {
+          fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize() ? blob->GetBufferSize() - 1 : 0, f);
+          fclose(f);
+        }
+        blob->Release();
+      }
+    }
+  }
+  ACO_LOG("capture %d written: %zu events, %zu shaders", g_index, events, used.size());
+}
+
+std::string args_of(std::initializer_list<long long> v) {
+  std::string s;
+  for (auto x : v) appendf(s, "%s%lld", s.empty() ? "" : ",", x);
+  return s;
+}
+
+// ---- context hooks ----
+
+#define CTX_ORIG(fn, slot) orig<decltype(fn)>(ctx, slot)
+
+void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
+  if (capturing() && !t_internal) record_draw(ctx, "Draw", args_of({n, start}), n <= 6);
+  CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
+}
+void WINAPI hk_DrawIndexed(ID3D11DeviceContext* ctx, UINT n, UINT start, INT base) {
+  if (capturing() && !t_internal) record_draw(ctx, "DrawIndexed", args_of({n, start, base}), false);
+  CTX_ORIG(hk_DrawIndexed, Context_DrawIndexed)(ctx, n, start, base);
+}
+void WINAPI hk_DrawInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT sv, UINT si) {
+  if (capturing() && !t_internal) record_draw(ctx, "DrawInstanced", args_of({n, inst, sv, si}), false);
+  CTX_ORIG(hk_DrawInstanced, Context_DrawInstanced)(ctx, n, inst, sv, si);
+}
+void WINAPI hk_DrawIndexedInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT si, INT bv, UINT sinst) {
+  if (capturing() && !t_internal) record_draw(ctx, "DrawIndexedInstanced", args_of({n, inst, si, bv, sinst}), false);
+  CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst);
+}
+void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  if (capturing() && !t_internal) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
+  CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off);
+}
+void WINAPI hk_DrawInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  if (capturing() && !t_internal) record_draw(ctx, "DrawInstancedIndirect", args_of({off}), false);
+  CTX_ORIG(hk_DrawInstancedIndirect, Context_DrawInstancedIndirect)(ctx, b, off);
+}
+void WINAPI hk_Dispatch(ID3D11DeviceContext* ctx, UINT x, UINT y, UINT z) {
+  if (capturing() && !t_internal) record_dispatch(ctx, "Dispatch", args_of({x, y, z}));
+  CTX_ORIG(hk_Dispatch, Context_Dispatch)(ctx, x, y, z);
+}
+void WINAPI hk_DispatchIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  if (capturing() && !t_internal) record_dispatch(ctx, "DispatchIndirect", args_of({off}));
+  CTX_ORIG(hk_DispatchIndirect, Context_DispatchIndirect)(ctx, b, off);
+}
+void WINAPI hk_ClearRTV(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v, const FLOAT c[4]) {
+  if (capturing() && !t_internal && v) {
+    std::string s;
+    appendf(s, "{\"op\":\"ClearRTV\",\"color\":[%g,%g,%g,%g],\"view\":", c[0], c[1], c[2], c[3]);
+    describe_rtv(s, v);
+    record(ctx, s + "}");
+  }
+  CTX_ORIG(hk_ClearRTV, Context_ClearRenderTargetView)(ctx, v, c);
+}
+void WINAPI hk_ClearDSV(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 st) {
+  if (capturing() && !t_internal && v) {
+    std::string s;
+    appendf(s, "{\"op\":\"ClearDSV\",\"flags\":%u,\"depth\":%g,\"stencil\":%u,\"view\":", f, d, st);
+    describe_dsv(s, v);
+    record(ctx, s + "}");
+  }
+  CTX_ORIG(hk_ClearDSV, Context_ClearDepthStencilView)(ctx, v, f, d, st);
+}
+void WINAPI hk_ClearUAVf(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v, const FLOAT c[4]) {
+  if (capturing() && !t_internal && v) {
+    std::string s = "{\"op\":\"ClearUAVFloat\",\"view\":";
+    describe_uav(s, v);
+    record(ctx, s + "}");
+  }
+  CTX_ORIG(hk_ClearUAVf, Context_ClearUnorderedAccessViewFloat)(ctx, v, c);
+}
+void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v, const UINT c[4]) {
+  if (capturing() && !t_internal && v) {
+    std::string s = "{\"op\":\"ClearUAVUint\",\"view\":";
+    describe_uav(s, v);
+    record(ctx, s + "}");
+  }
+  CTX_ORIG(hk_ClearUAVu, Context_ClearUnorderedAccessViewUint)(ctx, v, c);
+}
+void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
+  if (capturing() && !t_internal) {
+    std::string s = "{\"op\":\"CopyResource\",\"dst\":{";
+    describe_resource(s, dst);
+    s += "},\"src\":{";
+    describe_resource(s, src);
+    record(ctx, s + "}}");
+  }
+  CTX_ORIG(hk_CopyResource, Context_CopyResource)(ctx, dst, src);
+}
+void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
+                                     ID3D11Resource* src, UINT ssub, const D3D11_BOX* box) {
+  if (capturing() && !t_internal) {
+    std::string s;
+    appendf(s, "{\"op\":\"CopySubresourceRegion\",\"dsub\":%u,\"ssub\":%u,\"at\":[%u,%u,%u],\"dst\":{", dsub, ssub, x, y, z);
+    describe_resource(s, dst);
+    s += "},\"src\":{";
+    describe_resource(s, src);
+    s += "}";
+    if (box) appendf(s, ",\"box\":[%u,%u,%u,%u]", box->left, box->top, box->right, box->bottom);
+    record(ctx, s + "}");
+  }
+  CTX_ORIG(hk_CopySubresourceRegion, Context_CopySubresourceRegion)(ctx, dst, dsub, x, y, z, src, ssub, box);
+}
+void WINAPI hk_ResolveSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, ID3D11Resource* src,
+                                  UINT ssub, DXGI_FORMAT fmt) {
+  if (capturing() && !t_internal) {
+    std::string s;
+    appendf(s, "{\"op\":\"CopyResolve\",\"fmt\":%d,\"dst\":{", int(fmt));
+    describe_resource(s, dst);
+    s += "},\"src\":{";
+    describe_resource(s, src);
+    record(ctx, s + "}}");
+  }
+  CTX_ORIG(hk_ResolveSubresource, Context_ResolveSubresource)(ctx, dst, dsub, src, ssub, fmt);
+}
+
+bool is_cb(ID3D11Resource* r) {
+  D3D11_RESOURCE_DIMENSION dim;
+  r->GetType(&dim);
+  if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return false;
+  D3D11_BUFFER_DESC d;
+  static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+  return d.BindFlags & D3D11_BIND_CONSTANT_BUFFER;
+}
+
+HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags,
+                      D3D11_MAPPED_SUBRESOURCE* m) {
+  HRESULT hr = CTX_ORIG(hk_Map, Context_Map)(ctx, r, sub, type, flags, m);
+  if (g_shadow.load(std::memory_order_relaxed) && !t_internal && SUCCEEDED(hr) && m && type != D3D11_MAP_READ &&
+      is_cb(r)) {
+    std::lock_guard lock(g_mu);
+    g_maps[{ctx, r}] = m->pData;
+  }
+  return hr;
+}
+void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
+  if (g_shadow.load(std::memory_order_relaxed) && !t_internal) {
+    std::lock_guard lock(g_mu);
+    auto it = g_maps.find({ctx, r});
+    if (it != g_maps.end()) {
+      D3D11_BUFFER_DESC d;
+      static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+      auto& cb = g_cbs[static_cast<ID3D11Buffer*>(r)];
+      cb.bytes.assign(static_cast<uint8_t*>(it->second), static_cast<uint8_t*>(it->second) + d.ByteWidth);
+      cb.version++;
+      g_maps.erase(it);
+    }
+  }
+  CTX_ORIG(hk_Unmap, Context_Unmap)(ctx, r, sub);
+}
+void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
+                                 const void* data, UINT pitch, UINT depth) {
+  if (g_shadow.load(std::memory_order_relaxed) && !t_internal && data && !box && is_cb(r)) {
+    D3D11_BUFFER_DESC d;
+    static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
+    std::lock_guard lock(g_mu);
+    auto& cb = g_cbs[static_cast<ID3D11Buffer*>(r)];
+    cb.bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + d.ByteWidth);
+    cb.version++;
+  }
+  CTX_ORIG(hk_UpdateSubresource, Context_UpdateSubresource)(ctx, r, sub, box, data, pitch, depth);
+}
+HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D11CommandList** out) {
+  HRESULT hr = CTX_ORIG(hk_FinishCommandList, Context_FinishCommandList)(ctx, restore, out);
+  std::lock_guard lock(g_mu);
+  auto it = g_deferred.find(ctx);
+  if (it != g_deferred.end()) {
+    if (SUCCEEDED(hr) && out && *out && !it->second.empty()) {
+      auto& dst = g_lists[*out];
+      dst.insert(dst.end(), std::make_move_iterator(it->second.begin()), std::make_move_iterator(it->second.end()));
+    }
+    g_deferred.erase(it);
+  }
+  return hr;
+}
+void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* cl, BOOL restore) {
+  {
+    std::lock_guard lock(g_mu);
+    auto it = g_lists.find(cl);
+    if (capturing()) {
+      std::string s;
+      appendf(s, "{\"op\":\"ExecuteCommandList\",\"cl\":\"%p\",\"n\":%zu}", static_cast<void*>(cl),
+              it == g_lists.end() ? size_t(0) : it->second.size());
+      auto& out = stream_for(ctx);
+      out.push_back(std::move(s));
+      if (it != g_lists.end())
+        for (auto& e : it->second) out.push_back("{\"in_cl\":1," + e.substr(1));
+    }
+    if (it != g_lists.end()) g_lists.erase(it);
+  }
+  CTX_ORIG(hk_ExecuteCommandList, Context_ExecuteCommandList)(ctx, cl, restore);
+}
+
+void hook_context(ID3D11DeviceContext* ctx) {
+  hook_vtable(ctx, Context_Draw, reinterpret_cast<void*>(hk_Draw));
+  hook_vtable(ctx, Context_DrawIndexed, reinterpret_cast<void*>(hk_DrawIndexed));
+  hook_vtable(ctx, Context_DrawInstanced, reinterpret_cast<void*>(hk_DrawInstanced));
+  hook_vtable(ctx, Context_DrawIndexedInstanced, reinterpret_cast<void*>(hk_DrawIndexedInstanced));
+  hook_vtable(ctx, Context_DrawIndexedInstancedIndirect, reinterpret_cast<void*>(hk_DrawIndexedInstancedIndirect));
+  hook_vtable(ctx, Context_DrawInstancedIndirect, reinterpret_cast<void*>(hk_DrawInstancedIndirect));
+  hook_vtable(ctx, Context_Dispatch, reinterpret_cast<void*>(hk_Dispatch));
+  hook_vtable(ctx, Context_DispatchIndirect, reinterpret_cast<void*>(hk_DispatchIndirect));
+  hook_vtable(ctx, Context_ClearRenderTargetView, reinterpret_cast<void*>(hk_ClearRTV));
+  hook_vtable(ctx, Context_ClearDepthStencilView, reinterpret_cast<void*>(hk_ClearDSV));
+  hook_vtable(ctx, Context_ClearUnorderedAccessViewFloat, reinterpret_cast<void*>(hk_ClearUAVf));
+  hook_vtable(ctx, Context_ClearUnorderedAccessViewUint, reinterpret_cast<void*>(hk_ClearUAVu));
+  hook_vtable(ctx, Context_CopyResource, reinterpret_cast<void*>(hk_CopyResource));
+  hook_vtable(ctx, Context_CopySubresourceRegion, reinterpret_cast<void*>(hk_CopySubresourceRegion));
+  hook_vtable(ctx, Context_ResolveSubresource, reinterpret_cast<void*>(hk_ResolveSubresource));
+  hook_vtable(ctx, Context_Map, reinterpret_cast<void*>(hk_Map));
+  hook_vtable(ctx, Context_Unmap, reinterpret_cast<void*>(hk_Unmap));
+  hook_vtable(ctx, Context_UpdateSubresource, reinterpret_cast<void*>(hk_UpdateSubresource));
+  hook_vtable(ctx, Context_ExecuteCommandList, reinterpret_cast<void*>(hk_ExecuteCommandList));
+}
+
+// ---- device hooks ----
+
+void remember(ID3D11DeviceChild* shader, const char* kind, const void* bytes, SIZE_T size) {
+  if (!shader || !bytes || size < 20 || memcmp(bytes, "DXBC", 4)) return;
+  uint64_t h;
+  memcpy(&h, static_cast<const uint8_t*>(bytes) + 4, sizeof(h));
+  shader->SetPrivateData(kHashTag, sizeof(h), &h);
+  std::unique_lock lock(g_shaders_mu);
+  auto [it, inserted] = g_shaders.try_emplace(h);
+  if (inserted) {
+    it->second.kind = kind;
+    it->second.bytecode.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + size);
+  }
+}
+
+template <typename T, const size_t& slot>
+HRESULT WINAPI hk_CreateShader(ID3D11Device* dev, const void* bytes, SIZE_T size, ID3D11ClassLinkage* link, T** out) {
+  HRESULT hr = orig<decltype(hk_CreateShader<T, slot>)>(dev, slot)(dev, bytes, size, link, out);
+  if (SUCCEEDED(hr) && out && *out) {
+    const char* kind = std::is_same_v<T, ID3D11VertexShader> ? "vs" : std::is_same_v<T, ID3D11PixelShader> ? "ps" : "cs";
+    remember(*out, kind, bytes, size);
+  }
+  return hr;
+}
+
+HRESULT WINAPI hk_CreateDeferredContext(ID3D11Device* dev, UINT flags, ID3D11DeviceContext** out) {
+  HRESULT hr = orig<decltype(hk_CreateDeferredContext)>(dev, Device_CreateDeferredContext)(dev, flags, out);
+  if (SUCCEEDED(hr) && out && *out) {
+    hook_context(*out);
+    hook_vtable(*out, Context_FinishCommandList, reinterpret_cast<void*>(hk_FinishCommandList));
+    static std::atomic<int> n{0};
+    ACO_LOG("deferred context %d created", ++n);
+  }
+  return hr;
+}
+
+// The render-target and depth inventory: every texture the game can draw into, as it is made.
+HRESULT WINAPI hk_CreateTexture2D(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* init,
+                                  ID3D11Texture2D** out) {
+  HRESULT hr = orig<decltype(hk_CreateTexture2D)>(dev, Device_CreateTexture2D)(dev, d, init, out);
+  if (SUCCEEDED(hr) && d && out && *out &&
+      (d->BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)))
+    ACO_LOG("target %p: %ux%u fmt=%d samples=%u mips=%u array=%u bind=0x%x", static_cast<void*>(*out), d->Width,
+            d->Height, d->Format, d->SampleDesc.Count, d->MipLevels, d->ArraySize, d->BindFlags);
+  return hr;
+}
+
+}  // namespace
+
+std::string hex64(uint64_t v) {
+  char buf[17];
+  snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(v));
+  return buf;
+}
+
+uint64_t shader_hash(ID3D11DeviceChild* shader) {
+  uint64_t h = 0;
+  UINT size = sizeof(h);
+  if (!shader || FAILED(shader->GetPrivateData(kHashTag, &size, &h))) return 0;
+  return h;
+}
+
+void install(ID3D11Device* dev) {
+  hook_vtable(dev, Device_CreateVertexShader,
+              reinterpret_cast<void*>(hk_CreateShader<ID3D11VertexShader, Device_CreateVertexShader>));
+  hook_vtable(dev, Device_CreatePixelShader,
+              reinterpret_cast<void*>(hk_CreateShader<ID3D11PixelShader, Device_CreatePixelShader>));
+  hook_vtable(dev, Device_CreateComputeShader,
+              reinterpret_cast<void*>(hk_CreateShader<ID3D11ComputeShader, Device_CreateComputeShader>));
+  hook_vtable(dev, Device_CreateDeferredContext, reinterpret_cast<void*>(hk_CreateDeferredContext));
+  hook_vtable(dev, Device_CreateTexture2D, reinterpret_cast<void*>(hk_CreateTexture2D));
+  ID3D11DeviceContext* ctx = nullptr;
+  dev->GetImmediateContext(&ctx);
+  g_immediate = ctx;  // the newest device is the game's renderer
+  hook_context(ctx);
+  ctx->Release();
+}
+
+std::string arm(int frames, bool all_cbs) {
+  if (frames < 1 || frames > 16) frames = 2;
+  if (capturing() || g_pending.load()) return "busy";
+  g_pending_all = all_cbs;
+  g_pending = frames;
+  return "armed";
+}
+
+void on_present() {
+  uint64_t frame = g_frame.fetch_add(1) + 1;
+  int left = g_left.load();
+  if (left > 0) {
+    record(g_immediate, "{\"op\":\"Present\",\"frame\":" + std::to_string(frame) + "}");
+    if (left == 1) {
+      g_left = 0;
+      g_shadow = false;
+      finish();
+    } else {
+      g_left = left - 1;
+    }
+    return;
+  }
+  if (g_shadow.load()) {  // the shadow frame is over: record from here
+    std::lock_guard lock(g_mu);
+    g_events.clear();
+    int n = g_pending.exchange(0);
+    g_left = n + 1;  // +1: the first recorded frame begins mid-way for deferred lists
+    ACO_LOG("capture %d recording %d frames from frame %llu", g_index, n, (unsigned long long)frame);
+    return;
+  }
+  if (frame % 30 == 0) {
+    std::wstring trig = out_dir() + L"\\capture";
+    if (GetFileAttributesW(trig.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      int n = 2;
+      bool all = false;
+      if (FILE* f = _wfopen(trig.c_str(), L"r")) {
+        char line[64]{}, word[16]{};
+        if (fgets(line, sizeof(line), f)) {
+          int k = sscanf(line, "%d %15s", &n, word);
+          if (k < 1) n = 2;
+          all = k == 2 && !strcmp(word, "all");
+        }
+        fclose(f);
+      }
+      DeleteFileW(trig.c_str());
+      arm(n, all);
+    }
+  }
+  if (g_pending.load() > 0) {
+    std::lock_guard lock(g_mu);
+    wchar_t name[32];
+    swprintf(name, 32, L"\\cap-%03d", ++g_index);
+    g_dir = out_dir() + name;
+    CreateDirectoryW(g_dir.c_str(), nullptr);
+    g_watch.clear();
+    if (FILE* f = _wfopen((out_dir() + L"\\cbwatch.txt").c_str(), L"r")) {
+      char line[64];
+      while (fgets(line, sizeof(line), f)) {
+        std::string w(line);
+        while (!w.empty() && (w.back() == '\n' || w.back() == '\r' || w.back() == ' ')) w.pop_back();
+        if (!w.empty()) g_watch.push_back(w);
+      }
+      fclose(f);
+    }
+    g_all_cbs = g_pending_all.load();
+    g_cbs.clear();
+    g_maps.clear();
+    g_events.clear();
+    g_deferred.clear();
+    g_lists.clear();
+    g_used.clear();
+    g_dumped.clear();
+    g_shadow = true;  // one frame of shadowing first
+    ACO_LOG("capture %d armed at frame %llu (%zu cbwatch prefixes%s)", g_index, (unsigned long long)frame,
+            g_watch.size(), g_all_cbs ? ", all constant buffers" : "");
+  }
+}
+
+}  // namespace gaslight::trace

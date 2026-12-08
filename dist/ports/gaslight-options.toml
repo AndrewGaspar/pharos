@@ -1,0 +1,21 @@
+format = 1
+surface = "gaslight"
+title = "Gaslight"
+
+[file.ini]
+path = "gaslight.ini"
+format = "ini"
+owner = "quiver"
+reload = "poll"
+
+[[page]]
+id = "diagnostics"
+title = "Diagnostics"
+options = ["trace.enabled"]
+
+[option."trace.enabled"]
+type = "enum"
+label = "Frame recorder"
+values = [{value="auto", label="Lab only"}, {value="on", label="On"}, {value="off", label="Off"}]
+help = "Records frames on request for rendering research. Lab only runs it in Quiver lab instances; it costs nothing until a capture is requested."
+apply = "restart"

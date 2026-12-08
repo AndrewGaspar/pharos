@@ -1,0 +1,10 @@
+id = "gaslight"
+name = "Gaslight"
+version = "0.1.0-dev.1"
+kind = "mod"
+description = "Groundwork for DLSS and wide-screen fixes in Assassin's Creed Syndicate (development build)."
+save_compatible = true
+products = [1875]
+
+[launch.dll]
+d3d11 = "n,b"
