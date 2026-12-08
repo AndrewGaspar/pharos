@@ -75,6 +75,8 @@ as `loading,startup` (docs/TOUCH.md, "The startup screen").
 
 Each game has a separate Quiver fix for its startup logos and localized notices. Install it from the repository root with `quiver mods 5059 install dist/ports/odyssey-skip-intros` or `quiver mods 13504 install dist/ports/valhalla-skip-intros`. Add **Skip intro videos** to the profiles where you want it. Quiver hides the listed movies for that launch. Remove the fix from a profile to play the intros again.
 
+Syndicate's fix is `dist/ports/syndicate-skip-intros` (`quiver mods 1875 install …`; 47 movies, 15 localizations). Its timing and the rest of the Syndicate port (Gaslight) are in [GASLIGHT.md](GASLIGHT.md).
+
 In English-language lab launches, Odyssey reached the first visible “Press any key” prompt in 58 seconds with the five startup movies and 22 seconds with them hidden (r27–28). Valhalla reached its prompt in 59 and 18 seconds respectively (r47–48, six movies). Both recipes cover the 17 installed localizations.
 
 ## Aegis • Odyssey
