@@ -100,6 +100,21 @@ gaslight.log). The Display options page cannot show that mode: at 32:9 it read "
 [display options](img/gaslight-32x9-display-options.jpg)). Applying changes on that page would
 probably switch to 1024×768; this was not tried.
 
+**Why the page has no 32:9 entry** (live and logged, run r85, 5120×1440@240 under gamescope, SR
+at DLAA so the mode list is passed through unchanged). The game asks DXGI for the mode list
+(`GetDisplayModeList`, count then fill: at startup, and again from another thread when the
+Display page opens, callers 0x1c6e177 and 0x1c6e1c8) and gets 78 modes: 39 sizes at 60 and 240 Hz, from
+320×200 up to 1920×800, 2560×1080, 2560×1440 and **5120×1440**. The page's "Aspect ratio" row
+cycles through exactly five classes, 4:3, 5:4, 16:10, 16:9 and 21:9, and each lists only the
+modes of its shape: 21:9 lists 1920×800 and 2560×1080 (both about 2.4:1); refresh rates 60 Hz and
+240 Hz. 5120×1440 (3.56:1) is in the list but belongs to no class, so it is never offered, and
+while the game runs at it the page shows its fallback, 4:3 / 1024×768. A 3440×1440 display
+(2.39:1) would presumably be listed under 21:9 (inferred from the two 21:9 sizes; gamescope does
+not offer 3440×1440). The classes are in the page's code, which is packed: at the DXGI boundary
+the only lever is the sizes in the list, and listing 5120×1440 under 21:9 would mean telling the
+game a different size, which it would then render at. Not clean, so not done; 32:9 keeps working
+through `AC.ini` and the desktop size as above.
+
 **Field of view.** The world view is Hor+:
 
 - The vertical field of view is fixed. P11 = 2.43904 (44.6°) at both 16:9 and 16:10, while
@@ -483,8 +498,82 @@ the game renders at the display size, no texture of ours is created and no uploa
 The hooks themselves stay installed (they are the recorder's), so F10 can still start DLAA.
 
 **AA.** DLSS expects the game's AA off. Nothing enforces it yet: with MSAA modes the game jitters
-its own projection and runs its temporal resolve, which would fight DLSS's jitter. Not tested
-with SR on.
+its own projection and runs its temporal resolve, which would fight DLSS's jitter. With the
+game's AA on DLSS does not run: at DLAA the frame is then entirely the game's, at smaller scales
+it is scaled bilinearly ([Start-up and flicker](#start-up-and-flicker)).
+
+The lab verb `quiver lab call gaslight sr probe on|off` turns on a **flicker probe**: every
+Present, the back buffer is reduced on the GPU to 64×36 tile brightness means and read back a few
+frames later; a frame in which at least two tiles jump by more than 0.03 and come back the next
+frame is logged (`probe: frame N flickers: …`) with what SR did in it (composites taken or left to
+the game, final copies, present blits, DLSS, the threads). It only reads; `quiver lab call
+gaslight sr probe` returns its counters.
+
+### Start-up and flicker
+
+Reported on 0.1.0-dev.3 (the person's run: rayblaster, 5120×1440@240 exclusive fullscreen,
+`quality=dlaa`): (a) random flicker in the main menu with the game's AA on (MSAA4x + FXAA,
+`AntiAliasingMode=3`), and (b) severe flicker for about ten seconds after switching the game's
+AA off.
+
+**(b): a 15 s stall** (measured). dev.3 initialised NGX and created the DLSS feature in the first
+frame DLSS could run, inside the game's composite on its render thread. The person's log:
+`D3D11_Init_Ext` 6.07 s, then `CreateFeature` 8.93 s, and no Present in between. Reproduced in
+the lab with dev.3 (r79, the same settings at 60 Hz): Init_Ext 6.1 s, CreateFeature 9.0 s, and
+screenshots taken during it were identical (difference 0.0), so the game showed nothing new for
+15 s. Earlier runs timed the same pair at 5.8–6.7 s and 8.3–9.7 s with cold driver caches (r13,
+r17, r18, r19, r51) and at 0.35 s and 0.02 s with warm ones (r76). What the person saw as
+flicker is the display while a fullscreen game stops presenting (inferred: the stall is
+measured, the screen's behaviour during it was not reproduced under gamescope). The time is the
+driver building DLSS's GPU code: a cold `CreateFeature` took 9.3 s and a warm one 91–97 ms (r82,
+r81), and the cache lives on disk (`~/.nv` in the lab, emptied when the container restarts).
+
+Fix (`gaslight_sr.cpp`, "NGX start-up off the critical path"):
+
+1. When the device is created (SR on), a thread of Gaslight's own creates a private D3D11 device,
+   initialises NGX on it, creates a throwaway DLSS feature of the swapchain's sizes and preset,
+   and shuts NGX down again. That fills the driver's caches without touching the game's device.
+2. The same thread then initialises NGX on the game's device (now about 0.4 s).
+3. At the next Present the game's feature is created on the immediate context (it has to be:
+   NGX refuses a deferred context, `CreateFeature -> PlatformError`, live r80), now in
+   milliseconds. All of this normally finishes during the startup movies.
+
+| | NGX init | feature creation | game thread blocked |
+|---|---|---|---|
+| dev.3, cold (r79) | 6.1 s, render thread | 9.0 s, render thread | 15 s at the AA switch |
+| NGX on a thread, feature at Present, cold (r82) | 6.8 s, own thread | 9.3 s at a Present (movies) | 9.3 s in the movies |
+| same, warm (r81) | 0.39 s, own thread | 97 ms at a Present | 97 ms |
+| warm-up on a private device, cold (r84) | 6.6 s + 10.5 s warm-up, then 0.36 s; own thread | 91 ms at a Present (frame 893) | 91 ms |
+
+In r84 (cold, after a container restart) the game presented throughout: the longest Present
+gap in each 10 s stats line was 74, 96 and 64 ms in three of the first four lines (the movies;
+no vanilla baseline for them) and 20–22 ms after that, and
+switching AA off in Options → Graphics started DLSS in the next frame (first evaluate, longest
+frame 19.5 ms in that window; dev.3 at the same step: 15 s). A single-threaded device
+(`D3D11_CREATE_DEVICE_SINGLETHREADED`, not what Syndicate creates) initialises on the game's
+thread as before. Before NGX is ready, frames are the game's own at DLAA and bilinear below it.
+
+**(a): AA on at DLAA.** In dev.3 every frame then went through Gaslight's path although DLSS
+could not run: the scene was copied into Gaslight's output, the game's UI composite redirected
+onto it and the final copy redirected to read it. With the probe on, dev.3 and vanilla
+(`enabled=0`) at 60 Hz both showed the same recurring two-tile alternation in the menu (tiles
+29,30/31, the game's own) and no flicker that only dev.3 had (measured, r78 and r79). One real
+fault was found: the startup movies composite straight into the real back buffer, which has no
+shader view, and dev.3 took that composite and lost it (about 2,300 frames with composites but
+no copies; r78). The person's frame rate (120–175 fps, uncapped) was not reproduced: the lab's
+DLAA runs held 60 fps even at 240 Hz with VSync off, so a race that only shows at high frame
+rates cannot be ruled out. The fix removes the path rather than the symptom: at the display size
+(DLAA) Gaslight no longer takes the composite or the final copy. When DLSS runs, its output is
+copied over the scene and the game composites and copies as usual; when it cannot run, nothing
+of Gaslight's touches the frame (`composites N (left to the game K)` in the stats line). A
+composite into a target without a shader view is always left to the game. Measured: with AA on,
+r81 left all 10,200 frames to the game through the movies, the title and the menu; after AA off, r81 and r84 ran DLSS on every
+frame (600 per 10 s, 0 failures). The probe's flags after the fix are the same kinds as vanilla:
+movie fades, menu text changes, and one frame of 14 tiles at the moment AA is applied, which
+vanilla shows too (r81 `enabled=0`: 14 tiles at its AA switch; r84 with DLSS: 14 tiles).
+Below the display size (Quality etc.) the game's back buffer is Gaslight's, so the path stays;
+r83 (Quality, 5120×1440@240, about 235 fps) ran 22,000 DLSS frames with no probe flags outside
+the movies.
 
 ### Not verified
 
@@ -502,6 +591,11 @@ with SR on.
   the feature survived it).
 - Frame-rate gains and GPU cost on lower-end GPUs (only the 5090, under the lab's GPU share and
   a 60 Hz display).
+- Flicker (a) at the person's uncapped 120–175 fps with DLAA and AA on (the lab held 60 fps
+  there); the fix makes those frames the game's own, which was measured only at 60 fps.
+- The display's behaviour during a long stall in exclusive fullscreen outside gamescope.
+- The cache warm-up on other drivers, GPUs and on Windows (only rayblaster's 5090 under Proton);
+  how long the person's driver cache survives between launches.
 
 ### Next steps (SR)
 
@@ -582,5 +676,5 @@ for the second eye and gives each eye its own camera:
 - Whether world markers are 3D-placed, for stereo.
 - Denuvo status.
 - Framework launch exit code 42 on a fresh gold copy (rayblaster works).
-- The 1024×768/4:3 entries on the Display page at 32:9: what happens on apply, and whether a
-  mode-list fix is wanted.
+- The 1024×768/4:3 entries on the Display page at 32:9: what happens on apply. A mode-list fix
+  is not possible without lying about sizes ([Wide and tall displays](#wide-and-tall-displays)).

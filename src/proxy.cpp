@@ -505,7 +505,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     exe[MAX_PATH - 1] = L'\0';
+#ifdef PORT_VERSION
+    ACO_LOG("%s %s loaded into %ls", title::name, PORT_VERSION, exe);
+#else
     ACO_LOG("%s loaded into %ls", title::name, exe);
+#endif
     config_reload();
     const auto& cfg = config();
     display_hint_log(cfg.stereo_mode, cfg.stereo_output);

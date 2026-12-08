@@ -56,4 +56,6 @@ void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 
 std::string status_json();
+// The flicker probe (lab): "on", "off" or "" (state only); returns its counters as JSON.
+std::string probe(const std::string& arg);
 }  // namespace gaslight::sr

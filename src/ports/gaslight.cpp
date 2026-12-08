@@ -232,8 +232,8 @@ std::atomic<int> g_mode_logs{0};
 std::atomic<int> g_desc_out_logs{0};
 HRESULT STDMETHODCALLTYPE hk_OutputGetDesc(IDXGIOutput* o, DXGI_OUTPUT_DESC* d);
 template <class Mode>
-void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT hr, bool game) {
-  if (FAILED(hr) || !n || !game) return;
+void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT hr, void* caller) {
+  if (FAILED(hr) || !n || !from_game(caller)) return;
   if (modes) {
     DXGI_OUTPUT_DESC desc{};
     UINT dw = 0, dh = 0;
@@ -243,23 +243,38 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
     }
     std::vector<std::pair<UINT, UINT>> real;
     for (UINT i = 0; i < *n; ++i) real.push_back({modes[i].Width, modes[i].Height});
+    static std::atomic<int> size_logs{0};
+    if (size_logs.fetch_add(1) < 8) {  // the distinct sizes, with how many modes (refresh rates, scalings) each
+      std::string line;
+      for (UINT i = 0; i < *n; ++i) {
+        UINT k = 0;
+        bool first = true;
+        for (UINT j = 0; j < *n; ++j) {
+          if (modes[j].Width != modes[i].Width || modes[j].Height != modes[i].Height) continue;
+          if (j < i) first = false;
+          ++k;
+        }
+        if (first) line += " " + std::to_string(modes[i].Width) + "x" + std::to_string(modes[i].Height) + "(" + std::to_string(k) + ")";
+      }
+      ACO_LOG("output %s sizes:%s", what, line.c_str());
+    }
     gaslight::sr::begin_modes(dw, dh, real);
     for (UINT i = 0; i < *n; ++i) gaslight::sr::show_mode(&modes[i].Width, &modes[i].Height);
   }
   if (g_mode_logs.fetch_add(1) < 64)
     ACO_LOG("output %s: %u modes%s%s (caller 0x%llx)", what, *n, modes ? "" : " (count)",
-            modes && gaslight::sr::scaling_modes() ? ", shown scaled" : "", game_caller(__builtin_return_address(0)));
+            modes && gaslight::sr::scaling_modes() ? ", shown scaled" : "", game_caller(caller));
 }
 
 HRESULT STDMETHODCALLTYPE hk_GetDisplayModeList(IDXGIOutput* o, DXGI_FORMAT f, UINT flags, UINT* n, DXGI_MODE_DESC* d) {
   HRESULT hr = orig<decltype(hk_GetDisplayModeList)>(o, Output_GetDisplayModeList)(o, f, flags, n, d);
-  show_modes("GetDisplayModeList", o, d, n, hr, from_game(__builtin_return_address(0)));
+  show_modes("GetDisplayModeList", o, d, n, hr, __builtin_return_address(0));
   return hr;
 }
 
 HRESULT STDMETHODCALLTYPE hk_GetDisplayModeList1(IDXGIOutput1* o, DXGI_FORMAT f, UINT flags, UINT* n, DXGI_MODE_DESC1* d) {
   HRESULT hr = orig<decltype(hk_GetDisplayModeList1)>(o, Output1_GetDisplayModeList1)(o, f, flags, n, d);
-  show_modes("GetDisplayModeList1", o, d, n, hr, from_game(__builtin_return_address(0)));
+  show_modes("GetDisplayModeList1", o, d, n, hr, __builtin_return_address(0));
   return hr;
 }
 
@@ -399,6 +414,7 @@ void register_lab_verbs() {
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
     if (args.size() >= 2 && args[0] == "poke")
       return json_str(poke(args[1], std::vector<std::string>(args.begin() + 2, args.end())));
+    if (!args.empty() && args[0] == "probe") return gaslight::sr::probe(args.size() > 1 ? args[1] : "");
     return gaslight::sr::status_json();
   });
 }
@@ -417,7 +433,7 @@ void d3d11_device_created(ID3D11Device* dev, const char* via) {
   int n = ++devices;
   if (n == 1) {
     log_init(L"gaslight.log");
-    ACO_LOG("Gaslight %s for Assassin's Creed Syndicate", GASLIGHT_VERSION);
+    ACO_LOG("Gaslight %s for Assassin's Creed Syndicate", PORT_VERSION);
     lab_init();
     gaslight::reload_config();
     register_lab_verbs();

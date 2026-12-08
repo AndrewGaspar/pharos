@@ -444,7 +444,7 @@ extern "C" HRESULT WINAPI bifrost_create(IUnknown* adapter, D3D_FEATURE_LEVEL le
       bifrost::observe_factory(adapter);
       bifrost::observe_descriptors(dev.Get());
       if (bifrost::dual::enabled()) hook_vtable(dev.Get(), port::create_queue, reinterpret_cast<void*>(create_queue));
-      ACO_LOG("Bifrost: D3D12 device, requested feature level 0x%x", level);
+      ACO_LOG("Bifrost %s: D3D12 device, requested feature level 0x%x", PORT_VERSION, level);
       hook_vtable(dev.Get(), port::create_root, reinterpret_cast<void*>(root_signature));
       hook_vtable(dev.Get(), port::graphics_pso, reinterpret_cast<void*>(graphics));
       hook_vtable(dev.Get(), port::compute_pso, reinterpret_cast<void*>(compute));

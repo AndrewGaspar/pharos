@@ -86,6 +86,21 @@ function(configure_d3d11_renderer target)
 endfunction()
 configure_d3d11_renderer(aco_d3d11)
 
+# A port's version comes from its Quiver manifest, dist/ports/<manifest>.toml (the first
+# `version = "..."` line), as PORT_VERSION: the log banner can't fall behind a release. Editing the
+# manifest re-runs CMake.
+function(port_version target manifest)
+  set(path "${CMAKE_CURRENT_SOURCE_DIR}/dist/ports/${manifest}.toml")
+  file(STRINGS "${path}" lines REGEX "^version *= *\"[^\"]+\"")
+  if(NOT lines)
+    message(FATAL_ERROR "${path}: no version = \"...\" line")
+  endif()
+  list(GET lines 0 line)
+  string(REGEX REPLACE "^version *= *\"([^\"]+)\".*" "\\1" version "${line}")
+  target_compile_definitions(${target} PRIVATE PORT_VERSION="${version}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+endfunction()
+
 # Build each port explicitly. The default package is still Origins.
 function(add_anvil_port name executable proxy)
   add_library(${name} SHARED EXCLUDE_FROM_ALL src/ports/common.cpp src/core/log.cpp
@@ -104,6 +119,7 @@ add_library(aegis SHARED EXCLUDE_FROM_ALL ${D3D11_RENDER_SOURCES} src/ports/comm
 configure_d3d11_renderer(aegis)
 add_stereo_splash(aegis src/ports/art/odyssey_splash_stereo.bmp)
 target_compile_definitions(aegis PRIVATE AEGIS_ODYSSEY PORT_NAME="aegis" PORT_EXE=L"ACOdyssey")
+port_version(aegis aegis)
 target_sources(aegis PRIVATE src/world/walk_to.cpp src/world/odyssey_navigation.cpp
   src/world/odyssey_path.cpp src/world/odyssey_key_queue.cpp src/world/map_touch.cpp src/world/fov_touch.cpp src/world/portrait_shadows.cpp src/world/dialogue.cpp src/world/dialog_pan.cpp src/world/cinefill.cpp src/world/learnmore.cpp src/world/station.cpp src/world/climb.cpp src/world/stick_run.cpp
   src/world/loading_hint.cpp src/world/loadscreen.cpp src/world/key_prompts.cpp
@@ -124,6 +140,7 @@ target_sources(aegis PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/aegis_fonts.rc")
 set_target_properties(aegis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/aegis"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/aegis/lib")
 add_anvil_port(aegis-probe ACOdyssey d3d11 src/ports/aegis.cpp src/ports/aegis_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/d3d11.def)
+port_version(aegis-probe aegis)
 add_anvil_port(bifrost ACValhalla d3d12
   src/stereo/system_cursor.cpp
   src/world/marker_targets.cpp
@@ -158,7 +175,8 @@ add_anvil_port(bifrost ACValhalla d3d12
 target_link_libraries(bifrost PRIVATE ws2_32 shell32 ole32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
 target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA)
+port_version(bifrost bifrost)
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
 add_anvil_port(gaslight ACS d3d11 src/ports/gaslight.cpp src/ports/gaslight_config.cpp
   src/ports/gaslight_trace.cpp src/ports/gaslight_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def)
-target_compile_definitions(gaslight PRIVATE GASLIGHT_VERSION="0.1.0-dev.2")
+port_version(gaslight gaslight)

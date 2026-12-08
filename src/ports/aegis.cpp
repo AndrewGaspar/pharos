@@ -155,7 +155,7 @@ HMODULE d3d11_system_module() {
 void d3d11_device_created(ID3D11Device* dev, const char* via) {
   if (!port::active()) return;
   log_init(L"aegis.log");
-  ACO_LOG("Aegis: %s, D3D11 feature level 0x%x", via, dev->GetFeatureLevel());
+  ACO_LOG("Aegis %s (probe): %s, D3D11 feature level 0x%x", PORT_VERSION, via, dev->GetFeatureLevel());
   hook_vtable(dev, Device_CreatePixelShader,
               reinterpret_cast<void*>(create_shader<ID3D11PixelShader, Device_CreatePixelShader>));
   hook_vtable(dev, Device_CreateComputeShader,

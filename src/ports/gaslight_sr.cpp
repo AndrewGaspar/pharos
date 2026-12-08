@@ -10,11 +10,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <condition_variable>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
+#include "core/d3d11_forward.h"
 #include "core/function_key.h"
 #include "core/hook.h"
 #include "core/log.h"
@@ -142,6 +145,8 @@ struct Stats {
   std::atomic<uint64_t> cam_imm{0}, cam_def{0}, jit_imm{0}, jit_def{0}, cam_other{0}, updates{0};
   std::atomic<uint64_t> lists_match{0}, lists_mismatch{0};
   std::atomic<uint64_t> composites{0}, dlss_ok{0}, dlss_fail{0}, spatial{0}, copies{0}, present_blits{0};
+  std::atomic<uint64_t> kept{0};  // composites left to the game (its own frame)
+  std::atomic<int64_t> gap_us{0};  // the longest time between two Presents since the last stats line
   std::atomic<uint64_t> ui_redirects{0}, ui_unjitter{0};
   std::atomic<int64_t> delta_hist[5]{};  // index - executing frame, -2..2
 } st;
@@ -268,7 +273,7 @@ struct Res {
   bool ui_depth_refused = false;
   uint64_t ui_redirected_frame = ~0ull;
   // NGX
-  bool ngx_tried = false, ngx_ok = false;
+
   NVSDK_NGX_Handle* feat = nullptr;
   UINT f_rw = 0, f_rh = 0, f_dw = 0, f_dh = 0;
   std::string f_preset;
@@ -676,6 +681,196 @@ void blit_cs(ID3D11DeviceContext* c, ID3D11ShaderResourceView* src, UINT x0, UIN
   c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
 }
 
+// ---- the flicker probe (lab only: `quiver lab call gaslight sr probe on|off`) ----
+// Every Present, the real back buffer is reduced on the GPU to a grid of tile luma means and read
+// back a few frames later without stalling. A frame in which several tiles jump away from both the
+// frame before and the frame after it (a one-frame spike) is logged as a flicker, with what SR did
+// in that frame. It measures the picture the display gets, so vanilla (`enabled=0`) and SR runs
+// compare directly.
+constexpr char kProbeCs[] = R"(
+Texture2D<float4> src : register(t0);
+RWStructuredBuffer<float> tiles : register(u0);
+cbuffer C : register(b0) { uint4 dims; };  // width, height, tiles across, tiles down
+groupshared float acc[64];
+[numthreads(8, 8, 1)]
+void main(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID, uint i : SV_GroupIndex) {
+  uint x0 = g.x * dims.x / dims.z, x1 = (g.x + 1) * dims.x / dims.z;
+  uint y0 = g.y * dims.y / dims.w, y1 = (g.y + 1) * dims.y / dims.w;
+  float s = 0;
+  for (uint y = y0 + t.y; y < y1; y += 8)
+    for (uint x = x0 + t.x; x < x1; x += 8) s += dot(src[uint2(x, y)].rgb, float3(0.2126, 0.7152, 0.0722));
+  acc[i] = s;
+  GroupMemoryBarrierWithGroupSync();
+  for (uint k = 32; k > 0; k >>= 1) {
+    if (i < k) acc[i] += acc[i + k];
+    GroupMemoryBarrierWithGroupSync();
+  }
+  if (i == 0) tiles[g.y * dims.z + g.x] = acc[0] / float(max(1u, (x1 - x0) * (y1 - y0)));
+}
+)";
+constexpr UINT kProbeTX = 64, kProbeTY = 36, kProbeTiles = kProbeTX * kProbeTY, kProbeSlots = 8;
+// What SR did in a frame (written under g_mu by the composite, the final copy and the Present).
+struct FrameNote {
+  uint64_t frame = ~0ull;
+  uint8_t comps = 0, taken = 0, copies = 0, blits = 0, dlss = 0;
+  DWORD comp_tid = 0, copy_tid = 0, present_tid = 0;
+  ID3D11Resource* scene = nullptr;
+};
+FrameNote g_notes[64];
+FrameNote& note(uint64_t f) {
+  FrameNote& n = g_notes[f % 64];
+  if (n.frame != f) n = FrameNote{};
+  n.frame = f;
+  return n;
+}
+struct Probe {
+  std::atomic<bool> on{false};
+  bool tried = false;
+  ComPtr<ID3D11ComputeShader> cs;
+  ComPtr<ID3D11Texture2D> copy;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11Buffer> tiles;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  ComPtr<ID3D11Buffer> staging[kProbeSlots];
+  uint64_t slot_frame[kProbeSlots]{};
+  bool pending[kProbeSlots]{};
+  unsigned next = 0;
+  std::vector<float> hist[2];
+  uint64_t hist_frame[2]{};
+  int nh = 0;
+  std::atomic<uint64_t> frames{0}, spikes{0};
+  int logged = 0;
+} P;
+
+void probe_reset() {
+  P.copy.Reset();
+  P.srv.Reset();
+  for (auto& p : P.pending) p = false;
+  P.nh = 0;
+}
+
+// The candidate frame hist[1] against hist[0] (before) and cur (after).
+void probe_judge(const float* cur, uint64_t frame) {
+  if (P.nh == 2 && P.hist_frame[0] + 1 == P.hist_frame[1] && P.hist_frame[1] + 1 == frame) {
+    const float *a = P.hist[0].data(), *b = P.hist[1].data();
+    int n = 0, worst_i = -1;
+    float worst = 0;
+    for (UINT i = 0; i < kProbeTiles; ++i) {
+      float d1 = std::fabs(b[i] - a[i]), d2 = std::fabs(b[i] - cur[i]), d0 = std::fabs(a[i] - cur[i]);
+      float m = std::min(d1, d2);
+      if (m > 0.03f && d0 < 0.25f * m) {
+        ++n;
+        if (m > worst) worst = m, worst_i = int(i);
+      }
+    }
+    if (n >= 2) {
+      P.spikes++;
+      const FrameNote& fn = g_notes[P.hist_frame[1] % 64];
+      const bool known = fn.frame == P.hist_frame[1];
+      if (P.logged++ < 200)
+        ACO_LOG("probe: frame %llu flickers: %d of %u tiles spike (worst tile %d,%d: %.3f -> %.3f -> %.3f); SR in it: "
+                "composites %u (taken %u), copies %u, present blits %u, DLSS %u, scene %p, threads composite %lu "
+                "copy %lu present %lu%s",
+                (unsigned long long)P.hist_frame[1], n, kProbeTiles, worst_i % int(kProbeTX), worst_i / int(kProbeTX),
+                a[worst_i], b[worst_i], cur[worst_i], fn.comps, fn.taken, fn.copies, fn.blits, fn.dlss,
+                static_cast<void*>(fn.scene), fn.comp_tid, fn.copy_tid, fn.present_tid, known ? "" : " (no note)");
+    }
+  }
+  if (P.nh == 2) {
+    std::swap(P.hist[0], P.hist[1]);
+    P.hist_frame[0] = P.hist_frame[1];
+    P.nh = 1;
+  }
+  P.hist[P.nh].assign(cur, cur + kProbeTiles);
+  P.hist_frame[P.nh] = frame;
+  P.nh++;
+}
+
+// At Present (g_mu held): the back buffer as it will be shown.
+void probe_frame(uint64_t frame) {
+  if (!P.on.load() || !C.real_bb) return;
+  if (!P.tried) {
+    P.tried = true;
+    if (ID3DBlob* b = compile(kProbeCs, sizeof(kProbeCs) - 1, "main", "cs_5_0")) {
+      g_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &P.cs);
+      b->Release();
+    }
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = kProbeTiles * 4;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 4;
+    g_dev->CreateBuffer(&bd, nullptr, &P.tiles);
+    if (P.tiles) g_dev->CreateUnorderedAccessView(P.tiles.Get(), nullptr, &P.uav);
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.BindFlags = 0;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    for (auto& s : P.staging) g_dev->CreateBuffer(&bd, nullptr, &s);
+    ACO_LOG("probe: %s", P.cs && P.uav && P.staging[kProbeSlots - 1] ? "ready" : "FAILED");
+  }
+  if (!P.cs || !P.uav || !make_resources()) return;
+  D3D11_TEXTURE2D_DESC td;
+  C.real_bb->GetDesc(&td);
+  if (P.copy) {
+    D3D11_TEXTURE2D_DESC pd;
+    P.copy->GetDesc(&pd);
+    if (pd.Width != td.Width || pd.Height != td.Height || pd.Format != td.Format) probe_reset();
+  }
+  if (!P.copy) {
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = td.CPUAccessFlags = 0;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = td.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM
+                : td.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM
+                                                              : td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &P.copy)) ||
+        FAILED(g_dev->CreateShaderResourceView(P.copy.Get(), &sd, &P.srv))) {
+      P.copy.Reset();
+      return;
+    }
+  }
+  privately([&](ID3D11DeviceContext* c) {
+    // Read back what is ready, oldest first.
+    for (unsigned k = 0; k < kProbeSlots; ++k) {
+      unsigned s = (P.next + k) % kProbeSlots;
+      if (!P.pending[s]) continue;
+      D3D11_MAPPED_SUBRESOURCE m{};
+      if (c->Map(P.staging[s].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;
+      std::vector<float> v(static_cast<const float*>(m.pData), static_cast<const float*>(m.pData) + kProbeTiles);
+      c->Unmap(P.staging[s].Get(), 0);
+      P.pending[s] = false;
+      P.frames++;
+      probe_judge(v.data(), P.slot_frame[s]);
+    }
+    unsigned s = P.next;
+    if (P.pending[s]) return true;  // the GPU is far behind: skip this frame
+    c->CopyResource(P.copy.Get(), C.real_bb.Get());
+    UINT dims[4] = {td.Width, td.Height, kProbeTX, kProbeTY};
+    if (!write_cb(c, dims, sizeof(dims))) return true;
+    ID3D11Buffer* cb = S.cb.Get();
+    ID3D11ShaderResourceView* srv = P.srv.Get();
+    ID3D11UnorderedAccessView* u = P.uav.Get();
+    c->CSSetShader(P.cs.Get(), nullptr, 0);
+    c->CSSetConstantBuffers(0, 1, &cb);
+    c->CSSetShaderResources(0, 1, &srv);
+    c->CSSetUnorderedAccessViews(0, 1, &u, nullptr);
+    c->Dispatch(kProbeTX, kProbeTY, 1);
+    ID3D11ShaderResourceView* ns = nullptr;
+    ID3D11UnorderedAccessView* nu = nullptr;
+    c->CSSetShaderResources(0, 1, &ns);
+    c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
+    c->CopyResource(P.staging[s].Get(), P.tiles.Get());
+    P.pending[s] = true;
+    P.slot_frame[s] = frame;
+    P.next = (s + 1) % kProbeSlots;
+    return true;
+  });
+}
+
 // ---- matrices (double, row i . column vector) ----
 using M4 = double[4][4];
 void load(M4 m, const Cam& c, int row) {
@@ -732,20 +927,127 @@ bool cur_to_prev(const Cam& cur, const Cam& prev, float out[16]) {
   return true;
 }
 
-// ---- DLSS ----
-bool ensure_ngx() {
-  if (!S.ngx_tried) {
-    S.ngx_tried = true;
-    S.ngx_ok = ngx::init(g_dev, out_dir()) && ngx::dlss_available();
-    ACO_LOG("sr: NGX %s", S.ngx_ok ? "ready, DLSS SR available" : "unavailable: spatial scaling only");
-  }
-  return S.ngx_ok;
+// ---- DLSS: NGX start-up off the critical path ----
+// 0.1.0-dev.3 initialised NGX and created the DLSS feature in the first frame DLSS could run, on
+// the game's render thread: about 6 s and 1-10 s depending on the driver's caches, during which the
+// game presented nothing (measured: the person's log, lab runs r13-r79; docs/GASLIGHT.md, "Start-up
+// and flicker"). NGX refuses a deferred context (CreateFeature -> PlatformError, live r80), so the
+// feature for the game's device is created on its immediate context, at a Present. What makes that
+// slow is the driver building DLSS's GPU code when its caches are cold (live r82: 9.3 s cold, under
+// 0.1 s warm), and that is per process and disk, not per device. So a thread of our own warms them
+// first: NGX on a private device with a throwaway feature of the same sizes and preset, then NGX on
+// the game's device; the game's own feature is then created at the next Present in milliseconds.
+std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable
+double ms_since(const LARGE_INTEGER& t0) {
+  LARGE_INTEGER t1, f;
+  QueryPerformanceCounter(&t1);
+  QueryPerformanceFrequency(&f);
+  return 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart);
 }
 
+struct FeatureKey {
+  UINT rw = 0, rh = 0, dw = 0, dh = 0;
+  std::string preset;
+};
+// The SR feature's creation parameters (docs/GASLIGHT.md, "DLSS Super Resolution").
+int fill_create_params(ngx::Params& p, const FeatureKey& k) {
+  p.reset();
+  const int flags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+  p.set(NVSDK_NGX_Parameter_Width, k.rw);
+  p.set(NVSDK_NGX_Parameter_Height, k.rh);
+  p.set(NVSDK_NGX_Parameter_OutWidth, k.dw);
+  p.set(NVSDK_NGX_Parameter_OutHeight, k.dh);
+  p.set(NVSDK_NGX_Parameter_PerfQualityValue, ngx::perf_quality_for(float(k.rw) / float(k.dw)));
+  p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags);
+  p.set(NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0);
+  ngx::set_sr_preset(p, ngx::preset_value(k.preset == "default" ? std::string() : k.preset));
+  return flags;
+}
+
+// The sizes the game's feature will have: the swapchain's, once it exists (up to 30 s), else 1080p.
+FeatureKey expected_key() {
+  for (int i = 0; i < 600; ++i) {
+    {
+      std::lock_guard lk(g_mu);
+      if (C.dw && C.rw) return {C.rw, C.rh, C.dw, C.dh, config().preset};
+    }
+    Sleep(50);
+  }
+  return {1920, 1080, 1920, 1080, config().preset};
+}
+
+// On the NGX thread: NGX and one feature on a device of our own, then NGX shut down again. Leaves
+// the driver's caches warm. False if the private device can't be made (then nothing was touched).
+bool warm_caches(ID3D11Device* game_dev) {
+  auto create = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(d3d11_system_module(), "D3D11CreateDevice"));
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  if (!create || FAILED(game_dev->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return false;
+  ComPtr<ID3D11Device> dev;
+  ComPtr<ID3D11DeviceContext> ctx;
+  const D3D_FEATURE_LEVEL level = game_dev->GetFeatureLevel();
+  if (FAILED(create(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
+    return false;
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  if (!ngx::init(dev.Get(), out_dir()) || !ngx::dlss_available()) {
+    ngx::shutdown(dev.Get());
+    return false;
+  }
+  const double init_ms = ms_since(t0);
+  const FeatureKey k = expected_key();
+  QueryPerformanceCounter(&t0);
+  bool made = false;
+  if (auto p = ngx::alloc_params()) {
+    fill_create_params(p, k);
+    if (auto h = ngx::create_feature(ctx.Get(), NVSDK_NGX_Feature_SuperSampling, p)) {
+      ngx::release_feature(h);
+      made = true;
+    }
+    ngx::destroy_params(p);
+  }
+  ACO_LOG("sr: driver caches warmed on a private device: NGX %.0f ms, DLSS feature %ux%u -> %ux%u %s in %.0f ms (at frame %llu)",
+          init_ms, k.rw, k.rh, k.dw, k.dh, made ? "created" : "FAILED", ms_since(t0), (unsigned long long)g_frame.load());
+  ngx::shutdown(dev.Get());
+  return true;
+}
+
+void ngx_init_on(ID3D11Device* dev, const char* where) {
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  const bool ok = ngx::init(dev, out_dir()) && ngx::dlss_available();
+  ACO_LOG("sr: NGX %s (%s, %.0f ms, at frame %llu)", ok ? "ready, DLSS SR available" : "unavailable: spatial scaling only",
+          where, ms_since(t0), (unsigned long long)g_frame.load());
+  g_ngx_state = ok ? 2 : 3;
+}
+
+// Starts NGX (once): at device creation while SR is on, else when DLSS is first wanted.
+void start_ngx() {
+  int expected = 0;
+  if (!g_ngx_state.compare_exchange_strong(expected, 1)) return;
+  if (g_dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) {
+    ngx_init_on(g_dev, "single-threaded device: on the game's thread");  // no other thread may use it
+    return;
+  }
+  g_dev->AddRef();  // the thread's, until NGX is up
+  std::thread([dev = g_dev] {
+    if (!warm_caches(dev)) ACO_LOG("sr: no private device for warming the driver's caches");
+    ngx_init_on(dev, "on a thread of its own");
+    dev->Release();
+  }).detach();
+}
+bool ensure_ngx() {
+  if (g_ngx_state.load() == 0) start_ngx();
+  return g_ngx_state.load() == 2;
+}
+
+// The DLSS feature for the current sizes and preset (c: the immediate context, inside privately).
+// Created once per sizes and preset; false until NGX is up, or if creation failed.
 bool ensure_feature(ID3D11DeviceContext* c) {
   const std::string preset = config().preset;
   if (S.f_tried && S.f_rw == C.rw && S.f_rh == C.rh && S.f_dw == C.dw && S.f_dh == C.dh && S.f_preset == preset)
     return S.feat != nullptr;
+  if (!ensure_ngx()) return false;
   if (S.feat) ngx::release_feature(S.feat);
   S.feat = nullptr;
   S.f_tried = true;
@@ -756,22 +1058,26 @@ bool ensure_feature(ID3D11DeviceContext* c) {
   S.f_preset = preset;
   if (!S.create_p) S.create_p = ngx::alloc_params();
   if (!S.create_p) return false;
-  auto& p = S.create_p;
-  p.reset();
-  int flags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
-  p.set(NVSDK_NGX_Parameter_Width, C.rw);
-  p.set(NVSDK_NGX_Parameter_Height, C.rh);
-  p.set(NVSDK_NGX_Parameter_OutWidth, C.dw);
-  p.set(NVSDK_NGX_Parameter_OutHeight, C.dh);
-  p.set(NVSDK_NGX_Parameter_PerfQualityValue, ngx::perf_quality_for(float(C.rw) / float(C.dw)));
-  p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags);
-  p.set(NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0);
-  ngx::set_sr_preset(p, ngx::preset_value(preset == "default" ? std::string() : preset));
-  S.feat = ngx::create_feature(c, NVSDK_NGX_Feature_SuperSampling, p);
-  ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s", C.rw, C.rh, C.dw, C.dh, preset.c_str(), flags,
-          S.feat ? "created" : "FAILED");
+  const int flags = fill_create_params(S.create_p, {C.rw, C.rh, C.dw, C.dh, preset});
+  LARGE_INTEGER t0;
+  QueryPerformanceCounter(&t0);
+  S.feat = ngx::create_feature(c, NVSDK_NGX_Feature_SuperSampling, S.create_p);
+  ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s in %.0f ms (frame %llu, thread %lu)", C.rw, C.rh,
+          C.dw, C.dh, preset.c_str(), flags, S.feat ? "created" : "FAILED", ms_since(t0),
+          (unsigned long long)g_frame.load(), GetCurrentThreadId());
   S.last_eval_frame = ~0ull;
   return S.feat != nullptr;
+}
+
+// At a Present (g_mu held): once NGX is up and the swapchain has its size, the feature is created
+// before DLSS first needs it, so the frame that turns DLSS on (the game's anti-aliasing switched
+// off, F10) does not wait for it.
+void prepare_feature() {
+  if (!g_toggle.value || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
+  const std::string preset = config().preset;
+  if (S.f_tried && S.f_rw == C.rw && S.f_rh == C.rh && S.f_dw == C.dw && S.f_dh == C.dh && S.f_preset == preset) return;
+  if (!make_resources()) return;
+  privately([&](ID3D11DeviceContext* c) { return ensure_feature(c); });
 }
 
 bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* depth, float jx, float jy, bool reset) {
@@ -825,11 +1131,13 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
   return true;
 }
 
-// The display-size frame, from the game's graded scene at the render size: DLSS when it can run
-// this frame, else (and left of centre in compare mode) a bilinear scale.
-void produce(ID3D11Texture2D* scene, bool allow_dlss) {
+// The display-size frame in S.out, from the game's graded scene at the render size: DLSS when it
+// can run this frame, else (and left of centre in compare mode) a bilinear scale when `spatial`.
+// At the display size (C.virt off), DLSS's output is copied back into the scene, so the game
+// composites its UI and copies the frame out as it does without Gaslight. Returns whether DLSS ran.
+bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   ID3D11ShaderResourceView* ssrv = srv_for(scene, S.scene_key, S.scene_srv, DXGI_FORMAT_R8G8B8A8_UNORM);
-  if (!ssrv) return;
+  if (!ssrv) return false;
   ComPtr<ID3D11Texture2D> depth;
   {
     std::lock_guard lk(g_depth_mu);
@@ -856,6 +1164,13 @@ void produce(ID3D11Texture2D* scene, bool allow_dlss) {
       if (dx * dx + dy * dy + dz * dz > 25.0f * 25.0f) reset = true;  // a cut or a teleport
     }
     want = cur_to_prev(cur, S.prev_ok ? S.prev : cur, m);
+  }
+  if (!want && !spatial) {
+    if (cur_ok) {
+      S.prev = cur;
+      S.prev_ok = true;
+    }
+    return false;  // nothing of ours this frame: the context is not touched
   }
   float jx = 0, jy = 0;
   if (g_jitter_on.load() && config().jitter) jitter_px(frame, &jx, &jy);
@@ -892,12 +1207,13 @@ void produce(ID3D11Texture2D* scene, bool allow_dlss) {
         done = evaluate(c, scene, depth.Get(), jx, jy, reset);
       }
     }
-    if (!done) {
+    if (!done && spatial) {
       blit_cs(c, ssrv, 0, C.dw, false);
       st.spatial++;
-    } else if (config().compare) {
+    } else if (done && config().compare) {
       blit_cs(c, ssrv, 0, C.dw / 2, true);
     }
+    if (done && !C.virt) c->CopyResource(scene, S.out.Get());
     gpu_end(c, timer);
     return true;
   });
@@ -906,11 +1222,13 @@ void produce(ID3D11Texture2D* scene, bool allow_dlss) {
   g_last_eval_us = int64_t(1e6 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart));
   if (done) {
     S.last_eval_frame = frame;
+    note(frame).dlss++;
   }
   if (cur_ok) {
     S.prev = cur;
     S.prev_ok = true;
   }
+  return done;
 }
 
 // ---- the UI pass ----
@@ -1105,18 +1423,46 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
               sd.Height, sd.Format, sd.SampleDesc.Count, C.rw, C.rh);
     return false;
   }
+  {
+    FrameNote& fn = note(g_frame.load());
+    fn.comps++;
+    fn.comp_tid = GetCurrentThreadId();
+    fn.scene = scene.Get();
+  }
   if (ui != S.ui_game) learn_ui(ui.Get());
   if (!ensure_out()) return false;
-  st.composites++;
   const uint64_t frame = g_frame.load();
-  const bool ui_at_display = !C.virt || (S.ui_redirected_frame == frame && S.ui_twin_srv);
+  if (!srv_for(scene.Get(), S.scene_key, S.scene_srv, DXGI_FORMAT_R8G8B8A8_UNORM)) {
+    // The startup movies composite straight into the real back buffer, which has no shader view
+    // (live, r79). Taking that composite lost it (0.1.0-dev.3): it is the game's.
+    static std::atomic<int> once{0};
+    if (once.fetch_add(1) < 3)
+      ACO_LOG("sr: the composite draws into %p (bind 0x%x), which cannot be read%s: left to the game",
+              static_cast<void*>(scene.Get()), sd.BindFlags,
+              scene.Get() == C.real_bb.Get() ? " (the real back buffer)" : "");
+    st.kept++;
+    g_ui_phase = false;
+    return false;
+  }
+  if (!C.virt) {
+    // At the display size (DLAA) the game composites its UI and copies the frame out itself, as
+    // without Gaslight: DLSS's output only replaces the scene first, and a frame DLSS can't run on
+    // (the game's anti-aliasing on, the first frames, NGX still starting) is the
+    // game's own, pixel for pixel (docs/GASLIGHT.md, "Start-up and flicker").
+    if (!produce(scene.Get(), true, false)) st.kept++;
+    g_ui_phase = false;
+    return false;
+  }
+  st.composites++;
+  note(frame).taken++;
+  const bool ui_at_display = S.ui_redirected_frame == frame && S.ui_twin_srv;
   if (!ui_at_display) {
     // The UI was drawn at the render size (the first frame after a resize): composite it there and
     // scale the result.
     draw_orig(c, n, start);
-    produce(scene.Get(), false);
+    produce(scene.Get(), false, true);
   } else {
-    produce(scene.Get(), true);
+    produce(scene.Get(), true, true);
     t_internal = true;
     ID3D11RenderTargetView* o = S.out_rtv.Get();
     set_rt(c, 1, &o, nullptr);
@@ -1124,7 +1470,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     D3D11_RECT r{0, 0, LONG(C.dw), LONG(C.dh)};
     set_vp(c, 1, &vp);
     set_sc(c, 1, &r);
-    ID3D11ShaderResourceView* src = C.virt ? S.ui_twin_srv.Get() : t0.Get();
+    ID3D11ShaderResourceView* src = S.ui_twin_srv.Get();
     c->PSSetShaderResources(0, 1, &src);
     draw_orig(c, n, start);
     ID3D11RenderTargetView* back = rt.Get();
@@ -1169,13 +1515,22 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   t_internal = false;
   st.copies++;
   g_real_frame = g_frame.load();
+  {
+    FrameNote& fn = note(g_frame.load());
+    fn.copies++;
+    fn.copy_tid = GetCurrentThreadId();
+  }
   return true;
 }
 
 // Present without our copy (menus, loading, a frame without the composite): the game's frame at the
-// render size, scaled into the real back buffer.
+// render size, scaled into the real back buffer. A frame we composited at the display size but the
+// game did not copy out (it composited straight into its back buffer) is presented from S.out, which
+// holds its UI; the game's back buffer does not (0.1.0-dev.3 showed it without).
 void present_blit() {
   if (!C.virt || !C.virt_srv || !C.real_rtv || !make_resources()) return;
+  const bool composited = g_composited_frame.load() == g_frame.load() && S.out_srv;
+  ID3D11ShaderResourceView* src = composited ? S.out_srv.Get() : C.virt_srv.Get();
   privately([&](ID3D11DeviceContext* c) {
     ID3D11RenderTargetView* o = C.real_rtv.Get();
     c->OMSetRenderTargets(1, &o, nullptr);
@@ -1188,9 +1543,8 @@ void present_blit() {
     c->IASetInputLayout(nullptr);
     c->VSSetShader(S.vs_full.Get(), nullptr, 0);
     c->PSSetShader(S.ps_blit.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* s = C.virt_srv.Get();
     ID3D11SamplerState* l = S.linear.Get();
-    c->PSSetShaderResources(0, 1, &s);
+    c->PSSetShaderResources(0, 1, &src);
     c->PSSetSamplers(0, 1, &l);
     c->Draw(3, 0);
     ID3D11RenderTargetView* none = nullptr;
@@ -1200,6 +1554,7 @@ void present_blit() {
     return true;
   });
   st.present_blits++;
+  note(g_frame.load()).blits++;
 }
 
 // ---- swapchain helpers ----
@@ -1293,7 +1648,10 @@ void install(ID3D11Device* dev) {
     g_logged_scale = s;
   }
   g_installed = true;
-  ACO_LOG("sr: installed (SR %s at startup, render scale %.3f)", config().sr_enabled ? "on" : "off", s);
+  ACO_LOG("sr: installed (SR %s at startup, render scale %.3f; device flags 0x%x)", config().sr_enabled ? "on" : "off",
+          s, dev->GetCreationFlags());
+  // NGX starts now, on a worker thread, so DLSS is ready when the game first needs it.
+  if (config().sr_enabled) start_ngx();
 }
 
 void swapchain_created(IDXGISwapChain* sc) {
@@ -1316,8 +1674,8 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   if (S.feat) {
     ngx::release_feature(S.feat);
     S.feat = nullptr;
-    S.f_tried = false;
   }
+  S.f_tried = false;
   // The game asks for the size of the display mode it picked: a scaled one maps back to the real.
   UINT dw = w, dh = h;
   const bool mapped = w && h && real_of(w, h, &dw, &dh);
@@ -1396,8 +1754,27 @@ void before_present(IDXGISwapChain* sc) {
   if (!g_installed) return;
   const uint64_t frame = g_frame.load();
   {
+    // The longest time between two Presents, for the stats line (NGX used to stall a frame for 15 s).
+    static LARGE_INTEGER last{};
+    LARGE_INTEGER now, f;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&f);
+    if (last.QuadPart) {
+      int64_t us = int64_t(1e6 * double(now.QuadPart - last.QuadPart) / double(f.QuadPart));
+      int64_t prev = st.gap_us.load();
+      while (us > prev && !st.gap_us.compare_exchange_weak(prev, us)) {
+      }
+    }
+    last = now;
+  }
+  {
     std::lock_guard lk(g_mu);
     if (sc == C.sc && C.virt && g_real_frame.load() != frame) present_blit();
+    note(frame).present_tid = GetCurrentThreadId();
+    if (sc == C.sc) {
+      prepare_feature();
+      probe_frame(frame);
+    }
   }
   g_ui_phase = false;
   bool flipped = false;
@@ -1435,10 +1812,11 @@ void before_present(IDXGISwapChain* sc) {
     }
   }
   if (frame % 600 == 599) {
-    ACO_LOG("sr: frames %llu: composites %llu, DLSS ok %llu fail %llu, spatial %llu, copies %llu, present blits %llu, "
-            "UI redirects %llu, unjitter %llu; camera uploads imm %llu (jittered %llu) deferred %llu (%llu), other %llu; "
-            "lists on frame %llu, off %llu; lag %d; last %lld us",
+    ACO_LOG("sr: frames %llu: composites %llu (left to the game %llu), DLSS ok %llu fail %llu, spatial %llu, copies %llu, "
+            "present blits %llu, UI redirects %llu, unjitter %llu; camera uploads imm %llu (jittered %llu) deferred %llu "
+            "(%llu), other %llu; lists on frame %llu, off %llu; lag %d; last %lld us; longest frame %.1f ms",
             (unsigned long long)(frame + 1), (unsigned long long)st.composites.load(),
+            (unsigned long long)st.kept.load(),
             (unsigned long long)st.dlss_ok.load(), (unsigned long long)st.dlss_fail.load(),
             (unsigned long long)st.spatial.load(), (unsigned long long)st.copies.load(),
             (unsigned long long)st.present_blits.load(), (unsigned long long)st.ui_redirects.load(),
@@ -1446,7 +1824,7 @@ void before_present(IDXGISwapChain* sc) {
             (unsigned long long)st.jit_imm.load(), (unsigned long long)st.cam_def.load(),
             (unsigned long long)st.jit_def.load(), (unsigned long long)st.cam_other.load(),
             (unsigned long long)st.lists_match.load(), (unsigned long long)st.lists_mismatch.load(), g_lag.load(),
-            (long long)g_last_eval_us.load());
+            (long long)g_last_eval_us.load(), double(st.gap_us.exchange(0)) / 1000.0);
   }
   g_frame.fetch_add(1);
 }
@@ -1640,6 +2018,17 @@ void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   st.delta_hist[std::clamp<int64_t>(delta, -2, 2) + 2]++;
 }
 
+std::string probe(const std::string& arg) {
+  if (arg == "on" || arg == "off") {
+    P.on = arg == "on";
+    ACO_LOG("probe: %s", arg.c_str());
+  }
+  char buf[160];
+  snprintf(buf, sizeof(buf), "{\"probe\":%s,\"frames\":%llu,\"flicker_frames\":%llu}", P.on.load() ? "true" : "false",
+           (unsigned long long)P.frames.load(), (unsigned long long)P.spikes.load());
+  return buf;
+}
+
 std::string status_json() {
   bool depth;
   {
@@ -1667,9 +2056,9 @@ std::string status_json() {
            "\"spatial\":%llu,\"copies\":%llu,\"present_blits\":%llu,\"ui_redirects\":%llu,\"ui_unjitter\":%llu,"
            "\"cam_imm\":%llu,\"cam_def\":%llu,\"jit_imm\":%llu,\"jit_def\":%llu,\"cam_other\":%llu,\"updates\":%llu,"
            "\"lists_match\":%llu,\"lists_off\":%llu,\"last_us\":%lld,\"gpu_us\":%d,\"scale\":%.4f,"
-           "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu}",
+           "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d}",
            g_toggle.value ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
-           (unsigned long long)g_frame.load(), S.ngx_ok ? "true" : "false", S.feat ? "true" : "false",
+           (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.feat ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
            g_phases.load(), jx, jy, g_lag.load(), depth ? "true" : "false", S.ui_game ? "true" : "false",
            S.ui_twin ? "true" : "false", (unsigned long long)st.composites.load(), (unsigned long long)st.dlss_ok.load(),
@@ -1680,7 +2069,8 @@ std::string status_json() {
            (unsigned long long)st.jit_imm.load(), (unsigned long long)st.jit_def.load(),
            (unsigned long long)st.cam_other.load(), (unsigned long long)st.updates.load(),
            (unsigned long long)st.lists_match.load(), (unsigned long long)st.lists_mismatch.load(),
-           (long long)g_last_eval_us.load(), g_gpu_us.load(), scale, floor, game_mode.w, game_mode.h, lists);
+           (long long)g_last_eval_us.load(), g_gpu_us.load(), scale, floor, game_mode.w, game_mode.h, lists,
+           (unsigned long long)st.kept.load(), g_ngx_state.load());
   return buf;
 }
 
