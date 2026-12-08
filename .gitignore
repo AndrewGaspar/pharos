@@ -3,3 +3,4 @@ build/
 third_party/
 .claude/
 __pycache__/
+/third_party
