@@ -57,6 +57,8 @@ struct Cam {
 };
 
 std::atomic<bool> g_installed{false};
+// The port's hooks into the game's own settings code (profile().game), once their checks passed.
+const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_imm = nullptr;
 std::atomic<uint64_t> g_frame{0};  // Presents so far: the index of the frame being built
@@ -68,7 +70,9 @@ bool main_view(const Cam& c) {
   const float* pw = c.r[L.proj + 3];
   const float* uv = c.r[L.clip_uv];
   if (pw[0] != 0 || pw[1] != 0 || pw[2] != -1 || pw[3] != 0) return false;  // perspective, w = -z
-  if (uv[0] != 0.5f || uv[1] != -0.5f || uv[2] != 0.5f || uv[3] != 0.5f) return false;
+  // The game computes this row from the render size: at some sizes it is 0.49999997 (2970x835, live r90).
+  auto close = [](float v, float want) { return std::fabs(v - want) < 1e-5f; };
+  if (!close(uv[0], 0.5f) || !close(uv[1], -0.5f) || !close(uv[2], 0.5f) || !close(uv[3], 0.5f)) return false;
   if (std::fabs(c.r[L.inv_size][0] * float(rw) - 1) > 1e-3f || std::fabs(c.r[L.inv_size][1] * float(rh) - 1) > 1e-3f)
     return false;
   return c.r[L.proj][0] > 0 && c.r[L.proj + 1][1] > 0;
@@ -201,6 +205,17 @@ std::vector<ModeGen> g_gens;
 // another one.
 Size g_game_mode, g_game_real;
 float g_logged_scale = 0;  // the configured scale last logged (before_present)
+// Live render scale: the window procedure's request (anvil11.cpp) and whether one is outstanding.
+LiveRequestFn g_live_request = nullptr;
+bool g_live_pending = false;  // g_mu
+uint64_t g_live_retry = 0;
+// [display] resolution / refresh as last seen, and the real mode they ask for (0: keep the game's).
+std::string g_logged_res = "game", g_logged_refresh = "game";
+Size g_live_res;              // g_mu
+unsigned g_live_refresh = 0;  // g_mu
+// The desktop at startup and the real modes of the last list the game was shown (begin_modes).
+Size g_desk;                                   // g_modes_mu
+std::vector<std::pair<UINT, UINT>> g_real_modes;  // g_modes_mu
 bool real_of(UINT w, UINT h, UINT* rw, UINT* rh) {
   std::lock_guard lk(g_modes_mu);
   if (g_game_real.w && g_game_mode == Size{w, h}) {
@@ -1636,9 +1651,11 @@ void install(ID3D11Device* dev) {
     g_scale = s;
     g_logged_scale = s;
   }
+  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
   g_installed = true;
-  ACO_LOG("sr: installed (SR %s at startup, render scale %.3f; device flags 0x%x)", config().sr_enabled ? "on" : "off",
-          s, dev->GetCreationFlags());
+  ACO_LOG("sr: installed (SR %s at startup, render scale %.3f%s; device flags 0x%x)", config().sr_enabled ? "on" : "off",
+          s, g_game ? ", live render scale through the game's apply path" : ", applies at startup only",
+          dev->GetCreationFlags());
   // NGX starts now, on a worker thread, so DLSS is ready when the game first needs it.
   if (config().sr_enabled) start_ngx();
 }
@@ -1684,10 +1701,70 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   return true;
 }
 
+void set_live_request(LiveRequestFn fn) { g_live_request = fn; }
+
+void apply_live_scale(const std::function<void()>& reenumerate) {
+  if (!g_installed || !g_game) return;
+  float want, old;
+  Size real, res;
+  unsigned hz;
+  {
+    std::lock_guard lk(g_mu);
+    if (!g_live_pending) return;
+    want = wanted_scale();
+    real = {C.dw, C.dh};
+    res = g_live_res;
+    hz = g_live_refresh;
+  }
+  {
+    std::lock_guard ml(g_modes_mu);
+    old = g_scale;
+    if (g_game_real.w) real = g_game_real;
+    if (res.w) {
+      // Only a size the output offers (the game would otherwise fall back to its last mode).
+      bool listed = false;
+      for (auto& [w, h] : g_real_modes) listed |= w == res.w && h == res.h;
+      if (listed) {
+        real = res;
+      } else {
+        ACO_LOG("sr: [display] resolution %ux%u is not one of the output's modes: kept %ux%u", res.w, res.h, real.w,
+                real.h);
+      }
+    }
+  }
+  if (!real.w || !real.h) return;  // no swapchain yet: the next request
+  {
+    std::lock_guard ml(g_modes_mu);
+    g_scale = want;
+  }
+  reenumerate();  // the game lists the modes again, now shown at the new scale (and the floor is redone)
+  const float s = cur_scale();
+  const Size shown = s >= 1.0f ? real : Size{scaled_by(real.w, s), scaled_by(real.h, s)};
+  // The game takes one display change at a time: while one of its own is pending, the next request
+  // (30 frames on) tries again.
+  if (!g_game->request_mode(shown.w, shown.h, hz)) {
+    ACO_LOG("sr: the game is busy with a display change: render scale %.3f asked again shortly", want);
+    return;
+  }
+  {
+    std::lock_guard lk(g_mu);
+    g_live_pending = false;
+    g_live_res = {};
+    g_live_refresh = 0;
+  }
+  ACO_LOG("sr: render scale %.3f -> %.3f (%.3f after the floor): the game switches to the mode shown %ux%u (real %ux%u)",
+          old, want, s, shown.w, shown.h, real.w, real.h);
+}
+
+std::string game_status() { return g_game ? g_game->status() : "null"; }
+
 bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
   if (!g_installed) return;
   std::lock_guard lk(g_modes_mu);
+  // The desktop as first seen: once the game is in fullscreen the output reports its mode instead.
+  if (!g_desk.w) g_desk = {desk_w, desk_h};
+  g_real_modes = modes;
   const float floor = scale_floor(desk_w, desk_h, modes);
   if (floor != g_floor && g_scale < 1.0f && g_scale < floor)
     ACO_LOG("sr: render scale %.3f is too small for a %ux%u desktop: the game exits at startup unless a 4:3, 5:4, "
@@ -1771,12 +1848,48 @@ void before_present(IDXGISwapChain* sc) {
     std::lock_guard lk(g_mu);
     g_toggle.sync();
     flipped = g_toggle.poll();
-    // The render scale is read once, at startup: the game picks its mode only then (docs/GASLIGHT.md,
+    // A new render scale: with the port's game hooks the game is asked to switch modes on its window
+    // thread (apply_live_scale); without them it takes effect at the next start (docs/GASLIGHT.md,
     // "Live render scale").
     const float want = wanted_scale();
     if (want != g_logged_scale) {
       g_logged_scale = want;
-      ACO_LOG("sr: render scale %.3f in the config: it takes effect at the next start (now %.3f)", want, cur_scale());
+      if (g_game && g_live_request) {
+        g_live_pending = true;
+        ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
+      } else {
+        ACO_LOG("sr: render scale %.3f in the config: it takes effect at the next start (now %.3f)", want, cur_scale());
+      }
+    }
+    // [display] resolution / refresh: a real mode, switched to the same way (once the game has picked
+    // its own at startup).
+    if (g_game && g_live_request && frame >= 120 &&
+        (config().resolution != g_logged_res || config().refresh != g_logged_refresh)) {
+      g_logged_res = config().resolution;
+      g_logged_refresh = config().refresh;
+      Size want_res{};
+      unsigned want_hz = 0;
+      const std::string& r = g_logged_res;
+      if (r == "desktop") {
+        std::lock_guard ml(g_modes_mu);
+        want_res = g_desk;
+      } else if (r != "game" && !r.empty()) {
+        unsigned w = 0, h = 0;
+        if (sscanf(r.c_str(), "%ux%u", &w, &h) == 2) want_res = {w, h};
+      }
+      if (g_logged_refresh == "max") want_hz = 100000;
+      else if (g_logged_refresh != "game") want_hz = unsigned(atoi(g_logged_refresh.c_str()));
+      if (want_res.w || want_hz) {
+        g_live_res = want_res;
+        g_live_refresh = want_hz;
+        g_live_pending = true;
+        ACO_LOG("sr: [display] resolution=%s refresh=%s: asking the game for %ux%u (0: its own) at %s", r.c_str(),
+                g_logged_refresh.c_str(), want_res.w, want_res.h, g_logged_refresh.c_str());
+      }
+    }
+    if (g_live_pending && frame >= g_live_retry) {
+      g_live_retry = frame + 30;
+      g_live_request();
     }
     g_routing = C.virt || g_toggle.value;
     // Jitter only while DLSS runs: the first DLSS frames after a switch, a resize or a menu are
@@ -1785,6 +1898,7 @@ void before_present(IDXGISwapChain* sc) {
     g_jitter_on = g_toggle.value && config().jitter && recent;
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
+  if (g_game) g_game->present(frame);
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
   if (frame % 120 == 119) {
     int64_t h[5];

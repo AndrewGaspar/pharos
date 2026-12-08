@@ -2,6 +2,10 @@
 // "Camera constants"; measured in captures aaoff-a, msaa4-a, pause-a and w16-a).
 #include "ports/anvil11_profile.h"
 
+namespace gaslight_game {
+extern const anvil11::GameHooks kHooks;  // gaslight_game.cpp
+}
+
 namespace anvil11 {
 namespace {
 constexpr PassHash kPasses[] = {
@@ -16,7 +20,7 @@ constexpr PassHash kPasses[] = {
 // clip -> UV 33.
 constexpr Profile kProfile = {kPasses, sizeof(kPasses) / sizeof(kPasses[0]),
                               {656, 10, 14, 18, 22, 23, 30, 32, 33},
-                              1, DXGI_FORMAT_R8G8B8A8_UNORM};
+                              1, DXGI_FORMAT_R8G8B8A8_UNORM, &gaslight_game::kHooks};
 }  // namespace
 const Profile& profile() { return kProfile; }
 }  // namespace anvil11

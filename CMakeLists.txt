@@ -188,6 +188,7 @@ function(add_anvil11_port name executable title game)
   port_version(${name} ${name})
 endfunction()
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
-add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/gaslight_profile.cpp)
+add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/gaslight_profile.cpp
+  src/ports/gaslight_game.cpp)
 # Lumiere: Assassin's Creed Unity (D3D11, ACU.exe): the same, with Unity's passes and camera layout.
 add_anvil11_port(lumiere ACU Lumiere "Assassin's Creed Unity" src/ports/lumiere_profile.cpp)

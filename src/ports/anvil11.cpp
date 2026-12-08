@@ -25,6 +25,7 @@
 #include "core/vtidx.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
 
@@ -79,8 +80,23 @@ const char* msg_name(UINT m) {
   }
 }
 
+// Live render scale (anvil11::sr::apply_live_scale): a message of ours to the game's window, so the
+// mode switch starts on the game's window thread, where the game itself handles display changes.
+UINT g_msg_scale = 0;
+void request_live_scale() {
+  if (g_hwnd && g_msg_scale) PostMessageW(g_hwnd, g_msg_scale, 0, 0);
+}
+
 LRESULT CALLBACK hk_WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (const char* name = msg_name(m); name && g_msg_logs.fetch_add(1) < 400) {
+  if (m == g_msg_scale && g_msg_scale) {
+    anvil11::sr::apply_live_scale([h] {
+      // What the game does on WM_DISPLAYCHANGE: list the outputs' modes again (shown at the new scale).
+      const int sw = GetSystemMetrics(SM_CXSCREEN), shh = GetSystemMetrics(SM_CYSCREEN);
+      CallWindowProcW(g_prev_proc, h, WM_DISPLAYCHANGE, 32, MAKELPARAM(sw, shh));
+    });
+    return 0;
+  }
+  if (const char* name = msg_name(m); name && lab_active() && g_msg_logs.fetch_add(1) < 400) {
     RECT r{};
     GetClientRect(h, &r);
     ACO_LOG("window: %s wParam=0x%llx lParam=0x%llx (client %ldx%ld)", name, (unsigned long long)w,
@@ -347,10 +363,14 @@ void install_swapchain(IDXGISwapChain* sc) {
   describe_swapchain(sc, "created");
   g_sc = sc;
   DXGI_SWAP_CHAIN_DESC d{};
-  if (lab_active()) {  // diagnostics for the lab verb `sr poke` (docs/GASLIGHT.md, "Live render scale")
+  // The game's window: live render scale (ports with game hooks) and, in the lab, the `sr poke`
+  // diagnostics (docs/GASLIGHT.md, "Live render scale").
+  if (anvil11::profile().game || lab_active()) {
+    if (!g_msg_scale) g_msg_scale = RegisterWindowMessageW(L"anvil11.render_scale");
     if (SUCCEEDED(sc->GetDesc(&d))) watch_window(d.OutputWindow);
-    hook_vtable(sc, get_fs_slot(), reinterpret_cast<void*>(hk_GetFullscreenState));
+    anvil11::sr::set_live_request(request_live_scale);
   }
+  if (lab_active()) hook_vtable(sc, get_fs_slot(), reinterpret_cast<void*>(hk_GetFullscreenState));
   hook_vtable(sc, SwapChain_Present, reinterpret_cast<void*>(hk_Present));
   hook_vtable(sc, SwapChain_ResizeBuffers, reinterpret_cast<void*>(hk_ResizeBuffers));
   hook_vtable(sc, SwapChain_GetDesc, reinterpret_cast<void*>(hk_GetDesc));
@@ -441,7 +461,73 @@ std::string input(const std::vector<std::string>& args) {
   return "sent " + std::to_string(sent) + " events";
 }
 
+// Reverse engineering in the lab (the person allowed dumping the packed executables' code from a lab
+// process, docs/GASLIGHT.md "The game's settings code"): `mem dump` writes the game's loaded image
+// (RVA = file offset, unreadable pages as zeros) to the run folder; `mem read ADDR|+RVA [LEN]` returns
+// readable bytes as hex. Dumps stay out of the repository.
+bool readable(const void* p, size_t n) {
+  auto a = reinterpret_cast<uintptr_t>(p);
+  const uintptr_t end = a + n;
+  while (a < end) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !mbi.Protect)
+      return false;
+    a = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+  }
+  return true;
+}
+
+std::string mem(const std::vector<std::string>& args, bool& ok) {
+  auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const size_t size = nt->OptionalHeader.SizeOfImage;
+  if (!args.empty() && args[0] == "dump") {
+    std::wstring path = out_dir() + L"\\image.bin";
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return lab_error(ok, "cannot write image.bin");
+    std::vector<char> zero(1 << 16, 0);
+    size_t off = 0, readable_bytes = 0;
+    while (off < size) {
+      MEMORY_BASIC_INFORMATION mbi{};
+      VirtualQuery(reinterpret_cast<void*>(base + off), &mbi, sizeof(mbi));
+      size_t run = std::min(size - off, size_t(reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize - (base + off)));
+      if (!run) run = 0x1000;
+      const bool ok_read = mbi.State == MEM_COMMIT && mbi.Protect && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS));
+      for (size_t done = 0; done < run;) {
+        DWORD chunk = DWORD(std::min(run - done, zero.size())), wrote = 0;
+        WriteFile(f, ok_read ? reinterpret_cast<const char*>(base + off + done) : zero.data(), chunk, &wrote, nullptr);
+        done += chunk;
+      }
+      if (ok_read) readable_bytes += run;
+      off += run;
+    }
+    CloseHandle(f);
+    char buf[200];
+    snprintf(buf, sizeof(buf), "image.bin: base 0x%llx, %zu bytes, %zu readable", (unsigned long long)base, size,
+             readable_bytes);
+    ACO_LOG("lab mem: %s", buf);
+    return json_str(buf);
+  }
+  if (args.size() >= 2 && args[0] == "read") {
+    const std::string& a = args[1];
+    uintptr_t addr = a[0] == '+' ? base + strtoull(a.c_str() + 1, nullptr, 16) : strtoull(a.c_str(), nullptr, 16);
+    size_t n = args.size() > 2 ? std::min<size_t>(strtoul(args[2].c_str(), nullptr, 0), 4096) : 64;
+    if (!readable(reinterpret_cast<void*>(addr), n)) return lab_error(ok, "not readable");
+    std::string hex;
+    char b[4];
+    for (size_t i = 0; i < n; ++i) {
+      snprintf(b, sizeof(b), "%02x", reinterpret_cast<const unsigned char*>(addr)[i]);
+      hex += b;
+    }
+    return json_str(hex);
+  }
+  return lab_error(ok, "usage: mem dump | mem read ADDR|+RVA [LEN]");
+}
+
 void register_lab_verbs() {
+  lab_verb("mem", [](const std::vector<std::string>& args, bool& ok) { return mem(args, ok); });
   lab_verb("input", [](const std::vector<std::string>& args, bool&) { return json_str(input(args)); });
   lab_verb("capture", [](const std::vector<std::string>& args, bool& ok) {
     if (!g_traced) return lab_error(ok, "the frame recorder is off ([trace] enabled)");
@@ -450,6 +536,7 @@ void register_lab_verbs() {
     return json_str(anvil11::trace::arm(frames, all));
   });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
+  lab_verb("game", [](const std::vector<std::string>&, bool&) { return anvil11::sr::game_status(); });
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
     if (args.size() >= 2 && args[0] == "poke")
       return json_str(poke(args[1], std::vector<std::string>(args.begin() + 2, args.end())));

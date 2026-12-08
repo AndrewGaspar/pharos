@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,7 @@ namespace anvil11 {
 namespace {
 Config g_config;
 bool g_loaded = false;
+std::atomic<unsigned> g_generation{0};
 
 std::wstring ini_path() {
   wchar_t buf[MAX_PATH];
@@ -68,18 +70,30 @@ void reload_config() {
   c.min_mode_h = atoi(read(ini, L"upscaler", L"min_mode_h", "720").c_str());
   c.jitter_x = float(atof(read(ini, L"upscaler", L"jitter_x", "1").c_str()));
   c.jitter_y = float(atof(read(ini, L"upscaler", L"jitter_y", "1").c_str()));
+  c.game_aa_off = truthy(read(ini, L"upscaler", L"game_aa_off", "1"));
+  c.resolution = read(ini, L"display", L"resolution", "game");
+  c.refresh = read(ini, L"display", L"refresh", "game");
+  if (!g_loaded || c.resolution != g_config.resolution || c.refresh != g_config.refresh)
+    ACO_LOG("config: [display] resolution=%s refresh=%s", c.resolution.c_str(), c.refresh.c_str());
   bool changed = !g_loaded || c.sr_enabled != g_config.sr_enabled || c.preset != g_config.preset ||
                  c.quality != g_config.quality || c.scale != g_config.scale || c.compare != g_config.compare ||
                  c.jitter != g_config.jitter || c.jitter_x != g_config.jitter_x || c.jitter_y != g_config.jitter_y ||
                  c.toggle_key != g_config.toggle_key ||
-                 c.min_mode_h != g_config.min_mode_h;
+                 c.min_mode_h != g_config.min_mode_h || c.game_aa_off != g_config.game_aa_off;
   if (changed)
     ACO_LOG("config: [upscaler] enabled=%d toggle_key=%s preset=%s quality=%s scale=%g (render scale %.3f) compare=%d "
-            "jitter=%d (%g,%g) min_mode_h=%d",
+            "jitter=%d (%g,%g) min_mode_h=%d game_aa_off=%d",
             c.sr_enabled, c.toggle_key.c_str(), c.preset.c_str(), c.quality.c_str(), c.scale, c.render_scale(),
-            c.compare, c.jitter, c.jitter_x, c.jitter_y, c.min_mode_h);
+            c.compare, c.jitter, c.jitter_x, c.jitter_y, c.min_mode_h, c.game_aa_off);
   g_config = c;
   g_loaded = true;
+  g_generation.fetch_add(1);
+}
+
+unsigned config_generation() { return g_generation.load(); }
+
+std::string ini_read(const wchar_t* section, const wchar_t* key, const char* fallback) {
+  return read(ini_path(), section, key, fallback);
 }
 
 std::string config_json() {

@@ -13,8 +13,13 @@ Phase 1 delivered:
 - `dist/ports/syndicate-skip-intros`: a Quiver fix that hides the startup movies.
 - These notes and the screenshots in `docs/img/gaslight-*.jpg`.
 
-SR adds `src/ports/gaslight_sr.cpp`, the `[upscaler]` options, the lab verb `sr` and
-`nvngx_dlss.dll` in the package ([DLSS Super Resolution](#dlss-super-resolution)).
+SR adds the shared engine `src/ports/anvil11_sr.cpp` (Gaslight's profile: `gaslight_profile.cpp`), the
+`[upscaler]` options, the lab verb `sr` and `nvngx_dlss.dll` in the package
+([DLSS Super Resolution](#dlss-super-resolution)). `gaslight_game.cpp` drives the game's own
+settings code: live render scale, `[display]` and `[graphics]`
+([The game's settings code](#the-games-settings-code), [Graphics options](#graphics-options)).
+Lab-only verbs: `game` (the settings hooks' state) and `mem dump` / `mem read` (the memory dump
+used for the static analysis).
 
 Each claim says how it was established. **Static** means read from shader bytecode,
 disassembly or files. **Live** means seen in a lab run. **Measured** means taken from a capture,
@@ -109,11 +114,30 @@ cycles through exactly five classes, 4:3, 5:4, 16:10, 16:9 and 21:9, and each li
 modes of its shape: 21:9 lists 1920×800 and 2560×1080 (both about 2.4:1); refresh rates 60 Hz and
 240 Hz. 5120×1440 (3.56:1) is in the list but belongs to no class, so it is never offered, and
 while the game runs at it the page shows its fallback, 4:3 / 1024×768. A 3440×1440 display
-(2.39:1) would presumably be listed under 21:9 (inferred from the two 21:9 sizes; gamescope does
-not offer 3440×1440). The classes are in the page's code, which is packed: at the DXGI boundary
-the only lever is the sizes in the list, and listing 5120×1440 under 21:9 would mean telling the
-game a different size, which it would then render at. Not clean, so not done; 32:9 keeps working
-through `AC.ini` and the desktop size as above.
+(2.39:1) is listed under 21:9: the classes allow ±2 % around 2.370 (static, AspectClass at RVA
+0x1ca7650; gamescope does not offer 3440×1440 to try it live).
+
+**Selecting 32:9 anyway: `[display] resolution`** (live, r89 and r90). The page's filter can't be
+changed:
+
+- AspectClass's classes are constants in its code;
+- its one other way out, a (100,100) class, needs the renderer's Surround/Eyefinity flag
+  (renderer+0x958), which is set only by the NVAPI/AGS probes;
+- patching the code is refused: the game's protection keeps its code pages read-only, and
+  `VirtualProtect` fails with error 5 (live, r88). Gaslight does not work around it.
+
+But the game resolves a mode from DisplayWidth/Height/RefreshRate against the output's full list,
+not the page's (static: FindMode at RVA 0x1d72670 walks the output's modes; with no match it
+takes the last). So `[display] resolution=5120x1440` (or `desktop`) asks for that mode through the
+same path as the live render scale, and the game renders 32:9 natively, Hor+, with DLSS's scale on
+top. Measured:
+
+- r89: 5120×1440 → `2560x1440` (Quality, 1707×960 → 2560×1440) → `5120x1440` with `refresh=max`
+  (mode 77, 240 Hz);
+- r90: `desktop` → 5120×1440, at 0 DLSS failures throughout.
+
+`desktop` means the desktop as Gaslight first saw it: once the game is in exclusive fullscreen,
+the output reports the current mode (r89).
 
 **Field of view.** The world view is Hor+:
 
@@ -148,6 +172,113 @@ game.
   at 32:9, and whether a `cinematic_bars=fill` mode is possible, is open.
 - The pre-rendered movies at 32:9.
 - Mouse behaviour at 32:9.
+
+## The game's settings code
+
+ACS.exe is VMProtect-packed: `.text` has no file data. With the user's permission, the unpacked
+image was dumped from a running **lab** process and read statically:
+
+- the dump: the lab verb `quiver lab call gaslight mem dump`, run r86, kept under `build/re/` and
+  never committed;
+- tools: `objdump`/rizin, function bounds from `.pdata`, cross-references with a small scanner.
+
+The DRM and anti-tamper code was not analysed. Addresses are RVAs of the lab's build (Ubisoft
+Connect, the one in `seq4-evie`). Gaslight checks the bytes at each one before use
+(`gaslight_game.cpp`), and on a mismatch logs it and runs as without these hooks (render scale at
+startup only, no graphics options). Everything in this section is **static** unless marked.
+
+**The settings object.** One global object holds AC.ini `[Graphics]`. The getter at 0x1cb65e0 is
+`lea rax, [0x716bf60]; ret`. Field offsets were read from the AC.ini writer at 0x1cbfc10, which
+reads each field right before writing its key:
+
+| Offset | AC.ini key | Offset | AC.ini key |
+|---|---|---|---|
+| +0x14 | DisplayNumber | +0x48 | CharacterQuality |
+| +0x18 | (mode index; -1 = resolve from size and refresh) | +0x54 | SSAO |
+| +0x28 | WindowMode (0 windowed, 1 borderless, 2 fullscreen) | +0x60 | AntiAliasingMode |
+| +0x2c, +0x30, +0x34 | DisplayWidth, DisplayHeight, RefreshRate | +0x94 (byte) | VSync |
+| +0x38 | EnvironmentQuality | +0x97, +0x9f, +0xa0, +0xa1 (bytes) | Fog, PostFX, Bloom, GlobalIllumination |
+| +0x3c, +0x40, +0x44 | TextureQuality, ShadowQuality, ReflectionQuality | +0xa2 | the AC.ini path (UTF-16) |
+
+The menus keep a "committed" copy at 0x716c860 (0x1ca7230 copies the object into it).
+
+**How the menus apply settings.**
+
+- **Options apply** (0x35e060):
+  1. compares the object with the committed copy;
+  2. raises the "apply" flag (0x716b056, set by 0x1cc0620);
+  3. if the display changed (output, mode index or window mode), raises the "display changed"
+     flag (0x716b054) and shows the keep-settings dialog;
+  4. otherwise commits and writes AC.ini, and asks for a restart when TextureQuality changed or
+     EnvironmentQuality changed to or from 4 (0x1cb9fd0).
+- **A job of the game's own** (0x1cbc3d0): runs Settings::Apply (0x1ca7250) on the object when
+  the apply flag is set, then clears the flag.
+- **Settings::Apply**:
+  1. pushes VSync, Stretching, SSAO, Bloom, AA (as an MSAA count), Fog and GI into the renderer
+     (0x1cc3f50); the quality levels are read through the getter where they are used;
+  2. rebuilds the Display page's list (0x1caa1a0);
+  3. resolves the mode (0x1ca7aa0; with index -1, FindMode 0x1d72670 picks the last output mode
+     of that size at or below that refresh);
+  4. if "display changed" is set, posts `WM_APP` (0x8000) to the game's window.
+- **The window procedure's handler** (0x1cbca50): `WM_APP` calls ChangeDisplayMode (0x1d5f600:
+  ResizeTarget, SetFullscreenState, ResizeBuffers, ResizeTarget), commits and requests a save.
+  On `WM_DISPLAYCHANGE` it only enumerates again.
+
+Gaslight applies settings the same way: it writes the fields (and the committed copy) and raises
+the flags. It calls no game code and patches none. Live posts of `WM_APP` with the object
+re-applied the mode on the window thread without a crash (r86, before the code above existed).
+
+**The Display page's list** (0x1caa1a0). It keeps modes **720 lines or taller** (`cmp r8d, 720`
+at 0x1caa25f) whose shape AspectClass (0x1ca7650) accepts:
+
+- 4:3, 5:4, 16:9, 16:10 and 21:9 (2.370), each within ±2 % (0x1d49740);
+- otherwise the (100,100) Surround/Eyefinity class, if the renderer's multi-monitor probes set
+  it.
+
+It adds the desktop's own mode, with no height rule, if its shape has a class. Labels are
+`"%d:%d"`. This is the [Smallest render size](#smallest-render-size) rule. Neither filter can be
+changed ([Wide and tall displays](#wide-and-tall-displays)).
+
+## Graphics options
+
+`gaslight.ini [graphics]` and `[display]`, Options pages "Graphics" and "Display". Every key
+defaults to `game`, which leaves the value to the game. A set value is written into the game's
+settings object and its committed copy, the "apply" flag is raised, and the value is written to
+AC.ini, so the game's menu shows it and the next start keeps it. Levels and labels are those of
+the game's Graphics page (live, r88, cycled with the pad; [menu](img/gaslight-graphics-menu.jpg)):
+
+| Key | AC.ini | Values | Applies | How established |
+|---|---|---|---|---|
+| `environment` | EnvironmentQuality | 0 Low, 1 Medium, 2 High, 3 Very High, 4 Ultra High | restart (the game's own rule: to or from Ultra High) | static rule; labels live |
+| `texture` | TextureQuality | 0 Low, 1 Medium, 2 High | restart (the game asks for one) | static rule; the game's restart dialog live (r88) |
+| `shadow` | ShadowQuality | 0 Low, 1 Medium, 2 High, 3 PCSS, 4 PCSS Ultra | live | screenshots 4/0/4 (r88): [cast shadows gone at 0](img/gaslight-live-shadow-4-vs-0.jpg) |
+| `ssao` | SSAO | 0 Off, 1 SSAO, 2 HBAO+, 3 HBAO+ Ultra | live | applied (r88); the visible change is small |
+| `antialiasing` | AntiAliasingMode | 0 Off, 1 FXAA, 2 MSAA 2x + FXAA, 3 MSAA 4x + FXAA | live; off while DLSS runs | r88, r90 |
+| `reflection`, `character` | ReflectionQuality, CharacterQuality | 0 Low, 1 Medium, 2 High | live (applied, no clear visible change) | r88; not on the game's menu |
+| `bloom`, `fog`, `postfx`, `gi` | Bloom, Fog, PostFX, GlobalIllumination | 0 off, 1 on | live | r88: [fog off](img/gaslight-live-fog-1-vs-0.jpg) is obvious, the others subtle; not on the game's menu |
+| `vsync` | VSync | 0 off, 1 on | live (pushed by Settings::Apply) | applied (r89); no frame-rate difference under gamescope at 135 fps on 240 Hz |
+| `window_mode` | WindowMode | 0 windowed, 1 borderless, 2 fullscreen | live (re-applies the mode) | r88: 2 → 1 → 2; borderless renders at the desktop size |
+| `[display] resolution` | DisplayWidth/Height | `game`, `desktop`, `WxH` (an output mode) | live | r89, r90 ([Wide and tall displays](#wide-and-tall-displays)) |
+| `[display] refresh` | RefreshRate | `game`, `max`, Hz | live | r89 (60, then max → 240) |
+
+The A/B screenshots were taken about 4 s apart, with NPCs walking. "Subtle" means the difference
+between them was no larger than between two shots with the same setting.
+
+**Anti-aliasing while DLSS runs** (`[upscaler] game_aa_off`, default 1). While DLSS is enabled,
+Gaslight sets the game's AA to Off in the object and the committed copy, and gives the previous
+value back when DLSS is switched off (`enabled=0`). Tested in r88:
+
+- `antialiasing=2` became 0 at once;
+- `enabled=0` gave back 2, and `enabled=1` took it away again;
+- an FXAA picked on the game's own menu was also caught and switched off.
+
+AC.ini keeps the person's value. The game rewrites AC.ini from its object when its menus apply
+something, with AA off, so Gaslight checks the file every 300 frames and writes the value back
+(r90: the game's write simulated, `AntiAliasingMode=0` was set back to 2 within the check).
+`game_aa_off=0` leaves AA alone, as before.
+
+Settings are read at each config reload and applied once the game has resolved its startup mode
+(frame 120, mode index set) and has nothing of its own pending.
 
 ## The frame (1280×720, anti-aliasing off unless stated)
 
@@ -356,50 +487,58 @@ device and context hooks call into SR, and the recorder only records when `[trac
 
 ### Live render scale
 
-The goal was for `quality` and `scale` to apply while the game runs. In fullscreen this is not
-possible from the D3D11/DXGI/Win32 boundary. Everything below was seen in run r19 (1920×1080,
-fullscreen, SR on at Quality, main menu with the 3D Evie model), with Gaslight logging the game's
-window messages and DXGI calls, and a lab verb (`quiver lab call gaslight sr poke …`) posting
-messages to the game's window:
+`quality` and `scale` apply while the game runs, in fullscreen, through the game's own display-mode
+path ([The game's settings code](#the-games-settings-code)). A change in `gaslight.ini` is read at
+the next config reload (every 64 presents). Gaslight then posts a message of its own to the game's
+window, so the switch starts on the window thread, where the game handles display changes itself.
+That handler:
 
-- **The game sizes everything from a mode it keeps.** At startup it enumerates the modes (callers
-  0x1d35ac0/0x1d35bde, main thread), reads the desktop size (0x1d366cf), picks a mode and applies
-  it on the render thread: `ResizeTarget`, `SetFullscreenState(1)`, `ResizeBuffers(mode)`,
-  `ResizeTarget` (callers 0x1d71afb, 0x1d71b17, 0x1d71b79). Its targets follow the mode (log
-  lines `target …`). `AC.ini` keeps its own `DisplayWidth/Height` (2560×1600 from an older run)
-  and is rewritten unchanged; the applied mode lives only in the game.
-- **`WM_DISPLAYCHANGE`** makes the game enumerate the modes again (same callers, so it sees the
-  new scale) but it applies nothing: no resize, the render size stays (live).
-- **`WM_SIZE`, `WM_ACTIVATE`, `WM_SETFOCUS`**: nothing (live).
-- **Focus loss and return** (`WM_ACTIVATEAPP` 0 then `SC_RESTORE`): the game leaves fullscreen,
-  minimises, and on restore runs its apply sequence again, with the **same** mode it already had
-  (1280×720), even when the newest list no longer contains it (scale 0.5) or maps it to another
-  real mode (scale 0.8: the old code then switched the display to 1600×900, since 1280×720 was
-  0.8 × 1600×900; fixed, see below). The game does not pick again.
-- **The Display page** lists the modes from a separate enumeration (caller 0x1c6e177, another
-  thread), done once when the title gives way to the main menu. Opening the page does not
-  enumerate again, so after a scale change it still offers the old list. Its changes go through
-  "Apply changed settings?". With SR at Quality on 1920×1080 the only 16:9 entry is 1280×720 and
-  the list cannot be stepped (the game drops the smaller ones).
-- **Borderless fullscreen** (applied from the page): the game took the desktop size as its
-  resolution (1600×900 at the time) and resized to it, unscaled (live, r19).
+1. makes the game enumerate the display modes again, by sending its window procedure the
+   `WM_DISPLAYCHANGE` it handles (the new list is shown at the new scale);
+2. writes the shown size of the current real mode into the game's settings object
+   (DisplayWidth/Height) and sets its mode index to -1 ("resolve from the size");
+3. raises the game's two flags, "display changed" and "apply settings".
 
-Calling the game's own apply routine would mean reading its code, which is VMProtect-packed on
-disk (`.text` has no file data); that was not attempted. Rendering at a fixed size and restricting
-the scene to a sub-rectangle (viewports, scissors, every screen-size constant and every
-full-screen pass's UV) was judged too invasive for stripped shaders.
+The game's own job then runs Settings::Apply, which resolves the mode and posts `WM_APP` to the
+window. The window's handler switches the mode (ResizeTarget, SetFullscreenState,
+ResizeBuffers), as its Display page does. Gaslight's ResizeBuffers hook maps the shown size back
+to the real one, and the DLSS feature is recreated at the next Present. While the game has a
+display change of its own pending, Gaslight asks again 30 frames later. Gaslight never calls a
+game function.
 
-Showing the game a scaled desktop rectangle as well (`IDXGIOutput::GetDesc`, so the desktop
-matches the scaled modes) changed nothing the game did at startup and did not help the startup
-exit below (lab experiment, run r42); it was removed.
+Measured (runs and gaslight.log; DLSS evaluations counted between config changes, UI composited
+at the display size in every screenshot):
 
-So the render scale still applies at the next start. Gaslight reads it once, when the game
-starts; a later change is logged ("takes effect at the next start") and otherwise ignored, so a
-live change to any scale, Ultra Performance included, cannot reach the game's mode pick. The mode
-the game last resized to keeps its real size when the game asks for it again (it wins over the
-mode lists' mapping), so a focus loss cannot change the display mode (static: with one scale per
-session the r19 collision cannot recur, and the rule covers a new mode list after a display
-change). The lab verb `sr poke <message>` (lab only) remains for further experiments.
+| Display | Sequence (live, in the world unless stated) | Result |
+|---|---|---|
+| 1920×1080@60 | Quality → Performance (main menu) → DLAA → custom 0.75 → Ultra Performance → Quality | each switch about 15 ms from the request to ResizeBuffers; feature 58–107 ms (one 1,464 ms); 0 failures in 27,000 frames (r88) |
+| 5120×1440@240 | Ultra Performance at start (raised to 0.5) → Quality → Performance → DLAA → 0.75 → Ultra Performance (0.5 again) → Quality | 0 failures in 42,600 frames (r89) |
+| 5120×1440@240 | Performance → Balanced → Quality, two changes inside one reload (the first was dropped) | 0 failures; Balanced is 2970×835 (r90, r91) |
+
+[32:9 at Balanced, switched live](img/gaslight-live-32x9-balanced.jpg).
+
+- **First use of a size.** The first DLSS feature at a size the driver hasn't built before can
+  hold the game for up to about 11 s (3413×960 in r89: 10.8 s; the same size later in the run:
+  83 ms). The startup warm-up covers only the startup size. Warming a new size first would need
+  NGX on a private device each time (about 7 s); not done.
+- **A bug the live tests found**, which also affected the start-up: at some render sizes the
+  game's clip-to-UV row is 0.49999997, not 0.5 (2970×835, Balanced on 5120×1440). The
+  main-camera test compared it exactly, so the camera was not recognised and DLSS fell back to
+  the bilinear scale (r90: DLSS evaluations stopped and the spatial count rose; found from a
+  capture). It now allows 1e-5. Balanced on 5120×1440 ran DLSS from the start in r91.
+- **Borderless (`WindowMode=1`)**: the game renders at the desktop's size, unscaled (r19 and r88).
+  The render scale only applies in fullscreen.
+- **Focus loss and return.** The game re-applies the mode it already has; the shown→real mapping
+  keeps the mode the game last resized to (static; see the r19 notes below).
+- **Unverified**: the scale floor on a live change on a desktop of an unknown shape. Only the
+  5120×1440 floor was tested live: Ultra Performance was raised to 0.5, as at startup. Real
+  desktops outside gamescope were not tried.
+
+Earlier notes (r19, before the settings code was read). Posting `WM_DISPLAYCHANGE` alone makes the
+game enumerate again but apply nothing. `WM_SIZE`, `WM_ACTIVATE` and `WM_SETFOCUS` do nothing.
+Focus loss and return re-apply the same mode. The Display page lists modes from a separate
+enumeration, done once when the title gives way to the main menu. The lab verb
+`sr poke <message>` remains for experiments.
 
 ### Smallest render size
 
@@ -433,10 +572,14 @@ only change that matters is that 1600×1200 (4:3) and 1920×1200 (16:10) drop fr
 lines; 1920×1280 (3:2, 765 lines) and the desktop mode itself (789 lines) are still above 720 at
 0.598. The rule that fits every run: **when the desktop's aspect is not one the game knows, it
 needs a 4:3, 5:4, 16:9 or 16:10 mode at least 720 lines tall in the list, or it quits** (measured
-boundary on 2868×1320; the game code that decides is packed, so the rule is inferred, not read).
+boundary on 2868×1320). The code confirms it (static, from the memory dump): the Display page's
+list keeps modes at least 720 lines tall whose shape is one of five classes, and adds the desktop's
+own mode only if its shape is in a class
+([The game's settings code](#the-games-settings-code)). That the exit follows from an empty
+list is inferred.
 32:9 is not one it knows: rayblaster's own 5120×1440 display exits at Ultra Performance too.
 
-**Guard** (`gaslight_sr.cpp`, `scale_floor`). Each time the game is shown a mode list, Gaslight
+**Guard** (`anvil11_sr.cpp`, `scale_floor`). Each time the game is shown a mode list, Gaslight
 reads the real desktop size. If its aspect is not 16:9, 16:10, 4:3, 5:4, 64:27, 43:18 or 12:5
 (the shapes measured above, ±1.5 %), the render scale is raised
 until the tallest 4:3/5:4/16:9/16:10 mode is shown `min_mode_h` (720) lines tall, and the log says
@@ -444,8 +587,10 @@ so: `sr: render scale 0.333 is too small for a 2868x1320 desktop: … rendering 
 Verified: Ultra Performance on 2868×1320 fullscreen ran at 0.600 (1721×792), into the world with
 3,207 DLSS evaluations and 0 failures (r51); Performance windowed ran at 0.600 with the window at
 the real 2868×1320 (r66); Ultra Performance on 5120×1440 ran at 0.500 (2560×720), into the
-world with 3,212 evaluations and 0 failures (r75, and r76 with the same inputs as r74). A live change cannot reach the mode pick (the scale is read once,
-above), so it cannot trigger the exit. `min_mode_h=0` (hidden key) turns the guard off.
+world with 3,212 evaluations and 0 failures (r75, and r76 with the same inputs as r74), and
+again with the game hooks in (r89: 2560×720 from the start). At the time of these runs a live change could not reach the mode pick (the scale was read once,
+above), so it cannot trigger the exit. A live change keeps the floor too (r89).
+`min_mode_h=0` (hidden key) turns the guard off.
 
 One run with the guard on 5120×1440 (r74) exited about 30 s in, while the pad pressed A on the
 autosave notice, after the mode pick had succeeded and 1,200 frames had been presented; the same
@@ -483,8 +628,9 @@ inputs in r76 reached the world. Not explained; not seen again.
 |---|---|---|
 | `enabled` | 1 | DLSS SR; 0 leaves the frame and the display modes alone |
 | `toggle_key` | F10 | switches DLSS on and off live; off keeps R and scales bilinearly. With `enabled=0` it starts DLAA at the display size |
-| `quality` | quality | dlaa, quality (0.667), balanced (0.58), performance (0.5), ultra_performance (0.333); restart. On a desktop of an unusual shape small scales are raised ([Smallest render size](#smallest-render-size)) |
-| `scale` | 0 | a custom scale 0.33–1 instead of `quality`; restart |
+| `quality` | quality | dlaa, quality (0.667), balanced (0.58), performance (0.5), ultra_performance (0.333); live in fullscreen ([Live render scale](#live-render-scale)). On a desktop of an unusual shape small scales are raised ([Smallest render size](#smallest-render-size)) |
+| `scale` | 0 | a custom scale 0.33–1 instead of `quality`; live |
+| `game_aa_off` | 1 | the game's anti-aliasing is off while DLSS is on ([Graphics options](#graphics-options)) |
 | `preset` | default | default, K, L, M; live (recreates the feature) |
 | `compare` | 0 | the left half shows the bilinear scale, with an orange divider ([compare](img/gaslight-sr-compare-mode.jpg)) |
 
@@ -497,10 +643,11 @@ redirects, camera uploads seen and jittered, GPU time, the configured scale and 
 the game renders at the display size, no texture of ours is created and no upload is changed.
 The hooks themselves stay installed (they are the recorder's), so F10 can still start DLAA.
 
-**AA.** DLSS expects the game's AA off. Nothing enforces it yet: with MSAA modes the game jitters
-its own projection and runs its temporal resolve, which would fight DLSS's jitter. With the
-game's AA on DLSS does not run: at DLAA the frame is then entirely the game's, at smaller scales
-it is scaled bilinearly ([Start-up and flicker](#start-up-and-flicker)).
+**AA.** DLSS expects the game's AA off. With MSAA modes the game jitters its own projection and
+runs its temporal resolve, which would fight DLSS's jitter. With the game's AA on, DLSS does not
+run: at DLAA the frame is then entirely the game's, and at smaller scales it is scaled
+bilinearly ([Start-up and flicker](#start-up-and-flicker)). `game_aa_off=1` (the default) now
+switches the game's AA off while DLSS is enabled ([Graphics options](#graphics-options)).
 
 The lab verb `quiver lab call gaslight sr probe on|off` turns on a **flicker probe**: every
 Present, the back buffer is reduced on the GPU to 64×36 tile brightness means and read back a few
@@ -528,7 +675,7 @@ measured, the screen's behaviour during it was not reproduced under gamescope). 
 driver building DLSS's GPU code: a cold `CreateFeature` took 9.3 s and a warm one 91–97 ms (r82,
 r81), and the cache lives on disk (`~/.nv` in the lab, emptied when the container restarts).
 
-Fix (`gaslight_sr.cpp`, "NGX start-up off the critical path"):
+Fix (`anvil11_sr.cpp`, "NGX start-up off the critical path"):
 
 1. When the device is created (SR on), a thread of Gaslight's own creates a private D3D11 device,
    initialises NGX on it, creates a throwaway DLSS feature of the swapchain's sizes and preset,
@@ -580,7 +727,8 @@ the movies.
 - Mouse and menu cursor at R (the lab runs used the pad only). The game sees R-sized modes, so
   the cursor should map, but this was not checked.
 - The Display options page with SR on: it lists the scaled modes. Applying a resolution change
-  there was not tried; switching to borderless made the game take the unscaled desktop size (r19).
+  there was not tried. Switching to borderless made the game take the unscaled desktop size
+  (r19, and r88 through `window_mode=1`).
 - The smallest-render-size rule on real desktops (only gamescope's mode lists were tried) and on
   shapes not in the table; a desktop with no 4:3/5:4/16:9/16:10 mode above 720 lines gets scale 1.
 - Mouse input at the raised scale on 2868×1320 and 5120×1440 (pad only).
@@ -603,9 +751,9 @@ the movies.
    and third motion passes, above) to DLSS as a reactive / bias-current-colour mask; compare
    presets K/L/M on the carriage and walking shots; per-object vectors from the previous frame's
    instance transforms in the GPU-driven batches (research, high effort).
-2. **AA mode**: warn in the log, or switch the game's AA off while SR runs, when an MSAA mode is
-   set.
-3. **Mouse and the Display page** at R on a real desktop.
+2. **Mouse and the Display page** at R on a real desktop.
+3. **Warm the driver's cache for a new size** before a live switch, if the first-use stall
+   ([Live render scale](#live-render-scale)) shows up on real systems.
 
 
 ## Frame Generation plan

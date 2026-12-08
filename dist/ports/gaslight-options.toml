@@ -14,6 +14,16 @@ title = "DLSS"
 options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare"]
 
 [[page]]
+id = "display"
+title = "Display"
+options = ["display.resolution", "display.refresh", "graphics.window_mode"]
+
+[[page]]
+id = "graphics"
+title = "Graphics"
+options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.reflection", "graphics.character", "graphics.bloom", "graphics.fog", "graphics.postfx", "graphics.gi", "graphics.vsync"]
+
+[[page]]
 id = "diagnostics"
 title = "Diagnostics"
 options = ["trace.enabled"]
@@ -21,7 +31,7 @@ options = ["trace.enabled"]
 [option."upscaler.enabled"]
 type = "bool"
 label = "DLSS Super Resolution"
-help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. Set the game's Anti-aliasing to Off: DLSS replaces it."
+help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. DLSS replaces the game's anti-aliasing (see Graphics)."
 apply = "live"
 
 [option."upscaler.toggle_key"]
@@ -37,8 +47,8 @@ apply = "live"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The render resolution as a share of the display's, on each axis. On a display of an unusual shape (not 16:9, 16:10, 4:3, 5:4 or 21:9, such as a phone's or 32:9) the game refuses small resolutions, so Gaslight raises the scale to the smallest it accepts (about 60% at 2868x1320, 50% at 5120x1440) and says so in gaslight.log."
-apply = "restart"
+help = "The render resolution as a share of the display's on each axis; in fullscreen it changes live (the game switches display modes). On a display of an unusual shape (such as a phone's or 32:9) small scales are raised to the smallest the game accepts (about 60% at 2868x1320, 50% at 5120x1440); in borderless the game renders at the desktop's size."
+apply = "live"
 
 [option."upscaler.scale"]
 type = "float"
@@ -48,7 +58,7 @@ max = 1
 step = 0.01
 special = [{value = 0, label = "From the DLSS mode"}]
 help = "Overrides the DLSS mode with a render scale between 0.33 and 1."
-apply = "restart"
+apply = "live"
 
 [option."upscaler.preset"]
 type = "enum"
@@ -60,6 +70,117 @@ apply = "live"
 type = "bool"
 label = "Compare with the plain scale"
 help = "Shows the frame scaled up without DLSS in the left half of the screen."
+apply = "live"
+
+[option."graphics.environment"]
+type = "enum"
+label = "Environment quality"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}, {value="3", label="Very High"}, {value="4", label="Ultra High"}]
+help = "The game's Environment Quality (AC.ini EnvironmentQuality). The game itself asks for a restart when this changes to or from Ultra High."
+apply = "restart"
+
+[option."graphics.texture"]
+type = "enum"
+label = "Texture quality"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
+help = "The game's Textures Quality (AC.ini TextureQuality). The game asks for a restart when it changes."
+apply = "restart"
+
+[option."graphics.shadow"]
+type = "enum"
+label = "Shadow quality"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}, {value="3", label="PCSS"}, {value="4", label="PCSS Ultra"}]
+help = "The game's Shadows Quality (AC.ini ShadowQuality)."
+apply = "live"
+
+[option."graphics.ssao"]
+type = "enum"
+label = "Ambient occlusion"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="SSAO"}, {value="2", label="HBAO+"}, {value="3", label="HBAO+ Ultra"}]
+help = "The game's Ambient Occlusion (AC.ini SSAO)."
+apply = "live"
+
+[option."graphics.antialiasing"]
+type = "enum"
+label = "Anti-aliasing"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="FXAA"}, {value="2", label="MSAA 2x + FXAA"}, {value="3", label="MSAA 4x + FXAA"}]
+help = "The game's Anti-aliasing (AC.ini AntiAliasingMode). While DLSS runs it is off (see 'Game anti-aliasing off with DLSS')."
+apply = "live"
+
+[option."graphics.reflection"]
+type = "enum"
+label = "Reflection quality"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
+help = "AC.ini ReflectionQuality; not on the game's menu."
+apply = "live"
+
+[option."graphics.character"]
+type = "enum"
+label = "Character quality"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
+help = "AC.ini CharacterQuality; not on the game's menu."
+apply = "live"
+
+[option."graphics.bloom"]
+type = "enum"
+label = "Bloom"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
+help = "AC.ini Bloom; not on the game's menu."
+apply = "live"
+
+[option."graphics.fog"]
+type = "enum"
+label = "Fog"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
+help = "AC.ini Fog (distance haze); not on the game's menu."
+apply = "live"
+
+[option."graphics.postfx"]
+type = "enum"
+label = "Post effects"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
+help = "AC.ini PostFX; not on the game's menu."
+apply = "live"
+
+[option."graphics.gi"]
+type = "enum"
+label = "Global illumination"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
+help = "AC.ini GlobalIllumination; not on the game's menu."
+apply = "live"
+
+[option."graphics.vsync"]
+type = "enum"
+label = "VSync"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
+help = "The game's VSync (AC.ini VSync)."
+apply = "live"
+
+[option."graphics.window_mode"]
+type = "enum"
+label = "Window mode"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
+help = "The game's window mode (AC.ini WindowMode). In borderless the game renders at the desktop's size, so the DLSS render scale does not apply."
+apply = "live"
+
+[option."upscaler.game_aa_off"]
+type = "bool"
+label = "Game anti-aliasing off with DLSS"
+help = "While DLSS is on, the game's own anti-aliasing is switched off (DLSS replaces it; with it on, MSAA costs time and FXAA blurs DLSS's input). AC.ini keeps your choice, and it is back when DLSS is off."
+apply = "live"
+
+[option."display.resolution"]
+type = "string"
+pattern = '^(game|desktop|[0-9]+x[0-9]+)$'
+label = "Resolution"
+help = "game: the game's Display page decides; desktop: the display's own size; WxH: one of the display's modes, such as 5120x1440, which the game's page cannot list. DLSS's render scale applies on top."
+apply = "live"
+
+[option."display.refresh"]
+type = "string"
+pattern = '^(game|max|[0-9]+)$'
+label = "Refresh rate"
+help = "game: the game's choice. max: the highest the mode has. A number in Hz: the highest rate at or below it."
 apply = "live"
 
 [option."trace.enabled"]

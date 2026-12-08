@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Guarded lab launch of the `gaslight` instance on rayblaster (docs/GASLIGHT.md, "Lab setup").
+#
+#   tools/gaslight/launch [--mod REMOTE_DIR | --no-mod] [quiver lab launch options...]
+#
+# A lab launch can stop the person's game, so this refuses to start when anything is playing on
+# framework or rayblaster, or when either machine can't be asked. Everything after the script's name
+# goes to `quiver lab launch gaslight` on rayblaster.
+set -euo pipefail
+src=${QUIVER_SOURCE:-agent:gaslight}
+host=${GASLIGHT_HOST:-rayblaster}
+remote_path='PATH=$HOME/.local/bin:$PATH'
+
+playing() {  # prints one machine's "playing" list as JSON, or fails
+  local where=$1 out
+  if [[ $where == local ]]; then
+    out=$(timeout 30 quiver playing --json --no-start --source "$src") || return 1
+  else
+    out=$(timeout 60 ssh "$where" "$remote_path quiver playing --json --no-start --source $src") || return 1
+  fi
+  python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(json.dumps(d["playing"]))' <<<"$out"
+}
+
+for m in local "$host"; do
+  name=$m
+  [[ $m == local ]] && name=$(hostname)
+  if ! p=$(playing "$m"); then
+    echo "REFUSED: could not ask $name what is playing" >&2
+    exit 3
+  fi
+  if [[ $p != "[]" ]]; then
+    echo "REFUSED: something is playing on $name: $p" >&2
+    exit 4
+  fi
+  echo "nothing playing on $name" >&2
+done
+args=$(printf '%q ' "$@")
+exec timeout 600 ssh "$host" "$remote_path quiver lab launch gaslight --source $src $args"

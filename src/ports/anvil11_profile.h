@@ -35,12 +35,29 @@ struct CamLayout {
   int clip_uv;      // (0.5, -0.5, 0.5, 0.5)
 };
 
+// What a port knows about its game's own settings code (Gaslight: gaslight_game.cpp,
+// docs/GASLIGHT.md "The game's display and graphics settings"). Every function checks the game's
+// code first (init) and does nothing when that failed.
+struct GameHooks {
+  // Signature checks, once the game's device exists. False: the port works as without hooks.
+  bool (*init)();
+  // On the game's window thread, after it listed the display modes again: ask the game, through its
+  // own apply path, to switch to the mode it is shown as w x h (refresh 0: keep the game's). False if
+  // it can't now (busy) or at all.
+  bool (*request_mode)(unsigned w, unsigned h, unsigned refresh);
+  // Every Present: the port's graphics options.
+  void (*present)(uint64_t frame);
+  // Lab: state as JSON.
+  const char* (*status)();
+};
+
 struct Profile {
   const PassHash* passes;
   size_t npasses;
   CamLayout cam;
   int depth_rt;                 // kLinearDepth: the render target slot holding the R32F device depth
   DXGI_FORMAT scene_format;     // the graded scene the UI is composited over (DLSS's colour input)
+  const GameHooks* game;        // nullptr: render scale at startup only, no graphics options
 };
 const Profile& profile();
 

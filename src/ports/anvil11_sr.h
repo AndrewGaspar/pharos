@@ -3,6 +3,7 @@
 #include <dxgi.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +44,15 @@ void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UIN
 void show_mode(UINT* w, UINT* h);  // a real mode's size -> the size the game is shown
 bool real_mode(UINT* w, UINT* h);  // a shown mode's real size (false: not one we showed)
 void before_present(IDXGISwapChain* sc);
+// Live render scale (ports whose profile has game hooks): when the configured scale changes,
+// before_present calls the request function (anvil11.cpp posts a message to the game's window); its
+// window procedure then calls apply_live_scale on the game's window thread, with a function that makes
+// the game list the display modes again. The game then switches modes through its own apply path.
+using LiveRequestFn = void (*)();
+void set_live_request(LiveRequestFn fn);
+void apply_live_scale(const std::function<void()>& reenumerate);
+// The port's game hooks' state as JSON ("null" without them).
+std::string game_status();
 
 // From the shared device and context hooks (anvil11_trace.cpp).
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash);

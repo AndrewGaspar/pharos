@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Copies the Gaslight build (build/ports/gaslight/mod) to a new temporary folder on rayblaster and
+# prints it, for `tools/gaslight/launch --mod DIR`. Extra arguments are local files copied over the
+# build's (for example a gaslight.ini with lab settings).
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+host=${GASLIGHT_HOST:-rayblaster}
+dir=$(timeout 30 ssh "$host" mktemp -d -t gaslight-mod.XXXXXX)
+timeout 120 rsync --timeout=60 -a "$root/build/ports/gaslight/mod/" "$host:$dir/"
+if (($#)); then timeout 60 rsync --timeout=60 -a "$@" "$host:$dir/"; fi
+echo "$dir"

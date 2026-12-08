@@ -30,10 +30,20 @@ struct Config {
   // size"); 0 = no floor.
   int min_mode_h = 720;
   float jitter_x = 1, jitter_y = 1;
+  // game_aa_off: while DLSS is enabled, the game's own anti-aliasing is switched off (ports with game
+  // hooks; docs/GASLIGHT.md, "Graphics options").
+  bool game_aa_off = true;
+  // [display] (ports with game hooks): the display mode, applied through the game's own path.
+  // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.
+  std::string resolution = "game", refresh = "game";
 
   float render_scale() const;
 };
 const Config& config();
 void reload_config();
 std::string config_json();
+// Reloads so far (each re-read of the file), for modules that read their own keys.
+unsigned config_generation();
+// One value of <port>.ini as the file has it now, without comment and trailing blanks.
+std::string ini_read(const wchar_t* section, const wchar_t* key, const char* fallback);
 }  // namespace anvil11
