@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Copies the Lumière build (build/ports/lumiere/mod) to a new temporary folder on rayblaster and
+# prints it, for `tools/lumiere/launch --mod DIR`. Extra arguments are local files copied over the
+# build's (for example a lumiere.ini with lab settings).
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+host=${LUMIERE_HOST:-rayblaster}
+dir=$(timeout 30 ssh "$host" mktemp -d -t lumiere-mod.XXXXXX)
+timeout 120 rsync --timeout=60 -a "$root/build/ports/lumiere/mod/" "$host:$dir/"
+if (($#)); then timeout 60 rsync --timeout=60 -a "$@" "$host:$dir/"; fi
+echo "$dir"

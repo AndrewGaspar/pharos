@@ -1,0 +1,48 @@
+#pragma once
+#include <dxgiformat.h>
+
+#include <cstddef>
+#include <cstdint>
+
+// What the shared SR engine (anvil11_sr.cpp) needs to know about one game: its passes, by pixel
+// shader hash, and the layout of its main camera constant buffer. Each port defines profile() in its
+// own file (gaslight_profile.cpp, lumiere_profile.cpp).
+namespace anvil11 {
+
+// The passes SR acts on (docs/GASLIGHT.md, "The frame"):
+//  * kComposite: the UI composite, a full-screen Draw with the graded scene as its render target and
+//    the UI layer (multisampled) at t0.
+//  * kCopy: the final copy into the game's back buffer.
+//  * kLinearDepth: the pass whose render target `depth_rt` is an R32F copy of the device depth.
+//  * kTonemap, kGrade: their Draw marks the frame's scene as made.
+enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade, kRoles };
+struct PassHash {
+  uint64_t hash;  // the first 8 bytes of the DXBC checksum, as the recorder names shaders
+  Role role;
+  const char* name;
+};
+
+// The main camera's constant buffer: float4 rows, matrices as `dp4` rows (row i . column vector).
+struct CamLayout {
+  unsigned bytes;   // the buffer's ByteWidth, which picks it out among the game's uploads
+  int proj;         // projection rows proj..proj+3; jitter goes in [proj][2] and [proj+1][2]
+  int vp;           // view-projection rows vp..vp+3
+  int rel_vp;       // camera-relative view-projection rows (used with position - eye)
+  int eye;          // the eye's world position
+  int inv_first;    // inverse projection and inverse view-projection rows, inv_first..inv_last:
+  int inv_last;     //   their fourth column gets the inverse jitter
+  int inv_size;     // (1/render width, 1/render height, ...)
+  int clip_uv;      // (0.5, -0.5, 0.5, 0.5)
+};
+
+struct Profile {
+  const PassHash* passes;
+  size_t npasses;
+  CamLayout cam;
+  int depth_rt;                 // kLinearDepth: the render target slot holding the R32F device depth
+  DXGI_FORMAT scene_format;     // the graded scene the UI is composited over (DLSS's colour input)
+};
+const Profile& profile();
+
+constexpr unsigned kMaxCamBytes = 1024;  // the recorder's UpdateSubresource scratch
+}  // namespace anvil11

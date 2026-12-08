@@ -25,6 +25,7 @@
 #include "dlss/ngx.h"
 #include "dlss/sr_settings.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_profile.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace aco;
@@ -35,20 +36,7 @@ thread_local bool t_internal = false;
 
 namespace {
 
-// ---- the game's passes, by pixel shader (docs/GASLIGHT.md, "The frame") ----
-enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade, kRoles };
-struct RoleHash {
-  uint64_t hash;
-  Role role;
-  const char* name;
-};
-constexpr RoleHash kRoleHashes[] = {
-    {0x72080aafa0b724ffULL, kComposite, "UI composite"},
-    {0x286fe95ae4a8e233ULL, kCopy, "copy"},
-    {0x7f6fde001d284fa0ULL, kLinearDepth, "linear depth"},
-    {0x24ba79c3ea437f5bULL, kTonemap, "tonemap"},
-    {0xaef3629947b07c15ULL, kGrade, "colour grade"},
-};
+// ---- the game's passes, by pixel shader (the port's profile: gaslight_profile.cpp, lumiere_profile.cpp) ----
 constexpr int kPerRole = 4;
 std::atomic<ID3D11PixelShader*> g_role_ps[kRoles][kPerRole];
 
@@ -60,11 +48,12 @@ Role role_of(ID3D11PixelShader* ps) {
   return kNone;
 }
 
-// ---- the camera buffer (b2, 656 bytes = 41 float4 rows; docs/GASLIGHT.md, "Camera constants") ----
-constexpr UINT kCamBytes = 656;
-constexpr int kCamRows = 41;
+// ---- the main camera buffer (the profile's CamLayout; Syndicate: b2, 656 bytes = 41 float4 rows,
+// docs/GASLIGHT.md, "Camera constants") ----
+const CamLayout& L = profile().cam;
+const UINT kCamBytes = std::min(L.bytes, kMaxCamBytes);
 struct Cam {
-  float r[kCamRows][4];
+  float r[kMaxCamBytes / 16][4];
 };
 
 std::atomic<bool> g_installed{false};
@@ -76,26 +65,24 @@ std::atomic<UINT> g_rw{0}, g_rh{0};  // render size (the main camera's row 32 is
 bool main_view(const Cam& c) {
   const UINT rw = g_rw.load(std::memory_order_relaxed), rh = g_rh.load(std::memory_order_relaxed);
   if (!rw || !rh) return false;
-  const float* p13 = c.r[13];
-  const float* p33 = c.r[33];
-  if (p13[0] != 0 || p13[1] != 0 || p13[2] != -1 || p13[3] != 0) return false;  // perspective, w = -z
-  if (p33[0] != 0.5f || p33[1] != -0.5f || p33[2] != 0.5f || p33[3] != 0.5f) return false;
-  if (std::fabs(c.r[32][0] * float(rw) - 1) > 1e-3f || std::fabs(c.r[32][1] * float(rh) - 1) > 1e-3f) return false;
-  return c.r[10][0] > 0 && c.r[11][1] > 0;
+  const float* pw = c.r[L.proj + 3];
+  const float* uv = c.r[L.clip_uv];
+  if (pw[0] != 0 || pw[1] != 0 || pw[2] != -1 || pw[3] != 0) return false;  // perspective, w = -z
+  if (uv[0] != 0.5f || uv[1] != -0.5f || uv[2] != 0.5f || uv[3] != 0.5f) return false;
+  if (std::fabs(c.r[L.inv_size][0] * float(rw) - 1) > 1e-3f || std::fabs(c.r[L.inv_size][1] * float(rh) - 1) > 1e-3f)
+    return false;
+  return c.r[L.proj][0] > 0 && c.r[L.proj + 1][1] > 0;
 }
 
 // Clip-space translation by (jx, jy) in NDC: P' = J P for the projection and both view-projections,
 // (J P)^-1 = P^-1 J^-1 for the inverses (their fourth column).
 void apply_jitter(Cam& c, float jx, float jy) {
-  for (int k = 0; k < 4; ++k) {
-    c.r[10][k] += jx * c.r[13][k];
-    c.r[11][k] += jy * c.r[13][k];
-    c.r[14][k] += jx * c.r[17][k];
-    c.r[15][k] += jy * c.r[17][k];
-    c.r[18][k] += jx * c.r[21][k];
-    c.r[19][k] += jy * c.r[21][k];
-  }
-  for (int i = 23; i <= 30; ++i) c.r[i][3] -= jx * c.r[i][0] + jy * c.r[i][1];
+  for (int m : {L.proj, L.vp, L.rel_vp})
+    for (int k = 0; k < 4; ++k) {
+      c.r[m][k] += jx * c.r[m + 3][k];
+      c.r[m + 1][k] += jy * c.r[m + 3][k];
+    }
+  for (int i = L.inv_first; i <= L.inv_last; ++i) c.r[i][3] -= jx * c.r[i][0] + jy * c.r[i][1];
 }
 
 float halton(int i, int b) {
@@ -140,7 +127,7 @@ std::atomic<int> g_nmaps{0};
 std::unordered_map<ID3D11DeviceContext*, uint64_t> g_ctx_index;  // deferred: jitter index of its last upload
 std::unordered_map<ID3D11CommandList*, uint64_t> g_list_index;
 
-// Statistics (reported every few hundred frames and by `quiver lab call gaslight sr`).
+// Statistics (reported every few hundred frames and by `quiver lab call <instance> sr`).
 struct Stats {
   std::atomic<uint64_t> cam_imm{0}, cam_def{0}, jit_imm{0}, jit_def{0}, cam_other{0}, updates{0};
   std::atomic<uint64_t> lists_match{0}, lists_mismatch{0};
@@ -681,7 +668,7 @@ void blit_cs(ID3D11DeviceContext* c, ID3D11ShaderResourceView* src, UINT x0, UIN
   c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
 }
 
-// ---- the flicker probe (lab only: `quiver lab call gaslight sr probe on|off`) ----
+// ---- the flicker probe (lab only: `quiver lab call <instance> sr probe on|off`) ----
 // Every Present, the real back buffer is reduced on the GPU to a grid of tile luma means and read
 // back a few frames later without stalling. A frame in which several tiles jump away from both the
 // frame before and the frame after it (a one-frame spike) is logged as a flicker, with what SR did
@@ -911,15 +898,15 @@ bool invert(M4 out, const M4 in) {
   return true;
 }
 // Unjittered current clip -> previous clip: VPrel_prev * T(eye_cur - eye_prev) * VPrel_cur^-1
-// (b2 rows 18-21 are the camera-relative view-projection, row 22 the eye).
+// (the camera-relative view-projection and the eye; Syndicate: b2 rows 18-21 and 22).
 bool cur_to_prev(const Cam& cur, const Cam& prev, float out[16]) {
   M4 vc, vp, ivc, t, m;
-  load(vc, cur, 18);
-  load(vp, prev, 18);
+  load(vc, cur, L.rel_vp);
+  load(vp, prev, L.rel_vp);
   if (!invert(ivc, vc)) return false;
   for (int i = 0; i < 4; ++i)
     for (int j = 0; j < 4; ++j) t[i][j] = i == j ? 1.0 : 0.0;
-  for (int i = 0; i < 3; ++i) t[i][3] = double(cur.r[22][i]) - double(prev.r[22][i]);
+  for (int i = 0; i < 3; ++i) t[i][3] = double(cur.r[L.eye][i]) - double(prev.r[L.eye][i]);
   mul(m, vp, t);
   mul(m, m, ivc);
   for (int i = 0; i < 4; ++i)
@@ -1136,7 +1123,7 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
 // At the display size (C.virt off), DLSS's output is copied back into the scene, so the game
 // composites its UI and copies the frame out as it does without Gaslight. Returns whether DLSS ran.
 bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
-  ID3D11ShaderResourceView* ssrv = srv_for(scene, S.scene_key, S.scene_srv, DXGI_FORMAT_R8G8B8A8_UNORM);
+  ID3D11ShaderResourceView* ssrv = srv_for(scene, S.scene_key, S.scene_srv, profile().scene_format);
   if (!ssrv) return false;
   ComPtr<ID3D11Texture2D> depth;
   {
@@ -1160,7 +1147,9 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   if (want) {
     reset = S.last_eval_frame + 1 != frame || !S.prev_ok;
     if (S.prev_ok) {
-      float dx = cur.r[22][0] - S.prev.r[22][0], dy = cur.r[22][1] - S.prev.r[22][1], dz = cur.r[22][2] - S.prev.r[22][2];
+      const float* e = cur.r[L.eye];
+      const float* pe = S.prev.r[L.eye];
+      float dx = e[0] - pe[0], dy = e[1] - pe[1], dz = e[2] - pe[2];
       if (dx * dx + dy * dy + dz * dz > 25.0f * 25.0f) reset = true;  // a cut or a teleport
     }
     want = cur_to_prev(cur, S.prev_ok ? S.prev : cur, m);
@@ -1416,7 +1405,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   if (!scene || !ui) return false;
   D3D11_TEXTURE2D_DESC sd;
   scene->GetDesc(&sd);
-  if (sd.Width != C.rw || sd.Height != C.rh || sd.SampleDesc.Count != 1 || sd.Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+  if (sd.Width != C.rw || sd.Height != C.rh || sd.SampleDesc.Count != 1 || sd.Format != profile().scene_format) {
     static std::atomic<int> once{0};
     if (once.fetch_add(1) < 3)
       ACO_LOG("sr: the composite draws into a %ux%u fmt=%d x%u target, not the %ux%u scene: left alone", sd.Width,
@@ -1432,7 +1421,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   if (ui != S.ui_game) learn_ui(ui.Get());
   if (!ensure_out()) return false;
   const uint64_t frame = g_frame.load();
-  if (!srv_for(scene.Get(), S.scene_key, S.scene_srv, DXGI_FORMAT_R8G8B8A8_UNORM)) {
+  if (!srv_for(scene.Get(), S.scene_key, S.scene_srv, profile().scene_format)) {
     // The startup movies composite straight into the real back buffer, which has no shader view
     // (live, r79). Taking that composite lost it (0.1.0-dev.3): it is the game's.
     static std::atomic<int> once{0};
@@ -1830,7 +1819,9 @@ void before_present(IDXGISwapChain* sc) {
 }
 
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
-  for (auto& rh : kRoleHashes) {
+  const Profile& prof = profile();
+  for (size_t i = 0; i < prof.npasses; ++i) {
+    const PassHash& rh = prof.passes[i];
     if (rh.hash != hash) continue;
     for (auto& slot : g_role_ps[rh.role]) {
       ID3D11PixelShader* expected = nullptr;
@@ -1937,9 +1928,10 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (ps) ps->Release();
   switch (role) {
     case kLinearDepth: {
-      ID3D11RenderTargetView* rts[2]{};
-      ctx->OMGetRenderTargets(2, rts, nullptr);
-      ComPtr<ID3D11Texture2D> t = texture(rts[1]);
+      ID3D11RenderTargetView* rts[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+      const int slot = std::clamp(profile().depth_rt, 0, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT - 1);
+      ctx->OMGetRenderTargets(UINT(slot + 1), rts, nullptr);
+      ComPtr<ID3D11Texture2D> t = texture(rts[slot]);
       for (auto* v : rts)
         if (v) v->Release();
       if (t) {
@@ -1949,7 +1941,7 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
           std::lock_guard lk(g_depth_mu);
           if (g_depth != t) {
             g_depth = t;
-            ACO_LOG("sr: depth copy %ux%u R32F (linear-depth pass, RT1)", d.Width, d.Height);
+            ACO_LOG("sr: depth copy %ux%u R32F (linear-depth pass, RT%d)", d.Width, d.Height, slot);
           }
         }
       }

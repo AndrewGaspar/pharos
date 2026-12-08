@@ -7,10 +7,10 @@
 #include <utility>
 #include <vector>
 
-// DLSS Super Resolution: the interface the shared proxy (anvil11.cpp) and recorder (anvil11_trace.cpp)
-// call. Each port links one implementation: Syndicate's in gaslight_sr.cpp, Unity's in lumiere_sr.cpp.
-//
-// Syndicate (docs/GASLIGHT.md, "DLSS Super Resolution"):
+// DLSS Super Resolution (anvil11_sr.cpp), called by the shared proxy (anvil11.cpp) and recorder
+// (anvil11_trace.cpp). What differs between the games, the passes by shader hash and the camera
+// buffer's layout, is in the port's profile (anvil11_profile.h). Described for Syndicate
+// (docs/GASLIGHT.md, "DLSS Super Resolution"); Unity: docs/LUMIERE.md.
 //
 //  * Render size. While SR is on, the game is shown a back buffer of the render size R (ours) and
 //    the swapchain's description says R; the real swapchain stays at the display size D.

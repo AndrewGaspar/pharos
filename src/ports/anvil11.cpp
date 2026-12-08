@@ -11,6 +11,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -405,7 +406,43 @@ void install_factory_hooks(ID3D11Device* dev) {
   if (dxgi) dxgi->Release();
 }
 
+// Keys from inside the game (lab only): `quiver lab call <i> input key VK [hold_ms] [count]`, VK a
+// virtual-key code (0x0d Return, 0x20 space, 0x1b Escape, 0x26..0x28 arrows, 0x57 'W'), or
+// `input fg`. Unity's title ignores the lab's XTEST keys (docs/LUMIERE.md, "Lab setup"); SendInput
+// goes through Wine's own input queue, which the game's DirectInput and raw input read.
+std::string input(const std::vector<std::string>& args) {
+  if (!g_hwnd) return "no window yet";
+  HWND fg = GetForegroundWindow();
+  if (fg != g_hwnd) SetForegroundWindow(g_hwnd);
+  if (args.empty() || args[0] == "fg")
+    return std::string("foreground ") + (fg == g_hwnd ? "was the game" : "set to the game");
+  if (args[0] != "key" || args.size() < 2) return "usage: input fg | input key VK [hold_ms] [count]";
+  const WORD vk = WORD(strtoul(args[1].c_str(), nullptr, 0));
+  const DWORD hold = args.size() > 2 ? DWORD(atoi(args[2].c_str())) : 120;
+  const int count = args.size() > 3 ? std::max(1, atoi(args[3].c_str())) : 1;
+  const WORD scan = WORD(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  const bool ext = vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT || vk == VK_INSERT ||
+                   vk == VK_DELETE || vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT;
+  UINT sent = 0;
+  for (int i = 0; i < count; ++i) {
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = vk;
+    in.ki.wScan = scan;
+    in.ki.dwFlags = ext ? KEYEVENTF_EXTENDEDKEY : 0;
+    sent += SendInput(1, &in, sizeof(in));
+    Sleep(hold);
+    in.ki.dwFlags |= KEYEVENTF_KEYUP;
+    sent += SendInput(1, &in, sizeof(in));
+    if (i + 1 < count) Sleep(hold);
+  }
+  ACO_LOG("lab input: key 0x%x (scan 0x%x) x%d, %u events sent, foreground %s", vk, scan, count, sent,
+          fg == g_hwnd ? "was the game" : "set to the game");
+  return "sent " + std::to_string(sent) + " events";
+}
+
 void register_lab_verbs() {
+  lab_verb("input", [](const std::vector<std::string>& args, bool&) { return json_str(input(args)); });
   lab_verb("capture", [](const std::vector<std::string>& args, bool& ok) {
     if (!g_traced) return lab_error(ok, "the frame recorder is off ([trace] enabled)");
     int frames = args.empty() ? 2 : atoi(args[0].c_str());
