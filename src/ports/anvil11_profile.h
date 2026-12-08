@@ -72,6 +72,10 @@ struct Profile {
   // kCopy is drawn with blending off: Unity's copy blends premultiplied over a back buffer it
   // cleared (docs/LUMIERE.md, "The frame"). Syndicate: the game's own state (false).
   bool copy_unblended;
+  // The scene may be smaller than the back buffer on one axis, placed by the final copy's viewport:
+  // Unity on a display narrower than 16:9 draws a 16:9 frame (docs/LUMIERE.md, "Displays narrower
+  // than 16:9"). DLSS then runs on that scene. Syndicate renders every shape natively (false).
+  bool scene_fit;
 };
 const Profile& profile();
 

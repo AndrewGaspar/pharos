@@ -21,7 +21,7 @@ constexpr PassHash kPasses[] = {
 constexpr Profile kProfile = {kPasses, sizeof(kPasses) / sizeof(kPasses[0]),
                               {656, 10, 14, 18, 22, 23, 30, 32, 33},
                               1, DXGI_FORMAT_R8G8B8A8_UNORM, &gaslight_game::kHooks, false, nullptr, nullptr,
-                              false, false};
+                              false, false, false};
 }  // namespace
 const Profile& profile() { return kProfile; }
 }  // namespace anvil11

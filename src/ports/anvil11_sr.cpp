@@ -63,7 +63,9 @@ const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_imm = nullptr;
 std::atomic<uint64_t> g_frame{0};  // Presents so far: the index of the frame being built
-std::atomic<UINT> g_rw{0}, g_rh{0};  // render size (the main camera's row 32 is 1 / it)
+// The scene's render size (the main camera's row 32 is 1 / it): the back buffer's render size, or the
+// part of it the game draws its scene in (Chain::sw, sh).
+std::atomic<UINT> g_rw{0}, g_rh{0};
 
 bool main_view(const Cam& c) {
   const UINT rw = g_rw.load(std::memory_order_relaxed), rh = g_rh.load(std::memory_order_relaxed);
@@ -247,6 +249,11 @@ bool real_of(UINT w, UINT h, UINT* rw, UINT* rh) {
 struct Chain {
   IDXGISwapChain* sc = nullptr;  // identity only
   UINT dw = 0, dh = 0, rw = 0, rh = 0;
+  // The scene (the composite's target, DLSS's input) and DLSS's output. Normally the render size and
+  // the display size. A game that draws a narrower frame inside its back buffer (Unity on a display
+  // narrower than 16:9: a 16:9 scene placed by its final copy's viewport; profile().scene_fit) has
+  // a smaller scene, and the output is that scene scaled as the back buffer is (dw / rw, dh / rh).
+  UINT sw = 0, sh = 0, ow = 0, oh = 0;
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   bool virt = false;
   ComPtr<ID3D11Texture2D> virt_tex;
@@ -370,7 +377,7 @@ void draw_orig(ID3D11DeviceContext* c, UINT n, UINT s) { orig<std::remove_pointe
 
 void scaled_viewports(ID3D11DeviceContext* c) {
   D3D11_VIEWPORT v[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-  const float sx = float(C.dw) / float(C.rw), sy = float(C.dh) / float(C.rh);
+  const float sx = float(C.ow) / float(C.sw), sy = float(C.oh) / float(C.sh);
   for (UINT i = 0; i < I.nvp; ++i) {
     v[i] = I.vp[i];
     v[i].TopLeftX *= sx;
@@ -541,14 +548,14 @@ void release_sized() {
 }
 
 bool ensure_out() {
-  if (S.out && S.ow == C.dw && S.oh == C.dh) return true;
+  if (S.out && S.ow == C.ow && S.oh == C.oh) return true;
   S.out.Reset();
   S.out_rtv.Reset();
   S.out_srv.Reset();
   S.out_uav.Reset();
   D3D11_TEXTURE2D_DESC d{};
-  d.Width = C.dw;
-  d.Height = C.dh;
+  d.Width = C.ow;
+  d.Height = C.oh;
   d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
   d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
   d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -556,23 +563,23 @@ bool ensure_out() {
       FAILED(g_dev->CreateRenderTargetView(S.out.Get(), nullptr, &S.out_rtv)) ||
       FAILED(g_dev->CreateShaderResourceView(S.out.Get(), nullptr, &S.out_srv)) ||
       FAILED(g_dev->CreateUnorderedAccessView(S.out.Get(), nullptr, &S.out_uav))) {
-    ACO_LOG("sr: output %ux%u could not be created", C.dw, C.dh);
+    ACO_LOG("sr: output %ux%u could not be created", C.ow, C.oh);
     S.out.Reset();
     return false;
   }
-  S.ow = C.dw;
-  S.oh = C.dh;
-  ACO_LOG("sr: output %ux%u", C.dw, C.dh);
+  S.ow = C.ow;
+  S.oh = C.oh;
+  ACO_LOG("sr: output %ux%u", C.ow, C.oh);
   return true;
 }
 
 bool ensure_mv() {
-  if (S.mv && S.mw == C.rw && S.mh == C.rh) return true;
+  if (S.mv && S.mw == C.sw && S.mh == C.sh) return true;
   S.mv.Reset();
   S.mv_uav.Reset();
   D3D11_TEXTURE2D_DESC d{};
-  d.Width = C.rw;
-  d.Height = C.rh;
+  d.Width = C.sw;
+  d.Height = C.sh;
   d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
   d.Format = DXGI_FORMAT_R16G16_FLOAT;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -581,8 +588,8 @@ bool ensure_mv() {
     S.mv.Reset();
     return false;
   }
-  S.mw = C.rw;
-  S.mh = C.rh;
+  S.mw = C.sw;
+  S.mh = C.sh;
   return true;
 }
 
@@ -678,7 +685,7 @@ void blit_cs(ID3D11DeviceContext* c, ID3D11ShaderResourceView* src, UINT x0, UIN
   struct {
     float dsize[4];
     UINT range[4];
-  } p = {{float(C.dw), float(C.dh), 1.0f / float(C.dw), 1.0f / float(C.dh)}, {x0, x1, divider ? 1u : 0u, 0}};
+  } p = {{float(C.ow), float(C.oh), 1.0f / float(C.ow), 1.0f / float(C.oh)}, {x0, x1, divider ? 1u : 0u, 0}};
   if (!write_cb(c, &p, sizeof(p))) return;
   ID3D11Buffer* cb = S.cb.Get();
   ID3D11SamplerState* s = S.linear.Get();
@@ -688,7 +695,7 @@ void blit_cs(ID3D11DeviceContext* c, ID3D11ShaderResourceView* src, UINT x0, UIN
   c->CSSetSamplers(0, 1, &s);
   c->CSSetShaderResources(0, 1, &src);
   c->CSSetUnorderedAccessViews(0, 1, &u, nullptr);
-  c->Dispatch((x1 - x0 + 7) / 8, (C.dh + 7) / 8, 1);
+  c->Dispatch((x1 - x0 + 7) / 8, (C.oh + 7) / 8, 1);
   ID3D11ShaderResourceView* ns = nullptr;
   ID3D11UnorderedAccessView* nu = nullptr;
   c->CSSetShaderResources(0, 1, &ns);
@@ -983,7 +990,7 @@ FeatureKey expected_key() {
   for (int i = 0; i < 600; ++i) {
     {
       std::lock_guard lk(g_mu);
-      if (C.dw && C.rw) return {C.rw, C.rh, C.dw, C.dh, config().preset};
+      if (C.dw && C.rw) return {C.sw, C.sh, C.ow, C.oh, config().preset};
     }
     Sleep(50);
   }
@@ -1059,25 +1066,25 @@ bool ensure_ngx() {
 // Created once per sizes and preset; false until NGX is up, or if creation failed.
 bool ensure_feature(ID3D11DeviceContext* c) {
   const std::string preset = config().preset;
-  if (S.f_tried && S.f_rw == C.rw && S.f_rh == C.rh && S.f_dw == C.dw && S.f_dh == C.dh && S.f_preset == preset)
+  if (S.f_tried && S.f_rw == C.sw && S.f_rh == C.sh && S.f_dw == C.ow && S.f_dh == C.oh && S.f_preset == preset)
     return S.feat != nullptr;
   if (!ensure_ngx()) return false;
   if (S.feat) ngx::release_feature(S.feat);
   S.feat = nullptr;
   S.f_tried = true;
-  S.f_rw = C.rw;
-  S.f_rh = C.rh;
-  S.f_dw = C.dw;
-  S.f_dh = C.dh;
+  S.f_rw = C.sw;
+  S.f_rh = C.sh;
+  S.f_dw = C.ow;
+  S.f_dh = C.oh;
   S.f_preset = preset;
   if (!S.create_p) S.create_p = ngx::alloc_params();
   if (!S.create_p) return false;
-  const int flags = fill_create_params(S.create_p, {C.rw, C.rh, C.dw, C.dh, preset});
+  const int flags = fill_create_params(S.create_p, {C.sw, C.sh, C.ow, C.oh, preset});
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
   S.feat = ngx::create_feature(c, NVSDK_NGX_Feature_SuperSampling, S.create_p);
-  ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s in %.0f ms (frame %llu, thread %lu)", C.rw, C.rh,
-          C.dw, C.dh, preset.c_str(), flags, S.feat ? "created" : "FAILED", ms_since(t0),
+  ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s in %.0f ms (frame %llu, thread %lu)", C.sw, C.sh,
+          C.ow, C.oh, preset.c_str(), flags, S.feat ? "created" : "FAILED", ms_since(t0),
           (unsigned long long)g_frame.load(), GetCurrentThreadId());
   S.last_eval_frame = ~0ull;
   return S.feat != nullptr;
@@ -1089,7 +1096,7 @@ bool ensure_feature(ID3D11DeviceContext* c) {
 void prepare_feature() {
   if (!g_toggle.value || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
   const std::string preset = config().preset;
-  if (S.f_tried && S.f_rw == C.rw && S.f_rh == C.rh && S.f_dw == C.dw && S.f_dh == C.dh && S.f_preset == preset) return;
+  if (S.f_tried && S.f_rw == C.sw && S.f_rh == C.sh && S.f_dw == C.ow && S.f_dh == C.oh && S.f_preset == preset) return;
   if (!make_resources()) return;
   privately([&](ID3D11DeviceContext* c) { return ensure_feature(c); });
 }
@@ -1114,8 +1121,8 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
   p.set(NVSDK_NGX_Parameter_Jitter_Offset_Y, jy * cfg.jitter_y);
   p.set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
   p.set(NVSDK_NGX_Parameter_Reset, reset ? 1 : 0);
-  p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(C.rw));
-  p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(C.rh));
+  p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(C.sw));
+  p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(C.sh));
   p.set(NVSDK_NGX_Parameter_TransparencyMask, static_cast<ID3D11Resource*>(nullptr));
   p.set(NVSDK_NGX_Parameter_ExposureTexture, static_cast<ID3D11Resource*>(nullptr));
   p.set(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, static_cast<ID3D11Resource*>(nullptr));
@@ -1129,8 +1136,8 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
   p.set(NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_Y, 0u);
   p.set(NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_X, 0u);
   p.set(NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_Y, 0u);
-  p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, C.rw);
-  p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, C.rh);
+  p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, C.sw);
+  p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, C.sh);
   p.set(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, dt);
   NVSDK_NGX_Result r = ngx::evaluate(c, S.feat, p);
   g_last_result = int(r);
@@ -1140,7 +1147,7 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
     return false;
   }
   if (st.dlss_ok.fetch_add(1) == 0)
-    ACO_LOG("sr: first DLSS evaluate ok: %ux%u -> %ux%u, jitter (%.3f, %.3f), %d phases", C.rw, C.rh, C.dw, C.dh, jx,
+    ACO_LOG("sr: first DLSS evaluate ok: %ux%u -> %ux%u, jitter (%.3f, %.3f), %d phases", C.sw, C.sh, C.ow, C.oh, jx,
             jy, g_phases.load());
   return true;
 }
@@ -1202,12 +1209,12 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
         float jitter[4];
       } p{};
       memcpy(p.m, m, sizeof(p.m));
-      p.size[0] = float(C.rw);
-      p.size[1] = float(C.rh);
-      p.size[2] = 1.0f / float(C.rw);
-      p.size[3] = 1.0f / float(C.rh);
-      p.jitter[0] = 2.0f * jx / float(C.rw);
-      p.jitter[1] = -2.0f * jy / float(C.rh);
+      p.size[0] = float(C.sw);
+      p.size[1] = float(C.sh);
+      p.size[2] = 1.0f / float(C.sw);
+      p.size[3] = 1.0f / float(C.sh);
+      p.jitter[0] = 2.0f * jx / float(C.sw);
+      p.jitter[1] = -2.0f * jy / float(C.sh);
       if (write_cb(c, &p, sizeof(p))) {
         ID3D11Buffer* cb = S.cb.Get();
         ID3D11UnorderedAccessView* u = S.mv_uav.Get();
@@ -1215,7 +1222,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
         c->CSSetConstantBuffers(0, 1, &cb);
         c->CSSetShaderResources(0, 1, &dsrv);
         c->CSSetUnorderedAccessViews(0, 1, &u, nullptr);
-        c->Dispatch((C.rw + 7) / 8, (C.rh + 7) / 8, 1);
+        c->Dispatch((C.sw + 7) / 8, (C.sh + 7) / 8, 1);
         ID3D11ShaderResourceView* ns = nullptr;
         ID3D11UnorderedAccessView* nu = nullptr;
         c->CSSetShaderResources(0, 1, &ns);
@@ -1224,10 +1231,10 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
       }
     }
     if (!done && spatial) {
-      blit_cs(c, ssrv, 0, C.dw, false);
+      blit_cs(c, ssrv, 0, C.ow, false);
       st.spatial++;
     } else if (done && config().compare) {
-      blit_cs(c, ssrv, 0, C.dw / 2, true);
+      blit_cs(c, ssrv, 0, C.ow / 2, true);
     }
     if (done && !C.virt) c->CopyResource(scene, S.out.Get());
     gpu_end(c, timer);
@@ -1279,8 +1286,8 @@ void learn_ui(ID3D11Texture2D* ui) {
   ui->GetDesc(&d);
   ACO_LOG("sr: UI target %ux%u fmt=%d samples=%u", d.Width, d.Height, d.Format, d.SampleDesc.Count);
   if (!C.virt) return;
-  d.Width = C.dw;
-  d.Height = C.dh;
+  d.Width = C.ow;
+  d.Height = C.oh;
   if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &S.ui_twin)) ||
       FAILED(g_dev->CreateShaderResourceView(S.ui_twin.Get(), nullptr, &S.ui_twin_srv))) {
     ACO_LOG("sr: the UI target's display-size twin could not be created");
@@ -1323,8 +1330,8 @@ ID3D11DepthStencilView* twin_depth(ID3D11DepthStencilView* dsv) {
       S.ui_depth_refused = true;
       return nullptr;
     }
-    d.Width = C.dw;
-    d.Height = C.dh;
+    d.Width = C.ow;
+    d.Height = C.oh;
     S.ui_depth_twin.Reset();
     if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &S.ui_depth_twin))) {
       S.ui_depth_refused = true;
@@ -1462,6 +1469,32 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
   c->Unmap(st.Get(), 0);
 }
 
+// The scene may be smaller than the back buffer on one axis (profile().scene_fit): Unity on a display
+// narrower than 16:9 draws its scene, UI layer and composite at 16:9 (1704x959 in a 1704x1065 back
+// buffer at 2560x1600) and places that frame with its final copy's viewport, stretched (Stretching=1)
+// or letterboxed (docs/LUMIERE.md, "Displays narrower than 16:9").
+bool scene_fits(UINT w, UINT h) {
+  if (!C.rw || !C.rh || w > C.rw || h > C.rh) return false;
+  return (w == C.rw && h * 2 > C.rh) || (h == C.rh && w * 2 > C.rw);
+}
+void set_scene(UINT w, UINT h) {
+  release_sized();
+  C.sw = w;
+  C.sh = h;
+  // DLSS's output is the scene scaled as the back buffer is; the final copy places it as the game
+  // places the scene in its back buffer.
+  C.ow = std::min(C.dw, std::max(1u, UINT(std::lround(double(w) * C.dw / C.rw))));
+  C.oh = std::min(C.dh, std::max(1u, UINT(std::lround(double(h) * C.dh / C.rh))));
+  g_rw = w;
+  g_rh = h;
+  const float ratio = float(C.sw) / float(C.ow);
+  g_phases = std::clamp(int(std::ceil(8.0f / (ratio * ratio))), 8, 72);
+  static std::atomic<int> logs{0};
+  if (logs.fetch_add(1) < 16)
+    ACO_LOG("sr: the game draws its scene at %ux%u in its %ux%u back buffer: DLSS %ux%u -> %ux%u, placed by its final copy",
+            w, h, C.rw, C.rh, w, h, C.ow, C.oh);
+}
+
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const bool routing = C.virt || g_toggle.value;
@@ -1476,11 +1509,14 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   if (!scene || !ui) return false;
   D3D11_TEXTURE2D_DESC sd;
   scene->GetDesc(&sd);
-  if (sd.Width != C.rw || sd.Height != C.rh || sd.SampleDesc.Count != 1 || sd.Format != profile().scene_format) {
+  if (profile().scene_fit && sd.SampleDesc.Count == 1 && sd.Format == profile().scene_format &&
+      !(sd.Width == C.sw && sd.Height == C.sh) && scene_fits(sd.Width, sd.Height))
+    set_scene(sd.Width, sd.Height);
+  if (sd.Width != C.sw || sd.Height != C.sh || sd.SampleDesc.Count != 1 || sd.Format != profile().scene_format) {
     static std::atomic<int> once{0};
     if (once.fetch_add(1) < 3)
       ACO_LOG("sr: the composite draws into a %ux%u fmt=%d x%u target, not the %ux%u scene: left alone", sd.Width,
-              sd.Height, sd.Format, sd.SampleDesc.Count, C.rw, C.rh);
+              sd.Height, sd.Format, sd.SampleDesc.Count, C.sw, C.sh);
     return false;
   }
   {
@@ -1532,8 +1568,8 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     t_internal = true;
     ID3D11RenderTargetView* o = S.out_rtv.Get();
     set_rt(c, 1, &o, nullptr);
-    D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
-    D3D11_RECT r{0, 0, LONG(C.dw), LONG(C.dh)};
+    D3D11_VIEWPORT vp{0, 0, float(C.ow), float(C.oh), 0, 1};
+    D3D11_RECT r{0, 0, LONG(C.ow), LONG(C.oh)};
     set_vp(c, 1, &vp);
     set_sc(c, 1, &r);
     ID3D11ShaderResourceView* src = S.ui_twin_srv.Get();
@@ -1573,6 +1609,29 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   set_rt(c, 1, &o, nullptr);
   D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
   D3D11_RECT r{0, 0, LONG(C.dw), LONG(C.dh)};
+  if ((C.sw != C.rw || C.sh != C.rh) && I.nvp) {
+    // A scene smaller than the back buffer: the game's own placement (its viewport in the back
+    // buffer), scaled to the display. Stretched, it covers the screen; letterboxed, the bars are
+    // cleared black as the game clears its back buffer.
+    const float sx = float(C.dw) / float(C.rw), sy = float(C.dh) / float(C.rh);
+    vp = I.vp[0];
+    vp.TopLeftX *= sx;
+    vp.TopLeftY *= sy;
+    vp.Width *= sx;
+    vp.Height *= sy;
+    const bool covers = vp.TopLeftX <= 0.5f && vp.TopLeftY <= 0.5f && vp.TopLeftX + vp.Width >= float(C.dw) - 0.5f &&
+                        vp.TopLeftY + vp.Height >= float(C.dh) - 0.5f;
+    if (!covers) {
+      const float black[4] = {0, 0, 0, 1};
+      c->ClearRenderTargetView(o, black);
+    }
+    static std::atomic<int> logs{0};
+    if (logs.fetch_add(1) < 4)
+      ACO_LOG("sr: the final copy places the %ux%u scene at %.0fx%.0f@%.0f,%.0f in the %ux%u back buffer: %.1fx%.1f@%.1f,%.1f "
+              "on the display%s",
+              C.sw, C.sh, I.vp[0].Width, I.vp[0].Height, I.vp[0].TopLeftX, I.vp[0].TopLeftY, C.rw, C.rh, vp.Width,
+              vp.Height, vp.TopLeftX, vp.TopLeftY, covers ? "" : " (bars cleared)");
+  }
   set_vp(c, 1, &vp);
   set_sc(c, 1, &r);
   ID3D11ShaderResourceView* src = S.out_srv.Get();
@@ -1702,6 +1761,10 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
     C.rw = C.dw;
     C.rh = C.dh;
   }
+  C.sw = C.rw;
+  C.sh = C.rh;
+  C.ow = C.dw;
+  C.oh = C.dh;
   g_rw = C.rw;
   g_routing = C.virt || g_toggle.value;
   g_rh = C.rh;
@@ -2263,7 +2326,7 @@ std::string status_json() {
     lists = g_gens.size();
   }
   std::lock_guard lk(g_mu);
-  char buf[1600];
+  char buf[2000];
   float jx = 0, jy = 0;
   jitter_px(g_frame.load(), &jx, &jy);
   snprintf(buf, sizeof(buf),
@@ -2273,7 +2336,8 @@ std::string status_json() {
            "\"spatial\":%llu,\"copies\":%llu,\"present_blits\":%llu,\"ui_redirects\":%llu,\"ui_unjitter\":%llu,"
            "\"cam_imm\":%llu,\"cam_def\":%llu,\"jit_imm\":%llu,\"jit_def\":%llu,\"cam_other\":%llu,\"updates\":%llu,"
            "\"lists_match\":%llu,\"lists_off\":%llu,\"last_us\":%lld,\"gpu_us\":%d,\"scale\":%.4f,"
-           "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d}",
+           "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d,"
+           "\"scene\":[%u,%u],\"output\":[%u,%u]}",
            g_toggle.value ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
            (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.feat ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
@@ -2287,7 +2351,7 @@ std::string status_json() {
            (unsigned long long)st.cam_other.load(), (unsigned long long)st.updates.load(),
            (unsigned long long)st.lists_match.load(), (unsigned long long)st.lists_mismatch.load(),
            (long long)g_last_eval_us.load(), g_gpu_us.load(), scale, floor, game_mode.w, game_mode.h, lists,
-           (unsigned long long)st.kept.load(), g_ngx_state.load());
+           (unsigned long long)st.kept.load(), g_ngx_state.load(), C.sw, C.sh, C.ow, C.oh);
   return buf;
 }
 
