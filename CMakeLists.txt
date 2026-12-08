@@ -51,6 +51,7 @@ set(D3D11_RENDER_SOURCES
   src/dlss/particle_sampling.cpp
   src/world/lodpatch.cpp
   src/dlss/upscaler.cpp
+  src/dlss/render_scale.cpp
   src/trace/bloom_probe.cpp
   src/trace/trace.cpp
   src/proxy.cpp

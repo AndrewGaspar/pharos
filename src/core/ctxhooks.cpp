@@ -512,7 +512,9 @@ HRESULT STDMETHODCALLTYPE hk_CreateSamplerState(ID3D11Device* self, const D3D11_
   if (desc && d3d11_upscale_device(self)) {
     D3D11_SAMPLER_DESC d = *desc;
     upscaler_adjust_sampler(&d);
-    return ORIG(decltype(hk_CreateSamplerState), Device_CreateSamplerState)(self, &d, out);
+    HRESULT hr = ORIG(decltype(hk_CreateSamplerState), Device_CreateSamplerState)(self, &d, out);
+    if (SUCCEEDED(hr) && out) upscaler_sampler_created(self, *desc, d, *out);
+    return hr;
   }
   return ORIG(decltype(hk_CreateSamplerState), Device_CreateSamplerState)(self, desc, out);
 }

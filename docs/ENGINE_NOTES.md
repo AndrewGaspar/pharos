@@ -229,6 +229,76 @@ the read-only data table after checking its values and the referencing instructi
 - Characters (NPCs) are not part of that GPU path (they stay visible when world LOD is cut).
 - Shadow cascades are set up on the CPU (shaders only see cascade matrices / fade params).
 
+### Render scale (PixelDensity) while the game runs
+
+`[upscaler] render_scale` (`src/dlss/render_scale.cpp`) changes the game's Resolution Scale while it
+runs, the way the options menu's Apply does, in Origins (Pharos) and Odyssey (Aegis).
+
+**Where the value lives (static, from the installed executables: ACOrigins.exe 1.62, ACOdyssey.exe
+1.5.6; all RVAs).** Both games keep the graphics options twice: *edited* (what the options menu's
+controls write) and *applied* (what the game runs with). Found from the UTF-16 key `PixelDensity`: its
+three references are the ini load (`atof` -> options +0xb4 in Origins, +0xf4 in Odyssey) and the ini
+save. The `PixelDensityOptionViewModel` TypeInfo record names the slider's constructor and vtable; the
+slider's "is modified" method compares the field of the two objects' getters, and its setter writes
+only *edited*.
+
+| | Origins 1.62 | Odyssey 1.5.6 |
+|---|---|---|
+| applied / edited options | static at 49a3330 / 49a3540 (getters a582e0 / a596d0) | function statics at 572a980 / 572abe0 (getters c40b00 / c43f10, bodies in `.reloc`) |
+| PixelDensity, VSyncMode in the options | +0xb4 (float), +0x84 | +0xf4 (float), +0xcc |
+| renderer settings | `[[49af518]+0x50]` | `[[571e6a8]+0x60]` |
+| PixelDensity, VSyncMode in the renderer settings | +0xa8, +0xa4 | +0xa4, +0xa0 |
+| slider setter (writes edited) | 229bf40..229bfc2 | (reads edited at 2f1257b) |
+| Apply | a49640 | the function around aec2e9b |
+| push applied -> renderer | a4c5a0 (also called by the VSync option), and inline at a49ac2 | b064a30 (c32280) |
+
+**What Apply does (static).** Origins a49640 (no arguments; called through a vtable thunk at a6cce0)
+compares the display-mode fields of the two objects and, when only other options changed, skips the
+mode change; then it copies edited -> applied (a52160 with mask 0x3f: the bit group 0xe carries
+PixelDensity), calls the window/display updates (ba9c20, a8f730, a posted message 0x464), pushes each
+quality level (a4c5f0 for 24 settings), copies VSyncMode and PixelDensity into the renderer's settings
+and saves the ini (a64610). Odyssey's Apply has the same shape (posted 0x464, then
+`c32280(applied, renderer, 1)`, which pushes the 22 levels and ends with the two copies, then the ini
+save). Nothing after the push resizes anything, and the renderer reads its PixelDensity copy each
+frame: writing the three fields alone changes the render size within a few frames (live, below).
+
+**What Pharos does.** On a change of `render_scale` (read on the Present thread), it writes the new
+value into edited, applied and the renderer's copy, without calling game code. Before the first write
+it checks the code the addresses come from (the push routine, the getters and the slider or Apply
+call site, byte for byte) and that the applied options and the renderer's copy agree (PixelDensity
+and VSyncMode); on a mismatch it logs and leaves changes to the next start. The value also goes into
+the game's ini, so the next start keeps it (the game's own save writes the same value). `0` restores
+the PixelDensity the ini had when the game started, before Pharos wrote its own.
+
+**Downstream (Pharos and Aegis share it, `src/dlss/upscaler.cpp`).** The upscaler takes the render
+size from the TAA pass's constants every frame, so the DLSS feature (per eye), the motion vector
+texture and Frame Generation's feature and shared inputs already followed a new size; that part
+needed nothing. What did: textures cached per render target (the linear-Z -> depth pairs, the TAA
+outputs, SRVs) were only retired on a swapchain resize, and the sampler LOD bias was fixed when the
+game created its samplers. Now, once a new render size holds for 4 TAA passes, the upscaler retires
+those caches as after a resize (the game's TAA shows for that frame) and takes render width /
+display width as the render scale. The `*SetSamplers` hooks (installed on every context, with the
+stereo recorder's) then bind copies of the game's samplers made with the bias for the new scale; a
+sampler made with the current bias, or any sampler while the scale is back where the samplers were
+made, binds as before. This also follows a change made in the game's own options menu (static; not
+tried from the menu).
+
+**Measured live, Origins (origins r83, 1280x720, virtual clock, DLSS + Frame Generation 2x, Giza;
+r84 the same with `stereo.mode=sbs`).** `quiver lab set origins 'pharos:[upscaler]render_scale=…'`
+from the lab's ini value 0.58:
+
+| render_scale | log | render | DLSS feature | FG feature | LOD bias |
+|---|---|---|---|---|---|
+| 0.5 | `PixelDensity 0.58 -> 0.5 while running` | 742x418 -> 640x360 within 0.06 s | 640x360 -> 1280x720 ok | render 640x360, Success | -1.00 |
+| 0.667 | `0.5 -> 0.667` | 854x480 | ok | Success | -0.58 |
+| 1.0 | `0.667 -> 1` | 1280x720 | 1280x720 -> 1280x720 ok (DLAA) | Success | 0 |
+| 0 | `1 -> 0.58` (the ini's value at startup) | 742x418 | ok | Success | -0.79 (the samplers' own: binds untouched) |
+
+Every 2 s window after each change had `jobs = dlss = swapped` (60/60 at 30 fps), no evaluate
+failure, and the FG present thread kept presenting generated frames. In stereo (r84) both eyes'
+features were recreated at each size and the L/R difference stayed ~8.9/255. Screenshots at each
+step matched the size (the scene is the same, sharper at higher scales).
+
 ### LOD ranges and the lod_distance gap (planters missing near the camera)
 
 Per entry the LOD shaders (7 of the 13 culling permutations: 16d3da0d87a4a82a, 2247ab14c6f61ec4,

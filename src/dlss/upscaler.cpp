@@ -8,7 +8,7 @@
 #include <d3d11_1.h>
 #include <d3d10.h>
 #include <dxgi.h>
-#include <shlobj.h>
+#include <shared_mutex>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -29,6 +29,7 @@
 #include "core/log.h"
 #include "dlss/kernels.h"
 #include "dlss/ngx.h"
+#include "dlss/render_scale.h"
 #include "dlss/sr_settings.h"
 #include "trace/trace.h"
 #include "trace/bloom_probe.h"
@@ -248,7 +249,12 @@ struct State {
   std::atomic<uint32_t> n_taa_calls{0}, n_bail{0}, n_taa{0}, n_jobs{0}, n_dlss{0}, n_comp{0}, n_swap{0};
   std::mutex jit_mutex;
   std::set<std::pair<float, float>> jitters;
-  float render_scale_hint = 1.0f;  // for sampler LOD bias (known before the first frame)
+  // The render scale for the sampler LOD bias: PixelDensity from the ini before the first frame, then
+  // render width / display width as the TAA pass reports it (follows changes while the game runs).
+  std::atomic<float> render_scale_hint{1.0f};
+  std::mutex size_mutex;                 // render size tracking (TAA passes record on several threads)
+  uint64_t render_size = 0, size_candidate = 0;
+  int size_seen = 0;
 } S;
 
 void note_fallback(const char* reason) {
@@ -631,6 +637,44 @@ bool on_linear_z(ID3D11DeviceContext* ctx) {
   return false;  // the engine still needs its linear Z
 }
 
+// The render size changes with the game's Resolution Scale (PixelDensity), which [upscaler]
+// render_scale and the game's own menu can change while the game runs. Once a new size has held for
+// a few TAA passes: retire the textures cached for the old one (as after a swapchain resize; DLSS
+// features and the motion vector texture follow the size by themselves) and update the render scale
+// the sampler LOD bias uses.
+void note_render_size(uint32_t rw, uint32_t rh) {
+  const uint64_t key = (uint64_t(rw) << 32) | rh;
+  uint64_t prev;
+  {
+    std::lock_guard lock(S.size_mutex);
+    if (key == S.render_size) {
+      S.size_seen = 0;
+      return;
+    }
+    if (key != S.size_candidate) {
+      S.size_candidate = key;
+      S.size_seen = 0;
+    }
+    if (++S.size_seen < 4) return;
+    prev = S.render_size;
+    S.render_size = key;
+    S.size_seen = 0;
+  }
+  const uint64_t display = S.display_size.load();
+  const uint32_t dw = static_cast<uint32_t>(display >> 32);
+  // The size is the scale rounded to pixels: keep the ini's value while they agree to within that.
+  if (dw) {
+    const float scale = std::min(1.0f, float(rw) / float(dw));
+    if (std::fabs(scale - S.render_scale_hint.load()) > 2.0f / float(dw)) S.render_scale_hint = scale;
+  }
+  if (prev) {
+    S.resized.store(true);
+    S.resize_generation.fetch_add(1);
+    ACO_LOG("upscaler: render size %ux%u -> %ux%u (render scale %.3f of %u)", uint32_t(prev >> 32), uint32_t(prev), rw, rh,
+            S.render_scale_hint.load(), dw);
+  }
+}
+
 bool on_taa(ID3D11DeviceContext* ctx) {
   const Config& cfg = config();
   uint64_t generation = S.resize_generation.load();
@@ -710,6 +754,7 @@ bool on_taa(ID3D11DeviceContext* ctx) {
     if (last.exchange(key) != key)
       ACO_LOG("upscaler: the game's TAA %ux%u -> %gx%g", rw, rh, tc.full_res_size[0], tc.full_res_size[1]);
   }
+  note_render_size(rw, rh);
 
   ID3D11Resource* color = resource_of(srv[0]);
   ID3D11Resource* lin = resource_of(srv[2]);
@@ -848,33 +893,118 @@ bool on_composite(ID3D11DeviceContext* ctx, const std::function<void()>& draw) {
   return true;
 }
 
-// Documents\Assassin's Creed Origins\ACO.ini
-std::wstring game_ini_path() {
-  wchar_t* docs = nullptr;
-  std::wstring p;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs))) {
-    p = std::wstring(docs) + title::game_ini;
-    CoTaskMemFree(docs);
-  }
-  return p;
+// ---- Texture LOD bias for the render scale -----------------------------------------------------
+// The game creates its samplers once, mostly while loading; CreateSamplerState adds the bias for the
+// render scale of the moment. After the render scale changes while the game runs, the *SetSamplers
+// hooks bind copies made with the current bias in place of samplers created with another one. While
+// every sampler has the current bias (no change since they were made), binding is untouched.
+float bias_for(float scale) {
+  const Config& cfg = config();
+  if (!cfg.enabled || scale >= 0.999f) return 0.0f;
+  return cfg.mip_bias == "auto" ? std::log2(scale) + cfg.mip_bias_offset : static_cast<float>(atof(cfg.mip_bias.c_str()));
+}
+
+bool biased_filter(const D3D11_SAMPLER_DESC& d) {
+  const bool aniso = d.Filter == D3D11_FILTER_ANISOTROPIC;
+  const bool mip_linear_wrap = (d.Filter == D3D11_FILTER_MIN_MAG_MIP_LINEAR || d.Filter == D3D11_FILTER_MIN_POINT_MAG_MIP_LINEAR ||
+                                d.Filter == D3D11_FILTER_MIN_MAG_POINT_MIP_LINEAR) &&
+                               d.AddressU == D3D11_TEXTURE_ADDRESS_WRAP;
+  return aniso || mip_linear_wrap;
+}
+
+int bias_key(float bias) { return static_cast<int>(std::lround(bias * 256.0f)); }
+
+struct SamplerBias {
+  std::shared_mutex mutex;
+  ID3D11Device* dev = nullptr;
+  struct Info {
+    D3D11_SAMPLER_DESC desc;  // as the game asked for it (no bias added)
+    int key = 0;              // bias_key of the bias it was created with
+    std::unordered_map<int, ID3D11SamplerState*> copies;  // by bias_key, AddRef'd
+  };
+  std::unordered_map<ID3D11SamplerState*, Info> samplers;
+  std::atomic<int> now{0};           // bias_key for the current render scale
+  std::atomic<bool> stale{false};    // some game sampler has another bias than `now`
+  std::atomic<int> copies_made{0};
+  static thread_local bool making_copy;  // our own copies are not game samplers
+} B;
+thread_local bool SamplerBias::making_copy = false;
+
+void refresh_bias() {
+  const int key = bias_key(bias_for(S.render_scale_hint.load()));
+  if (B.now.exchange(key) == key) return;
+  std::shared_lock lock(B.mutex);
+  bool stale = false;
+  for (auto& [s, info] : B.samplers) stale |= info.key != key;
+  B.stale.store(stale);
+  ACO_LOG("upscaler: texture LOD bias %+.2f for render scale %.3f (%zu game samplers%s)", key / 256.0f,
+          S.render_scale_hint.load(), B.samplers.size(), stale ? ", bound with the new bias from now on" : "");
+}
+
+// Called with the shared lock held; returns the copy to bind, or null to make one.
+ID3D11SamplerState* copy_for(SamplerBias::Info& info, int key) {
+  auto it = info.copies.find(key);
+  return it == info.copies.end() ? nullptr : it->second;
 }
 
 } // namespace
 
-void upscaler_preinit() {
-  const Config& cfg = config();
-  std::wstring ini = game_ini_path();
-  if (ini.empty()) return;
-  if (cfg.enabled && cfg.render_scale > 0.0f) {
-    wchar_t v[32];
-    swprintf(v, 32, L"%.5f", cfg.render_scale);
-    WritePrivateProfileStringW(L"Graphics", L"PixelDensity", v, ini.c_str());
-    ACO_LOG("upscaler: set ACO.ini PixelDensity=%ls", v);
+void upscaler_preinit() { S.render_scale_hint = render_scale_preinit(); }
+
+void upscaler_sampler_created(ID3D11Device* dev, const D3D11_SAMPLER_DESC& asked, const D3D11_SAMPLER_DESC& made,
+                              ID3D11SamplerState* s) {
+  if (!s || B.making_copy || !biased_filter(asked)) return;
+  const int key = bias_key(made.MipLODBias - asked.MipLODBias);
+  std::unique_lock lock(B.mutex);
+  B.dev = dev;
+  auto& info = B.samplers[s];  // a released sampler's address can come back for another desc
+  for (auto& [k, copy] : info.copies) copy->Release();
+  info.copies.clear();
+  info.desc = asked;
+  info.key = key;
+  if (key != B.now.load()) B.stale.store(true);
+}
+
+ID3D11SamplerState* const* upscaler_bind_samplers(ID3D11SamplerState* const* v, UINT n, ID3D11SamplerState** tmp) {
+  if (!B.stale.load(std::memory_order_relaxed) || !v || n > D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT) return v;
+  const int key = B.now.load();
+  bool swapped = false;
+  for (UINT i = 0; i < n; ++i) {
+    tmp[i] = v[i];
+    if (!v[i]) continue;
+    D3D11_SAMPLER_DESC desc;
+    ID3D11Device* dev = nullptr;
+    {
+      std::shared_lock lock(B.mutex);
+      auto it = B.samplers.find(v[i]);
+      if (it == B.samplers.end() || it->second.key == key) continue;
+      if (ID3D11SamplerState* copy = copy_for(it->second, key)) {
+        tmp[i] = copy;
+        swapped = true;
+        continue;
+      }
+      desc = it->second.desc;
+      dev = B.dev;
+    }
+    // Made outside the lock: CreateSamplerState's hook adds the current bias.
+    ID3D11SamplerState* copy = nullptr;
+    B.making_copy = true;
+    const HRESULT made = dev ? dev->CreateSamplerState(&desc, &copy) : E_FAIL;
+    B.making_copy = false;
+    if (FAILED(made) || !copy) continue;
+    std::unique_lock lock(B.mutex);
+    auto it = B.samplers.find(v[i]);
+    if (it == B.samplers.end()) {
+      copy->Release();
+      continue;
+    }
+    auto [slot, inserted] = it->second.copies.emplace(key, copy);
+    if (!inserted) copy->Release();
+    tmp[i] = slot->second;
+    swapped = true;
+    if (B.copies_made++ < 3) ACO_LOG("upscaler: sampler %p bound with LOD bias %+.2f", static_cast<void*>(v[i]), key / 256.0f);
   }
-  wchar_t buf[32];
-  GetPrivateProfileStringW(L"Graphics", L"PixelDensity", L"1.0", buf, 32, ini.c_str());
-  S.render_scale_hint = static_cast<float>(_wtof(buf));
-  ACO_LOG("upscaler: render scale (PixelDensity) %g", S.render_scale_hint);
+  return swapped ? tmp : v;
 }
 
 void upscaler_init(ID3D11Device* dev, ID3D11DeviceContext* immediate) {
@@ -982,6 +1112,8 @@ void upscaler_on_present(IDXGISwapChain* sc) {
     read_display_size(sc);
     config_reload();
   }
+  render_scale_on_present();  // a changed [upscaler] render_scale, into the running game
+  refresh_bias();             // the sampler LOD bias for the render scale (and [upscaler] mip_bias)
 }
 
 bool upscaler_on_draw(ID3D11DeviceContext* ctx, ShaderClass cls, const std::function<void()>& draw) {
@@ -1077,15 +1209,10 @@ bool upscaler_fg_inputs(FgInputs* o) {
 }
 
 void upscaler_adjust_sampler(D3D11_SAMPLER_DESC* d) {
-  const Config& cfg = config();
-  if (!cfg.enabled || S.render_scale_hint >= 0.999f) return;
-  bool aniso = d->Filter == D3D11_FILTER_ANISOTROPIC;
-  bool mip_linear_wrap = (d->Filter == D3D11_FILTER_MIN_MAG_MIP_LINEAR || d->Filter == D3D11_FILTER_MIN_POINT_MAG_MIP_LINEAR ||
-                          d->Filter == D3D11_FILTER_MIN_MAG_POINT_MIP_LINEAR) &&
-                         d->AddressU == D3D11_TEXTURE_ADDRESS_WRAP;
-  if (!aniso && !mip_linear_wrap) return;
-  float bias = cfg.mip_bias == "auto" ? std::log2(S.render_scale_hint) + cfg.mip_bias_offset
-                                      : static_cast<float>(atof(cfg.mip_bias.c_str()));
+  if (!biased_filter(*d)) return;
+  // Quantised as the bind-time copies are, so a sampler made now counts as current.
+  const float bias = bias_key(bias_for(S.render_scale_hint.load())) / 256.0f;
+  if (bias == 0.0f) return;
   d->MipLODBias += bias;
   static std::atomic<int> n{0};
   if (n++ < 5) ACO_LOG("upscaler: sampler LOD bias %+.2f (filter %d)", bias, d->Filter);

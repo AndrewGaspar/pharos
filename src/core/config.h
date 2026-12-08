@@ -16,7 +16,7 @@ namespace aco {
 // jitter_y=1
 // mv_x=1                ; multipliers applied to motion vectors (sign conventions)
 // mv_y=1
-// render_scale=0        ; >0: written to ACO.ini PixelDensity at startup (needs a game restart)
+// render_scale=0        ; >0: the game's PixelDensity, set live and in its ini (dlss/render_scale.h)
 // mip_bias=auto         ; auto = log2(render/display) + mip_bias_offset, or a fixed number
 // mip_bias_offset=0
 // latency_log=0        ; 1 = write latency_taa.csv / latency_present.csv (see core/latency.h)

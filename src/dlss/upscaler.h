@@ -33,6 +33,12 @@ bool upscaler_on_execute_command_list(ID3D11DeviceContext* ctx, ID3D11CommandLis
 
 // Negative texture LOD bias for material samplers when rendering below display resolution.
 void upscaler_adjust_sampler(D3D11_SAMPLER_DESC* desc);
+// After CreateSamplerState: `asked` is the game's description, `made` the one created (with the bias).
+void upscaler_sampler_created(ID3D11Device* dev, const D3D11_SAMPLER_DESC& asked, const D3D11_SAMPLER_DESC& made,
+                              ID3D11SamplerState* sampler);
+// *SetSamplers: after the render scale changed while the game runs, the samplers to bind instead
+// (copies with the current LOD bias, written into tmp, which holds n <= 16), else v itself.
+ID3D11SamplerState* const* upscaler_bind_samplers(ID3D11SamplerState* const* v, UINT n, ID3D11SamplerState** tmp);
 
 // Inputs for DLSS Frame Generation, from the last DLSS job executed on the immediate context
 // (i.e. the frame about to be presented). Pointers are AddRef'd; the caller releases them.
@@ -66,7 +72,8 @@ ID3D11Texture2D* upscaler_cursor_depth(uint32_t& render_w, uint32_t& render_h);
 bool upscaler_pick_source(ID3D11Texture2D** depth, uint32_t* render_w, uint32_t* render_h, FgCamera* cam,
                           uint64_t* age);
 
-// Called from DllMain: applies render_scale from pharos.ini to the game's ACO.ini.
+// Called from DllMain: applies render_scale from pharos.ini to the game's ini (dlss/render_scale.h;
+// later changes apply while the game runs).
 void upscaler_preinit();
 
 } // namespace aco

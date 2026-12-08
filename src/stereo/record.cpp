@@ -16,6 +16,7 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "core/vtidx.h"
+#include "dlss/upscaler.h"
 #include "stereo/camera.h"
 
 namespace aco {
@@ -315,6 +316,8 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
   }                                                                                                                 \
   void STDMETHODCALLTYPE hk_##S##SetSamplers(ID3D11DeviceContext* self, UINT s, UINT n,                              \
                                              ID3D11SamplerState* const* v) {                                        \
+    ID3D11SamplerState* biased[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT];                                              \
+    v = upscaler_bind_samplers(v, n, biased); /* the LOD bias for a render scale changed while running */          \
     if (ACO_REC_WANT(self)) {                                                                                       \
       Refs<ID3D11SamplerState> r(v, n);                                                                             \
       rec_push([s, n, r](ID3D11DeviceContext* c) { c->S##SetSamplers(s, n, r.data()); });                          \
@@ -1131,6 +1134,14 @@ void rec_install_cb_hooks(ID3D11DeviceContext* ctx) {
   HC1(HSSetConstantBuffers1);
   HC1(DSSetConstantBuffers1);
   HC1(CSSetConstantBuffers1);
+  // Sampler binds too, on every context: they carry the LOD bias for a render scale changed while the
+  // game runs (upscaler_bind_samplers), and record for stereo like the others.
+  HC(VSSetSamplers);
+  HC(PSSetSamplers);
+  HC(GSSetSamplers);
+  HC(HSSetSamplers);
+  HC(DSSetSamplers);
+  HC(CSSetSamplers);
 #undef HC1
 #undef HC
 }
