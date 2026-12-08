@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs `quiver ARGS...` on rayblaster as agent:lumiere, e.g. `tools/lumiere/q lab status lumiere`.
+# Launches go through tools/lumiere/launch, which checks that nothing is playing first.
+set -euo pipefail
+for a in "$@"; do
+  if [[ $a == launch ]]; then echo "use tools/lumiere/launch for launches" >&2; exit 2; fi
+done
+args=$(printf '%q ' "$@")
+exec timeout "${Q_TIMEOUT:-600}" ssh "${LUMIERE_HOST:-rayblaster}" \
+  "PATH=\$HOME/.local/bin:\$PATH quiver --source ${QUIVER_SOURCE:-agent:lumiere} $args"
