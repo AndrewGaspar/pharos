@@ -82,7 +82,19 @@ class Upscaler final : public IUnknown {
     Size render{scene.info.width, scene.info.height}, target{UINT(output.Width), output.Height};
     const UINT preset = requested_preset.load(std::memory_order_relaxed);
     if (!feature || render != input_size || target != output_size || preset != feature_preset) {
-      if (!create_feature(render, target, preset)) return false;
+      // A refused size (for example a render larger than the display, Resolution Scale above 100%)
+      // is not retried every frame: the game's own image shows until the sizes or preset change.
+      if (refused && render == refused_input && target == refused_output && preset == refused_preset) return false;
+      refused = false;
+      if (!create_feature(render, target, preset)) {
+        if (ngx_refused) {
+          refused = true;
+          refused_input = render;
+          refused_output = target;
+          refused_preset = preset;
+        }
+        return false;
+      }
     }
     auto* slot = begin();
     if (!slot) return false;
@@ -229,6 +241,7 @@ class Upscaler final : public IUnknown {
     return NVSDK_NGX_SUCCEED(alloc(&raw)) && raw;
   }
   bool create_feature(Size render, Size out, UINT preset) {
+    ngx_refused = false;
     if (!wait(last)) return false;
     if (feature) {
       release(feature);
@@ -251,7 +264,9 @@ class Upscaler final : public IUnknown {
     auto r = create(slot->list.Get(), NVSDK_NGX_Feature_SuperSampling, p.get(), &feature);
     ACO_LOG("Bifrost: SR create %ux%u -> %ux%u preset %u: %s", render.width, render.height, out.width, out.height,
             preset, ngx::result_str(r));
-    if (NVSDK_NGX_FAILED(r)) {
+    ngx_refused = NVSDK_NGX_FAILED(r);
+    if (ngx_refused) {
+      feature = nullptr;
       slot->list->Close();
       return false;
     }
@@ -267,6 +282,9 @@ class Upscaler final : public IUnknown {
   std::atomic<ULONG> refs{1};
   Size input_size{}, output_size{};
   UINT feature_preset{};
+  bool refused = false, ngx_refused = false;
+  Size refused_input{}, refused_output{};
+  UINT refused_preset{};
   NVSDK_NGX_Result (*create)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**){};
   NVSDK_NGX_Result (*evaluate)(ID3D12GraphicsCommandList*, const NVSDK_NGX_Handle*, const NVSDK_NGX_Parameter*,
                                void*){};

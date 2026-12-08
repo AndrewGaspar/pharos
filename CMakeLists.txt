@@ -135,6 +135,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/core/vtidx.cpp
   src/ports/bifrost_camera.cpp
   src/ports/bifrost_rate.cpp
+  src/ports/bifrost_scale.cpp
   src/ports/bifrost_lists.cpp
   src/ports/bifrost_dual.cpp
   src/ports/bifrost_eye.cpp
@@ -153,7 +154,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/ports/bifrost_pacer.cpp
   src/ports/bifrost_trace.cpp
   src/ports/bifrost.def)
-target_link_libraries(bifrost PRIVATE ws2_32)
+target_link_libraries(bifrost PRIVATE ws2_32 shell32 ole32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
 target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA)
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.

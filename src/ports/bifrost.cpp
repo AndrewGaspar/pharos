@@ -19,6 +19,7 @@
 #include "ports/bifrost_eye.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_lists.h"
+#include "ports/bifrost_scale.h"
 #include "ports/common.h"
 
 using namespace aco;
@@ -418,6 +419,8 @@ HRESULT WINAPI command_list(ID3D12Device* dev, UINT node, D3D12_COMMAND_LIST_TYP
 
 extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH && port::active()) {
+    // Before the game reads ACValhalla.ini.
+    bifrost::scale_preinit();
     // Device creation comes after the splash has already been shown on some launches.
     auto mode = bifrost::option_text(L"stereo", L"mode", L"off");
     if (mode == L"auto" || mode == L"sbs") {

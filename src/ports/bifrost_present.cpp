@@ -28,6 +28,7 @@
 #include "ports/bifrost_scene.h"
 #include "ports/bifrost_pacer.h"
 #include "ports/bifrost_rate.h"
+#include "ports/bifrost_scale.h"
 #include "ports/bifrost_trace.h"
 #include "ports/bifrost_replay.h"
 #include "ports/bifrost_eye.h"
@@ -523,6 +524,7 @@ class Session final : public IUnknown {
       fg_switch.read(L"fg", L"F9", false);
       sr_switch.read(L"upscaler", L"F10", false);
       sr_preset(option_text(L"upscaler", L"preset", L"M"));
+      scale_poll();
       if (dual::enabled()) track_markers = option(L"stereo", L"markers", 1) != 0;
       UINT target = option(L"fg", L"target_hz", 0);
       if (!target) target = option(L"fg", L"present_hz", 0);
@@ -537,6 +539,7 @@ class Session final : public IUnknown {
       limit = option(L"fg", L"limit", 1) != 0;
       if (driver_limit) configure_rate();
     }
+    scale_guard();
     if (!eye::enabled()) fg_switch.poll();
     sr_switch.poll();
     if (sr_switch.value != old_sr) {
