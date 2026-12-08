@@ -4,6 +4,12 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Lumière 0.1.0-dev.2 (AC Unity, the Steam copy, Quiver product 857), with **Skip intro videos** for Unity (30 movies).
+
+- **DLSS SR** in-world at 1920×1080, 5120×1440 and 2560×1600, 0 failures (r23–r45). On 16:10 Unity draws a 16:9 scene; DLSS now reconstructs it, and the game's own stretch or letterbox (`[graphics] stretching`) is kept (shared `scene_fit`, r34–r36).
+- **Live options:** DLSS mode and render scale (r44, r45) and Unity's graphics settings, all live: environment, texture, shadow, SSAO, anti-aliasing, bloom, tessellation, VSync, stretching and window mode. They are applied through the game's own apply job (addresses from a lab memory dump, byte-checked). `upscaler.game_aa_off` turns the game's AA off while DLSS runs.
+- **Limits:** no [display] resolution option yet; the phone stream's 2868×1320 shape doesn't start Unity even without mods (r41); Unity has no Vert+.
+
 Gaslight 0.1.0-dev.5:
 
 - **Live changes.** DLSS mode and render scale apply while the game runs, in fullscreen. Gaslight writes the game's settings object and raises its own apply flags, so Syndicate re-picks the scaled mode itself; no game function is called and no code is patched. RVAs come from a lab memory dump and are byte-checked before use. Lab: 1080p r88; 5120×1440@240 r89 and r91; 0 DLSS failures.
