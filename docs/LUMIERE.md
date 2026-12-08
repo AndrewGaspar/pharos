@@ -44,3 +44,41 @@ The fix deletes 30 files: `videos/UbisoftLogo.bk2`, `videos/pc_TWIMTBP.bk2` and 
 per-language movies in each of the 14 folders. `2secACUlogo.bk2`, `AbstergoLogo.bk2`,
 `OutroLogoLoop.bk2` and `Screen_AbstergoIndustries.bk2` are kept: they may be part of the
 story or the title flow.
+
+Startup sequence (live, run r5, screenshots about every 1.2 s from `quiver lab launch`, vanilla):
+the Ubisoft logo (about +12 to +20 s), a short movie in between (probably NVIDIA's), the
+"Inspired by historical events" disclaimer, the autosave notice (about 13 s), then the title
+"PRESS ANY KEY". The fix has not been tried live yet: the lab was paused (below).
+
+## Lab setup
+
+- **Instance.** `lumiere` on rayblaster (RTX 5090), `ubisoft:857`, the Steam copy licensed through
+  Quiver's Ubisoft bridge and its Steam barrier, `net=quiver-only`, 1920x1080@60, with
+  `dll.d3d11=n,b`, `log_file=run:lumiere.log` and the file alias `acini` for
+  `Documents/Assassin's Creed Unity/ACU.ini` (`[Graphics] AntiAliasingMode`, `DisplayWidth/Height`,
+  `WindowMode=2`).
+- **Launches** go through `tools/lumiere/launch`, which refuses to start when `quiver playing`
+  reports a game on framework or rayblaster. `tools/lumiere/q` runs other quiver commands there,
+  `tools/lumiere/deploy` copies the build.
+- **Input.** At "PRESS ANY KEY" the lab's XTEST keys (Return, space) and a click do nothing, in a
+  window and with `display.fullscreen=on`, although the game's window is the active one (live, r4,
+  r5). The mod has a lab-only verb, `quiver lab call lumiere input key VK [hold_ms]`, that sends
+  keys with `SendInput` from inside the game; not tried yet.
+- **Pads.** With `pads=1` the game exits about 10 s after launch on a Steam assert
+  (`pipes.cpp: fatal stalled cross-thread pipe`; live, r2, r3). The Quiver session confirmed it
+  in other Steam games and is changing the barrier.
+- **Steam pipe exits without a pad.** Runs r6 to r10 (mod and vanilla alike) also exited 9-10 s
+  in, at the first fullscreen Present, on Steam's client pipe (`stalled cross-thread pipe`,
+  `CClientPipe::BWriteAndReadResult: BWrite failed`), while r4 and r5 had reached the title. Lab
+  work is paused until the Quiver session fixes the barrier.
+
+## Start-up as the proxy sees it (live, run r8)
+
+The game creates its device with `D3D11CreateDevice` (feature level 11_0) and **33 deferred
+contexts**, as Syndicate does; then a 1280x720 windowed swapchain; it enumerates 31 display modes
+(callers 0x23059ec, 0x2305b1f), and goes fullscreen at the desktop mode: `ResizeTarget(1920x1080)`,
+`SetFullscreenState(1)`, a resize to 1920x1080, `ResizeTarget` again. Among its targets are a
+1920x1080 RGBA8 2x MSAA colour target with a 2x depth target (fmt 19), shaped like Syndicate's UI
+layer. So Lumière uses Gaslight's SR engine (`src/ports/anvil11_sr.cpp`) with a Unity profile
+(`src/ports/lumiere_profile.cpp`) for the pass hashes and camera layout, still empty: the frame
+recorder has not captured an in-game frame yet.
