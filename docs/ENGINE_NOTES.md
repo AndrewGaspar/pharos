@@ -299,6 +299,17 @@ failure, and the FG present thread kept presenting generated frames. In stereo (
 features were recreated at each size and the L/R difference stayed ~8.9/255. Screenshots at each
 step matched the size (the scene is the same, sharper at higher scales).
 
+**Measured live, Odyssey (touch-dt r105 on rayblaster, 1280x720, real clock 30 fps, DLSS + FG 2x,
+Discovery Tour, ini PixelDensity 0.5).** The signatures in `.reloc` matched at runtime as on disk.
+`quiver lab call touch-dt cfg upscaler.render_scale …`: 0.667 -> 854x480, 1.0 -> 1280x720 (DLAA),
+0.58 -> 742x418, 0 -> 640x360 (the ini's 0.5 restored, binds untouched again); each within 0.1 s,
+DLSS and FG features recreated (FG 11–18 ms), every window 60/60 frames upscaled, generated frames
+presented, no failures. ACOdyssey.ini read PixelDensity=0.50000 afterwards.
+
+**Not checked:** a change from the game's own options menu with these builds (the downstream path is
+the same code, static); Odyssey in stereo; a size change while a frame-generation multiplier above
+2x runs; another game version (the signature checks should log and fall back, not tried).
+
 ### LOD ranges and the lod_distance gap (planters missing near the camera)
 
 Per entry the LOD shaders (7 of the 13 culling permutations: 16d3da0d87a4a82a, 2247ab14c6f61ec4,
