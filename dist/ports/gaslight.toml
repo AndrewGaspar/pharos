@@ -1,6 +1,6 @@
 id = "gaslight"
 name = "Gaslight"
-version = "0.1.0-dev.3"
+version = "0.1.0-dev.4"
 kind = "mod"
 description = "DLSS Super Resolution for Assassin's Creed Syndicate, with the HUD drawn at the display's resolution (development build)."
 save_compatible = true
