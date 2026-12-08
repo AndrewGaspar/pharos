@@ -8,6 +8,26 @@ struct Config {
   // [trace] enabled: auto = the frame recorder runs in the Quiver lab only | on | off. Read once,
   // when the game's first device is created.
   bool trace = false;
+
+  // [upscaler] (docs/GASLIGHT.md, "DLSS Super Resolution").
+  // enabled: DLSS SR on (live; toggle_key flips it during play). When it is off at startup the
+  // game renders at the display's size and Gaslight changes nothing.
+  bool sr_enabled = true;
+  std::string toggle_key = "F10";
+  // preset: default (the driver's choice) | K | L | M ... (live)
+  std::string preset = "default";
+  // quality: dlaa | quality | balanced | performance | ultra_performance, or scale (0.33..1) for a
+  // custom render scale. The render size is set when the game sizes its swapchain (restart).
+  std::string quality = "quality";
+  float scale = 0;  // 0 = from quality
+  // compare: the left half shows the game's frame at the render size, scaled up without DLSS.
+  bool compare = false;
+  // Diagnostics (lab): jitter=0 stops the camera jitter; jitter_x / jitter_y are sign multipliers
+  // on the offsets reported to DLSS.
+  bool jitter = true;
+  float jitter_x = 1, jitter_y = 1;
+
+  float render_scale() const;
 };
 const Config& config();
 void reload_config();

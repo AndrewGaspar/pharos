@@ -18,6 +18,8 @@ using Factory2 = IDXGIFactory2Vtbl;
 using SwapChain = IDXGISwapChainVtbl;
 using SwapChain1 = IDXGISwapChain1Vtbl;
 using SwapChain3 = IDXGISwapChain3Vtbl;
+using Output = IDXGIOutputVtbl;
+using Output1 = IDXGIOutput1Vtbl;
 
 #define ACO_VT(iface, method) extern const size_t iface##_##method = offsetof(iface, method) / sizeof(void*);
 #include "core/vtidx_list.inc"

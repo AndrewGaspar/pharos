@@ -17,12 +17,13 @@ out=$build/ports/$target/mod
 mkdir -p "$out"
 cp "$build/ports/$target/$proxy.dll" "$out/"
 if [[ $target == gaslight ]]; then
-  # Phase 1 (docs/GASLIGHT.md): no shader table and no DLSS yet.
-  cp "$root/dist/$target.ini" "$out/"
+  # No shader table (docs/GASLIGHT.md: the passes are recognised by shader hash at runtime).
+  sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
+  cp "$root/dist/$target.ini" "$sdk/nvngx_dlss.dll" "$out/"
   pkg=$build/ports/$target/package
   rm -rf "$pkg"
   mkdir -p "$pkg/files"
-  cp "$out/$proxy.dll" "$out/$target.ini" "$pkg/files/"
+  cp "$out/$proxy.dll" "$out/$target.ini" "$out/nvngx_dlss.dll" "$pkg/files/"
   cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
   cp "$root/dist/ports/$target-options.toml" "$pkg/quiver-options.toml"
   echo "$pkg"

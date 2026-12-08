@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -32,7 +34,18 @@ std::string read(const std::wstring& ini, const wchar_t* section, const wchar_t*
   while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
   return s;
 }
+
+bool truthy(const std::string& s) { return s == "1" || s == "on" || s == "true" || s == "yes"; }
 }  // namespace
+
+float Config::render_scale() const {
+  if (scale > 0) return scale < 0.33f ? 0.33f : scale > 1 ? 1.0f : scale;
+  if (quality == "dlaa") return 1.0f;
+  if (quality == "balanced") return 0.58f;
+  if (quality == "performance") return 0.5f;
+  if (quality == "ultra_performance") return 1.0f / 3.0f;
+  return 2.0f / 3.0f;  // quality
+}
 
 const Config& config() { return g_config; }
 
@@ -45,9 +58,37 @@ void reload_config() {
     c.trace = trace == "on" || trace == "1" || (trace == "auto" && aco::lab_active());
     ACO_LOG("config: [trace] enabled=%s: frame recorder %s", trace.c_str(), c.trace ? "on" : "off");
   }
+  c.sr_enabled = truthy(read(ini, L"upscaler", L"enabled", "1"));
+  c.toggle_key = read(ini, L"upscaler", L"toggle_key", "F10");
+  c.preset = read(ini, L"upscaler", L"preset", "default");
+  c.quality = read(ini, L"upscaler", L"quality", "quality");
+  c.scale = float(atof(read(ini, L"upscaler", L"scale", "0").c_str()));
+  c.compare = truthy(read(ini, L"upscaler", L"compare", "0"));
+  c.jitter = truthy(read(ini, L"upscaler", L"jitter", "1"));
+  c.jitter_x = float(atof(read(ini, L"upscaler", L"jitter_x", "1").c_str()));
+  c.jitter_y = float(atof(read(ini, L"upscaler", L"jitter_y", "1").c_str()));
+  bool changed = !g_loaded || c.sr_enabled != g_config.sr_enabled || c.preset != g_config.preset ||
+                 c.quality != g_config.quality || c.scale != g_config.scale || c.compare != g_config.compare ||
+                 c.jitter != g_config.jitter || c.jitter_x != g_config.jitter_x || c.jitter_y != g_config.jitter_y ||
+                 c.toggle_key != g_config.toggle_key;
+  if (changed)
+    ACO_LOG("config: [upscaler] enabled=%d toggle_key=%s preset=%s quality=%s scale=%g (render scale %.3f) compare=%d "
+            "jitter=%d (%g,%g)",
+            c.sr_enabled, c.toggle_key.c_str(), c.preset.c_str(), c.quality.c_str(), c.scale, c.render_scale(),
+            c.compare, c.jitter, c.jitter_x, c.jitter_y);
   g_config = c;
   g_loaded = true;
 }
 
-std::string config_json() { return std::string("{\"trace\":") + (g_config.trace ? "true" : "false") + "}"; }
+std::string config_json() {
+  char buf[512];
+  snprintf(buf, sizeof(buf),
+           "{\"trace\":%s,\"upscaler\":{\"enabled\":%s,\"toggle_key\":\"%s\",\"preset\":\"%s\",\"quality\":\"%s\","
+           "\"scale\":%g,\"render_scale\":%.4f,\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}}",
+           g_config.trace ? "true" : "false", g_config.sr_enabled ? "true" : "false", g_config.toggle_key.c_str(),
+           g_config.preset.c_str(), g_config.quality.c_str(), g_config.scale, g_config.render_scale(),
+           g_config.compare ? "true" : "false", g_config.jitter ? "true" : "false", g_config.jitter_x,
+           g_config.jitter_y);
+  return buf;
+}
 }  // namespace gaslight

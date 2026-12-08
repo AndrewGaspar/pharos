@@ -1,17 +1,20 @@
 # Gaslight: Assassin's Creed Syndicate
 
 Gaslight is the Pharos port for Assassin's Creed Syndicate (Ubisoft product 1875, `ACS.exe`,
-AnvilNext 2.0, Direct3D 11 under DXVK). It is in phase 1. This document covers what was found,
-how each finding was established, and the plan for DLSS Super Resolution (SR), Frame Generation
-(FG) and stereo. No DLSS, FG or stereo code exists yet.
+AnvilNext 2.0, Direct3D 11 under DXVK). This document covers what was found, how each finding was
+established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2) and the plan for Frame
+Generation (FG) and stereo. No FG or stereo code exists yet.
 
-Phase 1 delivers:
+Phase 1 delivered:
 
 - `src/ports/gaslight*.cpp`: a `d3d11.dll` proxy. It writes `gaslight.log`, reads `gaslight.ini`
   (options surface `gaslight`), answers the lab channel (`cfg`, `capture`) and contains a frame
   recorder for research.
 - `dist/ports/syndicate-skip-intros`: a Quiver fix that hides the startup movies.
 - These notes and the screenshots in `docs/img/gaslight-*.jpg`.
+
+SR adds `src/ports/gaslight_sr.cpp`, the `[upscaler]` options, the lab verb `sr` and
+`nvngx_dlss.dll` in the package ([DLSS Super Resolution](#dlss-super-resolution)).
 
 Each claim says how it was established. **Static** means read from shader bytecode,
 disassembly or files. **Live** means seen in a lab run. **Measured** means taken from a capture,
@@ -256,57 +259,159 @@ The UI is **3D geometry drawn with the scene camera**, not a 2D overlay:
   Whether they are placed at the target's 3D position or projected to the screen first is not
   known yet. This matters for stereo.
 
-## DLSS Super Resolution plan
+## DLSS Super Resolution
 
-### Requirements and what the game provides
+Gaslight 0.1.0-dev.2 runs DLSS SR (`src/ports/gaslight_sr.cpp`, options `[upscaler]`). The game
+renders the scene at a render size R below the display size D, DLSS reconstructs it at D, and
+the HUD is drawn at D. Everything below was established on rayblaster's `gaslight` instance
+(RTX 5090, DXVK, DLSS 310.9.16 shipped as `nvngx_dlss.dll`) with the `seq4-evie` fixture, at the
+display sizes stated, AA off in the game and the real clock.
 
-| Requirement | In Syndicate | How |
+### What runs
+
+| Output D | Mode | Render R | Result (gaslight.log) |
+|---|---|---|---|
+| 1920×1080 | Quality (0.667) | 1280×720 | feature created, 17,000 evaluations, 0 failures, including a desync and reload (measured, run r13) |
+| 2560×1440 | Performance (0.5) | 1280×720 | 7,083 evaluations, 0 failures (measured, r16) |
+| 5120×1440 (32:9) | Quality | 3413×960 | 7,913 evaluations, 0 failures (measured, r17) |
+| 2560×1600 (16:10) | Quality | 1707×1067 | 4,317 evaluations, 0 failures (measured, r18) |
+| 1920×1080 | `enabled=0`, then F10 | 1920×1080 | DLAA: feature 1920×1080 → 1920×1080 created live (measured) |
+
+GPU cost of Gaslight's work (motion vectors + DLSS evaluate, timestamp queries, moving average):
+**0.67 ms** at 1707×1067 → 2560×1600 on the RTX 5090 inside the lab's GPU share (measured, run
+r18, `gpu_us` in `quiver lab call gaslight sr`). CPU time to issue it: 70–120 µs per
+frame (measured, `last_us`). Frame rates were not compared: the lab display runs at 60 Hz and
+the game held 60 fps in every run (600 frames per 10 s stats line).
+
+Screenshots: [1080p Quality world](img/gaslight-sr-world-1080p-quality.jpg),
+[32:9 world](img/gaslight-sr-32x9-world.jpg) (the HUD stays in the centred 16:9, as without the
+mod), [16:10 world](img/gaslight-sr-16x10-world.jpg) (full-width HUD, as without the mod).
+
+### How it works
+
+1. **The render size: scaled display modes** (live, measured). Showing the game a smaller back
+   buffer alone was not enough: with `GetDesc`/`GetBuffer` reporting R, the game still sized its
+   G-buffer and post targets from its *display mode* (1920×1080) and only its UI target from the
+   back buffer (measured, run r11). The game picks that mode from `IDXGIOutput::
+   GetDisplayModeList` (two calls from ACS.exe at startup) and then calls
+   `ResizeTarget`/`ResizeBuffers` with it. Gaslight therefore shows the game every display mode
+   scaled by the render scale (1920×1080 → 1280×720) and maps the game's choice back:
+   `ResizeTarget` and `ResizeBuffers` get the real mode, and the swapchain's `GetDesc` and
+   `GetBuffer` report R and hand out an R-sized texture of ours. The game then renders
+   everything at R (all its 1920×1080 targets became 1280×720; measured, run r12). Only calls
+   from ACS.exe are scaled: DXVK calls the same output methods inside `SetFullscreenState`, and
+   scaling those made exclusive fullscreen fail with `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` (run
+   r12, fixed in r13). The render scale is fixed at startup, since the game reads the modes
+   once; `quality` and `scale` say `apply = "restart"`.
+2. **Jitter** (measured, live). Every upload of the main camera's 656-byte b2 (recognised by
+   rows 13, 32 and 33 and its render-size viewport row) gets a Halton(2,3) offset in P02/P12 and
+   the derived rows (VP, camera-relative VP, the inverses), on the immediate context through
+   `Map`/`Unmap` and `UpdateSubresource`, and in the deferred contexts' lists. The deferred lists
+   are executed in the frame they are recorded in (lag 0 in every stats line; 48,122 of 48,122
+   lists matched, measured). The UI pass, which reads the same b2, gets an unjittered upload
+   before it starts, so the HUD does not shake. Phases: `ceil(8 / scale²)` clamped to 8–72 (18 at
+   Quality). Jitter runs only while DLSS evaluates, so F10-off and the menus' 2D screens are
+   unjittered.
+3. **Jitter sign** (measured). DLSS gets the pixel offset by which the image moved (x right, y
+   down) unchanged. A still at all four sign combinations (`jitter_x`/`jitter_y` = ±1, hidden
+   keys) shows (+,+) sharp and the other three visibly soft
+   ([jitter sign](img/gaslight-sr-jitter-sign.jpg)).
+4. **Motion vectors** (static, live). Computed by Gaslight in a compute shader from the device
+   depth (RT1 of the linear-depth pass `7f6fde00`, an R32F copy) and the current and previous
+   unjittered cameras: `cur_to_prev = VPrel_prev · T(eye_cur − eye_prev) · VPrel_cur⁻¹` in double
+   precision on the CPU, written as RG16F UV deltas at R (`MVLowRes`, scale R). The game's own
+   motion target is not used (with AA off nothing writes it reliably, and it is camera-only too).
+   A camera jump over 25 m, a missing previous camera or a skipped frame resets DLSS's history.
+5. **DLSS input and output** (measured). Input: the graded LDR scene at R (the composite's render
+   target after the grade and its copy, RGBA8), the depth copy (`DepthInverted`), the vectors and
+   the jitter. Output: a D-sized RGBA8 texture of ours.
+6. **The UI at D** (live). The UI pass's 2× MSAA RGBA8 target and its D24S8 depth (recognised by
+   the composite `72080aaf` reading them) get D-sized twins. When the game binds or clears them,
+   Gaslight substitutes the twins and scales every viewport and scissor by D/R. The UI vertex
+   shaders project through b2, so this draws the HUD, the text and the world markers at full
+   resolution. The game's composite then runs at D, reading the twin, into our DLSS output, and
+   its final copy is redirected into the real back buffer at D.
+7. **Private GPU work** runs on the immediate context with `SwapDeviceContextState` and a
+   private state object, inside `ID3D10Multithread` Enter/Leave, so the game's bindings are
+   untouched.
+
+The hooks are shared with the frame recorder (one hook per vtable slot): the trace module's
+device and context hooks call into SR, and the recorder only records when `[trace]` is on.
+
+### Image quality
+
+- **Stills** (measured, [comparison](img/gaslight-sr-still-1080p.jpg), same spot after loading
+  the fixture). Native 1920×1080 with AA off is badly aliased on foliage, the planks and the
+  ledge. The game's MSAA4x + FXAA cleans the edges but softens textures. DLSS Quality from
+  1280×720 is as clean on edges as MSAA4x + FXAA, with similar texture detail, and the foliage
+  is stable. Performance at 2560×1440 (1280×720 input) keeps the brick and plank detail that the
+  bilinear scale loses ([1440p](img/gaslight-sr-1440p-performance.jpg)).
+- **Turning the camera** (live). No ghosting on static geometry while turning at half stick; the
+  poster text stays readable. Syndicate has its own camera motion blur (it streaks the ground in
+  the plain bilinear frame too), and DLSS reconstructs that blur as it is.
+- **Moving objects** (live). The vectors are camera-only, so anything that moves by itself is
+  reprojected wrongly and DLSS has to reject its history:
+  - A carriage driving past while Evie walked: the horse and carriage body were clean, the
+    wheel spokes slightly soft ([carriage](img/gaslight-sr-carriage.jpg)).
+  - Evie's own feet while walking: one frame of five showed dark fragments on the road just
+    behind her boot, a short trail of the boot's old position
+    ([boot](img/gaslight-sr-ghost-boot.jpg)). Others were clean.
+  - A distant pedestrian at the end of the alley looked soft and slightly translucent in the
+    still comparison, where native showed a crisp figure.
+  So moving NPCs and carriages are usable but show the expected camera-only artefacts: soft
+  detail and occasional short trails. Per-object vectors would fix them (next steps).
+- **HUD** (live). Text, prompts, the minimap ring and world markers are drawn at D and are as
+  sharp as native at every size tried. The minimap's dark interior is the game's (native looks
+  the same).
+
+### Options (`gaslight.ini [upscaler]`, Options page "DLSS")
+
+| Key | Default | |
 |---|---|---|
-| Lower internal resolution | **No render-scale setting** (the menu has none; static, ini) | the mod must make the game render smaller (below) |
-| Jitter | Supported: the game jitters P02/P12 itself in MSAA + FXAA mode | write Halton offsets into b2 rows 10–11 and the derived rows (14–21, 23–30) when the game uploads b2 |
-| Motion vectors | Camera-only RGB10A2, every frame | decode it, or compute camera vectors from depth + unjittered current/previous matrices (the mod keeps last frame's b2) |
-| Depth | D24S8, reversed Z | pass with `DepthInverted` |
-| Colour before UI | the graded RGBA8 scene (`aef36299` output) | LDR input, as Pharos does with Origins (its TAA is LDR too) |
-| Exposure | the tonemap has run | none needed for LDR input |
-| UI after upscaling | the UI is a separate pass | redraw it at display size (below) |
+| `enabled` | 1 | DLSS SR; 0 leaves the frame and the display modes alone |
+| `toggle_key` | F10 | switches DLSS on and off live; off keeps R and scales bilinearly. With `enabled=0` it starts DLAA at the display size |
+| `quality` | quality | dlaa, quality (0.667), balanced (0.58), performance (0.5), ultra_performance (0.333); restart |
+| `scale` | 0 | a custom scale 0.33–1 instead of `quality`; restart |
+| `preset` | default | default, K, L, M; live (recreates the feature) |
+| `compare` | 0 | the left half shows the bilinear scale, with an orange divider ([compare](img/gaslight-sr-compare-mode.jpg)) |
 
-### Insertion point and resolution
+Hidden keys for the lab: `jitter` (0 turns the jitter off), `jitter_x`/`jitter_y` (sign
+multipliers). The lab verb `quiver lab call gaslight sr` returns the state and counters (render
+and display size, feature, last NGX result, jitter, lag, DLSS evaluations and failures, UI
+redirects, camera uploads seen and jittered, GPU time).
 
-1. **The game renders at the render size R.** Gaslight shows the game a swapchain of size R.
-   Its buffers are textures we own, and the window size and display mode are reported to match.
-   The real swapchain stays at the display size D. Aegis's display hold already shows a held
-   size to Odyssey through the swapchain, the window and the mode list. Syndicate's own fullscreen
-   follows the display (above), so it should follow the held size.
-2. **After grading and before the UI** (recognised by the 2× MSAA RGBA8 target and its clear),
-   DLSS upscales the graded scene to D. Inputs: depth, motion vectors, jitter.
-3. **The UI pass is redirected** to a D-sized 2× MSAA target and depth, with its viewports and
-   scissors scaled by D/R. Because the UI is projected through the camera, scaling the viewport
-   is enough to draw it sharply at D. Gaslight then runs the composite (`72080aaf`) and the final
-   copy at D into the real backbuffer.
-4. **Post-processing runs at R**, before DLSS: fog, bloom, tonemap and grading. The same is true
-   of Pharos's Origins path.
+**Inert when off** (measured, run r14): with `enabled=0` the modes are passed through unscaled,
+the game renders at the display size, no texture of ours is created and no upload is changed.
+The hooks themselves stay installed (they are the recorder's), so F10 can still start DLAA.
 
-An alternative would be to insert DLSS in HDR, after the transparents and before the fog and
-bloom passes. Post-processing would then have to run at D on the upscaled image, which means
-redirecting about 15 full-screen passes and their 1/2–1/8 chains. That is possible later.
+**AA.** DLSS expects the game's AA off. Nothing enforces it yet: with MSAA modes the game jitters
+its own projection and runs its temporal resolve, which would fight DLSS's jitter. Not tested
+with SR on.
 
-### Risks (SR)
+### Not verified
 
-1. **Moving objects have no motion vectors.** This is the main quality risk. DLSS will smear or
-   ghost walking NPCs, carriages and cloth. Mitigations, in order of cost:
-   - feed the game's stencil-class flags as DLSS's bias-current-colour mask;
-   - try the Preset K/L behaviour;
-   - per-object vectors, from previous-frame instance transforms in the GPU-driven batches:
-     research, high effort.
-2. **The held size.** Showing the game a smaller swapchain needs the window size, mode list and
-   cursor coordinates to agree. Expect mouse scaling and menu edge cases (the options page
-   already misreports at 32:9).
-3. **Jitter upload.** Not yet checked: which context writes b2 (immediate or deferred,
-   `Map(WRITE_DISCARD)` or `UpdateSubresource`), and whether shadow and cube views use other b2
-   instances that must not be jittered. The Pharos camera code solves the same problem for
-   `PassParams`.
-4. **The UI pass's targets** are created at R. Redirecting them means owning a D-sized MSAA pair
-   and fixing up their views.
+- Mouse and menu cursor at R (the lab runs used the pad only). The game sees R-sized modes, so
+  the cursor should map, but this was not checked.
+- The Display options page with SR on: it lists the scaled modes. Applying a change there was
+  not tried.
+- Cutscenes, the pre-rendered movies, other districts, night and rain.
+- Other AA modes with SR on; the FXAA-only mode.
+- Real-desktop behaviour outside gamescope (exclusive fullscreen at a real mode change).
+- Long sessions: only runs of a few minutes, with one desync and reload (the history reset and
+  the feature survived it).
+- Frame-rate gains and GPU cost on lower-end GPUs (only the 5090, under the lab's GPU share and
+  a 60 Hz display).
+
+### Next steps (SR)
+
+1. **Moving objects**, in order of cost: feed the game's motion-flag stencil classes (the second
+   and third motion passes, above) to DLSS as a reactive / bias-current-colour mask; compare
+   presets K/L/M on the carriage and walking shots; per-object vectors from the previous frame's
+   instance transforms in the GPU-driven batches (research, high effort).
+2. **AA mode**: warn in the log, or switch the game's AA off while SR runs, when an MSAA mode is
+   set.
+3. **Mouse and the Display page** at R on a real desktop.
+
 
 ## Frame Generation plan
 
@@ -358,9 +463,9 @@ for the second eye and gives each eye its own camera:
 
 ## Recommended order
 
-1. **SR.** It brings the held render size, b2 jitter, motion vectors, depth and the UI-pass
-   redirect, and FG and stereo need all of them. After SR, measure motion-vector quality on
-   moving NPCs (risk 1).
+1. **SR.** Done (0.1.0-dev.2): the render size through scaled display modes, b2 jitter, motion
+   vectors from depth and the UI pass at D. Moving NPCs and carriages show mild camera-only
+   artefacts (soft detail, occasional short trails; see Image quality).
 2. **FG.** It reuses SR's inputs and the shared FG path. It goes ahead only if step 1 shows
    acceptable moving-object quality, or after per-object motion vectors are added.
 3. **Stereo.** This is the largest Syndicate-specific piece: the per-eye b2, the HUD/marker split
@@ -370,7 +475,8 @@ for the second eye and gives each eye its own camera:
 
 - Cutscenes: the framing at 32:9, cinematic bars and whether they can be filled.
 - The FXAA-only and MSAA2x modes: do they jitter or run the temporal resolve?
-- Who writes b2, and whether shadow and cube views have separate b2 instances.
+- Whether shadow and cube views have separate b2 instances (SR jitters only uploads that match
+  the main view's rows 13, 32 and 33 and its render-size viewport).
 - Which stencil classes the motion-vector flags mark.
 - Whether world markers are 3D-placed, for stereo.
 - Denuvo status.

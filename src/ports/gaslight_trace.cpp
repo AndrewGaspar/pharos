@@ -20,6 +20,7 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "core/vtidx.h"
+#include "ports/gaslight_sr.h"
 
 using namespace aco;
 using namespace aco::vt;
@@ -44,6 +45,8 @@ std::atomic<bool> g_pending_all{false};
 std::atomic<uint64_t> g_frame{0};
 ID3D11DeviceContext* g_immediate = nullptr;
 thread_local bool t_internal = false;
+// Gaslight's own calls (SR) are not recorded either.
+inline bool internal() { return t_internal || gaslight::sr::t_internal; }
 
 std::mutex g_mu;  // everything below
 std::vector<std::string> g_events;
@@ -427,57 +430,58 @@ std::string args_of(std::initializer_list<long long> v) {
 #define CTX_ORIG(fn, slot) orig<decltype(fn)>(ctx, slot)
 
 void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
-  if (capturing() && !t_internal) record_draw(ctx, "Draw", args_of({n, start}), n <= 6);
+  if (capturing() && !internal()) record_draw(ctx, "Draw", args_of({n, start}), n <= 6);
+  if (sr::draw(ctx, n, start)) return;
   CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
 }
 void WINAPI hk_DrawIndexed(ID3D11DeviceContext* ctx, UINT n, UINT start, INT base) {
-  if (capturing() && !t_internal) record_draw(ctx, "DrawIndexed", args_of({n, start, base}), false);
+  if (capturing() && !internal()) record_draw(ctx, "DrawIndexed", args_of({n, start, base}), false);
   CTX_ORIG(hk_DrawIndexed, Context_DrawIndexed)(ctx, n, start, base);
 }
 void WINAPI hk_DrawInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT sv, UINT si) {
-  if (capturing() && !t_internal) record_draw(ctx, "DrawInstanced", args_of({n, inst, sv, si}), false);
+  if (capturing() && !internal()) record_draw(ctx, "DrawInstanced", args_of({n, inst, sv, si}), false);
   CTX_ORIG(hk_DrawInstanced, Context_DrawInstanced)(ctx, n, inst, sv, si);
 }
 void WINAPI hk_DrawIndexedInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT si, INT bv, UINT sinst) {
-  if (capturing() && !t_internal) record_draw(ctx, "DrawIndexedInstanced", args_of({n, inst, si, bv, sinst}), false);
+  if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstanced", args_of({n, inst, si, bv, sinst}), false);
   CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst);
 }
 void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
-  if (capturing() && !t_internal) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
+  if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
   CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off);
 }
 void WINAPI hk_DrawInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
-  if (capturing() && !t_internal) record_draw(ctx, "DrawInstancedIndirect", args_of({off}), false);
+  if (capturing() && !internal()) record_draw(ctx, "DrawInstancedIndirect", args_of({off}), false);
   CTX_ORIG(hk_DrawInstancedIndirect, Context_DrawInstancedIndirect)(ctx, b, off);
 }
 void WINAPI hk_Dispatch(ID3D11DeviceContext* ctx, UINT x, UINT y, UINT z) {
-  if (capturing() && !t_internal) record_dispatch(ctx, "Dispatch", args_of({x, y, z}));
+  if (capturing() && !internal()) record_dispatch(ctx, "Dispatch", args_of({x, y, z}));
   CTX_ORIG(hk_Dispatch, Context_Dispatch)(ctx, x, y, z);
 }
 void WINAPI hk_DispatchIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
-  if (capturing() && !t_internal) record_dispatch(ctx, "DispatchIndirect", args_of({off}));
+  if (capturing() && !internal()) record_dispatch(ctx, "DispatchIndirect", args_of({off}));
   CTX_ORIG(hk_DispatchIndirect, Context_DispatchIndirect)(ctx, b, off);
 }
 void WINAPI hk_ClearRTV(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v, const FLOAT c[4]) {
-  if (capturing() && !t_internal && v) {
+  if (capturing() && !internal() && v) {
     std::string s;
     appendf(s, "{\"op\":\"ClearRTV\",\"color\":[%g,%g,%g,%g],\"view\":", c[0], c[1], c[2], c[3]);
     describe_rtv(s, v);
     record(ctx, s + "}");
   }
-  CTX_ORIG(hk_ClearRTV, Context_ClearRenderTargetView)(ctx, v, c);
+  CTX_ORIG(hk_ClearRTV, Context_ClearRenderTargetView)(ctx, sr::clear_rtv(ctx, v), c);
 }
 void WINAPI hk_ClearDSV(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 st) {
-  if (capturing() && !t_internal && v) {
+  if (capturing() && !internal() && v) {
     std::string s;
     appendf(s, "{\"op\":\"ClearDSV\",\"flags\":%u,\"depth\":%g,\"stencil\":%u,\"view\":", f, d, st);
     describe_dsv(s, v);
     record(ctx, s + "}");
   }
-  CTX_ORIG(hk_ClearDSV, Context_ClearDepthStencilView)(ctx, v, f, d, st);
+  CTX_ORIG(hk_ClearDSV, Context_ClearDepthStencilView)(ctx, sr::clear_dsv(ctx, v), f, d, st);
 }
 void WINAPI hk_ClearUAVf(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v, const FLOAT c[4]) {
-  if (capturing() && !t_internal && v) {
+  if (capturing() && !internal() && v) {
     std::string s = "{\"op\":\"ClearUAVFloat\",\"view\":";
     describe_uav(s, v);
     record(ctx, s + "}");
@@ -485,7 +489,7 @@ void WINAPI hk_ClearUAVf(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
   CTX_ORIG(hk_ClearUAVf, Context_ClearUnorderedAccessViewFloat)(ctx, v, c);
 }
 void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v, const UINT c[4]) {
-  if (capturing() && !t_internal && v) {
+  if (capturing() && !internal() && v) {
     std::string s = "{\"op\":\"ClearUAVUint\",\"view\":";
     describe_uav(s, v);
     record(ctx, s + "}");
@@ -493,7 +497,7 @@ void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
   CTX_ORIG(hk_ClearUAVu, Context_ClearUnorderedAccessViewUint)(ctx, v, c);
 }
 void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
-  if (capturing() && !t_internal) {
+  if (capturing() && !internal()) {
     std::string s = "{\"op\":\"CopyResource\",\"dst\":{";
     describe_resource(s, dst);
     s += "},\"src\":{";
@@ -504,7 +508,7 @@ void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D1
 }
 void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ssub, const D3D11_BOX* box) {
-  if (capturing() && !t_internal) {
+  if (capturing() && !internal()) {
     std::string s;
     appendf(s, "{\"op\":\"CopySubresourceRegion\",\"dsub\":%u,\"ssub\":%u,\"at\":[%u,%u,%u],\"dst\":{", dsub, ssub, x, y, z);
     describe_resource(s, dst);
@@ -518,7 +522,7 @@ void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* d
 }
 void WINAPI hk_ResolveSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, ID3D11Resource* src,
                                   UINT ssub, DXGI_FORMAT fmt) {
-  if (capturing() && !t_internal) {
+  if (capturing() && !internal()) {
     std::string s;
     appendf(s, "{\"op\":\"CopyResolve\",\"fmt\":%d,\"dst\":{", int(fmt));
     describe_resource(s, dst);
@@ -541,7 +545,8 @@ bool is_cb(ID3D11Resource* r) {
 HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags,
                       D3D11_MAPPED_SUBRESOURCE* m) {
   HRESULT hr = CTX_ORIG(hk_Map, Context_Map)(ctx, r, sub, type, flags, m);
-  if (g_shadow.load(std::memory_order_relaxed) && !t_internal && SUCCEEDED(hr) && m && type != D3D11_MAP_READ &&
+  if (SUCCEEDED(hr) && sub == 0) sr::after_map(ctx, r, type, m);
+  if (g_shadow.load(std::memory_order_relaxed) && !internal() && SUCCEEDED(hr) && m && type != D3D11_MAP_READ &&
       is_cb(r)) {
     std::lock_guard lock(g_mu);
     g_maps[{ctx, r}] = m->pData;
@@ -549,7 +554,8 @@ HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D
   return hr;
 }
 void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
-  if (g_shadow.load(std::memory_order_relaxed) && !t_internal) {
+  if (sub == 0) sr::before_unmap(ctx, r);
+  if (g_shadow.load(std::memory_order_relaxed) && !internal()) {
     std::lock_guard lock(g_mu);
     auto it = g_maps.find({ctx, r});
     if (it != g_maps.end()) {
@@ -565,7 +571,9 @@ void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
 }
 void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                  const void* data, UINT pitch, UINT depth) {
-  if (g_shadow.load(std::memory_order_relaxed) && !t_internal && data && !box && is_cb(r)) {
+  alignas(16) unsigned char scratch[1024];
+  if (sub == 0) data = sr::filter_update(ctx, r, box, data, scratch, sizeof(scratch));
+  if (g_shadow.load(std::memory_order_relaxed) && !internal() && data && !box && is_cb(r)) {
     D3D11_BUFFER_DESC d;
     static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
     std::lock_guard lock(g_mu);
@@ -577,6 +585,7 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
 }
 HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D11CommandList** out) {
   HRESULT hr = CTX_ORIG(hk_FinishCommandList, Context_FinishCommandList)(ctx, restore, out);
+  if (SUCCEEDED(hr) && out) sr::finished_list(ctx, *out);
   std::lock_guard lock(g_mu);
   auto it = g_deferred.find(ctx);
   if (it != g_deferred.end()) {
@@ -589,6 +598,7 @@ HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D
   return hr;
 }
 void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* cl, BOOL restore) {
+  sr::executing_list(ctx, cl);
   {
     std::lock_guard lock(g_mu);
     auto it = g_lists.find(cl);
@@ -649,6 +659,13 @@ HRESULT WINAPI hk_CreateShader(ID3D11Device* dev, const void* bytes, SIZE_T size
   if (SUCCEEDED(hr) && out && *out) {
     const char* kind = std::is_same_v<T, ID3D11VertexShader> ? "vs" : std::is_same_v<T, ID3D11PixelShader> ? "ps" : "cs";
     remember(*out, kind, bytes, size);
+    if constexpr (std::is_same_v<T, ID3D11PixelShader>) {
+      if (bytes && size >= 20 && !memcmp(bytes, "DXBC", 4)) {
+        uint64_t h;
+        memcpy(&h, static_cast<const uint8_t*>(bytes) + 4, sizeof(h));
+        sr::pixel_shader_created(*out, h);
+      }
+    }
   }
   return hr;
 }

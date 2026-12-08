@@ -156,7 +156,7 @@ add_anvil_port(bifrost ACValhalla d3d12
 target_link_libraries(bifrost PRIVATE ws2_32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
 target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA)
-# Gaslight: Assassin's Creed Syndicate (D3D11). Phase 1: proxy, log, options, frame recorder.
+# Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
 add_anvil_port(gaslight ACS d3d11 src/ports/gaslight.cpp src/ports/gaslight_config.cpp
-  src/ports/gaslight_trace.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def)
-target_compile_definitions(gaslight PRIVATE GASLIGHT_VERSION="0.1.0-dev.1")
+  src/ports/gaslight_trace.cpp src/ports/gaslight_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def)
+target_compile_definitions(gaslight PRIVATE GASLIGHT_VERSION="0.1.0-dev.2")

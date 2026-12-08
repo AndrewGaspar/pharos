@@ -1,10 +1,14 @@
 id = "gaslight"
 name = "Gaslight"
-version = "0.1.0-dev.1"
+version = "0.1.0-dev.2"
 kind = "mod"
-description = "Groundwork for DLSS and wide-screen fixes in Assassin's Creed Syndicate (development build)."
+description = "DLSS Super Resolution for Assassin's Creed Syndicate, with the HUD drawn at the display's resolution (development build)."
 save_compatible = true
 products = [1875]
 
 [launch.dll]
 d3d11 = "n,b"
+
+[launch.env]
+PROTON_ENABLE_NVAPI = "1"
+DXVK_ENABLE_NVAPI = "1"

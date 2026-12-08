@@ -2,6 +2,8 @@
 
 Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have installable Quiver development builds and have been tested in disposable instances. Pharos remains the Origins release.
 
+Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution).
+
 ## Build and run
 
 Use the Pharos build prerequisites and pass the directory containing the installed game's shader bank. The packager reads that bank and writes a signature table beside the proxy. Regenerate the table after a game update. The package contains no game shader bytecode.
