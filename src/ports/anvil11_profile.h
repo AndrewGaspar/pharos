@@ -70,7 +70,7 @@ struct Profile {
   // 1704x1065 (docs/LUMIERE.md, "The render size"). Syndicate: per-axis rounding (false).
   bool exact_shape;
   // kCopy is drawn with blending off: Unity's copy blends premultiplied over a back buffer it
-  // cleared (docs/LUMIERE.md, "The final copy"). Syndicate: the game's own state (false).
+  // cleared (docs/LUMIERE.md, "The frame"). Syndicate: the game's own state (false).
   bool copy_unblended;
 };
 const Profile& profile();
