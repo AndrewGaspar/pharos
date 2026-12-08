@@ -58,6 +58,20 @@ struct Profile {
   int depth_rt;                 // kLinearDepth: the render target slot holding the R32F device depth
   DXGI_FORMAT scene_format;     // the graded scene the UI is composited over (DLSS's colour input)
   const GameHooks* game;        // nullptr: render scale at startup only, no graphics options
+  // The game resizes to the desktop's own size, whether or not the scaled mode list shows it
+  // (Unity; docs/LUMIERE.md, "The render size"). That request keeps its real size and the game gets
+  // a back buffer at the render size. Syndicate picks from the list (false).
+  bool desktop_mode_scaled;
+  void (*install)();  // the port's own hooks, at the game's first device (nullptr: none)
+  // A message to the game's window, before the game sees it: may rewrite *l (nullptr: none).
+  void (*window_message)(unsigned msg, intptr_t* l);
+  // Scaled modes keep their real mode's exact shape (a multiple of its reduced aspect, within 1 % of
+  // the render scale): Unity exits at startup on a desktop of 1707x1067 for 2560x1600 and runs on
+  // 1704x1065 (docs/LUMIERE.md, "The render size"). Syndicate: per-axis rounding (false).
+  bool exact_shape;
+  // kCopy is drawn with blending off: Unity's copy blends premultiplied over a back buffer it
+  // cleared (docs/LUMIERE.md, "The final copy"). Syndicate: the game's own state (false).
+  bool copy_unblended;
 };
 const Profile& profile();
 

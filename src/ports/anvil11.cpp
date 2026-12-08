@@ -102,6 +102,7 @@ LRESULT CALLBACK hk_WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     ACO_LOG("window: %s wParam=0x%llx lParam=0x%llx (client %ldx%ld)", name, (unsigned long long)w,
             (unsigned long long)l, r.right - r.left, r.bottom - r.top);
   }
+  if (anvil11::profile().window_message) anvil11::profile().window_message(m, &l);
   return CallWindowProcW(g_prev_proc, h, m, w, l);
 }
 
@@ -415,6 +416,7 @@ void install_factory_hooks(ID3D11Device* dev) {
       f2->Release();
     }
     install_output_hooks(adapter);
+    if (anvil11::profile().install) anvil11::profile().install();
     DXGI_ADAPTER_DESC ad{};
     if (SUCCEEDED(adapter->GetDesc(&ad)))
       ACO_LOG("adapter: %ls vendor=%04x device=%04x", ad.Description, ad.VendorId, ad.DeviceId);
@@ -541,6 +543,7 @@ void register_lab_verbs() {
     if (args.size() >= 2 && args[0] == "poke")
       return json_str(poke(args[1], std::vector<std::string>(args.begin() + 2, args.end())));
     if (!args.empty() && args[0] == "probe") return anvil11::sr::probe(args.size() > 1 ? args[1] : "");
+    if (!args.empty() && args[0] == "dump") return anvil11::sr::dump();
     return anvil11::sr::status_json();
   });
 }

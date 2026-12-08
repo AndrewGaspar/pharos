@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <numeric>
 #include <vector>
 
 #include "core/d3d11_forward.h"
@@ -155,6 +156,7 @@ float g_scale = 1.0f;     // the scale the options ask for
 float g_floor = 0;        // the smallest scale the game survives with the current display (below)
 UINT scaled_by(UINT v, float s) { return std::max(1u, UINT(std::lround(double(v) * s))); }
 float safe_scale(float s, float floor) { return s < 1.0f && s < floor ? std::min(1.0f, floor) : s; }
+struct Size;
 float cur_scale() {
   std::lock_guard lk(g_modes_mu);
   return safe_scale(g_scale, g_floor);
@@ -194,6 +196,16 @@ struct Size {
   UINT w = 0, h = 0;
   bool operator==(const Size& o) const { return w == o.w && h == o.h; }
 };
+// A real mode's size at render scale s, as the game is shown it (profile().exact_shape).
+Size shown_of(UINT w, UINT h, float s) {
+  const Size plain{scaled_by(w, s), scaled_by(h, s)};
+  if (!profile().exact_shape || s >= 1.0f || !w || !h) return plain;
+  const UINT g = std::gcd(w, h), a = w / g, b = h / g;
+  const UINT k = std::max(1u, UINT(std::lround(double(h) * s / b)));
+  const Size snap{a * k, b * k};
+  if (std::fabs(double(snap.h) / h - s) > 0.01 * s) return plain;
+  return snap;
+}
 struct ModeGen {
   float scale;
   std::vector<std::pair<Size, Size>> map;  // shown -> real
@@ -1406,6 +1418,50 @@ void WINAPI hk_ClearState(ID3D11DeviceContext* c) {
 }
 
 // ---- the composite and the final copy (immediate context) ----
+// ---- lab: texture dumps (`sr dump`) ----
+std::atomic<bool> g_dump{false};
+void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name) {
+  if (!tex) return;
+  D3D11_TEXTURE2D_DESC d;
+  tex->GetDesc(&d);
+  const bool rgba8 = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                     d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+  if (!rgba8 || d.SampleDesc.Count != 1) {
+    ACO_LOG("sr: dump %ls: %ux%u fmt=%d x%u not dumped", name, d.Width, d.Height, d.Format, d.SampleDesc.Count);
+    return;
+  }
+  D3D11_TEXTURE2D_DESC s = d;
+  s.Usage = D3D11_USAGE_STAGING;
+  s.BindFlags = 0;
+  s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  s.MiscFlags = 0;
+  s.MipLevels = 1;
+  s.ArraySize = 1;
+  ComPtr<ID3D11Texture2D> st;
+  if (FAILED(g_dev->CreateTexture2D(&s, nullptr, &st))) return;
+  c->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, tex, 0, nullptr);
+  D3D11_MAPPED_SUBRESOURCE m{};
+  if (FAILED(c->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+  std::wstring path = aco::out_dir() + L"\\sr-" + name + L".ppm";
+  if (FILE* f = _wfopen(path.c_str(), L"wb")) {
+    fprintf(f, "P6\n%u %u\n255\n", d.Width, d.Height);
+    std::vector<unsigned char> row(size_t(d.Width) * 3);
+    const bool bgra = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    for (UINT y = 0; y < d.Height; ++y) {
+      auto* p = static_cast<const unsigned char*>(m.pData) + size_t(y) * m.RowPitch;
+      for (UINT x = 0; x < d.Width; ++x) {
+        row[x * 3 + 0] = p[x * 4 + (bgra ? 2 : 0)];
+        row[x * 3 + 1] = p[x * 4 + 1];
+        row[x * 3 + 2] = p[x * 4 + (bgra ? 0 : 2)];
+      }
+      fwrite(row.data(), 1, row.size(), f);
+    }
+    fclose(f);
+    ACO_LOG("sr: dump %ls: %ux%u fmt=%d written", name, d.Width, d.Height, d.Format);
+  }
+  c->Unmap(st.Get(), 0);
+}
+
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const bool routing = C.virt || g_toggle.value;
@@ -1459,6 +1515,12 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   }
   st.composites++;
   note(frame).taken++;
+  const bool dumping = g_dump.exchange(false);
+  if (dumping) {
+    t_internal = true;
+    dump_tex(c, scene.Get(), L"scene");
+    t_internal = false;
+  }
   const bool ui_at_display = S.ui_redirected_frame == frame && S.ui_twin_srv;
   if (!ui_at_display) {
     // The UI was drawn at the render size (the first frame after a resize): composite it there and
@@ -1483,6 +1545,11 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     game_viewports(c);
     ID3D11ShaderResourceView* t0p = t0.Get();
     c->PSSetShaderResources(0, 1, &t0p);
+    t_internal = false;
+  }
+  if (dumping) {
+    t_internal = true;
+    dump_tex(c, S.out.Get(), L"out");
     t_internal = false;
   }
   g_ui_phase = false;
@@ -1510,7 +1577,23 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   set_sc(c, 1, &r);
   ID3D11ShaderResourceView* src = S.out_srv.Get();
   c->PSSetShaderResources(0, 1, &src);
+  // Unity's copy blends premultiplied (ONE, INV_SRC_ALPHA) over the back buffer it cleared; ours
+  // holds DLSS's output, whose alpha is not the scene's, over a real back buffer nobody cleared
+  // (live, r21-r22: white wherever the HUD was not). It is a copy: drawn unblended
+  // (profile().copy_unblended; Gaslight keeps the game's state).
+  ComPtr<ID3D11BlendState> blend;
+  float factor[4];
+  UINT mask = 0;
+  if (profile().copy_unblended) c->OMGetBlendState(&blend, factor, &mask);
+  bool blended = false;
+  if (blend) {
+    D3D11_BLEND_DESC bd;
+    blend->GetDesc(&bd);
+    blended = bd.RenderTarget[0].BlendEnable;
+  }
+  if (blended) c->OMSetBlendState(nullptr, nullptr, 0xffffffff);
   draw_orig(c, n, start);
+  if (blended) c->OMSetBlendState(blend.Get(), factor, mask);
   ID3D11RenderTargetView* back = rt.Get();
   set_rt(c, 1, &back, ds.Get());
   game_viewports(c);
@@ -1685,9 +1768,20 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   // The game asks for the size of the display mode it picked: a scaled one maps back to the real.
   UINT dw = w, dh = h;
   const bool mapped = w && h && real_of(w, h, &dw, &dh);
+  // A game that asks for the desktop's own size (profile().desktop_mode_scaled) renders at the
+  // scaled size of it, behind the same virtual back buffer as a scaled mode.
+  Size desk_render{};
+  if (!mapped && w && h && profile().desktop_mode_scaled) {
+    std::lock_guard ml(g_modes_mu);
+    const float s = safe_scale(g_scale, g_floor);
+    if (s < 1.0f && g_desk == Size{w, h}) desk_render = shown_of(w, h, s);
+  }
   *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, dw, dh, f, flags);
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
-          mapped ? " (a scaled display mode: the swapchain gets the real size)" : "", *hr);
+          mapped          ? " (a scaled display mode: the swapchain gets the real size)"
+          : desk_render.w ? " (the desktop's size: the game renders at the scaled size)"
+                          : "",
+          *hr);
   if (mapped) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
   {
     std::lock_guard ml(g_modes_mu);
@@ -1697,7 +1791,8 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     }
   }
   // The game sizes its targets from the mode it asked for: that is the render size.
-  setup_chain(sc, "resized", w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{});
+  setup_chain(sc, "resized",
+              desk_render.w ? desk_render : w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{});
   return true;
 }
 
@@ -1783,7 +1878,7 @@ void show_mode(UINT* w, UINT* h) {
     if (g_gens.size() > 8) g_gens.erase(g_gens.begin());
     ACO_LOG("sr: display modes shown at render scale %.3f (mode list %zu)", s, g_gens.size());
   }
-  Size real{*w, *h}, shown{scaled_by(*w, s), scaled_by(*h, s)};
+  Size real{*w, *h}, shown = shown_of(*w, *h, s);
   auto& map = g_gens.back().map;
   bool known = false;
   for (auto& e : map) known |= e.first == shown;
@@ -1794,6 +1889,17 @@ void show_mode(UINT* w, UINT* h) {
   }
   *w = shown.w;
   *h = shown.h;
+}
+
+void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
+  Size r{w, h};
+  if (g_installed) {
+    std::lock_guard lk(g_modes_mu);
+    const float s = safe_scale(g_scale, g_floor);
+    if (s < 1.0f) r = shown_of(w, h, s);
+  }
+  *sw = r.w;
+  *sh = r.h;
 }
 
 bool real_mode(UINT* w, UINT* h) {
@@ -2122,6 +2228,11 @@ void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   int64_t delta = int64_t(index) - int64_t(g_frame.load());
   (delta == 0 ? st.lists_match : st.lists_mismatch)++;
   st.delta_hist[std::clamp<int64_t>(delta, -2, 2) + 2]++;
+}
+
+std::string dump() {
+  g_dump = true;
+  return "\"armed\"";
 }
 
 std::string probe(const std::string& arg) {

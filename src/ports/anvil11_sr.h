@@ -43,6 +43,7 @@ bool scaling_modes();
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes);
 void show_mode(UINT* w, UINT* h);  // a real mode's size -> the size the game is shown
 bool real_mode(UINT* w, UINT* h);  // a shown mode's real size (false: not one we showed)
+void shown_size(UINT w, UINT h, UINT* sw, UINT* sh);  // a real size as the shown modes scale it
 void before_present(IDXGISwapChain* sc);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
 // before_present calls the request function (anvil11.cpp posts a message to the game's window); its
@@ -71,4 +72,7 @@ void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 std::string status_json();
 // The flicker probe (lab): "on", "off" or "" (state only); returns its counters as JSON.
 std::string probe(const std::string& arg);
+// Lab: the next composite writes its scene (render size) and our display-size output as PPMs into
+// the output folder (sr-scene.ppm, sr-out.ppm).
+std::string dump();
 }  // namespace anvil11::sr
