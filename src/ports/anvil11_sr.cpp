@@ -34,6 +34,9 @@
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_stereo.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "stereo/record.h"
+#endif
 #include "ports/anvil11_trace.h"
 #include "ports/lumiere_movie_fit.h"
 
@@ -1707,6 +1710,9 @@ ID3D11DepthStencilView* twin_depth(ID3D11DepthStencilView* dsv) {
 // ---- immediate-context hooks: the UI pass at the display size ----
 void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs,
                                   ID3D11DepthStencilView* dsv) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_om_set_render_targets(n, rtvs, dsv);
+#endif
   auto o = orig<std::remove_pointer_t<OMSetRTFn>>(c, Context_OMSetRenderTargets);
   if (t_internal || c != g_imm || !S.ui_game) {
     if (immediate().redirect && c == g_imm && !t_internal) {
@@ -1745,6 +1751,9 @@ void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTa
 void WINAPI hk_OMSetRenderTargetsAndUAVs(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs,
                                          ID3D11DepthStencilView* dsv, UINT slot, UINT nu,
                                          ID3D11UnorderedAccessView* const* uavs, const UINT* counts) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_om_set_render_targets_and_uavs(n, rtvs, dsv, slot, nu, uavs, counts);
+#endif
   auto o = orig<std::remove_pointer_t<OMSetRTUAVFn>>(c, Context_OMSetRenderTargetsAndUnorderedAccessViews);
   o(c, n, rtvs, dsv, slot, nu, uavs, counts);
   if (!t_internal && c == g_imm && immediate().redirect && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
@@ -1754,6 +1763,9 @@ void WINAPI hk_OMSetRenderTargetsAndUAVs(ID3D11DeviceContext* c, UINT n, ID3D11R
 }
 
 void WINAPI hk_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_rs_set_viewports(n, v);
+#endif
   if (t_internal || c != g_imm) return set_vp(c, n, v);
   immediate().nvp = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
   if (v && immediate().nvp) memcpy(immediate().vp, v, immediate().nvp * sizeof(*v));
@@ -1766,6 +1778,9 @@ void WINAPI hk_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPO
 }
 
 void WINAPI hk_RSSetScissorRects(ID3D11DeviceContext* c, UINT n, const D3D11_RECT* r) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_rs_set_scissor_rects(n, r);
+#endif
   if (t_internal || c != g_imm) return set_sc(c, n, r);
   immediate().nsc = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
   if (r && immediate().nsc) memcpy(immediate().sc, r, immediate().nsc * sizeof(*r));
@@ -1778,6 +1793,9 @@ void WINAPI hk_RSSetScissorRects(ID3D11DeviceContext* c, UINT n, const D3D11_REC
 }
 
 void WINAPI hk_ClearState(ID3D11DeviceContext* c) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_clear_state();
+#endif
   if (!t_internal && c == g_imm) {
     immediate().nvp = immediate().nsc = 0;
     immediate().redirect = false;
@@ -2325,6 +2343,8 @@ void install(ID3D11Device* dev) {
   g_dev = dev;
   dev->GetImmediateContext(&g_imm);
   g_imm->Release();  // the device keeps it
+  // The recorder routes these shared slots through SR, keeping the original game arguments
+  // before redirecting the UI target or changing the viewport.
   hook_vtable(g_imm, Context_OMSetRenderTargets, reinterpret_cast<void*>(hk_OMSetRenderTargets));
   hook_vtable(g_imm, Context_OMSetRenderTargetsAndUnorderedAccessViews,
               reinterpret_cast<void*>(hk_OMSetRenderTargetsAndUAVs));

@@ -3,7 +3,7 @@
 // pixels; motion vectors describe the move. After evaluating frame A then frame B, the generated frame
 // should show the square halfway (if it is untouched/copied, generation doesn't work).
 //   WINEDLLOVERRIDES="d3d11,dxgi,d3d12,d3d12core,nvapi64=n" wine dlssg_d3d12_test.exe <dir with nvngx_dlssg.dll>
-//     [count] [opts r/h/u/s/p/q] [frames] [step px] [mvscale_x [mvscale_y]] [width height]
+//     [count] [opts r/h/u/s/p/q] [frames] [step px] [mvscale_x [mvscale_y]] [width height [square px]]
 // count = DLSSG.MultiFrameCount (generated frames per real frame: 1 = 2x, 3 = 4x, 5 = 6x). Every
 // generated index gets its own output; the test reports where each one put the square (expected at
 // t = index / (count + 1) between the last two real frames) and each index's GPU time.
@@ -119,8 +119,8 @@ static void STDMETHODCALLTYPE hk_uav(ID3D12Device* d, ID3D12Resource* r, ID3D12R
   g_orig_uav(d, r, cnt, desc, h);
 }
 
-UINT W = 512, H = 256;
-constexpr UINT SQ = 48, X0 = 100, Y0 = 100;
+UINT W = 512, H = 256, SQ = 48;
+constexpr UINT X0 = 100, Y0 = 100;
 
 struct Ctx {
   ID3D12Device* dev;
@@ -281,7 +281,9 @@ int main(int argc, char** argv) {
   const float MVSCALE_X = argc > 6 ? float(atof(argv[6])) : 1.0f;
   const float MVSCALE_Y = argc > 7 ? float(atof(argv[7])) : MVSCALE_X;
   if (argc > 9) W = atoi(argv[8]), H = atoi(argv[9]);
-  if (frames < 3 || !STEP || H < Y0 + SQ || uint64_t(frames - 1) * STEP + X0 + SQ + disparity > W) {
+  if (argc > 10) SQ = atoi(argv[10]);
+  if (frames < 3 || !STEP || !SQ || uint64_t(Y0) + SQ > H ||
+      uint64_t(frames - 1) * STEP + X0 + SQ + disparity > W) {
     printf("invalid witness geometry: need at least three frames and a square that stays within the image\n");
     return 1;
   }
@@ -543,6 +545,7 @@ int main(int argc, char** argv) {
       int ext[2];
       const double x = square_x(output, ext);
       const double t = (x - prev_x) / (cur_x - prev_x), want = double(idx) / (ec + 1);
+      const double edge_t = ext[0] < 0 ? -1 : ((ext[0] + ext[1] + 1) * 0.5 - prev_x) / (cur_x - prev_x);
       const double ms = gpu_n[idx] ? gpu_ms[idx] / gpu_n[idx] : 0;
       const double pair_delta = side == 0 ? 0 : std::fabs(t - phase[idx]);
       const double disparity_error = side && disparity ? std::fabs(x - other_x[idx] - disparity) : 0;
@@ -551,9 +554,9 @@ int main(int argc, char** argv) {
       other_x[idx] = x;
       last_t = t;
       all_ok = all_ok && ok;
-      printf("eye %d index %u/%u: square x = %.1f, t = %.3f (expected %.3f, phase delta %.3f; bright %d..%d) "
+      printf("eye %d index %u/%u: square x = %.1f, t = %.3f (expected %.3f, phase delta %.3f; bright %d..%d, edge t %.3f) "
              "untouched %u px, disparity error %.3f px, mean GPU %.3f ms %s\n",
-             side, idx, ec, x, t, want, pair_delta, ext[0], ext[1], magenta_px, disparity_error, ms,
+             side, idx, ec, x, t, want, pair_delta, ext[0], ext[1], edge_t, magenta_px, disparity_error, ms,
              ok ? "ok" : "WRONG");
     }
     if (want_real)

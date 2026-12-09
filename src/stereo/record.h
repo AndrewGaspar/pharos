@@ -68,6 +68,12 @@ void rec_clear_uav_uint(ID3D11UnorderedAccessView* v, const UINT c[4]);
 void rec_execute(ID3D11CommandList* cl, BOOL restore);
 void rec_ps_set_shader(ID3D11PixelShader* s, ID3D11ClassInstance* const* ci, UINT n);
 void rec_cs_set_shader(ID3D11ComputeShader* s, ID3D11ClassInstance* const* ci, UINT n);
+void rec_om_set_render_targets(UINT count, ID3D11RenderTargetView* const* targets, ID3D11DepthStencilView* depth);
+void rec_om_set_render_targets_and_uavs(UINT count, ID3D11RenderTargetView* const* targets, ID3D11DepthStencilView* depth,
+                                       UINT uav_slot, UINT uav_count, ID3D11UnorderedAccessView* const* uavs,
+                                       const UINT* initial_counts);
+void rec_rs_set_viewports(UINT count, const D3D11_VIEWPORT* viewports);
+void rec_rs_set_scissor_rects(UINT count, const D3D11_RECT* scissors);
 void rec_clear_state();
 
 // Installs the recorder's own hooks on the immediate context (vtable of the immediate context's
