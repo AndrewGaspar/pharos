@@ -2351,7 +2351,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   c->VSGetShader(&vs, nullptr, nullptr);
   if (trace::shader_hash(vs.Get()) != profile().movie_vs) return skip(0, "sr: movie fit skipped (vertex shader)");
 
-  std::lock_guard lock(g_mu);
+  std::unique_lock lock(g_mu);
   ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
   ComPtr<ID3D11DepthStencilView> depth;
   c->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
@@ -2375,11 +2375,26 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
     return skip(1, "sr: movie fit skipped (render-target view)");
   D3D11_TEXTURE2D_DESC target{};
   dest->GetDesc(&target);
+  if (!C.sc || target.Format != DXGI_FORMAT_R8G8B8A8_UNORM || target.SampleDesc.Count != 1 ||
+      target.ArraySize != 1 || target.MipLevels != 1)
+    return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
   const bool frame_size = (target.Width == C.rw && target.Height == C.rh) ||
                           (target.Width == C.dw && target.Height == C.dh);
-  if (!C.sc || !frame_size || target.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
-      target.SampleDesc.Count != 1 || target.ArraySize != 1 || target.MipLevels != 1)
-    return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+  UINT movie_width = target.Width, movie_height = target.Height;
+  if (!frame_size) {
+    // Unity r114 rendered the Bink quad into the engine's 3036x1320
+    // mode alias, then copied it across the native 2868x1320 picture.
+    // Fit in the real mode's space and map onto that known source grid.
+    if (!g_hdr_stream_mode.w)
+      return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+    const ComPtr<IDXGISwapChain> owner{C.sc};
+    lock.unlock();  // HDR validation takes the carrier lock before SR.
+    const auto physical = hdr::stream_game_mode_target(owner.Get());
+    lock.lock();
+    if (owner.Get() != C.sc || physical != hdr::Extent{C.dw, C.dh} ||
+        !real_mode(&movie_width, &movie_height) || physical != hdr::Extent{movie_width, movie_height})
+      return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+  }
 
   D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
   UINT count = UINT(std::size(viewports));
@@ -2425,7 +2440,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
       planes[3].Width != 4 || planes[3].Height != 4)
     return skip(4, "sr: movie fit skipped (movie planes)");
 
-  const auto fit = fit_movie(target.Width, target.Height, source_width, source_height);
+  const auto fit = fit_movie(movie_width, movie_height, source_width, source_height);
   if (fit.x == 0 && fit.y == 0) return false;
   ComPtr<ID3D11RasterizerState> rasterizer;
   c->RSGetState(&rasterizer);
@@ -2442,7 +2457,10 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   InternalScope internal;
   const float black[4] = {0, 0, 0, 1};
   c->ClearRenderTargetView(rtv.Get(), black);
-  viewports[0] = {fit.x, fit.y, fit.width, fit.height, native.MinDepth, native.MaxDepth};
+  const float x_scale = float(target.Width) / movie_width;
+  const float y_scale = float(target.Height) / movie_height;
+  viewports[0] = {fit.x * x_scale, fit.y * y_scale, fit.width * x_scale, fit.height * y_scale,
+                  native.MinDepth, native.MaxDepth};
   set_vp(c, count, viewports);
   draw_orig(c, n, start);
   viewports[0] = native;
@@ -2450,7 +2468,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   static std::atomic<unsigned> logs{0};
   if (logs.fetch_add(1, std::memory_order_relaxed) < 4)
     ACO_LOG("sr: movie %ux%u fit to %.1fx%.1f@%.1f,%.1f in %ux%u (%u viewports)",
-            source_width, source_height, fit.width, fit.height, fit.x, fit.y, target.Width, target.Height, count);
+            source_width, source_height, fit.width, fit.height, fit.x, fit.y, movie_width, movie_height, count);
   return true;
 }
 
