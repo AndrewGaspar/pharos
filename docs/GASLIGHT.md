@@ -5,6 +5,14 @@ AnvilNext 2.0, Direct3D 11 under DXVK). This document covers what was found, how
 established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2), and the lab results
 for frame generation and stereo.
 
+The package manifest remains at `0.1.0-dev.5`. The later SDR frame-generation and
+stereo results below describe the candidate source. Both features default to off.
+`scripts/package-port syndicate -` builds the D3D11 proxy and includes the bundled
+NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
+options. The manifest names Ubisoft product 1875. Quiver's read-only plans verify
+that route on Framework and Rayblaster. Quiver uses the product manifest for a
+paired Steam copy when present. [Frame Generation](FRAME_GENERATION.md)
+
 Phase 1 delivered:
 
 - `src/ports/gaslight*.cpp`: a `d3d11.dll` proxy. It writes `gaslight.log`, reads `gaslight.ini`

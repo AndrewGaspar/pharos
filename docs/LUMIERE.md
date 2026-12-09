@@ -10,7 +10,17 @@ Each claim says how it was established. **Static** means read from files in the 
 from the protected code). **Live** means seen in a lab run. **Measured** means taken from a
 capture, log or timed run, with the run number.
 
-## Status (0.1.0-dev.1)
+## Released baseline and SDR candidate
+
+The package manifest remains at `0.1.0-dev.3`. The later SDR frame-generation and
+stereo results below describe the candidate source. Both features default to off.
+`scripts/package-port unity -` builds the D3D11 proxy and includes the bundled
+NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
+options. [Frame Generation](FRAME_GENERATION.md)
+
+The manifest names Ubisoft product 857. Quiver on Rayblaster resolves both that
+product and `steam:289650` to its installed Steam copy, as confirmed by read-only
+mod listings and vanilla plans.
 
 - `dist/ports/unity-skip-intros`: a Quiver fix that hides the startup movies (live, r24).
 - DLSS Super Resolution with the HUD at display size: working in-world at 16:9, 32:9 and 16:10

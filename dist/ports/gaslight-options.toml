@@ -49,7 +49,7 @@ type = "enum"
 label = "Stereo rendering"
 values = [{value="off", label="Off"}, {value="auto", label="Detect stereo display"}, {value="sbs", label="On"}]
 stereo = { auto = "auto", sbs = "sbs", off = "off" }
-help = "Renders a left and right eye for each gameplay frame."
+help = "Renders for a side-by-side display or Quiver stereo stream, with Detect following its mode. Game anti-aliasing must be off (see Graphics)."
 apply = "live"
 
 [option."stereo.output"]
@@ -57,6 +57,7 @@ type = "enum"
 label = "Side-by-side packing"
 values = [{value="auto", label="Automatic"}, {value="hsbs", label="Half width"}, {value="sbs", label="Full width"}]
 stereo = { auto = "auto", sbs = "sbs" }
+help = "Automatic uses half width on the desktop and full width for a Quiver stereo stream. Full-width desktop output requires a compatible HypXRland stereo display and a native Wayland game window."
 apply = "restart"
 
 [option."stereo.separation"]
@@ -87,7 +88,7 @@ apply = "live"
 [option."fg.enabled"]
 type = "bool"
 label = "DLSS Frame Generation (experimental)"
-help = "Generates intermediate SDR frames with DLSS SR, DLAA, or native rendering with game AA off. Moving objects may show artifacts."
+help = "Generates intermediate SDR frames on supported NVIDIA GPUs. Native rendering needs game anti-aliasing off, and fast-moving objects can show artifacts."
 apply = "live"
 
 [option."fg.toggle_key"]
@@ -102,7 +103,7 @@ apply = "live"
 type = "enum"
 label = "Display multiplier"
 values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
-help = "The driver limits the available multipliers. Automatic adjusts to the frame rate."
+help = "GeForce RTX 40 supports 2×, and 3×–6× need Multi Frame Generation hardware such as RTX 50. Automatic aims for the target rate within the driver’s limits."
 apply = "live"
 
 [option."fg.count_min"]
@@ -128,6 +129,7 @@ unit = "Hz"
 min = 30
 max = 1000
 special = [{value = 0, label = "Display refresh rate"}]
+help = "The combined rate of rendered and generated frames that Automatic aims for."
 apply = "live"
 
 [option."fg.hudless"]
