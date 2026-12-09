@@ -28,6 +28,9 @@
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "ports/anvil11_stereo.h"
+#endif
 
 using namespace aco;
 using namespace aco::vt;
@@ -176,6 +179,9 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) 
   uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
   if (n % 64 == 0) anvil11::reload_config();
+#ifdef ANVIL11_STEREO_REPLAY
+  if (sc == g_sc && !(flags & DXGI_PRESENT_TEST)) anvil11::stereo::present(sc);
+#endif
   anvil11::sr::before_present(sc);
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
@@ -196,6 +202,9 @@ bool from_game(void* ret) {
 }
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (sc == g_sc) anvil11::stereo::resize();
+#endif
   HRESULT hr = E_FAIL;
   if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
     hr = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);

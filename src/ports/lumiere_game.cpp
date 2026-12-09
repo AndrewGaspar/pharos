@@ -493,5 +493,5 @@ bool native_aa_off() {
 }
 
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status};
+const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off};
 }  // namespace lumiere_game

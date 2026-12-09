@@ -2187,6 +2187,9 @@ void display_size(UINT* w, UINT* h) {
 }
 
 bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
+#ifdef ANVIL11_STEREO_REPLAY
+bool stereo_native_frame() { return g_installed && !g_routing && vert_zoom() == 1.0f; }
+#endif
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
   if (!g_installed) return;
   std::lock_guard lk(g_modes_mu);
