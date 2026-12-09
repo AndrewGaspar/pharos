@@ -157,8 +157,7 @@ The offline camera checker accepted 19 distinct Unity blocks from those seven tr
 analytic disparity at 1, 4 and 20 m was 0.002843 px. The additional world-space round-trip error
 was at most 0.000025 units. The checks also covered byte-identical zero separation, preservation
 of rows 31 onward, and rejection of incompatible byte counts, projections and eye positions.
-This validates the camera transform on recorded data. The two-eye renderer needs a live replay
-check.
+These checks validate the camera transform on recorded data.
 
 Rayblaster r76 `cap-001` and `cap-002` traced all 22 native and nonzero-stereo draws into the same
 2× MSAA HUD target. In mono the game overwrote the immediate b2 with a fixed camera basis and
@@ -166,6 +165,20 @@ zero origin. The nonzero left eye still had the larger private world-camera buff
 those draws. When the game uploads the verified HUD camera, the fix rebinds the native buffer in
 only the stages still using a replacement of that buffer. The recorder also replays those
 bindings for the right eye.
+
+Rayblaster r78 ran the same 1280×720 vault scene on `ace3ece`. At 64 mm eye
+separation the saved native pair retained all four face-button glyphs. The objective
+had 201 bright pixels at centroid (85.32, 468.24) in mono and in each eye. The r76
+pair had zero bright pixels in the same region. The 12-frame DLAA controls used
+zero and 64 mm separation. At zero, all 921,600 pixels matched between eyes. At
+64 mm, the mean absolute channel difference was 3.91 out of 255 and the HUD glyph
+masks retained at least 0.982 intersection-over-union with the mono reference.
+
+The 64 mm Quality run reconstructed 853×480 to 1280×720 in each eye for all 12
+packed frames. The last pair's SR receipt at simulation frame 12584 identifies
+both immediate depth cameras, both successful evaluations, and equal jitter
+(0.375, 0.055556) with the HUD drawn unjittered. These vault runs used half-SBS
+and frame generation off.
 
 ## The render size (live, r14-r33)
 
