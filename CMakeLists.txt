@@ -180,7 +180,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/ports/bifrost_resources.cpp
   src/ports/bifrost_uploads.cpp
   src/ports/bifrost_slots.cpp
-  src/ports/bifrost_config.cpp
+  src/ports/core_config_defaults.cpp
   src/ports/bifrost_pacer.cpp
   src/ports/bifrost_trace.cpp
   src/ports/bifrost.def)
@@ -206,7 +206,10 @@ endfunction()
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
 add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/gaslight_profile.cpp
   src/ports/gaslight_game.cpp src/ports/gaslight_stereo_camera.cpp)
-target_compile_definitions(gaslight PRIVATE GASLIGHT_STEREO_CAMERA_PROBE)
+target_compile_definitions(gaslight PRIVATE GASLIGHT_STEREO_CAMERA_PROBE ANVIL11_STEREO_REPLAY)
+target_sources(gaslight PRIVATE src/ports/anvil11_stereo.cpp src/stereo/record.cpp)
 # Lumiere: Assassin's Creed Unity (D3D11, ACU.exe): the same, with Unity's passes and camera layout.
 add_anvil11_port(lumiere ACU Lumiere "Assassin's Creed Unity" src/ports/lumiere_profile.cpp
   src/ports/lumiere_desktop.cpp src/ports/lumiere_game.cpp src/ports/lumiere_lab.cpp)
+target_compile_definitions(lumiere PRIVATE ANVIL11_STEREO_REPLAY)
+target_sources(lumiere PRIVATE src/ports/anvil11_stereo.cpp src/ports/gaslight_stereo_camera.cpp src/stereo/record.cpp)

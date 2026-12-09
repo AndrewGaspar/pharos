@@ -18,6 +18,9 @@
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
 #include "stereo/camera.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "ports/anvil11_stereo.h"
+#endif
 
 namespace aco {
 
@@ -273,6 +276,26 @@ bool upload_only(ID3D11Resource* res) {
 using Cb1Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext1*, UINT, UINT, ID3D11Buffer* const*, const UINT*,
                                        const UINT*);
 
+unsigned filter_camera(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT count,
+                       ID3D11Buffer* const* buffers, const UINT* first, [[maybe_unused]] const UINT* lengths,
+                       ID3D11Buffer** output, UINT* offsets, UINT* sizes) {
+#ifdef ANVIL11_STEREO_REPLAY
+  return anvil11::stereo::filter_camera(ctx, stage == kVS || stage == kPS || stage == kCS, start, count,
+                                       buffers, first, lengths, output, offsets, sizes);
+#else
+  return cam_filter(ctx, stage, start, count, buffers, first, output, offsets, sizes);
+#endif
+}
+
+ID3D11SamplerState* const* filter_samplers(ID3D11SamplerState* const* input, [[maybe_unused]] UINT count,
+                                         [[maybe_unused]] ID3D11SamplerState** output) {
+#ifdef ANVIL11_STEREO_REPLAY
+  return input;
+#else
+  return upscaler_bind_samplers(input, count, output);
+#endif
+}
+
 // Rebinds the slots cam_filter redirected (bit i of mask) to the per-eye camera pool.
 template <typename SetCb1>
 void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, ID3D11Buffer** rb, UINT* rf, UINT* rn,
@@ -296,7 +319,7 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
                                                     ID3D11Buffer* const* b) {                                       \
     ID3D11Buffer* rb[16];                                                                                           \
     UINT rf[16], rn[16];                                                                                            \
-    unsigned mask = n <= 16 ? cam_filter(self, Stage, s, n, b, nullptr, rb, rf, rn) : 0;                           \
+    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, nullptr, nullptr, rb, rf, rn) : 0;                 \
     bool rec = ACO_REC_WANT(self);                                                                                  \
     if (rec) {                                                                                                      \
       Refs<ID3D11Buffer> r(b, n);                                                                                   \
@@ -318,7 +341,7 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
   void STDMETHODCALLTYPE hk_##S##SetSamplers(ID3D11DeviceContext* self, UINT s, UINT n,                              \
                                              ID3D11SamplerState* const* v) {                                        \
     ID3D11SamplerState* biased[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT];                                              \
-    v = upscaler_bind_samplers(v, n, biased); /* the LOD bias for a render scale changed while running */          \
+    v = filter_samplers(v, n, biased);                                                                            \
     if (ACO_REC_WANT(self)) {                                                                                       \
       Refs<ID3D11SamplerState> r(v, n);                                                                             \
       rec_push([s, n, r](ID3D11DeviceContext* c) { c->S##SetSamplers(s, n, r.data()); });                          \
@@ -329,7 +352,7 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
                                                      ID3D11Buffer* const* b, const UINT* f, const UINT* k) {        \
     ID3D11Buffer* rb[16];                                                                                           \
     UINT rf[16], rn[16];                                                                                            \
-    unsigned mask = n <= 16 ? cam_filter(self, Stage, s, n, b, f, rb, rf, rn) : 0;                                 \
+    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, f, k, rb, rf, rn) : 0;                            \
     bool rec = ACO_REC_WANT(self);                                                                                  \
     if (rec) {                                                                                                      \
       Refs<ID3D11Buffer> r(b, n);                                                                                   \
@@ -1185,7 +1208,9 @@ void rec_install(ID3D11DeviceContext* imm) {
   H(CopyStructureCount);
   H(GenerateMips);
   H(SetResourceMinLOD);
+#ifndef ANVIL11_STEREO_REPLAY
   H(ResolveSubresource);
+#endif
   H(CSSetUnorderedAccessViews);
   H1(CopySubresourceRegion1);
   H1(UpdateSubresource1);

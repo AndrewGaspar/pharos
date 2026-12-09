@@ -485,6 +485,13 @@ const char* status() {
 
 }  // namespace
 
+bool native_aa_off() {
+  std::lock_guard lk(g_mu);
+  if (!g_ok || busy() || geti(g_settings, kModeIndex) < 0) return false;
+  const auto& aa = kFields[kAA];
+  return get(g_settings, aa) == 0 && get(g_applied, aa) == 0;
+}
+
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status};
+const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off};
 }  // namespace lumiere_game

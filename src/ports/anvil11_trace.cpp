@@ -18,11 +18,16 @@
 #include <vector>
 
 #include "core/hook.h"
+#include "core/lab.h"
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "ports/anvil11_sr.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include <wrl/client.h>
+#include "ports/anvil11_stereo.h"
+#include "stereo/record.h"
+#endif
 #ifdef GASLIGHT_STEREO_CAMERA_PROBE
-#include "core/lab.h"
 #include "ports/gaslight_stereo_camera.h"
 #endif
 
@@ -50,7 +55,12 @@ std::atomic<uint64_t> g_frame{0};
 ID3D11DeviceContext* g_immediate = nullptr;
 thread_local bool t_internal = false;
 // The port's own calls (SR) are not recorded either.
-inline bool internal() { return t_internal || anvil11::sr::t_internal; }
+inline bool internal() {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (aco::g_rec_replaying) return true;
+#endif
+  return t_internal || anvil11::sr::t_internal;
+}
 
 std::mutex g_mu;  // everything below
 std::vector<std::string> g_events;
@@ -469,41 +479,61 @@ std::string args_of(std::initializer_list<long long> v) {
 // ---- context hooks ----
 
 #define CTX_ORIG(fn, slot) orig<decltype(fn)>(ctx, slot)
+#ifdef ANVIL11_STEREO_REPLAY
+#define RECORD_REPLAY(call) do { if (ACO_REC_WANT(ctx)) aco::rec_##call; } while (false)
+#else
+#define RECORD_REPLAY(call) do {} while (false)
+#endif
+
 
 void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
+  RECORD_REPLAY(draw(n, start));
+#ifdef ANVIL11_STEREO_REPLAY
+  if (n <= 6) stereo::drawn(ctx);
+#endif
   if (capturing() && !internal()) record_draw(ctx, "Draw", args_of({n, start}), n <= 6);
-  if (sr::draw(ctx, n, start)) return;
-  CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
+  if (!sr::draw(ctx, n, start)) CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
+#ifdef ANVIL11_STEREO_REPLAY
+  if (n <= 6) stereo::after_draw(ctx);
+#endif
 }
 void WINAPI hk_DrawIndexed(ID3D11DeviceContext* ctx, UINT n, UINT start, INT base) {
+  RECORD_REPLAY(draw_indexed(n, start, base));
   if (capturing() && !internal()) record_draw(ctx, "DrawIndexed", args_of({n, start, base}), false);
   CTX_ORIG(hk_DrawIndexed, Context_DrawIndexed)(ctx, n, start, base);
 }
 void WINAPI hk_DrawInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT sv, UINT si) {
+  RECORD_REPLAY(draw_instanced(n, inst, sv, si));
   if (capturing() && !internal()) record_draw(ctx, "DrawInstanced", args_of({n, inst, sv, si}), false);
   CTX_ORIG(hk_DrawInstanced, Context_DrawInstanced)(ctx, n, inst, sv, si);
 }
 void WINAPI hk_DrawIndexedInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT si, INT bv, UINT sinst) {
+  RECORD_REPLAY(draw_indexed_instanced(n, inst, si, bv, sinst));
   if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstanced", args_of({n, inst, si, bv, sinst}), false);
   CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst);
 }
 void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  RECORD_REPLAY(draw_indexed_instanced_indirect(b, off));
   if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
   CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off);
 }
 void WINAPI hk_DrawInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  RECORD_REPLAY(draw_instanced_indirect(b, off));
   if (capturing() && !internal()) record_draw(ctx, "DrawInstancedIndirect", args_of({off}), false);
   CTX_ORIG(hk_DrawInstancedIndirect, Context_DrawInstancedIndirect)(ctx, b, off);
 }
 void WINAPI hk_Dispatch(ID3D11DeviceContext* ctx, UINT x, UINT y, UINT z) {
+  RECORD_REPLAY(dispatch(x, y, z));
   if (capturing() && !internal()) record_dispatch(ctx, "Dispatch", args_of({x, y, z}));
   CTX_ORIG(hk_Dispatch, Context_Dispatch)(ctx, x, y, z);
 }
 void WINAPI hk_DispatchIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  RECORD_REPLAY(dispatch_indirect(b, off));
   if (capturing() && !internal()) record_dispatch(ctx, "DispatchIndirect", args_of({off}));
   CTX_ORIG(hk_DispatchIndirect, Context_DispatchIndirect)(ctx, b, off);
 }
 void WINAPI hk_ClearRTV(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v, const FLOAT c[4]) {
+  RECORD_REPLAY(clear_rtv(v, c));
   if (capturing() && !internal() && v) {
     std::string s;
     appendf(s, "{\"op\":\"ClearRTV\",\"color\":[%g,%g,%g,%g],\"view\":", c[0], c[1], c[2], c[3]);
@@ -513,6 +543,7 @@ void WINAPI hk_ClearRTV(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v, con
   CTX_ORIG(hk_ClearRTV, Context_ClearRenderTargetView)(ctx, sr::clear_rtv(ctx, v), c);
 }
 void WINAPI hk_ClearDSV(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 st) {
+  RECORD_REPLAY(clear_dsv(v, f, d, st));
   if (capturing() && !internal() && v) {
     std::string s;
     appendf(s, "{\"op\":\"ClearDSV\",\"flags\":%u,\"depth\":%g,\"stencil\":%u,\"view\":", f, d, st);
@@ -522,6 +553,7 @@ void WINAPI hk_ClearDSV(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v, UIN
   CTX_ORIG(hk_ClearDSV, Context_ClearDepthStencilView)(ctx, sr::clear_dsv(ctx, v), f, d, st);
 }
 void WINAPI hk_ClearUAVf(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v, const FLOAT c[4]) {
+  RECORD_REPLAY(clear_uav_float(v, c));
   if (capturing() && !internal() && v) {
     std::string s = "{\"op\":\"ClearUAVFloat\",\"view\":";
     describe_uav(s, v);
@@ -530,6 +562,7 @@ void WINAPI hk_ClearUAVf(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
   CTX_ORIG(hk_ClearUAVf, Context_ClearUnorderedAccessViewFloat)(ctx, v, c);
 }
 void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v, const UINT c[4]) {
+  RECORD_REPLAY(clear_uav_uint(v, c));
   if (capturing() && !internal() && v) {
     std::string s = "{\"op\":\"ClearUAVUint\",\"view\":";
     describe_uav(s, v);
@@ -538,6 +571,7 @@ void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
   CTX_ORIG(hk_ClearUAVu, Context_ClearUnorderedAccessViewUint)(ctx, v, c);
 }
 void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
+  RECORD_REPLAY(copy_resource(dst, src));
   if (capturing() && !internal()) {
     std::string s = "{\"op\":\"CopyResource\",\"dst\":{";
     describe_resource(s, dst);
@@ -549,6 +583,7 @@ void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D1
 }
 void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ssub, const D3D11_BOX* box) {
+  RECORD_REPLAY(copy_subresource(dst, dsub, x, y, z, src, ssub, box));
   if (capturing() && !internal()) {
     std::string s;
     appendf(s, "{\"op\":\"CopySubresourceRegion\",\"dsub\":%u,\"ssub\":%u,\"at\":[%u,%u,%u],\"dst\":{", dsub, ssub, x, y, z);
@@ -563,6 +598,14 @@ void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* d
 }
 void WINAPI hk_ResolveSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, ID3D11Resource* src,
                                   UINT ssub, DXGI_FORMAT fmt) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (ACO_REC_WANT(ctx)) {
+    Microsoft::WRL::ComPtr<ID3D11Resource> target = dst, source = src;
+    aco::rec_push([target, dsub, source, ssub, fmt](ID3D11DeviceContext* replay) {
+      replay->ResolveSubresource(target.Get(), dsub, source.Get(), ssub, fmt);
+    }, aco::RecKind::Copy);
+  }
+#endif
   if (capturing() && !internal()) {
     std::string s;
     appendf(s, "{\"op\":\"CopyResolve\",\"fmt\":%d,\"dst\":{", int(fmt));
@@ -586,6 +629,12 @@ bool is_cb(ID3D11Resource* r) {
 HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags,
                       D3D11_MAPPED_SUBRESOURCE* m) {
   HRESULT hr = CTX_ORIG(hk_Map, Context_Map)(ctx, r, sub, type, flags, m);
+#ifdef ANVIL11_STEREO_REPLAY
+  if (SUCCEEDED(hr) && m) {
+    if (ACO_REC_WANT(ctx)) aco::rec_map(r, sub, type, flags, m, false);
+    stereo::mapped(ctx, r, sub, type, m->pData);
+  }
+#endif
   if (SUCCEEDED(hr) && sub == 0) sr::after_map(ctx, r, type, m);
   if (g_shadow.load(std::memory_order_relaxed) && !internal() && SUCCEEDED(hr) && m && type != D3D11_MAP_READ &&
       is_cb(r)) {
@@ -608,6 +657,10 @@ void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
       g_maps.erase(it);
     }
   }
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::unmapped(ctx, r, sub);
+  if (ctx == aco::g_rec_imm && !aco::g_rec_replaying) aco::rec_unmap(r, sub, false, nullptr);
+#endif
   CTX_ORIG(hk_Unmap, Context_Unmap)(ctx, r, sub);
 }
 void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
@@ -622,11 +675,18 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
     cb.bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + d.ByteWidth);
     cb.version++;
   }
+  RECORD_REPLAY(update(r, sub, box, data, pitch, depth, 0, false));
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::updated(ctx, r, sub, box, data);
+#endif
   CTX_ORIG(hk_UpdateSubresource, Context_UpdateSubresource)(ctx, r, sub, box, data, pitch, depth);
 }
 HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D11CommandList** out) {
   HRESULT hr = CTX_ORIG(hk_FinishCommandList, Context_FinishCommandList)(ctx, restore, out);
   sr::finished_list(ctx, SUCCEEDED(hr) && out ? *out : nullptr);
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::finish_list(ctx, SUCCEEDED(hr) && out ? *out : nullptr);
+#endif
   std::lock_guard lock(g_mu);
   auto it = g_deferred.find(ctx);
   if (it != g_deferred.end()) {
@@ -639,6 +699,10 @@ HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D
   return hr;
 }
 void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* cl, BOOL restore) {
+  RECORD_REPLAY(execute(cl, restore));
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::before_list(ctx, cl);
+#endif
   sr::executing_list(ctx, cl);
   {
     std::lock_guard lock(g_mu);
@@ -658,7 +722,33 @@ void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* c
   sr::executed_list(ctx, cl);
 }
 
+#ifdef ANVIL11_STEREO_REPLAY
+void WINAPI hk_PSSetShader(ID3D11DeviceContext* ctx, ID3D11PixelShader* shader,
+                          ID3D11ClassInstance* const* classes, UINT count) {
+  RECORD_REPLAY(ps_set_shader(shader, classes, count));
+  CTX_ORIG(hk_PSSetShader, Context_PSSetShader)(ctx, shader, classes, count);
+}
+
+void WINAPI hk_CSSetShader(ID3D11DeviceContext* ctx, ID3D11ComputeShader* shader,
+                          ID3D11ClassInstance* const* classes, UINT count) {
+  RECORD_REPLAY(cs_set_shader(shader, classes, count));
+  CTX_ORIG(hk_CSSetShader, Context_CSSetShader)(ctx, shader, classes, count);
+}
+
+void WINAPI hk_ClearState(ID3D11DeviceContext* ctx) {
+  RECORD_REPLAY(clear_state());
+  CTX_ORIG(hk_ClearState, Context_ClearState)(ctx);
+}
+#endif
+
 void hook_context(ID3D11DeviceContext* ctx) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (lab_active()) {
+    hook_vtable(ctx, Context_PSSetShader, reinterpret_cast<void*>(hk_PSSetShader));
+    hook_vtable(ctx, Context_CSSetShader, reinterpret_cast<void*>(hk_CSSetShader));
+    hook_vtable(ctx, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
+  }
+#endif
   hook_vtable(ctx, Context_Draw, reinterpret_cast<void*>(hk_Draw));
   hook_vtable(ctx, Context_DrawIndexed, reinterpret_cast<void*>(hk_DrawIndexed));
   hook_vtable(ctx, Context_DrawInstanced, reinterpret_cast<void*>(hk_DrawInstanced));
@@ -716,6 +806,9 @@ HRESULT WINAPI hk_CreateDeferredContext(ID3D11Device* dev, UINT flags, ID3D11Dev
   HRESULT hr = orig<decltype(hk_CreateDeferredContext)>(dev, Device_CreateDeferredContext)(dev, flags, out);
   if (SUCCEEDED(hr) && out && *out) {
     hook_context(*out);
+#ifdef ANVIL11_STEREO_REPLAY
+    if (lab_active()) aco::rec_install_cb_hooks(*out);
+#endif
     hook_vtable(*out, Context_FinishCommandList, reinterpret_cast<void*>(hk_FinishCommandList));
     static std::atomic<int> n{0};
     ACO_LOG("deferred context %d created", ++n);
@@ -762,6 +855,9 @@ void install(ID3D11Device* dev) {
   dev->GetImmediateContext(&ctx);
   g_immediate = ctx;  // the newest device is the game's renderer
   hook_context(ctx);
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::install(ctx);
+#endif
   ctx->Release();
 }
 

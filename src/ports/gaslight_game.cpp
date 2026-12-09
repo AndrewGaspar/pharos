@@ -351,6 +351,10 @@ const char* status() {
 
 }  // namespace
 
+bool native_aa_off() {
+  std::lock_guard lk(g_mu);
+  return g_settings && g_flag_apply && !*g_flag_apply && get(g_settings, kFields[kAA]) == 0;
+}
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status};
+const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off};
 }  // namespace gaslight_game

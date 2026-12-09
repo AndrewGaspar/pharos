@@ -34,6 +34,9 @@
 #include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
 #include "reflex/reflex.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "ports/anvil11_stereo.h"
+#endif
 
 using namespace aco;
 using namespace aco::vt;
@@ -236,9 +239,14 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
 
   const uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
-  if (n % 64 == 0) anvil11::reload_config();
   anvil11::stereo_display::begin(sc, flags, true);
-  anvil11::sr::before_present(sc);
+#ifdef ANVIL11_STEREO_REPLAY
+  const bool stereo_image = anvil11::stereo::present(sc);
+#else
+  const bool stereo_image = false;
+#endif
+  if (n % 64 == 0) anvil11::reload_config();
+  anvil11::sr::before_present(sc, stereo_image);
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) {
@@ -251,8 +259,8 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (!real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n)) {
-    if (!fg_present) fg12_break_history();
+  if (stereo_image || !real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n)) {
+    if (stereo_image || !fg_present) fg12_break_history();
     const int64_t call = present_now_us();
     result = present();
     if (result == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
@@ -290,6 +298,9 @@ bool from_game(void* ret) {
 }
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (sc == g_sc.load()) anvil11::stereo::resize();
+#endif
   anvil11::stereo_display::invalidate(sc);
   if (sc == g_sc.load()) anvil11::fg::resize();
   HRESULT hr = E_FAIL;
