@@ -730,9 +730,12 @@ class ReplayState {
     sr::InternalScope internal;
     g_immediate1->SwapDeviceContextState(g_scratch.Get(), &native_);
   }
-  ~ReplayState() {
+  ~ReplayState() { restore(); }
+  void restore() {
+    if (!native_) return;
     sr::InternalScope internal;
     g_immediate1->SwapDeviceContextState(native_.Get(), nullptr);
+    native_.Reset();
   }
  private:
   ComPtr<ID3DDeviceContextState> native_;
@@ -752,21 +755,27 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   if ((g_half_separation || g_reconstruct) && !g_last_lists)
     return R"({"state":"failed","reason":"no qualified deferred camera bindings"})";
   bool left_dlss = false;
+  ComPtr<ID3D11Texture2D> left_color;
   if (g_reconstruct) {
     sr::EyeScope eye(0);
-    if (!sr::finish_eye(chain)) return R"({"state":"failed","reason":"left physical back buffer was not completed"})";
+    if (!sr::finish_eye(chain, left_color.GetAddressOf()))
+      return R"({"state":"failed","reason":"left eye output was not completed")" +
+             std::string(",\"sr_receipt\":") + sr::stereo_receipt_json() + "}";
     image_ready = true;
-    left_dlss = sr::stereo_eye_evaluated(0);
+    left_dlss = true;
+  } else {
+    left_color = frame.source;
   }
-  ReplayState state;
-  g_immediate->CopyResource(g_eye_surfaces.left.Get(), frame.source.Get());
-  auto left = pack ? std::vector<uint8_t>{} : frame.pixels(frame.source.Get());
+  g_immediate->CopyResource(g_eye_surfaces.left.Get(), left_color.Get());
+  auto left = pack ? std::vector<uint8_t>{} : frame.pixels(left_color.Get());
   const auto stem = pack ? std::wstring{} : aco::out_dir() + L"\\stereo-" + std::to_wstring(g_number + 1);
   unsigned taps = g_tapping ? save_taps(stem, 0) : 0;
+  ReplayState state;
   g_last_lists = 0;
   g_executed = 0;
   g_scene_passes = 0;
   bool right_dlss = false;
+  ComPtr<ID3D11Texture2D> right_color;
   {
     sr::EyeScope eye(1);
     {
@@ -776,23 +785,25 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     }
     if (g_reconstruct) {
       aco::rec_replay(recording, g_immediate);
-      right_dlss = sr::finish_eye(chain) && sr::stereo_eye_evaluated(1);
+      right_dlss = sr::finish_eye(chain, right_color.GetAddressOf());
     } else {
       sr::InternalScope internal;
       aco::rec_replay(recording, g_immediate);
+      right_color = frame.source;
     }
   }
   const auto dlss = [&] { return ",\"dlss_eyes\":[" + std::string(left_dlss ? "true" : "false") + "," +
                            (right_dlss ? "true" : "false") + "]" +
                            (g_reconstruct ? ",\"sr_receipt\":" + sr::stereo_receipt_json() : ""); };
-  if (g_reconstruct && (!left_dlss || !right_dlss)) {
+  if (g_reconstruct && !right_dlss) {
+    state.restore();
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
-    return R"({"state":"failed","reason":"missing per-eye DLSS evaluation")" + dlss() + "}";
+    return R"({"state":"failed","reason":"right eye output was not completed")" + dlss() + "}";
   }
   const bool got_world = g_executed >= 5 && (g_scene_passes & kScenePasses) == kScenePasses;
   const bool got_camera = (!g_half_separation && !g_reconstruct) || g_last_lists != 0;
   if (pack && got_world && got_camera) {
-    g_immediate->CopyResource(g_eye_surfaces.right.Get(), frame.source.Get());
+    g_immediate->CopyResource(g_eye_surfaces.right.Get(), right_color.Get());
     const bool swapped = config().swap_eyes;
     frame.pack(g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get(), swapped);
     if (FAILED(g_device->GetDeviceRemovedReason()))
@@ -828,11 +839,13 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     return receipt;
   }
   if (pack) {
+    state.restore();
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
     return R"({"state":"failed","reason":"unable to replay world and camera"})";
   }
-  auto right = frame.pixels(frame.source.Get());
+  auto right = frame.pixels(right_color.Get());
   if (g_tapping) taps += save_taps(stem, 1);
+  state.restore();
   g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
   if (left.empty() || right.size() != left.size())
     return R"({"state":"failed","reason":"readback"})";

@@ -62,8 +62,8 @@ bool stereo_ui_phase();
 // jitter to that copy. Only a proven linear-depth list supplies the corresponding camera.
 // Pass that command list for a deferred depth camera. Null is the immediate draw path.
 bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list = nullptr);
-// Complete a pending final blit for this eye before the caller copies the eye out.
-bool finish_eye(IDXGISwapChain* sc);
+// Return the completed eye color (AddRef). The scaled path captures it before replay's final copy.
+bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output);
 // The full-SBS output path owns a private eye. Its target may still be at
 // normal width until Wine's native Wayland surface becomes visible to HypXRland.
 // Returns that game's composed eye (AddRef) if requested.
@@ -72,7 +72,6 @@ bool full_stream_visible(IDXGISwapChain* sc);
 void stream_mono_frame(IDXGISwapChain* sc);
 struct StereoExtent { unsigned render_width, render_height, display_width, display_height; };
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size);
-bool stereo_eye_evaluated(unsigned eye);
 void reset_stereo_history();
 std::string stereo_receipt_json();
 

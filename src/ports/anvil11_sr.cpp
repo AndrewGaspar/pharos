@@ -89,6 +89,9 @@ struct EyeScene {
   uint64_t ui_unjittered = kNoFrame;
   uint64_t presented = kNoFrame;
   uint64_t upscaled = kNoFrame;
+  uint64_t output_frame = kNoFrame;
+  ComPtr<ID3D11Texture2D> output;
+  ComPtr<ID3D11RenderTargetView> output_rtv;
   bool reset = true;
   ComPtr<ID3D11Texture2D> depth;
   uint64_t depth_frame = kNoFrame;
@@ -791,10 +794,13 @@ void reset_sources() {
   g_fg_depth.Reset();
   g_fg_depth_frame = kNoFrame;
   for (auto& eye : g_eye_scene) {
-    eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
+    eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame =
+        eye.output_frame = kNoFrame;
     eye.ui_phase = false;
     eye.depth.Reset();
     eye.depth_list = nullptr;
+    eye.output_rtv.Reset();
+    eye.output.Reset();
   }
 }
 
@@ -2150,6 +2156,30 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   return true;
 }
 
+bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UINT width, UINT height);
+
+bool capture_eye_output(ID3D11DeviceContext* c, EyeScene& eye) {
+  if (!S.out || !S.out_srv || !C.real_bb) return false;
+  D3D11_TEXTURE2D_DESC src{}, dst{};
+  S.out->GetDesc(&src);
+  C.real_bb->GetDesc(&dst);
+  if (src.Width != dst.Width || src.Height != dst.Height || src.SampleDesc.Count != 1 || dst.SampleDesc.Count != 1 ||
+      dst.MipLevels != 1 || dst.ArraySize != 1 ||
+      (dst.Format != DXGI_FORMAT_R8G8B8A8_UNORM && dst.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return false;
+  InternalScope internal;
+  if (src.Format == dst.Format) return snapshot_eye_texture(c, eye.output, S.out.Get());
+  if (!eye.output_rtv) {
+    dst.Usage = D3D11_USAGE_DEFAULT;
+    dst.BindFlags = D3D11_BIND_RENDER_TARGET;
+    dst.MiscFlags = dst.CPUAccessFlags = 0;
+    if (FAILED(g_dev->CreateTexture2D(&dst, nullptr, eye.output.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(eye.output.Get(), nullptr, eye.output_rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  return draw_flat(eye.output_rtv.Get(), S.out_srv.Get(), dst.Width, dst.Height);
+}
+
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const bool routing = C.virt || g_toggle.value;
@@ -2255,6 +2285,10 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   }
   g_eye_scene[current_eye()].ui_phase = false;
   S.output = {frame, current_eye()};
+  // Take the exact HUD-composited pixels while this eye still owns the SR output. The virtual
+  // game back-buffer copy is still used in mono and as a mirror, but replay can leave its right
+  // eye destination black even when both the reconstruction and UI composite succeeded.
+  if (stereo_active() && eye.upscaled == frame && capture_eye_output(c, eye)) eye.output_frame = frame;
   return true;
 }
 
@@ -2853,12 +2887,6 @@ bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D1
   return true;
 }
 
-bool stereo_eye_evaluated(unsigned eye) {
-  if (eye >= S.features.size()) return false;
-  std::lock_guard lk(g_mu);
-  return stereo_active() && g_eye_scene[eye].upscaled == g_frame.load();
-}
-
 void reset_stereo_history() {
   std::lock_guard lk(g_mu);
   if (stereo_active()) reset_temporal();
@@ -2882,7 +2910,8 @@ std::string stereo_receipt_json() {
             ",\"same_list\":" + b(camera && depth && input.depth_list == scene.depth_list) +
             ",\"graded\":" + b(scene.graded == frame) + ",\"feature\":" + b(S.features[i].handle != nullptr) +
             ",\"ui_unjittered\":" + b(scene.ui_unjittered == frame) +
-            ",\"evaluated\":" + b(scene.upscaled == frame) + ",\"reset\":" + b(scene.reset) +
+            ",\"evaluated\":" + b(scene.upscaled == frame) + ",\"private_output\":" + b(scene.output_frame == frame) +
+            ",\"reset\":" + b(scene.reset) +
             ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]}";
   }
   return json + "]}";
@@ -2961,13 +2990,21 @@ void stream_mono_frame(IDXGISwapChain* sc) {
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, C.dw, 0, 0, C.real_bb.Get(), 0, nullptr);
 }
 
-bool finish_eye(IDXGISwapChain* sc) {
-  if (!g_installed || !stereo_active()) return false;
+bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {
+  if (!g_installed || !stereo_active() || !output) return false;
   std::lock_guard lk(g_mu);
   if (sc != C.sc) return false;
-  if (!C.virt) return true;  // the game writes to the physical buffer at the native size
-  if (g_eye_scene[current_eye()].presented != g_frame.load()) present_blit();
-  return g_eye_scene[current_eye()].presented == g_frame.load();
+  const auto& eye = g_eye_scene[current_eye()];
+  const auto frame = g_frame.load();
+  if (eye.upscaled != frame) return false;
+  if (!C.virt) {
+    if (!C.real_bb) return false;
+    C.real_bb.CopyTo(output);  // the game writes to the physical buffer at the native size
+  } else {
+    if (eye.output_frame != frame || !eye.output) return false;
+    eye.output.CopyTo(output);
+  }
+  return true;
 }
 
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
