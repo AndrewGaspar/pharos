@@ -181,6 +181,18 @@ successful evaluations, both immediate depth cameras and equal jitter
 RGB pixels in the saved right eye were black, and the packed output reproduced
 that black pane. These vault runs used half-SBS and frame generation off.
 
+Rayblaster r79 captured the render stages separately. In frame 6342 both eyes
+had a visible scene, a reconstructed image and a complete HUD composite. The
+left composite survived the game's final copy byte for byte. The right final
+copy contained zero nonblack pixels at 1280×720. Bypassing the mod's final
+copy in frame 6491 also produced a black right eye. The candidate copies the
+complete display-sized composite to a private texture while each eye still
+owns it. When the scene occupies only part of the display, it saves the
+composite at scene size and uses the viewport of that eye's matched final
+copy to place it. A host test checks placement against r35's letterbox,
+r53's phone viewport and r56's ultrawide viewport. A live Quality stereo
+retest is pending.
+
 ## The render size (live, r14-r33)
 
 Syndicate picks its mode from the DXGI mode list, so showing it scaled modes is enough. Unity does
