@@ -117,6 +117,20 @@ log and the stream's capture format. The phone-size geometry test
 establishes the admitted dimensions. End-to-end client delivery
 requires a live stream.
 
+Unity r113 negotiated a 2868×1320 HDR lab output and resolved the
+engine's 3036×1320 mode alias to it. During the disclaimer, the trace
+recorded the signed Bink quad writing a 1920×1080 RGBA8 texture. The
+signed opaque final copy read that same texture in the same frame and
+wrote to the private 2868×1320 buffer. Its original viewport was
+956×1320 starting at x=956, which matched the visible squeeze. The
+mono-stream correction fits that authored image into a centered
+2346.67×1320 viewport, clears the side bars and restores the original
+viewport before the subsequent native HUD. The same guarded copy can
+fill the phone canvas for a source that already matches the full
+logical extent. Both cases require the exact malformed viewport,
+current target and compatible scissor; intentionally fitted draws
+retain their existing geometry.
+
 The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
 exercises the same mono stream geometry and DXGI output checks in a
 Quiver HDR lab. The layout, SR, FG and stereo experiments stay behind

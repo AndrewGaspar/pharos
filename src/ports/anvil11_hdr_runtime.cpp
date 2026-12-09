@@ -41,6 +41,7 @@
 #include "ports/anvil11_stereo.h"
 #include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
+#include "ports/lumiere_movie_fit.h"
 #include "stereo/record.h"
 
 namespace anvil11::hdr {
@@ -749,7 +750,7 @@ bool unity_hdr_split(const Carrier& c) {
 
 MovieSource unity_bink_source(const Carrier& c, ID3D11DeviceContext* context) {
   if (!profile().scene_fit || c.wide_active || c.retired_hdr || !c.logical.Windowed || !c.frame.key.frame ||
-      !unity_hdr_split(c) || !blend_matches(context, BlendMode::authored))
+      !(unity_hdr_split(c) || c.stream_mono) || !blend_matches(context, BlendMode::authored))
     return {};
 
   const auto target = sole_color_target(context);
@@ -792,10 +793,11 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const Mo
   const auto extent = render_extent(c);
   const bool split = unity_hdr_split(c);
   if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || (cfg.fg_enabled && !fg_configured()) ||
-      (extent != kLayoutOutput && !split) || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
+      (extent != kLayoutOutput && !split && !c.stream_mono) ||
+      c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
     return false;
 
-  // Unity r94, r96 and r105 place this final copy in the middle third of the logical buffer.
+  // Unity r94, r96, r105 and r113 place this final copy in the middle third of the logical buffer.
   D3D11_VIEWPORT original_view{};
   UINT view_count = 0;
   context->RSGetViewports(&view_count, nullptr);
@@ -816,25 +818,41 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const Mo
   const auto source = texture(input.Get());
   if (source == destination || !typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D))
     return false;
+  const bool stream = c.stream_mono && extent == c.output && carrier_window(c, extent);
+  if (c.stream_mono && !stream) return false;
   const bool same_size = shape(source.Get(), kSdr, desc.Width, desc.Height);
-  const bool split_movie = !same_size && split && !c.wide_active && movie.key == c.frame.key && source == movie.texture &&
-                           shape(source.Get(), kSdr, kWidth, kHeight) && blend_matches(context, BlendMode::opaque);
-  if (!same_size && !split_movie) return false;
+  const bool authored_movie = !same_size && (split || stream) && !c.wide_active &&
+      movie.key == c.frame.key && source == movie.texture && shape(source.Get(), kSdr, kWidth, kHeight) &&
+      blend_matches(context, BlendMode::opaque);
+  if (!same_size && !authored_movie) return false;
   D3D11_SHADER_RESOURCE_VIEW_DESC read{};
   input->GetDesc(&read);
   if (read.Texture2D.MostDetailedMip) return false;
 
-  const D3D11_VIEWPORT corrected{0, 0, float(desc.Width), float(desc.Height), 0, 1};
+  D3D11_VIEWPORT corrected{0, 0, float(desc.Width), float(desc.Height), 0, 1};
+  if (authored_movie && stream) {
+    const auto fit = fit_movie(desc.Width, desc.Height, kWidth, kHeight);
+    corrected = {fit.x, fit.y, fit.width, fit.height, 0, 1};
+    // The movie copy is opaque. Clear the area outside its fitted
+    // viewport before the game draws the full-size HUD and subtitles.
+    sr::InternalScope internal;
+    const float black[4]{0, 0, 0, 1};
+    context->ClearRenderTargetView(target.Get(), black);
+  }
   const auto set_view = orig<SetViewports>(context, Context_RSSetViewports);
   set_view(context, 1, &corrected);
   orig<Draw>(context, Context_Draw)(context, 6, 0);
   set_view(context, 1, &original_view);
   c.frame.final_copy = {c.frame.key, reinterpret_cast<uintptr_t>(source.Get()), c.frame.game_buffer};
-  static std::atomic<bool> logged{false}, movie_logged{false};
-  if (split_movie && !movie_logged.exchange(true)) {
+  static std::atomic<bool> logged{false}, movie_logged{false}, stream_movie_logged{false}, stream_copy_logged{false};
+  if (authored_movie && stream && !stream_movie_logged.exchange(true)) {
+    ACO_LOG("hdr: fitted Unity Bink 1920x1080 to %.2fx%.2f@%.2f,%.2f in mono stream %ux%u",
+            corrected.Width, corrected.Height, corrected.TopLeftX, corrected.TopLeftY, desc.Width, desc.Height);
+  } else if (authored_movie && split && !movie_logged.exchange(true)) {
     ACO_LOG("hdr: corrected Unity Bink final-copy viewport from centered third (1920x1080 source -> 1280x720 logical)");
-  } else if (same_size && !logged.exchange(true)) {
-    ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to %ux%u", desc.Width, desc.Height);
+  } else if (same_size && !(stream ? stream_copy_logged : logged).exchange(true)) {
+    ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to %ux%u%s",
+            desc.Width, desc.Height, stream ? " (mono stream)" : "");
   }
   return true;
 }
@@ -1751,10 +1769,9 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   if (!c->display.monitor || (replay && (replay->owner != c.Get() || replay->key != c->frame.key))) return false;
   const bool observe_movie = !replay && !c->wide_active && lab_configured();
   if (hash == kMovie && count == 4 && vertex == kMovieVs) {
-    if (observe_movie) {
-      observe_movie_draw(*c.Get(), context, true, vertex, count);
+    if (observe_movie) observe_movie_draw(*c.Get(), context, true, vertex, count);
+    if (!replay && (observe_movie || c->stream_mono))
       c->movie_source = unity_bink_source(*c.Get(), context);
-    }
     c->frame.movie = c->frame.key;
     if (native_eyes_configured()) c->recorder_serial = aco::rec_source_serial();
     return false;
@@ -1763,7 +1780,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   MovieDraw* movie_copy = observe_movie && (unity_copy || (hash == kCopy && vertex == kNativeVs && count == 3))
                              ? observe_movie_draw(*c.Get(), context, false, vertex, count) : nullptr;
   if (unity_copy && profile().scene_fit) {
-    const auto movie = observe_movie ? std::exchange(c->movie_source, {}) : MovieSource{};
+    const auto movie = replay ? MovieSource{} : std::exchange(c->movie_source, {});
     if (correct_unity_final_copy(*c.Get(), context, movie)) {
       if (movie_copy) movie_copy->corrected = true;
       return true;
