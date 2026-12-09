@@ -82,7 +82,7 @@ void client(LONG w, LONG h, LONG* cw, LONG* ch) {
   *cw = LONG(a);
   *ch = LONG(b);
 }
-bool faking() { return anvil11::sr::installed(); }
+bool faking() { return anvil11::sr::installed() && !anvil11::sr::t_internal; }
 // A size the game must be told as its mode's: the monitor's at startup, or the display mode the
 // swapchain is in now (after a live [display] resolution change the window covers that mode).
 bool real_size(LONG w, LONG h) {
