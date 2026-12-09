@@ -180,6 +180,24 @@ then reseeded before resuming generation. The fixture synchronized readback
 with each Present. Its results measure image delivery and history recovery
 under controlled input. Live gameplay acceptance still needs an in-game run.
 
+### Pacing after stereo history resets
+
+The first real stereo pair that seeds both FG histories supplies the timing
+baseline when no frame interval is available. The next qualifying pair uses
+the elapsed time from that seed to space the first generated frames.
+
+An isolated Framework RTX 5070 Laptop fixture replayed archived Unity colour
+and camera inputs at 384×216 per eye with 3× FG, with a 30 FPS target and a
+measured rate near 22 real FPS. It withheld right-eye depth at frame 192 and
+skipped missed submission deadlines. Both runs delivered the same 417 ordered
+groups, with real-only frames at 192–194 and both eye markers intact. In the
+first two recovered groups, the gap between generated DXGI presents rose from
+0.494 and 0.453 ms to 11.548 and 11.584 ms. The gap from the second generated
+present to the real present rose from 3.698 and 3.583 ms to 11.085 and 11.082 ms.
+Steady-state median spacing between generated presents changed from 15.418 to
+15.562 ms. The fixture measures DXGI call spacing under Xvfb at reduced
+resolution. In-game recovery and display scanout were outside this measurement.
+
 ### Unity and Syndicate output colour
 
 In Unity traces r13, r31 and r78 and Syndicate traces `aaoff-a`, `w16-a` and

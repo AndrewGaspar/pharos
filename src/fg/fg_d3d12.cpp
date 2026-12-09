@@ -2391,6 +2391,9 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
   }
   Stereo.reset = false;
   if (warming_up) {
+    // The seeded stereo pair still presents a real frame. Its arrival supplies the cadence
+    // sample for the first generated batch after a history reset.
+    S.last_real_present = arrive;
     static unsigned logged = 0;
     if (logged++ < 6)
       ACO_LOG("fg12: stereo histories seeded together (eye %ux%u, %u generated per eye)",
@@ -2398,6 +2401,8 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
     return false;
   }
 
+  if (S.frame_interval_us <= 0 && S.last_real_present)
+    S.frame_interval_us = std::clamp(double(arrive - S.last_real_present), 1000.0, 50000.0);
   const int64_t step = cfg.fg_pacing && S.frame_interval_us > 0
                            ? int64_t(std::min(S.frame_interval_us, 50000.0) / double(n_gen + 1))
                            : 0;
