@@ -36,6 +36,7 @@
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
+#include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_scene_placement.h"
 #include "ports/anvil11_stereo.h"
@@ -2711,8 +2712,9 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   C.desktop_eye_srv.Reset();
   C.real_rtv.Reset();
   C.virt = false;
-  reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
-                                                                    reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+  if (!hdr::logical_buffer(sc, C.real_bb.GetAddressOf()))
+    reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
+                                                                      reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
   g_wide_owner.store(nullptr);
   const bool desktop = !aco::display_hint_sbs();
   // Full width is a startup option, but stereo mode is live. Give the game a stable private
@@ -2806,6 +2808,8 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
 bool installed() { return g_installed.load(); }
 
 bool display_configured() { return g_display_configured.load(); }
+
+bool game_startup_borderless() { return g_game && g_game->startup_borderless && g_game->startup_borderless(); }
 
 UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
 

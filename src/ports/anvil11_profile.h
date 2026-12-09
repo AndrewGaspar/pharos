@@ -53,6 +53,7 @@ struct GameHooks {
   const char* (*status)();
   // Optional: the title has applied native antialiasing Off and is not pending a change.
   bool (*native_aa_off)() = nullptr;
+  bool (*startup_borderless)() = nullptr;
 };
 
 struct Profile {

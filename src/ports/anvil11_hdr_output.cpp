@@ -23,14 +23,24 @@ bool active_hdr_display(const DXGI_OUTPUT_DESC1& display) {
          std::isfinite(display.MaxLuminance) && display.MaxLuminance > 80.0f;
 }
 
+bool query_hdr_display(IDXGIOutput* output, DXGI_OUTPUT_DESC1& display) {
+  ComPtr<IDXGIOutput6> actual;
+  display = {};
+  return output && SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&actual))) &&
+         SUCCEEDED(actual->GetDesc1(&display)) && active_hdr_display(display);
+}
+
 bool scrgb_buffer(const D3D11_TEXTURE2D_DESC& buffer, UINT width, UINT height) {
   return width && height && buffer.Width == width && buffer.Height == height && buffer.Format == kFormat &&
          buffer.SampleDesc.Count == 1 && buffer.SampleDesc.Quality == 0 && buffer.MipLevels == 1 &&
          buffer.ArraySize == 1 && buffer.Usage == D3D11_USAGE_DEFAULT;
 }
 
-HRESULT enable_scrgb(IDXGISwapChain* physical, ID3D11Texture2D* buffer, Output& output) {
+HRESULT enable_scrgb(IDXGISwapChain* physical, ID3D11Texture2D* buffer, Output& output, Negotiation* report) {
   output = {};
+  Negotiation scratch;
+  auto& record = report ? *report : scratch;
+  record = {};
   if (!physical || !buffer) return E_POINTER;
   ComPtr<IDXGISwapChain3> chain;
   HRESULT hr = physical->QueryInterface(IID_PPV_ARGS(&chain));
@@ -47,17 +57,19 @@ HRESULT enable_scrgb(IDXGISwapChain* physical, ID3D11Texture2D* buffer, Output& 
     return DXGI_ERROR_UNSUPPORTED;
 
   ComPtr<IDXGIOutput> containing;
-  if (FAILED(hr = chain->GetContainingOutput(&containing))) return hr;
+  if (FAILED(record.containing = chain->GetContainingOutput(&containing))) return record.containing;
   ComPtr<IDXGIOutput6> adapter_output;
-  if (FAILED(hr = containing.As(&adapter_output))) return hr;
+  if (FAILED(record.describe = containing.As(&adapter_output))) return record.describe;
   DXGI_OUTPUT_DESC1 display{};
-  if (FAILED(hr = adapter_output->GetDesc1(&display))) return hr;
+  if (FAILED(record.describe = adapter_output->GetDesc1(&display))) return record.describe;
+  record.display_space = display.ColorSpace;
+  record.bits = display.BitsPerColor;
+  record.max_nits = display.MaxLuminance;
   if (!active_hdr_display(display)) return DXGI_ERROR_UNSUPPORTED;
 
-  UINT support = 0;
-  if (FAILED(hr = chain->CheckColorSpaceSupport(kSpace, &support))) return hr;
-  if (!(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)) return DXGI_ERROR_UNSUPPORTED;
-  if (FAILED(hr = chain->SetColorSpace1(kSpace))) return hr;
+  if (FAILED(record.check = chain->CheckColorSpaceSupport(kSpace, &record.support))) return record.check;
+  if (!(record.support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)) return DXGI_ERROR_UNSUPPORTED;
+  if (FAILED(record.set = chain->SetColorSpace1(kSpace))) return record.set;
   output = {display.Monitor, surface.Width, surface.Height, display.MaxLuminance};
   return S_OK;
 }

@@ -39,7 +39,10 @@ float4 composeWorld(float4 position : SV_Position) : SV_Target {
   int2 xy = int2(position.xy);
   float4 grade = Graded.Load(int3(xy, 0));
   float3 linearGrade = srgbToLinear(grade.rgb);
-  float luminance = dot(max(Exposed.Load(int3(xy, 0)).rgb, 0), float3(.2126, .7152, .0722));
+  float3 light = Exposed.Load(int3(xy, 0)).rgb;
+  float luminance = dot(max(light, 0), float3(.2126, .7152, .0722));
+  if (!(luminance >= 0) || any(light != light)) luminance = 0;
+  luminance = min(luminance, 65504.0);
   float distance = max(0, luminance - knee) / kneeWidth;
   float distanceSquared = distance * distance;
   float gain = 1 + (peak / paperWhite - 1) * distanceSquared / (1 + distanceSquared);

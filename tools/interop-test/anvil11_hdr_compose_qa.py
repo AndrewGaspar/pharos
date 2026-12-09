@@ -34,10 +34,11 @@ def to_sdr_codes(scrgb):
     return np.rint(255 * encoded).astype(np.int16)
 
 
-def pack(path, grade, hud, completed, movie):
+def pack(path, grade, hud, completed, movie, samples=None):
     h, w = grade.shape[:2]
     linear = np.ones((h, w, 4), dtype="<f2")
-    linear[:, :, :3] = np.geomspace(0.005, 4096, w)[None, :, None]
+    samples = np.geomspace(0.005, 4096, w) if samples is None else samples
+    linear[:, :, :3] = samples[None, :, None]
     with path.open("wb") as output:
         output.write(struct.pack("<II", w, h))
         output.write(linear.tobytes())
@@ -60,6 +61,19 @@ def prepare(folder, archive, movie_path):
     pack(folder / "archived.bin", *stages, movie)
     white = np.full((4, 1024, 4), 255, np.uint8)
     pack(folder / "neutral.bin", white, np.zeros_like(white), white, white)
+    white = np.full((1, 4, 4), 255, np.uint8)
+    pack(folder / "nonfinite.bin", white, np.zeros_like(white), white, white,
+         samples=np.array([np.nan, np.inf, -np.inf, 4.0]))
+
+
+def verify_nonfinite(folder):
+    tapped, world, fallback, movie = np.fromfile(folder / "nonfinite.fp16", "<f2").reshape(4, 4, 4).astype(float)
+    assert np.isnan(tapped[0, 0]) and np.isposinf(tapped[1, 0]) and np.isneginf(tapped[2, 0])
+    nits = (world[:, :3] @ LUMA) * 80
+    assert np.isfinite(nits).all() and nits.min() >= PAPER - 0.2
+    assert nits[0] <= PAPER and nits[1] >= PEAK - 1 and nits[1] <= PEAK and nits[2] <= PAPER and nits[3] <= PAPER
+    assert np.array_equal(fallback, movie)
+    return {"input": ["NaN", "+Inf", "-Inf", "knee"], "finite_output_nits": nits.tolist()}
 
 
 def verify(folder, name):
@@ -132,6 +146,8 @@ def main():
     args = parser.parse_args()
     if args.verify:
         result = {name: verify(args.folder, name) for name in ("neutral", "archived")}
+        if (args.folder / "nonfinite.fp16").exists():
+            result["nonfinite"] = verify_nonfinite(args.folder)
         result["source"] = "Synthetic radiance through the exact Unity tap, with archived r116 grade/HUD and r84 movie."
         report = json.dumps(result, indent=2) + "\n"
         (args.folder / "compose-receipt.json").write_text(report)

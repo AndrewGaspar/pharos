@@ -107,6 +107,59 @@ void exact_copy() {
   context->Unmap(stage.Get(), 0);
 }
 
+void sdr_display_control() {
+  ComPtr<ID3D11Device> device;
+  require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                     &device, nullptr, nullptr)), "SDR control device");
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<IDXGIFactory2> factory;
+  require(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+          SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory))), "SDR control factory");
+  const HWND window = CreateWindowExW(0, L"STATIC", L"HDR transport negative control", WS_OVERLAPPEDWINDOW,
+                                      0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  require(window != nullptr, "SDR control HWND");
+  ShowWindow(window, SW_SHOW);
+  DXGI_SWAP_CHAIN_DESC1 desc{};
+  desc.Width = 320;
+  desc.Height = 240;
+  desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  desc.SampleDesc.Count = 1;
+  desc.BufferCount = 2;
+  desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  ComPtr<IDXGISwapChain1> candidate;
+  const auto fp16 = factory->CreateSwapChainForHwnd(device.Get(), window, &desc, nullptr, nullptr, &candidate);
+  if (SUCCEEDED(fp16)) {
+    ComPtr<ID3D11Texture2D> physical;
+    require(SUCCEEDED(candidate->GetBuffer(0, IID_PPV_ARGS(&physical))), "SDR control FP16 carrier");
+    Output rejected;
+    const auto capability = enable_scrgb(candidate.Get(), physical.Get(), rejected);
+    require(FAILED(capability) && !rejected.monitor, "an actual SDR display rejects FP16 HDR enable");
+    std::printf("actual software SDR output rejected the FP16 carrier (0x%08lx)\n", capability);
+    physical.Reset();
+    candidate.Reset();
+  } else {
+    std::printf("software display rejected provisional FP16 flip creation (0x%08lx)\n", fp16);
+  }
+  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  desc.BufferCount = 1;
+  desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+  ComPtr<IDXGISwapChain1> stock;
+  require(SUCCEEDED(factory->CreateSwapChainForHwnd(device.Get(), window, &desc, nullptr, nullptr, &stock)),
+          "stock SDR chain remains usable");
+  ComPtr<ID3D11Texture2D> physical;
+  require(SUCCEEDED(stock->GetBuffer(0, IID_PPV_ARGS(&physical))) && SUCCEEDED(stock->Present(0, 0)),
+          "stock SDR first Present");
+  D3D11_TEXTURE2D_DESC actual{};
+  physical->GetDesc(&actual);
+  require(actual.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "stock SDR format 28");
+  std::puts("stock RGBA8 chain presented normally");
+  physical.Reset();
+  stock.Reset();
+  DestroyWindow(window);
+}
+
 void exact_tap(const char* path, bool syndicate) {
   std::ifstream file(path, std::ios::binary);
   require(bool(file), "read retail shader fixture");
@@ -249,4 +302,5 @@ int main(int argc, char** argv) {
     exact_tap(argv[2], false);
     exact_tap(argv[3], true);
   }
+  if (argc == 2 && std::strcmp(argv[1], "--display") == 0) sdr_display_control();
 }

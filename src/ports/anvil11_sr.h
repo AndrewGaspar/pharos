@@ -85,6 +85,7 @@ std::string stereo_receipt_json();
 
 void configure_display();  // config and mode mapping, before the game has acquired a chain
 bool display_configured();
+bool game_startup_borderless();
 void install(ID3D11Device* dev);  // the game's rendering device, after its context hooks are in
 bool installed();
 UINT selected_adapter_vendor();  // physical vendor of the presenting device, independent of SR availability

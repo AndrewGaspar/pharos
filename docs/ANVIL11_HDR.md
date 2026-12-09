@@ -82,22 +82,48 @@ byte for byte, including 1,000 nits and negative wide-gamut components.
 The fixture used a synthetic receipt and did not establish HDR scanout.
 [Microsoft's Advanced Color swapchain requirements](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range).
 
-The archived Anvil11 game chains are one-buffer RGBA8 DISCARD chains.
-The next integration step is a lab-only ordinary-mono borderless
-carrier, initially with SR, FG and stereo off. The relevant entry points
-are `hk_CreateSwapChain`, `hk_GetBuffer`, `hk_GetDesc`,
-`hk_ResizeBuffers` and `present_frame` in `anvil11.cpp`. Before
-advertising any change to the game, check the actual game HWND and the
-adapter output for that monitor. Preflight an FP16 flip chain or keep
-the stock creation path if allocation or colour negotiation fails.
-Retain one private RGBA8 game buffer at the engine's size and describe
-it as RGBA8 to game callers. The driver and present path must see the
-physical buffer. Revalidate the carrier when the window changes monitor
-or resizes. If the HDR output is lost, keep the game target and return
-to SDR presentation. Keep the per-frame receipt on the presenting
-chain and require a completed native copy before publishing a world or
-movie image. The standalone fixtures exercise the offline transport
-and shaders.
+## Guarded runtime candidate
+
+The lab-only `[hdr] mono_probe=1` carrier requires verified saved
+borderless mode, an actual 1920×1080 desktop, and SR, FG and stereo
+disabled. Both toggle keys must be set to `none`. The startup path
+accepts the recorded 1280×720 placeholder while the game opens its
+display. The world transform requires the monitor-filling 1920×1080
+frame. The creation wrappers preflight a separate two-buffer FP16 flip
+carrier. The game retains its private one-buffer RGBA8 DISCARD view.
+The driver and output negotiator use the physical chain. If initial
+negotiation fails, the normal stock creation path runs. The software
+DXGI negative control created a physical FP16 flip chain on SDR, got
+`DXGI_ERROR_UNSUPPORTED` from HDR admission, then presented a stock
+RGBA8 chain.
+
+The runtime pairs tone, grade, grade return, HUD and the completed copy
+by chain generation, frame and resource identity. It snapshots the
+grade immediately before the actual native HUD draw because intervening
+game draws may modify the earlier LUT target. A verified Bink draw
+blocks the world lift in that frame. Incomplete frames use the stock
+logical buffer at paper white when the FP16 carrier is still in use.
+On resize or an output change the runtime revalidates the carrier.
+Desktop mode, monitor or HDR loss retires it to RGBA8 while preserving
+the private game target. A finite-light control kept NaN, negative
+infinity and the knee at paper white and bounded positive infinity at
+999.375 nits.
+
+For the first licensed validation, use the existing disposable lab with
+`display=1920x1080@60`, `display.fullscreen=on` and `display.hdr=on`.
+Set `WindowMode=1`, `DisplayWidth=1920`, `DisplayHeight=1080` and
+`RefreshRate=60` in the cloned game INI before launch. Restore the clone
+and display settings at teardown. The Quiver `hdr --json` receipt must
+attest game format 10/scRGB and an active HDR compositor output.
+The mod log records GetContainingOutput, GetDesc1, scRGB support and
+SetColorSpace1 results. On each scene or movie fixture,
+`quiver lab call INSTANCE hdr dump` queues one paired logical and
+physical raw frame. Each file starts with three little-endian uint32
+values for width, height and DXGI format, followed by packed RGBA rows.
+The immutable `dump_frame`, `dump_receipt` and `dump_kind` fields
+and matching log entry identify that pair. Receipt bits 0–4 are the
+five world steps and bit 5 is a current-frame movie. Verify a world
+witness with all five world bits and an independent HDR capture.
 
 ## Frame generation interoperability
 
@@ -138,9 +164,11 @@ python3 tools/interop-test/anvil11_hdr_compose_qa.py build/hdr-probe \
 export WINEPREFIX="$PWD/build/hdr-probe/prefix" LIBGL_ALWAYS_SOFTWARE=1
 xvfb-run -a sh -c '
     wine build/hdr-probe/output.exe --copy &&
+    wine build/hdr-probe/output.exe --display &&
     wine build/hdr-probe/output.exe --tap build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/24ba79c3ea437f5b.ps.dxbc &&
     wine build/hdr-probe/compose.exe build/hdr-probe/neutral.bin build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/neutral.fp16 &&
-    wine build/hdr-probe/compose.exe build/hdr-probe/archived.bin build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/archived.fp16
+    wine build/hdr-probe/compose.exe build/hdr-probe/archived.bin build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/archived.fp16 &&
+    wine build/hdr-probe/compose.exe build/hdr-probe/nonfinite.bin build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/nonfinite.fp16
 '
 python3 tools/interop-test/anvil11_hdr_compose_qa.py build/hdr-probe --verify
 ```
