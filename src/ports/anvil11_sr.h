@@ -2,6 +2,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -27,6 +28,38 @@ namespace anvil11::sr {
 
 // True while the port issues its own D3D11 calls: the context hooks pass straight through.
 extern thread_local bool t_internal;
+
+class InternalScope {
+ public:
+  InternalScope() { t_internal = true; }
+  ~InternalScope() { t_internal = previous_; }
+  InternalScope(const InternalScope&) = delete;
+  InternalScope& operator=(const InternalScope&) = delete;
+
+ private:
+  const bool previous_ = t_internal;
+};
+
+// Stereo is armed only by a replay backend with a qualified native pair. The right eye replays
+// before before_present advances the simulation serial. Ordinary game calls select eye zero.
+class EyeScope {
+ public:
+  explicit EyeScope(unsigned eye);
+  ~EyeScope();
+  EyeScope(const EyeScope&) = delete;
+  EyeScope& operator=(const EyeScope&) = delete;
+
+ private:
+  unsigned previous_;
+};
+void set_stereo_active(bool active);
+bool stereo_active();
+// The private binding contains the actual eye transform, without jitter. Apply the frame's
+// jitter to that copy. Only a proven linear-depth list supplies the corresponding camera.
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera);
+// Complete a pending final blit for this eye before the caller copies the eye out.
+void finish_eye(IDXGISwapChain* sc);
+bool stereo_eye_evaluated(unsigned eye);
 
 void install(ID3D11Device* dev);  // the game's device, once its hooks are in (anvil11_trace)
 bool installed();
