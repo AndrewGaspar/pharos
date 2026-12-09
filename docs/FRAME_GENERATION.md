@@ -180,6 +180,34 @@ then reseeded before resuming generation. The fixture synchronized readback
 with each Present. Its results measure image delivery and history recovery
 under controlled input. Live gameplay acceptance still needs an in-game run.
 
+### Unity and Syndicate output colour
+
+In Unity traces r13, r31 and r78 and Syndicate traces `aaoff-a`, `w16-a` and
+r10, all 24 captured tone-map draws read `R16G16B16A16_FLOAT` (DXGI format
+10) and wrote `R8G8B8A8_UNORM` (28). The last six-vertex copy with pixel
+shader `286fe95ae4a8e233` before each of 17 captured Presents also read and
+wrote format 28. The draw traces provide texture and view formats. They do
+not record the swapchain colour-space call.
+
+The Unity r79 and Syndicate r104/r112 swapchain logs show format 28 at
+creation and at the first Present, and across the recorded Unity resizes.
+Unity r79 and Syndicate r104 also logged successful attachment to SDR Frame
+Generation. At `5c30038` that admission requires an RGBA8 or BGRA8 swapchain
+with `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709` (0), as inferred from the
+last successful `SetColorSpace1` or DXGI's default. The AnvilNext stereo
+carrier and paired FG backend also require 8-bit colour. The verified
+Gaslight and Lumière FG release scope is therefore SDR. An HDR compositor
+or stream can carry SDR game output in an HDR signal. The archived game
+runs show no native scRGB or HDR10 presentation path.
+
+By comparison, Origins `pharos-stream-resize` r5 logged a real switch from
+format 28 / colour space 0 to format 10 / colour space 1. Pharos then used
+format 24 (RGB10A2) PQ textures for DLSS-G and decoded each generated image
+back to scRGB. The matched Pharos v24 capture retained 99.8% median
+luminance on real highlights over 100 nits. Odyssey's equivalent Aegis dev.6
+test retained 99.7%, with a generated peak of 398 nits where dev.5 reached
+80 nits. Both comparisons used raw scRGB readback. [Odyssey HDR results](PORTS.md)
+
 ### D3D12 route measurements (2026-11-16)
 
 `tools/gpu-exclusive t3 tools/latency-bench t3 <label> upscaler.render_scale=0.5 ...` — DLSS
