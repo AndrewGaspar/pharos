@@ -21,6 +21,7 @@ namespace {
 using CallHwndParam = ULONG_PTR(WINAPI*)(HWND, DWORD_PTR, DWORD);
 CallHwndParam original = nullptr;
 std::atomic<HWND> game_window{};
+std::atomic<bool> game_windowed{true};
 std::atomic<int> logs{0};
 enum class Call { client_rect, window_rect, screen_to_client, client_to_screen, map_points, none };
 thread_local Call learning = Call::none;
@@ -61,7 +62,15 @@ bool display_extent(HWND window, Extent extent) {
 
 Mapping mapping(HWND window, Extent physical) {
   if (physical.width <= 0 || physical.height <= 0) return {};
-  if (profile().desktop_mode_scaled ? !display_extent(window, physical) : window != game_window.load()) return {};
+  if (profile().desktop_mode_scaled) {
+    if (!display_extent(window, physical)) return {};
+  } else {
+    if (window != game_window.load()) return {};
+    if (!aco::display_hint_sbs()) {
+      RECT client{};
+      if (!game_windowed || !borderless_client(window, &client) || size(client) != physical) return {};
+    }
+  }
   UINT w = 0, h = 0;
   sr::client_size(UINT(physical.width), UINT(physical.height), &w, &h);
   return {physical, {LONG(w), LONG(h)}};
@@ -217,7 +226,7 @@ bool from_game() {
 }
 
 void install() {
-  if (installed || (!profile().desktop_mode_scaled && !aco::display_hint_sbs())) return;
+  if (installed) return;
   if (!aco::iat_hook(GetModuleHandleW(L"user32.dll"), "win32u.dll", "NtUserCallHwndParam", reinterpret_cast<void*>(hook),
                      reinterpret_cast<void**>(&original))) return;
   const HWND desktop = GetDesktopWindow();
@@ -243,6 +252,25 @@ void install() {
 }
 
 void watch(HWND window) { game_window.store(window); }
+
+bool set_windowed(bool windowed) { return game_windowed.exchange(windowed); }
+
+bool borderless_client(HWND window, RECT* client) {
+  if (!installed || !window || window != game_window.load() || GetAncestor(window, GA_ROOT) != window ||
+      GetWindow(window, GW_OWNER))
+    return false;
+  sr::InternalScope internal;
+  WINDOWINFO info{sizeof(info)};
+  if (!GetWindowInfo(window, &info) || !(info.dwStyle & WS_POPUP) ||
+      (info.dwStyle & (WS_CHILD | WS_CAPTION | WS_THICKFRAME)))
+    return false;
+  MONITORINFO monitor{sizeof(monitor)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor) ||
+      !EqualRect(&info.rcClient, &monitor.rcMonitor))
+    return false;
+  *client = info.rcClient;
+  return true;
+}
 
 void window_message(HWND window, UINT message, LPARAM* param) {
   if (!installed || !active() || window != game_window.load()) return;

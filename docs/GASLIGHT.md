@@ -574,8 +574,19 @@ at the display size in every screenshot):
   main-camera test compared it exactly, so the camera was not recognised and DLSS fell back to
   the bilinear scale (r90: DLSS evaluations stopped and the spatial count rose; found from a
   capture). It now allows 1e-5. Balanced on 5120×1440 ran DLSS from the start in r91.
-- **Borderless (`WindowMode=1`)**: the game renders at the desktop's size, unscaled (r19 and r88).
-  The render scale only applies in fullscreen.
+- **Borderless (`WindowMode=1`)**. The game used the desktop's full render size in r19 and r88.
+  The shared port now checks that the windowed swapchain belongs to the unframed game window
+  covering its monitor. A resize to that monitor size or its scaled mode keeps the DXGI buffers
+  native and uses the configured render size for the game-facing client and buffer.
+
+  In a private GE-Proton11-12-hypxr/DXVK fixture at 1920×1080 and Quality, the earlier build
+  gave the app a 1920×1080 client and a 1280×720 texture at startup. Its synthetic corner HUD
+  was clipped, then a `ResizeBuffers(1920,1080)` call raised the render texture to 1920×1080.
+  The fixed build uses 1280×720 for the client and render texture at startup, on either native
+  or scaled resize request, and on returning from exclusive fullscreen. The physical DXVK buffers
+  stay 1920×1080 and the corner HUD reaches the bottom-right pixel. The decorated client and the
+  exclusive render sizes match the earlier fixture. The fixture used spatial scaling on AMD.
+  Syndicate gameplay and generated frames in borderless still need a live check.
 - **Focus loss and return.** The game re-applies the mode it already has; the shown→real mapping
   keeps the mode the game last resized to (static; see the r19 notes below).
 - **Unverified**: the scale floor on a live change on a desktop of an unknown shape. Only the
@@ -774,8 +785,8 @@ the movies.
 
 - Mouse aiming and menu hit testing in the game at R (the game lab runs used the pad only).
 - The Display options page with SR on: it lists the scaled modes. Applying a resolution change
-  there was not tried. Switching to borderless made the game take the unscaled desktop size
-  (r19, and r88 through `window_mode=1`).
+  there was not tried. The updated borderless route has a synthetic test. The earlier r19 and r88
+  title tests used the desktop-sized render in borderless.
 - The smallest-render-size rule on real desktops (only gamescope's mode lists were tried) and on
   shapes not in the table; a desktop with no 4:3/5:4/16:9/16:10 mode above 720 lines gets scale 1.
 - Mouse input at the raised scale on 2868×1320 and 5120×1440 (pad only).

@@ -32,6 +32,7 @@
 #include "fg/camera.h"
 #include "fg/fg_d3d12.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
@@ -2530,6 +2531,7 @@ float wanted_scale() { return config().sr_enabled ? std::clamp(config().render_s
 void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
+  coordinates::set_windowed(d.Windowed);
   C.sc = sc;
   C.window = d.OutputWindow;
   C.dw = d.BufferDesc.Width;
@@ -2706,22 +2708,40 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   // The game asks for the size of the display mode it picked: a scaled one maps back to the real.
   UINT dw = w, dh = h;
   const bool mapped = w && h && real_of(w, h, &dw, &dh);
+  DXGI_SWAP_CHAIN_DESC desc{};
+  Size carrier{}, borderless{}, borderless_render{};
+  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &desc))) {
+    carrier = carrier_for(sc, desc.OutputWindow);
+    RECT client{};
+    if (!aco::display_hint_sbs() && !carrier.w && desc.Windowed &&
+        coordinates::borderless_client(desc.OutputWindow, &client)) {
+      const Size physical{UINT(client.right - client.left), UINT(client.bottom - client.top)};
+      std::lock_guard ml(g_modes_mu);
+      const float s = safe_scale(g_scale, g_floor);
+      const Size logical = client_of(physical.w, physical.h, s);
+      const auto requested = [=](Size size) { return (!w || w == size.w) && (!h || h == size.h); };
+      if (requested(physical) || requested(logical) || requested(shown_of(physical.w, physical.h, s)) ||
+          (mapped && Size{dw, dh} == physical)) {
+        // A mode may come from Win32 client geometry or the engine's scaled list. In borderless
+        // both describe the same window, so its physical size is independent of the render scale.
+        borderless = physical;
+        borderless_render = logical;
+      }
+    }
+  }
   // A game that asks for the desktop's own size (profile().desktop_mode_scaled) renders at the
   // scaled size of it, behind the same virtual back buffer as a scaled mode.
   Size desk_render{};
-  if (!mapped && w && h && profile().desktop_mode_scaled) {
+  if (!borderless.w && !mapped && w && h && profile().desktop_mode_scaled) {
     std::lock_guard ml(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
     if (s < 1.0f && g_desk == Size{w, h}) desk_render = client_of(w, h, s);
   }
-  DXGI_SWAP_CHAIN_DESC desc{};
-  Size carrier{};
-  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &desc)))
-    carrier = carrier_for(sc, desc.OutputWindow);
-  const Size actual = carrier.w ? carrier : Size{dw, dh};
+  const Size actual = carrier.w ? carrier : borderless.w ? borderless : Size{dw, dh};
   *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, actual.w, actual.h, f, flags);
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
-          mapped          ? " (a scaled display mode: the swapchain gets the real size)"
+          borderless.w    ? " (borderless: the swapchain keeps the monitor size)"
+          : mapped        ? " (a scaled display mode: the swapchain gets the real size)"
           : desk_render.w ? " (the desktop's size: the game renders at the scaled size)"
                           : "",
           *hr);
@@ -2731,10 +2751,14 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     C = std::move(old);
     return true;
   }
-  if (mapped) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
+  if (mapped && !borderless.w) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
   {
     std::lock_guard ml(g_modes_mu);
-    if (w && h) {
+    if (borderless.w) {
+      g_game_mode = g_game_real = {};
+      g_dw = borderless.w;
+      g_dh = borderless.h;
+    } else if (w && h) {
       g_game_mode = {w, h};
       g_game_real = mapped ? Size{dw, dh} : Size{};
       if (mapped) {
@@ -2745,6 +2769,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   }
   // The game sizes its targets from the mode it asked for: that is the render size.
   Size render = desk_render.w ? desk_render : w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{};
+  if (borderless.w) render = borderless_render;
   if (carrier.w) {
     // A forced-fullscreen resize may report the complete native surface. Only
     // eye-shaped input is suitable for the two game cameras, HUD and cinema.
@@ -3361,8 +3386,8 @@ bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
   // The mirrored transport has two copies of the real frame and no independent eye inputs.
-  if (eye_sources_active() || C.carrier || sc != C.sc || frame == kNoFrame || S.fg_frame != frame ||
-      S.fg_copy != frame || !S.mv || !S.fg_depth)
+  if (eye_sources_active() || (C.carrier && !C.desktop_single_pane) || sc != C.sc || frame == kNoFrame ||
+      S.fg_frame != frame || S.fg_copy != frame || !S.mv || !S.fg_depth)
     return false;
   FgInputs input{};
   input.mv = S.mv.Get();
