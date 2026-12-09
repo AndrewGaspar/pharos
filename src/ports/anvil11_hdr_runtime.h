@@ -14,12 +14,16 @@ struct NativeEyePair;
 
 bool configured();
 bool native_eyes_configured();
+struct NativeWideState { bool active = false, changed = false; };
+NativeWideState update_native_wide(IDXGISwapChain* chain, UINT present_flags);
 bool native_eye_extent(IDXGISwapChain* chain, Extent& eye);
 // Capture independent private eye images. The actual carrier stays mono. The
 // callback advances only the recorder's right-eye replay and supplies its camera verdict.
 bool replay_native_eyes(IDXGISwapChain* chain, uint64_t recorder_serial, bool (*replay)(void*),
                         void* callback, NativeEyePair& result);
 bool dump_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair);
+bool pack_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair, bool swapped);
+void submitted_native_wide(IDXGISwapChain* chain, uint64_t present_seq, UINT flags, HRESULT result);
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
 bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);
 bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);
@@ -41,7 +45,7 @@ void watch(IDXGISwapChain* chain);
 void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const void* bytecode, SIZE_T size, uint64_t hash);
 // Observe the native pass, or draw and return true for the guarded viewport correction.
 bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start);
-enum class DumpRequest { none, pair, world_inputs };
+enum class DumpRequest { none, pair, world_inputs, stereo_pair };
 std::string status(DumpRequest dump = DumpRequest::none);
 
 }  // namespace anvil11::hdr

@@ -762,7 +762,7 @@ bool complete_native_scene() {
          (g_scene_passes & kScenePasses) == kScenePasses && (!g_half_separation || g_last_lists);
 }
 
-std::string capture_hdr_native(IDXGISwapChain* chain, const aco::RecFrame* recording) {
+std::string capture_hdr_native(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
   struct RightReplay {
     const aco::RecFrame* recording;
     bool native_left;
@@ -781,6 +781,13 @@ std::string capture_hdr_native(IDXGISwapChain* chain, const aco::RecFrame* recor
   hdr::NativeEyePair pair;
   if (!hdr::replay_native_eyes(chain, aco::rec_frame_serial(recording), replay, &capture, pair))
     return R"({"state":"failed","reason":"native HDR replay lacked a current signed graph or camera witness"})";
+  if (g_continuous) {
+    if (!hdr::pack_native_eyes(chain, pair, config().swap_eyes))
+      return R"({"state":"failed","reason":"native HDR carrier or paired eye receipt changed"})";
+    image_ready = true;
+    return pair.content == hdr::StereoContent::world ? R"({"state":"packed","hdr":"world"})"
+                                                    : R"({"state":"packed","hdr":"movie_paper_white"})";
+  }
   if (!hdr::dump_native_eyes(chain, pair))
     return R"({"state":"failed","reason":"private HDR eye readback failed"})";
   const bool world = pair.content == hdr::StereoContent::world;
@@ -793,7 +800,7 @@ std::string capture_hdr_native(IDXGISwapChain* chain, const aco::RecFrame* recor
 }
 
 std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
-  if (g_hdr_native) return capture_hdr_native(chain, recording);
+  if (g_hdr_native) return capture_hdr_native(chain, recording, image_ready);
   if (g_tracking_failed)
     return R"({"state":"failed","reason":"unable to track camera resource lifetime"})";
   if (g_projection_mismatch)
@@ -1553,7 +1560,7 @@ bool wants_packed_output(IDXGISwapChain* chain) {
 
 bool present(IDXGISwapChain* chain, bool wants_packed, bool hdr_carrier) {
   if (!g_scratch) return false;
-  if (hdr_carrier != g_hdr_native) {
+  if (hdr_carrier != g_hdr_native && !(hdr_carrier && wants_packed)) {
     if (!g_hdr_native) return false;
     if (g_active) {
       cancel_recording(R"({"state":"failed","reason":"no native HDR carrier"})");
@@ -1582,7 +1589,8 @@ bool present(IDXGISwapChain* chain, bool wants_packed, bool hdr_carrier) {
       }
       arm = true;
       g_continuous = true;
-      g_reconstruct = !sr::stereo_native_frame();
+      g_hdr_native = hdr_carrier;
+      g_reconstruct = !hdr_carrier && !sr::stereo_native_frame();
       g_half_separation = config().eye_offset_m;
       g_convergence = config().convergence_m;
       g_tapping = false;

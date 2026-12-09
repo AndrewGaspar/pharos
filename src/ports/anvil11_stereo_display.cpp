@@ -95,6 +95,12 @@ bool desktop_full_requested() {
   return mode != Mode::off && desired_packing == Layout::sbs;
 }
 
+bool native_full_transport_available() {
+  static const bool enabled = aco::process_env("WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN") == "1" &&
+                              GetModuleHandleW(L"winewayland.drv") && aco::hypr_available();
+  return enabled;
+}
+
 Layout requested(IDXGISwapChain* chain) {
   std::lock_guard lock(mutex);
   return chain && chain == owner ? desired() : Layout::mono;
@@ -133,17 +139,31 @@ void packed(IDXGISwapChain* chain, Layout layout, ID3D11Texture2D* left, ID3D11T
   if (matches_buffer(chain, target)) frame.packed = layout;
 }
 
-void mirrored_stream(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target) {
-  if (!aco::display_hint_sbs() || !chain || frame.chain != chain || !eye || !target || eye == target) return;
+static bool matching_mirror(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target) {
+  if (!chain || frame.chain != chain || !eye || !target || eye == target) return false;
   D3D11_TEXTURE2D_DESC view{}, carrier{};
   eye->GetDesc(&view);
   target->GetDesc(&carrier);
   if (!view.Width || !view.Height || uint64_t(view.Width) * 2 != carrier.Width || view.Height != carrier.Height ||
       view.Format != carrier.Format || view.ArraySize != 1 || carrier.ArraySize != 1 || view.MipLevels != 1 ||
       carrier.MipLevels != 1 || view.SampleDesc.Count != 1 || carrier.SampleDesc.Count != 1 ||
-      !matches_buffer(chain, target)) return;
+      !matches_buffer(chain, target)) return false;
+  return true;
+}
+
+void mirrored_stream(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target) {
+  if (!aco::display_hint_sbs() || !matching_mirror(chain, eye, target)) return;
   frame.packed = Layout::sbs;
   frame.stream_mirror = true;
+}
+
+void mirrored_native_hdr(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target) {
+  if (aco::display_hint_sbs() || !matching_mirror(chain, eye, target)) return;
+  D3D11_TEXTURE2D_DESC desc{};
+  target->GetDesc(&desc);
+  if (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) return;
+  frame.packed = Layout::sbs;
+  frame.stream_mirror = false;
 }
 
 void finish(IDXGISwapChain* chain, UINT flags, HRESULT result) {

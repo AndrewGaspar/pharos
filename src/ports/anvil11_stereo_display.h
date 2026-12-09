@@ -15,11 +15,13 @@ Layout requested(IDXGISwapChain* chain);
 // Explicit full-sized desktop packing for a Wine-Wayland client with the DXVK larger-buffer option.
 bool desktop_full_configured();
 bool desktop_full_requested();
+bool native_full_transport_available();
 // Call only after both independent eye renders were successfully composed onto this back buffer.
 void packed(IDXGISwapChain* chain, Layout layout, ID3D11Texture2D* left, ID3D11Texture2D* right,
             ID3D11Texture2D* target);
 // The negotiated Quiver stream keeps its packing when both halves carry one flat eye.
 void mirrored_stream(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target);
+void mirrored_native_hdr(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target);
 
 void configure(const std::string& mode, const std::string& output);
 void created(IDXGISwapChain* chain);

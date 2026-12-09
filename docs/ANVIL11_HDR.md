@@ -379,11 +379,9 @@ The world receipt reports the HDR generation, frame and recorder serial. The
 six `hdr-private-*` files cover the separate FP16 output, FP16 exposed light,
 and RGBA8 pre-HUD grade for each eye. The movie receipt covers just the left
 paper-white image. These are private render readbacks before actual Present.
-The `NativeEyePair` carries the two immutable eye outputs and complete native
-graph receipts. A future full-width enrollment can wrap them as
-`StereoEyeImage` entries for `StereoPair`. That stage must also negotiate a real
-FP16 `2W×H` scRGB surface and commit the packed receipt after a successful full
-Present. HDR SR additionally needs per-eye jitter, submitted depth and the
+The full-width path wraps the two immutable eye outputs and complete native
+graph receipts as `StereoEyeImage` entries for `StereoPair`. HDR SR additionally
+needs per-eye jitter, submitted depth and the
 camera after stereo substitution, along with separate NGX history and HUD
 readiness. [Stereo replay](../src/ports/anvil11_stereo.cpp) ·
 [HDR tap](../src/ports/anvil11_hdr_runtime.cpp) ·
@@ -414,6 +412,54 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
     xvfb-run -a wine ./anvil11_hdr_stereo_test.exe
 )
 ```
+
+### Native scRGB carrier
+
+The native desktop prototype runs within a lab with `[hdr] mono_probe=1` and
+`native_wide_probe=1`, `[stereo] mode=auto` or `sbs` and `output=sbs`, and the
+native resolution and AA settings from the private-eye control. SR and FG are
+off. Admission requires the existing HypXR Wine-Wayland oversized-buffer
+capability, a matched native HDR stereo window and a real 1920×1080 raw client.
+The initial FP16 carrier remains 1920×1080 until the owned window and stereo
+output qualify. Promotion and demotion change the actual DXGI buffer width and
+reset the HDR and replay epochs while keeping the private game buffer at
+1920×1080. HDR requires the observed display descriptor and successful scRGB
+selection at each size. An uncertified world frame fills the width with a mono
+image and skips the pair receipt. A witnessed Bink movie copies its paper-white
+image and authored bars into both panes. [Resize and admission](../src/ports/anvil11_hdr_runtime.cpp)
+
+The `hdr` status reports `native_sbs` with actual carrier and eye dimensions,
+epoch, successful world/movie counts and the most recent saved Present.
+`hdr dump stereo` queues one qualified capture. Read `hdr-native-sbs-E-P.json`
+after `dump_present` advances and the committed filename matches epoch E and
+Present P. Its three raw files carry tightly packed little-endian RGBA FP16 in
+optical left, optical right and actual carrier order. The sidecar records DXGI
+format, DXGI color space, pair order, frame and recorder serial. Match those to
+an independently captured full-width `quiver lab hdr --json` and raw WSI
+receipt. Attach each local raw image's SHA-256 and shape and label the three
+images with the single Present tuple when preparing the acceptance scorer's
+manifest. The scanout witness must independently show Vulkan format 97 and
+`EXTENDED_SRGB_LINEAR_EXT`. World fixtures need a distinctive close highlight
+with signed disparity, registered HUD paper-white controls and a zero-separation
+control. Movie fixtures compare both panes and authored bars against the matching
+SDR film frame. [Readback transaction](../src/ports/anvil11_hdr_stereo.cpp)
+
+The software fixture above also performs actual DXGI FP16 resizes
+1920×1080 → 3840×1080 → 1920×1080 and successful Presents using WineD3D and
+llvmpipe. The wide world and film each preserve 66,355,200 bytes across both
+eyes and the packed back buffer, including signed zero and an 800-nit world
+sample. A stale mono negotiation cannot authorize a wide copy. The display
+negotiation input is synthetic. Live HDR signaling and optical replay still
+require the external acceptance capture.
+
+Rayblaster's SDR r93 Lumière capture measured 1920×1080 per eye in the actual
+3840×1080 Quiver carrier, and Gaslight r127 measured 1280×720 per eye in
+2560×720. Independent eye and packed captures reported zero packing error.
+Mono HDR runs have separately verified Vulkan format 97 and linear scRGB at
+1920×1080 with `display.hdr=on`. Headless HDR stereo needs its own trusted
+Quiver stream admission that keeps the exact 3840×1080 raw client and HDR output
+paired to a 1920×1080 private game eye. The native Wayland prototype above
+requires a 1920×1080 raw client and the HypXR capability check. [Lumière r93](LUMIERE.md) · [Gaslight r127](GASLIGHT.md)
 
 ## Reproduce the offline checks
 

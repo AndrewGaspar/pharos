@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <vector>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -37,13 +38,17 @@ Eye eye(UINT x, uint16_t peak) {
   return pixels;
 }
 
-ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, const Eye& pixels) {
-  const D3D11_TEXTURE2D_DESC desc{kWidth, kHeight, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT,
+ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, const Pixel* pixels, UINT width, UINT height) {
+  const D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                 {1, 0}, D3D11_USAGE_DEFAULT, 0, 0, 0};
-  const D3D11_SUBRESOURCE_DATA init{pixels.data(), kWidth * sizeof(Pixel), 0};
+  const D3D11_SUBRESOURCE_DATA init{pixels, UINT(width * sizeof(Pixel)), 0};
   ComPtr<ID3D11Texture2D> image;
   require(SUCCEEDED(device->CreateTexture2D(&desc, &init, &image)), "eye texture");
   return image;
+}
+
+ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, const Eye& pixels) {
+  return texture(device, pixels.data(), kWidth, kHeight);
 }
 
 FrameReceipt native_scene(FrameKey key, uintptr_t base) {
@@ -148,6 +153,88 @@ void write_capture(const char* stem, const StereoPresent& capture) {
               static_cast<unsigned long long>(capture.stamp.render_serial),
               static_cast<unsigned long long>(capture.present_seq), capture.eye_width, capture.height,
               capture.swapped, capture.movie);
+}
+
+void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11DeviceContext* context, HWND window) {
+  constexpr UINT width = 1920, height = 1080;
+  constexpr DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  ComPtr<ID3D11Texture2D> back;
+  const auto resize = [&](UINT surface_width) {
+    back.Reset();
+    require(chain->ResizeBuffers(2, surface_width, height, format, 0) == S_OK, "actual FP16 flip resize");
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    require(chain->GetDesc1(&desc) == S_OK && desc.Width == surface_width && desc.Height == height &&
+            desc.Format == format && desc.BufferCount == 2, "exact driver descriptor after resize");
+    require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "actual FP16 flip buffer after resize");
+    D3D11_TEXTURE2D_DESC surface{};
+    back->GetDesc(&surface);
+    require(scrgb_buffer(surface, surface_width, height), "exact physical FP16 extent after resize");
+  };
+  const std::vector<Pixel> left(size_t(width) * height, {0x4900, 0x8000, 0x4113, 0x3c00});
+  std::vector<Pixel> right(size_t(width) * height, {0x4600, 0x3800, 0xb000, 0});
+  right.back() = {0x4800, 0x4540, 0x3c00, 0x2800};
+  std::vector<Pixel> film(size_t(width) * height);
+  for (UINT y = 135; y < 945; ++y)
+    std::fill_n(film.data() + y * width + 64, width - 128, Pixel{0x4113, 0x3c00, 0x3800, 0x3c00});
+  const auto left_image = texture(device, left.data(), width, height);
+  const auto right_image = texture(device, right.data(), width, height);
+  StereoPair pair;
+  StereoStamp stamp{chain, {10, 70}, 70};
+  StereoEyeImage l{stamp, OpticalEye::left, native_scene(stamp.carrier, 10), left_image.Get()};
+  StereoEyeImage r{stamp, OpticalEye::right, native_scene(stamp.carrier, 50), right_image.Get()};
+  const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+  const Output mono{monitor, width, height, 1000};
+  const Output wide{monitor, 2 * width, height, 1000};
+  const auto prepare = [&](const Output& output, bool movie) {
+    return pair.prepare(true, context, back.Get(), output, stamp,
+                        movie ? StereoContent::flat_paper_white : StereoContent::world,
+                        l, movie ? nullptr : &r, false, true);
+  };
+  resize(width);
+  require(!prepare(wide, false), "mono carrier rejects native pair");
+  require(chain->Present(0, 0) == S_OK, "mono FP16 Present before promotion");
+  resize(2 * width);
+  require(!prepare(mono, false), "stale mono negotiation rejects wide carrier");
+  const auto verify = [&](uint64_t sequence, bool movie) {
+    require(prepare(wide, movie), "native 3840x1080 pair prepared");
+    back.Reset();
+    const auto hr = chain->Present(0, 0);
+    require(hr == S_OK, "native 3840x1080 actual full Present");
+    const auto record = pair.submitted(context, stamp, sequence, 0, true, hr);
+    require(record && record->images && record->eye_width == width && record->height == height &&
+            record->movie == movie, "exact full-width transaction receipt");
+    const auto& images = *record->images;
+    const size_t row = width * sizeof(Pixel), bytes = row * height;
+    const auto& first = movie ? film : left;
+    const auto& second = movie ? film : right;
+    require(images[0].size() == bytes && images[1].size() == bytes && images[2].size() == bytes * 2 &&
+            !std::memcmp(images[0].data(), first.data(), bytes) && !std::memcmp(images[1].data(), second.data(), bytes),
+            "all native FP16 eye bits survive");
+    for (UINT y = 0; y < height; ++y) {
+      const auto* packed = images[2].data() + y * 2 * row;
+      require(!std::memcmp(packed, first.data() + y * width, row) &&
+              !std::memcmp(packed + row, second.data() + y * width, row), "all native FP16 packed bits survive");
+    }
+    std::printf("native %s: Present %llu, %zu exact FP16 bytes including both eyes and packed carrier\n",
+                movie ? "paper-white mirror" : "world", static_cast<unsigned long long>(sequence), bytes * 4);
+  };
+  verify(20, false);
+  require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "next wide buffer");
+  require(!prepare(wide, false), "previous world cannot be resubmitted between wide Presents");
+  stamp.carrier.frame++;
+  stamp.render_serial++;
+  l.stamp = stamp;
+  l.native = native_scene(stamp.carrier, 10);
+  l.native.movie = stamp.carrier;
+  const auto film_image = texture(device, film.data(), width, height);
+  l.image = film_image.Get();
+  verify(21, true);
+  require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "wide buffer before demotion");
+  resize(width);
+  pair.invalidate();
+  require(!prepare(wide, true) && !pair.submitted(context, stamp, 22, 0, true, S_OK), "demotion invalidates late movie");
+  require(chain->Present(0, 0) == S_OK, "mono FP16 Present after demotion");
+  std::puts("software FP16 resize 1920x1080 -> 3840x1080 -> 1920x1080 and full Present gates passed");
 }
 }  // namespace
 
@@ -290,6 +377,7 @@ int main(int argc, char** argv) {
           exact_eyes(*submitted, film, film), "movie authored bars and colors preserved per eye");
   write_capture("movie", *submitted);
   std::puts("FP16 SBS and Present gates passed with synthetic HDR negotiation");
+  check_full_width(chain.Get(), device.Get(), context.Get(), window);
   chain.Reset();
   DestroyWindow(window);
 }
