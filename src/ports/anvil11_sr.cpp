@@ -32,6 +32,7 @@
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_stereo.h"
 #include "ports/anvil11_trace.h"
 #include "ports/lumiere_movie_fit.h"
 
@@ -79,6 +80,7 @@ struct EyeScene {
   std::atomic<uint64_t> graded{kNoFrame};
   std::atomic<bool> ui_phase{false};
   uint64_t ui_redirected = kNoFrame;
+  uint64_t ui_unjittered = kNoFrame;
   uint64_t presented = kNoFrame;
   uint64_t upscaled = kNoFrame;
   bool reset = true;
@@ -699,7 +701,7 @@ void reset_sources() {
   g_fg_depth.Reset();
   g_fg_depth_frame = kNoFrame;
   for (auto& eye : g_eye_scene) {
-    eye.graded = eye.ui_redirected = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
+    eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
     eye.ui_phase = false;
     eye.depth.Reset();
     eye.depth_list = nullptr;
@@ -1523,7 +1525,18 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
 
 // ---- the UI pass ----
 void begin_ui_phase(ID3D11DeviceContext* c) {
-  if (g_eye_scene[current_eye()].ui_phase.exchange(true) || stereo_active()) return;
+  const auto eye = current_eye();
+  auto& scene = g_eye_scene[eye];
+  if (scene.ui_phase.exchange(true)) return;
+  if (stereo_active()) {
+#ifdef ANVIL11_STEREO_REPLAY
+    if (stereo::unjitter_ui_camera(eye == 1)) {
+      scene.ui_unjittered = g_frame.load();
+      st.ui_unjitter++;
+    }
+#endif
+    return;
+  }
   // The UI is drawn with the scene's camera: it must see the camera unjittered.
   std::lock_guard lk(g_cam_mu);
   if (!g_imm_jittered || !g_imm_b2) return;
@@ -2461,6 +2474,8 @@ EyeScope::~EyeScope() { t_eye = previous_; }
 
 bool stereo_active() { return g_stereo_active.load(std::memory_order_acquire); }
 
+bool stereo_ui_phase() { return g_eye_scene[current_eye()].ui_phase.load(); }
+
 void set_stereo_active(bool active) {
   std::lock_guard lk(g_mu);
   if (stereo_active() == active) return;
@@ -2535,6 +2550,7 @@ std::string stereo_receipt_json() {
     json += std::string("{\"camera\":") + b(camera) + ",\"depth\":" + b(depth) +
             ",\"same_list\":" + b(camera && depth && input.depth_list == scene.depth_list) +
             ",\"graded\":" + b(scene.graded == frame) + ",\"feature\":" + b(S.features[i].handle != nullptr) +
+            ",\"ui_unjittered\":" + b(scene.ui_unjittered == frame) +
             ",\"evaluated\":" + b(scene.upscaled == frame) + ",\"reset\":" + b(scene.reset) +
             ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]}";
   }
@@ -2585,7 +2601,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready) {
       probe_frame(frame);
     }
   }
-  g_eye_scene[current_eye()].ui_phase = false;
+  for (auto& eye : g_eye_scene) eye.ui_phase = false;
   bool flipped = false;
   {
     std::lock_guard lk(g_mu);

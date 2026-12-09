@@ -8,6 +8,7 @@ namespace anvil11::stereo {
 void install(ID3D11DeviceContext* immediate);
 bool present(IDXGISwapChain* swapchain);  // this frame already owns its physical back buffer
 void resize();
+bool unjitter_ui_camera(bool right_eye);
 // Valid only inside the outer game Present following a successful binocular pack.
 // fg_colors AddRefs the two native-sized sources for the caller.
 bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right);
