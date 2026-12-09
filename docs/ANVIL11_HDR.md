@@ -252,8 +252,7 @@ NVIDIA D3D11 device. The prefilter already includes game exposure, so
 the evaluator supplies a 1×1 unit exposure and a pre-exposure of 1.
 This probe uses zero jitter and resets after a generation change,
 an evaluation gap or a camera teleport. The gain guide and mirrored
-HUD are applied at output size before scaling to scRGB. The first
-licensed evaluation still needs captured scene and motion verification.
+HUD are applied at output size before scaling to scRGB.
 
 The `hdr` status distinguishes successful HDR SR frames from the spatial
 fallback and records the current rejection reason. A successful world
@@ -281,6 +280,29 @@ output-size mirror when it exists. The immutable dump identifies
 render-sized or output-sized resolved HUD file. A successful spatial
 diagnostic establishes HDR evaluation with the game's native overlay.
 The output-resolution HUD mirror still requires its own live witness.
+
+Gaslight r133 tested signed build `a93c503` in Whitechapel with the
+spatial HUD probe enabled. Live status at carrier frame 2958 recorded
+1,171 composed and 1,171 successful DXGI Present submissions. The
+complete scene receipt was 31, with SR frame 2955, generation 3 and
+history reset off. The same-frame logical, physical, exposed, grade,
+normalized NGX input, gain, NGX output and resolved 1280×720 HUD images
+were captured. Independent CPU composition measured p99 absolute error
+of 0.089 nit at the prefilter, 0.076 nit in clear-HUD output, and
+0.192 nit over the overlay using its quantized resolve. All 1,110
+opaque white HUD pixels were 202.96875 nits. The physical image reached
+419.85 nits of BT.709 luminance. An adjacent Quiver WSI capture confirmed
+1920×1080 FP16 scRGB, at 442.98 nits peak in that later frame.
+
+Carrier frame 3472 was captured during a shallow analog-stick camera
+pan. The dump still reports receipt 31, a successful spatial HUD path
+and no history reset. Five textured regions shifted 5–6 horizontal
+pixels relative to the static frame. The same-frame physical image
+reached 368.66 nits of luminance, and the clear-HUD and overlay
+composition errors were 0.074 and 0.166 nit p99. The opening Bink
+control completed at 202.97 nits with zero HDR SR submissions.
+These measurements qualify Gaslight with a spatial native HUD. Unity
+and output-sized HUD mirroring still need live evaluation.
 
 ## Frame generation interoperability
 
@@ -334,8 +356,8 @@ encoding and successful reconstruction before combining the resources.
 representable FP16 range. Stage inputs other than the exposed source
 must be valid for their declared formats and the SR and guide results
 must be finite. Movie or incomplete graphs fall back through the
-existing completed SDR path. The shader bundle has no runtime caller
-yet and makes no carrier, NGX or game changes.
+existing completed SDR path. The one-lane HDR evaluation probe above
+uses the same shader kernels.
 
 An isolated Wine D3D11 fixture compiled all three `ps_5_0` stages and
 ran them on llvmpipe at 1280×720 to 1920×1080. Its reconstruction oracle
@@ -348,8 +370,13 @@ prefilter, guide and composition channel within one FP16 ULP. All
 all 7,325 opaque white pixels were exact. The maximum compose difference
 against the two-lane reference was 0.793 nit at 203-nit paper white. A
 deliberately shifted guide increased it to 10.110 nits. This measures
-shader math and resource bindings through D3D11. Actual HDR DLSS
-reconstruction and a game-owned 2× HUD still require live validation.
+shader math and resource bindings through D3D11.
+
+A separate llvmpipe fixture exercised the spatial HUD present shader.
+The MSAA lanes beyond the first two contained the opposite values.
+The 1280×720 to 1920×1080 output preserved white at 202.96875 nits
+with p99 error of 0.032 nit against the bilinear CPU reference. Its
+unscaled native output matched all 16,588,800 baseline FP16 bytes.
 
 ### Native HUD admission evidence
 
@@ -368,8 +395,11 @@ one 1280×720 2× MSAA depth resource with format 44 and view format 45,
 zero read-only flags, a full depth/stencil clear and a later stencil-only
 clear. The existing DSV trace field `slice` stores those view flags. It
 does not distinguish a `Texture2DMS` view from a `Texture2DMSArray`
-view. The early r132 Evie-menu DSV rejection therefore does not establish
-a DSV failure in the later Whitechapel sample. `ExecuteCommandList n=0`
+view. The r133 HDR diagnostics identified a `Texture2DMSArray` DSV
+with first slice zero, one slice and sample quality zero. The guard
+required a `Texture2DMS` DSV, and Whitechapel frames 2880 and 3000
+still counted 49 depth rejections each with zero deferred-list
+rejections. `ExecuteCommandList n=0`
 also records the trace event count, separate from the mirror's own write
 receipt. The HDR HUD admission rules for depth and deferred writes stay
 as before. When the signed composite cannot expose the mirror, the first
