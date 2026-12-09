@@ -22,6 +22,7 @@ using CallHwndParam = ULONG_PTR(WINAPI*)(HWND, DWORD_PTR, DWORD);
 CallHwndParam original = nullptr;
 std::atomic<HWND> game_window{};
 std::atomic<bool> game_windowed{true};
+constexpr wchar_t kPlannedClient[] = L"anvil11.borderless-client";
 std::atomic<int> logs{0};
 enum class Call { client_rect, window_rect, screen_to_client, client_to_screen, map_points, none };
 thread_local Call learning = Call::none;
@@ -63,6 +64,11 @@ bool display_extent(HWND window, Extent extent) {
 
 Mapping mapping(HWND window, Extent physical) {
   if (physical.width <= 0 || physical.height <= 0) return {};
+  if (!game_window) {
+    UINT w = UINT(physical.width), h = UINT(physical.height);
+    if (planned_client_size(window, &w, &h)) return {physical, {LONG(w), LONG(h)}};
+  }
+  if (!sr::installed()) return {};
   if (profile().desktop_mode_scaled) {
     if (!display_extent(window, physical)) return {};
   } else {
@@ -162,7 +168,8 @@ ULONG_PTR map_points(HWND from, DWORD_PTR param, DWORD code) {
 
 ULONG_PTR WINAPI hook(HWND window, DWORD_PTR param, DWORD code) {
   learn(param, code);
-  if (!installed || !param || !active()) return original(window, param, code);
+  if (!installed || !param || sr::t_internal) return original(window, param, code);
+  if (!sr::installed() && code != codes[0] && code != codes[1]) return original(window, param, code);
   const auto found = std::ranges::find(codes, code);
   if (found == std::end(codes) || !from_game()) return original(window, param, code);
   switch (Call(found - codes)) {
@@ -258,13 +265,15 @@ void install() {
           int(installed.load()), int(codes[0]), int(codes[1]), int(codes[2]), int(codes[3]), int(codes[4]));
 }
 
-void watch(HWND window) { game_window.store(window); }
+void watch(HWND window) {
+  if (window) RemovePropW(window, kPlannedClient);
+  game_window.store(window);
+}
 
 bool set_windowed(bool windowed) { return game_windowed.exchange(windowed); }
 
-bool borderless_client(HWND window, RECT* client) {
-  if (!installed || !window || window != game_window.load() || GetAncestor(window, GA_ROOT) != window ||
-      GetWindow(window, GW_OWNER))
+static bool monitor_filling_client(HWND window, RECT* client) {
+  if (!installed || !window || GetAncestor(window, GA_ROOT) != window || GetWindow(window, GW_OWNER))
     return false;
   sr::InternalScope internal;
   WINDOWINFO info{sizeof(info)};
@@ -276,6 +285,36 @@ bool borderless_client(HWND window, RECT* client) {
       !EqualRect(&info.rcClient, &monitor.rcMonitor))
     return false;
   *client = info.rcClient;
+  return true;
+}
+
+bool borderless_client(HWND window, RECT* client) {
+  return window == game_window.load() && monitor_filling_client(window, client);
+}
+
+void plan_borderless(HWND window, UINT width, UINT height) {
+  if (!width || !height) {
+    RemovePropW(window, kPlannedClient);
+    return;
+  }
+  RECT client{};
+  if (aco::display_hint_sbs() || width > MAXWORD || height > MAXWORD ||
+      !monitor_filling_client(window, &client) || size(client) != Extent{LONG(width), LONG(height)})
+    return;
+  // Store only dimensions on the HWND. No renderer or subclass is attached by observing a chain.
+  const auto packed = static_cast<ULONG_PTR>(MAKELPARAM(width, height));
+  SetPropW(window, kPlannedClient, reinterpret_cast<HANDLE>(packed));
+}
+
+bool planned_client_size(HWND window, UINT* width, UINT* height) {
+  const HWND owner = game_window.load();
+  if (!window || (owner && owner != window)) return false;
+  const auto packed = reinterpret_cast<ULONG_PTR>(GetPropW(window, kPlannedClient));
+  RECT client{};
+  if (!packed || LOWORD(packed) != *width || HIWORD(packed) != *height || !IsWindowVisible(window) ||
+      !monitor_filling_client(window, &client) || size(client) != Extent{LONG(*width), LONG(*height)})
+    return false;
+  sr::client_size(*width, *height, width, height);
   return true;
 }
 
