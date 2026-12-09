@@ -274,6 +274,17 @@ motion interpolation measurement. In a separate startup attempt (r81),
 a 1280×720 lab with saved 1920×1080 remained on the splash before the
 game's first Present. The matched-resolution r82 run reached the game.
 
+### Later-memory lab fixture
+
+Rayblaster r83 tested the public MSoniSama Sequence 3 Ubisoft Connect save
+in the disposable Steam Unity instance. The staged two numbered files
+matched the archived checksums. After pressing A at the title, the game
+opened the first-run Helix selection with *The Tragedy of Jacques de Molay*
+available. It did not offer a later Paris continuation. This establishes
+that the supplied files did not provide the intended checkpoint in this
+specific Steam lab. The original numbered files, upload markers and game
+INI were restored and verified byte for byte after stopping the test.
+
 ## The render size (live, r14-r33)
 
 Lumière uses the shared [device ownership and display mode rules](GASLIGHT.md#which-device-owns-the-renderer).
