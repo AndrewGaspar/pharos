@@ -945,7 +945,9 @@ void register_lab_verbs() {
       return anvil11::hdr::status(DumpRequest::world_inputs);
     if (args[0] == "dump" && args.size() == 2 && args[1] == "stereo")
       return anvil11::hdr::status(DumpRequest::stereo_pair);
-    return lab_error(ok, "usage: hdr [dump [world-inputs|stereo]]");
+    if (args[0] == "dump" && args.size() == 2 && args[1] == "movie")
+      return anvil11::hdr::status(DumpRequest::movie);
+    return lab_error(ok, "usage: hdr [dump [world-inputs|stereo|movie]]");
   });
   lab_verb("game", [](const std::vector<std::string>&, bool&) { return anvil11::sr::game_status(); });
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
