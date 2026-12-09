@@ -684,6 +684,17 @@ at the display size in every screenshot):
   Syndicate gameplay and generated frames in borderless still need a live check.
 - **Focus loss and return.** The game re-applies the mode it already has; the shown→real mapping
   keeps the mode the game last resized to (static; see the r19 notes below).
+- **When DLSS is unavailable.** The shared renderer uses DXVK's physical adapter vendor when
+  available, with DXGI as the fallback. In an isolated native-Wayland fixture, DXVK gave the
+  AMD Radeon 890M NVIDIA's DXGI vendor ID under `ACS.exe`. Both port DLLs skipped NGX and FG
+  on the physical AMD device. NVIDIA FG admission uses the adapter check independently of SR.
+  With a verified game mode callback, the fallback can advertise a native mode while continuing
+  to expose the existing spatial buffer to the game. A synthetic Gaslight callback returned busy,
+  accepted the retry, then delayed the real `ResizeBuffers` call by 12 frames. The DXGI mode
+  catalogue already offered 640×360. `GetClientRect`, `GetDesc` and `GetBuffer` all kept 320×180
+  until the resize succeeded, then all returned 640×360. An injected DXGI resize error preserved
+  the existing buffer identity. The displayed RGB remained the same throughout the comparison.
+  Live behavior on AMD remains unmeasured.
 - **Unverified**: the scale floor on a live change on a desktop of an unknown shape. Only the
   5120×1440 floor was tested live: Ultra Performance was raised to 0.5, as at startup. Real
   desktops outside gamescope were not tried.

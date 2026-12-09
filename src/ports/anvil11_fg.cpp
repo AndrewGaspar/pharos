@@ -58,14 +58,6 @@ aco::Config& backend_settings() {
   return settings;
 }
 
-bool nvidia_device(ID3D11Device* device) {
-  ComPtr<IDXGIDevice> dxgi;
-  ComPtr<IDXGIAdapter> adapter;
-  DXGI_ADAPTER_DESC desc{};
-  return SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
-         SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId == 0x10de;
-}
-
 bool eligible_chain(IDXGISwapChain* sc) {
   using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
   DXGI_SWAP_CHAIN_DESC desc{};
@@ -101,7 +93,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
              bool stereo_image) {
   const auto& cfg = config();
   g_toggle.update(cfg);
-  if (!g_toggle.enabled || aco::fg12_bootstrap_failed()) {
+  if (!g_toggle.enabled || sr::selected_adapter_vendor() != 0x10de || aco::fg12_bootstrap_failed()) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }
@@ -112,8 +104,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   }
   if (g_chain != sc) {
     ComPtr<ID3D11Device> device;
-    if (FAILED(sc->GetDevice(IID_PPV_ARGS(&device))) ||
-        (g_device ? g_device != device : !nvidia_device(device.Get()))) {
+    if (FAILED(sc->GetDevice(IID_PPV_ARGS(&device))) || (g_device && g_device != device)) {
       if (g_capture.exchange(false)) aco::fg12_break_history();
       return false;  // this process's FG12 backend belongs to its original NVIDIA device
     }

@@ -129,6 +129,7 @@ std::array<EyeScene, 2> g_eye_scene;
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_display_configured{false};
+std::atomic<UINT> g_selected_adapter_vendor{0};
 // The port's hooks into the game's own settings code (profile().game), once their checks passed.
 const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
@@ -367,6 +368,7 @@ std::vector<ModeGen> g_gens;
 // list says now (live, r19): that size keeps its real mode, even if the newest list maps it to
 // another one.
 Size g_game_mode, g_game_real;
+Size g_applied_surface, g_applied_render;  // g_modes_mu; the actual DXGI and game buffer extents
 float g_logged_scale = 0;  // the configured scale last logged (before_present)
 // Live render scale: the window procedure's request (anvil11.cpp) and whether one is outstanding.
 LiveRequestFn g_live_request = nullptr;
@@ -2662,6 +2664,24 @@ float wanted_scale() {
   return std::clamp(config().render_scale(), 0.25f, 1.0f);
 }
 
+DXGI_FORMAT back_buffer_view_format(DXGI_FORMAT format) {
+  if (format == DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
+  if (format == DXGI_FORMAT_B8G8R8A8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
+  return format;
+}
+
+void restore_real_back_buffer(IDXGISwapChain* sc, Chain& chain) {
+  if (FAILED(reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0,
+                                                                            IID_PPV_ARGS(&chain.real_bb))))
+    return;
+  D3D11_TEXTURE2D_DESC desc{};
+  chain.real_bb->GetDesc(&desc);
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  view.Format = back_buffer_view_format(desc.Format);
+  view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+  g_dev->CreateRenderTargetView(chain.real_bb.Get(), &view, &chain.real_rtv);
+}
+
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
 void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}) {
   DXGI_SWAP_CHAIN_DESC d{};
@@ -2669,6 +2689,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   coordinates::set_windowed(d.Windowed);
   C.sc = sc;
   C.window = d.OutputWindow;
+  const Size surface{d.BufferDesc.Width, d.BufferDesc.Height};
   C.dw = d.BufferDesc.Width;
   C.dh = d.BufferDesc.Height;
   C.fmt = d.BufferDesc.Format;
@@ -2726,9 +2747,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
     D3D11_TEXTURE2D_DESC td;
     C.real_bb->GetDesc(&td);
     D3D11_RENDER_TARGET_VIEW_DESC rd{};
-    rd.Format = td.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM
-                : td.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM
-                                                              : td.Format;
+    rd.Format = back_buffer_view_format(td.Format);
     rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     g_dev->CreateRenderTargetView(C.real_bb.Get(), &rd, &C.real_rtv);
     if (C.rw != C.dw || C.rh != C.dh) {
@@ -2751,6 +2770,11 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
     C.rw = C.dw;
     C.rh = C.dh;
   }
+  {
+    std::lock_guard ml(g_modes_mu);
+    g_applied_surface = surface;
+    g_applied_render = {C.rw, C.rh};
+  }
   C.sw = C.rw;
   C.sh = C.rh;
   C.ow = C.dw;
@@ -2771,6 +2795,8 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
 bool installed() { return g_installed.load(); }
 
 bool display_configured() { return g_display_configured.load(); }
+
+UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
 
 void configure_display() {
   refresh_carrier(nullptr);
@@ -2798,6 +2824,7 @@ void install(ID3D11Device* dev) {
   hook_vtable(g_imm, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
   g_toggle.sync();
   const UINT vendor = adapter_vendor(dev);
+  g_selected_adapter_vendor.store(vendor);
   if (vendor && vendor != 0x10de) {
     g_ngx_state = kNgxUnavailable;
     ACO_LOG("sr: DLSS unavailable on the selected D3D11 adapter (vendor %04x)", vendor);
@@ -2833,13 +2860,18 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
   if (sc != C.sc) return false;
-  // A failed resize leaves the old buffers usable. The game may still hold
-  // our private eye texture, so preserve that identity without retaining DXGI.
+  // The game can keep a private buffer when its resize fails. Keep its identity, without
+  // retaining references to the actual DXGI buffers that must be released before resize.
+  const bool had_carrier = bool(C.carrier);
   Chain old;
-  if (C.carrier) {
+  if (had_carrier || (C.virt && g_ngx_state.load() == kNgxUnavailable)) {
     old = C;
     old.carrier.Reset();
     old.desktop_carrier_rtv.Reset();
+    if (!had_carrier) {
+      old.real_bb.Reset();
+      old.real_rtv.Reset();
+    }
   }
   // Our references to the real buffers go first, or DXGI refuses the resize.
   C.real_rtv.Reset();
@@ -2892,8 +2924,13 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
                           : "",
           *hr);
   if (FAILED(*hr) && old.sc) {
-    reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
-    if (old.carrier && old.desktop_eye_srv) g_dev->CreateRenderTargetView(old.carrier.Get(), nullptr, &old.desktop_carrier_rtv);
+    if (had_carrier) {
+      reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
+      if (old.carrier && old.desktop_eye_srv)
+        g_dev->CreateRenderTargetView(old.carrier.Get(), nullptr, &old.desktop_carrier_rtv);
+    } else {
+      restore_real_back_buffer(sc, old);
+    }
     C = std::move(old);
     return true;
   }
@@ -2933,6 +2970,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   float want, old;
   Size real, res;
   unsigned hz;
+  bool keep_spatial_geometry;
   {
     std::lock_guard lk(g_mu);
     if (!g_live_pending) return;
@@ -2940,6 +2978,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     real = {C.dw, C.dh};
     res = g_live_res;
     hz = g_live_refresh;
+    keep_spatial_geometry = C.virt && g_ngx_state.load() == kNgxUnavailable;
   }
   {
     std::lock_guard ml(g_modes_mu);
@@ -2970,9 +3009,12 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   show_mode(&sw, &shh);
   const float s = cur_scale();
   const Size shown{sw, shh};
-  // The window covers the new mode before the game's ResizeBuffers: its messages are told scaled.
-  g_dw = real.w;
-  g_dh = real.h;
+  // Ordinary mode switches may change the window before ResizeBuffers. During terminal SR
+  // recovery, keep the old spatial mode active while the game consumes the native mode list.
+  if (!keep_spatial_geometry) {
+    g_dw = real.w;
+    g_dh = real.h;
+  }
   // The game takes one display change at a time: while one of its own is pending, the next request
   // (30 frames on) tries again.
   if (!g_game->request_mode(shown.w, shown.h, hz)) {
@@ -3074,7 +3116,12 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
   Size r{w, h};
   if (g_display_configured) {
     std::lock_guard lk(g_modes_mu);
-    r = client_of(w, h, safe_scale(g_scale, g_floor));
+    // A terminal SR fallback can advertise a native mode before the game accepts or applies it.
+    // Keep the current Win32 client in the same coordinate space as GetDesc and GetBuffer.
+    if (g_ngx_state.load() == kNgxUnavailable && g_applied_render.w && r == g_applied_surface)
+      r = g_applied_render;
+    else
+      r = client_of(w, h, safe_scale(g_scale, g_floor));
   }
   *cw = r.w;
   *ch = r.h;
