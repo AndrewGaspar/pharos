@@ -856,7 +856,9 @@ frame on an SDR back buffer.
   grade targets from the native AA-off trace. The `shadow` raw target is float32, the
   `first-light`, `lighting` and `fog` targets are four-channel float16, and the `tonemap`
   and `grade` targets are four-channel uint8. Files have no header or row padding and use
-  the width and height reported by the matching capture.
+  the width and height reported by the matching capture. `stereo trace-shadow 64` adds an
+  experimental correction at the shadow-resolve draw and reports how many draws passed the
+  guards in each eye.
 - `stereo show 64 10` presents a ten-frame packed demo and saves its final back buffer.
   Poll `stereo` for the result. The frame count accepts 1 through 60.
 
@@ -866,6 +868,16 @@ phase correlation measured −12.86, +9.04 and +13.04 px horizontal disparities 
 midground brick and far building, with vertical residuals under 0.043 px. Ray-matched patches
 on the right-hand wall were a median 1.26 stops darker in the right eye. The local shading
 difference is still under investigation.
+
+Static inspection of the shadow resolve (VS `5a7e36b70c9a5650`, PS `1627a5c81a2e6ff4`)
+shows that it reads the new depth texture while reconstructing its positions from a separate
+83-row constant buffer. From six matched native `aaoff-a` and `w16-a` captures, rows 22–25
+match the preceding depth pass's transposed inverse projection, and rows 26–29 match its
+transposed view-to-world transform. The guarded experiment changes the atlas lookup for each
+eye by composing the eye translation and off-axis projection with the four view-to-shadow
+matrices in that buffer. The offline check used those six cameras to compare 6,480 homogeneous
+components against the native transform, with a maximum absolute difference of 0.000029.
+The correction remains opt-in pending live comparison.
 
 ### D3D11 replay
 

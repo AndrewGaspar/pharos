@@ -26,12 +26,14 @@
 #include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
+#include "ports/gaslight_stereo_shadow.h"
 #include "stereo/record.h"
 
 namespace anvil11::stereo {
 namespace {
 
 using stereo_camera::Camera;
+using gaslight_stereo::ShadowResolve;
 using Microsoft::WRL::ComPtr;
 
 // D3D11.1 window lengths are aligned to 16 constant registers. Leave the extra bytes zero.
@@ -72,7 +74,24 @@ bool g_reconstruct = false;  // this lab request must deliver both DLSS evaluati
 unsigned g_last_lists = 0, g_executed = 0, g_scene_passes = 0;
 constexpr unsigned kScenePasses = (1u << kLinearDepth) | (1u << kTonemap) | (1u << kGrade);
 float g_half_separation = 0.032f, g_convergence = 4;
-bool g_requested = false, g_tapping = false;
+bool g_requested = false, g_tapping = false, g_fix_shadow = false;
+struct ShadowUpload {
+  ComPtr<ID3D11Resource> owner;
+  const void* mapping = nullptr;
+  ShadowResolve values{};
+  bool valid = false;
+};
+struct ShadowDraw {
+  std::array<ShadowResolve, 2> eye;
+  bool valid = false;
+};
+std::map<ID3D11Resource*, ShadowUpload> g_shadow_uploads;
+std::vector<ShadowDraw> g_shadow_draws;
+ComPtr<ID3D11Buffer> g_shadow_buffer, g_shadow_restore;
+Camera g_depth_camera{};
+bool g_depth_camera_valid = false;
+unsigned g_shadow_index = 0;
+std::array<unsigned, 2> g_shadow_fixed{};
 unsigned g_pack_remaining = 0, g_packed = 0;
 std::string g_status = R"({"state":"idle"})";
 
@@ -94,6 +113,58 @@ std::array g_taps{
     Tap{0x24ba79c3ea437f5bULL, L"tonemap", DXGI_FORMAT_R8G8B8A8_UNORM, 4, {}, {}},
     Tap{0xaef3629947b07c15ULL, L"grade", DXGI_FORMAT_R8G8B8A8_UNORM, 4, {}, {}},
 };
+
+void reset_shadow_frame() {
+  g_shadow_fixed = {};
+  g_shadow_draws.clear();
+  g_shadow_index = 0;
+  g_depth_camera_valid = false;
+}
+
+bool is_shadow_buffer(ID3D11DeviceContext* context, ID3D11Resource* resource) {
+  if (context != g_immediate || !g_active || !g_fix_shadow || aco::g_rec_replaying || !resource) return false;
+  D3D11_RESOURCE_DIMENSION kind;
+  resource->GetType(&kind);
+  if (kind != D3D11_RESOURCE_DIMENSION_BUFFER) return false;
+  D3D11_BUFFER_DESC desc{};
+  static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
+  return desc.ByteWidth == sizeof(ShadowResolve) && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER);
+}
+
+void fix_shadow_draw() {
+  ComPtr<ID3D11VertexShader> shader;
+  g_immediate->VSGetShader(&shader, nullptr, nullptr);
+  if (trace::shader_hash(shader.Get()) != 0x5a7e36b70c9a5650ULL) return;
+  ComPtr<ID3D11Buffer> native;
+  UINT first = 0, count = 0;
+  g_immediate1->PSGetConstantBuffers1(0, 1, &native, &first, &count);
+  const unsigned eye = aco::g_rec_replaying != 0;
+  if (!eye) {
+    g_shadow_draws.emplace_back();
+    auto& draw = g_shadow_draws.back();
+    const auto upload = g_shadow_uploads.find(native.Get());
+    if (first || count < sizeof(ShadowResolve) / 16 || !g_depth_camera_valid ||
+        upload == g_shadow_uploads.end() || !upload->second.valid)
+      return;
+    draw.eye = {upload->second.values, upload->second.values};
+    draw.valid = gaslight_stereo::reproject_shadow(draw.eye[0], g_depth_camera, -g_half_separation, g_convergence) &&
+                 gaslight_stereo::reproject_shadow(draw.eye[1], g_depth_camera, g_half_separation, g_convergence);
+  }
+  const unsigned index = eye ? g_shadow_index++ : unsigned(g_shadow_draws.size() - 1);
+  if (index >= g_shadow_draws.size() || !g_shadow_draws[index].valid || !native || first ||
+      count < sizeof(ShadowResolve) / 16) return;
+  if (!g_shadow_buffer) {
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = sizeof(ShadowResolve);
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_shadow_buffer))) return;
+  }
+  g_immediate->UpdateSubresource(g_shadow_buffer.Get(), 0, nullptr,
+                                 g_shadow_draws[index].eye[eye].data(), 0, 0);
+  g_immediate->PSSetConstantBuffers(0, 1, g_shadow_buffer.GetAddressOf());
+  g_shadow_restore = std::move(native);
+  ++g_shadow_fixed[eye];
+}
 
 void tap_target(Tap& tap) {
   ComPtr<ID3D11RenderTargetView> view;
@@ -242,6 +313,9 @@ void stop(const std::string& result) {
   if (g_reconstruct) sr::set_stereo_active(false);
   reset_taps();
   sr::InternalScope internal;
+  reset_shadow_frame();
+  g_shadow_uploads.clear();
+  g_shadow_buffer.Reset();
   for (const auto& binding : g_all)
     g_immediate->UpdateSubresource(binding->copy.Get(), 0, nullptr, binding->native.data(), 0, 0);
   g_shadows.clear();
@@ -453,7 +527,9 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     return R"({"state":"failed","reason":"write"})";
   return "{\"state\":\"captured\",\"capture\":" + std::to_string(g_number) +
          ",\"width\":" + std::to_string(frame.desc.Width) + ",\"height\":" + std::to_string(frame.desc.Height) +
-         ",\"stage_files\":" + std::to_string(taps) + ",\"commands\":" + std::to_string(aco::rec_frame_size(recording)) +
+         ",\"stage_files\":" + std::to_string(taps) + ",\"shadow_candidates\":" + std::to_string(g_shadow_draws.size()) +
+         ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
+         ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"commands\":" + std::to_string(aco::rec_frame_size(recording)) +
          ",\"camera_lists\":" + std::to_string(g_last_lists) + ",\"changed_pixels\":" + std::to_string(changed) +
          ",\"max_rgb_delta\":" + std::to_string(maximum) + ",\"mean_rgb_delta\":" + std::to_string(sum / (left.size() * 0.75)) + dlss + "}";
 }
@@ -463,9 +539,12 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   if (args.empty()) return g_status;
   const bool reconstruct = (args.size() == 2 || args.size() == 3) && args[0] == "dlss";
   const bool pack = args.size() == 3 && (args[0] == "show" || reconstruct);
-  const bool tapping = args.size() == 2 && args[0] == "trace" && profile().cam.bytes == 656;
+  const bool fix_shadow = args.size() == 2 && args[0] == "trace-shadow" && profile().cam.bytes == 656;
+  const bool tapping = fix_shadow || (args.size() == 2 && args[0] == "trace" && profile().cam.bytes == 656);
   if (!pack && !tapping && !reconstruct && (args.size() != 2 || args[0] != "capture"))
-    return aco::lab_error(ok, "usage: stereo capture SEPARATION_MM | stereo show SEPARATION_MM FRAMES | stereo trace SEPARATION_MM (Gaslight) | stereo dlss SEPARATION_MM [FRAMES]");
+    return aco::lab_error(ok, "usage: stereo capture SEPARATION_MM | stereo show SEPARATION_MM FRAMES | "
+                         "stereo trace SEPARATION_MM | stereo trace-shadow SEPARATION_MM (Gaslight) | "
+                         "stereo dlss SEPARATION_MM [FRAMES]");
   char* end = nullptr;
   const float separation = std::strtof(args[1].c_str(), &end);
   if (end == args[1].c_str() || *end || !std::isfinite(separation) || separation < 0 || separation > 100)
@@ -481,6 +560,7 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   g_half_separation = separation / 2000;
   g_reconstruct = reconstruct;
   g_tapping = tapping;
+  g_fix_shadow = fix_shadow;
   g_pack_remaining = frames;
   g_packed = 0;
   g_requested = true;
@@ -516,7 +596,15 @@ void install(ID3D11DeviceContext* immediate) {
 }
 
 void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, D3D11_MAP mode, const void* data) {
-  if (subresource || mode != D3D11_MAP_WRITE_DISCARD || !qualified(resource)) return;
+  if (subresource || mode != D3D11_MAP_WRITE_DISCARD) return;
+  if (is_shadow_buffer(context, resource)) {
+    auto& shadow = g_shadow_uploads[resource];
+    shadow.owner = resource;
+    shadow.mapping = data;
+    shadow.valid = false;
+    return;
+  }
+  if (!qualified(resource)) return;
   const std::lock_guard lk(g_mutex);
   if (!g_active) return;
   auto& shadow = g_shadows[{context, resource}];
@@ -527,7 +615,17 @@ void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subreso
 }
 
 void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource) {
-  if (subresource || !qualified(resource)) return;
+  if (subresource) return;
+  if (is_shadow_buffer(context, resource)) {
+    auto found = g_shadow_uploads.find(resource);
+    if (found == g_shadow_uploads.end() || !found->second.mapping) return;
+    auto& shadow = found->second;
+    memcpy(shadow.values.data(), shadow.mapping, sizeof(ShadowResolve));
+    shadow.mapping = nullptr;
+    shadow.valid = true;
+    return;
+  }
+  if (!qualified(resource)) return;
   const std::lock_guard lk(g_mutex);
   auto found = g_shadows.find({context, resource});
   if (found == g_shadows.end() || !found->second.mapping) return;
@@ -539,7 +637,16 @@ void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subre
 
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
              const void* data) {
-  if (subresource || !qualified(resource)) return;
+  if (subresource) return;
+  if (is_shadow_buffer(context, resource)) {
+    auto& shadow = g_shadow_uploads[resource];
+    shadow.owner = resource;
+    shadow.mapping = nullptr;
+    shadow.valid = !box && data;
+    if (shadow.valid) memcpy(shadow.values.data(), data, sizeof(ShadowResolve));
+    return;
+  }
+  if (!qualified(resource)) return;
   const std::lock_guard lk(g_mutex);
   if (!g_active) return;
   auto& shadow = g_shadows[{context, resource}];
@@ -596,6 +703,11 @@ void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   auto found = g_lists.find(list);
   if (found == g_lists.end()) return;
   g_scene_passes |= found->second.passes;
+  if (g_fix_shadow && !aco::g_rec_replaying && (found->second.passes & (1u << kLinearDepth))) {
+    g_depth_camera_valid = found->second.bindings.size() == 1;
+    if (g_depth_camera_valid)
+      memcpy(g_depth_camera.data(), found->second.bindings.front()->native.data(), sizeof(Camera));
+  }
   if (!found->second.bindings.empty()) {
     const auto depth_list = found->second.passes & (1u << kLinearDepth) ? list : nullptr;
     upload(found->second.bindings, aco::g_rec_replaying != 0, depth_list);
@@ -609,6 +721,8 @@ void drawn(ID3D11DeviceContext* context) {
   context->PSGetShader(&shader, nullptr, nullptr);
   const auto hash = trace::shader_hash(shader.Get());
   if (!hash) return;
+  if (g_fix_shadow && !g_warm && g_half_separation && context == g_immediate && hash == 0x1627a5c81a2e6ff4ULL)
+    fix_shadow_draw();
   const auto& title = profile();
   for (size_t i = 0; i < title.npasses; ++i) {
     if (title.passes[i].hash != hash) continue;
@@ -624,6 +738,10 @@ void drawn(ID3D11DeviceContext* context) {
 
 void after_draw(ID3D11DeviceContext* context) {
   if (context != g_immediate || !g_active || !g_tapping || g_warm) return;
+  if (g_shadow_restore) {
+    g_immediate->PSSetConstantBuffers(0, 1, g_shadow_restore.GetAddressOf());
+    g_shadow_restore.Reset();
+  }
   ComPtr<ID3D11PixelShader> shader;
   context->PSGetShader(&shader, nullptr, nullptr);
   const auto hash = trace::shader_hash(shader.Get());
@@ -690,6 +808,7 @@ bool present(IDXGISwapChain* chain) {
       g_last_lists = 0;
       g_executed = 0;
       g_scene_passes = 0;
+      reset_shadow_frame();
       aco::rec_start();
     }
     return false;
@@ -701,6 +820,7 @@ bool present(IDXGISwapChain* chain) {
     g_executed = 0;
     g_scene_passes = 0;
     reset_taps();
+    reset_shadow_frame();
     aco::rec_start();
     return false;
   }
