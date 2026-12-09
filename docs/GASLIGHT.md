@@ -1082,9 +1082,21 @@ pattern with the larger-swapchain switch disabled measured 0/0.
 The renderer calls `packed` only after composing two independently rendered eyes onto
 back buffer zero. At a successful real Present, the adapter reports that layout to
 Quiver and applies the matching HypXRland window tag. A stereo monitor or an eye-pair
-file capture alone leaves the output mono. A successful unpaired frame, resize or
-disabled mode clears the previous announcement. Quiver's stereo stream owns its own
-window tag.
+file capture alone leaves the output mono. On the desktop, a successful unpaired frame,
+resize or disabled mode clears the previous announcement.
+
+Quiver's stereo stream keeps its full side-by-side transport for the session. During a
+menu, loading screen or a live switch to flat gameplay, the mod mirrors the single
+composed eye into both halves and reports `sbs` after validating the carrier and its
+successful Present. This keeps Sight's HUD and input coordinates per eye. Source
+inspection shows that the mirror bypasses the independent-eye and frame generation
+routes. The stream client applies its own window tag.
+
+A disposable Wine/Xvfb fixture captured all 2560×720 scanout pixels through the port.
+The two 1280×720 copies matched the reference exactly on startup with parallax off,
+after a stereo request with no world rendered, after a successful swapchain resize,
+and after switching parallax off again. The SDK log recorded `mono` before the first
+frame and stayed `sbs` after the first successful mirrored Present.
 
 The isolated `tools/gaslight/stereo_display_check.cpp` Wine fixture tested native-width
 and double-width pairs, duplicate eyes, an offscreen destination, deferred presentation,

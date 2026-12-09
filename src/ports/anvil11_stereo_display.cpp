@@ -25,6 +25,7 @@ struct Frame {
   IDXGISwapChain* chain = nullptr;
   uint64_t revision = 0;
   Layout packed = Layout::mono;
+  bool stream_mirror = false;
 };
 thread_local Frame frame;
 
@@ -43,6 +44,11 @@ void announce(Layout layout) {
   announced = true;
 }
 
+void invalidate_layout() {
+  // The last presented stream frame is still packed until another frame replaces it.
+  if (!aco::display_hint_sbs() || last != Layout::sbs) announce(Layout::mono);
+}
+
 HWND owned_window(IDXGISwapChain* chain) {
   DXGI_SWAP_CHAIN_DESC desc{};
   using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
@@ -52,6 +58,13 @@ HWND owned_window(IDXGISwapChain* chain) {
   if (!IsWindowVisible(h) || !GetWindowThreadProcessId(h, &pid) || pid != GetCurrentProcessId() ||
       GetAncestor(h, GA_ROOT) != h || GetWindow(h, GW_OWNER)) return nullptr;
   return h;
+}
+
+bool matches_buffer(IDXGISwapChain* chain, ID3D11Texture2D* target) {
+  ComPtr<ID3D11Texture2D> real;
+  using GetBuffer = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, REFIID, void**);
+  return SUCCEEDED(aco::orig<GetBuffer>(chain, aco::vt::SwapChain_GetBuffer)(chain, 0, IID_PPV_ARGS(&real))) &&
+         real.Get() == target;
 }
 }  // namespace
 
@@ -64,7 +77,7 @@ void configure(const std::string& setting, const std::string& output) {
   desired_packing = layout;
   ++revision;
   if (owner) {
-    announce(Layout::mono);
+    invalidate_layout();
     if (mode != Mode::off) aco::hypr_watch_window(window);
   }
 }
@@ -89,7 +102,7 @@ void begin(IDXGISwapChain* chain, UINT flags, bool game_chain) {
     if (!h || (h != window && IsWindowVisible(window))) return;
     owner = chain;
     window = h;
-    announce(Layout::mono);
+    invalidate_layout();
     if (mode != Mode::off) aco::hypr_watch_window(h);
   }
   // Invalidates an older Present still in flight, even on a different thread.
@@ -100,6 +113,7 @@ void packed(IDXGISwapChain* chain, Layout layout, ID3D11Texture2D* left, ID3D11T
             ID3D11Texture2D* target) {
   if (!chain || frame.chain != chain) return;
   frame.packed = Layout::mono;
+  frame.stream_mirror = false;
   if (layout == Layout::mono || !left || !right || !target ||
       left == right || left == target || right == target) return;
   D3D11_TEXTURE2D_DESC a{}, b{}, out{};
@@ -108,11 +122,20 @@ void packed(IDXGISwapChain* chain, Layout layout, ID3D11Texture2D* left, ID3D11T
   target->GetDesc(&out);
   if (!a.Width || a.Width != b.Width || !a.Height || a.Height != b.Height || a.Height != out.Height ||
       (out.Width & 1) || (layout == Layout::sbs ? uint64_t(a.Width) * 2 : a.Width) != out.Width) return;
-  ComPtr<ID3D11Texture2D> real;
-  using GetBuffer = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, REFIID, void**);
-  if (FAILED(aco::orig<GetBuffer>(chain, aco::vt::SwapChain_GetBuffer)(chain, 0, IID_PPV_ARGS(&real))) ||
-      real.Get() != target) return;
-  frame.packed = layout;
+  if (matches_buffer(chain, target)) frame.packed = layout;
+}
+
+void mirrored_stream(IDXGISwapChain* chain, ID3D11Texture2D* eye, ID3D11Texture2D* target) {
+  if (!aco::display_hint_sbs() || !chain || frame.chain != chain || !eye || !target || eye == target) return;
+  D3D11_TEXTURE2D_DESC view{}, carrier{};
+  eye->GetDesc(&view);
+  target->GetDesc(&carrier);
+  if (!view.Width || !view.Height || uint64_t(view.Width) * 2 != carrier.Width || view.Height != carrier.Height ||
+      view.Format != carrier.Format || view.ArraySize != 1 || carrier.ArraySize != 1 || view.MipLevels != 1 ||
+      carrier.MipLevels != 1 || view.SampleDesc.Count != 1 || carrier.SampleDesc.Count != 1 ||
+      !matches_buffer(chain, target)) return;
+  frame.packed = Layout::sbs;
+  frame.stream_mirror = true;
 }
 
 void finish(IDXGISwapChain* chain, UINT flags, HRESULT result) {
@@ -121,9 +144,9 @@ void finish(IDXGISwapChain* chain, UINT flags, HRESULT result) {
   frame = {};
   std::lock_guard lock(mutex);
   if (chain != owner || done.chain != chain || done.revision != revision) return;
-  // WAS_STILL_DRAWING leaves the preceding image on screen.
-  if (result == DXGI_ERROR_WAS_STILL_DRAWING) return;
-  announce(result == S_OK && done.packed == desired() ? done.packed : Layout::mono);
+  // Neither result puts a new image into the negotiated stream.
+  if (result == DXGI_ERROR_WAS_STILL_DRAWING || (result == DXGI_STATUS_OCCLUDED && aco::display_hint_sbs())) return;
+  announce(result == S_OK && (done.stream_mirror || done.packed == desired()) ? done.packed : Layout::mono);
 }
 
 void created(IDXGISwapChain* chain) {
@@ -133,7 +156,7 @@ void created(IDXGISwapChain* chain) {
     ++revision;
     owner = nullptr;
     window = nullptr;
-    announce(Layout::mono);
+    invalidate_layout();
     if (mode != Mode::off) aco::hypr_watch_window(nullptr);
   }
 }
@@ -142,7 +165,7 @@ void invalidate(IDXGISwapChain* chain) {
   std::lock_guard lock(mutex);
   if (chain && chain == owner) {
     ++revision;
-    announce(Layout::mono);
+    invalidate_layout();
   }
 }
 }  // namespace anvil11::stereo_display
