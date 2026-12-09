@@ -859,6 +859,16 @@ unmodified candidates presented a scaled colour target in the compositor from a 
 back buffer. Cold start responsiveness and retained memory at other sizes remain unmeasured
 in a live game.
 
+The shared Anvil ports check the selected D3D11 device before starting NGX. On DXVK the Vulkan
+physical vendor takes precedence over the advertised DXGI vendor. The AMD 890M Wayland fixture
+reported real vendor 1002 even when the Syndicate compatibility profile advertised 10de, skipped
+both NGX initialization calls, and continued showing its scaled image. A terminal failure releases
+the SR-specific AA override and requests native scale through the existing window-thread apply
+path after startup settles. Existing render targets stay usable while a mode change is pending.
+A synthetic busy-mode control verified the retry and native resize with unchanged displayed
+pixels. The signature-checked game settings hooks remain necessary for applying a mode change in either
+game.
+
 | | NGX init | feature creation | game thread blocked |
 |---|---|---|---|
 | dev.3, cold (r79) | 6.1 s, render thread | 9.0 s, render thread | 15 s at the AA switch |

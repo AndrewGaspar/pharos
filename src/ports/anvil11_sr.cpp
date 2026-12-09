@@ -30,6 +30,7 @@
 #include "dlss/sr_settings.h"
 #include "dlss/upscaler.h"
 #include "fg/camera.h"
+#include "fg/dxvk_interop.h"
 #include "fg/fg_d3d12.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
@@ -1537,7 +1538,46 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
 // 0.1 s warm), and that is per process and disk, not per device. So a thread of our own warms them
 // first: NGX on a private device with a throwaway feature of the same sizes and preset, then NGX on
 // the game's device; the game's own feature is then created at the next Present in milliseconds.
+constexpr int kNgxUnavailable = 3;
 std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable
+
+bool sr_route_requested() {
+  return g_toggle.value && g_ngx_state.load() != kNgxUnavailable;
+}
+
+UINT vulkan_adapter_vendor(ID3D11Device* device) {
+  ComPtr<IDXGIVkInteropDevice> interop;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&interop)))) return 0;
+  HMODULE module = GetModuleHandleW(L"winevulkan.dll");
+  if (!module) module = GetModuleHandleW(L"vulkan-1.dll");
+  if (!module) return 0;
+  const auto instance_proc =
+      reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(module, "vkGetInstanceProcAddr"));
+  if (!instance_proc) return 0;
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice physical = VK_NULL_HANDLE;
+  VkDevice logical = VK_NULL_HANDLE;
+  interop->GetVulkanHandles(&instance, &physical, &logical);
+  if (!instance || !physical) return 0;
+  const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+      instance_proc(instance, "vkGetPhysicalDeviceProperties"));
+  if (!properties) return 0;
+  VkPhysicalDeviceProperties adapter{};
+  properties(physical, &adapter);
+  return adapter.vendorID;
+}
+
+UINT adapter_vendor(ID3D11Device* device) {
+  // DXVK can spoof the DXGI vendor for a game's compatibility profile.
+  if (const UINT vendor = vulkan_adapter_vendor(device)) return vendor;
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc{};
+  if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+      SUCCEEDED(adapter->GetDesc(&desc)))
+    return desc.VendorId;
+  return 0;
+}
 double ms_since(const LARGE_INTEGER& t0) {
   LARGE_INTEGER t1, f;
   QueryPerformanceCounter(&t1);
@@ -1608,7 +1648,7 @@ void ngx_init_on(ID3D11Device* dev, const char* where) {
   const bool ok = ngx::init(dev, out_dir()) && ngx::dlss_available();
   ACO_LOG("sr: NGX %s (%s, %.0f ms, at frame %llu)", ok ? "ready, DLSS SR available" : "unavailable: spatial scaling only",
           where, ms_since(t0), (unsigned long long)g_frame.load());
-  g_ngx_state = ok ? 2 : 3;
+  g_ngx_state = ok ? 2 : kNgxUnavailable;
 }
 
 // Starts NGX (once): at device creation while SR is on, else when DLSS is first wanted.
@@ -1787,7 +1827,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
       if (g_jitter_on.load() && config().jitter) jitter_px(frame, &jx, &jy);
     }
   }
-  bool want = allow_dlss && g_toggle.value && view.graded == frame && depth && cur_ok &&
+  bool want = allow_dlss && sr_route_requested() && view.graded == frame && depth && cur_ok &&
               (!stereo || history.attempted != frame) && !fg12_bootstrapping();
   std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::defer_lock);
   want = want && ngx_calls.try_lock() && ensure_ngx() && ensure_mv();
@@ -2303,7 +2343,7 @@ void capture_eye_output(ID3D11DeviceContext* c, EyeScene& eye, uint64_t frame) {
 
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
-  const bool routing = C.virt || g_toggle.value;
+  const bool routing = C.virt || sr_route_requested();
   if ((!routing && !fg::capture_enabled()) || !C.dw) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
@@ -2426,7 +2466,7 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   const bool stereo_fit = stereo_active() && fitted_scene();
   const bool native_fit = stereo_fit && !C.virt && eye.upscaled == frame;
   const bool fg_source = !eye_sources_active() && fg::capture_enabled() && S.fg_frame == frame;
-  const bool fg_native = !stereo_active() && !C.virt && !g_toggle.value && fg::capture_enabled() &&
+  const bool fg_native = !stereo_active() && !C.virt && !sr_route_requested() && fg::capture_enabled() &&
                          native_view.pending == frame && native_view.candidate;
   if (!composited && !native_fit && !fg_native && (C.virt || !fg_source)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
@@ -2615,8 +2655,12 @@ using GetBufferFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, REFIID, v
 using GetDescFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
 using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 
-// The render scale the options ask for: 1 (the display size) while [upscaler] enabled is off.
-float wanted_scale() { return config().sr_enabled ? std::clamp(config().render_scale(), 0.25f, 1.0f) : 1.0f; }
+// The display size is the desired scale when SR is off or unavailable. Keep the active
+// backbuffer at its existing extent until the game's normal window-thread mode change.
+float wanted_scale() {
+  if (!config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
+  return std::clamp(config().render_scale(), 0.25f, 1.0f);
+}
 
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
 void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}) {
@@ -2712,7 +2756,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   C.ow = C.dw;
   C.oh = C.dh;
   g_rw = C.rw;
-  g_routing = C.virt || g_toggle.value;
+  g_routing = C.virt || sr_route_requested();
   g_rh = C.rh;
   const float ratio = float(C.rw) / float(C.dw);
   g_phases = std::clamp(int(std::ceil(8.0f / (ratio * ratio))), 8, 72);
@@ -2753,6 +2797,11 @@ void install(ID3D11Device* dev) {
   hook_vtable(g_imm, Context_RSSetScissorRects, reinterpret_cast<void*>(hk_RSSetScissorRects));
   hook_vtable(g_imm, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
   g_toggle.sync();
+  const UINT vendor = adapter_vendor(dev);
+  if (vendor && vendor != 0x10de) {
+    g_ngx_state = kNgxUnavailable;
+    ACO_LOG("sr: DLSS unavailable on the selected D3D11 adapter (vendor %04x)", vendor);
+  }
   g_motion_flags_on = config().dump_motion_flags;
   g_installed = true;
   ACO_LOG("sr: installed (SR %s at startup, render scale %.3f%s; device flags 0x%x)", config().sr_enabled ? "on" : "off",
@@ -3342,11 +3391,16 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     // thread (apply_live_scale); without them it takes effect at the next start (docs/GASLIGHT.md,
     // "Live render scale").
     const float want = wanted_scale();
-    if (want != g_logged_scale) {
+    const bool unavailable = g_ngx_state.load() == kNgxUnavailable;
+    // Allow the game's startup mode to settle before requesting a terminal fallback resize.
+    if (want != g_logged_scale && (!unavailable || frame >= 120)) {
       g_logged_scale = want;
       if (g_game && g_live_request) {
         g_live_pending = true;
-        ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
+        if (unavailable) ACO_LOG("sr: requesting native render scale after DLSS became unavailable");
+        else ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
+      } else if (unavailable) {
+        ACO_LOG("sr: keeping spatial scaling because the game's live mode change is unavailable");
       } else {
         ACO_LOG("sr: render scale %.3f in the config: it takes effect at the next start (now %.3f)", want, cur_scale());
       }
@@ -3381,7 +3435,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       g_live_retry = frame + 30;
       g_live_request();
     }
-    g_routing = C.virt || g_toggle.value;
+    g_routing = C.virt || sr_route_requested();
     g_motion_flags_on = config().dump_motion_flags;
     S.motion = {};
     S.motion_frame = ~0ull;
@@ -3395,7 +3449,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
   if (g_game) {
-    const bool disable_native_aa = config().game_aa_off && (wants_stereo || g_toggle.value || fg::capture_enabled());
+    const bool disable_native_aa = config().game_aa_off && (wants_stereo || sr_route_requested() || fg::capture_enabled());
     g_game->present(frame, disable_native_aa);
   }
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
