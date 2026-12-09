@@ -68,7 +68,7 @@ void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
 void resize() { g_resized = true; }
 
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames) {
-  if (!config().fg_enabled) {
+  if (!config().fg_enabled || sr::stereo_active()) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }

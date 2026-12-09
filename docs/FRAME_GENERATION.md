@@ -835,3 +835,19 @@ successful outer present produces one rendered-frame record, with QPC timestamps
 for entry, call and return. Test presents, occlusion and failures do not count.
 This routing is established from the implementation. The Quiver gauges expose
 the base rate on SDK connections without the frame ring.
+
+The Anvil stereo replay uses one DLSS feature and history per eye. The view's
+linear-depth texture must come from a command list executed for that eye and
+simulation frame. DLSS receives the matching unjittered camera and the Halton
+offset applied to the view's private camera bindings. Each eye owns its previous
+successful camera and timestamp. Resize recreates the features, and switching
+between mono and stereo or toggling DLSS resets the histories. The motion and
+composite textures are scratch resources used in serial order. The final copy
+checks which eye and frame own the composite. The stereo path invalidates mono
+Frame Generation inputs and its pacing state on transition.
+
+These checks were verified by inspection and by building both ports. The
+CPU-only history test exercises missed frames, distinct cameras and timing,
+resets and scratch ownership. Run it from the repository root with
+`c++ -std=c++20 -Isrc tools/gaslight/stereo_sr_history_check.cpp -o /tmp/stereo-sr-check`
+and then run `/tmp/stereo-sr-check`.
