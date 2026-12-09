@@ -34,6 +34,7 @@
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_scene_placement.h"
 #include "ports/anvil11_stereo.h"
 #include "ports/anvil11_stereo_display.h"
 #ifdef ANVIL11_STEREO_REPLAY
@@ -92,6 +93,11 @@ struct EyeScene {
   uint64_t output_frame = kNoFrame;
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11RenderTargetView> output_rtv;
+  uint64_t fitted_copy = kNoFrame;
+  SceneRect fitted_rect{};
+  uint64_t fitted_source_frame = kNoFrame;
+  ComPtr<ID3D11Texture2D> fitted_source;
+  ComPtr<ID3D11ShaderResourceView> fitted_source_srv;
   bool reset = true;
   ComPtr<ID3D11Texture2D> depth;
   uint64_t depth_frame = kNoFrame;
@@ -794,13 +800,15 @@ void reset_sources() {
   g_fg_depth.Reset();
   g_fg_depth_frame = kNoFrame;
   for (auto& eye : g_eye_scene) {
-    eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame =
-        eye.output_frame = kNoFrame;
+    eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
+    eye.fitted_copy = eye.fitted_source_frame = eye.output_frame = kNoFrame;
     eye.ui_phase = false;
     eye.depth.Reset();
     eye.depth_list = nullptr;
     eye.output_rtv.Reset();
     eye.output.Reset();
+    eye.fitted_source_srv.Reset();
+    eye.fitted_source.Reset();
   }
 }
 
@@ -1285,16 +1293,19 @@ bool dispatch_camera_motion(ID3D11DeviceContext* c, ID3D11ShaderResourceView* de
   return true;
 }
 
-bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, ID3D11Texture2D* src) {
+bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, ID3D11Texture2D* src,
+                          UINT bind_flags = 0) {
   D3D11_TEXTURE2D_DESC desc{};
   src->GetDesc(&desc);
   if (dst) {
     D3D11_TEXTURE2D_DESC old{};
     dst->GetDesc(&old);
-    if (old.Width != desc.Width || old.Height != desc.Height || old.Format != desc.Format) dst.Reset();
+    if (old.Width != desc.Width || old.Height != desc.Height || old.Format != desc.Format || old.BindFlags != bind_flags)
+      dst.Reset();
   }
   if (!dst) {
-    desc.BindFlags = desc.MiscFlags = desc.CPUAccessFlags = 0;
+    desc.BindFlags = bind_flags;
+    desc.MiscFlags = desc.CPUAccessFlags = 0;
     desc.Usage = D3D11_USAGE_DEFAULT;
     if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, &dst))) return false;
   }
@@ -2017,9 +2028,9 @@ void dump_motion_flags(ID3D11DeviceContext* c, ID3D11Texture2D* scene, uint64_t 
 // buffer at 2560x1600) and places that frame with its final copy's viewport, stretched (Stretching=1)
 // or letterboxed (docs/LUMIERE.md, "Displays narrower than 16:9").
 bool scene_fits(UINT w, UINT h) {
-  if (!C.rw || !C.rh || w > C.rw || h > C.rh) return false;
-  return (w == C.rw && h * 2 > C.rh) || (h == C.rh && w * 2 > C.rw);
+  return fitted_scene_extent({w, h}, {C.rw, C.rh});
 }
+bool fitted_scene() { return C.sw != C.rw || C.sh != C.rh; }
 void set_scene(UINT w, UINT h) {
   release_sized();
   C.sw = w;
@@ -2156,28 +2167,51 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   return true;
 }
 
-bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UINT width, UINT height);
+bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear);
 
-bool capture_eye_output(ID3D11DeviceContext* c, EyeScene& eye) {
-  if (!S.out || !S.out_srv || !C.real_bb) return false;
+bool place_eye_output(EyeScene& eye, ID3D11ShaderResourceView* source, SceneRect rect, bool clear) {
+  if (!source || !C.real_bb) return false;
+  if (!eye.output_rtv) {
+    D3D11_TEXTURE2D_DESC desc{};
+    C.real_bb->GetDesc(&desc);
+    if (desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1 ||
+        (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+      return false;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = desc.CPUAccessFlags = 0;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, eye.output.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(eye.output.Get(), nullptr, eye.output_rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  return draw_to_rect(eye.output_rtv.Get(), source, rect, clear);
+}
+
+void capture_eye_output(ID3D11DeviceContext* c, EyeScene& eye, uint64_t frame) {
+  if (!S.out || !S.out_srv || !C.real_bb) return;
+  InternalScope internal;
+  if (fitted_scene()) {
+    // Preserve this eye's unplaced color. The following native copy is the authority for the
+    // scene rectangle, including whether the game chooses to stretch or show bars.
+    const auto previous_source = eye.fitted_source;
+    if (!snapshot_eye_texture(c, eye.fitted_source, S.out.Get(), D3D11_BIND_SHADER_RESOURCE)) return;
+    if (previous_source != eye.fitted_source) eye.fitted_source_srv.Reset();
+    if (!eye.fitted_source_srv && FAILED(g_dev->CreateShaderResourceView(
+        eye.fitted_source.Get(), nullptr, eye.fitted_source_srv.ReleaseAndGetAddressOf())))
+      return;
+    eye.fitted_source_frame = frame;
+    return;
+  }
   D3D11_TEXTURE2D_DESC src{}, dst{};
   S.out->GetDesc(&src);
   C.real_bb->GetDesc(&dst);
   if (src.Width != dst.Width || src.Height != dst.Height || src.SampleDesc.Count != 1 || dst.SampleDesc.Count != 1 ||
       dst.MipLevels != 1 || dst.ArraySize != 1 ||
       (dst.Format != DXGI_FORMAT_R8G8B8A8_UNORM && dst.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
-    return false;
-  InternalScope internal;
-  if (src.Format == dst.Format) return snapshot_eye_texture(c, eye.output, S.out.Get());
-  if (!eye.output_rtv) {
-    dst.Usage = D3D11_USAGE_DEFAULT;
-    dst.BindFlags = D3D11_BIND_RENDER_TARGET;
-    dst.MiscFlags = dst.CPUAccessFlags = 0;
-    if (FAILED(g_dev->CreateTexture2D(&dst, nullptr, eye.output.ReleaseAndGetAddressOf())) ||
-        FAILED(g_dev->CreateRenderTargetView(eye.output.Get(), nullptr, eye.output_rtv.ReleaseAndGetAddressOf())))
-      return false;
-  }
-  return draw_flat(eye.output_rtv.Get(), S.out_srv.Get(), dst.Width, dst.Height);
+    return;
+  const bool completed = src.Format == dst.Format ? snapshot_eye_texture(c, eye.output, S.out.Get()) :
+      place_eye_output(eye, S.out_srv.Get(), {0, 0, float(dst.Width), float(dst.Height)}, false);
+  if (completed) eye.output_frame = frame;
 }
 
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
@@ -2288,18 +2322,22 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   // Take the exact HUD-composited pixels while this eye still owns the SR output. The virtual
   // game back-buffer copy is still used in mono and as a mirror, but replay can leave its right
   // eye destination black even when both the reconstruction and UI composite succeeded.
-  if (stereo_active() && eye.upscaled == frame && capture_eye_output(c, eye)) eye.output_frame = frame;
+  if (stereo_active() && eye.upscaled == frame) capture_eye_output(c, eye, frame);
   return true;
 }
 
 bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load();
-  const bool composited = S.output.matches(frame, current_eye());
+  const unsigned index = current_eye();
+  auto& eye = g_eye_scene[index];
+  const bool composited = S.output.matches(frame, index);
+  const bool stereo_fit = stereo_active() && fitted_scene();
+  const bool native_fit = stereo_fit && !C.virt && eye.upscaled == frame;
   const bool fg_source = !stereo_active() && fg::capture_enabled() && S.fg_frame == frame;
   const bool fg_native = !stereo_active() && !C.virt && !g_toggle.value && fg::capture_enabled() &&
                          S.fg_native_pending == frame && S.fg_native_candidate;
-  if (!composited && !fg_native && (C.virt || !fg_source)) return false;
+  if (!composited && !native_fit && !fg_native && (C.virt || !fg_source)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
   c->OMGetRenderTargets(1, &rt, &ds);
@@ -2316,25 +2354,64 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
       logged_native = true;
     }
   }
-  if (!composited) return false;  // observe a native or DLAA copy without replacing it
+  if (!composited && !native_fit) return false;
   if (!S.out_srv) return false;
   ComPtr<ID3D11ShaderResourceView> t0;
   c->PSGetShaderResources(0, 1, &t0);
+  std::optional<SceneRect> placement;
+  if (stereo_fit && eye.upscaled == frame) {
+    // The final copy must read the scene just reconstructed for this eye. Its native viewport
+    // supplies the fitted scene's placement, independently of the SR output texture size.
+    auto source = texture(t0.Get());
+    if (source && source.Get() == note(frame).scene) {
+      D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+      UINT count = std::size(viewports);
+      c->RSGetViewports(&count, viewports);
+      if (count == 1) {
+        const auto& fitted = viewports[0];
+        placement = fitted_scene_rect({C.sw, C.sh}, {C.rw, C.rh}, {C.dw, C.dh},
+                                      {fitted.TopLeftX, fitted.TopLeftY, fitted.Width, fitted.Height});
+      }
+    }
+    if (placement) {
+      const SceneRect full{0, 0, float(C.dw), float(C.dh)};
+      const bool clear = !same_scene_rect(*placement, full, 0.5f);
+      if (C.virt) {
+        if (eye.fitted_source_frame != frame || !place_eye_output(eye, eye.fitted_source_srv.Get(), *placement, clear))
+          placement.reset();
+        else
+          eye.output_frame = frame;
+      }
+      if (placement) {
+        eye.fitted_copy = frame;
+        eye.fitted_rect = *placement;
+      }
+    }
+  }
+  if (!composited) return false;  // observe the native DLAA copy without replacing it
   InternalScope internal;
   ID3D11RenderTargetView* o = C.real_rtv.Get();
   set_rt(c, 1, &o, nullptr);
   D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
   D3D11_RECT r{0, 0, LONG(C.dw), LONG(C.dh)};
-  if ((C.sw != C.rw || C.sh != C.rh) && immediate().nvp) {
+  if (fitted_scene() && (immediate().nvp || placement)) {
     // A scene smaller than the back buffer: the game's own placement (its viewport in the back
     // buffer), scaled to the display. Stretched, it covers the screen; letterboxed, the bars are
     // cleared black as the game clears its back buffer.
     const float sx = float(C.dw) / float(C.rw), sy = float(C.dh) / float(C.rh);
-    vp = immediate().vp[0];
-    vp.TopLeftX *= sx;
-    vp.TopLeftY *= sy;
-    vp.Width *= sx;
-    vp.Height *= sy;
+    if (immediate().nvp) {
+      vp = immediate().vp[0];
+      vp.TopLeftX *= sx;
+      vp.TopLeftY *= sy;
+      vp.Width *= sx;
+      vp.Height *= sy;
+    }
+    if (placement) {
+      vp.TopLeftX = placement->x;
+      vp.TopLeftY = placement->y;
+      vp.Width = placement->width;
+      vp.Height = placement->height;
+    }
     const bool covers = vp.TopLeftX <= 0.5f && vp.TopLeftY <= 0.5f && vp.TopLeftX + vp.Width >= float(C.dw) - 0.5f &&
                         vp.TopLeftY + vp.Height >= float(C.dh) - 0.5f;
     if (!covers) {
@@ -2388,11 +2465,15 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
 // render size, scaled into the real back buffer. A frame we composited at the display size but the
 // game did not copy out (it composited straight into its back buffer) is presented from S.out, which
 // holds its UI; the game's back buffer does not (0.1.0-dev.3 showed it without).
-bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UINT width, UINT height) {
+bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear) {
   return privately([&](ID3D11DeviceContext* c) {
+    if (clear) {
+      const float black[4]{0, 0, 0, 1};
+      c->ClearRenderTargetView(target, black);
+    }
     ID3D11RenderTargetView* o = target;
     c->OMSetRenderTargets(1, &o, nullptr);
-    D3D11_VIEWPORT vp{0, 0, float(width), float(height), 0, 1};
+    D3D11_VIEWPORT vp{rect.x, rect.y, rect.width, rect.height, 0, 1};
     c->RSSetViewports(1, &vp);
     c->RSSetState(S.rs.Get());
     c->OMSetBlendState(S.blend.Get(), nullptr, 0xffffffff);
@@ -2411,6 +2492,10 @@ bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UI
     c->PSSetShaderResources(0, 1, &ns);
     return true;
   });
+}
+
+bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UINT width, UINT height) {
+  return draw_to_rect(target, src, {0, 0, float(width), float(height)}, false);
 }
 
 void present_blit() {
@@ -2912,7 +2997,13 @@ std::string stereo_receipt_json() {
             ",\"ui_unjittered\":" + b(scene.ui_unjittered == frame) +
             ",\"evaluated\":" + b(scene.upscaled == frame) + ",\"private_output\":" + b(scene.output_frame == frame) +
             ",\"reset\":" + b(scene.reset) +
-            ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]}";
+            ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]";
+    if (scene.fitted_copy == frame) {
+      const auto& rect = scene.fitted_rect;
+      json += ",\"fitted_rect\":[" + std::to_string(rect.x) + "," + std::to_string(rect.y) + "," +
+              std::to_string(rect.width) + "," + std::to_string(rect.height) + "]";
+    }
+    json += '}';
   }
   return json + "]}";
 }
@@ -2996,7 +3087,7 @@ bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {
   if (sc != C.sc) return false;
   const auto& eye = g_eye_scene[current_eye()];
   const auto frame = g_frame.load();
-  if (eye.upscaled != frame) return false;
+  if (eye.upscaled != frame || (fitted_scene() && eye.fitted_copy != frame)) return false;
   if (!C.virt) {
     if (!C.real_bb) return false;
     C.real_bb.CopyTo(output);  // the game writes to the physical buffer at the native size
@@ -3007,11 +3098,25 @@ bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {
   return true;
 }
 
+bool stereo_frame_placement_matches() {
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load();
+  const auto& left = g_eye_scene[0];
+  const auto& right = g_eye_scene[1];
+  if (left.upscaled != frame || right.upscaled != frame) return false;
+  if (!fitted_scene()) return true;
+  return left.fitted_copy == frame && right.fitted_copy == frame &&
+         same_scene_rect(left.fitted_rect, right.fitted_rect, 0.01f);
+}
+
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   std::lock_guard lk(g_mu);
   if (sc != C.sc || !size || !g_toggle.value || !C.real_bb || config().compare || vert_zoom() != 1.0f ||
-      g_ngx_state.load() != 2 || !C.sw || !C.sh || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
+      g_ngx_state.load() != 2 || !C.sw || !C.sh)
     return false;
+  if (fitted_scene() && (!profile().scene_fit || !scene_fits(C.sw, C.sh) || !C.ow || !C.oh || C.ow > C.dw || C.oh > C.dh))
+    return false;
+  if (!fitted_scene() && (C.ow != C.dw || C.oh != C.dh)) return false;
   *size = {C.sw, C.sh, C.dw, C.dh};
   return true;
 }

@@ -64,6 +64,7 @@ bool stereo_ui_phase();
 bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list = nullptr);
 // Return the completed eye color (AddRef). The scaled path captures it before replay's final copy.
 bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output);
+bool stereo_frame_placement_matches();
 // The full-SBS output path owns a private eye. Its target may still be at
 // normal width until Wine's native Wayland surface becomes visible to HypXRland.
 // Returns that game's composed eye (AddRef) if requested.
