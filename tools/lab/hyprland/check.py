@@ -48,16 +48,18 @@ def window_title(xid_file, env):
 
 def clients(work, stage, env, splash_tagged):
     host_title = "Origins window" if stage == "duplicate_title" else "Quiver"
-    result = [dict(address="0xcafe", mapped=True, title=host_title, pid=8778, monitor=0)]
+    # Current HypXRland includes another address before the top-level title and PID.
+    workspace = dict(id=1, address="1", name="main")
+    result = [dict(address="0xcafe", mapped=True, workspace=workspace, title=host_title, pid=8778, monitor=0)]
     if stage in ("headless", "removed", "duplicate_title"):
         return result
-    game = dict(address="0x123", mapped=stage != "unmapped", title=window_title(work / "xid", env), pid=1144,
+    game = dict(address="0x123", mapped=stage != "unmapped", workspace=workspace, title=window_title(work / "xid", env), pid=1144,
                 monitor=1 if stage == "moved" else 2)
     if stage == "other_pid":
         game.update(title="Origins window", pid=9988)  # address reused by another process
     result.append(game)
     if stage == "pair" or (stage.startswith("splash_") and stage != "splash_unmapped"):
-        result.append(dict(address="0x456", mapped=True, pid=1144,
+        result.append(dict(address="0x456", mapped=True, workspace=workspace, pid=1144,
                            title=window_title(work / "splash_xid", env),
                            monitor=1 if stage == "splash_mono" else 2,
                            tags=["stereo-hsbs"] if stage == "splash_existing_tag" or splash_tagged else [],

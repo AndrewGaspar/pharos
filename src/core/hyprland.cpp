@@ -158,13 +158,26 @@ struct Client {
   bool mapped = false, has_hsbs_tag = false, has_sbs_tag = false;
 };
 
-// All clients in `j/clients` (a JSON array of flat-ish objects; each starts with "address").
+// Hyprland also puts an "address" inside each client's workspace. Consume the
+// entire outer JSON object, including its nested fields and quoted title.
+size_t object_end(const std::string& json, size_t begin) {
+  unsigned depth = 0;
+  bool quoted = false;
+  for (size_t i = begin; i < json.size(); ++i) {
+    const char ch = json[i];
+    if (quoted && ch == '\\') ++i;
+    else if (ch == '"') quoted = !quoted;
+    else if (!quoted && ch == '{') ++depth;
+    else if (!quoted && ch == '}' && !--depth) return i + 1;
+  }
+  return std::string::npos;
+}
 std::vector<Client> clients(const std::string& j) {
   std::vector<Client> out;
   size_t pos = 0;
-  while ((pos = j.find("\"address\":", pos)) != std::string::npos) {
-    size_t next = j.find("\"address\":", pos + 10);
-    size_t end = next == std::string::npos ? j.size() : next;
+  while ((pos = j.find('{', pos)) != std::string::npos) {
+    const size_t end = object_end(j, pos);
+    if (end == std::string::npos) break;
     Client c;
     size_t a = field(j, "address", pos, end);
     if (a != std::string::npos && j[a] == '"') c.address = j.substr(a + 1, j.find('"', a + 1) - a - 1);
