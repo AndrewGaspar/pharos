@@ -57,6 +57,8 @@ struct GameHooks {
   bool (*native_startup)() = nullptr;
   // Optional: the title has selected borderless mode without a pending display change.
   bool (*startup_borderless)() = nullptr;
+  // Optional: recognize the title's startup mode-list fill call from its verified bytes.
+  bool (*hdr_headless_modes_caller)(const void* return_address) = nullptr;
 };
 
 struct Profile {

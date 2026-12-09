@@ -29,6 +29,7 @@
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_hdr_compose.h"
+#include "ports/anvil11_hdr_gaslight_modes.h"
 #include "ports/anvil11_hdr_hud.h"
 #include "ports/anvil11_hdr_native_eyes.h"
 #include "ports/anvil11_hdr_output.h"
@@ -175,6 +176,9 @@ struct NativeReplay {
   uint64_t serial;
 };
 thread_local const NativeReplay* t_native_replay = nullptr;
+// The game enumerates modes on the creation thread before it owns a buffer.
+thread_local HWND t_headless_startup_window = nullptr;
+thread_local HMONITOR t_headless_startup_monitor = nullptr;
 
 template <class T, class Object>
 ComPtr<T> get_tag(Object* object, const GUID& tag) {
@@ -1359,6 +1363,10 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
       FAILED(physical->SetPrivateDataInterface(kCarrierTag, c.Get())))
     return false;
   c->wide_active = headless;
+  if (headless && profile().game && profile().game->hdr_headless_modes_caller) {
+    t_headless_startup_window = c->window;
+    t_headless_startup_monitor = c->display.monitor;
+  }
   fresh_frame(*c.Get());
   *chain = physical.Detach();
   ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier, logical %ux%u, output peak %.1f nits%s",
@@ -1425,6 +1433,8 @@ bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode) {
     if (!c) return false;
     std::lock_guard lock(c->mutex);
     if (!c->headless_wide || !c->logical.Windowed || !carrier_window(*c.Get(), wanted, c->number <= 120)) return false;
+    ACO_LOG("hdr: Quiver ResizeTarget logical %ux%u -> carrier %ux%u", wanted.width, wanted.height,
+            kNativeSbsOutput.width, kNativeSbsOutput.height);
     mode.Width = kNativeSbsOutput.width;
     mode.Height = kNativeSbsOutput.height;
     return true;
@@ -1435,6 +1445,20 @@ bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode) {
   mode.Width = kLayoutOutput.width;
   mode.Height = kLayoutOutput.height;
   return true;
+}
+
+void headless_startup_modes(const DXGI_OUTPUT_DESC& output, UINT count, DXGI_MODE_DESC* modes, const void* caller) {
+  if (!t_headless_startup_monitor || output.Monitor != t_headless_startup_monitor || !output.AttachedToDesktop ||
+      !title_options() || !sr::game_startup_borderless() ||
+      quiver_eye(t_headless_startup_window, kLayoutOutput, true) != kLayoutOutput) return;
+  const auto* title = profile().game;
+  if (!title || !title->hdr_headless_modes_caller || !title->hdr_headless_modes_caller(caller)) return;
+  const RECT& desktop = output.DesktopCoordinates;
+  const Extent actual{UINT(desktop.right - desktop.left), UINT(desktop.bottom - desktop.top)};
+  if (fit_gaslight_headless_modes({modes, count}, actual))
+    ACO_LOG("hdr: Syndicate startup mode list preserves %u entries, 2560x1080 shown as 1920x1080", count);
+  else
+    ACO_LOG("hdr: Syndicate startup mode list lacked the unique 60 Hz eye, alternate and carrier entries");
 }
 
 void watch(IDXGISwapChain* chain) {

@@ -11,6 +11,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+#include <type_traits>
 
 #include <algorithm>
 #include <atomic>
@@ -587,7 +588,8 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
   if (modes) {
     DXGI_OUTPUT_DESC desc{};
     UINT dw = 0, dh = 0;
-    if (SUCCEEDED(orig<decltype(hk_OutputGetDesc)>(o, Output_GetDesc)(o, &desc))) {
+    const bool described = SUCCEEDED(orig<decltype(hk_OutputGetDesc)>(o, Output_GetDesc)(o, &desc));
+    if (described) {
       dw = UINT(desc.DesktopCoordinates.right - desc.DesktopCoordinates.left);
       dh = UINT(desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top);
     }
@@ -607,6 +609,9 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
         if (first) line += " " + std::to_string(modes[i].Width) + "x" + std::to_string(modes[i].Height) + "(" + std::to_string(k) + ")";
       }
       ACO_LOG("output %s sizes:%s", what, line.c_str());
+    }
+    if constexpr (std::is_same_v<Mode, DXGI_MODE_DESC>) {
+      if (described) anvil11::hdr::headless_startup_modes(desc, *n, modes, caller);
     }
     anvil11::sr::begin_modes(dw, dh, real);
     for (UINT i = 0; i < *n; ++i) anvil11::sr::show_mode(&modes[i].Width, &modes[i].Height);

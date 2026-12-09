@@ -794,6 +794,27 @@ entire environment and exact cloned INI. Confirm they match the saved baseline
 before releasing the lab. Syndicate can repeat the same geometry in the existing
 `gaslight` lab using `seq4-evie` and its cloned `AC.ini`.
 
+Gaslight r135 negotiated a 3840×1080 FP16 scRGB flip surface with its known
+1600×900 startup placeholder. The active display's preferred-mode hook then
+reported 1920×1080. The game nevertheless positioned a 2560×1080 client before
+its first `ResizeTarget` at `0x1d71afb`, then requested a 2560×1080 render
+buffer and retired HDR. The startup `GetDisplayModeList` fill at `0x1d35bde`
+had exposed 2560×1080 as an available mode between the native eye and the
+full-width carrier. The earlier r127 SDR fixture ran at 2560×720 physical and
+1280×720 per eye. Neither the reported preferred mode nor the settled raw
+client extent establishes what r135's startup renderer selected.
+
+The follow-up changes only the verified startup mode-list caller of the
+Gaslight HDR headless fixture. On the output that just negotiated the exact
+HDR carrier, it presents the witnessed 2560×1080 game-side candidate as the
+equivalent 1920×1080 eye at 60 Hz. The original ordering and count are
+preserved. The adjacent physical `GetDesc` continues to identify the output
+using its real rectangle, as observed in the r121 disassembly. The software
+test checks the one-entry change and rejects smaller outputs, absent carrier
+modes and mismatched timings. Live acceptance requires a signed startup mode
+receipt, the game's native 1920×1080 resize and matching world color/camera
+inputs, and the actual 3840×1080 FP16 scRGB pair on Quiver. [Mode fit](../src/ports/anvil11_hdr_gaslight_modes.h)
+
 ## Reproduce the offline checks
 
 Run these commands from the prototype worktree. The shader and image

@@ -79,6 +79,21 @@ uintptr_t rel_target(uintptr_t rva, int at, int len) {
   return uintptr_t(int64_t(rva) + len + d);
 }
 
+bool hdr_headless_modes_caller(const void* address) {
+  constexpr uintptr_t kModeListReturn = 0x1d35bde;
+  if (!g_base || reinterpret_cast<uintptr_t>(address) != g_base + kModeListReturn) return false;
+  // r121's adjacent output selection called GetDesc and compared all four
+  // physical RECT coordinates. Keep that call intact and attest the fill call.
+  const bool signature = match(0x1d35ff0, "48 8b 4c 24 58 48 8d 55 b0 48 8b 01 ff 50 38 45 0f b7 44 24 42") &&
+                         match(kModeListReturn - 3, "ff ?? 40");
+  if (signature) {
+    const auto modrm = *reinterpret_cast<const uint8_t*>(g_base + kModeListReturn - 2);
+    if ((modrm & 0xf8) == 0x50 && (modrm & 7) != 4) return true;
+  }
+  ACO_LOG("hdr: Syndicate headless startup mode list signature differed");
+  return false;
+}
+
 // ACS enumerates active paths, then caches the preferred target dimensions in an output's
 // desktop size. The two-pane Quiver carrier is one physical target, but the game projects
 // into one optical view. Only the game's proved preferred-mode read needs the eye shape.
@@ -476,5 +491,6 @@ const anvil11::GameHooks kHooks = {
     .startup_borderless = [] {
       return g_ok && !*g_flag_display && !*g_flag_apply && geti(kWindowMode) == 1;
     },
+    .hdr_headless_modes_caller = hdr_headless_modes_caller,
 };
 }  // namespace gaslight_game

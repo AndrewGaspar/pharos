@@ -1,6 +1,7 @@
 // Disposable D3D11 flip chain. The output receipt is synthetic even when Present succeeds.
 #include "ports/anvil11_hdr_stereo.h"
 #include "ports/anvil11_hdr_native_eyes.h"
+#include "ports/anvil11_hdr_gaslight_modes.h"
 #include "ports/anvil11_hdr_layout.h"
 #include "ports/anvil11_hdr_runtime_shaders.h"
 #include "ports/anvil11_hdr_sr_shaders.h"
@@ -28,6 +29,31 @@ void require(bool okay, const char* check) {
   if (okay) return;
   std::fprintf(stderr, "FAIL: %s\n", check);
   std::exit(1);
+}
+
+void check_gaslight_modes() {
+  const auto mode = [](UINT width, UINT height, UINT rate, UINT denominator) {
+    return DXGI_MODE_DESC{width, height, {rate, denominator}, DXGI_FORMAT_R8G8B8A8_UNORM,
+                          DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED, DXGI_MODE_SCALING_UNSPECIFIED};
+  };
+  const std::array original{mode(1280, 720, 60, 1), mode(1920, 1080, 60000, 1000), mode(2560, 1080, 60, 1),
+                            mode(3840, 1080, 60000, 1000), mode(2560, 1440, 60, 1)};
+  auto adjusted = original;
+  require(fit_gaslight_headless_modes(adjusted, kNativeSbsOutput) &&
+          !std::memcmp(&adjusted[2], &original[1], sizeof(DXGI_MODE_DESC)), "present one 1080p eye at the alternate slot");
+  for (size_t i : {0u, 1u, 3u, 4u})
+    require(!std::memcmp(&adjusted[i], &original[i], sizeof(DXGI_MODE_DESC)), "preserve unrelated physical modes and timing");
+  adjusted = original;
+  require(!fit_gaslight_headless_modes(adjusted, {2560, 720}) &&
+          !std::memcmp(adjusted.data(), original.data(), sizeof(original)), "leave the verified 720p route alone");
+  adjusted[1].RefreshRate = {120, 1};
+  require(!fit_gaslight_headless_modes(adjusted, kNativeSbsOutput) && adjusted[2].Width == 2560,
+          "require a real matching 60 Hz eye mode");
+  adjusted = original;
+  adjusted[3].Width = 3440;
+  require(!fit_gaslight_headless_modes(adjusted, kNativeSbsOutput) && adjusted[2].Width == 2560,
+          "require the true full-width carrier in the mode list");
+  std::puts("Gaslight mode-fit exact, physical modes preserved, wrong output/timing rejected");
 }
 
 void check_runtime_shaders(ID3D11Device* device) {
@@ -349,6 +375,7 @@ void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11Device
 }  // namespace
 
 int main(int argc, char** argv) {
+  check_gaslight_modes();
   if (argc == 3) {
     check_camera(argv[1], anvil11::stereo_camera::kUnityCameraBytes);
     check_camera(argv[2], sizeof(anvil11::stereo_camera::Camera));
