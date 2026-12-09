@@ -1998,6 +1998,13 @@ void show_mode(UINT* w, UINT* h) {
   auto& map = g_gens.back().map;
   bool known = false, known_client = client == shown;
   for (auto& e : map) {
+    // Two real modes shown at one size (a reshaped mode next to one of that shape: 2000x1200 and
+    // 1920x1200 both shown 1280x800): the desktop's wins, as the game asks for the desktop's.
+    if (e.first == shown && e.second != real && real == g_desk) {
+      ACO_LOG("sr: mode list %zu: %ux%u shown as %ux%u, which was %ux%u's", g_gens.size(), real.w, real.h, shown.w,
+              shown.h, e.second.w, e.second.h);
+      e.second = real;
+    }
     known |= e.first == shown;
     known_client |= e.first == client;
   }
