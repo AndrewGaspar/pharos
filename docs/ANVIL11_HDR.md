@@ -381,10 +381,14 @@ Syndicate r133 logged the exact Evie-menu rejection at frame 987 of
 generation 3. The DSV was `Texture2DMSArray` with first slice 0, one
 slice and flags 0, backed by a single-mip, single-layer 1280×720
 texture with two samples at quality 0. The resource was
-`R24G8_TYPELESS` and the view `D24_UNORM_S8_UINT`. That view covers the
-same sole subresource as the known plain multisampled view. The HUD
-mirror accepts that measured DSV shape for both draw and clear. The
-private depth twin remains a plain view of its sole subresource.
+`R24G8_TYPELESS` and the view `D24_UNORM_S8_UINT`. Unity r98's title
+diagnostic captured the equivalent shape at frame 1196 of generation 3
+with resource `R32G8X24_TYPELESS` and view `D32_FLOAT_S8X24_UINT`.
+Both array views cover the same sole subresource as the corresponding
+plain multisampled view. The HUD mirror accepts the measured format
+pair for each title in draw and clear. The private depth twin remains a
+plain view of its sole subresource. These captures used `spatial_native`
+for HDR SR; live `output_mirror` validation is pending.
 RTV admission and the viewport, scissor, camera and deferred-writer
 checks retain their existing requirements.
 

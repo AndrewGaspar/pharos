@@ -109,12 +109,16 @@ constexpr DXGI_FORMAT native_depth_format(DXGI_FORMAT resource) {
   return DXGI_FORMAT_UNKNOWN;
 }
 
-constexpr bool native_depth_subresource(const D3D11_TEXTURE2D_DESC& texture, const D3D11_DEPTH_STENCIL_VIEW_DESC& view) {
+constexpr bool native_depth_subresource(const D3D11_TEXTURE2D_DESC& texture, const D3D11_DEPTH_STENCIL_VIEW_DESC& view,
+                                        UINT camera_bytes) {
   const auto format = native_depth_format(texture.Format);
   if (format == DXGI_FORMAT_UNKNOWN || view.Format != format || view.Flags) return false;
   if (view.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS) return true;
-  // Syndicate r133's array view covers the sole multisampled subresource, just like the plain twin.
-  return texture.Format == DXGI_FORMAT_R24G8_TYPELESS && texture.SampleDesc.Quality == 0 &&
+  // Syndicate r133 and Unity r98 use array views of the sole multisampled subresource.
+  const bool witnessed_array =
+      (camera_bytes == kGaslightCameraBytes && texture.Format == DXGI_FORMAT_R24G8_TYPELESS) ||
+      (camera_bytes == kUnityCameraBytes && texture.Format == DXGI_FORMAT_R32G8X24_TYPELESS);
+  return witnessed_array && texture.SampleDesc.Quality == 0 &&
          view.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY &&
          view.Texture2DMSArray.FirstArraySlice == 0 && view.Texture2DMSArray.ArraySize == 1;
 }
@@ -124,7 +128,7 @@ bool native_depth_view(ID3D11DepthStencilView* view, ID3D11Texture2D* texture) {
   if (!view || !native_extent(texture, desc)) return false;
   D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
   view->GetDesc(&dsv);
-  if (!native_depth_subresource(desc, dsv)) return false;
+  if (!native_depth_subresource(desc, dsv, profile().cam.bytes)) return false;
   if (dsv.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY)
     report(Skip::depth_array, "verified the one-slice native MSAA depth array");
   return true;
