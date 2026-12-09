@@ -820,6 +820,16 @@ For the bounded `stereo dlss 64 60` lab command, warm FG in mono first, set
 `[fg] trace_presents=80` and `trace_shots=80`, then trigger the trace after the stereo
 history seed. The trigger is polled every 250 ms.
 
+The mono path was measured on Rayblaster. In SDR at 60 Hz, r101 recorded 600
+generated and 600 rendered presents in 20.011 s. The median interpolated image
+shift was .500 of the real-frame movement and median present spacing was 16.679 ms.
+At 120 Hz, r105 recorded 800 generated and 400 rendered presents at 3×, then 960
+generated and 240 rendered presents at 5×. Generated motion stayed between the
+adjacent real frames and in order in both runs. Automatic selected 6× from a 2×–6×
+range with a 20 FPS base cap and 120 Hz target. These are mono game tests. The
+separate paired-eye synthetic tests measured disparity and timing by eye.
+[Frame Generation measurements](FRAME_GENERATION.md#two-independent-eyes-synthetic-2026-12-09)
+
 ## Stereo plan
 
 ### Camera reprojection probe

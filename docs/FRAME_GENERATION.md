@@ -88,10 +88,27 @@ On Framework's RTX 5070 Laptop GPU (NVIDIA 620.85.02, GE-Proton11-12 and DLSS-G
 .431 and .536. At 4× they were {.181, .431, .691} and {.274, .536, .740}. The
 largest inter-eye phase difference was .105 of the 32-pixel real-frame movement.
 With `pq`, both eyes instead moved right together at a fixed 96-pixel disparity.
-The three 4× intermediates preserved that disparity within 0.004 px. These data
-establish independent histories and matched timing for this SDK test. The game
-integration still needs paired eye-local motion and depth, then a check of rendered
-stereo disparity.
+The three 4× intermediates preserved that disparity within 0.004 px. The game path
+captures its own eye-local motion, depth and HUD-less colour and submits both
+eyes with the same frame and interpolation index.
+
+With a wider 160-pixel square moving 96 px per rendered frame, the measured phases
+still differed from evenly spaced interpolation. The brightness centroid and the
+centre of the bright interval on the middle row gave these results for the left eye.
+A one-pixel registration error would shift a phase by 0.010.
+
+| Multiplier | Ideal phase | Brightness centroid | Bright interval |
+|---|---|---|---|
+| 3× | .333, .667 | .235, .561 | .234, .536 |
+| 5× | .200, .400, .600, .800 | .131, .296, .530, .723 | .130, .297, .547, .698 |
+
+All five 6× images also moved in order between the rendered witnesses. The largest
+deviation from the original 96 px disparity across these three runs was 0.152 px.
+Alternating 3× and 6× on the same two features, with five generated frames configured at
+creation, returned the same 3× phases immediately after switching down from 6×.
+`FrameGeneration.Available=1` and `DLSSG.MultiFrameCountMax=5` were reported. The
+driver did not report `DLSSG.DynamicMaxFrameCount`. Our Automatic setting picks a
+multiplier within the driver's limit and passes that count to the same feature.
 
 ### D3D12 route measurements (2026-11-16)
 
