@@ -84,8 +84,6 @@ struct Profile {
   bool scene_fit;
   // Vertex shader for the verified full-screen movie quad, or 0 if the port has no movie hook.
   uint64_t movie_vs = 0;
-  // Vertex shader for the observed sRGB Bink path. Independent of Unity's movie fitting.
-  uint64_t flat_bink_vs = 0;
 };
 const Profile& profile();
 

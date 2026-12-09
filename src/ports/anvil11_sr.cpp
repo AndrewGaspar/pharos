@@ -133,7 +133,6 @@ const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_imm = nullptr;
 std::atomic<uint64_t> g_frame{0};  // Presents so far: the index of the frame being built
-std::atomic<uint64_t> g_flat_bink_frame{kNoFrame};
 // The scene's render size (the main camera's row 32 is 1 / it): the back buffer's render size, or the
 // part of it the game draws its scene in (Chain::sw, sh).
 std::atomic<UINT> g_rw{0}, g_rh{0};
@@ -1357,49 +1356,6 @@ bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height, float tolera
   c->RSGetViewports(&count, &viewport);
   return count == 1 && same_scene_rect({viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height},
                                       {0, 0, float(width), float(height)}, tolerance);
-}
-
-void observe_flat_bink(ID3D11DeviceContext* c) {
-  ComPtr<ID3D11VertexShader> vs;
-  c->VSGetShader(&vs, nullptr, nullptr);
-  if (trace::shader_hash(vs.Get()) != profile().flat_bink_vs) return;
-  ComPtr<ID3D11RenderTargetView> rtv;
-  c->OMGetRenderTargets(1, &rtv, nullptr);
-  auto target = texture(rtv.Get());
-  if (!target) return;
-  D3D11_RENDER_TARGET_VIEW_DESC view{};
-  rtv->GetDesc(&view);
-  const bool base_view = (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) ||
-      (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY && !view.Texture2DArray.MipSlice &&
-       !view.Texture2DArray.FirstArraySlice && view.Texture2DArray.ArraySize == 1);
-  D3D11_TEXTURE2D_DESC desc{};
-  target->GetDesc(&desc);
-  if (!base_view || view.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || desc.Format != view.Format ||
-      desc.Width != 1920 || desc.Height != 1080 || desc.SampleDesc.Count != 1 ||
-      desc.MipLevels != 1 || desc.ArraySize != 1 || !full_viewport(c, 1920, 1080))
-    return;
-
-  ID3D11ShaderResourceView* inputs[3]{};
-  c->PSGetShaderResources(0, 3, inputs);
-  bool matched = true;
-  for (unsigned i = 0; i < std::size(inputs); ++i) {
-    ComPtr<ID3D11ShaderResourceView> input;
-    input.Attach(inputs[i]);
-    auto plane = texture(input.Get());
-    if (!plane) {
-      matched = false;
-      continue;
-    }
-    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
-    input->GetDesc(&sv);
-    plane->GetDesc(&desc);
-    const unsigned width = i ? 960 : 1920, height = i ? 540 : 1080;
-    matched &= desc.Format == DXGI_FORMAT_R8_UNORM && sv.Format == DXGI_FORMAT_R8_UNORM &&
-               sv.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D && !sv.Texture2D.MostDetailedMip &&
-               desc.Width == width && desc.Height == height && desc.SampleDesc.Count == 1 &&
-               desc.MipLevels == 1 && desc.ArraySize == 1;
-  }
-  if (matched) g_flat_bink_frame.store(g_frame.load());
 }
 
 void capture_fg_hud(ID3D11DeviceContext* c, ID3D11ShaderResourceView* ui, UINT n, UINT start) {
@@ -3308,20 +3264,6 @@ bool stream_mono_frame(IDXGISwapChain* sc, bool resize_carrier) {
   return false;
 }
 
-bool flat_bink_frame() {
-  const auto frame = g_frame.load();
-  const auto movie = g_flat_bink_frame.load();
-  // Keep the title flat across a short gap between decoded frames on faster displays.
-  const bool flat = config().flat_bink && movie != kNoFrame && frame >= movie && frame - movie <= 4;
-  static bool prior = false;
-  if (prior != flat) {
-    ACO_LOG("sr: Syndicate Bink flat mode %s at render frame %llu", flat ? "on" : "off",
-            static_cast<unsigned long long>(frame));
-    prior = flat;
-  }
-  return flat;
-}
-
 bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {
   if (!g_installed || !stereo_active() || !output) return false;
   std::lock_guard lk(g_mu);
@@ -3780,17 +3722,13 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (!g_installed || (t_internal && !native_replay)) return false;
   const bool routing = g_routing.load(std::memory_order_relaxed);
   const bool observe_fg = fg::capture_enabled() && !fg12_bootstrapping();
-  const bool flat_bink = profile().flat_bink_vs && config().flat_bink && !aco::g_rec_replaying;
-  const bool movie_quad = !native_replay && (profile().movie_vs || flat_bink) && ctx == g_imm && n == 4 && !start;
+  const bool movie_quad = !native_replay && profile().movie_vs && ctx == g_imm && n == 4 && !start;
   if (!routing && !observe_fg && !movie_quad) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
   Role role = role_of(ps);
   if (ps) ps->Release();
-  if (role == kMovie) {
-    if (movie_quad && flat_bink) observe_flat_bink(ctx);
-    return movie_quad && profile().movie_vs && draw_movie(ctx, n, start);
-  }
+  if (role == kMovie) return movie_quad && draw_movie(ctx, n, start);
   if (!routing && !observe_fg) return false;
   switch (role) {
     case kLinearDepth: {

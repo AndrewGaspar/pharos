@@ -95,26 +95,6 @@ continued to the world normally after the prompt (live). Install the fix with
 
 ## Wide and tall displays
 
-### Lab comparison for the title movie
-
-Rayblaster r115 packed two black eyes on the Syndicate title even though
-both SR evaluations and the camera checks passed. The same title showed
-Press A and the animated gears as soon as stereo was disabled. In r116 with
-Quality and FG off, matching title samples had a visible 1920×1080 sRGB
-Bink target. The known background scene and its UI composite were already
-black in the healthy mono sample. The black stereo transition lost the
-title in the original eye before the first accepted pair. These are live
-readbacks at serials 1953, 2054 and 2055.
-
-The disposable lab option `[stereo] flat_bink=1` suppresses continuous stereo
-and FG for the verified Syndicate Bink draw, and across up to four Presents
-between video frames. The match uses the archived `11dc3757bbff5a19` vertex
-shader, `e6114769e6f11784` pixel shader, a 1920×1080 sRGB render target and
-R8 luma and half-size chroma planes. The game retains its ordinary mono
-composition, including the title prompt. The intended A/B checks visible
-title output with the guard enabled, the failure with it disabled, and
-normal returning stereo after Continue. Live acceptance is pending.
-
 Screenshots were taken at 5120×1440 (32:9) and 2560×1600 (16:10) through
 `quiver lab edit gaslight display=…`, with the game in its fullscreen mode (`WindowMode=2`).
 
