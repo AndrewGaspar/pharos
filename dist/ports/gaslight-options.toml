@@ -267,8 +267,8 @@ apply = "live"
 
 [option."upscaler.game_aa_off"]
 type = "bool"
-label = "Manage game anti-aliasing for DLSS and stereo"
-help = "Turn off native anti-aliasing while DLSS is enabled or the game display requests stereo. AC.ini keeps the selected mode, which returns in native mono. With this option off, select native AA Off manually to use stereo."
+label = "Manage game AA for DLSS and stereo"
+help = "Temporarily disable game anti-aliasing for DLSS or stereo and restore it in native mono. If you disable this option, choose Off for game anti-aliasing to use stereo."
 apply = "live"
 
 [option."display.resolution"]
