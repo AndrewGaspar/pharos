@@ -26,7 +26,7 @@ constexpr Profile kProfile = {kPasses, sizeof(kPasses) / sizeof(kPasses[0]),
                               {656, 10, 14, 18, 22, 23, 30, 32, 33},
                               1, DXGI_FORMAT_R8G8B8A8_UNORM, &gaslight_game::kHooks, false,
                               gaslight_game::install_stream_display_config, nullptr,
-                              nullptr, false, false};
+                              nullptr, false, false, 0, 1600, 900};
 }  // namespace
 const Profile& profile() { return kProfile; }
 }  // namespace anvil11

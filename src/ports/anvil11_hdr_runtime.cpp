@@ -1,0 +1,847 @@
+#include "ports/anvil11_hdr_runtime.h"
+
+#include <d3d10.h>
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <new>
+#include <vector>
+
+#include "core/hook.h"
+#include "core/hyprland.h"
+#include "core/lab.h"
+#include "core/log.h"
+#include "core/quiver.h"
+#include "core/vtidx.h"
+#include "ports/anvil11_config.h"
+#include "ports/anvil11_coordinates.h"
+#include "ports/anvil11_hdr_compose.h"
+#include "ports/anvil11_hdr_output.h"
+#include "ports/anvil11_hdr_scene.h"
+#include "ports/anvil11_profile.h"
+#include "ports/anvil11_sr.h"
+#include "ports/anvil11_stereo_display.h"
+#include "ports/anvil11_trace.h"
+
+namespace anvil11::hdr {
+namespace {
+using Microsoft::WRL::ComPtr;
+using aco::orig;
+using namespace aco::vt;
+
+constexpr UINT kWidth = 1920, kHeight = 1080;
+constexpr float kPaperWhite = 203, kRequestedPeak = 1000, kKnee = 4, kKneeWidth = 12;
+constexpr auto kSdr = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr auto kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr uint64_t kUnity = 0xcebd49b1c7b69643, kSyndicate = 0x24ba79c3ea437f5b;
+constexpr uint64_t kGrade = 0xaef3629947b07c15, kHud = 0x72080aafa0b724ff, kCopy = 0x286fe95ae4a8e233;
+constexpr uint64_t kMovie = 0xe6114769e6f11784, kMovieVs = 0x11dc3757bbff5a19;
+constexpr uint64_t kNativeVs = 0x43503d98618bd5c8, kUnityCopyVs = 0xe3f30cf40f70f0a9;
+constexpr uint64_t kHudVs = 0x01a75d1a62893c86e;
+constexpr GUID kCarrierTag{0x99c3c559, 0xc3de, 0x4639, {0x91, 0xcc, 0xcc, 0xb4, 0x07, 0x78, 0x45, 0x3d}};
+constexpr GUID kTapTag{0x07dfad84, 0x5b0e, 0x4f56, {0xa6, 0x9e, 0x69, 0xce, 0xe8, 0x9c, 0x8d, 0xb0}};
+
+using GetBuffer = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, REFIID, void**);
+using Resize = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using FactoryCreate = HRESULT STDMETHODCALLTYPE(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
+                                                 const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+using Draw = void STDMETHODCALLTYPE(ID3D11DeviceContext*, UINT, UINT);
+using SetViewports = void STDMETHODCALLTYPE(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
+
+constexpr char kVertex[] = R"(
+float4 fullScreenVS(uint i : SV_VertexID) : SV_Position {
+  float2 uv = float2((i << 1) & 2, i & 2);
+  return float4(uv * float2(2,-2) + float2(-1,1), 0, 1);
+}
+)";
+
+struct Carrier final : IUnknown {
+  std::atomic<ULONG> refs{1};
+  std::mutex mutex;
+  DXGI_SWAP_CHAIN_DESC logical{};
+  Output display;
+  bool retired_hdr = false;
+  bool failed_to_retire = false;
+  DumpRequest dump_next = DumpRequest::none;
+  bool dump_world_inputs = false;
+  unsigned last_receipt = 0;
+  unsigned dump_receipt = 0;
+  uint64_t dump_frame = 0;
+  const char* dump_kind = "none";
+  uint64_t generation = 1, number = 0, world_frames = 0, sdr_frames = 0, stock_frames = 0;
+  int previous_path = -1;
+  FrameReceipt frame{};
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> immediate;
+  ComPtr<ID3D11DeviceContext1> context;
+  ComPtr<ID3DDeviceContextState> isolated;
+  ComPtr<ID3D11Texture2D> game, linear, grade;
+  ComPtr<ID3D11RenderTargetView> linear_rtv;
+  ComPtr<ID3D11ShaderResourceView> game_srv, linear_srv, grade_srv, hud_srv;
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> world, sdr;
+  ComPtr<ID3D11Buffer> constants;
+  ComPtr<ID3D11RasterizerState> raster;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    if (id != IID_IUnknown) return E_NOINTERFACE;
+    *out = static_cast<IUnknown*>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG remain = --refs;
+    if (!remain) delete this;
+    return remain;
+  }
+};
+
+std::mutex g_owner_mutex;
+ComPtr<Carrier> g_owner;
+std::atomic<ID3D11DeviceContext*> g_context{nullptr};
+
+template <class T, class Object>
+ComPtr<T> get_tag(Object* object, const GUID& tag) {
+  IUnknown* found = nullptr;
+  UINT size = sizeof(found);
+  ComPtr<T> result;
+  if (object && SUCCEEDED(object->GetPrivateData(tag, &size, &found)) && size == sizeof(found))
+    result.Attach(static_cast<T*>(found));
+  return result;
+}
+
+ComPtr<Carrier> carrier(IDXGISwapChain* chain) { return configured() ? get_tag<Carrier>(chain, kCarrierTag) : nullptr; }
+
+ComPtr<ID3D11Texture2D> driver_buffer(IDXGISwapChain* chain) {
+  ComPtr<ID3D11Texture2D> buffer;
+  orig<GetBuffer>(chain, SwapChain_GetBuffer)(chain, 0, IID_PPV_ARGS(&buffer));
+  return buffer;
+}
+
+bool title_options() {
+  const auto& cfg = config();
+  return !cfg.sr_enabled && !cfg.fg_enabled && cfg.toggle_key == "none" && cfg.fg_toggle_key == "none" &&
+         cfg.resolution == "game" && cfg.refresh == "game" && ini_read(L"stereo", L"mode", "off") == "off" &&
+         !aco::display_hint_sbs();
+}
+
+bool desktop_window(HWND window, UINT width, UINT height, bool startup = false) {
+  const auto& title = profile();
+  const bool placeholder = startup && width != 0 && height != 0 &&
+                           width == title.hdr_startup_width && height == title.hdr_startup_height;
+  if ((width != kWidth || height != kHeight) && !placeholder) return false;
+  if (!stereo_display::game_window(window)) return false;
+  sr::InternalScope internal;
+  MONITORINFO desktop{sizeof(desktop)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &desktop) ||
+      desktop.rcMonitor.right - desktop.rcMonitor.left != kWidth ||
+      desktop.rcMonitor.bottom - desktop.rcMonitor.top != kHeight)
+    return false;
+  if (startup) return true;
+  RECT client{};
+  return coordinates::monitor_filling_client(window, &client);
+}
+
+bool desktop_output(ID3D11Device* device, HWND window) {
+  const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+  if (!monitor) return false;
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return false;
+  for (UINT index = 0; ; ++index) {
+    ComPtr<IDXGIOutput> output;
+    if (FAILED(adapter->EnumOutputs(index, &output))) return false;
+    DXGI_OUTPUT_DESC1 caps{};
+    if (query_hdr_display(output.Get(), caps) && caps.Monitor == monitor && caps.MaxLuminance > kPaperWhite)
+      return true;
+  }
+}
+
+ComPtr<ID3DBlob> compile(const char* source, const char* entry, const char* profile) {
+  using Compiler = decltype(&D3DCompile);
+  static const auto fn = [] {
+    const HMODULE module = LoadLibraryW(L"d3dcompiler_47.dll");
+    return module ? reinterpret_cast<Compiler>(reinterpret_cast<void*>(GetProcAddress(module, "D3DCompile"))) : nullptr;
+  }();
+  ComPtr<ID3DBlob> code, diagnostics;
+  if (fn && FAILED(fn(source, std::strlen(source), nullptr, nullptr, nullptr, entry, profile, 0, 0, &code, &diagnostics))) {
+    if (diagnostics) ACO_LOG("hdr: compile %s: %s", entry, static_cast<const char*>(diagnostics->GetBufferPointer()));
+    return {};
+  }
+  return code;
+}
+
+bool game_image(Carrier& c, UINT width, UINT height, DXGI_FORMAT format,
+                ComPtr<ID3D11Texture2D>& tex, ComPtr<ID3D11ShaderResourceView>& srv) {
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = width;
+  d.Height = height;
+  d.Format = format;
+  d.ArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+  d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  return SUCCEEDED(c.device->CreateTexture2D(&d, nullptr, &tex)) &&
+         SUCCEEDED(c.device->CreateShaderResourceView(tex.Get(), nullptr, &srv));
+}
+
+bool programs(Carrier& c) {
+  ComPtr<ID3D11Device1> device;
+  c.device->GetImmediateContext(&c.immediate);
+  const D3D_FEATURE_LEVEL fl = c.device->GetFeatureLevel();
+  if (FAILED(c.device.As(&device)) || FAILED(c.immediate.As(&c.context)) ||
+      FAILED(device->CreateDeviceContextState(0, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &c.isolated)))
+    return false;
+  const auto vertex = compile(kVertex, "fullScreenVS", "vs_5_0");
+  const auto world = compile(kComposeShader, "composeWorld", "ps_5_0");
+  const auto sdr = compile(kComposeShader, "paperWhiteOnly", "ps_5_0");
+  if (!vertex || !world || !sdr ||
+      FAILED(device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &c.vs)) ||
+      FAILED(device->CreatePixelShader(world->GetBufferPointer(), world->GetBufferSize(), nullptr, &c.world)) ||
+      FAILED(device->CreatePixelShader(sdr->GetBufferPointer(), sdr->GetBufferSize(), nullptr, &c.sdr)))
+    return false;
+  D3D11_RASTERIZER_DESC raster{};
+  raster.FillMode = D3D11_FILL_SOLID;
+  raster.CullMode = D3D11_CULL_NONE;
+  raster.DepthClipEnable = TRUE;
+  D3D11_BUFFER_DESC constants{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  return SUCCEEDED(device->CreateRasterizerState(&raster, &c.raster)) &&
+         SUCCEEDED(device->CreateBuffer(&constants, nullptr, &c.constants));
+}
+
+bool enable_output(IDXGISwapChain* chain, Carrier& c) {
+  const bool first = !c.display.monitor;
+  const auto buffer = driver_buffer(chain);
+  Negotiation receipt;
+  const HRESULT hr = enable_scrgb(chain, buffer.Get(), c.display, &receipt);
+  if (first || FAILED(hr))
+    ACO_LOG("hdr: GetContainingOutput 0x%08lx GetDesc1 0x%08lx space=%u bits=%u peak=%.1f; "
+            "CheckColorSpaceSupport(G10 P709) 0x%08lx flags=0x%x SetColorSpace1 0x%08lx",
+            receipt.containing, receipt.describe, UINT(receipt.display_space), receipt.bits, receipt.max_nits,
+            receipt.check, receipt.support, receipt.set);
+  if (SUCCEEDED(hr) && c.display.max_nits > kPaperWhite &&
+      MonitorFromWindow(c.logical.OutputWindow, MONITOR_DEFAULTTONULL) == c.display.monitor)
+    return true;
+  ACO_LOG("hdr: scRGB negotiation rejected (0x%08lx)", hr);
+  c.display = {};
+  return false;
+}
+
+void fresh_frame(Carrier& c) {
+  c.frame = {};
+  c.frame.key = {c.generation, ++c.number};
+  c.frame.game_buffer = reinterpret_cast<uintptr_t>(c.game.Get());
+  c.hud_srv.Reset();
+}
+
+HRESULT driver_resize(IDXGISwapChain* chain, const Carrier& c, UINT width, UINT height, DXGI_FORMAT format) {
+  return orig<Resize>(chain, SwapChain_ResizeBuffers)(chain, 2, width, height, format, c.logical.Flags);
+}
+
+bool retire_hdr(IDXGISwapChain* chain, Carrier& c) {
+  c.display = {};
+  if (c.retired_hdr) return true;
+  const auto& d = c.logical.BufferDesc;
+  const auto hr = driver_resize(chain, c, d.Width, d.Height, d.Format);
+  if (FAILED(hr)) {
+    if (!c.failed_to_retire)
+      ACO_LOG("hdr: native SDR carrier resize failed (0x%08lx); using the SDR image at paper white", hr);
+    c.failed_to_retire = true;
+    return false;
+  }
+  ComPtr<IDXGISwapChain3> v3;
+  if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&v3))))
+    v3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+  c.retired_hdr = true;
+  ++c.generation;
+  fresh_frame(c);
+  ACO_LOG("hdr: restored native RGBA8 presentation");
+  return true;
+}
+
+template <class View>
+ComPtr<ID3D11Texture2D> texture(View* view) {
+  ComPtr<ID3D11Texture2D> result;
+  if (!view) return result;
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(&resource);
+  resource.As(&result);
+  return result;
+}
+
+bool shape(ID3D11Texture2D* tex, DXGI_FORMAT format, UINT width, UINT height, UINT samples = 1) {
+  if (!tex) return false;
+  D3D11_TEXTURE2D_DESC d{};
+  tex->GetDesc(&d);
+  return d.Format == format && d.Width == width && d.Height == height && d.ArraySize == 1 && d.MipLevels == 1 &&
+         d.SampleDesc.Count == samples;
+}
+
+bool whole_sdr_view(ID3D11RenderTargetView* target) {
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  target->GetDesc(&view);
+  return view.Format == kSdr &&
+         ((view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && view.Texture2D.MipSlice == 0) ||
+          (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY && view.Texture2DArray.MipSlice == 0 &&
+           view.Texture2DArray.FirstArraySlice == 0 && view.Texture2DArray.ArraySize == 1));
+}
+
+bool typed_input(ID3D11ShaderResourceView* view, DXGI_FORMAT format, D3D11_SRV_DIMENSION dimension) {
+  if (!view) return false;
+  D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+  view->GetDesc(&d);
+  return d.Format == format && d.ViewDimension == dimension;
+}
+
+bool blend_matches(ID3D11DeviceContext* context, bool premultiplied) {
+  ComPtr<ID3D11BlendState> blend;
+  UINT mask = 0;
+  context->OMGetBlendState(&blend, nullptr, &mask);
+  if (!(mask & 1)) return false;
+  if (!blend) return !premultiplied;
+  D3D11_BLEND_DESC state{};
+  blend->GetDesc(&state);
+  const auto& rt = state.RenderTarget[0];
+  return !state.AlphaToCoverageEnable && rt.RenderTargetWriteMask == D3D11_COLOR_WRITE_ENABLE_ALL &&
+         bool(rt.BlendEnable) == premultiplied &&
+         (!premultiplied || (rt.SrcBlend == D3D11_BLEND_ONE && rt.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
+                             rt.BlendOp == D3D11_BLEND_OP_ADD));
+}
+
+bool full_scissor(ID3D11DeviceContext* context, UINT width, UINT height) {
+  ComPtr<ID3D11RasterizerState> state;
+  context->RSGetState(&state);
+  D3D11_RASTERIZER_DESC draw{};
+  if (state) state->GetDesc(&draw);
+  if (!draw.ScissorEnable) return true;
+  D3D11_RECT rect{};
+  UINT n = 0;
+  context->RSGetScissorRects(&n, nullptr);
+  if (n != 1) return false;
+  context->RSGetScissorRects(&n, &rect);
+  return n == 1 && rect.left <= 0 && rect.top <= 0 && rect.right >= LONG(width) && rect.bottom >= LONG(height);
+}
+
+bool full_view(ID3D11DeviceContext* context, UINT width, UINT height) {
+  UINT n = 1;
+  D3D11_VIEWPORT vp{};
+  context->RSGetViewports(&n, &vp);
+  return n == 1 && vp.TopLeftX == 0 && vp.TopLeftY == 0 && vp.Width == float(width) &&
+         vp.Height == float(height) && full_scissor(context, width, height);
+}
+
+bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
+  const auto& desc = c.logical.BufferDesc;
+  const auto& cfg = config();
+  if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || cfg.fg_enabled ||
+      desc.Width != kWidth || desc.Height != kHeight || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
+    return false;
+
+  // Unity r94's world draws into a full-size composite, then places it in the middle third
+  // of the logical 1920x1080 back buffer. Correct only the witnessed final-copy geometry.
+  D3D11_VIEWPORT original_view{};
+  UINT view_count = 0;
+  context->RSGetViewports(&view_count, nullptr);
+  if (view_count != 1) return false;
+  context->RSGetViewports(&view_count, &original_view);
+  if (original_view.TopLeftX != float(desc.Width / 3) || original_view.TopLeftY != 0 ||
+      original_view.Width != float(desc.Width / 3) || original_view.Height != float(desc.Height) ||
+      original_view.MinDepth != 0 || original_view.MaxDepth != 1 || !full_scissor(context, desc.Width, desc.Height))
+    return false;
+
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  ComPtr<ID3D11RenderTargetView> target;
+  target.Attach(targets[0]);
+  bool sole_target = target && !depth;
+  for (size_t i = 1; i < std::size(targets); ++i) {
+    if (targets[i]) {
+      sole_target = false;
+      targets[i]->Release();
+    }
+  }
+  if (!sole_target) return false;
+  const auto destination = texture(target.Get());
+  if (destination.Get() != c.game.Get() || !shape(destination.Get(), kSdr, desc.Width, desc.Height)) return false;
+  if (!whole_sdr_view(target.Get())) return false;
+
+  ComPtr<ID3D11ShaderResourceView> input;
+  context->PSGetShaderResources(0, 1, &input);
+  const auto source = texture(input.Get());
+  if (source.Get() == destination.Get() || !typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) ||
+      !shape(source.Get(), kSdr, desc.Width, desc.Height))
+    return false;
+  D3D11_SHADER_RESOURCE_VIEW_DESC read{};
+  input->GetDesc(&read);
+  if (read.Texture2D.MostDetailedMip) return false;
+
+  const D3D11_VIEWPORT corrected{0, 0, float(desc.Width), float(desc.Height), 0, 1};
+  const auto set_view = orig<SetViewports>(context, Context_RSSetViewports);
+  set_view(context, 1, &corrected);
+  orig<Draw>(context, Context_Draw)(context, 6, 0);
+  set_view(context, 1, &original_view);
+  c.frame.final_copy = {c.frame.key, reinterpret_cast<uintptr_t>(source.Get()), c.frame.game_buffer};
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to 1920x1080");
+  return true;
+}
+
+bool bound_tonemap_inputs(ID3D11DeviceContext* context, uint64_t shader, UINT w, UINT h) {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 11> srvs;
+  ID3D11ShaderResourceView* raw[11]{};
+  context->PSGetShaderResources(0, 11, raw);
+  for (size_t i = 0; i < srvs.size(); ++i) srvs[i].Attach(raw[i]);
+  if (!shape(texture(raw[0]).Get(), kHdr, w, h) || !shape(texture(raw[1]).Get(), DXGI_FORMAT_R32_FLOAT, 1, 1) ||
+      !shape(texture(raw[2]).Get(), kHdr, w, h) || !typed_input(raw[0], kHdr, D3D11_SRV_DIMENSION_TEXTURE2D) ||
+      !typed_input(raw[1], DXGI_FORMAT_R32_FLOAT, D3D11_SRV_DIMENSION_TEXTURE2D) ||
+      !typed_input(raw[2], kHdr, D3D11_SRV_DIMENSION_TEXTURE2D))
+    return false;
+  ComPtr<ID3D11Buffer> camera, film;
+  context->PSGetConstantBuffers(2, 1, &camera);
+  context->PSGetConstantBuffers(5, 1, &film);
+  if (!camera || !film) return false;
+  D3D11_BUFFER_DESC camera_desc{}, film_desc{};
+  camera->GetDesc(&camera_desc);
+  film->GetDesc(&film_desc);
+  if (camera_desc.ByteWidth < 576 || film_desc.ByteWidth != (shader == kUnity ? 176 : 208)) return false;
+  if (shader == kUnity) return true;
+  if (!raw[5] || !shape(texture(raw[10]).Get(), DXGI_FORMAT_R32_FLOAT, 11, 1) ||
+      !typed_input(raw[10], DXGI_FORMAT_R32_FLOAT, D3D11_SRV_DIMENSION_TEXTURE2D)) return false;
+  ComPtr<ID3D11Resource> adaptation;
+  ComPtr<ID3D11Buffer> data;
+  raw[5]->GetResource(&adaptation);
+  if (FAILED(adaptation.As(&data))) return false;
+  D3D11_BUFFER_DESC adaptation_desc{};
+  data->GetDesc(&adaptation_desc);
+  return (adaptation_desc.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) &&
+         adaptation_desc.StructureByteStride == 36 && adaptation_desc.ByteWidth >= 36;
+}
+
+bool shaders_for_tap(Carrier& c, UINT w, UINT h) {
+  if (c.linear && c.grade) return true;
+  return game_image(c, w, h, kHdr, c.linear, c.linear_srv) &&
+         SUCCEEDED(c.device->CreateRenderTargetView(c.linear.Get(), nullptr, &c.linear_rtv)) &&
+         game_image(c, w, h, kSdr, c.grade, c.grade_srv);
+}
+
+void record_tonemap(Carrier& c, ID3D11DeviceContext* context, ID3D11PixelShader* ps, ID3D11RenderTargetView* rt,
+                    ID3D11DepthStencilView* depth, uintptr_t source, uintptr_t target, uint64_t hash, UINT w, UINT h) {
+  if (c.frame.tone.target) {
+    c.frame.linear_sidecar = 0;
+    return;
+  }
+  const auto tap = get_tag<ID3D11PixelShader>(ps, kTapTag);
+  if (!tap || !bound_tonemap_inputs(context, hash, w, h) || !shaders_for_tap(c, w, h)) return;
+  // These titles use a single ordinary render target for the witnessed tone-map draw.
+  // Keep native VS/IA, samplers, constants, viewport and raster state. Restore PS/OM
+  // before the original draw executes, and never redirect the real SDR tone-map target.
+  sr::InternalScope internal;
+  context->OMSetRenderTargets(1, c.linear_rtv.GetAddressOf(), depth);
+  context->PSSetShader(tap.Get(), nullptr, 0);
+  orig<Draw>(context, Context_Draw)(context, 3, 0);
+  context->PSSetShader(ps, nullptr, 0);
+  context->OMSetRenderTargets(1, &rt, depth);
+  c.frame.tone = {c.frame.key, source, target};
+  c.frame.linear_sidecar = reinterpret_cast<uintptr_t>(c.linear.Get());
+}
+
+bool compose(Carrier& c, ID3D11Texture2D* buffer, bool world) {
+  ComPtr<ID3D11RenderTargetView> target;
+  if (!buffer || FAILED(c.device->CreateRenderTargetView(buffer, nullptr, &target))) return false;
+  const auto& desc = c.logical.BufferDesc;
+  auto* context = c.context.Get();
+  ComPtr<ID3D10Multithread> mt;
+  c.device.As(&mt);
+  if (mt) mt->Enter();
+  sr::InternalScope internal;
+  ComPtr<ID3DDeviceContextState> prior;
+  context->SwapDeviceContextState(c.isolated.Get(), &prior);
+  const float params[]{kPaperWhite, std::clamp(c.display.max_nits, kPaperWhite, kRequestedPeak), kKnee, kKneeWidth};
+  const D3D11_VIEWPORT viewport{0, 0, float(desc.Width), float(desc.Height), 0, 1};
+  context->UpdateSubresource(c.constants.Get(), 0, nullptr, params, 0, 0);
+  context->RSSetState(c.raster.Get());
+  context->RSSetViewports(1, &viewport);
+  context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+  context->IASetInputLayout(nullptr);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(c.vs.Get(), nullptr, 0);
+  context->PSSetShader(world ? c.world.Get() : c.sdr.Get(), nullptr, 0);
+  context->PSSetConstantBuffers(0, 1, c.constants.GetAddressOf());
+  ID3D11ShaderResourceView* sources[]{c.linear_srv.Get(), c.grade_srv.Get(), c.hud_srv.Get(), c.game_srv.Get()};
+  context->PSSetShaderResources(0, 4, sources);
+  orig<Draw>(context, Context_Draw)(context, 3, 0);
+  ID3D11ShaderResourceView* none[4]{};
+  context->PSSetShaderResources(0, 4, none);
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  context->SwapDeviceContextState(prior.Get(), nullptr);
+  if (mt) mt->Leave();
+  return true;
+}
+
+bool dump_image(Carrier& c, ID3D11Texture2D* source, const wchar_t* filename) {
+  if (!source) return false;
+  D3D11_TEXTURE2D_DESC d{};
+  source->GetDesc(&d);
+  if (d.Format != kHdr && d.Format != kSdr) return false;
+  d.BindFlags = d.MiscFlags = 0;
+  d.Usage = D3D11_USAGE_STAGING;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> stage;
+  sr::InternalScope internal;
+  if (FAILED(c.device->CreateTexture2D(&d, nullptr, &stage))) return false;
+  c.immediate->CopyResource(stage.Get(), source);
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (FAILED(c.immediate->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+  const auto path = aco::out_dir() + L"\\" + filename;
+  bool written = false;
+  if (FILE* file = _wfopen(path.c_str(), L"wb")) {
+    const UINT header[]{d.Width, d.Height, UINT(d.Format)};
+    written = std::fwrite(header, sizeof(header), 1, file) == 1;
+    const UINT row = d.Width * (d.Format == kHdr ? 8 : 4);
+    for (UINT y = 0; y < d.Height && written; ++y)
+      written = std::fwrite(static_cast<const BYTE*>(mapped.pData) + size_t(y) * mapped.RowPitch, row, 1, file) == 1;
+    written = std::fclose(file) == 0 && written;
+    if (written)
+      ACO_LOG("hdr: wrote %ls (%ux%u format %u at frame %llu)", filename, d.Width, d.Height, UINT(d.Format),
+              static_cast<unsigned long long>(c.number));
+  }
+  c.immediate->Unmap(stage.Get(), 0);
+  return written;
+}
+
+}  // namespace
+
+bool configured() {
+  static const bool probe = aco::lab_active() && ini_read(L"hdr", L"mono_probe", "0") == "1";
+  return probe;
+}
+
+bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain) {
+  if (!configured()) return false;
+  const auto& b = desc.BufferDesc;
+  const bool native_options = title_options();
+  const bool borderless = sr::game_startup_borderless();
+  const bool desktop = desktop_window(desc.OutputWindow, b.Width, b.Height, true);
+  if (!native_options || !device || !desc.Windowed || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
+      desc.BufferCount != 1 || desc.SwapEffect != DXGI_SWAP_EFFECT_DISCARD || b.Format != kSdr ||
+      !(desc.BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) || (desc.Flags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) ||
+      !borderless || !desktop) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+      ACO_LOG("hdr: startup eligibility declined (%ux%u format=%u buffers=%u swap=%u windowed=%d flags=0x%x "
+              "samples=%u native-options=%d verified-borderless=%d desktop-1920x1080=%d)",
+              b.Width, b.Height, UINT(b.Format), desc.BufferCount, UINT(desc.SwapEffect), desc.Windowed, desc.Flags,
+              desc.SampleDesc.Count, native_options, borderless, desktop);
+    return false;
+  }
+  ComPtr<Carrier> c;
+  c.Attach(new (std::nothrow) Carrier);
+  if (!c) return false;
+  c->logical = desc;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&c->device))) || !desktop_output(c->device.Get(), desc.OutputWindow)) {
+    ACO_LOG("hdr: active HDR output unavailable; retaining SDR swapchain");
+    return false;
+  }
+  ComPtr<IDXGIFactory2> factory2;
+  if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factory2))) || !programs(*c.Get()) ||
+      !game_image(*c.Get(), b.Width, b.Height, b.Format, c->game, c->game_srv)) {
+    ACO_LOG("hdr: carrier preflight failed; retaining SDR swapchain");
+    return false;
+  }
+  DXGI_SWAP_CHAIN_DESC1 native{};
+  native.Width = b.Width;
+  native.Height = b.Height;
+  native.Format = kHdr;
+  native.SampleDesc.Count = 1;
+  native.BufferUsage = desc.BufferUsage;
+  native.BufferCount = 2;
+  native.Scaling = DXGI_SCALING_STRETCH;
+  native.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  native.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+  native.Flags = desc.Flags;
+  ComPtr<IDXGISwapChain1> physical;
+  const auto hr = orig<FactoryCreate>(factory2.Get(), Factory2_CreateSwapChainForHwnd)(
+      factory2.Get(), c->device.Get(), desc.OutputWindow, &native, nullptr, nullptr, &physical);
+  if (FAILED(hr)) {
+    ACO_LOG("hdr: FP16 flip carrier creation failed (0x%08lx); retaining SDR swapchain", hr);
+    return false;
+  }
+  if (!enable_output(physical.Get(), *c.Get()) ||
+      FAILED(physical->SetPrivateDataInterface(kCarrierTag, c.Get())))
+    return false;
+  fresh_frame(*c.Get());
+  *chain = physical.Detach();
+  ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier on 1920x1080, output peak %.1f nits", b.Width, b.Height,
+          c->display.max_nits);
+  return true;
+}
+
+bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc) {
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  desc = c->logical;
+  return true;
+}
+
+bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer) {
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  return SUCCEEDED(c->game.CopyTo(buffer));
+}
+
+void watch(IDXGISwapChain* chain) {
+  auto c = carrier(chain);
+  std::lock_guard lock(g_owner_mutex);
+  g_context = c ? c->immediate.Get() : nullptr;
+  g_owner = std::move(c);
+}
+
+void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const void* bytecode, SIZE_T size, uint64_t hash) {
+  if ((hash != kUnity && hash != kSyndicate) || !configured()) return;
+  std::vector<uint8_t> bytes;
+  if (!linear_tap_shader(bytecode, size, bytes)) {
+    ACO_LOG("hdr: retail tone-map signature rejected");
+    return;
+  }
+  ComPtr<ID3D11PixelShader> tap;
+  using Create = HRESULT STDMETHODCALLTYPE(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
+  if (SUCCEEDED(orig<Create>(device, Device_CreatePixelShader)(device, bytes.data(), bytes.size(), nullptr, &tap)) &&
+      SUCCEEDED(original->SetPrivateDataInterface(kTapTag, tap.Get())))
+    ACO_LOG("hdr: exact exposed-light tap %016llx ready", static_cast<unsigned long long>(hash));
+}
+
+bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
+  if (context != g_context.load() || sr::t_internal || start || (count != 3 && count != 4 && count != 6)) return false;
+  ComPtr<ID3D11PixelShader> ps;
+  UINT classes = 0;
+  context->PSGetShader(&ps, nullptr, &classes);
+  const auto hash = trace::shader_hash(ps.Get());
+  if (classes || (hash != kUnity && hash != kSyndicate && hash != kGrade && hash != kHud && hash != kCopy && hash != kMovie))
+    return false;
+  ComPtr<ID3D11VertexShader> vs;
+  context->VSGetShader(&vs, nullptr, &classes);
+  const auto vertex = trace::shader_hash(vs.Get());
+  if (classes || (vertex != kNativeVs && vertex != kUnityCopyVs && vertex != kMovieVs && vertex != kHudVs)) return false;
+  ComPtr<Carrier> c;
+  {
+    std::lock_guard lock(g_owner_mutex);
+    c = g_owner;
+  }
+  if (!c || context != c->immediate.Get()) return false;
+  std::lock_guard lock(c->mutex);
+  if (!c->display.monitor) return false;
+  if (hash == kMovie && count == 4 && vertex == kMovieVs) {
+    c->frame.movie = c->frame.key;
+    return false;
+  }
+  if (hash == kCopy && vertex == kUnityCopyVs && count == 6 && profile().scene_fit &&
+      correct_unity_final_copy(*c.Get(), context))
+    return true;
+  const auto& d = c->logical.BufferDesc;
+  if (!full_view(context, d.Width, d.Height)) return false;
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  ComPtr<ID3D11RenderTargetView> rt;
+  rt.Attach(targets[0]);
+  bool extra_target = false;
+  for (size_t i = 1; i < std::size(targets); ++i)
+    if (targets[i]) {
+      extra_target = true;
+      targets[i]->Release();
+    }
+  ComPtr<ID3D11ShaderResourceView> input;
+  context->PSGetShaderResources(0, 1, &input);
+  const auto dst = texture(rt.Get()), src = texture(input.Get());
+  if (extra_target || !src || !shape(dst.Get(), kSdr, d.Width, d.Height)) return false;
+  if (!whole_sdr_view(rt.Get())) return false;
+  const auto target = reinterpret_cast<uintptr_t>(dst.Get()), source = reinterpret_cast<uintptr_t>(src.Get());
+  const DrawReceipt draw{c->frame.key, source, target};
+  if ((hash == kUnity || hash == kSyndicate) && count == 3 && vertex == kNativeVs && !depth && blend_matches(context, false)) {
+    record_tonemap(*c.Get(), context, ps.Get(), rt.Get(), depth.Get(), source, target, hash, d.Width, d.Height);
+  } else if (hash == kGrade && vertex == kNativeVs && count == 3 && source == c->frame.tone.target &&
+             typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) && shape(src.Get(), kSdr, d.Width, d.Height)) {
+    c->frame.grade = draw;
+  } else if (hash == kCopy) {
+    if (source == c->frame.grade.target && target == c->frame.tone.target)
+      c->frame.grade_copy = draw;
+    if (target == c->frame.game_buffer && ((vertex == kNativeVs && count == 3) || (vertex == kUnityCopyVs && count == 6)))
+      c->frame.final_copy = draw;
+  } else if (hash == kHud && vertex == kHudVs && count == 6 && target == c->frame.grade_copy.target && c->grade &&
+             typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2DMS) && blend_matches(context, true) &&
+             shape(src.Get(), kSdr, d.Width, d.Height, 2)) {
+    // The game may reuse the earlier grade target. The actual compositing destination
+    // immediately before HUD provides its authoritative display-referred image.
+    context->CopyResource(c->grade.Get(), dst.Get());
+    c->frame.hud = draw;
+    c->hud_srv = input;
+  }
+  return false;
+}
+
+HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
+  const auto c = carrier(chain);
+  if (!c) return S_FALSE;
+  std::lock_guard lock(c->mutex);
+  if (!c->retired_hdr) {
+    const auto& cfg = config();
+    const bool startup = c->number <= 120;
+    if (!full_image || cfg.sr_enabled || cfg.fg_enabled || !c->display.monitor ||
+        stereo_display::requested(chain) != stereo_display::Layout::mono ||
+        !desktop_window(c->logical.OutputWindow, c->logical.BufferDesc.Width, c->logical.BufferDesc.Height, startup) ||
+        MonitorFromWindow(c->logical.OutputWindow, MONITOR_DEFAULTTONULL) != c->display.monitor)
+      retire_hdr(chain, *c.Get());
+    else if (c->number % 60 == 0 && !enable_output(chain, *c.Get()))
+      retire_hdr(chain, *c.Get());
+  }
+  auto physical = driver_buffer(chain);
+  bool ready = false;
+  bool composed_world = false;
+  const char* kind = "stock";
+  const auto& f = c->frame;
+  c->last_receipt = (f.linear_sidecar != 0) | (unsigned(f.grade.target != 0) << 1) |
+                    (unsigned(f.grade_copy.target != 0) << 2) | (unsigned(f.hud.target != 0) << 3) |
+                    (unsigned(f.final_copy.target != 0) << 4) | (unsigned(f.movie == f.key) << 5);
+  if (c->retired_hdr && physical) {
+    c->context->CopyResource(physical.Get(), c->game.Get());
+    ++c->stock_frames;
+    ready = true;
+  } else {
+    const auto path = frame_path(c->frame, c->display.monitor != nullptr);
+    const auto& d = c->logical.BufferDesc;
+    const bool world = path == FramePath::hdr_world && c->hud_srv && desktop_window(c->logical.OutputWindow, d.Width, d.Height);
+    if (compose(*c.Get(), physical.Get(), world)) {
+      ready = true;
+      composed_world = world;
+      if (world) ++c->world_frames;
+      else ++c->sdr_frames;
+      const int frame_kind = world ? 2 : c->frame.movie == c->frame.key ? 1 : 0;
+      kind = world ? "world" : frame_kind == 1 ? "movie_paper_white" : "sdr_paper_white";
+      if (frame_kind != c->previous_path) {
+        ACO_LOG("hdr: present %s (frame %llu)", world ? "scene" : frame_kind == 1 ? "movie paper-white" : "SDR paper-white",
+                static_cast<unsigned long long>(c->number));
+        c->previous_path = frame_kind;
+      }
+    } else {
+      physical.Reset();
+      if (retire_hdr(chain, *c.Get())) {
+        physical = driver_buffer(chain);
+        if (physical) {
+          c->context->CopyResource(physical.Get(), c->game.Get());
+          ready = true;
+        }
+      }
+    }
+  }
+  if (ready && c->dump_next != DumpRequest::none && dump_image(*c.Get(), c->game.Get(), L"hdr-logical.bin") &&
+      dump_image(*c.Get(), physical.Get(), L"hdr-physical.bin")) {
+    c->dump_world_inputs = composed_world && c->dump_next == DumpRequest::world_inputs &&
+                           dump_image(*c.Get(), c->linear.Get(), L"hdr-exposed.bin") &&
+                           dump_image(*c.Get(), c->grade.Get(), L"hdr-grade.bin");
+    c->dump_next = DumpRequest::none;
+    c->dump_frame = c->number;
+    c->dump_receipt = c->last_receipt;
+    c->dump_kind = kind;
+    ACO_LOG("hdr: paired dump frame=%llu receipt=%u path=%s world_inputs=%d", static_cast<unsigned long long>(c->dump_frame),
+            c->dump_receipt, c->dump_kind, c->dump_world_inputs);
+  }
+  fresh_frame(*c.Get());
+  return ready ? S_OK : DXGI_ERROR_INVALID_CALL;
+}
+
+bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result) {
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  auto next = c->logical;
+  auto& d = next.BufferDesc;
+  if (!width || !height) {
+    sr::InternalScope internal;
+    RECT client{};
+    if (GetClientRect(next.OutputWindow, &client)) {
+      if (!width && client.right > client.left) width = UINT(client.right - client.left);
+      if (!height && client.bottom > client.top) height = UINT(client.bottom - client.top);
+    }
+  }
+  if (width) d.Width = width;
+  if (height) d.Height = height;
+  if (format != DXGI_FORMAT_UNKNOWN) d.Format = format;
+  if (count) next.BufferCount = count;
+  next.Flags = flags;
+  ComPtr<ID3D11Texture2D> game;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  if (next.BufferCount != 1 || (flags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) ||
+      !game_image(*c.Get(), d.Width, d.Height, d.Format, game, srv)) {
+    result = DXGI_ERROR_INVALID_CALL;
+    return true;
+  }
+  const bool retain = !c->retired_hdr && d.Format == kSdr &&
+                      desktop_window(next.OutputWindow, d.Width, d.Height, c->number <= 120);
+  result = orig<Resize>(chain, SwapChain_ResizeBuffers)(chain, 2, d.Width, d.Height, retain ? kHdr : d.Format, flags);
+  if (FAILED(result)) return true;
+  c->logical = next;
+  c->game = std::move(game);
+  c->game_srv = std::move(srv);
+  c->linear.Reset();
+  c->linear_rtv.Reset();
+  c->linear_srv.Reset();
+  c->grade.Reset();
+  c->grade_srv.Reset();
+  ++c->generation;
+  fresh_frame(*c.Get());
+  if (!retain || !enable_output(chain, *c.Get())) retire_hdr(chain, *c.Get());
+  ACO_LOG("hdr: revalidated physical carrier and renewed logical RGBA8 buffer (%ux%u)", d.Width, d.Height);
+  return true;
+}
+
+void leaving_borderless(IDXGISwapChain* chain) {
+  const auto c = carrier(chain);
+  if (!c) return;
+  std::lock_guard lock(c->mutex);
+  retire_hdr(chain, *c.Get());
+}
+
+void set_windowed(IDXGISwapChain* chain, BOOL windowed) {
+  const auto c = carrier(chain);
+  if (!c) return;
+  std::lock_guard lock(c->mutex);
+  c->logical.Windowed = windowed;
+}
+
+std::string status(DumpRequest dump) {
+  ComPtr<Carrier> c;
+  {
+    std::lock_guard lock(g_owner_mutex);
+    c = g_owner;
+  }
+  if (!c) return "{\"carrier\":false}";
+  std::lock_guard lock(c->mutex);
+  if (dump != DumpRequest::none) c->dump_next = dump;
+  char reply[512];
+  std::snprintf(reply, sizeof(reply),
+                "{\"carrier\":true,\"active\":%s,\"real_format\":%d,\"logical_format\":%d,"
+                "\"world\":%llu,\"paper_white\":%llu,\"stock\":%llu,\"display_peak\":%.1f,"
+                "\"receipt\":%u,\"dump_pending\":%s,\"dump_frame\":%llu,\"dump_receipt\":%u,\"dump_kind\":\"%s\","
+                "\"dump_world_inputs\":%s}",
+                c->display.monitor ? "true" : "false", c->retired_hdr ? int(c->logical.BufferDesc.Format) : int(kHdr),
+                int(c->logical.BufferDesc.Format), static_cast<unsigned long long>(c->world_frames),
+                static_cast<unsigned long long>(c->sdr_frames), static_cast<unsigned long long>(c->stock_frames),
+                c->display.max_nits, c->last_receipt, c->dump_next != DumpRequest::none ? "true" : "false",
+                static_cast<unsigned long long>(c->dump_frame), c->dump_receipt, c->dump_kind,
+                c->dump_world_inputs ? "true" : "false");
+  return reply;
+}
+
+}  // namespace anvil11::hdr

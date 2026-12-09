@@ -32,6 +32,7 @@
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_fg.h"
+#include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
@@ -268,6 +269,8 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
 
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
   if (!full_image) {
+    const auto hdr = anvil11::hdr::prepare_present(sc, false);
+    if (FAILED(hdr)) return hdr;
     anvil11::stereo_display::begin(sc, flags, true);
     anvil11::sr::stream_mono_frame(sc, false);
     const HRESULT result = present();
@@ -285,15 +288,21 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   const uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
   anvil11::stereo_display::begin(sc, flags, true);
+  DXGI_SWAP_CHAIN_DESC logical_hdr{};
+  const bool hdr_chain = anvil11::hdr::logical_desc(sc, logical_hdr);
 #ifdef ANVIL11_STEREO_REPLAY
-  const bool wants_stereo = anvil11::stereo::wants_packed_output(sc);
-  const bool stereo_image = anvil11::stereo::present(sc, wants_stereo);
+  const bool wants_stereo = !hdr_chain && anvil11::stereo::wants_packed_output(sc);
+  const bool stereo_image = !hdr_chain && anvil11::stereo::present(sc, wants_stereo);
 #else
   const bool wants_stereo = false;
   const bool stereo_image = false;
 #endif
   if (n % 64 == 0) anvil11::reload_config();
   anvil11::sr::before_present(sc, stereo_image, wants_stereo);
+  if (hdr_chain) {
+    const auto hdr = anvil11::hdr::prepare_present(sc, true);
+    if (FAILED(hdr)) return hdr;
+  }
   const bool wide = anvil11::sr::full_stream_target(sc);
 #ifdef ANVIL11_STEREO_REPLAY
   const bool mono_carrier = wide && !anvil11::stereo::packed_pair(sc);
@@ -314,7 +323,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (skip_mono_fg || !real_clock || !fg_present ||
+  if (hdr_chain || skip_mono_fg || !real_clock || !fg_present ||
       !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
     if (skip_mono_fg || !fg_present) fg12_break_history();
     const int64_t call = present_now_us();
@@ -378,6 +387,15 @@ void adjust_startup_desc(IDXGISwapChain* sc, HWND window, BOOL windowed, UINT* w
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
   const auto resize = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers);
+  HRESULT hdr = S_OK;
+  if (anvil11::hdr::resize(sc, count, w, h, fmt, flags, hdr)) {
+    if (SUCCEEDED(hdr) && sc == g_sc.load()) {
+      anvil11::sr::swapchain_created(sc);
+      reflex_on_resize();
+      frame_metrics_swapchain();
+    }
+    return hdr;
+  }
   if (sc != g_sc.load()) {
     DXGI_SWAP_CHAIN_DESC desc{};
     const HWND window = !g_sc.load() && from_game(__builtin_return_address(0)) ? render_window(sc, &desc) : nullptr;
@@ -427,6 +445,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT 
 std::atomic<int> g_desc_logs{0};
 HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d) {
   HRESULT hr = orig<decltype(hk_GetDesc)>(sc, SwapChain_GetDesc)(sc, d);
+  if (SUCCEEDED(hr) && d && from_game(__builtin_return_address(0)) && anvil11::hdr::logical_desc(sc, *d)) return hr;
   if (SUCCEEDED(hr) && d && sc == g_sc.load()) {
     UINT w = d->BufferDesc.Width, h = d->BufferDesc.Height;
     anvil11::sr::adjust_desc(sc, &d->BufferDesc.Width, &d->BufferDesc.Height);
@@ -441,6 +460,15 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d
 
 HRESULT STDMETHODCALLTYPE hk_GetDesc1(IDXGISwapChain1* sc, DXGI_SWAP_CHAIN_DESC1* d) {
   HRESULT hr = orig<decltype(hk_GetDesc1)>(sc, SwapChain1_GetDesc1)(sc, d);
+  DXGI_SWAP_CHAIN_DESC logical{};
+  if (SUCCEEDED(hr) && d && from_game(__builtin_return_address(0)) && anvil11::hdr::logical_desc(sc, logical)) {
+    d->Width = logical.BufferDesc.Width;
+    d->Height = logical.BufferDesc.Height;
+    d->Format = logical.BufferDesc.Format;
+    d->BufferCount = logical.BufferCount;
+    d->SwapEffect = logical.SwapEffect;
+    return hr;
+  }
   if (SUCCEEDED(hr) && d && sc == g_sc.load()) anvil11::sr::adjust_desc(sc, &d->Width, &d->Height);
   else if (SUCCEEDED(hr) && d && !g_sc.load() && from_game(__builtin_return_address(0))) {
     DXGI_SWAP_CHAIN_DESC desc{};
@@ -455,16 +483,24 @@ HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* sc, UINT index, REFIID ri
   // prevent resizing its real buffers or divert the first frame away from the private target.
   const bool rendering_buffer = index == 0 && out &&
                                 (riid == __uuidof(ID3D11Texture2D) || riid == __uuidof(ID3D11Resource));
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> logical;
+  if (anvil11::hdr::logical_buffer(sc, &logical)) {
+    if (index || !out) return DXGI_ERROR_INVALID_CALL;
+    if (rendering_buffer) select_render_owner(sc);
+    return logical->QueryInterface(riid, out);
+  }
   if ((sc == g_sc.load() || (rendering_buffer && select_render_owner(sc))) && anvil11::sr::get_buffer(sc, index, riid, out))
     return S_OK;
   return orig<decltype(hk_GetBuffer)>(sc, SwapChain_GetBuffer)(sc, index, riid, out);
 }
 
 HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL fs, IDXGIOutput* o) {
+  if (fs) anvil11::hdr::leaving_borderless(sc);
   const bool game = sc == g_sc.load();
   // The driver can send WM_SIZE as it enters fullscreen, before SetFullscreenState returns.
   const bool was_windowed = game && anvil11::coordinates::set_windowed(false);
   HRESULT hr = orig<decltype(hk_SetFullscreenState)>(sc, SwapChain_SetFullscreenState)(sc, fs, o);
+  if (hr == S_OK) anvil11::hdr::set_windowed(sc, !fs);
   if (game) anvil11::coordinates::set_windowed(hr == S_OK ? !fs : was_windowed);
   else if (hr == S_OK && !g_sc.load()) {
     sc->SetPrivateData(kExclusiveSize, 0, nullptr);
@@ -655,6 +691,7 @@ bool select_render_owner(IDXGISwapChain* sc) {
     anvil11::sr::set_live_request(request_live_scale);
   }
   anvil11::sr::swapchain_created(sc);
+  anvil11::hdr::watch(sc);
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
   device->GetImmediateContext(&context);
   ACO_LOG("renderer: swapchain %p owns window %p, D3D11 device %p, immediate context %p (chain %llu)",
@@ -669,6 +706,10 @@ bool select_render_owner(IDXGISwapChain* sc) {
 
 HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc,
                                              IDXGISwapChain** out) {
+  if (!g_sc.load() && desc && out && from_game(__builtin_return_address(0)) && anvil11::hdr::create(f, dev, *desc, out)) {
+    observe_swapchain(*out);
+    return S_OK;
+  }
   HRESULT hr = orig<decltype(hk_CreateSwapChain)>(f, Factory_CreateSwapChain)(f, dev, desc, out);
   if (SUCCEEDED(hr) && out && *out) observe_swapchain(*out);
   return hr;
@@ -678,6 +719,26 @@ HRESULT STDMETHODCALLTYPE hk_CreateSwapChainForHwnd(IDXGIFactory2* f, IUnknown* 
                                                     const DXGI_SWAP_CHAIN_DESC1* desc,
                                                     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* o,
                                                     IDXGISwapChain1** out) {
+  if (!g_sc.load() && desc && out && !o && (!fs || fs->Windowed) &&
+      desc->Scaling == DXGI_SCALING_STRETCH && from_game(__builtin_return_address(0))) {
+    DXGI_SWAP_CHAIN_DESC old{};
+    old.BufferDesc = {desc->Width, desc->Height, fs ? fs->RefreshRate : DXGI_RATIONAL{}, desc->Format,
+                      fs ? fs->ScanlineOrdering : DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED,
+                      fs ? fs->Scaling : DXGI_MODE_SCALING_UNSPECIFIED};
+    old.SampleDesc = desc->SampleDesc;
+    old.BufferUsage = desc->BufferUsage;
+    old.BufferCount = desc->BufferCount;
+    old.OutputWindow = hwnd;
+    old.Windowed = TRUE;
+    old.SwapEffect = desc->SwapEffect;
+    old.Flags = desc->Flags;
+    IDXGISwapChain* physical = nullptr;
+    if (anvil11::hdr::create(f, dev, old, &physical)) {
+      *out = static_cast<IDXGISwapChain1*>(physical);
+      observe_swapchain(*out);
+      return S_OK;
+    }
+  }
   HRESULT hr = orig<decltype(hk_CreateSwapChainForHwnd)>(f, Factory2_CreateSwapChainForHwnd)(f, dev, hwnd, desc, fs, o, out);
   if (SUCCEEDED(hr) && out && *out) observe_swapchain(*out);
   return hr;
@@ -819,6 +880,14 @@ void register_lab_verbs() {
     return json_str(anvil11::trace::arm(frames, all));
   });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
+  lab_verb("hdr", [](const std::vector<std::string>& args, bool& ok) {
+    using anvil11::hdr::DumpRequest;
+    if (args.empty()) return anvil11::hdr::status();
+    if (args[0] == "dump" && args.size() == 1) return anvil11::hdr::status(DumpRequest::pair);
+    if (args[0] == "dump" && args.size() == 2 && args[1] == "world-inputs")
+      return anvil11::hdr::status(DumpRequest::world_inputs);
+    return lab_error(ok, "usage: hdr [dump [world-inputs]]");
+  });
   lab_verb("game", [](const std::vector<std::string>&, bool&) { return anvil11::sr::game_status(); });
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
     if (args.size() >= 2 && args[0] == "poke")

@@ -22,6 +22,7 @@
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "ports/anvil11_sr.h"
+#include "ports/anvil11_hdr_runtime.h"
 #ifdef ANVIL11_STEREO_REPLAY
 #include <wrl/client.h>
 #include "ports/anvil11_stereo.h"
@@ -541,7 +542,8 @@ void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (n <= 6) stereo::drawn(ctx);
 #endif
   if (capturing() && !internal()) record_draw(ctx, "Draw", args_of({n, start}), n <= 6);
-  if (!sr::draw(ctx, n, start)) CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
+  if (!anvil11::hdr::before_draw(ctx, n, start) && !sr::draw(ctx, n, start))
+    CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
 #ifdef ANVIL11_STEREO_REPLAY
   if (n <= 6) stereo::after_draw(ctx);
 #endif
@@ -857,7 +859,10 @@ HRESULT WINAPI hk_CreateShader(ID3D11Device* dev, const void* bytes, SIZE_T size
     const char* kind = std::is_same_v<T, ID3D11VertexShader> ? "vs" : std::is_same_v<T, ID3D11PixelShader> ? "ps" : "cs";
     const uint64_t h = remember(*out, kind, bytes, size);
     if constexpr (std::is_same_v<T, ID3D11PixelShader>) {
-      if (h) sr::pixel_shader_created(*out, h);
+      if (h) {
+        sr::pixel_shader_created(*out, h);
+        anvil11::hdr::shader_created(dev, *out, bytes, size, h);
+      }
     }
   }
   return hr;
