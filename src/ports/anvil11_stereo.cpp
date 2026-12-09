@@ -60,6 +60,8 @@ struct Deferred {
   std::weak_ptr<const char> identity;
   Bindings bindings;
   unsigned passes = 0;
+  std::shared_ptr<Binding> depth_camera;
+  bool depth_observed = false;
 };
 
 // Bound concurrent metadata rather than the total number of lists ever submitted.
@@ -69,6 +71,7 @@ constexpr size_t kMaxShadowUploads = 256, kMaxShadowDraws = 256;
 std::atomic<size_t> g_list_entries{0};
 struct List {
   Bindings bindings;
+  std::shared_ptr<Binding> depth_camera;
   unsigned passes = 0;
   size_t entries = 0;
   ~List() { g_list_entries.fetch_sub(entries, std::memory_order_relaxed); }
@@ -420,22 +423,27 @@ void native(const Binding& binding) {
   g_immediate->UpdateSubresource(binding.copy.Get(), 0, nullptr, binding.native.data(), 0, 0);
 }
 
-bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr) {
+bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr,
+                    bool supplies_depth = false) {
   if (!project(binding)) {
     native(binding);
     return false;
   }
   auto constants = right ? binding.right : binding.left;
-  if (reconstruct)
-    sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes, depth_list != nullptr, depth_list);
+  const bool qualified = !reconstruct || sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes,
+                                                         supplies_depth, depth_list);
   g_immediate->UpdateSubresource(binding.copy.Get(), 0, nullptr, constants.data(), 0, 0);
-  return true;
+  return qualified || !supplies_depth;
 }
 
-bool upload(const Bindings& bindings, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr) {
+bool upload(const Bindings& bindings, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr,
+            const Binding* depth_camera = nullptr) {
   sr::InternalScope internal;
   bool projected = false;
-  for (const auto& binding : bindings) projected |= upload_binding(*binding, right, reconstruct, depth_list);
+  for (const auto& binding : bindings) {
+    const bool supplies_depth = binding.get() == depth_camera;
+    projected |= upload_binding(*binding, right, reconstruct, supplies_depth ? depth_list : nullptr, supplies_depth);
+  }
   return projected;
 }
 
@@ -859,6 +867,45 @@ bool unjitter_ui_camera(bool right_eye) {
   return changed;
 }
 
+bool observe_depth_camera(ID3D11DeviceContext* context) {
+  if (!g_active || !g_reconstruct) return false;
+  // The traced Unity immediate draw and Syndicate deferred draw both use this VS and read
+  // the same full b2 in VS and PS. Match the private copy actually bound at that draw.
+  ComPtr<ID3D11VertexShader> shader;
+  context->VSGetShader(&shader, nullptr, nullptr);
+  if (trace::shader_hash(shader.Get()) != 0x1a75d1a62893c86eULL) return false;
+
+  ComPtr<ID3D11DeviceContext1> context1;
+  if (FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return false;
+  ComPtr<ID3D11Buffer> vs, ps;
+  UINT vs_first = 0, ps_first = 0, vs_size = 0, ps_size = 0;
+  context1->VSGetConstantBuffers1(2, 1, vs.GetAddressOf(), &vs_first, &vs_size);
+  context1->PSGetConstantBuffers1(2, 1, ps.GetAddressOf(), &ps_first, &ps_size);
+
+  const std::lock_guard lk(g_mutex);
+  if (!g_active) return false;
+  std::shared_ptr<Binding> binding;
+  if (vs && vs == ps && !vs_first && !ps_first && vs_size >= profile().cam.bytes / 16 &&
+      ps_size >= profile().cam.bytes / 16)
+    binding = g_copies.find(vs.Get());
+  if (context != g_immediate) {
+    auto* state = deferred_state(context, true);
+    if (!state) return false;
+    if (!state->depth_observed) {
+      state->depth_camera = binding;
+      state->depth_observed = true;
+    } else if (state->depth_camera != binding) {
+      state->depth_camera.reset();
+    }
+    if (binding && std::find(state->bindings.begin(), state->bindings.end(), binding) == state->bindings.end())
+      state->bindings.push_back(std::move(binding));
+    return bool(state->depth_camera);
+  }
+  if (!binding) return false;
+  sr::InternalScope internal;
+  return upload_binding(*binding, aco::g_rec_replaying != 0, true, nullptr, true);
+}
+
 void install(ID3D11DeviceContext* immediate) {
   if (g_immediate) return;
   g_immediate = immediate;
@@ -986,6 +1033,7 @@ void finish_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
       note->value.entries = entries;
       note->value.bindings = std::move(state->bindings);
       note->value.passes = state->passes;
+      note->value.depth_camera = std::move(state->depth_camera);
     } else {
       // Untagged lists may live indefinitely. Restore their buffers and exclude those copies
       // from future eye updates, even if a different list shares one of them.
@@ -998,6 +1046,8 @@ void finish_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   }
   state->bindings.clear();
   state->passes = 0;
+  state->depth_camera.reset();
+  state->depth_observed = false;
   for (auto& binding : carried)
     if (binding && std::find(state->bindings.begin(), state->bindings.end(), binding) == state->bindings.end())
       state->bindings.push_back(std::move(binding));
@@ -1021,8 +1071,8 @@ void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
       std::memcpy(g_depth_camera.data(), record.bindings.front()->native.data(), sizeof(Camera));
   }
   if (!record.bindings.empty()) {
-    const auto depth_list = record.passes & (1u << kLinearDepth) ? list : nullptr;
-    if (upload(record.bindings, aco::g_rec_replaying != 0, g_reconstruct, depth_list)) ++g_last_lists;
+    if (upload(record.bindings, aco::g_rec_replaying != 0, g_reconstruct, list, record.depth_camera.get()))
+      ++g_last_lists;
   }
 }
 

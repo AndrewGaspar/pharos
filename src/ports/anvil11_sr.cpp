@@ -2655,10 +2655,9 @@ bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D1
   if (depth_camera) {
     std::lock_guard lk(g_cam_mu);
     auto& input = g_eye_input[eye];
-    if (input.frame == frame) {
+    if (input.frame == frame && input.depth_list == depth_list) {
       input.ambiguous |= std::memcmp(input.camera.r[L.rel_vp], camera.r[L.rel_vp], sizeof(float) * 16) ||
                          std::memcmp(input.camera.r[L.eye], camera.r[L.eye], sizeof(float) * 3);
-      input.depth_list = depth_list;
     } else {
       input = {camera, frame, false, depth_list, jx, jy};
     }
@@ -2695,6 +2694,7 @@ std::string stereo_receipt_json() {
     const auto b = [](bool value) { return value ? "true" : "false"; };
     if (i) json += ',';
     json += std::string("{\"camera\":") + b(camera) + ",\"depth\":" + b(depth) +
+            ",\"camera_source\":\"" + (camera ? (input.depth_list ? "deferred" : "immediate") : "none") + '"' +
             ",\"same_list\":" + b(camera && depth && input.depth_list == scene.depth_list) +
             ",\"graded\":" + b(scene.graded == frame) + ",\"feature\":" + b(S.features[i].handle != nullptr) +
             ",\"ui_unjittered\":" + b(scene.ui_unjittered == frame) +
@@ -3054,6 +3054,13 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
         if (d.Format == DXGI_FORMAT_R32_FLOAT && d.Width == g_rw.load() && d.Height == g_rh.load()) {
           if (stereo_active()) {
             if (d.SampleDesc.Count != 1) return false;
+#ifdef ANVIL11_STEREO_REPLAY
+            const bool qualified_camera = n == 6 && start == 0 && stereo::observe_depth_camera(ctx);
+            if (!qualified_camera && ctx == g_imm) {
+              std::lock_guard lk(g_cam_mu);
+              g_eye_input[current_eye()] = {};
+            }
+#endif
             if (ctx == g_imm) {
               std::lock_guard lk(g_depth_mu);
               auto& eye = g_eye_scene[current_eye()];
