@@ -360,6 +360,8 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const std::string& ar
   ctx->VSGetShader(&vs, nullptr, nullptr);
   ctx->PSGetShader(&ps, nullptr, nullptr);
   uint64_t vh = note_shader(s, "vs", vs), ph = note_shader(s, "ps", ps);
+  const bool watch_vs = watched(vh), watch_ps = watched(ph);
+  const bool watch_draw = watch_vs || watch_ps;
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
   ctx->OMGetRenderTargets(8, rtv, &dsv);
@@ -384,27 +386,46 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const std::string& ar
       state->GetDesc(&d);
       appendf(s, ",\"depth\":[%d,%d,%d,%d]", int(d.DepthEnable), int(d.DepthWriteMask), int(d.DepthFunc),
               int(d.StencilEnable));
+      if (watch_draw && d.StencilEnable) {
+        appendf(s, ",\"stencil\":{\"ref\":%u,\"read_mask\":%u,\"write_mask\":%u,\"faces\":[", ref,
+                unsigned(d.StencilReadMask), unsigned(d.StencilWriteMask));
+        for (const auto* face : {&d.FrontFace, &d.BackFace})
+          appendf(s, "%s[%d,%d,%d,%d]", face == &d.FrontFace ? "" : ",", int(face->StencilFunc),
+                  int(face->StencilFailOp), int(face->StencilDepthFailOp), int(face->StencilPassOp));
+        s += "]}";
+      }
       state->Release();
     }
   }
   ID3D11BlendState* blend = nullptr;
   ctx->OMGetBlendState(&blend, nullptr, nullptr);
+  D3D11_BLEND_DESC b{};
   if (blend) {
-    D3D11_BLEND_DESC b;
     blend->GetDesc(&b);
     auto& r = b.RenderTarget[0];
     appendf(s, ",\"blend0\":[%d,%d,%d,%d,%u]", int(r.BlendEnable), int(r.SrcBlend), int(r.DestBlend), int(r.BlendOp),
             unsigned(r.RenderTargetWriteMask));
-    blend->Release();
   }
+  if (watch_draw) {
+    s += ",\"rt_write_masks\":[";
+    for (unsigned i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+      const unsigned mask = blend ? unsigned(b.RenderTarget[b.IndependentBlendEnable ? i : 0].RenderTargetWriteMask) :
+                                    unsigned(D3D11_COLOR_WRITE_ENABLE_ALL);
+      appendf(s, "%s%u", i ? "," : "", mask);
+    }
+    s += "]";
+  }
+  if (blend)
+    blend->Release();
+  // Watched shaders expose the complete resource table, including material and motion inputs
+  // that can sit above the default capture range.
   view_list<ID3D11ShaderResourceView>(
-      s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(a, b, v); }, 32);
-  const bool watch_vs = watched(vh);
-  // Opt-in when inspecting instance and geometry tables above the ordinary trace's VS range.
+      s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(a, b, v); },
+      watch_ps ? D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT : 32);
   view_list<ID3D11ShaderResourceView>(
       s, "vsrv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->VSGetShaderResources(a, b, v); },
       watch_vs ? D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT : 16);
-  bool data = g_all_cbs || fullscreen || watched(ph) || watch_vs;
+  bool data = g_all_cbs || fullscreen || watch_draw;
   D3D11_VIEWPORT vp[1];
   UINT nvp = 1;
   ctx->RSGetViewports(&nvp, vp);
@@ -430,7 +451,8 @@ void record_dispatch(ID3D11DeviceContext* ctx, const char* op, const std::string
   ctx->CSGetShader(&cs, nullptr, nullptr);
   uint64_t h = note_shader(s, "cs", cs);
   view_list<ID3D11ShaderResourceView>(
-      s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->CSGetShaderResources(a, b, v); }, 32);
+      s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->CSGetShaderResources(a, b, v); },
+      watched(h) ? D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT : 32);
   view_list<ID3D11UnorderedAccessView>(
       s, "uav", [&](UINT a, UINT b, ID3D11UnorderedAccessView** v) { ctx->CSGetUnorderedAccessViews(a, b, v); }, 8);
   cb_list(s, ctx, Stage::cs, h, true);
