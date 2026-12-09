@@ -72,6 +72,7 @@ struct EyeInput {
   Cam camera{};
   uint64_t frame = kNoFrame;
   bool ambiguous = false;
+  ID3D11CommandList* depth_list = nullptr;  // identity during the submitted simulation frame
   float jitter_x = 0, jitter_y = 0;
 };
 struct EyeScene {
@@ -82,6 +83,7 @@ struct EyeScene {
   uint64_t upscaled = kNoFrame;
   ComPtr<ID3D11Texture2D> depth;
   uint64_t depth_frame = kNoFrame;
+  ID3D11CommandList* depth_list = nullptr;
 };
 std::array<EyeInput, 2> g_eye_input;  // g_cam_mu
 std::array<EyeScene, 2> g_eye_scene;
@@ -438,7 +440,10 @@ struct Imm {
   D3D11_RECT sc[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
   UINT nsc = 0;
   bool redirect = false;
-} I;
+};
+std::array<Imm, 2> g_eye_bindings;
+
+Imm& immediate() { return g_eye_bindings[current_eye()]; }
 
 template <typename V>
 ComPtr<ID3D11Texture2D> texture(V* view) {
@@ -520,26 +525,26 @@ void draw_orig(ID3D11DeviceContext* c, UINT n, UINT s) { orig<std::remove_pointe
 void scaled_viewports(ID3D11DeviceContext* c) {
   D3D11_VIEWPORT v[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
   const float sx = float(C.ow) / float(C.sw), sy = float(C.oh) / float(C.sh);
-  for (UINT i = 0; i < I.nvp; ++i) {
-    v[i] = I.vp[i];
+  for (UINT i = 0; i < immediate().nvp; ++i) {
+    v[i] = immediate().vp[i];
     v[i].TopLeftX *= sx;
     v[i].TopLeftY *= sy;
     v[i].Width *= sx;
     v[i].Height *= sy;
   }
-  if (I.nvp) set_vp(c, I.nvp, v);
+  if (immediate().nvp) set_vp(c, immediate().nvp, v);
   D3D11_RECT r[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-  for (UINT i = 0; i < I.nsc; ++i) {
-    r[i].left = LONG(std::floor(float(I.sc[i].left) * sx));
-    r[i].top = LONG(std::floor(float(I.sc[i].top) * sy));
-    r[i].right = LONG(std::ceil(float(I.sc[i].right) * sx));
-    r[i].bottom = LONG(std::ceil(float(I.sc[i].bottom) * sy));
+  for (UINT i = 0; i < immediate().nsc; ++i) {
+    r[i].left = LONG(std::floor(float(immediate().sc[i].left) * sx));
+    r[i].top = LONG(std::floor(float(immediate().sc[i].top) * sy));
+    r[i].right = LONG(std::ceil(float(immediate().sc[i].right) * sx));
+    r[i].bottom = LONG(std::ceil(float(immediate().sc[i].bottom) * sy));
   }
-  if (I.nsc) set_sc(c, I.nsc, r);
+  if (immediate().nsc) set_sc(c, immediate().nsc, r);
 }
 void game_viewports(ID3D11DeviceContext* c) {
-  if (I.nvp) set_vp(c, I.nvp, I.vp);
-  if (I.nsc) set_sc(c, I.nsc, I.sc);
+  if (immediate().nvp) set_vp(c, immediate().nvp, immediate().vp);
+  if (immediate().nsc) set_sc(c, immediate().nsc, immediate().sc);
 }
 
 // ---- shaders ----
@@ -695,6 +700,7 @@ void reset_sources() {
     eye.graded = eye.ui_redirected = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
     eye.ui_phase = false;
     eye.depth.Reset();
+    eye.depth_list = nullptr;
   }
 }
 
@@ -1408,9 +1414,17 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   const auto& view = g_eye_scene[eye];
   const auto& history = S.features[eye].history;
   ComPtr<ID3D11Texture2D> depth;
+  ID3D11CommandList* depth_list = nullptr;
   {
     std::lock_guard lk(g_depth_mu);
-    if (!stereo || view.depth_frame == frame) depth = stereo ? view.depth : g_depth;
+    if (stereo) {
+      if (view.depth_frame == frame) {
+        depth = view.depth;
+        depth_list = view.depth_list;
+      }
+    } else {
+      depth = g_depth;
+    }
   }
   Cam cur{};
   bool cur_ok = false;
@@ -1419,7 +1433,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
     std::lock_guard lk(g_cam_mu);
     if (stereo) {
       const auto& input = g_eye_input[eye];
-      cur_ok = input.frame == frame && !input.ambiguous;
+      cur_ok = input.frame == frame && !input.ambiguous && input.depth_list == depth_list;
       cur = input.camera;
       jx = input.jitter_x;
       jy = input.jitter_y;
@@ -1594,8 +1608,8 @@ void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTa
                                   ID3D11DepthStencilView* dsv) {
   auto o = orig<std::remove_pointer_t<OMSetRTFn>>(c, Context_OMSetRenderTargets);
   if (t_internal || c != g_imm || !S.ui_game) {
-    if (I.redirect && c == g_imm && !t_internal) {
-      I.redirect = false;
+    if (immediate().redirect && c == g_imm && !t_internal) {
+      immediate().redirect = false;
       o(c, n, rtvs, dsv);
       game_viewports(c);
       return;
@@ -1614,15 +1628,15 @@ void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTa
   }
   if (rt) {
     o(c, 1, &rt, ds);
-    if (!I.redirect) st.ui_redirects++;
-    I.redirect = true;
+    if (!immediate().redirect) st.ui_redirects++;
+    immediate().redirect = true;
     g_eye_scene[current_eye()].ui_redirected = g_frame.load();
     scaled_viewports(c);
     return;
   }
   o(c, n, rtvs, dsv);
-  if (I.redirect) {
-    I.redirect = false;
+  if (immediate().redirect) {
+    immediate().redirect = false;
     game_viewports(c);
   }
 }
@@ -1632,17 +1646,17 @@ void WINAPI hk_OMSetRenderTargetsAndUAVs(ID3D11DeviceContext* c, UINT n, ID3D11R
                                          ID3D11UnorderedAccessView* const* uavs, const UINT* counts) {
   auto o = orig<std::remove_pointer_t<OMSetRTUAVFn>>(c, Context_OMSetRenderTargetsAndUnorderedAccessViews);
   o(c, n, rtvs, dsv, slot, nu, uavs, counts);
-  if (!t_internal && c == g_imm && I.redirect && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
-    I.redirect = false;
+  if (!t_internal && c == g_imm && immediate().redirect && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
+    immediate().redirect = false;
     game_viewports(c);
   }
 }
 
 void WINAPI hk_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
   if (t_internal || c != g_imm) return set_vp(c, n, v);
-  I.nvp = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
-  if (v && I.nvp) memcpy(I.vp, v, I.nvp * sizeof(*v));
-  if (I.redirect) {
+  immediate().nvp = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
+  if (v && immediate().nvp) memcpy(immediate().vp, v, immediate().nvp * sizeof(*v));
+  if (immediate().redirect) {
     std::lock_guard lk(g_mu);
     scaled_viewports(c);
     return;
@@ -1652,9 +1666,9 @@ void WINAPI hk_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPO
 
 void WINAPI hk_RSSetScissorRects(ID3D11DeviceContext* c, UINT n, const D3D11_RECT* r) {
   if (t_internal || c != g_imm) return set_sc(c, n, r);
-  I.nsc = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
-  if (r && I.nsc) memcpy(I.sc, r, I.nsc * sizeof(*r));
-  if (I.redirect) {
+  immediate().nsc = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
+  if (r && immediate().nsc) memcpy(immediate().sc, r, immediate().nsc * sizeof(*r));
+  if (immediate().redirect) {
     std::lock_guard lk(g_mu);
     scaled_viewports(c);
     return;
@@ -1664,8 +1678,8 @@ void WINAPI hk_RSSetScissorRects(ID3D11DeviceContext* c, UINT n, const D3D11_REC
 
 void WINAPI hk_ClearState(ID3D11DeviceContext* c) {
   if (!t_internal && c == g_imm) {
-    I.nvp = I.nsc = 0;
-    I.redirect = false;
+    immediate().nvp = immediate().nsc = 0;
+    immediate().redirect = false;
   }
   orig<std::remove_pointer_t<ClearStateFn>>(c, Context_ClearState)(c);
 }
@@ -1977,7 +1991,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     draw_orig(c, n, start);
     ID3D11RenderTargetView* back = rt.Get();
     set_rt(c, 1, &back, ds.Get());
-    I.redirect = false;
+    immediate().redirect = false;
     game_viewports(c);
     ID3D11ShaderResourceView* t0p = t0.Get();
     c->PSSetShaderResources(0, 1, &t0p);
@@ -2012,12 +2026,12 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   set_rt(c, 1, &o, nullptr);
   D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
   D3D11_RECT r{0, 0, LONG(C.dw), LONG(C.dh)};
-  if ((C.sw != C.rw || C.sh != C.rh) && I.nvp) {
+  if ((C.sw != C.rw || C.sh != C.rh) && immediate().nvp) {
     // A scene smaller than the back buffer: the game's own placement (its viewport in the back
     // buffer), scaled to the display. Stretched, it covers the screen; letterboxed, the bars are
     // cleared black as the game clears its back buffer.
     const float sx = float(C.dw) / float(C.rw), sy = float(C.dh) / float(C.rh);
-    vp = I.vp[0];
+    vp = immediate().vp[0];
     vp.TopLeftX *= sx;
     vp.TopLeftY *= sy;
     vp.Width *= sx;
@@ -2032,7 +2046,7 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
     if (logs.fetch_add(1) < 4)
       ACO_LOG("sr: the final copy places the %ux%u scene at %.0fx%.0f@%.0f,%.0f in the %ux%u back buffer: %.1fx%.1f@%.1f,%.1f "
               "on the display%s",
-              C.sw, C.sh, I.vp[0].Width, I.vp[0].Height, I.vp[0].TopLeftX, I.vp[0].TopLeftY, C.rw, C.rh, vp.Width,
+              C.sw, C.sh, immediate().vp[0].Width, immediate().vp[0].Height, immediate().vp[0].TopLeftX, immediate().vp[0].TopLeftY, C.rw, C.rh, vp.Width,
               vp.Height, vp.TopLeftX, vp.TopLeftY, covers ? "" : " (bars cleared)");
   }
   set_vp(c, 1, &vp);
@@ -2447,6 +2461,7 @@ void set_stereo_active(bool active) {
   if (stereo_active() == active) return;
   reset_temporal();
   reset_sources();
+  g_eye_bindings[1] = {};
   {
     std::lock_guard lists(g_map_mu);
     g_scene_lists.clear();
@@ -2456,11 +2471,16 @@ void set_stereo_active(bool active) {
   g_stereo_active.store(active, std::memory_order_release);
 }
 
-bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera) {
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list) {
   if (!stereo_active() || eye != current_eye() || !data || bytes != kCamBytes) return false;
   Cam camera{};
   memcpy(&camera, data, kCamBytes);
   if (!main_view(camera)) return false;
+  for (int row = L.rel_vp; row < L.rel_vp + 4; ++row)
+    for (const float value : camera.r[row])
+      if (!std::isfinite(value)) return false;
+  for (unsigned i = 0; i < 3; ++i)
+    if (!std::isfinite(camera.r[L.eye][i])) return false;
   const uint64_t frame = g_frame.load();
   float jx = 0, jy = 0;
   const bool jitter = g_jitter_on.load();
@@ -2471,8 +2491,9 @@ bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera) {
     if (input.frame == frame) {
       input.ambiguous |= std::memcmp(input.camera.r[L.rel_vp], camera.r[L.rel_vp], sizeof(float) * 16) ||
                          std::memcmp(input.camera.r[L.eye], camera.r[L.eye], sizeof(float) * 3);
+      input.depth_list = depth_list;
     } else {
-      input = {camera, frame, false, jx, jy};
+      input = {camera, frame, false, depth_list, jx, jy};
     }
   }
   if (jitter) {
@@ -2488,13 +2509,25 @@ bool stereo_eye_evaluated(unsigned eye) {
   return stereo_active() && g_eye_scene[eye].upscaled == g_frame.load();
 }
 
-void finish_eye(IDXGISwapChain* sc) {
-  if (!g_installed || !stereo_active()) return;
+bool finish_eye(IDXGISwapChain* sc) {
+  if (!g_installed || !stereo_active()) return false;
   std::lock_guard lk(g_mu);
-  if (sc == C.sc && C.virt && g_eye_scene[current_eye()].presented != g_frame.load()) present_blit();
+  if (sc != C.sc) return false;
+  if (!C.virt) return true;  // the game writes to the physical buffer at the native size
+  if (g_eye_scene[current_eye()].presented != g_frame.load()) present_blit();
+  return g_eye_scene[current_eye()].presented == g_frame.load();
 }
 
-void before_present(IDXGISwapChain* sc) {
+bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
+  std::lock_guard lk(g_mu);
+  if (sc != C.sc || !size || !g_toggle.value || !C.real_bb || config().compare || vert_zoom() != 1.0f ||
+      g_ngx_state.load() != 2 || !C.sw || !C.sh || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
+    return false;
+  *size = {C.sw, C.sh, C.dw, C.dh};
+  return true;
+}
+
+void before_present(IDXGISwapChain* sc, bool image_ready) {
   if (!g_installed) return;
   const uint64_t frame = g_frame.load();
   {
@@ -2513,7 +2546,7 @@ void before_present(IDXGISwapChain* sc) {
   }
   {
     std::lock_guard lk(g_mu);
-    if (sc == C.sc && C.virt && g_eye_scene[current_eye()].presented != frame) present_blit();
+    if (!image_ready && sc == C.sc && C.virt && g_eye_scene[current_eye()].presented != frame) present_blit();
     note(frame).present_tid = GetCurrentThreadId();
     if (sc == C.sc) {
       prepare_feature();
@@ -2772,11 +2805,13 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
         t->GetDesc(&d);
         if (d.Format == DXGI_FORMAT_R32_FLOAT && d.Width == g_rw.load() && d.Height == g_rh.load()) {
           if (stereo_active()) {
+            if (d.SampleDesc.Count != 1) return false;
             if (ctx == g_imm) {
               std::lock_guard lk(g_depth_mu);
               auto& eye = g_eye_scene[current_eye()];
               eye.depth = t;
               eye.depth_frame = g_frame.load();
+              eye.depth_list = nullptr;
             } else {
               std::lock_guard lk(g_map_mu);
               auto& list = g_scene_lists[ctx];
@@ -2898,10 +2933,12 @@ void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
       if (SUCCEEDED(source.As(&depth))) {
         D3D11_TEXTURE2D_DESC desc{};
         depth->GetDesc(&desc);
-        if (desc.Width == g_rw && desc.Height == g_rh && desc.Format == DXGI_FORMAT_R32_FLOAT) {
+        if (desc.Width == g_rw && desc.Height == g_rh && desc.Format == DXGI_FORMAT_R32_FLOAT &&
+            desc.SampleDesc.Count == 1) {
           std::lock_guard lk(g_depth_mu);
           eye.depth = depth;
           eye.depth_frame = frame;
+          eye.depth_list = cl;
         }
       }
     }

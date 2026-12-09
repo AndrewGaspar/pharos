@@ -6,7 +6,7 @@
 namespace anvil11::stereo {
 
 void install(ID3D11DeviceContext* immediate);
-void present(IDXGISwapChain* swapchain);
+bool present(IDXGISwapChain* swapchain);  // this frame already owns its physical back buffer
 void resize();
 
 unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT start, UINT count,

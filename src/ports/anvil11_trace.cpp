@@ -55,7 +55,12 @@ std::atomic<uint64_t> g_frame{0};
 ID3D11DeviceContext* g_immediate = nullptr;
 thread_local bool t_internal = false;
 // The port's own calls (SR) are not recorded either.
-inline bool internal() { return t_internal || anvil11::sr::t_internal; }
+inline bool internal() {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (aco::g_rec_replaying) return true;
+#endif
+  return t_internal || anvil11::sr::t_internal;
+}
 
 std::mutex g_mu;  // everything below
 std::vector<std::string> g_events;

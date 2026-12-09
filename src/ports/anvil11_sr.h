@@ -59,9 +59,12 @@ void set_stereo_active(bool active);
 bool stereo_active();
 // The private binding contains the actual eye transform, without jitter. Apply the frame's
 // jitter to that copy. Only a proven linear-depth list supplies the corresponding camera.
-bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera);
+// Pass that command list for a deferred depth camera. Null is the immediate draw path.
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list = nullptr);
 // Complete a pending final blit for this eye before the caller copies the eye out.
-void finish_eye(IDXGISwapChain* sc);
+bool finish_eye(IDXGISwapChain* sc);
+struct StereoExtent { unsigned render_width, render_height, display_width, display_height; };
+bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size);
 bool stereo_eye_evaluated(unsigned eye);
 
 void install(ID3D11Device* dev);  // the game's device, once its hooks are in (anvil11_trace)
@@ -91,7 +94,7 @@ void set_vert_plus(float min_aspect);
 // The real display mode the game last switched to (or was asked to switch to) through a scaled one
 // (0x0 before): its window covers it.
 void display_size(UINT* w, UINT* h);
-void before_present(IDXGISwapChain* sc);
+void before_present(IDXGISwapChain* sc, bool image_ready = false);
 // Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).
 bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
