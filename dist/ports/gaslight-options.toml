@@ -8,6 +8,12 @@ format = "ini"
 owner = "quiver"
 reload = "poll"
 
+[file.startup]
+path = "Assassin's Creed Syndicate/AC.ini"
+root = "docs"
+format = "ini"
+owner = "program"
+
 [[page]]
 id = "rendering"
 title = "DLSS"
@@ -16,7 +22,7 @@ options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["display.resolution", "display.refresh", "graphics.window_mode"]
+options = ["display.resolution", "display.refresh", "graphics.window_mode", "hdr.stream", "hdr.startup_window_mode"]
 
 [[page]]
 id = "graphics"
@@ -38,13 +44,34 @@ id = "diagnostics"
 title = "Diagnostics"
 options = ["trace.enabled"]
 
+[option."hdr.stream"]
+file = "ini"
+type = "bool"
+label = "HDR in Quiver streams"
+help = "Use native HDR in a negotiated landscape HDR stream. Use Borderless and the game's resolution and refresh settings. Turn off DLSS, frame generation, their hotkeys, and stereo."
+apply = "restart"
+
+[option."hdr.startup_window_mode"]
+file = "startup"
+section = "Graphics"
+key = "WindowMode"
+type = "enum"
+label = "Game window mode at startup"
+help = "Set Borderless for HDR before the first frame. Use a separate Quiver profile with its own game settings."
+values = [{value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
+when = { "hdr.stream" = true }
+level = "advanced"
+apply = "restart"
+
 [option."upscaler.enabled"]
+file = "ini"
 type = "bool"
 label = "DLSS Super Resolution"
 help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. DLSS replaces the game's anti-aliasing (see Graphics)."
 apply = "live"
 
 [option."stereo.mode"]
+file = "ini"
 type = "enum"
 label = "Stereo rendering"
 values = [{value="off", label="Off"}, {value="auto", label="Detect stereo display"}, {value="sbs", label="On"}]
@@ -53,6 +80,7 @@ help = "Renders for a side-by-side display or Quiver stereo stream, with Detect 
 apply = "live"
 
 [option."stereo.output"]
+file = "ini"
 type = "enum"
 label = "Side-by-side packing"
 values = [{value="auto", label="Automatic"}, {value="hsbs", label="Half width"}, {value="sbs", label="Full width"}]
@@ -61,6 +89,7 @@ help = "Automatic uses half width on the desktop and full width for a Quiver ste
 apply = "restart"
 
 [option."stereo.separation"]
+file = "ini"
 type = "float"
 label = "Distance from camera centre to each eye"
 unit = "mm"
@@ -71,6 +100,7 @@ precision = 1
 apply = "live"
 
 [option."stereo.convergence"]
+file = "ini"
 type = "float"
 label = "Distance to the screen plane"
 unit = "m"
@@ -81,17 +111,20 @@ precision = 2
 apply = "live"
 
 [option."stereo.swap"]
+file = "ini"
 type = "bool"
 label = "Swap left and right eyes"
 apply = "live"
 
 [option."fg.enabled"]
+file = "ini"
 type = "bool"
 label = "DLSS Frame Generation (experimental)"
 help = "Generates intermediate SDR frames on supported NVIDIA GPUs. Native rendering needs game anti-aliasing off, and fast-moving objects can show artifacts."
 apply = "live"
 
 [option."fg.toggle_key"]
+file = "ini"
 type = "key"
 format = "vk-name"
 allowed = "F1-F24"
@@ -100,6 +133,7 @@ label = "Switch frame generation on or off"
 apply = "live"
 
 [option."fg.count"]
+file = "ini"
 type = "enum"
 label = "Display multiplier"
 values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
@@ -107,6 +141,7 @@ help = "GeForce RTX 40 supports 2×, and 3×–6× need Multi Frame Generation h
 apply = "live"
 
 [option."fg.count_min"]
+file = "ini"
 type = "int"
 label = "Minimum automatic multiplier"
 min = 2
@@ -115,6 +150,7 @@ when = { "fg.count" = "auto" }
 apply = "live"
 
 [option."fg.count_max"]
+file = "ini"
 type = "int"
 label = "Maximum automatic multiplier"
 min = 2
@@ -123,6 +159,7 @@ when = { "fg.count" = "auto" }
 apply = "live"
 
 [option."fg.target_hz"]
+file = "ini"
 type = "int"
 label = "Target presentation rate"
 unit = "Hz"
@@ -133,12 +170,14 @@ help = "The combined rate of rendered and generated frames that Automatic aims f
 apply = "live"
 
 [option."fg.hudless"]
+file = "ini"
 type = "bool"
 label = "Supply the scene before HUD composition"
 help = "Gives DLSS-G a separate scene image when available."
 apply = "live"
 
 [option."upscaler.toggle_key"]
+file = "ini"
 type = "key"
 format = "vk-name"
 allowed = "F1-F24"
@@ -148,6 +187,7 @@ help = "Off keeps the render resolution and scales the frame up without DLSS."
 apply = "live"
 
 [option."upscaler.quality"]
+file = "ini"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
@@ -155,6 +195,7 @@ help = "The per-axis render scale changes live in exclusive fullscreen and may b
 apply = "live"
 
 [option."upscaler.scale"]
+file = "ini"
 type = "float"
 label = "Custom render scale"
 min = 0
@@ -165,18 +206,21 @@ help = "Overrides the DLSS mode with a render scale from 0.33 to 1. Changes appl
 apply = "live"
 
 [option."upscaler.preset"]
+file = "ini"
 type = "enum"
 label = "DLSS model preset"
 values = [{value="default", label="Driver default"}, {value="K", label="K"}, {value="L", label="L"}, {value="M", label="M"}]
 apply = "live"
 
 [option."upscaler.compare"]
+file = "ini"
 type = "bool"
 label = "Compare with the plain scale"
 help = "Shows the frame scaled up without DLSS in the left half of the screen."
 apply = "live"
 
 [option."graphics.environment"]
+file = "ini"
 type = "enum"
 label = "Environment quality"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}, {value="3", label="Very High"}, {value="4", label="Ultra High"}]
@@ -184,6 +228,7 @@ help = "The game's Environment Quality (AC.ini EnvironmentQuality). The game its
 apply = "restart"
 
 [option."graphics.texture"]
+file = "ini"
 type = "enum"
 label = "Texture quality"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
@@ -191,6 +236,7 @@ help = "The game's Textures Quality (AC.ini TextureQuality). The game asks for a
 apply = "restart"
 
 [option."graphics.shadow"]
+file = "ini"
 type = "enum"
 label = "Shadow quality"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}, {value="3", label="PCSS"}, {value="4", label="PCSS Ultra"}]
@@ -198,6 +244,7 @@ help = "The game's Shadows Quality (AC.ini ShadowQuality)."
 apply = "live"
 
 [option."graphics.ssao"]
+file = "ini"
 type = "enum"
 label = "Ambient occlusion"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="SSAO"}, {value="2", label="HBAO+"}, {value="3", label="HBAO+ Ultra"}]
@@ -205,6 +252,7 @@ help = "The game's Ambient Occlusion (AC.ini SSAO)."
 apply = "live"
 
 [option."graphics.antialiasing"]
+file = "ini"
 type = "enum"
 label = "Anti-aliasing"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="FXAA"}, {value="2", label="MSAA 2x + FXAA"}, {value="3", label="MSAA 4x + FXAA"}]
@@ -212,6 +260,7 @@ help = "The game's Anti-aliasing (AC.ini AntiAliasingMode). DLSS and stereo can 
 apply = "live"
 
 [option."graphics.reflection"]
+file = "ini"
 type = "enum"
 label = "Reflection quality"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
@@ -219,6 +268,7 @@ help = "AC.ini ReflectionQuality; not on the game's menu."
 apply = "live"
 
 [option."graphics.character"]
+file = "ini"
 type = "enum"
 label = "Character quality"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
@@ -226,6 +276,7 @@ help = "AC.ini CharacterQuality; not on the game's menu."
 apply = "live"
 
 [option."graphics.bloom"]
+file = "ini"
 type = "enum"
 label = "Bloom"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
@@ -233,6 +284,7 @@ help = "AC.ini Bloom; not on the game's menu."
 apply = "live"
 
 [option."graphics.fog"]
+file = "ini"
 type = "enum"
 label = "Fog"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
@@ -240,6 +292,7 @@ help = "AC.ini Fog (distance haze); not on the game's menu."
 apply = "live"
 
 [option."graphics.postfx"]
+file = "ini"
 type = "enum"
 label = "Post effects"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
@@ -247,6 +300,7 @@ help = "AC.ini PostFX; not on the game's menu."
 apply = "live"
 
 [option."graphics.gi"]
+file = "ini"
 type = "enum"
 label = "Global illumination"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
@@ -254,6 +308,7 @@ help = "AC.ini GlobalIllumination; not on the game's menu."
 apply = "live"
 
 [option."graphics.vsync"]
+file = "ini"
 type = "enum"
 label = "VSync"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
@@ -261,6 +316,7 @@ help = "The game's VSync (AC.ini VSync)."
 apply = "live"
 
 [option."graphics.window_mode"]
+file = "ini"
 type = "enum"
 label = "Window mode"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
@@ -268,12 +324,14 @@ help = "A borderless window that fills its monitor keeps native output and uses 
 apply = "live"
 
 [option."upscaler.game_aa_off"]
+file = "ini"
 type = "bool"
 label = "Manage game AA for DLSS, FG and stereo"
 help = "Temporarily disable game anti-aliasing for DLSS SR, frame generation or stereo. Restore the saved setting when all three are off."
 apply = "live"
 
 [option."display.resolution"]
+file = "ini"
 type = "string"
 pattern = '^(game|desktop|[0-9]+x[0-9]+)$'
 label = "Resolution"
@@ -281,6 +339,7 @@ help = "game: the game's Display page decides; desktop: the display's own size; 
 apply = "live"
 
 [option."display.refresh"]
+file = "ini"
 type = "string"
 pattern = '^(game|max|[0-9]+)$'
 label = "Refresh rate"
@@ -288,6 +347,7 @@ help = "game: the game's choice. max: the highest the mode has. A number in Hz: 
 apply = "live"
 
 [option."trace.enabled"]
+file = "ini"
 type = "enum"
 label = "Frame recorder"
 values = [{value="auto", label="Lab only"}, {value="on", label="On"}, {value="off", label="Off"}]
@@ -295,6 +355,7 @@ help = "Records frames on request for rendering research. Lab only runs it in Qu
 apply = "restart"
 
 [option."reflex.mode"]
+file = "ini"
 type = "enum"
 label = "NVIDIA Reflex"
 help = "Low-latency mode for supported NVIDIA GPUs. Boost keeps GPU clocks high."
@@ -302,6 +363,7 @@ values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", 
 apply = "live"
 
 [option."reflex.fps_limit"]
+file = "ini"
 type = "float"
 label = "Frame rate cap"
 help = "Caps the game’s rendered frame rate. Works without Reflex through the CPU limiter."
@@ -313,6 +375,7 @@ special = [{value=0, label="No cap"}]
 apply = "live"
 
 [option."reflex.limiter"]
+file = "ini"
 type = "enum"
 label = "How the cap is enforced"
 values = [{value="auto", label="Automatic"}, {value="driver", label="Reflex (driver)"}, {value="cpu", label="Mod (CPU wait)"}]
@@ -321,6 +384,7 @@ level = "advanced"
 apply = "live"
 
 [option."reflex.markers"]
+file = "ini"
 type = "bool"
 label = "Latency markers"
 help = "Delimits frames for the NVIDIA driver."

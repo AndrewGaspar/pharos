@@ -84,6 +84,46 @@ The fixture used a synthetic receipt and did not establish HDR scanout.
 
 ## Guarded runtime candidate
 
+### Quiver mono HDR streams
+
+`[hdr] stream=1` opts Lumière or Gaslight into native mono HDR on
+the next launch. The default is off. Quiver's `Target::Display`
+launch contract supplies its gamescope display and stream capture
+socket. The host adds `ENABLE_GAMESCOPE_WSI=1` and
+`PROTON_ENABLE_HDR=1` only after negotiating HDR. The mod requires
+those settings, a matching DXGI HDR output and successful FP16 scRGB
+negotiation. The normal SDR path still handles SDR streams, desktop
+launches and profiles with DLSS, frame generation or stereo enabled.
+
+In a dedicated Quiver profile with its own game settings, enable
+**HDR in Quiver streams** and set **Game window mode at startup** to
+Borderless. The startup option patches the title's saved
+`Graphics/WindowMode` before it creates the swapchain. Set resolution
+and refresh to the game's settings, and turn off DLSS, frame generation,
+both toggle keys and stereo. For the tested rendering setup, turn off
+game antialiasing and use the default Extend view in Unity.
+
+The stream presenter keeps the native game texture and transport at the
+same size once the game fills the monitor. The landscape geometry guard
+accepts even widths and heights, heights from 720 to 2160, widths up to
+3840, and aspect ratios from 16:9 to 9:4. This includes an iPhone's
+2346×1080 and 2868×1320 modes. The specific bootstrap size for either title
+and the saved 1920×1080 mode may precede a resize. Unity's existing
+mode-list translation may normalize a requested alias only when it
+resolves to the actual monitor extent. The game's completed image is
+presented at 203-nit paper white on incomplete or movie frames. The
+operator can check for actual world HDR in the mod's `present scene`
+log and the stream's capture format. The phone-size geometry test
+establishes the admitted dimensions. End-to-end client delivery
+requires a live stream.
+
+The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
+exercises the same mono stream geometry and DXGI output checks in a
+Quiver HDR lab. The layout, SR, FG and stereo experiments stay behind
+their lab-only settings.
+
+### Native desktop lab
+
 The lab-only `[hdr] mono_probe=1` carrier requires verified saved
 borderless mode, an actual 1920×1080 desktop, and SR, FG and stereo
 disabled. Both toggle keys must be set to `none`. The startup path
