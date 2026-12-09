@@ -15,9 +15,10 @@ inline void copy_full_pair(ID3D11DeviceContext* context, ID3D11Texture2D* target
 
 void install(ID3D11DeviceContext* immediate);
 bool wants_packed_output(IDXGISwapChain* swapchain);
-bool present(IDXGISwapChain* swapchain, bool wants_packed);  // this frame already owns its physical back buffer
+bool present(IDXGISwapChain* swapchain, bool wants_packed, bool hdr_carrier = false);
 void end_frame();                       // after actual Present and releasing its replay recording
 void resize();
+void invalidate_native_eyes();
 bool unjitter_ui_camera(bool right_eye);
 bool observe_depth_camera(ID3D11DeviceContext* context);
 // Valid only inside the outer game Present following a successful binocular pack.

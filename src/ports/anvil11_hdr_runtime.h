@@ -10,7 +10,16 @@
 
 namespace anvil11::hdr {
 
+struct NativeEyePair;
+
 bool configured();
+bool native_eyes_configured();
+bool native_eye_extent(IDXGISwapChain* chain, Extent& eye);
+// Capture independent private eye images. The actual carrier stays mono. The
+// callback advances only the recorder's right-eye replay and supplies its camera verdict.
+bool replay_native_eyes(IDXGISwapChain* chain, uint64_t recorder_serial, bool (*replay)(void*),
+                        void* callback, NativeEyePair& result);
+bool dump_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair);
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
 bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);
 bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);

@@ -1,10 +1,14 @@
 // Disposable D3D11 flip chain. The output receipt is synthetic even when Present succeeds.
 #include "ports/anvil11_hdr_stereo.h"
+#include "ports/anvil11_hdr_native_eyes.h"
+#include "ports/anvil11_stereo_camera.h"
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -55,6 +59,62 @@ FrameReceipt native_scene(FrameKey key, uintptr_t base) {
   return f;
 }
 
+void check_eye_graphs(ID3D11Texture2D* left, ID3D11Texture2D* right) {
+  NativeEyeGraph graph;
+  const FrameKey frame{3, 37};
+  constexpr uint64_t serial = 41;
+  graph.frame = native_scene(frame, 10);
+  graph.recorder_serial = serial;
+  graph.linear = left;
+  graph.frame.linear_sidecar = reinterpret_cast<uintptr_t>(left);
+  auto original = graph.start_replay();
+  require(original.qualified_path(frame, serial) == FramePath::hdr_world && original.linear.Get() == left,
+          "left keeps its own exposure texture and signed receipt");
+  require(graph.frame.key == frame && graph.frame.game_buffer == original.frame.game_buffer && !graph.linear &&
+          graph.qualified_path(frame, serial) == FramePath::stock, "right starts with a clean graph on the same logical target");
+  graph.frame = native_scene(frame, 50);
+  graph.frame.game_buffer = graph.frame.final_copy.target = original.frame.game_buffer;
+  graph.recorder_serial = serial + 1;
+  graph.linear = right;
+  graph.frame.linear_sidecar = reinterpret_cast<uintptr_t>(right);
+  require(graph.qualified_path(frame, serial) == FramePath::stock, "reject another recorder's right exposure and graph");
+  graph.recorder_serial = serial;
+  require(graph.qualified_path(frame, serial) == FramePath::hdr_world && graph.linear.Get() == right &&
+          graph.frame.tone.target != original.frame.tone.target, "right accepts only its own exact complete frame");
+  graph = std::move(original);
+  require(graph.qualified_path(frame, serial) == FramePath::hdr_world && graph.linear.Get() == left,
+          "mono graph restores the left exposure identity");
+  graph.begin({4, 1}, graph.frame.game_buffer);
+  require(graph.qualified_path(frame, serial) == FramePath::stock, "old recorder serial cannot survive a new epoch");
+}
+
+void check_camera(const char* path, unsigned bytes) {
+  using anvil11::stereo_camera::Camera;
+  Camera native{};
+  std::ifstream input(path, std::ios::binary);
+  require(input.read(reinterpret_cast<char*>(native.data()), bytes) && input.peek() == EOF, "exact archived camera block");
+  const auto w = unsigned(std::lround(1.0f / native[32][0])), h = unsigned(std::lround(1.0f / native[32][1]));
+  auto left = native, right = native, zero = native;
+  using anvil11::stereo_camera::reproject;
+  require(reproject(left, bytes, w, h, -0.032f, 4) && reproject(right, bytes, w, h, 0.032f, 4),
+          "native camera archive produces distinct optical sources");
+  require(reproject(zero, bytes, w, h, 0, 4) && !std::memcmp(zero.data(), native.data(), bytes), "zero separation is bit exact");
+  const std::array<float, 4> near_point{native[2][3] - native[2][2], native[3][3] - native[3][2],
+                                       native[4][3] - native[4][2], 1};
+  const auto projected_x = [&](const Camera& eye) {
+    double x = 0, weight = 0;
+    for (unsigned i = 0; i != near_point.size(); ++i) {
+      x += double(eye[14][i]) * near_point[i];
+      weight += double(eye[17][i]) * near_point[i];
+    }
+    return w * (x / weight + 1) / 2;
+  };
+  const double separation = std::hypot(left[0][0] - right[0][0], left[0][1] - right[0][1], left[0][2] - right[0][2]);
+  const double disparity = projected_x(left) - projected_x(right);
+  require(std::abs(separation - 0.064) < 0.0001 && disparity > 1, "eye centers and signed near disparity");
+  std::printf("%s: %u bytes, %ux%u, separation %.6f m, near disparity +%.3f px, zero exact\n", path, bytes, w, h, separation, disparity);
+}
+
 bool exact_eyes(const StereoPresent& present, const Eye& left, const Eye& right) {
   if (!present.images) return false;
   const auto& v = *present.images;
@@ -91,7 +151,11 @@ void write_capture(const char* stem, const StereoPresent& capture) {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 3) {
+    check_camera(argv[1], anvil11::stereo_camera::kUnityCameraBytes);
+    check_camera(argv[2], sizeof(anvil11::stereo_camera::Camera));
+  }
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -117,6 +181,7 @@ int main() {
 
   const auto left = eye(23, 0x4800), right = eye(14, 0x4600);
   const auto ltexture = texture(device.Get(), left), rtexture = texture(device.Get(), right);
+  check_eye_graphs(ltexture.Get(), rtexture.Get());
   const Output negotiated{MonitorFromWindow(window, MONITOR_DEFAULTTONULL), d.Width, d.Height, 1000};
   StereoPair pair;
   StereoStamp stamp{chain.Get(), {3, 37}, 41};

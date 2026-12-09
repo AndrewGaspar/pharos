@@ -353,26 +353,59 @@ texture and verifies the saved eye still contains the submitted pixels. A flat
 control preserves its authored borders, and a deliberate right-first control
 preserves the optical source labels.
 
-Neither port enrolls an HDR stereo carrier through this patch. The current
-native right-eye replay runs in an internal scope, while the HDR tap observes
-ordinary immediate draws. Enrollment must keep that scope and wire an HDR-only
-observer for the signed replay draw boundaries. The game reuses the tone-map,
-grade, HUD and final target during replay. Compose and snapshot the left eye at
-its qualified final copy, then compose the right eye after obtaining its own
-full graph and before those resources change again. Keep the existing native
-2× HUD for each eye at native size. Keep a valid ordinary left image for pair
-failure, and clear pending publication when replay, resize, display or Present
-invalidates the frame. HDR SR additionally needs independent jitter, submitted
-depth and post-substitution camera stamps per eye, along with separate NGX
-history and HUD readiness. [Stereo replay](../src/ports/anvil11_stereo.cpp) ·
+### Native eye observer
+
+`[hdr] native_eyes_probe=1` with the existing lab-only mono HDR switch allows
+`stereo hdr-native SEPARATION_MM` on the canonical 1920×1080 borderless mono
+carrier. The guarded track requires native AA off, equal render and output
+size, and SR and FG off. The actual display still receives one mono frame.
+The native replay keeps its internal scope. The HDR observer inside it admits
+only the exact owner immediate context with a matching recorder serial and HDR
+generation/frame. It reuses the verified DXBC tap, grade-return, 2× MSAA HUD
+and final-copy graph, including the signed Unity viewport correction. The
+recorder and stereo's before/after draw callbacks still forward the recorded
+commands and manage the camera and render state.
+
+The probe composes the private left FP16 eye before replay changes the shared
+game and HUD targets. Replay starts with fresh HDR graph identities and its
+own exposure and grade textures. After completing or rejecting the right eye,
+the probe restores the original left logical RGBA8 and graph. Ordinary mono
+presentation uses the completed left image while the shared HUD holds replay
+contents. The completed output is discarded on a change of owner or frame.
+A witnessed Bink frame can produce a single private paper-white image and
+keeps its authored framing without right-eye replay.
+
+The world receipt reports the HDR generation, frame and recorder serial. The
+six `hdr-private-*` files cover the separate FP16 output, FP16 exposed light,
+and RGBA8 pre-HUD grade for each eye. The movie receipt covers just the left
+paper-white image. These are private render readbacks before actual Present.
+The `NativeEyePair` carries the two immutable eye outputs and complete native
+graph receipts. A future full-width enrollment can wrap them as
+`StereoEyeImage` entries for `StereoPair`. That stage must also negotiate a real
+FP16 `2W×H` scRGB surface and commit the packed receipt after a successful full
+Present. HDR SR additionally needs per-eye jitter, submitted depth and the
+camera after stereo substitution, along with separate NGX history and HUD
+readiness. [Stereo replay](../src/ports/anvil11_stereo.cpp) ·
 [HDR tap](../src/ports/anvil11_hdr_runtime.cpp) ·
 [FP16 transport](../src/ports/anvil11_hdr_stereo.cpp)
+
+The software fixture verifies private graph ownership, fresh right-eye state,
+off-serial rejection, restoration of the left graph and reset at a new epoch.
+Optional archived camera blocks exercise the actual reprojection for each
+title, preserve zero separation bit for bit, and check eye-center distance and
+the sign of near-object disparity. At 64 mm requested separation the archived
+Unity and Syndicate blocks measured 64.003 and 64.034 mm respectively. The
+one-metre foreground projection moved +56.067 and +28.087 pixels at their
+respective archived render sizes. These checks use recorded camera constants
+and synthetic eye textures. Live replay and external HDR stereo remain
+acceptance work.
 
 ```bash
 mkdir -p build/stereo-proof
 x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
     tools/interop-test/anvil11_hdr_stereo_test.cpp \
     src/ports/anvil11_hdr_{stereo,compose,output}.cpp \
+    src/ports/gaslight_stereo_camera.cpp \
     -ld3d11 -ldxguid -o build/stereo-proof/anvil11_hdr_stereo_test.exe
 (
     cd build/stereo-proof

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "core/hook.h"
@@ -25,6 +26,7 @@
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_hdr_compose.h"
 #include "ports/anvil11_hdr_hud.h"
+#include "ports/anvil11_hdr_native_eyes.h"
 #include "ports/anvil11_hdr_output.h"
 #include "ports/anvil11_hdr_scene.h"
 #include "ports/anvil11_hdr_sr_shaders.h"
@@ -32,6 +34,7 @@
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
+#include "stereo/record.h"
 
 namespace anvil11::hdr {
 namespace {
@@ -90,7 +93,7 @@ struct SrSurface {
   ComPtr<ID3D11RenderTargetView> rtv;
 };
 
-struct Carrier final : IUnknown {
+struct Carrier final : IUnknown, NativeEyeGraph {
   std::atomic<ULONG> refs{1};
   std::mutex mutex;
   DXGI_SWAP_CHAIN_DESC logical{};
@@ -115,14 +118,14 @@ struct Carrier final : IUnknown {
   const char* dump_kind = "none";
   uint64_t generation = 1, number = 0, world_frames = 0, sdr_frames = 0, stock_frames = 0;
   int previous_path = -1;
-  FrameReceipt frame{};
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
   ComPtr<ID3D11DeviceContext1> context;
   ComPtr<ID3DDeviceContextState> isolated;
-  ComPtr<ID3D11Texture2D> game, linear, grade;
-  ComPtr<ID3D11RenderTargetView> linear_rtv;
-  ComPtr<ID3D11ShaderResourceView> game_srv, linear_srv, grade_srv, hud_srv;
+  ComPtr<ID3D11Texture2D> game;
+  ComPtr<ID3D11ShaderResourceView> game_srv;
+  FrameKey native_left_key{};
+  ComPtr<ID3D11Texture2D> native_left;
   ComPtr<ID3D11VertexShader> vs;
   ComPtr<ID3D11PixelShader> world, sdr;
   ComPtr<ID3D11PixelShader> paper_scaled, stock_scaled;
@@ -155,6 +158,13 @@ struct Carrier final : IUnknown {
 std::mutex g_owner_mutex;
 ComPtr<Carrier> g_owner;
 std::atomic<ID3D11DeviceContext*> g_context{nullptr};
+
+struct NativeReplay {
+  Carrier* owner;
+  FrameKey key;
+  uint64_t serial;
+};
+thread_local const NativeReplay* t_native_replay = nullptr;
 
 template <class T, class Object>
 ComPtr<T> get_tag(Object* object, const GUID& tag) {
@@ -337,10 +347,9 @@ bool enable_output(IDXGISwapChain* chain, Carrier& c) {
 }
 
 void fresh_frame(Carrier& c) {
-  c.frame = {};
-  c.frame.key = {c.generation, ++c.number};
-  c.frame.game_buffer = reinterpret_cast<uintptr_t>(c.game.Get());
-  c.hud_srv.Reset();
+  c.begin({c.generation, ++c.number}, reinterpret_cast<uintptr_t>(c.game.Get()));
+  c.native_left.Reset();
+  c.native_left_key = {};
   c.sr_hud.Reset();
 }
 
@@ -585,6 +594,7 @@ void record_tonemap(Carrier& c, ID3D11DeviceContext* context, ID3D11PixelShader*
   context->OMSetRenderTargets(1, &rt, depth);
   c.frame.tone = {c.frame.key, source, target};
   c.frame.linear_sidecar = reinterpret_cast<uintptr_t>(c.linear.Get());
+  if (native_eyes_configured()) c.recorder_serial = aco::rec_source_serial();
 }
 
 bool compose(Carrier& c, ID3D11Texture2D* buffer, bool world, bool stock = false) {
@@ -765,11 +775,130 @@ bool dump_sr_overlay(Carrier& c) {
   return dump_image(c, resolved.Get(), L"hdr-sr-hud-resolved.bin");
 }
 
+bool native_eye_frame(IDXGISwapChain* chain, const Carrier& c) {
+  const auto& cfg = config();
+  return !c.retired_hdr && !c.sr_layout && !c.sr_eval && !cfg.sr_enabled && !cfg.fg_enabled &&
+         c.display.monitor && c.output == kLayoutOutput && c.output == render_extent(c) &&
+         stereo_display::requested(chain) == stereo_display::Layout::mono &&
+         desktop_window(c.logical.OutputWindow, c.output.width, c.output.height) &&
+         MonitorFromWindow(c.logical.OutputWindow, MONITOR_DEFAULTTONULL) == c.display.monitor;
+}
+
+bool current_owner(const Carrier* candidate) {
+  const std::lock_guard lock(g_owner_mutex);
+  return g_owner.Get() == candidate;
+}
+
 }  // namespace
 
 bool configured() {
   static const bool probe = aco::lab_active() && ini_read(L"hdr", L"mono_probe", "0") == "1";
   return probe;
+}
+
+bool native_eyes_configured() {
+  static const bool opt_in = configured() && ini_read(L"hdr", L"native_eyes_probe", "0") == "1";
+  return opt_in;
+}
+
+bool native_eye_extent(IDXGISwapChain* chain, Extent& eye) {
+  if (!native_eyes_configured()) return false;
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  if (!current_owner(c.Get()) || !native_eye_frame(chain, *c.Get())) return false;
+  eye = c->output;
+  return true;
+}
+
+bool replay_native_eyes(IDXGISwapChain* chain, uint64_t recorder_serial, bool (*replay)(void*),
+                        void* callback, NativeEyePair& result) {
+  result = {};
+  if (!native_eyes_configured() || t_native_replay || !replay) return false;
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::unique_lock lock(c->mutex);
+  if (!current_owner(c.Get()) || !native_eye_frame(chain, *c.Get())) return false;
+  const FrameKey key = c->frame.key;
+  const auto path = c->qualified_path(key, recorder_serial);
+  const bool world = path == FramePath::hdr_world && c->hud_srv;
+  const bool movie = path == FramePath::sdr_paper_white && c->frame.movie == key;
+  if (!world && !movie) return false;
+
+  NativeEyePair pair;
+  pair.stamp = {chain, key, recorder_serial};
+  pair.content = world ? StereoContent::world : StereoContent::flat_paper_white;
+  pair.native[0] = c->frame;
+  ComPtr<ID3D11ShaderResourceView> unused;
+  const auto extent = c->output;
+  if (!game_image(*c.Get(), extent.width, extent.height, kHdr, pair.eyes[0], unused) ||
+      !compose(*c.Get(), pair.eyes[0].Get(), world))
+    return false;
+  if (movie) {
+    result = std::move(pair);
+    return true;
+  }
+
+  ComPtr<ID3D11Texture2D> logical = c->game, backup;
+  if (!game_image(*c.Get(), extent.width, extent.height, kHdr, pair.eyes[1], unused) ||
+      !game_image(*c.Get(), extent.width, extent.height, kSdr, backup, unused))
+    return false;
+  {
+    sr::InternalScope internal;
+    c->immediate->CopyResource(backup.Get(), logical.Get());
+  }
+  // Right replay writes the shared logical resource and MSAA HUD. Keep the
+  // finished left image for mono presentation even if the right graph fails.
+  c->native_left_key = key;
+  c->native_left = pair.eyes[0];
+  auto left_graph = c->start_replay();
+  const NativeReplay replay_stamp{c.Get(), key, recorder_serial};
+  t_native_replay = &replay_stamp;
+  lock.unlock();
+  const bool qualified_camera = replay(callback);
+  lock.lock();
+  t_native_replay = nullptr;
+
+  if (c->frame.key != key || c->game != logical) return false;
+  const bool completed = current_owner(c.Get()) && native_eye_frame(chain, *c.Get()) && qualified_camera &&
+                         c->qualified_path(key, recorder_serial) == FramePath::hdr_world && c->hud_srv &&
+                         compose(*c.Get(), pair.eyes[1].Get(), true);
+  if (completed) {
+    pair.native[1] = c->frame;
+    pair.exposed = {left_graph.linear, c->linear};
+    pair.grade = {left_graph.grade, c->grade};
+  }
+  {
+    sr::InternalScope internal;
+    c->immediate->CopyResource(logical.Get(), backup.Get());
+  }
+  static_cast<NativeEyeGraph&>(*c.Get()) = std::move(left_graph);
+  if (!completed || FAILED(c->device->GetDeviceRemovedReason())) return false;
+  result = std::move(pair);
+  return true;
+}
+
+bool dump_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair) {
+  if (!native_eyes_configured() || pair.stamp.chain != chain) return false;
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  const bool world = pair.content == StereoContent::world;
+  if (!current_owner(c.Get()) || c->frame.key != pair.stamp.carrier || !pair.eyes[0] ||
+      (world && !pair.eyes[1]))
+    return false;
+  if (!dump_image(*c.Get(), pair.eyes[0].Get(), L"hdr-private-left.bin") ||
+      (world && (!dump_image(*c.Get(), pair.eyes[1].Get(), L"hdr-private-right.bin") ||
+                 !dump_image(*c.Get(), pair.exposed[0].Get(), L"hdr-private-left-exposed.bin") ||
+                 !dump_image(*c.Get(), pair.exposed[1].Get(), L"hdr-private-right-exposed.bin") ||
+                 !dump_image(*c.Get(), pair.grade[0].Get(), L"hdr-private-left-grade.bin") ||
+                 !dump_image(*c.Get(), pair.grade[1].Get(), L"hdr-private-right-grade.bin"))))
+    return false;
+  ACO_LOG("hdr: private %s generation=%llu frame=%llu recorder=%llu extent=%ux%u carrier=mono",
+          world ? "world eyes" : "movie eye", static_cast<unsigned long long>(pair.stamp.carrier.generation),
+          static_cast<unsigned long long>(pair.stamp.carrier.frame), static_cast<unsigned long long>(pair.stamp.render_serial),
+          c->output.width, c->output.height);
+  return true;
 }
 
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain) {
@@ -924,7 +1053,10 @@ void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const voi
 }
 
 bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
-  if (context != g_context.load() || sr::t_internal || start || (count != 3 && count != 4 && count != 6)) return false;
+  const auto* replay = t_native_replay;
+  if (context != g_context.load() || (sr::t_internal && !replay) || start || (count != 3 && count != 4 && count != 6))
+    return false;
+  if (replay && (!aco::g_rec_replaying || aco::rec_source_serial() != replay->serial)) return false;
   ComPtr<ID3D11PixelShader> ps;
   UINT classes = 0;
   context->PSGetShader(&ps, nullptr, &classes);
@@ -942,9 +1074,10 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   }
   if (!c || context != c->immediate.Get()) return false;
   std::lock_guard lock(c->mutex);
-  if (!c->display.monitor) return false;
+  if (!c->display.monitor || (replay && (replay->owner != c.Get() || replay->key != c->frame.key))) return false;
   if (hash == kMovie && count == 4 && vertex == kMovieVs) {
     c->frame.movie = c->frame.key;
+    if (native_eyes_configured()) c->recorder_serial = aco::rec_source_serial();
     return false;
   }
   if (hash == kCopy && vertex == kUnityCopyVs && count == 6 && profile().scene_fit &&
@@ -1030,7 +1163,9 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
                        desktop_window(c->logical.OutputWindow, c->output.width, c->output.height);
     evaluated = compose_sr(chain, *c.Get(), physical.Get());
     if (evaluated) c->sr_pending = c->number;
-    if (evaluated || compose(*c.Get(), physical.Get(), world)) {
+    const bool cached_left = c->native_left && c->native_left_key == f.key;
+    if (evaluated || (cached_left ? copy_scrgb(c->immediate.Get(), c->native_left.Get(), physical.Get(), c->display)
+                                  : compose(*c.Get(), physical.Get(), world))) {
       ready = true;
       composed_world = world || evaluated;
       if (world) ++c->world_frames;

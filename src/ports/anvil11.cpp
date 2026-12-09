@@ -269,6 +269,9 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
 
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
   if (!full_image) {
+#ifdef ANVIL11_STEREO_REPLAY
+    anvil11::stereo::invalidate_native_eyes();
+#endif
     const auto hdr = anvil11::hdr::prepare_present(sc, false);
     if (FAILED(hdr)) return hdr;
     anvil11::stereo_display::begin(sc, flags, true);
@@ -292,7 +295,8 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   const bool hdr_chain = anvil11::hdr::logical_desc(sc, logical_hdr);
 #ifdef ANVIL11_STEREO_REPLAY
   const bool wants_stereo = !hdr_chain && anvil11::stereo::wants_packed_output(sc);
-  const bool stereo_image = !hdr_chain && anvil11::stereo::present(sc, wants_stereo);
+  const bool stereo_image = (!hdr_chain || anvil11::hdr::native_eyes_configured()) &&
+                            anvil11::stereo::present(sc, wants_stereo, hdr_chain);
 #else
   const bool wants_stereo = false;
   const bool stereo_image = false;
@@ -400,6 +404,9 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT 
   HRESULT hdr = S_OK;
   if (anvil11::hdr::resize(sc, count, w, h, fmt, flags, hdr)) {
     if (SUCCEEDED(hdr) && sc == g_sc.load()) {
+#ifdef ANVIL11_STEREO_REPLAY
+      anvil11::stereo::invalidate_native_eyes();
+#endif
       anvil11::sr::swapchain_created(sc);
       reflex_on_resize();
       frame_metrics_swapchain();
