@@ -191,7 +191,7 @@ struct State {
   PFN_Eval evaluate = nullptr;
   PFN_Release release = nullptr;
   Feature mono;
-  unsigned caps_max_gen = 1;  // DLSSG.MultiFrameCountMax (generated frames per real frame)
+  std::atomic<unsigned> caps_max_gen{1};  // DLSSG.MultiFrameCountMax (generated frames per real frame)
 
   // Texture sets: cur (this frame), prev (the previous frame; [fg] sync=cpu), oldest ([fg] sets=3: the
   // present thread may run two frames behind before the game has to wait for it). swap_sets() rotates.
@@ -1795,6 +1795,7 @@ bool fg12_generating() { return g_fg_generating.load(); }
 #ifdef ANVIL11_FG
 std::mutex& fg12_ngx_bootstrap_gate() { return g_ngx_bootstrap_gate; }
 bool fg12_bootstrapping() { return P.init_state.load() == 1; }
+bool fg12_bootstrap_failed() { return P.init_state.load() == 3; }
 void fg12_note_bootstrap_present() {
   if (!fg12_bootstrapping()) return;
   const auto count = ++g_bootstrap_presents;

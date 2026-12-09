@@ -846,6 +846,12 @@ presenting rendered frames and the SR evaluation count should hold steady. After
 worker finishes, the log should report a nonzero number of native presents during bootstrap,
 and both SR evaluations and the generated-frame count should advance again.
 
+If the worker reports FG unavailable, the two ports stop collecting FG inputs.
+By code inspection, this releases the native AA override when FG alone requested
+it. The terminal failure was observed in Unity r79 with the FG runtime missing:
+NGX initialization succeeded but reported `FrameGeneration available=0`.
+SR and stereo retain their own AA requirements.
+
 Rayblaster r110 ran that control on `1924ec1`. The game completed 313 real
 Presents during the 10.74-second bootstrap, which included the deliberate
 four-second delay. SR and mono frame generation resumed after the worker

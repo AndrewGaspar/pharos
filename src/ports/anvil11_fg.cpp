@@ -101,7 +101,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
              bool stereo_image) {
   const auto& cfg = config();
   g_toggle.update(cfg);
-  if (!g_toggle.enabled) {
+  if (!g_toggle.enabled || aco::fg12_bootstrap_failed()) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }

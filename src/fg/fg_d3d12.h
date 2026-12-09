@@ -29,6 +29,8 @@ void fg12_break_history();
 // the D3D12 bootstrap holds it. The two NGX API paths cannot initialise/evaluate concurrently.
 std::mutex& fg12_ngx_bootstrap_gate();
 bool fg12_bootstrapping();
+// A failed capability check or initialization is terminal for this process.
+bool fg12_bootstrap_failed();
 void fg12_note_bootstrap_present();
 #endif
 
