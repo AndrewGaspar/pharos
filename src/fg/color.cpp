@@ -1,7 +1,6 @@
 #include "fg/color.h"
 #include <string>
 
-#include "core/ctxhooks.h"
 #include "core/hook.h"
 #include "core/vtidx.h"
 #include "dlss/kernels.h"
@@ -102,6 +101,7 @@ bool Converter::record(ID3D11Device* dev, ID3D11Texture2D* src, ID3D11Texture2D*
   recording->CSSetShaderResources(0, 1, srv.GetAddressOf());
   recording->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
   recording->Dispatch((d.Width + 7) / 8, (d.Height + 7) / 8, 1);
-  return SUCCEEDED(orig_FinishCommandList(recording.Get(), FALSE, result));
+  using Finish = HRESULT STDMETHODCALLTYPE(ID3D11DeviceContext*, BOOL, ID3D11CommandList**);
+  return SUCCEEDED(orig<Finish>(recording.Get(), vt::Context_FinishCommandList)(recording.Get(), FALSE, result));
 }
 } // namespace aco::fg_color

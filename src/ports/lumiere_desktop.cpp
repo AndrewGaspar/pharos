@@ -18,6 +18,7 @@
 
 #include "core/iat.h"
 #include "core/log.h"
+#include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_sr.h"
 
 namespace lumiere {
@@ -35,38 +36,7 @@ thread_local int t_learn = 0;
 thread_local ULONG_PTR t_learn_arg = 0;
 std::atomic<int> g_logs{0};
 std::atomic<LONG> g_real_w{0}, g_real_h{0};  // the monitor's real size (install)
-using CallHwndParamFn = ULONG_PTR(WINAPI*)(HWND, DWORD_PTR, DWORD);
-CallHwndParamFn o_call_hwnd_param = nullptr;
-std::atomic<unsigned> g_code_client{~0u}, g_code_window{~0u};
-
-bool in_module(uintptr_t a, HMODULE m) {
-  if (!m) return false;
-  auto base = reinterpret_cast<uintptr_t>(m);
-  auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-  auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-  return a >= base && a < base + nt->OptionalHeader.SizeOfImage;
-}
-
-// True when the first caller outside this proxy, user32 and gdi32 is ACU.exe.
-bool from_game() {
-  static const HMODULE exe = GetModuleHandleW(nullptr);
-  static const HMODULE self = [] {
-    HMODULE m = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&from_game), &m);
-    return m;
-  }();
-  static const HMODULE user32 = GetModuleHandleW(L"user32.dll");
-  static const HMODULE gdi32 = GetModuleHandleW(L"gdi32.dll");
-  void* frames[8];
-  const USHORT n = RtlCaptureStackBackTrace(0, 8, frames, nullptr);
-  for (USHORT i = 0; i < n; ++i) {
-    auto a = reinterpret_cast<uintptr_t>(frames[i]);
-    if (in_module(a, self) || in_module(a, user32) || in_module(a, gdi32)) continue;
-    return in_module(a, exe);
-  }
-  return false;
-}
+using anvil11::coordinates::from_game;
 
 // The size ACU.exe is told for a real size (unchanged unless SR shows scaled modes).
 void shown(LONG w, LONG h, LONG* sw, LONG* sh) {
@@ -75,14 +45,7 @@ void shown(LONG w, LONG h, LONG* sw, LONG* sh) {
   *sw = LONG(a);
   *sh = LONG(b);
 }
-// The size the game renders at for a real size (its client size: the render scale, the real shape).
-void client(LONG w, LONG h, LONG* cw, LONG* ch) {
-  UINT a = UINT(w), b = UINT(h);
-  if (w > 0 && h > 0) anvil11::sr::client_size(UINT(w), UINT(h), &a, &b);
-  *cw = LONG(a);
-  *ch = LONG(b);
-}
-bool faking() { return anvil11::sr::installed(); }
+bool faking() { return anvil11::sr::display_configured() && !anvil11::sr::t_internal; }
 // A size the game must be told as its mode's: the monitor's at startup, or the display mode the
 // swapchain is in now (after a live [display] resolution change the window covers that mode).
 bool real_size(LONG w, LONG h) {
@@ -171,30 +134,6 @@ BOOL WINAPI hk_enum_settings(void* dev, DWORD index, DEVMODEW* dm, DWORD flags) 
   return r;
 }
 
-// The game's own GetClientRect / GetWindowRect: a window covering the whole display (fullscreen)
-// has the scaled size, as the mode it picked. Wine 11's user32 makes both NtUserCallHwndParam(hwnd,
-// &{RECT* rect, UINT dpi}, code).
-ULONG_PTR WINAPI hk_call_hwnd_param(HWND w, DWORD_PTR p, DWORD code) {
-  if ((t_learn == 3 || t_learn == 4) && p && *reinterpret_cast<ULONG_PTR*>(p) == t_learn_arg) {
-    (t_learn == 3 ? g_code_client : g_code_window) = code;
-    t_learn = 0;
-  }
-  ULONG_PTR r = o_call_hwnd_param(w, p, code);
-  const bool is_client = code == g_code_client.load(), window = code == g_code_window.load();
-  if (!r || !p || (!is_client && !window) || !faking()) return r;
-  auto* rc = *reinterpret_cast<RECT**>(p);
-  if (!rc || !real_size(rc->right - rc->left, rc->bottom - rc->top) || !from_game()) return r;
-  LONG sw, sh;
-  client(rc->right - rc->left, rc->bottom - rc->top, &sw, &sh);
-  if (sw == rc->right - rc->left && sh == rc->bottom - rc->top) return r;
-  if (log_one())
-    ACO_LOG("desktop: game %s %ldx%ld -> %ldx%ld", is_client ? "GetClientRect" : "GetWindowRect", rc->right - rc->left,
-            rc->bottom - rc->top, sw, sh);
-  rc->right = rc->left + sw;
-  rc->bottom = rc->top + sh;
-  return r;
-}
-
 INT WINAPI hk_device_caps(HDC dc, INT index) {
   INT r = o_device_caps(dc, index);
   if ((index == HORZRES || index == VERTRES || index == DESKTOPHORZRES || index == DESKTOPVERTRES) && from_game()) {
@@ -269,6 +208,7 @@ void install_desktop() {
   const bool caps = aco::iat_hook(GetModuleHandleW(L"gdi32.dll"), "win32u.dll", "NtGdiGetDeviceCaps",
                                   reinterpret_cast<void*>(hk_device_caps), reinterpret_cast<void**>(&o_device_caps));
   if (two) {
+    anvil11::sr::InternalScope internal;
     MONITORINFO mi{sizeof(mi)};
     t_learn_arg = reinterpret_cast<ULONG_PTR>(&mi);
     t_learn = 1;
@@ -283,39 +223,22 @@ void install_desktop() {
     GetSystemMetrics(SM_CYVIRTUALSCREEN);
     t_learn = 0;
   }
-  const bool rects = aco::iat_hook(u, "win32u.dll", "NtUserCallHwndParam", reinterpret_cast<void*>(hk_call_hwnd_param),
-                                   reinterpret_cast<void**>(&o_call_hwnd_param));
-  if (rects) {
-    RECT r{};
-    t_learn_arg = reinterpret_cast<ULONG_PTR>(&r);
-    t_learn = 3;
-    GetClientRect(GetDesktopWindow(), &r);
-    t_learn = 4;
-    GetWindowRect(GetDesktopWindow(), &r);
-    t_learn = 0;
-  }
-  ACO_LOG("desktop: hooks monitor=%d (code %d) metrics=%d (code %d) modes=%d caps=%d rects=%d (codes %d %d); "
-          "monitor %ldx%ld",
-          two, int(g_code_monitor.load()), one, int(g_code_metrics.load()), modes, caps, rects,
-          int(g_code_client.load()), int(g_code_window.load()), g_real_w.load(), g_real_h.load());
+  ACO_LOG("desktop: hooks monitor=%d (code %d) metrics=%d (code %d) modes=%d caps=%d; monitor %ldx%ld",
+          two, int(g_code_monitor.load()), one, int(g_code_metrics.load()), modes, caps, g_real_w.load(), g_real_h.load());
 }
 
-// profile().window_message: WM_SIZE and WM_DISPLAYCHANGE at the display's real size carry the
-// scaled size, as the game's mode.
+// profile().window_message: WM_DISPLAYCHANGE carries the game's shaped display mode. Ordinary
+// window size and mouse coordinates use the same logical client instead (anvil11_coordinates).
 void window_message(unsigned msg, intptr_t* l) {
-  if ((msg != WM_SIZE && msg != WM_DISPLAYCHANGE) || !faking()) return;
+  if (msg != WM_DISPLAYCHANGE || !faking()) return;
   const LONG w = LOWORD(*l), h = HIWORD(*l);
   if (!real_size(w, h)) return;
   LONG sw, sh;
-  if (msg == WM_SIZE)
-    client(w, h, &sw, &sh);
-  else
-    shown(w, h, &sw, &sh);
+  shown(w, h, &sw, &sh);
   if (sw == w && sh == h) return;
   const LPARAM s = MAKELPARAM(sw, sh);
   if (log_one())
-    ACO_LOG("desktop: %s %ldx%ld told as %ux%u", msg == WM_SIZE ? "WM_SIZE" : "WM_DISPLAYCHANGE", w, h, LOWORD(s),
-            HIWORD(s));
+    ACO_LOG("desktop: WM_DISPLAYCHANGE %ldx%ld told as %ux%u", w, h, LOWORD(s), HIWORD(s));
   *l = s;
 }
 }  // namespace lumiere

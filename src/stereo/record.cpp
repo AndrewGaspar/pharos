@@ -18,6 +18,9 @@
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
 #include "stereo/camera.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "ports/anvil11_stereo.h"
+#endif
 
 namespace aco {
 
@@ -273,6 +276,26 @@ bool upload_only(ID3D11Resource* res) {
 using Cb1Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext1*, UINT, UINT, ID3D11Buffer* const*, const UINT*,
                                        const UINT*);
 
+unsigned filter_camera(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT count,
+                       ID3D11Buffer* const* buffers, const UINT* first, [[maybe_unused]] const UINT* lengths,
+                       ID3D11Buffer** output, UINT* offsets, UINT* sizes, [[maybe_unused]] std::shared_ptr<void>& pin) {
+#ifdef ANVIL11_STEREO_REPLAY
+  return anvil11::stereo::filter_camera(ctx, stage == kVS || stage == kPS || stage == kCS, start, count,
+                                       buffers, first, lengths, output, offsets, sizes, pin);
+#else
+  return cam_filter(ctx, stage, start, count, buffers, first, output, offsets, sizes);
+#endif
+}
+
+ID3D11SamplerState* const* filter_samplers(ID3D11SamplerState* const* input, [[maybe_unused]] UINT count,
+                                         [[maybe_unused]] ID3D11SamplerState** output) {
+#ifdef ANVIL11_STEREO_REPLAY
+  return input;
+#else
+  return upscaler_bind_samplers(input, count, output);
+#endif
+}
+
 // Rebinds the slots cam_filter redirected (bit i of mask) to the per-eye camera pool.
 template <typename SetCb1>
 void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, ID3D11Buffer** rb, UINT* rf, UINT* rn,
@@ -296,7 +319,8 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
                                                     ID3D11Buffer* const* b) {                                       \
     ID3D11Buffer* rb[16];                                                                                           \
     UINT rf[16], rn[16];                                                                                            \
-    unsigned mask = n <= 16 ? cam_filter(self, Stage, s, n, b, nullptr, rb, rf, rn) : 0;                           \
+    std::shared_ptr<void> pin;                                                                                      \
+    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, nullptr, nullptr, rb, rf, rn, pin) : 0;            \
     bool rec = ACO_REC_WANT(self);                                                                                  \
     if (rec) {                                                                                                      \
       Refs<ID3D11Buffer> r(b, n);                                                                                   \
@@ -318,7 +342,7 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
   void STDMETHODCALLTYPE hk_##S##SetSamplers(ID3D11DeviceContext* self, UINT s, UINT n,                              \
                                              ID3D11SamplerState* const* v) {                                        \
     ID3D11SamplerState* biased[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT];                                              \
-    v = upscaler_bind_samplers(v, n, biased); /* the LOD bias for a render scale changed while running */          \
+    v = filter_samplers(v, n, biased);                                                                            \
     if (ACO_REC_WANT(self)) {                                                                                       \
       Refs<ID3D11SamplerState> r(v, n);                                                                             \
       rec_push([s, n, r](ID3D11DeviceContext* c) { c->S##SetSamplers(s, n, r.data()); });                          \
@@ -329,7 +353,8 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
                                                      ID3D11Buffer* const* b, const UINT* f, const UINT* k) {        \
     ID3D11Buffer* rb[16];                                                                                           \
     UINT rf[16], rn[16];                                                                                            \
-    unsigned mask = n <= 16 ? cam_filter(self, Stage, s, n, b, f, rb, rf, rn) : 0;                                 \
+    std::shared_ptr<void> pin;                                                                                      \
+    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, f, k, rb, rf, rn, pin) : 0;                       \
     bool rec = ACO_REC_WANT(self);                                                                                  \
     if (rec) {                                                                                                      \
       Refs<ID3D11Buffer> r(b, n);                                                                                   \
@@ -403,33 +428,23 @@ void STDMETHODCALLTYPE hk_SetPredication(ID3D11DeviceContext* self, ID3D11Predic
   }
   ORIGF(SetPredication)(self, p, v);
 }
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_OMSetRenderTargets(ID3D11DeviceContext* self, UINT n, ID3D11RenderTargetView* const* rtv,
                                              ID3D11DepthStencilView* dsv) {
-  if (ACO_REC_WANT(self)) {
-    Refs<ID3D11RenderTargetView> r(rtv, n);
-    Ref<ID3D11DepthStencilView> d(dsv);
-    rec_push([n, r, d](ID3D11DeviceContext* c) { c->OMSetRenderTargets(n, r.data(), d.p); });
-  }
+  if (ACO_REC_WANT(self)) rec_om_set_render_targets(n, rtv, dsv);
   ORIGF(OMSetRenderTargets)(self, n, rtv, dsv);
 }
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_OMSetRenderTargetsAndUnorderedAccessViews(ID3D11DeviceContext* self, UINT nr,
                                                                     ID3D11RenderTargetView* const* rtv,
                                                                     ID3D11DepthStencilView* dsv, UINT us, UINT nu,
                                                                     ID3D11UnorderedAccessView* const* uav,
                                                                     const UINT* counts) {
-  if (ACO_REC_WANT(self)) {
-    bool keep_rt = nr == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL;
-    bool keep_uav = nu == D3D11_KEEP_UNORDERED_ACCESS_VIEWS;
-    Refs<ID3D11RenderTargetView> r(keep_rt ? nullptr : rtv, keep_rt ? 0 : nr);
-    Ref<ID3D11DepthStencilView> d(keep_rt ? nullptr : dsv);
-    Refs<ID3D11UnorderedAccessView> u(keep_uav ? nullptr : uav, keep_uav ? 0 : nu);
-    auto cv = copy_array(keep_uav ? nullptr : counts, keep_uav ? 0 : nu);
-    rec_push([nr, r, d, us, nu, u, cv](ID3D11DeviceContext* c) {
-      c->OMSetRenderTargetsAndUnorderedAccessViews(nr, r.data(), d.p, us, nu, u.data(), ptr_or_null(cv));
-    });
-  }
+  if (ACO_REC_WANT(self)) rec_om_set_render_targets_and_uavs(nr, rtv, dsv, us, nu, uav, counts);
   ORIGF(OMSetRenderTargetsAndUnorderedAccessViews)(self, nr, rtv, dsv, us, nu, uav, counts);
 }
+#endif
 void STDMETHODCALLTYPE hk_OMSetBlendState(ID3D11DeviceContext* self, ID3D11BlendState* s, const FLOAT f[4], UINT mask) {
   if (ACO_REC_WANT(self)) {
     Ref<ID3D11BlendState> r(s);
@@ -462,20 +477,18 @@ void STDMETHODCALLTYPE hk_RSSetState(ID3D11DeviceContext* self, ID3D11Rasterizer
   }
   ORIGF(RSSetState)(self, s);
 }
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_RSSetViewports(ID3D11DeviceContext* self, UINT n, const D3D11_VIEWPORT* v) {
-  if (ACO_REC_WANT(self)) {
-    auto vv = copy_array(v, n);
-    rec_push([n, vv](ID3D11DeviceContext* c) { c->RSSetViewports(n, ptr_or_null(vv)); });
-  }
+  if (ACO_REC_WANT(self)) rec_rs_set_viewports(n, v);
   ORIGF(RSSetViewports)(self, n, v);
 }
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_RSSetScissorRects(ID3D11DeviceContext* self, UINT n, const D3D11_RECT* r) {
-  if (ACO_REC_WANT(self)) {
-    auto rv = copy_array(r, n);
-    rec_push([n, rv](ID3D11DeviceContext* c) { c->RSSetScissorRects(n, ptr_or_null(rv)); });
-  }
+  if (ACO_REC_WANT(self)) rec_rs_set_scissor_rects(n, r);
   ORIGF(RSSetScissorRects)(self, n, r);
 }
+#endif
 void STDMETHODCALLTYPE hk_CopyStructureCount(ID3D11DeviceContext* self, ID3D11Buffer* dst, UINT off,
                                              ID3D11UnorderedAccessView* src) {
   if (ACO_REC_WANT(self)) {
@@ -1118,6 +1131,35 @@ void rec_cs_set_shader(ID3D11ComputeShader* s, ID3D11ClassInstance* const*, UINT
   Ref<ID3D11ComputeShader> r(s);
   rec_push([r](ID3D11DeviceContext* c) { c->CSSetShader(r.p, nullptr, 0); });
 }
+void rec_om_set_render_targets(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+  Refs<ID3D11RenderTargetView> r(rtv, n);
+  Ref<ID3D11DepthStencilView> d(dsv);
+  rec_push([n, r, d](ID3D11DeviceContext* c) { c->OMSetRenderTargets(n, r.data(), d.p); });
+}
+
+void rec_om_set_render_targets_and_uavs(UINT nr, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv,
+                                       UINT us, UINT nu, ID3D11UnorderedAccessView* const* uav, const UINT* counts) {
+  bool keep_rt = nr == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL;
+  bool keep_uav = nu == D3D11_KEEP_UNORDERED_ACCESS_VIEWS;
+  Refs<ID3D11RenderTargetView> r(keep_rt ? nullptr : rtv, keep_rt ? 0 : nr);
+  Ref<ID3D11DepthStencilView> d(keep_rt ? nullptr : dsv);
+  Refs<ID3D11UnorderedAccessView> u(keep_uav ? nullptr : uav, keep_uav ? 0 : nu);
+  auto cv = copy_array(keep_uav ? nullptr : counts, keep_uav ? 0 : nu);
+  rec_push([nr, r, d, us, nu, u, cv](ID3D11DeviceContext* c) {
+    c->OMSetRenderTargetsAndUnorderedAccessViews(nr, r.data(), d.p, us, nu, u.data(), ptr_or_null(cv));
+  });
+}
+
+void rec_rs_set_viewports(UINT n, const D3D11_VIEWPORT* v) {
+  auto vv = copy_array(v, n);
+  rec_push([n, vv](ID3D11DeviceContext* c) { c->RSSetViewports(n, ptr_or_null(vv)); });
+}
+
+void rec_rs_set_scissor_rects(UINT n, const D3D11_RECT* r) {
+  auto rv = copy_array(r, n);
+  rec_push([n, rv](ID3D11DeviceContext* c) { c->RSSetScissorRects(n, ptr_or_null(rv)); });
+}
+
 void rec_clear_state() {
   rec_push([](ID3D11DeviceContext* c) { c->ClearState(); });
 }
@@ -1174,18 +1216,28 @@ void rec_install(ID3D11DeviceContext* imm) {
   H(IASetIndexBuffer);
   H(IASetPrimitiveTopology);
   H(SetPredication);
+#ifndef ANVIL11_STEREO_REPLAY
   H(OMSetRenderTargets);
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
   H(OMSetRenderTargetsAndUnorderedAccessViews);
+#endif
   H(OMSetBlendState);
   H(OMSetDepthStencilState);
   H(SOSetTargets);
   H(RSSetState);
+#ifndef ANVIL11_STEREO_REPLAY
   H(RSSetViewports);
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
   H(RSSetScissorRects);
+#endif
   H(CopyStructureCount);
   H(GenerateMips);
   H(SetResourceMinLOD);
+#ifndef ANVIL11_STEREO_REPLAY
   H(ResolveSubresource);
+#endif
   H(CSSetUnorderedAccessViews);
   H1(CopySubresourceRegion1);
   H1(UpdateSubresource1);

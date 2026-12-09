@@ -1,0 +1,169 @@
+#include "ports/anvil11_fg.h"
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <atomic>
+
+#include "core/config.h"
+#include "core/function_key.h"
+#include "core/hook.h"
+#include "core/log.h"
+#include "core/vtidx.h"
+#include "dlss/upscaler.h"
+#include "fg/color.h"
+#include "ports/anvil11_config.h"
+#include "ports/anvil11_sr.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "ports/anvil11_stereo.h"
+#endif
+
+namespace anvil11::fg {
+namespace {
+using Microsoft::WRL::ComPtr;
+
+std::atomic<bool> g_capture{false};
+std::atomic<bool> g_resized{false};
+ComPtr<ID3D11Device> g_device;
+IDXGISwapChain* g_chain = nullptr;  // the last chain passed to FG, identity only
+
+struct Toggle {
+  bool enabled = false, ini_on = false, down = false;
+  void update(const anvil11::Config& cfg) {
+    if (ini_on != cfg.fg_enabled) {
+      ini_on = cfg.fg_enabled;
+      enabled = ini_on;
+    }
+    const int key = aco::function_key(std::string_view(cfg.fg_toggle_key));
+    const bool pressed = key && (GetAsyncKeyState(key) & 0x8000);
+    if (pressed && !down) {
+      enabled = !enabled;
+      ACO_LOG("fg: %s toggled Frame Generation %s", cfg.fg_toggle_key.c_str(), enabled ? "on" : "off");
+    }
+    down = pressed;
+  }
+} g_toggle;
+
+aco::Config& backend_settings() {
+  // Inline evaluation reads this on the render thread. The NGX init thread sees the same
+  // immutable initialisation defaults in its own copy.
+  static thread_local aco::Config settings = [] {
+    aco::Config c;
+    c.fg_mode = "d3d12";
+    c.fg_present_thread = 0;
+    c.fg_toggle_key = "none";
+    c.fg_camera_unjitter = false;
+    return c;
+  }();
+  return settings;
+}
+
+bool eligible_chain(IDXGISwapChain* sc) {
+  using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
+  DXGI_SWAP_CHAIN_DESC desc{};
+  return SUCCEEDED(aco::orig<GetDesc>(sc, aco::vt::SwapChain_GetDesc)(sc, &desc)) &&
+         (desc.BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+          desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) &&
+         desc.SampleDesc.Count == 1 &&
+         (desc.SwapEffect == DXGI_SWAP_EFFECT_DISCARD || desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL) &&
+         aco::fg_color::space(sc, desc.BufferDesc.Format) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+}
+
+void release_inputs(const aco::FgInputs& in) {
+  if (in.mv) in.mv->Release();
+  if (in.depth) in.depth->Release();
+  if (in.hudless) in.hudless->Release();
+}
+}  // namespace
+
+const aco::Config& settings() {
+  return backend_settings();
+}
+
+int bootstrap_delay_ms() { return config().fg_bootstrap_delay_ms; }
+
+bool capture_enabled() {
+  return g_capture.load(std::memory_order_relaxed);
+}
+
+void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
+void resize() { g_resized = true; }
+
+bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+             bool stereo_image) {
+  const auto& cfg = config();
+  g_toggle.update(cfg);
+  if (!g_toggle.enabled || sr::selected_adapter_vendor() != 0x10de || aco::fg12_bootstrap_failed()) {
+    if (g_capture.exchange(false)) aco::fg12_break_history();
+    return false;
+  }
+  if ((flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) != 0 ||
+      !eligible_chain(sc)) {
+    if (g_capture.exchange(false)) aco::fg12_break_history();
+    return false;
+  }
+  if (g_chain != sc) {
+    ComPtr<ID3D11Device> device;
+    if (FAILED(sc->GetDevice(IID_PPV_ARGS(&device))) || (g_device && g_device != device)) {
+      if (g_capture.exchange(false)) aco::fg12_break_history();
+      return false;  // this process's FG12 backend belongs to its original NVIDIA device
+    }
+    g_chain = sc;
+    g_device = device;
+    aco::fg12_break_history();
+    ACO_LOG("fg: attached to the SDR game swapchain %p on D3D11 device %p (inline)",
+            static_cast<void*>(sc), static_cast<void*>(device.Get()));
+  }
+  if (g_resized.exchange(false)) aco::fg12_break_history();
+  g_capture = true;
+  auto& backend = backend_settings();
+  if (backend.fg_hudless != cfg.fg_hudless || backend.fg_count != cfg.fg_count ||
+      backend.fg_count_min != cfg.fg_count_min || backend.fg_count_max != cfg.fg_count_max ||
+      backend.fg_target_hz != float(cfg.fg_target_hz))
+    aco::fg12_break_history();
+  backend.fg_hudless = cfg.fg_hudless;
+  backend.fg_count = cfg.fg_count;
+  backend.fg_count_min = cfg.fg_count_min;
+  backend.fg_count_max = cfg.fg_count_max;
+  backend.fg_target_hz = float(cfg.fg_target_hz);
+  backend.fg_trace_presents = cfg.fg_trace_presents;
+  backend.fg_trace_shots = cfg.fg_trace_shots;
+  backend.reflex_fps_limit = cfg.reflex.fps_limit;
+
+#ifdef ANVIL11_STEREO_REPLAY
+  if (stereo_image) {
+    aco::FgStereoInputs pair{};
+    ComPtr<ID3D11Texture2D> left, right;
+    if (!stereo::fg_colors(sc, left.GetAddressOf(), right.GetAddressOf()) || !sr::fg_stereo_inputs(sc, pair.eye)) {
+      if (frames % 300 == 0) ACO_LOG("fg: the packed stereo frame lacks two matching FG snapshots");
+      aco::fg12_break_history();
+      return false;
+    }
+    pair.color[0] = left.Get();
+    pair.color[1] = right.Get();
+    pair.compose = stereo::compose_generated;
+    ComPtr<ID3D11Texture2D> overlay[2];
+    if (cfg.fg_recompose_hud && cfg.fg_hudless &&
+        sr::fg_stereo_overlays(sc, pair.eye[0].frame, pair.eye[0].scene_region, overlay[0].GetAddressOf(),
+                              overlay[1].GetAddressOf())) {
+      pair.overlay[0] = overlay[0].Get();
+      pair.overlay[1] = overlay[1].Get();
+      pair.draw_overlay = sr::draw_fg_stereo_overlay;
+    }
+    const bool handled = aco::fg12_present_stereo(sc, sync, flags, real, hr, frames, pair);
+    for (const auto& eye : pair.eye) release_inputs(eye);
+    return handled;
+  }
+#endif
+  if (sr::stereo_active() || sr::native_fg_stereo()) {
+    aco::fg12_break_history();
+    return false;
+  }
+  aco::FgInputs in{};
+  sr::fg_inputs(sc, &in);
+  const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in);
+  release_inputs(in);
+  return handled;
+}
+
+}  // namespace anvil11::fg

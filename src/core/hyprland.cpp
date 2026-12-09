@@ -155,21 +155,36 @@ size_t field(const std::string& j, const char* key, size_t from, size_t end) {
 struct Client {
   std::string address, title, stereo;
   int w = 0, h = 0, monitor = -1, pid = 0;
-  bool mapped = false, has_hsbs_tag = false;
+  bool mapped = false, native_wayland = false, has_hsbs_tag = false, has_sbs_tag = false;
 };
 
-// All clients in `j/clients` (a JSON array of flat-ish objects; each starts with "address").
+// Hyprland also puts an "address" inside each client's workspace. Consume the
+// entire outer JSON object, including its nested fields and quoted title.
+size_t object_end(const std::string& json, size_t begin) {
+  unsigned depth = 0;
+  bool quoted = false;
+  for (size_t i = begin; i < json.size(); ++i) {
+    const char ch = json[i];
+    if (quoted && ch == '\\') ++i;
+    else if (ch == '"') quoted = !quoted;
+    else if (!quoted && ch == '{') ++depth;
+    else if (!quoted && ch == '}' && !--depth) return i + 1;
+  }
+  return std::string::npos;
+}
 std::vector<Client> clients(const std::string& j) {
   std::vector<Client> out;
   size_t pos = 0;
-  while ((pos = j.find("\"address\":", pos)) != std::string::npos) {
-    size_t next = j.find("\"address\":", pos + 10);
-    size_t end = next == std::string::npos ? j.size() : next;
+  while ((pos = j.find('{', pos)) != std::string::npos) {
+    const size_t end = object_end(j, pos);
+    if (end == std::string::npos) break;
     Client c;
     size_t a = field(j, "address", pos, end);
     if (a != std::string::npos && j[a] == '"') c.address = j.substr(a + 1, j.find('"', a + 1) - a - 1);
     size_t m = field(j, "mapped", pos, end);
     c.mapped = m != std::string::npos && j.compare(m, 4, "true") == 0;
+    const auto x = field(j, "xwayland", pos, end);
+    c.native_wayland = x != std::string::npos && j.compare(x, 5, "false") == 0;
     size_t t = field(j, "title", pos, end);
     if (t != std::string::npos && j[t] == '"') c.title = j.substr(t + 1, j.find('"', t + 1) - t - 1);
     size_t s = field(j, "stereo", pos, end);
@@ -178,6 +193,7 @@ std::vector<Client> clients(const std::string& j) {
     if (tags != std::string::npos && j[tags] == '[') {
       size_t close = std::min(j.find(']', tags), end);
       c.has_hsbs_tag = j.find("\"stereo-hsbs\"", tags) < close;
+      c.has_sbs_tag = j.find("\"stereo-sbs\"", tags) < close;
     }
     size_t p = field(j, "pid", pos, end);
     if (p != std::string::npos) c.pid = atoi(j.c_str() + p);
@@ -300,10 +316,12 @@ std::atomic<int> g_display_stereo{-1};
 std::atomic<HWND> g_swapchain_window{nullptr};
 
 // The focused desktop output can belong to a different game or the host of a stream.
-int display_stereo(HWND hwnd, Client& me, bool startup) {
+int display_stereo(HWND hwnd, Client& me, bool startup, std::vector<Client>* observed = nullptr) {
   auto reply = hypr_request("j/clients");
   if (reply.empty()) return -1;
-  me = owned_client(hwnd, clients(reply), startup);
+  auto all = clients(reply);
+  me = owned_client(hwnd, all, startup);
+  if (observed) *observed = std::move(all);
   if (!me.mapped || me.monitor < 0) return 0;
   for (const auto& m : monitors(hypr_request("j/monitors")))
     if (m.id == me.monitor) return m.stereo ? 1 : 0;
@@ -311,11 +329,16 @@ int display_stereo(HWND hwnd, Client& me, bool startup) {
 }
 
 std::mutex g_mu;
+// The worker lives for the process. An auto-reset event remembers a change during an IPC request.
+HANDLE wake_event() {
+  static HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  return wake;
+}
+bool g_pinned = false;
 std::string g_want;     // tag to keep on the window ("" = none)
 std::string g_applied;  // tag currently applied
 std::string g_address;  // window it is applied to
 int g_pid = 0;
-std::string g_last;     // last outcome, for status
 std::atomic<bool> g_thread{false};
 
 std::string tag_request(const std::string& sign_tag, const std::string& address) {
@@ -327,35 +350,57 @@ std::string tag_request(const std::string& sign_tag, const std::string& address)
 }
 
 void step() {
+  HWND hwnd;
+  bool pinned;
+  {
+    std::lock_guard lk(g_mu);
+    hwnd = g_swapchain_window.load();
+    pinned = g_pinned;
+  }
+  if (!pinned && !IsWindow(hwnd)) hwnd = main_window();
   Client client;
-  HWND hwnd = g_swapchain_window.load();
-  int ds = display_stereo(IsWindow(hwnd) ? hwnd : main_window(), client, false);
-  if (ds != g_display_stereo.exchange(ds))
-    ACO_LOG("hyprland: the game's display is %s", ds == 1 ? "a stereo (side-by-side) output" : ds == 0 ? "mono" : "unknown");
-  std::lock_guard lk(g_mu);
+  std::vector<Client> observed;
+  int ds = display_stereo(hwnd, client, false, &observed);
+  std::string want;
+  {
+    std::lock_guard lk(g_mu);
+    if (g_pinned && hwnd != g_swapchain_window.load()) return;
+    if (ds != g_display_stereo.exchange(ds))
+      ACO_LOG("hyprland: the game's display is %s", ds == 1 ? "a stereo (side-by-side) output" : ds == 0 ? "mono" : "unknown");
+    want = g_want;
+  }
+  // Only this worker updates the applied tag. Its socket requests never hold the render thread's mutex.
+  if (ds == -1 && client.address.empty()) return;
   if (client.address != g_address || client.pid != g_pid) {
+    // Remove our tag only if this is still the client to which it was applied.
+    for (const auto& old : observed)
+      if (!g_applied.empty() && old.address == g_address && old.pid == g_pid) {
+        if (tag_request("-" + g_applied, g_address) != "ok") return;
+        break;
+      }
     g_applied.clear();
     g_address = client.address;
     g_pid = client.pid;
   }
-  if (g_address.empty()) return;
-  const auto& want = g_want;
-  if (g_applied == want) {
-    g_last = "window " + client.address + " \"" + client.title + "\" " + std::to_string(client.w) + "x" + std::to_string(client.h) +
-             ", tag " + (want.empty() ? "(none)" : want) + ", compositor stereo: " + (client.stereo.empty() ? "?" : client.stereo);
-    return;
+  if (g_address.empty() || want == g_applied) return;
+  if (!g_applied.empty()) {
+    if (tag_request("-" + g_applied, g_address) != "ok") return;
+    g_applied.clear();
   }
-  if (!g_applied.empty()) tag_request("-" + g_applied, g_address);
+  // A tag that was already present belongs to the user or another compositor rule.
+  if ((want == "stereo-hsbs" && client.has_hsbs_tag) || (want == "stereo-sbs" && client.has_sbs_tag)) return;
   std::string r = want.empty() ? "ok" : tag_request("+" + want, g_address);
   ACO_LOG("hyprland: window %s (\"%s\", %dx%d): tag %s -> %s", client.address.c_str(), client.title.c_str(), client.w, client.h,
-         want.empty() ? "(cleared)" : want.c_str(), r.substr(0, 120).c_str());
-  g_applied = want;
+          want.empty() ? "(cleared)" : want.c_str(), r.substr(0, 120).c_str());
+  if (r == "ok") g_applied = want;
 }
 
 void thread_main() {
+  HANDLE wake = wake_event();
   for (;;) {
     step();
-    Sleep(1000);
+    if (wake) WaitForSingleObject(wake, 1000);
+    else Sleep(1000);
   }
 }
 
@@ -421,19 +466,44 @@ void hypr_start() {
   std::thread(thread_main).detach();
 }
 
-void hypr_set_window_tag(const std::string& tag) {
-  if (display_hint_sbs()) return;  // the stream client tags its own window
+void hypr_watch_window(HWND hwnd) {
+  if (display_hint_sbs()) return;
   {
     std::lock_guard lk(g_mu);
+    if (g_pinned && hwnd == g_swapchain_window.load()) return;
+    g_pinned = true;
+    g_want.clear();
+    g_swapchain_window = hwnd;
+    g_display_stereo = -1;
+  }
+  if (HANDLE wake = wake_event()) SetEvent(wake);
+  hypr_start();
+}
+
+void hypr_set_window_tag(const std::string& tag) {
+  if (display_hint_sbs()) return;  // the stream client tags its own window
+  bool changed;
+  {
+    std::lock_guard lk(g_mu);
+    changed = g_want != tag;
     g_want = tag;
   }
-  if (!tag.empty()) ACO_LOG("hyprland: keeping window tag %s on this process's window", tag.c_str());
+  if (changed) {
+    if (HANDLE wake = wake_event()) SetEvent(wake);
+    if (!tag.empty()) ACO_LOG("hyprland: keeping window tag %s on this process's window", tag.c_str());
+  }
   hypr_start();
 }
 
 int hypr_display_stereo() { return display_hint_sbs() ? 1 : g_display_stereo.load(); }
 
 std::string process_env(const char* name) { return env(name); }
+
+bool hypr_native_stereo_window(HWND hwnd) {
+  if (!hwnd || !hypr_available() || display_hint_sbs()) return false;
+  Client me;
+  return display_stereo(hwnd, me, true) == 1 && me.native_wayland;
+}
 
 int hypr_display_stereo_now(HWND hwnd) {
   if (display_hint_sbs()) return g_display_stereo = 1;

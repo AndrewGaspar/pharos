@@ -193,15 +193,21 @@ port_version(bifrost bifrost)
 # camera layout, src/ports/anvil11_profile.h). The log and
 # options files are <name>.log and <name>.ini.
 function(add_anvil11_port name executable title game)
-  add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp
-    src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def
+  add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp src/ports/anvil11_coordinates.cpp
+    src/ports/anvil11_stereo_display.cpp src/ports/anvil11_stereo.cpp src/stereo/record.cpp src/core/hyprland.cpp
+    src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/ports/anvil11_fg.cpp src/core/d3d11_forward.cpp
+    src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
+    src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
     ${ARGN})
-  target_compile_definitions(${name} PRIVATE PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
+  target_include_directories(${name} PRIVATE ${VULKAN_HEADERS}/include)
+  target_compile_definitions(${name} PRIVATE ANVIL11_FG ANVIL11_STEREO_REPLAY PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
+  target_link_libraries(${name} PRIVATE ws2_32 shell32 ole32)
   port_version(${name} ${name})
 endfunction()
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
 add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/gaslight_profile.cpp
-  src/ports/gaslight_game.cpp)
+  src/ports/gaslight_game.cpp src/ports/gaslight_stereo_camera.cpp)
+target_compile_definitions(gaslight PRIVATE GASLIGHT_STEREO_CAMERA_PROBE)
 # Lumiere: Assassin's Creed Unity (D3D11, ACU.exe): the same, with Unity's passes and camera layout.
 add_anvil11_port(lumiere ACU Lumiere "Assassin's Creed Unity" src/ports/lumiere_profile.cpp
-  src/ports/lumiere_desktop.cpp src/ports/lumiere_game.cpp src/ports/lumiere_lab.cpp src/core/iat.cpp)
+  src/ports/lumiere_desktop.cpp src/ports/lumiere_game.cpp src/ports/lumiere_lab.cpp src/ports/gaslight_stereo_camera.cpp)

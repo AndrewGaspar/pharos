@@ -1,4 +1,6 @@
 #pragma once
+
+#include "fg/region.h"
 #include <d3d11.h>
 
 #include <functional>
@@ -56,11 +58,24 @@ struct FgCamera {
 struct FgInputs {
   ID3D11Texture2D* mv = nullptr;       // RG16F, render res, UV units, prev - cur
   ID3D11Resource* depth = nullptr;     // R32F raw reversed-Z device depth, render res
-  ID3D11Texture2D* hudless = nullptr;  // DLSS output (scene without UI, before the composite), display res
+  ID3D11Texture2D* hudless = nullptr;  // DLSS output before UI, sized to the displayed scene
   uint32_t render_w = 0, render_h = 0;
   float jitter_x = 0, jitter_y = 0;    // pixels
   uint64_t frame = 0;                  // upscaler frame counter at execution
   FgCamera cam;
+  FgSceneRegion scene_region;
+};
+struct FgStereoInputs {
+  FgInputs eye[2];  // borrowed; both must be from the current real frame
+  ID3D11Texture2D* color[2]{};  // separate display-size eye images, including the HUD
+  // Pack two interpolated eye images in the same layout as the already-packed rendered frame.
+  // Called on the rendering thread. The backend restores the rendered image after the call(s).
+  bool (*compose)(ID3D11Texture2D* dst, ID3D11Texture2D* left, ID3D11Texture2D* right) = nullptr;
+  // Optional borrowed textures for two matched 2× MSAA premultiplied HUD layers. When present,
+  // generate from each HUDless eye, then composite its layer before packing.
+  ID3D11Texture2D* overlay[2]{};
+  bool (*draw_overlay)(unsigned eye, ID3D11Texture2D* generated, ID3D11Texture2D* overlay,
+                       ID3D11Texture2D** composite) = nullptr;
 };
 bool upscaler_fg_inputs(FgInputs* out);
 // Engine depth (AddRef'd) before Present advances the frame, including native TAA.

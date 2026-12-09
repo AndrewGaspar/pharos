@@ -9,9 +9,13 @@ real-to-real shift. Timing: present-call intervals split by transition (G->R, R-
 call durations, game arrival intervals. Smoothness: cumulative image position vs present time
 (a constant-rate spin should be a straight line); residual in px and in ms.
 
-usage: fg-pacing.py <dir> [--json out.json]
+usage: fg-pacing.py <dir> [--json out.json] [--sbs]
+For side-by-side output, --sbs reports each eye's measured interpolation ratio
+and compares generated stereo disparity to textured patches with stable disparity
+in the surrounding real pair. Missing samples indicate insufficient evidence.
 """
 import json
+from itertools import groupby
 import struct
 import sys
 
@@ -49,6 +53,24 @@ def load(d):
     return rows, bands
 
 
+def recover_inline_multipliers(rows):
+    """Early inline traces wrote the generated count on G and 1 on R (Gaslight r101)."""
+    recovered = 0
+    for _, siblings in groupby(rows, key=lambda row: row["frame"]):
+        group = list(siblings)
+        generated, real = group[:-1], group[-1]
+        count = len(generated)
+        if not count or (real["kind"], real["gi"], real["gn"]) != ("R", 0, 1):
+            continue
+        # A complete, ordered run proves the multiplier. Leave partial runs and other writers alone.
+        if all((row["kind"], row["gi"], row["gn"]) == ("G", index, count)
+               for index, row in enumerate(generated, 1)):
+            for row in group:
+                row["gn"] = count + 1
+            recovered += 1
+    return recovered
+
+
 def phase_shift(a, b):
     """Shift (dx, dy) such that b(x) ~ a(x - dx), sub-pixel, plus peak strength."""
     h, w = a.shape
@@ -81,6 +103,45 @@ def shifts(bands, i, j):
         dx, dy, pk = phase_shift(bands[i][:, x0:x1], bands[j][:, x0:x1])
         out.append((dx, pk))
     return out
+
+
+def stereo_disparities(band):
+    """Measure right-minus-left disparity in disjoint patches at matching pane coordinates."""
+    h, w = band.shape
+    if w % 2 or h < 4:
+        return np.empty(0)
+    left, right = np.split(band, 2, axis=1)
+    # Local patches separate foreground/background. Exclude poorly matched or textureless
+    # regions, vertical disagreement and wraparound peaks.
+    tile = min(128, w // 2)
+    if tile < 32:
+        return np.empty(0)
+    measured = []
+    for x in range(0, w // 2 - tile + 1, tile):
+        a, b = left[:, x:x + tile], right[:, x:x + tile]
+        if min(a.std(), b.std()) < 2.0:
+            measured.append(np.nan)
+            continue
+        dx, dy, peak = phase_shift(a, b)
+        measured.append(dx if peak >= 0.12 and abs(dy) <= 1.5 and abs(dx) <= tile / 4 else np.nan)
+    return np.asarray(measured)
+
+
+def compare_stereo_disparities(previous, generated, current, fraction, result):
+    # Select the witnesses from the two REAL frames only. A missing/flat generated pane
+    # must remain visible in the denominator. Near-zero reference disparity is ambiguous.
+    stable = (np.isfinite(previous) & np.isfinite(current) & (abs(previous) >= 1.5)
+              & (abs(current) >= 1.5) & (abs(current - previous) <= 1.0))
+    expected = (previous + fraction * (current - previous))[stable]
+    observed = generated[stable]
+    result["bracketed_patches"] += len(expected)
+    valid = np.isfinite(observed)
+    error = abs(observed[valid] - expected[valid])
+    result["matched_patches"] += int(valid.sum())
+    result["within_one_pixel"] += int((error <= 1.0).sum())
+    result["closer_to_correct_than_flat_or_swapped"] += int(np.sum(
+        (error < abs(observed[valid])) & (error < abs(observed[valid] + expected[valid]))))
+    result["errors"].extend(error)
 
 
 def stats(v):
@@ -146,6 +207,9 @@ def display_models(t, pos, res):
             resid += local_residual(vb, pos[idx])
         r = stats(np.abs(resid))
         res[f"display_{model}"] = {"resid_abs_px": r, "repeat_vblanks": reps, "dropped_frames": drops, "vblanks": n_vb}
+        if not r['n']:
+            print(f'  display {model}: too few samples for a position residual')
+            continue
         extra = "" if model == "vrr" else (f"; vblanks repeating a frame {100.0 * reps / max(n_vb, 1):.1f}%, frames "
                                            f"never shown {100.0 * drops / (8 * len(t)):.1f}%")
         print(f"  display {model:7s} @{hz:.0f} Hz: |position residual| mean {r['mean']:.2f} p90 {r['p90']:.2f} "
@@ -155,7 +219,11 @@ def display_models(t, pos, res):
 def main():
     d = sys.argv[1]
     rows, bands = load(d)
+    recovered = recover_inline_multipliers(rows)
     res = {}
+    if recovered:
+        res["recovered_inline_multiplier_runs"] = recovered
+        print(f"Recovered multiplier from {recovered} complete legacy inline runs")
     kinds = "".join(r["kind"] for r in rows)
     print(f"{d}: {len(rows)} presents ({kinds.count('G')} G, {kinds.count('R')} R, {kinds.count('N')} N)")
     span = (rows[-1]["call_us"] - rows[0]["call_us"]) / 1e6 if len(rows) > 1 else 0
@@ -224,7 +292,7 @@ def main():
         print(json.dumps(res) if "--json" in sys.argv else "", end="")
         return
     # ---- content
-    shot_rows = [r for r in rows if r["shot"] >= 0]
+    shot_rows = [r for r in rows if 0 <= r["shot"] < len(bands)]
     shot_rows.sort(key=lambda r: r["shot"])
     sh = []  # per consecutive pair: (dx_left, dx_right, peak_l, peak_r)
     for a, b in zip(shot_rows, shot_rows[1:]):
@@ -234,6 +302,9 @@ def main():
     # (2x: 0.5). d(R, Gi) is the sum of the consecutive shifts up to Gi.
     ratios, agree = [], []
     per_index = {}  # (i, m) -> ratios
+    eye_ratios = {} if '--sbs' in sys.argv else None
+    disparities = [stereo_disparities(bands[r["shot"]]) for r in shot_rows] if eye_ratios is not None else []
+    depth_checks = {}
     nonmono = runs = 0
     for i in range(len(shot_rows) - 2):
         a = shot_rows[i]
@@ -249,6 +320,18 @@ def main():
         if b["kind"] != "R" or any(g["frame"] != b["frame"] for g in gens):
             continue
         rr = shifts(bands, a["shot"], b["shot"])
+        multiplier = b["gn"]
+        complete = (len(gens) == multiplier - 1 and
+                    all(g["gn"] == multiplier and g["gi"] == k for k, g in enumerate(gens, 1)) and
+                    b["frame"] == a["frame"] + 1)
+        if eye_ratios is not None and complete:
+            for n, g in enumerate(gens, start=1):
+                eye_ratios.setdefault((g['gi'], multiplier), ([], []))
+                measured = depth_checks.setdefault((n, multiplier), {
+                    "bracketed_patches": 0, "matched_patches": 0, "within_one_pixel": 0,
+                    "closer_to_correct_than_flat_or_swapped": 0, "errors": [],
+                })
+                compare_stereo_disparities(disparities[i], disparities[i + n], disparities[j], n / multiplier, measured)
         runs += 1
         for side in (0, 1):
             # 2x: the direct R->R' shift (as before). Multi Frame Generation: the sum of the run's
@@ -263,11 +346,42 @@ def main():
                 q = cum / dt
                 key = (g["gi"], g["gn"])
                 per_index.setdefault(key, []).append(q)
+                if eye_ratios is not None and complete:
+                    eye_ratios[key][side].append(q)
                 ratios.append(q)
                 if q < prev_ratio:
                     nonmono += 1
                 prev_ratio = q
             agree.append(abs(cum + sh[j - 1][side] - dt))
+    if eye_ratios is not None:
+        black_panes = {}
+        for row in shot_rows:
+            status = black_panes.setdefault(row["kind"], {"samples": 0, "left_black": 0, "right_black": 0})
+            band = bands[row["shot"]]
+            if band.shape[1] % 2:
+                raise ValueError("SBS trace requires an even band width")
+            left, right = np.hsplit(band, 2)
+            status["samples"] += 1
+            status["left_black"] += int(not left.any())
+            status["right_black"] += int(not right.any())
+        res["black_panes_by_present_kind"] = black_panes
+        for kind, counts in sorted(black_panes.items()):
+            print(f"  {kind}: black L/R bands {counts['left_black']}/{counts['right_black']} "
+                  f"in {counts['samples']} samples")
+        res["gen_disparity_by_index"] = {}
+        for (index, multiplier), measured in sorted(depth_checks.items()):
+            measured["absolute_error_px"] = stats(measured.pop("errors"))
+            key = f"{index}/{multiplier}"
+            res["gen_disparity_by_index"][key] = measured
+            print(f"  stereo disparity {key}: {measured['closer_to_correct_than_flat_or_swapped']} consistent of "
+                  f"{measured['bracketed_patches']} stable real-frame patches ({measured['matched_patches']} matched)")
+        res['gen_ratio_by_eye'] = {}
+        for (index, multiplier), eyes in sorted(eye_ratios.items()):
+            key = f'{index}/{multiplier}'
+            values = {name: stats(samples) for name, samples in zip(('left', 'right'), eyes)}
+            res['gen_ratio_by_eye'][key] = values
+            for name, value in values.items():
+                print(fmt(f'{name} eye shift ratio {key}', value, ''))
     if ratios:
         res["gen_ratio"] = stats(ratios)
         res["gen_ratio_closure_px"] = stats(agree)

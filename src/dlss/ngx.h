@@ -42,7 +42,9 @@ class Params {
 bool init(ID3D11Device* dev, const std::wstring& data_path);
 // The driver's NGX core (_nvngx.dll), loaded on first use (also by the Vulkan Frame Generation path).
 HMODULE core_module();
-void shutdown(ID3D11Device* dev);
+// Registers one private warmup device before the rendering device. Release the returned
+// parameters and any warmup feature after preheating. The device stays alive for the process.
+Params warmup_params(ID3D11Device* dev, const std::wstring& data_path);
 bool initialized();
 bool dlss_available();
 

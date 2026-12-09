@@ -21,11 +21,11 @@ if [[ $target == gaslight || $target == lumiere ]]; then
   # No shader table (docs/GASLIGHT.md, docs/LUMIERE.md: the passes are recognised by shader hash at
   # runtime).
   sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
-  cp "$root/dist/$target.ini" "$sdk/nvngx_dlss.dll" "$out/"
+  cp "$root/dist/$target.ini" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$out/"
   pkg=$build/ports/$target/package
   rm -rf "$pkg"
   mkdir -p "$pkg/files"
-  cp "$out/$proxy.dll" "$out/$target.ini" "$out/nvngx_dlss.dll" "$pkg/files/"
+  cp "$out/$proxy.dll" "$out/$target.ini" "$out/nvngx_dlss.dll" "$out/nvngx_dlssg.dll" "$pkg/files/"
   cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
   cp "$root/dist/ports/$target-options.toml" "$pkg/quiver-options.toml"
   echo "$pkg"

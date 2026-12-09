@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -21,12 +22,30 @@
 #include "core/d3d11_forward.h"
 #include "core/function_key.h"
 #include "core/hook.h"
+#include "core/hyprland.h"
 #include "core/log.h"
 #include "core/vtidx.h"
+#include "dlss/color_blit.h"
 #include "dlss/ngx.h"
 #include "dlss/sr_settings.h"
+#include "dlss/upscaler.h"
+#include "fg/camera.h"
+#include "fg/dxvk_interop.h"
+#include "fg/fg_d3d12.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_coordinates.h"
+#include "ports/anvil11_eye_history.h"
+#include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_scene_placement.h"
+#include "ports/anvil11_stereo.h"
+#include "ports/anvil11_stereo_camera.h"
+#include "ports/anvil11_stereo_display.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "stereo/record.h"
+#endif
+#include "ports/anvil11_trace.h"
+#include "ports/lumiere_movie_fit.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace aco;
@@ -38,15 +57,16 @@ thread_local bool t_internal = false;
 namespace {
 
 // ---- the game's passes, by pixel shader (the port's profile: gaslight_profile.cpp, lumiere_profile.cpp) ----
-constexpr int kPerRole = 4;
-std::atomic<ID3D11PixelShader*> g_role_ps[kRoles][kPerRole];
+// DXGI may reuse a released shader's address. The role belongs to the actual D3D11 object.
+constexpr GUID kPassRoleTag{0x93ca6cbb, 0x7f49, 0x4e51, {0xaa, 0xb0, 0xba, 0x26, 0xe5, 0xb2, 0xa5, 0x05}};
 
 Role role_of(ID3D11PixelShader* ps) {
-  if (!ps) return kNone;
-  for (int r = 1; r < kRoles; ++r)
-    for (auto& p : g_role_ps[r])
-      if (p.load(std::memory_order_relaxed) == ps) return Role(r);
-  return kNone;
+  Role role = kNone;
+  UINT bytes = sizeof(role);
+  if (!ps || FAILED(ps->GetPrivateData(kPassRoleTag, &bytes, &role)) || bytes != sizeof(role) ||
+      role <= kNone || role >= kRoles)
+    return kNone;
+  return role;
 }
 
 // ---- the main camera buffer (the profile's CamLayout; Syndicate: b2, 656 bytes = 41 float4 rows,
@@ -57,7 +77,61 @@ struct Cam {
   float r[kMaxCamBytes / 16][4];
 };
 
+thread_local unsigned t_eye = 0;
+std::atomic<bool> g_stereo_active{false};
+std::atomic<bool> g_native_fg_stereo{false};
+bool eye_sources_active() {
+  return g_stereo_active.load(std::memory_order_relaxed) || g_native_fg_stereo.load(std::memory_order_relaxed);
+}
+unsigned current_eye() { return eye_sources_active() ? t_eye : 0; }
+
+struct EyeInput {
+  Cam camera{};
+  uint64_t frame = kNoFrame;
+  bool ambiguous = false;
+  ID3D11CommandList* depth_list = nullptr;  // identity during the submitted simulation frame
+  float jitter_x = 0, jitter_y = 0;
+};
+struct FgHudLayer {
+  uint64_t frame = kNoFrame;
+  bool valid = false;
+  ComPtr<ID3D11Texture2D> layer, composited;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11PixelShader> shader;
+  ComPtr<ID3D11BlendState> blend;
+  float blend_factor[4]{};
+};
+struct EyeScene {
+  std::atomic<uint64_t> graded{kNoFrame};
+  std::atomic<bool> ui_phase{false};
+  uint64_t ui_redirected = kNoFrame;
+  uint64_t ui_unjittered = kNoFrame;
+  uint64_t presented = kNoFrame;
+  uint64_t upscaled = kNoFrame;
+  uint64_t output_frame = kNoFrame;
+  ComPtr<ID3D11Texture2D> output;
+  ComPtr<ID3D11RenderTargetView> output_rtv;
+  uint64_t fitted_copy = kNoFrame;
+  SceneRect fitted_rect{};
+  uint64_t fitted_source_frame = kNoFrame;
+  ComPtr<ID3D11Texture2D> fitted_source;
+  ComPtr<ID3D11ShaderResourceView> fitted_source_srv;
+  bool reset = true;
+  ComPtr<ID3D11Texture2D> depth;
+  uint64_t depth_frame = kNoFrame;
+  ID3D11CommandList* depth_list = nullptr;
+  FgHudLayer fg_hud;
+};
+std::array<EyeInput, 2> g_eye_input;  // g_cam_mu
+std::array<EyeScene, 2> g_eye_scene;
+
+
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_display_configured{false};
+std::atomic<UINT> g_selected_adapter_vendor{0};
+enum class Startup { ordinary, native, presented };
+std::atomic<Startup> g_startup{Startup::ordinary};
 // The port's hooks into the game's own settings code (profile().game), once their checks passed.
 const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
@@ -85,12 +159,7 @@ bool main_view(const Cam& c) {
 // Clip-space translation by (jx, jy) in NDC: P' = J P for the projection and both view-projections,
 // (J P)^-1 = P^-1 J^-1 for the inverses (their fourth column).
 void apply_jitter(Cam& c, float jx, float jy) {
-  for (int m : {L.proj, L.vp, L.rel_vp})
-    for (int k = 0; k < 4; ++k) {
-      c.r[m][k] += jx * c.r[m + 3][k];
-      c.r[m + 1][k] += jy * c.r[m + 3][k];
-    }
-  for (int i = L.inv_first; i <= L.inv_last; ++i) c.r[i][3] -= jx * c.r[i][0] + jy * c.r[i][1];
+  stereo_camera::offset_clip(c.r, L, jx, jy);
 }
 
 // Vert+ (set_vert_plus; Lumière): a scene narrower than min_aspect keeps min_aspect's horizontal
@@ -99,22 +168,8 @@ void apply_jitter(Cam& c, float jx, float jy) {
 // (S P)^-1 = P^-1 S^-1 for the inverses (their first two columns). 0: off.
 std::atomic<float> g_vert_min{0};
 float vert_zoom() {
-  const float m = g_vert_min.load(std::memory_order_relaxed);
-  const UINT rw = g_rw.load(std::memory_order_relaxed), rh = g_rh.load(std::memory_order_relaxed);
-  if (m <= 0 || !rw || !rh) return 1.0f;
-  const float a = float(rw) / float(rh);
-  return a < m * 0.999f ? a / m : 1.0f;
-}
-void apply_zoom(Cam& c, float k) {
-  for (int m : {L.proj, L.vp, L.rel_vp})
-    for (int j = 0; j < 4; ++j) {
-      c.r[m][j] *= k;
-      c.r[m + 1][j] *= k;
-    }
-  for (int i = L.inv_first; i <= L.inv_last; ++i) {
-    c.r[i][0] /= k;
-    c.r[i][1] /= k;
-  }
+  return stereo_camera::vertical_zoom(g_vert_min.load(std::memory_order_relaxed),
+                                      g_rw.load(std::memory_order_relaxed), g_rh.load(std::memory_order_relaxed));
 }
 
 float halton(int i, int b) {
@@ -137,8 +192,8 @@ void jitter_px(uint64_t index, float* x, float* y) {
 
 std::atomic<bool> g_routing{false};    // the frame goes through Gaslight (a held render size, or SR on)
 std::atomic<bool> g_jitter_on{false};  // SR is on and DLSS can run: main-camera uploads are jittered
+std::atomic<bool> g_motion_flags_on{false};
 std::atomic<int> g_lag{0};             // deferred lists run this many frames after they are recorded
-std::atomic<bool> g_ui_phase{false};   // between the UI target's first clear or bind and the composite
 
 std::mutex g_cam_mu;
 Cam g_cur{};                          // the main camera as the game wrote it (unjittered), immediate context
@@ -158,6 +213,30 @@ std::vector<MapRec> g_maps;
 std::atomic<int> g_nmaps{0};
 std::unordered_map<ID3D11DeviceContext*, uint64_t> g_ctx_index;  // deferred: jitter index of its last upload
 std::unordered_map<ID3D11CommandList*, uint64_t> g_list_index;
+std::unordered_map<ID3D11DeviceContext*, ComPtr<ID3D11Texture2D>> g_fg_depth_lists;  // g_map_mu
+constexpr GUID kFgDepthTag{0xe1c9370c, 0x1851, 0x4f5a, {0x9e, 0xe0, 0x0b, 0xe5, 0xd0, 0x79, 0xe8, 0xd1}};
+// Native motion flags are drawn in a deferred list. Record the bindings with the list and
+// publish them only after that list executes on the immediate context.
+struct MotionInputs {
+  ComPtr<ID3D11Texture2D> flags, depth;
+};
+struct MotionList {
+  MotionInputs inputs;
+  int next = kMotionBase;
+};
+std::unordered_map<ID3D11DeviceContext*, MotionList> g_motion_lists;  // g_map_mu
+constexpr GUID kMotionFlagsTag{0x267ac7b5, 0x1eab, 0x4319, {0x97, 0x03, 0xc1, 0x01, 0xd7, 0xda, 0xdd, 0x69}};
+constexpr GUID kMotionDepthTag{0xcdb3a2c4, 0xfb7e, 0x4a93, {0x93, 0x76, 0x6a, 0xf1, 0x4e, 0xec, 0x7e, 0x33}};
+
+// The linear-depth RT and graded-scene flag are attached to the actual deferred list. Replay
+// executes the same list, so each eye earns fresh inputs only after its execution on the GPU.
+struct SceneList {
+  ComPtr<ID3D11Texture2D> depth;
+  bool graded = false, ambiguous_depth = false;
+};
+std::unordered_map<ID3D11DeviceContext*, SceneList> g_scene_lists;  // g_map_mu
+constexpr GUID kStereoDepthTag{0x0db43e11, 0xd528, 0x4d90, {0x85, 0x24, 0xde, 0x3d, 0x96, 0x00, 0xc1, 0xa8}};
+constexpr GUID kStereoGradeTag{0xea410ef3, 0x50b4, 0x4c67, {0x8d, 0xc1, 0x9c, 0x91, 0xc3, 0x97, 0x94, 0xb7}};
 
 // Statistics (reported every few hundred frames and by `quiver lab call <instance> sr`).
 struct Stats {
@@ -223,8 +302,52 @@ struct Size {
   UINT w = 0, h = 0;
   bool operator==(const Size& o) const { return w == o.w && h == o.h; }
 };
+// A packed Quiver stream has a dedicated, double-width display.
+std::atomic<uint64_t> g_carrier{0};
+Size stream_carrier() {
+  const uint64_t size = g_carrier.load();
+  return {UINT(size >> 32), UINT(size)};
+}
+bool game_surface(IDXGISwapChain* sc, HWND window) {
+  ComPtr<ID3D11Device> device;
+  return stereo_display::game_window(window) &&
+         SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&device))) && device.Get() == g_dev;
+}
+void refresh_carrier(HWND window) {
+  if (!aco::display_hint_sbs()) return;
+  InternalScope internal;
+  MONITORINFO info{sizeof(info)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info)) return;
+  const LONG w = info.rcMonitor.right - info.rcMonitor.left, h = info.rcMonitor.bottom - info.rcMonitor.top;
+  if (w < 512 || w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || (w & 1) || h < 144 ||
+      h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return;
+  g_carrier.store((uint64_t(w) << 32) | UINT(h));
+}
+bool desktop_transport_available() {
+  static const bool opted_in = aco::process_env("WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN") == "1" &&
+                               GetModuleHandleW(L"winewayland.drv") && aco::hypr_available();
+  return opted_in;
+}
+bool desktop_transport_requested() { return desktop_transport_available() && stereo_display::desktop_full_requested(); }
+// The hypxr Wine-Wayland/DXVK build can present a 2W buffer behind a W-wide client.
+Size carrier_for(IDXGISwapChain* chain, HWND window) {
+  if (!game_surface(chain, window)) return {};
+  if (aco::display_hint_sbs()) {
+    refresh_carrier(window);
+    return stream_carrier();
+  }
+  if (!desktop_transport_requested() || !aco::hypr_native_stereo_window(window)) return {};
+  InternalScope internal;
+  WINDOWINFO wi{sizeof(wi)};
+  if (!GetWindowInfo(window, &wi)) return {};
+  const LONG w = wi.rcClient.right - wi.rcClient.left, h = wi.rcClient.bottom - wi.rcClient.top;
+  if (w < 256 || w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 2 || h < 144 || h > 4320) return {};
+  return {UINT(w * 2), UINT(h)};
+}
+std::atomic<IDXGISwapChain*> g_wide_owner{nullptr};
 // A real mode's size at render scale s: the size the game renders at (its client size).
 Size client_of(UINT w, UINT h, float s) {
+  if (w && stream_carrier() == Size{w, h}) w /= 2;
   if (s >= 1.0f || !w || !h) return {w, h};
   return {scaled_by(w, s), scaled_by(h, s)};
 }
@@ -247,6 +370,7 @@ std::vector<ModeGen> g_gens;
 // list says now (live, r19): that size keeps its real mode, even if the newest list maps it to
 // another one.
 Size g_game_mode, g_game_real;
+Size g_applied_client, g_applied_render;  // g_modes_mu; the HWND client and game buffer extents
 float g_logged_scale = 0;  // the configured scale last logged (before_present)
 // Live render scale: the window procedure's request (anvil11.cpp) and whether one is outstanding.
 LiveRequestFn g_live_request = nullptr;
@@ -285,13 +409,50 @@ struct Chain {
   UINT sw = 0, sh = 0, ow = 0, oh = 0;
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   bool virt = false;
+  HWND window = nullptr;
   ComPtr<ID3D11Texture2D> virt_tex;
   ComPtr<ID3D11ShaderResourceView> virt_srv;
+  // Display-sized, completed eye (the real DXGI buffer on ordinary displays).
   ComPtr<ID3D11Texture2D> real_bb;
+  // The DXGI surface. An opt-in native Wayland window may first map at its
+  // ordinary width. The game retains its eye texture while the surface grows.
+  ComPtr<ID3D11Texture2D> carrier;
+  bool desktop_single_pane = false;
+  ULONGLONG next_map_check = 0;
+  ComPtr<ID3D11RenderTargetView> desktop_carrier_rtv;
+  ComPtr<ID3D11ShaderResourceView> desktop_eye_srv;
   ComPtr<ID3D11RenderTargetView> real_rtv;
 } C;
 
+struct EyeFeature {
+  NVSDK_NGX_Handle* handle = nullptr;
+  UINT rw = 0, rh = 0, dw = 0, dh = 0;
+  std::string preset;
+  bool tried = false;
+  EyeHistory<Cam> history;
+};
+
 // ---- SR resources ----
+struct FgEyeSnapshot {
+  ComPtr<ID3D11Texture2D> motion, depth, hudless;
+  ComPtr<ID3D11Texture2D> placed_hudless;
+  ComPtr<ID3D11RenderTargetView> placed_hudless_rtv;
+  ComPtr<ID3D11ShaderResourceView> raw_hudless_srv;
+  ID3D11Resource* raw_hudless_key = nullptr;
+  FgCamera camera{};
+  UINT width = 0, height = 0;
+  float jitter_x = 0, jitter_y = 0;
+  uint64_t frame = kNoFrame;
+  bool has_hudless = false;
+};
+struct NativeFgView {
+  EyeHistory<Cam> history;
+  Cam camera{};
+  ComPtr<ID3D11Texture2D> scene;
+  uint64_t pending = kNoFrame;
+  bool candidate = false;
+};
+
 struct Res {
   bool tried = false, ok = false;
   ComPtr<ID3DDeviceContextState> state;
@@ -313,6 +474,15 @@ struct Res {
   UINT mw = 0, mh = 0;
   ComPtr<ID3D11Texture2D> mv;
   ComPtr<ID3D11UnorderedAccessView> mv_uav;
+  ComPtr<ID3D11Texture2D> fg_hudless, fg_depth;
+  bool fg_snapshot = false;
+  FgCamera fg_camera{};
+  uint64_t fg_frame = ~0ull, fg_copy = ~0ull;
+  float fg_jx = 0, fg_jy = 0;
+  std::array<NativeFgView, 2> fg_native;
+  std::array<FgEyeSnapshot, 2> fg_eye;
+  MotionInputs motion;
+  uint64_t motion_frame = ~0ull;
   ComPtr<ID3D11ShaderResourceView> scene_srv, depth_srv;
   ID3D11Resource* scene_key = nullptr;
   ID3D11Resource* depth_key = nullptr;
@@ -321,25 +491,27 @@ struct Res {
   ComPtr<ID3D11ShaderResourceView> ui_twin_srv;
   std::vector<std::pair<ComPtr<ID3D11View>, ComPtr<ID3D11View>>> subs;  // game view -> twin view
   bool ui_depth_refused = false;
-  uint64_t ui_redirected_frame = ~0ull;
-  // NGX
-
-  NVSDK_NGX_Handle* feat = nullptr;
-  UINT f_rw = 0, f_rh = 0, f_dw = 0, f_dh = 0;
-  std::string f_preset;
-  bool f_tried = false;
-  ngx::Params create_p, eval_p;
-  uint64_t last_eval_frame = ~0ull;
-  LARGE_INTEGER last_eval_time{};
-  Cam prev{};
-  bool prev_ok = false;
+  std::array<EyeFeature, 2> features;
+  std::vector<NVSDK_NGX_Handle*> retired_features;
+  ngx::Params create_p, eval_p;  // reused only during serial execution on the immediate context
+  EyeStamp output;
 } S;
 
-std::atomic<uint64_t> g_scene_frame{~0ull};       // tonemap and grading ran in this frame
-std::atomic<uint64_t> g_composited_frame{~0ull};  // our composite ran (out holds the frame)
-std::atomic<uint64_t> g_real_frame{~0ull};        // the real back buffer has the frame
 std::mutex g_depth_mu;
 ComPtr<ID3D11Texture2D> g_depth;  // the R32F copy of the device depth (linear-depth pass, RT1)
+ComPtr<ID3D11Texture2D> g_fg_depth;  // the copy actually submitted on the immediate context this frame
+uint64_t g_fg_depth_frame = ~0ull;  // g_depth_mu
+
+void note_fg_depth(ID3D11Texture2D* depth) {
+  const uint64_t frame = g_frame.load();
+  // Two different full-size depth targets in the same frame make the source ambiguous.
+  if (g_fg_depth_frame != frame) {
+    g_fg_depth_frame = frame;
+    g_fg_depth = depth;
+  } else if (g_fg_depth.Get() != depth) {
+    g_fg_depth.Reset();
+  }
+}
 
 // F10: flips SR during play; a change of [upscaler] enabled in the ini sets it.
 struct Toggle {
@@ -369,7 +541,10 @@ struct Imm {
   D3D11_RECT sc[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
   UINT nsc = 0;
   bool redirect = false;
-} I;
+};
+std::array<Imm, 2> g_eye_bindings;
+
+Imm& immediate() { return g_eye_bindings[current_eye()]; }
 
 template <typename V>
 ComPtr<ID3D11Texture2D> texture(V* view) {
@@ -380,6 +555,50 @@ ComPtr<ID3D11Texture2D> texture(V* view) {
     res.As(&tex);
   }
   return tex;
+}
+
+void note_motion_draw(ID3D11DeviceContext* ctx, Role role, UINT count, UINT start) {
+  if (!g_motion_flags_on.load(std::memory_order_relaxed) || ctx == g_imm) return;
+  std::lock_guard lk(g_map_mu);
+  if (role == kMotionBase) g_motion_lists.erase(ctx);
+  const auto previous = g_motion_lists.find(ctx);
+  if (role != kMotionBase &&
+      (previous == g_motion_lists.end() || previous->second.next != role)) {
+    g_motion_lists.erase(ctx);
+    return;
+  }
+  MotionInputs inputs;
+  if (count == 4 && start == 0) {
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ctx->OMGetRenderTargets(1, &rtv, nullptr);
+    ComPtr<ID3D11ShaderResourceView> depth_srv;
+    ctx->PSGetShaderResources(0, 1, &depth_srv);
+    inputs.flags = texture(rtv.Get());
+    inputs.depth = texture(depth_srv.Get());
+  }
+  if (inputs.flags && inputs.depth) {
+    D3D11_TEXTURE2D_DESC packed{}, depth{};
+    inputs.flags->GetDesc(&packed);
+    inputs.depth->GetDesc(&depth);
+    D3D11_VIEWPORT viewport{};
+    UINT viewports = 1;
+    ctx->RSGetViewports(&viewports, &viewport);
+    constexpr UINT required = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (packed.Format != DXGI_FORMAT_R10G10B10A2_UNORM || packed.MipLevels != 1 ||
+        packed.ArraySize != 1 || packed.SampleDesc.Count != 1 || (packed.BindFlags & required) != required ||
+        depth.Format != DXGI_FORMAT_R32_FLOAT || depth.SampleDesc.Count != 1 || depth.MipLevels != 1 ||
+        depth.ArraySize != 1 || packed.Width != depth.Width || packed.Height != depth.Height ||
+        viewports != 1 || viewport.TopLeftX != 0 || viewport.TopLeftY != 0 ||
+        viewport.Width != float(packed.Width) || viewport.Height != float(packed.Height))
+      inputs = {};
+  }
+  if (!inputs.flags ||
+      (previous != g_motion_lists.end() &&
+       (previous->second.inputs.flags != inputs.flags || previous->second.inputs.depth != inputs.depth))) {
+    g_motion_lists.erase(ctx);
+    return;
+  }
+  g_motion_lists[ctx] = {std::move(inputs), role + 1};
 }
 
 // ---- hooked context methods we call ourselves (originals, no recursion) ----
@@ -407,26 +626,26 @@ void draw_orig(ID3D11DeviceContext* c, UINT n, UINT s) { orig<std::remove_pointe
 void scaled_viewports(ID3D11DeviceContext* c) {
   D3D11_VIEWPORT v[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
   const float sx = float(C.ow) / float(C.sw), sy = float(C.oh) / float(C.sh);
-  for (UINT i = 0; i < I.nvp; ++i) {
-    v[i] = I.vp[i];
+  for (UINT i = 0; i < immediate().nvp; ++i) {
+    v[i] = immediate().vp[i];
     v[i].TopLeftX *= sx;
     v[i].TopLeftY *= sy;
     v[i].Width *= sx;
     v[i].Height *= sy;
   }
-  if (I.nvp) set_vp(c, I.nvp, v);
+  if (immediate().nvp) set_vp(c, immediate().nvp, v);
   D3D11_RECT r[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
-  for (UINT i = 0; i < I.nsc; ++i) {
-    r[i].left = LONG(std::floor(float(I.sc[i].left) * sx));
-    r[i].top = LONG(std::floor(float(I.sc[i].top) * sy));
-    r[i].right = LONG(std::ceil(float(I.sc[i].right) * sx));
-    r[i].bottom = LONG(std::ceil(float(I.sc[i].bottom) * sy));
+  for (UINT i = 0; i < immediate().nsc; ++i) {
+    r[i].left = LONG(std::floor(float(immediate().sc[i].left) * sx));
+    r[i].top = LONG(std::floor(float(immediate().sc[i].top) * sy));
+    r[i].right = LONG(std::ceil(float(immediate().sc[i].right) * sx));
+    r[i].bottom = LONG(std::ceil(float(immediate().sc[i].bottom) * sy));
   }
-  if (I.nsc) set_sc(c, I.nsc, r);
+  if (immediate().nsc) set_sc(c, immediate().nsc, r);
 }
 void game_viewports(ID3D11DeviceContext* c) {
-  if (I.nvp) set_vp(c, I.nvp, I.vp);
-  if (I.nsc) set_sc(c, I.nsc, I.sc);
+  if (immediate().nvp) set_vp(c, immediate().nvp, immediate().vp);
+  if (immediate().nsc) set_sc(c, immediate().nsc, immediate().sc);
 }
 
 // ---- shaders ----
@@ -469,20 +688,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-constexpr char kBlitPs[] = R"(
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-V vsmain(uint id : SV_VertexID) {
-  V o;
-  float2 t = float2((id << 1) & 2, id & 2);
-  o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
-  o.uv = t;
-  return o;
-}
-Texture2D<float4> src : register(t0);
-SamplerState lin : register(s0);
-float4 psmain(V i) : SV_Target { return src.SampleLevel(lin, i.uv, 0); }
-)";
-
 ID3DBlob* compile(const char* src, size_t len, const char* entry, const char* target) {
   static pD3DCompile fn = [] {
     HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
@@ -519,11 +724,11 @@ bool make_resources() {
     g_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.cs_blit);
     b->Release();
   }
-  if (ID3DBlob* b = compile(kBlitPs, sizeof(kBlitPs) - 1, "vsmain", "vs_5_0")) {
+  if (ID3DBlob* b = compile(kernels::kColorBlit, sizeof(kernels::kColorBlit) - 1, "vsmain", "vs_5_0")) {
     g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.vs_full);
     b->Release();
   }
-  if (ID3DBlob* b = compile(kBlitPs, sizeof(kBlitPs) - 1, "psmain", "ps_5_0")) {
+  if (ID3DBlob* b = compile(kernels::kColorBlit, sizeof(kernels::kColorBlit) - 1, "psmain", "ps_5_0")) {
     g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.ps_blit);
     b->Release();
   }
@@ -552,6 +757,59 @@ bool make_resources() {
   return S.ok;
 }
 
+void reset_temporal() {
+  for (auto& feature : S.features) feature.history.reset();
+  S.fg_native = {};
+  g_jitter_on = false;
+}
+
+// Only called with the bootstrap gate held, after all other access to S was excluded by g_mu.
+void release_retired_features() {
+  for (auto* handle : S.retired_features) ngx::release_feature(handle);
+  S.retired_features.clear();
+}
+
+void release_features() {
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
+  for (auto& feature : S.features) {
+    if (feature.handle) {
+      if (ngx_calls) ngx::release_feature(feature.handle);
+      else S.retired_features.push_back(feature.handle);
+    }
+    feature = {};
+  }
+  if (ngx_calls) release_retired_features();
+  reset_temporal();
+}
+
+void reset_sources() {
+  S.output = {};
+  S.fg_frame = S.fg_copy = kNoFrame;
+  S.fg_depth.Reset();
+  S.fg_eye = {};
+  {
+    std::lock_guard lk(g_cam_mu);
+    g_eye_input = {};
+    g_cur_frame = kNoFrame;
+  }
+  std::lock_guard lk(g_depth_mu);
+  g_depth.Reset();
+  g_fg_depth.Reset();
+  g_fg_depth_frame = kNoFrame;
+  for (auto& eye : g_eye_scene) {
+    eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
+    eye.fitted_copy = eye.fitted_source_frame = eye.output_frame = kNoFrame;
+    eye.ui_phase = false;
+    eye.depth.Reset();
+    eye.depth_list = nullptr;
+    eye.output_rtv.Reset();
+    eye.output.Reset();
+    eye.fitted_source_srv.Reset();
+    eye.fitted_source.Reset();
+    eye.fg_hud = {};
+  }
+}
+
 void release_sized() {
   S.out.Reset();
   S.out_rtv.Reset();
@@ -560,6 +818,9 @@ void release_sized() {
   S.ow = S.oh = 0;
   S.mv.Reset();
   S.mv_uav.Reset();
+  S.fg_hudless.Reset();
+  S.motion = {};
+  S.motion_frame = ~0ull;
   S.mw = S.mh = 0;
   S.scene_srv.Reset();
   S.depth_srv.Reset();
@@ -571,13 +832,14 @@ void release_sized() {
   S.ui_depth_twin.Reset();
   S.subs.clear();
   S.ui_depth_refused = false;
-  S.prev_ok = false;
-  std::lock_guard lk(g_depth_mu);
-  g_depth.Reset();
+  release_features();
+  reset_sources();
 }
 
 bool ensure_out() {
   if (S.out && S.ow == C.ow && S.oh == C.oh) return true;
+  S.fg_hudless.Reset();
+  S.fg_frame = ~0ull;
   S.out.Reset();
   S.out_rtv.Reset();
   S.out_srv.Reset();
@@ -644,12 +906,11 @@ bool privately(Fn fn) {
   ComPtr<ID3D10Multithread> mt;
   g_imm->QueryInterface(IID_PPV_ARGS(&mt));
   if (mt) mt->Enter();
-  t_internal = true;
+  InternalScope internal;
   ComPtr<ID3DDeviceContextState> prior;
   c1->SwapDeviceContextState(S.state.Get(), &prior);
   bool ok = fn(g_imm);
   c1->SwapDeviceContextState(prior.Get(), nullptr);
-  t_internal = false;
   if (mt) mt->Leave();
   return ok;
 }
@@ -977,6 +1238,300 @@ bool cur_to_prev(const Cam& cur, const Cam& prev, float out[16]) {
   return true;
 }
 
+bool fg_camera(const Cam& cur, const Cam& prev, FgCamera& camera) {
+  M4 projection, clip_to_view, view, relative, view_to_world;
+  load(projection, cur, L.proj);
+  load(relative, cur, L.rel_vp);
+  if (!invert(clip_to_view, projection)) return false;
+  mul(view, clip_to_view, relative);
+  if (!invert(view_to_world, view)) return false;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) {
+      const float a = float(clip_to_view[i][j]);
+      const float b = prev.r[L.vp + i][j];
+      if (!std::isfinite(a) || !std::isfinite(b)) return false;
+      camera.clip_to_view[i][j] = a;
+      camera.prev_view_proj[i][j] = b;
+      if (i < 3) {
+        const float v = j == 3 ? cur.r[L.eye][i] : float(view_to_world[i][j]);
+        if (!std::isfinite(v)) return false;
+        camera.view_to_world[i][j] = v;
+      }
+    }
+  camera.valid = true;
+  return true;
+}
+
+bool dispatch_camera_motion(ID3D11DeviceContext* c, ID3D11ShaderResourceView* depth, const float (&matrix)[16],
+                            float jx, float jy) {
+  struct {
+    float matrix[16];
+    float size[4];
+    float jitter[4];
+  } constants{};
+  memcpy(constants.matrix, matrix, sizeof(matrix));
+  constants.size[0] = float(C.sw);
+  constants.size[1] = float(C.sh);
+  constants.size[2] = 1.0f / float(C.sw);
+  constants.size[3] = 1.0f / float(C.sh);
+  constants.jitter[0] = 2.0f * jx / float(C.sw);
+  constants.jitter[1] = -2.0f * jy / float(C.sh);
+  if (!write_cb(c, &constants, sizeof(constants))) return false;
+  ID3D11Buffer* cb = S.cb.Get();
+  ID3D11UnorderedAccessView* motion = S.mv_uav.Get();
+  c->CSSetShader(S.cs_mv.Get(), nullptr, 0);
+  c->CSSetConstantBuffers(0, 1, &cb);
+  c->CSSetShaderResources(0, 1, &depth);
+  c->CSSetUnorderedAccessViews(0, 1, &motion, nullptr);
+  c->Dispatch((C.sw + 7) / 8, (C.sh + 7) / 8, 1);
+  ID3D11ShaderResourceView* null_srv = nullptr;
+  ID3D11UnorderedAccessView* null_uav = nullptr;
+  c->CSSetShaderResources(0, 1, &null_srv);
+  c->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
+  return true;
+}
+
+bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, ID3D11Texture2D* src,
+                          UINT bind_flags = 0) {
+  D3D11_TEXTURE2D_DESC desc{};
+  src->GetDesc(&desc);
+  if (dst) {
+    D3D11_TEXTURE2D_DESC old{};
+    dst->GetDesc(&old);
+    if (old.Width != desc.Width || old.Height != desc.Height || old.Format != desc.Format || old.BindFlags != bind_flags)
+      dst.Reset();
+  }
+  if (!dst) {
+    desc.BindFlags = bind_flags;
+    desc.MiscFlags = desc.CPUAccessFlags = 0;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, &dst))) return false;
+  }
+  c->CopyResource(dst.Get(), src);
+  return true;
+}
+
+void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth, ID3D11Texture2D* scene, const Cam& cur,
+                    const Cam& previous, float jx, float jy, uint64_t frame) {
+  if (!fg::capture_enabled() || config().compare)
+    return;
+  // SR has already matched the camera, depth-list identity and graded scene for this eye.
+  // S.mv, the game's depth target and S.out can all be overwritten by replay of the other eye.
+  FgEyeSnapshot& view = S.fg_eye[eye];
+  FgCamera camera{};
+  const bool snapshot = config().fg_hudless;
+  if (!fg_camera(cur, previous, camera) || !snapshot_eye_texture(c, view.motion, S.mv.Get()) ||
+      !snapshot_eye_texture(c, view.depth, depth) ||
+      (snapshot && !snapshot_eye_texture(c, view.hudless, scene, D3D11_BIND_SHADER_RESOURCE)))
+    return;
+  view.camera = camera;
+  view.width = C.sw;
+  view.height = C.sh;
+  view.jitter_x = jx * config().jitter_x;
+  view.jitter_y = jy * config().jitter_y;
+  view.has_hudless = snapshot;
+  view.frame = frame;
+}
+
+void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam& cur, const Cam& previous,
+                       float jx, float jy, uint64_t frame) {
+  if (eye_sources_active() || !fg::capture_enabled() || config().compare)
+    return;
+  {
+    std::lock_guard lk(g_depth_mu);
+    if (g_fg_depth_frame != frame || depth != g_fg_depth.Get()) return;
+  }
+  FgCamera camera{};
+  if (!fg_camera(cur, previous, camera)) return;
+  const bool snapshot = config().fg_hudless;
+  if (snapshot && !snapshot_eye_texture(c, S.fg_hudless, S.out.Get(), D3D11_BIND_SHADER_RESOURCE)) return;
+  S.fg_snapshot = snapshot;
+  S.fg_depth = depth;
+  S.fg_camera = camera;
+  S.fg_jx = jx * config().jitter_x;
+  S.fg_jy = jy * config().jitter_y;
+  S.fg_frame = frame;
+}
+
+bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height, float tolerance = 0.5f) {
+  D3D11_VIEWPORT viewport{};
+  UINT count = 0;
+  c->RSGetViewports(&count, nullptr);
+  if (count != 1) return false;
+  c->RSGetViewports(&count, &viewport);
+  return count == 1 && same_scene_rect({viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height},
+                                      {0, 0, float(width), float(height)}, tolerance);
+}
+
+void capture_fg_hud(ID3D11DeviceContext* c, ID3D11ShaderResourceView* ui, UINT n, UINT start) {
+  if (!config().fg_recompose_hud || !config().fg_hudless || !fg::capture_enabled() || !eye_sources_active() ||
+      !ui || n != 6 || start != 0)
+    return;
+  auto& saved = g_eye_scene[current_eye()].fg_hud;
+  const uint64_t frame = g_frame.load();
+  if (saved.frame == frame) {
+    saved.valid = false;
+    return;  // This experiment only handles the one world HUD composite.
+  }
+  saved.frame = frame;
+  saved.valid = false;
+  // Both ports use 72080aaf for this composite: average the two RGBA8 UI samples, then
+  // premultiplied source-over on the scene. Reject any other view, extent, or blend.
+  auto source = texture(ui);
+  if (!source) return;
+  ComPtr<ID3D11RenderTargetView> target_view;
+  c->OMGetRenderTargets(1, &target_view, nullptr);
+  auto destination = texture(target_view.Get());
+  if (!destination) return;
+  D3D11_TEXTURE2D_DESC desc{}, dest{};
+  source->GetDesc(&desc);
+  destination->GetDesc(&dest);
+  D3D11_RENDER_TARGET_VIEW_DESC td{};
+  target_view->GetDesc(&td);
+  if (desc.Width != dest.Width || desc.Height != dest.Height || dest.SampleDesc.Count != 1 ||
+      dest.ArraySize != 1 || dest.MipLevels != 1 || td.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D ||
+      td.Texture2D.MipSlice != 0 || td.Format != dest.Format ||
+      (dest.Format != DXGI_FORMAT_R8G8B8A8_UNORM && dest.Format != DXGI_FORMAT_B8G8R8A8_UNORM) ||
+      desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count != 2 || desc.ArraySize != 1 ||
+      desc.MipLevels != 1 || !full_viewport(c, desc.Width, desc.Height, 0.01f))
+    return;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+  ui->GetDesc(&sd);
+  if (sd.Format != desc.Format || sd.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DMS) return;
+  UINT classes = 0;
+  c->PSGetShader(saved.shader.ReleaseAndGetAddressOf(), nullptr, &classes);
+  if (!saved.shader || classes || trace::shader_hash(saved.shader.Get()) != 0x72080aafa0b724ffULL) return;
+  ComPtr<ID3D11RasterizerState> raster;
+  c->RSGetState(&raster);
+  if (raster) {
+    D3D11_RASTERIZER_DESC rd{};
+    raster->GetDesc(&rd);
+    if (rd.ScissorEnable) {
+      UINT count = 1;
+      D3D11_RECT rect{};
+      c->RSGetScissorRects(&count, &rect);
+      if (count != 1 || rect.left > 0 || rect.top > 0 || rect.right < LONG(desc.Width) ||
+          rect.bottom < LONG(desc.Height)) return;
+    }
+  }
+  UINT sample_mask = 0;
+  c->OMGetBlendState(saved.blend.ReleaseAndGetAddressOf(), saved.blend_factor, &sample_mask);
+  if (!saved.blend || !(sample_mask & 1)) return;
+  D3D11_BLEND_DESC blend{};
+  saved.blend->GetDesc(&blend);
+  const auto& target = blend.RenderTarget[0];
+  if (blend.AlphaToCoverageEnable || !target.BlendEnable || target.SrcBlend != D3D11_BLEND_ONE ||
+      target.DestBlend != D3D11_BLEND_INV_SRC_ALPHA || target.BlendOp != D3D11_BLEND_OP_ADD ||
+      target.RenderTargetWriteMask != D3D11_COLOR_WRITE_ENABLE_ALL)
+    return;
+  D3D11_TEXTURE2D_DESC old{};
+  if (saved.layer) saved.layer->GetDesc(&old);
+  if (!saved.layer || old.Width != desc.Width || old.Height != desc.Height || old.SampleDesc.Quality != desc.SampleDesc.Quality) {
+    saved.srv.Reset();
+    saved.rtv.Reset();
+    saved.composited.Reset();
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.MiscFlags = desc.CPUAccessFlags = 0;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, saved.layer.ReleaseAndGetAddressOf()))) return;
+  }
+  InternalScope internal;
+  // Retain both samples. Resolving to RGBA8 here would round the alpha before blending.
+  c->CopyResource(saved.layer.Get(), source.Get());
+  saved.valid = true;
+}
+
+void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
+  const bool stereo = native_fg_stereo();
+  if (!fg::capture_enabled() || (C.carrier && !C.desktop_single_pane && !stereo) || stereo_active() ||
+      fg12_bootstrapping() || config().compare ||
+      !C.real_bb || scene == C.real_bb.Get() || !g_game || !g_game->native_aa_off || !g_game->native_aa_off() ||
+      C.rw != C.dw || C.rh != C.dh || !full_viewport(c, C.sw, C.sh))
+    return;
+  D3D11_TEXTURE2D_DESC desc{};
+  scene->GetDesc(&desc);
+  if (desc.Width != C.sw || desc.Height != C.sh || desc.Format != profile().scene_format ||
+      desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1)
+    return;
+  const uint64_t frame = g_frame.load();
+  const unsigned eye = current_eye();
+  const auto& scene_stamp = g_eye_scene[eye];
+  auto& view = S.fg_native[eye];
+  if (scene_stamp.graded != frame) return;
+  ComPtr<ID3D11Texture2D> depth;
+  ID3D11CommandList* depth_list = nullptr;
+  {
+    std::lock_guard lk(g_depth_mu);
+    if (stereo) {
+      if (scene_stamp.depth_frame != frame || !scene_stamp.depth) return;
+      depth = scene_stamp.depth;
+      depth_list = scene_stamp.depth_list;
+    } else {
+      if (g_fg_depth_frame != frame || !g_fg_depth || g_depth != g_fg_depth) return;
+      depth = g_fg_depth;
+    }
+  }
+  Cam current;
+  {
+    std::lock_guard lk(g_cam_mu);
+    if (stereo) {
+      const auto& input = g_eye_input[eye];
+      if (input.frame != frame || input.ambiguous || input.depth_list != depth_list ||
+          input.jitter_x != 0 || input.jitter_y != 0)
+        return;
+      current = input.camera;
+    } else {
+      if (g_cur_frame != frame || g_imm_jittered) return;
+      current = g_cur;
+    }
+  }
+  if (view.pending == frame) {
+    // Multiple qualifying composites give no unique scene to pair with the presented image.
+    view.candidate = false;
+    view.history.reset();
+    if (stereo) S.fg_eye[eye].frame = kNoFrame;
+    else S.fg_frame = kNoFrame;
+    return;
+  }
+  view.pending = frame;
+  view.camera = current;
+  view.scene = scene;
+  view.candidate = true;
+  const auto& history = view.history;
+  if (!history.consecutive(frame)) return;
+  const auto& previous = history.previous;
+  float distance2 = 0, forward_dot = 0;
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const float d = current.r[L.eye][axis] - previous.r[L.eye][axis];
+    distance2 += d * d;
+    forward_dot += current.r[L.rel_vp + 3][axis] * previous.r[L.rel_vp + 3][axis];
+  }
+  FgCamera camera{};
+  float matrix[16];
+  if (!std::isfinite(distance2) || distance2 > 25.0f * 25.0f || !(forward_dot > 0) ||
+      !fg_camera(current, previous, camera) || !camera_from(camera, false).ok ||
+      !cur_to_prev(current, previous, matrix) || !make_resources() || !ensure_mv())
+    return;
+  auto* depth_srv = srv_for(depth.Get(), S.depth_key, S.depth_srv, DXGI_FORMAT_R32_FLOAT);
+  if (!depth_srv) return;
+  const bool snapshot = config().fg_hudless;
+  if (!privately([&](ID3D11DeviceContext* immediate) {
+        if (!dispatch_camera_motion(immediate, depth_srv, matrix, 0, 0)) return false;
+        if (stereo) {
+          capture_fg_eye(immediate, eye, depth.Get(), scene, current, previous, 0, 0, frame);
+          return true;
+        }
+        return !snapshot || snapshot_eye_texture(immediate, S.fg_hudless, scene, D3D11_BIND_SHADER_RESOURCE);
+      }))
+    return;
+  if (stereo) return;
+  S.fg_snapshot = snapshot;
+  S.fg_depth = depth;
+  S.fg_camera = camera;
+  S.fg_jx = S.fg_jy = 0;
+  S.fg_frame = frame;
+}
+
 // ---- DLSS: NGX start-up off the critical path ----
 // 0.1.0-dev.3 initialised NGX and created the DLSS feature in the first frame DLSS could run, on
 // the game's render thread: about 6 s and 1-10 s depending on the driver's caches, during which the
@@ -987,7 +1542,46 @@ bool cur_to_prev(const Cam& cur, const Cam& prev, float out[16]) {
 // 0.1 s warm), and that is per process and disk, not per device. So a thread of our own warms them
 // first: NGX on a private device with a throwaway feature of the same sizes and preset, then NGX on
 // the game's device; the game's own feature is then created at the next Present in milliseconds.
-std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable
+constexpr int kNgxUnavailable = 3;
+std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable for this process
+
+bool sr_route_requested() {
+  return g_toggle.value && g_startup == Startup::ordinary && g_ngx_state.load() != kNgxUnavailable;
+}
+
+UINT vulkan_adapter_vendor(ID3D11Device* device) {
+  ComPtr<IDXGIVkInteropDevice> interop;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&interop)))) return 0;
+  HMODULE module = GetModuleHandleW(L"winevulkan.dll");
+  if (!module) module = GetModuleHandleW(L"vulkan-1.dll");
+  if (!module) return 0;
+  const auto instance_proc =
+      reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(module, "vkGetInstanceProcAddr"));
+  if (!instance_proc) return 0;
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice physical = VK_NULL_HANDLE;
+  VkDevice logical = VK_NULL_HANDLE;
+  interop->GetVulkanHandles(&instance, &physical, &logical);
+  if (!instance || !physical) return 0;
+  const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+      instance_proc(instance, "vkGetPhysicalDeviceProperties"));
+  if (!properties) return 0;
+  VkPhysicalDeviceProperties adapter{};
+  properties(physical, &adapter);
+  return adapter.vendorID;
+}
+
+UINT adapter_vendor(ID3D11Device* device) {
+  // DXVK can spoof the DXGI vendor for a game's compatibility profile.
+  if (const UINT vendor = vulkan_adapter_vendor(device)) return vendor;
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc{};
+  if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+      SUCCEEDED(adapter->GetDesc(&desc)))
+    return desc.VendorId;
+  return 0;
+}
 double ms_since(const LARGE_INTEGER& t0) {
   LARGE_INTEGER t1, f;
   QueryPerformanceCounter(&t1);
@@ -1026,49 +1620,42 @@ FeatureKey expected_key() {
   return {1920, 1080, 1920, 1080, config().preset};
 }
 
-// On the NGX thread: NGX and one feature on a device of our own, then NGX shut down again. Leaves
-// the driver's caches warm. False if the private device can't be made (then nothing was touched).
-bool warm_caches(ID3D11Device* game_dev) {
+// Preheat on the private immediate context while the game's render thread can keep presenting.
+void warm_caches(ID3D11Device* game_dev) {
   auto create = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(d3d11_system_module(), "D3D11CreateDevice"));
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<IDXGIAdapter> adapter;
-  if (!create || FAILED(game_dev->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return false;
+  if (!create || FAILED(game_dev->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
   const D3D_FEATURE_LEVEL level = game_dev->GetFeatureLevel();
   if (FAILED(create(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
-    return false;
+    return;
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
-  if (!ngx::init(dev.Get(), out_dir()) || !ngx::dlss_available()) {
-    ngx::shutdown(dev.Get());
-    return false;
-  }
+  auto p = ngx::warmup_params(dev.Get(), out_dir());
+  if (!p) return;
   const double init_ms = ms_since(t0);
   const FeatureKey k = expected_key();
   QueryPerformanceCounter(&t0);
-  bool made = false;
-  if (auto p = ngx::alloc_params()) {
-    fill_create_params(p, k);
-    if (auto h = ngx::create_feature(ctx.Get(), NVSDK_NGX_Feature_SuperSampling, p)) {
-      ngx::release_feature(h);
-      made = true;
-    }
-    ngx::destroy_params(p);
-  }
+  fill_create_params(p, k);
+  auto h = ngx::create_feature(ctx.Get(), NVSDK_NGX_Feature_SuperSampling, p);
+  ngx::release_feature(h);
+  ngx::destroy_params(p);
   ACO_LOG("sr: driver caches warmed on a private device: NGX %.0f ms, DLSS feature %ux%u -> %ux%u %s in %.0f ms (at frame %llu)",
-          init_ms, k.rw, k.rh, k.dw, k.dh, made ? "created" : "FAILED", ms_since(t0), (unsigned long long)g_frame.load());
-  ngx::shutdown(dev.Get());
-  return true;
+          init_ms, k.rw, k.rh, k.dw, k.dh, h ? "created" : "FAILED", ms_since(t0), (unsigned long long)g_frame.load());
 }
 
 void ngx_init_on(ID3D11Device* dev, const char* where) {
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
-  const bool ok = ngx::init(dev, out_dir()) && ngx::dlss_available();
-  ACO_LOG("sr: NGX %s (%s, %.0f ms, at frame %llu)", ok ? "ready, DLSS SR available" : "unavailable: spatial scaling only",
+  const bool initialized = ngx::init(dev, out_dir());
+  const bool ok = initialized && ngx::dlss_available();
+  const char* status = "initialization failed for this process";
+  if (initialized) status = ok ? "ready, DLSS SR available" : "reported DLSS SR unavailable for this process";
+  ACO_LOG("sr: NGX %s (%s, %.0f ms, at frame %llu)", status,
           where, ms_since(t0), (unsigned long long)g_frame.load());
-  g_ngx_state = ok ? 2 : 3;
+  g_ngx_state = ok ? 2 : kNgxUnavailable;
 }
 
 // Starts NGX (once): at device creation while SR is on, else when DLSS is first wanted.
@@ -1081,7 +1668,10 @@ void start_ngx() {
   }
   g_dev->AddRef();  // the thread's, until NGX is up
   std::thread([dev = g_dev] {
-    if (!warm_caches(dev)) ACO_LOG("sr: no private device for warming the driver's caches");
+    // Standalone FG may already be starting when the player enables SR.
+    // Wait on the worker so real frames can keep passing through both bootstrap paths.
+    const std::lock_guard bootstrap(fg12_ngx_bootstrap_gate());
+    warm_caches(dev);
     ngx_init_on(dev, "on a thread of its own");
     dev->Release();
   }).detach();
@@ -1093,54 +1683,79 @@ bool ensure_ngx() {
 
 // The DLSS feature for the current sizes and preset (c: the immediate context, inside privately).
 // Created once per sizes and preset; false until NGX is up, or if creation failed.
-bool ensure_feature(ID3D11DeviceContext* c) {
-  const std::string preset = config().preset;
-  if (S.f_tried && S.f_rw == C.sw && S.f_rh == C.sh && S.f_dw == C.ow && S.f_dh == C.oh && S.f_preset == preset)
-    return S.feat != nullptr;
+bool feature_matches(const EyeFeature& feature, const std::string& preset) {
+  return feature.tried && feature.rw == C.sw && feature.rh == C.sh && feature.dw == C.ow &&
+         feature.dh == C.oh && feature.preset == preset;
+}
+
+bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
+  auto& feature = S.features[eye];
+  const auto& preset = config().preset;
+  if (feature_matches(feature, preset)) return feature.handle != nullptr;
   if (!ensure_ngx()) return false;
-  if (S.feat) ngx::release_feature(S.feat);
-  S.feat = nullptr;
-  S.f_tried = true;
-  S.f_rw = C.sw;
-  S.f_rh = C.sh;
-  S.f_dw = C.ow;
-  S.f_dh = C.oh;
-  S.f_preset = preset;
+  if (feature.handle) ngx::release_feature(feature.handle);
+  feature.handle = nullptr;
+  feature.tried = true;
+  feature.rw = C.sw;
+  feature.rh = C.sh;
+  feature.dw = C.ow;
+  feature.dh = C.oh;
+  feature.preset = preset;
+  feature.history.reset();
   if (!S.create_p) S.create_p = ngx::alloc_params();
-  if (!S.create_p) return false;
+  if (!S.create_p) {
+    ACO_LOG("sr: could not allocate DLSS feature parameters for %ux%u -> %ux%u preset=%s (eye %u)",
+            C.sw, C.sh, C.ow, C.oh, preset.c_str(), eye);
+    return false;
+  }
   const int flags = fill_create_params(S.create_p, {C.sw, C.sh, C.ow, C.oh, preset});
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
-  S.feat = ngx::create_feature(c, NVSDK_NGX_Feature_SuperSampling, S.create_p);
-  ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s in %.0f ms (frame %llu, thread %lu)", C.sw, C.sh,
-          C.ow, C.oh, preset.c_str(), flags, S.feat ? "created" : "FAILED", ms_since(t0),
+  auto* handle = ngx::create_feature(c, NVSDK_NGX_Feature_SuperSampling, S.create_p);
+  const auto* other = S.features[1 - eye].handle;
+  if (handle && handle == other) {
+    ACO_LOG("sr: NGX returned the other eye's feature; eye %u keeps spatial scaling", eye);
+  } else {
+    feature.handle = handle;
+  }
+  ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s in %.0f ms (eye %u, frame %llu, thread %lu)", C.sw,
+          C.sh, C.ow, C.oh, preset.c_str(), flags, feature.handle ? "created" : "creation failed for this size/preset",
+          ms_since(t0), eye,
           (unsigned long long)g_frame.load(), GetCurrentThreadId());
-  S.last_eval_frame = ~0ull;
-  return S.feat != nullptr;
+  return feature.handle != nullptr;
 }
 
-// At a Present (g_mu held): once NGX is up and the swapchain has its size, the feature is created
-// before DLSS first needs it, so the frame that turns DLSS on (the game's anti-aliasing switched
-// off, F10) does not wait for it.
+// Create the features at Present before the next scene needs them. Keep allocations across an
+// on/off toggle, but invalidate each eye's history so its first evaluation resets.
 void prepare_feature() {
-  if (!g_toggle.value || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
-  const std::string preset = config().preset;
-  if (S.f_tried && S.f_rw == C.sw && S.f_rh == C.sh && S.f_dw == C.ow && S.f_dh == C.oh && S.f_preset == preset) return;
-  if (!make_resources()) return;
-  privately([&](ID3D11DeviceContext* c) { return ensure_feature(c); });
+  if (fg12_bootstrapping()) return;
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
+  if (!ngx_calls) return;
+  release_retired_features();
+  if (!sr_route_requested() || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
+  const unsigned eyes = stereo_active() ? 2 : 1;
+  for (unsigned eye = 0; eye < eyes; ++eye) {
+    if (feature_matches(S.features[eye], config().preset)) continue;
+    if (!make_resources()) return;
+    privately([&](ID3D11DeviceContext* c) { return ensure_feature(c, eye); });
+  }
 }
 
-bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* depth, float jx, float jy, bool reset) {
-  if (!ensure_feature(c)) return false;
+bool evaluate(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* scene, ID3D11Texture2D* depth, float jx, float jy,
+              bool reset, uint64_t frame, int64_t* applied_time) {
+  auto& feature = S.features[eye];
+  // A size/preset transition can recreate the feature here, after the previous camera was inspected.
+  reset |= !feature_matches(feature, config().preset);
+  if (!ensure_feature(c, eye)) return false;
+  feature.history.attempted = frame;
   if (!S.eval_p) S.eval_p = ngx::alloc_params();
   if (!S.eval_p) return false;
   auto& p = S.eval_p;
   LARGE_INTEGER now, freq;
   QueryPerformanceCounter(&now);
   QueryPerformanceFrequency(&freq);
-  float dt = S.last_eval_time.QuadPart ? float(1000.0 * double(now.QuadPart - S.last_eval_time.QuadPart) / double(freq.QuadPart))
-                                       : 16.7f;
-  S.last_eval_time = now;
+  const float dt = !reset && feature.history.evaluation_time ?
+      float(1000.0 * double(now.QuadPart - feature.history.evaluation_time) / double(freq.QuadPart)) : 16.7f;
   const auto& cfg = config();
   p.set(NVSDK_NGX_Parameter_Color, static_cast<ID3D11Resource*>(scene));
   p.set(NVSDK_NGX_Parameter_Output, static_cast<ID3D11Resource*>(S.out.Get()));
@@ -1168,13 +1783,16 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
   p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, C.sw);
   p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, C.sh);
   p.set(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, dt);
-  NVSDK_NGX_Result r = ngx::evaluate(c, S.feat, p);
+  NVSDK_NGX_Result r = ngx::evaluate(c, feature.handle, p);
   g_last_result = int(r);
   if (NVSDK_NGX_FAILED(r)) {
-    if (st.dlss_fail.fetch_add(1) < 4) ACO_LOG("sr: DLSS evaluate failed: %s", ngx::result_str(r));
-    S.last_eval_frame = ~0ull;
+    if (st.dlss_fail.fetch_add(1) < 4)
+      ACO_LOG("sr: DLSS evaluate failed for this frame (eye %u, frame %llu): %s", eye,
+              (unsigned long long)frame, ngx::result_str(r));
+    feature.history.evaluated = kNoFrame;
     return false;
   }
+  *applied_time = now.QuadPart;
   if (st.dlss_ok.fetch_add(1) == 0)
     ACO_LOG("sr: first DLSS evaluate ok: %ux%u -> %ux%u, jitter (%.3f, %.3f), %d phases", C.sw, C.sh, C.ow, C.oh, jx,
             jy, g_phases.load());
@@ -1188,75 +1806,71 @@ bool evaluate(ID3D11DeviceContext* c, ID3D11Texture2D* scene, ID3D11Texture2D* d
 bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   ID3D11ShaderResourceView* ssrv = srv_for(scene, S.scene_key, S.scene_srv, profile().scene_format);
   if (!ssrv) return false;
+  const uint64_t frame = g_frame.load();
+  const bool stereo = stereo_active();
+  const unsigned eye = current_eye();
+  const auto& view = g_eye_scene[eye];
+  const auto& history = S.features[eye].history;
   ComPtr<ID3D11Texture2D> depth;
+  ID3D11CommandList* depth_list = nullptr;
   {
     std::lock_guard lk(g_depth_mu);
-    depth = g_depth;
+    if (stereo) {
+      if (view.depth_frame == frame) {
+        depth = view.depth;
+        depth_list = view.depth_list;
+      }
+    } else {
+      depth = g_depth;
+    }
   }
   Cam cur{};
   bool cur_ok = false;
+  float jx = 0, jy = 0;
   {
     std::lock_guard lk(g_cam_mu);
-    cur_ok = g_cur_frame == g_frame.load();
-    cur = g_cur;
+    if (stereo) {
+      const auto& input = g_eye_input[eye];
+      cur_ok = input.frame == frame && !input.ambiguous && input.depth_list == depth_list;
+      cur = input.camera;
+      jx = input.jitter_x;
+      jy = input.jitter_y;
+    } else {
+      cur_ok = g_cur_frame == frame;
+      cur = g_cur;
+      if (g_jitter_on.load() && config().jitter) jitter_px(frame, &jx, &jy);
+    }
   }
-  const uint64_t frame = g_frame.load();
-  bool want = allow_dlss && g_toggle.value && g_scene_frame.load() == frame && depth && cur_ok && ensure_ngx() &&
-              ensure_mv();
+  bool want = allow_dlss && sr_route_requested() && view.graded == frame && depth && cur_ok &&
+              (!stereo || history.attempted != frame) && !fg12_bootstrapping();
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::defer_lock);
+  want = want && ngx_calls.try_lock() && ensure_ngx() && ensure_mv();
   ID3D11ShaderResourceView* dsrv = depth ? srv_for(depth.Get(), S.depth_key, S.depth_srv, DXGI_FORMAT_R32_FLOAT) : nullptr;
   want = want && dsrv;
-  bool reset = false;
+  bool reset = true;
   float m[16];
   if (want) {
-    reset = S.last_eval_frame + 1 != frame || !S.prev_ok;
-    if (S.prev_ok) {
+    reset = !history.consecutive(frame) || !feature_matches(S.features[eye], config().preset);
+    if (!reset) {
       const float* e = cur.r[L.eye];
-      const float* pe = S.prev.r[L.eye];
-      float dx = e[0] - pe[0], dy = e[1] - pe[1], dz = e[2] - pe[2];
+      const float* pe = history.previous.r[L.eye];
+      const float dx = e[0] - pe[0], dy = e[1] - pe[1], dz = e[2] - pe[2];
       if (dx * dx + dy * dy + dz * dz > 25.0f * 25.0f) reset = true;  // a cut or a teleport
     }
-    want = cur_to_prev(cur, S.prev_ok ? S.prev : cur, m);
+    want = cur_to_prev(cur, reset ? cur : history.previous, m);
   }
-  if (!want && !spatial) {
-    if (cur_ok) {
-      S.prev = cur;
-      S.prev_ok = true;
-    }
-    return false;  // nothing of ours this frame: the context is not touched
-  }
-  float jx = 0, jy = 0;
-  if (g_jitter_on.load() && config().jitter) jitter_px(frame, &jx, &jy);
+  if (!want && !spatial) return false;
   bool done = false;
+  int64_t applied_time = 0;
   LARGE_INTEGER t0, t1, f;
   QueryPerformanceCounter(&t0);
   privately([&](ID3D11DeviceContext* c) {
     GpuTimer* timer = want ? gpu_begin(c) : nullptr;
-    if (want) {
-      struct {
-        float m[16];
-        float size[4];
-        float jitter[4];
-      } p{};
-      memcpy(p.m, m, sizeof(p.m));
-      p.size[0] = float(C.sw);
-      p.size[1] = float(C.sh);
-      p.size[2] = 1.0f / float(C.sw);
-      p.size[3] = 1.0f / float(C.sh);
-      p.jitter[0] = 2.0f * jx / float(C.sw);
-      p.jitter[1] = -2.0f * jy / float(C.sh);
-      if (write_cb(c, &p, sizeof(p))) {
-        ID3D11Buffer* cb = S.cb.Get();
-        ID3D11UnorderedAccessView* u = S.mv_uav.Get();
-        c->CSSetShader(S.cs_mv.Get(), nullptr, 0);
-        c->CSSetConstantBuffers(0, 1, &cb);
-        c->CSSetShaderResources(0, 1, &dsrv);
-        c->CSSetUnorderedAccessViews(0, 1, &u, nullptr);
-        c->Dispatch((C.sw + 7) / 8, (C.sh + 7) / 8, 1);
-        ID3D11ShaderResourceView* ns = nullptr;
-        ID3D11UnorderedAccessView* nu = nullptr;
-        c->CSSetShaderResources(0, 1, &ns);
-        c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
-        done = evaluate(c, scene, depth.Get(), jx, jy, reset);
+    if (want && dispatch_camera_motion(c, dsrv, m, jx, jy)) {
+      done = evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
+      if (done && !reset) {
+        if (stereo) capture_fg_eye(c, eye, depth.Get(), S.out.Get(), cur, history.previous, jx, jy, frame);
+        else capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
       }
     }
     if (!done && spatial) {
@@ -1273,32 +1887,38 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   QueryPerformanceFrequency(&f);
   g_last_eval_us = int64_t(1e6 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart));
   if (done) {
-    S.last_eval_frame = frame;
+    S.features[eye].history.accept(frame, applied_time, cur);
+    g_eye_scene[eye].reset = reset;
     note(frame).dlss++;
-  }
-  if (cur_ok) {
-    S.prev = cur;
-    S.prev_ok = true;
   }
   return done;
 }
 
 // ---- the UI pass ----
 void begin_ui_phase(ID3D11DeviceContext* c) {
-  if (g_ui_phase.exchange(true)) return;
+  const auto eye = current_eye();
+  auto& scene = g_eye_scene[eye];
+  if (scene.ui_phase.exchange(true)) return;
+  if (stereo_active()) {
+#ifdef ANVIL11_STEREO_REPLAY
+    if (stereo::unjitter_ui_camera(eye == 1)) {
+      scene.ui_unjittered = g_frame.load();
+      st.ui_unjitter++;
+    }
+#endif
+    return;
+  }
   // The UI is drawn with the scene's camera: it must see the camera unjittered.
   std::lock_guard lk(g_cam_mu);
   if (!g_imm_jittered || !g_imm_b2) return;
   D3D11_MAPPED_SUBRESOURCE m{};
-  bool was = t_internal;
-  t_internal = true;
+  InternalScope internal;
   if (SUCCEEDED(orig<std::remove_pointer_t<MapFn>>(c, Context_Map)(c, g_imm_b2, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     memcpy(m.pData, &g_imm_orig, kCamBytes);
     orig<std::remove_pointer_t<UnmapFn>>(c, Context_Unmap)(c, g_imm_b2, 0);
     g_imm_jittered = false;
     st.ui_unjitter++;
   }
-  t_internal = was;
 }
 
 bool redirect_ui() { return C.virt && S.ui_twin; }
@@ -1375,10 +1995,13 @@ ID3D11DepthStencilView* twin_depth(ID3D11DepthStencilView* dsv) {
 // ---- immediate-context hooks: the UI pass at the display size ----
 void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs,
                                   ID3D11DepthStencilView* dsv) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_om_set_render_targets(n, rtvs, dsv);
+#endif
   auto o = orig<std::remove_pointer_t<OMSetRTFn>>(c, Context_OMSetRenderTargets);
   if (t_internal || c != g_imm || !S.ui_game) {
-    if (I.redirect && c == g_imm && !t_internal) {
-      I.redirect = false;
+    if (immediate().redirect && c == g_imm && !t_internal) {
+      immediate().redirect = false;
       o(c, n, rtvs, dsv);
       game_viewports(c);
       return;
@@ -1397,15 +2020,15 @@ void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTa
   }
   if (rt) {
     o(c, 1, &rt, ds);
-    if (!I.redirect) st.ui_redirects++;
-    I.redirect = true;
-    S.ui_redirected_frame = g_frame.load();
+    if (!immediate().redirect) st.ui_redirects++;
+    immediate().redirect = true;
+    g_eye_scene[current_eye()].ui_redirected = g_frame.load();
     scaled_viewports(c);
     return;
   }
   o(c, n, rtvs, dsv);
-  if (I.redirect) {
-    I.redirect = false;
+  if (immediate().redirect) {
+    immediate().redirect = false;
     game_viewports(c);
   }
 }
@@ -1413,19 +2036,25 @@ void WINAPI hk_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTa
 void WINAPI hk_OMSetRenderTargetsAndUAVs(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs,
                                          ID3D11DepthStencilView* dsv, UINT slot, UINT nu,
                                          ID3D11UnorderedAccessView* const* uavs, const UINT* counts) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_om_set_render_targets_and_uavs(n, rtvs, dsv, slot, nu, uavs, counts);
+#endif
   auto o = orig<std::remove_pointer_t<OMSetRTUAVFn>>(c, Context_OMSetRenderTargetsAndUnorderedAccessViews);
   o(c, n, rtvs, dsv, slot, nu, uavs, counts);
-  if (!t_internal && c == g_imm && I.redirect && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
-    I.redirect = false;
+  if (!t_internal && c == g_imm && immediate().redirect && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) {
+    immediate().redirect = false;
     game_viewports(c);
   }
 }
 
 void WINAPI hk_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_rs_set_viewports(n, v);
+#endif
   if (t_internal || c != g_imm) return set_vp(c, n, v);
-  I.nvp = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
-  if (v && I.nvp) memcpy(I.vp, v, I.nvp * sizeof(*v));
-  if (I.redirect) {
+  immediate().nvp = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
+  if (v && immediate().nvp) memcpy(immediate().vp, v, immediate().nvp * sizeof(*v));
+  if (immediate().redirect) {
     std::lock_guard lk(g_mu);
     scaled_viewports(c);
     return;
@@ -1434,10 +2063,13 @@ void WINAPI hk_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPO
 }
 
 void WINAPI hk_RSSetScissorRects(ID3D11DeviceContext* c, UINT n, const D3D11_RECT* r) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_rs_set_scissor_rects(n, r);
+#endif
   if (t_internal || c != g_imm) return set_sc(c, n, r);
-  I.nsc = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
-  if (r && I.nsc) memcpy(I.sc, r, I.nsc * sizeof(*r));
-  if (I.redirect) {
+  immediate().nsc = std::min<UINT>(n, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE);
+  if (r && immediate().nsc) memcpy(immediate().sc, r, immediate().nsc * sizeof(*r));
+  if (immediate().redirect) {
     std::lock_guard lk(g_mu);
     scaled_viewports(c);
     return;
@@ -1446,9 +2078,12 @@ void WINAPI hk_RSSetScissorRects(ID3D11DeviceContext* c, UINT n, const D3D11_REC
 }
 
 void WINAPI hk_ClearState(ID3D11DeviceContext* c) {
+#ifdef ANVIL11_STEREO_REPLAY
+  if (!t_internal && ACO_REC_WANT(c)) aco::rec_clear_state();
+#endif
   if (!t_internal && c == g_imm) {
-    I.nvp = I.nsc = 0;
-    I.redirect = false;
+    immediate().nvp = immediate().nsc = 0;
+    immediate().redirect = false;
   }
   orig<std::remove_pointer_t<ClearStateFn>>(c, Context_ClearState)(c);
 }
@@ -1462,7 +2097,8 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
   tex->GetDesc(&d);
   const bool rgba8 = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                      d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
-  if (!rgba8 || d.SampleDesc.Count != 1) {
+  const bool motion_flags = d.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
+  if ((!rgba8 && !motion_flags) || d.SampleDesc.Count != 1) {
     ACO_LOG("sr: dump %ls: %ux%u fmt=%d x%u not dumped", name, d.Width, d.Height, d.Format, d.SampleDesc.Count);
     return;
   }
@@ -1486,9 +2122,18 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
     for (UINT y = 0; y < d.Height; ++y) {
       auto* p = static_cast<const unsigned char*>(m.pData) + size_t(y) * m.RowPitch;
       for (UINT x = 0; x < d.Width; ++x) {
-        row[x * 3 + 0] = p[x * 4 + (bgra ? 2 : 0)];
-        row[x * 3 + 1] = p[x * 4 + 1];
-        row[x * 3 + 2] = p[x * 4 + (bgra ? 0 : 2)];
+        if (motion_flags) {
+          uint32_t packed;
+          memcpy(&packed, p + x * 4, sizeof(packed));
+          // Red shows the native B history flag. Green shows the native A history flag.
+          row[x * 3] = ((packed >> 20) & 1023u) >= 512 ? 255 : 0;
+          row[x * 3 + 1] = (packed >> 30) != 0 ? 255 : 0;
+          row[x * 3 + 2] = 0;
+        } else {
+          row[x * 3] = p[x * 4 + (bgra ? 2 : 0)];
+          row[x * 3 + 1] = p[x * 4 + 1];
+          row[x * 3 + 2] = p[x * 4 + (bgra ? 0 : 2)];
+        }
       }
       fwrite(row.data(), 1, row.size(), f);
     }
@@ -1498,14 +2143,33 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
   c->Unmap(st.Get(), 0);
 }
 
+void dump_motion_flags(ID3D11DeviceContext* c, ID3D11Texture2D* scene, uint64_t frame) {
+  if (!g_motion_flags_on.load(std::memory_order_relaxed)) return;
+  {
+    std::lock_guard lk(g_depth_mu);
+    if (S.motion_frame != frame || !S.motion.flags || S.motion.depth != g_depth) {
+      ACO_LOG("sr: motion flag dump skipped: no matching native motion list on frame %llu",
+              (unsigned long long)frame);
+      return;
+    }
+  }
+  D3D11_TEXTURE2D_DESC flags{}, color{};
+  S.motion.flags->GetDesc(&flags);
+  scene->GetDesc(&color);
+  if (flags.Width != color.Width || flags.Height != color.Height) return;
+  const auto suffix = L"-f" + std::to_wstring(frame);
+  dump_tex(c, scene, (L"motion-scene" + suffix).c_str());
+  dump_tex(c, S.motion.flags.Get(), (L"motion-flags" + suffix).c_str());
+}
+
 // The scene may be smaller than the back buffer on one axis (profile().scene_fit): Unity on a display
 // narrower than 16:9 draws its scene, UI layer and composite at 16:9 (1704x959 in a 1704x1065 back
 // buffer at 2560x1600) and places that frame with its final copy's viewport, stretched (Stretching=1)
 // or letterboxed (docs/LUMIERE.md, "Displays narrower than 16:9").
 bool scene_fits(UINT w, UINT h) {
-  if (!C.rw || !C.rh || w > C.rw || h > C.rh) return false;
-  return (w == C.rw && h * 2 > C.rh) || (h == C.rh && w * 2 > C.rw);
+  return fitted_scene_extent({w, h}, {C.rw, C.rh});
 }
+bool fitted_scene() { return C.sw != C.rw || C.sh != C.rh; }
 void set_scene(UINT w, UINT h) {
   release_sized();
   C.sw = w;
@@ -1524,10 +2188,177 @@ void set_scene(UINT w, UINT h) {
             w, h, C.rw, C.rh, w, h, C.ow, C.oh);
 }
 
+// Unity's video draw converts full-resolution Y and half-resolution U/V into a
+// single RGB scene target. Shrink the video quad here so the game's subsequent
+// composite and subtitles continue to cover the whole scene.
+bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
+  // Report a recognized pixel shader with unexpected draw state once for each cause.
+  auto skip = [](unsigned reason, const char* detail, auto... args) {
+    static std::atomic<unsigned> seen{0};
+    if (!(seen.fetch_or(1u << reason, std::memory_order_relaxed) & (1u << reason)))
+      ACO_LOG(detail, args...);
+    return false;
+  };
+  ComPtr<ID3D11VertexShader> vs;
+  c->VSGetShader(&vs, nullptr, nullptr);
+  if (trace::shader_hash(vs.Get()) != profile().movie_vs) return skip(0, "sr: movie fit skipped (vertex shader)");
+
+  std::lock_guard lock(g_mu);
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  c->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  ComPtr<ID3D11RenderTargetView> rtv;
+  rtv.Attach(targets[0]);
+  bool single_target = rtv && !depth;
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  if (rtv) rtv->GetDesc(&view);
+  auto dest = texture(rtv.Get());
+  for (UINT i = 1; i < std::size(targets); ++i) {
+    if (targets[i]) {
+      single_target = false;
+      targets[i]->Release();
+    }
+  }
+  const bool whole_view = (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) ||
+                          (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY &&
+                           !view.Texture2DArray.MipSlice && !view.Texture2DArray.FirstArraySlice &&
+                           view.Texture2DArray.ArraySize == 1);
+  if (!single_target || !dest || !whole_view || view.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+    return skip(1, "sr: movie fit skipped (render-target view)");
+  D3D11_TEXTURE2D_DESC target{};
+  dest->GetDesc(&target);
+  const bool frame_size = (target.Width == C.rw && target.Height == C.rh) ||
+                          (target.Width == C.dw && target.Height == C.dh);
+  if (!C.sc || !frame_size || target.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+      target.SampleDesc.Count != 1 || target.ArraySize != 1 || target.MipLevels != 1)
+    return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+
+  D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+  UINT count = UINT(std::size(viewports));
+  c->RSGetViewports(&count, viewports);
+  const auto native = viewports[0];
+  if (!count || count > std::size(viewports) || native.TopLeftX != 0 || native.TopLeftY != 0 ||
+      native.Width != target.Width || native.Height != target.Height)
+    return skip(3, "sr: movie fit skipped (%u viewport(s), first %.2fx%.2f@%.2f,%.2f in %ux%u)", count,
+                native.Width, native.Height, native.TopLeftX, native.TopLeftY, target.Width, target.Height);
+  // The verified vertex shader uses viewport 0. Keep other viewports intact, and only assume
+  // the default viewport index if no geometry shader can change it.
+  if (count > 1) {
+    ComPtr<ID3D11GeometryShader> gs;
+    c->GSGetShader(&gs, nullptr, nullptr);
+    if (gs) return skip(6, "sr: movie fit skipped (geometry shader can select another viewport)");
+  }
+
+  ID3D11ShaderResourceView* views[4]{};
+  c->PSGetShaderResources(0, UINT(std::size(views)), views);
+  D3D11_TEXTURE2D_DESC planes[4]{};
+  bool movie_sources = true;
+  for (UINT i = 0; i < std::size(views); ++i) {
+    ComPtr<ID3D11ShaderResourceView> srv;
+    srv.Attach(views[i]);
+    if (auto plane = texture(srv.Get())) {
+      plane->GetDesc(&planes[i]);
+      D3D11_SHADER_RESOURCE_VIEW_DESC plane_view{};
+      srv->GetDesc(&plane_view);
+      const auto format = i == 3 ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8_UNORM;
+      if (plane_view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || plane_view.Texture2D.MostDetailedMip ||
+          plane_view.Format != format || planes[i].SampleDesc.Count != 1 || planes[i].ArraySize != 1)
+        movie_sources = false;
+    } else {
+      movie_sources = false;
+    }
+  }
+  const UINT source_width = planes[0].Width;
+  const UINT source_height = planes[0].Height;
+  if (!movie_sources || !source_width || !source_height ||
+      uint64_t(source_width) * 9 != uint64_t(source_height) * 16 ||
+      planes[1].Width * 2 != source_width || planes[2].Width != planes[1].Width ||
+      planes[1].Height * 2 != source_height || planes[2].Height != planes[1].Height ||
+      planes[3].Width != 4 || planes[3].Height != 4)
+    return skip(4, "sr: movie fit skipped (movie planes)");
+
+  const auto fit = fit_movie(target.Width, target.Height, source_width, source_height);
+  if (fit.x == 0 && fit.y == 0) return false;
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  c->RSGetState(&rasterizer);
+  D3D11_RASTERIZER_DESC raster{};
+  if (rasterizer) rasterizer->GetDesc(&raster);
+  ComPtr<ID3D11BlendState> blender;
+  c->OMGetBlendState(&blender, nullptr, nullptr);
+  D3D11_BLEND_DESC blend{};
+  if (blender) blender->GetDesc(&blend);
+  if (raster.ScissorEnable || blend.AlphaToCoverageEnable || blend.RenderTarget[0].BlendEnable ||
+      (blender && blend.RenderTarget[0].RenderTargetWriteMask != D3D11_COLOR_WRITE_ENABLE_ALL))
+    return skip(5, "sr: movie fit skipped (scissor or blend state)");
+
+  InternalScope internal;
+  const float black[4] = {0, 0, 0, 1};
+  c->ClearRenderTargetView(rtv.Get(), black);
+  viewports[0] = {fit.x, fit.y, fit.width, fit.height, native.MinDepth, native.MaxDepth};
+  set_vp(c, count, viewports);
+  draw_orig(c, n, start);
+  viewports[0] = native;
+  set_vp(c, count, viewports);
+  static std::atomic<unsigned> logs{0};
+  if (logs.fetch_add(1, std::memory_order_relaxed) < 4)
+    ACO_LOG("sr: movie %ux%u fit to %.1fx%.1f@%.1f,%.1f in %ux%u (%u viewports)",
+            source_width, source_height, fit.width, fit.height, fit.x, fit.y, target.Width, target.Height, count);
+  return true;
+}
+
+bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear,
+                  ID3D11BlendState* blend = nullptr, const float* blend_factor = nullptr,
+                  ID3D11PixelShader* pixel_shader = nullptr);
+
+bool place_eye_output(EyeScene& eye, ID3D11ShaderResourceView* source, SceneRect rect, bool clear) {
+  if (!source || !C.real_bb) return false;
+  if (!eye.output_rtv) {
+    D3D11_TEXTURE2D_DESC desc{};
+    C.real_bb->GetDesc(&desc);
+    if (desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1 ||
+        (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+      return false;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = desc.CPUAccessFlags = 0;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, eye.output.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(eye.output.Get(), nullptr, eye.output_rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  return draw_to_rect(eye.output_rtv.Get(), source, rect, clear);
+}
+
+void capture_eye_output(ID3D11DeviceContext* c, EyeScene& eye, uint64_t frame) {
+  if (!S.out || !S.out_srv || !C.real_bb) return;
+  InternalScope internal;
+  if (fitted_scene()) {
+    // Preserve this eye's unplaced color. The following native copy is the authority for the
+    // scene rectangle, including whether the game chooses to stretch or show bars.
+    const auto previous_source = eye.fitted_source;
+    if (!snapshot_eye_texture(c, eye.fitted_source, S.out.Get(), D3D11_BIND_SHADER_RESOURCE)) return;
+    if (previous_source != eye.fitted_source) eye.fitted_source_srv.Reset();
+    if (!eye.fitted_source_srv && FAILED(g_dev->CreateShaderResourceView(
+        eye.fitted_source.Get(), nullptr, eye.fitted_source_srv.ReleaseAndGetAddressOf())))
+      return;
+    eye.fitted_source_frame = frame;
+    return;
+  }
+  D3D11_TEXTURE2D_DESC src{}, dst{};
+  S.out->GetDesc(&src);
+  C.real_bb->GetDesc(&dst);
+  if (src.Width != dst.Width || src.Height != dst.Height || src.SampleDesc.Count != 1 || dst.SampleDesc.Count != 1 ||
+      dst.MipLevels != 1 || dst.ArraySize != 1 ||
+      (dst.Format != DXGI_FORMAT_R8G8B8A8_UNORM && dst.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return;
+  const bool completed = src.Format == dst.Format ? snapshot_eye_texture(c, eye.output, S.out.Get()) :
+      place_eye_output(eye, S.out_srv.Get(), {0, 0, float(dst.Width), float(dst.Height)}, false);
+  if (completed) eye.output_frame = frame;
+}
+
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
-  const bool routing = C.virt || g_toggle.value;
-  if (!routing || !C.dw || !make_resources()) return false;
+  const bool routing = C.virt || sr_route_requested();
+  if ((!routing && !fg::capture_enabled()) || !C.dw) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
   c->OMGetRenderTargets(1, &rt, &ds);
@@ -1541,6 +2372,12 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   if (profile().scene_fit && sd.SampleDesc.Count == 1 && sd.Format == profile().scene_format &&
       !(sd.Width == C.sw && sd.Height == C.sh) && scene_fits(sd.Width, sd.Height))
     set_scene(sd.Width, sd.Height);
+  if (!routing) {
+    capture_native_fg(c, scene.Get());
+    capture_fg_hud(c, t0.Get(), n, start);
+    return false;  // native FG observes the game pass; it does not replace any game draw
+  }
+  if (!make_resources()) return false;
   if (sd.Width != C.sw || sd.Height != C.sh || sd.SampleDesc.Count != 1 || sd.Format != profile().scene_format) {
     static std::atomic<int> once{0};
     if (once.fetch_add(1) < 3)
@@ -1557,6 +2394,8 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   if (ui != S.ui_game) learn_ui(ui.Get());
   if (!ensure_out()) return false;
   const uint64_t frame = g_frame.load();
+  auto& eye = g_eye_scene[current_eye()];
+  eye.upscaled = kNoFrame;
   if (!srv_for(scene.Get(), S.scene_key, S.scene_srv, profile().scene_format)) {
     // The startup movies composite straight into the real back buffer, which has no shader view
     // (live, r79). Taking that composite lost it (0.1.0-dev.3): it is the game's.
@@ -1566,35 +2405,41 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
               static_cast<void*>(scene.Get()), sd.BindFlags,
               scene.Get() == C.real_bb.Get() ? " (the real back buffer)" : "");
     st.kept++;
-    g_ui_phase = false;
+    g_eye_scene[current_eye()].ui_phase = false;
     return false;
+  }
+  const bool dumping = g_dump.exchange(false);
+  if (dumping) {
+    InternalScope internal;
+    dump_tex(c, scene.Get(), L"scene");
+    dump_motion_flags(c, scene.Get(), frame);
   }
   if (!C.virt) {
     // At the display size (DLAA) the game composites its UI and copies the frame out itself, as
     // without Gaslight: DLSS's output only replaces the scene first, and a frame DLSS can't run on
     // (the game's anti-aliasing on, the first frames, NGX still starting) is the
     // game's own, pixel for pixel (docs/GASLIGHT.md, "Start-up and flicker").
-    if (!produce(scene.Get(), true, false)) st.kept++;
-    g_ui_phase = false;
+    if (produce(scene.Get(), true, false)) eye.upscaled = frame;
+    else st.kept++;
+    capture_fg_hud(c, t0.Get(), n, start);
+    if (dumping) {
+      InternalScope internal;
+      dump_tex(c, scene.Get(), L"out");
+    }
+    g_eye_scene[current_eye()].ui_phase = false;
     return false;
   }
   st.composites++;
   note(frame).taken++;
-  const bool dumping = g_dump.exchange(false);
-  if (dumping) {
-    t_internal = true;
-    dump_tex(c, scene.Get(), L"scene");
-    t_internal = false;
-  }
-  const bool ui_at_display = S.ui_redirected_frame == frame && S.ui_twin_srv;
+  const bool ui_at_display = g_eye_scene[current_eye()].ui_redirected == frame && S.ui_twin_srv;
   if (!ui_at_display) {
     // The UI was drawn at the render size (the first frame after a resize): composite it there and
     // scale the result.
     draw_orig(c, n, start);
     produce(scene.Get(), false, true);
   } else {
-    produce(scene.Get(), true, true);
-    t_internal = true;
+    if (produce(scene.Get(), true, true)) eye.upscaled = frame;
+    InternalScope internal;
     ID3D11RenderTargetView* o = S.out_rtv.Get();
     set_rt(c, 1, &o, nullptr);
     D3D11_VIEWPORT vp{0, 0, float(C.ow), float(C.oh), 0, 1};
@@ -1603,51 +2448,125 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     set_sc(c, 1, &r);
     ID3D11ShaderResourceView* src = S.ui_twin_srv.Get();
     c->PSSetShaderResources(0, 1, &src);
+    capture_fg_hud(c, src, n, start);
     draw_orig(c, n, start);
     ID3D11RenderTargetView* back = rt.Get();
     set_rt(c, 1, &back, ds.Get());
-    I.redirect = false;
+    immediate().redirect = false;
     game_viewports(c);
     ID3D11ShaderResourceView* t0p = t0.Get();
     c->PSSetShaderResources(0, 1, &t0p);
-    t_internal = false;
   }
   if (dumping) {
-    t_internal = true;
+    InternalScope internal;
     dump_tex(c, S.out.Get(), L"out");
-    t_internal = false;
   }
-  g_ui_phase = false;
-  g_composited_frame = frame;
+  g_eye_scene[current_eye()].ui_phase = false;
+  S.output = {frame, current_eye()};
+  // Take the exact HUD-composited pixels while this eye still owns the SR output. The virtual
+  // game back-buffer copy is still used in mono and as a mirror, but replay can leave its right
+  // eye destination black even when both the reconstruction and UI composite succeeded.
+  if (stereo_active() && eye.upscaled == frame) capture_eye_output(c, eye, frame);
   return true;
 }
 
 bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
-  if (g_composited_frame.load() != g_frame.load()) return false;
   std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load();
+  const unsigned index = current_eye();
+  auto& eye = g_eye_scene[index];
+  auto& native_view = S.fg_native[index];
+  const bool composited = S.output.matches(frame, index);
+  const bool stereo_fit = stereo_active() && fitted_scene();
+  const bool native_fit = stereo_fit && !C.virt && eye.upscaled == frame;
+  const bool fg_source = !eye_sources_active() && fg::capture_enabled() && S.fg_frame == frame;
+  const bool fg_native = !stereo_active() && !C.virt && !sr_route_requested() && fg::capture_enabled() &&
+                         native_view.pending == frame && native_view.candidate;
+  if (!composited && !native_fit && !fg_native && (C.virt || !fg_source)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
   c->OMGetRenderTargets(1, &rt, &ds);
   auto t = texture(rt.Get());
   ID3D11Texture2D* game_bb = C.virt ? C.virt_tex.Get() : C.real_bb.Get();
-  if (!t || t.Get() != game_bb || !C.real_rtv || !S.out_srv) return false;
+  if (!t || t.Get() != game_bb || !C.real_rtv) return false;
   ComPtr<ID3D11ShaderResourceView> t0;
   c->PSGetShaderResources(0, 1, &t0);
-  t_internal = true;
+  const auto source = (fg_native || fitted_scene()) ? texture(t0.Get()) : ComPtr<ID3D11Texture2D>{};
+  if (fg_native && source != native_view.scene) {
+    // The real image comes from a different scene than the native FG snapshot.
+    // Invalidate both history admission and any candidate built earlier this frame.
+    native_view.candidate = false;
+    native_view.history.reset();
+    if (native_fg_stereo()) S.fg_eye[index].frame = kNoFrame;
+    else S.fg_frame = S.fg_copy = kNoFrame;
+    return false;
+  }
+  std::optional<SceneRect> placement;
+  if (fitted_scene() && (fg_native || ((stereo_fit || fg_source) && eye.upscaled == frame))) {
+    // The final copy must read the scene just reconstructed for this eye. Its native viewport
+    // supplies the fitted scene's placement, independently of the SR output texture size.
+    auto* observed = fg_native ? native_view.scene.Get() : note(frame).scene;
+    if (source && source.Get() == observed) {
+      D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+      UINT count = std::size(viewports);
+      c->RSGetViewports(&count, viewports);
+      if (count == 1) {
+        const auto& fitted = viewports[0];
+        placement = fitted_scene_rect({C.sw, C.sh}, {C.rw, C.rh}, {C.dw, C.dh},
+                                      {fitted.TopLeftX, fitted.TopLeftY, fitted.Width, fitted.Height});
+      }
+    }
+    if (placement) {
+      const SceneRect full{0, 0, float(C.dw), float(C.dh)};
+      const bool clear = !same_scene_rect(*placement, full, 0.5f);
+      if (stereo_fit && C.virt) {
+        if (eye.fitted_source_frame != frame || !place_eye_output(eye, eye.fitted_source_srv.Get(), *placement, clear))
+          placement.reset();
+        else
+          eye.output_frame = frame;
+      }
+      if (placement) {
+        eye.fitted_copy = frame;
+        eye.fitted_rect = *placement;
+      }
+    }
+  }
+  if (fg_native && (fitted_scene() ? eye.fitted_copy == frame : full_viewport(c, C.dw, C.dh)))
+    native_view.history.accept(frame, 0, native_view.camera);
+  if (fg_source && (!fg_native || native_view.history.evaluated == frame) &&
+      (!fitted_scene() || eye.fitted_copy == frame)) {
+    S.fg_copy = frame;
+    static bool logged_native = false;
+    if (fg_native && !logged_native) {
+      ACO_LOG("fg: captured native %ux%u motion, depth and color with Super Resolution off", C.dw, C.dh);
+      logged_native = true;
+    }
+  }
+  if (!composited) return false;  // observe the native DLAA copy without replacing it
+  if (!S.out_srv) return false;
+  InternalScope internal;
   ID3D11RenderTargetView* o = C.real_rtv.Get();
   set_rt(c, 1, &o, nullptr);
   D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
   D3D11_RECT r{0, 0, LONG(C.dw), LONG(C.dh)};
-  if ((C.sw != C.rw || C.sh != C.rh) && I.nvp) {
+  if (fitted_scene() && (immediate().nvp || placement)) {
     // A scene smaller than the back buffer: the game's own placement (its viewport in the back
     // buffer), scaled to the display. Stretched, it covers the screen; letterboxed, the bars are
     // cleared black as the game clears its back buffer.
     const float sx = float(C.dw) / float(C.rw), sy = float(C.dh) / float(C.rh);
-    vp = I.vp[0];
-    vp.TopLeftX *= sx;
-    vp.TopLeftY *= sy;
-    vp.Width *= sx;
-    vp.Height *= sy;
+    if (immediate().nvp) {
+      vp = immediate().vp[0];
+      vp.TopLeftX *= sx;
+      vp.TopLeftY *= sy;
+      vp.Width *= sx;
+      vp.Height *= sy;
+    }
+    if (placement) {
+      vp.TopLeftX = placement->x;
+      vp.TopLeftY = placement->y;
+      vp.Width = placement->width;
+      vp.Height = placement->height;
+    }
     const bool covers = vp.TopLeftX <= 0.5f && vp.TopLeftY <= 0.5f && vp.TopLeftX + vp.Width >= float(C.dw) - 0.5f &&
                         vp.TopLeftY + vp.Height >= float(C.dh) - 0.5f;
     if (!covers) {
@@ -1658,7 +2577,7 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
     if (logs.fetch_add(1) < 4)
       ACO_LOG("sr: the final copy places the %ux%u scene at %.0fx%.0f@%.0f,%.0f in the %ux%u back buffer: %.1fx%.1f@%.1f,%.1f "
               "on the display%s",
-              C.sw, C.sh, I.vp[0].Width, I.vp[0].Height, I.vp[0].TopLeftX, I.vp[0].TopLeftY, C.rw, C.rh, vp.Width,
+              C.sw, C.sh, immediate().vp[0].Width, immediate().vp[0].Height, immediate().vp[0].TopLeftX, immediate().vp[0].TopLeftY, C.rw, C.rh, vp.Width,
               vp.Height, vp.TopLeftX, vp.TopLeftY, covers ? "" : " (bars cleared)");
   }
   set_vp(c, 1, &vp);
@@ -1687,9 +2606,8 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   game_viewports(c);
   ID3D11ShaderResourceView* t0p = t0.Get();
   c->PSSetShaderResources(0, 1, &t0p);
-  t_internal = false;
   st.copies++;
-  g_real_frame = g_frame.load();
+  g_eye_scene[current_eye()].presented = g_frame.load();
   {
     FrameNote& fn = note(g_frame.load());
     fn.copies++;
@@ -1702,22 +2620,24 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
 // render size, scaled into the real back buffer. A frame we composited at the display size but the
 // game did not copy out (it composited straight into its back buffer) is presented from S.out, which
 // holds its UI; the game's back buffer does not (0.1.0-dev.3 showed it without).
-void present_blit() {
-  if (!C.virt || !C.virt_srv || !C.real_rtv || !make_resources()) return;
-  const bool composited = g_composited_frame.load() == g_frame.load() && S.out_srv;
-  ID3D11ShaderResourceView* src = composited ? S.out_srv.Get() : C.virt_srv.Get();
-  privately([&](ID3D11DeviceContext* c) {
-    ID3D11RenderTargetView* o = C.real_rtv.Get();
+bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear,
+                  ID3D11BlendState* blend, const float* blend_factor, ID3D11PixelShader* pixel_shader) {
+  return privately([&](ID3D11DeviceContext* c) {
+    if (clear) {
+      const float black[4]{0, 0, 0, 1};
+      c->ClearRenderTargetView(target, black);
+    }
+    ID3D11RenderTargetView* o = target;
     c->OMSetRenderTargets(1, &o, nullptr);
-    D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
+    D3D11_VIEWPORT vp{rect.x, rect.y, rect.width, rect.height, 0, 1};
     c->RSSetViewports(1, &vp);
     c->RSSetState(S.rs.Get());
-    c->OMSetBlendState(S.blend.Get(), nullptr, 0xffffffff);
+    c->OMSetBlendState(blend ? blend : S.blend.Get(), blend_factor, 0xffffffff);
     c->OMSetDepthStencilState(S.dss.Get(), 0);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->IASetInputLayout(nullptr);
     c->VSSetShader(S.vs_full.Get(), nullptr, 0);
-    c->PSSetShader(S.ps_blit.Get(), nullptr, 0);
+    c->PSSetShader(pixel_shader ? pixel_shader : S.ps_blit.Get(), nullptr, 0);
     ID3D11SamplerState* l = S.linear.Get();
     c->PSSetShaderResources(0, 1, &src);
     c->PSSetSamplers(0, 1, &l);
@@ -1728,6 +2648,18 @@ void present_blit() {
     c->PSSetShaderResources(0, 1, &ns);
     return true;
   });
+}
+
+bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UINT width, UINT height) {
+  return draw_to_rect(target, src, {0, 0, float(width), float(height)}, false);
+}
+
+void present_blit() {
+  if (!C.virt || !C.virt_srv || !C.real_rtv || !make_resources()) return;
+  const bool composited = S.output.matches(g_frame.load(), current_eye()) && S.out_srv;
+  ID3D11ShaderResourceView* src = composited ? S.out_srv.Get() : C.virt_srv.Get();
+  if (!draw_flat(C.real_rtv.Get(), src, C.dw, C.dh)) return;
+  g_eye_scene[current_eye()].presented = g_frame.load();
   st.present_blits++;
   note(g_frame.load()).blits++;
 }
@@ -1737,37 +2669,97 @@ using GetBufferFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, REFIID, v
 using GetDescFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
 using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 
-// The render scale the options ask for: 1 (the display size) while [upscaler] enabled is off.
-float wanted_scale() { return config().sr_enabled ? std::clamp(config().render_scale(), 0.25f, 1.0f) : 1.0f; }
+// The display size is the desired scale when SR is off or unavailable. Keep the active
+// backbuffer at its existing extent until the game's normal window-thread mode change.
+float wanted_scale() {
+  if (!config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
+  return std::clamp(config().render_scale(), 0.25f, 1.0f);
+}
+
+DXGI_FORMAT back_buffer_view_format(DXGI_FORMAT format) {
+  if (format == DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
+  if (format == DXGI_FORMAT_B8G8R8A8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
+  return format;
+}
+
+void restore_real_back_buffer(IDXGISwapChain* sc, Chain& chain) {
+  if (FAILED(reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0,
+                                                                            IID_PPV_ARGS(&chain.real_bb))))
+    return;
+  D3D11_TEXTURE2D_DESC desc{};
+  chain.real_bb->GetDesc(&desc);
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  view.Format = back_buffer_view_format(desc.Format);
+  view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+  g_dev->CreateRenderTargetView(chain.real_bb.Get(), &view, &chain.real_rtv);
+}
 
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
-void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
+void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
+  coordinates::set_windowed(d.Windowed);
   C.sc = sc;
+  C.window = d.OutputWindow;
+  const Size surface{d.BufferDesc.Width, d.BufferDesc.Height};
   C.dw = d.BufferDesc.Width;
   C.dh = d.BufferDesc.Height;
   C.fmt = d.BufferDesc.Format;
   C.virt_tex.Reset();
   C.virt_srv.Reset();
   C.real_bb.Reset();
+  C.carrier.Reset();
+  C.desktop_carrier_rtv.Reset();
+  C.desktop_eye_srv.Reset();
   C.real_rtv.Reset();
   C.virt = false;
+  reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
+                                                                    reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+  g_wide_owner.store(nullptr);
+  const bool desktop = !aco::display_hint_sbs();
+  // Full width is a startup option, but stereo mode is live. Give the game a stable private
+  // eye from startup even if the actual desktop swapchain starts as a regular flat surface.
+  const bool wait = desktop && !carrier.w && desktop_transport_available() &&
+                    stereo_display::desktop_full_configured() && C.dw >= 256 &&
+                    C.dw <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 2 && C.dh >= 144 && C.dh <= 4320;
+  C.desktop_single_pane = false;
+  C.next_map_check = 0;
+  if (C.real_bb && (wait || (carrier.w && carrier == Size{C.dw, C.dh})) && game_surface(sc, d.OutputWindow)) {
+    D3D11_TEXTURE2D_DESC td{};
+    C.real_bb->GetDesc(&td);
+    if (td.Width == C.dw && td.Height == C.dh && td.ArraySize == 1 && td.MipLevels == 1 &&
+        td.SampleDesc.Count == 1 && (td.Format == DXGI_FORMAT_R8G8B8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM)) {
+      if (!wait) td.Width /= 2;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.CPUAccessFlags = td.MiscFlags = 0;
+      td.BindFlags |= D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+      ComPtr<ID3D11Texture2D> eye;
+      if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &eye)) &&
+          (!desktop || (make_resources() && SUCCEEDED(g_dev->CreateRenderTargetView(C.real_bb.Get(), nullptr, &C.desktop_carrier_rtv)) &&
+                        SUCCEEDED(g_dev->CreateShaderResourceView(eye.Get(), nullptr, &C.desktop_eye_srv))))) {
+        C.carrier.Swap(C.real_bb);
+        C.real_bb = std::move(eye);
+        C.dw = td.Width;
+        C.desktop_single_pane = wait;
+        g_wide_owner.store(sc);
+        if (wait) ACO_LOG("stereo: waiting for the native Wayland game window to map, eye %ux%u", C.dw, C.dh);
+        else ACO_LOG("stereo: %s carrier %ux%u, each optical view %ux%u", desktop ? "native Wayland" : "Quiver stream",
+                     carrier.w, carrier.h, C.dw, C.dh);
+      }
+    }
+  }
   C.rw = req.w ? req.w : scaled(C.dw);
   C.rh = req.h ? req.h : scaled(C.dh);
   if (C.rw >= C.dw && C.rh >= C.dh) {
     C.rw = C.dw;
     C.rh = C.dh;
   }
-  reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
-                                                                    reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+
   if (C.real_bb) {
     D3D11_TEXTURE2D_DESC td;
     C.real_bb->GetDesc(&td);
     D3D11_RENDER_TARGET_VIEW_DESC rd{};
-    rd.Format = td.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM
-                : td.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM
-                                                              : td.Format;
+    rd.Format = back_buffer_view_format(td.Format);
     rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     g_dev->CreateRenderTargetView(C.real_bb.Get(), &rd, &C.real_rtv);
     if (C.rw != C.dw || C.rh != C.dh) {
@@ -1790,12 +2782,18 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
     C.rw = C.dw;
     C.rh = C.dh;
   }
+  {
+    std::lock_guard ml(g_modes_mu);
+    // The verified private Wayland eye stays the HWND's size while the carrier becomes double width.
+    g_applied_client = C.desktop_eye_srv ? Size{C.dw, C.dh} : surface;
+    g_applied_render = {C.rw, C.rh};
+  }
   C.sw = C.rw;
   C.sh = C.rh;
   C.ow = C.dw;
   C.oh = C.dh;
   g_rw = C.rw;
-  g_routing = C.virt || g_toggle.value;
+  g_routing = C.virt || sr_route_requested();
   g_rh = C.rh;
   const float ratio = float(C.rw) / float(C.dw);
   g_phases = std::clamp(int(std::ceil(8.0f / (ratio * ratio))), 8, 72);
@@ -1809,10 +2807,32 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
 
 bool installed() { return g_installed.load(); }
 
+bool display_configured() { return g_display_configured.load(); }
+
+UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
+
+void configure_display() {
+  refresh_carrier(nullptr);
+  const float scale = wanted_scale();
+  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
+  if (scale < 1.0f && !aco::display_hint_sbs() && g_game && g_game->native_startup && g_game->native_startup()) {
+    g_startup = Startup::native;
+    ACO_LOG("sr: using native display modes for Unity startup; deferred requested render scale %.3f", scale);
+  }
+  {
+    std::lock_guard lk(g_modes_mu);
+    g_scale = g_startup == Startup::ordinary ? scale : 1.0f;
+    g_logged_scale = scale;
+  }
+  g_display_configured.store(true, std::memory_order_release);
+}
+
 void install(ID3D11Device* dev) {
   g_dev = dev;
   dev->GetImmediateContext(&g_imm);
   g_imm->Release();  // the device keeps it
+  // The recorder routes these shared slots through SR, keeping the original game arguments
+  // before redirecting the UI target or changing the viewport.
   hook_vtable(g_imm, Context_OMSetRenderTargets, reinterpret_cast<void*>(hk_OMSetRenderTargets));
   hook_vtable(g_imm, Context_OMSetRenderTargetsAndUnorderedAccessViews,
               reinterpret_cast<void*>(hk_OMSetRenderTargetsAndUAVs));
@@ -1820,16 +2840,16 @@ void install(ID3D11Device* dev) {
   hook_vtable(g_imm, Context_RSSetScissorRects, reinterpret_cast<void*>(hk_RSSetScissorRects));
   hook_vtable(g_imm, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
   g_toggle.sync();
-  const float s = wanted_scale();
-  {
-    std::lock_guard lk(g_modes_mu);
-    g_scale = s;
-    g_logged_scale = s;
+  const UINT vendor = adapter_vendor(dev);
+  g_selected_adapter_vendor.store(vendor);
+  if (vendor && vendor != 0x10de) {
+    g_ngx_state = kNgxUnavailable;
+    ACO_LOG("sr: DLSS unavailable on the selected D3D11 adapter (vendor %04x)", vendor);
   }
-  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
+  g_motion_flags_on = config().dump_motion_flags;
   g_installed = true;
   ACO_LOG("sr: installed (SR %s at startup, render scale %.3f%s; device flags 0x%x)", config().sr_enabled ? "on" : "off",
-          s, g_game ? ", live render scale through the game's apply path" : ", applies at startup only",
+          cur_scale(), g_game ? ", live render scale through the game's apply path" : ", applies at startup only",
           dev->GetCreationFlags());
   // NGX starts now, on a worker thread, so DLSS is ready when the game first needs it.
   if (config().sr_enabled) start_ngx();
@@ -1839,45 +2859,110 @@ void swapchain_created(IDXGISwapChain* sc) {
   if (!g_installed) return;
   std::lock_guard lk(g_mu);
   release_sized();
-  setup_chain(sc, "created");
+  // Called before the game owns any buffers. Combined CreateDeviceAndSwapChain
+  // takes this route as well as both factory creation methods.
+  DXGI_SWAP_CHAIN_DESC d{};
+  Size carrier{};
+  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
+    carrier = carrier_for(sc, d.OutputWindow);
+    if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
+      auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h, DXGI_FORMAT_UNKNOWN, d.Flags);
+      ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
+    }
+  }
+  setup_chain(sc, "created", {}, carrier);
 }
 
 bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, HRESULT* hr) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
+  if (sc != C.sc) return false;
+  // The game can keep a private buffer when its resize fails. Keep its identity, without
+  // retaining references to the actual DXGI buffers that must be released before resize.
+  const bool had_carrier = bool(C.carrier);
+  const bool holding_spatial = C.virt && g_ngx_state.load() == kNgxUnavailable;
+  Chain old;
+  if (had_carrier || holding_spatial) {
+    old = C;
+    old.carrier.Reset();
+    old.desktop_carrier_rtv.Reset();
+    if (!had_carrier) {
+      old.real_bb.Reset();
+      old.real_rtv.Reset();
+    }
+  }
   // Our references to the real buffers go first, or DXGI refuses the resize.
   C.real_rtv.Reset();
   C.real_bb.Reset();
+  C.carrier.Reset();
+  C.desktop_carrier_rtv.Reset();
+  C.desktop_eye_srv.Reset();
   C.virt_srv.Reset();
   C.virt_tex.Reset();
   C.virt = false;
   release_sized();
-  if (S.feat) {
-    ngx::release_feature(S.feat);
-    S.feat = nullptr;
-  }
-  S.f_tried = false;
   // The game asks for the size of the display mode it picked: a scaled one maps back to the real.
   UINT dw = w, dh = h;
   const bool mapped = w && h && real_of(w, h, &dw, &dh);
+  DXGI_SWAP_CHAIN_DESC desc{};
+  Size carrier{}, borderless{}, borderless_render{};
+  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &desc))) {
+    carrier = carrier_for(sc, desc.OutputWindow);
+    RECT client{};
+    if (!aco::display_hint_sbs() && !carrier.w && desc.Windowed &&
+        coordinates::borderless_client(desc.OutputWindow, &client)) {
+      const Size physical{UINT(client.right - client.left), UINT(client.bottom - client.top)};
+      std::lock_guard ml(g_modes_mu);
+      const float s = safe_scale(g_scale, g_floor);
+      const Size logical = client_of(physical.w, physical.h, s);
+      const auto requested = [=](Size size) { return (!w || w == size.w) && (!h || h == size.h); };
+      if (requested(physical) || requested(logical) || requested(shown_of(physical.w, physical.h, s)) ||
+          (mapped && Size{dw, dh} == physical)) {
+        // A mode may come from Win32 client geometry or the engine's scaled list. In borderless
+        // both describe the same window, so its physical size is independent of the render scale.
+        borderless = physical;
+        borderless_render = logical;
+      }
+    }
+  }
   // A game that asks for the desktop's own size (profile().desktop_mode_scaled) renders at the
   // scaled size of it, behind the same virtual back buffer as a scaled mode.
   Size desk_render{};
-  if (!mapped && w && h && profile().desktop_mode_scaled) {
+  if (!borderless.w && !mapped && w && h && profile().desktop_mode_scaled) {
     std::lock_guard ml(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
     if (s < 1.0f && g_desk == Size{w, h}) desk_render = client_of(w, h, s);
   }
-  *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, dw, dh, f, flags);
+  const Size actual = carrier.w ? carrier : borderless.w ? borderless : Size{dw, dh};
+  *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, actual.w, actual.h, f, flags);
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
-          mapped          ? " (a scaled display mode: the swapchain gets the real size)"
+          borderless.w    ? " (borderless: the swapchain keeps the monitor size)"
+          : mapped        ? " (a scaled display mode: the swapchain gets the real size)"
           : desk_render.w ? " (the desktop's size: the game renders at the scaled size)"
                           : "",
           *hr);
-  if (mapped) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
+  if (FAILED(*hr) && old.sc) {
+    if (had_carrier) {
+      reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
+      if (old.carrier && old.desktop_eye_srv)
+        g_dev->CreateRenderTargetView(old.carrier.Get(), nullptr, &old.desktop_carrier_rtv);
+    } else {
+      restore_real_back_buffer(sc, old);
+    }
+    C = std::move(old);
+    if (holding_spatial)
+      ACO_LOG("sr: kept spatial render extent %ux%u after the failed resize; waiting for the game's next display change",
+              C.rw, C.rh);
+    return true;
+  }
+  if (mapped && !borderless.w) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
   {
     std::lock_guard ml(g_modes_mu);
-    if (w && h) {
+    if (borderless.w) {
+      g_game_mode = g_game_real = {};
+      g_dw = borderless.w;
+      g_dh = borderless.h;
+    } else if (w && h) {
       g_game_mode = {w, h};
       g_game_real = mapped ? Size{dw, dh} : Size{};
       if (mapped) {
@@ -1887,8 +2972,15 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     }
   }
   // The game sizes its targets from the mode it asked for: that is the render size.
-  setup_chain(sc, "resized",
-              desk_render.w ? desk_render : w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{});
+  Size render = desk_render.w ? desk_render : w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{};
+  if (borderless.w) render = borderless_render;
+  if (carrier.w) {
+    // A forced-fullscreen resize may report the complete native surface. Only
+    // eye-shaped input is suitable for the two game cameras, HUD and cinema.
+    std::lock_guard ml(g_modes_mu);
+    render = client_of(aco::display_hint_sbs() ? carrier.w : carrier.w / 2, carrier.h, safe_scale(g_scale, g_floor));
+  }
+  setup_chain(sc, "resized", render, carrier);
   return true;
 }
 
@@ -1899,6 +2991,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   float want, old;
   Size real, res;
   unsigned hz;
+  bool keep_spatial_geometry;
   {
     std::lock_guard lk(g_mu);
     if (!g_live_pending) return;
@@ -1906,6 +2999,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     real = {C.dw, C.dh};
     res = g_live_res;
     hz = g_live_refresh;
+    keep_spatial_geometry = C.virt && g_ngx_state.load() == kNgxUnavailable;
   }
   {
     std::lock_guard ml(g_modes_mu);
@@ -1936,9 +3030,12 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   show_mode(&sw, &shh);
   const float s = cur_scale();
   const Size shown{sw, shh};
-  // The window covers the new mode before the game's ResizeBuffers: its messages are told scaled.
-  g_dw = real.w;
-  g_dh = real.h;
+  // Ordinary mode switches may change the window before ResizeBuffers. During terminal SR
+  // recovery, keep the old spatial mode active while the game consumes the native mode list.
+  if (!keep_spatial_geometry) {
+    g_dw = real.w;
+    g_dh = real.h;
+  }
   // The game takes one display change at a time: while one of its own is pending, the next request
   // (30 frames on) tries again.
   if (!g_game->request_mode(shown.w, shown.h, hz)) {
@@ -1951,7 +3048,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     g_live_res = {};
     g_live_refresh = 0;
   }
-  ACO_LOG("sr: render scale %.3f -> %.3f (%.3f after the floor): the game switches to the mode shown %ux%u (real %ux%u)",
+  ACO_LOG("sr: render scale %.3f -> %.3f (%.3f after the floor): the game accepted the request for mode %ux%u (real %ux%u)",
           old, want, s, shown.w, shown.h, real.w, real.h);
 }
 
@@ -1968,14 +3065,19 @@ void display_size(UINT* w, UINT* h) {
   *h = g_dh.load();
 }
 
-bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
+bool scaling_modes() { return g_display_configured && cur_scale() < 1.0f; }
+#ifdef ANVIL11_STEREO_REPLAY
+bool stereo_native_frame() { return g_installed && !g_routing; }
+float stereo_projection_zoom() { return vert_zoom(); }
+#endif
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
-  if (!g_installed) return;
+  if (!g_display_configured) return;
   std::lock_guard lk(g_modes_mu);
   // The desktop as first seen: once the game is in fullscreen the output reports its mode instead.
   if (!g_desk.w) g_desk = {desk_w, desk_h};
   g_real_modes = modes;
-  const float floor = scale_floor(desk_w, desk_h, modes);
+  const Size desk_eye = client_of(desk_w, desk_h, 1);
+  const float floor = scale_floor(desk_eye.w, desk_eye.h, modes);
   if (floor != g_floor && g_scale < 1.0f && g_scale < floor)
     ACO_LOG("sr: render scale %.3f is too small for a %ux%u desktop: the game exits at startup unless a 4:3, 5:4, "
             "16:9 or 16:10 display mode is shown at least %d lines tall; rendering at %.3f instead",
@@ -1984,7 +3086,7 @@ void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UIN
 }
 
 void show_mode(UINT* w, UINT* h) {
-  if (!g_installed || !w || !h) return;
+  if (!g_display_configured || !w || !h) return;
   std::lock_guard lk(g_modes_mu);
   const float s = safe_scale(g_scale, g_floor);
   Size real{*w, *h}, shown = shown_of(*w, *h, s), client = client_of(*w, *h, s);
@@ -2022,10 +3124,10 @@ void show_mode(UINT* w, UINT* h) {
 
 void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
   Size r{w, h};
-  if (g_installed) {
+  if (g_display_configured) {
     std::lock_guard lk(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
-    if (s < 1.0f || profile().mode_shape) r = shown_of(w, h, s);
+    if (s < 1.0f || profile().mode_shape || stream_carrier().w) r = shown_of(w, h, s);
   }
   *sw = r.w;
   *sh = r.h;
@@ -2033,35 +3135,298 @@ void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
 
 void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
   Size r{w, h};
-  if (g_installed) {
+  if (g_display_configured) {
     std::lock_guard lk(g_modes_mu);
-    r = client_of(w, h, safe_scale(g_scale, g_floor));
+    // A terminal SR fallback can advertise a native mode before the game accepts or applies it.
+    // Keep the current Win32 client in the same coordinate space as GetDesc and GetBuffer.
+    if (g_ngx_state.load() == kNgxUnavailable && g_applied_render.w && r == g_applied_client)
+      r = g_applied_render;
+    else
+      r = client_of(w, h, safe_scale(g_scale, g_floor));
   }
   *cw = r.w;
   *ch = r.h;
 }
 
+bool packed_stream_client(UINT w, UINT h) { return w && h && stream_carrier() == Size{w, h}; }
+
 bool real_mode(UINT* w, UINT* h) {
-  if (!g_installed || !w || !h) return false;
+  if (!g_display_configured || !w || !h) return false;
   return real_of(*w, *h, w, h);
 }
 
 bool get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !C.virt || !C.virt_tex || index != 0 || !out) return false;
-  return SUCCEEDED(C.virt_tex->QueryInterface(riid, out));
+  if (sc != C.sc || index != 0 || !out) return false;
+  auto* buffer = C.virt ? C.virt_tex.Get() : (C.carrier || C.desktop_eye_srv) ? C.real_bb.Get() : nullptr;
+  return buffer && SUCCEEDED(buffer->QueryInterface(riid, out));
 }
 
 void adjust_desc(IDXGISwapChain* sc, UINT* w, UINT* h) {
   if (!g_installed) return;
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !C.virt) return;
+  if (sc != C.sc || (!C.virt && !C.carrier && !C.desktop_eye_srv)) return;
   if (w) *w = C.rw;
   if (h) *h = C.rh;
 }
 
-void before_present(IDXGISwapChain* sc) {
+EyeScope::EyeScope(unsigned eye) : previous_(t_eye) {
+  if (eye < g_eye_scene.size()) t_eye = eye;
+}
+
+EyeScope::~EyeScope() { t_eye = previous_; }
+
+bool stereo_active() { return g_stereo_active.load(std::memory_order_acquire); }
+bool native_fg_stereo() { return g_native_fg_stereo.load(std::memory_order_acquire); }
+
+bool stereo_ui_phase() { return g_eye_scene[current_eye()].ui_phase.load(); }
+
+void set_stereo_active(bool active) {
+  std::lock_guard lk(g_mu);
+  if (stereo_active() == active) return;
+  reset_temporal();
+  reset_sources();
+  g_eye_bindings[1] = {};
+  {
+    std::lock_guard lists(g_map_mu);
+    g_scene_lists.clear();
+    g_fg_depth_lists.clear();
+  }
+  fg12_break_history();
+  g_stereo_active.store(active, std::memory_order_release);
+}
+
+void set_native_fg_stereo(bool active) {
+  if (native_fg_stereo() == active) return;
+  std::lock_guard lk(g_mu);
+  if (native_fg_stereo() == active) return;
+  S.fg_native = {};
+  reset_sources();
+  {
+    std::lock_guard lists(g_map_mu);
+    g_scene_lists.clear();
+    g_fg_depth_lists.clear();
+  }
+  fg12_break_history();
+  g_native_fg_stereo.store(active, std::memory_order_release);
+}
+
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list) {
+  if (!eye_sources_active() || eye != current_eye() || !data || bytes != kCamBytes) return false;
+  Cam camera{};
+  memcpy(&camera, data, kCamBytes);
+  if (!main_view(camera)) return false;
+  for (int row = L.rel_vp; row < L.rel_vp + 4; ++row)
+    for (const float value : camera.r[row])
+      if (!std::isfinite(value)) return false;
+  for (unsigned i = 0; i < 3; ++i)
+    if (!std::isfinite(camera.r[L.eye][i])) return false;
+  const uint64_t frame = g_frame.load();
+  float jx = 0, jy = 0;
+  const bool jitter = stereo_active() && g_jitter_on.load() && !fg12_bootstrapping();
+  if (jitter) jitter_px(frame, &jx, &jy);
+  if (depth_camera) {
+    std::lock_guard lk(g_cam_mu);
+    auto& input = g_eye_input[eye];
+    if (input.frame == frame && input.depth_list == depth_list) {
+      input.ambiguous |= std::memcmp(input.camera.r[L.rel_vp], camera.r[L.rel_vp], sizeof(float) * 16) ||
+                         std::memcmp(input.camera.r[L.eye], camera.r[L.eye], sizeof(float) * 3);
+    } else {
+      input = {camera, frame, false, depth_list, jx, jy};
+    }
+  }
+  if (jitter) {
+    apply_jitter(camera, 2.0f * jx / float(g_rw.load()), -2.0f * jy / float(g_rh.load()));
+    memcpy(data, &camera, kCamBytes);
+  }
+  return true;
+}
+
+void reset_stereo_history() {
+  std::lock_guard lk(g_mu);
+  if (stereo_active()) reset_temporal();
+}
+
+std::string stereo_receipt_json() {
+  std::lock_guard lock(g_mu);
+  std::lock_guard cameras(g_cam_mu);
+  std::lock_guard depths(g_depth_mu);
+  const uint64_t frame = g_frame.load();
+  std::string json = "{\"frame\":" + std::to_string(frame) + ",\"eyes\":[";
+  for (unsigned i = 0; i < g_eye_scene.size(); ++i) {
+    const auto& scene = g_eye_scene[i];
+    const auto& input = g_eye_input[i];
+    const bool camera = input.frame == frame && !input.ambiguous;
+    const bool depth = scene.depth_frame == frame && scene.depth;
+    const auto b = [](bool value) { return value ? "true" : "false"; };
+    if (i) json += ',';
+    json += std::string("{\"camera\":") + b(camera) + ",\"depth\":" + b(depth) +
+            ",\"camera_source\":\"" + (camera ? (input.depth_list ? "deferred" : "immediate") : "none") + '"' +
+            ",\"same_list\":" + b(camera && depth && input.depth_list == scene.depth_list) +
+            ",\"graded\":" + b(scene.graded == frame) + ",\"feature\":" + b(S.features[i].handle != nullptr) +
+            ",\"ui_unjittered\":" + b(scene.ui_unjittered == frame) +
+            ",\"evaluated\":" + b(scene.upscaled == frame) + ",\"private_output\":" + b(scene.output_frame == frame) +
+            ",\"reset\":" + b(scene.reset) +
+            ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]";
+    if (scene.fitted_copy == frame) {
+      const auto& rect = scene.fitted_rect;
+      json += ",\"fitted_rect\":[" + std::to_string(rect.x) + "," + std::to_string(rect.y) + "," +
+              std::to_string(rect.width) + "," + std::to_string(rect.height) + "]";
+    }
+    json += '}';
+  }
+  return json + "]}";
+}
+
+bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye) {
+  if (eye) *eye = nullptr;
+  if (!sc || sc != g_wide_owner.load()) return false;
+  std::lock_guard lock(g_mu);
+  if (!C.carrier || sc != C.sc) return false;
+  if (eye) C.real_bb.CopyTo(eye);
+  return true;
+}
+
+bool full_stream_visible(IDXGISwapChain* sc) {
+  std::lock_guard lock(g_mu);
+  InternalScope internal;
+  WINDOWINFO info{sizeof(info)};
+  return C.sc == sc && C.carrier && !C.desktop_single_pane &&
+         (!C.desktop_eye_srv || aco::hypr_display_stereo() == 1) && GetWindowInfo(C.window, &info) &&
+         info.rcClient.right - info.rcClient.left == LONG(C.desktop_eye_srv ? C.dw : C.dw * 2) &&
+         info.rcClient.bottom - info.rcClient.top == LONG(C.dh);
+}
+
+// The game's private eye remains valid while only the compositor's buffer is resized.
+static bool bind_desktop_carrier(IDXGISwapChain* sc) {
+  const auto buffer = reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer));
+  ComPtr<ID3D11Texture2D> carrier;
+  if (FAILED(buffer(sc, 0, IID_PPV_ARGS(&carrier)))) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  carrier->GetDesc(&desc);
+  if (desc.Height != C.dh || desc.Format != C.fmt || desc.SampleDesc.Count != 1 ||
+      desc.MipLevels != 1 || desc.ArraySize != 1 || (desc.Width != C.dw && desc.Width != 2 * C.dw))
+    return false;
+  const bool single = desc.Width == C.dw;
+  if (!single && FAILED(g_dev->CreateRenderTargetView(carrier.Get(), nullptr, &C.desktop_carrier_rtv)))
+    return false;
+  C.carrier = std::move(carrier);
+  C.desktop_single_pane = single;
+  return true;
+}
+
+static void resize_desktop_carrier(IDXGISwapChain* sc, Size size) {
+  DXGI_SWAP_CHAIN_DESC before{};
+  const auto describe = reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc));
+  if (FAILED(describe(sc, &before))) return;
+  const bool was_single = C.desktop_single_pane;
+  const auto resize = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers));
+  C.desktop_carrier_rtv.Reset();
+  C.carrier.Reset();
+  const HRESULT hr = resize(sc, 0, size.w, size.h, DXGI_FORMAT_UNKNOWN, before.Flags);
+  if (!bind_desktop_carrier(sc) && SUCCEEDED(hr)) {
+    resize(sc, 0, before.BufferDesc.Width, before.BufferDesc.Height, DXGI_FORMAT_UNKNOWN, before.Flags);
+    if (!bind_desktop_carrier(sc)) return;
+  }
+  if (C.desktop_single_pane == was_single) return;
+  S.fg_native = {};
+  S.fg_frame = S.fg_copy = kNoFrame;
+  fg::resize();
+  fg12_break_history();
+  if (C.desktop_single_pane)
+    ACO_LOG("stereo: restored native Wayland single-pane carrier %ux%u", C.dw, C.dh);
+  else
+    ACO_LOG("stereo: mapped native Wayland carrier %ux%u, each optical view %ux%u", 2 * C.dw, C.dh, C.dw, C.dh);
+}
+
+// Films, menus and loading screens are one composed game image. A Quiver stream remains
+// double width for the session. A flat desktop can return to its normal single-pane swapchain.
+bool stream_mono_frame(IDXGISwapChain* sc, bool resize_carrier) {
+  if (!sc || sc != g_wide_owner.load()) return false;
+  std::lock_guard lock(g_mu);
+  if (!C.real_bb || C.sc != sc) return false;
+  if (C.desktop_eye_srv) {
+    if (!C.carrier && !bind_desktop_carrier(sc)) return false;
+    const bool requested = desktop_transport_requested();
+    const ULONGLONG now = GetTickCount64();
+    if (resize_carrier && now >= C.next_map_check) {
+      Size next{};
+      if (C.desktop_single_pane && requested && aco::hypr_display_stereo() == 1) {
+        const Size candidate = carrier_for(sc, C.window);
+        if (candidate == Size{2 * C.dw, C.dh}) next = candidate;
+      } else if (!C.desktop_single_pane && !requested) {
+        next = {C.dw, C.dh};
+      }
+      if (next.w) {
+        C.next_map_check = now + 1000;
+        resize_desktop_carrier(sc, next);
+      }
+    }
+    if (!C.carrier) return false;
+    if (C.desktop_single_pane) {
+      InternalScope internal;
+      g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
+      return true;
+    }
+    // The untagged wider surface is scaled to one pane while gameplay is temporarily flat.
+    if (C.desktop_carrier_rtv) draw_flat(C.desktop_carrier_rtv.Get(), C.desktop_eye_srv.Get(), 2 * C.dw, C.dh);
+    return false;
+  }
+  if (!C.carrier) return false;
+  InternalScope internal;
+  g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
+  g_imm->CopySubresourceRegion(C.carrier.Get(), 0, C.dw, 0, 0, C.real_bb.Get(), 0, nullptr);
+  stereo_display::mirrored_stream(sc, C.real_bb.Get(), C.carrier.Get());
+  return false;
+}
+
+bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {
+  if (!g_installed || !stereo_active() || !output) return false;
+  std::lock_guard lk(g_mu);
+  if (sc != C.sc) return false;
+  const auto& eye = g_eye_scene[current_eye()];
+  const auto frame = g_frame.load();
+  if (eye.upscaled != frame || (fitted_scene() && eye.fitted_copy != frame)) return false;
+  if (!C.virt) {
+    if (!C.real_bb) return false;
+    C.real_bb.CopyTo(output);  // the game writes to the physical buffer at the native size
+  } else {
+    if (eye.output_frame != frame || !eye.output) return false;
+    eye.output.CopyTo(output);
+  }
+  return true;
+}
+
+bool stereo_frame_placement_matches() {
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load();
+  const auto& left = g_eye_scene[0];
+  const auto& right = g_eye_scene[1];
+  if (left.upscaled != frame || right.upscaled != frame) return false;
+  if (!fitted_scene()) return true;
+  return left.fitted_copy == frame && right.fitted_copy == frame &&
+         same_scene_rect(left.fitted_rect, right.fitted_rect, 0.01f);
+}
+
+bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
+  std::lock_guard lk(g_mu);
+  if (sc != C.sc || !size || !sr_route_requested() || !C.real_bb || config().compare ||
+      g_ngx_state.load() != 2 || !C.sw || !C.sh)
+    return false;
+  if (fitted_scene() && (!profile().scene_fit || !scene_fits(C.sw, C.sh) || !C.ow || !C.oh || C.ow > C.dw || C.oh > C.dh))
+    return false;
+  if (!fitted_scene() && (C.ow != C.dw || C.oh != C.dh)) return false;
+  *size = {C.sw, C.sh, C.dw, C.dh, vert_zoom()};
+  return true;
+}
+
+void note_successful_present() {
+  auto expected = Startup::native;
+  g_startup.compare_exchange_strong(expected, Startup::presented);
+}
+
+void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   if (!g_installed) return;
   const uint64_t frame = g_frame.load();
   {
@@ -2080,35 +3445,46 @@ void before_present(IDXGISwapChain* sc) {
   }
   {
     std::lock_guard lk(g_mu);
-    if (sc == C.sc && C.virt && g_real_frame.load() != frame) present_blit();
+    if (!image_ready && sc == C.sc && C.virt && g_eye_scene[current_eye()].presented != frame) present_blit();
     note(frame).present_tid = GetCurrentThreadId();
     if (sc == C.sc) {
       prepare_feature();
       probe_frame(frame);
     }
   }
-  g_ui_phase = false;
+  for (auto& eye : g_eye_scene) eye.ui_phase = false;
   bool flipped = false;
   {
     std::lock_guard lk(g_mu);
+    const bool was_enabled = g_toggle.value;
     g_toggle.sync();
     flipped = g_toggle.poll();
+    if (was_enabled != g_toggle.value) reset_temporal();
     // A new render scale: with the port's game hooks the game is asked to switch modes on its window
     // thread (apply_live_scale); without them it takes effect at the next start (docs/GASLIGHT.md,
     // "Live render scale").
     const float want = wanted_scale();
-    if (want != g_logged_scale) {
+    const bool unavailable = g_ngx_state.load() == kNgxUnavailable;
+    if (g_startup == Startup::presented && frame >= 120) {
+      g_logged_scale = 1.0f;
+      g_startup = Startup::ordinary;
+    }
+    // Allow the game's startup mode to settle before requesting a terminal fallback resize.
+    if (g_startup == Startup::ordinary && want != g_logged_scale && (!unavailable || frame >= 120)) {
       g_logged_scale = want;
       if (g_game && g_live_request) {
         g_live_pending = true;
-        ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
+        if (unavailable) ACO_LOG("sr: requesting native render scale after DLSS became unavailable");
+        else ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
+      } else if (unavailable) {
+        ACO_LOG("sr: keeping spatial scaling because the game's live mode change is unavailable");
       } else {
         ACO_LOG("sr: render scale %.3f in the config: it takes effect at the next start (now %.3f)", want, cur_scale());
       }
     }
     // [display] resolution / refresh: a real mode, switched to the same way (once the game has picked
     // its own at startup).
-    if (g_game && g_live_request && frame >= 120 &&
+    if (g_game && g_live_request && g_startup == Startup::ordinary && frame >= 120 &&
         (config().resolution != g_logged_res || config().refresh != g_logged_refresh)) {
       g_logged_res = config().resolution;
       g_logged_refresh = config().refresh;
@@ -2136,14 +3512,23 @@ void before_present(IDXGISwapChain* sc) {
       g_live_retry = frame + 30;
       g_live_request();
     }
-    g_routing = C.virt || g_toggle.value;
+    g_routing = C.virt || sr_route_requested();
+    g_motion_flags_on = config().dump_motion_flags;
+    S.motion = {};
+    S.motion_frame = ~0ull;
     // Jitter only while DLSS runs: the first DLSS frames after a switch, a resize or a menu are
     // unjittered, and a frame that falls back to the spatial scale stops it within a few frames.
-    const bool recent = S.last_eval_frame != ~0ull && frame - S.last_eval_frame < 8;
-    g_jitter_on = g_toggle.value && config().jitter && recent;
+    const bool ready = stereo_active() ?
+        g_eye_scene[0].upscaled == frame && g_eye_scene[1].upscaled == frame :
+        S.features[0].history.recent(frame);
+    g_jitter_on = sr_route_requested() && config().jitter && ready && !fg12_bootstrapping();
+    for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
-  if (g_game) g_game->present(frame);
+  if (g_game) {
+    const bool disable_native_aa = config().game_aa_off && (wants_stereo || sr_route_requested() || fg::capture_enabled());
+    g_game->present(frame, disable_native_aa);
+  }
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
   if (frame % 120 == 119) {
     int64_t h[5];
@@ -2177,24 +3562,198 @@ void before_present(IDXGISwapChain* sc) {
   g_frame.fetch_add(1);
 }
 
+bool prepare_fg_scene(unsigned index, uint64_t frame, FgInputs& in) {
+  if (!C.real_bb) return false;
+  D3D11_TEXTURE2D_DESC output{};
+  C.real_bb->GetDesc(&output);
+  if (output.Width != C.dw || output.Height != C.dh ||
+      (output.Format != DXGI_FORMAT_R8G8B8A8_UNORM && output.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return false;
+  SceneRect viewport{0, 0, float(C.dw), float(C.dh)};
+  FgSceneRegion region{0, 0, C.dw, C.dh};
+  if (fitted_scene()) {
+    const auto& scene = g_eye_scene[index];
+    if (scene.fitted_copy != frame) return false;
+    viewport = scene.fitted_rect;
+    const auto fitted = raster_scene_region(viewport.x, viewport.y, viewport.width, viewport.height, C.dw, C.dh);
+    if (!fitted) return false;
+    in.scene_region = region = *fitted;
+  }
+  if (!in.hudless) return true;
+
+  D3D11_TEXTURE2D_DESC source{};
+  in.hudless->GetDesc(&source);
+  const SceneRect local{viewport.x - float(region.x), viewport.y - float(region.y), viewport.width, viewport.height};
+  if (source.Width == region.width && source.Height == region.height && source.Format == output.Format &&
+      same_scene_rect(local, {0, 0, float(source.Width), float(source.Height)}, 0.01f))
+    return true;
+
+  auto& view = S.fg_eye[index];
+  D3D11_TEXTURE2D_DESC current{};
+  if (view.placed_hudless) view.placed_hudless->GetDesc(&current);
+  if (current.Width != region.width || current.Height != region.height || current.Format != output.Format ||
+      !view.placed_hudless_rtv) {
+    D3D11_TEXTURE2D_DESC placed{};
+    placed.Width = region.width;
+    placed.Height = region.height;
+    placed.MipLevels = placed.ArraySize = placed.SampleDesc.Count = 1;
+    placed.Format = output.Format;
+    placed.Usage = D3D11_USAGE_DEFAULT;
+    placed.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dev->CreateTexture2D(&placed, nullptr, view.placed_hudless.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(view.placed_hudless.Get(), nullptr,
+                                            view.placed_hudless_rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  auto* src = srv_for(in.hudless, view.raw_hudless_key, view.raw_hudless_srv, source.Format);
+  // Typed views preserve logical RGBA when the eye stores its channels in BGRA order.
+  if (!src || !draw_to_rect(view.placed_hudless_rtv.Get(), src, local, false)) return false;
+  in.hudless = view.placed_hudless.Get();
+  return true;
+}
+
+bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
+  // The mirrored transport has two copies of the real frame and no independent eye inputs.
+  if (eye_sources_active() || (C.carrier && !C.desktop_single_pane) || sc != C.sc || frame == kNoFrame ||
+      S.fg_frame != frame || S.fg_copy != frame || !S.mv || !S.fg_depth)
+    return false;
+  FgInputs input{};
+  input.mv = S.mv.Get();
+  input.depth = S.fg_depth.Get();
+  input.hudless = S.fg_snapshot ? S.fg_hudless.Get() : nullptr;
+  input.render_w = C.sw;
+  input.render_h = C.sh;
+  input.jitter_x = S.fg_jx;
+  input.jitter_y = S.fg_jy;
+  input.frame = frame;
+  input.cam = S.fg_camera;
+  if (!prepare_fg_scene(0, frame, input)) return false;
+  input.mv->AddRef();
+  input.depth->AddRef();
+  if (input.hudless) input.hudless->AddRef();
+  *out = input;
+  return true;
+}
+
+bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load() - 1;
+  if (!eye_sources_active() || sc != C.sc || frame == kNoFrame || S.fg_eye[0].frame != frame ||
+      S.fg_eye[1].frame != frame)
+    return false;
+  if (native_fg_stereo() && (S.fg_native[0].history.evaluated != frame || S.fg_native[1].history.evaluated != frame))
+    return false;
+  FgInputs pair[2]{};
+  for (unsigned eye = 0; eye < 2; ++eye) {
+    const FgEyeSnapshot& view = S.fg_eye[eye];
+    auto& in = pair[eye];
+    in.mv = view.motion.Get();
+    in.depth = view.depth.Get();
+    in.hudless = view.has_hudless ? view.hudless.Get() : nullptr;
+    in.render_w = view.width;
+    in.render_h = view.height;
+    in.jitter_x = view.jitter_x;
+    in.jitter_y = view.jitter_y;
+    in.frame = frame;
+    in.cam = view.camera;
+    if (!prepare_fg_scene(eye, frame, in)) return false;
+  }
+  if (pair[0].scene_region != pair[1].scene_region) return false;
+  for (unsigned eye = 0; eye < 2; ++eye) {
+    const auto& in = pair[eye];
+    in.mv->AddRef();
+    in.depth->AddRef();
+    if (in.hudless) in.hudless->AddRef();
+    out[eye] = in;
+  }
+  static bool logged_native_pair = false;
+  if (native_fg_stereo() && !logged_native_pair) {
+    ACO_LOG("fg: captured native %ux%u motion, depth and color in both eyes with Super Resolution off",
+            out[0].render_w, out[0].render_h);
+    logged_native_pair = true;
+  }
+  return true;
+}
+
+bool fg_stereo_overlays(IDXGISwapChain* sc, uint64_t frame, const FgSceneRegion& region,
+                        ID3D11Texture2D** left, ID3D11Texture2D** right) {
+  std::lock_guard lk(g_mu);
+  if (sc != C.sc || !S.ok) return false;
+  const auto active = region.resolved(C.dw, C.dh);
+  if (!active.fits(C.dw, C.dh)) return false;
+  const SceneRect placement{float(active.x), float(active.y), float(active.width), float(active.height)};
+  for (const auto& scene : g_eye_scene) {
+    const auto& hud = scene.fg_hud;
+    if (hud.frame != frame || !hud.valid || !hud.layer) return false;
+    if (region != FgSceneRegion{} &&
+        (scene.fitted_copy != frame || !same_scene_rect(scene.fitted_rect, placement, 0.01f)))
+      return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    hud.layer->GetDesc(&desc);
+    if (desc.Width != active.width || desc.Height != active.height) return false;
+  }
+  const auto& l = g_eye_scene[0].fg_hud.layer;
+  const auto& r = g_eye_scene[1].fg_hud.layer;
+  if (l == r) return false;
+  l.CopyTo(left);
+  r.CopyTo(right);
+  return true;
+}
+
+bool draw_fg_stereo_overlay(unsigned eye, ID3D11Texture2D* generated, ID3D11Texture2D* overlay,
+                            ID3D11Texture2D** composite) {
+  std::lock_guard lk(g_mu);
+  if (eye >= g_eye_scene.size() || !generated || !overlay) return false;
+  auto& saved = g_eye_scene[eye].fg_hud;
+  if (!saved.valid || saved.layer.Get() != overlay || !saved.blend || !saved.shader) return false;
+  D3D11_TEXTURE2D_DESC from{}, ui{};
+  generated->GetDesc(&from);
+  overlay->GetDesc(&ui);
+  if (ui.Width != from.Width || ui.Height != from.Height || ui.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+      ui.SampleDesc.Count != 2 || from.SampleDesc.Count != 1 || from.ArraySize != 1 || from.MipLevels != 1 ||
+      (from.Format != DXGI_FORMAT_R8G8B8A8_UNORM && from.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return false;
+  if (!saved.srv && FAILED(g_dev->CreateShaderResourceView(overlay, nullptr, saved.srv.ReleaseAndGetAddressOf())))
+    return false;
+  D3D11_TEXTURE2D_DESC old{};
+  if (saved.composited) saved.composited->GetDesc(&old);
+  if (!saved.composited || !saved.rtv || old.Width != from.Width || old.Height != from.Height || old.Format != from.Format) {
+    from.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    from.Usage = D3D11_USAGE_DEFAULT;
+    from.MiscFlags = from.CPUAccessFlags = 0;
+    saved.rtv.Reset();
+    if (FAILED(g_dev->CreateTexture2D(&from, nullptr, saved.composited.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(saved.composited.Get(), nullptr, saved.rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  InternalScope internal;
+  g_imm->CopyResource(saved.composited.Get(), generated);
+  if (!draw_to_rect(saved.rtv.Get(), saved.srv.Get(), {0, 0, float(from.Width), float(from.Height)}, false,
+                    saved.blend.Get(), saved.blend_factor, saved.shader.Get()))
+    return false;
+  *composite = saved.composited.Get();
+  (*composite)->AddRef();
+  return true;
+}
+
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
   const Profile& prof = profile();
   for (size_t i = 0; i < prof.npasses; ++i) {
     const PassHash& rh = prof.passes[i];
     if (rh.hash != hash) continue;
-    for (auto& slot : g_role_ps[rh.role]) {
-      ID3D11PixelShader* expected = nullptr;
-      if (slot.compare_exchange_strong(expected, ps)) {
-        ACO_LOG("sr: pixel shader %016llx (%s) created", (unsigned long long)hash, rh.name);
-        return;
-      }
-    }
+    if (role_of(ps) != rh.role && SUCCEEDED(ps->SetPrivateData(kPassRoleTag, sizeof(rh.role), &rh.role)))
+      ACO_LOG("sr: pixel shader %016llx (%s) created", (unsigned long long)hash, rh.name);
+    return;
   }
 }
 
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m) {
   if (!g_installed || t_internal || !m || !m->pData) return;
-  if (!g_routing.load(std::memory_order_relaxed) && g_vert_min.load(std::memory_order_relaxed) <= 0) return;
+  if (!g_routing.load(std::memory_order_relaxed) && !fg::capture_enabled() &&
+      g_vert_min.load(std::memory_order_relaxed) <= 0)
+    return;
   if (type != D3D11_MAP_WRITE_DISCARD && type != D3D11_MAP_WRITE) return;
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
@@ -2208,25 +3767,27 @@ void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, cons
 }
 
 namespace {
-// A camera buffer's new contents, before the GPU sees them: jitter the main camera.
-void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
+// A positive zoom certifies an unjittered main camera for the stereo recorder. A list
+// produced while mono SR was applying jitter can finish just as stereo is armed.
+float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   Cam c;
   memcpy(&c, data, kCamBytes);
   const bool imm = ctx == g_imm;
-  if (!main_view(c)) {
+  const float zoom = vert_zoom();
+  if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_hud_camera(c.r, kCamBytes))) {
     st.cam_other++;
     if (imm) {
       std::lock_guard lk(g_cam_mu);
       if (r == g_imm_b2) g_imm_jittered = false;
     }
-    return;
+    return 0.0f;
   }
   (imm ? st.cam_imm : st.cam_def)++;
   const uint64_t frame = g_frame.load();
-  const bool jitter = g_jitter_on.load() && !(imm && g_ui_phase.load());
+  const bool jitter = !stereo_active() && g_jitter_on.load() && !fg12_bootstrapping() &&
+                      !(imm && g_eye_scene[0].ui_phase.load());
   // Vert+ first: the camera DLSS and the UI pass see is the widened one (set_vert_plus).
-  const float zoom = vert_zoom();
-  if (zoom != 1.0f) apply_zoom(c, zoom);
+  if (zoom != 1.0f) stereo_camera::scale_clip(c.r, L, zoom);
   if (imm) {
     std::lock_guard lk(g_cam_mu);
     g_cur = c;
@@ -2237,7 +3798,7 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   }
   if (!jitter) {
     if (zoom != 1.0f) memcpy(data, &c, kCamBytes);
-    return;
+    return zoom;
   }
   const uint64_t index = imm ? frame : frame + uint64_t(g_lag.load());
   float jx, jy;
@@ -2251,11 +3812,12 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
     std::lock_guard lk(g_map_mu);
     g_ctx_index[ctx] = index;
   }
+  return 0.0f;
 }
 }  // namespace
 
-void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
-  if (!g_installed || t_internal || g_nmaps.load(std::memory_order_relaxed) == 0) return;
+float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
+  if (!g_installed || t_internal || g_nmaps.load(std::memory_order_relaxed) == 0) return 0.0f;
   void* p = nullptr;
   {
     std::lock_guard lk(g_map_mu);
@@ -2268,11 +3830,11 @@ void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
         break;
       }
   }
-  if (p) camera_upload(ctx, r, p);
+  return p ? camera_upload(ctx, r, p) : 0.0f;
 }
 
 const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D11_BOX* box, const void* data,
-                          void* scratch, size_t scratch_size) {
+                          void* scratch, size_t scratch_size, float& zoom) {
   if (!g_installed || t_internal || box || !data || scratch_size < kCamBytes) return data;
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
@@ -2282,16 +3844,23 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
   if (d.ByteWidth != kCamBytes || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return data;
   st.updates++;
   memcpy(scratch, data, kCamBytes);
-  camera_upload(ctx, r, scratch);
+  zoom = camera_upload(ctx, r, scratch);
   return scratch;
 }
 
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
-  if (!g_installed || t_internal || !g_routing.load(std::memory_order_relaxed)) return false;
+  const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
+  if (!g_installed || (t_internal && !native_replay)) return false;
+  const bool routing = g_routing.load(std::memory_order_relaxed);
+  const bool observe_fg = fg::capture_enabled() && !fg12_bootstrapping();
+  const bool movie_quad = !native_replay && profile().movie_vs && ctx == g_imm && n == 4 && !start;
+  if (!routing && !observe_fg && !movie_quad) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
   Role role = role_of(ps);
   if (ps) ps->Release();
+  if (role == kMovie) return movie_quad && draw_movie(ctx, n, start);
+  if (!routing && !observe_fg) return false;
   switch (role) {
     case kLinearDepth: {
       ID3D11RenderTargetView* rts[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -2304,10 +3873,39 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
         D3D11_TEXTURE2D_DESC d;
         t->GetDesc(&d);
         if (d.Format == DXGI_FORMAT_R32_FLOAT && d.Width == g_rw.load() && d.Height == g_rh.load()) {
-          std::lock_guard lk(g_depth_mu);
-          if (g_depth != t) {
-            g_depth = t;
-            ACO_LOG("sr: depth copy %ux%u R32F (linear-depth pass, RT%d)", d.Width, d.Height, slot);
+          if (eye_sources_active()) {
+            if (d.SampleDesc.Count != 1) return false;
+#ifdef ANVIL11_STEREO_REPLAY
+            const bool qualified_camera = n == 6 && start == 0 && stereo::observe_depth_camera(ctx);
+            if (!qualified_camera && ctx == g_imm) {
+              std::lock_guard lk(g_cam_mu);
+              g_eye_input[current_eye()] = {};
+            }
+#endif
+            if (ctx == g_imm) {
+              std::lock_guard lk(g_depth_mu);
+              auto& eye = g_eye_scene[current_eye()];
+              eye.depth = t;
+              eye.depth_frame = g_frame.load();
+              eye.depth_list = nullptr;
+            } else {
+              std::lock_guard lk(g_map_mu);
+              auto& list = g_scene_lists[ctx];
+              list.ambiguous_depth |= list.depth && list.depth != t;
+              list.depth = t;
+            }
+          } else {
+            const bool capture = fg::capture_enabled() && d.SampleDesc.Count == 1;
+            if (capture && ctx != g_imm) {
+              std::lock_guard lk(g_map_mu);
+              g_fg_depth_lists[ctx] = t;
+            }
+            std::lock_guard lk(g_depth_mu);
+            if (capture && ctx == g_imm) note_fg_depth(t.Get());
+            if (g_depth != t) {
+              g_depth = t;
+              ACO_LOG("sr: depth copy %ux%u R32F (linear-depth pass, RT%d)", d.Width, d.Height, slot);
+            }
           }
         }
       }
@@ -2315,7 +3913,17 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
     }
     case kTonemap:
     case kGrade:
-      if (ctx == g_imm) g_scene_frame = g_frame.load();
+      if (ctx == g_imm) {
+        g_eye_scene[current_eye()].graded = g_frame.load();
+      } else if (eye_sources_active()) {
+        std::lock_guard lk(g_map_mu);
+        g_scene_lists[ctx].graded = true;
+      }
+      return false;
+    case kMotionBase:
+    case kMotionFlagZ:
+    case kMotionFlagW:
+      note_motion_draw(ctx, role, n, start);
       return false;
     case kComposite:
       return ctx == g_imm && composite(ctx, n, start);
@@ -2353,12 +3961,88 @@ ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilVi
 }
 
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
-  if (!g_installed || !cl) return;
+  if (!g_installed) return;
   std::lock_guard lk(g_map_mu);
+  auto depth = g_fg_depth_lists.find(ctx);
+  if (depth != g_fg_depth_lists.end()) {
+    if (cl && !eye_sources_active() && fg::capture_enabled()) cl->SetPrivateDataInterface(kFgDepthTag, depth->second.Get());
+    g_fg_depth_lists.erase(depth);
+  }
+  if (auto scene = g_scene_lists.find(ctx); scene != g_scene_lists.end()) {
+    if (cl && eye_sources_active()) {
+      if (scene->second.depth && !scene->second.ambiguous_depth)
+        cl->SetPrivateDataInterface(kStereoDepthTag, scene->second.depth.Get());
+      if (scene->second.graded) {
+        const UINT present = 1;
+        cl->SetPrivateData(kStereoGradeTag, sizeof(present), &present);
+      }
+    }
+    g_scene_lists.erase(scene);
+  }
+  auto motion = g_motion_lists.find(ctx);
+  if (motion != g_motion_lists.end()) {
+    if (cl && g_motion_flags_on.load(std::memory_order_relaxed) && motion->second.next == kMotionFlagW + 1 &&
+        SUCCEEDED(cl->SetPrivateDataInterface(kMotionFlagsTag, motion->second.inputs.flags.Get())) &&
+        FAILED(cl->SetPrivateDataInterface(kMotionDepthTag, motion->second.inputs.depth.Get())))
+      cl->SetPrivateDataInterface(kMotionFlagsTag, nullptr);
+    g_motion_lists.erase(motion);
+  }
+  if (!cl) return;
   auto it = g_ctx_index.find(ctx);
   if (it == g_ctx_index.end()) return;
   g_list_index[cl] = it->second;
   g_ctx_index.erase(it);
+}
+
+void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
+  const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
+  if ((t_internal && !native_replay) || ctx != g_imm || !cl) return;
+  if (eye_sources_active()) {
+    auto& eye = g_eye_scene[current_eye()];
+    const uint64_t frame = g_frame.load();
+    UINT graded = 0, bytes = sizeof(graded);
+    if (SUCCEEDED(cl->GetPrivateData(kStereoGradeTag, &bytes, &graded)) && bytes == sizeof(graded) && graded)
+      eye.graded = frame;
+    ComPtr<IUnknown> source;
+    bytes = sizeof(IUnknown*);
+    if (SUCCEEDED(cl->GetPrivateData(kStereoDepthTag, &bytes, source.GetAddressOf())) && source) {
+      ComPtr<ID3D11Texture2D> depth;
+      if (SUCCEEDED(source.As(&depth))) {
+        D3D11_TEXTURE2D_DESC desc{};
+        depth->GetDesc(&desc);
+        if (desc.Width == g_rw && desc.Height == g_rh && desc.Format == DXGI_FORMAT_R32_FLOAT &&
+            desc.SampleDesc.Count == 1) {
+          std::lock_guard lk(g_depth_mu);
+          eye.depth = depth;
+          eye.depth_frame = frame;
+          eye.depth_list = cl;
+        }
+      }
+    }
+    return;
+  }
+  if (fg::capture_enabled()) {
+    ComPtr<IUnknown> bound;
+    UINT size = sizeof(IUnknown*);
+    ComPtr<ID3D11Texture2D> depth;
+    if (SUCCEEDED(cl->GetPrivateData(kFgDepthTag, &size, bound.GetAddressOf())) && bound && SUCCEEDED(bound.As(&depth))) {
+      std::lock_guard lk(g_depth_mu);
+      note_fg_depth(depth.Get());
+    }
+  }
+  if (!g_motion_flags_on.load(std::memory_order_relaxed)) return;
+  ComPtr<IUnknown> flags, depth;
+  UINT size = sizeof(IUnknown*);
+  if (FAILED(cl->GetPrivateData(kMotionFlagsTag, &size, flags.GetAddressOf())) || !flags) return;
+  size = sizeof(IUnknown*);
+  if (FAILED(cl->GetPrivateData(kMotionDepthTag, &size, depth.GetAddressOf())) || !depth) return;
+  MotionInputs inputs;
+  if (FAILED(flags.As(&inputs.flags)) || FAILED(depth.As(&inputs.depth))) return;
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load();
+  // Multiple complete lists before this frame's composite make the source ambiguous.
+  S.motion = S.motion_frame == frame ? MotionInputs{} : std::move(inputs);
+  S.motion_frame = frame;
 }
 
 void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
@@ -2420,9 +4104,10 @@ std::string status_json() {
            "\"cam_imm\":%llu,\"cam_def\":%llu,\"jit_imm\":%llu,\"jit_def\":%llu,\"cam_other\":%llu,\"updates\":%llu,"
            "\"lists_match\":%llu,\"lists_off\":%llu,\"last_us\":%lld,\"gpu_us\":%d,\"scale\":%.4f,"
            "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d,"
-           "\"scene\":[%u,%u],\"output\":[%u,%u]}",
-           g_toggle.value ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
-           (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.feat ? "true" : "false",
+           "\"scene\":[%u,%u],\"output\":[%u,%u],\"stereo_sr\":%s,\"eye_features\":[%s,%s],"
+           "\"eye_eval_frames\":[%lld,%lld]}",
+           sr_route_requested() ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
+           (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.features[0].handle ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
            g_phases.load(), jx, jy, g_lag.load(), depth ? "true" : "false", S.ui_game ? "true" : "false",
            S.ui_twin ? "true" : "false", (unsigned long long)st.composites.load(), (unsigned long long)st.dlss_ok.load(),
@@ -2434,7 +4119,11 @@ std::string status_json() {
            (unsigned long long)st.cam_other.load(), (unsigned long long)st.updates.load(),
            (unsigned long long)st.lists_match.load(), (unsigned long long)st.lists_mismatch.load(),
            (long long)g_last_eval_us.load(), g_gpu_us.load(), scale, floor, game_mode.w, game_mode.h, lists,
-           (unsigned long long)st.kept.load(), g_ngx_state.load(), C.sw, C.sh, C.ow, C.oh);
+           (unsigned long long)st.kept.load(), g_ngx_state.load(), C.sw, C.sh, C.ow, C.oh,
+           stereo_active() ? "true" : "false", S.features[0].handle ? "true" : "false",
+           S.features[1].handle ? "true" : "false",
+           static_cast<long long>(S.features[0].history.evaluated == kNoFrame ? -1 : int64_t(S.features[0].history.evaluated)),
+           static_cast<long long>(S.features[1].history.evaluated == kNoFrame ? -1 : int64_t(S.features[1].history.evaluated)));
   return buf;
 }
 

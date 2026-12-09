@@ -2,8 +2,16 @@
 
 Gaslight is the Pharos port for Assassin's Creed Syndicate (Ubisoft product 1875, `ACS.exe`,
 AnvilNext 2.0, Direct3D 11 under DXVK). This document covers what was found, how each finding was
-established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2) and the plan for Frame
-Generation (FG) and stereo. No FG or stereo code exists yet.
+established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2), and the lab results
+for frame generation and stereo.
+
+The package manifest remains at `0.1.0-dev.5`. The later SDR frame-generation and
+stereo results below describe the candidate source. Both features default to off.
+`scripts/package-port syndicate -` builds the D3D11 proxy and includes the bundled
+NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
+options. The manifest names Ubisoft product 1875. Quiver's read-only plans verify
+that route on Framework and Rayblaster. Quiver uses the product manifest for a
+paired Steam copy when present. [Frame Generation](FRAME_GENERATION.md)
 
 Phase 1 delivered:
 
@@ -292,6 +300,15 @@ frame has about 60 `ExecuteCommandList` calls and ~10,000 `DrawIndexedInstancedI
 from GPU-driven batches with compute culling (`1f354a43`, `3b8597d6` and others). There are also
 a few hundred immediate-context draws and dispatches (measured).
 
+The proxy stores each recognized pixel shader's pass on the D3D11 shader
+object. A DXVK 3.1.1 fixture created 12 simultaneous shaders with identical
+captured composite bytecode. Each had a different COM address. The former
+four-slot registry missed eight. After release, DXVK also reused addresses
+for shaders with different passes. The two port DLLs correctly classified
+all 3,546 creations, including 2,163 cross-role address reuses. A normal
+launch keeps the runtime shader tags. Only a trace-enabled launch retains
+bytecode for export.
+
 Pass order (shader hashes are the first 8 bytes of the DXBC checksum):
 
 | Pass | Shaders | Output |
@@ -383,13 +400,42 @@ The game writes a **camera-only** motion-vector target every frame, whatever the
   rows 27–30, projects it with cb7's previous view-projection, and stores
   `0.5 + sign(d)·sqrt(|d|)` per axis, where `d` is current UV − previous UV (static).
 - **Flags.** The second and third variants also write z = 0.5 or w = 1 for their stencil class,
-  and the temporal resolve uses those flags to drop history (static). These are probably
-  characters and other dynamic objects; not verified.
+  and the temporal resolve uses those flags to drop history (static). The live coverage is
+  measured below.
 - **No per-object motion exists.** In MSAA modes the vectors are drawn per sample (`217208ec` …)
   and `d7d55cc3` takes sample 0. No other pass writes motion (measured over all four captures).
   Walking NPCs, carriages, horses, boats and cloth get camera motion only.
 
 With AA off, nothing reads the target (measured).
+
+#### Lab capture of the history flags
+
+In the archived single-sample gameplay traces `aaoff-a` and `w16-a`, all six frames record the
+three motion draws into one render-sized target in the same deferred list, before the UI
+composite. Neither archived pause frame has those draws. Disassembly of the native temporal
+resolve `68037cba71c0b9fc` shows that it reduces history using the B and A channels.
+
+With single-sample rendering, set `[upscaler] dump_motion_flags=1` in the lab and use
+`quiver lab call gaslight sr dump`. A matched dump writes `sr-motion-scene-fN.ppm` before the
+UI composite and `sr-motion-flags-fN.ppm` for the same frame. Red shows B ≥ 0.5 and green shows
+A > 0. An incomplete, repeated, or mismatched motion list cannot supply a dump. This is a
+readback for inspection. The DLSS 310.9.16 programming guide (§3.15) limits its bias-current-color
+input to legacy preset F, so current SR models still use the existing camera vectors.
+
+In Rayblaster lab `gaslight` r96 (`6763e8d`, Sequence 4 in The Strand), both images in each
+matched pair were 853×480. A > 0 covered 6.08% of pixels with Evie idle (f6592), 8.12% while
+she walked (f7630), and 10.18% with an approaching carriage (f18966). The same-frame overlays
+show coverage on Evie, pedestrians, and the horse, wheels, carriage body and driver. Some
+stationary doorway trim was also flagged. B ≥ 0.5 covered zero pixels in those three measured
+frames. The live Continue menu skipped the dump on f4255 because it had no matched motion list.
+
+The `aaoff-a` DXBC gives a lead for rigid object motion. Vertex shaders `f9aa3a6b5d91f0ee`
+and `21952a827b061c57` decode a source instance from `v0.x`, then use `cb9[0].y` and that
+index to fetch records in VS `t19`. Those records locate the affine transform in `t19` and the
+packed geometry in `t53`. Compute shader `90c476ee9c5a96d4` preserves the source index during culling
+compaction. Add the two VS hashes to the trace's `cbwatch.txt` to include the higher VS resource
+slots. A matched moving-carriage capture must establish that the source index and mesh match
+across frames before using the previous transform for DLSS motion.
 
 ### UI
 
@@ -404,6 +450,57 @@ The UI is **3D geometry drawn with the scene camera**, not a 2D overlay:
 - World markers (the objective marker, the "LB" carriage marker) are drawn in the same pass.
   Whether they are placed at the target's 3D position or projected to the screen first is not
   known yet. This matters for stereo.
+
+Rayblaster r109 lost the gameplay HUD and pause labels in both packed eyes. The initial
+per-draw camera restore matched shader pairs from the Sequence 4 and pause traces. In r116
+the minimap, weapon indicator and LB prompt were visible in both native 0 mm replay eyes
+and disappeared in both 64 mm eyes. The same 2× UI target had 36,612 nonblack pixels in
+mono and zero in stereo before composition. All 184 captured HUD draws in each trace
+read VS b2. In mono this was the native 656-byte camera at the origin facing +Y. In
+stereo it was a 768-byte copy of the previous world camera near (−604, 290, 26).
+
+The native HUD upload has zero origins in rows 0 and 22, the same fixed eight view and
+inverse-view rows as Unity, and unit exposure in row 35 (r116 constant-buffer dumps).
+On an immediate upload with that signature, the renderer rebinds the original buffer in
+each VS, PS or CS slot that still holds a private stereo copy of that same resource.
+Replay records the binding at the same position. A subsequent world camera bind takes
+the ordinary stereo path. The existing per-draw restore also remains available.
+
+### Translucent HUD in generated stereo frames
+
+Archived Syndicate `aaoff-a`, `w16-a`, and `pause-a` draws and Unity
+`r17-cap-002`, `r26-cap-001`, and `r31-cap-001` draws use the same
+`72080aafa0b724ff` pixel shader. Its disassembly averages the two RGBA8 UNORM
+input samples. The traced blend is `ONE, INV_SRC_ALPHA, ADD` for RGB (static
+and archived GPU traces).
+
+A standalone Framework RTX 5070 NGX replay used the two native 1280×720 eye
+images from Syndicate r102 with a controlled 16 px/frame synthetic pan and a
+fixed translucent objective panel. At 5×, compared with exact composition over
+the corresponding separately generated clean image, the translucent test
+pixels had 3.36–6.67 code values of mean absolute RGB error with the current
+HUDless input. Adding either explicit NGX UI alpha or premultiplied RGBA
+changed that to 3.33–6.49. The two explicit modes produced identical images.
+Repeating the scene without motion gave 0.001–0.003 code values of panel error
+(measured bench, using static frames and synthetic motion).
+
+The disposable-lab option `[fg] recompose_hud=1` lets both ports generate from
+their matching HUDless eye images. It snapshots both native MSAA UI samples
+and runs the original UI shader and blend state on each generated eye. This
+keeps the two samples at their original precision until blending. In a fitted
+view, both final copies must identify the same integer-aligned active rectangle
+and each UI texture must match its size exactly. Other rectangles and missing,
+repeated or unqualified composites use the existing path. The option is off by
+default and is read only in the disposable lab. The overlay uses the current
+real frame's projected UI in each eye for all generated indices.
+
+A D3D11 DXVK control ran the archived `72080aafa0b724ff` shader on both clean
+NGX-generated eye images, with the synthetic panel held in two RGBA8 samples.
+Full 1280×720 and off-centre 1040×576 outputs in RGBA8 and BGRA8 matched an
+independent direct two-sample blend in every channel. The bypass control and
+the pixels outside the fitted region were unchanged. This measures the
+composite on test inputs. In-game admission of the overlay and moving
+projected markers still need live verification.
 
 ## DLSS Super Resolution
 
@@ -485,6 +582,58 @@ mod), [16:10 world](img/gaslight-sr-16x10-world.jpg) (full-width HUD, as without
 The hooks are shared with the frame recorder (one hook per vtable slot): the trace module's
 device and context hooks call into SR, and the recorder only records when `[trace]` is on.
 
+### Which device owns the renderer
+
+The two D3D11 ports establish their mode mapping when the first device is created. Shader and
+deferred-context hooks observe each device at creation. A rendering back-buffer request on an
+unowned, top-level game window selects the swapchain, and the swapchain supplies the device and
+immediate context. This lets SR prepare its private target before returning a buffer to the
+game. A later chain on the same device can replace the game chain on that window. Auxiliary
+windows and other devices retain their native buffers and presentations. The window subclass
+keeps its original procedure on the individual window. These are the source-level ownership
+rules in `src/ports/anvil11.cpp` and `src/ports/anvil11_trace.cpp`.
+
+Measured with the synthetic Win32/DXGI fixture on Framework's RTX 5070 under Proton/DXVK. Before
+the fix, both ports returned the idle probe device's texture to the game with the probe first.
+With the probe second, its 296×172 chain received a 197×115 texture on the game device and a
+message sent to the game window reached the probe's original window procedure. All six cases
+passed in each fixed port, including a separate visible idle chain, an auxiliary chain that
+renders and presents before and after the game's first Present, and a same-window replacement
+using `CreateSwapChainForHwnd` and `Present1`. The four display modes learned before the game
+chain still topped out at 853×480. The auxiliary targets stayed 296×172. The SR, stereo recorder
+and legacy Present FG attachment receipts all named the game device or its immediate context.
+The deferred draw trace contained the game's clears across interleaved auxiliary Presents.
+
+The ownership change exposed an early borderless sizing mismatch. In the AMD Wayland fixture,
+the frozen `a3ef699` build reported the monitor dimensions to the first size queries and then
+supplied a smaller Quality texture on the first `GetBuffer`. The corner HUD was cropped on the
+first frame in both ports. For an observed, monitor-filling borderless window with matching native
+swapchain dimensions, the game-facing queries now use the same effective render scale as the
+render texture. The hint records geometry on the window. Ownership and subclassing still begin
+with a rendering buffer request or a real Present.
+
+The repaired fixture read `GetClientRect`, `GetDesc` and `GetDesc1` before `GetBuffer`. They all
+reported 1280×720 on a 1920×1080 Syndicate surface and 1912×880 on a 2868×1320 Unity surface. The
+original window procedure was still installed during those queries. In both cases the first
+frame's corner marker reached the physical corner. Native-size, client-size and zero-size
+resizes, a decorated window, and entry to and exit from exclusive fullscreen were also measured.
+When the 1920×1080 fixture echoed its 1280×720 logical size into `ResizeBuffers` before requesting
+the first buffer, the initially planned path supplied an 853×480 render texture. The fix now
+keeps the native output buffers for that exact early request so the game receives 1280×720.
+On the phone-sized fixture, a synthetic mode list raised the effective scale from 0.667 to 1.0
+and all three early queries then agreed with the 2868×1320 texture.
+
+To reproduce, cross-compile `tools/gaslight/device_owner_fixture.cpp` with
+`x86_64-w64-mingw32-g++ -std=c++20 -Os -static` and `-ld3d11 -ldxgi`. In a disposable 60 Hz
+Wine/Proton display and prefix, place a copy of the synthetic executable named `ACS.exe` or
+`ACU.exe` by the matching port's proxy. Set SR to Quality, `[upscaler] min_mode_h=0`, `[trace]
+enabled=on`, `[stereo] mode=sbs` and `[fg] enabled=1`. Keep `_nvngx` and `nvngx` disabled in this
+isolated ownership test. Run each case in a separate process with `first-bare`,
+`first-visible-idle`, `first-aux`, `second-aux`, `second-aux-before-present` or
+`second-aux-modern-replace`. Compare the device and context pointers, buffer sizes and window
+message results in `fixture-results.txt` with the port log. This tests attachment and routing.
+Actual game startup, live scene reconstruction and FG still need in-game acceptance.
+
 ### Live render scale
 
 `quality` and `scale` apply while the game runs, in fullscreen, through the game's own display-mode
@@ -521,17 +670,53 @@ at the display size in every screenshot):
 
 - **First use of a size.** The first DLSS feature at a size the driver hasn't built before can
   hold the game for up to about 11 s (3413×960 in r89: 10.8 s; the same size later in the run:
-  83 ms). The startup warm-up covers only the startup size. Warming a new size first would need
-  NGX on a private device each time (about 7 s); not done.
+  83 ms). The private startup warmup covers the startup size. A later size change creates its new
+  feature on the rendering device at a Present.
 - **A bug the live tests found**, which also affected the start-up: at some render sizes the
   game's clip-to-UV row is 0.49999997, not 0.5 (2970×835, Balanced on 5120×1440). The
   main-camera test compared it exactly, so the camera was not recognised and DLSS fell back to
   the bilinear scale (r90: DLSS evaluations stopped and the spatial count rose; found from a
   capture). It now allows 1e-5. Balanced on 5120×1440 ran DLSS from the start in r91.
-- **Borderless (`WindowMode=1`)**: the game renders at the desktop's size, unscaled (r19 and r88).
-  The render scale only applies in fullscreen.
+- **Borderless (`WindowMode=1`)**. The game used the desktop's full render size in r19 and r88.
+  The shared port now checks that the windowed swapchain belongs to the unframed game window
+  covering its monitor. A resize to that monitor size or its scaled mode keeps the DXGI buffers
+  native and uses the configured render size for the game-facing client and buffer.
+
+  In a private GE-Proton11-12-hypxr/DXVK fixture at 1920×1080 and Quality, the earlier build
+  gave the app a 1920×1080 client and a 1280×720 texture at startup. Its synthetic corner HUD
+  was clipped, then a `ResizeBuffers(1920,1080)` call raised the render texture to 1920×1080.
+  The fixed build uses 1280×720 for the client and render texture at startup, on either native
+  or scaled resize request, and on returning from exclusive fullscreen. The physical DXVK buffers
+  stay 1920×1080 and the corner HUD reaches the bottom-right pixel. The decorated client and the
+  exclusive render sizes match the earlier fixture. The fixture used spatial scaling on AMD.
+  Syndicate gameplay and generated frames in borderless still need a live check.
 - **Focus loss and return.** The game re-applies the mode it already has; the shown→real mapping
   keeps the mode the game last resized to (static; see the r19 notes below).
+- **When DLSS is unavailable.** The shared renderer uses DXVK's physical adapter vendor when
+  available, with DXGI as the fallback. In an isolated native-Wayland fixture, DXVK gave the
+  AMD Radeon 890M NVIDIA's DXGI vendor ID under `ACS.exe`. Both port DLLs skipped NGX and FG
+  on the physical AMD device. NVIDIA FG admission uses the adapter check independently of SR.
+  Only adapter admission, NGX initialization or the driver capability check can make SR
+  unavailable for the process (`sr` reports `ngx_state=3`). With NGX ready (`ngx_state=2`),
+  feature creation failures are logged for the attempted size, preset and eye. A new feature
+  key allows another creation attempt. Evaluation failures are logged for the eye and frame and leave
+  later evaluations eligible. Those two paths leave the selected adapter and mode intact
+  (source inspection of the shared SR state transitions).
+  With a verified game mode callback, the fallback can advertise a native mode while continuing
+  to expose the existing spatial buffer to the game. A synthetic Gaslight callback returned busy,
+  accepted the retry, then delayed the real `ResizeBuffers` call by 12 frames. The DXGI mode
+  catalogue already offered 640×360. `GetClientRect`, `GetDesc` and `GetBuffer` all kept 320×180
+  until the resize succeeded, then all returned 640×360. An injected DXGI resize error preserved
+  the existing buffer identity. The displayed RGB remained the same throughout the comparison.
+  The window thread retries a busy callback. Once the engine has accepted the mode request,
+  a rejected DXGI resize keeps the spatial render extent and logs that it is waiting for the
+  game's next display change. The accepted engine settings change may still be in progress.
+  In a separate native-Wayland control, the 640×360 physical HWND stayed the same while the
+  raw DXGI carrier alternated between 1280×360 and 640×360. The previous build misreported
+  the logical client in 52 of 64 samples. With the client keyed to the private eye, the three
+  game-facing APIs agreed in all 64 samples, including both carrier states. An injected resize
+  error at frame 231 kept the private buffer until the game-driven native resize at frame 331.
+  Live behavior on AMD remains unmeasured.
 - **Unverified**: the scale floor on a live change on a desktop of an unknown shape. Only the
   5120×1440 floor was tested live: Ultra Performance was raised to 0.5, as at startup. Real
   desktops outside gamescope were not tried.
@@ -658,6 +843,15 @@ frame is logged (`probe: frame N flickers: …`) with what SR did in it (composi
 the game, final copies, present blits, DLSS, the threads). It only reads; `quiver lab call
 gaslight sr probe` returns its counters.
 
+The two ports publish a complete settings snapshot when the ini reloads. An SR
+worker that is reading the preset can finish with that version while the render
+thread applies new settings. A threaded test of the shared production parser
+alternated Quality with 2× FG and Ultra Performance with 6× FG across 500 reloads.
+All 4,000 reader checks retained the previous pair until their next settings read,
+then observed the new pair. The same test against the earlier parser observed
+the new settings through all 4,000 outstanding references. The test supplies
+the ini values in memory.
+
 ### Start-up and flicker
 
 Reported on 0.1.0-dev.3 (the person's run: rayblaster, 5120×1440@240 exclusive fullscreen,
@@ -677,15 +871,36 @@ measured, the screen's behaviour during it was not reproduced under gamescope). 
 driver building DLSS's GPU code: a cold `CreateFeature` took 9.3 s and a warm one 91–97 ms (r82,
 r81), and the cache lives on disk (`~/.nv` in the lab, emptied when the container restarts).
 
-Fix (`anvil11_sr.cpp`, "NGX start-up off the critical path"):
+Gaslight and Lumière preheat NGX off the rendering thread in `anvil11_sr.cpp` (static).
 
-1. When the device is created (SR on), a thread of Gaslight's own creates a private D3D11 device,
-   initialises NGX on it, creates a throwaway DLSS feature of the swapchain's sizes and preset,
-   and shuts NGX down again. That fills the driver's caches without touching the game's device.
-2. The same thread then initialises NGX on the game's device (now about 0.4 s).
-3. At the next Present the game's feature is created on the immediate context (it has to be:
-   NGX refuses a deferred context, `CreateFeature -> PlatformError`, live r80), now in
-   milliseconds. All of this normally finishes during the startup movies.
+1. With SR enabled, the worker creates one private D3D11 device and builds a transient DLSS
+   feature for the startup render size, display size and preset. It releases the feature and
+   parameter maps immediately and holds the device and its NGX registration for the process lifetime.
+2. The worker initializes NGX on the rendering device. Only this initialization publishes
+   readiness and permits ordinary SR parameter allocation. If the SDK lacks DLSS support, the
+   port uses spatial scaling.
+3. A Present creates the real DLSS feature on the rendering device's immediate context.
+   The SDK requires an immediate D3D11 context, and r80 measured `PlatformError` with a deferred context.
+
+The r84 measurements below used the earlier temporary-device teardown. On the RTX 5070 Laptop
+with NVIDIA 620.85.2 and Proton, that teardown invalidated another initialized D3D11 client.
+Both candidate ports kept the unrelated client's DLSS evaluation working, recreated the rendering
+device's feature and kept the registration count constant through four settings toggles in the
+isolated 640×360 control. Holding the device added 56.4 MiB of settled process-local GPU memory
+per port relative to the direct control, measured through DXGI. With no vendor DLSS DLL, both
+unmodified candidates presented a scaled colour target in the compositor from a 320×180 game
+back buffer. Cold start responsiveness and retained memory at other sizes remain unmeasured
+in a live game.
+
+The shared Anvil ports check the selected D3D11 device before starting NGX. On DXVK the Vulkan
+physical vendor takes precedence over the advertised DXGI vendor. The AMD 890M Wayland fixture
+reported real vendor 1002 even when the Syndicate compatibility profile advertised 10de, skipped
+both NGX initialization calls, and continued showing its scaled image. A terminal failure releases
+the SR-specific AA override and requests native scale through the existing window-thread apply
+path after startup settles. Existing render targets stay usable while a mode change is pending.
+A synthetic busy-mode control verified the retry and native resize with unchanged displayed
+pixels. The signature-checked game settings hooks remain necessary for applying a mode change in either
+game.
 
 | | NGX init | feature creation | game thread blocked |
 |---|---|---|---|
@@ -726,11 +941,10 @@ the movies.
 
 ### Not verified
 
-- Mouse and menu cursor at R (the lab runs used the pad only). The game sees R-sized modes, so
-  the cursor should map, but this was not checked.
+- Mouse aiming and menu hit testing in the game at R (the game lab runs used the pad only).
 - The Display options page with SR on: it lists the scaled modes. Applying a resolution change
-  there was not tried. Switching to borderless made the game take the unscaled desktop size
-  (r19, and r88 through `window_mode=1`).
+  there was not tried. The updated borderless route has a synthetic test. The earlier r19 and r88
+  title tests used the desktop-sized render in borderless.
 - The smallest-render-size rule on real desktops (only gamescope's mode lists were tried) and on
   shapes not in the table; a desktop with no 4:3/5:4/16:9/16:10 mode above 720 lines gets scale 1.
 - Mouse input at the raised scale on 2868×1320 and 5120×1440 (pad only).
@@ -747,33 +961,351 @@ the movies.
 - The cache warm-up on other drivers, GPUs and on Windows (only rayblaster's 5090 under Proton);
   how long the person's driver cache survives between launches.
 
+### Mouse coordinates (isolated Proton/DXVK test)
+
+The actual Gaslight proxy on a synthetic 1600×1000 window reported native client and mouse
+coordinates at 50% scale, with an 800×500 render surface. On a dedicated 2560×720 Quiver SBS
+carrier at the same scale, `WM_SIZE` reported the 640×360 logical eye, while native rectangle and
+mouse queries still returned carrier coordinates. The shared fix aligns those paths on a dedicated
+SBS carrier. Quiver's stream client sends the displayed eye's pointer into the left half of the
+host frame. A host pointer over either half uses the point within that eye, as Sight does. The
+same visible control at host `(480, 270)` or `(1760, 270)` therefore maps to game `(240, 135)` at
+50% scale. A game-to-host cursor conversion chooses the left-eye position. Touch SDK actions send
+their point with the action and do not pass through these Win32 conversions. Ordinary mono retains
+native window units. Real menus and aiming remain to be checked in-game.
+
 ### Next steps (SR)
 
-1. **Moving objects**, in order of cost: feed the game's motion-flag stencil classes (the second
-   and third motion passes, above) to DLSS as a reactive / bias-current-colour mask; compare
-   presets K/L/M on the carriage and walking shots; per-object vectors from the previous frame's
-   instance transforms in the GPU-driven batches (research, high effort).
+1. **Moving objects:** confirm stable rigid instance identities across adjacent frames of a
+   carriage and recover previous transforms for those surfaces. Compare the resulting object
+   motion at presets K/L/M against the camera-only baseline.
 2. **Mouse and the Display page** at R on a real desktop.
 3. **Warm the driver's cache for a new size** before a live switch, if the first-use stall
    ([Live render scale](#live-render-scale)) shows up on real systems.
 
 
-## Frame Generation plan
+## Frame Generation
 
-FG uses the shared present-path FG (`src/fg`, docs/FRAME_GENERATION.md), as Pharos does on
-Origins (D3D11 under DXVK):
+The experimental `[fg] enabled=1` path uses the shared DLSS-G D3D12 backend. It is off by
+default. It presents inline on the game's native NVIDIA SDR RGBA8 or BGRA8 swapchain. The options
+select 2× through 6× or Automatic, within the driver's limits. Automatic uses the requested multiplier
+range, measured frame rate and display refresh or explicit target rate. For a qualified
+side-by-side frame the backend interpolates the left and right eyes with separate NGX
+histories. It packs and displays a generated pair only after both eyes with the same
+interpolation index are complete.
+[Frame Generation](FRAME_GENERATION.md)
 
-- hudless colour: the graded scene before the UI composite;
-- UI colour and alpha: the resolved UI layer. Syndicate gives both separately, which is
-  unusually clean.
-- depth and the same motion vectors as SR;
-- Reflex and frame pacing: the shared modules.
+By code inspection, the input is DLSS's display-sized result copied just before UI composition,
+the full-size reversed device-depth copy from the identified depth pass, and SR's camera-reprojected
+motion vectors. The hook requires the depth pass to have been submitted in the same frame, a
+successful non-reset DLSS evaluation, and a matching final copy. Comparison mode, cropped views
+without a matching viewport and frames without the required inputs use the game's current frame. The first complete frame
+after a gap seeds DLSS-G history without showing an intermediate frame.
+In stereo, the per-eye snapshots are copied immediately after each eye's DLSS evaluation.
+The final eye colours come from the matching packed frame. If either snapshot is missing,
+the rendered pair is presented directly.
 
-**Risk.** FG depends on motion vectors even more than SR does. With camera-only motion, moving
-NPCs and vehicles will double or tear in generated frames. Measure this right after SR, using
-the Aegis method of tracked corners and silhouette widening, before committing to FG.
+The HUD-less input uses the physical eye's colour format. A typed shader read and write preserves
+the colour channels when converting RGBA to BGRA. On Framework's RTX 5070 Laptop, the D3D11 check
+preserved all four channels of asymmetric swatches at 1280×720 and during fitted 520×288 to
+1040×576 enlargement. The BGRA D3D11–D3D12 shared texture round trip matched all 32,768 pixels.
+DLSS-G 310.9.16 generated ordered images in a 3× 1280×720 mono test and a 5× 1040×576 paired test,
+with zero channel error on static swatches in all ten generated images.
+
+The D3D12 worker also waits for a qualified frame before initialising. In the launch lab,
+initialising during the logo coincided with a stall at frame 301 after a live resolution change
+(Rayblaster r100). With the display mode set before startup, the same earlier build reached FG
+initialisation successfully (r101). Later startup runs reached D3D12 device creation and then
+stalled before NGX init returned, including a run with no other GPU client (r108). The worker
+serializes NGX bootstrap against D3D11 feature operations. The render thread uses its existing
+spatial or native path whenever the gate is occupied. This path leaves real presents with DXGI
+and counts those that successfully return while NGX is still starting.
+
+This revision synthesizes vectors from the camera and depth. NPCs and vehicles can have
+interpolation artifacts. For lab verification, trigger `fgtrace-start` in the port's output
+directory and inspect `fgtrace/presents.csv` and `fgtrace/bands.bin` with `tools/fg-pacing.py`.
+Compare a moving-player or traffic sequence against a locked camera, and check that turning
+off SR, entering the menu, or resizing produces a gap and a fresh history.
+For the bounded `stereo dlss 64 60` lab command, warm FG in mono first, set
+`[fg] trace_presents=80` and `trace_shots=80`, then trigger the trace after the stereo
+history seed. The trigger is polled every 250 ms.
+
+With Super Resolution off, FG can also use native SDR frames when
+the game's antialiasing is off and the graded scene and final copy cover the display.
+It observes the original composite, verifies that the depth pass was submitted in
+that frame, copies the HUD-less colour and reconstructs motion from consecutive
+native cameras. It picks up the game's final copy without changing the game's draw.
+Native stereo checks each eye's actual bound depth camera and accepts the two inputs
+together only after both native final copies qualify.
+
+To check bootstrap fallback in the lab, set `[fg] bootstrap_delay_ms=4000` before
+launch and leave SR and FG enabled. During the hold, the RGBA8 swapchain should continue
+presenting rendered frames and the SR evaluation count should hold steady. After the same
+worker finishes, the log should report a nonzero number of native presents during bootstrap,
+and both SR evaluations and the generated-frame count should advance again.
+
+If the worker reports FG unavailable, the two ports stop collecting FG inputs.
+By code inspection, this releases the native AA override when FG alone requested
+it. The terminal failure was observed in Unity r79 with the FG runtime missing:
+NGX initialization succeeded but reported `FrameGeneration available=0`.
+SR and stereo retain their own AA requirements.
+
+Rayblaster r110 ran that control on `1924ec1`. The game completed 313 real
+Presents during the 10.74-second bootstrap, which included the deliberate
+four-second delay. SR and mono frame generation resumed after the worker
+finished. A later Quality stereo run recorded 100 image bands at each of 2×,
+3× and 5×. All 197 generated and 103 real bands had a black right pane. The
+separate 1920×1080 right-eye image was already black before packing. The left
+pane showed motion at intermediate positions. The counts establish scheduling
+and interpolation on the left, and identify a right-eye rendering failure.
+
+The mono path was measured on Rayblaster. In SDR at 60 Hz, r101 recorded 600
+generated and 600 rendered presents in 20.011 s. The median interpolated image
+shift was .500 of the real-frame movement and median present spacing was 16.679 ms.
+At 120 Hz, r105 recorded 800 generated and 400 rendered presents at 3×, then 960
+generated and 240 rendered presents at 5×. Generated motion stayed between the
+adjacent real frames and in order in both runs. Automatic selected 6× from a 2×–6×
+range with a 20 FPS base cap and 120 Hz target. These are mono game tests. The
+separate paired-eye synthetic tests measured disparity and timing by eye.
+[Frame Generation measurements](FRAME_GENERATION.md#two-independent-eyes-synthetic-2026-12-09)
+
+### Rayblaster Sequence 4 gameplay and title control
+
+Rayblaster r115 on `972a9ea` loaded the Sequence 4 alley and evaluated Quality
+DLSS for each eye at 853×480 to 1280×720. The half-SBS snapshot matched
+the two saved eyes pixel for pixel. Both eyes showed the world, and a pan
+at 3× produced 30 complete batches with no ordering violations. The 40
+sampled generated bands all showed two distinct, visible panes. Median
+Present spacing was 16.68 ms. Tracked scenery moved through median phases
+.334/.659 in the left eye and .333/.666 in the right eye. All 62 phase
+observations were between their real-frame endpoints.
+
+The minimap, weapon prompt and carriage label in a settled mono alley
+capture disappeared in both Quality stereo eyes. They were also missing
+at 1280×720 native stereo with SR disabled, although both world images
+remained visible and matched the half-SBS output. At the title screen,
+requesting stereo produced two entirely black 1280×720 eye captures despite
+two reported DLSS evaluations. Disabling stereo immediately restored the
+Press A title. Rayblaster r120 verified the camera restoration in `dd42614`. The title
+remained visible with the experimental Bink detector explicitly disabled.
+All 921,600 pixels matched between its two eye images. The detector was
+removed from the integration branch after this control.
+
+In the same Sequence 4 alley, matching glyph templates recovered 363/363
+bright carriage-label pixels, 142/142 weapon pixels and 691/692 minimap
+pixels in each eye. Quality at 853×480 and native 1280×720 both gave those
+counts. At native resolution with Super Resolution off, a second pan
+produced 30 complete 3× batches. Both panes were visible and distinct in
+all 40 sampled generated bands, and median Present spacing was 16.65 ms.
+
+### Full-width stereo on Rayblaster
+
+Rayblaster r121 on `5c30038` presented two 1280×720 eyes through a
+2560×720 side-by-side carrier. The Quality run (853×480 internal per eye)
+reconstructed both views and the saved packed frame matched them pixel
+for pixel. A pan recorded 30 complete 3× batches and all 40 sampled
+generated bands contained two visible, distinct eyes. The driver-facing
+carrier remained 2560×720 throughout.
+
+The game computed a 3.556 camera aspect for each 1.778 eye. In the same
+alley, the dark minimap disk measured 84×171 px in one SBS eye versus
+167×168 px in the 1280×720 mono reference. The title logo was also half
+its normal width at the same height. The r122 candidate returned
+1280×720 from both game-side `IDXGIOutput::GetDesc` calls while
+preserving the physical output for DXVK. The aspect remained at 3.556.
+A title frame trace locates the squeeze before packing. Five indexed
+title draws set an approximately 639×720 viewport inside the 1280×720
+UI texture. The Bink conversion itself still fills its 1920×1080 target.
+
+Rayblaster r123 also tested changing the reported Win32 monitor width.
+The title remained visibly squeezed and the logged camera stayed at 3.556.
+The caller RVA 0x1d37d65 returned from `IDXGISwapChain::Present` through
+the driver, as verified by the recorded code bytes. Queries observed
+under that return address do not establish that the game consumed the
+modified monitor extent. The game’s live borderless switch and a separate
+check with Super Resolution off both left the title squeezed.
+
+Matched Rayblaster controls r124 and r125 ran the same `5c30038` DLL and
+configuration. The 1280×720 mono display and 2560×720 side-by-side display
+both selected 853×480 at Quality. Read-only live checks of the renderer
+found the same per-mode aspect, 1.777083, in `+0x95c` and `+0x960`.
+The renderer’s separate desktop aspect at `+0x92c` and `+0x930` measured
+1.777778 in mono and 3.555556 in full SBS. In full SBS its fitted rectangle
+was 426.5×480 at x=213.25, half the render width before the mod packed it.
+The r125 title scanout shows a 178×51 px wordmark in each 1280×720 eye,
+compared with 355×50 px in r124 mono.
+
+Static disassembly of the r124 and r125 rendering routines shows how
+those values arise. `ACS.exe+0x1d3aa50` reads the selected output’s float
+width and height from the table at the display wrapper’s `+0x44`. Its
+entry zero was 2560×720 in the live r125 sample. The game caches the
+dimensions in the wrapper and computes the desktop ratio from the cached
+extent at `0x1d3abd0`. The fit at `0x1d23260` can use that desktop ratio
+against its 16:9 reference. In matched Whitechapel traces, the native
+camera’s `P00` changed from 1.37196052 to 0.68598026 and `P11` stayed at
+2.4390409. Both camera ratios, 1.777778 and 3.555556, matched their
+respective desktop values to float precision.
+
+The r125 disassembly traces the table back to `QueryDisplayConfig` and
+the target-preferred record from `DisplayConfigGetDeviceInfo`. Gaslight
+reports the eye width in that verified game query for a negotiated full-SBS
+stream. It checks the caller code, the single active path, its mode and
+target identities, and the matching carrier dimensions before changing the
+returned width. The physical display path, swapchain and preferred timing
+fields keep the carrier geometry.
+
+Live r126 on `77970d7` kept the 2560×720 carrier and restored the game’s
+desktop aspect to 1.777778. The title fills both 1280×720 eyes, and its red
+wordmark measures 355×50 px, the same as r124 mono. The two panes agree
+within 1 DN. The Whitechapel camera again measured 1.777778, and the
+minimap disk regained its 167 px mono width. Both Quality and native
+stereo snapshots matched their packed eye inputs pixel for pixel. Both
+camera pans completed 30 ordered 3× batches, with two visible and
+distinct eyes in all 40 sampled generated frames in each run. Median
+Present spacing was 16.675 ms at Quality and 16.676 ms at native size.
+
+Live r127 repeated the test with the combined SDR build `c6771a7` and explicit
+SBS on the 2560×720@60 Rayblaster carrier. The Ubisoft movie's two 1280×720
+panes matched pixel for pixel. The Syndicate title's wordmark stayed within one
+pixel of each edge of the mono reference, with at most 1 DN across panes. In the
+Sequence 4 alley, both native and Quality snapshots had two distinct eyes and
+matched the packed image pixel for pixel, with the minimap and weapon glyphs
+at the same positions in both eyes. Both camera pans produced 30 complete
+3× batches and two visible and distinct eyes in all 40 sampled generated bands.
+Median Present spacing was 16.679 ms at native size and 16.681 ms at Quality.
+After an F9 off/on interval, the gap between the two generated presents was
+16.968 and 16.986 ms in the first two recovered batches, compared with a
+steady 16.984 ms. A separate one-Present interruption also recovered both
+histories, with gaps of 17.214 and 17.123 ms. These are DXGI call timings from
+the lab trace.
+
+The r125 Sequence 3 Memory 1 replay reached the Whitechapel station
+cinematic. The sampled transition rendered scene geometry and had no Bink
+draw with the known shader pair or 1600×900 luma and two 800×450 chroma
+planes. It supplies an in-engine cinematic fixture. The separate Tour of
+London Bink asset still needs an in-game trigger.
 
 ## Stereo plan
+
+### Camera reprojection probe
+
+An offline probe exercises the 656-byte b2 transform using captured Syndicate data. It accepts
+the observed motion-pass hashes, the complete b2 binding and a matching viewport. It checks the
+rigid camera, its eye, projection, and native forward/inverse matrix pairs before changing its
+copy. The two views move the eye along the camera's right axis at 64 mm separation and add an
+off-axis projection shift for a 4 m convergence plane. The shift preserves native jitter and
+the Y and depth rows of the view-projection matrices.
+
+The host executable checked 21 native camera blocks from `aaoff-a` (12), `w16-a` (6) and
+`msaa4-a` (3). It compared 1, 4 and 20 m witnesses against independently computed signed
+disparities. All 21 passed, with a maximum single-eye horizontal projection error of 0.047 px
+and a maximum additional world-space round-trip difference of 0.000038 m over the original
+float32 matrices. Each case also verifies byte-exact preservation at zero separation and
+rejection of malformed projections, inverses and eye positions.
+
+```sh
+g++ -std=c++20 -O2 -I src src/ports/gaslight_stereo_camera.cpp \
+  tools/gaslight/stereo_camera_check.cpp -o build/stereo-camera-check
+set -o pipefail
+{
+  python3 tools/gaslight/cap.py /path/to/aaoff-a stereo &&
+  python3 tools/gaslight/cap.py /path/to/w16-a stereo &&
+  python3 tools/gaslight/cap.py /path/to/msaa4-a stereo
+} | build/stereo-camera-check
+```
+
+In explicit lab captures, `stereo_camera_probe` records the computed eye positions and
+horizontal projection terms as metadata from matching pixel shaders with complete b2 dumps.
+Rayblaster `gaslight` r96 `cap-002` reported nine accepted draw records from three distinct
+world camera blocks. All nine passed the offline checker, with a maximum projection error of
+0.019 px and additional world-space round-trip error of 0.000017 m. The Continue menu control
+(`cap-001`) emitted no probe records.
+
+### Native stereo in the lab
+
+The experimental lab replay submits the same simulation frame twice with independent
+camera constants. The bounded native captures below require game AA and DLSS disabled.
+The replay checks for the known depth, tonemap and colour grade shader passes in both eyes.
+The compositor can temporarily pack the independent images into a half-width side-by-side
+frame on an SDR back buffer.
+
+- `stereo capture 0` saves a zero-separation control. `stereo capture 64` saves the two native
+  eye images at 64 mm separation. Each capture reports the recorded command count and the
+  number of deferred lists with a qualified eye camera.
+- `stereo trace 64` also saves per-eye screenshots of the known lighting, fog, tonemap and
+  grade targets from the native AA-off trace. The `shadow` raw target is float32, the
+  `first-light`, `lighting` and `fog` targets are four-channel float16, and the `tonemap`
+  and `grade` targets are four-channel uint8. Target guards can omit files when the native
+  pass or resource differs. Files have no header or row padding and use the reported extent. `stereo trace-shadow 64` adds an
+  experimental correction at the shadow-resolve draw and reports how many draws passed the
+  guards in each eye.
+- `stereo show 64 10` presents a ten-frame packed demo and saves its final back buffer.
+  It applies the guarded shadow correction and accepts 1 through 60 frames. Poll `stereo`
+  for the result.
+- `stereo dlss-shadow 64` and `stereo dlss-shadow-off 64` save both reconstructed eyes and
+  their shadow stages with the correction enabled or disabled. The receipt reports the render
+  size for the raw stages, the display size for the eye images, and the per-eye correction counts.
+
+The integration build also supports sustained presentation. With a qualified game
+frame and a matching stereo display, `[stereo] mode=auto` enables replay. For a
+disposable half-SBS test, select `mode=sbs` and `output=hsbs`.
+`separation` is the offset of each eye in millimetres (default 32.5) and
+`convergence` is in metres (default 4). The bounded lab commands take the total
+eye separation instead. These settings and defaults come from the shared config parser.
+During a sustained run, `stereo snapshot` requests both native eyes and their packed
+frame at the same Present. Poll `stereo snapshot status` for completion. A saved
+snapshot reports its layout, eye order and both DLSS evaluation flags. During
+reconstruction the same receipt includes the two cameras, depth and jitter for
+that specific simulation frame.
+`python tools/gaslight/check_stereo_snapshot.py DIRECTORY` compares the packed RGB
+image to the two native eyes and checks for visible detail in a textured part of
+each eye. Supply `--identical` for a deterministic zero-separation control and
+`--swapped` if the first pane carries the right eye. This image check caught the
+black Quality pane in Unity r78 despite two successful DLSS evaluations.
+`stereo resources` reports cumulative private camera buffer creations, current live
+camera buffers, command-list metadata entries and the replay generation.
+
+Rayblaster r109 on `cc32660` presented 2,250 additional native half-SBS pairs
+in 75 seconds at 1280×720 with the 30 fps cap. The run allocated 60,811 new
+camera buffers during that interval. At most 37 remained live in the 26 samples.
+The game's early and late median GPU memory use was 3,828 MiB, and CPU resident
+memory went from 4,089 to 4,153 MiB. Unity was also running. After stereo was
+switched off, the live camera and list counts both fell to zero and the game
+restored FXAA. The saved game setting was FXAA throughout. The same-camera
+screen captures also show a regression: the minimap, weapon HUD and pause
+labels disappeared in stereo. Successful rendering and stable buffer counts
+in this run cover the scene and resource lifetime only.
+
+Rayblaster r98 measured the first native replay at a fixed 1280×720 Sequence 4 alley. At zero
+separation the mean absolute RGB difference was 0.0193 out of 255 across the image. At 64 mm,
+phase correlation measured −12.86, +9.04 and +13.04 px horizontal disparities on the near trim,
+midground brick and far building, with vertical residuals under 0.043 px. Ray-matched patches
+on the right-hand wall were a median 1.26 stops darker in the right eye. The local shading
+difference is still under investigation.
+
+Static inspection of the shadow resolve (VS `5a7e36b70c9a5650`, PS `1627a5c81a2e6ff4`)
+shows that it reads the new depth texture while reconstructing its positions from a separate
+83-row constant buffer. From six matched native `aaoff-a` and `w16-a` captures, rows 22–25
+match the preceding depth pass's transposed inverse projection, and rows 26–29 match its
+transposed view-to-world transform. The guarded experiment changes the atlas lookup for each
+eye by composing the eye translation and off-axis projection with the four view-to-shadow
+matrices in that buffer. The offline check used those six cameras to compare 6,480 homogeneous
+components against the native transform, with a maximum absolute difference of 0.000029.
+Rayblaster r102 compared the guard off, on, and off from a fixed scene, with one shadow draw
+qualified in each eye. Across registered brick-wall patches, the median right/left luminance
+error was −1.26, −0.012 and −1.21 EV. The corrected shadow mask matched in those patches and
+the measured disparity of the posters stayed between 9.05 and 9.09 px. The ten- and sixty-frame
+half-SBS controls matched the required 2:1 horizontal average of their saved native eyes to
+within 0.5 out of 255 per channel. The lab SDK reported mono, half-SBS, then mono in both runs.
+
+The reconstructed path uses the camera bound to the qualified depth draw. It checks the
+same native shadow constants, then includes the actual X/Y jitter submitted to the depth
+camera in the atlas transform. The offline check in `tools/gaslight/stereo_shadow_check.cpp`
+used the same six captured buffer pairs, two nonzero jitters and three eye offsets.
+The maximum absolute error across 29,160 projected components was 0.000029. The effect
+on live reconstructed images still needs an A/B capture.
+
+### D3D11 replay
 
 The Pharos approach (docs/STEREO.md) fits. It records the frame at the D3D11 level, replays it
 for the second eye and gives each eye its own camera:
@@ -784,8 +1316,10 @@ for the second eye and gives each eye its own camera:
   redirected at bind time, as Pharos does for `PassParams`.
 - **The per-eye camera is in one buffer.** It is b2, 656 bytes. Moving the eye along the right
   vector (view rows 2–9 and translation) means recomputing the view-projection, camera-relative
-  view-projection and inverse rows. The previous-frame copy in cb7 (motion vectors) must follow
-  per eye.
+  view-projection and inverse rows. The motion pass's cb7 must follow each eye. Across six
+  adjacent-frame pairs in `aaoff-a`, `w16-a` and `msaa4-a`, cb7 rows 8–11 matched the previous
+  b2 view-projection with its Z row replaced by W−Z to within 0.00000059 per element. The
+  observed motion shaders use the X, Y and W rows of that previous projection.
 - **Culling** is GPU-driven and reads the camera. Replaying it with the right eye's b2 culls for
   that eye. Pharos replays the whole frame the same way.
 - **Temporal state per eye.** Motion vectors, the game's temporal history (in MSAA modes), the
@@ -811,8 +1345,11 @@ for the second eye and gives each eye its own camera:
 1. **SR.** Done (0.1.0-dev.2): the render size through scaled display modes, b2 jitter, motion
    vectors from depth and the UI pass at D. Moving NPCs and carriages show mild camera-only
    artefacts (soft detail, occasional short trails; see Image quality).
-2. **FG.** It reuses SR's inputs and the shared FG path. It goes ahead only if step 1 shows
-   acceptable moving-object quality, or after per-object motion vectors are added.
+2. **FG.** Rayblaster r105 measured 800 generated and 400 real Presents at fixed 3×,
+   and 960 generated and 240 real at fixed 5×, with a 20 fps game cap and 120 Hz target.
+   Automatic selected 6× in the same test. These were mono sequences. The driver can
+   interpolate between positions even with camera-only vectors, but independently
+   moving NPCs and carriages remain a separate image-quality check.
 3. **Stereo.** This is the largest Syndicate-specific piece: the per-eye b2, the HUD/marker split
    in the UI pass and per-eye temporal state. It builds on SR's camera handling.
 
@@ -828,3 +1365,81 @@ for the second eye and gives each eye its own camera:
 - Framework launch exit code 42 on a fresh gold copy (rayblaster works).
 - The 1024×768/4:3 entries on the Display page at 32:9: what happens on apply. A mode-list fix
   is not possible without lying about sizes ([Wide and tall displays](#wide-and-tall-displays)).
+
+### Stereo display reporting in the shared D3D11 ports
+
+Gaslight and Lumiere share the output adapter in `src/ports/anvil11_stereo_display.cpp`.
+Source inspection shows that `[stereo] mode=off` is the default. With `mode=auto`, the
+adapter uses the HypXRland monitor of the game's presenting window or Quiver's
+`QUIVER_DISPLAY_STEREO=sbs` stream hint. With `mode=sbs`, it requests stereo explicitly.
+`output=auto` requests half-width packing on the desktop and full-width packing with
+the stream hint. An explicit `output=hsbs` or `sbs` requests that layout.
+
+For full-resolution per-eye output on a native HypXRland desktop, set
+`output=sbs` at startup. The tested hypxr GE-Proton build uses
+`PROTON_ENABLE_WAYLAND=1` and `WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN=1`.
+The game renders to an eye-sized buffer. After HypXRland identifies its native
+Wayland window on the stereo monitor, the mod can allocate a surface twice as
+wide while retaining the game's original camera and window dimensions. A
+launch with `mode=off` keeps an eye-sized desktop surface and prepares a
+stable game buffer so enabling stereo live can widen the surface. Turning
+the mode off again restores the eye-sized desktop surface and makes regular
+mono frame generation eligible. In a flat sequence with stereo still enabled,
+the desktop shows the same image to both eyes with its tag cleared. A
+dedicated stereo stream receives two copies across its fixed double-width
+video frame.
+
+In an isolated HypXRland test, both port DLLs presented through the installed
+GE-Proton11-12-hypxr Vulkan driver. A 640×360 test window retained its
+640×360 game texture across first mapping and a subsequent resize. DXVK
+reported a 1280×360 surface, and the outer compositor recorded the expected
+colour blocks in both panes. A separate one-pixel stripe pattern through
+that driver retained left/right contrast of 56/48 code values. The same
+pattern with the larger-swapchain switch disabled measured 0/0.
+
+A second isolated GE-Proton11-12-hypxr fixture switched stereo off, on, off,
+and on without an application resize. DXVK switched between 640×360 and
+1280×360, and the application kept the same 640×360 texture. The previous DLL
+stayed at 640×360 through all four phases. Outer compositor screenshots in
+each phase had zero mismatches beyond two RGB code values in the scored colour
+bands. The SDK stayed `mono` and the window stayed untagged because the fixture
+supplied flat images. The mono path reached the FG backend at launch. This
+fixture supplies no scene motion or depth for interpolation.
+
+The renderer calls `packed` only after composing two independently rendered eyes onto
+back buffer zero. At a successful real Present, the adapter reports that layout to
+Quiver and applies the matching HypXRland window tag. A stereo monitor or an eye-pair
+file capture alone leaves the output mono. On the desktop, a successful unpaired frame,
+resize or disabled mode clears the previous announcement.
+
+Quiver's stereo stream keeps its full side-by-side transport for the session. During a
+menu, loading screen or a live switch to flat gameplay, the mod mirrors the single
+composed eye into both halves and reports `sbs` after validating the carrier and its
+successful Present. This keeps Sight's HUD and input coordinates per eye. Source
+inspection shows that the mirror bypasses the independent-eye and frame generation
+routes. The stream client applies its own window tag.
+
+A disposable Wine/Xvfb fixture captured all 2560×720 scanout pixels through the port.
+The two 1280×720 copies matched the reference exactly on startup with parallax off,
+after a stereo request with no world rendered, after a successful swapchain resize,
+and after switching parallax off again. The SDK log recorded `mono` before the first
+frame and stayed `sbs` after the first successful mirrored Present.
+
+A full-width presentation fixture supplied Unity r79's completed 1280×720
+eye images to the two port renderers at their post-HUD boundary. With either
+port and either eye order, the software D3D11 stream scanout reproduced all
+1,843,200 pixels at 2560×720. A one-pixel marker moved from +11 to −11 pixels
+of disparity when the eye order was swapped. Its HUD marker stayed at the
+same columns in both eyes. A separate Gaslight run on the Radeon 890M with
+native Wayland and GE-Proton/DXVK reproduced every pixel of the same full-width
+pair on the outer HypXRland scanout. The compositor reported two eye composites
+for the pair, one for the menu and film frames, and two on return. These
+fixtures start with completed eyes and bypass the game's camera and HUD draws.
+
+The isolated `tools/gaslight/stereo_display_check.cpp` Wine fixture tested native-width
+and double-width pairs, duplicate eyes, an offscreen destination, deferred presentation,
+test-only and occluded Presents, resize, off and mono fallback. The private compositor
+fixture in `tools/lab/hyprland/check.py` exercised headless and wrong-window detection
+and moving a tag between two mapped Wine windows. These checks cover the output
+protocol. End-to-end stereo rendering still requires a game capture and compositor
+verification for each title.

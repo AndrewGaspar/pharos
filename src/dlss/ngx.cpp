@@ -1,6 +1,7 @@
 #include "dlss/ngx.h"
 
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <cstdio>
 
@@ -38,7 +39,6 @@ Fn* slot(NVSDK_NGX_Parameter* p, size_t i) {
 
 using PFN_Init_Ext = NVSDK_NGX_Result(__cdecl*)(unsigned long long, const wchar_t*, ID3D11Device*, NVSDK_NGX_Version,
                                                 const NVSDK_NGX_Parameter*);
-using PFN_Shutdown1 = NVSDK_NGX_Result(__cdecl*)(ID3D11Device*);
 using PFN_GetParams = NVSDK_NGX_Result(__cdecl*)(NVSDK_NGX_Parameter**);
 using PFN_DestroyParams = NVSDK_NGX_Result(__cdecl*)(NVSDK_NGX_Parameter*);
 using PFN_CreateFeature = NVSDK_NGX_Result(__cdecl*)(ID3D11DeviceContext*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*,
@@ -50,7 +50,6 @@ using PFN_ReleaseFeature = NVSDK_NGX_Result(__cdecl*)(NVSDK_NGX_Handle*);
 struct Api {
   HMODULE dll = nullptr;
   PFN_Init_Ext init_ext = nullptr;
-  PFN_Shutdown1 shutdown1 = nullptr;
   PFN_GetParams get_capability_params = nullptr;
   PFN_GetParams allocate_params = nullptr;
   PFN_DestroyParams destroy_params = nullptr;
@@ -59,8 +58,13 @@ struct Api {
   PFN_ReleaseFeature release_feature = nullptr;
 } g;
 
-bool g_initialized = false;
+// The caller retains the rendering device through its NGX session. This pointer is used only for identity.
+ID3D11Device* g_initialized_device = nullptr;
 bool g_dlss_available = false;
+
+// A driver can clear other D3D11 clients when shutting down the private registration. Keep
+// this one warmup device alive for the process without exposing it as the rendering device.
+Microsoft::WRL::ComPtr<ID3D11Device> g_warmup_device;
 
 // The NGX core lives in the driver store; its directory is published in the registry. Under
 // Proton the DLLs are copied into system32 instead.
@@ -157,34 +161,36 @@ HMODULE core_module() {
   return g.dll;
 }
 
-bool init(ID3D11Device* dev, const std::wstring& data_path) {
-  if (g_initialized) return true;
+namespace {
+
+bool initialize_device(ID3D11Device* dev, const std::wstring& data_path) {
   if (!g.dll) g.dll = load_core();
   if (!g.dll) {
     ACO_LOG("ngx: NGX core not found (no NVIDIA driver / Proton without PROTON_ENABLE_NVAPI?)");
     return false;
   }
-  bool ok = resolve(g.init_ext, "NVSDK_NGX_D3D11_Init_Ext") && resolve(g.shutdown1, "NVSDK_NGX_D3D11_Shutdown1") &&
-            resolve(g.get_capability_params, "NVSDK_NGX_D3D11_GetCapabilityParameters") &&
-            resolve(g.allocate_params, "NVSDK_NGX_D3D11_AllocateParameters") &&
-            resolve(g.destroy_params, "NVSDK_NGX_D3D11_DestroyParameters") &&
-            resolve(g.create_feature, "NVSDK_NGX_D3D11_CreateFeature") &&
-            resolve(g.evaluate_feature, "NVSDK_NGX_D3D11_EvaluateFeature") &&
-            resolve(g.release_feature, "NVSDK_NGX_D3D11_ReleaseFeature");
+  const bool ok = resolve(g.init_ext, "NVSDK_NGX_D3D11_Init_Ext") &&
+                  resolve(g.get_capability_params, "NVSDK_NGX_D3D11_GetCapabilityParameters") &&
+                  resolve(g.allocate_params, "NVSDK_NGX_D3D11_AllocateParameters") &&
+                  resolve(g.destroy_params, "NVSDK_NGX_D3D11_DestroyParameters") &&
+                  resolve(g.create_feature, "NVSDK_NGX_D3D11_CreateFeature") &&
+                  resolve(g.evaluate_feature, "NVSDK_NGX_D3D11_EvaluateFeature") &&
+                  resolve(g.release_feature, "NVSDK_NGX_D3D11_ReleaseFeature");
   if (!ok) return false;
 
   // Arbitrary application id; DLSS-SR does not require an NVIDIA-issued one.
   constexpr unsigned long long kAppId = 0x41434f444c5353ull;  // "ACODLSS"
   NVSDK_NGX_Result r = g.init_ext(kAppId, data_path.c_str(), dev, NVSDK_NGX_Version_API, nullptr);
   ACO_LOG("ngx: D3D11_Init_Ext -> %s", result_str(r));
-  if (NVSDK_NGX_FAILED(r)) return false;
-  g_initialized = true;
+  return NVSDK_NGX_SUCCEED(r);
+}
 
+bool query_dlss_available() {
   NVSDK_NGX_Parameter* caps = nullptr;
-  r = g.get_capability_params(&caps);
+  const auto r = g.get_capability_params(&caps);
   if (NVSDK_NGX_FAILED(r) || !caps) {
     ACO_LOG("ngx: GetCapabilityParameters -> %s", result_str(r));
-    return true;
+    return false;
   }
   Params c(caps);
   int available = 0, needs_update = 0;
@@ -197,24 +203,39 @@ bool init(ID3D11Device* dev, const std::wstring& data_path) {
   c.get(NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &init_result);
   ACO_LOG("ngx: DLSS-SR available=%d needs_driver_update=%d (min %u.%u) feature_init_result=%s", available,
           needs_update, min_major, min_minor, result_str(static_cast<NVSDK_NGX_Result>(init_result)));
-  g_dlss_available = available != 0;
   g.destroy_params(caps);
+  return available != 0;
+}
+
+Params allocate_params() {
+  NVSDK_NGX_Parameter* p = nullptr;
+  g.allocate_params(&p);
+  return Params(p);
+}
+
+}  // namespace
+
+bool init(ID3D11Device* dev, const std::wstring& data_path) {
+  if (!dev || dev == g_warmup_device.Get()) return false;
+  if (g_initialized_device) return dev == g_initialized_device;
+  if (!initialize_device(dev, data_path)) return false;
+  g_initialized_device = dev;
+  g_dlss_available = query_dlss_available();
   return true;
 }
 
-void shutdown(ID3D11Device* dev) {
-  if (g_initialized && g.shutdown1) g.shutdown1(dev);
-  g_initialized = false;
+Params warmup_params(ID3D11Device* dev, const std::wstring& data_path) {
+  if (!dev || g_initialized_device || g_warmup_device || !initialize_device(dev, data_path))
+    return Params();
+  g_warmup_device = dev;
+  ACO_LOG("ngx: retained private D3D11 warmup device");
+  return query_dlss_available() ? allocate_params() : Params();
 }
 
-bool initialized() { return g_initialized; }
+bool initialized() { return g_initialized_device != nullptr; }
 bool dlss_available() { return g_dlss_available; }
 
-Params alloc_params() {
-  NVSDK_NGX_Parameter* p = nullptr;
-  if (g_initialized) g.allocate_params(&p);
-  return Params(p);
-}
+Params alloc_params() { return g_initialized_device ? allocate_params() : Params(); }
 
 void destroy_params(Params& p) {
   if (p) g.destroy_params(p.get());

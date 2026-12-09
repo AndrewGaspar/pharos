@@ -1,6 +1,8 @@
 #pragma once
 #include <string>
 
+#include "reflex/reflex.h"
+
 // <port>.ini (gaslight.ini, lumiere.ini), next to the DLL (Quiver's options surface of the same name
 // writes it). Re-read every 64 presents.
 namespace anvil11 {
@@ -25,17 +27,30 @@ struct Config {
   // Diagnostics (lab): jitter=0 stops the camera jitter; jitter_x / jitter_y are sign multipliers
   // on the offsets reported to DLSS.
   bool jitter = true;
+  bool dump_motion_flags = false;  // Gaslight lab: include the native history flags in an explicit SR dump.
   // min_mode_h: on a desktop of an unusual shape, the render scale is raised until the tallest
   // 4:3/5:4/16:9/16:10 display mode is shown at least this tall (docs/GASLIGHT.md, "Smallest render
   // size"); 0 = no floor.
   int min_mode_h = 720;
   float jitter_x = 1, jitter_y = 1;
-  // game_aa_off: while DLSS is enabled, the game's own anti-aliasing is switched off (ports with game
-  // hooks; docs/GASLIGHT.md, "Graphics options").
+  // Temporarily disable the game's AA for DLSS SR, supported FG, or a stereo display request.
   bool game_aa_off = true;
   // [display] (ports with game hooks): the display mode, applied through the game's own path.
   // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.
   std::string resolution = "game", refresh = "game";
+
+  // [fg]: experimental NVIDIA DLSS Frame Generation (live).
+  bool fg_enabled = false, fg_hudless = true;
+  bool fg_recompose_hud = false;  // Lab-only native UI overlay on generated stereo images.
+  std::string fg_toggle_key = "F9";
+  int fg_count = 2, fg_count_min = 2, fg_count_max = 4;  // 0 count selects Automatic.
+  int fg_target_hz = 0;  // 0 detects the display refresh.
+  int fg_trace_presents = 1200, fg_trace_shots = 120;  // lab-only present tracing limits
+  int fg_bootstrap_delay_ms = 0;  // lab only: deliberately hold the bootstrap gate during real presents
+
+  bool swap_eyes = false;
+  float eye_offset_m = 0.0325f, convergence_m = 4.0f;
+  aco::ReflexOptions reflex;
 
   float render_scale() const;
 };

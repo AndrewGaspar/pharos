@@ -19,13 +19,13 @@ static constexpr auto mod_id = "aco-dlss";
 #include <utility>
 #include <vector>
 
-#include "core/config.h"
 #include "core/log.h"
 
 namespace aco {
 namespace {
 quiver_mod* g_q = nullptr;
 std::string g_layout;  // last layout said
+int (*g_viewport_grace_ms)() = nullptr;
 
 // Touch: subscribers, the latest viewport and context.
 std::mutex g_touch_mu;
@@ -94,7 +94,7 @@ void on_viewport(void*, const quiver_viewport* v) {
   t.streams = v->streams != 0;
   t.json = v->json ? v->json : "null";
   t.groups = v->groups != 0;
-  const int grace = config().touch_viewport_grace_ms;
+  const int grace = g_viewport_grace_ms();
   TouchViewFn fns[8];
   int n;
   std::lock_guard<std::mutex> dk(g_dispatch_mu);
@@ -157,12 +157,15 @@ void on_action(void*, const char* id, quiver_touch_phase phase, float value, flo
 }
 }  // namespace
 
-void quiver_init() {
+void quiver_init(int (*viewport_grace_ms)()) {
   if (g_q) return;
   g_q = quiver_open(mod_id, nullptr, 0);
   if (!g_q) return;
-  quiver_on_viewport_cb(g_q, on_viewport, nullptr);
-  quiver_on_touch_action_cb(g_q, on_action, nullptr);
+  g_viewport_grace_ms = viewport_grace_ms;
+  if (g_viewport_grace_ms) {
+    quiver_on_viewport_cb(g_q, on_viewport, nullptr);
+    quiver_on_touch_action_cb(g_q, on_action, nullptr);
+  }
   std::thread([] {
     for (int i = 0; i < 120; i++) {
       if (quiver_connected(g_q)) {

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <mutex>
 
 #include "fg/fg.h"
 
@@ -7,11 +8,31 @@ struct _GUID;
 struct ID3D11Texture2D;
 
 namespace aco {
+struct FgInputs;
+struct FgStereoInputs;
 
 // [fg] mode=d3d12: DLSS Frame Generation through NGX D3D12 on a vkd3d-proton device of our own,
 // fed through textures shared with DXVK. Same contract as fg_present; with the proxy backbuffer
 // active it always presents (also when not generating).
-bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames);
+// external supplies borrowed inputs for an inline producer. An empty external frame breaks FG
+// history and presents normally.
+bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+                  const FgInputs* external = nullptr);
+// Inline-only: one matched pair of eye-local inputs, with the currently rendered stereo image
+// already packed into the native swapchain. Each generated Present contains both eye outputs
+// from the same evaluation index. Returns false if the caller should present the rendered pair.
+bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+                         const FgStereoInputs& inputs);
+void fg12_break_history();
+#ifdef ANVIL11_FG
+// AnvilNext's SR acquires this with try_lock so the game can continue presenting while
+// the D3D12 bootstrap holds it. The two NGX API paths cannot initialise/evaluate concurrently.
+std::mutex& fg12_ngx_bootstrap_gate();
+bool fg12_bootstrapping();
+// A failed capability check or initialization is terminal for this process.
+bool fg12_bootstrap_failed();
+void fg12_note_bootstrap_present();
+#endif
 
 // IDXGISwapChain::GetBuffer hook: with [fg] mode=d3d12 and present_thread=1 (decided at the first
 // call) the game renders into a backbuffer of ours instead of the swapchain's.

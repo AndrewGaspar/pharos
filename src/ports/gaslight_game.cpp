@@ -28,8 +28,12 @@
 #include <vector>
 
 #include "core/log.h"
+#include "core/hyprland.h"
+#include "core/iat.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_sr.h"
+#include "ports/anvil11_stereo_display.h"
 
 namespace gaslight_game {
 namespace {
@@ -73,6 +77,88 @@ uintptr_t rel_target(uintptr_t rva, int at, int len) {
   int32_t d;
   memcpy(&d, reinterpret_cast<const void*>(g_base + rva + at), 4);
   return uintptr_t(int64_t(rva) + len + d);
+}
+
+// ACS enumerates active paths, then caches the preferred target dimensions in an output's
+// desktop size. The two-pane Quiver carrier is one physical target, but the game projects
+// into one optical view. Only the game's proved preferred-mode read needs the eye shape.
+using QueryDisplay = LONG(WINAPI*)(UINT32, UINT32*, DISPLAYCONFIG_PATH_INFO*, UINT32*,
+                                   DISPLAYCONFIG_MODE_INFO*, DISPLAYCONFIG_TOPOLOGY_ID*);
+using DisplayInfo = LONG(WINAPI*)(DISPLAYCONFIG_DEVICE_INFO_HEADER*);
+QueryDisplay g_query_display = nullptr;
+DisplayInfo g_display_info = nullptr;
+constexpr uintptr_t kQueryDisplayReturn = 0x1d4ebb1;
+constexpr uintptr_t kPreferredTargetReturn = 0x1d4ed67;
+static_assert(sizeof(DISPLAYCONFIG_PATH_INFO) == 72 && sizeof(DISPLAYCONFIG_MODE_INFO) == 64);
+static_assert(sizeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE) == 80 &&
+              offsetof(DISPLAYCONFIG_TARGET_PREFERRED_MODE, width) == 20);
+
+struct StreamTarget {
+  LUID adapter{};
+  UINT32 id = 0, width = 0, height = 0;
+};
+thread_local StreamTarget t_stream_target{};
+
+bool same_adapter(LUID a, LUID b) {
+  return a.HighPart == b.HighPart && a.LowPart == b.LowPart;
+}
+
+bool display_config_caller(uintptr_t site) {
+  void* frames[16];
+  const auto count = RtlCaptureStackBackTrace(0, 16, frames, nullptr);
+  for (USHORT i = 0; i < count; ++i) {
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(frames[i]);
+    // The game's two wrappers can return past the extra byte immediately after the call.
+    if (addr == g_base + site || addr == g_base + site + 1) return true;
+  }
+  return false;
+}
+
+LONG WINAPI query_stream_display(UINT32 flags, UINT32* path_count, DISPLAYCONFIG_PATH_INFO* paths,
+                                 UINT32* mode_count, DISPLAYCONFIG_MODE_INFO* modes,
+                                 DISPLAYCONFIG_TOPOLOGY_ID* topology) {
+  const LONG status = g_query_display(flags, path_count, paths, mode_count, modes, topology);
+  if (flags != QDC_ONLY_ACTIVE_PATHS || !display_config_caller(kQueryDisplayReturn)) return status;
+  t_stream_target = {};
+  if (status != ERROR_SUCCESS || topology || !path_count || !mode_count || !paths || !modes ||
+      *path_count != 1 || *mode_count != 2 || !anvil11::stereo_display::desktop_full_configured()) return status;
+  const auto& path = paths[0];
+  const auto& source = path.sourceInfo;
+  const auto& target = path.targetInfo;
+  if (!(path.flags & DISPLAYCONFIG_PATH_ACTIVE) || (path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) ||
+      !target.targetAvailable || source.modeInfoIdx >= *mode_count || target.modeInfoIdx >= *mode_count ||
+      source.modeInfoIdx == target.modeInfoIdx) return status;
+  const auto& source_mode = modes[source.modeInfoIdx];
+  const auto& target_mode = modes[target.modeInfoIdx];
+  if (source_mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE ||
+      target_mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET ||
+      source_mode.id != source.id || target_mode.id != target.id ||
+      !same_adapter(source_mode.adapterId, source.adapterId) || !same_adapter(target_mode.adapterId, target.adapterId))
+    return status;
+  const auto& src = source_mode.sourceMode;
+  const auto& signal = target_mode.targetMode.targetVideoSignalInfo.activeSize;
+  if (signal.cx != src.width || signal.cy != src.height || !anvil11::sr::packed_stream_client(src.width, src.height))
+    return status;
+  t_stream_target = {target.adapterId, target.id, src.width, src.height};
+  return status;
+}
+
+LONG WINAPI stream_display_info(DISPLAYCONFIG_DEVICE_INFO_HEADER* packet) {
+  const LONG status = g_display_info(packet);
+  if (status != ERROR_SUCCESS || !packet || packet->type != DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE ||
+      packet->size != sizeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE) || !display_config_caller(kPreferredTargetReturn))
+    return status;
+  const auto target = t_stream_target;
+  t_stream_target = {};
+  auto* preferred = reinterpret_cast<DISPLAYCONFIG_TARGET_PREFERRED_MODE*>(packet);
+  if (!target.width || packet->id != target.id || !same_adapter(packet->adapterId, target.adapter) ||
+      preferred->width != target.width || preferred->height != target.height ||
+      !anvil11::stereo_display::desktop_full_configured() ||
+      !anvil11::sr::packed_stream_client(target.width, target.height)) return status;
+  preferred->width /= 2;
+  ACO_LOG("game: Syndicate full-SBS preferred mode %ux%u -> %ux%u (target %u)",
+          target.width, target.height, preferred->width, preferred->height, target.id);
+  return status;
 }
 
 // ---- the settings object (AC.ini [Graphics]; field offsets from the game's AC.ini writer) ----
@@ -201,6 +287,7 @@ struct Want {
 Want g_last[kNumFields];       // the options as last applied
 bool g_first = true;
 unsigned g_seen_gen = ~0u;
+bool g_last_disable_aa = false;
 int g_saved_aa = -1;           // the game's AA before Gaslight switched it off for DLSS
 uint64_t g_ini_check = 0;
 std::mutex g_mu;
@@ -230,23 +317,23 @@ void write_ini(const std::wstring& ini, const Field& f, int v) {
   WritePrivateProfileStringW(L"Graphics", f.key, buf, ini.c_str());
 }
 
-void present_impl(uint64_t frame) {
+void present_impl(uint64_t frame, bool disable_native_aa) {
   // The game has read AC.ini and picked its mode (index set), and nothing of its own is pending.
   if (frame < 120 || geti(kModeIndex) < 0 || *g_flag_apply || *g_flag_display) return;
   // While the game's AA is off for DLSS, AC.ini keeps the person's choice: the game rewrites the file
   // from its settings object when its menus apply something, and that object has AA off.
-  if (g_saved_aa > 0 && frame >= g_ini_check) {
+  if (disable_native_aa && g_saved_aa > 0 && frame >= g_ini_check && get(g_settings, kFields[kAA]) == 0) {
     g_ini_check = frame + 300;
     const std::wstring ini = ac_ini();
     if (!ini.empty() && int(GetPrivateProfileIntW(L"Graphics", kFields[kAA].key, -1, ini.c_str())) != g_saved_aa) {
       write_ini(ini, kFields[kAA], g_saved_aa);
-      ACO_LOG("game: AC.ini AntiAliasingMode set back to %d (the game wrote its DLSS-time 0)", g_saved_aa);
+      ACO_LOG("game: restored AC.ini AntiAliasingMode=%d during temporary AA override", g_saved_aa);
     }
   }
   const unsigned gen = anvil11::config_generation();
-  if (gen == g_seen_gen) return;
+  if (gen == g_seen_gen && disable_native_aa == g_last_disable_aa) return;
   g_seen_gen = gen;
-  const auto& cfg = anvil11::config();
+  g_last_disable_aa = disable_native_aa;
   const std::wstring ini = ac_ini();
   std::string changes, opts;
   bool any = false, display = false;
@@ -258,7 +345,8 @@ void present_impl(uint64_t frame) {
     if (changed) opts += std::string(" ") + f.name + "=" + (w.set ? std::to_string(w.value) : "game");
     if (!changed || !w.set) continue;
     const int cur = get(g_settings, f);
-    if (cur == w.value) continue;
+    // A temporary override can already hold the requested value in memory while the file differs.
+    if (cur == w.value && !(i == kAA && g_saved_aa > 0)) continue;
     put(g_settings, f, w.value);
     put(g_committed, f, w.value);
     write_ini(ini, f, w.value);
@@ -268,23 +356,25 @@ void present_impl(uint64_t frame) {
     changes += std::string(changes.empty() ? "" : ", ") + f.name + " " + std::to_string(cur) + " -> " +
                std::to_string(w.value);
   }
-  // DLSS replaces the game's anti-aliasing: switched off while DLSS is enabled, given back after
-  // (not written to AC.ini, so the person's choice stays theirs).
+  // DLSS and native stereo both require the game's AA to be off. Preserve its saved setting.
   const Field& aa = kFields[kAA];
-  const bool aa_off = cfg.sr_enabled && cfg.game_aa_off;
   const int cur_aa = get(g_settings, aa);
-  if (aa_off && cur_aa != 0) {
+  if (disable_native_aa && cur_aa != 0) {
     g_saved_aa = cur_aa;
     put(g_settings, aa, 0);
     put(g_committed, aa, 0);
     any = true;
-    changes += std::string(changes.empty() ? "" : ", ") + "antialiasing " + std::to_string(cur_aa) + " -> 0 (DLSS)";
-  } else if (!aa_off && g_saved_aa > 0 && cur_aa == 0) {
+    changes += std::string(changes.empty() ? "" : ", ") + "antialiasing " + std::to_string(cur_aa) + " -> 0 (renderer)";
+  } else if (!disable_native_aa && g_saved_aa > 0 && cur_aa == 0) {
     put(g_settings, aa, g_saved_aa);
     put(g_committed, aa, g_saved_aa);
     any = true;
     changes += std::string(changes.empty() ? "" : ", ") + "antialiasing 0 -> " + std::to_string(g_saved_aa) +
-               " (DLSS off)";
+               " (restored)";
+  }
+  if (!disable_native_aa && g_saved_aa > 0) {
+    // A settings-menu Apply may have saved the temporary zero shortly before the override ended.
+    write_ini(ini, aa, get(g_settings, aa));
     g_saved_aa = -1;
   }
   g_first = false;
@@ -328,10 +418,10 @@ bool request_mode(unsigned w, unsigned h, unsigned refresh) {
   return true;
 }
 
-void present(uint64_t frame) {
+void present(uint64_t frame, bool disable_native_aa) {
   if (!g_ok) return;
   std::lock_guard lk(g_mu);
-  present_impl(frame);
+  present_impl(frame, disable_native_aa);
 }
 
 const char* status() {
@@ -351,6 +441,30 @@ const char* status() {
 
 }  // namespace
 
+void install_stream_display_config() {
+  if (!aco::display_hint_sbs()) return;
+  static std::once_flag once;
+  std::call_once(once, [] {
+    // Actual ACS batches and their target-preferred consumer, captured in r125.
+    if (!g_base || !match(0x1d4eb96, "b9 02 00 00 00 4c 89 74 24 28 48 89 b5 60 02 00 00 48 89 74 24 20 e8 d1 3f 07 06 41") ||
+        !match(0x1d4ed55, "48 8d 4c 24 70 0f 11 74 24 70 89 7d 80 e8 83 fd 15 06 6e 49 8b fe") ||
+        !match(0x1d4edcb, "8b 45 84 45 0f b7 5f 66 0f 57 ff 0f 57 f6 45 33 c9 f3 48 0f 2a f8 8b 45 88")) {
+      ACO_LOG("game: Syndicate full-SBS preferred mode hook skipped (native call signatures)");
+      return;
+    }
+    HMODULE user = GetModuleHandleW(L"user32.dll");
+    const bool query = aco::iat_hook(user, "win32u.dll", "NtUserQueryDisplayConfig",
+                                     reinterpret_cast<void*>(query_stream_display), reinterpret_cast<void**>(&g_query_display));
+    const bool info = query && aco::iat_hook(user, "win32u.dll", "NtUserDisplayConfigGetDeviceInfo",
+                                             reinterpret_cast<void*>(stream_display_info), reinterpret_cast<void**>(&g_display_info));
+    ACO_LOG("game: Syndicate full-SBS preferred mode hooks query=%d target=%d", int(query), int(info));
+  });
+}
+
+bool native_aa_off() {
+  std::lock_guard lk(g_mu);
+  return g_settings && g_flag_apply && !*g_flag_apply && get(g_settings, kFields[kAA]) == 0;
+}
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status};
+const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off};
 }  // namespace gaslight_game

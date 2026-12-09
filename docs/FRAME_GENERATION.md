@@ -75,6 +75,157 @@ per frame is generated at x = 226 between real 220 and 236 (count 1 and 2).
 DLSS-G on D3D12 costs ~1.55 ms GPU per evaluation at 768x480 (2x). (The option then called `count=1`, one
 generated frame per real frame, is now `count=2`, the multiplier; see "Multi Frame Generation" for 3x-6x.)
 
+### Two independent eyes (synthetic, 2026-12-09)
+
+The `p` option in `tools/interop-test/dlssg_d3d12_test.cpp` creates two same-size NGX
+features on one D3D12 device. Each has separate texture inputs and an opposite-moving
+square. Both receive the same frame number and interpolation index. The test requires
+distinct handles, overwritten output pixels and strictly ordered positions between the
+last two real images in each stream.
+
+On Framework's RTX 5070 Laptop GPU (NVIDIA 620.85.02, GE-Proton11-12 and DLSS-G
+310.9.16), both 1280×720 streams passed. At 2× the interpolation fractions were
+.431 and .536. At 4× they were {.181, .431, .691} and {.274, .536, .740}. The
+largest inter-eye phase difference was .105 of the 32-pixel real-frame movement.
+With `pq`, both eyes instead moved right together at a fixed 96-pixel disparity.
+The three 4× intermediates preserved that disparity within 0.004 px. The game path
+captures its own eye-local motion, depth and HUD-less colour and submits both
+eyes with the same frame and interpolation index.
+
+With a wider 160-pixel square moving 96 px per rendered frame, the measured phases
+still differed from evenly spaced interpolation. The brightness centroid and the
+centre of the bright interval on the middle row gave these results for the left eye.
+A one-pixel registration error would shift a phase by 0.010.
+
+| Multiplier | Ideal phase | Brightness centroid | Bright interval |
+|---|---|---|---|
+| 3× | .333, .667 | .235, .561 | .234, .536 |
+| 5× | .200, .400, .600, .800 | .131, .296, .530, .723 | .130, .297, .547, .698 |
+
+All five 6× images also moved in order between the rendered witnesses. The largest
+deviation from the original 96 px disparity across these three runs was 0.152 px.
+Alternating 3× and 6× on the same two features, with five generated frames configured at
+creation, returned the same 3× phases immediately after switching down from 6×.
+`FrameGeneration.Available=1` and `DLSSG.MultiFrameCountMax=5` were reported. The
+driver did not report `DLSSG.DynamicMaxFrameCount`. Our Automatic setting picks a
+multiplier within the driver's limit and passes that count to the same feature.
+
+### Captured Syndicate stereo pair and Automatic frame generation
+
+An isolated NVIDIA SDK replay used a captured r102 gameplay pair with a controlled
+16-pixel horizontal pan, constant depth and matching motion. Each of the five fixed
+multipliers from 2× through 6× produced ordered intermediate images in each eye.
+At 4× the three left-eye positions relative to the current real frame were
+−11.88, −8.02 and −4.08 pixels. At 6× they were −12.88, −10.65, −8.02, −5.07
+and −2.66. At both multipliers, swapping the inputs swapped every generated pixel,
+and duplicating one input produced identical panes at every index.
+
+A second replay fed recorded game arrival times into the production Automatic
+multiplier calculation. At a 120 Hz target it selected 4× for approximately
+30 rendered FPS and 6× for approximately 20. On Framework's RTX 5070 Laptop,
+a replay of the resulting multiplier changes with a history gap and recovery
+generated 27 stereo pairs. Each retained its eye order across all 921,600 pixels
+per pane under an input swap. The largest 90th-percentile disparity change in the
+tracked textured regions was 0.771 px. No intermediates were emitted during
+the two idle or two history-seeding steps. These captures exercise scheduling
+and interpolation on a controlled pan. Moving characters and vehicles need
+separate in-game tests.
+
+### Super Resolution, frame generation and full-width stereo together
+
+An isolated Framework RTX test started both port DLLs at the input to SR. It used
+Unity r79's two 853×480 pre-DLSS colour images, depth estimated from stereo
+correspondences and a controlled pan. Each port used its own archived game camera
+layout, two real D3D11 DLSS features and two D3D12 frame-generation features.
+The test supplied eye-local HUD markers, ran the game composite and copy shaders,
+and captured the 2560×720 X11 window after individual native and generated
+Presents. The Gaslight fixture used the same Unity input imagery.
+
+For each port, six 3× generated frames and three rendered frames reached the
+window. All 16,588,800 presented pixels matched the corresponding packed back
+buffers, both 1280×720 panes remained visible and the eye-specific HUD colours
+matched exactly on every frame. Across two bracketed motion intervals in each
+test, every tracked patch advanced in order in each eye. The largest measured
+90th-percentile change in disparity from the reference was 0.049 pixels.
+These measurements cover the render chain under controlled input. They leave
+the games' live selection of scene, depth, camera and HUD passes to gameplay
+acceptance.
+
+### Native-resolution stereo with Super Resolution off
+
+A Framework RTX 5070 Laptop fixture ran both port proxies with SR disabled and
+the SR DLL absent. It issued the archived depth, grade, UI composite and final
+copy shaders through the normal D3D11 draw hooks and replayed the other eye
+through the normal stereo recorder. Unity used an immediate depth draw and
+Syndicate supplied depth from a deferred command list. Each used its archived
+camera layout and Unity r79's pre-DLSS colour pair, resampled to 1280×720 with
+correspondence-estimated depth. The off-game fixture supplied the AA-off
+settings answer, a controlled camera pan, and distinct HUD colours per eye.
+
+With the guard based on `6b18bf0`, each port displayed 30 full-SBS scanouts
+that matched the 2560×720 back buffer pixel for pixel. Normal output order
+and the swapped-eye configuration both preserved the intended marker
+colours. All tracked patches in four bracketed moving intervals per port
+advanced in order, with median phases close to 0.333 and 0.667 and a
+90th-percentile disparity change below 0.043 px. When the fixture omitted the
+depth target for one simulation frame, both native eyes still presented. The
+next frame restored camera history, the following real pair seeded both FG
+histories, and 3× output resumed on the fourth frame.
+
+A second shader-resource view of the qualified scene texture also produced
+both generated pairs. When the copy instead read a different texture,
+`81cef0b` still displayed two generated pairs from mismatched inputs. The
+guard rejected those inputs in both ports and kept showing the real pairs,
+then reseeded before resuming generation. The fixture synchronized readback
+with each Present. Its results measure image delivery and history recovery
+under controlled input. Live gameplay acceptance still needs an in-game run.
+
+### Pacing after stereo history resets
+
+The first real stereo pair that seeds both FG histories supplies the timing
+baseline when no frame interval is available. The next qualifying pair uses
+the elapsed time from that seed to space the first generated frames.
+
+An isolated Framework RTX 5070 Laptop fixture replayed archived Unity colour
+and camera inputs at 384×216 per eye with 3× FG, with a 30 FPS target and a
+measured rate near 22 real FPS. It withheld right-eye depth at frame 192 and
+skipped missed submission deadlines. Both runs delivered the same 417 ordered
+groups, with real-only frames at 192–194 and both eye markers intact. In the
+first two recovered groups, the gap between generated DXGI presents rose from
+0.494 and 0.453 ms to 11.548 and 11.584 ms. The gap from the second generated
+present to the real present rose from 3.698 and 3.583 ms to 11.085 and 11.082 ms.
+Steady-state median spacing between generated presents changed from 15.418 to
+15.562 ms. The fixture measures DXGI call spacing under Xvfb at reduced
+resolution. In-game recovery and display scanout were outside this measurement.
+
+### Unity and Syndicate output colour
+
+In Unity traces r13, r31 and r78 and Syndicate traces `aaoff-a`, `w16-a` and
+r10, all 24 captured tone-map draws read `R16G16B16A16_FLOAT` (DXGI format
+10) and wrote `R8G8B8A8_UNORM` (28). The last six-vertex copy with pixel
+shader `286fe95ae4a8e233` before each of 17 captured Presents also read and
+wrote format 28. The draw traces provide texture and view formats. They do
+not record the swapchain colour-space call.
+
+The Unity r79 and Syndicate r104/r112 swapchain logs show format 28 at
+creation and at the first Present, and across the recorded Unity resizes.
+Unity r79 and Syndicate r104 also logged successful attachment to SDR Frame
+Generation. At `5c30038` that admission requires an RGBA8 or BGRA8 swapchain
+with `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709` (0), as inferred from the
+last successful `SetColorSpace1` or DXGI's default. The AnvilNext stereo
+carrier and paired FG backend also require 8-bit colour. The verified
+Gaslight and Lumière FG release scope is therefore SDR. An HDR compositor
+or stream can carry SDR game output in an HDR signal. The archived game
+runs show no native scRGB or HDR10 presentation path.
+
+By comparison, Origins `pharos-stream-resize` r5 logged a real switch from
+format 28 / colour space 0 to format 10 / colour space 1. Pharos then used
+format 24 (RGB10A2) PQ textures for DLSS-G and decoded each generated image
+back to scRGB. The matched Pharos v24 capture retained 99.8% median
+luminance on real highlights over 100 nits. Odyssey's equivalent Aegis dev.6
+test retained 99.7%, with a generated peak of 398 nits where dev.5 reached
+80 nits. Both comparisons used raw scRGB readback. [Odyssey HDR results](PORTS.md)
+
 ### D3D12 route measurements (2026-11-16)
 
 `tools/gpu-exclusive t3 tools/latency-bench t3 <label> upscaler.render_scale=0.5 ...` — DLSS
@@ -815,3 +966,39 @@ otherwise, so the cap doesn't depend on the driver/DXVK marker path. In the same
 took ~3 GB (host free 6.7 -> 3.6 GB). The game was paged out (working set 6.2 -> 1.8 GB) and ran at
 8-28 fps for ~90 s, under either limiter. `npc_mem_floor=3072` didn't trigger: free memory never went
 below 3.6 GB.
+
+## Reflex and frame telemetry in Gaslight and Lumière
+
+Gaslight and Lumière share the D3D11 Reflex runtime used by Pharos and Aegis. The
+Latency page in Sight controls `[reflex] mode` (off, on, boost), `fps_limit` (0
+for uncapped), `limiter` (auto, driver, CPU) and `markers`. The mod polls these
+settings while the game runs. Automatic mode uses the driver when NVIDIA Reflex
+is available and uses the CPU frame cap otherwise. The CPU cap works independently
+of Reflex. The virtual lab clock bypasses both forms of pacing.
+
+The implementation binds the NVIDIA device from the game's presenting DXGI
+swapchain. It waits for 240 presents before activating Reflex and restarts that
+guard on resize. A driver sleep request retains its device until the sleep
+returns. The CPU cap runs after the present-end marker.
+
+The native Present and Present1 hooks share the Quiver frame telemetry. Each
+successful outer present produces one rendered-frame record, with QPC timestamps
+for entry, call and return. Test presents, occlusion and failures do not count.
+This routing is established from the implementation. The Quiver gauges expose
+the base rate on SDK connections without the frame ring.
+
+The Anvil stereo replay uses one DLSS feature and history per eye. The view's
+linear-depth texture must come from a command list executed for that eye and
+simulation frame. DLSS receives the matching unjittered camera and the Halton
+offset applied to the view's private camera bindings. Each eye owns its previous
+successful camera and timestamp. Resize recreates the features, and switching
+between mono and stereo or toggling DLSS resets the histories. The motion and
+composite textures are scratch resources used in serial order. The final copy
+checks which eye and frame own the composite. The stereo path invalidates mono
+Frame Generation inputs and its pacing state on transition.
+
+These checks were verified by inspection and by building both ports. The
+CPU-only history test exercises missed frames, distinct cameras and timing,
+resets and scratch ownership. Run it from the repository root with
+`c++ -std=c++20 -Isrc tools/gaslight/stereo_sr_history_check.cpp -o /tmp/stereo-sr-check`
+and then run `/tmp/stereo-sr-check`.

@@ -11,7 +11,7 @@ reload = "poll"
 [[page]]
 id = "rendering"
 title = "DLSS"
-options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare"]
+options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare", "fg.enabled", "fg.toggle_key", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "fg.hudless"]
 
 [[page]]
 id = "display"
@@ -24,6 +24,16 @@ title = "Graphics"
 options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.bloom", "graphics.tessellation", "graphics.vsync"]
 
 [[page]]
+id = "stereo"
+title = "Stereo 3D"
+options = ["stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap"]
+
+[[page]]
+id = "latency"
+title = "Latency (Reflex)"
+options = ["reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers"]
+
+[[page]]
 id = "diagnostics"
 title = "Diagnostics"
 options = ["trace.enabled"]
@@ -32,6 +42,100 @@ options = ["trace.enabled"]
 type = "bool"
 label = "DLSS Super Resolution"
 help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. DLSS replaces the game's anti-aliasing (see Graphics)."
+apply = "live"
+
+[option."stereo.mode"]
+type = "enum"
+label = "Stereo rendering"
+values = [{value="off", label="Off"}, {value="auto", label="Detect stereo display"}, {value="sbs", label="On"}]
+stereo = { auto = "auto", sbs = "sbs", off = "off" }
+help = "Renders for a side-by-side display or Quiver stereo stream, with Detect following its mode. Game anti-aliasing must be off (see Graphics)."
+apply = "live"
+
+[option."stereo.output"]
+type = "enum"
+label = "Side-by-side packing"
+values = [{value="auto", label="Automatic"}, {value="hsbs", label="Half width"}, {value="sbs", label="Full width"}]
+stereo = { auto = "auto", sbs = "sbs" }
+help = "Automatic uses half width on the desktop and full width for a Quiver stereo stream. Full-width desktop output requires a compatible HypXRland stereo display and a native Wayland game window."
+apply = "restart"
+
+[option."stereo.separation"]
+type = "float"
+label = "Distance from camera centre to each eye"
+unit = "mm"
+min = 0
+max = 100
+step = 0.5
+precision = 1
+apply = "live"
+
+[option."stereo.convergence"]
+type = "float"
+label = "Distance to the screen plane"
+unit = "m"
+min = 0
+max = 50
+step = 0.25
+precision = 2
+apply = "live"
+
+[option."stereo.swap"]
+type = "bool"
+label = "Swap left and right eyes"
+apply = "live"
+
+[option."fg.enabled"]
+type = "bool"
+label = "DLSS Frame Generation (experimental)"
+help = "Generates intermediate SDR frames on supported NVIDIA GPUs. Native rendering needs game anti-aliasing off, and fast-moving objects can show artifacts."
+apply = "live"
+
+[option."fg.toggle_key"]
+type = "key"
+format = "vk-name"
+allowed = "F1-F24"
+none = "none"
+label = "Switch frame generation on or off"
+apply = "live"
+
+[option."fg.count"]
+type = "enum"
+label = "Display multiplier"
+values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
+help = "GeForce RTX 40 supports 2×, and 3×–6× need Multi Frame Generation hardware such as RTX 50. Automatic aims for the target rate within the driver’s limits."
+apply = "live"
+
+[option."fg.count_min"]
+type = "int"
+label = "Minimum automatic multiplier"
+min = 2
+max = 6
+when = { "fg.count" = "auto" }
+apply = "live"
+
+[option."fg.count_max"]
+type = "int"
+label = "Maximum automatic multiplier"
+min = 2
+max = 6
+when = { "fg.count" = "auto" }
+apply = "live"
+
+[option."fg.target_hz"]
+type = "int"
+label = "Target presentation rate"
+unit = "Hz"
+min = 30
+max = 1000
+special = [{value = 0, label = "Display refresh rate"}]
+help = "The combined rate of rendered and generated frames that Automatic aims for."
+apply = "live"
+
+[option."fg.hudless"]
+type = "bool"
+label = "Supply the scene before HUD composition"
+help = "Gives DLSS-G a separate scene image when available."
 apply = "live"
 
 [option."upscaler.toggle_key"]
@@ -47,7 +151,7 @@ apply = "live"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The render resolution as a share of the display's, on each axis; in fullscreen it changes live (the game switches display modes). In borderless the game renders at the desktop's size."
+help = "The per-axis render scale changes live in exclusive fullscreen. A borderless window that fills its monitor keeps native output and uses the selected scale."
 apply = "live"
 
 [option."upscaler.scale"]
@@ -57,7 +161,7 @@ min = 0
 max = 1
 step = 0.01
 special = [{value = 0, label = "From the DLSS mode"}]
-help = "Overrides the DLSS mode with a render scale between 0.33 and 1."
+help = "Overrides the DLSS mode with a render scale from 0.33 to 1. Changes apply live in exclusive fullscreen."
 apply = "live"
 
 [option."upscaler.preset"]
@@ -74,15 +178,15 @@ apply = "live"
 
 [option."upscaler.game_aa_off"]
 type = "bool"
-label = "Game anti-aliasing off with DLSS"
-help = "While DLSS is on, the game's own anti-aliasing is switched off (DLSS replaces it; MSAA and TXAA cost time, FXAA blurs DLSS's input). ACU.ini keeps your choice, and it is back when DLSS is off."
+label = "Manage game AA for DLSS, FG and stereo"
+help = "Temporarily disable game anti-aliasing for DLSS SR, frame generation or stereo. Restore the saved setting when all three are off."
 apply = "live"
 
 [option."graphics.window_mode"]
 type = "enum"
 label = "Window mode"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
-help = "The game's window mode (ACU.ini WindowMode). In borderless the game renders at the desktop's size, so the DLSS render scale does not apply."
+help = "A borderless window that fills its monitor keeps native output and uses the configured DLSS render scale. Ordinary framed windows follow the game's window sizing."
 apply = "live"
 
 [option."graphics.stretching"]
@@ -124,7 +228,7 @@ apply = "live"
 type = "enum"
 label = "Anti-aliasing"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="FXAA"}, {value="2", label="MSAA-2x"}, {value="3", label="MSAA-4x"}, {value="4", label="MSAA-8x"}, {value="5", label="TXAA"}]
-help = "The game's Anti-Aliasing Quality (ACU.ini AntiAliasingMode). While DLSS runs it is off (see 'Game anti-aliasing off with DLSS')."
+help = "The game's Anti-Aliasing Quality (ACU.ini AntiAliasingMode). DLSS and stereo can temporarily disable this mode."
 apply = "live"
 
 [option."graphics.bloom"]
@@ -175,3 +279,98 @@ label = "Frame recorder"
 values = [{value="auto", label="Lab only"}, {value="on", label="On"}, {value="off", label="Off"}]
 help = "Records frames on request for rendering research. Lab only runs it in Quiver lab instances; it costs nothing until a capture is requested."
 apply = "restart"
+
+[option."reflex.mode"]
+type = "enum"
+label = "NVIDIA Reflex"
+help = "Low-latency mode for supported NVIDIA GPUs. Boost keeps GPU clocks high."
+values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", label="On + Boost"}]
+apply = "live"
+
+[option."reflex.fps_limit"]
+type = "float"
+label = "Frame rate cap"
+help = "Caps the game’s rendered frame rate. Works without Reflex through the CPU limiter."
+unit = "fps"
+min = 30
+max = 360
+step = 1
+special = [{value=0, label="No cap"}]
+apply = "live"
+
+[option."reflex.limiter"]
+type = "enum"
+label = "How the cap is enforced"
+values = [{value="auto", label="Automatic"}, {value="driver", label="Reflex (driver)"}, {value="cpu", label="Mod (CPU wait)"}]
+help = "Use the driver on a supported device while Reflex is running, or select a CPU wait after Present."
+level = "advanced"
+apply = "live"
+
+[option."reflex.markers"]
+type = "bool"
+label = "Latency markers"
+help = "Delimits frames for the NVIDIA driver."
+level = "advanced"
+apply = "live"
+
+[provides."fps.cap"]
+option = "reflex.fps_limit"
+off = 0
+
+[provides."latency.mode"]
+option = "reflex.mode"
+map = {off="off", on="on", app="@keep"}
+off = "off"
+
+# ---------------------------------------------------------------- metrics (Quiver SIGHT-HUD 3.18)
+# Every present the mod makes, so Quiver's HUD shows the base frame rate and the frame-generation
+# multiplier without Reflex (src/core/frame_metrics.cpp declares the same descriptors; keep them
+# together). `frame` carries the ring records (real, generated, real alone); the gauges stand in
+# for a Quiver without a ring.
+
+[metric.frame]
+kind = "frame"
+label = "Presents"
+help = "One record per Present the mod makes: generated, real after generated, or real alone."
+clock = "qpc"
+key = "present_seq"
+fields = ["game_present", "present_call", "present_return"]
+sample = "per-frame"
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.real"]
+kind = "gauge"
+label = "Rendered FPS"
+short = "BASE"
+help = "Frames the game rendered per second."
+unit = "fps"
+format = { precision = 0 }
+better = "higher"
+sample = 2
+roles = ["fps.base"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.generated"]
+kind = "gauge"
+label = "Generated FPS"
+short = "GEN"
+help = "Generated frames presented per second."
+unit = "fps"
+format = { precision = 0 }
+sample = 2
+roles = ["fps.generated"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fg.multiplier"]
+kind = "gauge"
+label = "FG multiplier"
+help = "Presents per rendered frame; 1 while no frames are generated."
+unit = "x"
+format = { precision = 1 }
+sample = 2
+roles = ["fg.ratio"]
+group = "Frame generation"
+level = "advanced"

@@ -2,11 +2,14 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace aco { struct FgInputs; struct FgSceneRegion; }
 
 // DLSS Super Resolution (anvil11_sr.cpp), called by the shared proxy (anvil11.cpp) and recorder
 // (anvil11_trace.cpp). What differs between the games, the passes by shader hash and the camera
@@ -22,12 +25,69 @@
 //    copy run at D into the real back buffer. The UI pass itself is redirected to a D-sized copy
 //    of its 2x MSAA target with scaled viewports, so the HUD is drawn sharp at D.
 namespace anvil11::sr {
+#ifdef ANVIL11_STEREO_REPLAY
+bool stereo_native_frame();
+float stereo_projection_zoom();
+#endif
 
 // True while the port issues its own D3D11 calls: the context hooks pass straight through.
 extern thread_local bool t_internal;
 
-void install(ID3D11Device* dev);  // the game's device, once its hooks are in (anvil11_trace)
+class InternalScope {
+ public:
+  InternalScope() { t_internal = true; }
+  ~InternalScope() { t_internal = previous_; }
+  InternalScope(const InternalScope&) = delete;
+  InternalScope& operator=(const InternalScope&) = delete;
+
+ private:
+  const bool previous_ = t_internal;
+};
+
+// Stereo is armed only by a replay backend with a qualified native pair. The right eye replays
+// before before_present advances the simulation serial. Ordinary game calls select eye zero.
+class EyeScope {
+ public:
+  explicit EyeScope(unsigned eye);
+  ~EyeScope();
+  EyeScope(const EyeScope&) = delete;
+  EyeScope& operator=(const EyeScope&) = delete;
+
+ private:
+  unsigned previous_;
+};
+void set_stereo_active(bool active);
+bool stereo_active();
+void set_native_fg_stereo(bool active);
+bool native_fg_stereo();
+bool stereo_ui_phase();
+// The private binding contains the actual eye transform, without jitter. Apply the frame's
+// jitter to that copy. Only a proven linear-depth list supplies the corresponding camera.
+// Pass that command list for a deferred depth camera. Null is the immediate draw path.
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list = nullptr);
+// Return the completed eye color (AddRef). The scaled path captures it before replay's final copy.
+bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output);
+bool stereo_frame_placement_matches();
+// The full-SBS output path owns a private eye. Its target may still be at
+// normal width until Wine's native Wayland surface becomes visible to HypXRland.
+// Returns that game's composed eye (AddRef) if requested.
+bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye = nullptr);
+bool full_stream_visible(IDXGISwapChain* sc);
+// Fill the carrier with one view. Return true when its actual back buffer is one pane and can use mono FG.
+bool stream_mono_frame(IDXGISwapChain* sc, bool resize_carrier);
+struct StereoExtent {
+  unsigned render_width, render_height, display_width, display_height;
+  float projection_zoom;
+};
+bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size);
+void reset_stereo_history();
+std::string stereo_receipt_json();
+
+void configure_display();  // config and mode mapping, before the game has acquired a chain
+bool display_configured();
+void install(ID3D11Device* dev);  // the game's rendering device, after its context hooks are in
 bool installed();
+UINT selected_adapter_vendor();  // physical vendor of the presenting device, independent of SR availability
 
 // Swapchain (anvil11.cpp).
 void swapchain_created(IDXGISwapChain* sc);
@@ -47,13 +107,26 @@ void shown_size(UINT w, UINT h, UINT* sw, UINT* sh);  // a real size as the show
 // A real size as the game renders it (its client size; the same as shown_size unless the port's
 // profile reshapes modes, profile().mode_shape).
 void client_size(UINT w, UINT h, UINT* cw, UINT* ch);
+// Whether the Win32 client spans both packed eyes of a negotiated Quiver stream.
+bool packed_stream_client(UINT w, UINT h);
 // Vert+ (Lumière): a main camera whose scene is narrower than min_aspect is widened vertically so it
 // keeps min_aspect's horizontal field of view; 0 = off (the game's projection as it is).
 void set_vert_plus(float min_aspect);
 // The real display mode the game last switched to (or was asked to switch to) through a scaled one
 // (0x0 before): its window covers it.
 void display_size(UINT* w, UINT* h);
-void before_present(IDXGISwapChain* sc);
+void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo);
+void note_successful_present();
+// Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).
+bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
+// As above, returning two matching frame stamps only after both eye snapshots have completed.
+bool fg_stereo_inputs(IDXGISwapChain* sc, aco::FgInputs (&out)[2]);
+// Both returned UI layers are AddRef'd and belong to the requested presented frame.
+bool fg_stereo_overlays(IDXGISwapChain* sc, uint64_t frame, const aco::FgSceneRegion& region,
+                        ID3D11Texture2D** left, ID3D11Texture2D** right);
+// Overlay is a layer returned by fg_stereo_overlays. The resulting texture is AddRef'd.
+bool draw_fg_stereo_overlay(unsigned eye, ID3D11Texture2D* generated, ID3D11Texture2D* overlay,
+                            ID3D11Texture2D** composite);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
 // before_present calls the request function (anvil11.cpp posts a message to the game's window); its
 // window procedure then calls apply_live_scale on the game's window thread, with a function that makes
@@ -67,16 +140,18 @@ std::string game_status();
 // From the shared device and context hooks (anvil11_trace.cpp).
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash);
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m);
-void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r);
-// UpdateSubresource of a whole constant buffer: the data to pass on (scratch holds a jittered copy).
+// Both upload paths report the projection zoom of a submitted unjittered main camera, or 0 otherwise.
+float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r);
+// UpdateSubresource of a whole constant buffer: the data to pass on (scratch holds a modified copy).
 const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D11_BOX* box, const void* data,
-                          void* scratch, size_t scratch_size);
+                          void* scratch, size_t scratch_size, float& zoom);
 // Draw (non-indexed): true when the port issued it itself.
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start);
 ID3D11RenderTargetView* clear_rtv(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v);
 ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v);
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
+void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 
 std::string status_json();
 // The flicker probe (lab): "on", "off" or "" (state only); returns its counters as JSON.

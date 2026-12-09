@@ -47,6 +47,25 @@ int main() {
     if (added != (strcmp(test.stage, "splash_stereo") == 0)) return 7;
     if (added) aco::hypr_clear_splash_stereo(splash);
   }
+  // Both clients remain mapped. Switching the tracked HWND removes the tag from its old owner.
+  std::ofstream("stage") << "pair";
+  auto await_receipt = [](const char* path) {
+    for (int i = 0; i < 100; ++i) {
+      if (std::ifstream(path).good()) return true;
+      Sleep(30);
+    }
+    return false;
+  };
+  SetWindowTextW(splash, L"Second presented window");
+  aco::hypr_watch_window(hwnd);
+  aco::hypr_set_window_tag("stereo-hsbs");
+  if (!await_receipt("game-tag")) return 8;
+  aco::hypr_watch_window(splash);
+  aco::hypr_set_window_tag("stereo-sbs");
+  if (!await_receipt("game-clear") || !await_receipt("second-tag")) return 9;
+  aco::hypr_set_window_tag("");
+  if (!await_receipt("second-clear")) return 10;
+  puts("Presenting window switched, old tag cleared, new packing announced and withdrawn.");
   DestroyWindow(splash);
   DestroyWindow(hwnd);
 }

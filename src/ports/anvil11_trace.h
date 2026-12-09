@@ -14,7 +14,10 @@
 // shader, buffer, contents) for: full-screen draws (Draw with at most 6 vertices), every dispatch,
 // shaders listed by hash prefix in <out>\cbwatch.txt, and every draw with `capture N all`.
 namespace anvil11::trace {
-// Device and context hooks. Call for the game's device before it records anything.
+void configure(bool save_bytecode);
+// Observe shader roles and deferred contexts before a swapchain owner is known.
+void observe_device(ID3D11Device* device);
+// Bind the recorder and stereo replay to the game swapchain's immediate context.
 void install(ID3D11Device* device);
 // From the swapchain's Present.
 void on_present();

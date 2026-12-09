@@ -10,7 +10,8 @@ namespace aco {
 // pharos.ini; the SDK channel tells Quiver how the presented frames are packed (stereo), so its
 // HUD and Sight panel are drawn once per eye, and carries the phone's touch controls. Inert when
 // not running under Quiver.
-void quiver_init();
+// Touch clients supply their current viewport grace period. Other ports use only the SDK metrics.
+void quiver_init(int (*viewport_grace_ms)() = nullptr);
 // "sbs" | "hsbs" | "mono": what the presented image is (not whether stereo rendering is on).
 void quiver_stereo_layout(const char* layout);
 bool quiver_sdk_connected();  // a Quiver SDK channel is up now

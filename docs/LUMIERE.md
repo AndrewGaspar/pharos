@@ -10,7 +10,17 @@ Each claim says how it was established. **Static** means read from files in the 
 from the protected code). **Live** means seen in a lab run. **Measured** means taken from a
 capture, log or timed run, with the run number.
 
-## Status (0.1.0-dev.1)
+## Released baseline and SDR candidate
+
+The package manifest remains at `0.1.0-dev.3`. The later SDR frame-generation and
+stereo results below describe the candidate source. Both features default to off.
+`scripts/package-port unity -` builds the D3D11 proxy and includes the bundled
+NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
+options. [Frame Generation](FRAME_GENERATION.md)
+
+The manifest names Ubisoft product 857. Quiver on Rayblaster resolves both that
+product and `steam:289650` to its installed Steam copy, as confirmed by read-only
+mod listings and vanilla plans.
 
 - `dist/ports/unity-skip-intros`: a Quiver fix that hides the startup movies (live, r24).
 - DLSS Super Resolution with the HUD at display size: working in-world at 16:9, 32:9 and 16:10
@@ -100,6 +110,46 @@ contexts**, as Syndicate does; then a 1280x720 windowed swapchain; it enumerates
 layer. So Lumière uses Gaslight's SR engine (`src/ports/anvil11_sr.cpp`) with a Unity profile
 (`src/ports/lumiere_profile.cpp`) for the pass hashes and camera layout.
 
+With a 1280x720 output at DLSS Quality, the private Wine DXGI test exercised Unity's exclusive
+resize sequence before the first rendering buffer request. The mode list and first descriptors
+reported 853x480. The monitor query reported 1280x720 and the first buffer was 569x320, so only one
+of four synthetic HUD corner marks landed on that buffer. The monitor queries now use the same
+display sizing logic as mode enumeration before renderer selection. When an unowned
+exclusive chain resizes to a size from that table, the driver receives the physical mode and the
+game sees the logical client and descriptor size. The same test then read 853x480 from both
+descriptors and the first buffer and found all four marks. The first rendering buffer request
+still selects the renderer (static ownership check and measured DXGI test).
+
+On a 1280×720@60 desktop in exclusive fullscreen, r81, r86 and r87 selected the renderer and
+listed 17 modes at DLSS Quality, then stalled before the first resize or game Present. Both
+saved sizes, 1920×1080 and 1280×720, reproduced the stall, and Quiver reported a window frame
+while the artwork splash was still visible and the renderer was at frame zero. The same r81
+build reached its first Present on a 1920×1080 output in r82. With the same build and 720p lab
+settings as r87, disabling SR let r88 reach its first game Present at 6.829 seconds and show the
+title at 55.96 seconds. The earlier r78 started at native 720p and switched to Quality live,
+with an 853×480 game render on a 1280×720 back buffer. The earlier r79 started at Quality and
+had two refresh entries per output size. These runs isolate the failed cold startup on the
+single-refresh 720p lab configuration. The exact engine rejection is unconfirmed.
+
+The signature-checked Unity path now starts exclusive 1280×720@60 single-pane displays at
+native size when SR asks for a smaller render size. The startup monitor queries, enumerated
+modes and back buffer therefore agree. Once a full game Present succeeds and the renderer
+reaches the existing 120-frame display-settings threshold, the configured scale goes through
+the normal window-thread mode apply. If NGX reports a terminal failure before the switch, the game
+keeps its native size and the requested configuration stays intact.
+
+On Rayblaster, the combined SDR build `c6771a7` ran both saved modes on the same
+1280×720@60 exclusive display with Quality already enabled. The renderer log reports the
+first actual game Present at native size and the automatic switch about two seconds later.
+The title screenshot and the `Kill the Assassin` objective identify the title and the loaded
+vault. Two status samples 1.5 seconds apart, plus command overhead, confirmed live DLSS
+evaluations at 853×480 to 1280×720 in the vault.
+
+| Live run | Saved mode | First native Present | Title observed | Additional successful vault evaluations |
+| --- | --- | ---: | ---: | ---: |
+| r90 | 1280×720 | 6.963 s | 52.17 s | 99 |
+| r91 | 1920×1080 | 6.777 s | 51.99 s | 105 |
+
 ## The frame (measured, capture r13 cap-001: prologue, AA off, 1920x1080; r26, r31)
 
 Unity's frame ends the way Syndicate's does, and three of its five passes have Syndicate's own
@@ -132,13 +182,184 @@ shaders (`src/ports/lumiere_profile.cpp`):
 - **Jitter.** Lumière writes a Halton sequence (18-21 phases by size) into projection [10].z /
   [11].z (r26 cap-001: `0.000275`, `0.000193`; 0 with AA off and no jitter, r17 cap-002) and
   takes it out of the UI passes, as in Gaslight (`unjitter` in `sr status`).
-- **Motion vectors.** Derived from depth and the camera matrices by the shared engine, as in
-  Gaslight; a velocity target of Unity's own was not looked for.
+- **Motion vectors.** The shared engine derives them from depth and the camera matrices.
+  The Unity world traces establish the fallback's scope (see [Motion inputs](#motion-inputs)).
 - **Depth.** R32F device depth, read where the linear-depth pass reads it (`depth_rt = 1`).
 - **Protection.** `ACU.exe` is packed (static, above). Nothing was dumped, patched or analysed:
   everything above comes from the D3D11/DXGI calls and Win32 queries the proxy sees.
 
+### Motion inputs
+
+**Measured, Unity r13, r17 cap-002, r26, r31 and r76 cap-002.** The archived texture bindings
+were indexed by resource identity, output slot, shader and deferred execution provenance.
+These world captures used single-sample scenes at 1920×1080, 3413×960, 1704×959 and 1280×720.
+r13 and r76 are known AA-off controls. The Unity tonemap `cebd49b1c7b69643` and depth resolve
+`e690363c39f774e6` identify the trace set. The r78 and r79 Lumière runs record AA off in the logs
+and provide SR images and receipts. The scratch `aaoff-a`, `msaa4-a` and `r78/cap-*` GPU traces
+carry Syndicate's `24ba79c3ea437f5b` tonemap and serve as separate controls.
+
+| Candidate | Result from the observed bindings and compiled shaders |
+|---|---|
+| RGB10A2 | The 256×256, eight-mip texture is written by `868ccde58d64ec55` as `g_TargetNormalmap` and bound at material slot t18. Unity's measured world had zero render-size RGB10A2 writes. The Syndicate AA-off and MSAA4 controls expose their packed motion targets at render size. |
+| RG float | `63a52cee10ec1056`, `9395a1bf51a135c8`, `3a84f7b52f15695f` and `defaaa326ebebb3e` produce reduced-size min/max depth, with `g_MinMaxDepthOut` at u0. Unity's measured world had zero render-size RG writes. |
+| Material G-buffer | `00de81350834be7c` reflection calls t0, t1, t3 and t15 albedo, normals, specular reflectance and miscellaneous material properties. The fifth MRT is `R11G11B10_FLOAT`. `43eca438b9fbf71e` writes zero there. Variants such as `529d868e95b0a320` and `b3086476154f45ab` write material RGB modulation and exposure-scaled RGB there. |
+| Depth and single-channel auxiliary passes | `e690363c39f774e6` reads device depth and writes linear depth and device depth in separate targets. The render-size R32U compute chain `e1a2b742c35363fe` → `d9f5197512d0c9fa` → `cedfa58295aeb74f` produces ambient occlusion. The other render-size R32U writer `02aa2532e30d002e` uses current view depth and the culled volumes and volume-tile buffers. |
+| `VelocityDirection` in DXBC reflection | The 32-byte structure is rain-particle state. VS `b2204684ec05ec00` reads it as `g_RainDropsSRV`. CS `6f7bd1b1848fb78c` integrates that particle state in a structured buffer. |
+
+The observed Unity AA-off path supplies depth and camera data for SR and FG. Its audited world
+targets yielded zero verified per-pixel motion sources. The old trace's stencil fields stop at
+enablement, and the traced SRV slots show zero stencil-plane reads. Stencil-to-motion semantics
+need a separate measured witness. Of r13's draws sharing the main depth surface, 12,867 indexed
+or instanced geometry draws used the same five G-buffer attachments across 35 pixel shader
+variants.
+
+**Targeted lab check for TXAA.** A confirmed Unity TXAA world capture remains pending. At one
+disposable viewport and checkpoint, set `[graphics] antialiasing` to 0, 3 and 5 with both DLSS
+features off. Record `quiver lab call lumiere game` and the world sample count for each mode. Use
+a fixed camera with a moving actor, then yaw over fixed scenery as the camera-only control.
+Trigger `quiver lab call lumiere capture 2`. Put relevant VS, PS and CS hash prefixes in
+`cbwatch.txt` in the run folder. Watched stages include their full resource tables, along with
+per-MRT write masks and draw stencil
+reference, masks and front/back operations. Use an initial capture to find any new shader hash.
+A candidate motion source needs a completed writer, previous position or transform, verified
+scene mapping, and motion sign and scale measured against both controls. To use it with SR or
+FG, also verify a fresh write in AA Off and in each stereo eye.
+
+### Stereo camera constants
+
+Unity's full 608-byte b2 uses the same transforms as Syndicate's 656-byte block. The r13, r16,
+r17, r18, r21, r26 and r31 frame traces show the world eye in rows 0 and 22, view-to-world in
+rows 2–5, world-to-view in rows 6–9, and the projection and inverse pairs listed above. An
+immediate `Draw(6,0)` with VS `1a75d1a62893c86e` and PS `e690363c39f774e6` provides a known
+world-camera witness. It bound the same full b2 to both stages and wrote two single-sample R32F
+targets at the viewport extent. The observed deferred lists also bound the full block at b2
+through the vertex, pixel and compute stages. For example, 30 of the 138 executed lists in
+`r17 cap-002` contained at least one such binding. The traces show no partial b2 ranges for
+this block size. Some deferred contexts reused the same resource for both the 1920×1080 main
+perspective camera and a 2048×2048 orthographic shadow camera across lists. The recorded buffer
+contents and render extent distinguish those uploads.
+
+The offline camera checker accepted 19 distinct Unity blocks from those seven traces. With
+64 mm eye separation and 4 m convergence, the maximum horizontal projection error against the
+analytic disparity at 1, 4 and 20 m was 0.002843 px. The additional world-space round-trip error
+was at most 0.000025 units. The checks also covered byte-identical zero separation, preservation
+of rows 31 onward, and rejection of incompatible byte counts, projections and eye positions.
+These checks validate the camera transform on recorded data.
+
+Rayblaster r76 `cap-001` and `cap-002` traced all 22 native and nonzero-stereo draws into the same
+2× MSAA HUD target. In mono the game overwrote the immediate b2 with a fixed camera basis and
+zero origin. The nonzero left eye still had the larger private world-camera buffer bound during
+those draws. When the game uploads the verified HUD camera, the fix rebinds the native buffer in
+only the stages still using a replacement of that buffer. The recorder also replays those
+bindings for the right eye.
+
+Rayblaster r78 ran the same 1280×720 vault scene on `ace3ece`. At 64 mm eye
+separation the saved native pair retained all four face-button glyphs. The objective
+had 201 bright pixels at centroid (85.32, 468.24) in mono and in each eye. The r76
+pair had zero bright pixels in the same region. The 12-frame DLAA controls used
+zero and 64 mm separation. At zero, all 921,600 pixels matched between eyes. At
+64 mm, the mean absolute channel difference was 3.91 out of 255 and the HUD glyph
+masks retained at least 0.982 intersection-over-union with the mono reference.
+
+The 64 mm Quality run at 853×480 internal and 1280×720 output failed the
+right-eye image check. At simulation frame 12584 the SR receipt recorded two
+successful evaluations, both immediate depth cameras and equal jitter
+(0.375, 0.055556). The saved left eye contained the scene and HUD. All 921,600
+RGB pixels in the saved right eye were black, and the packed output reproduced
+that black pane. These vault runs used half-SBS and frame generation off.
+
+Rayblaster r79 captured the render stages separately. In frame 6342 both eyes
+had a visible scene, a reconstructed image and a complete HUD composite. The
+left composite survived the game's final copy byte for byte. The right final
+copy contained zero nonblack pixels at 1280×720. Bypassing the mod's final
+copy in frame 6491 also produced a black right eye. The candidate copies the
+complete display-sized composite to a private texture while each eye still
+owns it. When the scene occupies only part of the display, it saves the
+composite at scene size and uses the viewport of that eye's matched final
+copy to place it. A host test checks placement against r35's letterbox,
+r53's phone viewport and r56's ultrawide viewport. A live Quality stereo
+retest is pending.
+
+A Proton/DXVK test exercised the post-HUD path in both ports at 640×360
+per eye. The fixture supplied two known composites and left the old output
+black. The corrected eye textures matched all 230,400 expected RGB pixels
+in each eye. The 1280×360 HypXRland scanout preserved 0 and 12 pixels of
+scene disparity for RGBA and BGRA inputs. The stationary HUD marker moved
+by at most 0.20 pixels after display filtering.
+
+In the r78 vault captures, eight registered opaque regions gave 95th-percentile
+left/right differences of 0.47 luma codes at native resolution and 0.41 with
+DLAA, at 64 mm separation. The original zero-separation eyes were identical.
+
+### Rayblaster vault verification
+
+Rayblaster r82 on `972a9ea` ran Quality DLSS at 1280×720 to 1920×1080.
+Both eyes evaluated successfully on frame 2516, and the saved half-SBS
+image matched the packed eyes at every pixel. Both eyes showed the vault,
+the objective and controller glyphs. Phase correlation on those HUD
+regions measured less than 0.001 px displacement between the native-size
+eyes. The pause menu entries had less than 0.05 px displacement along
+each axis in the half-width panes. The blurred scene behind the entries
+still differed slightly between eyes.
+
+With 3× frame generation enabled, the next live trace recorded all 30
+complete batches and no out-of-order presents. All 40 sampled generated
+bands had two visible, distinct panes. Present intervals had a median of
+16.65 ms. The low-speed pan did not yield enough qualified matches for a
+motion interpolation measurement.
+
+### Full-width Rayblaster gameplay
+
+Rayblaster r84 on `5c30038` used the game’s 1920×1080 eye on a 3840×1080
+Quiver side-by-side carrier. The captured startup movie filled both
+1920×1080 panes, and all 2,073,600 pixels per pane matched. In the vault,
+both Quality and native stereo frames packed their distinct 1920×1080
+eye images exactly. The four controller glyph rings retained their
+positions and measured 35×35 pixels in each eye, with the B glyph 36×35.
+
+Two gameplay pans each produced 30 complete 3× batches. All 40 sampled
+generated bands in each trace showed both visible, distinct eyes. Median
+Present intervals were 16.67 ms at Quality and 16.67 ms at native
+resolution with Super Resolution off. These are measured 60 Hz headless
+display results on Rayblaster, with the game’s own vault save.
+
+Live r93 repeated the full-width test on the combined SDR build `c6771a7`.
+The NVIDIA startup movie and the Unity title each matched across both
+1920×1080 panes. Both vault snapshots again packed the two distinct eyes
+exactly and kept the objective and controller glyphs aligned. The native and
+Quality pans each returned 30 ordered 3× batches, with 40 of 40 sampled
+generated bands showing two visible and distinct eyes. Tracked motion in
+both eyes progressed through the expected intermediate positions. Median
+DXGI Present spacing was 16.673 ms at native size and 16.682 ms at Quality.
+After an F9 off/on interval, the gap between generated presents was 17.227
+and 17.219 ms in the first two recovered batches. The separate one-Present
+interruption recovered both histories with gaps of 17.031 and 16.735 ms.
+
+### Later-memory lab fixture
+
+Rayblaster r83 tested the public MSoniSama Sequence 3 Ubisoft Connect save
+in the disposable Steam Unity instance. The staged two numbered files
+matched the archived checksums. After pressing A at the title, the game
+opened the first-run Helix selection with *The Tragedy of Jacques de Molay*
+available. It did not offer a later Paris continuation. This establishes
+that the supplied files did not provide the intended checkpoint in this
+specific Steam lab. The original numbered files, upload markers and game
+INI were restored and verified byte for byte after stopping the test.
+
+In r89, ordinary controller input from the original vault cleared the two
+remaining prologue encounters, played the Bishop cinematic in its authored
+story sequence, and reached controllable outdoor Versailles in Sequence 1
+Memory 1. This 1920×1080 mono run confirms the story route. The numbered save
+contents still matched the vault after a graceful exit. A 450-second watch
+saw no numbered file events through the garden and the apple objective after
+owner-write permission was restored. A restartable Versailles checkpoint
+still needs a separate live verification.
+
 ## The render size (live, r14-r33)
+
+Lumière uses the shared [device ownership and display mode rules](GASLIGHT.md#which-device-owns-the-renderer).
+The paired synthetic Framework tests covered the probe-first and probe-second cases with the same
+Lumière proxy. Real Unity startup and scene presentation still need acceptance after this change.
 
 Syndicate picks its mode from the DXGI mode list, so showing it scaled modes is enough. Unity does
 not:
@@ -185,6 +406,23 @@ engine (below); r37 and r38 check that 16:9 and 32:9 are unchanged by it (scene 
   1280x800 are shown), the game creates its swapchain, lists the modes and exits 3 s later, 9.4 s
   after launch, before the title (r39). It exits the same way with DLAA (no scaled desktop, r40)
   and with no mod at all (r41, 9.1 s): the shape is the game's own limit, not the port's.
+
+## Frame Generation
+
+Lumière shares Gaslight's experimental DLSS-G path. For a letterboxed or stretched scene, the
+matched final copy supplies the viewport. The mod uses that region's colour with scene-space
+depth and motion. It places the interpolated pixels back into the real image and preserves
+the original pixels outside the viewport. With half- or full-SBS, each eye supplies its own
+input and receives its own interpolation. A missing viewport, unmatched eye pair or invalid
+extent produces a regular Present and restarts generation history (code inspection).
+
+On Framework's RTX 5070 Laptop, the D3D11 interop test cropped and placed an off-centre
+1040×576 scene at (111, 49) inside each 1280×720 eye. All 921,600 pixels per eye matched the
+expected composition and both original images stayed byte-identical. The test rejected unequal
+eye rectangles, out-of-bounds and zero-size viewports. In a separate NGX check at the cropped
+size, 5× generated four distinct, ordered images per eye while holding a 96-pixel target
+disparity to within 0.015 pixels. The fitted path still needs an in-game phone and tall-display
+check. [Gaslight Frame Generation](GASLIGHT.md#frame-generation)
 
 ## Displays narrower than 16:9 (live, r30-r36)
 
@@ -287,6 +525,27 @@ the jitter, so DLSS's motion vectors and the UI pass's world markers see the sam
 and the brazier at the right sit at the same columns; the game's picture is stretched 11 % vertically).
 The "Run" prompt over Arno and the off-screen target marker stay where they belong.
 
+Stereo uses the same widened b2 upload for both eyes. The Map/Unmap and UpdateSubresource hooks
+record the bytes after the mono projection change. The stereo replay checks that the upload's
+scale matches the current view, moves each eye from that projection, then applies render-pixel
+jitter for SR. The depth witness and previous-frame motion use each eye's unjittered camera.
+World markers inherit that same unjittered projection. The synthetic flat HUD camera also
+matches the main perspective and render-size signature in r50 and r76, so it keeps its own
+projection and exposure. A display projection change restarts stereo capture and temporal
+history.
+
+Offline checks used six real r50 world-camera blocks at 1704×1065 and four flat-camera blocks
+from r50/r76. The 24 world cases included the archived dimensions and 5:4, portrait and 16:9
+projection controls. Across both eyes the largest framing, disparity and jitter differences
+from the analytic positions were below 0.003 render pixels. The zero-separation control was
+byte-identical to the widened mono world camera. The inverse round trip differed by at most
+0.00012 world units, and previous-eye reprojection by less than 0.00003 render pixels. Stereo
+preserved the clip depth and W rows exactly. Applying the Gaslight shadow-resolve signature to
+the recorded r50 world views yielded zero matches. The stereo camera guard also rejected all
+four orthographic depth cameras and both quarter-resolution perspective cameras from r50.
+Off-axis shadow coverage and HUD placement still need an in-game stereo image check at narrow
+aspect ratios.
+
 ### Results (Quality unless noted, real clock, in-world prologue; `sr: frames` line)
 
 | display | shown / render | run | DLSS ok / fail | framing | HUD | screenshot |
@@ -335,6 +594,40 @@ while the scene takes the whole frame. Plan:
 3. Then the engine's UI pass redirect already draws the layer at display size; world markers are
    projected with the main camera (b2), which Vert+ already adjusts, and would need the same 16:9
    x scale if the UI view's projection is narrower.
+
+### Pre-rendered 16:9 movies
+
+The Rayblaster r64 trace at 2868×1320 recorded five full-frame conversions with vertex shader
+`11dc3757bbff5a19` and pixel shader `e6114769e6f11784`. The vertex shader draws a full-screen
+quad from vertex IDs. The observed bindings were a 1920×1080 luma plane, two 960×540 chroma
+planes, and a 4×4 alpha plane. The draw writes the single-sample RGBA8 scene target through a
+one-slice view before the game copies and composites it. The r66 trace shows the same draw at
+1912×880 with DLSS enabled for a 2868×1320 display. The r68 runtime recorded 15 bound viewports.
+The verified draw uses viewport 0, which Lumière resizes for the draw before restoring the
+full viewport array.
+
+An earlier comparison used the same disclaimer movie in a native 1920×1080 capture (r25) and
+three 2868×1320 captures (r61–r63). The text's high-pass correlation was 0.998 when the wide
+frames were scaled back at both axes and 0.248 when first cropped to the centre 16:9. This
+measures a 22.2% horizontal stretch at the phone's resolution.
+
+Lumière fits that opaque draw to the aspect ratio of the verified movie planes. A full-frame
+movie at 2868×1320 takes a centred 2346.7×1320 area with black bars at the sides. On tall displays
+the bars are above and below. The game then copies the fitted picture and draws its overlays.
+Equal-aspect draws and the blended startup logo draws observed in r66 retain their original state.
+
+The Rayblaster r68 check at 2868×1320 and 120 Hz with DLSS enabled measured 260 black pixels at
+each edge of the disclaimer using a two-code-value threshold. The text's high-pass correlation
+to the native 1920×1080 reference moved from 0.101 to 0.978 when comparing the centre 16:9 crop
+before and after the correction. The r68 title screen, menu, and live gameplay captures fill
+the entire 2868×1320 frame, including both side regions.
+
+The Bishop scene from the iPhone report was identified in the 1920×1080
+`videos/HE02_SC020_Bink.bk2` (file metadata read by `ffprobe`). For Rayblaster r71, a byte-identical
+copy replaced `videos/en/warning_disclaimer.bk2` in the disposable lab. Startup playback matched
+the report's Bishop shot, chair, and background. Four successive 2868×1320 captures each have
+260 fully black columns on either side and a full-height 2348-pixel image between them. The
+original story transition and its overlays remain unverified.
 
 ## Unity's graphics settings (static, live)
 
@@ -435,14 +728,21 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   the mode the game is asked for, and `[display] resolution`/`refresh` are live options (r54,
   [Live display options](#live-display-options-live-r54)). The game's own Display items (Aspect
   Ratio, Resolution, Refresh Rate, Window Mode) were not tried with SR.
+- **Borderless sizing**. In a private GE-Proton11-12-hypxr/DXVK fixture at 2868×1320 and Quality,
+  the previous DLL gave the game a 1912×880 client and virtual texture at startup. After a
+  `ResizeBuffers(2868,1320)` request the texture grew to 2868×1320 while the game still saw a
+  1912×880 client. The synthetic lower-right marker ended at about (1911, 879) on the physical
+  output. With the shared borderless fix, both dimensions stayed 1912×880 and the marker reached
+  (2867, 1319). The DXVK output remained 2868×1320. An exclusive-fullscreen control kept its prior
+  behavior. This fixture measured size and placement through the spatial fallback on AMD.
 
 ## Not verified
 
 - 4:3 with DLSS (5:4, 5:3, 16:10, 21:9, 2.17 and 32:9 work, r52-r60). `window_mode` and `stretching` as live options
-  (static only); the game's Display page (resolution, aspect ratio) with SR. Borderless (`WindowMode=1`) with SR: broken before the fixes
-  (r16, UI drawn into 213x120), not retried.
-- The mouse with the faked client rectangle (only pads were used), focus loss and return, the
-  in-game resolution menu with SR, Balanced/Performance scales at 32:9 and the scale floor there.
+  (static only); the game's Display page (resolution, aspect ratio) with SR. Unity r16 drew the
+  borderless UI into 213×120. The shared sizing fix still needs a live Unity check at that setting.
+- Mouse aiming and menu hit testing in the actual game, focus loss and return, the in-game
+  resolution menu with SR, Balanced/Performance scales at 32:9 and the scale floor there.
 - Gaslight after the shared edits: live at 4ed9cee (r92, r93: 1080p and 5120x1440, live quality
   and resolution changes, 0 DLSS failures); after the display-shape edits (`mode_shape`,
   `client_of`, Vert+, `display_size`; Gaslight has no `mode_shape` and Vert+ off, so its sizes
@@ -451,3 +751,24 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   were not inspected beyond the screenshots), cutscenes and the pause/map screens at 5:4 and 16:10
   with `view=extend`, `view` switched during a cutscene, and a real (non-gamescope) display's mode
   change with `[display] resolution` (the lab output keeps its size). The HUD's layout at 4:3.
+
+### Mouse coordinates (isolated Proton/DXVK test)
+
+A synthetic D3D11 window with the actual Lumière proxy reproduced the coordinate mismatch at
+1600×1000 and 50% scale. `GetClientRect` and `WM_SIZE` reported 800×500, while
+`ScreenToClient`, `WM_MOUSEMOVE` and click messages returned physical coordinates. The physical
+centre arrived at `(800, 500)` in the 800×500 client.
+
+The coordinate hooks learn and check Wine's Win32u entry codes and use the same client extent for
+rectangle queries, size messages, client mouse messages and point conversions in both directions.
+Screen-space wheel coordinates and `WM_INPUT` keep their existing units. Client points still cover
+the whole client, including fitted bars, so the game can apply its current scene viewport.
+
+The patched proxy matched physical corners, centre, a signed outside point and synthetic menu hits
+in all coordinates tested. At 1600×1000 and 50% scale, `(1599, 999)` reached the game as `(799, 499)`
+and a point in the 25-pixel top fitted bar stayed in that bar. The same harness passed 2048×864 at
+58%, 1600×1000 at native scale and the 2560×720 Quiver SBS carrier at 50%. These tests cover the
+Win32 coordinate boundary. The game's menu and aiming code and live SR option changes still need
+verification in a game run.
+
+For the shared window matching and stereo output protocol, see [Stereo display reporting in the shared D3D11 ports](GASLIGHT.md#stereo-display-reporting-in-the-shared-d3d11-ports).
