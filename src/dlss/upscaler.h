@@ -71,6 +71,11 @@ struct FgStereoInputs {
   // Pack two interpolated eye images in the same layout as the already-packed rendered frame.
   // Called on the rendering thread. The backend restores the rendered image after the call(s).
   bool (*compose)(ID3D11Texture2D* dst, ID3D11Texture2D* left, ID3D11Texture2D* right) = nullptr;
+  // Optional borrowed textures for two matched 2× MSAA premultiplied HUD layers. When present,
+  // generate from each HUDless eye, then composite its layer before packing.
+  ID3D11Texture2D* overlay[2]{};
+  bool (*draw_overlay)(unsigned eye, ID3D11Texture2D* generated, ID3D11Texture2D* overlay,
+                       ID3D11Texture2D** composite) = nullptr;
 };
 bool upscaler_fg_inputs(FgInputs* out);
 // Engine depth (AddRef'd) before Present advances the frame, including native TAA.

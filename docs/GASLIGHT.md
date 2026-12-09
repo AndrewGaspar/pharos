@@ -451,6 +451,42 @@ redirected camera only during the known shader pairs on the 2× UI target. It re
 same temporary bindings for replay. This restores the native UI placement and keeps scene
 camera redirection outside those draws. Live verification of this candidate is pending.
 
+### Translucent HUD in generated stereo frames
+
+Archived Syndicate `aaoff-a`, `w16-a`, and `pause-a` draws and Unity
+`r17-cap-002`, `r26-cap-001`, and `r31-cap-001` draws use the same
+`72080aafa0b724ff` pixel shader. Its disassembly averages the two RGBA8 UNORM
+input samples. The traced blend is `ONE, INV_SRC_ALPHA, ADD` for RGB (static
+and archived GPU traces).
+
+A standalone Framework RTX 5070 NGX replay used the two native 1280×720 eye
+images from Syndicate r102 with a controlled 16 px/frame synthetic pan and a
+fixed translucent objective panel. At 5×, compared with exact composition over
+the corresponding separately generated clean image, the translucent test
+pixels had 3.36–6.67 code values of mean absolute RGB error with the current
+HUDless input. Adding either explicit NGX UI alpha or premultiplied RGBA
+changed that to 3.33–6.49. The two explicit modes produced identical images.
+Repeating the scene without motion gave 0.001–0.003 code values of panel error
+(measured bench, using static frames and synthetic motion).
+
+The disposable-lab option `[fg] recompose_hud=1` lets both ports generate from
+their matching HUDless eye images. It snapshots both native MSAA UI samples
+and runs the original UI shader and blend state on each generated eye. This
+keeps the two samples at their original precision until blending. In a fitted
+view, both final copies must identify the same integer-aligned active rectangle
+and each UI texture must match its size exactly. Other rectangles and missing,
+repeated or unqualified composites use the existing path. The option is off by
+default and is read only in the disposable lab. The overlay uses the current
+real frame's projected UI in each eye for all generated indices.
+
+A D3D11 DXVK control ran the archived `72080aafa0b724ff` shader on both clean
+NGX-generated eye images, with the synthetic panel held in two RGBA8 samples.
+Full 1280×720 and off-centre 1040×576 outputs in RGBA8 and BGRA8 matched an
+independent direct two-sample blend in every channel. The bypass control and
+the pixels outside the fitted region were unchanged. This measures the
+composite on test inputs. In-game admission of the overlay and moving
+projected markers still need live verification.
+
 ## DLSS Super Resolution
 
 Gaslight 0.1.0-dev.2 runs DLSS SR (`src/ports/gaslight_sr.cpp`, options `[upscaler]`). The game
