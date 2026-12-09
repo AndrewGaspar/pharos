@@ -117,6 +117,17 @@ void set_vert_plus(float min_aspect);
 // (0x0 before): its window covers it.
 void display_size(UINT* w, UINT* h);
 void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo);
+struct HdrEvaluation {
+  uint64_t frame = 0;
+  bool reset = false;
+  const char* status = "not eligible";
+};
+// Only the tagged mono HDR owner can submit this render-sized FP16 scene and
+// its output-sized FP16 target. The depth/camera come from the submitted game draw.
+bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, ID3D11Texture2D* scene,
+                  ID3D11Texture2D* output, HdrEvaluation& receipt);
+void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation);
+void drop_hdr_history(IDXGISwapChain* chain, uint64_t generation);
 void note_successful_present();
 // Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).
 bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
@@ -148,6 +159,8 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
                           void* scratch, size_t scratch_size, float& zoom);
 // Draw (non-indexed): true when the port issued it itself.
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start);
+void invalidate_hdr_camera(ID3D11DeviceContext* ctx, ID3D11Resource* destination);
+bool observing_hdr_camera();
 ID3D11RenderTargetView* clear_rtv(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v);
 ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v);
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);

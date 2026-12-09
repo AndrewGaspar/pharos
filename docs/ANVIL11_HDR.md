@@ -291,6 +291,108 @@ read the expected left and right colors on the first and last rows of
 both the FP16 image and the RGBA8 fallback. The native 1920×1080 control
 reported the same edge values with the probe off.
 
+### One-lane HDR evaluation probe
+
+The additional startup flag `[hdr] sr_eval_probe=1` enables the
+experimental evaluator on the same lab chain. Leave ordinary SR, FG
+and stereo disabled and set the game's antialiasing to Off. The layout
+must reach 1280×720 internally. A 1280×720 logical back buffer alone
+does not establish that. In the Unity r96 vault and Syndicate r130
+layout-only traces, both games still rendered the depth, scene and HUD
+stages at 1920×1080 after the carrier adopted the smaller logical
+texture. Unity's final copy used the middle third of its logical image.
+Syndicate's final copy filled the whole 1280×720 logical image.
+
+The evaluator qualifies the complete same-frame scene chain, the
+1280×720 R32F native depth draw and its exact full VS/PS camera binding,
+and a separately witnessed output-size 2× MSAA HUD. It reconstructs
+camera motion from consecutive unjittered poses, as the existing SR
+code does. An ambiguous deferred list, an unmatched camera, or a
+missing HUD or scene receipt leaves the game's complete image on the
+paper-white fallback. The HUD mirror leaves the game's original draws
+and clears in place.
+
+The HDR prefilter combines the exposed FP16 scene and the native
+pre-HUD grade at render size. NGX evaluates that FP16 image once with
+`IsHDR`, render-resolution motion and reverse depth on the verified
+NVIDIA D3D11 device. The prefilter already includes game exposure, so
+the evaluator supplies a 1×1 unit exposure and a pre-exposure of 1.
+This probe uses zero jitter and resets after a generation change,
+an evaluation gap or a camera teleport. The gain guide and mirrored
+HUD are applied at output size before scaling to scRGB.
+
+The `hdr` status distinguishes successful HDR SR frames from the spatial
+fallback and records the current rejection reason. A successful world
+inputs dump adds the normalized render input, output gain guide, NGX
+output and resolved native HUD to the same logical and physical frame
+receipt. The dump reports the associated SR frame, generation and
+history reset. The shaders passed independently with software D3D11.
+
+Gaslight r132 established the first licensed negative control. The
+1280×720 → 1920×1080 NGX feature was created with flags `0xb`. The
+Whitechapel world trace showed the complete scene chain (mask 31) at
+1280×720, but the output HUD mirror was unavailable and evaluation
+stayed at zero. The full-width game image still presented in scRGB at
+paper white. The opening Bink sequence also stayed at about 203 nits
+without an evaluation.
+
+`[hdr] sr_spatial_hud_probe=1` allows a separate qualification of the
+evaluator when the mirror is unavailable. The signed original HUD
+composite snapshots both native 1280×720 MSAA samples before the game
+can reuse the texture. The output pass bilinearly samples their RGBA
+average at 1920×1080 and applies the same HDR overlay composition and
+203-nit paper white. The option keeps preferring the qualified native
+output-size mirror when it exists. The immutable dump identifies
+`spatial_native` or `output_mirror` and uses the corresponding
+render-sized or output-sized resolved HUD file. A successful spatial
+diagnostic establishes HDR evaluation with the game's native overlay.
+The output-resolution HUD mirror still requires its own live witness.
+
+Gaslight r133 tested signed build `a93c503` in Whitechapel with the
+spatial HUD probe enabled. Live status at carrier frame 2958 recorded
+1,171 composed and 1,171 successful DXGI Present submissions. The
+complete scene receipt was 31, with SR frame 2955, generation 3 and
+history reset off. The same-frame logical, physical, exposed, grade,
+normalized NGX input, gain, NGX output and resolved 1280×720 HUD images
+were captured. Independent CPU composition measured p99 absolute error
+of 0.089 nit at the prefilter, 0.076 nit in clear-HUD output, and
+0.192 nit over the overlay using its quantized resolve. All 1,110
+opaque white HUD pixels were 202.96875 nits. The physical image reached
+419.85 nits of BT.709 luminance. An adjacent Quiver WSI capture confirmed
+1920×1080 FP16 scRGB, at 442.98 nits peak in that later frame.
+
+Carrier frame 3472 was captured during a shallow analog-stick camera
+pan. The dump still reports receipt 31, a successful spatial HUD path
+and no history reset. Five textured regions shifted 5–6 horizontal
+pixels relative to the static frame. The same-frame physical image
+reached 368.66 nits of luminance, and the clear-HUD and overlay
+composition errors were 0.074 and 0.166 nit p99. The opening Bink
+control completed at 202.97 nits with zero HDR SR submissions.
+
+Lumière r98 used the same signed `a93c503` build in the candlelit
+vault. The static capture at carrier frame 2557 (SR frame 2554,
+generation 3) recorded the complete scene receipt 31 and all eight
+same-frame images. The prefilter, clear-HUD output and visible-HUD
+composition errors were 0.011, 0.012 and 0.059 nit p99. The exact
+physical image measured 908.56 nits peak luminance, with 100 luminance
+pixels above paper white. The adjacent independent scRGB readback
+measured 900.98 nits. The resolved HUD source was 1280×720, and opaque
+white measured 202.97 nits. The opening Bink capture retained its SDR
+appearance at 202.97 nits, with 0.111 SDR-code p99 error and zero HDR SR
+submissions during that opening movie. The later title capture also
+filled the output at paper white, with 0.088 SDR-code p99 error.
+
+During the short camera pan, carrier frame 2958 held the same
+generation with a non-reset SR evaluation. A region of vault
+architecture moved about two pixels horizontally and three vertically
+relative to the static shot. The paired physical image reached 935.10
+nits of luminance and the adjacent scRGB readback reached 952.49 nits.
+Prefilter, clear-HUD and overlay errors were 0.010, 0.010 and 0.059 nit
+p99. Opaque HUD white was still 202.97 nits.
+
+Both ports qualify HDR Super Resolution with a spatial native HUD.
+Output-sized HUD mirroring still needs a successful live capture.
+
 ## Frame generation interoperability
 
 Pharos and Aegis already share the mono `fg_color::Converter` and
@@ -302,6 +404,97 @@ and paired FG paths require SDR. Mono HDR should first validate raw real
 frames with SR, stereo and FG disabled. Later FG work can admit the
 verified mono HDR chain, keep the SDR HUD-less source out of the HDR
 evaluation, and test history across size and colour-space changes.
+
+## HDR Super Resolution colour stages
+
+The isolated SR shader bundle prepares the same bounded highlight gain
+as the mono HDR prototype before reconstruction. `prefilter` takes the
+verified exposed FP16 tap at t0 and the raw UNORM pre-HUD graded color
+at t1. Both inputs and the private FP16 target have the render extent.
+The target's linear Rec.709 RGB uses paper white = 1. A single scalar
+gain applies to all three channels. At and below the knee the stage
+passes the decoded grade unchanged within FP16 precision. Nonpositive
+light and NaN keep gain at 1. Positive infinity is bounded at the
+configured peak ratio. The bounded shoulder also remains finite with a
+narrow valid knee width.
+
+`prepareGainGuide` reads that same grade at t1 and the exact prefiltered
+FP16 SR input at t2. It computes an RGB ratio between their spatial
+footprints at output size. The prefilter gain stays scalar per render
+pixel. The output ratio needs three channels because spatial filtering
+can mix differently colored texels with different gains. Guide channels
+are bounded to `[1, peak / paper white]` and near-zero references use 1.
+The software control uses output pixel centers and zero render-pixel
+offset. A live jitter-to-sample-origin conversion still needs proof.
+
+`composeOutput` takes the finite normalized HDR SR result at t3, the
+output-sized FP16 guide at t4, and the matching output-sized raw UNORM
+2× MSAA HUD at t5. Transparent zero-RGB HUD texels return the exact
+input radiance. Other texels recover the stock SDR reference from the
+gain ratio and use the verified native blend in code space to derive
+light transmission and additive emission. Fully opaque white writes 1,
+even over a brighter scene. The shader preserves the input SR alpha.
+The eventual caller applies final game-copy placement and converts the
+completed eye to scRGB at presentation.
+
+All stages use full, origin-zero private views with one mip and one
+slice. The caller checks device, generation, simulated frame, eye, source
+identity, extents, native HUD view and blend, sample origin, color
+encoding and successful reconstruction before combining the resources.
+`SrShaderParams` validates finite parameters, extent limits and
+representable FP16 range. Stage inputs other than the exposed source
+must be valid for their declared formats and the SR and guide results
+must be finite. Movie or incomplete graphs fall back through the
+existing completed SDR path. The one-lane HDR evaluation probe above
+uses the same shader kernels.
+
+An isolated Wine D3D11 fixture compiled all three `ps_5_0` stages and
+ran them on llvmpipe at 1280×720 to 1920×1080. Its reconstruction oracle
+was a separately drawn linear sampler. The test composited synthetic and
+archived HUD data, with distinct values for samples 0 and 1 in 160,159
+pixels of the fixture's 4× allocation. The shader reads only those two
+samples. Independently calculated CPU results matched each measured
+prefilter, guide and composition channel within one FP16 ULP. All
+1,906,101 transparent HUD pixels, including a signed HDR swatch, and
+all 7,325 opaque white pixels were exact. The maximum compose difference
+against the two-lane reference was 0.793 nit at 203-nit paper white. A
+deliberately shifted guide increased it to 10.110 nits. This measures
+shader math and resource bindings through D3D11.
+
+A separate llvmpipe fixture exercised the spatial HUD present shader.
+The MSAA lanes beyond the first two contained the opposite values.
+The 1280×720 to 1920×1080 output preserved white at 202.96875 nits
+with p99 error of 0.032 nit against the bilinear CPU reference. Its
+unscaled native output matched all 16,588,800 baseline FP16 bytes.
+
+### Native HUD admission evidence
+
+The Unity r76 cap-001 and cap-002 archives contain the same retail
+`a73304b265666951` / `5582c8679e5929a4` indexed-indirect HUD pair. The
+two archived pixel shader blobs have SHA-256
+`c3a5a9540ff3abaed27a4acff09652613398e148f8cd846d796c651c4d5dbd70`.
+The pixel shader reads interpolated `v1.xy`, material constants and
+exposure at `b2[35].x`. Its bytecode has no pixel-position input and no
+read of `b2[32]`, so this signed pair needs no inverse-extent adjustment.
+
+Gaslight Whitechapel r131 frames 2995/2996 show 46 actual HUD writes
+per frame across the eight verified pairs. r132 frames 3084/3085 show
+49 writes per frame across the same pairs, all immediate. Both runs use
+one 1280×720 2× MSAA depth resource with format 44 and view format 45,
+zero read-only flags, a full depth/stencil clear and a later stencil-only
+clear. The existing DSV trace field `slice` stores those view flags. It
+does not distinguish a `Texture2DMS` view from a `Texture2DMSArray`
+view. The r133 HDR diagnostics identified a `Texture2DMSArray` DSV
+with first slice zero, one slice and sample quality zero. The guard
+required a `Texture2DMS` DSV, and Whitechapel frames 2880 and 3000
+still counted 49 depth rejections each with zero deferred-list
+rejections. `ExecuteCommandList n=0`
+also records the trace event count, separate from the mirror's own write
+receipt. The HDR HUD admission rules for depth and deferred writes stay
+as before. When the signed composite cannot expose the mirror, the first
+occurrence of each missing prerequisite per generation now records the
+native resource match, both clear receipts, mirrored draw count, twin,
+previous composite frame and invalidation flags.
 
 ## Reproduce the offline checks
 

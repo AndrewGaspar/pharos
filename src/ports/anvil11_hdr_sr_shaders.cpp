@@ -1,0 +1,126 @@
+#include "ports/anvil11_hdr_sr_shaders.h"
+
+#include <cmath>
+#include <limits>
+
+namespace anvil11::hdr {
+
+bool valid_sr_shader_params(const SrShaderParams& p) {
+  constexpr uint32_t kMaxD3D11TextureAxis = 16384;
+  constexpr double kMaxFp16 = 65504;
+  if (!p.input_width || !p.input_height || p.output_width < p.input_width || p.output_height < p.input_height ||
+      p.output_width > kMaxD3D11TextureAxis || p.output_height > kMaxD3D11TextureAxis ||
+      !(std::abs(p.render_offset_x) <= kMaxD3D11TextureAxis) ||
+      !(std::abs(p.render_offset_y) <= kMaxD3D11TextureAxis))
+    return false;
+  if (!std::isfinite(p.paper_white_nits) || !std::isfinite(p.peak_nits) ||
+      p.paper_white_nits < std::numeric_limits<float>::min() || p.peak_nits < p.paper_white_nits ||
+      p.peak_nits > 80 * kMaxFp16 || double(p.peak_nits) / double(p.paper_white_nits) > kMaxFp16)
+    return false;
+  return std::isfinite(p.knee) && p.knee >= 0 && std::isfinite(p.knee_width) &&
+         p.knee_width >= std::numeric_limits<float>::min();
+}
+
+// Normalized linear Rec.709 until the caller's negotiated scRGB presentation boundary.
+const char kSrSceneShaders[] = R"(
+Texture2D<float4> ExposedScene : register(t0);
+Texture2D<float4> NativeGrade : register(t1);  // Raw code values through a UNORM view.
+Texture2D<float4> SceneForSr : register(t2);   // Exact same FP16 pixels given to HDR SR.
+Texture2D<float4> OutputFromSr : register(t3);
+Texture2D<float4> GainGuide : register(t4);
+Texture2DMS<float4> OutputHud : register(t5);
+
+cbuffer Frame : register(b0) {
+  uint2 InputExtent;
+  uint2 OutputExtent;
+  float2 RenderPixelOffset;  // Agreed sample origin; zero for the offline oracle.
+  float PaperWhiteNits;
+  float PeakNits;
+  float Knee;
+  float KneeWidth;
+};
+
+float3 decodeSrgb(float3 code) {
+  return lerp(code / 12.92, pow((code + 0.055) / 1.055, 2.4), step(0.04045, code));
+}
+
+float3 encodeSrgb(float3 light) {
+  return lerp(12.92 * light, 1.055 * pow(light, 1.0 / 2.4) - 0.055, step(0.0031308, light));
+}
+
+float gainForLight(float3 exposed) {
+  float luma = dot(max(exposed, 0), float3(0.2126, 0.7152, 0.0722));
+  if (!(luma >= 0) || any(exposed != exposed)) luma = 0;
+  float distance = max(0, min(luma, 65504.0) - Knee);
+  if (!(distance > 0)) return 1.0;
+  // Evaluate the same squared shoulder without overflowing on a narrow knee.
+  float weight;
+  if (distance <= KneeWidth) {
+    float q = distance / KneeWidth;
+    weight = (q * q) / (1.0 + q * q);
+  } else {
+    float inv = KneeWidth / distance;
+    weight = 1.0 / (1.0 + inv * inv);
+  }
+  return 1.0 + (PeakNits / PaperWhiteNits - 1.0) * weight;
+}
+
+float4 prefilter(float4 position : SV_Position) : SV_Target {
+  int3 xy = int3(int2(position.xy), 0);
+  float4 sdr = NativeGrade.Load(xy);
+  return float4(decodeSrgb(sdr.rgb) * gainForLight(ExposedScene.Load(xy).rgb), sdr.a);
+}
+
+float4 prepareGainGuide(float4 position : SV_Position) : SV_Target {
+  float2 source = position.xy * (float2(InputExtent) / float2(OutputExtent)) - 0.5 + RenderPixelOffset;
+  int2 anchor = int2(floor(source));
+  float2 f = frac(source);
+  float3 denominator = 0;
+  float3 numerator = 0;
+  [unroll] for (int y = 0; y < 2; ++y) {
+    [unroll] for (int x = 0; x < 2; ++x) {
+      int2 xy = clamp(anchor + int2(x, y), int2(0, 0), int2(InputExtent) - 1);
+      float factor = (x ? f.x : (1 - f.x)) * (y ? f.y : (1 - f.y));
+      numerator += SceneForSr.Load(int3(xy, 0)).rgb * factor;
+      denominator += decodeSrgb(NativeGrade.Load(int3(xy, 0)).rgb) * factor;
+    }
+  }
+  // RGB ratios are used only to recover the SDR reference for the HUD. They never colour the SR scene.
+  float3 guide = clamp(numerator / max(denominator, 1e-6), 1.0, PeakNits / PaperWhiteNits);
+  return float4(lerp(1.0.xxx, guide, step(1e-6, denominator)), 1.0);
+}
+
+float4 composeHud(float4 hdr, float3 guide, float4 ui) {
+  if (all(ui == 0)) return hdr;  // Preserve finite normalized HDR values exactly with no visible HUD.
+  float3 base = saturate(hdr.rgb / max(guide, 1.0));
+  float3 retainedCode = encodeSrgb(base) * (1.0 - ui.a);
+  float3 d = decodeSrgb(retainedCode);
+  float3 n = decodeSrgb(saturate(retainedCode + ui.rgb));
+  float3 t = lerp((1.0 - ui.a).xxx, min(1.0, d / max(base, 1e-6)), step(1e-6, base));
+  return float4(n + (hdr.rgb - base) * t, hdr.a);
+}
+
+float4 composeOutput(float4 position : SV_Position) : SV_Target {
+  int2 xy = int2(position.xy);
+  float4 ui = 0.5 * (OutputHud.Load(xy, 0) + OutputHud.Load(xy, 1));
+  return composeHud(OutputFromSr.Load(int3(xy, 0)), GainGuide.Load(int3(xy, 0)).rgb, ui);
+}
+
+float4 composeSpatialHud(float4 position : SV_Position) : SV_Target {
+  float2 source = position.xy * (float2(InputExtent) / float2(OutputExtent)) - 0.5;
+  int2 anchor = int2(floor(source));
+  float2 f = frac(source);
+  float4 ui = 0;
+  [unroll] for (int y = 0; y < 2; ++y) {
+    [unroll] for (int x = 0; x < 2; ++x) {
+      int2 at = clamp(anchor + int2(x, y), int2(0, 0), int2(InputExtent) - 1);
+      float weight = (x ? f.x : (1 - f.x)) * (y ? f.y : (1 - f.y));
+      ui += 0.5 * (OutputHud.Load(at, 0) + OutputHud.Load(at, 1)) * weight;
+    }
+  }
+  int3 target = int3(int2(position.xy), 0);
+  return composeHud(OutputFromSr.Load(target), GainGuide.Load(target).rgb, ui);
+}
+)";
+
+}  // namespace anvil11::hdr
