@@ -241,6 +241,25 @@ In the r78 vault captures, eight registered opaque regions gave 95th-percentile
 left/right differences of 0.47 luma codes at native resolution and 0.41 with
 DLAA, at 64 mm separation. The original zero-separation eyes were identical.
 
+### Rayblaster vault verification
+
+Rayblaster r82 on `972a9ea` ran Quality DLSS at 1280×720 to 1920×1080.
+Both eyes evaluated successfully on frame 2516, and the saved half-SBS
+image matched the packed eyes at every pixel. Both eyes showed the vault,
+the objective and controller glyphs. Phase correlation on those HUD
+regions measured less than 0.001 px displacement between the native-size
+eyes. The pause menu entries had less than 0.05 px displacement along
+each axis in the half-width panes. The blurred scene behind the entries
+still differed slightly between eyes.
+
+With 3× frame generation enabled, the next live trace recorded all 30
+complete batches and no out-of-order presents. All 40 sampled generated
+bands had two visible, distinct panes. Present intervals had a median of
+16.65 ms. The low-speed pan did not yield enough qualified matches for a
+motion interpolation measurement. In a separate startup attempt (r81),
+a 1280×720 lab with saved 1920×1080 remained on the splash before the
+game's first Present. The matched-resolution r82 run reached the game.
+
 ## The render size (live, r14-r33)
 
 Lumière uses the shared [device ownership and display mode rules](GASLIGHT.md#which-device-owns-the-renderer).

@@ -1019,6 +1019,25 @@ range with a 20 FPS base cap and 120 Hz target. These are mono game tests. The
 separate paired-eye synthetic tests measured disparity and timing by eye.
 [Frame Generation measurements](FRAME_GENERATION.md#two-independent-eyes-synthetic-2026-12-09)
 
+### Rayblaster Sequence 4 gameplay and title control
+
+Rayblaster r115 on `972a9ea` loaded the Sequence 4 alley and evaluated Quality
+DLSS for each eye at 853×480 to 1280×720. The half-SBS snapshot matched
+the two saved eyes pixel for pixel. Both eyes showed the world, and a pan
+at 3× produced 30 complete batches with no ordering violations. The 40
+sampled generated bands all showed two distinct, visible panes. Median
+Present spacing was 16.68 ms. Tracked scenery moved through median phases
+.334/.659 in the left eye and .333/.666 in the right eye. All 62 phase
+observations were between their real-frame endpoints.
+
+The minimap, weapon prompt and carriage label in a settled mono alley
+capture disappeared in both Quality stereo eyes. They were also missing
+at 1280×720 native stereo with SR disabled, although both world images
+remained visible and matched the half-SBS output. At the title screen,
+requesting stereo produced two entirely black 1280×720 eye captures despite
+two reported DLSS evaluations. Disabling stereo immediately restored the
+Press A title. The title and world HUD regressions still need correction.
+
 ## Stereo plan
 
 ### Camera reprojection probe
