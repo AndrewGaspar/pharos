@@ -507,5 +507,15 @@ bool native_startup() {
 }
 
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off, native_startup};
+const anvil11::GameHooks kHooks = {
+    .init = init,
+    .request_mode = request_mode,
+    .present = present,
+    .status = status,
+    .native_aa_off = native_aa_off,
+    .native_startup = native_startup,
+    .startup_borderless = [] {
+      return g_ok && !busy() && geti(g_settings, kWindowMode) == 1 && geti(g_applied, kWindowMode) == 1;
+    },
+};
 }  // namespace lumiere_game

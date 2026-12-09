@@ -466,5 +466,15 @@ bool native_aa_off() {
   return g_settings && g_flag_apply && !*g_flag_apply && get(g_settings, kFields[kAA]) == 0;
 }
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off};
+const anvil11::GameHooks kHooks = {
+    .init = init,
+    .request_mode = request_mode,
+    .present = present,
+    .status = status,
+    .native_aa_off = native_aa_off,
+    .native_startup = nullptr,
+    .startup_borderless = [] {
+      return g_ok && !*g_flag_display && !*g_flag_apply && geti(kWindowMode) == 1;
+    },
+};
 }  // namespace gaslight_game

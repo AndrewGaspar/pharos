@@ -272,7 +272,7 @@ void watch(HWND window) {
 
 bool set_windowed(bool windowed) { return game_windowed.exchange(windowed); }
 
-static bool monitor_filling_client(HWND window, RECT* client) {
+bool monitor_filling_client(HWND window, RECT* client) {
   if (!installed || !window || GetAncestor(window, GA_ROOT) != window || GetWindow(window, GW_OWNER))
     return false;
   sr::InternalScope internal;

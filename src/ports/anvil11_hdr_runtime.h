@@ -1,0 +1,24 @@
+#pragma once
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+
+#include <cstdint>
+#include <string>
+
+namespace anvil11::hdr {
+
+bool configured();
+bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
+bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);
+bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);
+HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
+bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result);
+void leaving_borderless(IDXGISwapChain* chain);
+void set_windowed(IDXGISwapChain* chain, BOOL windowed);
+void watch(IDXGISwapChain* chain);
+void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const void* bytecode, SIZE_T size, uint64_t hash);
+void before_draw(ID3D11DeviceContext* context, UINT count, UINT start);
+std::string status(bool dump = false);
+
+}  // namespace anvil11::hdr

@@ -55,6 +55,8 @@ struct GameHooks {
   bool (*native_aa_off)() = nullptr;
   // Optional: hold the game's first display mode at native size until its renderer is up.
   bool (*native_startup)() = nullptr;
+  // Optional: the title has selected borderless mode without a pending display change.
+  bool (*startup_borderless)() = nullptr;
 };
 
 struct Profile {
