@@ -194,9 +194,10 @@ port_version(bifrost bifrost)
 # options files are <name>.log and <name>.ini.
 function(add_anvil11_port name executable title game)
   add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp
-    src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def
+    src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/ports/anvil11_fg.cpp src/core/d3d11_forward.cpp
+    src/core/vtidx.cpp src/core/lab.cpp src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
     ${ARGN})
-  target_compile_definitions(${name} PRIVATE PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
+  target_compile_definitions(${name} PRIVATE ANVIL11_FG PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
   port_version(${name} ${name})
 endfunction()
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.

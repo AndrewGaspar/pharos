@@ -43,10 +43,6 @@
 
 namespace aco {
 
-std::atomic<int> g_ctx_gate{0};
-thread_local int g_ctx_gate_exempt = 0;
-ID3D11DeviceContext* g_ctx_gate_imm = nullptr;
-
 void ctx_gate_wait() {
   LARGE_INTEGER f, c0, c;
   QueryPerformanceFrequency(&f);

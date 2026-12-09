@@ -25,7 +25,9 @@
 #include "core/vtidx.h"
 #include "dlss/ngx.h"
 #include "dlss/sr_settings.h"
+#include "dlss/upscaler.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 
 using Microsoft::WRL::ComPtr;
@@ -159,6 +161,8 @@ std::vector<MapRec> g_maps;
 std::atomic<int> g_nmaps{0};
 std::unordered_map<ID3D11DeviceContext*, uint64_t> g_ctx_index;  // deferred: jitter index of its last upload
 std::unordered_map<ID3D11CommandList*, uint64_t> g_list_index;
+std::unordered_map<ID3D11DeviceContext*, ComPtr<ID3D11Texture2D>> g_fg_depth_lists;  // g_map_mu
+constexpr GUID kFgDepthTag{0xe1c9370c, 0x1851, 0x4f5a, {0x9e, 0xe0, 0x0b, 0xe5, 0xd0, 0x79, 0xe8, 0xd1}};
 // Native motion flags are drawn in a deferred list. Record the bindings with the list and
 // publish them only after that list executes on the immediate context.
 struct MotionInputs {
@@ -326,6 +330,10 @@ struct Res {
   UINT mw = 0, mh = 0;
   ComPtr<ID3D11Texture2D> mv;
   ComPtr<ID3D11UnorderedAccessView> mv_uav;
+  ComPtr<ID3D11Texture2D> fg_hudless, fg_depth;
+  FgCamera fg_camera{};
+  uint64_t fg_frame = ~0ull, fg_copy = ~0ull;
+  float fg_jx = 0, fg_jy = 0;
   MotionInputs motion;
   uint64_t motion_frame = ~0ull;
   ComPtr<ID3D11ShaderResourceView> scene_srv, depth_srv;
@@ -355,6 +363,19 @@ std::atomic<uint64_t> g_composited_frame{~0ull};  // our composite ran (out hold
 std::atomic<uint64_t> g_real_frame{~0ull};        // the real back buffer has the frame
 std::mutex g_depth_mu;
 ComPtr<ID3D11Texture2D> g_depth;  // the R32F copy of the device depth (linear-depth pass, RT1)
+ComPtr<ID3D11Texture2D> g_fg_depth;  // the copy actually submitted on the immediate context this frame
+uint64_t g_fg_depth_frame = ~0ull;  // g_depth_mu
+
+void note_fg_depth(ID3D11Texture2D* depth) {
+  const uint64_t frame = g_frame.load();
+  // Two different full-size depth targets in the same frame make the source ambiguous.
+  if (g_fg_depth_frame != frame) {
+    g_fg_depth_frame = frame;
+    g_fg_depth = depth;
+  } else if (g_fg_depth.Get() != depth) {
+    g_fg_depth.Reset();
+  }
+}
 
 // F10: flips SR during play; a change of [upscaler] enabled in the ini sets it.
 struct Toggle {
@@ -619,6 +640,9 @@ void release_sized() {
   S.ow = S.oh = 0;
   S.mv.Reset();
   S.mv_uav.Reset();
+  S.fg_hudless.Reset();
+  S.fg_depth.Reset();
+  S.fg_frame = S.fg_copy = ~0ull;
   S.motion = {};
   S.motion_frame = ~0ull;
   S.mw = S.mh = 0;
@@ -635,10 +659,14 @@ void release_sized() {
   S.prev_ok = false;
   std::lock_guard lk(g_depth_mu);
   g_depth.Reset();
+  g_fg_depth.Reset();
+  g_fg_depth_frame = ~0ull;
 }
 
 bool ensure_out() {
   if (S.out && S.ow == C.ow && S.oh == C.oh) return true;
+  S.fg_hudless.Reset();
+  S.fg_frame = ~0ull;
   S.out.Reset();
   S.out_rtv.Reset();
   S.out_srv.Reset();
@@ -1038,6 +1066,54 @@ bool cur_to_prev(const Cam& cur, const Cam& prev, float out[16]) {
   return true;
 }
 
+bool fg_camera(const Cam& cur, const Cam& prev, FgCamera& camera) {
+  M4 projection, clip_to_view, view, relative, view_to_world;
+  load(projection, cur, L.proj);
+  load(relative, cur, L.rel_vp);
+  if (!invert(clip_to_view, projection)) return false;
+  mul(view, clip_to_view, relative);
+  if (!invert(view_to_world, view)) return false;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) {
+      const float a = float(clip_to_view[i][j]);
+      const float b = prev.r[L.vp + i][j];
+      if (!std::isfinite(a) || !std::isfinite(b)) return false;
+      camera.clip_to_view[i][j] = a;
+      camera.prev_view_proj[i][j] = b;
+      if (i < 3) {
+        const float v = j == 3 ? cur.r[L.eye][i] : float(view_to_world[i][j]);
+        if (!std::isfinite(v)) return false;
+        camera.view_to_world[i][j] = v;
+      }
+    }
+  camera.valid = true;
+  return true;
+}
+
+void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam& cur, float jx, float jy,
+                       uint64_t frame) {
+  if (!fg::capture_enabled() || config().compare || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
+    return;
+  {
+    std::lock_guard lk(g_depth_mu);
+    if (g_fg_depth_frame != frame || depth != g_fg_depth.Get()) return;
+  }
+  FgCamera camera{};
+  if (!fg_camera(cur, S.prev, camera)) return;
+  if (!S.fg_hudless) {
+    D3D11_TEXTURE2D_DESC desc{};
+    S.out->GetDesc(&desc);
+    desc.BindFlags = 0;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, &S.fg_hudless))) return;
+  }
+  c->CopyResource(S.fg_hudless.Get(), S.out.Get());
+  S.fg_depth = depth;
+  S.fg_camera = camera;
+  S.fg_jx = jx * config().jitter_x;
+  S.fg_jy = jy * config().jitter_y;
+  S.fg_frame = frame;
+}
+
 // ---- DLSS: NGX start-up off the critical path ----
 // 0.1.0-dev.3 initialised NGX and created the DLSS feature in the first frame DLSS could run, on
 // the game's render thread: about 6 s and 1-10 s depending on the driver's caches, during which the
@@ -1318,6 +1394,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
         c->CSSetShaderResources(0, 1, &ns);
         c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
         done = evaluate(c, scene, depth.Get(), jx, jy, reset);
+        if (done && !reset) capture_fg_inputs(c, depth.Get(), cur, jx, jy, frame);
       }
     }
     if (!done && spatial) {
@@ -1719,14 +1796,19 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
 }
 
 bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
-  if (g_composited_frame.load() != g_frame.load()) return false;
+  const uint64_t frame = g_frame.load();
+  const bool composited = g_composited_frame.load() == frame;
+  if (!composited && !fg::capture_enabled()) return false;
   std::lock_guard lk(g_mu);
+  if (!composited && (C.virt || S.fg_frame != frame)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
   c->OMGetRenderTargets(1, &rt, &ds);
   auto t = texture(rt.Get());
   ID3D11Texture2D* game_bb = C.virt ? C.virt_tex.Get() : C.real_bb.Get();
   if (!t || t.Get() != game_bb || !C.real_rtv || !S.out_srv) return false;
+  if (S.fg_frame == frame) S.fg_copy = frame;
+  if (!composited) return false;  // observe the native DLAA copy without replacing it
   ComPtr<ID3D11ShaderResourceView> t0;
   c->PSGetShaderResources(0, 1, &t0);
   t_internal = true;
@@ -2277,6 +2359,27 @@ void before_present(IDXGISwapChain* sc) {
   g_frame.fetch_add(1);
 }
 
+bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
+  if (sc != C.sc || frame == ~0ull || S.fg_frame != frame || S.fg_copy != frame || !S.mv || !S.fg_depth ||
+      !S.fg_hudless)
+    return false;
+  out->mv = S.mv.Get();
+  out->depth = S.fg_depth.Get();
+  out->hudless = S.fg_hudless.Get();
+  out->mv->AddRef();
+  out->depth->AddRef();
+  out->hudless->AddRef();
+  out->render_w = C.sw;
+  out->render_h = C.sh;
+  out->jitter_x = S.fg_jx;
+  out->jitter_y = S.fg_jy;
+  out->frame = frame;
+  out->cam = S.fg_camera;
+  return true;
+}
+
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
   const Profile& prof = profile();
   for (size_t i = 0; i < prof.npasses; ++i) {
@@ -2404,7 +2507,13 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
         D3D11_TEXTURE2D_DESC d;
         t->GetDesc(&d);
         if (d.Format == DXGI_FORMAT_R32_FLOAT && d.Width == g_rw.load() && d.Height == g_rh.load()) {
+          const bool capture = fg::capture_enabled() && d.SampleDesc.Count == 1;
+          if (capture && ctx != g_imm) {
+            std::lock_guard lk(g_map_mu);
+            g_fg_depth_lists[ctx] = t;
+          }
           std::lock_guard lk(g_depth_mu);
+          if (capture && ctx == g_imm) note_fg_depth(t.Get());
           if (g_depth != t) {
             g_depth = t;
             ACO_LOG("sr: depth copy %ux%u R32F (linear-depth pass, RT%d)", d.Width, d.Height, slot);
@@ -2460,6 +2569,11 @@ ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilVi
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   if (!g_installed) return;
   std::lock_guard lk(g_map_mu);
+  auto depth = g_fg_depth_lists.find(ctx);
+  if (depth != g_fg_depth_lists.end()) {
+    if (cl && fg::capture_enabled()) cl->SetPrivateDataInterface(kFgDepthTag, depth->second.Get());
+    g_fg_depth_lists.erase(depth);
+  }
   auto motion = g_motion_lists.find(ctx);
   if (motion != g_motion_lists.end()) {
     if (cl && g_motion_flags_on.load(std::memory_order_relaxed) && motion->second.next == kMotionFlagW + 1 &&
@@ -2476,7 +2590,17 @@ void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
 }
 
 void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
-  if (!g_motion_flags_on.load(std::memory_order_relaxed) || t_internal || ctx != g_imm || !cl) return;
+  if (t_internal || ctx != g_imm || !cl) return;
+  if (fg::capture_enabled()) {
+    ComPtr<IUnknown> bound;
+    UINT size = sizeof(IUnknown*);
+    ComPtr<ID3D11Texture2D> depth;
+    if (SUCCEEDED(cl->GetPrivateData(kFgDepthTag, &size, bound.GetAddressOf())) && bound && SUCCEEDED(bound.As(&depth))) {
+      std::lock_guard lk(g_depth_mu);
+      note_fg_depth(depth.Get());
+    }
+  }
+  if (!g_motion_flags_on.load(std::memory_order_relaxed)) return;
   ComPtr<IUnknown> flags, depth;
   UINT size = sizeof(IUnknown*);
   if (FAILED(cl->GetPrivateData(kMotionFlagsTag, &size, flags.GetAddressOf())) || !flags) return;

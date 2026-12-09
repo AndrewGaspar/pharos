@@ -186,6 +186,13 @@ engine (below); r37 and r38 check that 16:9 and 32:9 are unchanged by it (scene 
   after launch, before the title (r39). It exits the same way with DLAA (no scaled desktop, r40)
   and with no mod at all (r41, 9.1 s): the shape is the game's own limit, not the port's.
 
+## Frame Generation
+
+Lumière shares Gaslight's experimental DLSS-G path. By code inspection, it uses Unity's own
+identified depth and camera inputs and requires them to cover the entire presented image. A
+letterboxed or stretched scene with mismatched motion and colour dimensions presents normally.
+[Gaslight Frame Generation](GASLIGHT.md#frame-generation)
+
 ## Displays narrower than 16:9 (live, r30-r36)
 
 On a 16:10 display Unity draws the whole frame (scene, UI layer, composite) at 16:9 inside a

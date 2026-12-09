@@ -7,11 +7,16 @@ struct _GUID;
 struct ID3D11Texture2D;
 
 namespace aco {
+struct FgInputs;
 
 // [fg] mode=d3d12: DLSS Frame Generation through NGX D3D12 on a vkd3d-proton device of our own,
 // fed through textures shared with DXVK. Same contract as fg_present; with the proxy backbuffer
 // active it always presents (also when not generating).
-bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames);
+// external supplies borrowed inputs for an inline producer. An empty external frame breaks FG
+// history and presents normally.
+bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+                  const FgInputs* external = nullptr);
+void fg12_break_history();
 
 // IDXGISwapChain::GetBuffer hook: with [fg] mode=d3d12 and present_thread=1 (decided at the first
 // call) the game renders into a backbuffer of ours instead of the swapchain's.

@@ -25,6 +25,7 @@
 #include "core/vtidx.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
@@ -180,7 +181,10 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) 
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) return DXGI_STATUS_OCCLUDED;
-  return orig<decltype(hk_Present)>(sc, SwapChain_Present)(sc, sync, flags);
+  auto real = orig<decltype(hk_Present)>(sc, SwapChain_Present);
+  HRESULT hr;
+  if (sc == g_sc && anvil11::fg::present(sc, sync, flags, real, &hr, n)) return hr;
+  return real(sc, sync, flags);
 }
 
 // Called from the game's executable itself (not DXVK, whose swapchain calls the output's methods too).
@@ -196,6 +200,7 @@ bool from_game(void* ret) {
 }
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+  if (sc == g_sc && anvil11::fg::capture_enabled()) fg12_break_history();
   HRESULT hr = E_FAIL;
   if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
     hr = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
@@ -384,6 +389,7 @@ void install_swapchain(IDXGISwapChain* sc) {
     sc1->Release();
   }
   anvil11::sr::swapchain_created(sc);
+  anvil11::fg::watch(sc);
 }
 
 HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc,
