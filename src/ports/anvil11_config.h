@@ -33,7 +33,7 @@ struct Config {
   // size"); 0 = no floor.
   int min_mode_h = 720;
   float jitter_x = 1, jitter_y = 1;
-  // Temporarily disable the game's AA when DLSS is enabled or its display requests stereo.
+  // Temporarily disable the game's AA for DLSS SR, supported FG, or a stereo display request.
   bool game_aa_off = true;
   // [display] (ports with game hooks): the display mode, applied through the game's own path.
   // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.

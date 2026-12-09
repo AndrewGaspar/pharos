@@ -267,8 +267,8 @@ apply = "live"
 
 [option."upscaler.game_aa_off"]
 type = "bool"
-label = "Manage game AA for DLSS and stereo"
-help = "Temporarily disable game anti-aliasing for DLSS or stereo and restore it in native mono. If you disable this option, choose Off for game anti-aliasing to use stereo."
+label = "Manage game AA for DLSS, FG and stereo"
+help = "Temporarily disable game anti-aliasing for DLSS SR, frame generation or stereo. Restore the saved setting when all three are off."
 apply = "live"
 
 [option."display.resolution"]
