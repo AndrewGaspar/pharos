@@ -1,5 +1,9 @@
 #include "rig/capture.h"
+#include "rig/clouds.h"
+#include "rig/local_lights.h"
+#include "rig/optical_gi/frame.h"
 #include "rig/ring.h"
+#include "rig/visibility.h"
 
 #include <wrl/client.h>
 #include <fcntl.h>
@@ -7,8 +11,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -37,8 +43,19 @@ struct Camera {
   View local;
   std::vector<Pixel> pixels;
 };
+enum CaptureFlag : unsigned {
+  Capturing = 1, ExpandMainVisibility = 2, IgnoreHzbReadback = 4, NativeVisibility = 8,
+  AllClusterFaces = 16, TerrainVisibility = 32, IgnoreCpuOcclusion = 64,
+  WaterVisibility = 128, ObserveShadowVisibility = 256, ExtendShadowCasters = 512,
+  TerrainTileVisibility = 1024, SectorVisibility = 2048, SplashVisibility = 4096
+};
 struct Session {
   std::wstring dir;
+  unsigned flags = Capturing;
+  clouds::Selection cloud_selection;
+  local_lights::Selection light_selection;
+  optical_gi::Selection gi_selection;
+  float visibility_metres = 24.f;
   Anchor read = nullptr;
   unsigned hz = 0, count = 0, stride = 0, shutter = 0, paced = 0, tick = 0, warm = 8;
   Pose mount{};
@@ -59,7 +76,12 @@ struct Session {
 };
 Session run;
 std::map<std::string, Anchor> anchors;
-std::atomic<bool> requested{false};
+std::atomic<unsigned> active_flags{0};
+std::mutex visibility_lock;
+VisibilityCorners visibility_corners{};
+std::array<View, 32> world_lenses{};
+unsigned world_lens_count{};
+std::atomic<uint64_t> lens_revision{};
 thread_local const View* current_view = nullptr;
 std::mutex color_lock;
 ComPtr<ID3D11Texture2D> color, staging;
@@ -70,7 +92,17 @@ bool read_pose(FILE* f, Pose& p) {
          finite_pose(p);
 }
 void finish(const char* status) {
-  requested.store(false);
+  if (run.light_selection.enabled || run.gi_selection.enabled) observe_lighting_camera(false);
+  if (run.cloud_selection.enabled) clouds::set_session(false);
+  if (run.gi_selection.enabled) optical_gi::stop();
+  if (run.light_selection.enabled) local_lights::set_session(false);
+  active_flags.store(0, std::memory_order_release);
+  {
+    std::lock_guard lock(visibility_lock);
+    lens_revision.fetch_add(1, std::memory_order_release);
+    visibility_corners.count = 0;
+    world_lens_count = 0;
+  }
   if (run.output && fclose(run.output.release()) != 0) status = "output close failed";
   std::wstring tmp = run.dir + L"\\status.tmp";
   if (File f{_wfopen(tmp.c_str(), L"w"), fclose}) fprintf(f.get(), "%s\n", status);
@@ -82,7 +114,49 @@ void finish(const char* status) {
   clear_target.Reset();
   run = Session{};
 }
+bool configure_visibility(FILE* f) {
+  char features[96]{}, range[32]{}, extra{};
+  const int fields = fscanf(f, "%95s %31s %c", features, range, &extra);
+  if (fields < 1 || fields > 2 || ferror(f)) return false;
+  char* p = features;
+  do {
+    char* next = strchr(p, '+');
+    if (next) *next++ = 0;
+    unsigned flag;
+    if (!strcmp(p, "cpu")) flag = ExpandMainVisibility;
+    else if (!strcmp(p, "hzb")) flag = IgnoreHzbReadback;
+    else if (!strcmp(p, "clusters")) flag = AllClusterFaces;
+    else if (!strcmp(p, "terrain")) flag = TerrainVisibility;
+    else if (!strcmp(p, "terrain-tiles")) flag = TerrainTileVisibility;
+    else if (!strcmp(p, "splash-bounds") && title::origins) flag = SplashVisibility;
+    else if (!strcmp(p, "sector-box")) flag = SectorVisibility;
+    else if (!strcmp(p, "occlusion")) flag = IgnoreCpuOcclusion;
+    else if (!strcmp(p, "water")) flag = WaterVisibility;
+    else if (!strcmp(p, "shadow-read")) flag = ObserveShadowVisibility;
+    else if (!strcmp(p, "shadow-casters")) flag = ExtendShadowCasters;
+    else return false;
+    if (run.flags & flag) return false;
+    run.flags |= flag;
+    p = next;
+  } while (p);
+  constexpr unsigned native_only = IgnoreCpuOcclusion | WaterVisibility | ObserveShadowVisibility |
+                                   ExtendShadowCasters | TerrainTileVisibility | SectorVisibility | SplashVisibility;
+  if ((run.flags & native_only) && (fields != 2 || strcmp(range, "native"))) return false;
+  if (fields == 1) return true;
+  if (!(run.flags & ExpandMainVisibility)) return false;
+  if (!strcmp(range, "native")) {
+    run.flags |= NativeVisibility;
+    return true;
+  }
+  char* end;
+  float metres = strtof(range, &end);
+  if (*end || !(metres >= 1.f && metres <= 128.f)) return false;
+  run.visibility_metres = metres;
+  return true;
+}
 bool configure() {
+  File visibility{_wfopen((run.dir + L"\\visibility").c_str(), L"r"), fclose};
+  if (visibility ? !configure_visibility(visibility.get()) : errno != ENOENT) return false;
   File f{_wfopen((run.dir + L"\\config").c_str(), L"r"), fclose};
   char name[64]{}, magic[32]{};
   unsigned views = 0, pixels = 0;
@@ -99,6 +173,15 @@ bool configure() {
       run.shutter > run.stride || !views || views > 32 || pixels > 8000000 ||
       (run.native_rgb ? (views != 1 || pixels != 0) : !pixels) ||
       !read_pose(f.get(), run.mount))
+    return false;
+  File sky{_wfopen((run.dir + L"\\direct-clouds").c_str(), L"r"), fclose};
+  if (sky ? (!title::origins || !clouds::read_selection(sky.get(), views, run.cloud_selection)) : errno != ENOENT)
+    return false;
+  File light{_wfopen((run.dir + L"\\local-lights").c_str(), L"r"), fclose};
+  if (light ? (!title::origins || !local_lights::read_selection(light.get(), views, run.light_selection)) : errno != ENOENT)
+    return false;
+  File gi{_wfopen((run.dir + L"\\optical-gi").c_str(), L"r"), fclose};
+  if (gi ? (!title::origins || !optical_gi::read_selection(gi.get(),views,run.gi_selection)) : errno != ENOENT)
     return false;
   run.read = anchor->second;
   run.cameras.resize(views);
@@ -143,6 +226,33 @@ bool configure() {
   run.output.reset(_fdopen(fd, "wb"));
   if (!run.output) _close(fd);
   return run.output && fwrite("PHARRIG1", 1, 8, run.output.get()) == 8;
+}
+bool mounted_body(Pose& body) {
+  Pose anchor;
+  if (!run.read(anchor)) return false;
+  if (run.tick && run.turn_limit)
+    anchor.q = limit_turn(run.previous, anchor.q, run.turn_limit * 0.01745329252f / run.hz);
+  run.previous = anchor.q;
+  body = anchor * run.mount;
+  if (run.tick && run.speed_limit > 0)
+    body.p = limit_translation(run.previous_position, body.p, run.speed_limit / run.hz);
+  run.previous_position = body.p;
+  return true;
+}
+void publish_visibility(const Pose* body) {
+  VisibilityCorners next{};
+  next.axial_metres = run.visibility_metres;
+  std::lock_guard lock(visibility_lock);
+  world_lens_count = 0;
+  if (body && finite_pose(*body))
+    for (const auto& camera : run.cameras) {
+      const View& view = camera.local;
+      View world{*body * view.pose, view.sx, view.sy};
+      if (run.flags & NativeVisibility) world_lenses[world_lens_count++] = world;
+      else next.add(world.pose, world.sx, world.sy);
+    }
+  visibility_corners = next;
+  lens_revision.fetch_add(1, std::memory_order_release);
 }
 float half(uint16_t h) {
   static const auto lookup = [] {
@@ -196,7 +306,38 @@ bool sample(ID3D11DeviceContext* ctx, const Camera& camera, ID3D11Texture2D* tex
 }
 }  // namespace
 void register_anchor(const char* name, Anchor reader) { anchors[name] = reader; }
-bool armed() { return requested.load(std::memory_order_acquire); }
+bool armed() { return active_flags.load(std::memory_order_acquire) & Capturing; }
+bool expanded_main_visibility() { return active_flags.load(std::memory_order_acquire) & ExpandMainVisibility; }
+bool expand_main_planes(float planes[6][4]) {
+  std::lock_guard lock(visibility_lock);
+  return expanded_main_visibility() && visibility_corners.expand(planes);
+}
+bool visibility_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreHzbReadback; }
+bool cluster_visibility_probe() { return active_flags.load(std::memory_order_acquire) & AllClusterFaces; }
+bool terrain_visibility_probe() { return active_flags.load(std::memory_order_acquire) & TerrainVisibility; }
+bool cpu_occlusion_probe() { return active_flags.load(std::memory_order_acquire) & IgnoreCpuOcclusion; }
+bool water_visibility_probe() { return active_flags.load(std::memory_order_acquire) & WaterVisibility; }
+bool splash_visibility() { return active_flags.load(std::memory_order_acquire) & SplashVisibility; }
+uint64_t visibility_lens_revision() { return lens_revision.load(std::memory_order_acquire); }
+bool sector_visibility() { return active_flags.load(std::memory_order_acquire) & SectorVisibility; }
+bool terrain_tile_visibility_probe() { return active_flags.load(std::memory_order_acquire) & TerrainTileVisibility; }
+bool shadow_visibility_probe() {
+  return active_flags.load(std::memory_order_acquire) & (ObserveShadowVisibility | ExtendShadowCasters);
+}
+bool shadow_caster_probe() { return active_flags.load(std::memory_order_acquire) & ExtendShadowCasters; }
+bool native_visibility() { return active_flags.load(std::memory_order_acquire) & NativeVisibility; }
+bool native_visibility_plan(const float stock[6][4], float z_near, float z_far, VisibilityPlan& out) {
+  std::lock_guard lock(visibility_lock);
+  if (!native_visibility() || !world_lens_count) return false;
+  out.count = 0;
+  memcpy(out.gameplay.planes, stock, sizeof(out.gameplay.planes));
+  memcpy(out.bounds, stock, sizeof(out.bounds));
+  for (unsigned i = 0; i < world_lens_count; ++i) {
+    const View& v = world_lenses[i];
+    if (!out.add(v.pose, v.sx, v.sy, z_near, z_far)) return false;
+  }
+  return true;
+}
 const View* replay_view() { return current_view; }
 void abort_capture(const char* reason) {
   if (armed()) finish(reason);
@@ -224,7 +365,16 @@ void poll() {
     finish("invalid configuration, existing capture, or unsupported anchor");
     return;
   }
-  requested.store(true, std::memory_order_release);
+  if (run.cloud_selection.enabled) clouds::set_session(true);
+  if (run.light_selection.enabled || run.gi_selection.enabled) observe_lighting_camera(true);
+  if (run.light_selection.enabled) local_lights::set_session(true);
+  active_flags.store(run.flags, std::memory_order_release);
+  if (run.flags != Capturing)
+    ACO_LOG("rig: %s visibility experiment cpu=%d hzb=%d clusters=%d native=%d terrain=%d occlusion=%d "
+            "water=%d shadow_read=%d shadow_casters=%d terrain_tiles=%d sector_box=%d bounded_m=%g", id,
+            expanded_main_visibility(), visibility_probe(), cluster_visibility_probe(), native_visibility(),
+            terrain_visibility_probe(), cpu_occlusion_probe(), water_visibility_probe(), shadow_visibility_probe(),
+            shadow_caster_probe(), terrain_tile_visibility_probe(), sector_visibility(), run.visibility_metres);
   ACO_LOG("rig: armed %s, %zu views, %u ticks at %u Hz", id, run.cameras.size(), run.count, run.hz);
 }
 void scene_color(ID3D11DeviceContext* ctx) {
@@ -265,27 +415,26 @@ void scene_color(ID3D11DeviceContext* ctx) {
   color->GetDesc(&stored);
   if (stored.Width == d.Width && stored.Height == d.Height) ctx->CopyResource(color.Get(), texture.Get());
 }
-void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, const char* unavailable) {
+void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, const char* unavailable, uint64_t recorder_serial) {
   if (run.ring && run.ring->cancelled()) {
     finish("stream reader disconnected");
     return;
   }
   if (run.warm) {
+    if (run.warm==8 && run.gi_selection.enabled && !optical_gi::open(ctx,run.gi_selection.only ? 1u : unsigned(run.cameras.size()))) { finish("optical GI setup failed");return; }
+    if (expanded_main_visibility()) {
+      Pose body;
+      publish_visibility(mounted_body(body) ? &body : nullptr);
+    }
     --run.warm;
     return;
   }
-  Pose anchor;
-  if (!run.read(anchor)) {
+  Pose body;
+  if (!mounted_body(body)) {
     finish("face anchor unavailable");
     return;
   }
-  if (run.tick && run.turn_limit)
-    anchor.q = limit_turn(run.previous, anchor.q, run.turn_limit * 0.01745329252f / run.hz);
-  run.previous = anchor.q;
-  auto body = anchor * run.mount;
-  if (run.tick && run.speed_limit > 0)
-    body.p = limit_translation(run.previous_position, body.p, run.speed_limit / run.hz);
-  run.previous_position = body.p;
+  if (expanded_main_visibility()) publish_visibility(&body);
   if (!run.tick) run.start = Clock::now();
   bool image = run.tick % run.stride < run.shutter;
   if (image) {
@@ -305,19 +454,45 @@ void capture(ID3D11DeviceContext* ctx, const std::function<void()>& replay, cons
       finish("HDR scene unavailable");
       return;
     }
+    optical_gi::Frame gi(ctx,run.tick,recorder_serial,run.gi_selection.enabled);
+    local_lights::Frame lights(run.light_selection.enabled);
+    if (!lights.begin(ctx)) {
+      finish("native local-light grid unavailable");
+      return;
+    }
     for (const auto& cam : run.cameras) {
       View v = cam.local;
       v.pose = body * v.pose;
       const float clear[4] = {-65504, -65504, -65504, -65504};
       ctx->ClearRenderTargetView(target.Get(), clear);
+      const unsigned index = unsigned(&cam - run.cameras.data());
+      bool direct = run.cloud_selection.includes(index);
+      if (!lights.select(v, run.light_selection.includes(index))) {
+        finish("optical local-light projection invalid");
+        return;
+      }
+      gi.select(index,v,run.gi_selection.includes(index));
+      if (direct) clouds::begin_view(true);
       current_view = &v;
       replay();
       current_view = nullptr;
+      gi.finish_lens();
+      if (!lights.complete()) {
+        finish("incomplete native local-light grid");
+        return;
+      }
+      if (direct) {
+        if (const char* failure = clouds::finish_view()) {
+          finish(failure);
+          return;
+        }
+      }
       if (!sample(ctx, cam, tex.Get(), cpu.Get())) {
         finish("HDR pass missing from replay");
         return;
       }
     }
+    gi.finish();
   }
   auto write_image = [&]() {
     if (run.native_rgb)

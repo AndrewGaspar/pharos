@@ -78,6 +78,8 @@ void rec_install_cb_hooks(ID3D11DeviceContext* ctx);
 
 // Frame control (render thread, from Present).
 struct RecFrame;
+uint64_t rec_source_serial();
+uint64_t rec_frame_serial(const RecFrame*);
 void rec_start();                 // begin recording a frame (drops anything recorded so far)
 RecFrame* rec_stop(bool wait_for_uploads);  // stop and hand over the frame (nullptr if not recording)
 bool rec_frame_ok(const RecFrame* f, const char** why);

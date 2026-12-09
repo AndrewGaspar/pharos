@@ -465,7 +465,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
           rec_replay(f, S.imm);
           g_eye.store(0, std::memory_order_relaxed);
         },
-        replayable ? nullptr : (why ? why : "stereo resources unavailable"));
+        replayable ? nullptr : (why ? why : "stereo resources unavailable"), rec_frame_serial(f));
     if (saved) {
       tmp_rig_history(S.imm, false);
       S.imm->CopyResource(bb, S.eye[0]);

@@ -499,7 +499,10 @@ resumes. The frame statistics record held pairs and mono fallbacks separately. D
 - **Learning hitch:** ~300 ms, once per scene change.
 - **Effect cameras not covered** (§2b): the temporal reprojection matrices, the fog's light-culling
   view matrices, the shadow reprojection (`ReprojectConsts.ScreenToWorldToShadowViewProjection`, VS)
-  and other VS-stage copies (`WaterCompositingCommonConsts.waterParticleViewProj`). Only PS and CS
-  shaders are tracked for effect cameras.
+  and other VS-stage copies. Only PS and CS shaders are tracked for effect cameras. The water
+  particle projector belongs to a separate pass. In Origins r29 capture 001, three vertex shaders
+  read `WaterCompositingCommonConsts.waterParticleViewProj` at b5+0 and subtract
+  `projectorPos.xy` at b5+64 from the particle's world XY. Their six draws render 64×64 and
+  256×256 water maps. Those maps retain their world-space projector during optical replay.
 - **The cloud composite's far-cloud correction is unmeasured** (no far clouds were in view).
 - **Not yet checked on the glasses under HypXRland.**

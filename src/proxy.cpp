@@ -39,6 +39,9 @@
 #include "core/tlsext.h"
 #include "world/npc.h"
 #include "world/npc_units.h"
+#include "world/rig_visibility.h"
+#include "world/rig_water_visibility.h"
+#include "world/rig_streaming.h"
 #include "world/teleport.h"
 #include "world/world.h"
 #include "world/walk_to.h"
@@ -236,6 +239,8 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     memtool_poll();
     tlsext_poll();
     world_on_present();
+    rig_visibility_on_present();
+    rig_water_visibility_on_present();
     npc_on_present();
     npc_units_on_present();
     framedump_on_present(self);
@@ -519,7 +524,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
       start_splash_watch(inst);
     lab_init();
     config_register_lab();
-    if constexpr (title::origins) teleport_register();
+    if constexpr (title::origins) {
+      teleport_register();
+      register_rig_streaming_lab();
+    }
     quiver_init();
     frame_metrics_init();
     screen_init();  // after quiver_init: it hands the SDK the touch layout

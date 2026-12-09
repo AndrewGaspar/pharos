@@ -1,4 +1,9 @@
 #include "rig/capture.h"
+#include "rig/local_lights.h"
+#include "rig/optical_gi/gather.h"
+#include "rig/optical_gi/pages.h"
+#include "rig/gi_consumer.h"
+#include "rig/occlusion.h"
 #include "core/d3d11_title.h"
 #include "core/ctxhooks.h"
 #include "core/screen.h"
@@ -70,6 +75,8 @@ struct CtxState {
   // The bound shader when it is a CamEffect (stereo camera copies), else null.
   std::atomic<ID3D11DeviceChild*> ps_fx{nullptr};
   std::atomic<ID3D11DeviceChild*> cs_fx{nullptr};
+  std::atomic<bool> cs_has_classes{false};
+  std::atomic<rig::local_lights::Pass> local_lights{rig::local_lights::Pass::None};
 };
 constexpr size_t kMaxContexts = 64;
 CtxState g_ctx[kMaxContexts];
@@ -122,6 +129,10 @@ void STDMETHODCALLTYPE hk_CSSetShader(ID3D11DeviceContext* self, ID3D11ComputeSh
   if (CtxState* s = state_for(self)) {
     ShaderClass c = shader_class_fast(cs);
     s->cs.store(c, std::memory_order_relaxed);
+    s->cs_has_classes.store(n != 0, std::memory_order_relaxed);
+    if (title::origins && rig::local_lights::requested.load(std::memory_order_relaxed))
+      s->local_lights.store(n ? rig::local_lights::Pass::None : rig::local_lights::pass(shader_hash(cs)),
+                            std::memory_order_relaxed);
     s->cs_fx.store(c == ShaderClass::CamEffect ? cs : nullptr, std::memory_order_relaxed);
   }
   ORIG(decltype(hk_CSSetShader), Context_CSSetShader)(self, cs, ci, n);
@@ -129,7 +140,7 @@ void STDMETHODCALLTYPE hk_CSSetShader(ID3D11DeviceContext* self, ID3D11ComputeSh
 
 // A draw/dispatch with a CamEffect shader bound: its camera copies per eye around the call.
 template <typename F>
-inline bool cam_effect_call(ID3D11DeviceContext* ctx, bool compute, F&& issue) {
+inline bool cam_effect_call(ID3D11DeviceContext* ctx, bool compute, F&& issue, const UINT* groups = nullptr) {
   if (!g_cam_on.load(std::memory_order_relaxed)) return false;
   CtxState* s = state_for(ctx);
   ID3D11DeviceChild* sh = s ? (compute ? s->cs_fx : s->ps_fx).load(std::memory_order_relaxed) : nullptr;
@@ -137,6 +148,8 @@ inline bool cam_effect_call(ID3D11DeviceContext* ctx, bool compute, F&& issue) {
   CamFx fx;
   cam_effect_begin(ctx, compute ? kCS : kPS, sh, &fx);
   issue();
+  if (title::origins && groups && fx.optical_occlusion && rig::armed() && !s->cs_has_classes.load(std::memory_order_relaxed))
+    rig::dispatch_occlusion(ctx, static_cast<ID3D11ComputeShader*>(sh), groups[0], groups[1], groups[2]);
   cam_effect_end(ctx, &fx);
   return true;
 }
@@ -159,6 +172,7 @@ void STDMETHODCALLTYPE hk_ClearState(ID3D11DeviceContext* self) {
     s->cs.store(ShaderClass::None, std::memory_order_relaxed);
     s->ps_fx.store(nullptr, std::memory_order_relaxed);
     s->cs_fx.store(nullptr, std::memory_order_relaxed);
+    s->local_lights.store(rig::local_lights::Pass::None, std::memory_order_relaxed);
   }
   ORIG(decltype(hk_ClearState), Context_ClearState)(self);
 }
@@ -342,7 +356,13 @@ void STDMETHODCALLTYPE hk_DrawInstancedIndirect(ID3D11DeviceContext* self, ID3D1
   char args[64] = "";
   if (trace_capturing()) snprintf(args, sizeof(args), "\"%p\",%u", static_cast<void*>(buf), off);
   draw_common(self, "DrawInstancedIndirect", args,
-              [&] { ORIG(decltype(hk_DrawInstancedIndirect), Context_DrawInstancedIndirect)(self, buf, off); });
+              [&] {
+                if (gi_pages::enabled()) {
+                  rig::gi_gather::draw(self,off);
+                  if (rig::gi_consumer::issue(self,buf,off,gi_pages::bindings))return;
+                }
+                ORIG(decltype(hk_DrawInstancedIndirect), Context_DrawInstancedIndirect)(self, buf, off);
+              });
 }
 void STDMETHODCALLTYPE hk_Dispatch(ID3D11DeviceContext* self, UINT x, UINT y, UINT z) {
   if (ACO_REC_WANT(self)) rec_dispatch(x, y, z);
@@ -355,15 +375,34 @@ void STDMETHODCALLTYPE hk_Dispatch(ID3D11DeviceContext* self, UINT x, UINT y, UI
     capture_output = trace_dispatch(self, "Dispatch", args);
   }
   auto issue = [&] {
-    ORIG(decltype(hk_Dispatch), Context_Dispatch)(self, x, y, z);
+    auto native = [&] { ORIG(decltype(hk_Dispatch), Context_Dispatch)(self, x, y, z); };
+    if (title::origins && rig::local_lights::requested.load(std::memory_order_relaxed)) {
+      if (auto* state = state_for(self)) {
+        auto stage = state->local_lights.load(std::memory_order_relaxed);
+        if (stage != rig::local_lights::Pass::None) {
+          ComPtr<ID3D11ComputeShader> real;
+          UINT instances = 0;
+          self->CSGetShader(&real, nullptr, &instances);
+          if (!instances && rig::local_lights::pass(shader_hash(real.Get())) == stage) {
+            rig::local_lights::observe(self, stage, x, y, z);
+            if (rig::local_lights::issue(self, stage, x, y, z, native)) {
+              if (capture_output) trace_unpacked(self);
+              return;
+            }
+          }
+        }
+      }
+    }
+    native();
     if (capture_output) trace_unpacked(self);
   };
   if (title::origins && skinning_cs(self)) skin_count(uint64_t(x) * y * z);
   if (title::origins && culling_cs(self)) {
-    world_on_culling_dispatch(self, issue);
+    world_on_culling_dispatch(self, issue, y == 1 ? z : 0);
     return;
   }
-  if (cam_effect_call(self, true, issue)) return;
+  const UINT groups[] = {x, y, z};
+  if (cam_effect_call(self, true, issue, groups)) return;
   issue();
 }
 void STDMETHODCALLTYPE hk_DispatchIndirect(ID3D11DeviceContext* self, ID3D11Buffer* buf, UINT off) {
@@ -381,6 +420,7 @@ void STDMETHODCALLTYPE hk_DispatchIndirect(ID3D11DeviceContext* self, ID3D11Buff
   if (cam_effect_call(self, true, [&] { ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off); }))
     return;
   ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off);
+  if (gi_pages::enabled())gi_pages::issue(self,off,rec_source_serial());
 }
 void STDMETHODCALLTYPE hk_CopyResource(ID3D11DeviceContext* self, ID3D11Resource* dst, ID3D11Resource* src) {
   if (ACO_REC_WANT(self)) rec_copy_resource(dst, src);
@@ -435,6 +475,7 @@ HRESULT STDMETHODCALLTYPE hk_FinishCommandList(ID3D11DeviceContext* self, BOOL r
       s->cs.store(ShaderClass::None, std::memory_order_relaxed);
       s->ps_fx.store(nullptr, std::memory_order_relaxed);
       s->cs_fx.store(nullptr, std::memory_order_relaxed);
+      s->local_lights.store(rig::local_lights::Pass::None, std::memory_order_relaxed);
     }
   if (SUCCEEDED(hr) && out && *out) {
     cam_finish_command_list(self, *out);
@@ -458,6 +499,7 @@ void STDMETHODCALLTYPE hk_ExecuteCommandList(ID3D11DeviceContext* self, ID3D11Co
       s->cs.store(ShaderClass::None, std::memory_order_relaxed);
       s->ps_fx.store(nullptr, std::memory_order_relaxed);
       s->cs_fx.store(nullptr, std::memory_order_relaxed);
+      s->local_lights.store(rig::local_lights::Pass::None, std::memory_order_relaxed);
     }
 }
 

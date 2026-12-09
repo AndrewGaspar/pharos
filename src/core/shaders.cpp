@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "stereo/camera.h"
+#include "world/visibility_query.h"
 
 namespace aco {
 
@@ -133,6 +134,11 @@ void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* by
   info.bytecode.assign(static_cast<const uint8_t*>(bytecode), static_cast<const uint8_t*>(bytecode) + size);
   info.cls = classify(kind, info.bytecode);
   if (info.cls == ShaderClass::None) info.cls = known_class;
+  if (title::origins && kind == ShaderKind::CS && info.hash == kHzbQueryHash &&
+      contains(info.bytecode, "HZBCommonCompute_BVComputeResults"))
+    info.cls = ShaderClass::Culling;
+  if (title::origins && kind == ShaderKind::CS && info.hash == kTerrainClassifierHash &&
+      contains(info.bytecode, "TerrainClassifierParams_cbuffer")) info.cls = ShaderClass::Culling;
   if (kind == ShaderKind::PS) {
     if (!title::origins && (info.hash == 0x4a6d099e4d40262bULL || info.hash == 0x97091288f72ad57cULL))
       info.cls = ShaderClass::UiSprite;

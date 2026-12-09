@@ -348,6 +348,10 @@ bool camera_at_player_head() {
 }
 
 void teleport_register() {
+  rig::register_anchor("world", [](rig::Pose& out) {
+    out = {{0, 0, 0}, {{0, 0, 0}, 1}};
+    return true;
+  });
   rig::register_anchor("face", [](rig::Pose& out) {
     uintptr_t entity = find_player(false);
     if (!entity || !readable(entity + 0xd8, 10)) return false;
