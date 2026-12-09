@@ -29,6 +29,7 @@
 #include "core/vtidx.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
@@ -106,11 +107,6 @@ LRESULT CALLBACK hk_WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     });
     return 0;
   }
-  if (m == WM_SIZE && !anvil11::profile().window_message && aco::display_hint_sbs()) {
-    UINT w = LOWORD(l), height = HIWORD(l), shown_w = 0, shown_h = 0;
-    anvil11::sr::client_size(w, height, &shown_w, &shown_h);
-    if (w && height) l = MAKELPARAM(shown_w, shown_h);
-  }
   if (const char* name = msg_name(m); name && lab_active() && g_msg_logs.fetch_add(1) < 400) {
     RECT r{};
     GetClientRect(h, &r);
@@ -118,6 +114,7 @@ LRESULT CALLBACK hk_WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             (unsigned long long)l, r.right - r.left, r.bottom - r.top);
   }
   if (anvil11::profile().window_message) anvil11::profile().window_message(m, &l);
+  anvil11::coordinates::window_message(h, m, &l);
   return CallWindowProcW(g_prev_proc, h, m, w, l);
 }
 
@@ -125,6 +122,7 @@ void watch_window(HWND h) {
   if (!h || g_hwnd == h) return;
   g_hwnd = h;
   g_prev_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(h, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(hk_WndProc)));
+  anvil11::coordinates::watch(h);
   ACO_LOG("window %p: messages watched (previous procedure %p)", static_cast<void*>(h),
           reinterpret_cast<void*>(g_prev_proc));
 }
@@ -720,6 +718,7 @@ void d3d11_device_created(ID3D11Device* dev, const char* via) {
   install_factory_hooks(dev);
   // The recorder's device and context hooks are SR's too; recording itself needs [trace].
   if (n == 1) {
+    anvil11::coordinates::install();
     g_traced = anvil11::config().trace;
     anvil11::trace::install(dev, g_traced.load());
     anvil11::sr::install(dev);

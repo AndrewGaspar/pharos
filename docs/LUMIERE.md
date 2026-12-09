@@ -579,8 +579,8 @@ Labels are the menu's, read by cycling each item with the pad (r45;
 - 4:3 with DLSS (5:4, 5:3, 16:10, 21:9, 2.17 and 32:9 work, r52-r60). `window_mode` and `stretching` as live options
   (static only); the game's Display page (resolution, aspect ratio) with SR. Borderless (`WindowMode=1`) with SR: broken before the fixes
   (r16, UI drawn into 213x120), not retried.
-- The mouse with the faked client rectangle (only pads were used), focus loss and return, the
-  in-game resolution menu with SR, Balanced/Performance scales at 32:9 and the scale floor there.
+- Mouse aiming and menu hit testing in the actual game, focus loss and return, the in-game
+  resolution menu with SR, Balanced/Performance scales at 32:9 and the scale floor there.
 - Gaslight after the shared edits: live at 4ed9cee (r92, r93: 1080p and 5120x1440, live quality
   and resolution changes, 0 DLSS failures); after the display-shape edits (`mode_shape`,
   `client_of`, Vert+, `display_size`; Gaslight has no `mode_shape` and Vert+ off, so its sizes
@@ -589,5 +589,24 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   were not inspected beyond the screenshots), cutscenes and the pause/map screens at 5:4 and 16:10
   with `view=extend`, `view` switched during a cutscene, and a real (non-gamescope) display's mode
   change with `[display] resolution` (the lab output keeps its size). The HUD's layout at 4:3.
+
+### Mouse coordinates (isolated Proton/DXVK test)
+
+A synthetic D3D11 window with the actual Lumière proxy reproduced the coordinate mismatch at
+1600×1000 and 50% scale. `GetClientRect` and `WM_SIZE` reported 800×500, while
+`ScreenToClient`, `WM_MOUSEMOVE` and click messages returned physical coordinates. The physical
+centre arrived at `(800, 500)` in the 800×500 client.
+
+The coordinate hooks learn and check Wine's Win32u entry codes and use the same client extent for
+rectangle queries, size messages, client mouse messages and point conversions in both directions.
+Screen-space wheel coordinates and `WM_INPUT` keep their existing units. Client points still cover
+the whole client, including fitted bars, so the game can apply its current scene viewport.
+
+The patched proxy matched physical corners, centre, a signed outside point and synthetic menu hits
+in all coordinates tested. At 1600×1000 and 50% scale, `(1599, 999)` reached the game as `(799, 499)`
+and a point in the 25-pixel top fitted bar stayed in that bar. The same harness passed 2048×864 at
+58%, 1600×1000 at native scale and the 2560×720 Quiver SBS carrier at 50%. These tests cover the
+Win32 coordinate boundary. The game's menu and aiming code and live SR option changes still need
+verification in a game run.
 
 For the shared window matching and stereo output protocol, see [Stereo display reporting in the shared D3D11 ports](GASLIGHT.md#stereo-display-reporting-in-the-shared-d3d11-ports).
