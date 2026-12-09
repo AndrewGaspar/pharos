@@ -1080,8 +1080,7 @@ The caller RVA 0x1d37d65 returned from `IDXGISwapChain::Present` through
 the driver, as verified by the recorded code bytes. Queries observed
 under that return address do not establish that the game consumed the
 modified monitor extent. The game’s live borderless switch and a separate
-check with Super Resolution off both left the title squeezed. These
-candidates remain outside the release branch pending a verified fix.
+check with Super Resolution off both left the title squeezed.
 
 Matched Rayblaster controls r124 and r125 ran the same `5c30038` DLL and
 configuration. The 1280×720 mono display and 2560×720 side-by-side display
@@ -1103,6 +1102,30 @@ against its 16:9 reference. In matched Whitechapel traces, the native
 camera’s `P00` changed from 1.37196052 to 0.68598026 and `P11` stayed at
 2.4390409. Both camera ratios, 1.777778 and 3.555556, matched their
 respective desktop values to float precision.
+
+The r125 disassembly traces the table back to `QueryDisplayConfig` and
+the target-preferred record from `DisplayConfigGetDeviceInfo`. Gaslight
+reports the eye width in that verified game query for a negotiated full-SBS
+stream. It checks the caller code, the single active path, its mode and
+target identities, and the matching carrier dimensions before changing the
+returned width. The physical display path, swapchain and preferred timing
+fields keep the carrier geometry.
+
+Live r126 on `77970d7` kept the 2560×720 carrier and restored the game’s
+desktop aspect to 1.777778. The title fills both 1280×720 eyes, and its red
+wordmark measures 355×50 px, the same as r124 mono. The two panes agree
+within 1 DN. The Whitechapel camera again measured 1.777778, and the
+minimap disk regained its 167 px mono width. Both Quality and native
+stereo snapshots matched their packed eye inputs pixel for pixel. Both
+camera pans completed 30 ordered 3× batches, with two visible and
+distinct eyes in all 40 sampled generated frames in each run. Median
+Present spacing was 16.675 ms at Quality and 16.676 ms at native size.
+
+The r125 Sequence 3 Memory 1 replay reached the Whitechapel station
+cinematic. The sampled transition rendered scene geometry and had no Bink
+draw with the known shader pair or 1600×900 luma and two 800×450 chroma
+planes. It supplies an in-engine cinematic fixture. The separate Tour of
+London Bink asset still needs an in-game trigger.
 
 ## Stereo plan
 
