@@ -13,6 +13,7 @@ bool unjitter_ui_camera(bool right_eye);
 // fg_colors AddRefs the two native-sized sources for the caller.
 bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right);
 bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Texture2D* right);
+bool packed_pair(IDXGISwapChain* chain);
 void end_present();
 
 unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT start, UINT count,

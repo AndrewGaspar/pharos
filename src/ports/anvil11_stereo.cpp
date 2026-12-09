@@ -371,28 +371,49 @@ struct PresentedEyes {
   IDXGISwapChain* chain = nullptr;
   ComPtr<ID3D11Texture2D> left, right;
   D3D11_TEXTURE2D_DESC target{};
+  stereo_display::Layout layout = stereo_display::Layout::mono;
 };
 thread_local PresentedEyes g_presented_eyes;
 
 struct Frame {
-  ComPtr<ID3D11Texture2D> source;
+  ComPtr<ID3D11Texture2D> source, output;
   ComPtr<ID3D11RenderTargetView> target;
+  stereo_display::Layout layout = stereo_display::Layout::hsbs;
+  D3D11_TEXTURE2D_DESC output_desc{};
   D3D11_TEXTURE2D_DESC desc{};
   bool open(IDXGISwapChain* chain, bool pack, bool read) {
     using GetBuffer = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, REFIID, void**);
-    if (FAILED(aco::orig<GetBuffer>(chain, aco::vt::SwapChain_GetBuffer)(chain, 0, IID_PPV_ARGS(source.GetAddressOf()))))
+    if (FAILED(aco::orig<GetBuffer>(chain, aco::vt::SwapChain_GetBuffer)(chain, 0, IID_PPV_ARGS(output.GetAddressOf()))))
       return false;
+    if (sr::full_stream_target(chain, source.GetAddressOf())) {
+      if (pack && !sr::full_stream_visible(chain)) return false;
+      layout = stereo_display::Layout::sbs;
+    } else {
+      source = output;
+    }
     source->GetDesc(&desc);
+    output->GetDesc(&output_desc);
+    if (output_desc.Width != desc.Width * (layout == stereo_display::Layout::sbs ? 2u : 1u) ||
+        output_desc.Height != desc.Height || output_desc.Format != desc.Format) return false;
     if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1 || desc.MipLevels != 1 ||
         desc.Width < 256 || desc.Width > 7680 || desc.Height < 144 || desc.Height > 4320 ||
         (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
       return false;
-    if (pack && ((desc.Width & 1) || !init_pack() ||
-                 FAILED(g_device->CreateRenderTargetView(source.Get(), nullptr, &target)))) return false;
+    if (pack && layout == stereo_display::Layout::hsbs &&
+        ((desc.Width & 1) || !init_pack() || FAILED(g_device->CreateRenderTargetView(output.Get(), nullptr, &target))))
+      return false;
     return g_eye_surfaces.ensure(desc, pack, read);
   }
   void pack(ID3D11ShaderResourceView* left, ID3D11ShaderResourceView* right) const {
     sr::InternalScope internal;
+    if (layout == stereo_display::Layout::sbs) {
+      ComPtr<ID3D11Resource> l, r;
+      left->GetResource(&l);
+      right->GetResource(&r);
+      g_immediate->CopySubresourceRegion(output.Get(), 0, 0, 0, 0, l.Get(), 0, nullptr);
+      g_immediate->CopySubresourceRegion(output.Get(), 0, output_desc.Width / 2, 0, 0, r.Get(), 0, nullptr);
+      return;
+    }
     g_immediate->ClearState();
     g_immediate->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     D3D11_VIEWPORT viewport{0, 0, float(desc.Width), float(desc.Height), 0, 1};
@@ -407,14 +428,24 @@ struct Frame {
     g_immediate->ClearState();
   }
   std::vector<uint8_t> pixels(ID3D11Texture2D* texture) const {
-    std::vector<uint8_t> pixels(size_t(desc.Width) * desc.Height * 4);
-    g_immediate->CopyResource(g_eye_surfaces.readback.Get(), texture);
+    D3D11_TEXTURE2D_DESC read{};
+    texture->GetDesc(&read);
+    ComPtr<ID3D11Texture2D> staging = g_eye_surfaces.readback;
+    if (read.Width != desc.Width) {
+      read.Usage = D3D11_USAGE_STAGING;
+      read.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      read.BindFlags = read.MiscFlags = 0;
+      staging.Reset();
+      if (FAILED(g_device->CreateTexture2D(&read, nullptr, &staging))) return {};
+    }
+    const size_t row = size_t(read.Width) * 4;
+    std::vector<uint8_t> pixels(row * read.Height);
+    g_immediate->CopyResource(staging.Get(), texture);
     D3D11_MAPPED_SUBRESOURCE map{};
-    if (FAILED(g_immediate->Map(g_eye_surfaces.readback.Get(), 0, D3D11_MAP_READ, 0, &map))) return {};
-    for (UINT y = 0; y < desc.Height; ++y)
-      memcpy(pixels.data() + size_t(y) * desc.Width * 4,
-             static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch, size_t(desc.Width) * 4);
-    g_immediate->Unmap(g_eye_surfaces.readback.Get(), 0);
+    if (FAILED(g_immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return {};
+    for (UINT y = 0; y < read.Height; ++y)
+      memcpy(pixels.data() + y * row, static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch, row);
+    g_immediate->Unmap(staging.Get(), 0);
     return pixels;
   }
   bool save(const std::wstring& path, std::vector<uint8_t>& pixels) const {
@@ -429,7 +460,7 @@ struct Frame {
     header.bfSize = header.bfOffBits + DWORD(pixels.size());
     BITMAPINFOHEADER info{};
     info.biSize = sizeof(info);
-    info.biWidth = LONG(desc.Width);
+    info.biWidth = LONG(pixels.size() / (size_t(desc.Height) * 4));
     info.biHeight = -LONG(desc.Height);
     info.biPlanes = 1;
     info.biBitCount = 32;
@@ -510,8 +541,8 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     frame.pack(g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get());
     if (FAILED(g_device->GetDeviceRemovedReason()))
       return R"({"state":"failed","reason":"device removed during packing"})";
-    g_presented_eyes = {chain, g_eye_surfaces.left, g_eye_surfaces.right, frame.desc};
-    stereo_display::packed(chain, stereo_display::Layout::hsbs, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.source.Get());
+    g_presented_eyes = {chain, g_eye_surfaces.left, g_eye_surfaces.right, frame.output_desc, frame.layout};
+    stereo_display::packed(chain, frame.layout, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.output.Get());
     image_ready = true;
     ++g_packed;
     if (g_continuous) return R"({"state":"packed"})";
@@ -521,7 +552,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
       const auto stem = aco::out_dir() + L"\\stereo-packed";
       auto native_left = frame.pixels(g_eye_surfaces.left.Get());
       auto native_right = frame.pixels(g_eye_surfaces.right.Get());
-      auto output = frame.pixels(frame.source.Get());
+      auto output = frame.pixels(frame.output.Get());
       saved = frame.save(stem + L"-left.bmp", native_left) && frame.save(stem + L"-right.bmp", native_right) &&
               frame.save(stem + L".bmp", output);
     }
@@ -802,6 +833,8 @@ void after_draw(ID3D11DeviceContext* context) {
     }
 }
 
+bool packed_pair(IDXGISwapChain* chain) { return chain && chain == g_presented_eyes.chain; }
+
 void end_present() { g_presented_eyes = {}; }
 
 bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right) {
@@ -816,23 +849,32 @@ bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** 
 bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Texture2D* right) {
   if (!g_presented_eyes.chain || !target || !left || !right || left == right || left == target || right == target)
     return false;
-  // The current renderer packs two native-size eyes into one half-SBS destination.
+  // Generated eyes use the layout and physical extent of this same real Present.
   const auto& packed = g_presented_eyes.target;
   for (auto* texture : {target, left, right}) {
     ComPtr<ID3D11Device> owner;
     texture->GetDevice(&owner);
     D3D11_TEXTURE2D_DESC d{};
     texture->GetDesc(&d);
-    if (owner.Get() != g_device.Get() || d.Width != packed.Width || d.Height != packed.Height ||
+    const bool full_eye = texture != target && g_presented_eyes.layout == stereo_display::Layout::sbs;
+    if (owner.Get() != g_device.Get() || d.Width != (full_eye ? packed.Width / 2 : packed.Width) || d.Height != packed.Height ||
         d.Format != packed.Format || d.SampleDesc.Count != 1 || d.ArraySize != 1 || d.MipLevels != 1)
       return false;
   }
+  if (g_presented_eyes.layout == stereo_display::Layout::sbs) {
+    sr::InternalScope internal;
+    g_immediate->CopySubresourceRegion(target, 0, 0, 0, 0, left, 0, nullptr);
+    g_immediate->CopySubresourceRegion(target, 0, packed.Width / 2, 0, 0, right, 0, nullptr);
+    return SUCCEEDED(g_device->GetDeviceRemovedReason());
+  }
   Frame frame;
-  frame.desc = packed;
+  frame.desc = frame.output_desc = packed;
+  frame.layout = g_presented_eyes.layout;
+  frame.output = target;
   ComPtr<ID3D11ShaderResourceView> lview, rview;
   if (FAILED(g_device->CreateShaderResourceView(left, nullptr, &lview)) ||
       FAILED(g_device->CreateShaderResourceView(right, nullptr, &rview)) ||
-      FAILED(g_device->CreateRenderTargetView(target, nullptr, &frame.target)))
+      (frame.layout == stereo_display::Layout::hsbs && FAILED(g_device->CreateRenderTargetView(target, nullptr, &frame.target))))
     return false;
   ReplayState state;
   frame.pack(lview.Get(), rview.Get());
@@ -850,7 +892,10 @@ void resize() {
 bool present(IDXGISwapChain* chain) {
   if (!g_scratch) return false;
   // The requested layout is tied to this window and can change when the glasses or stream move.
-  const bool wants_packed = stereo_display::requested(chain) == stereo_display::Layout::hsbs;
+  const auto requested = stereo_display::requested(chain);
+  const bool wide = sr::full_stream_target(chain);
+  const bool wants_packed = wide ? requested == stereo_display::Layout::sbs && sr::full_stream_visible(chain)
+                                 : requested == stereo_display::Layout::hsbs;
   if (g_continuous && (!wants_packed || g_half_separation != config().eye_offset_m ||
                        g_convergence != config().convergence_m)) {
     resize();

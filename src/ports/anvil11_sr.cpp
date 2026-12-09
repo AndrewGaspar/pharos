@@ -22,6 +22,7 @@
 #include "core/d3d11_forward.h"
 #include "core/function_key.h"
 #include "core/hook.h"
+#include "core/hyprland.h"
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "dlss/ngx.h"
@@ -282,8 +283,34 @@ struct Size {
   UINT w = 0, h = 0;
   bool operator==(const Size& o) const { return w == o.w && h == o.h; }
 };
+// A packed Quiver stream has a dedicated, double-width display. The underlying
+// DXVK surface must itself be the packed size: a larger DXGI buffer behind an
+// ordinary one-pane desktop surface is scaled by its Vulkan presenter.
+std::atomic<uint64_t> g_carrier{0};
+Size stream_carrier() {
+  const uint64_t size = g_carrier.load();
+  return {UINT(size >> 32), UINT(size)};
+}
+bool game_surface(IDXGISwapChain* sc, HWND window) {
+  DWORD pid = 0;
+  ComPtr<ID3D11Device> device;
+  return IsWindow(window) && GetAncestor(window, GA_ROOT) == window && !GetWindow(window, GW_OWNER) &&
+         GetWindowThreadProcessId(window, &pid) && pid == GetCurrentProcessId() &&
+         SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&device))) && device.Get() == g_dev;
+}
+void refresh_carrier(HWND window) {
+  if (!aco::display_hint_sbs()) return;
+  InternalScope internal;
+  MONITORINFO info{sizeof(info)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &info)) return;
+  const LONG w = info.rcMonitor.right - info.rcMonitor.left, h = info.rcMonitor.bottom - info.rcMonitor.top;
+  if (w < 512 || w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || (w & 1) || h < 144 ||
+      h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return;
+  g_carrier.store((uint64_t(w) << 32) | UINT(h));
+}
 // A real mode's size at render scale s: the size the game renders at (its client size).
 Size client_of(UINT w, UINT h, float s) {
+  if (w && stream_carrier() == Size{w, h}) w /= 2;
   if (s >= 1.0f || !w || !h) return {w, h};
   return {scaled_by(w, s), scaled_by(h, s)};
 }
@@ -344,9 +371,13 @@ struct Chain {
   UINT sw = 0, sh = 0, ow = 0, oh = 0;
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   bool virt = false;
+  HWND window = nullptr;
   ComPtr<ID3D11Texture2D> virt_tex;
   ComPtr<ID3D11ShaderResourceView> virt_srv;
+  // Display-sized, completed eye (the real DXGI buffer on ordinary displays).
   ComPtr<ID3D11Texture2D> real_bb;
+  // Presentable double-width buffer on a negotiated full-width stereo stream.
+  ComPtr<ID3D11Texture2D> carrier;
   ComPtr<ID3D11RenderTargetView> real_rtv;
 } C;
 
@@ -2203,22 +2234,44 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
   C.sc = sc;
+  C.window = d.OutputWindow;
   C.dw = d.BufferDesc.Width;
   C.dh = d.BufferDesc.Height;
   C.fmt = d.BufferDesc.Format;
   C.virt_tex.Reset();
   C.virt_srv.Reset();
   C.real_bb.Reset();
+  C.carrier.Reset();
   C.real_rtv.Reset();
   C.virt = false;
+  reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
+                                                                    reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+  const Size carrier = stream_carrier();
+  if (C.real_bb && carrier.w && carrier == Size{C.dw, C.dh} && game_surface(sc, d.OutputWindow)) {
+    D3D11_TEXTURE2D_DESC td{};
+    C.real_bb->GetDesc(&td);
+    if (td.Width == carrier.w && td.Height == carrier.h && td.ArraySize == 1 && td.MipLevels == 1 &&
+        td.SampleDesc.Count == 1 && (td.Format == DXGI_FORMAT_R8G8B8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM)) {
+      td.Width /= 2;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.CPUAccessFlags = td.MiscFlags = 0;
+      td.BindFlags |= D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+      ComPtr<ID3D11Texture2D> eye;
+      if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &eye))) {
+        C.carrier.Swap(C.real_bb);
+        C.real_bb = std::move(eye);
+        C.dw = td.Width;
+        ACO_LOG("stereo: Quiver stream carrier %ux%u, each optical view %ux%u", carrier.w, carrier.h, C.dw, C.dh);
+      }
+    }
+  }
   C.rw = req.w ? req.w : scaled(C.dw);
   C.rh = req.h ? req.h : scaled(C.dh);
   if (C.rw >= C.dw && C.rh >= C.dh) {
     C.rw = C.dw;
     C.rh = C.dh;
   }
-  reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
-                                                                    reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+
   if (C.real_bb) {
     D3D11_TEXTURE2D_DESC td;
     C.real_bb->GetDesc(&td);
@@ -2268,6 +2321,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
 bool installed() { return g_installed.load(); }
 
 void install(ID3D11Device* dev) {
+  refresh_carrier(nullptr);
   g_dev = dev;
   dev->GetImmediateContext(&g_imm);
   g_imm->Release();  // the device keeps it
@@ -2298,15 +2352,35 @@ void swapchain_created(IDXGISwapChain* sc) {
   if (!g_installed) return;
   std::lock_guard lk(g_mu);
   release_sized();
+  // Called before the game owns any buffers. Combined CreateDeviceAndSwapChain
+  // takes this route as well as both factory creation methods.
+  DXGI_SWAP_CHAIN_DESC d{};
+  if (aco::display_hint_sbs() && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d)) && game_surface(sc, d.OutputWindow)) {
+    refresh_carrier(d.OutputWindow);
+    const Size carrier = stream_carrier();
+    if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
+      auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h, DXGI_FORMAT_UNKNOWN, d.Flags);
+      ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
+    }
+  }
   setup_chain(sc, "created");
 }
 
 bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, HRESULT* hr) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
+  if (sc != C.sc) return false;
+  // A failed resize leaves the old buffers usable. The game may still hold
+  // our private eye texture, so preserve that identity without retaining DXGI.
+  Chain old;
+  if (C.carrier) {
+    old = C;
+    old.carrier.Reset();
+  }
   // Our references to the real buffers go first, or DXGI refuses the resize.
   C.real_rtv.Reset();
   C.real_bb.Reset();
+  C.carrier.Reset();
   C.virt_srv.Reset();
   C.virt_tex.Reset();
   C.virt = false;
@@ -2322,12 +2396,25 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     const float s = safe_scale(g_scale, g_floor);
     if (s < 1.0f && g_desk == Size{w, h}) desk_render = client_of(w, h, s);
   }
-  *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, dw, dh, f, flags);
+  DXGI_SWAP_CHAIN_DESC desc{};
+  Size carrier{};
+  if (aco::display_hint_sbs() && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &desc)) &&
+      game_surface(sc, desc.OutputWindow)) {
+    refresh_carrier(desc.OutputWindow);
+    carrier = stream_carrier();
+  }
+  const Size actual = carrier.w ? carrier : Size{dw, dh};
+  *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, actual.w, actual.h, f, flags);
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
           mapped          ? " (a scaled display mode: the swapchain gets the real size)"
           : desk_render.w ? " (the desktop's size: the game renders at the scaled size)"
                           : "",
           *hr);
+  if (FAILED(*hr) && old.sc) {
+    reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
+    C = std::move(old);
+    return true;
+  }
   if (mapped) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
   {
     std::lock_guard ml(g_modes_mu);
@@ -2341,8 +2428,14 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     }
   }
   // The game sizes its targets from the mode it asked for: that is the render size.
-  setup_chain(sc, "resized",
-              desk_render.w ? desk_render : w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{});
+  Size render = desk_render.w ? desk_render : w && h ? Size{mapped ? w : dw, mapped ? h : dh} : Size{};
+  if (carrier.w) {
+    // A forced-fullscreen resize may report the complete native surface. Only
+    // eye-shaped input is suitable for the two game cameras, HUD and cinema.
+    std::lock_guard ml(g_modes_mu);
+    render = client_of(carrier.w, carrier.h, safe_scale(g_scale, g_floor));
+  }
+  setup_chain(sc, "resized", render);
   return true;
 }
 
@@ -2432,7 +2525,8 @@ void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UIN
   // The desktop as first seen: once the game is in fullscreen the output reports its mode instead.
   if (!g_desk.w) g_desk = {desk_w, desk_h};
   g_real_modes = modes;
-  const float floor = scale_floor(desk_w, desk_h, modes);
+  const Size desk_eye = client_of(desk_w, desk_h, 1);
+  const float floor = scale_floor(desk_eye.w, desk_eye.h, modes);
   if (floor != g_floor && g_scale < 1.0f && g_scale < floor)
     ACO_LOG("sr: render scale %.3f is too small for a %ux%u desktop: the game exits at startup unless a 4:3, 5:4, "
             "16:9 or 16:10 display mode is shown at least %d lines tall; rendering at %.3f instead",
@@ -2482,7 +2576,7 @@ void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
   if (g_installed) {
     std::lock_guard lk(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
-    if (s < 1.0f || profile().mode_shape) r = shown_of(w, h, s);
+    if (s < 1.0f || profile().mode_shape || stream_carrier().w) r = shown_of(w, h, s);
   }
   *sw = r.w;
   *sh = r.h;
@@ -2506,14 +2600,15 @@ bool real_mode(UINT* w, UINT* h) {
 bool get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !C.virt || !C.virt_tex || index != 0 || !out) return false;
-  return SUCCEEDED(C.virt_tex->QueryInterface(riid, out));
+  if (sc != C.sc || index != 0 || !out) return false;
+  auto* buffer = C.virt ? C.virt_tex.Get() : C.carrier ? C.real_bb.Get() : nullptr;
+  return buffer && SUCCEEDED(buffer->QueryInterface(riid, out));
 }
 
 void adjust_desc(IDXGISwapChain* sc, UINT* w, UINT* h) {
   if (!g_installed) return;
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !C.virt) return;
+  if (sc != C.sc || (!C.virt && !C.carrier)) return;
   if (w) *w = C.rw;
   if (h) *h = C.rh;
 }
@@ -2607,6 +2702,35 @@ std::string stereo_receipt_json() {
             ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]}";
   }
   return json + "]}";
+}
+
+bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye) {
+  if (eye) *eye = nullptr;
+  if (!g_carrier.load()) return false;
+  std::lock_guard lock(g_mu);
+  if (!C.carrier || sc != C.sc) return false;
+  if (eye) C.real_bb.CopyTo(eye);
+  return true;
+}
+
+bool full_stream_visible(IDXGISwapChain* sc) {
+  std::lock_guard lock(g_mu);
+  InternalScope internal;
+  WINDOWINFO info{sizeof(info)};
+  return C.sc == sc && C.carrier && GetWindowInfo(C.window, &info) &&
+         info.rcClient.right - info.rcClient.left == LONG(C.dw * 2) &&
+         info.rcClient.bottom - info.rcClient.top == LONG(C.dh);
+}
+
+// Films, menus and loading screens are one composed game image. The stream
+// layout stays wide for the session, so both panes carry that image in full.
+void stream_mono_frame(IDXGISwapChain* sc) {
+  if (!g_carrier.load()) return;
+  std::lock_guard lock(g_mu);
+  if (!C.carrier || C.sc != sc) return;
+  InternalScope internal;
+  g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
+  g_imm->CopySubresourceRegion(C.carrier.Get(), 0, C.dw, 0, 0, C.real_bb.Get(), 0, nullptr);
 }
 
 bool finish_eye(IDXGISwapChain* sc) {

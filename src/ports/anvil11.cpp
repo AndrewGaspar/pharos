@@ -22,6 +22,7 @@
 #include "core/d3d11_forward.h"
 #include "core/frame_metrics.h"
 #include "core/hook.h"
+#include "core/hyprland.h"
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/quiver.h"
@@ -104,6 +105,11 @@ LRESULT CALLBACK hk_WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       CallWindowProcW(g_prev_proc, h, WM_DISPLAYCHANGE, 32, MAKELPARAM(sw, shh));
     });
     return 0;
+  }
+  if (m == WM_SIZE && !anvil11::profile().window_message && aco::display_hint_sbs()) {
+    UINT w = LOWORD(l), height = HIWORD(l), shown_w = 0, shown_h = 0;
+    anvil11::sr::client_size(w, height, &shown_w, &shown_h);
+    if (w && height) l = MAKELPARAM(shown_w, shown_h);
   }
   if (const char* name = msg_name(m); name && lab_active() && g_msg_logs.fetch_add(1) < 400) {
     RECT r{};
@@ -230,6 +236,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
   if (!full_image) {
     anvil11::stereo_display::begin(sc, flags, true);
+    anvil11::sr::stream_mono_frame(sc);
     const HRESULT result = present();
     anvil11::stereo_display::finish(sc, flags, result);
     fg12_break_history();
@@ -252,6 +259,13 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
 #endif
   if (n % 64 == 0) anvil11::reload_config();
   anvil11::sr::before_present(sc, stereo_image);
+  const bool wide = anvil11::sr::full_stream_target(sc);
+#ifdef ANVIL11_STEREO_REPLAY
+  const bool wide_mono = wide && !anvil11::stereo::packed_pair(sc);
+#else
+  const bool wide_mono = wide;
+#endif
+  if (wide_mono) anvil11::sr::stream_mono_frame(sc);
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) {
@@ -264,8 +278,8 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (!real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
-    if (!fg_present) fg12_break_history();
+  if (wide_mono || !real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
+    if (wide_mono || !fg_present) fg12_break_history();
     const int64_t call = present_now_us();
     result = present();
     if (result == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
@@ -287,7 +301,10 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) 
 HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
   const auto real = orig<decltype(hk_Present1)>(sc, SwapChain1_Present1);
   const bool full_image = !params || (!params->DirtyRectsCount && !params->pScrollRect);
-  return present_frame(sc, sync, flags, full_image, nullptr, [&] { return real(sc, sync, flags, params); });
+  return present_frame(sc, sync, flags, full_image, nullptr, [&] {
+    DXGI_PRESENT_PARAMETERS all{};
+    return real(sc, sync, flags, !full_image && anvil11::sr::full_stream_target(sc) ? &all : params);
+  });
 }
 
 // Called from the game's executable itself (not DXVK, whose swapchain calls the output's methods too).
