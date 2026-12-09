@@ -1055,6 +1055,25 @@ counts. At native resolution with Super Resolution off, a second pan
 produced 30 complete 3× batches. Both panes were visible and distinct in
 all 40 sampled generated bands, and median Present spacing was 16.65 ms.
 
+### Full-width stereo on Rayblaster
+
+Rayblaster r121 on `5c30038` presented two 1280×720 eyes through a
+2560×720 side-by-side carrier. The Quality run (853×480 internal per eye)
+reconstructed both views and the saved packed frame matched them pixel
+for pixel. A pan recorded 30 complete 3× batches and all 40 sampled
+generated bands contained two visible, distinct eyes. The driver-facing
+carrier remained 2560×720 throughout.
+
+The game computed a 3.556 camera aspect for each 1.778 eye. In the same
+alley, the dark minimap disk measured 84×171 px in one SBS eye versus
+167×168 px in the 1280×720 mono reference. The title logo was also half
+its normal width at the same height. The r122 candidate returned
+1280×720 from both game-side `IDXGIOutput::GetDesc` calls while
+preserving the physical output for DXVK. The aspect remained at 3.556.
+A title frame trace locates the squeeze before packing. Five indexed
+title draws set an approximately 639×720 viewport inside the 1280×720
+UI texture. The Bink conversion itself still fills its 1920×1080 target.
+
 ## Stereo plan
 
 ### Camera reprojection probe
