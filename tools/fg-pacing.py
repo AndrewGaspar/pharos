@@ -9,7 +9,9 @@ real-to-real shift. Timing: present-call intervals split by transition (G->R, R-
 call durations, game arrival intervals. Smoothness: cumulative image position vs present time
 (a constant-rate spin should be a straight line); residual in px and in ms.
 
-usage: fg-pacing.py <dir> [--json out.json]
+usage: fg-pacing.py <dir> [--json out.json] [--sbs]
+For side-by-side output, --sbs reports each eye's measured interpolation ratio
+separately. A missing sample means the captured band had insufficient motion or texture.
 """
 import json
 import struct
@@ -146,6 +148,9 @@ def display_models(t, pos, res):
             resid += local_residual(vb, pos[idx])
         r = stats(np.abs(resid))
         res[f"display_{model}"] = {"resid_abs_px": r, "repeat_vblanks": reps, "dropped_frames": drops, "vblanks": n_vb}
+        if not r['n']:
+            print(f'  display {model}: too few samples for a position residual')
+            continue
         extra = "" if model == "vrr" else (f"; vblanks repeating a frame {100.0 * reps / max(n_vb, 1):.1f}%, frames "
                                            f"never shown {100.0 * drops / (8 * len(t)):.1f}%")
         print(f"  display {model:7s} @{hz:.0f} Hz: |position residual| mean {r['mean']:.2f} p90 {r['p90']:.2f} "
@@ -234,6 +239,7 @@ def main():
     # (2x: 0.5). d(R, Gi) is the sum of the consecutive shifts up to Gi.
     ratios, agree = [], []
     per_index = {}  # (i, m) -> ratios
+    eye_ratios = {} if '--sbs' in sys.argv else None
     nonmono = runs = 0
     for i in range(len(shot_rows) - 2):
         a = shot_rows[i]
@@ -249,6 +255,13 @@ def main():
         if b["kind"] != "R" or any(g["frame"] != b["frame"] for g in gens):
             continue
         rr = shifts(bands, a["shot"], b["shot"])
+        multiplier = b["gn"]
+        complete = (len(gens) == multiplier - 1 and
+                    all(g["gn"] == multiplier and g["gi"] == k for k, g in enumerate(gens, 1)) and
+                    b["frame"] == a["frame"] + 1)
+        if eye_ratios is not None and complete:
+            for g in gens:
+                eye_ratios.setdefault((g['gi'], multiplier), ([], []))
         runs += 1
         for side in (0, 1):
             # 2x: the direct R->R' shift (as before). Multi Frame Generation: the sum of the run's
@@ -263,11 +276,21 @@ def main():
                 q = cum / dt
                 key = (g["gi"], g["gn"])
                 per_index.setdefault(key, []).append(q)
+                if eye_ratios is not None and complete:
+                    eye_ratios[key][side].append(q)
                 ratios.append(q)
                 if q < prev_ratio:
                     nonmono += 1
                 prev_ratio = q
             agree.append(abs(cum + sh[j - 1][side] - dt))
+    if eye_ratios is not None:
+        res['gen_ratio_by_eye'] = {}
+        for (index, multiplier), eyes in sorted(eye_ratios.items()):
+            key = f'{index}/{multiplier}'
+            values = {name: stats(samples) for name, samples in zip(('left', 'right'), eyes)}
+            res['gen_ratio_by_eye'][key] = values
+            for name, value in values.items():
+                print(fmt(f'{name} eye shift ratio {key}', value, ''))
     if ratios:
         res["gen_ratio"] = stats(ratios)
         res["gen_ratio_closure_px"] = stats(agree)
