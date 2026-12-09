@@ -81,6 +81,7 @@ struct EyeScene {
   uint64_t ui_redirected = kNoFrame;
   uint64_t presented = kNoFrame;
   uint64_t upscaled = kNoFrame;
+  bool reset = true;
   ComPtr<ID3D11Texture2D> depth;
   uint64_t depth_frame = kNoFrame;
   ID3D11CommandList* depth_list = nullptr;
@@ -1514,6 +1515,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   g_last_eval_us = int64_t(1e6 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart));
   if (done) {
     S.features[eye].history.accept(frame, applied_time, cur);
+    g_eye_scene[eye].reset = reset;
     note(frame).dlss++;
   }
   return done;
@@ -2510,6 +2512,33 @@ bool stereo_eye_evaluated(unsigned eye) {
   if (eye >= S.features.size()) return false;
   std::lock_guard lk(g_mu);
   return stereo_active() && g_eye_scene[eye].upscaled == g_frame.load();
+}
+
+void reset_stereo_history() {
+  std::lock_guard lk(g_mu);
+  if (stereo_active()) reset_temporal();
+}
+
+std::string stereo_receipt_json() {
+  std::lock_guard lock(g_mu);
+  std::lock_guard cameras(g_cam_mu);
+  std::lock_guard depths(g_depth_mu);
+  const uint64_t frame = g_frame.load();
+  std::string json = "{\"frame\":" + std::to_string(frame) + ",\"eyes\":[";
+  for (unsigned i = 0; i < g_eye_scene.size(); ++i) {
+    const auto& scene = g_eye_scene[i];
+    const auto& input = g_eye_input[i];
+    const bool camera = input.frame == frame && !input.ambiguous;
+    const bool depth = scene.depth_frame == frame && scene.depth;
+    const auto b = [](bool value) { return value ? "true" : "false"; };
+    if (i) json += ',';
+    json += std::string("{\"camera\":") + b(camera) + ",\"depth\":" + b(depth) +
+            ",\"same_list\":" + b(camera && depth && input.depth_list == scene.depth_list) +
+            ",\"graded\":" + b(scene.graded == frame) + ",\"feature\":" + b(S.features[i].handle != nullptr) +
+            ",\"evaluated\":" + b(scene.upscaled == frame) + ",\"reset\":" + b(scene.reset) +
+            ",\"jitter\":[" + std::to_string(input.jitter_x) + "," + std::to_string(input.jitter_y) + "]}";
+  }
+  return json + "]}";
 }
 
 bool finish_eye(IDXGISwapChain* sc) {
