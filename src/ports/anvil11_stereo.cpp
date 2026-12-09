@@ -56,6 +56,7 @@ struct Binding {
   ID3D11Resource* source_key = nullptr;  // Used only with the lifetime token to find a CPU shadow.
   Constants native, left, right;
   uint64_t generation = 0;
+  float projection_zoom = 0.0f;
   bool projected = false, untracked = false;
 };
 using Bindings = std::vector<std::shared_ptr<Binding>>;
@@ -64,6 +65,7 @@ struct Shadow {
   std::weak_ptr<const char> context, resource;
   Camera camera{};
   const void* mapping = nullptr;
+  float projection_zoom = 0.0f;
   bool valid = false;
   bool uploaded_flat = false;
   std::shared_ptr<Binding> binding;
@@ -100,6 +102,7 @@ ComPtr<ID3D11DeviceContext1> g_immediate1;
 ComPtr<ID3DDeviceContextState> g_scratch;
 std::atomic<bool> g_active = false;
 std::atomic<bool> g_tracking_failed = false;
+std::atomic<bool> g_projection_mismatch = false;
 std::mutex g_mutex;
 std::map<std::pair<ID3D11DeviceContext*, ID3D11Resource*>, Shadow> g_shadows;
 std::map<ID3D11DeviceContext*, Deferred> g_deferred;
@@ -120,6 +123,7 @@ bool g_reconstruct = false;  // this lab request must deliver both DLSS evaluati
 unsigned g_last_lists = 0, g_executed = 0, g_scene_passes = 0;
 constexpr unsigned kScenePasses = (1u << kLinearDepth) | (1u << kTonemap) | (1u << kGrade);
 float g_half_separation = 0.032f, g_convergence = 4;
+float g_projection_zoom = 1.0f;
 bool g_requested = false, g_tapping = false, g_fix_shadow = false;
 struct ShadowUpload {
   std::weak_ptr<const char> resource;
@@ -417,29 +421,27 @@ bool project(Binding& binding) {
   Camera left{};
   std::memcpy(left.data(), binding.native.data(), bytes);
   auto right = left;
-  binding.projected = stereo_camera::reproject(left, bytes, g_width, g_height, -g_half_separation, g_convergence) &&
-                      stereo_camera::reproject(right, bytes, g_width, g_height, g_half_separation, g_convergence);
-  if (!binding.projected) return false;
+  binding.projected = false;
+  if (!stereo_camera::reproject(left, bytes, g_width, g_height, -g_half_separation, g_convergence) ||
+      !stereo_camera::reproject(right, bytes, g_width, g_height, g_half_separation, g_convergence))
+    return false;
+  // Both uploads are observed after SR's mono Vert+ transform. Apply the eye offset to these
+  // exact widened matrices, without reapplying the scale. Reject a list from a different view.
+  if (binding.projection_zoom != g_projection_zoom &&
+      (g_projection_zoom != 1.0f || binding.projection_zoom != 0.0f)) {
+    g_projection_mismatch = true;
+    return false;
+  }
   binding.left = binding.native;
   binding.right = binding.native;
   std::memcpy(binding.left.data(), left.data(), bytes);
   std::memcpy(binding.right.data(), right.data(), bytes);
+  binding.projected = true;
   return true;
 }
 
-bool flat_lumiere_camera(const Camera& camera) {
-  // Unity r76 cap-001 used this untranslated view basis and unit colour scale for its HUD.
-  constexpr Camera::value_type zero{};
-  constexpr std::array<Camera::value_type, 8> basis{{
-      {1, 0, 0, 0}, {0, 0, -1, 0}, {0, 1, 0, 0}, {0, 0, 0, 1},
-      {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 0, 1},
-  }};
-  return profile().cam.bytes == 608 && camera[0] == zero && camera[22] == zero &&
-         camera[35] == Camera::value_type{1, 1, 0, 0} && std::equal(basis.begin(), basis.end(), camera.begin() + 2);
-}
-
 bool stage_camera(ID3D11Resource* source, Shadow& shadow) {
-  if (flat_lumiere_camera(shadow.camera)) return false;
+  if (stereo_camera::flat_lumiere_camera(shadow.camera, profile().cam.bytes)) return false;
   if (!g_copies.has_room(kMaxCameraCopies)) {
     g_tracking_failed = true;
     return false;
@@ -447,6 +449,7 @@ bool stage_camera(ID3D11Resource* source, Shadow& shadow) {
   auto binding = std::make_shared<Binding>();
   binding->source = shadow.resource;
   binding->source_key = source;
+  binding->projection_zoom = shadow.projection_zoom;
   binding->native = {};
   std::memcpy(binding->native.data(), shadow.camera.data(), profile().cam.bytes);
   if (!project(*binding)) return false;
@@ -578,6 +581,7 @@ void stop(const std::string& result) {
   g_hud_cameras = {};
   ++g_generation;
   g_tracking_failed = false;
+  g_projection_mismatch = false;
   prune_camera_records();
   g_status = result;
   ACO_LOG("stereo: %s", g_status.c_str());
@@ -749,6 +753,8 @@ class ReplayState {
 std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
   if (g_tracking_failed)
     return R"({"state":"failed","reason":"unable to track camera resource lifetime"})";
+  if (g_projection_mismatch)
+    return R"({"state":"failed","reason":"recorded world camera uses a different display projection"})";
   Frame frame;
   const bool pack = g_continuous || g_pack_remaining > 0;
   const bool snapshot = g_continuous && g_snapshot.load() == Snapshot::pending;
@@ -800,6 +806,11 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   const auto dlss = [&] { return ",\"dlss_eyes\":[" + std::string(left_dlss ? "true" : "false") + "," +
                            (right_dlss ? "true" : "false") + "]" +
                            (g_reconstruct ? ",\"sr_receipt\":" + sr::stereo_receipt_json() : ""); };
+  if (g_projection_mismatch) {
+    state.restore();
+    g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
+    return R"({"state":"failed","reason":"replayed world camera uses a different display projection"})";
+  }
   if (g_reconstruct && !right_dlss) {
     state.restore();
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
@@ -840,6 +851,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
            std::to_string(g_last_lists) + ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
            ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"saved\":" + (saved ? "true" : "false") +
            ",\"render\":[" + std::to_string(g_width) + "," + std::to_string(g_height) + "]" +
+           ",\"projection_zoom\":" + std::to_string(g_projection_zoom) +
            ",\"display\":[" + std::to_string(g_display_width) + "," + std::to_string(g_display_height) + "]" + dlss() + "}";
     if (snapshot) {
       const std::lock_guard lk(g_mutex);
@@ -882,6 +894,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   return "{\"state\":\"captured\",\"capture\":" + std::to_string(g_number) +
          ",\"width\":" + std::to_string(frame.desc.Width) + ",\"height\":" + std::to_string(frame.desc.Height) +
          ",\"render\":[" + std::to_string(g_width) + "," + std::to_string(g_height) + "]" +
+         ",\"projection_zoom\":" + std::to_string(g_projection_zoom) +
          ",\"stage_files\":" + std::to_string(taps) + ",\"shadow_candidates\":" + std::to_string(g_shadow_draws.size()) +
          ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
          ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"commands\":" + std::to_string(aco::rec_frame_size(recording)) +
@@ -955,7 +968,7 @@ bool qualified_frame(IDXGISwapChain* chain, sr::StereoExtent* size) {
   DXGI_SWAP_CHAIN_DESC desc{};
   if (!sr::stereo_native_frame() || FAILED(chain->GetDesc(&desc))) return false;
   const auto w = desc.BufferDesc.Width, h = desc.BufferDesc.Height;
-  *size = {w, h, w, h};
+  *size = {w, h, w, h, sr::stereo_projection_zoom()};
   return w && h;
 }
 
@@ -1159,7 +1172,7 @@ void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subreso
   shadow->binding.reset();
 }
 
-void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource) {
+void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, float zoom) {
   if (subresource) return;
   if (is_shadow_buffer(context, resource)) {
     const std::lock_guard lk(g_mutex);
@@ -1176,12 +1189,13 @@ void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subre
   if (!shadow || !shadow->mapping) return;
   std::memcpy(shadow->camera.data(), shadow->mapping, profile().cam.bytes);
   shadow->mapping = nullptr;
+  shadow->projection_zoom = zoom;
   shadow->valid = true;
-  shadow->uploaded_flat = context == g_immediate && flat_lumiere_camera(shadow->camera);
+  shadow->uploaded_flat = context == g_immediate && stereo_camera::flat_lumiere_camera(shadow->camera, profile().cam.bytes);
 }
 
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
-             const void* data) {
+             const void* data, float zoom) {
   if (subresource) return;
   const bool full = !box && data;
   if (is_shadow_buffer(context, resource)) {
@@ -1199,10 +1213,12 @@ void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subres
   auto* shadow = camera_shadow(context, resource, full);
   if (!shadow) return;
   shadow->mapping = nullptr;
+  shadow->projection_zoom = zoom;
   shadow->valid = full;
   shadow->binding.reset();
   if (shadow->valid) std::memcpy(shadow->camera.data(), data, profile().cam.bytes);
-  shadow->uploaded_flat = shadow->valid && context == g_immediate && flat_lumiere_camera(shadow->camera);
+  shadow->uploaded_flat = shadow->valid && context == g_immediate &&
+                          stereo_camera::flat_lumiere_camera(shadow->camera, profile().cam.bytes);
 }
 
 void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource) {
@@ -1528,6 +1544,7 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
     g_height = size.render_height;
     g_display_width = size.display_width;
     g_display_height = size.display_height;
+    g_projection_zoom = size.projection_zoom;
     g_warm = 5;
     g_attempt = 0;
     g_last_lists = 0;
@@ -1540,7 +1557,8 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
     return false;
   }
   if (size.render_width != g_width || size.render_height != g_height ||
-      size.display_width != g_display_width || size.display_height != g_display_height) {
+      size.display_width != g_display_width || size.display_height != g_display_height ||
+      size.projection_zoom != g_projection_zoom) {
     resize();
     return false;
   }

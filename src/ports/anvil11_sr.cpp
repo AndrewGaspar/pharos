@@ -36,6 +36,7 @@
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_scene_placement.h"
 #include "ports/anvil11_stereo.h"
+#include "ports/anvil11_stereo_camera.h"
 #include "ports/anvil11_stereo_display.h"
 #ifdef ANVIL11_STEREO_REPLAY
 #include "stereo/record.h"
@@ -139,12 +140,7 @@ bool main_view(const Cam& c) {
 // Clip-space translation by (jx, jy) in NDC: P' = J P for the projection and both view-projections,
 // (J P)^-1 = P^-1 J^-1 for the inverses (their fourth column).
 void apply_jitter(Cam& c, float jx, float jy) {
-  for (int m : {L.proj, L.vp, L.rel_vp})
-    for (int k = 0; k < 4; ++k) {
-      c.r[m][k] += jx * c.r[m + 3][k];
-      c.r[m + 1][k] += jy * c.r[m + 3][k];
-    }
-  for (int i = L.inv_first; i <= L.inv_last; ++i) c.r[i][3] -= jx * c.r[i][0] + jy * c.r[i][1];
+  stereo_camera::offset_clip(c.r, L, jx, jy);
 }
 
 // Vert+ (set_vert_plus; Lumière): a scene narrower than min_aspect keeps min_aspect's horizontal
@@ -153,22 +149,8 @@ void apply_jitter(Cam& c, float jx, float jy) {
 // (S P)^-1 = P^-1 S^-1 for the inverses (their first two columns). 0: off.
 std::atomic<float> g_vert_min{0};
 float vert_zoom() {
-  const float m = g_vert_min.load(std::memory_order_relaxed);
-  const UINT rw = g_rw.load(std::memory_order_relaxed), rh = g_rh.load(std::memory_order_relaxed);
-  if (m <= 0 || !rw || !rh) return 1.0f;
-  const float a = float(rw) / float(rh);
-  return a < m * 0.999f ? a / m : 1.0f;
-}
-void apply_zoom(Cam& c, float k) {
-  for (int m : {L.proj, L.vp, L.rel_vp})
-    for (int j = 0; j < 4; ++j) {
-      c.r[m][j] *= k;
-      c.r[m + 1][j] *= k;
-    }
-  for (int i = L.inv_first; i <= L.inv_last; ++i) {
-    c.r[i][0] /= k;
-    c.r[i][1] /= k;
-  }
+  return stereo_camera::vertical_zoom(g_vert_min.load(std::memory_order_relaxed),
+                                      g_rw.load(std::memory_order_relaxed), g_rh.load(std::memory_order_relaxed));
 }
 
 float halton(int i, int b) {
@@ -2851,7 +2833,8 @@ void display_size(UINT* w, UINT* h) {
 
 bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
 #ifdef ANVIL11_STEREO_REPLAY
-bool stereo_native_frame() { return g_installed && !g_routing && vert_zoom() == 1.0f; }
+bool stereo_native_frame() { return g_installed && !g_routing; }
+float stereo_projection_zoom() { return vert_zoom(); }
 #endif
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
   if (!g_installed) return;
@@ -3158,13 +3141,13 @@ bool stereo_frame_placement_matches() {
 
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !size || !g_toggle.value || !C.real_bb || config().compare || vert_zoom() != 1.0f ||
+  if (sc != C.sc || !size || !g_toggle.value || !C.real_bb || config().compare ||
       g_ngx_state.load() != 2 || !C.sw || !C.sh)
     return false;
   if (fitted_scene() && (!profile().scene_fit || !scene_fits(C.sw, C.sh) || !C.ow || !C.oh || C.ow > C.dw || C.oh > C.dh))
     return false;
   if (!fitted_scene() && (C.ow != C.dw || C.oh != C.dh)) return false;
-  *size = {C.sw, C.sh, C.dw, C.dh};
+  *size = {C.sw, C.sh, C.dw, C.dh, vert_zoom()};
   return true;
 }
 
@@ -3382,26 +3365,27 @@ void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, cons
 }
 
 namespace {
-// A camera buffer's new contents, before the GPU sees them: jitter the main camera.
-void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
+// A positive zoom certifies an unjittered main camera for the stereo recorder. A list
+// produced while mono SR was applying jitter can finish just as stereo is armed.
+float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   Cam c;
   memcpy(&c, data, kCamBytes);
   const bool imm = ctx == g_imm;
-  if (!main_view(c)) {
+  const float zoom = vert_zoom();
+  if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_lumiere_camera(c.r, kCamBytes))) {
     st.cam_other++;
     if (imm) {
       std::lock_guard lk(g_cam_mu);
       if (r == g_imm_b2) g_imm_jittered = false;
     }
-    return;
+    return 0.0f;
   }
   (imm ? st.cam_imm : st.cam_def)++;
   const uint64_t frame = g_frame.load();
   const bool jitter = !stereo_active() && g_jitter_on.load() && !fg12_bootstrapping() &&
                       !(imm && g_eye_scene[0].ui_phase.load());
   // Vert+ first: the camera DLSS and the UI pass see is the widened one (set_vert_plus).
-  const float zoom = vert_zoom();
-  if (zoom != 1.0f) apply_zoom(c, zoom);
+  if (zoom != 1.0f) stereo_camera::scale_clip(c.r, L, zoom);
   if (imm) {
     std::lock_guard lk(g_cam_mu);
     g_cur = c;
@@ -3412,7 +3396,7 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   }
   if (!jitter) {
     if (zoom != 1.0f) memcpy(data, &c, kCamBytes);
-    return;
+    return zoom;
   }
   const uint64_t index = imm ? frame : frame + uint64_t(g_lag.load());
   float jx, jy;
@@ -3426,11 +3410,12 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
     std::lock_guard lk(g_map_mu);
     g_ctx_index[ctx] = index;
   }
+  return 0.0f;
 }
 }  // namespace
 
-void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
-  if (!g_installed || t_internal || g_nmaps.load(std::memory_order_relaxed) == 0) return;
+float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
+  if (!g_installed || t_internal || g_nmaps.load(std::memory_order_relaxed) == 0) return 0.0f;
   void* p = nullptr;
   {
     std::lock_guard lk(g_map_mu);
@@ -3443,11 +3428,11 @@ void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
         break;
       }
   }
-  if (p) camera_upload(ctx, r, p);
+  return p ? camera_upload(ctx, r, p) : 0.0f;
 }
 
 const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D11_BOX* box, const void* data,
-                          void* scratch, size_t scratch_size) {
+                          void* scratch, size_t scratch_size, float& zoom) {
   if (!g_installed || t_internal || box || !data || scratch_size < kCamBytes) return data;
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
@@ -3457,7 +3442,7 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
   if (d.ByteWidth != kCamBytes || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return data;
   st.updates++;
   memcpy(scratch, data, kCamBytes);
-  camera_upload(ctx, r, scratch);
+  zoom = camera_upload(ctx, r, scratch);
   return scratch;
 }
 

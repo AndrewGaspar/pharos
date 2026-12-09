@@ -1,19 +1,73 @@
 #pragma once
 
+#include <algorithm>
+#include <iterator>
+
 #include "ports/gaslight_stereo_camera.h"
 
 namespace anvil11::stereo_camera {
 
 // The backend holds either native camera block in the larger Syndicate carrier.
 using Camera = gaslight_stereo::Camera;
+constexpr unsigned kUnityCameraBytes = 608;
+
+inline float vertical_zoom(float min_aspect, unsigned width, unsigned height) {
+  if (min_aspect <= 0 || !width || !height) return 1.0f;
+  const float aspect = float(width) / float(height);
+  return aspect < min_aspect * 0.999f ? aspect / min_aspect : 1.0f;
+}
+
+// The full-size synthetic camera for Unity's flat HUD has the same perspective and viewport
+// signature as the world camera. Identify it before changing the b2 upload (r50, r76).
+template <typename Rows>
+bool flat_lumiere_camera(const Rows& camera, unsigned bytes) {
+  constexpr Camera::value_type zero{};
+  constexpr Camera::value_type exposure{1, 1, 0, 0};
+  constexpr std::array<Camera::value_type, 8> basis{{
+      {1, 0, 0, 0}, {0, 0, -1, 0}, {0, 1, 0, 0}, {0, 0, 0, 1},
+      {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 0, 1},
+  }};
+  const auto equal = [&](unsigned row, const Camera::value_type& values) {
+    return std::equal(values.begin(), values.end(), std::begin(camera[row]));
+  };
+  if (bytes != kUnityCameraBytes || !equal(0, zero) || !equal(22, zero) || !equal(35, exposure)) return false;
+  for (unsigned i = 0; i < basis.size(); ++i)
+    if (!equal(i + 2, basis[i])) return false;
+  return true;
+}
+
+// For column vectors, P' = S P. The inverse changes to P^-1 S^-1.
+template <typename Rows, typename Layout>
+void scale_clip(Rows& camera, const Layout& layout, float k) {
+  for (int m : {layout.proj, layout.vp, layout.rel_vp})
+    for (int j = 0; j < 4; ++j) {
+      camera[m][j] *= k;
+      camera[m + 1][j] *= k;
+    }
+  for (int i = layout.inv_first; i <= layout.inv_last; ++i) {
+    camera[i][0] /= k;
+    camera[i][1] /= k;
+  }
+}
+
+// Jitter follows Vert+ and the eye shift so a sample moves the requested number of render pixels.
+template <typename Rows, typename Layout>
+void offset_clip(Rows& camera, const Layout& layout, float x, float y) {
+  for (int m : {layout.proj, layout.vp, layout.rel_vp})
+    for (int k = 0; k < 4; ++k) {
+      camera[m][k] += x * camera[m + 3][k];
+      camera[m + 1][k] += y * camera[m + 3][k];
+    }
+  for (int i = layout.inv_first; i <= layout.inv_last; ++i)
+    camera[i][3] -= x * camera[i][0] + y * camera[i][1];
+}
 
 // A title must verify its full native b2 binding before copying it into the carrier.
 // Unity and Syndicate share the rows the transform reads and writes. Keep their distinct
 // trailing constants intact and upload only the native block's byte count.
 inline bool reproject(Camera& camera, unsigned native_bytes, unsigned width, unsigned height,
                       float eye_offset, float convergence) {
-  constexpr unsigned kUnityBytes = 608;
-  if (native_bytes != kUnityBytes && native_bytes != sizeof(Camera)) return false;
+  if (native_bytes != kUnityCameraBytes && native_bytes != sizeof(Camera)) return false;
   return gaslight_stereo::reproject(camera, width, height, eye_offset, convergence);
 }
 

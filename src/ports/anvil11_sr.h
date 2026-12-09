@@ -27,6 +27,7 @@ namespace aco { struct FgInputs; }
 namespace anvil11::sr {
 #ifdef ANVIL11_STEREO_REPLAY
 bool stereo_native_frame();
+float stereo_projection_zoom();
 #endif
 
 // True while the port issues its own D3D11 calls: the context hooks pass straight through.
@@ -73,7 +74,10 @@ bool stereo_frame_placement_matches();
 bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye = nullptr);
 bool full_stream_visible(IDXGISwapChain* sc);
 void stream_mono_frame(IDXGISwapChain* sc);
-struct StereoExtent { unsigned render_width, render_height, display_width, display_height; };
+struct StereoExtent {
+  unsigned render_width, render_height, display_width, display_height;
+  float projection_zoom;
+};
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size);
 void reset_stereo_history();
 std::string stereo_receipt_json();
@@ -123,10 +127,11 @@ std::string game_status();
 // From the shared device and context hooks (anvil11_trace.cpp).
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash);
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m);
-void before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r);
-// UpdateSubresource of a whole constant buffer: the data to pass on (scratch holds a jittered copy).
+// Both upload paths report the projection zoom of a submitted unjittered main camera, or 0 otherwise.
+float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r);
+// UpdateSubresource of a whole constant buffer: the data to pass on (scratch holds a modified copy).
 const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D11_BOX* box, const void* data,
-                          void* scratch, size_t scratch_size);
+                          void* scratch, size_t scratch_size, float& zoom);
 // Draw (non-indexed): true when the port issued it itself.
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start);
 ID3D11RenderTargetView* clear_rtv(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v);
