@@ -1,6 +1,6 @@
 id = "lumiere"
 name = "Lumière"
-version = "0.1.0-dev.2"
+version = "0.1.0-dev.3"
 kind = "mod"
 description = "DLSS Super Resolution for Assassin's Creed Unity, with the HUD drawn at the display's resolution (development build)."
 save_compatible = true

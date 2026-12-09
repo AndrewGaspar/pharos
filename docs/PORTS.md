@@ -4,6 +4,14 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Lumière 0.1.0-dev.3: Unity renders at any display shape and size.
+
+- **Why some shapes failed:** Unity only keeps display modes whose shape is one of 1.25, 1.33, 1.6, 1.77 or 2.33. When the desktop's own mode isn't one of them it crashed at startup; that was the 2868×1320 phone shape and 1707×1067 (from a lab memory dump; caught live in r49).
+- **How Lumière fixes it:** it shows the game every mode at the nearest accepted shape while the window keeps its real shape. The game's frame fit (renderer config +0xc0) is set to the whole back buffer (`[display] view = extend`, live), and on shapes narrower than 16:9 the camera keeps 16:9's horizontal view (Vert+).
+- **Results:** in-world with DLSS and 0 failures at 1920×1080, 2560×1600, 2868×1320, 5120×1440, 3440×1440, 1280×1024 and 2000×1200 (r52–r60).
+- **New live options:** `[display] resolution` and `refresh`.
+- **Not yet:** the HUD still spans the full width; the HUD-in-16:9 plan is in LUMIERE.md.
+
 Lumière 0.1.0-dev.2 (AC Unity, the Steam copy, Quiver product 857), with **Skip intro videos** for Unity (30 movies).
 
 - **DLSS SR** in-world at 1920×1080, 5120×1440 and 2560×1600, 0 failures (r23–r45). On 16:10 Unity draws a 16:9 scene; DLSS now reconstructs it, and the game's own stretch or letterbox (`[graphics] stretching`) is kept (shared `scene_fit`, r34–r36).
