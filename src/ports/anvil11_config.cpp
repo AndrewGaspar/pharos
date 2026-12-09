@@ -71,6 +71,7 @@ const Config& config() { return g_config; }
 void reload_config() {
   const std::wstring ini = ini_path();
   Config c = g_config;
+  c.swap_eyes = truthy(read(ini, L"stereo", L"swap", "0"));
   c.eye_offset_m = stereo_number(read(ini, L"stereo", L"separation", "32.5"), 0, 100, 32.5f) / 1000;
   c.convergence_m = stereo_number(read(ini, L"stereo", L"convergence", "4"), 0, 1000, 4);
   if (c.convergence_m > 0 && c.convergence_m < 0.1f) c.convergence_m = 0.1f;

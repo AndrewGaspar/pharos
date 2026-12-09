@@ -372,6 +372,7 @@ struct PresentedEyes {
   ComPtr<ID3D11Texture2D> left, right;
   D3D11_TEXTURE2D_DESC target{};
   stereo_display::Layout layout = stereo_display::Layout::mono;
+  bool swapped = false;
 };
 thread_local PresentedEyes g_presented_eyes;
 
@@ -404,8 +405,9 @@ struct Frame {
       return false;
     return g_eye_surfaces.ensure(desc, pack, read);
   }
-  void pack(ID3D11ShaderResourceView* left, ID3D11ShaderResourceView* right) const {
+  void pack(ID3D11ShaderResourceView* left, ID3D11ShaderResourceView* right, bool swapped) const {
     sr::InternalScope internal;
+    if (swapped) std::swap(left, right);
     if (layout == stereo_display::Layout::sbs) {
       ComPtr<ID3D11Resource> l, r;
       left->GetResource(&l);
@@ -538,10 +540,11 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   const bool got_camera = (!g_half_separation && !g_reconstruct) || g_last_lists != 0;
   if (pack && got_world && got_camera) {
     g_immediate->CopyResource(g_eye_surfaces.right.Get(), frame.source.Get());
-    frame.pack(g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get());
+    const bool swapped = config().swap_eyes;
+    frame.pack(g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get(), swapped);
     if (FAILED(g_device->GetDeviceRemovedReason()))
       return R"({"state":"failed","reason":"device removed during packing"})";
-    g_presented_eyes = {chain, g_eye_surfaces.left, g_eye_surfaces.right, frame.output_desc, frame.layout};
+    g_presented_eyes = {chain, g_eye_surfaces.left, g_eye_surfaces.right, frame.output_desc, frame.layout, swapped};
     stereo_display::packed(chain, frame.layout, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.output.Get());
     image_ready = true;
     ++g_packed;
@@ -877,7 +880,7 @@ bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Tex
       (frame.layout == stereo_display::Layout::hsbs && FAILED(g_device->CreateRenderTargetView(target, nullptr, &frame.target))))
     return false;
   ReplayState state;
-  frame.pack(lview.Get(), rview.Get());
+  frame.pack(lview.Get(), rview.Get(), g_presented_eyes.swapped);
   return SUCCEEDED(g_device->GetDeviceRemovedReason());
 }
 
