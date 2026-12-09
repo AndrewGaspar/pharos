@@ -132,11 +132,48 @@ shaders (`src/ports/lumiere_profile.cpp`):
 - **Jitter.** Lumière writes a Halton sequence (18-21 phases by size) into projection [10].z /
   [11].z (r26 cap-001: `0.000275`, `0.000193`; 0 with AA off and no jitter, r17 cap-002) and
   takes it out of the UI passes, as in Gaslight (`unjitter` in `sr status`).
-- **Motion vectors.** Derived from depth and the camera matrices by the shared engine, as in
-  Gaslight; a velocity target of Unity's own was not looked for.
+- **Motion vectors.** The shared engine derives them from depth and the camera matrices.
+  The Unity world traces establish the fallback's scope (see [Motion inputs](#motion-inputs)).
 - **Depth.** R32F device depth, read where the linear-depth pass reads it (`depth_rt = 1`).
 - **Protection.** `ACU.exe` is packed (static, above). Nothing was dumped, patched or analysed:
   everything above comes from the D3D11/DXGI calls and Win32 queries the proxy sees.
+
+### Motion inputs
+
+**Measured, Unity r13, r17 cap-002, r26, r31 and r76 cap-002.** The archived texture bindings
+were indexed by resource identity, output slot, shader and deferred execution provenance.
+These world captures used single-sample scenes at 1920×1080, 3413×960, 1704×959 and 1280×720.
+r13 and r76 are known AA-off controls. The Unity tonemap `cebd49b1c7b69643` and depth resolve
+`e690363c39f774e6` identify the trace set. The r78 and r79 Lumière runs record AA off in the logs
+and provide SR images and receipts. The scratch `aaoff-a`, `msaa4-a` and `r78/cap-*` GPU traces
+carry Syndicate's `24ba79c3ea437f5b` tonemap and serve as separate controls.
+
+| Candidate | Result from the observed bindings and compiled shaders |
+|---|---|
+| RGB10A2 | The 256×256, eight-mip texture is written by `868ccde58d64ec55` as `g_TargetNormalmap` and bound at material slot t18. Unity's measured world had zero render-size RGB10A2 writes. The Syndicate AA-off and MSAA4 controls expose their packed motion targets at render size. |
+| RG float | `63a52cee10ec1056`, `9395a1bf51a135c8`, `3a84f7b52f15695f` and `defaaa326ebebb3e` produce reduced-size min/max depth, with `g_MinMaxDepthOut` at u0. Unity's measured world had zero render-size RG writes. |
+| Material G-buffer | `00de81350834be7c` reflection calls t0, t1, t3 and t15 albedo, normals, specular reflectance and miscellaneous material properties. The fifth MRT is `R11G11B10_FLOAT`. `43eca438b9fbf71e` writes zero there. Variants such as `529d868e95b0a320` and `b3086476154f45ab` write material RGB modulation and exposure-scaled RGB there. |
+| Depth and single-channel auxiliary passes | `e690363c39f774e6` reads device depth and writes linear depth and device depth in separate targets. The render-size R32U compute chain `e1a2b742c35363fe` → `d9f5197512d0c9fa` → `cedfa58295aeb74f` produces ambient occlusion. The other render-size R32U writer `02aa2532e30d002e` uses current view depth and the culled volumes and volume-tile buffers. |
+| `VelocityDirection` in DXBC reflection | The 32-byte structure is rain-particle state. VS `b2204684ec05ec00` reads it as `g_RainDropsSRV`. CS `6f7bd1b1848fb78c` integrates that particle state in a structured buffer. |
+
+The observed Unity AA-off path supplies depth and camera data for SR and FG. Its audited world
+targets yielded zero verified per-pixel motion sources. The old trace's stencil fields stop at
+enablement, and the traced SRV slots show zero stencil-plane reads. Stencil-to-motion semantics
+need a separate measured witness. Of r13's draws sharing the main depth surface, 12,867 indexed
+or instanced geometry draws used the same five G-buffer attachments across 35 pixel shader
+variants.
+
+**Targeted lab check for TXAA.** A confirmed Unity TXAA world capture remains pending. At one
+disposable viewport and checkpoint, set `[graphics] antialiasing` to 0, 3 and 5 with both DLSS
+features off. Record `quiver lab call lumiere game` and the world sample count for each mode. Use
+a fixed camera with a moving actor, then yaw over fixed scenery as the camera-only control.
+Trigger `quiver lab call lumiere capture 2`. Put relevant VS, PS and CS hash prefixes in
+`cbwatch.txt` in the run folder. Watched stages include their full resource tables, along with
+per-MRT write masks and draw stencil
+reference, masks and front/back operations. Use an initial capture to find any new shader hash.
+A candidate motion source needs a completed writer, previous position or transform, verified
+scene mapping, and motion sign and scale measured against both controls. To use it with SR or
+FG, also verify a fresh write in AA Off and in each stereo eye.
 
 ### Stereo camera constants
 
