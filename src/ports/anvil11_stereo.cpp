@@ -246,9 +246,40 @@ void stop(const std::string& result) {
   ACO_LOG("stereo: %s", g_status.c_str());
 }
 
-struct Frame {
-  ComPtr<ID3D11Texture2D> source, left, right, readback;
+// Cache only private eye surfaces. DXGI must be able to resize as soon as this Present returns.
+struct EyeSurfaces {
+  ComPtr<ID3D11Texture2D> left, right, readback;
   ComPtr<ID3D11ShaderResourceView> left_view, right_view;
+  UINT width = 0, height = 0;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+
+  bool ensure(const D3D11_TEXTURE2D_DESC& desc, bool pack, bool read) {
+    if (width != desc.Width || height != desc.Height || format != desc.Format) {
+      *this = {};
+      width = desc.Width;
+      height = desc.Height;
+      format = desc.Format;
+    }
+    auto copy = desc;
+    copy.Usage = D3D11_USAGE_DEFAULT;
+    copy.CPUAccessFlags = copy.MiscFlags = 0;
+    copy.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (!left && FAILED(g_device->CreateTexture2D(&copy, nullptr, &left))) return false;
+    if (pack) {
+      if (!right && FAILED(g_device->CreateTexture2D(&copy, nullptr, &right))) return false;
+      if (!left_view && FAILED(g_device->CreateShaderResourceView(left.Get(), nullptr, &left_view))) return false;
+      if (!right_view && FAILED(g_device->CreateShaderResourceView(right.Get(), nullptr, &right_view))) return false;
+    }
+    if (!read || readback) return true;
+    copy.Usage = D3D11_USAGE_STAGING;
+    copy.BindFlags = 0;
+    copy.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return SUCCEEDED(g_device->CreateTexture2D(&copy, nullptr, &readback));
+  }
+} g_eye_surfaces;
+
+struct Frame {
+  ComPtr<ID3D11Texture2D> source;
   ComPtr<ID3D11RenderTargetView> target;
   D3D11_TEXTURE2D_DESC desc{};
   bool open(IDXGISwapChain* chain, bool pack, bool read) {
@@ -258,21 +289,9 @@ struct Frame {
         desc.Width < 256 || desc.Width > 7680 || desc.Height < 144 || desc.Height > 4320 ||
         (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
       return false;
-    auto copy = desc;
-    copy.BindFlags = pack ? D3D11_BIND_SHADER_RESOURCE : 0;
-    copy.MiscFlags = 0;
-    if (FAILED(g_device->CreateTexture2D(&copy, nullptr, &left))) return false;
     if (pack && ((desc.Width & 1) || !init_pack() ||
-                 FAILED(g_device->CreateTexture2D(&copy, nullptr, &right)) ||
-                 FAILED(g_device->CreateShaderResourceView(left.Get(), nullptr, &left_view)) ||
-                 FAILED(g_device->CreateShaderResourceView(right.Get(), nullptr, &right_view)) ||
-                 FAILED(g_device->CreateRenderTargetView(source.Get(), nullptr, &target))))
-      return false;
-    if (!read) return true;
-    copy.Usage = D3D11_USAGE_STAGING;
-    copy.BindFlags = 0;
-    copy.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    return SUCCEEDED(g_device->CreateTexture2D(&copy, nullptr, &readback));
+                 FAILED(g_device->CreateRenderTargetView(source.Get(), nullptr, &target)))) return false;
+    return g_eye_surfaces.ensure(desc, pack, read);
   }
   void pack() const {
     g_immediate->ClearState();
@@ -283,20 +302,20 @@ struct Frame {
     g_immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_immediate->VSSetShader(g_pack_vertex.Get(), nullptr, 0);
     g_immediate->PSSetShader(g_pack_pixel.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* eyes[] = {left_view.Get(), right_view.Get()};
+    ID3D11ShaderResourceView* eyes[] = {g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get()};
     g_immediate->PSSetShaderResources(0, 2, eyes);
     g_immediate->Draw(3, 0);
     g_immediate->ClearState();
   }
   std::vector<uint8_t> pixels(ID3D11Texture2D* texture) const {
     std::vector<uint8_t> pixels(size_t(desc.Width) * desc.Height * 4);
-    g_immediate->CopyResource(readback.Get(), texture);
+    g_immediate->CopyResource(g_eye_surfaces.readback.Get(), texture);
     D3D11_MAPPED_SUBRESOURCE map{};
-    if (FAILED(g_immediate->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &map))) return {};
+    if (FAILED(g_immediate->Map(g_eye_surfaces.readback.Get(), 0, D3D11_MAP_READ, 0, &map))) return {};
     for (UINT y = 0; y < desc.Height; ++y)
       memcpy(pixels.data() + size_t(y) * desc.Width * 4,
              static_cast<const uint8_t*>(map.pData) + size_t(y) * map.RowPitch, size_t(desc.Width) * 4);
-    g_immediate->Unmap(readback.Get(), 0);
+    g_immediate->Unmap(g_eye_surfaces.readback.Get(), 0);
     return pixels;
   }
   bool save(const std::wstring& path, std::vector<uint8_t>& pixels) const {
@@ -349,7 +368,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording) {
   if (g_half_separation && !g_last_lists)
     return R"({"state":"failed","reason":"no qualified deferred camera bindings"})";
   ReplayState state;
-  g_immediate->CopyResource(frame.left.Get(), frame.source.Get());
+  g_immediate->CopyResource(g_eye_surfaces.left.Get(), frame.source.Get());
   auto left = pack ? std::vector<uint8_t>{} : frame.pixels(frame.source.Get());
   const auto stem = aco::out_dir() + L"\\stereo-" + std::to_wstring(g_number + 1);
   unsigned taps = g_tapping ? save_taps(stem, 0) : 0;
@@ -364,18 +383,18 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording) {
   const bool got_world = g_executed >= 5 && (g_scene_passes & kScenePasses) == kScenePasses;
   const bool got_camera = !g_half_separation || g_last_lists != 0;
   if (pack && got_world && got_camera) {
-    g_immediate->CopyResource(frame.right.Get(), frame.source.Get());
+    g_immediate->CopyResource(g_eye_surfaces.right.Get(), frame.source.Get());
     frame.pack();
     if (FAILED(g_device->GetDeviceRemovedReason()))
       return R"({"state":"failed","reason":"device removed during packing"})";
-    stereo_display::packed(chain, stereo_display::Layout::hsbs, frame.left.Get(), frame.right.Get(), frame.source.Get());
+    stereo_display::packed(chain, stereo_display::Layout::hsbs, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.source.Get());
     ++g_packed;
     --g_pack_remaining;
     bool saved = false;
     if (!g_pack_remaining) {
       const auto stem = aco::out_dir() + L"\\stereo-packed";
-      auto native_left = frame.pixels(frame.left.Get());
-      auto native_right = frame.pixels(frame.right.Get());
+      auto native_left = frame.pixels(g_eye_surfaces.left.Get());
+      auto native_right = frame.pixels(g_eye_surfaces.right.Get());
       auto output = frame.pixels(frame.source.Get());
       saved = frame.save(stem + L"-left.bmp", native_left) && frame.save(stem + L"-right.bmp", native_right) &&
               frame.save(stem + L".bmp", output);
@@ -385,12 +404,12 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording) {
            std::to_string(g_last_lists) + ",\"saved\":" + (saved ? "true" : "false") + "}";
   }
   if (pack) {
-    g_immediate->CopyResource(frame.source.Get(), frame.left.Get());
+    g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
     return R"({"state":"failed","reason":"unable to replay world and camera"})";
   }
   auto right = frame.pixels(frame.source.Get());
   if (g_tapping) taps += save_taps(stem, 1);
-  g_immediate->CopyResource(frame.source.Get(), frame.left.Get());
+  g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
   if (left.empty() || right.size() != left.size())
     return R"({"state":"failed","reason":"readback"})";
   if (!got_world)
@@ -584,6 +603,7 @@ void after_draw(ID3D11DeviceContext* context) {
 }
 
 void resize() {
+  g_eye_surfaces = {};
   if (!g_active) return;
   aco::rec_free(aco::rec_stop(false));
   stop(R"({"state":"failed","reason":"rendering mode changed during capture"})");
@@ -652,6 +672,7 @@ void present(IDXGISwapChain* chain) {
     return;
   }
   stop(result);
+  g_eye_surfaces = {};
 }
 
 }  // namespace anvil11::stereo
