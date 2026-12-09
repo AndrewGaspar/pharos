@@ -1,4 +1,6 @@
 #pragma once
+
+#include "fg/region.h"
 #include <d3d11.h>
 
 #include <functional>
@@ -56,11 +58,12 @@ struct FgCamera {
 struct FgInputs {
   ID3D11Texture2D* mv = nullptr;       // RG16F, render res, UV units, prev - cur
   ID3D11Resource* depth = nullptr;     // R32F raw reversed-Z device depth, render res
-  ID3D11Texture2D* hudless = nullptr;  // DLSS output (scene without UI, before the composite), display res
+  ID3D11Texture2D* hudless = nullptr;  // DLSS output before UI, sized to the displayed scene
   uint32_t render_w = 0, render_h = 0;
   float jitter_x = 0, jitter_y = 0;    // pixels
   uint64_t frame = 0;                  // upscaler frame counter at execution
   FgCamera cam;
+  FgSceneRegion scene_region;
 };
 struct FgStereoInputs {
   FgInputs eye[2];  // borrowed; both must be from the current real frame

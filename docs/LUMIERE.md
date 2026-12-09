@@ -243,10 +243,20 @@ engine (below); r37 and r38 check that 16:9 and 32:9 are unchanged by it (scene 
 
 ## Frame Generation
 
-Lumière shares Gaslight's experimental DLSS-G path. By code inspection, it uses Unity's own
-identified depth and camera inputs and requires them to cover the entire presented image. A
-letterboxed or stretched scene with mismatched motion and colour dimensions presents normally.
-[Gaslight Frame Generation](GASLIGHT.md#frame-generation)
+Lumière shares Gaslight's experimental DLSS-G path. For a letterboxed or stretched scene, the
+matched final copy supplies the viewport. The mod uses that region's colour with scene-space
+depth and motion. It places the interpolated pixels back into the real image and preserves
+the original pixels outside the viewport. With half- or full-SBS, each eye supplies its own
+input and receives its own interpolation. A missing viewport, unmatched eye pair or invalid
+extent produces a regular Present and restarts generation history (code inspection).
+
+On Framework's RTX 5070 Laptop, the D3D11 interop test cropped and placed an off-centre
+1040×576 scene at (111, 49) inside each 1280×720 eye. All 921,600 pixels per eye matched the
+expected composition and both original images stayed byte-identical. The test rejected unequal
+eye rectangles, out-of-bounds and zero-size viewports. In a separate NGX check at the cropped
+size, 5× generated four distinct, ordered images per eye while holding a 96-pixel target
+disparity to within 0.015 pixels. The fitted path still needs an in-game phone and tall-display
+check. [Gaslight Frame Generation](GASLIGHT.md#frame-generation)
 
 ## Displays narrower than 16:9 (live, r30-r36)
 
