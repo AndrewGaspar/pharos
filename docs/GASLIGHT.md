@@ -912,6 +912,11 @@ frame at the same Present. Poll `stereo snapshot status` for completion. A saved
 snapshot reports its layout, eye order and both DLSS evaluation flags. During
 reconstruction the same receipt includes the two cameras, depth and jitter for
 that specific simulation frame.
+`python tools/gaslight/check_stereo_snapshot.py DIRECTORY` compares the packed RGB
+image to the two native eyes and checks for visible detail in a textured part of
+each eye. Supply `--identical` for a deterministic zero-separation control and
+`--swapped` if the first pane carries the right eye. This image check caught the
+black Quality pane in Unity r78 despite two successful DLSS evaluations.
 `stereo resources` reports cumulative private camera buffer creations, current live
 camera buffers, command-list metadata entries and the replay generation.
 
