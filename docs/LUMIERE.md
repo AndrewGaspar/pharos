@@ -138,6 +138,28 @@ shaders (`src/ports/lumiere_profile.cpp`):
 - **Protection.** `ACU.exe` is packed (static, above). Nothing was dumped, patched or analysed:
   everything above comes from the D3D11/DXGI calls and Win32 queries the proxy sees.
 
+### Stereo camera constants
+
+Unity's full 608-byte b2 uses the same transforms as Syndicate's 656-byte block. The r13, r16,
+r17, r18, r21, r26 and r31 frame traces show the world eye in rows 0 and 22, view-to-world in
+rows 2–5, world-to-view in rows 6–9, and the projection and inverse pairs listed above. An
+immediate `Draw(6,0)` with VS `1a75d1a62893c86e` and PS `e690363c39f774e6` provides a known
+world-camera witness. It bound the same full b2 to both stages and wrote two single-sample R32F
+targets at the viewport extent. The observed deferred lists also bound the full block at b2
+through the vertex, pixel and compute stages. For example, 30 of the 138 executed lists in
+`r17 cap-002` contained at least one such binding. The traces show no partial b2 ranges for
+this block size. Some deferred contexts reused the same resource for both the 1920×1080 main
+perspective camera and a 2048×2048 orthographic shadow camera across lists. The recorded buffer
+contents and render extent distinguish those uploads.
+
+The offline camera checker accepted 19 distinct Unity blocks from those seven traces. With
+64 mm eye separation and 4 m convergence, the maximum horizontal projection error against the
+analytic disparity at 1, 4 and 20 m was 0.002843 px. The additional world-space round-trip error
+was at most 0.000025 units. The checks also covered byte-identical zero separation, preservation
+of rows 31 onward, and rejection of incompatible byte counts, projections and eye positions.
+This validates the camera transform on recorded data. The two-eye renderer needs a live replay
+check.
+
 ## The render size (live, r14-r33)
 
 Syndicate picks its mode from the DXGI mode list, so showing it scaled modes is enough. Unity does
