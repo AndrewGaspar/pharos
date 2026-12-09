@@ -23,6 +23,7 @@
 #include "core/vtidx.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_hdr_runtime.h"
+#include "ports/anvil11_hdr_hud.h"
 #ifdef ANVIL11_STEREO_REPLAY
 #include <wrl/client.h>
 #include "ports/anvil11_stereo.h"
@@ -534,9 +535,19 @@ std::string args_of(std::initializer_list<long long> v) {
 #define RECORD_REPLAY(call) do {} while (false)
 #endif
 
+namespace hdr_hud = anvil11::hdr::hud;
+
+bool observe_hud(ID3D11DeviceContext* context) {
+  return hdr_hud::observing() && !internal() && game_context(context);
+}
+
+void watch_hud_draw(ID3D11DeviceContext* context) {
+  if (observe_hud(context)) hdr_hud::before_draw(context);
+}
 
 void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (!game_context(ctx)) return CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
+  if (hdr_hud::observing() && !internal()) hdr_hud::before_draw(ctx);
   RECORD_REPLAY(draw(n, start));
 #ifdef ANVIL11_STEREO_REPLAY
   if (n <= 6) stereo::drawn(ctx);
@@ -549,19 +560,26 @@ void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
 #endif
 }
 void WINAPI hk_DrawIndexed(ID3D11DeviceContext* ctx, UINT n, UINT start, INT base) {
+  watch_hud_draw(ctx);
   RECORD_REPLAY(draw_indexed(n, start, base));
   if (capturing_context(ctx)) record_draw(ctx, "DrawIndexed", args_of({n, start, base}), false);
   CTX_ORIG(hk_DrawIndexed, Context_DrawIndexed)(ctx, n, start, base);
 }
 void WINAPI hk_DrawInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT sv, UINT si) {
+  watch_hud_draw(ctx);
   RECORD_REPLAY(draw_instanced(n, inst, sv, si));
   if (capturing_context(ctx)) record_draw(ctx, "DrawInstanced", args_of({n, inst, sv, si}), false);
   CTX_ORIG(hk_DrawInstanced, Context_DrawInstanced)(ctx, n, inst, sv, si);
 }
 void WINAPI hk_DrawIndexedInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT si, INT bv, UINT sinst) {
+  watch_hud_draw(ctx);
   RECORD_REPLAY(draw_indexed_instanced(n, inst, si, bv, sinst));
   if (capturing_context(ctx)) record_draw(ctx, "DrawIndexedInstanced", args_of({n, inst, si, bv, sinst}), false);
   CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst);
+}
+void WINAPI hk_DrawAuto(ID3D11DeviceContext* ctx) {
+  watch_hud_draw(ctx);
+  CTX_ORIG(hk_DrawAuto, Context_DrawAuto)(ctx);
 }
 void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
   if (!game_context(ctx))
@@ -572,12 +590,22 @@ void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buff
   if (record) aco::rec_draw_indexed_instanced_indirect(b, off);
 #endif
   if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
-  CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off);
+  auto draw = [&] { CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off); };
+  if (hdr_hud::observing() && !internal()) {
+    D3D11_BUFFER_DESC args{};
+    if (b) b->GetDesc(&args);
+    const bool valid = !(off % 4) && off <= args.ByteWidth && args.ByteWidth - off >= 5 * sizeof(UINT) &&
+                       (args.MiscFlags & D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+    const auto again = [](void* args) { (*static_cast<decltype(draw)*>(args))(); };
+    hdr_hud::before_draw(ctx, valid ? +again : nullptr, &draw);
+  }
+  draw();
 #ifdef ANVIL11_STEREO_REPLAY
   stereo::end_hud_draw(hud, record);
 #endif
 }
 void WINAPI hk_DrawInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
+  watch_hud_draw(ctx);
   RECORD_REPLAY(draw_instanced_indirect(b, off));
   if (capturing_context(ctx)) record_draw(ctx, "DrawInstancedIndirect", args_of({off}), false);
   CTX_ORIG(hk_DrawInstancedIndirect, Context_DrawInstancedIndirect)(ctx, b, off);
@@ -593,6 +621,7 @@ void WINAPI hk_DispatchIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT 
   CTX_ORIG(hk_DispatchIndirect, Context_DispatchIndirect)(ctx, b, off);
 }
 void WINAPI hk_ClearRTV(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v, const FLOAT c[4]) {
+  if (observe_hud(ctx)) hdr_hud::clear_color(ctx, v, c);
   RECORD_REPLAY(clear_rtv(v, c));
   if (capturing_context(ctx) && v) {
     std::string s;
@@ -603,6 +632,7 @@ void WINAPI hk_ClearRTV(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* v, con
   CTX_ORIG(hk_ClearRTV, Context_ClearRenderTargetView)(ctx, sr::clear_rtv(ctx, v), c);
 }
 void WINAPI hk_ClearDSV(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 st) {
+  if (observe_hud(ctx)) hdr_hud::clear_depth(ctx, v, f, d, st);
   RECORD_REPLAY(clear_dsv(v, f, d, st));
   if (capturing_context(ctx) && v) {
     std::string s;
@@ -631,6 +661,7 @@ void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
   CTX_ORIG(hk_ClearUAVu, Context_ClearUnorderedAccessViewUint)(ctx, v, c);
 }
 void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
+  if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
   RECORD_REPLAY(copy_resource(dst, src));
   if (capturing_context(ctx)) {
     std::string s = "{\"op\":\"CopyResource\",\"dst\":{";
@@ -643,6 +674,7 @@ void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D1
 }
 void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ssub, const D3D11_BOX* box) {
+  if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
   RECORD_REPLAY(copy_subresource(dst, dsub, x, y, z, src, ssub, box));
   if (capturing_context(ctx)) {
     std::string s;
@@ -658,6 +690,7 @@ void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* d
 }
 void WINAPI hk_ResolveSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, ID3D11Resource* src,
                                   UINT ssub, DXGI_FORMAT fmt) {
+  if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
 #ifdef ANVIL11_STEREO_REPLAY
   if (ACO_REC_WANT(ctx)) {
     Microsoft::WRL::ComPtr<ID3D11Resource> target = dst, source = src;
@@ -751,9 +784,41 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
   stereo::camera_uploaded(ctx, r, sub);
 #endif
 }
+
+template<class T>
+void watch_hud_view_write(ID3D11DeviceContext1* ctx, T* target) {
+  if (!hdr_hud::observing() || internal()) return;
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext> base;
+  if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&base))) && game_context(base.Get()))
+    hdr_hud::foreign_write(base.Get(), target);
+}
+
+void WINAPI hk_CopySubresourceRegion1(ID3D11DeviceContext1* ctx, ID3D11Resource* dst, UINT ds, UINT x, UINT y, UINT z,
+                                      ID3D11Resource* src, UINT ss, const D3D11_BOX* box, UINT flags) {
+  watch_hud_view_write(ctx, dst);
+  CTX_ORIG(hk_CopySubresourceRegion1, Context1_CopySubresourceRegion1)(ctx, dst, ds, x, y, z, src, ss, box, flags);
+}
+void WINAPI hk_ClearView(ID3D11DeviceContext1* ctx, ID3D11View* view, const FLOAT color[4], const D3D11_RECT* rects, UINT n) {
+  watch_hud_view_write(ctx, view);
+  CTX_ORIG(hk_ClearView, Context1_ClearView)(ctx, view, color, rects, n);
+}
+void WINAPI hk_DiscardResource(ID3D11DeviceContext1* ctx, ID3D11Resource* resource) {
+  watch_hud_view_write(ctx, resource);
+  CTX_ORIG(hk_DiscardResource, Context1_DiscardResource)(ctx, resource);
+}
+void WINAPI hk_DiscardView(ID3D11DeviceContext1* ctx, ID3D11View* view) {
+  watch_hud_view_write(ctx, view);
+  CTX_ORIG(hk_DiscardView, Context1_DiscardView)(ctx, view);
+}
+void WINAPI hk_DiscardView1(ID3D11DeviceContext1* ctx, ID3D11View* view, const D3D11_RECT* rects, UINT n) {
+  watch_hud_view_write(ctx, view);
+  CTX_ORIG(hk_DiscardView1, Context1_DiscardView1)(ctx, view, rects, n);
+}
+
 HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D11CommandList** out) {
   HRESULT hr = CTX_ORIG(hk_FinishCommandList, Context_FinishCommandList)(ctx, restore, out);
   if (!game_context(ctx)) return hr;
+  if (hdr_hud::observing() && !internal()) hdr_hud::finish_deferred(ctx, SUCCEEDED(hr) && out ? *out : nullptr);
   sr::finished_list(ctx, SUCCEEDED(hr) && out ? *out : nullptr);
 #ifdef ANVIL11_STEREO_REPLAY
   stereo::finish_list(ctx, SUCCEEDED(hr) && out ? *out : nullptr);
@@ -771,6 +836,7 @@ HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D
 }
 void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* cl, BOOL restore) {
   if (ctx != g_immediate.load()) return CTX_ORIG(hk_ExecuteCommandList, Context_ExecuteCommandList)(ctx, cl, restore);
+  if (hdr_hud::observing() && !internal()) hdr_hud::execute_deferred(ctx, cl);
   RECORD_REPLAY(execute(cl, restore));
 #ifdef ANVIL11_STEREO_REPLAY
   stereo::before_list(ctx, cl);
@@ -818,6 +884,7 @@ void hook_context(ID3D11DeviceContext* ctx) {
   hook_vtable(ctx, Context_DrawIndexed, reinterpret_cast<void*>(hk_DrawIndexed));
   hook_vtable(ctx, Context_DrawInstanced, reinterpret_cast<void*>(hk_DrawInstanced));
   hook_vtable(ctx, Context_DrawIndexedInstanced, reinterpret_cast<void*>(hk_DrawIndexedInstanced));
+  hook_vtable(ctx, Context_DrawAuto, reinterpret_cast<void*>(hk_DrawAuto));
   hook_vtable(ctx, Context_DrawIndexedInstancedIndirect, reinterpret_cast<void*>(hk_DrawIndexedInstancedIndirect));
   hook_vtable(ctx, Context_DrawInstancedIndirect, reinterpret_cast<void*>(hk_DrawInstancedIndirect));
   hook_vtable(ctx, Context_Dispatch, reinterpret_cast<void*>(hk_Dispatch));
@@ -833,6 +900,14 @@ void hook_context(ID3D11DeviceContext* ctx) {
   hook_vtable(ctx, Context_Unmap, reinterpret_cast<void*>(hk_Unmap));
   hook_vtable(ctx, Context_UpdateSubresource, reinterpret_cast<void*>(hk_UpdateSubresource));
   hook_vtable(ctx, Context_ExecuteCommandList, reinterpret_cast<void*>(hk_ExecuteCommandList));
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext1> extended;
+  if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&extended)))) {
+    hook_vtable(extended.Get(), Context1_CopySubresourceRegion1, reinterpret_cast<void*>(hk_CopySubresourceRegion1));
+    hook_vtable(extended.Get(), Context1_ClearView, reinterpret_cast<void*>(hk_ClearView));
+    hook_vtable(extended.Get(), Context1_DiscardResource, reinterpret_cast<void*>(hk_DiscardResource));
+    hook_vtable(extended.Get(), Context1_DiscardView, reinterpret_cast<void*>(hk_DiscardView));
+    hook_vtable(extended.Get(), Context1_DiscardView1, reinterpret_cast<void*>(hk_DiscardView1));
+  }
 }
 
 // ---- device hooks ----
