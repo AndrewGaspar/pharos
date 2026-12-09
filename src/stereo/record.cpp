@@ -278,10 +278,10 @@ using Cb1Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext1*, UINT, UINT, ID3D11
 
 unsigned filter_camera(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT count,
                        ID3D11Buffer* const* buffers, const UINT* first, [[maybe_unused]] const UINT* lengths,
-                       ID3D11Buffer** output, UINT* offsets, UINT* sizes) {
+                       ID3D11Buffer** output, UINT* offsets, UINT* sizes, [[maybe_unused]] std::shared_ptr<void>& pin) {
 #ifdef ANVIL11_STEREO_REPLAY
   return anvil11::stereo::filter_camera(ctx, stage == kVS || stage == kPS || stage == kCS, start, count,
-                                       buffers, first, lengths, output, offsets, sizes);
+                                       buffers, first, lengths, output, offsets, sizes, pin);
 #else
   return cam_filter(ctx, stage, start, count, buffers, first, output, offsets, sizes);
 #endif
@@ -319,7 +319,8 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
                                                     ID3D11Buffer* const* b) {                                       \
     ID3D11Buffer* rb[16];                                                                                           \
     UINT rf[16], rn[16];                                                                                            \
-    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, nullptr, nullptr, rb, rf, rn) : 0;                 \
+    std::shared_ptr<void> pin;                                                                                      \
+    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, nullptr, nullptr, rb, rf, rn, pin) : 0;            \
     bool rec = ACO_REC_WANT(self);                                                                                  \
     if (rec) {                                                                                                      \
       Refs<ID3D11Buffer> r(b, n);                                                                                   \
@@ -352,7 +353,8 @@ void cam_rebind(ID3D11DeviceContext* self, SetCb1 set1, UINT s, unsigned mask, I
                                                      ID3D11Buffer* const* b, const UINT* f, const UINT* k) {        \
     ID3D11Buffer* rb[16];                                                                                           \
     UINT rf[16], rn[16];                                                                                            \
-    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, f, k, rb, rf, rn) : 0;                            \
+    std::shared_ptr<void> pin;                                                                                      \
+    unsigned mask = n <= 16 ? filter_camera(self, Stage, s, n, b, f, k, rb, rf, rn, pin) : 0;                       \
     bool rec = ACO_REC_WANT(self);                                                                                  \
     if (rec) {                                                                                                      \
       Refs<ID3D11Buffer> r(b, n);                                                                                   \
