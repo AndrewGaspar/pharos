@@ -48,7 +48,7 @@ options = ["trace.enabled"]
 file = "ini"
 type = "bool"
 label = "HDR in Quiver streams"
-help = "Use native HDR in a negotiated landscape HDR stream. Use Borderless and the game's resolution and refresh settings. Turn off DLSS, frame generation, their hotkeys, and stereo."
+help = "Use native HDR in a negotiated landscape stream with the game set to Borderless and its own resolution and refresh. Turn off DLSS, frame generation, their hotkeys, and stereo."
 apply = "restart"
 
 [option."hdr.startup_window_mode"]
