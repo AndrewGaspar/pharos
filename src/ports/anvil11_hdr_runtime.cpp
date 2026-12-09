@@ -115,6 +115,7 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   HWND window = nullptr;
   Extent output{};
   bool sr_layout = false;
+  bool stream_mono = false;
   bool sr_eval = false;
   bool wide_probe = false, wide_active = false;
   ULONGLONG next_wide_probe = 0;
@@ -231,13 +232,40 @@ ComPtr<ID3D11Texture2D> driver_buffer(IDXGISwapChain* chain) {
   return buffer;
 }
 
+bool lab_configured() {
+  static const bool enabled = aco::lab_active() && ini_read(L"hdr", L"mono_probe", "0") == "1";
+  return enabled;
+}
+
+bool lab_stream_geometry() {
+  static const bool enabled = lab_configured() && ini_read(L"hdr", L"stream_geometry_probe", "0") == "1";
+  return enabled;
+}
+
+bool flag_set(const wchar_t* name) {
+  wchar_t value[2]{};
+  return GetEnvironmentVariableW(name, value, 2) == 1 && value[0] == L'1';
+}
+
+bool stream_configured() {
+  // Target::Display in quiver-stream-host carries the gamescope display and
+  // capture socket. Only the negotiated HDR display sets both HDR flags.
+  static const bool enabled = !aco::lab_active() && ini_read(L"hdr", L"stream", "0") == "1" &&
+      !aco::display_hint_sbs() && GetEnvironmentVariableW(L"GAMESCOPE_WAYLAND_DISPLAY", nullptr, 0) > 1 &&
+      GetEnvironmentVariableW(L"QUIVER_STREAM_CAPTURE_SOCKET", nullptr, 0) > 1 &&
+      flag_set(L"ENABLE_GAMESCOPE_WSI") && flag_set(L"PROTON_ENABLE_HDR") && !flag_set(L"DXVK_NO_HDR");
+  return enabled;
+}
+
 bool native_wide_configured() {
-  static const bool enabled = configured() && ini_read(L"hdr", L"native_wide_probe", "0") == "1";
+  static const bool enabled = lab_configured() && !lab_stream_geometry() &&
+      ini_read(L"hdr", L"native_wide_probe", "0") == "1";
   return enabled;
 }
 
 bool sr_layout_configured() {
-  static const bool enabled = configured() && ini_read(L"hdr", L"sr_layout_probe", "0") == "1";
+  static const bool enabled = lab_configured() && !lab_stream_geometry() &&
+      ini_read(L"hdr", L"sr_layout_probe", "0") == "1";
   return enabled;
 }
 
@@ -313,7 +341,29 @@ Extent quiver_eye(HWND window, Extent requested, bool startup) {
   return headless_eye_extent(requested, extent, startup ? Extent{title.hdr_startup_width, title.hdr_startup_height} : Extent{});
 }
 
+Extent quiver_mono(HWND window, Extent requested, bool startup) {
+  if (!stereo_display::game_window(window)) return {};
+  sr::InternalScope internal;
+  MONITORINFO monitor{sizeof(monitor)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor)) return {};
+  const auto& rect = monitor.rcMonitor;
+  const Extent actual{UINT(rect.right - rect.left), UINT(rect.bottom - rect.top)};
+  RECT client{};
+  if (!startup && !coordinates::monitor_filling_client(window, &client)) return {};
+
+  // Unity's catalog can give the native phone mode an engine-compatible
+  // alias. Reuse the ordinary mode mapping solely when it resolves to
+  // this monitor. An unmapped request is never guessed from its aspect.
+  if (requested != actual && profile().mode_shape) {
+    auto mapped = requested;
+    if (sr::real_mode(&mapped.width, &mapped.height) && mapped == actual) requested = mapped;
+  }
+  const auto& title = profile();
+  return mono_stream_extent(requested, actual, startup, {title.hdr_startup_width, title.hdr_startup_height});
+}
+
 bool carrier_window(const Carrier& c, Extent eye, bool startup = false) {
+  if (c.stream_mono) return quiver_mono(c.window, eye, startup) == eye;
   return c.headless_wide ? quiver_eye(c.window, eye, startup) == eye
                          : desktop_window(c.window, eye.width, eye.height, startup);
 }
@@ -1285,12 +1335,12 @@ bool dump_wide_pair(const StereoPresent& pair, uint64_t recorder_serial) {
 }  // namespace
 
 bool configured() {
-  static const bool probe = aco::lab_active() && ini_read(L"hdr", L"mono_probe", "0") == "1";
-  return probe;
+  return lab_configured() || stream_configured();
 }
 
 bool native_eyes_configured() {
-  static const bool opt_in = configured() && (ini_read(L"hdr", L"native_eyes_probe", "0") == "1" || native_wide_configured());
+  static const bool opt_in = lab_configured() && !lab_stream_geometry() &&
+      (ini_read(L"hdr", L"native_eyes_probe", "0") == "1" || native_wide_configured());
   return opt_in;
 }
 
@@ -1478,9 +1528,15 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   const bool native_options = title_options();
   const bool borderless = sr::game_startup_borderless();
   const bool headless = quiver_wide_configured();
+  const bool mono_stream = stream_configured() || lab_stream_geometry();
   const Extent requested{b.Width, b.Height};
-  const Extent eye = headless ? quiver_eye(desc.OutputWindow, requested, true) : requested;
-  const bool geometry = headless ? eye.width != 0 : desktop_window(desc.OutputWindow, b.Width, b.Height, true);
+  Extent eye = requested;
+  if (mono_stream) eye = quiver_mono(desc.OutputWindow, requested, true);
+  else if (headless) eye = quiver_eye(desc.OutputWindow, requested, true);
+  const bool geometry = (mono_stream || headless) ? eye.width != 0
+      : desktop_window(desc.OutputWindow, b.Width, b.Height, true);
+  const char* mode = lab_stream_geometry() ? "lab stream geometry" : mono_stream ? "Quiver mono stream"
+                                          : headless ? "Quiver SBS" : "lab desktop";
   if (!native_options || !device || !desc.Windowed || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
       desc.BufferCount != 1 || desc.SwapEffect != DXGI_SWAP_EFFECT_DISCARD || b.Format != kSdr ||
       !(desc.BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) || (desc.Flags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) ||
@@ -1488,9 +1544,9 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true))
       ACO_LOG("hdr: startup eligibility declined (%ux%u format=%u buffers=%u swap=%u windowed=%d flags=0x%x "
-              "samples=%u native-options=%d verified-borderless=%d geometry=%d Quiver=%d)",
+              "samples=%u native-options=%d verified-borderless=%d geometry=%d, %s)",
               b.Width, b.Height, UINT(b.Format), desc.BufferCount, UINT(desc.SwapEffect), desc.Windowed, desc.Flags,
-              desc.SampleDesc.Count, native_options, borderless, geometry, headless);
+              desc.SampleDesc.Count, native_options, borderless, geometry, mode);
     return false;
   }
   ComPtr<Carrier> c;
@@ -1501,6 +1557,7 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   c->logical.BufferDesc.Height = eye.height;
   c->window = desc.OutputWindow;
   c->output = eye;
+  c->stream_mono = mono_stream;
   c->sr_layout = sr_layout_configured();
   c->headless_wide = headless;
   c->wide_probe = headless || (native_wide_configured() && !c->sr_layout && stereo_display::native_full_transport_available());
@@ -1555,8 +1612,8 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   }
   fresh_frame(*c.Get());
   *chain = physical.Detach();
-  ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier, logical %ux%u, output peak %.1f nits%s",
-          actual.width, actual.height, eye.width, eye.height, c->display.max_nits, headless ? " (Quiver SBS)" : "");
+  ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier, logical %ux%u, output peak %.1f nits (%s)",
+          actual.width, actual.height, eye.width, eye.height, c->display.max_nits, mode);
   return true;
 }
 
@@ -1692,7 +1749,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   if (!c || context != c->immediate.Get()) return false;
   std::lock_guard lock(c->mutex);
   if (!c->display.monitor || (replay && (replay->owner != c.Get() || replay->key != c->frame.key))) return false;
-  const bool observe_movie = !replay && !c->wide_active;
+  const bool observe_movie = !replay && !c->wide_active && lab_configured();
   if (hash == kMovie && count == 4 && vertex == kMovieVs) {
     if (observe_movie) {
       observe_movie_draw(*c.Get(), context, true, vertex, count);
@@ -1878,7 +1935,8 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   } else {
     const auto path = frame_path(c->frame, c->display.monitor != nullptr);
     const bool world = !c->split_client.load() && path == FramePath::hdr_world && c->hud_srv &&
-                       desktop_window(c->logical.OutputWindow, c->output.width, c->output.height);
+                       (c->stream_mono ? carrier_window(*c.Get(), c->output)
+                                       : desktop_window(c->logical.OutputWindow, c->output.width, c->output.height));
     evaluated = compose_sr(chain, *c.Get(), physical.Get());
     if (evaluated) c->sr_pending = c->number;
     const bool cached_left = c->native_left && c->native_left_key == f.key;
@@ -1973,10 +2031,13 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   const bool canonical_client = c->sr_layout && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
                                 desktop_window(next.OutputWindow, kWidth, kHeight);
   const bool startup = c->number <= 120;
-  const auto stream_eye = c->headless_wide && next.Windowed && d.Format == kSdr
-      ? quiver_eye(next.OutputWindow, requested, startup) : Extent{};
-  const auto layout = stream_eye.width ? RenderLayout{stream_eye, stream_eye}
-                                      : plan_layout(requested, render_extent(*c.Get()), canonical_client);
+  Extent stream{};
+  if (next.Windowed && d.Format == kSdr) {
+    if (c->stream_mono) stream = quiver_mono(next.OutputWindow, requested, startup);
+    else if (c->headless_wide) stream = quiver_eye(next.OutputWindow, requested, startup);
+  }
+  const auto layout = stream.width ? RenderLayout{stream, stream}
+                                   : plan_layout(requested, render_extent(*c.Get()), canonical_client);
   d.Width = layout.render.width;
   d.Height = layout.render.height;
   ComPtr<ID3D11Texture2D> game;
@@ -1987,16 +2048,17 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     return true;
   }
   const bool retain = !c->retired_hdr && d.Format == kSdr &&
-      (c->headless_wide ? stream_eye.width != 0 : carrier_window(*c.Get(), layout.output, startup));
-  const Extent actual = stream_eye.width ? kNativeSbsOutput : layout.output;
+      ((c->stream_mono || c->headless_wide) ? stream.width != 0 : carrier_window(*c.Get(), layout.output, startup));
+  const bool stream_wide = c->headless_wide && stream.width;
+  const Extent actual = stream_wide ? kNativeSbsOutput : layout.output;
   const DXGI_FORMAT physical_format = retain ? kHdr : d.Format;
-  const bool reuse = (layout.split() || stream_eye.width) && reusable_output(chain, *c.Get(), actual, physical_format, flags);
+  const bool reuse = (layout.split() || stream.width) && reusable_output(chain, *c.Get(), actual, physical_format, flags);
   result = reuse ? S_OK : orig<Resize>(chain, SwapChain_ResizeBuffers)(
       chain, 2, actual.width, actual.height, physical_format, flags);
   if (FAILED(result)) return true;
   c->logical = next;
   c->output = layout.output;
-  c->wide_active = stream_eye.width && retain;
+  c->wide_active = stream_wide && retain;
   c->next_wide_probe = 0;
   invalidate_wide_pair(*c.Get());
   c->native_eye_surfaces = {};
@@ -2027,8 +2089,11 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   }
   setup_hdr_hud(*c.Get());
   ACO_LOG("hdr: revalidated physical carrier and renewed logical RGBA8 buffer (%ux%u)", d.Width, d.Height);
-  if (stream_eye.width)
+  if (stream_wide)
     ACO_LOG("hdr: Quiver carrier %ux%u, logical eye %ux%u, epoch=%llu, physical-reuse=%d", actual.width, actual.height,
+            d.Width, d.Height, static_cast<unsigned long long>(c->generation), reuse);
+  if (c->stream_mono && stream.width)
+    ACO_LOG("hdr: mono stream resize %ux%u -> %ux%u, epoch=%llu, physical-reuse=%d", requested.width, requested.height,
             d.Width, d.Height, static_cast<unsigned long long>(c->generation), reuse);
   if (c->sr_layout)
     ACO_LOG("hdr: layout render=%ux%u output=%ux%u generation=%llu physical-reuse=%d", d.Width, d.Height,
@@ -2051,6 +2116,7 @@ void set_windowed(IDXGISwapChain* chain, BOOL windowed) {
 }
 
 std::string status(DumpRequest dump) {
+  if (dump != DumpRequest::none && !aco::lab_active()) return "{\"error\":\"HDR readback requires a lab\"}";
   ComPtr<Carrier> c;
   {
     std::lock_guard lock(g_owner_mutex);

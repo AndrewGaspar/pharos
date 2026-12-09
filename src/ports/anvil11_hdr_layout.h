@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace anvil11::hdr {
 
 struct Extent {
@@ -22,6 +24,19 @@ constexpr Extent headless_eye_extent(Extent requested, Extent monitor, Extent pl
   if (monitor != kNativeSbsOutput) return {};
   if (requested == kLayoutOutput || requested == kNativeSbsOutput) return kLayoutOutput;
   if (placeholder.width && placeholder.height && requested == placeholder) return placeholder;
+  return {};
+}
+
+// The native phone profile keeps one logical and physical image at the
+// validated landscape output. Before mapping, allow only the title's
+// witnessed bootstrap size or its canonical saved 1080p mode.
+constexpr Extent mono_stream_extent(Extent requested, Extent monitor, bool startup, Extent placeholder = {}) {
+  const auto w = std::uint64_t(monitor.width), h = std::uint64_t(monitor.height);
+  if (h < 720 || h > 2160 || w > 3840 || (w & 1) || (h & 1) || w * 9 < h * 16 || w * 4 > h * 9)
+    return {};
+  if (requested == monitor) return requested;
+  if (startup && (requested == kLayoutOutput || (placeholder.width && placeholder.height && requested == placeholder)))
+    return requested;
   return {};
 }
 
