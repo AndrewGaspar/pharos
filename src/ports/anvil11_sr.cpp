@@ -435,6 +435,10 @@ struct EyeFeature {
 // ---- SR resources ----
 struct FgEyeSnapshot {
   ComPtr<ID3D11Texture2D> motion, depth, hudless;
+  ComPtr<ID3D11Texture2D> placed_hudless;
+  ComPtr<ID3D11RenderTargetView> placed_hudless_rtv;
+  ComPtr<ID3D11ShaderResourceView> raw_hudless_srv;
+  ID3D11Resource* raw_hudless_key = nullptr;
   FgCamera camera{};
   UINT width = 0, height = 0;
   float jitter_x = 0, jitter_y = 0;
@@ -444,6 +448,7 @@ struct FgEyeSnapshot {
 struct NativeFgView {
   EyeHistory<Cam> history;
   Cam camera{};
+  ComPtr<ID3D11Texture2D> scene;
   uint64_t pending = kNoFrame;
   bool candidate = false;
 };
@@ -1321,7 +1326,7 @@ bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, 
 
 void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth, ID3D11Texture2D* scene, const Cam& cur,
                     const Cam& previous, float jx, float jy, uint64_t frame) {
-  if (!fg::capture_enabled() || config().compare || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
+  if (!fg::capture_enabled() || config().compare)
     return;
   // SR has already matched the camera, depth-list identity and graded scene for this eye.
   // S.mv, the game's depth target and S.out can all be overwritten by replay of the other eye.
@@ -1330,7 +1335,7 @@ void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth
   const bool snapshot = config().fg_hudless;
   if (!fg_camera(cur, previous, camera) || !snapshot_eye_texture(c, view.motion, S.mv.Get()) ||
       !snapshot_eye_texture(c, view.depth, depth) ||
-      (snapshot && !snapshot_eye_texture(c, view.hudless, scene)))
+      (snapshot && !snapshot_eye_texture(c, view.hudless, scene, D3D11_BIND_SHADER_RESOURCE)))
     return;
   view.camera = camera;
   view.width = C.sw;
@@ -1343,7 +1348,7 @@ void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth
 
 void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam& cur, const Cam& previous,
                        float jx, float jy, uint64_t frame) {
-  if (stereo_active() || !fg::capture_enabled() || config().compare || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
+  if (eye_sources_active() || !fg::capture_enabled() || config().compare)
     return;
   {
     std::lock_guard lk(g_depth_mu);
@@ -1352,13 +1357,7 @@ void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam
   FgCamera camera{};
   if (!fg_camera(cur, previous, camera)) return;
   const bool snapshot = config().fg_hudless;
-  if (snapshot && !S.fg_hudless) {
-    D3D11_TEXTURE2D_DESC desc{};
-    S.out->GetDesc(&desc);
-    desc.BindFlags = 0;
-    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, &S.fg_hudless))) return;
-  }
-  if (snapshot) c->CopyResource(S.fg_hudless.Get(), S.out.Get());
+  if (snapshot && !snapshot_eye_texture(c, S.fg_hudless, S.out.Get(), D3D11_BIND_SHADER_RESOURCE)) return;
   S.fg_snapshot = snapshot;
   S.fg_depth = depth;
   S.fg_camera = camera;
@@ -1381,11 +1380,11 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
   const bool stereo = native_fg_stereo();
   if (!fg::capture_enabled() || (C.carrier && !stereo) || stereo_active() || fg12_bootstrapping() || config().compare ||
       !C.real_bb || scene == C.real_bb.Get() || !g_game || !g_game->native_aa_off || !g_game->native_aa_off() ||
-      C.sw != C.dw || C.sh != C.dh || !full_viewport(c, C.dw, C.dh))
+      C.rw != C.dw || C.rh != C.dh || !full_viewport(c, C.sw, C.sh))
     return;
   D3D11_TEXTURE2D_DESC desc{};
   scene->GetDesc(&desc);
-  if (desc.Width != C.dw || desc.Height != C.dh || desc.Format != profile().scene_format ||
+  if (desc.Width != C.sw || desc.Height != C.sh || desc.Format != profile().scene_format ||
       desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1)
     return;
   const uint64_t frame = g_frame.load();
@@ -1430,6 +1429,7 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
   }
   view.pending = frame;
   view.camera = current;
+  view.scene = scene;
   view.candidate = true;
   const auto& history = view.history;
   if (!history.consecutive(frame)) return;
@@ -1455,7 +1455,7 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
           capture_fg_eye(immediate, eye, depth.Get(), scene, current, previous, 0, 0, frame);
           return true;
         }
-        return !snapshot || snapshot_eye_texture(immediate, S.fg_hudless, scene);
+        return !snapshot || snapshot_eye_texture(immediate, S.fg_hudless, scene, D3D11_BIND_SHADER_RESOURCE);
       }))
     return;
   if (stereo) return;
@@ -2257,16 +2257,16 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   auto scene = texture(rt.Get());
   auto ui = texture(t0.Get());
   if (!scene || !ui) return false;
-  if (!routing) {
-    capture_native_fg(c, scene.Get());
-    return false;  // native FG observes the game pass; it does not replace any game draw
-  }
-  if (!make_resources()) return false;
   D3D11_TEXTURE2D_DESC sd;
   scene->GetDesc(&sd);
   if (profile().scene_fit && sd.SampleDesc.Count == 1 && sd.Format == profile().scene_format &&
       !(sd.Width == C.sw && sd.Height == C.sh) && scene_fits(sd.Width, sd.Height))
     set_scene(sd.Width, sd.Height);
+  if (!routing) {
+    capture_native_fg(c, scene.Get());
+    return false;  // native FG observes the game pass; it does not replace any game draw
+  }
+  if (!make_resources()) return false;
   if (sd.Width != C.sw || sd.Height != C.sh || sd.SampleDesc.Count != 1 || sd.Format != profile().scene_format) {
     static std::atomic<int> once{0};
     if (once.fetch_add(1) < 3)
@@ -2376,26 +2376,15 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   auto t = texture(rt.Get());
   ID3D11Texture2D* game_bb = C.virt ? C.virt_tex.Get() : C.real_bb.Get();
   if (!t || t.Get() != game_bb || !C.real_rtv) return false;
-  if (fg_native && full_viewport(c, C.dw, C.dh))
-    native_view.history.accept(frame, 0, native_view.camera);
-  if (fg_source && (!fg_native || native_view.history.evaluated == frame)) {
-    S.fg_copy = frame;
-    static bool logged_native = false;
-    if (fg_native && !logged_native) {
-      ACO_LOG("fg: captured native %ux%u motion, depth and color with Super Resolution off", C.dw, C.dh);
-      logged_native = true;
-    }
-  }
-  if (!composited && !native_fit) return false;
-  if (!S.out_srv) return false;
   ComPtr<ID3D11ShaderResourceView> t0;
   c->PSGetShaderResources(0, 1, &t0);
   std::optional<SceneRect> placement;
-  if (stereo_fit && eye.upscaled == frame) {
+  if (fitted_scene() && (fg_native || ((stereo_fit || fg_source) && eye.upscaled == frame))) {
     // The final copy must read the scene just reconstructed for this eye. Its native viewport
     // supplies the fitted scene's placement, independently of the SR output texture size.
     auto source = texture(t0.Get());
-    if (source && source.Get() == note(frame).scene) {
+    auto* observed = fg_native ? native_view.scene.Get() : note(frame).scene;
+    if (source && source.Get() == observed) {
       D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
       UINT count = std::size(viewports);
       c->RSGetViewports(&count, viewports);
@@ -2408,7 +2397,7 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
     if (placement) {
       const SceneRect full{0, 0, float(C.dw), float(C.dh)};
       const bool clear = !same_scene_rect(*placement, full, 0.5f);
-      if (C.virt) {
+      if (stereo_fit && C.virt) {
         if (eye.fitted_source_frame != frame || !place_eye_output(eye, eye.fitted_source_srv.Get(), *placement, clear))
           placement.reset();
         else
@@ -2420,7 +2409,19 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
       }
     }
   }
+  if (fg_native && (fitted_scene() ? eye.fitted_copy == frame : full_viewport(c, C.dw, C.dh)))
+    native_view.history.accept(frame, 0, native_view.camera);
+  if (fg_source && (!fg_native || native_view.history.evaluated == frame) &&
+      (!fitted_scene() || eye.fitted_copy == frame)) {
+    S.fg_copy = frame;
+    static bool logged_native = false;
+    if (fg_native && !logged_native) {
+      ACO_LOG("fg: captured native %ux%u motion, depth and color with Super Resolution off", C.dw, C.dh);
+      logged_native = true;
+    }
+  }
   if (!composited) return false;  // observe the native DLAA copy without replacing it
+  if (!S.out_srv) return false;
   InternalScope internal;
   ID3D11RenderTargetView* o = C.real_rtv.Get();
   set_rt(c, 1, &o, nullptr);
@@ -3297,24 +3298,67 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   g_frame.fetch_add(1);
 }
 
+bool fitted_fg_scene(unsigned index, uint64_t frame, FgInputs& in) {
+  if (!fitted_scene()) return true;
+  const auto& scene = g_eye_scene[index];
+  if (scene.fitted_copy != frame) return false;
+  const SceneRect& viewport = scene.fitted_rect;
+  const auto region = raster_scene_region(viewport.x, viewport.y, viewport.width, viewport.height, C.dw, C.dh);
+  if (!region) return false;
+  in.scene_region = *region;
+  if (!in.hudless) return true;
+
+  D3D11_TEXTURE2D_DESC source{};
+  in.hudless->GetDesc(&source);
+  const SceneRect local{viewport.x - float(region->x), viewport.y - float(region->y), viewport.width, viewport.height};
+  if (source.Width == region->width && source.Height == region->height && source.Format == C.fmt &&
+      same_scene_rect(local, {0, 0, float(source.Width), float(source.Height)}, 0.01f))
+    return true;
+
+  auto& view = S.fg_eye[index];
+  D3D11_TEXTURE2D_DESC current{};
+  if (view.placed_hudless) view.placed_hudless->GetDesc(&current);
+  if (current.Width != region->width || current.Height != region->height || current.Format != C.fmt ||
+      !view.placed_hudless_rtv) {
+    D3D11_TEXTURE2D_DESC placed{};
+    placed.Width = region->width;
+    placed.Height = region->height;
+    placed.MipLevels = placed.ArraySize = placed.SampleDesc.Count = 1;
+    placed.Format = C.fmt;
+    placed.Usage = D3D11_USAGE_DEFAULT;
+    placed.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dev->CreateTexture2D(&placed, nullptr, view.placed_hudless.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(view.placed_hudless.Get(), nullptr,
+                                            view.placed_hudless_rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  auto* src = srv_for(in.hudless, view.raw_hudless_key, view.raw_hudless_srv, source.Format);
+  if (!src || !draw_to_rect(view.placed_hudless_rtv.Get(), src, local, false)) return false;
+  in.hudless = view.placed_hudless.Get();
+  return true;
+}
+
 bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
   if (eye_sources_active() || sc != C.sc || frame == kNoFrame || S.fg_frame != frame || S.fg_copy != frame || !S.mv ||
       !S.fg_depth)
     return false;
-  out->mv = S.mv.Get();
-  out->depth = S.fg_depth.Get();
-  out->hudless = S.fg_snapshot ? S.fg_hudless.Get() : nullptr;
-  out->mv->AddRef();
-  out->depth->AddRef();
-  if (out->hudless) out->hudless->AddRef();
-  out->render_w = C.sw;
-  out->render_h = C.sh;
-  out->jitter_x = S.fg_jx;
-  out->jitter_y = S.fg_jy;
-  out->frame = frame;
-  out->cam = S.fg_camera;
+  FgInputs input{};
+  input.mv = S.mv.Get();
+  input.depth = S.fg_depth.Get();
+  input.hudless = S.fg_snapshot ? S.fg_hudless.Get() : nullptr;
+  input.render_w = C.sw;
+  input.render_h = C.sh;
+  input.jitter_x = S.fg_jx;
+  input.jitter_y = S.fg_jy;
+  input.frame = frame;
+  input.cam = S.fg_camera;
+  if (!fitted_fg_scene(0, frame, input)) return false;
+  input.mv->AddRef();
+  input.depth->AddRef();
+  if (input.hudless) input.hudless->AddRef();
+  *out = input;
   return true;
 }
 
@@ -3326,21 +3370,28 @@ bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
     return false;
   if (native_fg_stereo() && (S.fg_native[0].history.evaluated != frame || S.fg_native[1].history.evaluated != frame))
     return false;
+  FgInputs pair[2]{};
   for (unsigned eye = 0; eye < 2; ++eye) {
     const FgEyeSnapshot& view = S.fg_eye[eye];
-    auto& in = out[eye];
+    auto& in = pair[eye];
     in.mv = view.motion.Get();
     in.depth = view.depth.Get();
     in.hudless = view.has_hudless ? view.hudless.Get() : nullptr;
-    in.mv->AddRef();
-    in.depth->AddRef();
-    if (in.hudless) in.hudless->AddRef();
     in.render_w = view.width;
     in.render_h = view.height;
     in.jitter_x = view.jitter_x;
     in.jitter_y = view.jitter_y;
     in.frame = frame;
     in.cam = view.camera;
+    if (!fitted_fg_scene(eye, frame, in)) return false;
+  }
+  if (pair[0].scene_region != pair[1].scene_region) return false;
+  for (unsigned eye = 0; eye < 2; ++eye) {
+    const auto& in = pair[eye];
+    in.mv->AddRef();
+    in.depth->AddRef();
+    if (in.hudless) in.hudless->AddRef();
+    out[eye] = in;
   }
   static bool logged_native_pair = false;
   if (native_fg_stereo() && !logged_native_pair) {

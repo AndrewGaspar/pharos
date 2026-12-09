@@ -8,6 +8,7 @@
 #include "fg/fg_d3d12.h"
 #include "fg/camera.h"
 #include "fg/color.h"
+#include "fg/d3d11-region.h"
 #include "core/hook.h"
 #include "core/vtidx.h"
 #ifdef AEGIS_ODYSSEY
@@ -134,6 +135,7 @@ struct Set {
   Shared color, depth, mv, hudless;
   Shared out[kMaxGen];  // OutputInterpolated of generated index 1..n_gen
   ID3D11Texture2D* real = nullptr;  // D3D11-only copy of the real frame, presented after the generated ones
+  FgSceneRegion region;
   UINT64 eval_v = 0;  // D3D12 fence value when the last evaluation using this set is done
   unsigned n_gen = 0;  // generated frames of that evaluation
   // Per generated index: completion value, timestamp ring slot and that slot's end timestamp before
@@ -206,6 +208,7 @@ struct State {
   HANDLE game_event = nullptr;  // for CPU waits on the game thread (wait_d3d12 uses fence_event)
   uint32_t tex_w = 0, tex_h = 0;
   DXGI_FORMAT tex_fmt = DXGI_FORMAT_UNKNOWN;
+  FgSceneRegion scene_region;
 
   // [fg] verify=1: periodically read back (previous real, generated, current real) and log how the
   // generated frame differs from its neighbours; also written to out/fgverify/*.ppm.
@@ -231,8 +234,10 @@ struct StereoState {
   struct Eye {
     Feature feature;
     Set textures;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> composed;
   } eye[2];
   Microsoft::WRL::ComPtr<ID3D11Texture2D> rendered;  // the real pair before any generated Present
+  FgSceneRegion scene_region;
   uint64_t last_input_frame = 0;
   int64_t retry_at = 0;
   bool reset = true, active = false;
@@ -604,10 +609,11 @@ bool ensure_feature(Feature& feature, uint32_t w, uint32_t h, uint32_t rw, uint3
 // outputs (more are created when the multiplier grows, the surplus released when it shrinks). The
 // game thread waits for the sets' evaluations (join + set fences) before calling this with a new
 // n_out, and outputs above the new count are no longer read by any queued job.
-bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool convert) {
+bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool convert, FgSceneRegion region) {
   DXGI_FORMAT f = convert ? DXGI_FORMAT_R10G10B10A2_UNORM : storage_format(bb.Format);
   static unsigned have_out = 0;
-  bool same = S.tex_w == bb.Width && S.tex_h == bb.Height && S.tex_fmt == f && S.swap_fmt == bb.Format;
+  bool same = S.tex_w == bb.Width && S.tex_h == bb.Height && S.tex_fmt == f && S.swap_fmt == bb.Format &&
+              S.scene_region == region;
   if (same && have_out == n_out) return true;
   if (!same) {
     for (Set& s : S.sets) {
@@ -632,10 +638,12 @@ bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool conver
   d.SampleDesc.Count = 1;
   d.Usage = D3D11_USAGE_DEFAULT;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  if (!make_shared(S.outreal, bb.Width, bb.Height, f, true)) return false;
+  const auto scene = region.resolved(bb.Width, bb.Height);
+  if (!make_shared(S.outreal, scene.width, scene.height, f, true)) return false;
   for (Set& s : S.sets) {
+    s.region = region;
     if (!s.real && FAILED(S.dev->CreateTexture2D(&d, nullptr, &s.real))) return false;
-    if (!make_shared(s.color, bb.Width, bb.Height, f, convert)) return false;
+    if (!make_shared(s.color, scene.width, scene.height, f, convert)) return false;
     if (convert) {
       auto decoded = d;
       decoded.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
@@ -648,7 +656,7 @@ bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool conver
       if (k >= n_out) {
         s.decode[k].Reset();
         s.out[k].release();
-      } else if (!make_shared(s.out[k], bb.Width, bb.Height, f, true) ||
+      } else if (!make_shared(s.out[k], scene.width, scene.height, f, true) ||
                  (convert && !s.decode[k] && !S.converter.record(S.dev, s.out[k].t11, s.decoded.Get(), false,
                                                                 &s.decode[k]))) return false;
     }
@@ -657,9 +665,10 @@ bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool conver
   S.tex_w = bb.Width;
   S.tex_h = bb.Height;
   S.tex_fmt = f;
+  S.scene_region = region;
   have_out = n_out;
-  ACO_LOG("fg12: shared textures %ux%u format %d (backbuffer format %d), %u generated output(s) per set", bb.Width,
-          bb.Height, f, bb.Format, n_out);
+  ACO_LOG("fg12: shared textures %ux%u format %d (backbuffer format %d), %u generated output(s) per set",
+          scene.width, scene.height, f, bb.Format, n_out);
   return true;
 }
 
@@ -708,6 +717,7 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
   const DXGI_FORMAT format = st.color.fmt;
   st.n_gen = 0;
   if (st.encode) execute_list(S.imm, st.encode.Get()); // st.real already holds bb
+  else if (st.region != FgSceneRegion{}) copy_scene_region(S.imm, st.color.t11, bb, st.region);
   else S.imm->CopyResource(st.color.t11, bb);
   if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) { gen_fail("inputs"); return false; }
   // The upscaler's HUD-less output is SDR, before the game's HDR output transform.
@@ -1008,6 +1018,10 @@ void fill(ID3D11Texture2D* dst, bool generated_slot, const std::string& show, co
     return;
   }
   bool use_output = show == "outreal" || (generated_slot ? show != "real" : show == "generated");
+  if (use_output && st.region != FgSceneRegion{}) {
+    place_scene_region(S.imm, dst, st.real, display_output(st, k, show == "outreal"), st.region);
+    return;
+  }
   S.imm->CopyResource(dst, use_output ? display_output(st, k, show == "outreal") : st.real);
 }
 
@@ -1881,17 +1895,19 @@ void update_toggle() {
 
 // Configure each color/size/count combination once. A temporary allocation failure
 // can recover without relaunching. A shader compile failure waits for a mode change.
-static bool prepare_output(IDXGISwapChain* sc, const D3D11_TEXTURE2D_DESC& bd, UINT count, bool proxy, int64_t now) {
+static bool prepare_output(IDXGISwapChain* sc, const D3D11_TEXTURE2D_DESC& bd, FgSceneRegion region,
+                           UINT count, bool proxy, int64_t now) {
   struct Output {
     UINT w, h, count;
     DXGI_FORMAT format;
     DXGI_COLOR_SPACE_TYPE cs;
+    FgSceneRegion region;
     bool operator==(const Output&) const = default;
   };
   static Output last{};
   static bool ready = false;
   static int64_t next_try = 0;
-  Output current{bd.Width, bd.Height, count, bd.Format, fg_color::space(sc, bd.Format)};
+  Output current{bd.Width, bd.Height, count, bd.Format, fg_color::space(sc, bd.Format), region};
   if (last != current) {
     if (last.cs != current.cs || last.format != current.format) {
       ACO_LOG("fg12: DXGI color space %u format %u, DLSS-G %s", unsigned(current.cs), unsigned(bd.Format),
@@ -1916,7 +1932,7 @@ static bool prepare_output(IDXGISwapChain* sc, const D3D11_TEXTURE2D_DESC& bd, U
     wait_d3d12(S.done_value);
     if (wait_fence()->GetCompletedValue() < S.done_value) return false;
   }
-  ready = ensure_textures(bd, count, convert);
+  ready = ensure_textures(bd, count, convert, region);
   if (!ready) {
     if (!next_try) ACO_LOG("fg12: texture or color-conversion setup failed; presenting real frames");
     next_try = now + 2000000;
@@ -2064,6 +2080,10 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     S.last_input_frame = in.frame;
     D3D11_TEXTURE2D_DESC bd;
     bb->GetDesc(&bd);
+    const bool fitted = in.scene_region != FgSceneRegion{};
+    const bool fit_supported = !fitted || (external && !proxy && in.scene_region.fits(bd.Width, bd.Height) &&
+                                         bd.SampleDesc.Count == 1 && bd.MipLevels == 1 && bd.ArraySize == 1 &&
+                                         fg_color::space(sc, bd.Format) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
     // Multiplier of this frame (fixed [fg] count, or the dynamic choice) and the generated frames the
     // feature and texture sets are made for (count_max with count=auto, so the multiplier can change
     // per frame without re-creating anything).
@@ -2071,9 +2091,10 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     mult_range(lo, hi);
     const unsigned n_gen = unsigned(std::max(lo, std::min(hi, g_mult.load())) - 1);
     const unsigned feat_gen = unsigned(hi - 1);
-    if (prepare_output(sc, bd, feat_gen, proxy, arrive)) {
+    if (!fit_supported) S.reset = true;
+    if (fit_supported && prepare_output(sc, bd, in.scene_region, feat_gen, proxy, arrive)) {
       bool reusable = true;
-      bool verify = cfg.fg_verify && verify_textures();
+      bool verify = cfg.fg_verify && !fitted && verify_textures();
       if (verify && S.verify_pending > 0 && --S.verify_pending == 0) verify_read();
       if (cfg.fg_sync != "gpu") {
         // Frames alternate between two texture sets; the one we're about to overwrite was last read
@@ -2227,31 +2248,44 @@ bool eye_texture(ID3D11Resource* resource, DXGI_FORMAT format, UINT width, UINT 
 bool stereo_sources(const FgStereoInputs& inputs, D3D11_TEXTURE2D_DESC& color, bool hudless) {
   if (!inputs.compose || !inputs.color[0] || !inputs.color[1] || inputs.color[0] == inputs.color[1] ||
       inputs.eye[0].frame != inputs.eye[1].frame || inputs.eye[0].mv == inputs.eye[1].mv ||
-      inputs.eye[0].depth == inputs.eye[1].depth || (hudless && inputs.eye[0].hudless == inputs.eye[1].hudless))
+      inputs.eye[0].depth == inputs.eye[1].depth || inputs.eye[0].render_w != inputs.eye[1].render_w ||
+      inputs.eye[0].render_h != inputs.eye[1].render_h ||
+      (hudless && inputs.eye[0].hudless == inputs.eye[1].hudless))
     return false;
   inputs.color[0]->GetDesc(&color);
   const bool sdr = color.Format == DXGI_FORMAT_R8G8B8A8_UNORM || color.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
   if (!sdr || color.SampleDesc.Count != 1 || color.ArraySize != 1 || color.MipLevels != 1)
     return false;
+  const auto scene = matched_fg_scene_region(inputs.eye[0].scene_region, inputs.eye[1].scene_region,
+                                             color.Width, color.Height);
+  if (!scene) return false;
   for (unsigned i = 0; i < 2; ++i) {
     const auto& in = inputs.eye[i];
     if (!camera_from(in.cam, false).ok || !eye_texture(inputs.color[i], color.Format, color.Width, color.Height) ||
         !eye_texture(in.depth, DXGI_FORMAT_R32_FLOAT, in.render_w, in.render_h) ||
         !eye_texture(in.mv, DXGI_FORMAT_R16G16_FLOAT, in.render_w, in.render_h) ||
-        (hudless && !eye_texture(in.hudless, color.Format, color.Width, color.Height)))
+        (hudless && !eye_texture(in.hudless, color.Format, scene->width, scene->height)))
       return false;
   }
   return true;
 }
 
-bool stereo_resources(const D3D11_TEXTURE2D_DESC& eye, D3D11_TEXTURE2D_DESC output, unsigned count) {
+bool stereo_resources(D3D11_TEXTURE2D_DESC eye, D3D11_TEXTURE2D_DESC output, FgSceneRegion region, unsigned count) {
   const UINT64 last = std::max(Stereo.eye[0].textures.eval_v, Stereo.eye[1].textures.eval_v);
   if (!wait_eval(last, S.game_event, 200)) return false;
+  const auto scene = region.resolved(eye.Width, eye.Height);
+  eye.MiscFlags = eye.CPUAccessFlags = 0;
+  eye.Usage = D3D11_USAGE_DEFAULT;
+  eye.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   for (auto& stream : Stereo.eye) {
     auto& st = stream.textures;
-    if (!make_shared(st.color, eye.Width, eye.Height, eye.Format, false)) return false;
+    st.region = region;
+    if (region != FgSceneRegion{} && !eye_texture(stream.composed.Get(), eye.Format, eye.Width, eye.Height) &&
+        FAILED(S.dev->CreateTexture2D(&eye, nullptr, stream.composed.ReleaseAndGetAddressOf()))) return false;
+    if (region == FgSceneRegion{}) stream.composed.Reset();
+    if (!make_shared(st.color, scene.width, scene.height, eye.Format, false)) return false;
     for (unsigned j = 0; j < count; ++j)
-      if (!make_shared(st.out[j], eye.Width, eye.Height, eye.Format, true)) return false;
+      if (!make_shared(st.out[j], scene.width, scene.height, eye.Format, true)) return false;
     for (unsigned j = count; j < unsigned(kMaxGen); ++j) st.out[j].release();
   }
   if (!eye_texture(Stereo.rendered.Get(), output.Format, output.Width, output.Height)) {
@@ -2316,17 +2350,20 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
   mult_range(lo, hi);
   const unsigned n_gen = unsigned(std::clamp(g_mult.load(), lo, hi) - 1);
   const unsigned feat_gen = unsigned(hi - 1);
+  const auto region = inputs.eye[0].scene_region;
+  const auto scene = region.resolved(eye_desc.Width, eye_desc.Height);
   if (arrive < Stereo.retry_at) return fallback();
-  if (!stereo_resources(eye_desc, bd, feat_gen)) {
+  if (!stereo_resources(eye_desc, bd, region, feat_gen)) {
     Stereo.retry_at = arrive + 2000000;
     return fallback();
   }
-  Stereo.reset |= inputs.eye[0].frame != Stereo.last_input_frame + 1;
+  Stereo.reset |= inputs.eye[0].frame != Stereo.last_input_frame + 1 || Stereo.scene_region != region;
   Stereo.last_input_frame = inputs.eye[0].frame;
+  Stereo.scene_region = region;
   const Interpolation interp{n_gen, feat_gen, ++S.backbuffer_id};
   for (unsigned i = 0; i < 2; ++i) {
     const auto& input = inputs.eye[i];
-    if (!ensure_feature(Stereo.eye[i].feature, eye_desc.Width, eye_desc.Height, input.render_w, input.render_h,
+    if (!ensure_feature(Stereo.eye[i].feature, scene.width, scene.height, input.render_w, input.render_h,
                         eye_desc.Format, feat_gen, Stereo.reset))
       return fallback();
   }
@@ -2341,7 +2378,7 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
     static unsigned logged = 0;
     if (logged++ < 6)
       ACO_LOG("fg12: stereo histories seeded together (eye %ux%u, %u generated per eye)",
-              eye_desc.Width, eye_desc.Height, n_gen);
+              scene.width, scene.height, n_gen);
     return false;
   }
 
@@ -2360,7 +2397,15 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
     } else if (step > 0) {
       wait_until(now_us() + step);
     }
-    if (!inputs.compose(output.Get(), left.out[i].t11, right.out[i].t11)) break;
+    ID3D11Texture2D* colors[] = {left.out[i].t11, right.out[i].t11};
+    if (region != FgSceneRegion{}) {
+      for (unsigned eye = 0; eye < 2; ++eye) {
+        auto* full = Stereo.eye[eye].composed.Get();
+        place_scene_region(S.imm, full, inputs.color[eye], colors[eye], region);
+        colors[eye] = full;
+      }
+    }
+    if (!inputs.compose(output.Get(), colors[0], colors[1])) break;
     const int ti = trace_begin('G', frames, arrive, step, output.Get(), S.imm, i + 1, n_gen + 1);
     const int64_t call = now_us();
     *hr = real(sc, sync, flags);
