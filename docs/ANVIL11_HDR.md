@@ -815,6 +815,15 @@ modes and mismatched timings. Live acceptance requires a signed startup mode
 receipt, the game's native 1920×1080 resize and matching world color/camera
 inputs, and the actual 3840×1080 FP16 scRGB pair on Quiver. [Mode fit](../src/ports/anvil11_hdr_gaslight_modes.h)
 
+Gaslight r136 reached the mode-list hook but its initial fingerprint declined
+the call. The recorded fill uses `41 ff 52 40` at `0x1d35bda`, returning at
+`0x1d35bde`. The adjacent output descriptor passes `[rbp+0x10]`, where the
+earlier r121 sample used `[rbp-0x50]`. The follow-up verifies the exact byte
+windows from r136 around both sites. The count-only call, neighboring return,
+changed vtable slot and earlier adjacent stack layout still fail the check.
+The r136 mode list never entered the fit, so live mode selection and native
+eye rendering still need the next run. [Live-byte guards](../src/ports/anvil11_hdr_gaslight_modes.h)
+
 ## Reproduce the offline checks
 
 Run these commands from the prototype worktree. The shader and image

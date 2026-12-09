@@ -31,6 +31,7 @@
 #include "core/hyprland.h"
 #include "core/iat.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_hdr_gaslight_modes.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
@@ -80,16 +81,13 @@ uintptr_t rel_target(uintptr_t rva, int at, int len) {
 }
 
 bool hdr_headless_modes_caller(const void* address) {
-  constexpr uintptr_t kModeListReturn = 0x1d35bde;
-  if (!g_base || reinterpret_cast<uintptr_t>(address) != g_base + kModeListReturn) return false;
-  // r121's adjacent output selection called GetDesc and compared all four
-  // physical RECT coordinates. Keep that call intact and attest the fill call.
-  const bool signature = match(0x1d35ff0, "48 8b 4c 24 58 48 8d 55 b0 48 8b 01 ff 50 38 45 0f b7 44 24 42") &&
-                         match(kModeListReturn - 3, "ff ?? 40");
-  if (signature) {
-    const auto modrm = *reinterpret_cast<const uint8_t*>(g_base + kModeListReturn - 2);
-    if ((modrm & 0xf8) == 0x50 && (modrm & 7) != 4) return true;
-  }
+  using namespace anvil11::hdr;
+  if (!g_base || reinterpret_cast<uintptr_t>(address) != g_base + kGaslightModeReturn) return false;
+  const auto mode = g_base + kGaslightModeStart, output = g_base + kGaslightOutputStart;
+  if (readable(mode, kGaslightModeSignature.size()) && readable(output, kGaslightOutputSignature.size()) &&
+      gaslight_mode_caller(reinterpret_cast<uintptr_t>(address) - g_base,
+                           {reinterpret_cast<const uint8_t*>(mode), kGaslightModeSignature.size()},
+                           {reinterpret_cast<const uint8_t*>(output), kGaslightOutputSignature.size()})) return true;
   ACO_LOG("hdr: Syndicate headless startup mode list signature differed");
   return false;
 }

@@ -32,6 +32,16 @@ void require(bool okay, const char* check) {
 }
 
 void check_gaslight_modes() {
+  const auto mode_bytes = kGaslightModeSignature;
+  auto output_bytes = kGaslightOutputSignature;
+  require(gaslight_mode_caller(0x1d35bde, mode_bytes, output_bytes), "witnessed live Gaslight mode caller");
+  require(!gaslight_mode_caller(0x1d35bdf, mode_bytes, output_bytes), "neighboring return address must fail closed");
+  require(!gaslight_mode_caller(0x1d35ac0, mode_bytes, output_bytes), "count-only return address must fail closed");
+  auto changed_call = mode_bytes;
+  changed_call[0x1d35bda - kGaslightModeStart + 3] = 0x38;
+  require(!gaslight_mode_caller(kGaslightModeReturn, changed_call, output_bytes), "changed virtual slot must fail closed");
+  output_bytes[8] = 0xb0;
+  require(!gaslight_mode_caller(kGaslightModeReturn, mode_bytes, output_bytes), "archived nonmatching output stack layout rejected");
   const auto mode = [](UINT width, UINT height, UINT rate, UINT denominator) {
     return DXGI_MODE_DESC{width, height, {rate, denominator}, DXGI_FORMAT_R8G8B8A8_UNORM,
                           DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED, DXGI_MODE_SCALING_UNSPECIFIED};
