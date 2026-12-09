@@ -21,6 +21,7 @@
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "dlss/kernels.h"
+#include "ports/anvil11_config.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_stereo_camera.h"
 #include "ports/anvil11_stereo_display.h"
@@ -92,7 +93,10 @@ Camera g_depth_camera{};
 bool g_depth_camera_valid = false;
 unsigned g_shadow_index = 0;
 std::array<unsigned, 2> g_shadow_fixed{};
-unsigned g_pack_remaining = 0, g_packed = 0;
+unsigned g_pack_remaining = 0;
+std::atomic<unsigned> g_packed{0};
+std::atomic<bool> g_continuous{false};
+unsigned g_retry_after = 0;
 std::string g_status = R"({"state":"idle"})";
 
 // Gaslight shader/RT pairs observed in the native 1280x720 AA-off trace. These copies run only
@@ -310,6 +314,7 @@ void upload(const Bindings& bindings, bool right, ID3D11CommandList* depth_list 
 void stop(const std::string& result) {
   const std::lock_guard lk(g_mutex);
   g_active = false;
+  g_continuous = false;
   if (g_reconstruct) sr::set_stereo_active(false);
   reset_taps();
   sr::InternalScope internal;
@@ -451,8 +456,8 @@ class ReplayState {
 
 std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
   Frame frame;
-  const bool pack = g_pack_remaining > 0;
-  if (!frame.open(chain, pack, !pack || g_pack_remaining == 1) ||
+  const bool pack = g_continuous || g_pack_remaining > 0;
+  if (!frame.open(chain, pack, !g_continuous && (!pack || g_pack_remaining == 1)) ||
       frame.desc.Width != g_display_width || frame.desc.Height != g_display_height)
     return R"({"state":"failed","reason":"back buffer changed"})";
   if (g_executed < 5 || (g_scene_passes & kScenePasses) != kScenePasses)
@@ -469,7 +474,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   ReplayState state;
   g_immediate->CopyResource(g_eye_surfaces.left.Get(), frame.source.Get());
   auto left = pack ? std::vector<uint8_t>{} : frame.pixels(frame.source.Get());
-  const auto stem = aco::out_dir() + L"\\stereo-" + std::to_wstring(g_number + 1);
+  const auto stem = pack ? std::wstring{} : aco::out_dir() + L"\\stereo-" + std::to_wstring(g_number + 1);
   unsigned taps = g_tapping ? save_taps(stem, 0) : 0;
   g_last_lists = 0;
   g_executed = 0;
@@ -489,12 +494,12 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
       aco::rec_replay(recording, g_immediate);
     }
   }
-  const std::string dlss = ",\"dlss_eyes\":[" + std::string(left_dlss ? "true" : "false") + "," +
+  const auto dlss = [&] { return ",\"dlss_eyes\":[" + std::string(left_dlss ? "true" : "false") + "," +
                            (right_dlss ? "true" : "false") + "]" +
-                           (g_reconstruct ? ",\"sr_receipt\":" + sr::stereo_receipt_json() : "");
+                           (g_reconstruct ? ",\"sr_receipt\":" + sr::stereo_receipt_json() : ""); };
   if (g_reconstruct && (!left_dlss || !right_dlss)) {
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
-    return R"({"state":"failed","reason":"missing per-eye DLSS evaluation")" + dlss + "}";
+    return R"({"state":"failed","reason":"missing per-eye DLSS evaluation")" + dlss() + "}";
   }
   const bool got_world = g_executed >= 5 && (g_scene_passes & kScenePasses) == kScenePasses;
   const bool got_camera = (!g_half_separation && !g_reconstruct) || g_last_lists != 0;
@@ -507,6 +512,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     stereo_display::packed(chain, stereo_display::Layout::hsbs, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.source.Get());
     image_ready = true;
     ++g_packed;
+    if (g_continuous) return R"({"state":"packed"})";
     --g_pack_remaining;
     bool saved = false;
     if (!g_pack_remaining) {
@@ -522,7 +528,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
            std::to_string(g_last_lists) + ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
            ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"saved\":" + (saved ? "true" : "false") +
            ",\"render\":[" + std::to_string(g_width) + "," + std::to_string(g_height) + "]" +
-           ",\"display\":[" + std::to_string(g_display_width) + "," + std::to_string(g_display_height) + "]" + dlss + "}";
+           ",\"display\":[" + std::to_string(g_display_width) + "," + std::to_string(g_display_height) + "]" + dlss() + "}";
   }
   if (pack) {
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
@@ -559,12 +565,16 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
          ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
          ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"commands\":" + std::to_string(aco::rec_frame_size(recording)) +
          ",\"camera_lists\":" + std::to_string(g_last_lists) + ",\"changed_pixels\":" + std::to_string(changed) +
-         ",\"max_rgb_delta\":" + std::to_string(maximum) + ",\"mean_rgb_delta\":" + std::to_string(sum / (left.size() * 0.75)) + dlss + "}";
+         ",\"max_rgb_delta\":" + std::to_string(maximum) + ",\"mean_rgb_delta\":" + std::to_string(sum / (left.size() * 0.75)) + dlss() + "}";
 }
 
 std::string command(const std::vector<std::string>& args, bool& ok) {
   const std::lock_guard lk(g_mutex);
-  if (args.empty()) return g_status;
+  if (args.empty()) {
+    if (g_continuous && g_packed.load())
+      return "{\"state\":\"presenting\",\"frames\":" + std::to_string(g_packed.load()) + "}";
+    return g_status;
+  }
   const bool reconstruct = (args.size() == 2 || args.size() == 3) && args[0] == "dlss";
   const bool pack = args.size() == 3 && (args[0] == "show" || reconstruct);
   const bool fix_shadow = args.size() == 2 && args[0] == "trace-shadow" && profile().cam.bytes == 656;
@@ -584,7 +594,7 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
       return aco::lab_error(ok, "expected nonzero separation and 1 to 60 frames");
     frames = unsigned(count);
   }
-  if (g_active || g_requested) return aco::lab_error(ok, "stereo capture already active");
+  if (g_active || g_requested || g_continuous) return aco::lab_error(ok, "stereo capture already active");
   g_half_separation = separation / 2000;
   g_reconstruct = reconstruct;
   g_tapping = tapping;
@@ -609,7 +619,7 @@ bool qualified_frame(IDXGISwapChain* chain, sr::StereoExtent* size) {
 }  // namespace
 
 void install(ID3D11DeviceContext* immediate) {
-  if (!aco::lab_active() || g_immediate) return;
+  if (g_immediate) return;
   g_immediate = immediate;
   immediate->GetDevice(&g_device);
   ComPtr<ID3D11Device1> device;
@@ -620,7 +630,7 @@ void install(ID3D11DeviceContext* immediate) {
                                              nullptr, &g_scratch)))
     return;
   aco::rec_install(immediate);
-  aco::lab_verb("stereo", command);
+  if (aco::lab_active()) aco::lab_verb("stereo", command);
 }
 
 void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, D3D11_MAP mode, const void* data) {
@@ -828,14 +838,41 @@ void resize() {
 
 bool present(IDXGISwapChain* chain) {
   if (!g_scratch) return false;
+  // The requested layout is tied to this window and can change when the glasses or stream move.
+  const bool wants_packed = stereo_display::requested(chain) == stereo_display::Layout::hsbs;
+  if (g_continuous && (!wants_packed || g_half_separation != config().eye_offset_m ||
+                       g_convergence != config().convergence_m)) {
+    resize();
+    g_retry_after = 0;
+  }
   bool arm = false;
   {
     const std::lock_guard lk(g_mutex);
     arm = g_requested;
+    if (!arm && !g_active && wants_packed) {
+      if (g_retry_after) {
+        --g_retry_after;
+        return false;
+      }
+      arm = true;
+      g_continuous = true;
+      g_reconstruct = !sr::stereo_native_frame();
+      g_half_separation = config().eye_offset_m;
+      g_convergence = config().convergence_m;
+      g_tapping = false;
+      g_fix_shadow = !g_reconstruct && profile().cam.bytes == sizeof(Camera);
+      g_pack_remaining = g_packed = 0;
+    }
   }
   if (!arm && !g_active) return false;
   sr::StereoExtent size{};
   if (!qualified_frame(chain, &size)) {
+    if (g_continuous) {
+      g_retry_after = 15;
+      if (g_active) resize();
+      else g_continuous = false;
+      return false;
+    }
     if (!arm) {
       resize();
     } else {
@@ -895,7 +932,7 @@ bool present(IDXGISwapChain* chain) {
   bool image_ready = false;
   const auto result = why ? "{\"state\":\"failed\",\"reason\":" + aco::json_str(why) + "}"
                           : capture(chain, recording.get(), image_ready);
-  if (!why && g_pack_remaining && result.starts_with(R"({"state":"packed")")) {
+  if (!why && (g_continuous || g_pack_remaining) && result.starts_with(R"({"state":"packed")")) {
     reset_shadow_frame();
     g_last_lists = 0;
     g_executed = 0;
@@ -905,6 +942,7 @@ bool present(IDXGISwapChain* chain) {
     g_status = result;
     return image_ready;
   }
+  if (g_continuous) g_retry_after = 15;
   stop(result);
   g_eye_surfaces = {};
   return image_ready;

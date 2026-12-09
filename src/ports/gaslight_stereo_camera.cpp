@@ -83,7 +83,7 @@ bool rigid(const Matrix& m) {
 
 bool reproject(Camera& camera, unsigned width, unsigned height, float eye_offset, float convergence) {
   if (!width || !height || !std::isfinite(eye_offset) || std::abs(eye_offset) > 1 ||
-      !std::isfinite(convergence) || convergence < 0.1f ||
+      !std::isfinite(convergence) || (convergence != 0 && convergence < 0.1f) ||
       !near(camera[kInverseSize][0], 1.0 / width, 1e-3 / width) ||
       !near(camera[kInverseSize][1], 1.0 / height, 1e-3 / height) ||
       !near_row(camera[kClipToUv], {0.5f, -0.5f, 0.5f, 0.5f}, 1e-5))
@@ -118,7 +118,7 @@ bool reproject(Camera& camera, unsigned width, unsigned height, float eye_offset
   if (eye_offset == 0) return true;  // The zero-separation control must leave every byte intact.
 
   const float clip_offset = projection[0][0] * eye_offset;
-  const float clip_shift = clip_offset / convergence;
+  const float clip_shift = convergence == 0 ? 0 : clip_offset / convergence;
   for (unsigned i = 0; i < 4; ++i) {
     // V' = T(-eye_offset) * V; V'^-1 = V^-1 * T(eye_offset).
     world_to_view[0][i] -= eye_offset * world_to_view[3][i];

@@ -743,11 +743,9 @@ void WINAPI hk_ClearState(ID3D11DeviceContext* ctx) {
 
 void hook_context(ID3D11DeviceContext* ctx) {
 #ifdef ANVIL11_STEREO_REPLAY
-  if (lab_active()) {
-    hook_vtable(ctx, Context_PSSetShader, reinterpret_cast<void*>(hk_PSSetShader));
-    hook_vtable(ctx, Context_CSSetShader, reinterpret_cast<void*>(hk_CSSetShader));
-    hook_vtable(ctx, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
-  }
+  hook_vtable(ctx, Context_PSSetShader, reinterpret_cast<void*>(hk_PSSetShader));
+  hook_vtable(ctx, Context_CSSetShader, reinterpret_cast<void*>(hk_CSSetShader));
+  hook_vtable(ctx, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
 #endif
   hook_vtable(ctx, Context_Draw, reinterpret_cast<void*>(hk_Draw));
   hook_vtable(ctx, Context_DrawIndexed, reinterpret_cast<void*>(hk_DrawIndexed));
@@ -807,7 +805,7 @@ HRESULT WINAPI hk_CreateDeferredContext(ID3D11Device* dev, UINT flags, ID3D11Dev
   if (SUCCEEDED(hr) && out && *out) {
     hook_context(*out);
 #ifdef ANVIL11_STEREO_REPLAY
-    if (lab_active()) aco::rec_install_cb_hooks(*out);
+    aco::rec_install_cb_hooks(*out);
 #endif
     hook_vtable(*out, Context_FinishCommandList, reinterpret_cast<void*>(hk_FinishCommandList));
     static std::atomic<int> n{0};

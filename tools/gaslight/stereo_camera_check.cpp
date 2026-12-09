@@ -36,6 +36,11 @@ bool check(const Camera& original, unsigned width, unsigned height, double& wors
       !reproject(right, width, height, kProbeHalfSeparation, kProbeConvergence))
     return false;
 
+  auto parallel = original;
+  if (!reproject(parallel, width, height, kProbeHalfSeparation, 0) ||
+      std::memcmp(&parallel[10], &original[10], 4 * sizeof(original[10])) != 0)
+    return false;
+
   // Independently project a point placed at signed depth by the original camera. Converging
   // cameras should meet at the designated plane, and disparity must flip across that plane.
   for (double depth : {1., double(kProbeConvergence), 20.}) {

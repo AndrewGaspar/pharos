@@ -12,7 +12,7 @@ using ShadowResolve = std::array<Camera::value_type, 83>;
 // Compare the transposed inverse projection and view-to-world rows used by the four-cascade
 // resolve with the immediately preceding depth pass's native b2.
 inline bool reproject_shadow(ShadowResolve& shadow, const Camera& camera, float eye, float convergence) {
-  if (shadow[34][0] != 4 || !std::isfinite(eye) || !std::isfinite(convergence) || convergence < .1f)
+  if (shadow[34][0] != 4 || !std::isfinite(eye) || !std::isfinite(convergence) || (convergence != 0 && convergence < .1f))
     return false;
   for (unsigned row = 0; row < 4; ++row) {
     for (unsigned col = 0; col < 4; ++col) {
@@ -29,7 +29,7 @@ inline bool reproject_shadow(ShadowResolve& shadow, const Camera& camera, float 
   // The case of Z=0, and the horizontal shift at Z=-convergence, follow from the same
   // coordinate transform. Keep the existing transposed atlas transform; compose the Z
   // and translation columns with this eye transform.
-  const float shear = eye / convergence;
+  const float shear = convergence == 0 ? 0 : eye / convergence;
   auto adjusted = shadow;
   for (unsigned row : {30u, 35u, 39u, 43u, 47u}) {
     for (unsigned channel = 0; channel < 4; ++channel) {

@@ -44,6 +44,12 @@ std::string read(const std::wstring& ini, const wchar_t* section, const wchar_t*
 
 bool truthy(const std::string& s) { return s == "1" || s == "on" || s == "true" || s == "yes"; }
 
+float stereo_number(const std::string& text, float low, float high, float fallback) {
+  char* end = nullptr;
+  const float value = std::strtof(text.c_str(), &end);
+  return end != text.c_str() && *end == 0 && std::isfinite(value) && value >= low && value <= high ? value : fallback;
+}
+
 int fg_number(const std::string& text, int low, int high, int fallback) {
   int value = 0;
   const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -65,6 +71,9 @@ const Config& config() { return g_config; }
 void reload_config() {
   const std::wstring ini = ini_path();
   Config c = g_config;
+  c.eye_offset_m = stereo_number(read(ini, L"stereo", L"separation", "32.5"), 0, 100, 32.5f) / 1000;
+  c.convergence_m = stereo_number(read(ini, L"stereo", L"convergence", "4"), 0, 1000, 4);
+  if (c.convergence_m > 0 && c.convergence_m < 0.1f) c.convergence_m = 0.1f;
   stereo_display::configure(read(ini, L"stereo", L"mode", "off"), read(ini, L"stereo", L"output", "auto"));
   if (!g_loaded) {
     // The recorder's hooks go in with the device, so [trace] is fixed from then on.

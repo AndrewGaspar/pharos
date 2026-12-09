@@ -24,6 +24,11 @@ title = "Graphics"
 options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.reflection", "graphics.character", "graphics.bloom", "graphics.fog", "graphics.postfx", "graphics.gi", "graphics.vsync"]
 
 [[page]]
+id = "stereo"
+title = "Stereo 3D"
+options = ["stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence"]
+
+[[page]]
 id = "latency"
 title = "Latency (Reflex)"
 options = ["reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers"]
@@ -37,6 +42,41 @@ options = ["trace.enabled"]
 type = "bool"
 label = "DLSS Super Resolution"
 help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. DLSS replaces the game's anti-aliasing (see Graphics)."
+apply = "live"
+
+[option."stereo.mode"]
+type = "enum"
+label = "Stereo rendering"
+values = [{value="off", label="Off"}, {value="auto", label="Detect stereo display"}, {value="sbs", label="On"}]
+stereo = { auto = "auto", sbs = "sbs", off = "off" }
+help = "Renders a left and right eye for each gameplay frame."
+apply = "live"
+
+[option."stereo.output"]
+type = "enum"
+label = "Side-by-side packing"
+values = [{value="auto", label="Automatic"}, {value="hsbs", label="Half width"}, {value="sbs", label="Full width"}]
+stereo = { auto = "auto", sbs = "sbs" }
+apply = "restart"
+
+[option."stereo.separation"]
+type = "float"
+label = "Distance from camera centre to each eye"
+unit = "mm"
+min = 0
+max = 100
+step = 0.5
+precision = 1
+apply = "live"
+
+[option."stereo.convergence"]
+type = "float"
+label = "Distance to the screen plane"
+unit = "m"
+min = 0
+max = 50
+step = 0.25
+precision = 2
 apply = "live"
 
 [option."fg.enabled"]

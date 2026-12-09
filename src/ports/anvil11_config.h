@@ -46,6 +46,7 @@ struct Config {
   int fg_count = 2, fg_count_min = 2, fg_count_max = 4;  // 0 count selects Automatic.
   int fg_target_hz = 0;  // 0 detects the display refresh.
 
+  float eye_offset_m = 0.0325f, convergence_m = 4.0f;
   aco::ReflexOptions reflex;
 
   float render_scale() const;
