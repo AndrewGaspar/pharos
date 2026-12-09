@@ -17,10 +17,10 @@ inline bool text_file(const std::wstring& path, const std::string& text) {
 }
 
 // Hash the bytes as captured, without including D3D's optional row padding.
-inline bool write_pixels(FILE* f, const void* pixels, unsigned pitch, unsigned width, unsigned height, std::string& digest) {
+inline bool write_pixels(FILE* f, const void* pixels, unsigned pitch, unsigned width, unsigned height, std::string& digest, unsigned pixel_bytes = 8) {
   HCRYPTPROV provider = 0;
   HCRYPTHASH hash = 0;
-  const unsigned stride = width * 8;
+  const unsigned stride = width * pixel_bytes;
   bool ok = pitch >= stride &&
             CryptAcquireContextW(&provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) &&
             CryptCreateHash(provider, CALG_SHA_256, 0, 0, &hash);

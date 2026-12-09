@@ -1,4 +1,5 @@
 #include "ports/anvil11_hdr_runtime.h"
+#include "ports/anvil11_hdr_fg_capture.h"
 
 #include <d3d10.h>
 #include <d3d11_1.h>
@@ -141,7 +142,8 @@ struct Carrier final : IUnknown {
   HudPath fg_hud_path = HudPath::none;
   uint64_t fg_sources = 0, fg_spatial_sources = 0;
   FgMotion fg_motion;
-  SrSurface fg_world;
+  SrSurface fg_world, chart_world;
+  uint64_t chart_seen = 0, chart_start = 0, fg_chart = 0;
   ComPtr<ID3D11Texture2D> fg_hud;
   ComPtr<ID3D11ShaderResourceView> fg_hud_srv;
   ComPtr<ID3D11PixelShader> fg_export, fg_composite, fg_spatial_composite;
@@ -725,6 +727,35 @@ bool snapshot_hud(Carrier& c, ID3D11Texture2D* source, ComPtr<ID3D11Texture2D>& 
   return true;
 }
 
+// An explicit lab-only transport stimulus shared by the real presentation and the FG world export.
+// The original NGX SR output, scene motion/depth, gain guide and UI are left intact.
+ID3D11ShaderResourceView* chart_world(Carrier& c, uint64_t request) {
+  if (request != c.chart_seen) {
+    c.chart_seen = request;
+    c.chart_start = c.number;
+  }
+  constexpr UINT tile = 96, count = 5;
+  if (c.number - c.chart_start >= 8 || c.output.width < count * tile || c.output.height < tile ||
+      !sr_surface(c, c.chart_world, c.output, false)) return c.sr_output.srv.Get();
+  const UINT x = (c.output.width - count * tile) / 2, y = (c.output.height - tile) / 2;
+  // Exact binary16 multiples of 203 nit paper white: 0.5, 1, 2, 3, 4.
+  constexpr uint16_t levels[count] = {0x3800, 0x3c00, 0x4000, 0x4200, 0x4400};
+  sr::InternalScope scope;
+  c.immediate->CopyResource(c.chart_world.texture.Get(), c.sr_output.texture.Get());
+  std::array<uint16_t, tile * tile * 4> data;
+  for (UINT i = 0; i < count; ++i) {
+    for (size_t j = 0; j < data.size(); j += 4) {
+      data[j] = data[j+1] = data[j+2] = levels[i];
+      // Same RGB on both halves. The signed game SR image often has zero alpha.
+      data[j+3] = j < data.size() / 2 ? 0 : 0x3c00;
+    }
+    const D3D11_BOX box{x + i * tile, y, 0, x + (i+1) * tile, y + tile, 1};
+    c.immediate->UpdateSubresource(c.chart_world.texture.Get(), 0, &box, data.data(), tile * 8, 0);
+  }
+  c.fg_chart = request;
+  return c.chart_world.srv.Get();
+}
+
 bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
   c.last_sr = {};
   if (!can_evaluate(c) || !same_output_buffer(c, physical, c.output, kHdr)) return false;
@@ -764,14 +795,19 @@ bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
     return false;
   ID3D11ShaderResourceView* guide_inputs[6]{nullptr, c.grade_srv.Get(), c.sr_input.srv.Get()};
   draw_sr_pass(c, c.gain_guide.Get(), c.sr_gain.rtv.Get(), c.output, params, guide_inputs);
+  c.fg_chart = 0;
+  auto* world = c.sr_output.srv.Get();
+  const auto chart = fg ? hdr_fg_capture::chart_request.load(std::memory_order_acquire) : 0;
+  if (chart && c.fg_motion.frame && c.fg_motion.frame == c.last_sr.frame) world = chart_world(c, chart);
+  else if (c.chart_world.texture) c.chart_world = {};
   auto* overlay = mirror ? c.sr_hud.Get() : c.native_hud_view.Get();
-  ID3D11ShaderResourceView* present_inputs[6]{nullptr, nullptr, nullptr, c.sr_output.srv.Get(), c.sr_gain.srv.Get(), overlay};
+  ID3D11ShaderResourceView* present_inputs[6]{nullptr, nullptr, nullptr, world, c.sr_gain.srv.Get(), overlay};
   draw_sr_pass(c, mirror ? c.sr_present.Get() : c.sr_spatial_present.Get(), target.Get(), c.output, params, present_inputs);
   c.sr_hud_path = mirror ? HudPath::output_mirror : HudPath::spatial_native;
   if (fg && c.fg_motion.frame && c.fg_motion.frame == c.last_sr.frame &&
       sr_surface(c, c.fg_world, c.output, false) &&
       snapshot_hud(c, texture(overlay).Get(), c.fg_hud, c.fg_hud_srv)) {
-    ID3D11ShaderResourceView* inputs[6]{nullptr, nullptr, nullptr, c.sr_output.srv.Get()};
+    ID3D11ShaderResourceView* inputs[6]{nullptr, nullptr, nullptr, world};
     draw_sr_pass(c, c.fg_export.Get(), c.fg_world.rtv.Get(), c.output, params, inputs);
     c.fg_params = params;
     c.fg_key = c.frame.key;
@@ -1133,7 +1169,7 @@ HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& in, aco::FgHdrOverlay& o
   in.depth->AddRef();
   in.mv->AddRef();
   in.hudless->AddRef();
-  overlay = {c->generation, &compose_fg};
+  overlay = {c->generation, &compose_fg, c->fg_chart};
   if (c->fg_hud_path == HudPath::spatial_native) ++c->fg_spatial_sources;
   if (++c->fg_sources == 1)
     ACO_LOG("hdr: first mono FG source, generation %llu world %llu SR %llu; 1920x1080 scRGB world + %s HUD",
@@ -1303,6 +1339,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     c->sr_input = {};
     c->sr_gain = {};
     c->sr_output = {};
+    c->chart_world = {};
     c->native_hud_snapshot.Reset();
     c->native_hud_view.Reset();
   }

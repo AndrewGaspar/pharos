@@ -17,6 +17,7 @@ struct FgHdrOverlay {
   uint64_t generation = 0;
   bool (*compose)(IDXGISwapChain*, uint64_t generation, uint64_t render_frame,
                   ID3D11Texture2D* target, ID3D11Texture2D* decoded) = nullptr;
+  uint64_t diagnostic_chart = 0;
 };
 
 // [fg] mode=d3d12: DLSS Frame Generation through NGX D3D12 on a vkd3d-proton device of our own,

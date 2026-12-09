@@ -540,3 +540,32 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -Isrc -static \
     tools/interop-test/fg_hdr_capture_files_test.cpp -ladvapi32 -o fg-hdr-files.exe
 wine fg-hdr-files.exe cpu-fg-group
 ```
+
+### Mono FG PQ boundary evidence
+
+A lab-only `fg-hdr-capture arm-pq` extends the existing contiguous physical R/G…/R interval with the
+pre-encode FP16 HUD-less world and the actual RGB10A2 NGX Backbuffer and HUDLess parameter resources
+at both endpoints. D3D11 copies precede the shared D3D11→D3D12 fence. Each generated RGB10A2 copy
+follows the corresponding D3D12 completion fence and precedes the decoder and HUD pass. The recorder
+requires a genuine evaluating inline HDR adapter with stock parameters, a single device and successful
+physical Presents. Serial, generation, physical submission sequence, SHA-256 and exact resource format
+join each tight little-endian dump to the presentation bracket. Wait for `fg-hdr-capture status` to say
+`saved`. A timeout, gap, resize or unsuccessful Present discards the interval. The physical and boundary
+readbacks share a 224 MiB budget and map at most one staging image per subsequent poll.
+
+For an independent transfer control, `fg-hdr-capture arm-pq-chart` inserts five neutral 96×96 patches
+centered on the screen at 101.5/203/406/609/812 nits. Each patch has alpha 0 on its top half and 1 on
+its bottom half. The chart uses a private copy of the SR output for both real presentation and FG, leaves
+normal motion/depth and the real HUD in place, and lasts at most eight source frames. Hold a stationary
+game camera. FG resets history at entry and exit. This stimulus is synthetic. Use a separate `arm-pq`
+bracket for native materials. An ordinary `arm` captures only the physical bracket.
+
+Run `python tools/interop-test/fg_hdr_pq_grade.py <copied-group>` locally. The script verifies the two
+actual NGX color inputs byte-for-byte, checks both against the independently encoded linear scene
+within one PQ code, and reports the physical presentation, raw interpolation and decode closure
+separately. On the chart it scores 1,536 interior pixels per patch/alpha half, requiring at least 90%
+unobstructed by HUD, 95% within 3% (2 nit absolute floor), and 99% physical-to-decoded agreement
+within 1.5 nits per RGB channel. On a natural scene it reports stable endpoint coverage, energy
+and clear-pixel decode error as diagnostics. Use the ordinary physical group grader for scene parity.
+`python tools/interop-test/fg_hdr_pq_fixture.py` verifies the file/grading pipeline with a CPU-only
+packed-10-bit oracle, including injected dimming and mismatched submission metadata.

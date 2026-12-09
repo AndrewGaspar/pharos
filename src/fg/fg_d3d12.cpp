@@ -712,7 +712,8 @@ struct Interpolation {
 };
 
 bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature, const Interpolation& interpolation,
-              bool& reset, bool scene_local = false, bool hdr_world = false) {
+              bool& reset, bool scene_local = false, bool hdr_world = false,
+              [[maybe_unused]] uint64_t serial = 0, [[maybe_unused]] uint64_t chart = 0) {
   const Config& cfg = fg_settings();
   const unsigned n_gen = interpolation.count;
   const UINT width = st.color.w, height = st.color.h;
@@ -839,6 +840,11 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
     return true;
   }
   const bool skip_eval = cfg.fg_skip == "eval";
+#ifdef ANVIL11_FG
+  if (hdr_world && !reset && !skip_eval && !cfg.fg_verify && cfg.fg_extra.empty() &&
+      anvil11::hdr_fg_capture::pq_active.load(std::memory_order_acquire))
+    anvil11::hdr_fg_capture::pq_inputs(serial, chart, n_gen + 1, in.hudless, st.color.t11, st.hudless.t11);
+#endif
   bool ok = true;
   for (unsigned i = 1; ok && i <= n_gen; ++i) {
     ok = submit([&](ID3D12GraphicsCommandList* cl) {
@@ -2149,9 +2155,17 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
       Set& st = *S.cur;
       ID3D11Texture2D* prev_real = cfg.fg_sync != "gpu" ? S.prev->real : nullptr;  // previous real frame
       if (reusable) S.imm->CopyResource(st.real, bb);
+#ifdef ANVIL11_FG
+      // Seed fresh temporal history on both sides of the bounded synthetic chart trial.
+      static uint64_t previous_chart = 0;
+      const uint64_t chart = hdr_overlay ? hdr_overlay->diagnostic_chart : 0;
+      if (chart != previous_chart) { S.reset = true; previous_chart = chart; }
+#else
+      constexpr uint64_t chart = 0;
+#endif
       const bool warming_up = external && S.reset;
       if (reusable && generate(in, bb, st, S.mono, {n_gen, feat_gen, ++S.backbuffer_id},
-                               S.reset, false, hdr_overlay != nullptr)) {
+                               S.reset, false, hdr_overlay != nullptr, frames, chart)) {
         if (warming_up) st.n_gen = 0;
         if (verify && S.verify_pending <= 0 && now_us() - S.verify_last > 2000000 && st.n_gen) {
           // The generated frame closest to the midpoint.
@@ -2196,6 +2210,10 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
                 physical.Attach(real_backbuffer(sc));
                 if (!physical) { S.reset = true; break; }
                 dst = physical.Get();
+#ifdef ANVIL11_FG
+                if (anvil11::hdr_fg_capture::pq_active.load(std::memory_order_acquire))
+                  anvil11::hdr_fg_capture::pq_generated(frames, k + 1, st.out[k].t11);
+#endif
                 if (!hdr_overlay->compose(sc, hdr_overlay->generation, in.frame, dst, display_output(st, k, false))) {
                   S.reset = true;
                   break;
