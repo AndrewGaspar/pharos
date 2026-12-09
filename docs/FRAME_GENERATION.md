@@ -131,6 +131,26 @@ the two idle or two history-seeding steps. These captures exercise scheduling
 and interpolation on a controlled pan. Moving characters and vehicles need
 separate in-game tests.
 
+### Super Resolution, frame generation and full-width stereo together
+
+An isolated Framework RTX test started both port DLLs at the input to SR. It used
+Unity r79's two 853×480 pre-DLSS colour images, depth estimated from stereo
+correspondences and a controlled pan. Each port used its own archived game camera
+layout, two real D3D11 DLSS features and two D3D12 frame-generation features.
+The test supplied eye-local HUD markers, ran the game composite and copy shaders,
+and captured the 2560×720 X11 window after individual native and generated
+Presents. The Gaslight fixture used the same Unity input imagery.
+
+For each port, six 3× generated frames and three rendered frames reached the
+window. All 16,588,800 presented pixels matched the corresponding packed back
+buffers, both 1280×720 panes remained visible and the eye-specific HUD colours
+matched exactly on every frame. Across two bracketed motion intervals in each
+test, every tracked patch advanced in order in each eye. The largest measured
+90th-percentile change in disparity from the reference was 0.049 pixels.
+These measurements cover the render chain under controlled input. They leave
+the games' live selection of scene, depth, camera and HUD passes to gameplay
+acceptance.
+
 ### D3D12 route measurements (2026-11-16)
 
 `tools/gpu-exclusive t3 tools/latency-bench t3 <label> upscaler.render_scale=0.5 ...` — DLSS
