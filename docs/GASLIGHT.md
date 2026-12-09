@@ -383,8 +383,8 @@ The game writes a **camera-only** motion-vector target every frame, whatever the
   rows 27–30, projects it with cb7's previous view-projection, and stores
   `0.5 + sign(d)·sqrt(|d|)` per axis, where `d` is current UV − previous UV (static).
 - **Flags.** The second and third variants also write z = 0.5 or w = 1 for their stencil class,
-  and the temporal resolve uses those flags to drop history (static). These are probably
-  characters and other dynamic objects; not verified.
+  and the temporal resolve uses those flags to drop history (static). The live coverage is
+  measured below.
 - **No per-object motion exists.** In MSAA modes the vectors are drawn per sample (`217208ec` …)
   and `d7d55cc3` takes sample 0. No other pass writes motion (measured over all four captures).
   Walking NPCs, carriages, horses, boats and cloth get camera motion only.
@@ -396,9 +396,7 @@ With AA off, nothing reads the target (measured).
 In the archived single-sample gameplay traces `aaoff-a` and `w16-a`, all six frames record the
 three motion draws into one render-sized target in the same deferred list, before the UI
 composite. Neither archived pause frame has those draws. Disassembly of the native temporal
-resolve `68037cba71c0b9fc` shows that it reduces history using the B and A channels. The traces
-record which resources were bound. Pixel coverage of moving characters and carriages still
-needs a readback.
+resolve `68037cba71c0b9fc` shows that it reduces history using the B and A channels.
 
 With single-sample rendering, set `[upscaler] dump_motion_flags=1` in the lab and use
 `quiver lab call gaslight sr dump`. A matched dump writes `sr-motion-scene-fN.ppm` before the
@@ -406,6 +404,13 @@ UI composite and `sr-motion-flags-fN.ppm` for the same frame. Red shows B ≥ 0.
 A > 0. An incomplete, repeated, or mismatched motion list cannot supply a dump. This is a
 readback for inspection. The DLSS 310.9.16 programming guide (§3.15) limits its bias-current-color
 input to legacy preset F, so current SR models still use the existing camera vectors.
+
+In Rayblaster lab `gaslight` r96 (`6763e8d`, Sequence 4 in The Strand), both images in each
+matched pair were 853×480. A > 0 covered 6.08% of pixels with Evie idle (f6592), 8.12% while
+she walked (f7630), and 10.18% with an approaching carriage (f18966). The same-frame overlays
+show coverage on Evie, pedestrians, and the horse, wheels, carriage body and driver. Some
+stationary doorway trim was also flagged. B ≥ 0.5 covered zero pixels in those three measured
+frames. The live Continue menu skipped the dump on f4255 because it had no matched motion list.
 
 The `aaoff-a` DXBC gives a lead for rigid object motion. Vertex shaders `f9aa3a6b5d91f0ee`
 and `21952a827b061c57` decode a source instance from `v0.x`, then use `cb9[0].y` and that
@@ -773,9 +778,9 @@ the movies.
 
 ### Next steps (SR)
 
-1. **Moving objects:** compare the game's history flags to a same-frame carriage and walking
-   capture. Confirm stable rigid instance identities and recover previous transforms for those
-   surfaces. Compare the resulting object motion at presets K/L/M against the camera-only baseline.
+1. **Moving objects:** confirm stable rigid instance identities across adjacent frames of a
+   carriage and recover previous transforms for those surfaces. Compare the resulting object
+   motion at presets K/L/M against the camera-only baseline.
 2. **Mouse and the Display page** at R on a real desktop.
 3. **Warm the driver's cache for a new size** before a live switch, if the first-use stall
    ([Live render scale](#live-render-scale)) shows up on real systems.
@@ -825,11 +830,13 @@ set -o pipefail
 } | build/stereo-camera-check
 ```
 
-In a new explicit lab frame capture, Gaslight's trace also reports
-`stereo_camera_probe` at the matching pixel shader's complete b2 dumps. It records both
-computed eye positions and horizontal projection terms as metadata. The trace leaves the
-game's constant buffers and rendered frame intact. Device replay is still pending. Its first
-acceptance test should disable native AA and DLSS, replay a fixed frame at zero separation
+In explicit lab captures, `stereo_camera_probe` records the computed eye positions and
+horizontal projection terms as metadata from matching pixel shaders with complete b2 dumps.
+Rayblaster `gaslight` r96 `cap-002` reported nine accepted draw records from three distinct
+world camera blocks. All nine passed the offline checker, with a maximum projection error of
+0.019 px and additional world-space round-trip error of 0.000017 m. The Continue menu control
+(`cap-001`) emitted no probe records. The live renderer still produces one view. The first
+device replay test should disable native AA and DLSS, replay a fixed frame at zero separation
 and compare both native output images pixel by pixel before testing nonzero disparity.
 
 ### D3D11 replay
