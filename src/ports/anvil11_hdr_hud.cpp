@@ -1,4 +1,5 @@
 #include "ports/anvil11_hdr_hud.h"
+#include "ports/anvil11_hdr_hud_views.h"
 
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -68,7 +69,7 @@ std::atomic<ID3D11DeviceContext*> g_immediate{nullptr};
 uint64_t g_epoch = 0;
 State S;
 
-enum class Skip { missed_draw, bad_camera, foreign_write, deferred, duplicate, ready, depth_array };
+enum class Skip { missed_draw, bad_camera, foreign_write, deferred, duplicate, ready, depth_array, color_array };
 
 void report(Skip kind, const char* reason) {
   const unsigned bit = 1u << unsigned(kind);
@@ -134,11 +135,19 @@ bool native_depth_view(ID3D11DepthStencilView* view, ID3D11Texture2D* texture) {
   return true;
 }
 
-bool native_color_view(ID3D11RenderTargetView* view) {
+bool native_color_view(ID3D11RenderTargetView* view, ID3D11Texture2D* texture) {
   if (!view) return false;
   D3D11_RENDER_TARGET_VIEW_DESC desc{};
   view->GetDesc(&desc);
   if (desc.Format == kColor && desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS) return true;
+  if (profile().cam.bytes == kUnityCameraBytes && texture) {
+    D3D11_TEXTURE2D_DESC resource{};
+    texture->GetDesc(&resource);
+    if (native_color_array_view(resource, desc, S.rw, S.rh)) {
+      report(Skip::color_array, "verified the one-slice native MSAA color array");
+      return true;
+    }
+  }
   if (S.color_descriptions < 4) {
     ++S.color_descriptions;
     const bool array = desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
@@ -555,7 +564,7 @@ void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
     return;
   }
   if (f.closed || f.invalid || f.depth_conflict || S.coverage_lost || !again || additional || depth_texture != S.native_depth ||
-      !f.color_cleared || f.depth_clear != kClearBoth || !native_color_view(first.Get()) ||
+      !f.color_cleared || f.depth_clear != kClearBoth || !native_color_view(first.Get(), color_texture.Get()) ||
       !title_draw(context, resize_camera) || !safe_draw_state(context) || !scaled_raster(context, raster)) {
     if (!f.invalid) reject(Skip::missed_draw, "declined an unqualified native UI draw or missing clear");
     return;
@@ -584,7 +593,7 @@ void clear_color(ID3D11DeviceContext* context, ID3D11RenderTargetView* view, con
   const auto texture = get_texture(view);
   if (!same_owner(context)) return unknown_write(context, texture.Get());
   if (!texture || texture != S.native_color) return;
-  if (S.frame.closed || S.frame.draws || !native_color_view(view) || !color ||
+  if (S.frame.closed || S.frame.draws || !native_color_view(view, texture.Get()) || !color ||
       !std::ranges::all_of(std::span(color, 4), [](float x) { return std::isfinite(x); })) {
     S.frame.invalid = true;
     return;

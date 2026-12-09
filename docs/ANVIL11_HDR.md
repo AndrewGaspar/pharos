@@ -389,8 +389,19 @@ plain multisampled view. The HUD mirror accepts the measured format
 pair for each title in draw and clear. The private depth twin remains a
 plain view of its sole subresource. These captures used `spatial_native`
 for HDR SR; live `output_mirror` validation is pending.
-RTV admission and the viewport, scissor, camera and deferred-writer
-checks retain their existing requirements.
+Unity r106 then reached the verified array DSV but rejected the color
+clear's RTV. Its log recorded `Texture2DMSArray` (dimension 7),
+`R8G8B8A8_UNORM` (format 28), first slice 0 and one slice. The mirror
+had both depth/stencil clear bits and zero deferred or depth rejection
+counters. Unity now accepts that view on its already witnessed native
+single-layer RGBA8 MSAA 2x texture in both the clear and draw paths.
+The viewport, scissor, camera, texture identity and deferred-writer
+checks still apply. Live `output_mirror` validation is pending.
+The software fixture accepts the exact 2x description and rejects altered
+formats, extents, sample counts, slices and usage. The local software device
+exposes 4x MSAA, where both real RTV types resolved an identical 3,686,400-byte
+clear. It verifies the driver alias semantics separately from the 2x guard.
+[Color view checks](../src/ports/anvil11_hdr_hud_views.h)
 
 ## Reproduce the offline checks
 
