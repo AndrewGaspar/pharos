@@ -1,4 +1,5 @@
 #include "ports/anvil11_hdr_runtime.h"
+#include "ports/anvil11_hdr_fg_capture.h"
 
 #include <d3d10.h>
 #include <d3d11_1.h>
@@ -21,6 +22,9 @@
 #include "core/log.h"
 #include "core/quiver.h"
 #include "core/vtidx.h"
+#include "fg/color.h"
+#include "fg/fg_d3d12.h"
+#include "ports/anvil11_hdr_fg.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_hdr_compose.h"
@@ -77,25 +81,6 @@ float4 paperWhiteScaled(float4 position : SV_Position) : SV_Target {
 }
 )";
 
-constexpr char kPresentSrShader[] = R"(
-float4 presentOutput(float4 position : SV_Position) : SV_Target {
-  float4 completed = composeOutput(position);
-  return float4(completed.rgb * (PaperWhiteNits / 80.0), completed.a);
-}
-float4 presentSpatialHud(float4 position : SV_Position) : SV_Target {
-  float4 completed = composeSpatialHud(position);
-  return float4(completed.rgb * (PaperWhiteNits / 80.0), completed.a);
-}
-)";
-
-enum class HudPath { none, output_mirror, spatial_native };
-
-const char* hud_name(HudPath path) {
-  if (path == HudPath::output_mirror) return "output_mirror";
-  if (path == HudPath::spatial_native) return "spatial_native";
-  return "none";
-}
-
 struct SrSurface {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
@@ -130,6 +115,7 @@ struct Carrier final : IUnknown {
   uint64_t generation = 1, number = 0, world_frames = 0, sdr_frames = 0, stock_frames = 0;
   int previous_path = -1;
   FrameReceipt frame{};
+  FrameKey last_world{};
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
   ComPtr<ID3D11DeviceContext1> context;
@@ -152,6 +138,16 @@ struct Carrier final : IUnknown {
   uintptr_t native_hud_source = 0;
   uint64_t sr_frames = 0, sr_submitted = 0, sr_pending = 0;
   sr::HdrEvaluation last_sr;
+  FrameKey fg_key{};
+  HudPath fg_hud_path = HudPath::none;
+  uint64_t fg_sources = 0, fg_spatial_sources = 0;
+  FgMotion fg_motion;
+  SrSurface fg_world, chart_world;
+  uint64_t chart_seen = 0, chart_start = 0, fg_chart = 0;
+  ComPtr<ID3D11Texture2D> fg_hud;
+  ComPtr<ID3D11ShaderResourceView> fg_hud_srv;
+  ComPtr<ID3D11PixelShader> fg_export, fg_composite, fg_spatial_composite;
+  SrShaderParams fg_params{};
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
     if (!out) return E_POINTER;
@@ -193,7 +189,7 @@ ComPtr<ID3D11Texture2D> driver_buffer(IDXGISwapChain* chain) {
 
 bool title_options() {
   const auto& cfg = config();
-  return !cfg.sr_enabled && !cfg.fg_enabled && cfg.toggle_key == "none" && cfg.fg_toggle_key == "none" &&
+  return !cfg.sr_enabled && (!cfg.fg_enabled || fg_configured()) && cfg.toggle_key == "none" && cfg.fg_toggle_key == "none" &&
          cfg.resolution == "game" && cfg.refresh == "game" && ini_read(L"stereo", L"mode", "off") == "off" &&
          !aco::display_hint_sbs();
 }
@@ -325,12 +321,14 @@ bool layout_programs(Carrier& c) {
 }
 
 bool sr_programs(Carrier& c) {
-  const std::string source = std::string(kSrSceneShaders) + kPresentSrShader;
   const auto make = [&](const char* entry, ComPtr<ID3D11PixelShader>& shader) {
-    const auto code = compile(source.c_str(), entry, "ps_5_0");
+    const auto code = compile(kSrSceneShaders, entry, "ps_5_0");
     return code && SUCCEEDED(c.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
   };
   const D3D11_BUFFER_DESC constants{sizeof(SrShaderParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  if (fg_configured() && (!make("worldScRgb", c.fg_export) || !make("generatedScRgb", c.fg_composite) ||
+                          (c.sr_spatial_hud && !make("generatedSpatialHud", c.fg_spatial_composite))))
+    ACO_LOG("hdr: FG composition shaders unavailable; keeping real HDR SR presentation");
   return make("prefilter", c.prefilter) && make("prepareGainGuide", c.gain_guide) &&
          make("presentOutput", c.sr_present) &&
          (!c.sr_spatial_hud || make("presentSpatialHud", c.sr_spatial_present)) &&
@@ -493,7 +491,7 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
   const auto& cfg = config();
   const auto extent = render_extent(c);
   const bool split = c.split_client.load() && extent == kLayoutQuality && c.output == kLayoutOutput;
-  if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || cfg.fg_enabled ||
+  if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || (cfg.fg_enabled && !fg_configured()) ||
       (extent != kLayoutOutput && !split) || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
     return false;
 
@@ -701,6 +699,63 @@ void draw_sr_pass(Carrier& c, ID3D11PixelShader* shader, ID3D11RenderTargetView*
   if (mt) mt->Leave();
 }
 
+bool snapshot_hud(Carrier& c, ID3D11Texture2D* source, ComPtr<ID3D11Texture2D>& saved,
+                  ComPtr<ID3D11ShaderResourceView>& saved_view) {
+  if (!source) return false;
+  D3D11_TEXTURE2D_DESC original{};
+  source->GetDesc(&original);
+  ComPtr<ID3D11Device> device;
+  source->GetDevice(&device);
+  if (device != c.device || original.Usage != D3D11_USAGE_DEFAULT || original.Format != kSdr ||
+      original.SampleDesc.Count != 2 || original.ArraySize != 1 || original.MipLevels != 1) return false;
+  D3D11_TEXTURE2D_DESC cached{};
+  if (saved) saved->GetDesc(&cached);
+  if (!saved_view || cached.Width != original.Width || cached.Height != original.Height ||
+      cached.SampleDesc.Quality != original.SampleDesc.Quality) {
+    ComPtr<ID3D11Texture2D> copy;
+    ComPtr<ID3D11ShaderResourceView> view;
+    original.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    original.MiscFlags = original.CPUAccessFlags = 0;
+    if (FAILED(c.device->CreateTexture2D(&original, nullptr, &copy)) ||
+        FAILED(c.device->CreateShaderResourceView(copy.Get(), nullptr, &view)))
+      return false;
+    saved = std::move(copy);
+    saved_view = std::move(view);
+  }
+  sr::InternalScope internal;
+  c.immediate->CopyResource(saved.Get(), source);
+  return true;
+}
+
+// An explicit lab-only transport stimulus shared by the real presentation and the FG world export.
+// The original NGX SR output, scene motion/depth, gain guide and UI are left intact.
+ID3D11ShaderResourceView* chart_world(Carrier& c, uint64_t request) {
+  if (request != c.chart_seen) {
+    c.chart_seen = request;
+    c.chart_start = c.number;
+  }
+  constexpr UINT tile = 96, count = 5;
+  if (c.number - c.chart_start >= 8 || c.output.width < count * tile || c.output.height < tile ||
+      !sr_surface(c, c.chart_world, c.output, false)) return c.sr_output.srv.Get();
+  const UINT x = (c.output.width - count * tile) / 2, y = (c.output.height - tile) / 2;
+  // Exact binary16 multiples of 203 nit paper white: 0.5, 1, 2, 3, 4.
+  constexpr uint16_t levels[count] = {0x3800, 0x3c00, 0x4000, 0x4200, 0x4400};
+  sr::InternalScope scope;
+  c.immediate->CopyResource(c.chart_world.texture.Get(), c.sr_output.texture.Get());
+  std::array<uint16_t, tile * tile * 4> data;
+  for (UINT i = 0; i < count; ++i) {
+    for (size_t j = 0; j < data.size(); j += 4) {
+      data[j] = data[j+1] = data[j+2] = levels[i];
+      // Same RGB on both halves. The signed game SR image often has zero alpha.
+      data[j+3] = j < data.size() / 2 ? 0 : 0x3c00;
+    }
+    const D3D11_BOX box{x + i * tile, y, 0, x + (i+1) * tile, y + tile, 1};
+    c.immediate->UpdateSubresource(c.chart_world.texture.Get(), 0, &box, data.data(), tile * 8, 0);
+  }
+  c.fg_chart = request;
+  return c.chart_world.srv.Get();
+}
+
 bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
   c.last_sr = {};
   if (!can_evaluate(c) || !same_output_buffer(c, physical, c.output, kHdr)) return false;
@@ -733,14 +788,31 @@ bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
   }
   ID3D11ShaderResourceView* prefilter_inputs[6]{c.linear_srv.Get(), c.grade_srv.Get()};
   draw_sr_pass(c, c.prefilter.Get(), c.sr_input.rtv.Get(), render, params, prefilter_inputs);
-  if (!sr::evaluate_hdr(chain, c.generation, c.sr_input.texture.Get(), c.sr_output.texture.Get(), c.last_sr))
+  const bool fg = c.fg_export && (mirror ? c.fg_composite : c.fg_spatial_composite) &&
+                  config().fg_enabled && config().fg_hudless;
+  if (!sr::evaluate_hdr(chain, c.generation, c.sr_input.texture.Get(), c.sr_output.texture.Get(), c.last_sr,
+                        fg ? &c.fg_motion : nullptr))
     return false;
   ID3D11ShaderResourceView* guide_inputs[6]{nullptr, c.grade_srv.Get(), c.sr_input.srv.Get()};
   draw_sr_pass(c, c.gain_guide.Get(), c.sr_gain.rtv.Get(), c.output, params, guide_inputs);
+  c.fg_chart = 0;
+  auto* world = c.sr_output.srv.Get();
+  const auto chart = fg ? hdr_fg_capture::chart_request.load(std::memory_order_acquire) : 0;
+  if (chart && c.fg_motion.frame && c.fg_motion.frame == c.last_sr.frame) world = chart_world(c, chart);
+  else if (c.chart_world.texture) c.chart_world = {};
   auto* overlay = mirror ? c.sr_hud.Get() : c.native_hud_view.Get();
-  ID3D11ShaderResourceView* present_inputs[6]{nullptr, nullptr, nullptr, c.sr_output.srv.Get(), c.sr_gain.srv.Get(), overlay};
+  ID3D11ShaderResourceView* present_inputs[6]{nullptr, nullptr, nullptr, world, c.sr_gain.srv.Get(), overlay};
   draw_sr_pass(c, mirror ? c.sr_present.Get() : c.sr_spatial_present.Get(), target.Get(), c.output, params, present_inputs);
   c.sr_hud_path = mirror ? HudPath::output_mirror : HudPath::spatial_native;
+  if (fg && c.fg_motion.frame && c.fg_motion.frame == c.last_sr.frame &&
+      sr_surface(c, c.fg_world, c.output, false) &&
+      snapshot_hud(c, texture(overlay).Get(), c.fg_hud, c.fg_hud_srv)) {
+    ID3D11ShaderResourceView* inputs[6]{nullptr, nullptr, nullptr, world};
+    draw_sr_pass(c, c.fg_export.Get(), c.fg_world.rtv.Get(), c.output, params, inputs);
+    c.fg_params = params;
+    c.fg_key = c.frame.key;
+    c.fg_hud_path = c.sr_hud_path;
+  }
   ++c.sr_frames;
   if (c.sr_frames == 1)
     ACO_LOG("hdr: first SR scene rendered %ux%u -> %ux%u in FP16 (HUD=%s, unit exposure, no jitter, HDR frame %llu)",
@@ -750,30 +822,8 @@ bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
 }
 
 void capture_spatial_hud(Carrier& c, ID3D11Texture2D* source) {
-  c.native_hud_source = 0;
-  if (!c.sr_spatial_hud || !source) return;
-  D3D11_TEXTURE2D_DESC original{};
-  source->GetDesc(&original);
-  ComPtr<ID3D11Device> device;
-  source->GetDevice(&device);
-  if (device != c.device || original.Usage != D3D11_USAGE_DEFAULT) return;
-  D3D11_TEXTURE2D_DESC cached{};
-  if (c.native_hud_snapshot) c.native_hud_snapshot->GetDesc(&cached);
-  if (!c.native_hud_view || cached.Width != original.Width || cached.Height != original.Height ||
-      cached.SampleDesc.Quality != original.SampleDesc.Quality) {
-    ComPtr<ID3D11Texture2D> copy;
-    ComPtr<ID3D11ShaderResourceView> view;
-    original.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    original.MiscFlags = original.CPUAccessFlags = 0;
-    if (FAILED(c.device->CreateTexture2D(&original, nullptr, &copy)) ||
-        FAILED(c.device->CreateShaderResourceView(copy.Get(), nullptr, &view)))
-      return;
-    c.native_hud_snapshot = std::move(copy);
-    c.native_hud_view = std::move(view);
-  }
-  sr::InternalScope internal;
-  c.immediate->CopyResource(c.native_hud_snapshot.Get(), source);
-  c.native_hud_source = reinterpret_cast<uintptr_t>(source);
+  c.native_hud_source = c.sr_spatial_hud && snapshot_hud(c, source, c.native_hud_snapshot, c.native_hud_view)
+                            ? reinterpret_cast<uintptr_t>(source) : 0;
 }
 
 bool dump_image(Carrier& c, ID3D11Texture2D* source, const wchar_t* filename) {
@@ -824,6 +874,12 @@ bool dump_sr_overlay(Carrier& c) {
 bool configured() {
   static const bool probe = aco::lab_active() && ini_read(L"hdr", L"mono_probe", "0") == "1";
   return probe;
+}
+
+bool fg_configured() {
+  static const bool enabled = sr_layout_configured() && ini_read(L"hdr", L"sr_eval_probe", "0") == "1" &&
+                              ini_read(L"hdr", L"fg_probe", "0") == "1";
+  return enabled;
 }
 
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain) {
@@ -1051,17 +1107,89 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   return false;
 }
 
+FrameKey prepared_world(IDXGISwapChain* chain, HudPath& hud) {
+  hud = HudPath::none;
+  const auto c = carrier(chain);
+  if (!c) return {};
+  std::lock_guard lock(c->mutex);
+  if (c->retired_hdr || !c->display.monitor || c->last_world.generation != c->generation ||
+      c->last_world.frame + 1 != c->number) return {};
+  if (c->fg_key != c->last_world || c->fg_hud_path != c->sr_hud_path) return {};
+  hud = c->fg_hud_path;
+  return c->last_world;
+}
+
+namespace {
+bool current_fg(const Carrier& c, uint64_t generation, uint64_t render_frame) {
+  return c.fg_hud_path != HudPath::none && c.fg_hud_path == c.sr_hud_path &&
+         c.fg_key.frame && c.fg_key == c.last_world && c.fg_key.generation == generation &&
+         generation == c.generation && c.sr_pending == c.fg_key.frame && c.number == c.fg_key.frame + 1 &&
+         c.fg_motion.frame == render_frame && render_frame == c.last_sr.frame && !c.last_sr.reset &&
+         can_evaluate(c) && render_extent(c) == kLayoutQuality && c.output == kLayoutOutput;
+}
+
+bool compose_fg(IDXGISwapChain* chain, uint64_t generation, uint64_t render_frame,
+                ID3D11Texture2D* target, ID3D11Texture2D* generated) {
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  if (!current_fg(*c.Get(), generation, render_frame) || target == generated ||
+      !aco::fg_color::needs_pq(aco::fg_color::space(chain, kHdr), kHdr) ||
+      driver_buffer(chain).Get() != target || !same_output_buffer(*c.Get(), target, c->output, kHdr) ||
+      !shape(generated, kHdr, c->output.width, c->output.height)) return false;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  if (FAILED(c->device->CreateRenderTargetView(target, nullptr, &rtv)) ||
+      FAILED(c->device->CreateShaderResourceView(generated, nullptr, &srv))) return false;
+  ID3D11ShaderResourceView* inputs[6]{nullptr, nullptr, nullptr, srv.Get(), c->sr_gain.srv.Get(), c->fg_hud_srv.Get()};
+  auto* shader = c->fg_hud_path == HudPath::spatial_native ? c->fg_spatial_composite.Get() : c->fg_composite.Get();
+  draw_sr_pass(*c.Get(), shader, rtv.Get(), c->output, c->fg_params, inputs);
+  return true;
+}
+}  // namespace
+
+HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& in, aco::FgHdrOverlay& overlay) {
+  const auto c = carrier(chain);
+  if (!c) return HudPath::none;
+  std::lock_guard lock(c->mutex);
+  if (!current_fg(*c.Get(), c->generation, c->last_sr.frame) ||
+      !aco::fg_color::needs_pq(aco::fg_color::space(chain, kHdr), kHdr) ||
+      !reusable_output(chain, *c.Get(), kLayoutOutput, kHdr, c->logical.Flags) ||
+      !shape(c->fg_motion.depth.Get(), DXGI_FORMAT_R32_FLOAT, kLayoutQuality.width, kLayoutQuality.height) ||
+      !shape(c->fg_motion.vectors.Get(), DXGI_FORMAT_R16G16_FLOAT, kLayoutQuality.width, kLayoutQuality.height))
+    return HudPath::none;
+  in = {};
+  in.frame = c->last_sr.frame;
+  in.cam = c->fg_motion.camera;
+  in.render_w = kLayoutQuality.width;
+  in.render_h = kLayoutQuality.height;
+  in.depth = c->fg_motion.depth.Get();
+  in.mv = c->fg_motion.vectors.Get();
+  in.hudless = c->fg_world.texture.Get();
+  in.depth->AddRef();
+  in.mv->AddRef();
+  in.hudless->AddRef();
+  overlay = {c->generation, &compose_fg, c->fg_chart};
+  if (c->fg_hud_path == HudPath::spatial_native) ++c->fg_spatial_sources;
+  if (++c->fg_sources == 1)
+    ACO_LOG("hdr: first mono FG source, generation %llu world %llu SR %llu; 1920x1080 scRGB world + %s HUD",
+            static_cast<unsigned long long>(c->generation), static_cast<unsigned long long>(c->fg_key.frame),
+            static_cast<unsigned long long>(in.frame), hud_name(c->fg_hud_path));
+  return c->fg_hud_path;
+}
+
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   const auto c = carrier(chain);
   if (!c) return S_FALSE;
   std::lock_guard lock(c->mutex);
   c->last_sr = {};
-  c->sr_hud_path = HudPath::none;
+  c->fg_key = {};
+  c->fg_hud_path = c->sr_hud_path = HudPath::none;
   c->sr_pending = 0;
   if (!c->retired_hdr) {
     const auto& cfg = config();
     const bool startup = c->number <= 120;
-    if (!full_image || cfg.sr_enabled || cfg.fg_enabled || !c->display.monitor ||
+    if (!full_image || cfg.sr_enabled || (cfg.fg_enabled && !fg_configured()) || !c->display.monitor ||
         stereo_display::requested(chain) != stereo_display::Layout::mono ||
         !desktop_window(c->logical.OutputWindow, c->output.width, c->output.height, startup) ||
         MonitorFromWindow(c->logical.OutputWindow, MONITOR_DEFAULTTONULL) != c->display.monitor)
@@ -1134,6 +1262,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
               static_cast<unsigned long long>(c->dump_sr_frame), c->dump_sr_reset, c->dump_sr_inputs,
               hud_name(c->dump_hud_path));
   }
+  c->last_world = ready && composed_world ? f.key : FrameKey{};
   fresh_frame(*c.Get());
   setup_hdr_hud(*c.Get());
   return ready ? S_OK : DXGI_ERROR_INVALID_CALL;
@@ -1191,6 +1320,8 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   if (FAILED(result)) return true;
   c->logical = next;
   c->output = layout.output;
+  c->fg_key = {};
+  c->fg_motion = {};
   c->sr_pending = 0;
   c->game = std::move(game);
   c->game_srv = std::move(srv);
@@ -1208,6 +1339,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     c->sr_input = {};
     c->sr_gain = {};
     c->sr_output = {};
+    c->chart_world = {};
     c->native_hud_snapshot.Reset();
     c->native_hud_view.Reset();
   }
@@ -1273,7 +1405,13 @@ std::string status(DumpRequest dump) {
                 c->dump_sr_reset ? "true" : "false");
   std::string result(reply);
   result.pop_back();
-  return result + layout;
+  result += layout;
+  if (fg_configured()) {
+    result.pop_back();
+    result += ",\"hdr_fg_sources\":" + std::to_string(c->fg_sources) +
+              ",\"hdr_fg_spatial_sources\":" + std::to_string(c->fg_spatial_sources) + "}";
+  }
+  return result;
 }
 
 }  // namespace anvil11::hdr

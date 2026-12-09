@@ -7,10 +7,17 @@
 #include <string>
 
 #include "ports/anvil11_hdr_layout.h"
+#include "ports/anvil11_hdr_compose.h"
 
+namespace aco { struct FgInputs; struct FgHdrOverlay; }
 namespace anvil11::hdr {
 
+FrameKey prepared_world(IDXGISwapChain* chain, HudPath& hud);
 bool configured();
+bool fg_configured();
+// Returns the HUD path and current generation/render-frame inputs (textures AddRef'd). Only valid between
+// prepare_present and submitted_present for an evaluated canonical HDR world frame.
+HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& inputs, aco::FgHdrOverlay& overlay);
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
 bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);
 bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);

@@ -33,6 +33,7 @@
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_hdr_runtime.h"
+#include "ports/anvil11_hdr_fg_capture.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
@@ -268,12 +269,18 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   } scope{g_inside_present};
 
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
+  anvil11::hdr_fg_capture::poll();
   if (!full_image) {
     const auto hdr = anvil11::hdr::prepare_present(sc, false);
-    if (FAILED(hdr)) return hdr;
+    if (FAILED(hdr)) {
+      if (anvil11::hdr::fg_configured()) fg12_break_history();
+      return hdr;
+    }
     anvil11::stereo_display::begin(sc, flags, true);
     anvil11::sr::stream_mono_frame(sc, false);
+    const auto hdr_ticket = anvil11::hdr_fg_capture::other_present();
     const HRESULT result = present();
+    anvil11::hdr_fg_capture::after(hdr_ticket, result);
     anvil11::stereo_display::finish(sc, flags, result);
     fg12_break_history();
     return result;
@@ -302,6 +309,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   if (hdr_early) {
     const auto hdr = anvil11::hdr::prepare_present(sc, true);
     if (FAILED(hdr)) {
+      if (anvil11::hdr::fg_configured()) fg12_break_history();
       anvil11::stereo_display::finish(sc, flags, hdr);
       return hdr;
     }
@@ -309,7 +317,10 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   anvil11::sr::before_present(sc, stereo_image, wants_stereo);
   if (hdr_chain && !hdr_early) {
     const auto hdr = anvil11::hdr::prepare_present(sc, true);
-    if (FAILED(hdr)) return hdr;
+    if (FAILED(hdr)) {
+      if (anvil11::hdr::fg_configured()) fg12_break_history();
+      return hdr;
+    }
   }
   const bool wide = anvil11::sr::full_stream_target(sc);
 #ifdef ANVIL11_STEREO_REPLAY
@@ -332,11 +343,14 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (hdr_chain || skip_mono_fg || !real_clock || !fg_present ||
-      !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
-    if (skip_mono_fg || !fg_present) fg12_break_history();
+  const bool hdr_probe = anvil11::hdr::fg_configured();
+  if (hdr_chain != hdr_probe || skip_mono_fg || !real_clock || !fg_present ||
+      !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image, hdr_chain)) {
+    if (skip_mono_fg || !fg_present || (hdr_probe && !hdr_chain)) fg12_break_history();
     const int64_t call = present_now_us();
+    const auto hdr_ticket = anvil11::hdr_fg_capture::other_present();
     result = present();
+    anvil11::hdr_fg_capture::after(hdr_ticket, result);
     if (result == S_OK) {
       frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
       fg12_note_bootstrap_present();
@@ -347,7 +361,10 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     options.frame_generation_cap = fg12_auto_cap();
     reflex_on_present_end(options, result == S_OK);
   }
-  if (hdr_early) anvil11::hdr::submitted_present(sc, result);
+  if (hdr_early) {
+    anvil11::hdr::submitted_present(sc, result);
+    if (result != S_OK && anvil11::hdr::fg_configured()) fg12_break_history();
+  }
   anvil11::stereo_display::finish(sc, flags, result);
   if (result == S_OK) anvil11::sr::note_successful_present();
   return result;
@@ -399,6 +416,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT 
   const auto resize = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers);
   HRESULT hdr = S_OK;
   if (anvil11::hdr::resize(sc, count, w, h, fmt, flags, hdr)) {
+    if (sc == g_sc.load()) anvil11::fg::resize();
     if (SUCCEEDED(hdr) && sc == g_sc.load()) {
       anvil11::sr::swapchain_created(sc);
       reflex_on_resize();
@@ -881,6 +899,7 @@ std::string mem(const std::vector<std::string>& args, bool& ok) {
 }
 
 void register_lab_verbs() {
+  anvil11::hdr_fg_capture::register_lab();
   lab_verb("mem", [](const std::vector<std::string>& args, bool& ok) { return mem(args, ok); });
   lab_verb("input", [](const std::vector<std::string>& args, bool&) { return json_str(input(args)); });
   lab_verb("capture", [](const std::vector<std::string>& args, bool& ok) {
