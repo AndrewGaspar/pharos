@@ -336,6 +336,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     reflex_on_present_end(options, result == S_OK);
   }
   anvil11::stereo_display::finish(sc, flags, result);
+  if (result == S_OK) anvil11::sr::note_successful_present();
   return result;
 }
 

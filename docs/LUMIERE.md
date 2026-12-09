@@ -110,9 +110,24 @@ game sees the logical client and descriptor size. The same test then read 853x48
 descriptors and the first buffer and found all four marks. The first rendering buffer request
 still selects the renderer (static ownership check and measured DXGI test).
 
-The live r81 splash stall at 1280x720 remains open. That run had already selected its renderer
-and listed 17 modes before stalling ahead of the first resize. The same build reached its first
-Present on a 1920x1080 output in r82 (archived lab logs).
+On a 1280×720@60 desktop in exclusive fullscreen, r81, r86 and r87 selected the renderer and
+listed 17 modes at DLSS Quality, then stalled before the first resize or game Present. Both
+saved sizes, 1920×1080 and 1280×720, reproduced the stall, and Quiver reported a window frame
+while the artwork splash was still visible and the renderer was at frame zero. The same r81
+build reached its first Present on a 1920×1080 output in r82. With the same build and 720p lab
+settings as r87, disabling SR let r88 reach its first game Present at 6.829 seconds and show the
+title at 55.96 seconds. The earlier r78 started at native 720p and switched to Quality live,
+with an 853×480 game render on a 1280×720 back buffer. The earlier r79 started at Quality and
+had two refresh entries per output size. These runs isolate the failed cold startup on the
+single-refresh 720p lab configuration. The exact engine rejection is unconfirmed.
+
+The signature-checked Unity path now starts exclusive 1280×720@60 single-pane displays at
+native size when SR asks for a smaller render size. The startup monitor queries, enumerated
+modes and back buffer therefore agree. Once a full game Present succeeds and the renderer
+reaches the existing 120-frame display-settings threshold, the configured scale goes through
+the normal window-thread mode apply. The bootstrap does not write the configuration or change
+the requested scale. This sequence needs a matched live run to confirm the startup and
+automatic quality switch together.
 
 ## The frame (measured, capture r13 cap-001: prologue, AA off, 1920x1080; r26, r31)
 
@@ -270,9 +285,7 @@ With 3× frame generation enabled, the next live trace recorded all 30
 complete batches and no out-of-order presents. All 40 sampled generated
 bands had two visible, distinct panes. Present intervals had a median of
 16.65 ms. The low-speed pan did not yield enough qualified matches for a
-motion interpolation measurement. In a separate startup attempt (r81),
-a 1280×720 lab with saved 1920×1080 remained on the splash before the
-game's first Present. The matched-resolution r82 run reached the game.
+motion interpolation measurement.
 
 ### Full-width Rayblaster gameplay
 

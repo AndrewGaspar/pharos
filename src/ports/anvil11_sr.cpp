@@ -128,6 +128,8 @@ std::array<EyeScene, 2> g_eye_scene;
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_display_configured{false};
+enum class Startup { ordinary, native, presented };
+std::atomic<Startup> g_startup{Startup::ordinary};
 // The port's hooks into the game's own settings code (profile().game), once their checks passed.
 const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
@@ -527,6 +529,7 @@ struct Toggle {
     return flipped;
   }
 } g_toggle;
+bool sr_on() { return g_toggle.value && g_startup == Startup::ordinary; }
 
 // The immediate context's viewports and scissors as the game set them, and whether the UI target
 // is redirected to its twin now.
@@ -1680,7 +1683,7 @@ void prepare_feature() {
   std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
   if (!ngx_calls) return;
   release_retired_features();
-  if (!g_toggle.value || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
+  if (!sr_on() || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
   const unsigned eyes = stereo_active() ? 2 : 1;
   for (unsigned eye = 0; eye < eyes; ++eye) {
     if (feature_matches(S.features[eye], config().preset)) continue;
@@ -1787,7 +1790,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
       if (g_jitter_on.load() && config().jitter) jitter_px(frame, &jx, &jy);
     }
   }
-  bool want = allow_dlss && g_toggle.value && view.graded == frame && depth && cur_ok &&
+  bool want = allow_dlss && sr_on() && view.graded == frame && depth && cur_ok &&
               (!stereo || history.attempted != frame) && !fg12_bootstrapping();
   std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::defer_lock);
   want = want && ngx_calls.try_lock() && ensure_ngx() && ensure_mv();
@@ -2303,7 +2306,7 @@ void capture_eye_output(ID3D11DeviceContext* c, EyeScene& eye, uint64_t frame) {
 
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
-  const bool routing = C.virt || g_toggle.value;
+  const bool routing = C.virt || sr_on();
   if ((!routing && !fg::capture_enabled()) || !C.dw) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
@@ -2426,7 +2429,7 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   const bool stereo_fit = stereo_active() && fitted_scene();
   const bool native_fit = stereo_fit && !C.virt && eye.upscaled == frame;
   const bool fg_source = !eye_sources_active() && fg::capture_enabled() && S.fg_frame == frame;
-  const bool fg_native = !stereo_active() && !C.virt && !g_toggle.value && fg::capture_enabled() &&
+  const bool fg_native = !stereo_active() && !C.virt && !sr_on() && fg::capture_enabled() &&
                          native_view.pending == frame && native_view.candidate;
   if (!composited && !native_fit && !fg_native && (C.virt || !fg_source)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
@@ -2712,7 +2715,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   C.ow = C.dw;
   C.oh = C.dh;
   g_rw = C.rw;
-  g_routing = C.virt || g_toggle.value;
+  g_routing = C.virt || sr_on();
   g_rh = C.rh;
   const float ratio = float(C.rw) / float(C.dw);
   g_phases = std::clamp(int(std::ceil(8.0f / (ratio * ratio))), 8, 72);
@@ -2731,12 +2734,16 @@ bool display_configured() { return g_display_configured.load(); }
 void configure_display() {
   refresh_carrier(nullptr);
   const float scale = wanted_scale();
+  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
+  if (scale < 1.0f && !aco::display_hint_sbs() && g_game && g_game->native_startup && g_game->native_startup()) {
+    g_startup = Startup::native;
+    ACO_LOG("sr: using native display modes for Unity startup; requested render scale %.3f will apply in-game", scale);
+  }
   {
     std::lock_guard lk(g_modes_mu);
-    g_scale = scale;
+    g_scale = g_startup == Startup::ordinary ? scale : 1.0f;
     g_logged_scale = scale;
   }
-  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
   g_display_configured.store(true, std::memory_order_release);
 }
 
@@ -3294,7 +3301,7 @@ bool stereo_frame_placement_matches() {
 
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !size || !g_toggle.value || !C.real_bb || config().compare ||
+  if (sc != C.sc || !size || !sr_on() || !C.real_bb || config().compare ||
       g_ngx_state.load() != 2 || !C.sw || !C.sh)
     return false;
   if (fitted_scene() && (!profile().scene_fit || !scene_fits(C.sw, C.sh) || !C.ow || !C.oh || C.ow > C.dw || C.oh > C.dh))
@@ -3302,6 +3309,11 @@ bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   if (!fitted_scene() && (C.ow != C.dw || C.oh != C.dh)) return false;
   *size = {C.sw, C.sh, C.dw, C.dh, vert_zoom()};
   return true;
+}
+
+void note_successful_present() {
+  auto expected = Startup::native;
+  g_startup.compare_exchange_strong(expected, Startup::presented);
 }
 
 void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
@@ -3342,7 +3354,11 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     // thread (apply_live_scale); without them it takes effect at the next start (docs/GASLIGHT.md,
     // "Live render scale").
     const float want = wanted_scale();
-    if (want != g_logged_scale) {
+    if (g_startup == Startup::presented && frame >= 120) {
+      g_logged_scale = 1.0f;
+      g_startup = Startup::ordinary;
+    }
+    if (g_startup == Startup::ordinary && want != g_logged_scale) {
       g_logged_scale = want;
       if (g_game && g_live_request) {
         g_live_pending = true;
@@ -3381,7 +3397,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       g_live_retry = frame + 30;
       g_live_request();
     }
-    g_routing = C.virt || g_toggle.value;
+    g_routing = C.virt || sr_on();
     g_motion_flags_on = config().dump_motion_flags;
     S.motion = {};
     S.motion_frame = ~0ull;
@@ -3390,12 +3406,12 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     const bool ready = stereo_active() ?
         g_eye_scene[0].upscaled == frame && g_eye_scene[1].upscaled == frame :
         S.features[0].history.recent(frame);
-    g_jitter_on = g_toggle.value && config().jitter && ready && !fg12_bootstrapping();
+    g_jitter_on = sr_on() && config().jitter && ready && !fg12_bootstrapping();
     for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
   if (g_game) {
-    const bool disable_native_aa = config().game_aa_off && (wants_stereo || g_toggle.value || fg::capture_enabled());
+    const bool disable_native_aa = config().game_aa_off && (wants_stereo || sr_on() || fg::capture_enabled());
     g_game->present(frame, disable_native_aa);
   }
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
@@ -3975,7 +3991,7 @@ std::string status_json() {
            "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d,"
            "\"scene\":[%u,%u],\"output\":[%u,%u],\"stereo_sr\":%s,\"eye_features\":[%s,%s],"
            "\"eye_eval_frames\":[%lld,%lld]}",
-           g_toggle.value ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
+           sr_on() ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
            (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.features[0].handle ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
            g_phases.load(), jx, jy, g_lag.load(), depth ? "true" : "false", S.ui_game ? "true" : "false",
