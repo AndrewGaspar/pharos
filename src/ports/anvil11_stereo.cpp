@@ -111,14 +111,18 @@ struct ShadowUpload {
   bool valid = false;
 };
 struct ShadowDraw {
-  std::array<ShadowResolve, 2> eye;
+  std::weak_ptr<const char> resource;
+  ShadowResolve native{};
+};
+struct ShadowCamera {
+  Camera native{};
+  float jitter_x = 0, jitter_y = 0;
   bool valid = false;
 };
 std::map<ID3D11Resource*, ShadowUpload> g_shadow_uploads;
 std::vector<ShadowDraw> g_shadow_draws;
 ComPtr<ID3D11Buffer> g_shadow_buffer, g_shadow_restore;
-Camera g_depth_camera{};
-bool g_depth_camera_valid = false;
+std::array<ShadowCamera, 2> g_shadow_camera;
 unsigned g_shadow_index = 0;
 std::array<unsigned, 2> g_shadow_fixed{};
 unsigned g_pack_remaining = 0;
@@ -150,7 +154,7 @@ void reset_shadow_frame() {
   g_shadow_fixed = {};
   g_shadow_draws.clear();
   g_shadow_index = 0;
-  g_depth_camera_valid = false;
+  g_shadow_camera = {};
 }
 
 bool is_shadow_buffer(ID3D11DeviceContext* context, ID3D11Resource* resource) {
@@ -191,22 +195,26 @@ void fix_shadow_draw() {
   UINT first = 0, count = 0;
   g_immediate1->PSGetConstantBuffers1(0, 1, &native, &first, &count);
   const unsigned eye = aco::g_rec_replaying != 0;
+  const std::lock_guard lk(g_mutex);
   if (!eye) {
-    const std::lock_guard lk(g_mutex);
     if (g_shadow_draws.size() >= kMaxShadowDraws) return;
     g_shadow_draws.emplace_back();
-    auto& draw = g_shadow_draws.back();
     const auto* upload = shadow_upload(native.Get(), false);
-    if (first || count < sizeof(ShadowResolve) / 16 || !g_depth_camera_valid ||
-        !upload || !upload->valid)
-      return;
-    draw.eye = {upload->values, upload->values};
-    draw.valid = gaslight_stereo::reproject_shadow(draw.eye[0], g_depth_camera, -g_half_separation, g_convergence) &&
-                 gaslight_stereo::reproject_shadow(draw.eye[1], g_depth_camera, g_half_separation, g_convergence);
+    if (!first && count >= sizeof(ShadowResolve) / 16 && upload && upload->valid)
+      g_shadow_draws.back() = {upload->resource, upload->values};
   }
   const unsigned index = eye ? g_shadow_index++ : unsigned(g_shadow_draws.size() - 1);
-  if (index >= g_shadow_draws.size() || !g_shadow_draws[index].valid || !native || first ||
+  const auto& depth = g_shadow_camera[eye];
+  if (!depth.valid || index >= g_shadow_draws.size() || !native || first ||
       count < sizeof(ShadowResolve) / 16) return;
+  const auto& draw = g_shadow_draws[index];
+  const auto source = draw.resource.lock();
+  const auto note = lifetime::find<lifetime::Identity>(native.Get(), kResourceKey);
+  if (!source || !note || note->value != source) return;
+  auto corrected = draw.native;
+  const float offset = eye ? g_half_separation : -g_half_separation;
+  if (!gaslight_stereo::reproject_shadow(corrected, depth.native, offset, g_convergence, depth.jitter_x, depth.jitter_y))
+    return;
   if (!g_shadow_buffer) {
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = sizeof(ShadowResolve);
@@ -214,8 +222,7 @@ void fix_shadow_draw() {
     if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_shadow_buffer))) return;
   }
   sr::InternalScope internal;
-  g_immediate->UpdateSubresource(g_shadow_buffer.Get(), 0, nullptr,
-                                 g_shadow_draws[index].eye[eye].data(), 0, 0);
+  g_immediate->UpdateSubresource(g_shadow_buffer.Get(), 0, nullptr, corrected.data(), 0, 0);
   g_immediate->PSSetConstantBuffers(0, 1, g_shadow_buffer.GetAddressOf());
   g_shadow_restore = std::move(native);
   ++g_shadow_fixed[eye];
@@ -446,9 +453,20 @@ bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11Comman
     native(binding);
     return false;
   }
-  auto constants = right ? binding.right : binding.left;
+  const auto& projected = right ? binding.right : binding.left;
+  auto constants = projected;
   const bool qualified = !reconstruct || sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes,
                                                          supplies_depth, depth_list);
+  if (g_fix_shadow && supplies_depth && qualified) {
+    auto& depth = g_shadow_camera[unsigned(right)];
+    std::memcpy(depth.native.data(), binding.native.data(), sizeof(Camera));
+    const unsigned row = profile().cam.proj * 4;
+    // Reprojection already applied the eye shift. P's clip-W row has a Z coefficient of -1,
+    // so the difference in each projected Z coefficient measures only the submitted SR jitter.
+    depth.jitter_x = projected[row + 2] - constants[row + 2];
+    depth.jitter_y = projected[row + 6] - constants[row + 6];
+    depth.valid = true;
+  }
   g_immediate->UpdateSubresource(binding.copy.Get(), 0, nullptr, constants.data(), 0, 0);
   return qualified || !supplies_depth;
 }
@@ -810,6 +828,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     return R"({"state":"failed","reason":"write"})";
   return "{\"state\":\"captured\",\"capture\":" + std::to_string(g_number) +
          ",\"width\":" + std::to_string(frame.desc.Width) + ",\"height\":" + std::to_string(frame.desc.Height) +
+         ",\"render\":[" + std::to_string(g_width) + "," + std::to_string(g_height) + "]" +
          ",\"stage_files\":" + std::to_string(taps) + ",\"shadow_candidates\":" + std::to_string(g_shadow_draws.size()) +
          ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
          ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"commands\":" + std::to_string(aco::rec_frame_size(recording)) +
@@ -842,14 +861,18 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
       default: return R"({"state":"idle"})";
     }
   }
-  const bool reconstruct = (args.size() == 2 || args.size() == 3) && args[0] == "dlss";
+  const bool gaslight = profile().cam.bytes == sizeof(Camera);
+  const bool shadow_control = gaslight && args.size() == 2 &&
+                              (args[0] == "dlss-shadow" || args[0] == "dlss-shadow-off");
+  const bool reconstruct = shadow_control || ((args.size() == 2 || args.size() == 3) && args[0] == "dlss");
   const bool pack = args.size() == 3 && (args[0] == "show" || reconstruct);
-  const bool fix_shadow = args.size() == 2 && args[0] == "trace-shadow" && profile().cam.bytes == 656;
-  const bool tapping = fix_shadow || (args.size() == 2 && args[0] == "trace" && profile().cam.bytes == 656);
+  const bool fix_native_shadow = args.size() == 2 && args[0] == "trace-shadow" && gaslight;
+  const bool tapping = shadow_control || fix_native_shadow || (args.size() == 2 && args[0] == "trace" && gaslight);
   if (!pack && !tapping && !reconstruct && (args.size() != 2 || args[0] != "capture"))
     return aco::lab_error(ok, "usage: stereo capture SEPARATION_MM | stereo show SEPARATION_MM FRAMES | "
                          "stereo trace SEPARATION_MM | stereo trace-shadow SEPARATION_MM (Gaslight) | "
-                         "stereo dlss SEPARATION_MM [FRAMES] | stereo resources | stereo snapshot [status]");
+                         "stereo dlss SEPARATION_MM [FRAMES] | stereo dlss-shadow SEPARATION_MM | "
+                         "stereo dlss-shadow-off SEPARATION_MM (Gaslight) | stereo resources | stereo snapshot [status]");
   char* end = nullptr;
   const float separation = std::strtof(args[1].c_str(), &end);
   if (end == args[1].c_str() || *end || !std::isfinite(separation) || separation < 0 || separation > 100)
@@ -865,7 +888,7 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   g_half_separation = separation / 2000;
   g_reconstruct = reconstruct;
   g_tapping = tapping;
-  g_fix_shadow = fix_shadow || (pack && !reconstruct && profile().cam.bytes == sizeof(Camera));
+  g_fix_shadow = gaslight && (fix_native_shadow || pack || (reconstruct && args[0] != "dlss-shadow-off"));
   g_pack_remaining = frames;
   g_packed = 0;
   g_requested = true;
@@ -1146,14 +1169,16 @@ void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   if (!note) return;
   const auto& record = note->value;
   g_scene_passes |= record.passes;
-  if (g_fix_shadow && !aco::g_rec_replaying && (record.passes & (1u << kLinearDepth))) {
-    g_depth_camera_valid = record.bindings.size() == 1 && project(*record.bindings.front());
-    if (g_depth_camera_valid)
-      std::memcpy(g_depth_camera.data(), record.bindings.front()->native.data(), sizeof(Camera));
+  const bool right = aco::g_rec_replaying != 0;
+  const Binding* depth = record.depth_camera.get();
+  if (g_fix_shadow && (record.passes & (1u << kLinearDepth))) {
+    g_shadow_camera[unsigned(right)].valid = false;
+    // Native stereo's known depth list has exactly one camera. SR requires the exact b2
+    // observed on the depth draw, including when its command list contains other cameras.
+    if (!g_reconstruct && !depth && record.bindings.size() == 1) depth = record.bindings.front().get();
   }
   if (!record.bindings.empty()) {
-    if (upload(record.bindings, aco::g_rec_replaying != 0, g_reconstruct, list, record.depth_camera.get()))
-      ++g_last_lists;
+    if (upload(record.bindings, right, g_reconstruct, list, depth)) ++g_last_lists;
   }
 }
 
@@ -1169,8 +1194,11 @@ void drawn(ID3D11DeviceContext* context) {
   for (size_t i = 0; i < title.npasses; ++i) {
     if (title.passes[i].hash != hash) continue;
     const unsigned flag = 1u << title.passes[i].role;
-    if (context == g_immediate) g_scene_passes |= flag;
-    else {
+    if (context == g_immediate) {
+      g_scene_passes |= flag;
+      if (g_fix_shadow && title.passes[i].role == kLinearDepth)
+        g_shadow_camera[unsigned(aco::g_rec_replaying != 0)].valid = false;
+    } else {
       const std::lock_guard lk(g_mutex);
       if (g_active)
         if (auto* state = deferred_state(context, true)) state->passes |= flag;
@@ -1303,7 +1331,7 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
       g_half_separation = config().eye_offset_m;
       g_convergence = config().convergence_m;
       g_tapping = false;
-      g_fix_shadow = !g_reconstruct && profile().cam.bytes == sizeof(Camera);
+      g_fix_shadow = profile().cam.bytes == sizeof(Camera);
       g_pack_remaining = g_packed = 0;
     }
   }

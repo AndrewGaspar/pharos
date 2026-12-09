@@ -887,6 +887,9 @@ frame on an SDR back buffer.
 - `stereo show 64 10` presents a ten-frame packed demo and saves its final back buffer.
   It applies the guarded shadow correction and accepts 1 through 60 frames. Poll `stereo`
   for the result.
+- `stereo dlss-shadow 64` and `stereo dlss-shadow-off 64` save both reconstructed eyes and
+  their shadow stages with the correction enabled or disabled. The receipt reports the render
+  size for the raw stages, the display size for the eye images, and the per-eye correction counts.
 
 The integration build also supports sustained presentation. With a qualified game
 frame and a matching stereo display, `[stereo] mode=auto` enables replay. For a
@@ -920,6 +923,13 @@ error was −1.26, −0.012 and −1.21 EV. The corrected shadow mask matched in
 the measured disparity of the posters stayed between 9.05 and 9.09 px. The ten- and sixty-frame
 half-SBS controls matched the required 2:1 horizontal average of their saved native eyes to
 within 0.5 out of 255 per channel. The lab SDK reported mono, half-SBS, then mono in both runs.
+
+The reconstructed path uses the camera bound to the qualified depth draw. It checks the
+same native shadow constants, then includes the actual X/Y jitter submitted to the depth
+camera in the atlas transform. The offline check in `tools/gaslight/stereo_shadow_check.cpp`
+used the same six captured buffer pairs, two nonzero jitters and three eye offsets.
+The maximum absolute error across 29,160 projected components was 0.000029. The effect
+on live reconstructed images still needs an A/B capture.
 
 ### D3D11 replay
 
