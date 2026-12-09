@@ -191,6 +191,17 @@ void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11Device
     std::fill_n(film.data() + y * width + 64, width - 128, Pixel{0x4113, 0x3c00, 0x3800, 0x3c00});
   const auto left_image = texture(device, left.data(), width, height);
   const auto right_image = texture(device, right.data(), width, height);
+  using CodePixel = std::array<uint8_t, 4>;
+  const size_t eye_pixels = size_t(width) * height;
+  const std::vector<CodePixel> sdr_left(eye_pixels, {210, 132, 90, 255});
+  const std::vector<CodePixel> sdr_right(eye_pixels, {64, 108, 201, 0});
+  std::vector<CodePixel> sdr_film(eye_pixels);
+  for (UINT y = 135; y < 945; ++y)
+    std::fill_n(sdr_film.data() + y * width + 64, width - 128, CodePixel{255, 180, 128, 255});
+  const D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, 0, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init{sdr_left.data(), UINT(width * sizeof(CodePixel)), 0};
+  ComPtr<ID3D11Texture2D> logical;
+  require(device->CreateTexture2D(&desc, &init, &logical) == S_OK, "shared logical RGBA8 renderer buffer");
   StereoPair pair;
   StereoStamp stamp{chain, {10, 70}, 70};
   StereoEyeImage l{stamp, OpticalEye::left, native_scene(stamp.carrier, 10), left_image.Get()};
@@ -203,12 +214,25 @@ void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11Device
                         movie ? StereoContent::flat_paper_white : StereoContent::world,
                         l, movie ? nullptr : &r, false, true);
   };
+  const auto snapshot = [&](OpticalEye optical) {
+    return snapshot_sdr_eye(context, stamp, optical, logical.Get(), width, height);
+  };
+  const auto update_logical = [&](const std::vector<CodePixel>& pixels) {
+    context->UpdateSubresource(logical.Get(), 0, nullptr, pixels.data(), width * sizeof(CodePixel), 0);
+  };
+  auto left_sdr = snapshot(OpticalEye::left);
+  update_logical(sdr_right);
+  const auto right_sdr = snapshot(OpticalEye::right);
+  update_logical(sdr_film);
+  require(left_sdr.staging && right_sdr.staging, "snapshot both RGBA8 eye contents before shared target overwrite");
+  l.sdr = &left_sdr;
+  r.sdr = &right_sdr;
   resize(width);
   require(!prepare(wide, false), "mono carrier rejects native pair");
   require(chain->Present(0, 0) == S_OK, "mono FP16 Present before promotion");
   resize(2 * width);
   require(!prepare(mono, false), "stale mono negotiation rejects wide carrier");
-  const auto verify = [&](uint64_t sequence, bool movie) {
+  const auto verify = [&](uint64_t sequence, bool movie, bool references) {
     require(prepare(wide, movie), "native 3840x1080 pair prepared");
     back.Reset();
     const auto hr = chain->Present(0, 0);
@@ -228,25 +252,45 @@ void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11Device
       require(!std::memcmp(packed, first.data() + y * width, row) &&
               !std::memcmp(packed + row, second.data() + y * width, row), "all native FP16 packed bits survive");
     }
-    std::printf("native %s: Present %llu, %zu exact FP16 bytes including both eyes and packed carrier\n",
-                movie ? "paper-white mirror" : "world", static_cast<unsigned long long>(sequence), bytes * 4);
+    require(record->sdr_images.has_value() == references, "observe references only with an exact current stamp");
+    if (references) {
+      const auto& sdr = *record->sdr_images;
+      const auto& first_codes = movie ? sdr_film : sdr_left;
+      const auto& second_codes = movie ? sdr_film : sdr_right;
+      const size_t code_bytes = eye_pixels * sizeof(CodePixel);
+      require(sdr[0].size() == code_bytes && sdr[1].size() == code_bytes &&
+              !std::memcmp(sdr[0].data(), first_codes.data(), code_bytes) &&
+              !std::memcmp(sdr[1].data(), second_codes.data(), code_bytes), "same-Present optical RGBA8 references stay exact");
+    }
+    std::printf("native %s: Present %llu, %zu exact FP16 bytes, RGBA8 proof %s\n",
+                movie ? "paper-white mirror" : "world", static_cast<unsigned long long>(sequence), bytes * 4,
+                references ? "matched" : "excluded");
   };
-  verify(20, false);
+  verify(20, false, true);
   require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "next wide buffer");
   require(!prepare(wide, false), "previous world cannot be resubmitted between wide Presents");
   stamp.carrier.frame++;
   stamp.render_serial++;
+  l.stamp = r.stamp = stamp;
+  l.native = native_scene(stamp.carrier, 10);
+  r.native = native_scene(stamp.carrier, 50);
+  verify(21, false, false);
+  require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "next wide buffer after reference control");
+  stamp.carrier.frame++;
+  stamp.render_serial++;
   l.stamp = stamp;
   l.native = native_scene(stamp.carrier, 10);
+  require(!prepare(wide, true), "unsigned identical panes cannot qualify as an authored movie");
   l.native.movie = stamp.carrier;
   const auto film_image = texture(device, film.data(), width, height);
   l.image = film_image.Get();
+  left_sdr = snapshot(OpticalEye::left);
   require(!prepare(wide, false), "wide Bink frame cannot qualify as independent world eyes");
-  verify(21, true);
+  verify(22, true, true);
   require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "wide buffer before demotion");
   resize(width);
   pair.invalidate();
-  require(!prepare(wide, true) && !pair.submitted(context, stamp, 22, 0, true, S_OK), "demotion invalidates late movie");
+  require(!prepare(wide, true) && !pair.submitted(context, stamp, 23, 0, true, S_OK), "demotion invalidates late movie");
   require(chain->Present(0, 0) == S_OK, "mono FP16 Present after demotion");
   std::puts("software FP16 resize 1920x1080 -> 3840x1080 -> 1920x1080 and full Present gates passed");
 }

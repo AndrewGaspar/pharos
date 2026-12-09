@@ -40,6 +40,7 @@ struct NativeEyePair {
   std::array<FrameReceipt, 2> native{};
   std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> eyes;
   std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> exposed, grade;
+  std::array<SdrEyeSnapshot, 2> sdr;
 };
 
 }  // namespace anvil11::hdr

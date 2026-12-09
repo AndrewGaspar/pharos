@@ -12,6 +12,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 constexpr size_t kPixelBytes = 8;
+constexpr size_t kSdrPixelBytes = 4;
 // Readbacks are discretionary. Bound the diagnostic allocation without
 // imposing a separate limit on the actual bit-copy path.
 constexpr uint64_t kCaptureBytes = 128ull * 1024 * 1024;
@@ -46,10 +47,10 @@ bool stage(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* 
   return true;
 }
 
-bool read(ID3D11DeviceContext* context, ID3D11Texture2D* src, std::vector<uint8_t>& pixels) {
+bool read(ID3D11DeviceContext* context, ID3D11Texture2D* src, size_t pixel_bytes, std::vector<uint8_t>& pixels) {
   D3D11_TEXTURE2D_DESC d{};
   src->GetDesc(&d);
-  const size_t row_bytes = size_t(d.Width) * kPixelBytes;
+  const size_t row_bytes = size_t(d.Width) * pixel_bytes;
   pixels.resize(row_bytes * d.Height);
   D3D11_MAPPED_SUBRESOURCE mapped{};
   if (FAILED(context->Map(src, 0, D3D11_MAP_READ, 0, &mapped))) return false;
@@ -63,7 +64,38 @@ bool read(ID3D11DeviceContext* context, ID3D11Texture2D* src, std::vector<uint8_
   return valid;
 }
 
+bool sdr_shape(ID3D11Device* device, ID3D11Texture2D* texture, UINT width, UINT height, D3D11_USAGE usage) {
+  if (!texture) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+  ComPtr<ID3D11Device> owner;
+  texture->GetDevice(&owner);
+  return owner.Get() == device && desc.Width == width && desc.Height == height &&
+         desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM && desc.ArraySize == 1 && desc.MipLevels == 1 &&
+         desc.SampleDesc.Count == 1 && !desc.SampleDesc.Quality && desc.Usage == usage;
+}
+
+bool sdr_witness(const SdrEyeSnapshot* sdr, ID3D11Device* device, StereoStamp stamp, OpticalEye eye,
+                 UINT width, UINT height) {
+  return sdr && sdr->stamp == stamp && sdr->eye == eye &&
+         sdr_shape(device, sdr->staging.Get(), width, height, D3D11_USAGE_STAGING);
+}
+
 }  // namespace
+
+SdrEyeSnapshot snapshot_sdr_eye(ID3D11DeviceContext* context, StereoStamp stamp, OpticalEye eye,
+                                ID3D11Texture2D* logical, UINT width, UINT height) {
+  if (!context || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !stamp.chain ||
+      !stamp.carrier.generation || !stamp.carrier.frame || uint64_t(width) * height * kSdrPixelBytes > kCaptureBytes / 2)
+    return {};
+  ComPtr<ID3D11Device> device, chain_device;
+  context->GetDevice(&device);
+  if (FAILED(stamp.chain->GetDevice(IID_PPV_ARGS(&chain_device))) || device != chain_device ||
+      !sdr_shape(device.Get(), logical, width, height, D3D11_USAGE_DEFAULT)) return {};
+  SdrEyeSnapshot snapshot{stamp, eye, {}};
+  if (!stage(device.Get(), context, logical, snapshot.staging)) return {};
+  return snapshot;
+}
 
 bool StereoPair::prepare(bool opted_in, ID3D11DeviceContext* context, ID3D11Texture2D* physical,
                          const Output& output, StereoStamp stamp, StereoContent content, const StereoEyeImage& left,
@@ -83,7 +115,7 @@ bool StereoPair::prepare(bool opted_in, ID3D11DeviceContext* context, ID3D11Text
   if (world) {
     if (!right || !witnessed(*right, stamp, OpticalEye::right, path) || left.image == right->image)
       return false;
-  } else if (content != StereoContent::flat_paper_white || right) {
+  } else if (content != StereoContent::flat_paper_white || right || left.native.movie != stamp.carrier) {
     return false;
   }
 
@@ -104,12 +136,19 @@ bool StereoPair::prepare(bool opted_in, ID3D11DeviceContext* context, ID3D11Text
   if (FAILED(device->GetDeviceRemovedReason())) return false;
   auto& pending = pending_.emplace();
   pending.context = context;
-  pending.record = {stamp, content, 0, width, height, swapped, left.native.movie == stamp.carrier, capture, std::nullopt};
+  pending.record = {stamp, content, 0, width, height, swapped, left.native.movie == stamp.carrier, capture,
+                    std::nullopt, std::nullopt};
   if (capture && uint64_t(output.width) * height * kPixelBytes * 2 <= kCaptureBytes &&
       (!stage(device.Get(), context, left.image, pending.staging[0]) ||
        !stage(device.Get(), context, second, pending.staging[1]) ||
        !stage(device.Get(), context, physical, pending.staging[2])))
     pending.staging = {};
+  if (pending.staging[0] && sdr_witness(left.sdr, device.Get(), stamp, OpticalEye::left, width, height) &&
+      (!world || (sdr_witness(right->sdr, device.Get(), stamp, OpticalEye::right, width, height) &&
+                  left.sdr->staging != right->sdr->staging))) {
+    pending.sdr_staging[0] = left.sdr->staging;
+    pending.sdr_staging[1] = world ? right->sdr->staging : left.sdr->staging;
+  }
   return true;
 }
 
@@ -128,9 +167,16 @@ std::optional<StereoPresent> StereoPair::submitted(ID3D11DeviceContext* context,
   if (pending->staging[0]) {
     try {
       std::array<std::vector<uint8_t>, 3> pixels;
-      if (read(context, pending->staging[0].Get(), pixels[0]) && read(context, pending->staging[1].Get(), pixels[1]) &&
-          read(context, pending->staging[2].Get(), pixels[2]))
+      if (read(context, pending->staging[0].Get(), kPixelBytes, pixels[0]) &&
+          read(context, pending->staging[1].Get(), kPixelBytes, pixels[1]) &&
+          read(context, pending->staging[2].Get(), kPixelBytes, pixels[2]))
         record.images = std::move(pixels);
+      if (record.images && pending->sdr_staging[0]) {
+        std::array<std::vector<uint8_t>, 2> sdr_pixels;
+        if (read(context, pending->sdr_staging[0].Get(), kSdrPixelBytes, sdr_pixels[0]) &&
+            read(context, pending->sdr_staging[1].Get(), kSdrPixelBytes, sdr_pixels[1]))
+          record.sdr_images = std::move(sdr_pixels);
+      }
     } catch (const std::bad_alloc&) {
       // Dropping an optional capture leaves the actual presentation receipt intact.
     }

@@ -46,6 +46,7 @@
 #include "core/frame_metrics.h"
 
 #ifdef ANVIL11_FG
+#include "ports/anvil11_hdr_fg_capture.h"
 namespace anvil11::fg {
 const aco::Config& settings();
 int bootstrap_delay_ms();
@@ -131,7 +132,7 @@ struct Set {
   // When the game presents scRGB, NGX interpolates RGB10/PQ. All decoded
   // outputs of a set share one FP16 scratch, consumed in present order.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> decoded;
-  Microsoft::WRL::ComPtr<ID3D11CommandList> encode, decode[kMaxGen], decode_outreal;
+  Microsoft::WRL::ComPtr<ID3D11CommandList> encode, encode_world, decode[kMaxGen], decode_outreal;
   Shared color, depth, mv, hudless;
   Shared out[kMaxGen];  // OutputInterpolated of generated index 1..n_gen
   ID3D11Texture2D* real = nullptr;  // D3D11-only copy of the real frame, presented after the generated ones
@@ -620,6 +621,7 @@ bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool conver
       safe_release(s.real);
       s.decoded.Reset();
       s.encode.Reset();
+      s.encode_world.Reset();
       s.decode_outreal.Reset();
       for (auto& pass : s.decode) pass.Reset();
     }
@@ -710,20 +712,33 @@ struct Interpolation {
 };
 
 bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature, const Interpolation& interpolation,
-              bool& reset, bool scene_local = false) {
+              bool& reset, bool scene_local = false, bool hdr_world = false,
+              [[maybe_unused]] uint64_t serial = 0, [[maybe_unused]] uint64_t chart = 0) {
   const Config& cfg = fg_settings();
   const unsigned n_gen = interpolation.count;
   const UINT width = st.color.w, height = st.color.h;
   const DXGI_FORMAT format = st.color.fmt;
   st.n_gen = 0;
-  if (st.encode) execute_list(S.imm, st.encode.Get()); // st.real already holds bb
+  if (hdr_world) {
+    // st.real is the immutable, post-HUD scRGB restore image. Use the isolated FP16 scratch
+    // before NGX and reuse it for decoding after the completion fence.
+    if (!st.decoded || !in.hudless) return false;
+    if (!st.encode_world && !S.converter.record(S.dev, st.decoded.Get(), st.color.t11, true, &st.encode_world))
+      return false;
+    S.imm->CopyResource(st.decoded.Get(), in.hudless);
+    execute_list(S.imm, st.encode_world.Get());
+  } else if (st.encode) execute_list(S.imm, st.encode.Get()); // st.real already holds bb
   else if (!scene_local && st.region != FgSceneRegion{}) copy_scene_region(S.imm, st.color.t11, bb, st.region);
   else S.imm->CopyResource(st.color.t11, bb);
   if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) { gen_fail("inputs"); return false; }
-  // The upscaler's HUD-less output is SDR, before the game's HDR output transform.
+  // The ordinary upscaler supplies SDR. Only an explicit physical scRGB producer can supply
+  // pre-HUD HDR. NGX reads two identically encoded inputs and never interpolates the HUD.
   bool hdr = &feature == &S.mono && fg_color::is_hdr(S.color_space);
   bool hudless = !hdr && cfg.fg_hudless && in.hudless;
-  if (hudless) {
+  if (hdr_world) {
+    hudless = hdr && cfg.fg_hudless && copy_in(st.hudless, st.color.t11);
+    if (!hudless) return false;
+  } else if (hudless) {
     D3D11_TEXTURE2D_DESC hd;
     in.hudless->GetDesc(&hd);
     // Only a HUD-less image that matches the backbuffer (size and format) is meaningful to DLSS-G.
@@ -825,6 +840,11 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
     return true;
   }
   const bool skip_eval = cfg.fg_skip == "eval";
+#ifdef ANVIL11_FG
+  if (hdr_world && !reset && !skip_eval && !cfg.fg_verify && cfg.fg_extra.empty() &&
+      anvil11::hdr_fg_capture::pq_active.load(std::memory_order_acquire))
+    anvil11::hdr_fg_capture::pq_inputs(serial, chart, n_gen + 1, in.hudless, st.color.t11, st.hudless.t11);
+#endif
   bool ok = true;
   for (unsigned i = 1; ok && i <= n_gen; ++i) {
     ok = submit([&](ID3D12GraphicsCommandList* cl) {
@@ -2012,7 +2032,24 @@ static void record_cadence(int64_t arrive, int64_t joined) {
   perf_report();
 }
 
-bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames, const FgInputs* external) {
+// Observe only the inline mono adapter's physical Presents. The common SDR tracer,
+// the stereo backend and the Pharos/Aegis presenter keep their own accounting.
+static HRESULT mono_present_leg(PFN_RealPresent real, IDXGISwapChain* sc, UINT sync, UINT flags,
+                                [[maybe_unused]] ID3D11Texture2D* dst, [[maybe_unused]] uint64_t serial,
+                                [[maybe_unused]] unsigned index, [[maybe_unused]] unsigned multiplier) {
+#ifdef ANVIL11_FG
+  if (anvil11::hdr_fg_capture::active.load(std::memory_order_acquire)) {
+    const auto ticket = anvil11::hdr_fg_capture::before(sc, dst, serial, index, multiplier);
+    const auto hr = real(sc, sync, flags);
+    anvil11::hdr_fg_capture::after(ticket, hr);
+    return hr;
+  }
+#endif
+  return real(sc, sync, flags);
+}
+
+bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames, const FgInputs* external,
+                  const FgHdrOverlay* hdr_overlay) {
   const Config& cfg = fg_settings();
   if (Stereo.active) {
     Stereo.active = false;
@@ -2022,6 +2059,11 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
   update_frame_latency(sc);
   auto proxy_bb = proxy_backbuffer(sc);
   const bool proxy = proxy_bb.Get() != nullptr;
+  if (hdr_overlay && (!external || !hdr_overlay->generation || !hdr_overlay->compose || proxy ||
+                      !cfg.fg_hudless || cfg.fg_show != "both" || cfg.fg_sync != "cpu")) {
+    fg12_break_history();
+    return false;
+  }
   if (proxy && !P.ctx) {
     ComPtr<ID3D11Device> dev;
     proxy_bb->GetDevice(&dev);
@@ -2084,6 +2126,8 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     D3D11_TEXTURE2D_DESC bd;
     bb->GetDesc(&bd);
     const bool fitted = in.scene_region != FgSceneRegion{};
+    const bool hdr_supported = !hdr_overlay || (!fitted && bd.SampleDesc.Count == 1 &&
+        fg_color::needs_pq(fg_color::space(sc, bd.Format), bd.Format));
     const bool fit_supported = !fitted || (external && !proxy && in.scene_region.fits(bd.Width, bd.Height) &&
                                          bd.SampleDesc.Count == 1 && bd.MipLevels == 1 && bd.ArraySize == 1 &&
                                          fg_color::space(sc, bd.Format) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
@@ -2094,8 +2138,8 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     mult_range(lo, hi);
     const unsigned n_gen = unsigned(std::max(lo, std::min(hi, g_mult.load())) - 1);
     const unsigned feat_gen = unsigned(hi - 1);
-    if (!fit_supported) S.reset = true;
-    if (fit_supported && prepare_output(sc, bd, in.scene_region, feat_gen, proxy, arrive)) {
+    if (!fit_supported || !hdr_supported) S.reset = true;
+    if (fit_supported && hdr_supported && prepare_output(sc, bd, in.scene_region, feat_gen, proxy, arrive)) {
       bool reusable = true;
       bool verify = cfg.fg_verify && !fitted && verify_textures();
       if (verify && S.verify_pending > 0 && --S.verify_pending == 0) verify_read();
@@ -2111,8 +2155,17 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
       Set& st = *S.cur;
       ID3D11Texture2D* prev_real = cfg.fg_sync != "gpu" ? S.prev->real : nullptr;  // previous real frame
       if (reusable) S.imm->CopyResource(st.real, bb);
+#ifdef ANVIL11_FG
+      // Seed fresh temporal history on both sides of the bounded synthetic chart trial.
+      static uint64_t previous_chart = 0;
+      const uint64_t chart = hdr_overlay ? hdr_overlay->diagnostic_chart : 0;
+      if (chart != previous_chart) { S.reset = true; previous_chart = chart; }
+#else
+      constexpr uint64_t chart = 0;
+#endif
       const bool warming_up = external && S.reset;
-      if (reusable && generate(in, bb, st, S.mono, {n_gen, feat_gen, ++S.backbuffer_id}, S.reset)) {
+      if (reusable && generate(in, bb, st, S.mono, {n_gen, feat_gen, ++S.backbuffer_id},
+                               S.reset, false, hdr_overlay != nullptr, frames, chart)) {
         if (warming_up) st.n_gen = 0;
         if (verify && S.verify_pending <= 0 && now_us() - S.verify_last > 2000000 && st.n_gen) {
           // The generated frame closest to the midpoint.
@@ -2139,6 +2192,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
           *hr = P.hr;
         } else {
           if (proxy) join(0);
+          ComPtr<ID3D11Texture2D> physical;
           ID3D11Texture2D* dst = proxy ? real_backbuffer(sc) : bb;
           if (dst) {
             shown = 0;
@@ -2152,10 +2206,24 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
                 ++P.ready_lag_n;
               }
               if (k && step > 0) wait_until(now_us() + step);
-              fill(dst, true, cfg.fg_show, st, k);
+              if (hdr_overlay) {
+                physical.Attach(real_backbuffer(sc));
+                if (!physical) { S.reset = true; break; }
+                dst = physical.Get();
+#ifdef ANVIL11_FG
+                if (anvil11::hdr_fg_capture::pq_active.load(std::memory_order_acquire))
+                  anvil11::hdr_fg_capture::pq_generated(frames, k + 1, st.out[k].t11);
+#endif
+                if (!hdr_overlay->compose(sc, hdr_overlay->generation, in.frame, dst, display_output(st, k, false))) {
+                  S.reset = true;
+                  break;
+                }
+              } else {
+                fill(dst, true, cfg.fg_show, st, k);
+              }
               const int ti = inline_trace ? trace_begin('G', frames, arrive, step, dst, S.imm, k + 1, int(mult)) : -1;
               const int64_t call = now_us();
-              *hr = real(sc, sync, flags);
+              *hr = mono_present_leg(real, sc, sync, flags, dst, frames, k + 1, unsigned(mult));
               trace_end(ti, *hr == S_OK);
               if (*hr == S_OK) {
                 frame_metrics_present(FrameKind::generated, arrive, call, now_us());
@@ -2166,6 +2234,11 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
               }
             }
             if (shown && step > 0) wait_until(now_us() + step);
+            if (hdr_overlay) {
+              physical.Attach(real_backbuffer(sc));
+              if (physical) dst = physical.Get();
+              else { dst = bb; S.reset = true; }
+            }
             fill(dst, false, cfg.fg_show, st, 0);
             // G uses the requested interpolation denominator. The real row records the multiplier
             // actually shown so a fence timeout or skipped Present cannot look like a complete set.
@@ -2173,7 +2246,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
                                ? trace_begin(shown ? 'R' : 'N', frames, arrive, step, dst, S.imm, 0, int(shown + 1))
                                : -1;
             const int64_t call = now_us();
-            *hr = real(sc, sync, flags);
+            *hr = mono_present_leg(real, sc, sync, flags, dst, frames, 0, shown + 1);
             trace_end(ti, *hr == S_OK);
             if (*hr == S_OK) frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, arrive, call, now_us());
             if (proxy) dst->Release();

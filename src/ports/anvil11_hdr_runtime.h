@@ -7,7 +7,9 @@
 #include <string>
 
 #include "ports/anvil11_hdr_layout.h"
+#include "ports/anvil11_hdr_compose.h"
 
+namespace aco { struct FgInputs; struct FgHdrOverlay; }
 namespace anvil11::hdr {
 
 struct NativeEyePair;
@@ -24,6 +26,11 @@ bool replay_native_eyes(IDXGISwapChain* chain, uint64_t recorder_serial, bool (*
 bool dump_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair);
 bool pack_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair, bool swapped);
 void submitted_native_wide(IDXGISwapChain* chain, uint64_t present_seq, UINT flags, HRESULT result);
+FrameKey prepared_world(IDXGISwapChain* chain, HudPath& hud);
+bool fg_configured();
+// Returns the HUD path and current generation/render-frame inputs (textures AddRef'd). Only valid between
+// prepare_present and submitted_present for an evaluated canonical HDR world frame.
+HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& inputs, aco::FgHdrOverlay& overlay);
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
 bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);
 bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);

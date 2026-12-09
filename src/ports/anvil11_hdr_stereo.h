@@ -23,11 +23,22 @@ struct StereoStamp {
 enum class OpticalEye { left, right };
 enum class StereoContent { world, flat_paper_white };
 
+struct SdrEyeSnapshot {
+  StereoStamp stamp{};
+  OpticalEye eye = OpticalEye::left;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+};
+
+// Capture the complete logical eye before the replay changes the shared RGBA8 target.
+SdrEyeSnapshot snapshot_sdr_eye(ID3D11DeviceContext* context, StereoStamp stamp, OpticalEye eye,
+                                ID3D11Texture2D* logical, UINT width, UINT height);
+
 struct StereoEyeImage {
   StereoStamp stamp;
   OpticalEye eye;
   FrameReceipt native;
   ID3D11Texture2D* image;  // Final composited eye in linear scRGB (1.0 = 80 nits).
+  const SdrEyeSnapshot* sdr = nullptr;
 };
 
 struct StereoPresent {
@@ -41,6 +52,7 @@ struct StereoPresent {
   // Exact tightly packed little-endian FP16 RGBA in optical left, optical right,
   // carrier order. The optional holds all three images only after a successful Present.
   std::optional<std::array<std::vector<uint8_t>, 3>> images;
+  std::optional<std::array<std::vector<uint8_t>, 2>> sdr_images;
 };
 
 // One transaction per outer Present, serialized by its owner. The caller acquires
@@ -60,6 +72,7 @@ class StereoPair {
     ID3D11DeviceContext* context = nullptr;
     StereoPresent record;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 3> staging;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> sdr_staging;
   };
   std::optional<Pending> pending_;
   StereoStamp last_presented_;

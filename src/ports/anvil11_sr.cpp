@@ -37,6 +37,7 @@
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_hdr_runtime.h"
+#include "ports/anvil11_hdr_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_scene_placement.h"
 #include "ports/anvil11_stereo.h"
@@ -3626,8 +3627,9 @@ void drop_hdr_history(IDXGISwapChain* chain, uint64_t generation) {
 }
 
 bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, ID3D11Texture2D* scene,
-                  ID3D11Texture2D* output, HdrEvaluation& receipt) {
+                  ID3D11Texture2D* output, HdrEvaluation& receipt, hdr::FgMotion* fg) {
   receipt = {};
+  if (fg) fg->frame = 0;
   if (!g_hdr_eval.load() || !chain || !scene || !output || scene == output) return false;
   std::lock_guard lock(g_mu);
   if (!g_hdr_eval.load() || chain != C.sc || generation != g_hdr_generation.load() ||
@@ -3716,7 +3718,15 @@ bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, ID3D11Texture2D* s
     return dispatch_camera_motion(ctx, depth_texture, projection, 0, 0) &&
            evaluate(ctx, 0, scene, depth.Get(), 0, 0, reset, frame, &applied, output);
   });
-  if (success) history.accept(frame, applied, input.camera);
+  if (success) {
+    InternalScope internal;
+    if (fg && !reset && fg_camera(input.camera, history.previous, fg->camera) &&
+        camera_from(fg->camera, false).ok &&
+        snapshot_eye_texture(g_imm, fg->depth, depth.Get()) &&
+        snapshot_eye_texture(g_imm, fg->vectors, S.mv.Get()))
+      fg->frame = frame;
+    history.accept(frame, applied, input.camera);
+  }
   receipt.status = success ? "evaluated" : "motion dispatch or NGX evaluate failed";
   return success;
 }

@@ -90,19 +90,71 @@ float4 prepareGainGuide(float4 position : SV_Position) : SV_Target {
   return float4(lerp(1.0.xxx, guide, step(1e-6, denominator)), 1.0);
 }
 
-float4 composeOutput(float4 position : SV_Position) : SV_Target {
-  int2 xy = int2(position.xy);
-  float4 hdr = OutputFromSr.Load(int3(xy, 0));
-  float4 ui = 0.5 * (OutputHud.Load(xy, 0) + OutputHud.Load(xy, 1));
+float4 composeHud(float4 hdr, float3 guide, float4 ui) {
   if (all(ui == 0)) return hdr;  // Preserve finite normalized HDR values exactly with no visible HUD.
-
-  float3 guide = GainGuide.Load(int3(xy, 0)).rgb;
   float3 base = saturate(hdr.rgb / max(guide, 1.0));
   float3 retainedCode = encodeSrgb(base) * (1.0 - ui.a);
   float3 d = decodeSrgb(retainedCode);
   float3 n = decodeSrgb(saturate(retainedCode + ui.rgb));
   float3 t = lerp((1.0 - ui.a).xxx, min(1.0, d / max(base, 1e-6)), step(1e-6, base));
   return float4(n + (hdr.rgb - base) * t, hdr.a);
+}
+
+float4 outputHudAt(int2 xy) {
+  return 0.5 * (OutputHud.Load(xy, 0) + OutputHud.Load(xy, 1));
+}
+
+float4 spatialHudAt(float4 position) {
+  float2 source = position.xy * (float2(InputExtent) / float2(OutputExtent)) - 0.5;
+  int2 anchor = int2(floor(source));
+  float2 f = frac(source);
+  float4 ui = 0;
+  [unroll] for (int y = 0; y < 2; ++y) {
+    [unroll] for (int x = 0; x < 2; ++x) {
+      int2 at = clamp(anchor + int2(x, y), int2(0, 0), int2(InputExtent) - 1);
+      float weight = (x ? f.x : (1 - f.x)) * (y ? f.y : (1 - f.y));
+      ui += 0.5 * (OutputHud.Load(at, 0) + OutputHud.Load(at, 1)) * weight;
+    }
+  }
+  return ui;
+}
+
+float4 composeAt(float4 position, float4 ui) {
+  int3 at = int3(int2(position.xy), 0);
+  return composeHud(OutputFromSr.Load(at), GainGuide.Load(at).rgb, ui);
+}
+
+float4 composeOutput(float4 position : SV_Position) : SV_Target {
+  return composeAt(position, outputHudAt(int2(position.xy)));
+}
+
+float4 composeSpatialHud(float4 position : SV_Position) : SV_Target {
+  return composeAt(position, spatialHudAt(position));
+}
+
+float4 toScRgb(float4 value) { return float4(value.rgb * (PaperWhiteNits / 80.0), value.a); }
+
+float4 presentOutput(float4 position : SV_Position) : SV_Target { return toScRgb(composeOutput(position)); }
+float4 presentSpatialHud(float4 position : SV_Position) : SV_Target { return toScRgb(composeSpatialHud(position)); }
+
+float4 worldScRgb(float4 position : SV_Position) : SV_Target {
+  return toScRgb(OutputFromSr.Load(int3(int2(position.xy), 0)));
+}
+
+float4 generatedAt(float4 position, float4 ui) {
+  int3 at = int3(int2(position.xy), 0);
+  float4 scene = OutputFromSr.Load(at);
+  if (all(ui == 0)) return scene;
+  float4 relative = float4(scene.rgb * (80.0 / PaperWhiteNits), scene.a);
+  return toScRgb(composeHud(relative, GainGuide.Load(at).rgb, ui));
+}
+
+float4 generatedScRgb(float4 position : SV_Position) : SV_Target {
+  return generatedAt(position, outputHudAt(int2(position.xy)));
+}
+
+float4 generatedSpatialHud(float4 position : SV_Position) : SV_Target {
+  return generatedAt(position, spatialHudAt(position));
 }
 )";
 
