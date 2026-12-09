@@ -365,7 +365,21 @@ bool from_game(void* ret) {
 }
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
-  if (sc != g_sc.load()) return orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
+  if (sc != g_sc.load()) {
+    if (!g_sc.load() && w && h && from_game(__builtin_return_address(0))) {
+      DXGI_SWAP_CHAIN_DESC desc{};
+      if (const HWND window = render_window(sc, &desc); window && desc.Windowed) {
+        UINT logical_w = desc.BufferDesc.Width, logical_h = desc.BufferDesc.Height;
+        if (anvil11::coordinates::planned_client_size(window, &logical_w, &logical_h) && w == logical_w && h == logical_h) {
+          // The game echoed the provisional size before asking for a buffer. Keep the physical
+          // buffer native so selecting the renderer applies the scale exactly once.
+          w = desc.BufferDesc.Width;
+          h = desc.BufferDesc.Height;
+        }
+      }
+    }
+    return orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
+  }
 #ifdef ANVIL11_STEREO_REPLAY
   anvil11::stereo::resize();
 #endif

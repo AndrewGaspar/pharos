@@ -602,6 +602,11 @@ reported 1280×720 on a 1920×1080 Syndicate surface and 1912×880 on a 2868×13
 original window procedure was still installed during those queries. In both cases the first
 frame's corner marker reached the physical corner. Native-size, client-size and zero-size
 resizes, a decorated window, and entry to and exit from exclusive fullscreen were also measured.
+When the 1920×1080 fixture echoed its 1280×720 logical size into `ResizeBuffers` before requesting
+the first buffer, the initially planned path supplied an 853×480 render texture. The fix now
+keeps the native output buffers for that exact early request so the game receives 1280×720.
+On the phone-sized fixture, a synthetic mode list raised the effective scale from 0.667 to 1.0
+and all three early queries then agreed with the 2868×1320 texture.
 
 To reproduce, cross-compile `tools/gaslight/device_owner_fixture.cpp` with
 `x86_64-w64-mingw32-g++ -std=c++20 -Os -static` and `-ld3d11 -ldxgi`. In a disposable 60 Hz
