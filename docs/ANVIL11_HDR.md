@@ -377,6 +377,17 @@ occurrence of each missing prerequisite per generation now records the
 native resource match, both clear receipts, mirrored draw count, twin,
 previous composite frame and invalidation flags.
 
+Syndicate r133 logged the exact Evie-menu rejection at frame 987 of
+generation 3. The DSV was `Texture2DMSArray` with first slice 0, one
+slice and flags 0, backed by a single-mip, single-layer 1280×720
+texture with two samples at quality 0. The resource was
+`R24G8_TYPELESS` and the view `D24_UNORM_S8_UINT`. That view covers the
+same sole subresource as the known plain multisampled view. The HUD
+mirror accepts that measured DSV shape for both draw and clear. The
+private depth twin remains a plain view of its sole subresource.
+RTV admission and the viewport, scissor, camera and deferred-writer
+checks retain their existing requirements.
+
 ## Reproduce the offline checks
 
 Run these commands from the prototype worktree. The shader and image

@@ -57,6 +57,7 @@ struct State {
   ComPtr<ID3D11UnorderedAccessView> camera_words;
   unsigned reported = 0;
   unsigned depth_descriptions = 0;
+  unsigned color_descriptions = 0;
   unsigned composite_rejections = 0;
   bool coverage_lost = false;
   Frame frame;
@@ -67,7 +68,7 @@ std::atomic<ID3D11DeviceContext*> g_immediate{nullptr};
 uint64_t g_epoch = 0;
 State S;
 
-enum class Skip { missed_draw, bad_camera, foreign_write, deferred, duplicate, ready };
+enum class Skip { missed_draw, bad_camera, foreign_write, deferred, duplicate, ready, depth_array };
 
 void report(Skip kind, const char* reason) {
   const unsigned bit = 1u << unsigned(kind);
@@ -102,10 +103,20 @@ bool native_extent(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC& desc) {
          desc.SampleDesc.Count == 2 && desc.Usage == D3D11_USAGE_DEFAULT;
 }
 
-DXGI_FORMAT native_depth_format(DXGI_FORMAT resource) {
+constexpr DXGI_FORMAT native_depth_format(DXGI_FORMAT resource) {
   if (resource == DXGI_FORMAT_R24G8_TYPELESS) return DXGI_FORMAT_D24_UNORM_S8_UINT;
   if (resource == DXGI_FORMAT_R32G8X24_TYPELESS) return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
   return DXGI_FORMAT_UNKNOWN;
+}
+
+constexpr bool native_depth_subresource(const D3D11_TEXTURE2D_DESC& texture, const D3D11_DEPTH_STENCIL_VIEW_DESC& view) {
+  const auto format = native_depth_format(texture.Format);
+  if (format == DXGI_FORMAT_UNKNOWN || view.Format != format || view.Flags) return false;
+  if (view.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS) return true;
+  // Syndicate r133's array view covers the sole multisampled subresource, just like the plain twin.
+  return texture.Format == DXGI_FORMAT_R24G8_TYPELESS && texture.SampleDesc.Quality == 0 &&
+         view.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY &&
+         view.Texture2DMSArray.FirstArraySlice == 0 && view.Texture2DMSArray.ArraySize == 1;
 }
 
 bool native_depth_view(ID3D11DepthStencilView* view, ID3D11Texture2D* texture) {
@@ -113,15 +124,26 @@ bool native_depth_view(ID3D11DepthStencilView* view, ID3D11Texture2D* texture) {
   if (!view || !native_extent(texture, desc)) return false;
   D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
   view->GetDesc(&dsv);
-  return dsv.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS && !dsv.Flags &&
-         dsv.Format == native_depth_format(desc.Format);
+  if (!native_depth_subresource(desc, dsv)) return false;
+  if (dsv.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY)
+    report(Skip::depth_array, "verified the one-slice native MSAA depth array");
+  return true;
 }
 
 bool native_color_view(ID3D11RenderTargetView* view) {
   if (!view) return false;
   D3D11_RENDER_TARGET_VIEW_DESC desc{};
   view->GetDesc(&desc);
-  return desc.Format == kColor && desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS;
+  if (desc.Format == kColor && desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS) return true;
+  if (S.color_descriptions < 4) {
+    ++S.color_descriptions;
+    const bool array = desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
+    ACO_LOG("hdr: HUD rejected RTV dimension=%u view-format=%u first-slice=%u slices=%u frame=%llu generation=%llu",
+            UINT(desc.ViewDimension), UINT(desc.Format), array ? desc.Texture2DMSArray.FirstArraySlice : 0,
+            array ? desc.Texture2DMSArray.ArraySize : 0, static_cast<unsigned long long>(S.frame.id),
+            static_cast<unsigned long long>(S.generation));
+  }
+  return false;
 }
 
 bool same_owner(ID3D11DeviceContext* context) {
