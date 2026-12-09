@@ -1,0 +1,230 @@
+// Disposable D3D11 flip chain. The output receipt is synthetic even when Present succeeds.
+#include "ports/anvil11_hdr_stereo.h"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+using Microsoft::WRL::ComPtr;
+using namespace anvil11::hdr;
+
+constexpr UINT kWidth = 48, kHeight = 28;
+using Pixel = std::array<uint16_t, 4>;
+using Eye = std::array<Pixel, kWidth * kHeight>;
+
+void require(bool okay, const char* check) {
+  if (okay) return;
+  std::fprintf(stderr, "FAIL: %s\n", check);
+  std::exit(1);
+}
+
+Eye eye(UINT x, uint16_t peak) {
+  Eye pixels{};
+  pixels.fill({0x3400, 0x3800, 0x3600, 0});
+  pixels[0] = {0xb000, 0x8000, 0x3800, 0x3c00};
+  for (UINT y = 13; y < 24; ++y)
+    for (UINT col = x; col < x + 12; ++col)
+      pixels[y * kWidth + col] = {peak, peak, peak, 0};
+  for (UINT y = 2; y < 11; ++y)
+    for (UINT col = 8; col < 18; ++col)
+      pixels[y * kWidth + col] = {0x4113, 0x4113, 0x4113, 0x3c00}; // 203-nit paper white
+  return pixels;
+}
+
+ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, const Eye& pixels) {
+  const D3D11_TEXTURE2D_DESC desc{kWidth, kHeight, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                {1, 0}, D3D11_USAGE_DEFAULT, 0, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init{pixels.data(), kWidth * sizeof(Pixel), 0};
+  ComPtr<ID3D11Texture2D> image;
+  require(SUCCEEDED(device->CreateTexture2D(&desc, &init, &image)), "eye texture");
+  return image;
+}
+
+FrameReceipt native_scene(FrameKey key, uintptr_t base) {
+  FrameReceipt f{};
+  f.key = key;
+  f.game_buffer = base + 1;
+  f.linear_sidecar = base + 2;
+  f.tone = {key, base + 3, base + 4};
+  f.grade = {key, f.tone.target, base + 5};
+  f.grade_copy = {key, f.grade.target, f.tone.target};
+  f.hud = {key, base + 6, f.tone.target};
+  f.final_copy = {key, f.tone.target, f.game_buffer};
+  return f;
+}
+
+bool exact_eyes(const StereoPresent& present, const Eye& left, const Eye& right) {
+  if (!present.images) return false;
+  const auto& v = *present.images;
+  if (v[0].size() != sizeof(left) || v[1].size() != sizeof(right) || v[2].size() != sizeof(left) + sizeof(right) ||
+      std::memcmp(v[0].data(), left.data(), sizeof(left)) || std::memcmp(v[1].data(), right.data(), sizeof(right)))
+    return false;
+  const auto& first = present.swapped ? right : left;
+  const auto& second = present.swapped ? left : right;
+  for (UINT y = 0; y < kHeight; ++y) {
+    const size_t row = kWidth * sizeof(Pixel);
+    const auto* packed = v[2].data() + y * 2 * row;
+    if (std::memcmp(packed, first.data() + y * kWidth, row) || std::memcmp(packed + row, second.data() + y * kWidth, row))
+      return false;
+  }
+  return true;
+}
+
+void write_capture(const char* stem, const StereoPresent& capture) {
+  constexpr std::array<const char*, 3> names{"left", "right", "packed"};
+  for (size_t i = 0; i != names.size(); ++i) {
+    char path[256];
+    std::snprintf(path, sizeof(path), "%s-%s.raw", stem, names[i]);
+    const auto& image = (*capture.images)[i];
+    FILE* file = std::fopen(path, "wb");
+    require(file && std::fwrite(image.data(), 1, image.size(), file) == image.size() && std::fclose(file) == 0,
+            "export exact raw fixture readback");
+  }
+  std::printf("%s: epoch=%llu carrier=%llu serial=%llu present=%llu extent=%ux%u swapped=%d movie=%d\n", stem,
+              static_cast<unsigned long long>(capture.stamp.carrier.generation),
+              static_cast<unsigned long long>(capture.stamp.carrier.frame),
+              static_cast<unsigned long long>(capture.stamp.render_serial),
+              static_cast<unsigned long long>(capture.present_seq), capture.eye_width, capture.height,
+              capture.swapped, capture.movie);
+}
+}  // namespace
+
+int main() {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    &device, nullptr, &context)), "D3D11 device");
+  const HWND window = CreateWindowExW(0, L"STATIC", L"Offline FP16 pair fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                     0, 0, 240, 144, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  require(window, "fixture window");
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<IDXGIFactory2> factory;
+  require(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+          SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory))), "DXGI factory");
+  DXGI_SWAP_CHAIN_DESC1 d{};
+  d.Width = 2 * kWidth;
+  d.Height = kHeight;
+  d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  d.SampleDesc.Count = 1;
+  d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  d.BufferCount = 2;
+  d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  ComPtr<IDXGISwapChain1> chain;
+  require(SUCCEEDED(factory->CreateSwapChainForHwnd(device.Get(), window, &d, nullptr, nullptr, &chain)), "FP16 flip chain");
+
+  const auto left = eye(23, 0x4800), right = eye(14, 0x4600);
+  const auto ltexture = texture(device.Get(), left), rtexture = texture(device.Get(), right);
+  const Output negotiated{MonitorFromWindow(window, MONITOR_DEFAULTTONULL), d.Width, d.Height, 1000};
+  StereoPair pair;
+  StereoStamp stamp{chain.Get(), {3, 37}, 41};
+  StereoEyeImage l{stamp, OpticalEye::left, native_scene(stamp.carrier, 10), ltexture.Get()};
+  StereoEyeImage r{stamp, OpticalEye::right, native_scene(stamp.carrier, 50), rtexture.Get()};
+  ComPtr<ID3D11Texture2D> back;
+  const auto buffer = [&] {
+    back.Reset();
+    require(SUCCEEDED(chain->GetBuffer(0, IID_PPV_ARGS(&back))), "current physical image");
+  };
+  buffer();
+  const auto world = [&](const StereoEyeImage& right_eye, bool swap = false, bool capture = true) {
+    return pair.prepare(true, context.Get(), back.Get(), negotiated, stamp, StereoContent::world, l, &right_eye, swap, capture);
+  };
+  const auto advance = [&] {
+    ++stamp.carrier.frame;
+    ++stamp.render_serial;
+    l.stamp = r.stamp = stamp;
+    l.native = native_scene(stamp.carrier, 10);
+    r.native = native_scene(stamp.carrier, 50);
+  };
+  const auto rejected_right = [&](StereoEyeImage wrong_eye) {
+    require(!world(wrong_eye) && !pair.submitted(context.Get(), stamp, 10, 0, true, S_OK), "no pair for invalid eye");
+  };
+  require(!pair.prepare(false, context.Get(), back.Get(), negotiated, stamp, StereoContent::world, l, &r, false, true),
+          "probe off");
+  require(!pair.prepare(true, context.Get(), back.Get(), {}, stamp, StereoContent::world, l, &r, false, true),
+          "missing negotiation");
+  auto wrong_eye = r;
+  wrong_eye.stamp.carrier.generation++;
+  rejected_right(wrong_eye);
+  wrong_eye = r;
+  wrong_eye.stamp.render_serial++;
+  rejected_right(wrong_eye);
+  wrong_eye = r;
+  wrong_eye.eye = OpticalEye::left;
+  rejected_right(wrong_eye);
+  wrong_eye = r;
+  wrong_eye.image = l.image;
+  rejected_right(wrong_eye);
+  wrong_eye = r;
+  wrong_eye.native.movie = stamp.carrier;
+  rejected_right(wrong_eye);
+  wrong_eye = r;
+  wrong_eye.native.grade_copy.key.frame--;
+  rejected_right(wrong_eye);
+  ComPtr<ID3D11Device> another;
+  require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    &another, nullptr, nullptr)), "second D3D11 device");
+  const auto other_eye = texture(another.Get(), right);
+  wrong_eye = r;
+  wrong_eye.image = other_eye.Get();
+  rejected_right(wrong_eye);
+
+  require(world(r), "world pair prepared");
+  Eye overwritten{};
+  context->UpdateSubresource(ltexture.Get(), 0, nullptr, overwritten.data(), kWidth * sizeof(Pixel), 0);
+  back.Reset();
+  HRESULT hr = chain->Present(0, 0);
+  require(hr == S_OK, "actual real Present");
+  auto submitted = pair.submitted(context.Get(), stamp, 11, 0, true, hr);
+  require(submitted && exact_eyes(*submitted, left, right), "signed bits preserved through real Present and source overwrite");
+  require(!pair.submitted(context.Get(), stamp, 11, 0, true, hr), "receipt consumed once");
+  write_capture("world", *submitted);
+  context->UpdateSubresource(ltexture.Get(), 0, nullptr, left.data(), kWidth * sizeof(Pixel), 0);
+
+  buffer();
+  require(!world(r), "successful eye results cannot be reused at the next Present");
+  advance();
+  require(world(r, true), "deliberately swapped pair prepared");
+  back.Reset();
+  hr = chain->Present(0, 0);
+  submitted = pair.submitted(context.Get(), stamp, 12, 0, true, hr);
+  require(submitted && submitted->swapped && exact_eyes(*submitted, left, right), "known order flipped, optical identities retained");
+  write_capture("swapped", *submitted);
+
+  buffer();
+  advance();
+  auto replaced = stamp;
+  replaced.carrier.generation++;
+  require(world(r) && !pair.submitted(context.Get(), replaced, 13, 0, true, S_OK), "owner generation change discards snapshot");
+  require(world(r) && !pair.submitted(context.Get(), stamp, 13, 0, true, DXGI_STATUS_OCCLUDED), "occluded Present has no new pair");
+  require(world(r) && !pair.submitted(context.Get(), stamp, 13, 0, false, S_OK), "partial Present has no new pair");
+  require(world(r) && !pair.submitted(context.Get(), stamp, 13, DXGI_PRESENT_TEST, true, S_OK), "test Present has no new pair");
+  require(world(r) && !world(r) && !pair.submitted(context.Get(), stamp, 13, 0, true, S_OK), "overlapping prepare fails closed");
+  require(world(r, false, false), "readback is optional");
+  back.Reset();
+  submitted = pair.submitted(context.Get(), stamp, 13, 0, true, chain->Present(0, 0));
+  require(submitted && !submitted->capture_requested && !submitted->images, "real stamp survives without readback");
+
+  Eye film{};
+  for (UINT y = 5; y < 24; ++y)
+    for (UINT x = 8; x < 40; ++x)
+      film[y * kWidth + x] = {0x4000, 0x3c00, 0x3a00, 0x3c00};
+  const auto movie = texture(device.Get(), film);
+  advance();
+  l.image = movie.Get();
+  l.native.movie = stamp.carrier;
+  buffer();
+  require(!world(r), "cinematic can never qualify as binocular world");
+  require(pair.prepare(true, context.Get(), back.Get(), negotiated, stamp, StereoContent::flat_paper_white, l,
+                       nullptr, false, true), "explicit native movie duplication");
+  back.Reset();
+  submitted = pair.submitted(context.Get(), stamp, 14, 0, true, chain->Present(0, 0));
+  require(submitted && submitted->content == StereoContent::flat_paper_white && submitted->movie &&
+          exact_eyes(*submitted, film, film), "movie authored bars and colors preserved per eye");
+  write_capture("movie", *submitted);
+  std::puts("FP16 SBS and Present gates passed with synthetic HDR negotiation");
+  chain.Reset();
+  DestroyWindow(window);
+}

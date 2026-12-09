@@ -6,6 +6,13 @@
 
 namespace anvil11::stereo {
 
+// The full-width path copies one source texel to one output texel, including alpha.
+inline void copy_full_pair(ID3D11DeviceContext* context, ID3D11Texture2D* target, UINT eye_width,
+                           ID3D11Resource* left, ID3D11Resource* right, bool swapped) {
+  context->CopySubresourceRegion(target, 0, 0, 0, 0, swapped ? right : left, 0, nullptr);
+  context->CopySubresourceRegion(target, 0, eye_width, 0, 0, swapped ? left : right, 0, nullptr);
+}
+
 void install(ID3D11DeviceContext* immediate);
 bool wants_packed_output(IDXGISwapChain* swapchain);
 bool present(IDXGISwapChain* swapchain, bool wants_packed);  // this frame already owns its physical back buffer

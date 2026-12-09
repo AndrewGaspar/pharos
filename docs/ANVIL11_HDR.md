@@ -331,6 +331,57 @@ deliberately shifted guide increased it to 10.110 nits. This measures
 shader math and resource bindings through D3D11. Actual HDR DLSS
 reconstruction and a game-owned 2× HUD still require live validation.
 
+## Full-width FP16 stereo transport fixture
+
+The offline stereo transport uses the existing two region copies at 1:1 into an
+FP16 `2W×H` driver buffer. `StereoPair` expects two independently composed `W×H`
+scRGB eye textures from the same immediate device, chain, generation, HDR frame
+and render serial. Each world eye must have a complete native HDR graph receipt.
+An explicit flat paper-white path can instead copy one completed source into
+both panes, preserving the source’s authored framing. It records a separate
+flat result. The fixture covers full-width packing of real frames.
+
+Optional diagnostic capture stages both source eyes and the packed buffer before
+the actual Present. The receipt and complete raw triplet become available after
+that exact full-image, non-test Present returns `S_OK`. A missed Present, partial
+update, changed generation, or reused render serial discards the capture. Only
+private staging textures survive through submission. The offline fixture
+gets a real flip-chain buffer from Wine D3D11. Its HDR negotiation receipt is
+synthetic. The fixture checks raw FP16 including values above 1.0, negative
+channels, signed zero and alpha. After staging it overwrites the original left
+texture and verifies the saved eye still contains the submitted pixels. A flat
+control preserves its authored borders, and a deliberate right-first control
+preserves the optical source labels.
+
+Neither port enrolls an HDR stereo carrier through this patch. The current
+native right-eye replay runs in an internal scope, while the HDR tap observes
+ordinary immediate draws. Enrollment must keep that scope and wire an HDR-only
+observer for the signed replay draw boundaries. The game reuses the tone-map,
+grade, HUD and final target during replay. Compose and snapshot the left eye at
+its qualified final copy, then compose the right eye after obtaining its own
+full graph and before those resources change again. Keep the existing native
+2× HUD for each eye at native size. Keep a valid ordinary left image for pair
+failure, and clear pending publication when replay, resize, display or Present
+invalidates the frame. HDR SR additionally needs independent jitter, submitted
+depth and post-substitution camera stamps per eye, along with separate NGX
+history and HUD readiness. [Stereo replay](../src/ports/anvil11_stereo.cpp) ·
+[HDR tap](../src/ports/anvil11_hdr_runtime.cpp) ·
+[FP16 transport](../src/ports/anvil11_hdr_stereo.cpp)
+
+```bash
+mkdir -p build/stereo-proof
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
+    tools/interop-test/anvil11_hdr_stereo_test.cpp \
+    src/ports/anvil11_hdr_{stereo,compose,output}.cpp \
+    -ld3d11 -ldxguid -o build/stereo-proof/anvil11_hdr_stereo_test.exe
+(
+    cd build/stereo-proof
+    export WINEPREFIX="$PWD/prefix" WINEDLLOVERRIDES='d3d11,dxgi=b'
+    export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe VK_DRIVER_FILES=/dev/null
+    xvfb-run -a wine ./anvil11_hdr_stereo_test.exe
+)
+```
+
 ## Reproduce the offline checks
 
 Run these commands from the prototype worktree. The shader and image

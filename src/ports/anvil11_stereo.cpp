@@ -628,13 +628,6 @@ struct PresentedEyes {
 };
 thread_local PresentedEyes g_presented_eyes;
 
-void copy_full_pair(ID3D11Texture2D* target, UINT eye_width, ID3D11Resource* left,
-                    ID3D11Resource* right, bool swapped) {
-  if (swapped) std::swap(left, right);
-  g_immediate->CopySubresourceRegion(target, 0, 0, 0, 0, left, 0, nullptr);
-  g_immediate->CopySubresourceRegion(target, 0, eye_width, 0, 0, right, 0, nullptr);
-}
-
 struct Frame {
   ComPtr<ID3D11Texture2D> source, output;
   ComPtr<ID3D11RenderTargetView> target;
@@ -670,7 +663,7 @@ struct Frame {
       ComPtr<ID3D11Resource> l, r;
       left->GetResource(&l);
       right->GetResource(&r);
-      copy_full_pair(output.Get(), output_desc.Width / 2, l.Get(), r.Get(), swapped);
+      copy_full_pair(g_immediate, output.Get(), output_desc.Width / 2, l.Get(), r.Get(), swapped);
       return;
     }
     if (swapped) std::swap(left, right);
@@ -1435,7 +1428,7 @@ bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Tex
   }
   if (g_presented_eyes.layout == stereo_display::Layout::sbs) {
     sr::InternalScope internal;
-    copy_full_pair(target, packed.Width / 2, left, right, g_presented_eyes.swapped);
+    copy_full_pair(g_immediate, target, packed.Width / 2, left, right, g_presented_eyes.swapped);
     return SUCCEEDED(g_device->GetDeviceRemovedReason());
   }
   Frame frame;
