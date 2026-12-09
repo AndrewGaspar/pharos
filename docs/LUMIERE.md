@@ -16,6 +16,9 @@ capture, log or timed run, with the run number.
 - DLSS Super Resolution with the HUD at display size: working in-world at 16:9, 32:9 and 16:10
   (stretched or letterboxed, as the game places its 16:9 picture; below). `dist/ports/lumiere.toml`,
   `dist/ports/lumiere-options.toml`, `dist/lumiere.ini` (`scripts/package-port unity -`).
+- Any display shape and size, natively: shapes Unity refuses start (a phone's 2868x1320), the
+  picture fills the display (Hor+ wider than 16:9, Vert+ narrower), and `[display] resolution` /
+  `refresh` / `view` are live options ([Display shapes](#display-shapes), r49-r58).
 - Unity's graphics settings as live options through the game's own apply path, and a live DLSS
   quality/scale (`src/ports/lumiere_game.cpp`; [Graphics options](#graphics-options), r42-r45).
 
@@ -67,8 +70,10 @@ fix keeps.
   Quiver's Ubisoft bridge and its Steam barrier, `net=quiver-only`, 1920x1080@60, with
   `dll.d3d11=n,b`, `log_file=run:lumiere.log` and the file alias `acini` for
   `Documents/Assassin's Creed Unity/ACU.ini` (`[Graphics] AntiAliasingMode`, `DisplayWidth/Height`,
-  `WindowMode=2`, `Stretching`). Displays used: 1920x1080, 5120x1440 and 2560x1600, all with
-  `display.fullscreen`.
+  `WindowMode=2`, `Stretching`). Displays used: 1920x1080, 5120x1440, 2560x1600, 2868x1320,
+  3440x1440, 1280x1024 and 2000x1200, all with `display.fullscreen`. Quiver writes `lumiere.ini`
+  from its stored options at launch, so lab overrides are written into the install's copy after
+  the launch (live: the mod re-reads it every 64 presents).
 - **Launches** go through `tools/lumiere/launch`, which refuses to start when `quiver playing`
   reports a game on framework or rayblaster. `tools/lumiere/q` runs other quiver commands there,
   `tools/lumiere/deploy` copies the build.
@@ -147,11 +152,12 @@ not:
   `GetSystemMetrics` (screen, virtual screen), `EnumDisplaySettings` (current/registry),
   `GetDeviceCaps`, `GetClientRect`/`GetWindowRect` of a window that covers the display, and
   `WM_SIZE`/`WM_DISPLAYCHANGE` at the real size. The shared engine's `desktop_mode_scaled` gives a
-  resize to the real desktop size a back buffer at the render size. Inert at render scale 1.
+  resize to the real desktop size a back buffer at the render size. At render scale 1 it changes only the shapes the game refuses ([Display shapes](#display-shapes)); the client rectangle and `WM_SIZE` then carry the real size.
 - **Exact shape.** At 2560x1600 and scale 0.667 the per-axis size 1707x1067 makes the game exit
   9 s after launch (r27); 1600x1000 (scale 0.625, r28) and 1704x1065 (r29) run. The profile flag
-  `exact_shape` shows each mode as a whole multiple of its reduced aspect (8:5 -> 1704x1065, 32:9
-  -> 3424x963, 16:9 -> 1280x720) when that stays within 1 % of the scale (r30, r32, r33).
+  `exact_shape` showed each mode as a whole multiple of its reduced aspect (r30, r32, r33). It is
+  replaced by `mode_shape`, which follows the game's own rule ([Display shapes](#display-shapes)):
+  the game is shown 1708x1067 and renders 1707x1067 (r52).
 
 ## SR results (measured)
 
@@ -165,7 +171,7 @@ GPU times are Lumière's own work per frame on the shared lab GPU, not under `qu
 | 2560x1600, Stretching=1 | 1704x1065 (1704x959) | r34 | 12629 / 0 | - | `img/lumiere-16x10-world-sr.jpg` |
 | 2560x1600, Stretching=0 | 1704x1065 (1704x959) | r35 | 13390 / 0 | 617 us | `img/lumiere-16x10-world-sr-letterbox.jpg` |
 | 2560x1600, DLAA | 2560x1600 (2560x1440) | r36 | 9656 / 0 | - | - |
-| 2868x1320 | 1912x880 | r39, r40 (DLAA), r41 (no mod) | the game exits 9 s after launch, also without the mod (below) | - | - |
+| 2868x1320 | 1912x880 | r39, r40 (DLAA), r41 (no mod) | the game exits 9 s after launch, also without the mod (below); runs since r53 ([Display shapes](#display-shapes)) | - | - |
 
 DLAA at the title (1920x1080): 2457 / 0 (r14). Lag 0 in every run. r34-r39 run the scene-size
 engine (below); r37 and r38 check that 16:9 and 32:9 are unchanged by it (scene = render size).
@@ -174,7 +180,7 @@ engine (below); r37 and r38 check that 16:9 and 32:9 are unchanged by it (scene 
   prompts at the far right), and the pause menu keeps its list in the middle with its panels over
   about 3700 of 5120 pixels, the world visible at the sides; nothing is stretched (r26;
   `img/lumiere-32x9-pause-menu.jpg`). The intro movies and the title were not checked at 32:9.
-- **2868x1320 (a phone's shape, 2.17:1): Unity does not start.** With Lumière at Quality (shown
+- **2868x1320 (a phone's shape, 2.17:1): Unity did not start** (fixed since r53: [Display shapes](#display-shapes)). With Lumière at Quality (shown
   as 1912x880, the exact shape 8 x 239:110; the floor stays at the scale since 1280x720 and
   1280x800 are shown), the game creates its swapchain, lists the modes and exits 3 s later, 9.4 s
   after launch, before the title (r39). It exits the same way with DLAA (no scaled desktop, r40)
@@ -205,19 +211,130 @@ virtual back buffer's (profile flag `scene_fit`, Lumière only):
 - Gaslight keeps `scene_fit` off: scene = render size, DLSS output = display size, the final copy
   covers the display, as before.
 
-**No bars (the person's preference) and Vert+.** Unity has no Vert+ mode: the 16:9 frame and the
-fixed vertical field of view come from its own code, which is in the protected pages (not patched,
-by rule). The choices with what the engine has now:
+This is what the game does with `[display] view=game`. The default, `view=extend`, fills every
+shape instead ([Display shapes](#display-shapes)): the 16:9 rectangle comes from a value in the
+renderer's config, not from code, and Vert+ is done on the camera buffer.
 
-1. `Stretching=1` (default; `[graphics] stretching=1`): no bars, the picture 11 % taller than it
-   should be. DLSS runs on it (r34).
-2. `Stretching=0`: letterboxed, undistorted (r35).
-3. Not built: **fill by crop.** DLSS outputs the 16:9 scene at the display's height
-   (1704x959 -> 2844x1600) and the final copy shows its middle 2560 columns: no bars, no stretch,
-   about 10 % less horizontal view than 16:9; the UI layer, which the engine composites itself,
-   would be drawn into the 2560x1440 16:9 core in the middle of the screen. That is the closest to
-   "fill, UI in 16:9" without changing the game's camera. True Vert+ (more view above and below)
-   needs the game to render a taller frame, which only its code decides.
+## Display shapes
+
+Lumière renders Unity natively at any display shape and size: the picture fills the display with
+no bars and no stretch, wider shapes see more to the sides (Hor+), narrower ones more above and
+below with 16:9's horizontal view kept (Vert+), and shapes the game refuses (a phone's 2868x1320)
+start. Code: `src/ports/lumiere_desktop.cpp` (`mode_shape`), `src/ports/lumiere_game.cpp` (frame
+fit), `src/ports/anvil11_sr.cpp` (`client_of`, Vert+). Found statically in a dump of the running
+game's code (r46; the user allows dumping a lab process; dumps stay in the gitignored `build/re/`),
+then checked live. The protected sections (`.UBX0`, `.UBX2` past the game's code) were not read.
+
+### Why some shapes exit (static r46, live r48, r49)
+
+- **Aspect classes.** When the game lists display modes (`0x215c270`, called from Settings::Apply
+  at `0x215afb6`; the desktop's mode is added as one more entry, `0x22f0ad0`), each mode goes
+  through `0x215c0b0(w, h, &key)`: `r = floor(w / h * 100) * 0.01`, compared within 2^-23 with
+  the doubles at `0x3096870..0x3096890`: 1.25 -> 5:4, 1.33 -> 4:3, 1.77 -> 16:9, 1.6 -> 16:10,
+  2.33 -> 21:9. Any other shape calls `0x21f6ba0` (Surround setup): after AMD's and NVIDIA's
+  multi-display queries, a shape of w / h >= 2.3 (float at `0x2e85ac0`) counts as side-by-side 16:9
+  screens (renderer `+0x18` = 1, `+0x1c` = h * 16 / 9, `+0x20` = w / (h * 16 / 9)) and gets the
+  key (100, 100); otherwise the mode is **left out** of the tables (`0x5232c60` per output,
+  `0x5232c80` output -> class lists, `0x5232c88` class -> resolution lists).
+- **The exit.** ResolveMode (`0x216c830`) then finds no entry for the desktop's mode and returns
+  -1; the WM_APP handler (`0x2178f80`) passes it to ChangeDisplayMode (`0x22f11a0`), whose lookup
+  (`0x2305ee0`: `imul edx, edx, 0x1c` with index -1) reads outside the table: access violation at
+  `0x2305ef3` on the main thread (live r49, Lumière's lab-only exit watch: a vectored exception
+  handler and a hook on `NtTerminateProcess`, `src/ports/lumiere_lab.cpp`; call chain
+  `0x22f121c` <- `0x2178fae`).
+- That explains every case seen: 2868x1320 (2.17, r39-r41, also without the mod) and 1707x1067
+  (1.5998 -> 1.59, r27) exit; 1704x1065 (1.6, r29), 1920x1080, 2560x1600 and 5120x1440 (3.55,
+  Surround) run.
+
+**What Lumière does** (profile hook `mode_shape`, Lumière only): every display mode the game is
+shown (mode list, monitor info, system metrics, `EnumDisplaySettings`, `GetDeviceCaps`) keeps its
+size when its shape has a class, and otherwise is shown at the nearest class's shape at the same
+height (1707x1067 -> 1708x1067; 2868x1320 at Quality: 1912x880 -> 2024x880, 2.3, Surround). The
+game picks that mode, which the engine maps back to the real one for the swapchain. Its window's
+client size (`GetClientRect`, `WM_SIZE`) is the real mode at the render scale (1912x880), and the
+game then resizes to that, so it renders the display's true shape (r53: `game's ResizeBuffers(1,
+2024x880)`, then `(1, 1912x880)`, `swapchain is 2868x1320`). This replaces the earlier
+`exact_shape` profile flag.
+
+### The frame fit (static r46, live r50, r52)
+
+- The renderer is a global (pointer at RVA `0x523e648`, read through the WM_APP handler's
+  `mov rbx, [rip+...]` at `0x2178f96`); its config is at renderer `+0x50`. The config's int
+  `+0xc0` is the **frame fit** every view takes (`0x2226e80` copies it into view `+0x244` when it
+  differs; `0x21f69c0` turns it into the view's normalised rectangle at `+0x29c`; the final copy's
+  viewport, `0x22edd0e`, uses it too): 4 = untouched, 1 and 3 = a 4:3 rectangle, 2 = a 16:9
+  rectangle (scaled by the Surround screen count when `+0x18` is set), anything else = the whole
+  back buffer. The game sets 2 (live r50: `02000000` at config `+0xc0`). Stretching is config
+  `+0xda` (from the settings' `+0x7d`, `0x21826bc`).
+- Live r50 (2560x1600, Quality): writing 0 there at the main menu re-laid the menu at once; in-world
+  the scene filled 1704x1065 (`the game draws its scene at 1704x1065 in its 1704x1065 back
+  buffer`), with the projection's x/y scale 1.52 / 2.44 (capture r50 cap-001, camera row 10/11:
+  aspect 1.6, the vertical field of view kept, so 16:10 sees less to the sides than 16:9).
+- `[display] view=extend` (default) writes 0 each frame it is not (log `game: frame fit 2 -> 0`);
+  `view=game` puts the game's value back (live r52, both ways). Byte checks: the WM_APP handler,
+  `0x2226e70`, `0x22edd0e` and the fit function's head; a mismatch leaves the option off with a log
+  line.
+
+### Vert+ (live r52)
+
+With the whole back buffer the game keeps its vertical field of view, which is Hor+ for wider
+shapes and loses width on narrower ones. The SR engine's `set_vert_plus(16/9)` (Lumière, while
+`view=extend`) scales the main camera's clip x and y by k = aspect / (16/9) in every upload of the
+camera buffer (the projection, both view-projections, and the inverses' first two columns), before
+the jitter, so DLSS's motion vectors and the UI pass's world markers see the same camera. At
+2560x1600 the horizontal view then matches the game's 16:9 picture and the view is taller (r52,
+[game's 16:9 stretched vs extend](img/lumiere-16x10-extend-vs-game.jpg): the building at the left
+and the brazier at the right sit at the same columns; the game's picture is stretched 11 % vertically).
+The "Run" prompt over Arno and the off-screen target marker stay where they belong.
+
+### Results (Quality unless noted, real clock, in-world prologue; `sr: frames` line)
+
+| display | shown / render | run | DLSS ok / fail | framing | HUD | screenshot |
+|---|---|---|---|---|---|---|
+| 1920x1080 | 1280x720 / 1280x720 | r60 | 22542 / 0 | as before (at 16:9 the 16:9 rectangle is the whole frame) | unchanged | - |
+| 2560x1600 (16:10) | 1708x1067 / 1707x1067 | r52 | 39107 / 0 | Vert+: the same width as the game's 16:9 picture, taller; `view=game` back to the stretched 16:9 picture live | full frame, true aspect (no longer stretched 11 %); markers on their targets | [extend](img/lumiere-16x10-world-extend.jpg), [game vs extend](img/lumiere-16x10-extend-vs-game.jpg) |
+| 2868x1320 (phone, 2.17) | 2024x880 (2.3) / 1912x880 | r53, r54 | 27330 / 0, 17148 / 0 | Hor+, starts (exited before, r39-r41) | full width with margins; menus in a 16:9 middle | [world](img/lumiere-phone-2868x1320-world.jpg) |
+| 5120x1440 (32:9) | 3413x960 / 3413x960 | r55 | 14145 / 0 | Hor+ (as before: Surround shape) | full width (objective left, buttons right); menus in the middle | [world](img/lumiere-32x9-world-extend.jpg) |
+| 3440x1440 (21:9, 2.39) | 2293x960 / 2293x960 | r56 | 21346 / 0 | Hor+ | full width | [world](img/lumiere-21x9-world.jpg) |
+| 1280x1024 (5:4) | 854x683 / 853x683 | r57 | 5144 / 0 | Vert+ (k = 0.70): 16:9's width, much taller | inset from the edges; "Follow" over de Molay | [world](img/lumiere-5x4-world-extend.jpg) |
+| 2000x1200 (5:3, no class) | 1280x800 (1.6) / 1333x800 | r58, r59 | 20455 / 0, 26130 / 0 | Vert+ | as 16:10 | - |
+| 2000x1200, DLAA (live from Quality) | 1920x1200 / 2000x1200 | r59 | (in the above) | Vert+ | as 16:10 | [world](img/lumiere-2000x1200-dlaa-world.jpg) |
+
+### Live display options (live r54)
+
+`[display] resolution` and `refresh` work as in Gaslight (`game | desktop | WxH`, `game | max |
+Hz`), through the game's own apply path. The desktop faking follows the mode the game is asked
+to switch to (the engine's `display_size`), so the window's messages at the new mode are told
+scaled too: r54 at 2868x1320, `resolution=1920x1080` -> `the swapchain is 1920x1080`, the game
+renders 1280x720, DLSS 1280x720 -> 1920x1080, and `resolution=desktop` back to 2868x1320 /
+1912x880; 0 DLSS failures over 19800 frames. (In r53, before the faking followed the requested
+mode, the window's `WM_SIZE` at 1920x1080 went through untold and the display went back to
+2868x1320 by itself.) The gamescope output stays at the lab's display size, so a smaller mode is
+shown in its corner (lab only). A live render scale works at any shape: r54 Quality ->
+Performance at 2868x1320 rendered 1721x792 (the scale floor raised 0.5 to 0.6: the shown 16:9
+modes stay 720 tall).
+
+### HUD in the centred 16:9 area (`ui_area`, not built)
+
+The HUD is laid out by the game for the frame's shape: with the whole back buffer it spreads to
+the display's width (objective at the left, buttons at the right, r55 at 32:9, r53 at 2868x1320),
+while the menus keep a 16:9 layout in the middle (r53, r55). The UI is drawn into its own layer
+before the composite, so constraining the layer's viewport to the 16:9 core would squeeze a layout
+made for the wider frame. A `ui_area = 16:9` option needs the game to lay the HUD out for 16:9
+while the scene takes the whole frame. Plan:
+
+1. Find what the HUD reads for its layout area (candidates: the view rectangle the fit writes at
+   view `+0x29c`, renderer `+0x1c` / `+0x20`, which the Surround setup fills with one screen's
+   width and the screen count, and the byte `+0x19`). Test by writing renderer `+0x1c` = h * 16 / 9
+   and `+0x18` = 1 with `lmem write` and watching where the objective goes. (At 2868x1320 the
+   game is shown a 2.3 mode, a Surround shape, and the HUD still spread to the full width, r53;
+   the Surround fields there were not read.)
+2. If the HUD follows a per-view rectangle, keep fit 2 for the UI view only (the views are
+   separate; `0x2226e80` syncs each from the config, so a per-view value must be written after
+   that sync, each frame) and 0 for the scene views.
+3. Then the engine's UI pass redirect already draws the layer at display size; world markers are
+   projected with the main camera (b2), which Vert+ already adjusts, and would need the same 16:9
+   x scale if the UI view's projection is narrower.
 
 ## Unity's graphics settings (static, live)
 
@@ -312,21 +429,25 @@ Labels are the menu's, read by cycling each item with the pad (r45;
 - After a mode request the game resolves the mode in the applied copy only; Lumière copies the
   mode it found to the current settings, as the menus' Apply does (in r44 the current copy's mode
   index stayed -1 and held back later options; r45: both copies `[3,5,1280,720,60]`).
-- **No `[display]` resolution for Lumière.** In r44 `resolution=1600x900` switched the display
-  through the same path (the game asked for the scaled 1072x603 first), but in fullscreen Unity
-  then resizes to its window's real size, 1600x900, which the desktop faking (keyed to the
-  display's size at start) does not scale: it rendered at 1600x900 and DLSS ran 1:1 (0 failures).
-  `resolution=desktop` brought 1920x1080 and 1280x720 back. The `[display]` keys are left out of
-  Lumière's ini and Options page until the desktop faking follows the current mode. The game's
-  own Display items (Aspect Ratio, Resolution, Refresh Rate, Window Mode) were not tried with SR.
+- **`[display]` resolution.** In r44 `resolution=1600x900` switched the display through the same
+  path, but in fullscreen Unity then resized to its window's real size, 1600x900, which the desktop
+  faking (keyed to the display's size at start) did not scale: DLSS ran 1:1. The faking now follows
+  the mode the game is asked for, and `[display] resolution`/`refresh` are live options (r54,
+  [Live display options](#live-display-options-live-r54)). The game's own Display items (Aspect
+  Ratio, Resolution, Refresh Rate, Window Mode) were not tried with SR.
 
 ## Not verified
 
-- 4:3 and 5:4 with DLSS (16:10 works, r34-r36). `window_mode` and `stretching` as live options
+- 4:3 with DLSS (5:4, 5:3, 16:10, 21:9, 2.17 and 32:9 work, r52-r60). `window_mode` and `stretching` as live options
   (static only); the game's Display page (resolution, aspect ratio) with SR. Borderless (`WindowMode=1`) with SR: broken before the fixes
   (r16, UI drawn into 213x120), not retried.
 - The mouse with the faked client rectangle (only pads were used), focus loss and return, the
   in-game resolution menu with SR, Balanced/Performance scales at 32:9 and the scale floor there.
 - Gaslight after the shared edits: live at 4ed9cee (r92, r93: 1080p and 5120x1440, live quality
-  and resolution changes, 0 DLSS failures); the scene-size change keeps Gaslight's sizes by
-  construction (`scene_fit` off) and builds, not run again.
+  and resolution changes, 0 DLSS failures); after the display-shape edits (`mode_shape`,
+  `client_of`, Vert+, `display_size`; Gaslight has no `mode_shape` and Vert+ off, so its sizes
+  and camera are unchanged by construction): live r95 at 5120x1440, Quality, 3413x960 -> 5120x1440 as before, in-world (The Strand), 13392 DLSS frames, 0 failures; the 1080p and live-change checks were not rerun.
+- Display shapes: Vert+ near the top and bottom edges (culling, shadows, screen-space effects
+  were not inspected beyond the screenshots), cutscenes and the pause/map screens at 5:4 and 16:10
+  with `view=extend`, `view` switched during a cutscene, and a real (non-gamescope) display's mode
+  change with `[display] resolution` (the lab output keeps its size). The HUD's layout at 4:3.
