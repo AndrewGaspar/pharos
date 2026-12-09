@@ -131,6 +131,17 @@ logical extent. Both cases require the exact malformed viewport,
 current target and compatible scissor; intentionally fitted draws
 retain their existing geometry.
 
+The r113 Unity vault trace also shows why moving the swapchain alone
+can leave the world at paper white. Its tone map, colour grade and
+native HUD were still 1920×1080 after the logical game buffer reached
+2868×1320. Once Unity's borderless mono stream carrier has settled,
+the mod asks the game to use that verified native display size
+through the existing window-thread Settings::Apply path. It uses the
+mode list's alias, keeps the game's refresh setting and makes one
+request per native extent, with the normal retry while the game is
+busy. The HDR pass still requires the separately witnessed matching
+scene and HUD graph. Gaslight keeps its ordinary native mode selection.
+
 The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
 exercises the same mono stream geometry and DXGI output checks in a
 Quiver HDR lab. The layout, SR, FG and stereo experiments stay behind

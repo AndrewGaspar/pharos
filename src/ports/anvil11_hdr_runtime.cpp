@@ -1678,6 +1678,22 @@ bool layout_game_mode_ready(IDXGISwapChain* chain) {
          render_extent(*c.Get()) == kLayoutQuality && c->output == kLayoutOutput;
 }
 
+Extent stream_game_mode_target(IDXGISwapChain* chain) {
+  if (!(stream_configured() || lab_stream_geometry()) || !profile().scene_fit) return {};
+  const auto c = carrier(chain);
+  if (!c || !c->stream_mono) return {};
+  std::lock_guard lock(c->mutex);
+  // Unity's normal 1080p mono HDR run has matching native engine targets.
+  // For a phone mode, require the confirmed physical and private image sizes
+  // before offering the engine the same native resolution through Settings::Apply.
+  const auto output = c->output;
+  if (c->number < 120 || c->retired_hdr || !c->logical.Windowed || !c->display.monitor || output == kLayoutOutput ||
+      Extent{c->display.width, c->display.height} != output || render_extent(*c.Get()) != output ||
+      !title_options() || !carrier_window(*c.Get(), output))
+    return {};
+  return output;
+}
+
 bool layout_client(HWND window, unsigned* width, unsigned* height) {
   if (!window || !width || !height || Extent{*width, *height} != kLayoutOutput || !sr_layout_configured()) return false;
   std::lock_guard lock(g_owner_mutex);

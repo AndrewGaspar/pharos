@@ -41,6 +41,8 @@ bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation
 bool evaluate_early(IDXGISwapChain* chain);
 // Advertise the render mode only while a negotiated HDR carrier owns the split.
 bool layout_game_mode_ready(IDXGISwapChain* chain);
+// Unity's phone-size carrier may be ready before the engine adopts its scene mode.
+Extent stream_game_mode_target(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);
 bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
 void headless_startup_modes(const DXGI_OUTPUT_DESC& output, UINT count, DXGI_MODE_DESC* modes, const void* caller);
