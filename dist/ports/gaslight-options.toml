@@ -149,7 +149,7 @@ apply = "live"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The render resolution as a share of the display's on each axis; in fullscreen it changes live (the game switches display modes). On a display of an unusual shape (such as a phone's or 32:9) small scales are raised to the smallest the game accepts (about 60% at 2868x1320, 50% at 5120x1440); in borderless the game renders at the desktop's size."
+help = "The per-axis render scale changes live in exclusive fullscreen and may be raised on unusual displays (about 60% at 2868x1320 and 50% at 5120x1440). A borderless window that fills its monitor keeps native output and uses the selected scale."
 apply = "live"
 
 [option."upscaler.scale"]
@@ -159,7 +159,7 @@ min = 0
 max = 1
 step = 0.01
 special = [{value = 0, label = "From the DLSS mode"}]
-help = "Overrides the DLSS mode with a render scale between 0.33 and 1."
+help = "Overrides the DLSS mode with a render scale from 0.33 to 1. Changes apply live in exclusive fullscreen."
 apply = "live"
 
 [option."upscaler.preset"]
@@ -262,7 +262,7 @@ apply = "live"
 type = "enum"
 label = "Window mode"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
-help = "The game's window mode (AC.ini WindowMode). In borderless the game renders at the desktop's size, so the DLSS render scale does not apply."
+help = "A borderless window that fills its monitor keeps native output and uses the configured DLSS render scale. Ordinary framed windows follow the game's window sizing."
 apply = "live"
 
 [option."upscaler.game_aa_off"]

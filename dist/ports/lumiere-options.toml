@@ -149,7 +149,7 @@ apply = "live"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The render resolution as a share of the display's, on each axis; in fullscreen it changes live (the game switches display modes). In borderless the game renders at the desktop's size."
+help = "The per-axis render scale changes live in exclusive fullscreen. A borderless window that fills its monitor keeps native output and uses the selected scale."
 apply = "live"
 
 [option."upscaler.scale"]
@@ -159,7 +159,7 @@ min = 0
 max = 1
 step = 0.01
 special = [{value = 0, label = "From the DLSS mode"}]
-help = "Overrides the DLSS mode with a render scale between 0.33 and 1."
+help = "Overrides the DLSS mode with a render scale from 0.33 to 1. Changes apply live in exclusive fullscreen."
 apply = "live"
 
 [option."upscaler.preset"]
@@ -184,7 +184,7 @@ apply = "live"
 type = "enum"
 label = "Window mode"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
-help = "The game's window mode (ACU.ini WindowMode). In borderless the game renders at the desktop's size, so the DLSS render scale does not apply."
+help = "A borderless window that fills its monitor keeps native output and uses the configured DLSS render scale. Ordinary framed windows follow the game's window sizing."
 apply = "live"
 
 [option."graphics.stretching"]
