@@ -130,6 +130,9 @@ std::atomic<unsigned> g_packed{0};
 std::atomic<bool> g_continuous{false};
 unsigned g_retry_after = 0;
 std::string g_status = R"({"state":"idle"})";
+enum class Snapshot { idle, pending, saved, failed };
+std::atomic<Snapshot> g_snapshot{Snapshot::idle};
+std::string g_snapshot_receipt;
 
 // Gaslight shader/RT pairs observed in the native 1280x720 AA-off trace. These copies run only
 // for a single diagnostic pair, with no intervention in the game's draws or target bindings.
@@ -530,6 +533,10 @@ void stop(const std::string& result) {
   if (g_reconstruct) sr::set_stereo_active(false);
   const std::lock_guard lk(g_mutex);
   g_active = false;
+  if (g_continuous && g_snapshot.load() == Snapshot::pending) {
+    g_snapshot_receipt = result;
+    g_snapshot.store(Snapshot::failed);
+  }
   g_continuous = false;
   reset_taps();
   sr::InternalScope internal;
@@ -593,8 +600,6 @@ struct PresentedEyes {
   bool swapped = false;
 };
 thread_local PresentedEyes g_presented_eyes;
-enum class Snapshot { idle, pending, saved, failed };
-std::atomic<Snapshot> g_snapshot{Snapshot::idle};
 
 void copy_full_pair(ID3D11Texture2D* target, UINT eye_width, ID3D11Resource* left,
                     ID3D11Resource* right, bool swapped) {
@@ -788,14 +793,21 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
       auto output = frame.pixels(frame.output.Get());
       saved = frame.save(stem + L"-left.bmp", native_left) && frame.save(stem + L"-right.bmp", native_right) &&
               frame.save(stem + L".bmp", output);
-      if (snapshot) g_snapshot.store(saved ? Snapshot::saved : Snapshot::failed);
     }
-    return "{\"state\":\"packed\",\"frames\":" + std::to_string(g_packed) +
+    auto receipt = "{\"state\":\"packed\",\"frames\":" + std::to_string(g_packed) +
+           ",\"layout\":\"" + (frame.layout == stereo_display::Layout::sbs ? "sbs" : "hsbs") +
+           "\",\"swapped\":" + (swapped ? "true" : "false") +
            ",\"remaining\":" + std::to_string(g_pack_remaining) + ",\"camera_lists\":" +
            std::to_string(g_last_lists) + ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
            ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"saved\":" + (saved ? "true" : "false") +
            ",\"render\":[" + std::to_string(g_width) + "," + std::to_string(g_height) + "]" +
            ",\"display\":[" + std::to_string(g_display_width) + "," + std::to_string(g_display_height) + "]" + dlss() + "}";
+    if (snapshot) {
+      const std::lock_guard lk(g_mutex);
+      g_snapshot_receipt = receipt;
+      g_snapshot.store(saved ? Snapshot::saved : Snapshot::failed);
+    }
+    return receipt;
   }
   if (pack) {
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
@@ -856,8 +868,8 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
     if (args.size() == 1) g_snapshot.store(Snapshot::pending);
     switch (g_snapshot.load()) {
       case Snapshot::pending: return R"({"state":"pending"})";
-      case Snapshot::saved: return R"({"state":"saved"})";
-      case Snapshot::failed: return R"({"state":"failed"})";
+      case Snapshot::saved: return "{\"state\":\"saved\",\"receipt\":" + g_snapshot_receipt + "}";
+      case Snapshot::failed: return "{\"state\":\"failed\",\"receipt\":" + g_snapshot_receipt + "}";
       default: return R"({"state":"idle"})";
     }
   }

@@ -898,7 +898,10 @@ disposable half-SBS test, select `mode=sbs` and `output=hsbs`.
 `convergence` is in metres (default 4). The bounded lab commands take the total
 eye separation instead. These settings and defaults come from the shared config parser.
 During a sustained run, `stereo snapshot` requests both native eyes and their packed
-frame at the same Present. Poll `stereo snapshot status` for completion.
+frame at the same Present. Poll `stereo snapshot status` for completion. A saved
+snapshot reports its layout, eye order and both DLSS evaluation flags. During
+reconstruction the same receipt includes the two cameras, depth and jitter for
+that specific simulation frame.
 `stereo resources` reports cumulative private camera buffer creations, current live
 camera buffers, command-list metadata entries and the replay generation.
 
