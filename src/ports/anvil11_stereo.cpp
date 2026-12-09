@@ -805,6 +805,11 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
     return R"({"state":"failed","reason":"right eye output was not completed")" + dlss() + "}";
   }
+  if (g_reconstruct && !sr::stereo_frame_placement_matches()) {
+    state.restore();
+    g_immediate->CopyResource(frame.source.Get(), g_eye_surfaces.left.Get());
+    return R"({"state":"failed","reason":"eyes were placed in different screen areas")" + dlss() + "}";
+  }
   const bool got_world = g_executed >= 5 && (g_scene_passes & kScenePasses) == kScenePasses;
   const bool got_camera = (!g_half_separation && !g_reconstruct) || g_last_lists != 0;
   if (pack && got_world && got_camera) {
