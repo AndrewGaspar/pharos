@@ -125,16 +125,17 @@ single-slice RTV sampled red values 0, 128, 0 at the left, middle and
 right before the correction and 1, 128, 255 after it. The fixture also
 checked viewport restoration and declined a narrow scissor, a normal
 viewport and a missing logical-output identity.
-The r94 title dump has the same middle-third coverage, but there is no
-matching title draw trace. Confirm the title and a prerecorded movie
-with the correction enabled in the next live test.
+The r94 title dump has the same middle-third coverage. The r95 paired
+title and vault images verify the displayed result of the correction.
 
-For the first licensed validation, use the existing disposable lab with
+For licensed validation, use the existing disposable lab with
 `display=1920x1080@60`, `display.fullscreen=on` and `display.hdr=on`.
 Set `WindowMode=1`, `DisplayWidth=1920`, `DisplayHeight=1080` and
 `RefreshRate=60` in the cloned game INI before launch. Restore the clone
 and display settings at teardown. The Quiver `hdr --json` receipt must
-attest game format 10/scRGB and an active HDR compositor output.
+show Vulkan format 97 (`R16G16B16A16_SFLOAT`), colour space 1000104002
+(scRGB), and an active game and compositor HDR output. The mod status
+and physical raw header separately report DXGI format 10.
 The mod log records GetContainingOutput, GetDesc1, scRGB support and
 SetColorSpace1 results. On each scene or movie fixture,
 `quiver lab call INSTANCE hdr dump` queues one paired logical and
@@ -167,7 +168,55 @@ first game Present at stock RGBA8. Quiver's compositor was in HDR
 mode and recorded SDR transport with a full-width title and
 Whitechapel scene. The original startup size guard declined the
 carrier before querying HDR output. The title-specific startup size
-and view changes still require a new world and transport check.
+and view changes were retested together with the viewport fix.
+
+### Live mono validation
+
+The signed `cc4d1fd` build ran in the existing Rayblaster labs with
+GE-Proton11-12, DXVK v3.1.1-174, and the 30 fps cap. The two game logs
+show successful HDR output queries and scRGB colour-space negotiation
+against a 1,499-nit gamescope output. Gaslight r129 admitted its
+1600×900 startup surface and revalidated at 1920×1080 before the first
+game Present. Lumière r95 did the same from 1280×720 and logged its
+guarded final-copy correction. Quiver independently recorded scRGB
+transport for both titles. The later one-frame render traces record the
+game's original draw state before the hook. Unity still supplies the
+centered viewport there. The recorded logical, physical and WSI images
+show the corrected result after the draw.
+
+Gaslight r129's prerecorded movie pair at frame 553 and Bink-backed
+title at frame 1310 kept the native SDR code values to within 0.094 DN.
+The live title reached both outer edges in the logical and physical
+images. Lumière r95's movie frame 523 and paper-white title frame 1517
+also passed the paired round trip. The Unity title had 240 visible
+columns in each 240-column edge band. No world inputs were read back for
+any of those frames. The two labs were taken down and their cloned INIs
+and baseline display, Sight and stereo settings were verified restored.
+
+Gaslight's Whitechapel alley was recorded in world frame 2609 with all
+five render receipts and matching exposed-light and pre-HUD grade
+captures. The entire width was live in both paired images, with 240
+visible columns in each edge band. Among 1,871,260 measured below-knee
+pixels, the 90th percentile grade error was 0.057 DN. All 359 expected
+expanded highlights agreed with the measured gain within tolerance.
+The 95th percentile RGB error was 0.267 nits. Measured peak luminance
+was 838.55 nits in the paired buffer and 811.38 nits in the adjacent
+independent WSI frame.
+
+Lumière's candlelit vault world pair at frame 2171 had all five render
+receipts and matching inputs. Both paired images use the full extent
+with 138 and 209 qualifying visible columns in the left and right
+edge bands. Unity's native final copy sets opaque alpha for the logical
+buffer. The scene grade and the raw FP16 output keep the original grade
+alpha, and the physical scRGB flip ignores alpha. Requiring exact grade
+RGB and the verified opaque logical alpha gives 350,694 below-knee
+witnesses with a 0.025 DN grade error at the 90th percentile, and 99
+expanded highlight witnesses. The latter have a
+0.602-nit RGB error at the 95th percentile and match the 999.66-nit
+predicted 99th percentile to within 0.29 nits. The paired and WSI frames
+both reached 999.375 nits. A second camera angle in each fixture passed
+the same grade, highlight and geometry checks. These results cover
+mono with the measured HDR display path and SR, FG, and stereo disabled.
 
 ## Frame generation interoperability
 
