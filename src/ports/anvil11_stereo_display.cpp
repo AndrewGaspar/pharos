@@ -69,6 +69,11 @@ void configure(const std::string& setting, const std::string& output) {
   }
 }
 
+bool desktop_full_requested() {
+  std::lock_guard lock(mutex);
+  return mode != Mode::off && desired_packing == Layout::sbs;
+}
+
 Layout requested(IDXGISwapChain* chain) {
   std::lock_guard lock(mutex);
   return chain && chain == owner ? desired() : Layout::mono;

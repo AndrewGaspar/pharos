@@ -9,6 +9,8 @@ enum class Layout { mono, hsbs, sbs };
 
 // A request from the matched display. Only the final composer can report actual packing.
 Layout requested(IDXGISwapChain* chain);
+// Explicit full-sized desktop packing for a Wine-Wayland client with the DXVK larger-buffer option.
+bool desktop_full_requested();
 // Call only after both independent eye renders were successfully composed onto this back buffer.
 void packed(IDXGISwapChain* chain, Layout layout, ID3D11Texture2D* left, ID3D11Texture2D* right,
             ID3D11Texture2D* target);

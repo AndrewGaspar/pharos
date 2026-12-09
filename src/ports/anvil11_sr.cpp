@@ -33,6 +33,7 @@
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
 #include "ports/lumiere_movie_fit.h"
 
@@ -281,9 +282,7 @@ struct Size {
   UINT w = 0, h = 0;
   bool operator==(const Size& o) const { return w == o.w && h == o.h; }
 };
-// A packed Quiver stream has a dedicated, double-width display. The underlying
-// DXVK surface must itself be the packed size: a larger DXGI buffer behind an
-// ordinary one-pane desktop surface is scaled by its Vulkan presenter.
+// A packed Quiver stream has a dedicated, double-width display.
 std::atomic<uint64_t> g_carrier{0};
 Size stream_carrier() {
   const uint64_t size = g_carrier.load();
@@ -306,6 +305,27 @@ void refresh_carrier(HWND window) {
       h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return;
   g_carrier.store((uint64_t(w) << 32) | UINT(h));
 }
+bool desktop_transport_requested() {
+  static const bool opted_in = aco::process_env("WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN") == "1" &&
+                               GetModuleHandleW(L"winewayland.drv") && aco::hypr_available();
+  return opted_in && stereo_display::desktop_full_requested();
+}
+// The hypxr Wine-Wayland/DXVK build can present a 2W buffer behind a W-wide client.
+Size carrier_for(IDXGISwapChain* chain, HWND window) {
+  if (!game_surface(chain, window)) return {};
+  if (aco::display_hint_sbs()) {
+    refresh_carrier(window);
+    return stream_carrier();
+  }
+  if (!desktop_transport_requested() || !aco::hypr_native_stereo_window(window)) return {};
+  InternalScope internal;
+  WINDOWINFO wi{sizeof(wi)};
+  if (!GetWindowInfo(window, &wi)) return {};
+  const LONG w = wi.rcClient.right - wi.rcClient.left, h = wi.rcClient.bottom - wi.rcClient.top;
+  if (w < 256 || w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 2 || h < 144 || h > 4320) return {};
+  return {UINT(w * 2), UINT(h)};
+}
+std::atomic<IDXGISwapChain*> g_wide_owner{nullptr};
 // A real mode's size at render scale s: the size the game renders at (its client size).
 Size client_of(UINT w, UINT h, float s) {
   if (w && stream_carrier() == Size{w, h}) w /= 2;
@@ -374,8 +394,13 @@ struct Chain {
   ComPtr<ID3D11ShaderResourceView> virt_srv;
   // Display-sized, completed eye (the real DXGI buffer on ordinary displays).
   ComPtr<ID3D11Texture2D> real_bb;
-  // Presentable double-width buffer on a negotiated full-width stereo stream.
+  // The DXGI surface. An opt-in native Wayland window may first map at its
+  // ordinary width. The game retains its eye texture while the surface grows.
   ComPtr<ID3D11Texture2D> carrier;
+  bool waiting_for_map = false;
+  ULONGLONG next_map_check = 0;
+  ComPtr<ID3D11RenderTargetView> desktop_carrier_rtv;
+  ComPtr<ID3D11ShaderResourceView> desktop_eye_srv;
   ComPtr<ID3D11RenderTargetView> real_rtv;
 } C;
 
@@ -2177,14 +2202,11 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
 // render size, scaled into the real back buffer. A frame we composited at the display size but the
 // game did not copy out (it composited straight into its back buffer) is presented from S.out, which
 // holds its UI; the game's back buffer does not (0.1.0-dev.3 showed it without).
-void present_blit() {
-  if (!C.virt || !C.virt_srv || !C.real_rtv || !make_resources()) return;
-  const bool composited = S.output.matches(g_frame.load(), current_eye()) && S.out_srv;
-  ID3D11ShaderResourceView* src = composited ? S.out_srv.Get() : C.virt_srv.Get();
-  if (!privately([&](ID3D11DeviceContext* c) {
-    ID3D11RenderTargetView* o = C.real_rtv.Get();
+bool draw_flat(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, UINT width, UINT height) {
+  return privately([&](ID3D11DeviceContext* c) {
+    ID3D11RenderTargetView* o = target;
     c->OMSetRenderTargets(1, &o, nullptr);
-    D3D11_VIEWPORT vp{0, 0, float(C.dw), float(C.dh), 0, 1};
+    D3D11_VIEWPORT vp{0, 0, float(width), float(height), 0, 1};
     c->RSSetViewports(1, &vp);
     c->RSSetState(S.rs.Get());
     c->OMSetBlendState(S.blend.Get(), nullptr, 0xffffffff);
@@ -2202,7 +2224,14 @@ void present_blit() {
     ID3D11ShaderResourceView* ns = nullptr;
     c->PSSetShaderResources(0, 1, &ns);
     return true;
-  })) return;
+  });
+}
+
+void present_blit() {
+  if (!C.virt || !C.virt_srv || !C.real_rtv || !make_resources()) return;
+  const bool composited = S.output.matches(g_frame.load(), current_eye()) && S.out_srv;
+  ID3D11ShaderResourceView* src = composited ? S.out_srv.Get() : C.virt_srv.Get();
+  if (!draw_flat(C.real_rtv.Get(), src, C.dw, C.dh)) return;
   g_eye_scene[current_eye()].presented = g_frame.load();
   st.present_blits++;
   note(g_frame.load()).blits++;
@@ -2217,7 +2246,7 @@ using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, 
 float wanted_scale() { return config().sr_enabled ? std::clamp(config().render_scale(), 0.25f, 1.0f) : 1.0f; }
 
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
-void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
+void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
   C.sc = sc;
@@ -2229,26 +2258,39 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}) {
   C.virt_srv.Reset();
   C.real_bb.Reset();
   C.carrier.Reset();
+  C.desktop_carrier_rtv.Reset();
+  C.desktop_eye_srv.Reset();
   C.real_rtv.Reset();
   C.virt = false;
   reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
                                                                     reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
-  const Size carrier = stream_carrier();
-  if (C.real_bb && carrier.w && carrier == Size{C.dw, C.dh} && game_surface(sc, d.OutputWindow)) {
+  g_wide_owner.store(nullptr);
+  const bool desktop = !aco::display_hint_sbs();
+  const bool wait = desktop && !carrier.w && desktop_transport_requested() && C.dw >= 256 &&
+                    C.dw <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 2 && C.dh >= 144 && C.dh <= 4320;
+  C.waiting_for_map = false;
+  C.next_map_check = 0;
+  if (C.real_bb && (wait || (carrier.w && carrier == Size{C.dw, C.dh})) && game_surface(sc, d.OutputWindow)) {
     D3D11_TEXTURE2D_DESC td{};
     C.real_bb->GetDesc(&td);
-    if (td.Width == carrier.w && td.Height == carrier.h && td.ArraySize == 1 && td.MipLevels == 1 &&
+    if (td.Width == C.dw && td.Height == C.dh && td.ArraySize == 1 && td.MipLevels == 1 &&
         td.SampleDesc.Count == 1 && (td.Format == DXGI_FORMAT_R8G8B8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM)) {
-      td.Width /= 2;
+      if (!wait) td.Width /= 2;
       td.Usage = D3D11_USAGE_DEFAULT;
       td.CPUAccessFlags = td.MiscFlags = 0;
       td.BindFlags |= D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
       ComPtr<ID3D11Texture2D> eye;
-      if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &eye))) {
+      if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &eye)) &&
+          (!desktop || (make_resources() && SUCCEEDED(g_dev->CreateRenderTargetView(C.real_bb.Get(), nullptr, &C.desktop_carrier_rtv)) &&
+                        SUCCEEDED(g_dev->CreateShaderResourceView(eye.Get(), nullptr, &C.desktop_eye_srv))))) {
         C.carrier.Swap(C.real_bb);
         C.real_bb = std::move(eye);
         C.dw = td.Width;
-        ACO_LOG("stereo: Quiver stream carrier %ux%u, each optical view %ux%u", carrier.w, carrier.h, C.dw, C.dh);
+        C.waiting_for_map = wait;
+        g_wide_owner.store(sc);
+        if (wait) ACO_LOG("stereo: waiting for the native Wayland game window to map, eye %ux%u", C.dw, C.dh);
+        else ACO_LOG("stereo: %s carrier %ux%u, each optical view %ux%u", desktop ? "native Wayland" : "Quiver stream",
+                     carrier.w, carrier.h, C.dw, C.dh);
       }
     }
   }
@@ -2342,15 +2384,15 @@ void swapchain_created(IDXGISwapChain* sc) {
   // Called before the game owns any buffers. Combined CreateDeviceAndSwapChain
   // takes this route as well as both factory creation methods.
   DXGI_SWAP_CHAIN_DESC d{};
-  if (aco::display_hint_sbs() && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d)) && game_surface(sc, d.OutputWindow)) {
-    refresh_carrier(d.OutputWindow);
-    const Size carrier = stream_carrier();
+  Size carrier{};
+  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
+    carrier = carrier_for(sc, d.OutputWindow);
     if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
       auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h, DXGI_FORMAT_UNKNOWN, d.Flags);
       ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
     }
   }
-  setup_chain(sc, "created");
+  setup_chain(sc, "created", {}, carrier);
 }
 
 bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, HRESULT* hr) {
@@ -2363,11 +2405,14 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   if (C.carrier) {
     old = C;
     old.carrier.Reset();
+    old.desktop_carrier_rtv.Reset();
   }
   // Our references to the real buffers go first, or DXGI refuses the resize.
   C.real_rtv.Reset();
   C.real_bb.Reset();
   C.carrier.Reset();
+  C.desktop_carrier_rtv.Reset();
+  C.desktop_eye_srv.Reset();
   C.virt_srv.Reset();
   C.virt_tex.Reset();
   C.virt = false;
@@ -2385,11 +2430,8 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   }
   DXGI_SWAP_CHAIN_DESC desc{};
   Size carrier{};
-  if (aco::display_hint_sbs() && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &desc)) &&
-      game_surface(sc, desc.OutputWindow)) {
-    refresh_carrier(desc.OutputWindow);
-    carrier = stream_carrier();
-  }
+  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &desc)))
+    carrier = carrier_for(sc, desc.OutputWindow);
   const Size actual = carrier.w ? carrier : Size{dw, dh};
   *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, actual.w, actual.h, f, flags);
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
@@ -2399,6 +2441,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
           *hr);
   if (FAILED(*hr) && old.sc) {
     reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
+    if (old.carrier && old.desktop_eye_srv) g_dev->CreateRenderTargetView(old.carrier.Get(), nullptr, &old.desktop_carrier_rtv);
     C = std::move(old);
     return true;
   }
@@ -2420,9 +2463,9 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     // A forced-fullscreen resize may report the complete native surface. Only
     // eye-shaped input is suitable for the two game cameras, HUD and cinema.
     std::lock_guard ml(g_modes_mu);
-    render = client_of(carrier.w, carrier.h, safe_scale(g_scale, g_floor));
+    render = client_of(aco::display_hint_sbs() ? carrier.w : carrier.w / 2, carrier.h, safe_scale(g_scale, g_floor));
   }
-  setup_chain(sc, "resized", render);
+  setup_chain(sc, "resized", render, carrier);
   return true;
 }
 
@@ -2690,7 +2733,7 @@ std::string stereo_receipt_json() {
 
 bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye) {
   if (eye) *eye = nullptr;
-  if (!g_carrier.load()) return false;
+  if (!sc || sc != g_wide_owner.load()) return false;
   std::lock_guard lock(g_mu);
   if (!C.carrier || sc != C.sc) return false;
   if (eye) C.real_bb.CopyTo(eye);
@@ -2701,17 +2744,61 @@ bool full_stream_visible(IDXGISwapChain* sc) {
   std::lock_guard lock(g_mu);
   InternalScope internal;
   WINDOWINFO info{sizeof(info)};
-  return C.sc == sc && C.carrier && GetWindowInfo(C.window, &info) &&
-         info.rcClient.right - info.rcClient.left == LONG(C.dw * 2) &&
+  return C.sc == sc && C.carrier && !C.waiting_for_map &&
+         (!C.desktop_eye_srv || aco::hypr_display_stereo() == 1) && GetWindowInfo(C.window, &info) &&
+         info.rcClient.right - info.rcClient.left == LONG(C.desktop_eye_srv ? C.dw : C.dw * 2) &&
          info.rcClient.bottom - info.rcClient.top == LONG(C.dh);
 }
 
 // Films, menus and loading screens are one composed game image. The stream
 // layout stays wide for the session, so both panes carry that image in full.
 void stream_mono_frame(IDXGISwapChain* sc) {
-  if (!g_carrier.load()) return;
+  if (!sc || sc != g_wide_owner.load()) return;
   std::lock_guard lock(g_mu);
   if (!C.carrier || C.sc != sc) return;
+  if (C.waiting_for_map) {
+    // The first ordinary Present maps Wine's native surface. Grow the private
+    // DXGI buffer only after the compositor has identified this HWND. No
+    // texture already given to the game changes identity in this transition.
+    const ULONGLONG now = GetTickCount64();
+    if (aco::hypr_display_stereo() == 1 && now >= C.next_map_check) {
+      C.next_map_check = now + 1000;
+      const Size size = carrier_for(sc, C.window);
+      DXGI_SWAP_CHAIN_DESC d{};
+      if (size == Size{2 * C.dw, C.dh} &&
+          SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
+        const auto resize = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers));
+        const auto buffer = reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer));
+        C.desktop_carrier_rtv.Reset();
+        C.carrier.Reset();
+        HRESULT hr = resize(sc, 0, size.w, size.h, DXGI_FORMAT_UNKNOWN, d.Flags);
+        buffer(sc, 0, IID_PPV_ARGS(&C.carrier));
+        if (!C.carrier) return;
+        if (SUCCEEDED(hr)) {
+          if (SUCCEEDED(g_dev->CreateRenderTargetView(C.carrier.Get(), nullptr, &C.desktop_carrier_rtv))) {
+            C.waiting_for_map = false;
+            ACO_LOG("stereo: mapped native Wayland carrier %ux%u, each optical view %ux%u", size.w, size.h, C.dw, C.dh);
+          } else {
+            C.carrier.Reset();
+            resize(sc, 0, C.dw, C.dh, DXGI_FORMAT_UNKNOWN, d.Flags);
+            buffer(sc, 0, IID_PPV_ARGS(&C.carrier));
+            if (!C.carrier) return;
+          }
+        }
+      }
+    }
+    if (C.waiting_for_map) {
+      InternalScope internal;
+      g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
+      return;
+    }
+  }
+  if (C.desktop_eye_srv) {
+    // Removing the desktop tag fits the entire oversized buffer to one pane.
+    // Fill that whole buffer with one frame so the resulting image is flat.
+    if (C.desktop_carrier_rtv) draw_flat(C.desktop_carrier_rtv.Get(), C.desktop_eye_srv.Get(), 2 * C.dw, C.dh);
+    return;
+  }
   InternalScope internal;
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, C.dw, 0, 0, C.real_bb.Get(), 0, nullptr);

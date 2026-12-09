@@ -155,7 +155,7 @@ size_t field(const std::string& j, const char* key, size_t from, size_t end) {
 struct Client {
   std::string address, title, stereo;
   int w = 0, h = 0, monitor = -1, pid = 0;
-  bool mapped = false, has_hsbs_tag = false, has_sbs_tag = false;
+  bool mapped = false, native_wayland = false, has_hsbs_tag = false, has_sbs_tag = false;
 };
 
 // Hyprland also puts an "address" inside each client's workspace. Consume the
@@ -183,6 +183,8 @@ std::vector<Client> clients(const std::string& j) {
     if (a != std::string::npos && j[a] == '"') c.address = j.substr(a + 1, j.find('"', a + 1) - a - 1);
     size_t m = field(j, "mapped", pos, end);
     c.mapped = m != std::string::npos && j.compare(m, 4, "true") == 0;
+    const auto x = field(j, "xwayland", pos, end);
+    c.native_wayland = x != std::string::npos && j.compare(x, 5, "false") == 0;
     size_t t = field(j, "title", pos, end);
     if (t != std::string::npos && j[t] == '"') c.title = j.substr(t + 1, j.find('"', t + 1) - t - 1);
     size_t s = field(j, "stereo", pos, end);
@@ -496,6 +498,12 @@ void hypr_set_window_tag(const std::string& tag) {
 int hypr_display_stereo() { return display_hint_sbs() ? 1 : g_display_stereo.load(); }
 
 std::string process_env(const char* name) { return env(name); }
+
+bool hypr_native_stereo_window(HWND hwnd) {
+  if (!hwnd || !hypr_available() || display_hint_sbs()) return false;
+  Client me;
+  return display_stereo(hwnd, me, true) == 1 && me.native_wayland;
+}
 
 int hypr_display_stereo_now(HWND hwnd) {
   if (display_hint_sbs()) return g_display_stereo = 1;

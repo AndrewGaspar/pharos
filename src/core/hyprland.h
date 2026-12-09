@@ -30,6 +30,8 @@ void hypr_watch_window(HWND hwnd);
 // HWND when supplied so auto can choose stereo before FG allocates a back buffer.
 int hypr_display_stereo();
 int hypr_display_stereo_now(HWND hwnd = nullptr);
+// A matched native Wayland surface on a stereo display. Xwayland cannot use Wine's oversized swapchain.
+bool hypr_native_stereo_window(HWND hwnd);
 
 // The Origins artwork is a separate short-lived GDI window. Negotiate half SBS
 // for that HWND without selecting it as the game swapchain or tagging later windows.
