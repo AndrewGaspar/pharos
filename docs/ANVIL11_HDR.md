@@ -109,6 +109,25 @@ the private game target. A finite-light control kept NaN, negative
 infinity and the knee at paper white and bounded positive infinity at
 999.375 nits.
 
+Unity's live r94 world trace has full-size 1920×1080 tone-map, grade and
+HUD draws. Its final copy (VS `e3f30cf40f70f0a9`, PS
+`286fe95ae4a8e233`, `Draw(6,0)`) uses a 640×1080 viewport at x=640
+on the full-size logical RGBA8 buffer. The archived r16 SDR borderless
+trace has the same final-copy rectangle. The r13 and r17 traces show the
+same shaders using the full 1920×1080 viewport. The r31 disassembly
+shows the vertex shader passing the texture coordinates through to the
+pixel shader, which samples t0. The lab HDR carrier corrects this exact
+malformed Unity viewport for the original draw when the full-size
+source, logical output and scissor agree, then restores the viewport.
+An isolated llvmpipe D3D11 fixture with the archived shaders and a
+single-slice RTV sampled red values 0, 128, 0 at the left, middle and
+right before the correction and 1, 128, 255 after it. The fixture also
+checked viewport restoration and declined a narrow scissor, a normal
+viewport and a missing logical-output identity.
+The r94 title dump has the same middle-third coverage, but there is no
+matching title draw trace. Confirm the title and a prerecorded movie
+with the correction enabled in the next live test.
+
 For the first licensed validation, use the existing disposable lab with
 `display=1920x1080@60`, `display.fullscreen=on` and `display.hdr=on`.
 Set `WindowMode=1`, `DisplayWidth=1920`, `DisplayHeight=1080` and

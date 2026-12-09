@@ -26,6 +26,7 @@
 #include "ports/anvil11_hdr_compose.h"
 #include "ports/anvil11_hdr_output.h"
 #include "ports/anvil11_hdr_scene.h"
+#include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
@@ -53,6 +54,7 @@ using Resize = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, UINT, UINT, DXGI
 using FactoryCreate = HRESULT STDMETHODCALLTYPE(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
                                                  const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
 using Draw = void STDMETHODCALLTYPE(ID3D11DeviceContext*, UINT, UINT);
+using SetViewports = void STDMETHODCALLTYPE(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
 
 constexpr char kVertex[] = R"(
 float4 fullScreenVS(uint i : SV_VertexID) : SV_Position {
@@ -302,21 +304,89 @@ bool blend_matches(ID3D11DeviceContext* context, bool premultiplied) {
                              rt.BlendOp == D3D11_BLEND_OP_ADD));
 }
 
-bool full_view(ID3D11DeviceContext* context, UINT width, UINT height) {
-  UINT n = 1;
-  D3D11_VIEWPORT vp{};
-  context->RSGetViewports(&n, &vp);
-  if (n != 1 || vp.TopLeftX != 0 || vp.TopLeftY != 0 || vp.Width != float(width) || vp.Height != float(height))
-    return false;
+bool full_scissor(ID3D11DeviceContext* context, UINT width, UINT height) {
   ComPtr<ID3D11RasterizerState> state;
   context->RSGetState(&state);
   D3D11_RASTERIZER_DESC draw{};
   if (state) state->GetDesc(&draw);
   if (!draw.ScissorEnable) return true;
   D3D11_RECT rect{};
-  n = 1;
+  UINT n = 0;
+  context->RSGetScissorRects(&n, nullptr);
+  if (n != 1) return false;
   context->RSGetScissorRects(&n, &rect);
   return n == 1 && rect.left <= 0 && rect.top <= 0 && rect.right >= LONG(width) && rect.bottom >= LONG(height);
+}
+
+bool full_view(ID3D11DeviceContext* context, UINT width, UINT height) {
+  UINT n = 1;
+  D3D11_VIEWPORT vp{};
+  context->RSGetViewports(&n, &vp);
+  return n == 1 && vp.TopLeftX == 0 && vp.TopLeftY == 0 && vp.Width == float(width) &&
+         vp.Height == float(height) && full_scissor(context, width, height);
+}
+
+bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
+  const auto& desc = c.logical.BufferDesc;
+  const auto& cfg = config();
+  if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || cfg.fg_enabled ||
+      desc.Width != kWidth || desc.Height != kHeight || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
+    return false;
+
+  // Unity r94's world draws into a full-size composite, then places it in the middle third
+  // of the logical 1920x1080 back buffer. Correct only the witnessed final-copy geometry.
+  D3D11_VIEWPORT original_view{};
+  UINT view_count = 0;
+  context->RSGetViewports(&view_count, nullptr);
+  if (view_count != 1) return false;
+  context->RSGetViewports(&view_count, &original_view);
+  if (original_view.TopLeftX != float(desc.Width / 3) || original_view.TopLeftY != 0 ||
+      original_view.Width != float(desc.Width / 3) || original_view.Height != float(desc.Height) ||
+      original_view.MinDepth != 0 || original_view.MaxDepth != 1 || !full_scissor(context, desc.Width, desc.Height))
+    return false;
+
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  ComPtr<ID3D11RenderTargetView> target;
+  target.Attach(targets[0]);
+  bool sole_target = target && !depth;
+  for (size_t i = 1; i < std::size(targets); ++i) {
+    if (targets[i]) {
+      sole_target = false;
+      targets[i]->Release();
+    }
+  }
+  if (!sole_target) return false;
+  const auto destination = texture(target.Get());
+  if (destination.Get() != c.game.Get() || !shape(destination.Get(), kSdr, desc.Width, desc.Height)) return false;
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  target->GetDesc(&view);
+  const bool whole_target = (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) ||
+                            (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY &&
+                             !view.Texture2DArray.MipSlice && !view.Texture2DArray.FirstArraySlice &&
+                             view.Texture2DArray.ArraySize == 1);
+  if (!whole_target || view.Format != kSdr) return false;
+
+  ComPtr<ID3D11ShaderResourceView> input;
+  context->PSGetShaderResources(0, 1, &input);
+  const auto source = texture(input.Get());
+  if (source.Get() == destination.Get() || !typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) ||
+      !shape(source.Get(), kSdr, desc.Width, desc.Height))
+    return false;
+  D3D11_SHADER_RESOURCE_VIEW_DESC read{};
+  input->GetDesc(&read);
+  if (read.Texture2D.MostDetailedMip) return false;
+
+  const D3D11_VIEWPORT corrected{0, 0, float(desc.Width), float(desc.Height), 0, 1};
+  const auto set_view = orig<SetViewports>(context, Context_RSSetViewports);
+  set_view(context, 1, &corrected);
+  orig<Draw>(context, Context_Draw)(context, 6, 0);
+  set_view(context, 1, &original_view);
+  c.frame.final_copy = {c.frame.key, reinterpret_cast<uintptr_t>(source.Get()), c.frame.game_buffer};
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to 1920x1080");
+  return true;
 }
 
 bool bound_tonemap_inputs(ID3D11DeviceContext* context, uint64_t shader, UINT w, UINT h) {
@@ -545,32 +615,35 @@ void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const voi
     ACO_LOG("hdr: exact exposed-light tap %016llx ready", static_cast<unsigned long long>(hash));
 }
 
-void before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
-  if (context != g_context.load() || sr::t_internal || start || (count != 3 && count != 4 && count != 6)) return;
+bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
+  if (context != g_context.load() || sr::t_internal || start || (count != 3 && count != 4 && count != 6)) return false;
   ComPtr<ID3D11PixelShader> ps;
   UINT classes = 0;
   context->PSGetShader(&ps, nullptr, &classes);
   const auto hash = trace::shader_hash(ps.Get());
   if (classes || (hash != kUnity && hash != kSyndicate && hash != kGrade && hash != kHud && hash != kCopy && hash != kMovie))
-    return;
+    return false;
   ComPtr<ID3D11VertexShader> vs;
   context->VSGetShader(&vs, nullptr, &classes);
   const auto vertex = trace::shader_hash(vs.Get());
-  if (classes || (vertex != kNativeVs && vertex != kUnityCopyVs && vertex != kMovieVs && vertex != kHudVs)) return;
+  if (classes || (vertex != kNativeVs && vertex != kUnityCopyVs && vertex != kMovieVs && vertex != kHudVs)) return false;
   ComPtr<Carrier> c;
   {
     std::lock_guard lock(g_owner_mutex);
     c = g_owner;
   }
-  if (!c || context != c->immediate.Get()) return;
+  if (!c || context != c->immediate.Get()) return false;
   std::lock_guard lock(c->mutex);
-  if (!c->display.monitor) return;
+  if (!c->display.monitor) return false;
   if (hash == kMovie && count == 4 && vertex == kMovieVs) {
     c->frame.movie = c->frame.key;
-    return;
+    return false;
   }
+  if (hash == kCopy && vertex == kUnityCopyVs && count == 6 && profile().scene_fit &&
+      correct_unity_final_copy(*c.Get(), context))
+    return true;
   const auto& d = c->logical.BufferDesc;
-  if (!full_view(context, d.Width, d.Height)) return;
+  if (!full_view(context, d.Width, d.Height)) return false;
   ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
   ComPtr<ID3D11DepthStencilView> depth;
   context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
@@ -585,10 +658,10 @@ void before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   ComPtr<ID3D11ShaderResourceView> input;
   context->PSGetShaderResources(0, 1, &input);
   const auto dst = texture(rt.Get()), src = texture(input.Get());
-  if (extra_target || !src || !shape(dst.Get(), kSdr, d.Width, d.Height)) return;
+  if (extra_target || !src || !shape(dst.Get(), kSdr, d.Width, d.Height)) return false;
   D3D11_RENDER_TARGET_VIEW_DESC view{};
   rt->GetDesc(&view);
-  if (view.Format != kSdr || view.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice) return;
+  if (view.Format != kSdr || view.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice) return false;
   const auto target = reinterpret_cast<uintptr_t>(dst.Get()), source = reinterpret_cast<uintptr_t>(src.Get());
   const DrawReceipt draw{c->frame.key, source, target};
   if ((hash == kUnity || hash == kSyndicate) && count == 3 && vertex == kNativeVs && !depth && blend_matches(context, false)) {
@@ -610,6 +683,7 @@ void before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     c->frame.hud = draw;
     c->hud_srv = input;
   }
+  return false;
 }
 
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {

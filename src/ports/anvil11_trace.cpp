@@ -542,8 +542,8 @@ void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (n <= 6) stereo::drawn(ctx);
 #endif
   if (capturing() && !internal()) record_draw(ctx, "Draw", args_of({n, start}), n <= 6);
-  anvil11::hdr::before_draw(ctx, n, start);
-  if (!sr::draw(ctx, n, start)) CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
+  if (!anvil11::hdr::before_draw(ctx, n, start) && !sr::draw(ctx, n, start))
+    CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
 #ifdef ANVIL11_STEREO_REPLAY
   if (n <= 6) stereo::after_draw(ctx);
 #endif
