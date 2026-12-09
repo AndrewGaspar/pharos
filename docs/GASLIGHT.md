@@ -636,8 +636,8 @@ at the display size in every screenshot):
 
 - **First use of a size.** The first DLSS feature at a size the driver hasn't built before can
   hold the game for up to about 11 s (3413×960 in r89: 10.8 s; the same size later in the run:
-  83 ms). The startup warm-up covers only the startup size. Warming a new size first would need
-  NGX on a private device each time (about 7 s); not done.
+  83 ms). The private startup warmup covers the startup size. A later size change creates its new
+  feature on the rendering device at a Present.
 - **A bug the live tests found**, which also affected the start-up: at some render sizes the
   game's clip-to-UV row is 0.49999997, not 0.5 (2970×835, Balanced on 5120×1440). The
   main-camera test compared it exactly, so the camera was not recognised and DLSS fell back to
@@ -812,15 +812,26 @@ measured, the screen's behaviour during it was not reproduced under gamescope). 
 driver building DLSS's GPU code: a cold `CreateFeature` took 9.3 s and a warm one 91–97 ms (r82,
 r81), and the cache lives on disk (`~/.nv` in the lab, emptied when the container restarts).
 
-Fix (`anvil11_sr.cpp`, "NGX start-up off the critical path"):
+Gaslight and Lumière preheat NGX off the rendering thread in `anvil11_sr.cpp` (static).
 
-1. When the device is created (SR on), a thread of Gaslight's own creates a private D3D11 device,
-   initialises NGX on it, creates a throwaway DLSS feature of the swapchain's sizes and preset,
-   and shuts NGX down again. That fills the driver's caches without touching the game's device.
-2. The same thread then initialises NGX on the game's device (now about 0.4 s).
-3. At the next Present the game's feature is created on the immediate context (it has to be:
-   NGX refuses a deferred context, `CreateFeature -> PlatformError`, live r80), now in
-   milliseconds. All of this normally finishes during the startup movies.
+1. With SR enabled, the worker creates one private D3D11 device and builds a transient DLSS
+   feature for the startup render size, display size and preset. It releases the feature and
+   parameter maps immediately and holds the device and its NGX registration for the process lifetime.
+2. The worker initializes NGX on the rendering device. Only this initialization publishes
+   readiness and permits ordinary SR parameter allocation. If the SDK lacks DLSS support, the
+   port uses spatial scaling.
+3. A Present creates the real DLSS feature on the rendering device's immediate context.
+   The SDK requires an immediate D3D11 context, and r80 measured `PlatformError` with a deferred context.
+
+The r84 measurements below used the earlier temporary-device teardown. On the RTX 5070 Laptop
+with NVIDIA 620.85.2 and Proton, that teardown invalidated another initialized D3D11 client.
+Both candidate ports kept the unrelated client's DLSS evaluation working, recreated the rendering
+device's feature and kept the registration count constant through four settings toggles in the
+isolated 640×360 control. Holding the device added 56.4 MiB of settled process-local GPU memory
+per port relative to the direct control, measured through DXGI. With no vendor DLSS DLL, both
+unmodified candidates presented a scaled colour target in the compositor from a 320×180 game
+back buffer. Cold start responsiveness and retained memory at other sizes remain unmeasured
+in a live game.
 
 | | NGX init | feature creation | game thread blocked |
 |---|---|---|---|
