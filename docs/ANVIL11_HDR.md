@@ -670,7 +670,7 @@ acceptance work.
 mkdir -p build/stereo-proof
 x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
     tools/interop-test/anvil11_hdr_stereo_test.cpp \
-    src/ports/anvil11_hdr_{stereo,compose,output}.cpp \
+    src/ports/anvil11_hdr_{stereo,compose,output,sr_shaders}.cpp \
     src/ports/gaslight_stereo_camera.cpp \
     -ld3d11 -ldxguid -o build/stereo-proof/anvil11_hdr_stereo_test.exe
 (
@@ -742,6 +742,14 @@ monitor and a 1920×1080 private game eye. The native desktop admission still
 requires a 1920×1080 raw client and the HypXR capability check. [Lumière r93](LUMIERE.md) · [Gaslight r127](GASLIGHT.md)
 
 ### Rayblaster headless HDR SBS fixture
+
+Rayblaster Unity r103 reached the HDR startup check and then fell back to SDR.
+Its mod log reported that D3DCompile rejected the Quiver fallback shader's
+local name `point`, which is an HLSL keyword. Both stereo fallback sources
+now share their exact runtime declarations with the software fixture. The
+fixture loads `d3dcompiler_47.dll` through the same entry point as the mod and
+compiles the two fallback shaders and all 12 other HDR runtime entry points
+before exercising packing. [Runtime shader declarations](../src/ports/anvil11_hdr_runtime_shaders.h)
 
 After the shared licence and GPU slots clear, use the existing `lumiere` lab
 with the `lab-prologue-vault` save. Save the stopped lab's display and environment

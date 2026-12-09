@@ -2,14 +2,18 @@
 #include "ports/anvil11_hdr_stereo.h"
 #include "ports/anvil11_hdr_native_eyes.h"
 #include "ports/anvil11_hdr_layout.h"
+#include "ports/anvil11_hdr_runtime_shaders.h"
+#include "ports/anvil11_hdr_sr_shaders.h"
 #include "ports/anvil11_stereo_camera.h"
 
+#include <d3dcompiler.h>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -24,6 +28,54 @@ void require(bool okay, const char* check) {
   if (okay) return;
   std::fprintf(stderr, "FAIL: %s\n", check);
   std::exit(1);
+}
+
+void check_runtime_shaders(ID3D11Device* device) {
+  struct Program {
+    const char* source;
+    const char* entry;
+    const char* name;
+    bool vertex = false;
+  };
+  const auto scaled = std::string(kComposeShader) + kScaleShader;
+  const Program programs[]{
+      {kVertex, "fullScreenVS", "fullscreen", true},
+      {kComposeShader, "composeWorld", "mono world"},
+      {kComposeShader, "paperWhiteOnly", "mono paper white"},
+      {scaled.c_str(), "paperWhiteScaled", "scaled paper white"},
+      {scaled.c_str(), "stockScaled", "scaled stock"},
+      {kWideMonoShader, "main", "native stereo mono fallback"},
+      {kStreamMonoShader, "main", "Quiver stereo mono fallback"},
+      {kSrSceneShaders, "prefilter", "SR prefilter"},
+      {kSrSceneShaders, "prepareGainGuide", "SR gain guide"},
+      {kSrSceneShaders, "presentOutput", "SR present"},
+      {kSrSceneShaders, "presentSpatialHud", "SR spatial HUD"},
+      {kSrSceneShaders, "worldScRgb", "FG scRGB export"},
+      {kSrSceneShaders, "generatedScRgb", "FG scRGB output"},
+      {kSrSceneShaders, "generatedSpatialHud", "FG spatial HUD"},
+  };
+  const HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll");
+  require(compiler, "load runtime d3dcompiler_47.dll");
+  const auto compile = reinterpret_cast<decltype(&D3DCompile)>(reinterpret_cast<void*>(GetProcAddress(compiler, "D3DCompile")));
+  require(compile, "load runtime D3DCompile entry point");
+  for (const auto& program : programs) {
+    const char* target = program.vertex ? "vs_5_0" : "ps_5_0";
+    ComPtr<ID3DBlob> code, errors;
+    const auto hr = compile(program.source, std::strlen(program.source), nullptr, nullptr, nullptr,
+                            program.entry, target, 0, 0, &code, &errors);
+    if (FAILED(hr) && errors)
+      std::fprintf(stderr, "%s: %.*s\n", program.name, int(errors->GetBufferSize()), static_cast<const char*>(errors->GetBufferPointer()));
+    require(SUCCEEDED(hr) && code, program.name);
+    if (program.vertex) {
+      ComPtr<ID3D11VertexShader> shader;
+      require(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader) == S_OK, program.name);
+    } else {
+      ComPtr<ID3D11PixelShader> shader;
+      require(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader) == S_OK, program.name);
+    }
+    std::printf("d3dcompiler_47: %s / %s passed\n", program.name, program.entry);
+  }
+  FreeLibrary(compiler);
 }
 
 Eye eye(UINT x, uint16_t peak) {
@@ -305,6 +357,7 @@ int main(int argc, char** argv) {
   ComPtr<ID3D11DeviceContext> context;
   require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                     &device, nullptr, &context)), "D3D11 device");
+  check_runtime_shaders(device.Get());
   const HWND window = CreateWindowExW(0, L"STATIC", L"Offline FP16 pair fixture", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                      0, 0, 240, 144, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
   require(window, "fixture window");

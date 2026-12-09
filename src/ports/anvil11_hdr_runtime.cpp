@@ -32,6 +32,7 @@
 #include "ports/anvil11_hdr_hud.h"
 #include "ports/anvil11_hdr_native_eyes.h"
 #include "ports/anvil11_hdr_output.h"
+#include "ports/anvil11_hdr_runtime_shaders.h"
 #include "ports/anvil11_hdr_scene.h"
 #include "ports/anvil11_hdr_sr_shaders.h"
 #include "ports/anvil11_profile.h"
@@ -66,41 +67,6 @@ using FactoryCreate = HRESULT STDMETHODCALLTYPE(IDXGIFactory2*, IUnknown*, HWND,
                                                  const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
 using Draw = void STDMETHODCALLTYPE(ID3D11DeviceContext*, UINT, UINT);
 using SetViewports = void STDMETHODCALLTYPE(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
-
-constexpr char kVertex[] = R"(
-float4 fullScreenVS(uint i : SV_VertexID) : SV_Position {
-  float2 uv = float2((i << 1) & 2, i & 2);
-  return float4(uv * float2(2,-2) + float2(-1,1), 0, 1);
-}
-)";
-
-constexpr char kScaleShader[] = R"(
-SamplerState clampSampler : register(s0);
-float4 stockScaled(float4 position : SV_Position) : SV_Target {
-  return Complete.SampleLevel(clampSampler, position.xy / float2(1920, 1080), 0);
-}
-float4 paperWhiteScaled(float4 position : SV_Position) : SV_Target {
-  float4 stock = stockScaled(position);
-  return float4(srgbToLinear(stock.rgb) * (paperWhite / 80), stock.a);
-}
-)";
-
-constexpr char kWideMonoShader[] = R"(
-Texture2D<float4> Eye : register(t0);
-float4 main(float4 position : SV_Position) : SV_Target {
-  return Eye.Load(int3(uint(position.x) / 2, uint(position.y), 0));
-}
-)";
-
-constexpr char kStreamMonoShader[] = R"(
-Texture2D<float4> Eye : register(t0);
-float4 main(float4 position : SV_Position) : SV_Target {
-  uint width, height;
-  Eye.GetDimensions(width, height);
-  uint2 point = uint2(uint(position.x) % 1920, uint(position.y));
-  return Eye.Load(int3(point * uint2(width, height) / uint2(1920, 1080), 0));
-}
-)";
 
 struct SrSurface {
   ComPtr<ID3D11Texture2D> texture;
