@@ -128,6 +128,58 @@ viewport and a missing logical-output identity.
 The r94 title dump has the same middle-third coverage. The r95 paired
 title and vault images verify the displayed result of the correction.
 
+Unity r105 frame 30 traced the narrow startup copy before the native
+mode request. The signed Bink quad fills its 1920×1080 RGBA8 target.
+The next signed Unity copy reads that exact target at t0 and uses a
+426×720 viewport at x=426 in the 1280×720 logical game buffer with
+scissor and blending disabled. That copy misses the same-size guard.
+The HDR carrier faithfully presents the narrow logical image.
+
+For the canonical mono HDR split, a full-viewport signed Bink draw with
+the verified 1920×1080 luma, 960×540 chroma and 4×4 alpha planes now
+provides a one-use source receipt. The following signed opaque copy
+must read that exact texture in the same frame and carrier generation.
+The fix restores the full viewport for that draw and then restores
+the game's viewport. The game still samples its original RGBA texture
+with the authored bars and the result of any native Bink fade. The
+matched source and diagnostics apply only on the mono path. The existing
+same-size copy keeps its requirements, including during native stereo replay.
+
+The paired raw Unity receipts below measure the visible bounding box
+using a two-code-value SDR threshold and its corresponding scRGB
+threshold at 203-nit paper white. All frames cover the full height.
+
+| Run and observed cue | Logical columns (out of 1280) | Carrier columns (out of 1920) | Status |
+|---|---:|---:|---|
+| r107 frame 9, early star field | 426–851 | 638–1278 | Blended Bink before native mode, receipt 32 |
+| r108 frame 16, early star field | 0–1279 | 0–1919 | Opaque Bink before native mode, receipt 48 |
+| r100 frame 78, Ubisoft swirl | 426–851 | 638–1278 | Bink before native mode, receipt 32 |
+| r108 frame 81, Ubisoft swirl | 0–1279 | 0–1919 | Opaque Bink before native mode, receipt 48 |
+| r108 frame 643, disclaimer | 0–1279 | 0–1919 | Native 1280×720 Bink after mode request, receipt 48 |
+
+The r100 swirl and r107 star field match the corresponding r108 cues
+at nearby animation times. Both r108 pre-mode draws logged the guarded
+1920→1280 copy, and the later control used the original same-size
+repair. The three r108 carrier captures match a bilinear resize and
+203-nit SDR conversion of their own logical images within 0.0025, 0.0747
+and 0.1000 nits p95 RGB error. The first r108 raw frame arrived after
+the brief blended fade. The WineD3D/llvmpipe check used the archived
+Bink and final-copy shaders over a synthetic film with authored black
+bars. Both the opaque case and a 35% source-alpha fade over a colored
+target matched the full native viewport at all 3,686,400 logical RGBA
+bytes. A stale or consumed receipt, wrong source/extent, narrow Bink
+viewport, narrow scissor or blended final copy declined the fix.
+The combined-build fixture also checked that the 1920→1280 movie
+exception and observer stay off in native stereo replay, which still
+uses the original same-size repair.
+
+On mono Unity, the optional `hdr dump movie` lab command starts
+observing at the next frame boundary and pairs the usual raw images
+with up to twelve signed Bink and copy states. The log identifies the
+frame, generation, source and target, viewport, scissor, blend factors
+and whether the copy was corrected. Native HDR SBS uses its existing
+`hdr dump stereo` command.
+
 For licensed validation, use the existing disposable lab with
 `display=1920x1080@60`, `display.fullscreen=on` and `display.hdr=on`.
 Set `WindowMode=1`, `DisplayWidth=1920`, `DisplayHeight=1080` and

@@ -53,7 +53,7 @@ void watch(IDXGISwapChain* chain);
 void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const void* bytecode, SIZE_T size, uint64_t hash);
 // Observe the native pass, or draw and return true for the guarded viewport correction.
 bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start);
-enum class DumpRequest { none, pair, world_inputs, stereo_pair };
+enum class DumpRequest { none, pair, world_inputs, stereo_pair, movie };
 std::string status(DumpRequest dump = DumpRequest::none);
 
 }  // namespace anvil11::hdr

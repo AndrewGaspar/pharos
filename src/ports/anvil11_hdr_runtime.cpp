@@ -75,6 +75,37 @@ struct SrSurface {
   ComPtr<ID3D11RenderTargetView> rtv;
 };
 
+struct MovieTexture {
+  const void* identity = nullptr;
+  UINT width = 0, height = 0, format = 0, view_format = 0, dimension = 0;
+};
+
+struct MovieDraw {
+  const char* pass = nullptr;
+  uint64_t vertex = 0;
+  UINT vertices = 0;
+  UINT viewport_count = 0, scissor_count = 0;
+  D3D11_VIEWPORT viewport{};
+  D3D11_RECT scissor{};
+  bool scissor_enabled = false, depth = false, extra_target = false, corrected = false;
+  D3D11_RENDER_TARGET_BLEND_DESC blend{FALSE, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD,
+                                      D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD,
+                                      D3D11_COLOR_WRITE_ENABLE_ALL};
+  MovieTexture target;
+  std::array<MovieTexture, 4> sources{};
+};
+
+struct MovieProbe {
+  bool armed = false;
+  UINT count = 0;
+  std::array<MovieDraw, 12> draws{};
+};
+
+struct MovieSource {
+  FrameKey key;
+  ComPtr<ID3D11Texture2D> texture;
+};
+
 struct Carrier final : IUnknown, NativeEyeGraph {
   std::atomic<ULONG> refs{1};
   std::mutex mutex;
@@ -104,6 +135,8 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   const char* dump_kind = "none";
   uint64_t generation = 1, number = 0, world_frames = 0, sdr_frames = 0, stock_frames = 0;
   int previous_path = -1;
+  MovieProbe movie_probe{};
+  MovieSource movie_source{};
   FrameKey last_world{};
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
@@ -409,6 +442,9 @@ void invalidate_wide_pair(Carrier& c) {
 
 void fresh_frame(Carrier& c) {
   c.begin({c.generation, ++c.number}, reinterpret_cast<uintptr_t>(c.game.Get()));
+  c.movie_source = {};
+  c.movie_probe.count = 0;
+  c.movie_probe.armed = c.dump_next == DumpRequest::movie && profile().scene_fit && !c.wide_active;
   c.native_left.Reset();
   c.native_left_key = {};
   c.sr_hud.Reset();
@@ -506,19 +542,22 @@ bool typed_input(ID3D11ShaderResourceView* view, DXGI_FORMAT format, D3D11_SRV_D
   return d.Format == format && d.ViewDimension == dimension;
 }
 
-bool blend_matches(ID3D11DeviceContext* context, bool premultiplied) {
+enum class BlendMode { opaque, premultiplied, authored };
+
+bool blend_matches(ID3D11DeviceContext* context, BlendMode mode) {
   ComPtr<ID3D11BlendState> blend;
   UINT mask = 0;
   context->OMGetBlendState(&blend, nullptr, &mask);
   if (!(mask & 1)) return false;
-  if (!blend) return !premultiplied;
+  if (!blend) return mode != BlendMode::premultiplied;
   D3D11_BLEND_DESC state{};
   blend->GetDesc(&state);
   const auto& rt = state.RenderTarget[0];
-  return !state.AlphaToCoverageEnable && rt.RenderTargetWriteMask == D3D11_COLOR_WRITE_ENABLE_ALL &&
-         bool(rt.BlendEnable) == premultiplied &&
-         (!premultiplied || (rt.SrcBlend == D3D11_BLEND_ONE && rt.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
-                             rt.BlendOp == D3D11_BLEND_OP_ADD));
+  if (state.AlphaToCoverageEnable || rt.RenderTargetWriteMask != D3D11_COLOR_WRITE_ENABLE_ALL) return false;
+  if (mode == BlendMode::authored) return true;
+  if (mode == BlendMode::opaque) return !rt.BlendEnable;
+  return rt.BlendEnable && rt.SrcBlend == D3D11_BLEND_ONE && rt.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
+         rt.BlendOp == D3D11_BLEND_OP_ADD;
 }
 
 bool full_scissor(ID3D11DeviceContext* context, UINT width, UINT height) {
@@ -543,17 +582,170 @@ bool full_view(ID3D11DeviceContext* context, UINT width, UINT height) {
          vp.Height == float(height) && full_scissor(context, width, height);
 }
 
-bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
+template <class View, class Desc>
+MovieTexture movie_texture(View* view, Desc desc) {
+  const auto resource = texture(view);
+  if (!resource) return {};
+  D3D11_TEXTURE2D_DESC texture_desc{};
+  resource->GetDesc(&texture_desc);
+  view->GetDesc(&desc);
+  return {resource.Get(), texture_desc.Width, texture_desc.Height,
+          UINT(texture_desc.Format), UINT(desc.Format), UINT(desc.ViewDimension)};
+}
+
+MovieDraw* observe_movie_draw(Carrier& c, ID3D11DeviceContext* context, bool bink, uint64_t vertex, UINT vertices) {
+  auto& probe = c.movie_probe;
+  if (!probe.armed) return nullptr;
+  const auto index = probe.count++;
+  if (index >= probe.draws.size()) return nullptr;
+  auto& draw = probe.draws[index];
+  draw = {};
+  draw.pass = bink ? "bink" : "copy";
+  draw.vertex = vertex;
+  draw.vertices = vertices;
+
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  draw.depth = depth != nullptr;
+  for (UINT i = 0; i < std::size(targets); ++i) {
+    ComPtr<ID3D11RenderTargetView> target;
+    target.Attach(targets[i]);
+    if (!i) draw.target = movie_texture(target.Get(), D3D11_RENDER_TARGET_VIEW_DESC{});
+    else draw.extra_target |= target != nullptr;
+  }
+  ID3D11ShaderResourceView* sources[4]{};
+  context->PSGetShaderResources(0, bink ? UINT(std::size(sources)) : 1, sources);
+  for (UINT i = 0; i < std::size(sources); ++i) {
+    ComPtr<ID3D11ShaderResourceView> source;
+    source.Attach(sources[i]);
+    draw.sources[i] = movie_texture(source.Get(), D3D11_SHADER_RESOURCE_VIEW_DESC{});
+  }
+
+  D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+  D3D11_RECT scissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+  draw.viewport_count = UINT(std::size(viewports));
+  draw.scissor_count = UINT(std::size(scissors));
+  context->RSGetViewports(&draw.viewport_count, viewports);
+  context->RSGetScissorRects(&draw.scissor_count, scissors);
+  draw.viewport = viewports[0];
+  draw.scissor = scissors[0];
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  context->RSGetState(&rasterizer);
+  D3D11_RASTERIZER_DESC raster{};
+  if (rasterizer) rasterizer->GetDesc(&raster);
+  draw.scissor_enabled = raster.ScissorEnable;
+  ComPtr<ID3D11BlendState> blend;
+  context->OMGetBlendState(&blend, nullptr, nullptr);
+  if (blend) {
+    D3D11_BLEND_DESC desc{};
+    blend->GetDesc(&desc);
+    draw.blend = desc.RenderTarget[0];
+  }
+  return &draw;
+}
+
+void report_movie_probe(const Carrier& c) {
+  const auto& probe = c.movie_probe;
+  const auto n = std::min<UINT>(probe.count, UINT(probe.draws.size()));
+  const auto& d = c.logical.BufferDesc;
+  ACO_LOG("hdr: movie probe frame=%llu generation=%llu logical=%p %ux%u output=%ux%u draws=%u/%u",
+          static_cast<unsigned long long>(c.number), static_cast<unsigned long long>(c.generation),
+          c.game.Get(), d.Width, d.Height, c.output.width, c.output.height, n, probe.count);
+  for (UINT i = 0; i < n; ++i) {
+    const auto& draw = probe.draws[i];
+    const auto& v = draw.viewport;
+    const auto& s = draw.scissor;
+    const auto& t = draw.target;
+    const auto& b = draw.blend;
+    ACO_LOG("hdr: movie probe draw=%u %s VS=%016llx vertices=%u corrected=%d "
+            "vp=%u %.2f,%.2f %.2fx%.2f [%g,%g] scissor=%d/%u [%ld,%ld,%ld,%ld] "
+            "rt0=%p %ux%u format=%u/%u dim=%u depth=%d extra-rt=%d blend=%d rgb=%d/%d/%d alpha=%d/%d/%d mask=%u",
+            i, draw.pass, static_cast<unsigned long long>(draw.vertex), draw.vertices, draw.corrected,
+            draw.viewport_count, v.TopLeftX, v.TopLeftY, v.Width, v.Height, v.MinDepth, v.MaxDepth,
+            draw.scissor_enabled, draw.scissor_count, s.left, s.top, s.right, s.bottom,
+            t.identity, t.width, t.height, t.format, t.view_format, t.dimension, draw.depth, draw.extra_target,
+            b.BlendEnable, b.SrcBlend, b.DestBlend, b.BlendOp, b.SrcBlendAlpha, b.DestBlendAlpha, b.BlendOpAlpha,
+            UINT(b.RenderTargetWriteMask));
+    for (UINT slot = 0; slot < draw.sources.size(); ++slot) {
+      const auto& input = draw.sources[slot];
+      if (input.identity)
+        ACO_LOG("hdr: movie probe draw=%u t%u=%p %ux%u format=%u/%u dim=%u", i, slot,
+                input.identity, input.width, input.height, input.format, input.view_format, input.dimension);
+    }
+  }
+}
+
+ComPtr<ID3D11RenderTargetView> sole_color_target(ID3D11DeviceContext* context) {
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  ComPtr<ID3D11RenderTargetView> target;
+  target.Attach(targets[0]);
+  bool sole = target && !depth;
+  for (size_t i = 1; i < std::size(targets); ++i) {
+    if (targets[i]) {
+      sole = false;
+      targets[i]->Release();
+    }
+  }
+  if (!sole) target.Reset();
+  return target;
+}
+
+bool unity_hdr_split(const Carrier& c) {
+  return c.split_client.load() && render_extent(c) == kLayoutQuality && c.output == kLayoutOutput;
+}
+
+MovieSource unity_bink_source(const Carrier& c, ID3D11DeviceContext* context) {
+  if (!profile().scene_fit || c.wide_active || c.retired_hdr || !c.logical.Windowed || !c.frame.key.frame ||
+      !unity_hdr_split(c) || !blend_matches(context, BlendMode::authored))
+    return {};
+
+  const auto target = sole_color_target(context);
+  const auto source = texture(target.Get());
+  if (!shape(source.Get(), kSdr, kWidth, kHeight) || source == c.game || !whole_sdr_view(target.Get()))
+    return {};
+  D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+  UINT count = UINT(std::size(viewports));
+  context->RSGetViewports(&count, viewports);
+  const auto& view = viewports[0];
+  if (!count || view.TopLeftX != 0 || view.TopLeftY != 0 || view.Width != kWidth || view.Height != kHeight ||
+      view.MinDepth != 0 || view.MaxDepth != 1 || !full_scissor(context, kWidth, kHeight))
+    return {};
+  // The exact Bink vertex shader spans clip space. Its only constant changes UV orientation.
+  ComPtr<ID3D11GeometryShader> geometry;
+  context->GSGetShader(&geometry, nullptr, nullptr);
+  if (geometry) return {};
+
+  ID3D11ShaderResourceView* raw[4]{};
+  context->PSGetShaderResources(0, UINT(std::size(raw)), raw);
+  std::array<ComPtr<ID3D11ShaderResourceView>, std::size(raw)> planes;
+  for (size_t i = 0; i < planes.size(); ++i) planes[i].Attach(raw[i]);
+  constexpr DXGI_FORMAT formats[]{DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM,
+                                  DXGI_FORMAT_B8G8R8A8_UNORM};
+  constexpr Extent extents[]{kLayoutOutput, {kWidth / 2, kHeight / 2}, {kWidth / 2, kHeight / 2}, {4, 4}};
+  for (size_t i = 0; i < planes.size(); ++i) {
+    if (!typed_input(raw[i], formats[i], D3D11_SRV_DIMENSION_TEXTURE2D) ||
+        !shape(texture(raw[i]).Get(), formats[i], extents[i].width, extents[i].height))
+      return {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC plane{};
+    planes[i]->GetDesc(&plane);
+    if (plane.Texture2D.MostDetailedMip != 0) return {};
+  }
+  return {c.frame.key, source};
+}
+
+bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const MovieSource& movie) {
   const auto& desc = c.logical.BufferDesc;
   const auto& cfg = config();
   const auto extent = render_extent(c);
-  const bool split = c.split_client.load() && extent == kLayoutQuality && c.output == kLayoutOutput;
+  const bool split = unity_hdr_split(c);
   if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || (cfg.fg_enabled && !fg_configured()) ||
       (extent != kLayoutOutput && !split) || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
     return false;
 
-  // Unity r94 and r96 place this final copy in the middle third of the logical buffer.
-  // Correct only that viewport, and only once the source matches the logical size too.
+  // Unity r94, r96 and r105 place this final copy in the middle third of the logical buffer.
   D3D11_VIEWPORT original_view{};
   UINT view_count = 0;
   context->RSGetViewports(&view_count, nullptr);
@@ -564,19 +756,7 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
       original_view.MinDepth != 0 || original_view.MaxDepth != 1 || !full_scissor(context, desc.Width, desc.Height))
     return false;
 
-  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
-  ComPtr<ID3D11DepthStencilView> depth;
-  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
-  ComPtr<ID3D11RenderTargetView> target;
-  target.Attach(targets[0]);
-  bool sole_target = target && !depth;
-  for (size_t i = 1; i < std::size(targets); ++i) {
-    if (targets[i]) {
-      sole_target = false;
-      targets[i]->Release();
-    }
-  }
-  if (!sole_target) return false;
+  const auto target = sole_color_target(context);
   const auto destination = texture(target.Get());
   if (destination.Get() != c.game.Get() || !shape(destination.Get(), kSdr, desc.Width, desc.Height)) return false;
   if (!whole_sdr_view(target.Get())) return false;
@@ -584,9 +764,12 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
   ComPtr<ID3D11ShaderResourceView> input;
   context->PSGetShaderResources(0, 1, &input);
   const auto source = texture(input.Get());
-  if (source.Get() == destination.Get() || !typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) ||
-      !shape(source.Get(), kSdr, desc.Width, desc.Height))
+  if (source == destination || !typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D))
     return false;
+  const bool same_size = shape(source.Get(), kSdr, desc.Width, desc.Height);
+  const bool split_movie = !same_size && split && !c.wide_active && movie.key == c.frame.key && source == movie.texture &&
+                           shape(source.Get(), kSdr, kWidth, kHeight) && blend_matches(context, BlendMode::opaque);
+  if (!same_size && !split_movie) return false;
   D3D11_SHADER_RESOURCE_VIEW_DESC read{};
   input->GetDesc(&read);
   if (read.Texture2D.MostDetailedMip) return false;
@@ -597,9 +780,12 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
   orig<Draw>(context, Context_Draw)(context, 6, 0);
   set_view(context, 1, &original_view);
   c.frame.final_copy = {c.frame.key, reinterpret_cast<uintptr_t>(source.Get()), c.frame.game_buffer};
-  static std::atomic<bool> logged{false};
-  if (!logged.exchange(true))
+  static std::atomic<bool> logged{false}, movie_logged{false};
+  if (split_movie && !movie_logged.exchange(true)) {
+    ACO_LOG("hdr: corrected Unity Bink final-copy viewport from centered third (1920x1080 source -> 1280x720 logical)");
+  } else if (same_size && !logged.exchange(true)) {
     ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to %ux%u", desc.Width, desc.Height);
+  }
   return true;
 }
 
@@ -1506,14 +1692,26 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   if (!c || context != c->immediate.Get()) return false;
   std::lock_guard lock(c->mutex);
   if (!c->display.monitor || (replay && (replay->owner != c.Get() || replay->key != c->frame.key))) return false;
+  const bool observe_movie = !replay && !c->wide_active;
   if (hash == kMovie && count == 4 && vertex == kMovieVs) {
+    if (observe_movie) {
+      observe_movie_draw(*c.Get(), context, true, vertex, count);
+      c->movie_source = unity_bink_source(*c.Get(), context);
+    }
     c->frame.movie = c->frame.key;
     if (native_eyes_configured()) c->recorder_serial = aco::rec_source_serial();
     return false;
   }
-  if (hash == kCopy && vertex == kUnityCopyVs && count == 6 && profile().scene_fit &&
-      correct_unity_final_copy(*c.Get(), context))
-    return true;
+  const bool unity_copy = hash == kCopy && vertex == kUnityCopyVs && count == 6;
+  MovieDraw* movie_copy = observe_movie && (unity_copy || (hash == kCopy && vertex == kNativeVs && count == 3))
+                             ? observe_movie_draw(*c.Get(), context, false, vertex, count) : nullptr;
+  if (unity_copy && profile().scene_fit) {
+    const auto movie = observe_movie ? std::exchange(c->movie_source, {}) : MovieSource{};
+    if (correct_unity_final_copy(*c.Get(), context, movie)) {
+      if (movie_copy) movie_copy->corrected = true;
+      return true;
+    }
+  }
   const auto& d = c->logical.BufferDesc;
   if (!full_view(context, d.Width, d.Height)) return false;
   ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -1534,7 +1732,8 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   if (!whole_sdr_view(rt.Get())) return false;
   const auto target = reinterpret_cast<uintptr_t>(dst.Get()), source = reinterpret_cast<uintptr_t>(src.Get());
   const DrawReceipt draw{c->frame.key, source, target};
-  if ((hash == kUnity || hash == kSyndicate) && count == 3 && vertex == kNativeVs && !depth && blend_matches(context, false)) {
+  if ((hash == kUnity || hash == kSyndicate) && count == 3 && vertex == kNativeVs && !depth &&
+      blend_matches(context, BlendMode::opaque)) {
     record_tonemap(*c.Get(), context, ps.Get(), rt.Get(), depth.Get(), source, target, hash, d.Width, d.Height);
   } else if (hash == kGrade && vertex == kNativeVs && count == 3 && source == c->frame.tone.target &&
              typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) && shape(src.Get(), kSdr, d.Width, d.Height)) {
@@ -1545,7 +1744,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     if (target == c->frame.game_buffer && ((vertex == kNativeVs && count == 3) || (vertex == kUnityCopyVs && count == 6)))
       c->frame.final_copy = draw;
   } else if (hash == kHud && vertex == kHudVs && count == 6 && target == c->frame.grade_copy.target && c->grade &&
-             typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2DMS) && blend_matches(context, true) &&
+             typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2DMS) && blend_matches(context, BlendMode::premultiplied) &&
              shape(src.Get(), kSdr, d.Width, d.Height, 2)) {
     // The game may reuse the earlier grade target. The actual compositing destination
     // immediately before HUD provides its authoritative display-referred image.
@@ -1705,7 +1904,9 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
       }
     }
   }
+  const bool movie_probe = c->dump_next == DumpRequest::movie;
   if (ready && c->dump_next != DumpRequest::none && c->dump_next != DumpRequest::stereo_pair &&
+      (!movie_probe || c->movie_probe.armed) &&
       dump_image(*c.Get(), c->game.Get(), L"hdr-logical.bin") &&
       dump_image(*c.Get(), physical.Get(), L"hdr-physical.bin")) {
     c->dump_world_inputs = composed_world && c->dump_next == DumpRequest::world_inputs &&
@@ -1725,6 +1926,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     c->dump_kind = kind;
     ACO_LOG("hdr: paired dump frame=%llu receipt=%u path=%s world_inputs=%d", static_cast<unsigned long long>(c->dump_frame),
             c->dump_receipt, c->dump_kind, c->dump_world_inputs);
+    if (movie_probe) report_movie_probe(*c.Get());
     if (evaluated)
       ACO_LOG("hdr: SR dump frame=%llu generation=%llu render_frame=%llu reset=%d sr_inputs=%d HUD=%s",
               static_cast<unsigned long long>(c->dump_frame), static_cast<unsigned long long>(c->dump_sr_generation),
@@ -1860,6 +2062,7 @@ std::string status(DumpRequest dump) {
     return "{\"error\":\"native HDR SBS carrier is inactive\"}";
   if (c->wide_active && dump != DumpRequest::none && dump != DumpRequest::stereo_pair)
     return "{\"error\":\"use hdr dump stereo with the native HDR SBS carrier\"}";
+  if (dump == DumpRequest::movie && !profile().scene_fit) return "{\"error\":\"movie probe is available only in Unity\"}";
   if (dump != DumpRequest::none) c->dump_next = dump;
   char reply[512];
   std::snprintf(reply, sizeof(reply),
