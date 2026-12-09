@@ -844,6 +844,15 @@ presenting rendered frames and the SR evaluation count should hold steady. After
 worker finishes, the log should report a nonzero number of native presents during bootstrap,
 and both SR evaluations and the generated-frame count should advance again.
 
+Rayblaster r110 ran that control on `1924ec1`. The game completed 313 real
+Presents during the 10.74-second bootstrap, which included the deliberate
+four-second delay. SR and mono frame generation resumed after the worker
+finished. A later Quality stereo run recorded 100 image bands at each of 2×,
+3× and 5×. All 197 generated and 103 real bands had a black right pane. The
+separate 1920×1080 right-eye image was already black before packing. The left
+pane showed motion at intermediate positions. The counts establish scheduling
+and interpolation on the left, and identify a right-eye rendering failure.
+
 The mono path was measured on Rayblaster. In SDR at 60 Hz, r101 recorded 600
 generated and 600 rendered presents in 20.011 s. The median interpolated image
 shift was .500 of the real-frame movement and median present spacing was 16.679 ms.

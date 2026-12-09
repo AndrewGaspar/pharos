@@ -354,6 +354,20 @@ def main():
                 prev_ratio = q
             agree.append(abs(cum + sh[j - 1][side] - dt))
     if eye_ratios is not None:
+        black_panes = {}
+        for row in shot_rows:
+            status = black_panes.setdefault(row["kind"], {"samples": 0, "left_black": 0, "right_black": 0})
+            band = bands[row["shot"]]
+            if band.shape[1] % 2:
+                raise ValueError("SBS trace requires an even band width")
+            left, right = np.hsplit(band, 2)
+            status["samples"] += 1
+            status["left_black"] += int(not left.any())
+            status["right_black"] += int(not right.any())
+        res["black_panes_by_present_kind"] = black_panes
+        for kind, counts in sorted(black_panes.items()):
+            print(f"  {kind}: black L/R bands {counts['left_black']}/{counts['right_black']} "
+                  f"in {counts['samples']} samples")
         res["gen_disparity_by_index"] = {}
         for (index, multiplier), measured in sorted(depth_checks.items()):
             measured["absolute_error_px"] = stats(measured.pop("errors"))
