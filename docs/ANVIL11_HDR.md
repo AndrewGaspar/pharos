@@ -216,6 +216,63 @@ frames with SR, stereo and FG disabled. Later FG work can admit the
 verified mono HDR chain, keep the SDR HUD-less source out of the HDR
 evaluation, and test history across size and colour-space changes.
 
+## HDR Super Resolution colour stages
+
+The isolated SR shader bundle prepares the same bounded highlight gain
+as the mono HDR prototype before reconstruction. `prefilter` takes the
+verified exposed FP16 tap at t0 and the raw UNORM pre-HUD graded color
+at t1. Both inputs and the private FP16 target have the render extent.
+The target's linear Rec.709 RGB uses paper white = 1. A single scalar
+gain applies to all three channels. At and below the knee the stage
+passes the decoded grade unchanged within FP16 precision. Nonpositive
+light and NaN keep gain at 1. Positive infinity is bounded at the
+configured peak ratio. The bounded shoulder also remains finite with a
+narrow valid knee width.
+
+`prepareGainGuide` reads that same grade at t1 and the exact prefiltered
+FP16 SR input at t2. It computes an RGB ratio between their spatial
+footprints at output size. The prefilter gain stays scalar per render
+pixel. The output ratio needs three channels because spatial filtering
+can mix differently colored texels with different gains. Guide channels
+are bounded to `[1, peak / paper white]` and near-zero references use 1.
+The software control uses output pixel centers and zero render-pixel
+offset. A live jitter-to-sample-origin conversion still needs proof.
+
+`composeOutput` takes the finite normalized HDR SR result at t3, the
+output-sized FP16 guide at t4, and the matching output-sized raw UNORM
+2× MSAA HUD at t5. Transparent zero-RGB HUD texels return the exact
+input radiance. Other texels recover the stock SDR reference from the
+gain ratio and use the verified native blend in code space to derive
+light transmission and additive emission. Fully opaque white writes 1,
+even over a brighter scene. The shader preserves the input SR alpha.
+The eventual caller applies final game-copy placement and converts the
+completed eye to scRGB at presentation.
+
+All stages use full, origin-zero private views with one mip and one
+slice. The caller checks device, generation, simulated frame, eye, source
+identity, extents, native HUD view and blend, sample origin, color
+encoding and successful reconstruction before combining the resources.
+`SrShaderParams` validates finite parameters, extent limits and
+representable FP16 range. Stage inputs other than the exposed source
+must be valid for their declared formats and the SR and guide results
+must be finite. Movie or incomplete graphs fall back through the
+existing completed SDR path. The shader bundle has no runtime caller
+yet and makes no carrier, NGX or game changes.
+
+An isolated Wine D3D11 fixture compiled all three `ps_5_0` stages and
+ran them on llvmpipe at 1280×720 to 1920×1080. Its reconstruction oracle
+was a separately drawn linear sampler. The test composited synthetic and
+archived HUD data, with distinct values for samples 0 and 1 in 160,159
+pixels of the fixture's 4× allocation. The shader reads only those two
+samples. Independently calculated CPU results matched each measured
+prefilter, guide and composition channel within one FP16 ULP. All
+1,906,101 transparent HUD pixels, including a signed HDR swatch, and
+all 7,325 opaque white pixels were exact. The maximum compose difference
+against the two-lane reference was 0.793 nit at 203-nit paper white. A
+deliberately shifted guide increased it to 10.110 nits. This measures
+shader math and resource bindings through D3D11. Actual HDR DLSS
+reconstruction and a game-owned 2× HUD still require live validation.
+
 ## Reproduce the offline checks
 
 Run these commands from the prototype worktree. The shader and image
