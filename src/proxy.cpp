@@ -195,6 +195,13 @@ ChainDevice creating_chain(IUnknown* device, HWND window) {
   return {dev.Get(), window, device_vendor(dev.Get())};
 }
 
+ReflexOptions reflex_options() {
+  const auto& cfg = config();
+  return {cfg.reflex, cfg.reflex_limiter, cfg.reflex_fps_limit, cfg.reflex_markers,
+          cfg.reflex_marker_set != "minimal", cfg.reflex_optimize, cfg.reflex_probe,
+          fg12_generating(), fg12_auto_cap()};
+}
+
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags) {
   auto real_present = orig<decltype(hk_Present)>(self, SwapChain_Present);
   if (flags & DXGI_PRESENT_TEST) return real_present(self, sync, flags);
@@ -232,7 +239,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   trace_on_present(self);
   upscaler_on_present(self);
   latency_on_present_begin(self);
-  reflex_on_present_begin(self);
+  reflex_on_present_begin(self, reflex_options());
   dump_poll();
   fg_on_present(self);
   if constexpr (title::origins) {
@@ -267,7 +274,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     frame_metrics_present(FrameKind::alone, us(a), us(call), us(b));
   }
   latency_on_present_end();
-  reflex_on_present_end();
+  reflex_on_present_end(reflex_options());
   g_present_ms += 1000.0 * double(b.QuadPart - a.QuadPart) / double(f.QuadPart);
   if (++g_present_n == 128) {
     ACO_LOG("perf: Present() avg %.2f ms (sync=%u)", g_present_ms / g_present_n, sync);
@@ -284,10 +291,10 @@ HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* self, UINT sync, UINT fla
   trace_on_present(self);
   upscaler_on_present(self);
   latency_on_present_begin(self);
-  reflex_on_present_begin(self);
+  reflex_on_present_begin(self, reflex_options());
   HRESULT hr = real(self, sync, flags, p);
   latency_on_present_end();
-  reflex_on_present_end();
+  reflex_on_present_end(reflex_options());
   return hr;
 }
 HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* self, UINT index, REFIID riid, void** out) {
@@ -528,7 +535,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
       teleport_register();
       register_rig_streaming_lab();
     }
-    quiver_init();
+    quiver_init([] { return config().touch_viewport_grace_ms; });
     frame_metrics_init();
     screen_init();  // after quiver_init: it hands the SDK the touch layout
     display_init();

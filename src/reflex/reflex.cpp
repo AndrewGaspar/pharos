@@ -9,12 +9,11 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <memory>
 #include <string>
 
-#include "core/config.h"
 #include "core/iat.h"
 #include "core/log.h"
-#include "fg/fg_d3d12.h"
 #include "reflex/nvapi_min.h"
 
 namespace aco {
@@ -38,7 +37,8 @@ struct State {
   PFN_SetLatencyMarker set_marker = nullptr;
   uint64_t frame_id = 1;     // app frame ID for markers (one per Present)
   bool frame_begun = false;  // SIMULATION_START sent for frame_id
-  ID3D11Device* dev = nullptr;  // the newest device the game created (owned ref)
+  bool present_begun = false;  // a marked Present needs its closing marker
+  ID3D11Device* dev = nullptr;  // the swapchain’s device (owned ref)
   ID3D11Device* applied_dev = nullptr;
   std::string applied_mode;
   float applied_limit = -1.0f;
@@ -57,10 +57,9 @@ struct State {
   IDXGISwapChain* swapchain = nullptr;
   uint32_t stable_frames = 0;
   bool stalled = false;  // given up for the session
-  HANDLE sleep_req = nullptr, sleep_done = nullptr;
-  std::atomic<bool> sleeper_busy{false};
-  std::atomic<int64_t> sleep_started{0};
-  struct Sleeper* sleeper = nullptr;  // when the sleeper's current sleep began
+  std::shared_ptr<Sleeper> sleeper;
+  bool sleep_pending = false;
+  int64_t sleep_started = 0;
   int64_t overrun_since = 0;              // render thread stopped sleeping (watchdog) at
   uint32_t overrun_skips = 0, overruns = 0, hangs = 0;
   // perf
@@ -109,47 +108,74 @@ constexpr uint32_t kMaxHangs = 3;
 // One sleeper thread at a time; after a hang a new one (with new events) replaces it and the old one
 // is left to finish (or stay blocked) on its own.
 struct Sleeper {
-  HANDLE req, done;
-  std::atomic<bool>* busy;
+  HANDLE req = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  std::atomic<ID3D11Device*> device{nullptr};
+  std::atomic<bool> retire{false};
+
+  ~Sleeper() {
+    if (req) CloseHandle(req);
+    if (done) CloseHandle(done);
+  }
 };
+
 DWORD WINAPI sleeper_main(void* arg) {
-  Sleeper* sl = static_cast<Sleeper*>(arg);
+  std::unique_ptr<std::shared_ptr<Sleeper>> owner(static_cast<std::shared_ptr<Sleeper>*>(arg));
+  const auto sleeper = std::move(*owner);
+  owner.reset();
   for (;;) {
-    WaitForSingleObject(sl->req, INFINITE);
-    S.sleep(S.dev);
-    sl->busy->store(false);
-    SetEvent(sl->done);
-    if (sl->req != S.sleep_req) return 0;  // replaced after a hang: retire
+    if (WaitForSingleObject(sleeper->req, INFINITE) != WAIT_OBJECT_0) return 0;
+    if (auto* dev = sleeper->device.exchange(nullptr, std::memory_order_acquire)) {
+      S.sleep(dev);
+      dev->Release();
+      SetEvent(sleeper->done);
+    }
+    if (sleeper->retire.load(std::memory_order_acquire)) return 0;
   }
 }
 
-void start_sleeper() {
-  auto* sl = new Sleeper{CreateEventW(nullptr, FALSE, FALSE, nullptr), CreateEventW(nullptr, FALSE, FALSE, nullptr),
-                         new std::atomic<bool>(false)};
-  S.sleep_req = sl->req;
-  S.sleep_done = sl->done;
-  S.sleeper = sl;
-  HANDLE t = CreateThread(nullptr, 0, sleeper_main, sl, 0, nullptr);
-  if (t) CloseHandle(t);
+void retire_sleeper() {
+  if (!S.sleeper) return;
+  S.sleeper->retire.store(true, std::memory_order_release);
+  SetEvent(S.sleeper->req);
+  S.sleeper.reset();
+  S.sleep_pending = false;
 }
 
-enum class SleepResult { ok, overrun, still_busy };
+bool start_sleeper() {
+  auto sleeper = std::make_shared<Sleeper>();
+  if (!sleeper->req || !sleeper->done) return false;
+  auto* owner = new std::shared_ptr<Sleeper>(sleeper);
+  HANDLE thread = CreateThread(nullptr, 0, sleeper_main, owner, 0, nullptr);
+  if (!thread) {
+    delete owner;
+    return false;
+  }
+  CloseHandle(thread);
+  S.sleeper = std::move(sleeper);
+  return true;
+}
 
-// Runs NvAPI_D3D_Sleep on the sleeper thread and waits up to timeout_ms for it.
+enum class SleepResult { ok, overrun, still_busy, unavailable };
+
+// The request owns its device until the driver returns, including across a swapchain or watchdog reset.
 SleepResult sleep_with_watchdog(DWORD timeout_ms) {
-  if (!S.sleeper) start_sleeper();
-  if (S.sleeper->busy->load()) return SleepResult::still_busy;  // the previous sleep hasn't returned
-  S.sleeper->busy->store(true);
-  S.sleep_started.store(now_us());
-  ResetEvent(S.sleep_done);  // a sleep that overran signalled it after we stopped waiting: stale
-  SetEvent(S.sleep_req);
-  return WaitForSingleObject(S.sleep_done, timeout_ms) == WAIT_OBJECT_0 ? SleepResult::ok : SleepResult::overrun;
+  if (!S.sleeper && !start_sleeper()) return SleepResult::unavailable;
+  auto& sleeper = *S.sleeper;
+  if (S.sleep_pending && WaitForSingleObject(sleeper.done, 0) != WAIT_OBJECT_0)
+    return SleepResult::still_busy;
+  S.sleep_started = now_us();
+  S.dev->AddRef();
+  sleeper.device.store(S.dev, std::memory_order_release);
+  SetEvent(sleeper.req);
+  S.sleep_pending = WaitForSingleObject(sleeper.done, timeout_ms) != WAIT_OBJECT_0;
+  return S.sleep_pending ? SleepResult::overrun : SleepResult::ok;
 }
 
-// fps_limit, or Frame Generation's automatic cap when no explicit limit is set.
-float effective_limit() {
-  float l = config().reflex_fps_limit;
-  return l > 0 ? l : fg12_auto_cap();
+// The user’s explicit cap takes precedence over frame generation’s automatic cap.
+float effective_limit(const ReflexOptions& options) {
+  const float limit = options.fps_limit > 0 ? options.fps_limit : options.frame_generation_cap;
+  return std::isfinite(limit) && limit >= 1.0f ? limit : 0.0f;
 }
 
 // The limiter in effect. auto: our CPU wait while Frame Generation presents, else the driver's.
@@ -157,30 +183,28 @@ float effective_limit() {
 // v3.1.1-174, GE-Proton11-12) expects one per marked app frame, resets on each unmarked present and
 // then drops every marker, so the driver's minimum interval stops holding (real fps ran 30% above
 // the auto cap, which then kept lowering itself). docs/FRAME_GENERATION.md, "Reflex markers under FG".
-bool cpu_limiter() {
-  const std::string& l = config().reflex_limiter;
-  return l == "cpu" || (l == "auto" && fg12_generating());
+bool cpu_limiter(const ReflexOptions& options) {
+  return options.limiter == "cpu" || (options.limiter == "auto" && options.frame_generation_active);
 }
 
 // (Re)applies the sleep mode when the config or the device changed.
-void apply_mode() {
-  const Config& cfg = config();
-  const float limit = effective_limit();
+void apply_mode(const ReflexOptions& options) {
+  const float limit = effective_limit(options);
   if (S.stalled) return;
-  if (S.applied_dev == S.dev && S.applied_mode == cfg.reflex && std::fabs(S.applied_limit - limit) < 0.5f &&
-      S.applied_optimize == cfg.reflex_optimize && S.applied_limiter == (cpu_limiter() ? "cpu" : "driver"))
+  if (S.applied_dev == S.dev && S.applied_mode == options.mode && std::fabs(S.applied_limit - limit) < 0.5f &&
+      S.applied_optimize == options.optimize && S.applied_limiter == (cpu_limiter(options) ? "cpu" : "driver"))
     return;
-  S.applied_limiter = cpu_limiter() ? "cpu" : "driver";
-  S.applied_optimize = cfg.reflex_optimize;
+  S.applied_limiter = cpu_limiter(options) ? "cpu" : "driver";
+  S.applied_optimize = options.optimize;
   S.applied_dev = S.dev;
-  S.applied_mode = cfg.reflex;
+  S.applied_mode = options.mode;
   S.applied_limit = limit;
   nv::SetSleepModeParams p{};
   p.version = nv::kSetSleepModeVer;
-  p.bLowLatencyMode = cfg.reflex == "on" || cfg.reflex == "boost";
-  p.bLowLatencyBoost = cfg.reflex == "boost";
+  p.bLowLatencyMode = options.mode == "on" || options.mode == "boost";
+  p.bLowLatencyBoost = options.mode == "boost";
   p.minimumIntervalUs = limit > 0 && S.applied_limiter != "cpu" ? static_cast<nv::NvU32>(1e6 / limit) : 0;
-  p.bUseMarkersToOptimize = cfg.reflex_optimize;
+  p.bUseMarkersToOptimize = options.optimize;
   nv::Status st = S.set_sleep_mode(S.dev, &p);
   S.sleeping = st == 0 && p.bLowLatencyMode;
   S.frame_begun = false;
@@ -188,7 +212,7 @@ void apply_mode() {
   char key[96];
   snprintf(key, sizeof(key), "%d%d%d%d%d", p.bLowLatencyMode, p.bLowLatencyBoost, p.minimumIntervalUs > 0,
            p.bUseMarkersToOptimize, st);
-  if (key == last_logged && cfg.reflex_fps_limit <= 0) return;  // only the automatic cap moved
+  if (key == last_logged && options.fps_limit <= 0) return;  // only the automatic cap moved
   last_logged = key;
   ACO_LOG("reflex: SetSleepMode(low_latency=%d boost=%d min_interval=%uus optimize=%d) -> %d", p.bLowLatencyMode,
           p.bLowLatencyBoost, p.minimumIntervalUs, p.bUseMarkersToOptimize, st);
@@ -308,8 +332,8 @@ void probe_on_present() {
   g_since_input_n = 0;
 }
 
-void marker(nv::LatencyMarker type) {
-  if (!S.set_marker || !config().reflex_markers) return;
+void marker(nv::LatencyMarker type, const ReflexOptions& options) {
+  if (!S.set_marker || !options.markers) return;
   nv::LatencyMarkerParams p{};
   p.version = nv::kLatencyMarkerVer;
   p.frameID = S.frame_id;
@@ -321,43 +345,60 @@ void marker(nv::LatencyMarker type) {
 
 void reflex_on_device(ID3D11Device* dev) {
   std::lock_guard lock(S.mutex);
-  dev->AddRef();
+  if (S.dev == dev) return;
+  retire_sleeper();
+  if (S.sleeping && S.dev) {
+    nv::SetSleepModeParams off{};
+    off.version = nv::kSetSleepModeVer;
+    S.set_sleep_mode(S.dev, &off);
+  }
+  if (dev) dev->AddRef();
   if (S.dev) S.dev->Release();
   S.dev = dev;
+  S.applied_dev = nullptr;
+  S.sleeping = S.frame_begun = S.present_begun = false;
+  S.stable_frames = 0;
+  S.cap_next = 0;
 }
 
 void reflex_on_resize() {
   std::lock_guard lock(S.mutex);
   S.stable_frames = 0;  // re-arm once the resized swapchain is stable
+  S.frame_begun = false;
+  S.cap_next = 0;
 }
 
-void reflex_on_present_begin(IDXGISwapChain* sc) {
+void reflex_on_present_begin(IDXGISwapChain* sc, const ReflexOptions& options) {
   std::lock_guard lock(S.mutex);
+  S.present_begun = false;
   if (sc != S.swapchain) {  // new swapchain: re-arm after it has been stable for a while
     S.swapchain = sc;
     S.stable_frames = 0;
+    S.frame_begun = false;
+    S.cap_next = 0;
   }
   if (S.stable_frames < kArmFrames) {
     ++S.stable_frames;
     return;
   }
-  if (config().reflex_probe) {
+  if (options.probe) {
     probe_install();
     probe_on_present();
   }
-  if (!S.dev || !load()) return;
-  apply_mode();
+  if (!S.dev || (!S.available && options.mode == "off") || !load()) return;
+  apply_mode(options);
   if (!S.sleeping) return;
   if (!S.frame_begun) {  // first frame after enabling: no sleep happened yet
-    marker(nv::SIMULATION_START);
+    marker(nv::SIMULATION_START, options);
     S.frame_begun = true;
   }
-  if (config().reflex_marker_set != "minimal") {
-    marker(nv::SIMULATION_END);
-    marker(nv::RENDERSUBMIT_START);
-    marker(nv::RENDERSUBMIT_END);
+  if (options.full_markers) {
+    marker(nv::SIMULATION_END, options);
+    marker(nv::RENDERSUBMIT_START, options);
+    marker(nv::RENDERSUBMIT_END, options);
   }
-  marker(nv::PRESENT_START);
+  marker(nv::PRESENT_START, options);
+  S.present_begun = true;
 }
 
 // Reflex sleep at the start of the render thread's next frame: the driver (VK_NV_low_latency2 via
@@ -370,10 +411,10 @@ void reflex_on_present_begin(IDXGISwapChain* sc) {
 // game falls behind by more than a frame the grid restarts from now (no catch-up bursts).
 std::atomic<uint64_t> g_wait_us{0};  // reflex_wait_us()
 
-void cpu_limit() {
-  const float limit = effective_limit();
+void cpu_limit(const ReflexOptions& options) {
+  const float limit = effective_limit(options);
   // limiter=driver needs Reflex sleeping; without it (mode=off, or not armed yet) we enforce the cap.
-  if ((!cpu_limiter() && S.sleeping) || limit <= 0) {
+  if ((!cpu_limiter(options) && S.present_begun) || limit <= 0) {
     S.cap_next = 0;
     return;
   }
@@ -390,26 +431,37 @@ void cpu_limit() {
   g_wait_us += uint64_t(now_us() - now);
 }
 
-void reflex_on_present_end() {
+void reflex_on_present_end(const ReflexOptions& options, bool presented) {
   std::lock_guard lock(S.mutex);
-  cpu_limit();
-  if (!S.available || !S.sleeping || S.stalled || S.stable_frames < kArmFrames) return;
-  if (S.frame_begun) marker(nv::PRESENT_END);
+  if (S.present_begun) marker(nv::PRESENT_END, options);
+  if (!presented) {
+    S.frame_begun = S.present_begun = false;
+    S.stable_frames = 0;
+    S.cap_next = 0;
+    ++S.frame_id;
+    return;
+  }
+  cpu_limit(options);
+  if (!S.present_begun || S.stalled) return;
   ++S.frame_id;
   int64_t t0 = now_us();
   // Generous: a legitimate sleep is at most about one frame (or one fps_limit interval).
-  float limit = effective_limit();
+  float limit = effective_limit(options);
   DWORD timeout = 500 + (limit > 0 ? static_cast<DWORD>(2000.0f / limit) : 0);
   SleepResult r = sleep_with_watchdog(timeout);
   if (r != SleepResult::ok) {
-    if (r == SleepResult::overrun) {
+    if (r == SleepResult::unavailable) {
+      S.stalled = true;
+      S.sleeping = false;
+      ACO_LOG("reflex: cannot create sleep worker; using the CPU cap");
+    } else if (r == SleepResult::overrun) {
       S.overrun_since = t0;
       S.overrun_skips = 0;
       ++S.overruns;
       ACO_LOG("reflex: sleep did not return within %lu ms (hitch?); not sleeping until it does", timeout);
     } else {
       ++S.overrun_skips;
-      int64_t waited = (now_us() - S.sleep_started.load()) / 1000;
+      int64_t waited = (now_us() - S.sleep_started) / 1000;
       if (waited > kHangMs) {
         // A real hang: switch the sleep mode off (may release the driver's wait), replace the sleeper
         // and re-arm (apply_mode re-applies the mode on the next present) - or give up.
@@ -420,12 +472,12 @@ void reflex_on_present_end() {
         S.sleeping = false;
         S.applied_dev = nullptr;
         S.stalled = S.hangs >= kMaxHangs;
-        start_sleeper();
+        retire_sleeper();
         ACO_LOG("reflex: sleep hung for %lld ms (hang %u of %u; SetSleepMode off -> %d); %s", static_cast<long long>(waited),
                 S.hangs, kMaxHangs, st, S.stalled ? "Reflex disabled for this session" : "re-arming with a new sleeper");
       }
     }
-    marker(nv::SIMULATION_START);  // the frame goes on without a sleep
+    marker(nv::SIMULATION_START, options);  // the frame goes on without a sleep
     S.frame_begun = true;
     return;
   }
@@ -435,7 +487,7 @@ void reflex_on_present_end() {
     S.overrun_since = 0;
   }
   int64_t t1 = now_us();
-  marker(nv::SIMULATION_START);
+  marker(nv::SIMULATION_START, options);
   S.frame_begun = true;
   S.sleep_ms_sum += (t1 - t0) / 1000.0;
   g_wait_us += uint64_t(t1 - t0);
