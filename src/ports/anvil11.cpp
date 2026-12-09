@@ -236,7 +236,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
   if (!full_image) {
     anvil11::stereo_display::begin(sc, flags, true);
-    anvil11::sr::stream_mono_frame(sc);
+    anvil11::sr::stream_mono_frame(sc, false);
     const HRESULT result = present();
     anvil11::stereo_display::finish(sc, flags, result);
     fg12_break_history();
@@ -263,11 +263,12 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   anvil11::sr::before_present(sc, stereo_image, wants_stereo);
   const bool wide = anvil11::sr::full_stream_target(sc);
 #ifdef ANVIL11_STEREO_REPLAY
-  const bool wide_mono = wide && !anvil11::stereo::packed_pair(sc);
+  const bool mono_carrier = wide && !anvil11::stereo::packed_pair(sc);
 #else
-  const bool wide_mono = wide;
+  const bool mono_carrier = wide;
 #endif
-  if (wide_mono) anvil11::sr::stream_mono_frame(sc);
+  const bool resize_carrier = (flags & (DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) == 0;
+  const bool skip_mono_fg = mono_carrier && !anvil11::sr::stream_mono_frame(sc, resize_carrier);
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) {
@@ -280,8 +281,9 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (wide_mono || !real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
-    if (wide_mono || !fg_present) fg12_break_history();
+  if (skip_mono_fg || !real_clock || !fg_present ||
+      !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
+    if (skip_mono_fg || !fg_present) fg12_break_history();
     const int64_t call = present_now_us();
     result = present();
     if (result == S_OK) {

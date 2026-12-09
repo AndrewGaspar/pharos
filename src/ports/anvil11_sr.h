@@ -73,7 +73,8 @@ bool stereo_frame_placement_matches();
 // Returns that game's composed eye (AddRef) if requested.
 bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye = nullptr);
 bool full_stream_visible(IDXGISwapChain* sc);
-void stream_mono_frame(IDXGISwapChain* sc);
+// Fill the carrier with one view. Return true when its actual back buffer is one pane and can use mono FG.
+bool stream_mono_frame(IDXGISwapChain* sc, bool resize_carrier);
 struct StereoExtent {
   unsigned render_width, render_height, display_width, display_height;
   float projection_zoom;
