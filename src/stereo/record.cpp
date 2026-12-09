@@ -426,33 +426,23 @@ void STDMETHODCALLTYPE hk_SetPredication(ID3D11DeviceContext* self, ID3D11Predic
   }
   ORIGF(SetPredication)(self, p, v);
 }
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_OMSetRenderTargets(ID3D11DeviceContext* self, UINT n, ID3D11RenderTargetView* const* rtv,
                                              ID3D11DepthStencilView* dsv) {
-  if (ACO_REC_WANT(self)) {
-    Refs<ID3D11RenderTargetView> r(rtv, n);
-    Ref<ID3D11DepthStencilView> d(dsv);
-    rec_push([n, r, d](ID3D11DeviceContext* c) { c->OMSetRenderTargets(n, r.data(), d.p); });
-  }
+  if (ACO_REC_WANT(self)) rec_om_set_render_targets(n, rtv, dsv);
   ORIGF(OMSetRenderTargets)(self, n, rtv, dsv);
 }
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_OMSetRenderTargetsAndUnorderedAccessViews(ID3D11DeviceContext* self, UINT nr,
                                                                     ID3D11RenderTargetView* const* rtv,
                                                                     ID3D11DepthStencilView* dsv, UINT us, UINT nu,
                                                                     ID3D11UnorderedAccessView* const* uav,
                                                                     const UINT* counts) {
-  if (ACO_REC_WANT(self)) {
-    bool keep_rt = nr == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL;
-    bool keep_uav = nu == D3D11_KEEP_UNORDERED_ACCESS_VIEWS;
-    Refs<ID3D11RenderTargetView> r(keep_rt ? nullptr : rtv, keep_rt ? 0 : nr);
-    Ref<ID3D11DepthStencilView> d(keep_rt ? nullptr : dsv);
-    Refs<ID3D11UnorderedAccessView> u(keep_uav ? nullptr : uav, keep_uav ? 0 : nu);
-    auto cv = copy_array(keep_uav ? nullptr : counts, keep_uav ? 0 : nu);
-    rec_push([nr, r, d, us, nu, u, cv](ID3D11DeviceContext* c) {
-      c->OMSetRenderTargetsAndUnorderedAccessViews(nr, r.data(), d.p, us, nu, u.data(), ptr_or_null(cv));
-    });
-  }
+  if (ACO_REC_WANT(self)) rec_om_set_render_targets_and_uavs(nr, rtv, dsv, us, nu, uav, counts);
   ORIGF(OMSetRenderTargetsAndUnorderedAccessViews)(self, nr, rtv, dsv, us, nu, uav, counts);
 }
+#endif
 void STDMETHODCALLTYPE hk_OMSetBlendState(ID3D11DeviceContext* self, ID3D11BlendState* s, const FLOAT f[4], UINT mask) {
   if (ACO_REC_WANT(self)) {
     Ref<ID3D11BlendState> r(s);
@@ -485,20 +475,18 @@ void STDMETHODCALLTYPE hk_RSSetState(ID3D11DeviceContext* self, ID3D11Rasterizer
   }
   ORIGF(RSSetState)(self, s);
 }
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_RSSetViewports(ID3D11DeviceContext* self, UINT n, const D3D11_VIEWPORT* v) {
-  if (ACO_REC_WANT(self)) {
-    auto vv = copy_array(v, n);
-    rec_push([n, vv](ID3D11DeviceContext* c) { c->RSSetViewports(n, ptr_or_null(vv)); });
-  }
+  if (ACO_REC_WANT(self)) rec_rs_set_viewports(n, v);
   ORIGF(RSSetViewports)(self, n, v);
 }
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
 void STDMETHODCALLTYPE hk_RSSetScissorRects(ID3D11DeviceContext* self, UINT n, const D3D11_RECT* r) {
-  if (ACO_REC_WANT(self)) {
-    auto rv = copy_array(r, n);
-    rec_push([n, rv](ID3D11DeviceContext* c) { c->RSSetScissorRects(n, ptr_or_null(rv)); });
-  }
+  if (ACO_REC_WANT(self)) rec_rs_set_scissor_rects(n, r);
   ORIGF(RSSetScissorRects)(self, n, r);
 }
+#endif
 void STDMETHODCALLTYPE hk_CopyStructureCount(ID3D11DeviceContext* self, ID3D11Buffer* dst, UINT off,
                                              ID3D11UnorderedAccessView* src) {
   if (ACO_REC_WANT(self)) {
@@ -1141,6 +1129,35 @@ void rec_cs_set_shader(ID3D11ComputeShader* s, ID3D11ClassInstance* const*, UINT
   Ref<ID3D11ComputeShader> r(s);
   rec_push([r](ID3D11DeviceContext* c) { c->CSSetShader(r.p, nullptr, 0); });
 }
+void rec_om_set_render_targets(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+  Refs<ID3D11RenderTargetView> r(rtv, n);
+  Ref<ID3D11DepthStencilView> d(dsv);
+  rec_push([n, r, d](ID3D11DeviceContext* c) { c->OMSetRenderTargets(n, r.data(), d.p); });
+}
+
+void rec_om_set_render_targets_and_uavs(UINT nr, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv,
+                                       UINT us, UINT nu, ID3D11UnorderedAccessView* const* uav, const UINT* counts) {
+  bool keep_rt = nr == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL;
+  bool keep_uav = nu == D3D11_KEEP_UNORDERED_ACCESS_VIEWS;
+  Refs<ID3D11RenderTargetView> r(keep_rt ? nullptr : rtv, keep_rt ? 0 : nr);
+  Ref<ID3D11DepthStencilView> d(keep_rt ? nullptr : dsv);
+  Refs<ID3D11UnorderedAccessView> u(keep_uav ? nullptr : uav, keep_uav ? 0 : nu);
+  auto cv = copy_array(keep_uav ? nullptr : counts, keep_uav ? 0 : nu);
+  rec_push([nr, r, d, us, nu, u, cv](ID3D11DeviceContext* c) {
+    c->OMSetRenderTargetsAndUnorderedAccessViews(nr, r.data(), d.p, us, nu, u.data(), ptr_or_null(cv));
+  });
+}
+
+void rec_rs_set_viewports(UINT n, const D3D11_VIEWPORT* v) {
+  auto vv = copy_array(v, n);
+  rec_push([n, vv](ID3D11DeviceContext* c) { c->RSSetViewports(n, ptr_or_null(vv)); });
+}
+
+void rec_rs_set_scissor_rects(UINT n, const D3D11_RECT* r) {
+  auto rv = copy_array(r, n);
+  rec_push([n, rv](ID3D11DeviceContext* c) { c->RSSetScissorRects(n, ptr_or_null(rv)); });
+}
+
 void rec_clear_state() {
   rec_push([](ID3D11DeviceContext* c) { c->ClearState(); });
 }
@@ -1197,14 +1214,22 @@ void rec_install(ID3D11DeviceContext* imm) {
   H(IASetIndexBuffer);
   H(IASetPrimitiveTopology);
   H(SetPredication);
+#ifndef ANVIL11_STEREO_REPLAY
   H(OMSetRenderTargets);
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
   H(OMSetRenderTargetsAndUnorderedAccessViews);
+#endif
   H(OMSetBlendState);
   H(OMSetDepthStencilState);
   H(SOSetTargets);
   H(RSSetState);
+#ifndef ANVIL11_STEREO_REPLAY
   H(RSSetViewports);
+#endif
+#ifndef ANVIL11_STEREO_REPLAY
   H(RSSetScissorRects);
+#endif
   H(CopyStructureCount);
   H(GenerateMips);
   H(SetResourceMinLOD);
