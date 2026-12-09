@@ -72,6 +72,7 @@ struct EyeInput {
   Cam camera{};
   uint64_t frame = kNoFrame;
   bool ambiguous = false;
+  ID3D11CommandList* depth_list = nullptr;  // identity during the submitted simulation frame
   float jitter_x = 0, jitter_y = 0;
 };
 struct EyeScene {
@@ -82,6 +83,7 @@ struct EyeScene {
   uint64_t upscaled = kNoFrame;
   ComPtr<ID3D11Texture2D> depth;
   uint64_t depth_frame = kNoFrame;
+  ID3D11CommandList* depth_list = nullptr;
 };
 std::array<EyeInput, 2> g_eye_input;  // g_cam_mu
 std::array<EyeScene, 2> g_eye_scene;
@@ -695,6 +697,7 @@ void reset_sources() {
     eye.graded = eye.ui_redirected = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
     eye.ui_phase = false;
     eye.depth.Reset();
+    eye.depth_list = nullptr;
   }
 }
 
@@ -1408,9 +1411,17 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   const auto& view = g_eye_scene[eye];
   const auto& history = S.features[eye].history;
   ComPtr<ID3D11Texture2D> depth;
+  ID3D11CommandList* depth_list = nullptr;
   {
     std::lock_guard lk(g_depth_mu);
-    if (!stereo || view.depth_frame == frame) depth = stereo ? view.depth : g_depth;
+    if (stereo) {
+      if (view.depth_frame == frame) {
+        depth = view.depth;
+        depth_list = view.depth_list;
+      }
+    } else {
+      depth = g_depth;
+    }
   }
   Cam cur{};
   bool cur_ok = false;
@@ -1419,7 +1430,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
     std::lock_guard lk(g_cam_mu);
     if (stereo) {
       const auto& input = g_eye_input[eye];
-      cur_ok = input.frame == frame && !input.ambiguous;
+      cur_ok = input.frame == frame && !input.ambiguous && input.depth_list == depth_list;
       cur = input.camera;
       jx = input.jitter_x;
       jy = input.jitter_y;
@@ -2453,11 +2464,16 @@ void set_stereo_active(bool active) {
   g_stereo_active.store(active, std::memory_order_release);
 }
 
-bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera) {
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list) {
   if (!stereo_active() || eye != current_eye() || !data || bytes != kCamBytes) return false;
   Cam camera{};
   memcpy(&camera, data, kCamBytes);
   if (!main_view(camera)) return false;
+  for (int row = L.rel_vp; row < L.rel_vp + 4; ++row)
+    for (const float value : camera.r[row])
+      if (!std::isfinite(value)) return false;
+  for (unsigned i = 0; i < 3; ++i)
+    if (!std::isfinite(camera.r[L.eye][i])) return false;
   const uint64_t frame = g_frame.load();
   float jx = 0, jy = 0;
   const bool jitter = g_jitter_on.load();
@@ -2468,8 +2484,9 @@ bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera) {
     if (input.frame == frame) {
       input.ambiguous |= std::memcmp(input.camera.r[L.rel_vp], camera.r[L.rel_vp], sizeof(float) * 16) ||
                          std::memcmp(input.camera.r[L.eye], camera.r[L.eye], sizeof(float) * 3);
+      input.depth_list = depth_list;
     } else {
-      input = {camera, frame, false, jx, jy};
+      input = {camera, frame, false, depth_list, jx, jy};
     }
   }
   if (jitter) {
@@ -2769,11 +2786,13 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
         t->GetDesc(&d);
         if (d.Format == DXGI_FORMAT_R32_FLOAT && d.Width == g_rw.load() && d.Height == g_rh.load()) {
           if (stereo_active()) {
+            if (d.SampleDesc.Count != 1) return false;
             if (ctx == g_imm) {
               std::lock_guard lk(g_depth_mu);
               auto& eye = g_eye_scene[current_eye()];
               eye.depth = t;
               eye.depth_frame = g_frame.load();
+              eye.depth_list = nullptr;
             } else {
               std::lock_guard lk(g_map_mu);
               auto& list = g_scene_lists[ctx];
@@ -2895,10 +2914,12 @@ void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
       if (SUCCEEDED(source.As(&depth))) {
         D3D11_TEXTURE2D_DESC desc{};
         depth->GetDesc(&desc);
-        if (desc.Width == g_rw && desc.Height == g_rh && desc.Format == DXGI_FORMAT_R32_FLOAT) {
+        if (desc.Width == g_rw && desc.Height == g_rh && desc.Format == DXGI_FORMAT_R32_FLOAT &&
+            desc.SampleDesc.Count == 1) {
           std::lock_guard lk(g_depth_mu);
           eye.depth = depth;
           eye.depth_frame = frame;
+          eye.depth_list = cl;
         }
       }
     }

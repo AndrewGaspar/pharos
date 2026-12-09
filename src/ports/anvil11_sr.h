@@ -56,7 +56,8 @@ void set_stereo_active(bool active);
 bool stereo_active();
 // The private binding contains the actual eye transform, without jitter. Apply the frame's
 // jitter to that copy. Only a proven linear-depth list supplies the corresponding camera.
-bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera);
+// Pass that command list for a deferred depth camera. Null is the immediate draw path.
+bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list = nullptr);
 // Complete a pending final blit for this eye before the caller copies the eye out.
 void finish_eye(IDXGISwapChain* sc);
 bool stereo_eye_evaluated(unsigned eye);
