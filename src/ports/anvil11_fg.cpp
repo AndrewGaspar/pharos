@@ -155,7 +155,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     return handled;
   }
 #endif
-  if (sr::stereo_active()) {
+  if (sr::stereo_active() || sr::native_fg_stereo()) {
     aco::fg12_break_history();
     return false;
   }
