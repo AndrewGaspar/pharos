@@ -323,6 +323,18 @@ Present intervals were 16.67 ms at Quality and 16.67 ms at native
 resolution with Super Resolution off. These are measured 60 Hz headless
 display results on Rayblaster, with the game’s own vault save.
 
+Live r93 repeated the full-width test on the combined SDR build `c6771a7`.
+The NVIDIA startup movie and the Unity title each matched across both
+1920×1080 panes. Both vault snapshots again packed the two distinct eyes
+exactly and kept the objective and controller glyphs aligned. The native and
+Quality pans each returned 30 ordered 3× batches, with 40 of 40 sampled
+generated bands showing two visible and distinct eyes. Tracked motion in
+both eyes progressed through the expected intermediate positions. Median
+DXGI Present spacing was 16.673 ms at native size and 16.682 ms at Quality.
+After an F9 off/on interval, the gap between generated presents was 17.227
+and 17.219 ms in the first two recovered batches. The separate one-Present
+interruption recovered both histories with gaps of 17.031 and 16.735 ms.
+
 ### Later-memory lab fixture
 
 Rayblaster r83 tested the public MSoniSama Sequence 3 Ubisoft Connect save
@@ -333,6 +345,15 @@ available. It did not offer a later Paris continuation. This establishes
 that the supplied files did not provide the intended checkpoint in this
 specific Steam lab. The original numbered files, upload markers and game
 INI were restored and verified byte for byte after stopping the test.
+
+In r89, ordinary controller input from the original vault cleared the two
+remaining prologue encounters, played the Bishop cinematic in its authored
+story sequence, and reached controllable outdoor Versailles in Sequence 1
+Memory 1. This 1920×1080 mono run confirms the story route. The numbered save
+contents still matched the vault after a graceful exit. A 450-second watch
+saw no numbered file events through the garden and the apple objective after
+owner-write permission was restored. A restartable Versailles checkpoint
+still needs a separate live verification.
 
 ## The render size (live, r14-r33)
 

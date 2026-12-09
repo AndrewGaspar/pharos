@@ -1164,6 +1164,21 @@ camera pans completed 30 ordered 3× batches, with two visible and
 distinct eyes in all 40 sampled generated frames in each run. Median
 Present spacing was 16.675 ms at Quality and 16.676 ms at native size.
 
+Live r127 repeated the test with the combined SDR build `c6771a7` and explicit
+SBS on the 2560×720@60 Rayblaster carrier. The Ubisoft movie's two 1280×720
+panes matched pixel for pixel. The Syndicate title's wordmark stayed within one
+pixel of each edge of the mono reference, with at most 1 DN across panes. In the
+Sequence 4 alley, both native and Quality snapshots had two distinct eyes and
+matched the packed image pixel for pixel, with the minimap and weapon glyphs
+at the same positions in both eyes. Both camera pans produced 30 complete
+3× batches and two visible and distinct eyes in all 40 sampled generated bands.
+Median Present spacing was 16.679 ms at native size and 16.681 ms at Quality.
+After an F9 off/on interval, the gap between the two generated presents was
+16.968 and 16.986 ms in the first two recovered batches, compared with a
+steady 16.984 ms. A separate one-Present interruption also recovered both
+histories, with gaps of 17.214 and 17.123 ms. These are DXGI call timings from
+the lab trace.
+
 The r125 Sequence 3 Memory 1 replay reached the Whitechapel station
 cinematic. The sampled transition rendered scene geometry and had no Bink
 draw with the known shader pair or 1600×900 luma and two 800×450 chroma
