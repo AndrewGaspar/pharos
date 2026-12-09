@@ -352,9 +352,7 @@ void refresh_carrier(HWND window) {
   g_carrier.store((uint64_t(w) << 32) | UINT(h));
 }
 bool desktop_transport_available() {
-  static const bool opted_in = aco::process_env("WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN") == "1" &&
-                               GetModuleHandleW(L"winewayland.drv") && aco::hypr_available();
-  return opted_in;
+  return stereo_display::native_full_transport_available();
 }
 bool desktop_transport_requested() { return desktop_transport_available() && stereo_display::desktop_full_requested(); }
 // The hypxr Wine-Wayland/DXVK build can present a 2W buffer behind a W-wide client.

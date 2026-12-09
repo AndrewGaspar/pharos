@@ -31,6 +31,7 @@
 #include "core/hyprland.h"
 #include "core/iat.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_hdr_gaslight_modes.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
@@ -77,6 +78,18 @@ uintptr_t rel_target(uintptr_t rva, int at, int len) {
   int32_t d;
   memcpy(&d, reinterpret_cast<const void*>(g_base + rva + at), 4);
   return uintptr_t(int64_t(rva) + len + d);
+}
+
+bool hdr_headless_modes_caller(const void* address) {
+  using namespace anvil11::hdr;
+  if (!g_base || reinterpret_cast<uintptr_t>(address) != g_base + kGaslightModeReturn) return false;
+  const auto mode = g_base + kGaslightModeStart, output = g_base + kGaslightOutputStart;
+  if (readable(mode, kGaslightModeSignature.size()) && readable(output, kGaslightOutputSignature.size()) &&
+      gaslight_mode_caller(reinterpret_cast<uintptr_t>(address) - g_base,
+                           {reinterpret_cast<const uint8_t*>(mode), kGaslightModeSignature.size()},
+                           {reinterpret_cast<const uint8_t*>(output), kGaslightOutputSignature.size()})) return true;
+  ACO_LOG("hdr: Syndicate headless startup mode list signature differed");
+  return false;
 }
 
 // ACS enumerates active paths, then caches the preferred target dimensions in an output's
@@ -476,5 +489,6 @@ const anvil11::GameHooks kHooks = {
     .startup_borderless = [] {
       return g_ok && !*g_flag_display && !*g_flag_apply && geti(kWindowMode) == 1;
     },
+    .hdr_headless_modes_caller = hdr_headless_modes_caller,
 };
 }  // namespace gaslight_game

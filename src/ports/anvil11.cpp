@@ -11,6 +11,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+#include <type_traits>
 
 #include <algorithm>
 #include <atomic>
@@ -271,6 +272,9 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
   anvil11::hdr_fg_capture::poll();
   if (!full_image) {
+#ifdef ANVIL11_STEREO_REPLAY
+    anvil11::stereo::invalidate_native_eyes();
+#endif
     const auto hdr = anvil11::hdr::prepare_present(sc, false);
     if (FAILED(hdr)) {
       if (anvil11::hdr::fg_configured()) fg12_break_history();
@@ -297,9 +301,22 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   anvil11::stereo_display::begin(sc, flags, true);
   DXGI_SWAP_CHAIN_DESC logical_hdr{};
   const bool hdr_chain = anvil11::hdr::logical_desc(sc, logical_hdr);
+  const auto hdr_wide = hdr_chain ? anvil11::hdr::update_native_wide(sc, flags) : anvil11::hdr::NativeWideState{};
+  if (hdr_wide.changed) {
 #ifdef ANVIL11_STEREO_REPLAY
-  const bool wants_stereo = !hdr_chain && anvil11::stereo::wants_packed_output(sc);
-  const bool stereo_image = !hdr_chain && anvil11::stereo::present(sc, wants_stereo);
+    anvil11::stereo::resize();
+#endif
+    anvil11::stereo_display::invalidate(sc);
+    anvil11::stereo_display::begin(sc, flags, true);
+    reflex_on_resize();
+    frame_metrics_swapchain();
+  }
+#ifdef ANVIL11_STEREO_REPLAY
+  const bool wants_stereo = hdr_chain
+      ? hdr_wide.active && anvil11::stereo_display::requested(sc) == anvil11::stereo_display::Layout::sbs
+      : anvil11::stereo::wants_packed_output(sc);
+  const bool stereo_image = (!hdr_chain || anvil11::hdr::native_eyes_configured()) &&
+                            anvil11::stereo::present(sc, wants_stereo, hdr_chain);
 #else
   const bool wants_stereo = false;
   const bool stereo_image = false;
@@ -318,6 +335,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   if (hdr_chain && !hdr_early) {
     const auto hdr = anvil11::hdr::prepare_present(sc, true);
     if (FAILED(hdr)) {
+      if (hdr_wide.active) anvil11::stereo_display::finish(sc, flags, hdr);
       if (anvil11::hdr::fg_configured()) fg12_break_history();
       return hdr;
     }
@@ -334,6 +352,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) {
     if (hdr_early) anvil11::hdr::submitted_present(sc, DXGI_STATUS_OCCLUDED);
+    if (hdr_wide.active) anvil11::hdr::submitted_native_wide(sc, n, flags, DXGI_STATUS_OCCLUDED);
     anvil11::stereo_display::finish(sc, flags, DXGI_STATUS_OCCLUDED);
     return DXGI_STATUS_OCCLUDED;
   }
@@ -365,6 +384,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     anvil11::hdr::submitted_present(sc, result);
     if (result != S_OK && anvil11::hdr::fg_configured()) fg12_break_history();
   }
+  if (hdr_wide.active) anvil11::hdr::submitted_native_wide(sc, n, flags, result);
   anvil11::stereo_display::finish(sc, flags, result);
   if (result == S_OK) anvil11::sr::note_successful_present();
   return result;
@@ -418,6 +438,10 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT 
   if (anvil11::hdr::resize(sc, count, w, h, fmt, flags, hdr)) {
     if (sc == g_sc.load()) anvil11::fg::resize();
     if (SUCCEEDED(hdr) && sc == g_sc.load()) {
+#ifdef ANVIL11_STEREO_REPLAY
+      anvil11::stereo::invalidate_native_eyes();
+#endif
+      if (anvil11::hdr::native_eyes_configured()) anvil11::stereo_display::invalidate(sc);
       anvil11::sr::swapchain_created(sc);
       reflex_on_resize();
       frame_metrics_swapchain();
@@ -564,7 +588,8 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
   if (modes) {
     DXGI_OUTPUT_DESC desc{};
     UINT dw = 0, dh = 0;
-    if (SUCCEEDED(orig<decltype(hk_OutputGetDesc)>(o, Output_GetDesc)(o, &desc))) {
+    const bool described = SUCCEEDED(orig<decltype(hk_OutputGetDesc)>(o, Output_GetDesc)(o, &desc));
+    if (described) {
       dw = UINT(desc.DesktopCoordinates.right - desc.DesktopCoordinates.left);
       dh = UINT(desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top);
     }
@@ -584,6 +609,9 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
         if (first) line += " " + std::to_string(modes[i].Width) + "x" + std::to_string(modes[i].Height) + "(" + std::to_string(k) + ")";
       }
       ACO_LOG("output %s sizes:%s", what, line.c_str());
+    }
+    if constexpr (std::is_same_v<Mode, DXGI_MODE_DESC>) {
+      if (described) anvil11::hdr::headless_startup_modes(desc, *n, modes, caller);
     }
     anvil11::sr::begin_modes(dw, dh, real);
     for (UINT i = 0; i < *n; ++i) anvil11::sr::show_mode(&modes[i].Width, &modes[i].Height);
@@ -915,7 +943,9 @@ void register_lab_verbs() {
     if (args[0] == "dump" && args.size() == 1) return anvil11::hdr::status(DumpRequest::pair);
     if (args[0] == "dump" && args.size() == 2 && args[1] == "world-inputs")
       return anvil11::hdr::status(DumpRequest::world_inputs);
-    return lab_error(ok, "usage: hdr [dump [world-inputs]]");
+    if (args[0] == "dump" && args.size() == 2 && args[1] == "stereo")
+      return anvil11::hdr::status(DumpRequest::stereo_pair);
+    return lab_error(ok, "usage: hdr [dump [world-inputs|stereo]]");
   });
   lab_verb("game", [](const std::vector<std::string>&, bool&) { return anvil11::sr::game_status(); });
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {

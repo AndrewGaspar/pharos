@@ -23,6 +23,8 @@
 #include "dlss/kernels.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_fg.h"
+#include "ports/anvil11_hdr_native_eyes.h"
+#include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_stereo_camera.h"
 #include "ports/anvil11_stereo_display.h"
@@ -120,6 +122,7 @@ uint64_t g_camera_copies_created = 0;
 unsigned g_width = 0, g_height = 0, g_warm = 0, g_number = 0, g_attempt = 0;
 unsigned g_display_width = 0, g_display_height = 0;
 bool g_reconstruct = false;  // this lab request must deliver both DLSS evaluations
+std::atomic<bool> g_hdr_native = false;
 unsigned g_last_lists = 0, g_executed = 0, g_scene_passes = 0;
 constexpr unsigned kScenePasses = (1u << kLinearDepth) | (1u << kTonemap) | (1u << kGrade);
 float g_half_separation = 0.032f, g_convergence = 4;
@@ -558,6 +561,7 @@ void stop(const std::string& result) {
   sr::set_native_fg_stereo(false);
   const std::lock_guard lk(g_mutex);
   g_active = false;
+  g_hdr_native = false;
   if (g_continuous && g_snapshot.load() == Snapshot::pending) {
     g_snapshot_receipt = result;
     g_snapshot.store(Snapshot::failed);
@@ -628,13 +632,6 @@ struct PresentedEyes {
 };
 thread_local PresentedEyes g_presented_eyes;
 
-void copy_full_pair(ID3D11Texture2D* target, UINT eye_width, ID3D11Resource* left,
-                    ID3D11Resource* right, bool swapped) {
-  if (swapped) std::swap(left, right);
-  g_immediate->CopySubresourceRegion(target, 0, 0, 0, 0, left, 0, nullptr);
-  g_immediate->CopySubresourceRegion(target, 0, eye_width, 0, 0, right, 0, nullptr);
-}
-
 struct Frame {
   ComPtr<ID3D11Texture2D> source, output;
   ComPtr<ID3D11RenderTargetView> target;
@@ -670,7 +667,7 @@ struct Frame {
       ComPtr<ID3D11Resource> l, r;
       left->GetResource(&l);
       right->GetResource(&r);
-      copy_full_pair(output.Get(), output_desc.Width / 2, l.Get(), r.Get(), swapped);
+      copy_full_pair(g_immediate, output.Get(), output_desc.Width / 2, l.Get(), r.Get(), swapped);
       return;
     }
     if (swapped) std::swap(left, right);
@@ -740,6 +737,7 @@ class ReplayState {
     g_immediate1->SwapDeviceContextState(g_scratch.Get(), &native_);
   }
   ~ReplayState() { restore(); }
+  bool valid() const { return bool(native_); }
   void restore() {
     if (!native_) return;
     sr::InternalScope internal;
@@ -750,7 +748,59 @@ class ReplayState {
   ComPtr<ID3DDeviceContextState> native_;
 };
 
+void prepare_right_replay() {
+  g_last_lists = 0;
+  g_executed = 0;
+  g_scene_passes = 0;
+  const std::lock_guard lk(g_mutex);
+  upload(g_immediate_bindings, true, g_reconstruct);
+  seed_immediate_replay();
+}
+
+bool complete_native_scene() {
+  return !g_tracking_failed && !g_projection_mismatch && g_executed >= 5 &&
+         (g_scene_passes & kScenePasses) == kScenePasses && (!g_half_separation || g_last_lists);
+}
+
+std::string capture_hdr_native(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
+  struct RightReplay {
+    const aco::RecFrame* recording;
+    bool native_left;
+  } capture{recording, complete_native_scene()};
+  const auto replay = [](void* opaque) {
+    const auto& capture = *static_cast<RightReplay*>(opaque);
+    if (!capture.native_left) return false;
+    ReplayState state;
+    if (!state.valid()) return false;
+    sr::EyeScope eye(1);
+    prepare_right_replay();
+    sr::InternalScope internal;
+    aco::rec_replay(capture.recording, g_immediate);
+    return complete_native_scene();
+  };
+  hdr::NativeEyePair pair;
+  if (!hdr::replay_native_eyes(chain, aco::rec_frame_serial(recording), replay, &capture, pair))
+    return R"({"state":"failed","reason":"native HDR replay lacked a current signed graph or camera witness"})";
+  if (g_continuous) {
+    if (!hdr::pack_native_eyes(chain, pair, config().swap_eyes))
+      return R"({"state":"failed","reason":"native HDR carrier or paired eye receipt changed"})";
+    image_ready = true;
+    return pair.content == hdr::StereoContent::world ? R"({"state":"packed","hdr":"world"})"
+                                                    : R"({"state":"packed","hdr":"movie_paper_white"})";
+  }
+  if (!hdr::dump_native_eyes(chain, pair))
+    return R"({"state":"failed","reason":"private HDR eye readback failed"})";
+  const bool world = pair.content == hdr::StereoContent::world;
+  return "{\"state\":\"saved\",\"carrier\":\"mono\",\"private_eyes\":" + std::to_string(world ? 2 : 1) +
+         ",\"path\":\"" + (world ? "world" : "movie_paper_white") +
+         "\",\"generation\":" + std::to_string(pair.stamp.carrier.generation) +
+         ",\"frame\":" + std::to_string(pair.stamp.carrier.frame) +
+         ",\"render_serial\":" + std::to_string(pair.stamp.render_serial) +
+         ",\"camera_lists\":" + std::to_string(world ? g_last_lists : 0) + "}";
+}
+
 std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
+  if (g_hdr_native) return capture_hdr_native(chain, recording, image_ready);
   if (g_tracking_failed)
     return R"({"state":"failed","reason":"unable to track camera resource lifetime"})";
   if (g_projection_mismatch)
@@ -782,18 +832,11 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   const auto stem = pack ? std::wstring{} : aco::out_dir() + L"\\stereo-" + std::to_wstring(g_number + 1);
   unsigned taps = g_tapping ? save_taps(stem, 0) : 0;
   ReplayState state;
-  g_last_lists = 0;
-  g_executed = 0;
-  g_scene_passes = 0;
   bool right_dlss = false;
   ComPtr<ID3D11Texture2D> right_color;
   {
     sr::EyeScope eye(1);
-    {
-      const std::lock_guard lk(g_mutex);
-      upload(g_immediate_bindings, true, g_reconstruct);
-      seed_immediate_replay();
-    }
+    prepare_right_replay();
     if (g_reconstruct) {
       aco::rec_replay(recording, g_immediate);
       right_dlss = sr::finish_eye(chain, right_color.GetAddressOf());
@@ -934,11 +977,15 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   const bool pack = args.size() == 3 && (args[0] == "show" || reconstruct);
   const bool fix_native_shadow = args.size() == 2 && args[0] == "trace-shadow" && gaslight;
   const bool tapping = shadow_control || fix_native_shadow || (args.size() == 2 && args[0] == "trace" && gaslight);
-  if (!pack && !tapping && !reconstruct && (args.size() != 2 || args[0] != "capture"))
+  const bool hdr_native = args.size() == 2 && args[0] == "hdr-native";
+  if (hdr_native && !hdr::native_eyes_configured())
+    return aco::lab_error(ok, "native HDR eye capture requires the mono HDR and native_eyes_probe lab options");
+  if (!pack && !tapping && !reconstruct && !hdr_native && (args.size() != 2 || args[0] != "capture"))
     return aco::lab_error(ok, "usage: stereo capture SEPARATION_MM | stereo show SEPARATION_MM FRAMES | "
                          "stereo trace SEPARATION_MM | stereo trace-shadow SEPARATION_MM (Gaslight) | "
                          "stereo dlss SEPARATION_MM [FRAMES] | stereo dlss-shadow SEPARATION_MM | "
-                         "stereo dlss-shadow-off SEPARATION_MM (Gaslight) | stereo resources | stereo snapshot [status]");
+                         "stereo dlss-shadow-off SEPARATION_MM (Gaslight) | stereo resources | stereo snapshot [status] | "
+                         "stereo hdr-native SEPARATION_MM");
   char* end = nullptr;
   const float separation = std::strtof(args[1].c_str(), &end);
   if (end == args[1].c_str() || *end || !std::isfinite(separation) || separation < 0 || separation > 100)
@@ -953,6 +1000,8 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   if (g_active || g_requested || g_continuous) return aco::lab_error(ok, "stereo capture already active");
   g_half_separation = separation / 2000;
   g_reconstruct = reconstruct;
+  g_hdr_native = hdr_native;
+  if (hdr_native) g_convergence = config().convergence_m;
   g_tapping = tapping;
   g_fix_shadow = gaslight && (fix_native_shadow || pack || (reconstruct && args[0] != "dlss-shadow-off"));
   g_pack_remaining = frames;
@@ -964,6 +1013,12 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
 bool qualified_frame(IDXGISwapChain* chain, sr::StereoExtent* size) {
   const auto* game = profile().game;
   if (!game || !game->native_aa_off || !game->native_aa_off()) return false;
+  if (g_hdr_native) {
+    hdr::Extent eye;
+    if (!sr::stereo_native_frame() || !hdr::native_eye_extent(chain, eye)) return false;
+    *size = {eye.width, eye.height, eye.width, eye.height, sr::stereo_projection_zoom()};
+    return true;
+  }
   if (g_reconstruct) return sr::stereo_extent(chain, size);
   DXGI_SWAP_CHAIN_DESC desc{};
   if (!sr::stereo_native_frame() || FAILED(chain->GetDesc(&desc))) return false;
@@ -1435,7 +1490,7 @@ bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Tex
   }
   if (g_presented_eyes.layout == stereo_display::Layout::sbs) {
     sr::InternalScope internal;
-    copy_full_pair(target, packed.Width / 2, left, right, g_presented_eyes.swapped);
+    copy_full_pair(g_immediate, target, packed.Width / 2, left, right, g_presented_eyes.swapped);
     return SUCCEEDED(g_device->GetDeviceRemovedReason());
   }
   Frame frame;
@@ -1482,6 +1537,18 @@ void resize() {
   cancel_recording(R"({"state":"failed","reason":"rendering mode changed during capture"})");
 }
 
+void invalidate_native_eyes() {
+  if (!g_hdr_native) return;
+  if (g_active) {
+    cancel_recording(R"({"state":"failed","reason":"native HDR eye capture invalidated by output change"})");
+  } else {
+    const std::lock_guard lk(g_mutex);
+    g_requested = false;
+    g_hdr_native = false;
+    g_status = R"({"state":"failed","reason":"native HDR eye capture invalidated by output change"})";
+  }
+}
+
 bool wants_packed_output(IDXGISwapChain* chain) {
   if (!g_scratch) return false;
   // The requested layout is tied to this window and can change when the glasses or stream move.
@@ -1491,8 +1558,20 @@ bool wants_packed_output(IDXGISwapChain* chain) {
               : requested == stereo_display::Layout::hsbs;
 }
 
-bool present(IDXGISwapChain* chain, bool wants_packed) {
+bool present(IDXGISwapChain* chain, bool wants_packed, bool hdr_carrier) {
   if (!g_scratch) return false;
+  if (hdr_carrier != g_hdr_native && !(hdr_carrier && wants_packed)) {
+    if (!g_hdr_native) return false;
+    if (g_active) {
+      cancel_recording(R"({"state":"failed","reason":"no native HDR carrier"})");
+    } else {
+      const std::lock_guard lk(g_mutex);
+      g_requested = false;
+      g_hdr_native = false;
+      g_status = R"({"state":"failed","reason":"no native HDR carrier"})";
+    }
+    return false;
+  }
   if (g_continuous && (!wants_packed || g_half_separation != config().eye_offset_m ||
                        g_convergence != config().convergence_m)) {
     cancel_recording(wants_packed ? R"({"state":"waiting","reason":"camera settings changed"})"
@@ -1510,7 +1589,8 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
       }
       arm = true;
       g_continuous = true;
-      g_reconstruct = !sr::stereo_native_frame();
+      g_hdr_native = hdr_carrier;
+      g_reconstruct = !hdr_carrier && !sr::stereo_native_frame();
       g_half_separation = config().eye_offset_m;
       g_convergence = config().convergence_m;
       g_tapping = false;
@@ -1534,7 +1614,10 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
       g_requested = false;
       g_status = g_reconstruct
           ? R"({"state":"failed","reason":"DLSS not ready, scene does not cover frame, or native AA on"})"
+          : g_hdr_native
+          ? R"({"state":"failed","reason":"native HDR eye probe requires a qualified mono 1080p carrier and native AA off"})"
           : R"({"state":"failed","reason":"disable DLSS and native antialiasing before capture"})";
+      g_hdr_native = false;
     }
     return false;
   }

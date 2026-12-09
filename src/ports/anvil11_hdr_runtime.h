@@ -12,8 +12,21 @@
 namespace aco { struct FgInputs; struct FgHdrOverlay; }
 namespace anvil11::hdr {
 
-FrameKey prepared_world(IDXGISwapChain* chain, HudPath& hud);
+struct NativeEyePair;
+
 bool configured();
+bool native_eyes_configured();
+struct NativeWideState { bool active = false, changed = false; };
+NativeWideState update_native_wide(IDXGISwapChain* chain, UINT present_flags);
+bool native_eye_extent(IDXGISwapChain* chain, Extent& eye);
+// Capture independent private eye images. The actual carrier stays mono. The
+// callback advances only the recorder's right-eye replay and supplies its camera verdict.
+bool replay_native_eyes(IDXGISwapChain* chain, uint64_t recorder_serial, bool (*replay)(void*),
+                        void* callback, NativeEyePair& result);
+bool dump_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair);
+bool pack_native_eyes(IDXGISwapChain* chain, const NativeEyePair& pair, bool swapped);
+void submitted_native_wide(IDXGISwapChain* chain, uint64_t present_seq, UINT flags, HRESULT result);
+FrameKey prepared_world(IDXGISwapChain* chain, HudPath& hud);
 bool fg_configured();
 // Returns the HUD path and current generation/render-frame inputs (textures AddRef'd). Only valid between
 // prepare_present and submitted_present for an evaluated canonical HDR world frame.
@@ -30,6 +43,7 @@ bool evaluate_early(IDXGISwapChain* chain);
 bool layout_game_mode_ready(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);
 bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
+void headless_startup_modes(const DXGI_OUTPUT_DESC& output, UINT count, DXGI_MODE_DESC* modes, const void* caller);
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
 void submitted_present(IDXGISwapChain* chain, HRESULT result);
 bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result);
@@ -39,7 +53,7 @@ void watch(IDXGISwapChain* chain);
 void shader_created(ID3D11Device* device, ID3D11PixelShader* original, const void* bytecode, SIZE_T size, uint64_t hash);
 // Observe the native pass, or draw and return true for the guarded viewport correction.
 bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start);
-enum class DumpRequest { none, pair, world_inputs };
+enum class DumpRequest { none, pair, world_inputs, stereo_pair };
 std::string status(DumpRequest dump = DumpRequest::none);
 
 }  // namespace anvil11::hdr

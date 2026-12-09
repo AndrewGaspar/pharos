@@ -198,7 +198,7 @@ function(add_anvil11_port name executable title game)
     src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/ports/anvil11_fg.cpp src/core/d3d11_forward.cpp
     src/ports/anvil11_hdr_runtime.cpp src/ports/anvil11_hdr_output.cpp src/ports/anvil11_hdr_scene.cpp
     src/ports/anvil11_hdr_sr_shaders.cpp src/ports/anvil11_hdr_hud.cpp
-    src/ports/anvil11_hdr_compose.cpp src/ports/anvil11_hdr_fg_capture.cpp src/world/lodpatch.cpp
+    src/ports/anvil11_hdr_compose.cpp src/ports/anvil11_hdr_stereo.cpp src/ports/anvil11_hdr_fg_capture.cpp src/world/lodpatch.cpp
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
     src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
     ${ARGN})

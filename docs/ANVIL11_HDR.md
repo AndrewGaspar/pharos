@@ -599,6 +599,302 @@ occurrence of each missing prerequisite per generation now records the
 native resource match, both clear receipts, mirrored draw count, twin,
 previous composite frame and invalidation flags.
 
+## Full-width FP16 stereo transport fixture
+
+The offline stereo transport uses the existing two region copies at 1:1 into an
+FP16 `2W×H` driver buffer. `StereoPair` expects two independently composed `W×H`
+scRGB eye textures from the same immediate device, chain, generation, HDR frame
+and render serial. Each world eye must have a complete native HDR graph receipt.
+An explicit flat paper-white path can instead copy one completed source into
+both panes, preserving the source’s authored framing. It records a separate
+flat result. The fixture covers full-width packing of real frames.
+
+Optional diagnostic capture stages both source eyes and the packed buffer before
+the actual Present. The receipt and complete raw triplet become available after
+that exact full-image, non-test Present returns `S_OK`. A missed Present, partial
+update, changed generation, or reused render serial discards the capture. Only
+private staging textures survive through submission. The offline fixture
+gets a real flip-chain buffer from Wine D3D11. Its HDR negotiation receipt is
+synthetic. The fixture checks raw FP16 including values above 1.0, negative
+channels, signed zero and alpha. After staging it overwrites the original left
+texture and verifies the saved eye still contains the submitted pixels. A flat
+control preserves its authored borders, and a deliberate right-first control
+preserves the optical source labels.
+
+### Native eye observer
+
+`[hdr] native_eyes_probe=1` with the existing lab-only mono HDR switch allows
+`stereo hdr-native SEPARATION_MM` on the canonical 1920×1080 borderless mono
+carrier. The guarded track requires native AA off, equal render and output
+size, and SR and FG off. The actual display still receives one mono frame.
+The native replay keeps its internal scope. The HDR observer inside it admits
+only the exact owner immediate context with a matching recorder serial and HDR
+generation/frame. It reuses the verified DXBC tap, grade-return, 2× MSAA HUD
+and final-copy graph, including the signed Unity viewport correction. The
+recorder and stereo's before/after draw callbacks still forward the recorded
+commands and manage the camera and render state.
+
+The probe composes the private left FP16 eye before replay changes the shared
+game and HUD targets. Replay starts with fresh HDR graph identities and its
+own exposure and grade textures. After completing or rejecting the right eye,
+the probe restores the original left logical RGBA8 and graph. Ordinary mono
+presentation uses the completed left image while the shared HUD holds replay
+contents. The completed output is discarded on a change of owner or frame.
+A witnessed Bink frame can produce a single private paper-white image and
+keeps its authored framing without right-eye replay.
+
+The world receipt reports the HDR generation, frame and recorder serial. The
+six `hdr-private-*` files cover the separate FP16 output, FP16 exposed light,
+and RGBA8 pre-HUD grade for each eye. The movie receipt covers just the left
+paper-white image. These are private render readbacks before actual Present.
+The full-width path wraps the two immutable eye outputs and complete native
+graph receipts as `StereoEyeImage` entries for `StereoPair`. HDR SR additionally
+needs per-eye jitter, submitted depth and the
+camera after stereo substitution, along with separate NGX history and HUD
+readiness. [Stereo replay](../src/ports/anvil11_stereo.cpp) ·
+[HDR tap](../src/ports/anvil11_hdr_runtime.cpp) ·
+[FP16 transport](../src/ports/anvil11_hdr_stereo.cpp)
+
+The software fixture verifies private graph ownership, fresh right-eye state,
+off-serial rejection, restoration of the left graph and reset at a new epoch.
+Optional archived camera blocks exercise the actual reprojection for each
+title, preserve zero separation bit for bit, and check eye-center distance and
+the sign of near-object disparity. At 64 mm requested separation the archived
+Unity and Syndicate blocks measured 64.003 and 64.034 mm respectively. The
+one-metre foreground projection moved +56.067 and +28.087 pixels at their
+respective archived render sizes. These checks use recorded camera constants
+and synthetic eye textures. Live replay and external HDR stereo remain
+acceptance work.
+
+```bash
+mkdir -p build/stereo-proof
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
+    tools/interop-test/anvil11_hdr_stereo_test.cpp \
+    src/ports/anvil11_hdr_{stereo,compose,output,sr_shaders}.cpp \
+    src/ports/gaslight_stereo_camera.cpp \
+    -ld3d11 -ldxguid -o build/stereo-proof/anvil11_hdr_stereo_test.exe
+(
+    cd build/stereo-proof
+    export WINEPREFIX="$PWD/prefix" WINEDLLOVERRIDES='d3d11,dxgi=b'
+    export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe VK_DRIVER_FILES=/dev/null
+    xvfb-run -a wine ./anvil11_hdr_stereo_test.exe
+)
+```
+
+### Native scRGB carrier
+
+The native desktop prototype runs within a lab with `[hdr] mono_probe=1` and
+`native_wide_probe=1`, `[stereo] mode=auto` or `sbs` and `output=sbs`, and the
+native resolution and AA settings from the private-eye control. SR and FG are
+off. Admission requires the existing HypXR Wine-Wayland oversized-buffer
+capability, a matched native HDR stereo window and a real 1920×1080 raw client.
+The initial FP16 carrier remains 1920×1080 until the owned window and stereo
+output qualify. Promotion and demotion change the actual DXGI buffer width and
+reset the HDR and replay epochs while keeping the private game buffer at
+1920×1080. HDR requires the observed display descriptor and successful scRGB
+selection at each size. An uncertified world frame fills the width with a mono
+image and skips the pair receipt. A witnessed Bink movie copies its paper-white
+image and authored bars into both panes. [Resize and admission](../src/ports/anvil11_hdr_runtime.cpp)
+
+The `hdr` status reports `native_sbs` with actual carrier and eye dimensions,
+epoch, successful world/movie counts and the most recent saved Present.
+`hdr dump stereo` queues one qualified capture. Read `hdr-native-sbs-E-P.json`
+after `dump_present` advances and the committed filename matches epoch E and
+Present P. Its three raw files carry tightly packed little-endian RGBA FP16 in
+optical left, optical right and actual carrier order. The sidecar records DXGI
+format, DXGI color space, pair order, frame and recorder serial. If
+`sdr_references=true`, the matching `-left-sdr.raw` and `-right-sdr.raw` retain
+the complete logical RGBA8 output for each optical eye, with DXGI format 28,
+7680 bytes per row and original alpha. The left reference is staged before
+replay. The right is staged after its qualified final copy and before the left
+buffer is restored. Bink stages one authored logical image and writes it into
+both reference files. The same successful Present commits the raw HDR and SDR
+files. A failed optional SDR reference leaves an otherwise valid HDR pair
+available for packing and scanout checks. Match the sidecar and HDR raws to
+an independently captured full-width `quiver lab hdr --json` and raw WSI
+receipt. Attach each local raw image's SHA-256 and shape and label the three
+images with the single Present tuple when preparing the acceptance scorer's
+manifest. The scanout witness must independently show Vulkan format 97 and
+`EXTENDED_SRGB_LINEAR_EXT`. World fixtures need a distinctive close highlight
+with signed disparity, registered HUD paper-white controls and a zero-separation
+control. Movie fixtures compare both panes and authored bars against the matching
+SDR film frame. [Readback transaction](../src/ports/anvil11_hdr_stereo.cpp)
+
+The software fixture above also performs actual DXGI FP16 resizes
+1920×1080 → 3840×1080 → 1920×1080 and successful Presents using WineD3D and
+llvmpipe. The wide world and film each preserve 66,355,200 bytes across both
+eyes and the packed back buffer, including signed zero and an 800-nit world
+sample. A stale mono negotiation cannot authorize a wide copy. The display
+negotiation input is synthetic. Live HDR signaling and optical replay still
+require the external acceptance capture. The cumulative fixture also verifies
+that the two current RGBA8 references survive an overwrite of the shared
+logical buffer, that the movie reference duplicates exactly and that a stale
+reference stamp skips the SDR readback while the real HDR Present succeeds.
+
+Rayblaster's SDR r93 Lumière capture measured 1920×1080 per eye in the actual
+3840×1080 Quiver carrier, and Gaslight r127 measured 1280×720 per eye in
+2560×720. Independent eye and packed captures reported zero packing error.
+Mono HDR runs have separately verified Vulkan format 97 and linear scRGB at
+1920×1080 with `display.hdr=on`. The new headless admission requires the trusted
+Quiver SBS hint, the exact 3840×1080 monitor geometry and an actual scRGB flip
+surface of that size. A successful pair requires a raw client filling the same
+monitor and a 1920×1080 private game eye. The native desktop admission still
+requires a 1920×1080 raw client and the HypXR capability check. [Lumière r93](LUMIERE.md) · [Gaslight r127](GASLIGHT.md)
+
+### Rayblaster headless HDR SBS fixture
+
+Rayblaster Unity r103 reached the HDR startup check and then fell back to SDR.
+Its mod log reported that D3DCompile rejected the Quiver fallback shader's
+local name `point`, which is an HLSL keyword. Both stereo fallback sources
+now share their exact runtime declarations with the software fixture. The
+fixture loads `d3dcompiler_47.dll` through the same entry point as the mod and
+compiles the two fallback shaders and all 12 other HDR runtime entry points
+before exercising packing. [Runtime shader declarations](../src/ports/anvil11_hdr_runtime_shaders.h)
+
+After the shared licence and GPU slots clear, use the existing `lumiere` lab
+with the `lab-prologue-vault` save. Save the stopped lab's display and environment
+fields and the exact cloned `ACU.ini` bytes. Use the same isolated overlay and
+real clock as r93, adding the HDR display setting from r95. The known startup
+placeholder is 1280×720 for Unity and 1600×900 for Syndicate, from the prior
+mono HDR swapchain traces. Either placeholder stays the game's logical size
+until its native resize. The physical buffer stays at 3840×1080, and only a
+native logical frame with the complete per-eye replay can issue a world receipt.
+The software guards exercise both placeholders, a mismatched title, a stale
+placeholder and three wrong output sizes. [Extent checks](../tools/interop-test/anvil11_hdr_stereo_test.cpp)
+
+Use these lab settings and the overlay's `[hdr] mono_probe=1`,
+`native_wide_probe=1`, `headless_wide_probe=1` with `[stereo] mode=sbs` and
+`output=sbs`. Keep native antialiasing, SR and FG off, the mod's resolution and
+refresh set to `game`, and the live DLSS toggle bindings set to `none`.
+
+```bash
+quiver --source agent:pharos-codex --machine rayblaster lab edit lumiere \
+    display=3840x1080@60 display.fullscreen=on display.hdr=on env.QUIVER_DISPLAY_STEREO=sbs
+quiver --source agent:pharos-codex --machine rayblaster lab set lumiere \
+    acini:Graphics.WindowMode=1 acini:Graphics.DisplayWidth=1920 \
+    acini:Graphics.DisplayHeight=1080 acini:Graphics.RefreshRate=60 \
+    acini:Graphics.AntiAliasingMode=0
+```
+
+Confirm the exact overlay and stream hint from the run receipt. At the stable
+vault anchor, `hdr` should report `transport=quiver`, `active=true`, physical
+3840×1080, eye 1920×1080, and a growing `world_submitted` count. Request separate
+`hdr dump stereo` captures on Bink and in-world. An unwitnessed flat or a
+transient replay miss duplicates the game image for the stream without a
+qualified pair receipt. Independently require Quiver's app and Gamescope HDR
+status and the actual full-width `shot --hdr` raw WSI image for each control.
+Compare a recognizable film cue with the full-width reference to verify its
+proportions. An upstream squeezed movie can match the two paper-white
+references exactly because the packer faithfully copies the logical image.
+The raw sidecar from `shot --hdr` has a capture request number. Compare the
+actual pixels to associate it with a renderer Present and record a standalone
+WSI witness if the raw images came from different frames. At teardown take down
+only this run and restore the saved display geometry, fullscreen and HDR flags,
+entire environment and exact cloned INI. Confirm they match the saved baseline
+before releasing the lab. Syndicate can repeat the same geometry in the existing
+`gaslight` lab using `seq4-evie` and its cloned `AC.ini`.
+
+Gaslight r135 negotiated a 3840×1080 FP16 scRGB flip surface with its known
+1600×900 startup placeholder. The active display's preferred-mode hook then
+reported 1920×1080. The game nevertheless positioned a 2560×1080 client before
+its first `ResizeTarget` at `0x1d71afb`, then requested a 2560×1080 render
+buffer and retired HDR. The startup `GetDisplayModeList` fill at `0x1d35bde`
+had exposed 2560×1080 as an available mode between the native eye and the
+full-width carrier. The earlier r127 SDR fixture ran at 2560×720 physical and
+1280×720 per eye. Neither the reported preferred mode nor the settled raw
+client extent establishes what r135's startup renderer selected.
+
+The follow-up changes only the verified startup mode-list caller of the
+Gaslight HDR headless fixture. On the output that just negotiated the exact
+HDR carrier, it presents the witnessed 2560×1080 game-side candidate as the
+equivalent 1920×1080 eye at 60 Hz. The original ordering and count are
+preserved. The adjacent physical `GetDesc` continues to identify the output
+using its real rectangle, as observed in the r121 disassembly. The software
+test checks the one-entry change and rejects smaller outputs, absent carrier
+modes and mismatched timings. Live acceptance requires a signed startup mode
+receipt, the game's native 1920×1080 resize and matching world color/camera
+inputs, and the actual 3840×1080 FP16 scRGB pair on Quiver. [Mode fit](../src/ports/anvil11_hdr_gaslight_modes.h)
+
+Gaslight r136 reached the mode-list hook but its initial fingerprint declined
+the call. The recorded fill uses `41 ff 52 40` at `0x1d35bda`, returning at
+`0x1d35bde`. The adjacent output descriptor passes `[rbp+0x10]`, where the
+earlier r121 sample used `[rbp-0x50]`. The follow-up verifies the exact byte
+windows from r136 around both sites. The count-only call, neighboring return,
+changed vtable slot and earlier adjacent stack layout still fail the check.
+The r136 mode list never entered the fit, so live mode selection and native
+eye rendering still need the next run. [Live-byte guards](../src/ports/anvil11_hdr_gaslight_modes.h)
+
+#### Live HDR SBS results
+
+Unity r104 tested signed `0da0b89`. On successful Present 8015,
+the two independent 1920×1080 FP16 vault eyes packed bit for bit
+into the 3840×1080 physical buffer. The optical sources differed in
+1,773,883 RGB pixels. Phase correlation in two neighboring textured
+tiles measured about 13 pixels of horizontal disparity with less than
+0.06 pixel of vertical offset. A bounded render trace from the same
+vault scene recorded full-size tone-map, colour-balance and HUD-composite
+draws. Both eyes reached 999.38 nits peak luminance, and a selected scene region included
+78 and 93 pixels above 205 nits. On 166 registered neutral HUD pixels
+per eye, the 203-nit paper-white mapping reproduced the same-eye SDR
+reference within 0.126 nit p95 channel error. The measured marks were
+around 192.45 nits because the source codes were off-white. An adjacent
+independent Gamescope capture confirmed both visible panes in full-size
+FP16 scRGB, Vulkan format 97 and colour space 1000104002.
+
+The actual r104 Bink Present 83 carried two bit-identical copies of
+the single authored movie. Both peaked at 202.97 nits, and the
+paper-white comparison reached 0.025 SDR-code p99 error. The captured Ubisoft globe
+occupied roughly 105×107 pixels at the 35-nit contour, and visible
+content reached both frame edges. The side trace recorded 1920×1080
+luma and 960×540 chroma, then the original final-copy viewport
+`[640,0,640,1080]`. The mod log records the exact repair to a
+1920×1080 copy. This sample establishes the Ubisoft globe's framing.
+The separate NVIDIA-logo cue was outside the captured frame.
+
+Syndicate r135 negotiated the same 3840×1080 FP16 carrier with its
+1600×900 startup placeholder. The game's preferred-mode query reported
+the 1920×1080 eye, and both saved mode copies selected 1920×1080. The
+actual borderless window nevertheless moved to x=640 and resized to
+2560×1080 before `ResizeTarget` echoed that extent. The HDR admission
+guard retired the carrier at that engine resize. Quiver subsequently
+reported the 3840×1080 SDR image. The startup trace distinguishes the
+engine's unexpected eye-size decision from display HDR negotiation.
+
+The r136 startup-mode candidate stopped at its executable signature
+check. The live byte receipt showed the expected list-fill call and a
+different adjacent output-query sequence. Signed `f909b81` checks those
+actual bytes. On r137 its guarded mode list mapped the one 2560×1080
+alternate to the existing 1920×1080 eye while preserving 33 entries.
+Both observed `ResizeTarget` calls mapped the 1920×1080 eye to the
+physical 3840×1080 carrier. Read-only engine fields confirmed native
+mode, render and fitted extents of 1920×1080, an origin of [0,0], and
+an aspect ratio of 1.77777779. The eye size therefore agrees across the
+game settings, the camera and the render graph.
+
+The r137 Whitechapel pair at Present 3637 matched its physical pack bit
+for bit. The independent 1920×1080 eyes differed in 2,051,575 RGB
+pixels and reached 778.88 and 663.92 nits. The registered scene
+regions contained 163 and 137 pixels above 205 nits. Disparity varied
+by scene depth. Horizontal phase medians were 19.94 pixels on the
+distant façade, 11.93 on the side wall and 7.97 on cobblestones, with
+median vertical movement below 0.004 pixel in each group. The bounded
+trace recorded two tone maps, two colour-balance and two HUD composite
+draws. The 671 and 673 registered white HUD pixels measured 202.97
+nits median in the left and right eyes, with 0.813-nit p95 channel
+error against the same-eye references. Independent adjacent Quiver
+readback verified visible panes on the 3840×1080 FP16 scRGB output.
+
+The exact r137 Bink disclaimer at Present 1533 duplicated into both
+panes at 202.97-nit peak, with SDR-code round-trip error below 0.094
+at the worst pixel. In a separate same-run Ubisoft gear image, the
+fitted outer width-to-height ratio was 1.00397 versus 1.00451 in the
+archived SDR run r127. The red title lettering occupied 27.656% of
+each eye's width versus 27.734% in r127. The film trace uses native
+1920×1080 luma and 960×540 chroma and fills its logical eye.
+
+Both live HDR stereo runs used native rendering and real frames. The
+original lab settings were verified after each run.
+
 ## Reproduce the offline checks
 
 Run these commands from the prototype worktree. The shader and image
