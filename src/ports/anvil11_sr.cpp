@@ -28,6 +28,7 @@
 #include "dlss/ngx.h"
 #include "dlss/sr_settings.h"
 #include "dlss/upscaler.h"
+#include "fg/camera.h"
 #include "fg/fg_d3d12.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_eye_history.h"
@@ -453,6 +454,10 @@ struct Res {
   FgCamera fg_camera{};
   uint64_t fg_frame = ~0ull, fg_copy = ~0ull;
   float fg_jx = 0, fg_jy = 0;
+  EyeHistory<Cam> fg_native_history;
+  Cam fg_native_camera{};
+  uint64_t fg_native_pending = kNoFrame;
+  bool fg_native_candidate = false;
   std::array<FgEyeSnapshot, 2> fg_eye;
   MotionInputs motion;
   uint64_t motion_frame = ~0ull;
@@ -746,6 +751,9 @@ bool make_resources() {
 
 void reset_temporal() {
   for (auto& feature : S.features) feature.history.reset();
+  S.fg_native_history.reset();
+  S.fg_native_pending = kNoFrame;
+  S.fg_native_candidate = false;
   g_jitter_on = false;
 }
 
@@ -1242,6 +1250,35 @@ bool fg_camera(const Cam& cur, const Cam& prev, FgCamera& camera) {
   return true;
 }
 
+bool dispatch_camera_motion(ID3D11DeviceContext* c, ID3D11ShaderResourceView* depth, const float (&matrix)[16],
+                            float jx, float jy) {
+  struct {
+    float matrix[16];
+    float size[4];
+    float jitter[4];
+  } constants{};
+  memcpy(constants.matrix, matrix, sizeof(matrix));
+  constants.size[0] = float(C.sw);
+  constants.size[1] = float(C.sh);
+  constants.size[2] = 1.0f / float(C.sw);
+  constants.size[3] = 1.0f / float(C.sh);
+  constants.jitter[0] = 2.0f * jx / float(C.sw);
+  constants.jitter[1] = -2.0f * jy / float(C.sh);
+  if (!write_cb(c, &constants, sizeof(constants))) return false;
+  ID3D11Buffer* cb = S.cb.Get();
+  ID3D11UnorderedAccessView* motion = S.mv_uav.Get();
+  c->CSSetShader(S.cs_mv.Get(), nullptr, 0);
+  c->CSSetConstantBuffers(0, 1, &cb);
+  c->CSSetShaderResources(0, 1, &depth);
+  c->CSSetUnorderedAccessViews(0, 1, &motion, nullptr);
+  c->Dispatch((C.sw + 7) / 8, (C.sh + 7) / 8, 1);
+  ID3D11ShaderResourceView* null_srv = nullptr;
+  ID3D11UnorderedAccessView* null_uav = nullptr;
+  c->CSSetShaderResources(0, 1, &null_srv);
+  c->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
+  return true;
+}
+
 bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, ID3D11Texture2D* src) {
   D3D11_TEXTURE2D_DESC desc{};
   src->GetDesc(&desc);
@@ -1304,6 +1341,80 @@ void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam
   S.fg_camera = camera;
   S.fg_jx = jx * config().jitter_x;
   S.fg_jy = jy * config().jitter_y;
+  S.fg_frame = frame;
+}
+
+bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height) {
+  D3D11_VIEWPORT viewport{};
+  UINT count = 0;
+  c->RSGetViewports(&count, nullptr);
+  if (count != 1) return false;
+  c->RSGetViewports(&count, &viewport);
+  return count == 1 && std::fabs(viewport.TopLeftX) <= 0.5f && std::fabs(viewport.TopLeftY) <= 0.5f &&
+         std::fabs(viewport.Width - float(width)) <= 0.5f && std::fabs(viewport.Height - float(height)) <= 0.5f;
+}
+
+void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
+  if (!fg::capture_enabled() || C.carrier || stereo_active() || fg12_bootstrapping() || config().compare ||
+      !C.real_bb || scene == C.real_bb.Get() || !g_game || !g_game->native_aa_off || !g_game->native_aa_off() ||
+      C.sw != C.dw || C.sh != C.dh || !full_viewport(c, C.dw, C.dh))
+    return;
+  D3D11_TEXTURE2D_DESC desc{};
+  scene->GetDesc(&desc);
+  if (desc.Width != C.dw || desc.Height != C.dh || desc.Format != profile().scene_format ||
+      desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1)
+    return;
+  const uint64_t frame = g_frame.load();
+  if (g_eye_scene[0].graded != frame) return;
+  ComPtr<ID3D11Texture2D> depth;
+  {
+    std::lock_guard lk(g_depth_mu);
+    if (g_fg_depth_frame != frame || !g_fg_depth || g_depth != g_fg_depth) return;
+    depth = g_fg_depth;
+  }
+  Cam current;
+  {
+    std::lock_guard lk(g_cam_mu);
+    if (g_cur_frame != frame || g_imm_jittered) return;
+    current = g_cur;
+  }
+  if (S.fg_native_pending == frame) {
+    // Multiple qualifying composites give no unique scene to pair with the presented image.
+    S.fg_native_candidate = false;
+    S.fg_native_history.reset();
+    S.fg_frame = kNoFrame;
+    return;
+  }
+  S.fg_native_pending = frame;
+  S.fg_native_camera = current;
+  S.fg_native_candidate = true;
+  const auto& history = S.fg_native_history;
+  if (!history.consecutive(frame)) return;
+  const auto& previous = history.previous;
+  float distance2 = 0, forward_dot = 0;
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const float d = current.r[L.eye][axis] - previous.r[L.eye][axis];
+    distance2 += d * d;
+    forward_dot += current.r[L.rel_vp + 3][axis] * previous.r[L.rel_vp + 3][axis];
+  }
+  FgCamera camera{};
+  float matrix[16];
+  if (!std::isfinite(distance2) || distance2 > 25.0f * 25.0f || !(forward_dot > 0) ||
+      !fg_camera(current, previous, camera) || !camera_from(camera, false).ok ||
+      !cur_to_prev(current, previous, matrix) || !make_resources() || !ensure_mv())
+    return;
+  auto* depth_srv = srv_for(depth.Get(), S.depth_key, S.depth_srv, DXGI_FORMAT_R32_FLOAT);
+  if (!depth_srv) return;
+  const bool snapshot = config().fg_hudless;
+  if (!privately([&](ID3D11DeviceContext* immediate) {
+        return dispatch_camera_motion(immediate, depth_srv, matrix, 0, 0) &&
+               (!snapshot || snapshot_eye_texture(immediate, S.fg_hudless, scene));
+      }))
+    return;
+  S.fg_snapshot = snapshot;
+  S.fg_depth = depth;
+  S.fg_camera = camera;
+  S.fg_jx = S.fg_jy = 0;
   S.fg_frame = frame;
 }
 
@@ -1599,36 +1710,11 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   QueryPerformanceCounter(&t0);
   privately([&](ID3D11DeviceContext* c) {
     GpuTimer* timer = want ? gpu_begin(c) : nullptr;
-    if (want) {
-      struct {
-        float m[16];
-        float size[4];
-        float jitter[4];
-      } p{};
-      memcpy(p.m, m, sizeof(p.m));
-      p.size[0] = float(C.sw);
-      p.size[1] = float(C.sh);
-      p.size[2] = 1.0f / float(C.sw);
-      p.size[3] = 1.0f / float(C.sh);
-      p.jitter[0] = 2.0f * jx / float(C.sw);
-      p.jitter[1] = -2.0f * jy / float(C.sh);
-      if (write_cb(c, &p, sizeof(p))) {
-        ID3D11Buffer* cb = S.cb.Get();
-        ID3D11UnorderedAccessView* u = S.mv_uav.Get();
-        c->CSSetShader(S.cs_mv.Get(), nullptr, 0);
-        c->CSSetConstantBuffers(0, 1, &cb);
-        c->CSSetShaderResources(0, 1, &dsrv);
-        c->CSSetUnorderedAccessViews(0, 1, &u, nullptr);
-        c->Dispatch((C.sw + 7) / 8, (C.sh + 7) / 8, 1);
-        ID3D11ShaderResourceView* ns = nullptr;
-        ID3D11UnorderedAccessView* nu = nullptr;
-        c->CSSetShaderResources(0, 1, &ns);
-        c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
-        done = evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
-        if (done && !reset) {
-          if (stereo) capture_fg_eye(c, eye, depth.Get(), cur, history.previous, jx, jy, frame);
-          else capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
-        }
+    if (want && dispatch_camera_motion(c, dsrv, m, jx, jy)) {
+      done = evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
+      if (done && !reset) {
+        if (stereo) capture_fg_eye(c, eye, depth.Get(), cur, history.previous, jx, jy, frame);
+        else capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
       }
     }
     if (!done && spatial) {
@@ -2067,7 +2153,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const bool routing = C.virt || g_toggle.value;
-  if (!routing || !C.dw || !make_resources()) return false;
+  if ((!routing && !fg::capture_enabled()) || !C.dw) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
   c->OMGetRenderTargets(1, &rt, &ds);
@@ -2076,6 +2162,11 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   auto scene = texture(rt.Get());
   auto ui = texture(t0.Get());
   if (!scene || !ui) return false;
+  if (!routing) {
+    capture_native_fg(c, scene.Get());
+    return false;  // native FG observes the game pass; it does not replace any game draw
+  }
+  if (!make_resources()) return false;
   D3D11_TEXTURE2D_DESC sd;
   scene->GetDesc(&sd);
   if (profile().scene_fit && sd.SampleDesc.Count == 1 && sd.Format == profile().scene_format &&
@@ -2172,15 +2263,27 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   const uint64_t frame = g_frame.load();
   const bool composited = S.output.matches(frame, current_eye());
   const bool fg_source = !stereo_active() && fg::capture_enabled() && S.fg_frame == frame;
-  if (!composited && (C.virt || !fg_source)) return false;
+  const bool fg_native = !stereo_active() && !C.virt && !g_toggle.value && fg::capture_enabled() &&
+                         S.fg_native_pending == frame && S.fg_native_candidate;
+  if (!composited && !fg_native && (C.virt || !fg_source)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
   c->OMGetRenderTargets(1, &rt, &ds);
   auto t = texture(rt.Get());
   ID3D11Texture2D* game_bb = C.virt ? C.virt_tex.Get() : C.real_bb.Get();
-  if (!t || t.Get() != game_bb || !C.real_rtv || !S.out_srv) return false;
-  if (fg_source) S.fg_copy = frame;
-  if (!composited) return false;  // observe the native DLAA copy without replacing it
+  if (!t || t.Get() != game_bb || !C.real_rtv) return false;
+  if (fg_native && full_viewport(c, C.dw, C.dh))
+    S.fg_native_history.accept(frame, 0, S.fg_native_camera);
+  if (fg_source && (!fg_native || S.fg_native_history.evaluated == frame)) {
+    S.fg_copy = frame;
+    static bool logged_native = false;
+    if (fg_native && !logged_native) {
+      ACO_LOG("fg: captured native %ux%u motion, depth and color with Super Resolution off", C.dw, C.dh);
+      logged_native = true;
+    }
+  }
+  if (!composited) return false;  // observe a native or DLAA copy without replacing it
+  if (!S.out_srv) return false;
   ComPtr<ID3D11ShaderResourceView> t0;
   c->PSGetShaderResources(0, 1, &t0);
   InternalScope internal;
@@ -3062,7 +3165,9 @@ void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
 
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m) {
   if (!g_installed || t_internal || !m || !m->pData) return;
-  if (!g_routing.load(std::memory_order_relaxed) && g_vert_min.load(std::memory_order_relaxed) <= 0) return;
+  if (!g_routing.load(std::memory_order_relaxed) && !fg::capture_enabled() &&
+      g_vert_min.load(std::memory_order_relaxed) <= 0)
+    return;
   if (type != D3D11_MAP_WRITE_DISCARD && type != D3D11_MAP_WRITE) return;
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
@@ -3158,14 +3263,15 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (!g_installed || t_internal) return false;
   const bool routing = g_routing.load(std::memory_order_relaxed);
+  const bool observe_fg = fg::capture_enabled() && !fg12_bootstrapping();
   const bool movie_quad = profile().movie_vs && ctx == g_imm && n == 4 && !start;
-  if (!routing && !movie_quad) return false;
+  if (!routing && !observe_fg && !movie_quad) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
   Role role = role_of(ps);
   if (ps) ps->Release();
   if (role == kMovie) return movie_quad && draw_movie(ctx, n, start);
-  if (!routing) return false;
+  if (!routing && !observe_fg) return false;
   switch (role) {
     case kLinearDepth: {
       ID3D11RenderTargetView* rts[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};

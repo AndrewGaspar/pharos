@@ -403,7 +403,7 @@ void swap_sets() {
 
 bool init(ID3D11Device* dev) {
 #ifdef ANVIL11_FG
-  ACO_LOG("fg12: initialising from a complete in-world DLSS frame");
+  ACO_LOG("fg12: initialising from qualified scene color, motion and depth");
 #endif
   HRESULT hr = dev->QueryInterface(__uuidof(ID3D11Device5), reinterpret_cast<void**>(&S.dev));
   ID3D11DeviceContext* ctx = nullptr;
@@ -2017,8 +2017,8 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
   update_toggle();
   const bool qualified_external = external && external->mv && external->depth &&
                                   (!cfg.fg_hudless || external->hudless) && external->cam.valid;
-  // The inline ports don't start D3D12 while the title still has its startup logo or while
-  // DLSS-SR's own warmup is in progress. Once ready, keep handling their native-frame gaps.
+  // The inline ports start D3D12 only with complete scene inputs. Once ready, keep
+  // handling the intervals in which those inputs are absent.
   const bool want_init = cfg.fg_mode == "d3d12" && frames >= 300 &&
                          (!external || qualified_external || P.init_state != 0);
   // Aegis's portrait dialogue: the game renders a 16:9 frame of which a crop is presented
@@ -2045,12 +2045,12 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
       have_in = upscaler_fg_inputs(&in);
     }
 #endif
-    if (!have_in) {  // no DLSS this frame (menus, loading): present normally
+    if (!have_in) {  // no matched scene inputs (menus, loading): present normally
       S.reset = true;
       static int64_t last = 0;
       if (now_us() - last > 5000000) {
         last = now_us();
-        ACO_LOG("fg12: no DLSS inputs this frame (menus/loading?) - presenting normally");
+        ACO_LOG("fg12: no matched scene inputs this frame - presenting normally");
       }
     }
   }
