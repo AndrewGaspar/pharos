@@ -291,8 +291,9 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   const uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
   anvil11::stereo_display::begin(sc, flags, true);
+  const bool flat_bink = anvil11::sr::flat_bink_frame();
 #ifdef ANVIL11_STEREO_REPLAY
-  const bool wants_stereo = anvil11::stereo::wants_packed_output(sc);
+  const bool wants_stereo = !flat_bink && anvil11::stereo::wants_packed_output(sc);
   const bool stereo_image = anvil11::stereo::present(sc, wants_stereo);
 #else
   const bool wants_stereo = false;
@@ -320,9 +321,9 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (skip_mono_fg || !real_clock || !fg_present ||
+  if (flat_bink || skip_mono_fg || !real_clock || !fg_present ||
       !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
-    if (skip_mono_fg || !fg_present) fg12_break_history();
+    if (flat_bink || skip_mono_fg || !fg_present) fg12_break_history();
     const int64_t call = present_now_us();
     result = present();
     if (result == S_OK) {
