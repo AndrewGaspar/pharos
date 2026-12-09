@@ -87,8 +87,11 @@ On Framework's RTX 5070 Laptop GPU (NVIDIA 620.85.02, GE-Proton11-12 and DLSS-G
 310.9.16), both 1280×720 streams passed. At 2× the interpolation fractions were
 .431 and .536. At 4× they were {.181, .431, .691} and {.274, .536, .740}. The
 largest inter-eye phase difference was .105 of the 32-pixel real-frame movement.
-These data establish independent histories in the SDK. The game integration still
-needs paired eye-local motion and depth, then a check of rendered stereo disparity.
+With `pq`, both eyes instead moved right together at a fixed 96-pixel disparity.
+The three 4× intermediates preserved that disparity within 0.004 px. These data
+establish independent histories and matched timing for this SDK test. The game
+integration still needs paired eye-local motion and depth, then a check of rendered
+stereo disparity.
 
 ### D3D12 route measurements (2026-11-16)
 

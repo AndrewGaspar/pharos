@@ -357,6 +357,15 @@ struct EyeFeature {
 };
 
 // ---- SR resources ----
+struct FgEyeSnapshot {
+  ComPtr<ID3D11Texture2D> motion, depth, hudless;
+  FgCamera camera{};
+  UINT width = 0, height = 0;
+  float jitter_x = 0, jitter_y = 0;
+  uint64_t frame = kNoFrame;
+  bool has_hudless = false;
+};
+
 struct Res {
   bool tried = false, ok = false;
   ComPtr<ID3DDeviceContextState> state;
@@ -383,6 +392,7 @@ struct Res {
   FgCamera fg_camera{};
   uint64_t fg_frame = ~0ull, fg_copy = ~0ull;
   float fg_jx = 0, fg_jy = 0;
+  std::array<FgEyeSnapshot, 2> fg_eye;
   MotionInputs motion;
   uint64_t motion_frame = ~0ull;
   ComPtr<ID3D11ShaderResourceView> scene_srv, depth_srv;
@@ -689,6 +699,7 @@ void reset_sources() {
   S.output = {};
   S.fg_frame = S.fg_copy = kNoFrame;
   S.fg_depth.Reset();
+  S.fg_eye = {};
   {
     std::lock_guard lk(g_cam_mu);
     g_eye_input = {};
@@ -1158,6 +1169,45 @@ bool fg_camera(const Cam& cur, const Cam& prev, FgCamera& camera) {
   return true;
 }
 
+bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, ID3D11Texture2D* src) {
+  D3D11_TEXTURE2D_DESC desc{};
+  src->GetDesc(&desc);
+  if (dst) {
+    D3D11_TEXTURE2D_DESC old{};
+    dst->GetDesc(&old);
+    if (old.Width != desc.Width || old.Height != desc.Height || old.Format != desc.Format) dst.Reset();
+  }
+  if (!dst) {
+    desc.BindFlags = desc.MiscFlags = desc.CPUAccessFlags = 0;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, &dst))) return false;
+  }
+  c->CopyResource(dst.Get(), src);
+  return true;
+}
+
+void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth, const Cam& cur,
+                    const Cam& previous, float jx, float jy, uint64_t frame) {
+  if (!fg::capture_enabled() || config().compare || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
+    return;
+  // SR has already matched the camera, depth-list identity and graded scene for this eye.
+  // S.mv, the game's depth target and S.out can all be overwritten by replay of the other eye.
+  FgEyeSnapshot& view = S.fg_eye[eye];
+  FgCamera camera{};
+  const bool snapshot = config().fg_hudless;
+  if (!fg_camera(cur, previous, camera) || !snapshot_eye_texture(c, view.motion, S.mv.Get()) ||
+      !snapshot_eye_texture(c, view.depth, depth) ||
+      (snapshot && !snapshot_eye_texture(c, view.hudless, S.out.Get())))
+    return;
+  view.camera = camera;
+  view.width = C.sw;
+  view.height = C.sh;
+  view.jitter_x = jx * config().jitter_x;
+  view.jitter_y = jy * config().jitter_y;
+  view.has_hudless = snapshot;
+  view.frame = frame;
+}
+
 void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam& cur, const Cam& previous,
                        float jx, float jy, uint64_t frame) {
   if (stereo_active() || !fg::capture_enabled() || config().compare || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
@@ -1496,8 +1546,10 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
         c->CSSetShaderResources(0, 1, &ns);
         c->CSSetUnorderedAccessViews(0, 1, &nu, nullptr);
         done = evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
-        if (done && !reset && !stereo)
-          capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
+        if (done && !reset) {
+          if (stereo) capture_fg_eye(c, eye, depth.Get(), cur, history.previous, jx, jy, frame);
+          else capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
+        }
       }
     }
     if (!done && spatial) {
@@ -2700,6 +2752,31 @@ bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   out->jitter_y = S.fg_jy;
   out->frame = frame;
   out->cam = S.fg_camera;
+  return true;
+}
+
+bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load() - 1;
+  if (!stereo_active() || sc != C.sc || frame == kNoFrame || S.fg_eye[0].frame != frame ||
+      S.fg_eye[1].frame != frame)
+    return false;
+  for (unsigned eye = 0; eye < 2; ++eye) {
+    const FgEyeSnapshot& view = S.fg_eye[eye];
+    auto& in = out[eye];
+    in.mv = view.motion.Get();
+    in.depth = view.depth.Get();
+    in.hudless = view.has_hudless ? view.hudless.Get() : nullptr;
+    in.mv->AddRef();
+    in.depth->AddRef();
+    if (in.hudless) in.hudless->AddRef();
+    in.render_w = view.width;
+    in.render_h = view.height;
+    in.jitter_x = view.jitter_x;
+    in.jitter_y = view.jitter_y;
+    in.frame = frame;
+    in.cam = view.camera;
+  }
   return true;
 }
 

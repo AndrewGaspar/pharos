@@ -62,6 +62,13 @@ struct FgInputs {
   uint64_t frame = 0;                  // upscaler frame counter at execution
   FgCamera cam;
 };
+struct FgStereoInputs {
+  FgInputs eye[2];  // borrowed; both must be from the current real frame
+  ID3D11Texture2D* color[2]{};  // separate display-size eye images, including the HUD
+  // Pack two interpolated eye images in the same layout as the already-packed rendered frame.
+  // Called on the rendering thread. The backend restores the rendered image after the call(s).
+  bool (*compose)(ID3D11Texture2D* dst, ID3D11Texture2D* left, ID3D11Texture2D* right) = nullptr;
+};
 bool upscaler_fg_inputs(FgInputs* out);
 // Engine depth (AddRef'd) before Present advances the frame, including native TAA.
 ID3D11Texture2D* upscaler_cursor_depth(uint32_t& render_w, uint32_t& render_h);

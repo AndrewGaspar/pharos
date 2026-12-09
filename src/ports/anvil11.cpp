@@ -264,8 +264,8 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
-  if (stereo_image || !real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n)) {
-    if (stereo_image || !fg_present) fg12_break_history();
+  if (!real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image)) {
+    if (!fg_present) fg12_break_history();
     const int64_t call = present_now_us();
     result = present();
     if (result == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
