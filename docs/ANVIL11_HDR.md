@@ -125,16 +125,17 @@ single-slice RTV sampled red values 0, 128, 0 at the left, middle and
 right before the correction and 1, 128, 255 after it. The fixture also
 checked viewport restoration and declined a narrow scissor, a normal
 viewport and a missing logical-output identity.
-The r94 title dump has the same middle-third coverage, but there is no
-matching title draw trace. Confirm the title and a prerecorded movie
-with the correction enabled in the next live test.
+The r94 title dump has the same middle-third coverage. The r95 paired
+title and vault images verify the displayed result of the correction.
 
-For the first licensed validation, use the existing disposable lab with
+For licensed validation, use the existing disposable lab with
 `display=1920x1080@60`, `display.fullscreen=on` and `display.hdr=on`.
 Set `WindowMode=1`, `DisplayWidth=1920`, `DisplayHeight=1080` and
 `RefreshRate=60` in the cloned game INI before launch. Restore the clone
 and display settings at teardown. The Quiver `hdr --json` receipt must
-attest game format 10/scRGB and an active HDR compositor output.
+show Vulkan format 97 (`R16G16B16A16_SFLOAT`), colour space 1000104002
+(scRGB), and an active game and compositor HDR output. The mod status
+and physical raw header separately report DXGI format 10.
 The mod log records GetContainingOutput, GetDesc1, scRGB support and
 SetColorSpace1 results. On each scene or movie fixture,
 `quiver lab call INSTANCE hdr dump` queues one paired logical and
@@ -167,7 +168,55 @@ first game Present at stock RGBA8. Quiver's compositor was in HDR
 mode and recorded SDR transport with a full-width title and
 Whitechapel scene. The original startup size guard declined the
 carrier before querying HDR output. The title-specific startup size
-and view changes still require a new world and transport check.
+and view changes were retested together with the viewport fix.
+
+### Live mono validation
+
+The signed `cc4d1fd` build ran in the existing Rayblaster labs with
+GE-Proton11-12, DXVK v3.1.1-174, and the 30 fps cap. The two game logs
+show successful HDR output queries and scRGB colour-space negotiation
+against a 1,499-nit gamescope output. Gaslight r129 admitted its
+1600×900 startup surface and revalidated at 1920×1080 before the first
+game Present. Lumière r95 did the same from 1280×720 and logged its
+guarded final-copy correction. Quiver independently recorded scRGB
+transport for both titles. The later one-frame render traces record the
+game's original draw state before the hook. Unity still supplies the
+centered viewport there. The recorded logical, physical and WSI images
+show the corrected result after the draw.
+
+Gaslight r129's prerecorded movie pair at frame 553 and Bink-backed
+title at frame 1310 kept the native SDR code values to within 0.094 DN.
+The live title reached both outer edges in the logical and physical
+images. Lumière r95's movie frame 523 and paper-white title frame 1517
+also passed the paired round trip. The Unity title had 240 visible
+columns in each 240-column edge band. No world inputs were read back for
+any of those frames. The two labs were taken down and their cloned INIs
+and baseline display, Sight and stereo settings were verified restored.
+
+Gaslight's Whitechapel alley was recorded in world frame 2609 with all
+five render receipts and matching exposed-light and pre-HUD grade
+captures. The entire width was live in both paired images, with 240
+visible columns in each edge band. Among 1,871,260 measured below-knee
+pixels, the 90th percentile grade error was 0.057 DN. All 359 expected
+expanded highlights agreed with the measured gain within tolerance.
+The 95th percentile RGB error was 0.267 nits. Measured peak luminance
+was 838.55 nits in the paired buffer and 811.38 nits in the adjacent
+independent WSI frame.
+
+Lumière's candlelit vault world pair at frame 2171 had all five render
+receipts and matching inputs. Both paired images use the full extent
+with 138 and 209 qualifying visible columns in the left and right
+edge bands. Unity's native final copy sets opaque alpha for the logical
+buffer. The scene grade and the raw FP16 output keep the original grade
+alpha, and the physical scRGB flip ignores alpha. Requiring exact grade
+RGB and the verified opaque logical alpha gives 350,694 below-knee
+witnesses with a 0.025 DN grade error at the 90th percentile, and 99
+expanded highlight witnesses. The latter have a
+0.602-nit RGB error at the 95th percentile and match the 999.66-nit
+predicted 99th percentile to within 0.29 nits. The paired and WSI frames
+both reached 999.375 nits. A second camera angle in each fixture passed
+the same grade, highlight and geometry checks. These results cover
+mono with the measured HDR display path and SR, FG, and stereo disabled.
 
 ## HDR and Super Resolution layout probe
 
@@ -365,4 +414,43 @@ xvfb-run -a sh -c '
     wine build/hdr-probe/compose.exe build/hdr-probe/nonfinite.bin build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/nonfinite.fp16
 '
 python3 tools/interop-test/anvil11_hdr_compose_qa.py build/hdr-probe --verify
+```
+
+## Recording physical mono FG output
+
+In a disposable lab, `fg-hdr-capture arm` requests one uninterrupted group. Poll
+`fg-hdr-capture status` or use `fg-hdr-capture cancel`. The probe waits for
+two consecutive, qualified scRGB world frames from the inline mono FG presenter.
+It copies the actual swapchain buffer immediately before each driver Present and
+accepts only `S_OK`. The full group contains the previous rendered image, every
+generated leg in order, and the current rendered image. A resize, native-only
+interruption, wrong binding or rejected Present prevents completion. The
+existing SDR band and pacing trace has its own trigger and format.
+
+After `saved`, collect the returned directory under the mod's run output.
+`manifest.json` appears only after every frame and its SHA-256 have been saved.
+Each indexed `.raw` holds tightly packed little-endian RGBA16F STAGING bytes from
+the physical image. The sidecar gives its DXGI format and colour space, plus
+equivalent Vulkan values for Quiver's raw capture reader. Each manifest entry
+gives the game serial, HDR swapchain generation, HDR carrier frame and generated
+index. Present sequence numbers count successful submissions during this capture.
+Use a copy of the manifest to add preregistered `regions` for the grader. A
+physical buffer sampled before Present demonstrates the application's submitted
+pixels. Display or streaming measurements establish downstream delivery.
+
+The recorder keeps at most seven full images, up to 224 MiB of packed pixels.
+It reads one staging texture per later Present, after the measured interval.
+The wait and readback each expire after 240 Present polls or 20 seconds (tested
+on the next poll or status request). The current master enables FG on SDR only.
+A request on that path cannot produce an HDR group. The capture adds no HDR
+generation and requires the qualified mono HDR presenter to admit FG first.
+
+A CPU-only fixture exercises the output writer with padded rows, signed scRGB,
+complete 2× through 6× sequences and rejected gaps. It creates a new output
+directory, with a synthetic 4× group for decoder checks.
+
+```sh
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -Isrc -static \
+    tools/interop-test/fg_hdr_capture_files_test.cpp -ladvapi32 -o fg-hdr-files.exe
+wine fg-hdr-files.exe cpu-fg-group
 ```
