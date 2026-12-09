@@ -274,6 +274,21 @@ motion interpolation measurement. In a separate startup attempt (r81),
 a 1280×720 lab with saved 1920×1080 remained on the splash before the
 game's first Present. The matched-resolution r82 run reached the game.
 
+### Full-width Rayblaster gameplay
+
+Rayblaster r84 on `5c30038` used the game’s 1920×1080 eye on a 3840×1080
+Quiver side-by-side carrier. The captured startup movie filled both
+1920×1080 panes, and all 2,073,600 pixels per pane matched. In the vault,
+both Quality and native stereo frames packed their distinct 1920×1080
+eye images exactly. The four controller glyph rings retained their
+positions and measured 35×35 pixels in each eye, with the B glyph 36×35.
+
+Two gameplay pans each produced 30 complete 3× batches. All 40 sampled
+generated bands in each trace showed both visible, distinct eyes. Median
+Present intervals were 16.67 ms at Quality and 16.67 ms at native
+resolution with Super Resolution off. These are measured 60 Hz headless
+display results on Rayblaster, with the game’s own vault save.
+
 ### Later-memory lab fixture
 
 Rayblaster r83 tested the public MSoniSama Sequence 3 Ubisoft Connect save
