@@ -218,6 +218,79 @@ both reached 999.375 nits. A second camera angle in each fixture passed
 the same grade, highlight and geometry checks. These results cover
 mono with the measured HDR display path and SR, FG, and stereo disabled.
 
+## HDR and Super Resolution layout probe
+
+The lab-only `[hdr] sr_layout_probe=1` startup flag also requires
+`mono_probe=1` and its original admission checks. SR, FG and stereo
+remain off. Unity's 1280×720 and Syndicate's 1600×900 startup buffers
+retain their original sizes. At the first matching resize with the
+verified monitor-filling 1920×1080 client, the carrier keeps a physical
+1920×1080 output and gives the game one private 1280×720 RGBA8 buffer.
+The game sees the same logical extent through the DXGI descriptor,
+buffer and client-coordinate hooks. The carrier associates that extent
+and texture with a generation. It publishes them after successful
+allocation and DXGI resize. A matching repeat can reuse the exact same
+driver surface, while an unrelated resize returns to native sizing.
+
+The ordinary D3D11 SR route observes those extents without creating a
+second virtual framebuffer or evaluating DLSS. The probe presents the
+whole logical image through a spatial paper-white blit while scRGB is
+active, or through a spatial RGBA8 blit after HDR retirement. The
+existing equal-extent HDR world compose uses its original shader.
+The opt-in `hdr` status includes the render extent, output extent and
+generation and identifies the path as spatial only. A licensed follow-up
+must verify that the game actually draws its scene at the logical size,
+then qualify the HDR evaluation and the full-output HUD separately.
+
+Unity r96 reached the exact split but its game settings still reported
+1920×1080. In the vault trace the depth, tone-map, grade and HUD stages
+all ran at 1920×1080. The final copy used a 426×720 viewport at x=426
+on the logical 1280×720 buffer. The spatial output reproduced that
+buffer at 1920×1080 with 0.040 SDR-code p99 error, so the transport
+alone did not establish the render mode.
+Gaslight r130 kept full-width title and gameplay with the same split.
+Its world spatial comparison reached 0.173 SDR-code p99 error, but the
+engine continued to draw the scene, depth, grade and HUD at 1920×1080.
+In both ports only the final private game buffer had become smaller.
+
+The layout follow-up uses the existing window-thread Settings::Apply
+path after a committed scRGB split survives startup. It re-enumerates
+render modes at two thirds, requests 1280×720 and retains 1920×1080 as
+the physical output. An accepted mode request is a settings receipt.
+Only the subsequent scene and depth trace verifies the applied render
+extent. On Unity, the centered-third fix can also handle the witnessed
+720p logical viewport, with both the shader source and destination
+required to match the supported logical size.
+
+The layout-only follow-up `0e8b43f` confirmed the native render size in
+Unity r97 and Syndicate r131. Both live settings copies reported
+1280×720 at 60 Hz. Unity vault Presents 3784–3785 and Syndicate
+Whitechapel Presents 2995–2996 show render-sized linear depth, FP16
+tone-map input, grade and return, and the original 2× MSAA HUD. The
+pre-hook trace records Unity's malformed x=426, width=426 final viewport
+on its 1280×720 buffer. The mod log records the exact viewport repair,
+and the final readback confirms the full-width image. Syndicate's final
+viewport already fills the logical target and needs no repair.
+
+Paired 1920×1080 physical scRGB readbacks cover all 240 columns in each
+outer edge band in both games. The world comparison to the corresponding
+spatial SDR reference reached 0.068 SDR-code p99 error in Unity
+(frame 3577) and 0.216 in Syndicate (frame 2784). The title comparisons
+reached 0.087 and 0.094 SDR-code p99 error. Peak paper white was 202.97
+nits. Quiver independently recorded both games and the output in HDR
+with FP16 scRGB swapchains. DLSS remained off in all four captures.
+
+A software D3D11/DXGI fixture exercised both startup sizes on
+llvmpipe. An outstanding physical-buffer reference made the first
+resize fail and kept the original descriptor, client extent and logical
+texture. After releasing the reference, both fixtures committed
+1280×720 over 1920×1080, reused the verified physical carrier on a
+logical-size echo, and discarded the previous logical texture and
+frame receipt. An unrelated resize left the split mode. The fixture
+read the expected left and right colors on the first and last rows of
+both the FP16 image and the RGBA8 fallback. The native 1920×1080 control
+reported the same edge values with the probe off.
+
 ## Frame generation interoperability
 
 Pharos and Aegis already share the mono `fg_color::Converter` and

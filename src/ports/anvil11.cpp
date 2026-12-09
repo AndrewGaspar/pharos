@@ -517,7 +517,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DE
   const DXGI_MODE_DESC* m = want;
   if (want && (sc == g_sc.load() || (!g_sc.load() && render_window(sc)))) {
     real = *want;
-    if (anvil11::sr::real_mode(&real.Width, &real.Height)) m = &real;
+    if (anvil11::hdr::layout_target(sc, real) || anvil11::sr::real_mode(&real.Width, &real.Height)) m = &real;
   }
   HRESULT hr = orig<decltype(hk_ResizeTarget)>(sc, SwapChain_ResizeTarget)(sc, m);
   ACO_LOG("swapchain ResizeTarget(%ux%u @%u/%u fmt %d) -> 0x%08lx (caller 0x%llx)", m ? m->Width : 0, m ? m->Height : 0,
