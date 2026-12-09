@@ -88,6 +88,8 @@ const aco::Config& settings() {
   return backend_settings();
 }
 
+int bootstrap_delay_ms() { return config().fg_bootstrap_delay_ms; }
+
 bool capture_enabled() {
   return g_capture.load(std::memory_order_relaxed);
 }

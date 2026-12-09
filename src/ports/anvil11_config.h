@@ -45,6 +45,7 @@ struct Config {
   int fg_count = 2, fg_count_min = 2, fg_count_max = 4;  // 0 count selects Automatic.
   int fg_target_hz = 0;  // 0 detects the display refresh.
   int fg_trace_presents = 1200, fg_trace_shots = 120;  // lab-only present tracing limits
+  int fg_bootstrap_delay_ms = 0;  // lab only: deliberately hold the bootstrap gate during real presents
 
   bool swap_eyes = false;
   float eye_offset_m = 0.0325f, convergence_m = 4.0f;

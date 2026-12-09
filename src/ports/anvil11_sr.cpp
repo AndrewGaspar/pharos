@@ -440,6 +440,7 @@ struct Res {
   std::vector<std::pair<ComPtr<ID3D11View>, ComPtr<ID3D11View>>> subs;  // game view -> twin view
   bool ui_depth_refused = false;
   std::array<EyeFeature, 2> features;
+  std::vector<NVSDK_NGX_Handle*> retired_features;
   ngx::Params create_p, eval_p;  // reused only during serial execution on the immediate context
   EyeStamp output;
 } S;
@@ -723,11 +724,22 @@ void reset_temporal() {
   g_jitter_on = false;
 }
 
+// Only called with the bootstrap gate held, after all other access to S was excluded by g_mu.
+void release_retired_features() {
+  for (auto* handle : S.retired_features) ngx::release_feature(handle);
+  S.retired_features.clear();
+}
+
 void release_features() {
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
   for (auto& feature : S.features) {
-    if (feature.handle) ngx::release_feature(feature.handle);
+    if (feature.handle) {
+      if (ngx_calls) ngx::release_feature(feature.handle);
+      else S.retired_features.push_back(feature.handle);
+    }
     feature = {};
   }
+  if (ngx_calls) release_retired_features();
   reset_temporal();
 }
 
@@ -1426,6 +1438,10 @@ bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
 // Create the features at Present before the next scene needs them. Keep allocations across an
 // on/off toggle, but invalidate each eye's history so its first evaluation resets.
 void prepare_feature() {
+  if (fg12_bootstrapping()) return;
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
+  if (!ngx_calls) return;
+  release_retired_features();
   if (!g_toggle.value || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
   const unsigned eyes = stereo_active() ? 2 : 1;
   for (unsigned eye = 0; eye < eyes; ++eye) {
@@ -1534,7 +1550,9 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
     }
   }
   bool want = allow_dlss && g_toggle.value && view.graded == frame && depth && cur_ok &&
-              (!stereo || history.attempted != frame) && ensure_ngx() && ensure_mv();
+              (!stereo || history.attempted != frame) && !fg12_bootstrapping();
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::defer_lock);
+  want = want && ngx_calls.try_lock() && ensure_ngx() && ensure_mv();
   ID3D11ShaderResourceView* dsrv = depth ? srv_for(depth.Get(), S.depth_key, S.depth_srv, DXGI_FORMAT_R32_FLOAT) : nullptr;
   want = want && dsrv;
   bool reset = true;
@@ -2670,7 +2688,7 @@ bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D1
     if (!std::isfinite(camera.r[L.eye][i])) return false;
   const uint64_t frame = g_frame.load();
   float jx = 0, jy = 0;
-  const bool jitter = g_jitter_on.load();
+  const bool jitter = g_jitter_on.load() && !fg12_bootstrapping();
   if (jitter) jitter_px(frame, &jx, &jy);
   if (depth_camera) {
     std::lock_guard lk(g_cam_mu);
@@ -2857,7 +2875,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     const bool ready = stereo_active() ?
         g_eye_scene[0].upscaled == frame && g_eye_scene[1].upscaled == frame :
         S.features[0].history.recent(frame);
-    g_jitter_on = g_toggle.value && config().jitter && ready;
+    g_jitter_on = g_toggle.value && config().jitter && ready && !fg12_bootstrapping();
     for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
@@ -2986,7 +3004,8 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   }
   (imm ? st.cam_imm : st.cam_def)++;
   const uint64_t frame = g_frame.load();
-  const bool jitter = !stereo_active() && g_jitter_on.load() && !(imm && g_eye_scene[0].ui_phase.load());
+  const bool jitter = !stereo_active() && g_jitter_on.load() && !fg12_bootstrapping() &&
+                      !(imm && g_eye_scene[0].ui_phase.load());
   // Vert+ first: the camera DLSS and the UI pass see is the widened one (set_vert_plus).
   const float zoom = vert_zoom();
   if (zoom != 1.0f) apply_zoom(c, zoom);
