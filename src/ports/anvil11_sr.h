@@ -25,6 +25,9 @@ namespace aco { struct FgInputs; }
 //    copy run at D into the real back buffer. The UI pass itself is redirected to a D-sized copy
 //    of its 2x MSAA target with scaled viewports, so the HUD is drawn sharp at D.
 namespace anvil11::sr {
+#ifdef ANVIL11_STEREO_REPLAY
+bool stereo_native_frame();
+#endif
 
 // True while the port issues its own D3D11 calls: the context hooks pass straight through.
 extern thread_local bool t_internal;

@@ -51,6 +51,8 @@ struct GameHooks {
   void (*present)(uint64_t frame);
   // Lab: state as JSON.
   const char* (*status)();
+  // Optional: the title has applied native antialiasing Off and is not pending a change.
+  bool (*native_aa_off)() = nullptr;
 };
 
 struct Profile {

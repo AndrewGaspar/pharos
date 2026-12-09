@@ -36,8 +36,6 @@ Layout desired() {
 void announce(Layout layout) {
   if (announced && layout == last) return;
   const char* name = layout == Layout::sbs ? "sbs" : layout == Layout::hsbs ? "hsbs" : "mono";
-  static std::once_flag sdk;
-  std::call_once(sdk, aco::quiver_init);
   aco::quiver_stereo_layout(name);
   if (layout != Layout::mono || last != Layout::mono)
     aco::hypr_set_window_tag(layout == Layout::sbs ? "stereo-sbs" : layout == Layout::hsbs ? "stereo-hsbs" : "");

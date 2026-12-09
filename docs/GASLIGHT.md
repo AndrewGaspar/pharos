@@ -3,7 +3,7 @@
 Gaslight is the Pharos port for Assassin's Creed Syndicate (Ubisoft product 1875, `ACS.exe`,
 AnvilNext 2.0, Direct3D 11 under DXVK). This document covers what was found, how each finding was
 established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2) and the plan for Frame
-Generation (FG) and stereo. No FG or stereo code exists yet.
+Generation (FG) and stereo. Stereo replay is available in the lab for testing.
 
 Phase 1 delivered:
 
@@ -839,9 +839,33 @@ horizontal projection terms as metadata from matching pixel shaders with complet
 Rayblaster `gaslight` r96 `cap-002` reported nine accepted draw records from three distinct
 world camera blocks. All nine passed the offline checker, with a maximum projection error of
 0.019 px and additional world-space round-trip error of 0.000017 m. The Continue menu control
-(`cap-001`) emitted no probe records. The live renderer still produces one view. The first
-device replay test should disable native AA and DLSS, replay a fixed frame at zero separation
-and compare both native output images pixel by pixel before testing nonzero disparity.
+(`cap-001`) emitted no probe records.
+
+### Native stereo in the lab
+
+The experimental lab replay submits the same simulation frame twice with independent
+camera constants. It runs only after an explicit lab request, with game AA and DLSS disabled.
+The replay checks for the known depth, tonemap and colour grade shader passes in both eyes.
+The compositor can temporarily pack the independent images into a half-width side-by-side
+frame on an SDR back buffer.
+
+- `stereo capture 0` saves a zero-separation control. `stereo capture 64` saves the two native
+  eye images at 64 mm separation. Each capture reports the recorded command count and the
+  number of deferred lists with a qualified eye camera.
+- `stereo trace 64` also saves per-eye screenshots of the known lighting, fog, tonemap and
+  grade targets from the native AA-off trace. The `shadow` raw target is float32, the
+  `first-light`, `lighting` and `fog` targets are four-channel float16, and the `tonemap`
+  and `grade` targets are four-channel uint8. Files have no header or row padding and use
+  the width and height reported by the matching capture.
+- `stereo show 64 10` presents a ten-frame packed demo and saves its final back buffer.
+  Poll `stereo` for the result. The frame count accepts 1 through 60.
+
+Rayblaster r98 measured the first native replay at a fixed 1280×720 Sequence 4 alley. At zero
+separation the mean absolute RGB difference was 0.0193 out of 255 across the image. At 64 mm,
+phase correlation measured −12.86, +9.04 and +13.04 px horizontal disparities on the near trim,
+midground brick and far building, with vertical residuals under 0.043 px. Ray-matched patches
+on the right-hand wall were a median 1.26 stops darker in the right eye. The local shading
+difference is still under investigation.
 
 ### D3D11 replay
 
