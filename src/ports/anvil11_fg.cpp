@@ -66,12 +66,12 @@ bool nvidia_device(ID3D11Device* device) {
          SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId == 0x10de;
 }
 
-bool eligible_chain(IDXGISwapChain* sc, bool stereo_image) {
+bool eligible_chain(IDXGISwapChain* sc) {
   using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
   DXGI_SWAP_CHAIN_DESC desc{};
   return SUCCEEDED(aco::orig<GetDesc>(sc, aco::vt::SwapChain_GetDesc)(sc, &desc)) &&
          (desc.BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
-          (stereo_image && desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)) &&
+          desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) &&
          desc.SampleDesc.Count == 1 &&
          (desc.SwapEffect == DXGI_SWAP_EFFECT_DISCARD || desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL) &&
          aco::fg_color::space(sc, desc.BufferDesc.Format) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
@@ -106,7 +106,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     return false;
   }
   if ((flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) != 0 ||
-      !eligible_chain(sc, stereo_image)) {
+      !eligible_chain(sc)) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }

@@ -797,8 +797,8 @@ the movies.
 ## Frame Generation
 
 The experimental `[fg] enabled=1` path uses the shared DLSS-G D3D12 backend. It is off by
-default. It presents inline on the game's native NVIDIA SDR RGBA8 swapchain. The options select
-2× through 6× or Automatic, within the driver's limits. Automatic uses the requested multiplier
+default. It presents inline on the game's native NVIDIA SDR RGBA8 or BGRA8 swapchain. The options
+select 2× through 6× or Automatic, within the driver's limits. Automatic uses the requested multiplier
 range, measured frame rate and display refresh or explicit target rate. For a qualified
 side-by-side frame the backend interpolates the left and right eyes with separate NGX
 histories. It packs and displays a generated pair only after both eyes with the same
@@ -809,11 +809,19 @@ By code inspection, the input is DLSS's display-sized result copied just before 
 the full-size reversed device-depth copy from the identified depth pass, and SR's camera-reprojected
 motion vectors. The hook requires the depth pass to have been submitted in the same frame, a
 successful non-reset DLSS evaluation, and a matching final copy. Comparison mode, cropped views
-and frames without the required inputs use the game's current frame. The first complete frame
+without a matching viewport and frames without the required inputs use the game's current frame. The first complete frame
 after a gap seeds DLSS-G history without showing an intermediate frame.
 In stereo, the per-eye snapshots are copied immediately after each eye's DLSS evaluation.
 The final eye colours come from the matching packed frame. If either snapshot is missing,
 the rendered pair is presented directly.
+
+The HUD-less input uses the physical eye's colour format. A typed shader read and write preserves
+the colour channels when converting RGBA to BGRA. On Framework's RTX 5070 Laptop, the D3D11 check
+preserved all four channels of asymmetric swatches at 1280×720 and during fitted 520×288 to
+1040×576 enlargement. The BGRA D3D11–D3D12 shared texture round trip matched all 32,768 pixels.
+DLSS-G 310.9.16 generated ordered images in a 3× 1280×720 mono test and a 5× 1040×576 paired test,
+with zero channel error on static swatches in all ten generated images.
+
 The D3D12 worker also waits for a qualified frame before initialising. In the launch lab,
 initialising during the logo coincided with a stall at frame 301 after a live resolution change
 (Rayblaster r100). With the display mode set before startup, the same earlier build reached FG

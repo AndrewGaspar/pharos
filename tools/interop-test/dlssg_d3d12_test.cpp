@@ -3,13 +3,14 @@
 // pixels; motion vectors describe the move. After evaluating frame A then frame B, the generated frame
 // should show the square halfway (if it is untouched/copied, generation doesn't work).
 //   WINEDLLOVERRIDES="d3d11,dxgi,d3d12,d3d12core,nvapi64=n" wine dlssg_d3d12_test.exe <dir with nvngx_dlssg.dll>
-//     [count] [opts r/h/u/s/p/q] [frames] [step px] [mvscale_x [mvscale_y]] [width height [square px]]
+//     [count] [opts r/h/u/s/p/q/b] [frames] [step px] [mvscale_x [mvscale_y]] [width height [square px]]
 // count = DLSSG.MultiFrameCount (generated frames per real frame: 1 = 2x, 3 = 4x, 5 = 6x). Every
 // generated index gets its own output; the test reports where each one put the square (expected at
 // t = index / (count + 1) between the last two real frames) and each index's GPU time.
 // opts: r OutputReal, h HUDLess, u log UAVs, s one command list + fence signal per index (as the mod).
 // p: two same-size, independent NGX handles with mirrored motion and the same frame/index IDs.
 // q (with p): both witnesses move right at a constant 96-pixel stereo disparity.
+// b: use BGRA8 colour textures and check asymmetric RGB swatches in every generated image.
 // Env DLSSG_CREATE="k=v,..." / DLSSG_EVAL="k=v,..." add unsigned-int parameters (v with '.' = float).
 #include <windows.h>
 #include <d3d12.h>
@@ -19,6 +20,7 @@
 #include <nvsdk_ngx_defs_dlssg.h>
 #include <nvsdk_ngx_params.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
@@ -121,6 +123,8 @@ static void STDMETHODCALLTYPE hk_uav(ID3D12Device* d, ID3D12Resource* r, ID3D12R
 
 UINT W = 512, H = 256, SQ = 48;
 constexpr UINT X0 = 100, Y0 = 100;
+constexpr UINT kSwatchX = 16, kSwatchY = 16, kSwatchSize = 48;
+constexpr uint32_t kBgraSwatches[] = {0xffe11029, 0xffcd3287, 0xff1c5cc7};
 
 struct Ctx {
   ID3D12Device* dev;
@@ -269,6 +273,8 @@ int main(int argc, char** argv) {
   bool split = opts.find('s') != std::string::npos;
   const int eyes = opts.find('p') != std::string::npos ? 2 : 1;
   const UINT disparity = eyes == 2 && opts.find('q') != std::string::npos ? 96 : 0;
+  const bool bgra = opts.find('b') != std::string::npos;
+  const auto color_format = bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
   // e<k>: evaluate with MultiFrameCount k (created with count); d: alternate k and count per frame
   // (changing the multiplier without re-creating the feature; the last frame uses k).
   unsigned ec = count;
@@ -282,7 +288,7 @@ int main(int argc, char** argv) {
   const float MVSCALE_Y = argc > 7 ? float(atof(argv[7])) : MVSCALE_X;
   if (argc > 9) W = atoi(argv[8]), H = atoi(argv[9]);
   if (argc > 10) SQ = atoi(argv[10]);
-  if (frames < 3 || !STEP || !SQ || uint64_t(Y0) + SQ > H ||
+  if (frames < 3 || !STEP || !SQ || uint64_t(Y0) + SQ > H || (bgra && W < kSwatchX + 3 * kSwatchSize) ||
       uint64_t(frames - 1) * STEP + X0 + SQ + disparity > W) {
     printf("invalid witness geometry: need at least three frames and a square that stays within the image\n");
     return 1;
@@ -380,6 +386,11 @@ int main(int argc, char** argv) {
         uint32_t g = ((x / 8 + y / 8) & 1) ? 0x50 : 0x30;
         img[y * W + x] = in ? 0xffffffffu : (0xff000000u | g << 16 | g << 8 | g);
       }
+    if (bgra)
+      for (unsigned i = 0; i < 3; ++i)
+        for (UINT y = kSwatchY; y < kSwatchY + kSwatchSize; ++y)
+          for (UINT x = kSwatchX + i * kSwatchSize; x < kSwatchX + (i + 1) * kSwatchSize; ++x)
+            img[y * W + x] = kBgraSwatches[i];
   };
   std::vector<float> dep(W * H, 0.5f);
   auto half = [](float v) {
@@ -401,14 +412,14 @@ int main(int argc, char** argv) {
   const std::vector<uint32_t> magenta(W * H, 0xffff00ffu);
   for (int side = 0; side < eyes; ++side) {
     auto& e = eye[side];
-    for (auto& t : e.color) t = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, rt, false);
+    for (auto& t : e.color) t = tex(c, color_format, rt, false);
     e.depth = tex(c, DXGI_FORMAT_R32_FLOAT, rt, false);
     e.mv = tex(c, DXGI_FORMAT_R16G16_FLOAT, rt, false);
-    if (want_real) e.outreal = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, uav, true);
+    if (want_real) e.outreal = tex(c, color_format, uav, true);
     upload(c, e.depth, dep.data(), 4, rt);
     e.out.resize(count + 1);
     for (unsigned i = 1; i <= count; ++i) {
-      e.out[i] = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, uav, true);
+      e.out[i] = tex(c, color_format, uav, true);
       upload(c, e.out[i], magenta.data(), 4, uav);
     }
     r = alloc(&e.raw);
@@ -420,7 +431,7 @@ int main(int argc, char** argv) {
     p.ui(NVSDK_NGX_Parameter_Height, H);
     p.ui(NVSDK_NGX_DLSSG_Parameter_Width, W);
     p.ui(NVSDK_NGX_DLSSG_Parameter_Height, H);
-    p.ui(NVSDK_NGX_DLSSG_Parameter_BackbufferFormat, DXGI_FORMAT_R8G8B8A8_UNORM);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_BackbufferFormat, color_format);
     p.ui(NVSDK_NGX_DLSSG_Parameter_InternalWidth, W);
     p.ui(NVSDK_NGX_DLSSG_Parameter_InternalHeight, H);
     p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, count);
@@ -550,6 +561,16 @@ int main(int argc, char** argv) {
       const double pair_delta = side == 0 ? 0 : std::fabs(t - phase[idx]);
       const double disparity_error = side && disparity ? std::fabs(x - other_x[idx] - disparity) : 0;
       bool ok = magenta_px == 0 && x > 0 && t > last_t && t < 1 && pair_delta <= 0.15 && disparity_error <= 2.0;
+      if (bgra) {
+        int max_delta = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+          const auto px = output[(kSwatchY + kSwatchSize / 2) * W + kSwatchX + i * kSwatchSize + kSwatchSize / 2];
+          for (int channel : {0, 8, 16})
+            max_delta = std::max(max_delta, std::abs(int((px >> channel) & 255) - int((kBgraSwatches[i] >> channel) & 255)));
+        }
+        printf("eye %d index %u: BGRA swatches max channel delta %d DN\n", side, idx, max_delta);
+        ok = ok && max_delta <= 4;
+      }
       phase[idx] = t;
       other_x[idx] = x;
       last_t = t;
