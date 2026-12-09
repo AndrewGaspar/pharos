@@ -193,6 +193,9 @@ void jitter_px(uint64_t index, float* x, float* y) {
 
 std::atomic<bool> g_routing{false};    // the frame goes through Gaslight (a held render size, or SR on)
 std::atomic<bool> g_hdr_layout{false};  // this owner's logical buffer is supplied directly by HDR
+std::atomic<bool> g_hdr_eval{false};
+std::atomic<uint64_t> g_hdr_generation{0};
+std::atomic<uint64_t> g_hdr_epoch{0};  // Never reused across chain replacement or resize.
 std::atomic<bool> g_jitter_on{false};  // SR is on and DLSS can run: main-camera uploads are jittered
 std::atomic<bool> g_motion_flags_on{false};
 std::atomic<int> g_lag{0};             // deferred lists run this many frames after they are recorded
@@ -209,6 +212,7 @@ struct MapRec {
   ID3D11DeviceContext* ctx;
   ID3D11Resource* r;
   void* p;
+  uint64_t hdr_generation;
 };
 std::mutex g_map_mu;
 std::vector<MapRec> g_maps;
@@ -217,6 +221,26 @@ std::unordered_map<ID3D11DeviceContext*, uint64_t> g_ctx_index;  // deferred: ji
 std::unordered_map<ID3D11CommandList*, uint64_t> g_list_index;
 std::unordered_map<ID3D11DeviceContext*, ComPtr<ID3D11Texture2D>> g_fg_depth_lists;  // g_map_mu
 constexpr GUID kFgDepthTag{0xe1c9370c, 0x1851, 0x4f5a, {0x9e, 0xe0, 0x0b, 0xe5, 0xd0, 0x79, 0xe8, 0xd1}};
+constexpr GUID kHdrDepthTag{0x327e2810, 0x44ea, 0x4f99, {0xac, 0x3c, 0x0b, 0x28, 0x17, 0x28, 0x02, 0x43}};
+constexpr GUID kHdrDepthSourceTag{0x2ee74782, 0x5b73, 0x458e, {0x85, 0x7b, 0xa4, 0x30, 0x91, 0xb4, 0x84, 0xd2}};
+constexpr GUID kHdrCameraTag{0x330d08bf, 0x20c5, 0x4951, {0xad, 0xb2, 0x0b, 0x7b, 0x61, 0xe4, 0xc3, 0xcf}};
+struct HdrCamera {
+  Cam camera{};
+  uint64_t epoch = 0;
+  uint64_t upload_frame = kNoFrame;
+};
+struct HdrUpload {
+  ComPtr<ID3D11Buffer> buffer;
+  HdrCamera camera;
+};
+struct HdrRecording {
+  std::array<HdrUpload, 8> uploads;
+  unsigned next_upload = 0;
+  ComPtr<ID3D11Texture2D> depth, source;
+  HdrCamera bound;
+  bool observed_depth = false;
+};
+std::unordered_map<ID3D11DeviceContext*, HdrRecording> g_hdr_recordings;  // g_map_mu
 // Native motion flags are drawn in a deferred list. Record the bindings with the list and
 // publish them only after that list executes on the immediate context.
 struct MotionInputs {
@@ -430,7 +454,7 @@ struct EyeFeature {
   NVSDK_NGX_Handle* handle = nullptr;
   UINT rw = 0, rh = 0, dw = 0, dh = 0;
   std::string preset;
-  bool tried = false;
+  bool tried = false, hdr = false;
   EyeHistory<Cam> history;
 };
 
@@ -494,6 +518,7 @@ struct Res {
   std::vector<std::pair<ComPtr<ID3D11View>, ComPtr<ID3D11View>>> subs;  // game view -> twin view
   bool ui_depth_refused = false;
   std::array<EyeFeature, 2> features;
+  ComPtr<ID3D11Texture2D> hdr_exposure;
   std::vector<NVSDK_NGX_Handle*> retired_features;
   ngx::Params create_p, eval_p;  // reused only during serial execution on the immediate context
   EyeStamp output;
@@ -503,6 +528,28 @@ std::mutex g_depth_mu;
 ComPtr<ID3D11Texture2D> g_depth;  // the R32F copy of the device depth (linear-depth pass, RT1)
 ComPtr<ID3D11Texture2D> g_fg_depth;  // the copy actually submitted on the immediate context this frame
 uint64_t g_fg_depth_frame = ~0ull;  // g_depth_mu
+ComPtr<ID3D11Texture2D> g_hdr_depth, g_hdr_depth_source;  // g_depth_mu
+HdrCamera g_hdr_camera;             // g_depth_mu
+uint64_t g_hdr_depth_frame = kNoFrame;
+
+bool same_hdr_camera(const HdrCamera& a, const HdrCamera& b) {
+  return a.epoch && a.epoch == b.epoch && !std::memcmp(&a.camera, &b.camera, kCamBytes);
+}
+
+void note_hdr_depth(ID3D11Texture2D* texture, ID3D11Texture2D* source, const HdrCamera& camera) {
+  std::lock_guard lock(g_depth_mu);
+  const auto frame = g_frame.load();
+  // Gaslight r130 submits the same exact depth draw twice. They can use different
+  // CB objects, but byte-identical cameras and the same source/destination.
+  const bool duplicate = g_hdr_depth.Get() == texture && g_hdr_depth_source.Get() == source &&
+                         same_hdr_camera(g_hdr_camera, camera);
+  const bool usable = texture && source && camera.epoch == g_hdr_epoch.load() &&
+                      (g_hdr_depth_frame != frame || duplicate);
+  g_hdr_depth_frame = frame;
+  g_hdr_depth = usable ? texture : nullptr;
+  g_hdr_depth_source = usable ? source : nullptr;
+  g_hdr_camera = camera;
+}
 
 void note_fg_depth(ID3D11Texture2D* depth) {
   const uint64_t frame = g_frame.load();
@@ -798,6 +845,9 @@ void reset_sources() {
   g_depth.Reset();
   g_fg_depth.Reset();
   g_fg_depth_frame = kNoFrame;
+  g_hdr_depth.Reset();
+  g_hdr_depth_source.Reset();
+  g_hdr_depth_frame = kNoFrame;
   for (auto& eye : g_eye_scene) {
     eye.graded = eye.ui_redirected = eye.ui_unjittered = eye.presented = eye.upscaled = eye.depth_frame = kNoFrame;
     eye.fitted_copy = eye.fitted_source_frame = eye.output_frame = kNoFrame;
@@ -1365,6 +1415,94 @@ bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height, float tolera
                                       {0, 0, float(width), float(height)}, tolerance);
 }
 
+void submit_hdr_depth(ID3D11DeviceContext* ctx, ID3D11Texture2D* depth, ID3D11Texture2D* source, ID3D11Buffer* buffer) {
+  HdrCamera camera;
+  {
+    std::lock_guard lock(g_map_mu);
+    const auto entry = g_hdr_recordings.find(ctx);
+    if (entry != g_hdr_recordings.end() && buffer)
+      for (const auto& upload : entry->second.uploads)
+        if (upload.buffer.Get() == buffer) camera = upload.camera;
+    if (ctx != g_imm) {
+      if (entry == g_hdr_recordings.end() && g_hdr_recordings.size() >= 64) return;
+      auto& rec = g_hdr_recordings[ctx];
+      const bool duplicate = rec.depth.Get() == depth && rec.source.Get() == source && same_hdr_camera(rec.bound, camera);
+      const bool usable = depth && source && camera.epoch && (!rec.observed_depth || duplicate);
+      rec.depth = usable ? depth : nullptr;
+      rec.source = usable ? source : nullptr;
+      rec.bound = camera;
+      rec.observed_depth = true;
+      return;
+    }
+  }
+  if (camera.upload_frame != g_frame.load()) camera = {};
+  note_hdr_depth(depth, source, camera);
+}
+
+void observe_hdr_depth(ID3D11DeviceContext* ctx, UINT count, UINT start) {
+  const auto reject = [=] { submit_hdr_depth(ctx, nullptr, nullptr, nullptr); };
+  const auto rw = g_rw.load(), rh = g_rh.load();
+  if (count != 6 || start || !full_viewport(ctx, rw, rh)) return reject();
+  ComPtr<ID3D11RasterizerState> raster;
+  ctx->RSGetState(&raster);
+  D3D11_RASTERIZER_DESC scan{};
+  if (raster) raster->GetDesc(&scan);
+  if (scan.ScissorEnable) {
+    UINT n = 0;
+    ctx->RSGetScissorRects(&n, nullptr);
+    if (n != 1) return reject();
+    D3D11_RECT rect{};
+    ctx->RSGetScissorRects(&n, &rect);
+    if (rect.left > 0 || rect.top > 0 || rect.right < LONG(rw) || rect.bottom < LONG(rh)) return reject();
+  }
+  ComPtr<ID3D11VertexShader> vertex;
+  ctx->VSGetShader(&vertex, nullptr, nullptr);
+  if (trace::shader_hash(vertex.Get()) != 0x1a75d1a62893c86eULL) return reject();
+  ComPtr<ID3D11DeviceContext1> context;
+  ComPtr<ID3D11Buffer> vs, ps;
+  if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&context)))) return reject();
+  UINT vs_first = 0, ps_first = 0, vs_count = 0, ps_count = 0;
+  context->VSGetConstantBuffers1(2, 1, vs.GetAddressOf(), &vs_first, &vs_count);
+  context->PSGetConstantBuffers1(2, 1, ps.GetAddressOf(), &ps_first, &ps_count);
+  if (!vs || vs != ps || vs_first || ps_first || vs_count < kCamBytes / 16 || ps_count < kCamBytes / 16) return reject();
+
+  ID3D11RenderTargetView* views[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  const UINT slot = UINT(profile().depth_rt);
+  if (slot >= std::size(views)) return reject();
+  ctx->OMGetRenderTargets(slot + 1, views, nullptr);
+  const auto depth = texture(views[slot]);
+  D3D11_RENDER_TARGET_VIEW_DESC view_desc{};
+  if (views[slot]) views[slot]->GetDesc(&view_desc);
+  for (auto* view : views)
+    if (view) view->Release();
+  if (!depth) return reject();
+  D3D11_TEXTURE2D_DESC desc{};
+  depth->GetDesc(&desc);
+  const bool whole_view = (view_desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && !view_desc.Texture2D.MipSlice) ||
+                          (view_desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY &&
+                           !view_desc.Texture2DArray.MipSlice && !view_desc.Texture2DArray.FirstArraySlice &&
+                           view_desc.Texture2DArray.ArraySize == 1);
+  if (desc.Width != rw || desc.Height != rh || desc.Format != DXGI_FORMAT_R32_FLOAT ||
+      view_desc.Format != DXGI_FORMAT_R32_FLOAT || !whole_view || desc.SampleDesc.Count != 1 ||
+      desc.SampleDesc.Quality || desc.ArraySize != 1 || desc.MipLevels != 1)
+    return reject();
+  ComPtr<ID3D11ShaderResourceView> input;
+  ctx->PSGetShaderResources(0, 1, &input);
+  const auto source = texture(input.Get());
+  if (!source || source == depth) return reject();
+  D3D11_SHADER_RESOURCE_VIEW_DESC read{};
+  input->GetDesc(&read);
+  source->GetDesc(&desc);
+  const bool unity = profile().scene_fit;
+  if (read.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || read.Texture2D.MostDetailedMip ||
+      read.Format != (unity ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R24_UNORM_X8_TYPELESS) ||
+      desc.Format != (unity ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS) ||
+      desc.Width != rw || desc.Height != rh || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
+      desc.ArraySize != 1 || desc.MipLevels != 1)
+    return reject();
+  submit_hdr_depth(ctx, depth.Get(), source.Get(), vs.Get());
+}
+
 void capture_fg_hud(ID3D11DeviceContext* c, ID3D11ShaderResourceView* ui, UINT n, UINT start) {
   if (!config().fg_recompose_hud || !config().fg_hudless || !fg::capture_enabled() || !eye_sources_active() ||
       !ui || n != 6 || start != 0)
@@ -1595,11 +1733,13 @@ double ms_since(const LARGE_INTEGER& t0) {
 struct FeatureKey {
   UINT rw = 0, rh = 0, dw = 0, dh = 0;
   std::string preset;
+  bool hdr = false;
 };
 // The SR feature's creation parameters (docs/GASLIGHT.md, "DLSS Super Resolution").
 int fill_create_params(ngx::Params& p, const FeatureKey& k) {
   p.reset();
-  const int flags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+  const int flags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted |
+                    (k.hdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR : 0);
   p.set(NVSDK_NGX_Parameter_Width, k.rw);
   p.set(NVSDK_NGX_Parameter_Height, k.rh);
   p.set(NVSDK_NGX_Parameter_OutWidth, k.dw);
@@ -1616,7 +1756,7 @@ FeatureKey expected_key() {
   for (int i = 0; i < 600; ++i) {
     {
       std::lock_guard lk(g_mu);
-      if (C.dw && C.rw) return {C.sw, C.sh, C.ow, C.oh, config().preset};
+      if (C.dw && C.rw) return {C.sw, C.sh, C.ow, C.oh, config().preset, g_hdr_eval.load()};
     }
     Sleep(50);
   }
@@ -1686,15 +1826,15 @@ bool ensure_ngx() {
 
 // The DLSS feature for the current sizes and preset (c: the immediate context, inside privately).
 // Created once per sizes and preset; false until NGX is up, or if creation failed.
-bool feature_matches(const EyeFeature& feature, const std::string& preset) {
+bool feature_matches(const EyeFeature& feature, const std::string& preset, bool hdr = false) {
   return feature.tried && feature.rw == C.sw && feature.rh == C.sh && feature.dw == C.ow &&
-         feature.dh == C.oh && feature.preset == preset;
+         feature.dh == C.oh && feature.preset == preset && feature.hdr == hdr;
 }
 
-bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
+bool ensure_feature(ID3D11DeviceContext* c, unsigned eye, bool hdr = false) {
   auto& feature = S.features[eye];
   const auto& preset = config().preset;
-  if (feature_matches(feature, preset)) return feature.handle != nullptr;
+  if (feature_matches(feature, preset, hdr)) return feature.handle != nullptr;
   if (!ensure_ngx()) return false;
   if (feature.handle) ngx::release_feature(feature.handle);
   feature.handle = nullptr;
@@ -1703,6 +1843,7 @@ bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
   feature.rh = C.sh;
   feature.dw = C.ow;
   feature.dh = C.oh;
+  feature.hdr = hdr;
   feature.preset = preset;
   feature.history.reset();
   if (!S.create_p) S.create_p = ngx::alloc_params();
@@ -1711,7 +1852,7 @@ bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
             C.sw, C.sh, C.ow, C.oh, preset.c_str(), eye);
     return false;
   }
-  const int flags = fill_create_params(S.create_p, {C.sw, C.sh, C.ow, C.oh, preset});
+  const int flags = fill_create_params(S.create_p, {C.sw, C.sh, C.ow, C.oh, preset, hdr});
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
   auto* handle = ngx::create_feature(c, NVSDK_NGX_Feature_SuperSampling, S.create_p);
@@ -1735,21 +1876,23 @@ void prepare_feature() {
   std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
   if (!ngx_calls) return;
   release_retired_features();
-  if (!sr_route_requested() || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
-  const unsigned eyes = stereo_active() ? 2 : 1;
+  const bool hdr = g_hdr_eval.load();
+  if ((!hdr && !sr_route_requested()) || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
+  const unsigned eyes = !hdr && stereo_active() ? 2 : 1;
   for (unsigned eye = 0; eye < eyes; ++eye) {
-    if (feature_matches(S.features[eye], config().preset)) continue;
+    if (feature_matches(S.features[eye], config().preset, hdr)) continue;
     if (!make_resources()) return;
-    privately([&](ID3D11DeviceContext* c) { return ensure_feature(c, eye); });
+    privately([&](ID3D11DeviceContext* c) { return ensure_feature(c, eye, hdr); });
   }
 }
 
 bool evaluate(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* scene, ID3D11Texture2D* depth, float jx, float jy,
-              bool reset, uint64_t frame, int64_t* applied_time) {
+              bool reset, uint64_t frame, int64_t* applied_time, ID3D11Texture2D* hdr_output = nullptr) {
   auto& feature = S.features[eye];
+  const bool hdr = hdr_output != nullptr;
   // A size/preset transition can recreate the feature here, after the previous camera was inspected.
-  reset |= !feature_matches(feature, config().preset);
-  if (!ensure_feature(c, eye)) return false;
+  reset |= !feature_matches(feature, config().preset, hdr);
+  if (!ensure_feature(c, eye, hdr)) return false;
   feature.history.attempted = frame;
   if (!S.eval_p) S.eval_p = ngx::alloc_params();
   if (!S.eval_p) return false;
@@ -1761,7 +1904,7 @@ bool evaluate(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* scene, ID3D
       float(1000.0 * double(now.QuadPart - feature.history.evaluation_time) / double(freq.QuadPart)) : 16.7f;
   const auto& cfg = config();
   p.set(NVSDK_NGX_Parameter_Color, static_cast<ID3D11Resource*>(scene));
-  p.set(NVSDK_NGX_Parameter_Output, static_cast<ID3D11Resource*>(S.out.Get()));
+  p.set(NVSDK_NGX_Parameter_Output, static_cast<ID3D11Resource*>(hdr ? hdr_output : S.out.Get()));
   p.set(NVSDK_NGX_Parameter_Depth, static_cast<ID3D11Resource*>(depth));
   p.set(NVSDK_NGX_Parameter_MotionVectors, static_cast<ID3D11Resource*>(S.mv.Get()));
   p.set(NVSDK_NGX_Parameter_Jitter_Offset_X, jx * cfg.jitter_x);
@@ -1771,7 +1914,7 @@ bool evaluate(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* scene, ID3D
   p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(C.sw));
   p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(C.sh));
   p.set(NVSDK_NGX_Parameter_TransparencyMask, static_cast<ID3D11Resource*>(nullptr));
-  p.set(NVSDK_NGX_Parameter_ExposureTexture, static_cast<ID3D11Resource*>(nullptr));
+  p.set(NVSDK_NGX_Parameter_ExposureTexture, static_cast<ID3D11Resource*>(hdr ? S.hdr_exposure.Get() : nullptr));
   p.set(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, static_cast<ID3D11Resource*>(nullptr));
   p.set(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, 1.0f);
   p.set(NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.0f);
@@ -2697,8 +2840,15 @@ void restore_real_back_buffer(IDXGISwapChain* sc, Chain& chain) {
   g_dev->CreateRenderTargetView(chain.real_bb.Get(), &view, &chain.real_rtv);
 }
 
+struct HdrOwner {
+  hdr::RenderLayout layout;
+  uint64_t generation = 0;
+  ComPtr<ID3D11Texture2D> logical;
+  bool owns_layout = false, evaluate = false;
+};
+
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
-void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}) {
+void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}, const HdrOwner* hdr_owner = nullptr) {
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
   coordinates::set_windowed(d.Windowed);
@@ -2716,10 +2866,10 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   C.desktop_eye_srv.Reset();
   C.real_rtv.Reset();
   C.virt = false;
-  hdr::RenderLayout hdr_layout;
-  const bool owns_hdr_layout = hdr::sr_layout(sc, hdr_layout, nullptr, C.real_bb.GetAddressOf());
+  const bool owns_hdr_layout = hdr_owner && hdr_owner->owns_layout;
   g_hdr_layout = owns_hdr_layout;
-  if (!owns_hdr_layout && !hdr::logical_buffer(sc, C.real_bb.GetAddressOf()))
+  if (hdr_owner && hdr_owner->logical) C.real_bb = hdr_owner->logical;
+  else
     reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
                                                                       reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
   g_wide_owner.store(nullptr);
@@ -2787,10 +2937,10 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
     }
   }
   if (owns_hdr_layout) {
-    C.rw = hdr_layout.render.width;
-    C.rh = hdr_layout.render.height;
-    C.dw = hdr_layout.output.width;
-    C.dh = hdr_layout.output.height;
+    C.rw = hdr_owner->layout.render.width;
+    C.rh = hdr_owner->layout.render.height;
+    C.dw = hdr_owner->layout.output.width;
+    C.dh = hdr_owner->layout.output.height;
   } else if (!C.virt) {
     C.rw = C.dw;
     C.rh = C.dh;
@@ -2872,21 +3022,37 @@ void install(ID3D11Device* dev) {
 
 void swapchain_created(IDXGISwapChain* sc) {
   if (!g_installed) return;
-  std::lock_guard lk(g_mu);
-  release_sized();
-  // Called before the game owns any buffers. Combined CreateDeviceAndSwapChain
-  // takes this route as well as both factory creation methods.
-  DXGI_SWAP_CHAIN_DESC d{};
-  Size carrier{};
-  hdr::RenderLayout hdr_layout;
-  if (!hdr::sr_layout(sc, hdr_layout) && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
-    carrier = carrier_for(sc, d.OutputWindow);
-    if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
-      auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h, DXGI_FORMAT_UNKNOWN, d.Flags);
-      ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
+  // Acquire the HDR carrier's snapshot before entering the SR lock. At Present
+  // the carrier may call back into SR, so the reverse lock order cannot be used.
+  HdrOwner owner;
+  owner.owns_layout = hdr::sr_layout(sc, owner.layout, &owner.generation, owner.logical.GetAddressOf(), &owner.evaluate);
+  if (!owner.owns_layout) hdr::logical_buffer(sc, owner.logical.GetAddressOf());
+  {
+    std::lock_guard lk(g_mu);
+    const bool was_hdr = g_hdr_eval.exchange(false);
+    release_sized();
+    if (was_hdr || owner.evaluate) {
+      std::lock_guard map_lock(g_map_mu);
+      g_hdr_recordings.clear();
     }
+    // Called before the game owns any buffers. Combined CreateDeviceAndSwapChain
+    // takes this route as well as both factory creation methods.
+    DXGI_SWAP_CHAIN_DESC d{};
+    Size carrier{};
+    if (!owner.owns_layout && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
+      carrier = carrier_for(sc, d.OutputWindow);
+      if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
+        auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h,
+                                                                                   DXGI_FORMAT_UNKNOWN, d.Flags);
+        ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
+      }
+    }
+    setup_chain(sc, "created", {}, carrier, &owner);
+    g_hdr_generation.store(owner.generation);
+    if (owner.evaluate) g_hdr_epoch.fetch_add(1);
+    g_hdr_eval.store(owner.evaluate && g_selected_adapter_vendor.load() == 0x10de);
   }
-  setup_chain(sc, "created", {}, carrier);
+  if (g_hdr_eval.load()) start_ngx();
 }
 
 bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, HRESULT* hr) {
@@ -3442,6 +3608,114 @@ void note_successful_present() {
   g_startup.compare_exchange_strong(expected, Startup::presented);
 }
 
+void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation) {
+  if (!g_hdr_eval.load()) return;
+  std::lock_guard lock(g_mu);
+  if (chain == C.sc && generation == g_hdr_generation.load()) g_hdr_eval = false;
+}
+
+void drop_hdr_history(IDXGISwapChain* chain, uint64_t generation) {
+  if (!g_hdr_eval.load()) return;
+  std::lock_guard lock(g_mu);
+  if (chain == C.sc && generation == g_hdr_generation.load()) S.features[0].history.reset();
+}
+
+bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, ID3D11Texture2D* scene,
+                  ID3D11Texture2D* output, HdrEvaluation& receipt) {
+  receipt = {};
+  if (!g_hdr_eval.load() || !chain || !scene || !output || scene == output) return false;
+  std::lock_guard lock(g_mu);
+  if (!g_hdr_eval.load() || chain != C.sc || generation != g_hdr_generation.load() ||
+      hdr::Extent{C.sw, C.sh} != hdr::kLayoutQuality || hdr::Extent{C.ow, C.oh} != hdr::kLayoutOutput ||
+      !g_game || !g_game->native_aa_off || !g_game->native_aa_off())
+    return false;
+
+  const auto valid_input = [](ID3D11Texture2D* texture, UINT w, UINT h, UINT flags) {
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    ComPtr<ID3D11Device> device;
+    texture->GetDevice(&device);
+    return device.Get() == g_dev && desc.Width == w && desc.Height == h &&
+           desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && desc.ArraySize == 1 && desc.MipLevels == 1 &&
+           desc.SampleDesc.Count == 1 && !desc.SampleDesc.Quality && (desc.BindFlags & flags) == flags;
+  };
+  if (!valid_input(scene, C.sw, C.sh, D3D11_BIND_SHADER_RESOURCE) ||
+      !valid_input(output, C.ow, C.oh, D3D11_BIND_UNORDERED_ACCESS)) {
+    receipt.status = "FP16 resources rejected";
+    return false;
+  }
+
+  const auto frame = g_frame.load();
+  receipt.frame = frame;
+  ComPtr<ID3D11Texture2D> depth;
+  HdrCamera input;
+  {
+    std::lock_guard depth_lock(g_depth_mu);
+    if (g_hdr_depth_frame != frame || g_hdr_camera.epoch != g_hdr_epoch.load() || !g_hdr_depth) {
+      receipt.status = "missing current depth and camera";
+      return false;
+    }
+    depth = g_hdr_depth;
+    input = g_hdr_camera;
+  }
+  auto& feature = S.features[0];
+  if (feature.history.attempted == frame) {
+    receipt.status = "already attempted";
+    return false;
+  }
+  if (g_ngx_state.load() != 2) {
+    receipt.status = g_ngx_state.load() == kNgxUnavailable ? "NGX unavailable" : "NGX starting";
+    return false;
+  }
+  std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
+  if (!ngx_calls || !make_resources() || !ensure_mv()) {
+    receipt.status = "motion or backend unavailable";
+    return false;
+  }
+  const auto depth_texture = srv_for(depth.Get(), S.depth_key, S.depth_srv, DXGI_FORMAT_R32_FLOAT);
+  if (!depth_texture) {
+    receipt.status = "depth view unavailable";
+    return false;
+  }
+  if (!S.hdr_exposure) {
+    constexpr float one = 1.0f;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32_FLOAT;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA init{&one, sizeof(one), 0};
+    if (FAILED(g_dev->CreateTexture2D(&desc, &init, &S.hdr_exposure))) {
+      receipt.status = "unit exposure allocation failed";
+      return false;
+    }
+  }
+
+  auto& history = feature.history;
+  bool reset = !feature_matches(feature, config().preset, true) || !history.consecutive(frame);
+  if (!reset) {
+    const auto* now = input.camera.r[L.eye];
+    const auto* before = history.previous.r[L.eye];
+    const float x = now[0] - before[0], y = now[1] - before[1], z = now[2] - before[2];
+    reset = !(x * x + y * y + z * z <= 25.0f * 25.0f);
+  }
+  float projection[16]{};
+  if (!cur_to_prev(input.camera, reset ? input.camera : history.previous, projection) ||
+      !std::all_of(std::begin(projection), std::end(projection), [](float value) { return std::isfinite(value); })) {
+    receipt.status = "camera motion rejected";
+    return false;
+  }
+  int64_t applied = 0;
+  receipt.reset = reset;
+  const bool success = privately([&](ID3D11DeviceContext* ctx) {
+    return dispatch_camera_motion(ctx, depth_texture, projection, 0, 0) &&
+           evaluate(ctx, 0, scene, depth.Get(), 0, 0, reset, frame, &applied, output);
+  });
+  if (success) history.accept(frame, applied, input.camera);
+  receipt.status = success ? "evaluated" : "motion dispatch or NGX evaluate failed";
+  return success;
+}
+
 void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   if (!g_installed) return;
   const uint64_t frame = g_frame.load();
@@ -3768,10 +4042,13 @@ void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
 
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m) {
   if (!g_installed || t_internal || !m || !m->pData) return;
-  if (!g_routing.load(std::memory_order_relaxed) && !fg::capture_enabled() &&
+  if (!g_hdr_eval.load() && !g_routing.load(std::memory_order_relaxed) && !fg::capture_enabled() &&
       g_vert_min.load(std::memory_order_relaxed) <= 0)
     return;
-  if (type != D3D11_MAP_WRITE_DISCARD && type != D3D11_MAP_WRITE) return;
+  if (type != D3D11_MAP_WRITE_DISCARD && type != D3D11_MAP_WRITE) {
+    if (type != D3D11_MAP_READ) invalidate_hdr_camera(ctx, r);
+    return;
+  }
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
   if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return;
@@ -3779,18 +4056,33 @@ void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, cons
   static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
   if (d.ByteWidth != kCamBytes || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return;
   std::lock_guard lk(g_map_mu);
-  g_maps.push_back({ctx, r, m->pData});
+  g_maps.push_back({ctx, r, m->pData, g_hdr_eval.load() ? g_hdr_epoch.load() : 0});
   g_nmaps.fetch_add(1);
 }
 
 namespace {
 // A positive zoom certifies an unjittered main camera for the stereo recorder. A list
 // produced while mono SR was applying jitter can finish just as stereo is armed.
-float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
-  Cam c;
+float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uint64_t hdr_generation) {
+  Cam c{};
   memcpy(&c, data, kCamBytes);
   const bool imm = ctx == g_imm;
   const float zoom = vert_zoom();
+  if (hdr_generation && hdr_generation == g_hdr_epoch.load() && g_hdr_eval.load()) {
+    std::lock_guard lock(g_map_mu);
+    auto entry = g_hdr_recordings.find(ctx);
+    if (entry != g_hdr_recordings.end() || g_hdr_recordings.size() < 64) {
+      auto& recording = g_hdr_recordings[ctx];
+      auto upload = std::find_if(recording.uploads.begin(), recording.uploads.end(),
+                                 [=](const auto& entry) { return entry.buffer.Get() == r; });
+      if (upload == recording.uploads.end())
+        upload = recording.uploads.begin() + recording.next_upload++ % recording.uploads.size();
+      upload->buffer = static_cast<ID3D11Buffer*>(r);
+      const auto* inv_size = c.r[L.inv_size];
+      const bool valid = main_view(c) && zoom == 1.0f && std::isfinite(inv_size[0]) && std::isfinite(inv_size[1]);
+      upload->camera = {c, valid ? hdr_generation : 0, g_frame.load()};
+    }
+  }
   if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_hud_camera(c.r, kCamBytes))) {
     st.cam_other++;
     if (imm) {
@@ -3836,23 +4128,40 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
 float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
   if (!g_installed || t_internal || g_nmaps.load(std::memory_order_relaxed) == 0) return 0.0f;
   void* p = nullptr;
+  uint64_t hdr_generation = 0;
   {
     std::lock_guard lk(g_map_mu);
     for (size_t i = 0; i < g_maps.size(); ++i)
       if (g_maps[i].ctx == ctx && g_maps[i].r == r) {
         p = g_maps[i].p;
+        hdr_generation = g_maps[i].hdr_generation;
         g_maps[i] = g_maps.back();
         g_maps.pop_back();
         g_nmaps.fetch_sub(1);
         break;
       }
   }
-  return p ? camera_upload(ctx, r, p) : 0.0f;
+  return p ? camera_upload(ctx, r, p, hdr_generation) : 0.0f;
 }
+
+void invalidate_hdr_camera(ID3D11DeviceContext* ctx, ID3D11Resource* destination) {
+  if (!g_hdr_eval.load() || !destination || t_internal) return;
+  std::lock_guard lock(g_map_mu);
+  auto recording = g_hdr_recordings.find(ctx);
+  if (recording != g_hdr_recordings.end())
+    for (auto& upload : recording->second.uploads)
+      if (upload.buffer.Get() == destination) upload = {};
+}
+
+bool observing_hdr_camera() { return g_hdr_eval.load(); }
 
 const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D11_BOX* box, const void* data,
                           void* scratch, size_t scratch_size, float& zoom) {
-  if (!g_installed || t_internal || box || !data || scratch_size < kCamBytes) return data;
+  if (!g_installed || t_internal || !data || scratch_size < kCamBytes) return data;
+  if (box) {
+    invalidate_hdr_camera(ctx, r);
+    return data;
+  }
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
   if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return data;
@@ -3861,7 +4170,7 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
   if (d.ByteWidth != kCamBytes || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return data;
   st.updates++;
   memcpy(scratch, data, kCamBytes);
-  zoom = camera_upload(ctx, r, scratch);
+  zoom = camera_upload(ctx, r, scratch, g_hdr_eval.load() ? g_hdr_epoch.load() : 0);
   return scratch;
 }
 
@@ -3869,13 +4178,18 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
   if (!g_installed || (t_internal && !native_replay)) return false;
   const bool routing = g_routing.load(std::memory_order_relaxed);
+  const bool observe_hdr = g_hdr_eval.load();
   const bool observe_fg = !g_hdr_layout.load() && fg::capture_enabled() && !fg12_bootstrapping();
   const bool movie_quad = !native_replay && profile().movie_vs && ctx == g_imm && n == 4 && !start;
-  if (!routing && !observe_fg && !movie_quad) return false;
+  if (!routing && !observe_fg && !movie_quad && !observe_hdr) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
   Role role = role_of(ps);
   if (ps) ps->Release();
+  if (role == kLinearDepth && observe_hdr) {
+    observe_hdr_depth(ctx, n, start);
+    return false;
+  }
   if (role == kMovie) return movie_quad && draw_movie(ctx, n, start);
   if (!routing && !observe_fg) return false;
   switch (role) {
@@ -3980,6 +4294,15 @@ ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilVi
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   if (!g_installed) return;
   std::lock_guard lk(g_map_mu);
+  if (auto hdr = g_hdr_recordings.find(ctx); hdr != g_hdr_recordings.end()) {
+    const auto& recording = hdr->second;
+    if (cl && recording.observed_depth &&
+        SUCCEEDED(cl->SetPrivateData(kHdrCameraTag, sizeof(recording.bound), &recording.bound))) {
+      cl->SetPrivateDataInterface(kHdrDepthTag, recording.depth.Get());
+      cl->SetPrivateDataInterface(kHdrDepthSourceTag, recording.source.Get());
+    }
+    g_hdr_recordings.erase(hdr);
+  }
   auto depth = g_fg_depth_lists.find(ctx);
   if (depth != g_fg_depth_lists.end()) {
     if (cl && !eye_sources_active() && fg::capture_enabled()) cl->SetPrivateDataInterface(kFgDepthTag, depth->second.Get());
@@ -4014,6 +4337,21 @@ void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
 void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
   if ((t_internal && !native_replay) || ctx != g_imm || !cl) return;
+  if (g_hdr_eval.load()) {
+    HdrCamera camera;
+    UINT bytes = sizeof(camera);
+    if (SUCCEEDED(cl->GetPrivateData(kHdrCameraTag, &bytes, &camera)) && bytes == sizeof(camera)) {
+      ComPtr<IUnknown> output_resource, depth_resource;
+      ComPtr<ID3D11Texture2D> depth, source;
+      bytes = sizeof(IUnknown*);
+      if (SUCCEEDED(cl->GetPrivateData(kHdrDepthTag, &bytes, output_resource.GetAddressOf())) && output_resource)
+        output_resource.As(&depth);
+      bytes = sizeof(IUnknown*);
+      if (SUCCEEDED(cl->GetPrivateData(kHdrDepthSourceTag, &bytes, depth_resource.GetAddressOf())) && depth_resource)
+        depth_resource.As(&source);
+      note_hdr_depth(depth.Get(), source.Get(), camera);
+    }
+  }
   if (eye_sources_active()) {
     auto& eye = g_eye_scene[current_eye()];
     const uint64_t frame = g_frame.load();

@@ -17,10 +17,12 @@ bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);
 // One snapshot of the tagged layout owner. The optional buffer is retained under
 // the same lock as the generation and dimensions.
 bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation = nullptr,
-               ID3D11Texture2D** buffer = nullptr);
+               ID3D11Texture2D** buffer = nullptr, bool* evaluate = nullptr);
+bool evaluate_early(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);
 bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
+void submitted_present(IDXGISwapChain* chain, HRESULT result);
 bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result);
 void leaving_borderless(IDXGISwapChain* chain);
 void set_windowed(IDXGISwapChain* chain, BOOL windowed);

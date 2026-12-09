@@ -662,6 +662,7 @@ void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
 }
 void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
   if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
+  if (!internal() && game_context(ctx)) sr::invalidate_hdr_camera(ctx, dst);
   RECORD_REPLAY(copy_resource(dst, src));
   if (capturing_context(ctx)) {
     std::string s = "{\"op\":\"CopyResource\",\"dst\":{";
@@ -675,6 +676,7 @@ void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D1
 void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ssub, const D3D11_BOX* box) {
   if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
+  if (!internal() && game_context(ctx)) sr::invalidate_hdr_camera(ctx, dst);
   RECORD_REPLAY(copy_subresource(dst, dsub, x, y, z, src, ssub, box));
   if (capturing_context(ctx)) {
     std::string s;
@@ -786,32 +788,41 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
 }
 
 template<class T>
-void watch_hud_view_write(ID3D11DeviceContext1* ctx, T* target) {
-  if (!hdr_hud::observing() || internal()) return;
+void watch_extended_write(ID3D11DeviceContext1* ctx, T* target) {
+  constexpr bool writes_resource = std::is_base_of_v<ID3D11Resource, T>;
+  const bool hud = hdr_hud::observing(), camera = writes_resource && sr::observing_hdr_camera();
+  if ((!hud && !camera) || internal()) return;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> base;
-  if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&base))) && game_context(base.Get()))
-    hdr_hud::foreign_write(base.Get(), target);
+  if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&base))) || !game_context(base.Get())) return;
+  if (hud) hdr_hud::foreign_write(base.Get(), target);
+  if constexpr (writes_resource)
+    if (camera) sr::invalidate_hdr_camera(base.Get(), target);
 }
 
 void WINAPI hk_CopySubresourceRegion1(ID3D11DeviceContext1* ctx, ID3D11Resource* dst, UINT ds, UINT x, UINT y, UINT z,
                                       ID3D11Resource* src, UINT ss, const D3D11_BOX* box, UINT flags) {
-  watch_hud_view_write(ctx, dst);
+  watch_extended_write(ctx, dst);
   CTX_ORIG(hk_CopySubresourceRegion1, Context1_CopySubresourceRegion1)(ctx, dst, ds, x, y, z, src, ss, box, flags);
 }
+void WINAPI hk_UpdateSubresource1(ID3D11DeviceContext1* ctx, ID3D11Resource* dst, UINT subresource, const D3D11_BOX* box,
+                                   const void* data, UINT pitch, UINT depth, UINT flags) {
+  watch_extended_write(ctx, dst);
+  CTX_ORIG(hk_UpdateSubresource1, Context1_UpdateSubresource1)(ctx, dst, subresource, box, data, pitch, depth, flags);
+}
 void WINAPI hk_ClearView(ID3D11DeviceContext1* ctx, ID3D11View* view, const FLOAT color[4], const D3D11_RECT* rects, UINT n) {
-  watch_hud_view_write(ctx, view);
+  watch_extended_write(ctx, view);
   CTX_ORIG(hk_ClearView, Context1_ClearView)(ctx, view, color, rects, n);
 }
 void WINAPI hk_DiscardResource(ID3D11DeviceContext1* ctx, ID3D11Resource* resource) {
-  watch_hud_view_write(ctx, resource);
+  watch_extended_write(ctx, resource);
   CTX_ORIG(hk_DiscardResource, Context1_DiscardResource)(ctx, resource);
 }
 void WINAPI hk_DiscardView(ID3D11DeviceContext1* ctx, ID3D11View* view) {
-  watch_hud_view_write(ctx, view);
+  watch_extended_write(ctx, view);
   CTX_ORIG(hk_DiscardView, Context1_DiscardView)(ctx, view);
 }
 void WINAPI hk_DiscardView1(ID3D11DeviceContext1* ctx, ID3D11View* view, const D3D11_RECT* rects, UINT n) {
-  watch_hud_view_write(ctx, view);
+  watch_extended_write(ctx, view);
   CTX_ORIG(hk_DiscardView1, Context1_DiscardView1)(ctx, view, rects, n);
 }
 
@@ -903,6 +914,7 @@ void hook_context(ID3D11DeviceContext* ctx) {
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> extended;
   if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&extended)))) {
     hook_vtable(extended.Get(), Context1_CopySubresourceRegion1, reinterpret_cast<void*>(hk_CopySubresourceRegion1));
+    hook_vtable(extended.Get(), Context1_UpdateSubresource1, reinterpret_cast<void*>(hk_UpdateSubresource1));
     hook_vtable(extended.Get(), Context1_ClearView, reinterpret_cast<void*>(hk_ClearView));
     hook_vtable(extended.Get(), Context1_DiscardResource, reinterpret_cast<void*>(hk_DiscardResource));
     hook_vtable(extended.Get(), Context1_DiscardView, reinterpret_cast<void*>(hk_DiscardView));

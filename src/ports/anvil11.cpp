@@ -298,8 +298,16 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   const bool stereo_image = false;
 #endif
   if (n % 64 == 0) anvil11::reload_config();
+  const bool hdr_early = hdr_chain && anvil11::hdr::evaluate_early(sc);
+  if (hdr_early) {
+    const auto hdr = anvil11::hdr::prepare_present(sc, true);
+    if (FAILED(hdr)) {
+      anvil11::stereo_display::finish(sc, flags, hdr);
+      return hdr;
+    }
+  }
   anvil11::sr::before_present(sc, stereo_image, wants_stereo);
-  if (hdr_chain) {
+  if (hdr_chain && !hdr_early) {
     const auto hdr = anvil11::hdr::prepare_present(sc, true);
     if (FAILED(hdr)) return hdr;
   }
@@ -314,6 +322,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) {
+    if (hdr_early) anvil11::hdr::submitted_present(sc, DXGI_STATUS_OCCLUDED);
     anvil11::stereo_display::finish(sc, flags, DXGI_STATUS_OCCLUDED);
     return DXGI_STATUS_OCCLUDED;
   }
@@ -338,6 +347,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     options.frame_generation_cap = fg12_auto_cap();
     reflex_on_present_end(options, result == S_OK);
   }
+  if (hdr_early) anvil11::hdr::submitted_present(sc, result);
   anvil11::stereo_display::finish(sc, flags, result);
   if (result == S_OK) anvil11::sr::note_successful_present();
   return result;

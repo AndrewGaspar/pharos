@@ -204,6 +204,44 @@ read the expected left and right colors on the first and last rows of
 both the FP16 image and the RGBA8 fallback. The native 1920×1080 control
 reported the same edge values with the probe off.
 
+### One-lane HDR evaluation probe
+
+The additional startup flag `[hdr] sr_eval_probe=1` enables the
+experimental evaluator on the same lab chain. Leave ordinary SR, FG
+and stereo disabled and set the game's antialiasing to Off. The layout
+must reach 1280×720 internally. A 1280×720 logical back buffer alone
+does not establish that. In the Unity r96 vault and Syndicate r130
+layout-only traces, both games still rendered the depth, scene and HUD
+stages at 1920×1080 after the carrier adopted the smaller logical
+texture. Unity's final copy used the middle third of its logical image.
+Syndicate's final copy filled the whole 1280×720 logical image.
+
+The evaluator qualifies the complete same-frame scene chain, the
+1280×720 R32F native depth draw and its exact full VS/PS camera binding,
+and a separately witnessed output-size 2× MSAA HUD. It reconstructs
+camera motion from consecutive unjittered poses, as the existing SR
+code does. An ambiguous deferred list, an unmatched camera, or a
+missing HUD or scene receipt leaves the game's complete image on the
+paper-white fallback. The HUD mirror leaves the game's original draws
+and clears in place.
+
+The HDR prefilter combines the exposed FP16 scene and the native
+pre-HUD grade at render size. NGX evaluates that FP16 image once with
+`IsHDR`, render-resolution motion and reverse depth on the verified
+NVIDIA D3D11 device. The prefilter already includes game exposure, so
+the evaluator supplies a 1×1 unit exposure and a pre-exposure of 1.
+This probe uses zero jitter and resets after a generation change,
+an evaluation gap or a camera teleport. The gain guide and mirrored
+HUD are applied at output size before scaling to scRGB. The first
+licensed evaluation still needs captured scene and motion verification.
+
+The `hdr` status distinguishes successful HDR SR frames from the spatial
+fallback and records the current rejection reason. A successful world
+inputs dump adds the normalized render input, output gain guide, NGX
+output and resolved native HUD to the same logical and physical frame
+receipt. The dump reports the associated SR frame, generation and
+history reset. The shaders passed independently with software D3D11.
+
 ## Frame generation interoperability
 
 Pharos and Aegis already share the mono `fg_color::Converter` and
