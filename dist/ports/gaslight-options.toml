@@ -87,7 +87,7 @@ apply = "live"
 [option."fg.enabled"]
 type = "bool"
 label = "DLSS Frame Generation (experimental)"
-help = "Generates intermediate frames in supported monoscopic SDR modes with DLSS Super Resolution or DLAA active. Moving objects may show artifacts."
+help = "Generates intermediate frames in supported SDR modes. Use DLSS Super Resolution, DLAA, or native rendering with the game's antialiasing off. Moving objects may show artifacts."
 apply = "live"
 
 [option."fg.toggle_key"]

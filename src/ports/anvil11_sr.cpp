@@ -73,7 +73,11 @@ struct Cam {
 
 thread_local unsigned t_eye = 0;
 std::atomic<bool> g_stereo_active{false};
-unsigned current_eye() { return g_stereo_active.load(std::memory_order_relaxed) ? t_eye : 0; }
+std::atomic<bool> g_native_fg_stereo{false};
+bool eye_sources_active() {
+  return g_stereo_active.load(std::memory_order_relaxed) || g_native_fg_stereo.load(std::memory_order_relaxed);
+}
+unsigned current_eye() { return eye_sources_active() ? t_eye : 0; }
 
 struct EyeInput {
   Cam camera{};
@@ -430,6 +434,12 @@ struct FgEyeSnapshot {
   uint64_t frame = kNoFrame;
   bool has_hudless = false;
 };
+struct NativeFgView {
+  EyeHistory<Cam> history;
+  Cam camera{};
+  uint64_t pending = kNoFrame;
+  bool candidate = false;
+};
 
 struct Res {
   bool tried = false, ok = false;
@@ -457,10 +467,7 @@ struct Res {
   FgCamera fg_camera{};
   uint64_t fg_frame = ~0ull, fg_copy = ~0ull;
   float fg_jx = 0, fg_jy = 0;
-  EyeHistory<Cam> fg_native_history;
-  Cam fg_native_camera{};
-  uint64_t fg_native_pending = kNoFrame;
-  bool fg_native_candidate = false;
+  std::array<NativeFgView, 2> fg_native;
   std::array<FgEyeSnapshot, 2> fg_eye;
   MotionInputs motion;
   uint64_t motion_frame = ~0ull;
@@ -754,9 +761,7 @@ bool make_resources() {
 
 void reset_temporal() {
   for (auto& feature : S.features) feature.history.reset();
-  S.fg_native_history.reset();
-  S.fg_native_pending = kNoFrame;
-  S.fg_native_candidate = false;
+  S.fg_native = {};
   g_jitter_on = false;
 }
 
@@ -1302,7 +1307,7 @@ bool snapshot_eye_texture(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& dst, 
   return true;
 }
 
-void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth, const Cam& cur,
+void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth, ID3D11Texture2D* scene, const Cam& cur,
                     const Cam& previous, float jx, float jy, uint64_t frame) {
   if (!fg::capture_enabled() || config().compare || C.sw != C.rw || C.sh != C.rh || C.ow != C.dw || C.oh != C.dh)
     return;
@@ -1313,7 +1318,7 @@ void capture_fg_eye(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* depth
   const bool snapshot = config().fg_hudless;
   if (!fg_camera(cur, previous, camera) || !snapshot_eye_texture(c, view.motion, S.mv.Get()) ||
       !snapshot_eye_texture(c, view.depth, depth) ||
-      (snapshot && !snapshot_eye_texture(c, view.hudless, S.out.Get())))
+      (snapshot && !snapshot_eye_texture(c, view.hudless, scene)))
     return;
   view.camera = camera;
   view.width = C.sw;
@@ -1361,7 +1366,8 @@ bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height) {
 }
 
 void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
-  if (!fg::capture_enabled() || C.carrier || stereo_active() || fg12_bootstrapping() || config().compare ||
+  const bool stereo = native_fg_stereo();
+  if (!fg::capture_enabled() || (C.carrier && !stereo) || stereo_active() || fg12_bootstrapping() || config().compare ||
       !C.real_bb || scene == C.real_bb.Get() || !g_game || !g_game->native_aa_off || !g_game->native_aa_off() ||
       C.sw != C.dw || C.sh != C.dh || !full_viewport(c, C.dw, C.dh))
     return;
@@ -1371,30 +1377,49 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
       desc.SampleDesc.Count != 1 || desc.MipLevels != 1 || desc.ArraySize != 1)
     return;
   const uint64_t frame = g_frame.load();
-  if (g_eye_scene[0].graded != frame) return;
+  const unsigned eye = current_eye();
+  const auto& scene_stamp = g_eye_scene[eye];
+  auto& view = S.fg_native[eye];
+  if (scene_stamp.graded != frame) return;
   ComPtr<ID3D11Texture2D> depth;
+  ID3D11CommandList* depth_list = nullptr;
   {
     std::lock_guard lk(g_depth_mu);
-    if (g_fg_depth_frame != frame || !g_fg_depth || g_depth != g_fg_depth) return;
-    depth = g_fg_depth;
+    if (stereo) {
+      if (scene_stamp.depth_frame != frame || !scene_stamp.depth) return;
+      depth = scene_stamp.depth;
+      depth_list = scene_stamp.depth_list;
+    } else {
+      if (g_fg_depth_frame != frame || !g_fg_depth || g_depth != g_fg_depth) return;
+      depth = g_fg_depth;
+    }
   }
   Cam current;
   {
     std::lock_guard lk(g_cam_mu);
-    if (g_cur_frame != frame || g_imm_jittered) return;
-    current = g_cur;
+    if (stereo) {
+      const auto& input = g_eye_input[eye];
+      if (input.frame != frame || input.ambiguous || input.depth_list != depth_list ||
+          input.jitter_x != 0 || input.jitter_y != 0)
+        return;
+      current = input.camera;
+    } else {
+      if (g_cur_frame != frame || g_imm_jittered) return;
+      current = g_cur;
+    }
   }
-  if (S.fg_native_pending == frame) {
+  if (view.pending == frame) {
     // Multiple qualifying composites give no unique scene to pair with the presented image.
-    S.fg_native_candidate = false;
-    S.fg_native_history.reset();
-    S.fg_frame = kNoFrame;
+    view.candidate = false;
+    view.history.reset();
+    if (stereo) S.fg_eye[eye].frame = kNoFrame;
+    else S.fg_frame = kNoFrame;
     return;
   }
-  S.fg_native_pending = frame;
-  S.fg_native_camera = current;
-  S.fg_native_candidate = true;
-  const auto& history = S.fg_native_history;
+  view.pending = frame;
+  view.camera = current;
+  view.candidate = true;
+  const auto& history = view.history;
   if (!history.consecutive(frame)) return;
   const auto& previous = history.previous;
   float distance2 = 0, forward_dot = 0;
@@ -1413,10 +1438,15 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
   if (!depth_srv) return;
   const bool snapshot = config().fg_hudless;
   if (!privately([&](ID3D11DeviceContext* immediate) {
-        return dispatch_camera_motion(immediate, depth_srv, matrix, 0, 0) &&
-               (!snapshot || snapshot_eye_texture(immediate, S.fg_hudless, scene));
+        if (!dispatch_camera_motion(immediate, depth_srv, matrix, 0, 0)) return false;
+        if (stereo) {
+          capture_fg_eye(immediate, eye, depth.Get(), scene, current, previous, 0, 0, frame);
+          return true;
+        }
+        return !snapshot || snapshot_eye_texture(immediate, S.fg_hudless, scene);
       }))
     return;
+  if (stereo) return;
   S.fg_snapshot = snapshot;
   S.fg_depth = depth;
   S.fg_camera = camera;
@@ -1719,7 +1749,7 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
     if (want && dispatch_camera_motion(c, dsrv, m, jx, jy)) {
       done = evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
       if (done && !reset) {
-        if (stereo) capture_fg_eye(c, eye, depth.Get(), cur, history.previous, jx, jy, frame);
+        if (stereo) capture_fg_eye(c, eye, depth.Get(), S.out.Get(), cur, history.previous, jx, jy, frame);
         else capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
       }
     }
@@ -2295,10 +2325,12 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
 bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load();
-  const bool composited = S.output.matches(frame, current_eye());
-  const bool fg_source = !stereo_active() && fg::capture_enabled() && S.fg_frame == frame;
+  const unsigned eye = current_eye();
+  auto& native_view = S.fg_native[eye];
+  const bool composited = S.output.matches(frame, eye);
+  const bool fg_source = !eye_sources_active() && fg::capture_enabled() && S.fg_frame == frame;
   const bool fg_native = !stereo_active() && !C.virt && !g_toggle.value && fg::capture_enabled() &&
-                         S.fg_native_pending == frame && S.fg_native_candidate;
+                         native_view.pending == frame && native_view.candidate;
   if (!composited && !fg_native && (C.virt || !fg_source)) return false;
   ComPtr<ID3D11RenderTargetView> rt;
   ComPtr<ID3D11DepthStencilView> ds;
@@ -2307,8 +2339,8 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   ID3D11Texture2D* game_bb = C.virt ? C.virt_tex.Get() : C.real_bb.Get();
   if (!t || t.Get() != game_bb || !C.real_rtv) return false;
   if (fg_native && full_viewport(c, C.dw, C.dh))
-    S.fg_native_history.accept(frame, 0, S.fg_native_camera);
-  if (fg_source && (!fg_native || S.fg_native_history.evaluated == frame)) {
+    native_view.history.accept(frame, 0, native_view.camera);
+  if (fg_source && (!fg_native || native_view.history.evaluated == frame)) {
     S.fg_copy = frame;
     static bool logged_native = false;
     if (fg_native && !logged_native) {
@@ -2838,6 +2870,7 @@ EyeScope::EyeScope(unsigned eye) : previous_(t_eye) {
 EyeScope::~EyeScope() { t_eye = previous_; }
 
 bool stereo_active() { return g_stereo_active.load(std::memory_order_acquire); }
+bool native_fg_stereo() { return g_native_fg_stereo.load(std::memory_order_acquire); }
 
 bool stereo_ui_phase() { return g_eye_scene[current_eye()].ui_phase.load(); }
 
@@ -2856,8 +2889,23 @@ void set_stereo_active(bool active) {
   g_stereo_active.store(active, std::memory_order_release);
 }
 
+void set_native_fg_stereo(bool active) {
+  if (native_fg_stereo() == active) return;
+  std::lock_guard lk(g_mu);
+  if (native_fg_stereo() == active) return;
+  S.fg_native = {};
+  reset_sources();
+  {
+    std::lock_guard lists(g_map_mu);
+    g_scene_lists.clear();
+    g_fg_depth_lists.clear();
+  }
+  fg12_break_history();
+  g_native_fg_stereo.store(active, std::memory_order_release);
+}
+
 bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list) {
-  if (!stereo_active() || eye != current_eye() || !data || bytes != kCamBytes) return false;
+  if (!eye_sources_active() || eye != current_eye() || !data || bytes != kCamBytes) return false;
   Cam camera{};
   memcpy(&camera, data, kCamBytes);
   if (!main_view(camera)) return false;
@@ -2868,7 +2916,7 @@ bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D1
     if (!std::isfinite(camera.r[L.eye][i])) return false;
   const uint64_t frame = g_frame.load();
   float jx = 0, jy = 0;
-  const bool jitter = g_jitter_on.load() && !fg12_bootstrapping();
+  const bool jitter = stereo_active() && g_jitter_on.load() && !fg12_bootstrapping();
   if (jitter) jitter_px(frame, &jx, &jy);
   if (depth_camera) {
     std::lock_guard lk(g_cam_mu);
@@ -3146,7 +3194,8 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
 bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
-  if (stereo_active() || sc != C.sc || frame == kNoFrame || S.fg_frame != frame || S.fg_copy != frame || !S.mv || !S.fg_depth)
+  if (eye_sources_active() || sc != C.sc || frame == kNoFrame || S.fg_frame != frame || S.fg_copy != frame || !S.mv ||
+      !S.fg_depth)
     return false;
   out->mv = S.mv.Get();
   out->depth = S.fg_depth.Get();
@@ -3166,8 +3215,10 @@ bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
 bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load() - 1;
-  if (!stereo_active() || sc != C.sc || frame == kNoFrame || S.fg_eye[0].frame != frame ||
+  if (!eye_sources_active() || sc != C.sc || frame == kNoFrame || S.fg_eye[0].frame != frame ||
       S.fg_eye[1].frame != frame)
+    return false;
+  if (native_fg_stereo() && (S.fg_native[0].history.evaluated != frame || S.fg_native[1].history.evaluated != frame))
     return false;
   for (unsigned eye = 0; eye < 2; ++eye) {
     const FgEyeSnapshot& view = S.fg_eye[eye];
@@ -3184,6 +3235,12 @@ bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
     in.jitter_y = view.jitter_y;
     in.frame = frame;
     in.cam = view.camera;
+  }
+  static bool logged_native_pair = false;
+  if (native_fg_stereo() && !logged_native_pair) {
+    ACO_LOG("fg: captured native %ux%u motion, depth and color in both eyes with Super Resolution off",
+            out[0].render_w, out[0].render_h);
+    logged_native_pair = true;
   }
   return true;
 }
@@ -3301,10 +3358,11 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
 }
 
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
-  if (!g_installed || t_internal) return false;
+  const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
+  if (!g_installed || (t_internal && !native_replay)) return false;
   const bool routing = g_routing.load(std::memory_order_relaxed);
   const bool observe_fg = fg::capture_enabled() && !fg12_bootstrapping();
-  const bool movie_quad = profile().movie_vs && ctx == g_imm && n == 4 && !start;
+  const bool movie_quad = !native_replay && profile().movie_vs && ctx == g_imm && n == 4 && !start;
   if (!routing && !observe_fg && !movie_quad) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
@@ -3324,7 +3382,7 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
         D3D11_TEXTURE2D_DESC d;
         t->GetDesc(&d);
         if (d.Format == DXGI_FORMAT_R32_FLOAT && d.Width == g_rw.load() && d.Height == g_rh.load()) {
-          if (stereo_active()) {
+          if (eye_sources_active()) {
             if (d.SampleDesc.Count != 1) return false;
 #ifdef ANVIL11_STEREO_REPLAY
             const bool qualified_camera = n == 6 && start == 0 && stereo::observe_depth_camera(ctx);
@@ -3366,7 +3424,7 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
     case kGrade:
       if (ctx == g_imm) {
         g_eye_scene[current_eye()].graded = g_frame.load();
-      } else if (stereo_active()) {
+      } else if (eye_sources_active()) {
         std::lock_guard lk(g_map_mu);
         g_scene_lists[ctx].graded = true;
       }
@@ -3416,11 +3474,11 @@ void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   std::lock_guard lk(g_map_mu);
   auto depth = g_fg_depth_lists.find(ctx);
   if (depth != g_fg_depth_lists.end()) {
-    if (cl && !stereo_active() && fg::capture_enabled()) cl->SetPrivateDataInterface(kFgDepthTag, depth->second.Get());
+    if (cl && !eye_sources_active() && fg::capture_enabled()) cl->SetPrivateDataInterface(kFgDepthTag, depth->second.Get());
     g_fg_depth_lists.erase(depth);
   }
   if (auto scene = g_scene_lists.find(ctx); scene != g_scene_lists.end()) {
-    if (cl && stereo_active()) {
+    if (cl && eye_sources_active()) {
       if (scene->second.depth && !scene->second.ambiguous_depth)
         cl->SetPrivateDataInterface(kStereoDepthTag, scene->second.depth.Get());
       if (scene->second.graded) {
@@ -3446,8 +3504,9 @@ void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
 }
 
 void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
-  if (t_internal || ctx != g_imm || !cl) return;
-  if (stereo_active()) {
+  const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
+  if ((t_internal && !native_replay) || ctx != g_imm || !cl) return;
+  if (eye_sources_active()) {
     auto& eye = g_eye_scene[current_eye()];
     const uint64_t frame = g_frame.load();
     UINT graded = 0, bytes = sizeof(graded);

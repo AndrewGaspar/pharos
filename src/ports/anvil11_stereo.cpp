@@ -22,6 +22,7 @@
 #include "core/vtidx.h"
 #include "dlss/kernels.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_stereo_camera.h"
 #include "ports/anvil11_stereo_display.h"
@@ -468,7 +469,7 @@ void native(const Binding& binding) {
 }
 
 bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr,
-                    bool supplies_depth = false) {
+                    bool supplies_depth = false, bool exact_depth = false) {
   if (!project(binding)) {
     native(binding);
     return false;
@@ -477,6 +478,8 @@ bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11Comman
   auto constants = projected;
   const bool qualified = !reconstruct || sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes,
                                                          supplies_depth, depth_list);
+  if (!reconstruct && supplies_depth && exact_depth && sr::native_fg_stereo())
+    sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes, true, depth_list);
   if (g_fix_shadow && supplies_depth && qualified) {
     auto& depth = g_shadow_camera[unsigned(right)];
     std::memcpy(depth.native.data(), binding.native.data(), sizeof(Camera));
@@ -492,12 +495,13 @@ bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11Comman
 }
 
 bool upload(const Bindings& bindings, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr,
-            const Binding* depth_camera = nullptr) {
+            const Binding* depth_camera = nullptr, bool exact_depth = false) {
   sr::InternalScope internal;
   bool projected = false;
   for (const auto& binding : bindings) {
     const bool supplies_depth = binding.get() == depth_camera;
-    projected |= upload_binding(*binding, right, reconstruct, supplies_depth ? depth_list : nullptr, supplies_depth);
+    projected |= upload_binding(*binding, right, reconstruct, supplies_depth ? depth_list : nullptr, supplies_depth,
+                                exact_depth);
   }
   return projected;
 }
@@ -548,6 +552,7 @@ void seed_immediate_replay() {
 void stop(const std::string& result) {
   // SR holds its state lock when it restores the immediate UI camera.
   if (g_reconstruct) sr::set_stereo_active(false);
+  sr::set_native_fg_stereo(false);
   const std::lock_guard lk(g_mutex);
   g_active = false;
   if (g_continuous && g_snapshot.load() == Snapshot::pending) {
@@ -1068,7 +1073,7 @@ bool unjitter_ui_camera(bool right_eye) {
 }
 
 bool observe_depth_camera(ID3D11DeviceContext* context) {
-  if (!g_active || !g_reconstruct) return false;
+  if (!g_active || (!g_reconstruct && !sr::native_fg_stereo())) return false;
   // The traced Unity immediate draw and Syndicate deferred draw both use this VS and read
   // the same full b2 in VS and PS. Match the private copy actually bound at that draw.
   ComPtr<ID3D11VertexShader> shader;
@@ -1102,8 +1107,14 @@ bool observe_depth_camera(ID3D11DeviceContext* context) {
     return bool(state->depth_camera);
   }
   if (!binding) return false;
+  const bool right = aco::g_rec_replaying != 0;
+  if (!g_reconstruct) {
+    if (!project(*binding)) return false;
+    auto camera = right ? binding->right : binding->left;
+    return sr::eye_camera(unsigned(right), camera.data(), profile().cam.bytes, true);
+  }
   sr::InternalScope internal;
-  return upload_binding(*binding, aco::g_rec_replaying != 0, true, nullptr, true);
+  return upload_binding(*binding, right, true, nullptr, true);
 }
 
 void install(ID3D11DeviceContext* immediate) {
@@ -1323,7 +1334,8 @@ void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
     if (!g_reconstruct && !depth && record.bindings.size() == 1) depth = record.bindings.front().get();
   }
   if (!record.bindings.empty()) {
-    if (upload(record.bindings, right, g_reconstruct, list, depth)) ++g_last_lists;
+    if (upload(record.bindings, right, g_reconstruct, list, depth, depth && depth == record.depth_camera.get()))
+      ++g_last_lists;
   }
 }
 
@@ -1505,6 +1517,7 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
     }
     return false;
   }
+  sr::set_native_fg_stereo(!g_reconstruct && fg::capture_enabled());
   if (arm) {
     g_width = size.render_width;
     g_height = size.render_height;
