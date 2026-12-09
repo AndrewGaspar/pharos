@@ -798,9 +798,12 @@ The actual Gaslight proxy on a synthetic 1600×1000 window reported native clien
 coordinates at 50% scale, with an 800×500 render surface. On a dedicated 2560×720 Quiver SBS
 carrier at the same scale, `WM_SIZE` reported the 640×360 logical eye, while native rectangle and
 mouse queries still returned carrier coordinates. The shared fix aligns those paths on a dedicated
-SBS carrier. The same harness measured `(1280, 360)` → `(320, 180)` and `(2559, 719)` → `(639, 359)`
-for actual mouse motion, click messages and client point conversions. Ordinary mono retains native
-window units. Real menus and aiming remain to be checked in-game.
+SBS carrier. Quiver's stream client sends the displayed eye's pointer into the left half of the
+host frame. A host pointer over either half uses the point within that eye, as Sight does. The
+same visible control at host `(480, 270)` or `(1760, 270)` therefore maps to game `(240, 135)` at
+50% scale. A game-to-host cursor conversion chooses the left-eye position. Touch SDK actions send
+their point with the action and do not pass through these Win32 conversions. Ordinary mono retains
+native window units. Real menus and aiming remain to be checked in-game.
 
 ### Next steps (SR)
 
