@@ -1,0 +1,585 @@
+#include "ports/anvil11_hdr_hud.h"
+
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <span>
+
+#include "core/log.h"
+#include "ports/anvil11_profile.h"
+#include "ports/anvil11_sr.h"
+#include "ports/anvil11_trace.h"
+#include "ports/anvil11_ui_draw.h"
+
+namespace anvil11::hdr::hud {
+namespace {
+using Microsoft::WRL::ComPtr;
+
+constexpr auto kColor = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr UINT kGaslightCameraBytes = 656, kUnityCameraBytes = 608;
+constexpr UINT kClearBoth = D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL;
+constexpr GUID kDeferredWrites{0x211755cd, 0xde30, 0x4e4b, {0xbc, 0x5c, 0xc7, 0x82, 0xd9, 0x09, 0x1f, 0x7e}};
+
+struct CandidateWrites {
+  uint64_t epoch = 0;
+  uintptr_t texture[8]{};
+  unsigned count = 0;
+  bool complete = false;
+};
+
+struct Frame {
+  uint64_t id = 0;
+  bool invalid = false, color_cleared = false, closed = false, ready = false, depth_conflict = false;
+  unsigned depth_clear = 0, draws = 0;
+  ComPtr<ID3D11Texture2D> observed_depth;
+};
+
+struct State {
+  uint64_t generation = 0, epoch = 0, last_composite = 0;
+  UINT rw = 0, rh = 0, ow = 0, oh = 0;
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext1> context;
+  ComPtr<ID3D11Texture2D> native_color, native_depth;
+  ComPtr<ID3D11RenderTargetView> color;
+  ComPtr<ID3D11DepthStencilView> depth;
+  ComPtr<ID3D11ShaderResourceView> output;
+  ComPtr<ID3D11ComputeShader> camera_program;
+  ComPtr<ID3D11Buffer> camera, scales;
+  ComPtr<ID3D11UnorderedAccessView> camera_words;
+  unsigned reported = 0;
+  bool coverage_lost = false;
+  Frame frame;
+};
+
+std::mutex g_mutex;
+std::atomic<ID3D11DeviceContext*> g_immediate{nullptr};
+uint64_t g_epoch = 0;
+State S;
+
+enum class Skip { missed_draw, bad_camera, foreign_write, deferred, duplicate, ready };
+
+void report(Skip kind, const char* reason) {
+  const unsigned bit = 1u << unsigned(kind);
+  if (!(S.reported & bit)) {
+    S.reported |= bit;
+    ACO_LOG("hdr: HUD mirror %s (frame %llu, generation %llu)", reason,
+            static_cast<unsigned long long>(S.frame.id), static_cast<unsigned long long>(S.generation));
+  }
+}
+
+void reject(Skip kind, const char* reason) {
+  S.frame.invalid = true;
+  report(kind, reason);
+}
+
+ComPtr<ID3D11Texture2D> get_texture(ID3D11Resource* resource) {
+  ComPtr<ID3D11Texture2D> texture;
+  if (resource) resource->QueryInterface(IID_PPV_ARGS(texture.GetAddressOf()));
+  return texture;
+}
+
+ComPtr<ID3D11Texture2D> get_texture(ID3D11View* view) {
+  ComPtr<ID3D11Resource> resource;
+  if (view) view->GetResource(&resource);
+  return get_texture(resource.Get());
+}
+
+bool native_extent(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC& desc) {
+  if (!texture) return false;
+  texture->GetDesc(&desc);
+  return desc.Width == S.rw && desc.Height == S.rh && desc.ArraySize == 1 && desc.MipLevels == 1 &&
+         desc.SampleDesc.Count == 2 && desc.Usage == D3D11_USAGE_DEFAULT;
+}
+
+DXGI_FORMAT native_depth_format(DXGI_FORMAT resource) {
+  if (resource == DXGI_FORMAT_R24G8_TYPELESS) return DXGI_FORMAT_D24_UNORM_S8_UINT;
+  if (resource == DXGI_FORMAT_R32G8X24_TYPELESS) return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+  return DXGI_FORMAT_UNKNOWN;
+}
+
+bool native_depth_view(ID3D11DepthStencilView* view, ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc{};
+  if (!view || !native_extent(texture, desc)) return false;
+  D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+  view->GetDesc(&dsv);
+  return dsv.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS && !dsv.Flags &&
+         dsv.Format == native_depth_format(desc.Format);
+}
+
+bool native_color_view(ID3D11RenderTargetView* view) {
+  if (!view) return false;
+  D3D11_RENDER_TARGET_VIEW_DESC desc{};
+  view->GetDesc(&desc);
+  return desc.Format == kColor && desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS;
+}
+
+bool same_owner(ID3D11DeviceContext* context) {
+  return context && context == g_immediate.load(std::memory_order_relaxed);
+}
+
+bool same_frame(ID3D11DeviceContext* context, uint64_t generation, uint64_t frame) {
+  return same_owner(context) && S.generation == generation && S.frame.id == frame;
+}
+
+template<class Object>
+CandidateWrites writes(Object* object) {
+  CandidateWrites w{};
+  UINT size = sizeof(w);
+  if (!object || FAILED(object->GetPrivateData(kDeferredWrites, &size, &w)) || size != sizeof(w) ||
+      w.epoch != S.epoch || w.count > std::size(w.texture))
+    return {S.epoch};
+  return w;
+}
+
+void wrote_on_deferred(ID3D11DeviceContext* context, ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc{};
+  if (!native_extent(texture, desc) || (desc.Format != kColor && native_depth_format(desc.Format) == DXGI_FORMAT_UNKNOWN))
+    return;
+  auto w = writes(context);
+  const auto identity = reinterpret_cast<uintptr_t>(texture);
+  if (std::find(w.texture, w.texture + w.count, identity) != w.texture + w.count) return;
+  if (w.count == std::size(w.texture)) w.complete = false;
+  else w.texture[w.count++] = identity;
+  if (FAILED(context->SetPrivateData(kDeferredWrites, sizeof(w), &w))) {
+    S.coverage_lost = true;
+    reject(Skip::deferred, "lost the native deferred-write witness");
+  }
+}
+
+void unknown_write(ID3D11DeviceContext* context, ID3D11Texture2D* texture) {
+  if (!texture) return;
+  if (!same_owner(context)) wrote_on_deferred(context, texture);
+  else if (texture == S.native_color.Get() || texture == S.native_depth.Get())
+    reject(Skip::foreign_write, "declined a native HUD write outside the mirrored passes");
+}
+
+bool make_twins(ID3D11Texture2D* color, ID3D11Texture2D* depth) {
+  D3D11_TEXTURE2D_DESC cd{}, dd{};
+  if (!native_extent(color, cd) || !native_extent(depth, dd) || cd.Format != kColor ||
+      native_depth_format(dd.Format) == DXGI_FORMAT_UNKNOWN || cd.SampleDesc.Quality != dd.SampleDesc.Quality)
+    return false;
+  cd.Width = dd.Width = S.ow;
+  cd.Height = dd.Height = S.oh;
+  cd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+  cd.MiscFlags = dd.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> color_twin, depth_twin;
+  D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+  dsv.Format = native_depth_format(dd.Format);
+  dsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  if (FAILED(S.device->CreateTexture2D(&cd, nullptr, &color_twin)) ||
+      FAILED(S.device->CreateTexture2D(&dd, nullptr, &depth_twin)) ||
+      FAILED(S.device->CreateRenderTargetView(color_twin.Get(), nullptr, &rtv)) ||
+      FAILED(S.device->CreateDepthStencilView(depth_twin.Get(), &dsv, &depth_view)) ||
+      FAILED(S.device->CreateShaderResourceView(color_twin.Get(), nullptr, &srv))) return false;
+  S.color = std::move(rtv);
+  S.depth = std::move(depth_view);
+  S.output = std::move(srv);
+  return true;
+}
+
+// Only these archived shader pairs write the verified retail HUD in the title-specific traces.
+constexpr std::array kUnityDraws{
+    ui_draw::Shaders{0xa73304b265666951ULL, 0xb63846e937204cb3ULL},
+    ui_draw::Shaders{0xc417666bcf580cf5ULL, 0xa2f98dcb9cf27074ULL},
+    ui_draw::Shaders{0xa73304b265666951ULL, 0x5dc6a8965069aa3fULL},
+    ui_draw::Shaders{0xe13c7c757db2a972ULL, 0x0465fcf1678e43fdULL},
+    ui_draw::Shaders{0x224d4d83e058fdbeULL, 0x0465fcf1678e43fdULL},
+    ui_draw::Shaders{0x335b234c773dfd00ULL, 0x225ab6208497c643ULL},
+};
+
+bool title_draw(ID3D11DeviceContext* context, bool& resize_camera) {
+  ComPtr<ID3D11VertexShader> vertex;
+  ComPtr<ID3D11PixelShader> pixel;
+  UINT count = 0;
+  context->VSGetShader(&vertex, nullptr, &count);
+  if (count) return false;
+  context->PSGetShader(&pixel, nullptr, &count);
+  if (count) return false;
+  const auto vs = trace::shader_hash(vertex.Get()), ps = trace::shader_hash(pixel.Get());
+  const auto matches = [&](auto pair) { return pair.vs == vs && pair.ps == ps; };
+  if (profile().cam.bytes == kUnityCameraBytes) {
+    resize_camera = ps == 0x0465fcf1678e43fdULL;
+    return std::ranges::any_of(kUnityDraws, matches);
+  }
+  if (profile().cam.bytes != kGaslightCameraBytes) return false;
+  resize_camera = ps == 0x3bd13545c5ad9b9cULL || ps == 0x78dddc394cfc22c3ULL ||
+                  ps == 0xa6ddc08a0fad4b79ULL || ps == 0x8f54a9fc7a0e7a93ULL;
+  return std::ranges::any_of(ui_draw::gaslight, matches);
+}
+
+constexpr char kCameraCopy[] = R"(
+cbuffer Native : register(b0) { uint4 Rows[HUD_CAMERA_ROWS]; };
+cbuffer Scale : register(b1) { float2 XY; };
+RWByteAddressBuffer Adjusted : register(u0);
+[numthreads(64,1,1)] void copyHudCamera(uint3 i : SV_DispatchThreadID) {
+  if (i.x >= HUD_CAMERA_ROWS) return;
+  uint4 value = Rows[i.x];
+  if (i.x == 32) value.xy = asuint(asfloat(value.xy) * XY);
+  Adjusted.Store4(i.x * 16, value);
+}
+)";
+
+bool camera_program(UINT camera_bytes) {
+  if (S.camera_program) return true;
+  const HMODULE compiler = GetModuleHandleW(L"d3dcompiler_47.dll");
+  const auto compile = compiler ? reinterpret_cast<decltype(&D3DCompile)>(reinterpret_cast<void*>(
+      GetProcAddress(compiler, "D3DCompile"))) : nullptr;
+  ComPtr<ID3DBlob> code;
+  char rows[12]{};
+  std::snprintf(rows, sizeof(rows), "%u", camera_bytes / 16);
+  const D3D_SHADER_MACRO macros[]{{"HUD_CAMERA_ROWS", rows}, {nullptr, nullptr}};
+  if (!compile || FAILED(compile(kCameraCopy, std::strlen(kCameraCopy), nullptr, macros, nullptr,
+                                 "copyHudCamera", "cs_5_0", 0, 0, &code, nullptr))) return false;
+  D3D11_BUFFER_DESC constants{camera_bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  D3D11_BUFFER_DESC raw{camera_bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
+                        D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+  uav.Format = DXGI_FORMAT_R32_TYPELESS;
+  uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+  uav.Buffer.NumElements = camera_bytes / 4;
+  uav.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+  const float scale[]{float(S.rw) / S.ow, float(S.rh) / S.oh, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init{scale, 0, 0};
+  ComPtr<ID3D11Buffer> raw_buffer;
+  if (FAILED(S.device->CreateBuffer(&constants, nullptr, S.camera.ReleaseAndGetAddressOf())) ||
+      FAILED(S.device->CreateBuffer(&raw, nullptr, &raw_buffer)) ||
+      FAILED(S.device->CreateUnorderedAccessView(raw_buffer.Get(), &uav, S.camera_words.ReleaseAndGetAddressOf()))) return false;
+  constants.ByteWidth = UINT(sizeof(scale));
+  if (FAILED(S.device->CreateBuffer(&constants, &init, S.scales.ReleaseAndGetAddressOf()))) return false;
+  return SUCCEEDED(S.device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                                 S.camera_program.ReleaseAndGetAddressOf()));
+}
+
+struct ConstantBinding {
+  ComPtr<ID3D11Buffer> buffer;
+  UINT first = 0, count = 0;
+  bool whole() const {
+    if (!buffer || first) return !buffer;
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    return count >= desc.ByteWidth / 16;
+  }
+};
+
+bool mirror_camera(ID3D11DeviceContext1* context, ConstantBinding& original) {
+  context->PSGetConstantBuffers1(2, 1, original.buffer.GetAddressOf(), &original.first, &original.count);
+  D3D11_BUFFER_DESC desc{};
+  if (original.buffer) original.buffer->GetDesc(&desc);
+  if (desc.ByteWidth != profile().cam.bytes || !original.whole() || !camera_program(desc.ByteWidth)) return false;
+  ComPtr<ID3D11ComputeShader> shader;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  ConstantBinding cs[2];
+  UINT count = 0;
+  context->CSGetShader(&shader, nullptr, &count);
+  if (count) return false;
+  context->CSGetUnorderedAccessViews(0, 1, &uav);
+  for (UINT i = 0; i < std::size(cs); ++i)
+    context->CSGetConstantBuffers1(i, 1, cs[i].buffer.GetAddressOf(), &cs[i].first, &cs[i].count);
+  auto* words = S.camera_words.Get();
+  ID3D11Buffer* buffers[]{original.buffer.Get(), S.scales.Get()};
+  context->CSSetShader(S.camera_program.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, UINT(std::size(buffers)), buffers);
+  context->CSSetUnorderedAccessViews(0, 1, &words, nullptr);
+  context->Dispatch(1, 1, 1);
+  context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  for (UINT i = 0; i < std::size(cs); ++i) {
+    if (cs[i].whole()) context->CSSetConstantBuffers(i, 1, cs[i].buffer.GetAddressOf());
+    else context->CSSetConstantBuffers1(i, 1, cs[i].buffer.GetAddressOf(), &cs[i].first, &cs[i].count);
+  }
+  ComPtr<ID3D11Resource> raw;
+  words->GetResource(&raw);
+  context->CopyResource(S.camera.Get(), raw.Get());
+  context->PSSetConstantBuffers(2, 1, S.camera.GetAddressOf());
+  return true;
+}
+
+bool safe_draw_state(ID3D11DeviceContext* context) {
+  ComPtr<ID3D11Predicate> predicate;
+  BOOL value = FALSE;
+  context->GetPredication(&predicate, &value);
+  if (predicate) return false;
+  ComPtr<ID3D11GeometryShader> gs;
+  ComPtr<ID3D11HullShader> hs;
+  ComPtr<ID3D11DomainShader> ds;
+  context->GSGetShader(&gs, nullptr, nullptr);
+  context->HSGetShader(&hs, nullptr, nullptr);
+  context->DSGetShader(&ds, nullptr, nullptr);
+  if (gs || hs || ds) return false;
+  ID3D11Buffer* so[D3D11_SO_BUFFER_SLOT_COUNT]{};
+  context->SOGetTargets(UINT(std::size(so)), so);
+  bool allowed = true;
+  for (auto* buffer : so) if (buffer) { buffer->Release(); allowed = false; }
+  if (!allowed) return false;
+  ID3D11UnorderedAccessView* uav[D3D11_1_UAV_SLOT_COUNT]{};
+  const UINT slots = S.device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT
+                                                                       : D3D11_PS_CS_UAV_REGISTER_COUNT;
+  context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, slots, uav);
+  for (auto* view : uav) if (view) { view->Release(); allowed = false; }
+  return allowed;
+}
+
+struct Raster {
+  D3D11_VIEWPORT viewport{}, scaled{};
+  D3D11_RECT scissor{}, scaled_scissor{};
+  bool scissored = false;
+};
+
+bool scaled_raster(ID3D11DeviceContext* context, Raster& out) {
+  UINT count = 0;
+  context->RSGetViewports(&count, nullptr);
+  if (count != 1) return false;
+  context->RSGetViewports(&count, &out.viewport);
+  const auto& v = out.viewport;
+  if (!(v.TopLeftX >= 0 && v.TopLeftY >= 0 && v.Width > 0 && v.Height > 0 &&
+        v.TopLeftX + v.Width <= S.rw && v.TopLeftY + v.Height <= S.rh &&
+        v.MinDepth >= 0 && v.MaxDepth <= 1 && v.MinDepth <= v.MaxDepth)) return false;
+  const float sx = float(S.ow) / S.rw, sy = float(S.oh) / S.rh;
+  out.scaled = {v.TopLeftX * sx, v.TopLeftY * sy, v.Width * sx, v.Height * sy, v.MinDepth, v.MaxDepth};
+  ComPtr<ID3D11RasterizerState> state;
+  context->RSGetState(&state);
+  D3D11_RASTERIZER_DESC desc{};
+  if (state) state->GetDesc(&desc);
+  if (!desc.ScissorEnable) return true;
+  context->RSGetScissorRects(&count, nullptr);
+  if (count != 1) return false;
+  context->RSGetScissorRects(&count, &out.scissor);
+  const auto& r = out.scissor;
+  if (r.left < 0 || r.top < 0 || r.right < r.left || r.bottom < r.top ||
+      r.right > LONG(S.rw) || r.bottom > LONG(S.rh)) return false;
+  out.scissored = true;
+  out.scaled_scissor = {LONG(std::floor(r.left * sx)), LONG(std::floor(r.top * sy)),
+                        LONG(std::ceil(r.right * sx)), LONG(std::ceil(r.bottom * sy))};
+  return true;
+}
+
+}  // namespace
+
+bool observing() { return g_immediate.load(std::memory_order_acquire) != nullptr; }
+
+void begin_frame(ID3D11DeviceContext* context, uint64_t generation, uint64_t frame,
+                 unsigned rw, unsigned rh, unsigned ow, unsigned oh) {
+  if (!context || !generation || !frame || !rw || !rh || rw >= ow || rh >= oh ||
+      ow > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || oh > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+    end_owner(context);
+    return;
+  }
+  std::lock_guard lock(g_mutex);
+  if (same_frame(context, generation, frame) && S.rw == rw && S.rh == rh && S.ow == ow && S.oh == oh) return;
+  if (!same_owner(context) || S.generation != generation || S.rw != rw || S.rh != rh ||
+      S.ow != ow || S.oh != oh || frame != S.frame.id + 1) {
+    g_immediate.store(nullptr);
+    S = {};
+    if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || FAILED(context->QueryInterface(IID_PPV_ARGS(&S.context))))
+      return;
+    context->GetDevice(&S.device);
+    S.generation = generation;
+    S.epoch = ++g_epoch;
+    S.rw = rw; S.rh = rh; S.ow = ow; S.oh = oh;
+    g_immediate.store(context, std::memory_order_release);
+  } else {
+    S.frame = {};
+  }
+  S.frame.id = frame;
+}
+
+void end_owner(ID3D11DeviceContext* context) {
+  std::lock_guard lock(g_mutex);
+  if (context && !same_owner(context)) return;
+  g_immediate.store(nullptr, std::memory_order_release);
+  S = {};
+}
+
+ID3D11ShaderResourceView* learn_composite(ID3D11DeviceContext* context, ID3D11ShaderResourceView* native,
+                                         uint64_t generation, uint64_t frame) {
+  std::lock_guard lock(g_mutex);
+  if (!same_frame(context, generation, frame)) return nullptr;
+  auto& f = S.frame;
+  if (f.closed) {
+    reject(Skip::duplicate, "declined a repeated native composite");
+    return nullptr;
+  }
+  f.closed = true;
+  auto color = get_texture(native);
+  D3D11_TEXTURE2D_DESC texture{};
+  D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+  if (native) native->GetDesc(&srv);
+  if (!native_extent(color.Get(), texture) || texture.Format != kColor || srv.Format != kColor ||
+      srv.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DMS) return nullptr;
+  const bool same_color = S.native_color == color;
+  f.ready = !S.coverage_lost && !f.invalid && same_color && S.native_depth && S.native_depth == f.observed_depth &&
+            f.color_cleared && f.depth_clear == kClearBoth && f.draws && S.output && S.last_composite + 1 == frame;
+  if (!same_color) {
+    S.native_color = std::move(color);
+    S.native_depth.Reset();
+    S.color.Reset();
+    S.depth.Reset();
+    S.output.Reset();
+  }
+  if (same_color && !f.depth_conflict && f.observed_depth && (!S.output || S.native_depth != f.observed_depth)) {
+    S.native_depth = f.observed_depth;
+    S.color.Reset();
+    S.depth.Reset();
+    S.output.Reset();
+    make_twins(S.native_color.Get(), S.native_depth.Get());
+  }
+  S.last_composite = frame;
+  if (!f.ready) return nullptr;
+  report(Skip::ready, "verified at the signed native composite");
+  S.output->AddRef();
+  return S.output.Get();
+}
+
+bool still_ready(ID3D11DeviceContext* context, uint64_t generation, uint64_t frame) {
+  std::lock_guard lock(g_mutex);
+  return same_frame(context, generation, frame) && S.frame.ready && !S.frame.invalid && !S.coverage_lost;
+}
+
+void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
+  if (!observing()) return;
+  std::lock_guard lock(g_mutex);
+  if (!observing()) return;
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> native_dsv;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &native_dsv);
+  const auto depth_texture = get_texture(native_dsv.Get());
+  ComPtr<ID3D11RenderTargetView> first;
+  first.Attach(targets[0]);
+  const auto color_texture = get_texture(first.Get());
+  bool additional = false;
+  for (UINT i = 1; i < std::size(targets); ++i) if (targets[i]) {
+    const auto other = get_texture(targets[i]);
+    unknown_write(context, other.Get());
+    targets[i]->Release();
+    additional = true;
+  }
+  if (!same_owner(context) || !S.native_color || color_texture != S.native_color) {
+    unknown_write(context, color_texture.Get());
+    unknown_write(context, depth_texture.Get());
+    return;
+  }
+  auto& f = S.frame;
+  if (!native_depth_view(native_dsv.Get(), depth_texture.Get())) {
+    reject(Skip::missed_draw, "declined an unexpected native depth view");
+    return;
+  }
+  if (f.observed_depth && depth_texture != f.observed_depth) f.depth_conflict = true;
+  else f.observed_depth = depth_texture;
+  bool resize_camera = false;
+  Raster raster;
+  if (!S.output) {
+    f.invalid = true;  // The first identities still need their native composite and complete clears.
+    return;
+  }
+  if (f.closed || f.invalid || f.depth_conflict || S.coverage_lost || !again || additional || depth_texture != S.native_depth ||
+      !f.color_cleared || f.depth_clear != kClearBoth || !native_color_view(first.Get()) ||
+      !title_draw(context, resize_camera) || !safe_draw_state(context) || !scaled_raster(context, raster)) {
+    if (!f.invalid) reject(Skip::missed_draw, "declined an unqualified native UI draw or missing clear");
+    return;
+  }
+  sr::InternalScope internal;
+  ConstantBinding camera;
+  if (resize_camera && !mirror_camera(S.context.Get(), camera)) {
+    reject(Skip::bad_camera, "declined the native UI camera binding");
+    return;
+  }
+  context->OMSetRenderTargets(1, S.color.GetAddressOf(), S.depth.Get());
+  context->RSSetViewports(1, &raster.scaled);
+  if (raster.scissored) context->RSSetScissorRects(1, &raster.scaled_scissor);
+  again(args);
+  context->OMSetRenderTargets(1, first.GetAddressOf(), native_dsv.Get());
+  context->RSSetViewports(1, &raster.viewport);
+  if (raster.scissored) context->RSSetScissorRects(1, &raster.scissor);
+  if (camera.buffer) context->PSSetConstantBuffers(2, 1, camera.buffer.GetAddressOf());
+  ++f.draws;
+}
+
+void clear_color(ID3D11DeviceContext* context, ID3D11RenderTargetView* view, const float* color) {
+  if (!observing()) return;
+  std::lock_guard lock(g_mutex);
+  if (!observing()) return;
+  const auto texture = get_texture(view);
+  if (!same_owner(context)) return unknown_write(context, texture.Get());
+  if (!texture || texture != S.native_color) return;
+  if (S.frame.closed || S.frame.draws || !native_color_view(view) || !color ||
+      !std::ranges::all_of(std::span(color, 4), [](float x) { return std::isfinite(x); })) {
+    S.frame.invalid = true;
+    return;
+  }
+  if (!S.color) return;
+  sr::InternalScope internal;
+  context->ClearRenderTargetView(S.color.Get(), color);
+  S.frame.color_cleared = true;
+}
+
+void clear_depth(ID3D11DeviceContext* context, ID3D11DepthStencilView* view, UINT flags, float depth, UINT8 stencil) {
+  if (!observing()) return;
+  std::lock_guard lock(g_mutex);
+  if (!observing()) return;
+  const auto texture = get_texture(view);
+  if (!same_owner(context)) return unknown_write(context, texture.Get());
+  if (!texture || texture != S.native_depth) return;
+  if (S.frame.closed || !native_depth_view(view, texture.Get()) || !flags || (flags & ~kClearBoth) ||
+      ((flags & D3D11_CLEAR_DEPTH) && !std::isfinite(depth))) {
+    S.frame.invalid = true;
+    return;
+  }
+  if (!S.depth) return;
+  sr::InternalScope internal;
+  context->ClearDepthStencilView(S.depth.Get(), flags, depth, stencil);
+  S.frame.depth_clear |= flags;
+}
+
+void foreign_write(ID3D11DeviceContext* context, ID3D11Resource* resource) {
+  if (!observing() || !resource) return;
+  std::lock_guard lock(g_mutex);
+  if (observing()) unknown_write(context, get_texture(resource).Get());
+}
+
+void foreign_write(ID3D11DeviceContext* context, ID3D11View* view) {
+  if (!observing() || !view) return;
+  std::lock_guard lock(g_mutex);
+  if (observing()) unknown_write(context, get_texture(view).Get());
+}
+
+void finish_deferred(ID3D11DeviceContext* context, ID3D11CommandList* list) {
+  if (!observing()) return;
+  std::lock_guard lock(g_mutex);
+  if (!observing()) return;
+  const auto prior = writes(context);
+  if (list) list->SetPrivateData(kDeferredWrites, sizeof(prior), &prior);
+  CandidateWrites next{S.epoch};
+  next.complete = list != nullptr;
+  if (FAILED(context->SetPrivateData(kDeferredWrites, sizeof(next), &next))) {
+    S.coverage_lost = true;
+    reject(Skip::deferred, "lost the native deferred-write boundary");
+  }
+}
+
+void execute_deferred(ID3D11DeviceContext* context, ID3D11CommandList* list) {
+  if (!same_owner(context)) return;
+  std::lock_guard lock(g_mutex);
+  if (!same_owner(context) || !S.native_color) return;
+  const auto w = writes(list);
+  const auto color = reinterpret_cast<uintptr_t>(S.native_color.Get());
+  const auto depth = reinterpret_cast<uintptr_t>(S.native_depth.Get());
+  const auto contains = [&](uintptr_t value) {
+    return value && std::find(w.texture, w.texture + w.count, value) != w.texture + w.count;
+  };
+  if (!w.complete || contains(color) || contains(depth))
+    reject(Skip::deferred, "declined an incomplete or HUD-writing deferred command list");
+}
+
+}  // namespace anvil11::hdr::hud
