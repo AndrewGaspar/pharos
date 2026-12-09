@@ -815,3 +815,23 @@ otherwise, so the cap doesn't depend on the driver/DXVK marker path. In the same
 took ~3 GB (host free 6.7 -> 3.6 GB). The game was paged out (working set 6.2 -> 1.8 GB) and ran at
 8-28 fps for ~90 s, under either limiter. `npc_mem_floor=3072` didn't trigger: free memory never went
 below 3.6 GB.
+
+## Reflex and frame telemetry in Gaslight and Lumière
+
+Gaslight and Lumière share the D3D11 Reflex runtime used by Pharos and Aegis. The
+Latency page in Sight controls `[reflex] mode` (off, on, boost), `fps_limit` (0
+for uncapped), `limiter` (auto, driver, CPU) and `markers`. The mod polls these
+settings while the game runs. Automatic mode uses the driver when NVIDIA Reflex
+is available and uses the CPU frame cap otherwise. The CPU cap works independently
+of Reflex. The virtual lab clock bypasses both forms of pacing.
+
+The implementation binds the NVIDIA device from the game's presenting DXGI
+swapchain. It waits for 240 presents before activating Reflex and restarts that
+guard on resize. A driver sleep request retains its device until the sleep
+returns. The CPU cap runs after the present-end marker.
+
+The native Present and Present1 hooks share the Quiver frame telemetry. Each
+successful outer present produces one rendered-frame record, with QPC timestamps
+for entry, call and return. Test presents, occlusion and failures do not count.
+This routing is established from the implementation. The Quiver gauges expose
+the base rate on SDK connections without the frame ring.

@@ -1,6 +1,8 @@
 #pragma once
 #include <string>
 
+#include "reflex/reflex.h"
+
 // <port>.ini (gaslight.ini, lumiere.ini), next to the DLL (Quiver's options surface of the same name
 // writes it). Re-read every 64 presents.
 namespace anvil11 {
@@ -37,6 +39,8 @@ struct Config {
   // [display] (ports with game hooks): the display mode, applied through the game's own path.
   // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.
   std::string resolution = "game", refresh = "game";
+
+  aco::ReflexOptions reflex;
 
   float render_scale() const;
 };
