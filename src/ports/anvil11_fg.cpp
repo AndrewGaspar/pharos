@@ -132,6 +132,8 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   backend.fg_count_min = cfg.fg_count_min;
   backend.fg_count_max = cfg.fg_count_max;
   backend.fg_target_hz = float(cfg.fg_target_hz);
+  backend.fg_trace_presents = cfg.fg_trace_presents;
+  backend.fg_trace_shots = cfg.fg_trace_shots;
   backend.reflex_fps_limit = cfg.reflex.fps_limit;
 
 #ifdef ANVIL11_STEREO_REPLAY

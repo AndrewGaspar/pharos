@@ -119,6 +119,10 @@ void reload_config() {
   c.fg_count_max = fg_number(read(ini, L"fg", L"count_max", "4"), 2, 6, 4);
   if (c.fg_count_min > c.fg_count_max) std::swap(c.fg_count_min, c.fg_count_max);
   c.fg_target_hz = fg_number(read(ini, L"fg", L"target_hz", "0"), 30, 1000, 0);
+  if (aco::lab_active()) {
+    c.fg_trace_presents = fg_number(read(ini, L"fg", L"trace_presents", "1200"), 1, 2400, 1200);
+    c.fg_trace_shots = std::min(c.fg_trace_presents, fg_number(read(ini, L"fg", L"trace_shots", "120"), 0, 240, 120));
+  }
   if (!g_loaded || c.fg_enabled != g_config.fg_enabled || c.fg_hudless != g_config.fg_hudless ||
       c.fg_toggle_key != g_config.fg_toggle_key || c.fg_count != g_config.fg_count ||
       c.fg_count_min != g_config.fg_count_min || c.fg_count_max != g_config.fg_count_max ||

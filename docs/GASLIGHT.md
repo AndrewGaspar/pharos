@@ -816,6 +816,9 @@ interpolation artifacts. For lab verification, trigger `fgtrace-start` in the po
 directory and inspect `fgtrace/presents.csv` and `fgtrace/bands.bin` with `tools/fg-pacing.py`.
 Compare a moving-player or traffic sequence against a locked camera, and check that turning
 off SR, entering the menu, or resizing produces a gap and a fresh history.
+For the bounded `stereo dlss 64 60` lab command, warm FG in mono first, set
+`[fg] trace_presents=80` and `trace_shots=80`, then trigger the trace after the stereo
+history seed. The trigger is polled every 250 ms.
 
 ## Stereo plan
 
