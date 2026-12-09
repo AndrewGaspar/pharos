@@ -1043,7 +1043,17 @@ at 1280×720 native stereo with SR disabled, although both world images
 remained visible and matched the half-SBS output. At the title screen,
 requesting stereo produced two entirely black 1280×720 eye captures despite
 two reported DLSS evaluations. Disabling stereo immediately restored the
-Press A title. The title and world HUD regressions still need correction.
+Press A title. Rayblaster r120 verified the camera restoration in `dd42614`. The title
+remained visible with the experimental Bink detector explicitly disabled.
+All 921,600 pixels matched between its two eye images. The detector was
+removed from the integration branch after this control.
+
+In the same Sequence 4 alley, matching glyph templates recovered 363/363
+bright carriage-label pixels, 142/142 weapon pixels and 691/692 minimap
+pixels in each eye. Quality at 853×480 and native 1280×720 both gave those
+counts. At native resolution with Super Resolution off, a second pan
+produced 30 complete 3× batches. Both panes were visible and distinct in
+all 40 sampled generated bands, and median Present spacing was 16.65 ms.
 
 ## Stereo plan
 
