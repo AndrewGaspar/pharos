@@ -496,6 +496,16 @@ bool native_aa_off() {
   return get(g_settings, aa) == 0 && get(g_applied, aa) == 0;
 }
 
+bool native_startup() {
+  // A single-pane 720p60 display in exclusive mode stalls before Present when the initial
+  // Quality mode is advertised (r81/r86/r87). Native startup reaches Present (r88).
+  if (geti(g_settings, kWindowMode) != 2 || geti(g_applied, kWindowMode) != 2 || busy()) return false;
+  DEVMODEW desktop{};
+  desktop.dmSize = sizeof(desktop);
+  return EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &desktop) && desktop.dmPelsWidth == 1280 &&
+         desktop.dmPelsHeight == 720 && desktop.dmDisplayFrequency == 60;
+}
+
 extern const anvil11::GameHooks kHooks;
-const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off};
+const anvil11::GameHooks kHooks = {init, request_mode, present, status, native_aa_off, native_startup};
 }  // namespace lumiere_game

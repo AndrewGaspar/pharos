@@ -130,6 +130,8 @@ std::array<EyeScene, 2> g_eye_scene;
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_display_configured{false};
 std::atomic<UINT> g_selected_adapter_vendor{0};
+enum class Startup { ordinary, native, presented };
+std::atomic<Startup> g_startup{Startup::ordinary};
 // The port's hooks into the game's own settings code (profile().game), once their checks passed.
 const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
@@ -1544,7 +1546,7 @@ constexpr int kNgxUnavailable = 3;
 std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable for this process
 
 bool sr_route_requested() {
-  return g_toggle.value && g_ngx_state.load() != kNgxUnavailable;
+  return g_toggle.value && g_startup == Startup::ordinary && g_ngx_state.load() != kNgxUnavailable;
 }
 
 UINT vulkan_adapter_vendor(ID3D11Device* device) {
@@ -1730,7 +1732,7 @@ void prepare_feature() {
   std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::try_to_lock);
   if (!ngx_calls) return;
   release_retired_features();
-  if (!g_toggle.value || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
+  if (!sr_route_requested() || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
   const unsigned eyes = stereo_active() ? 2 : 1;
   for (unsigned eye = 0; eye < eyes; ++eye) {
     if (feature_matches(S.features[eye], config().preset)) continue;
@@ -2812,12 +2814,16 @@ UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
 void configure_display() {
   refresh_carrier(nullptr);
   const float scale = wanted_scale();
+  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
+  if (scale < 1.0f && !aco::display_hint_sbs() && g_game && g_game->native_startup && g_game->native_startup()) {
+    g_startup = Startup::native;
+    ACO_LOG("sr: using native display modes for Unity startup; deferred requested render scale %.3f", scale);
+  }
   {
     std::lock_guard lk(g_modes_mu);
-    g_scale = scale;
+    g_scale = g_startup == Startup::ordinary ? scale : 1.0f;
     g_logged_scale = scale;
   }
-  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
   g_display_configured.store(true, std::memory_order_release);
 }
 
@@ -3405,7 +3411,7 @@ bool stereo_frame_placement_matches() {
 
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || !size || !g_toggle.value || !C.real_bb || config().compare ||
+  if (sc != C.sc || !size || !sr_route_requested() || !C.real_bb || config().compare ||
       g_ngx_state.load() != 2 || !C.sw || !C.sh)
     return false;
   if (fitted_scene() && (!profile().scene_fit || !scene_fits(C.sw, C.sh) || !C.ow || !C.oh || C.ow > C.dw || C.oh > C.dh))
@@ -3413,6 +3419,11 @@ bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   if (!fitted_scene() && (C.ow != C.dw || C.oh != C.dh)) return false;
   *size = {C.sw, C.sh, C.dw, C.dh, vert_zoom()};
   return true;
+}
+
+void note_successful_present() {
+  auto expected = Startup::native;
+  g_startup.compare_exchange_strong(expected, Startup::presented);
 }
 
 void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
@@ -3454,8 +3465,12 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     // "Live render scale").
     const float want = wanted_scale();
     const bool unavailable = g_ngx_state.load() == kNgxUnavailable;
+    if (g_startup == Startup::presented && frame >= 120) {
+      g_logged_scale = 1.0f;
+      g_startup = Startup::ordinary;
+    }
     // Allow the game's startup mode to settle before requesting a terminal fallback resize.
-    if (want != g_logged_scale && (!unavailable || frame >= 120)) {
+    if (g_startup == Startup::ordinary && want != g_logged_scale && (!unavailable || frame >= 120)) {
       g_logged_scale = want;
       if (g_game && g_live_request) {
         g_live_pending = true;
@@ -3469,7 +3484,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     }
     // [display] resolution / refresh: a real mode, switched to the same way (once the game has picked
     // its own at startup).
-    if (g_game && g_live_request && frame >= 120 &&
+    if (g_game && g_live_request && g_startup == Startup::ordinary && frame >= 120 &&
         (config().resolution != g_logged_res || config().refresh != g_logged_refresh)) {
       g_logged_res = config().resolution;
       g_logged_refresh = config().refresh;
@@ -3506,7 +3521,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     const bool ready = stereo_active() ?
         g_eye_scene[0].upscaled == frame && g_eye_scene[1].upscaled == frame :
         S.features[0].history.recent(frame);
-    g_jitter_on = g_toggle.value && config().jitter && ready && !fg12_bootstrapping();
+    g_jitter_on = sr_route_requested() && config().jitter && ready && !fg12_bootstrapping();
     for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
@@ -4091,7 +4106,7 @@ std::string status_json() {
            "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d,"
            "\"scene\":[%u,%u],\"output\":[%u,%u],\"stereo_sr\":%s,\"eye_features\":[%s,%s],"
            "\"eye_eval_frames\":[%lld,%lld]}",
-           g_toggle.value ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
+           sr_route_requested() ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
            (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.features[0].handle ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
            g_phases.load(), jx, jy, g_lag.load(), depth ? "true" : "false", S.ui_game ? "true" : "false",

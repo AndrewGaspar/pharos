@@ -53,6 +53,8 @@ struct GameHooks {
   const char* (*status)();
   // Optional: the title has applied native antialiasing Off and is not pending a change.
   bool (*native_aa_off)() = nullptr;
+  // Optional: hold the game's first display mode at native size until its renderer is up.
+  bool (*native_startup)() = nullptr;
 };
 
 struct Profile {
