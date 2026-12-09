@@ -50,6 +50,7 @@ struct Config {
 
   bool swap_eyes = false;
   float eye_offset_m = 0.0325f, convergence_m = 4.0f;
+  bool flat_bink = false;  // Disposable-lab A/B for Syndicate's title movie.
   aco::ReflexOptions reflex;
 
   float render_scale() const;

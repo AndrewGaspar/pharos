@@ -17,6 +17,7 @@ constexpr PassHash kPasses[] = {
     {0x059d6806949c811cULL, kMotionBase, "motion base"},
     {0x4dea28cc11b4b6a9ULL, kMotionFlagZ, "motion history flag Z"},
     {0xa052ac84d5e58a49ULL, kMotionFlagW, "motion history flag W"},
+    {0xe6114769e6f11784ULL, kMovie, "movie YUV conversion"},
 };
 // b2, 656 bytes = 41 rows: projection 10-13, view-projection 14-17, camera-relative
 // view-projection 18-21, eye 22, inverse projection and inverse view-projection 23-30, 1/size 32,
@@ -24,7 +25,7 @@ constexpr PassHash kPasses[] = {
 constexpr Profile kProfile = {kPasses, sizeof(kPasses) / sizeof(kPasses[0]),
                               {656, 10, 14, 18, 22, 23, 30, 32, 33},
                               1, DXGI_FORMAT_R8G8B8A8_UNORM, &gaslight_game::kHooks, false, nullptr, nullptr,
-                              nullptr, false, false};
+                              nullptr, false, false, 0, 0x11dc3757bbff5a19ULL};
 }  // namespace
 const Profile& profile() { return kProfile; }
 }  // namespace anvil11
