@@ -66,6 +66,7 @@ std::atomic<uint64_t> g_frame{0};  // Presents so far: the index of the frame be
 // The scene's render size (the main camera's row 32 is 1 / it): the back buffer's render size, or the
 // part of it the game draws its scene in (Chain::sw, sh).
 std::atomic<UINT> g_rw{0}, g_rh{0};
+std::atomic<UINT> g_dw{0}, g_dh{0};  // the real mode of the last scaled one the game asked for or was asked to switch to (display_size)
 
 bool main_view(const Cam& c) {
   const UINT rw = g_rw.load(std::memory_order_relaxed), rh = g_rh.load(std::memory_order_relaxed);
@@ -90,6 +91,30 @@ void apply_jitter(Cam& c, float jx, float jy) {
       c.r[m + 1][k] += jy * c.r[m + 3][k];
     }
   for (int i = L.inv_first; i <= L.inv_last; ++i) c.r[i][3] -= jx * c.r[i][0] + jy * c.r[i][1];
+}
+
+// Vert+ (set_vert_plus; Lumière): a scene narrower than min_aspect keeps min_aspect's horizontal
+// field of view. The game's projection keeps its vertical one (Hor+), so the main camera's clip x and
+// y are scaled by k = aspect / min_aspect: P' = S P for the projection and both view-projections,
+// (S P)^-1 = P^-1 S^-1 for the inverses (their first two columns). 0: off.
+std::atomic<float> g_vert_min{0};
+float vert_zoom() {
+  const float m = g_vert_min.load(std::memory_order_relaxed);
+  const UINT rw = g_rw.load(std::memory_order_relaxed), rh = g_rh.load(std::memory_order_relaxed);
+  if (m <= 0 || !rw || !rh) return 1.0f;
+  const float a = float(rw) / float(rh);
+  return a < m * 0.999f ? a / m : 1.0f;
+}
+void apply_zoom(Cam& c, float k) {
+  for (int m : {L.proj, L.vp, L.rel_vp})
+    for (int j = 0; j < 4; ++j) {
+      c.r[m][j] *= k;
+      c.r[m + 1][j] *= k;
+    }
+  for (int i = L.inv_first; i <= L.inv_last; ++i) {
+    c.r[i][0] /= k;
+    c.r[i][1] /= k;
+  }
 }
 
 float halton(int i, int b) {
@@ -198,19 +223,23 @@ struct Size {
   UINT w = 0, h = 0;
   bool operator==(const Size& o) const { return w == o.w && h == o.h; }
 };
-// A real mode's size at render scale s, as the game is shown it (profile().exact_shape).
+// A real mode's size at render scale s: the size the game renders at (its client size).
+Size client_of(UINT w, UINT h, float s) {
+  if (s >= 1.0f || !w || !h) return {w, h};
+  return {scaled_by(w, s), scaled_by(h, s)};
+}
+// A real mode's size at render scale s, as the game is shown it in mode lists and desktop queries
+// (profile().mode_shape; otherwise its render size).
 Size shown_of(UINT w, UINT h, float s) {
-  const Size plain{scaled_by(w, s), scaled_by(h, s)};
-  if (!profile().exact_shape || s >= 1.0f || !w || !h) return plain;
-  const UINT g = std::gcd(w, h), a = w / g, b = h / g;
-  const UINT k = std::max(1u, UINT(std::lround(double(h) * s / b)));
-  const Size snap{a * k, b * k};
-  if (std::fabs(double(snap.h) / h - s) > 0.01 * s) return plain;
-  return snap;
+  const Size r = client_of(w, h, s);
+  if (!profile().mode_shape || !w || !h) return r;
+  Size out = r;
+  profile().mode_shape(r.w, r.h, &out.w, &out.h);
+  return out;
 }
 struct ModeGen {
   float scale;
-  std::vector<std::pair<Size, Size>> map;  // shown -> real
+  std::vector<std::pair<Size, Size>> map;  // shown -> real (and the render size -> real when they differ)
 };
 std::vector<ModeGen> g_gens;
 // The mode the game last resized to, as it asked for it and as the swapchain got it. The game keeps
@@ -1837,7 +1866,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   if (!mapped && w && h && profile().desktop_mode_scaled) {
     std::lock_guard ml(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
-    if (s < 1.0f && g_desk == Size{w, h}) desk_render = shown_of(w, h, s);
+    if (s < 1.0f && g_desk == Size{w, h}) desk_render = client_of(w, h, s);
   }
   *hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, n, dw, dh, f, flags);
   ACO_LOG("sr: game's ResizeBuffers(%u, %ux%u, fmt %d, flags 0x%x)%s -> 0x%08lx", n, w, h, int(f), flags,
@@ -1851,6 +1880,10 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
     if (w && h) {
       g_game_mode = {w, h};
       g_game_real = mapped ? Size{dw, dh} : Size{};
+      if (mapped) {
+        g_dw = dw;
+        g_dh = dh;
+      }
     }
   }
   // The game sizes its targets from the mode it asked for: that is the render size.
@@ -1903,6 +1936,9 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   show_mode(&sw, &shh);
   const float s = cur_scale();
   const Size shown{sw, shh};
+  // The window covers the new mode before the game's ResizeBuffers: its messages are told scaled.
+  g_dw = real.w;
+  g_dh = real.h;
   // The game takes one display change at a time: while one of its own is pending, the next request
   // (30 frames on) tries again.
   if (!g_game->request_mode(shown.w, shown.h, hz)) {
@@ -1920,6 +1956,17 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
 }
 
 std::string game_status() { return g_game ? g_game->status() : "null"; }
+
+void set_vert_plus(float min_aspect) {
+  if (g_vert_min.exchange(min_aspect) != min_aspect)
+    ACO_LOG("sr: Vert+ %s (a scene narrower than %.4f keeps its horizontal field of view)",
+            min_aspect > 0 ? "on" : "off", min_aspect);
+}
+
+void display_size(UINT* w, UINT* h) {
+  *w = g_dw.load();
+  *h = g_dh.load();
+}
 
 bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
@@ -1940,21 +1987,28 @@ void show_mode(UINT* w, UINT* h) {
   if (!g_installed || !w || !h) return;
   std::lock_guard lk(g_modes_mu);
   const float s = safe_scale(g_scale, g_floor);
-  if (s >= 1.0f && g_gens.empty()) return;  // SR never scaled the modes: inert
+  Size real{*w, *h}, shown = shown_of(*w, *h, s), client = client_of(*w, *h, s);
+  // SR never scaled the modes and the port reshapes none: inert
+  if (s >= 1.0f && g_gens.empty() && shown == real) return;
   if (g_gens.empty() || g_gens.back().scale != s) {
     g_gens.push_back({s, {}});
     if (g_gens.size() > 8) g_gens.erase(g_gens.begin());
     ACO_LOG("sr: display modes shown at render scale %.3f (mode list %zu)", s, g_gens.size());
   }
-  Size real{*w, *h}, shown = shown_of(*w, *h, s);
   auto& map = g_gens.back().map;
-  bool known = false;
-  for (auto& e : map) known |= e.first == shown;
+  bool known = false, known_client = client == shown;
+  for (auto& e : map) {
+    known |= e.first == shown;
+    known_client |= e.first == client;
+  }
   if (!known) {
     map.push_back({shown, real});
     if (map.size() <= 48)
-      ACO_LOG("sr: mode list %zu: %ux%u shown as %ux%u", g_gens.size(), real.w, real.h, shown.w, shown.h);
+      ACO_LOG("sr: mode list %zu: %ux%u shown as %ux%u%s", g_gens.size(), real.w, real.h, shown.w, shown.h,
+              client == shown ? "" : " (a shape the game accepts)");
   }
+  // The game renders at its client size, which keeps the mode's own shape: that size maps back too.
+  if (!known_client) map.push_back({client, real});
   *w = shown.w;
   *h = shown.h;
 }
@@ -1964,10 +2018,20 @@ void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
   if (g_installed) {
     std::lock_guard lk(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
-    if (s < 1.0f) r = shown_of(w, h, s);
+    if (s < 1.0f || profile().mode_shape) r = shown_of(w, h, s);
   }
   *sw = r.w;
   *sh = r.h;
+}
+
+void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
+  Size r{w, h};
+  if (g_installed) {
+    std::lock_guard lk(g_modes_mu);
+    r = client_of(w, h, safe_scale(g_scale, g_floor));
+  }
+  *cw = r.w;
+  *ch = r.h;
 }
 
 bool real_mode(UINT* w, UINT* h) {
@@ -2122,7 +2186,8 @@ void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
 }
 
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m) {
-  if (!g_installed || t_internal || !g_routing.load(std::memory_order_relaxed) || !m || !m->pData) return;
+  if (!g_installed || t_internal || !m || !m->pData) return;
+  if (!g_routing.load(std::memory_order_relaxed) && g_vert_min.load(std::memory_order_relaxed) <= 0) return;
   if (type != D3D11_MAP_WRITE_DISCARD && type != D3D11_MAP_WRITE) return;
   D3D11_RESOURCE_DIMENSION dim;
   r->GetType(&dim);
@@ -2152,6 +2217,9 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   (imm ? st.cam_imm : st.cam_def)++;
   const uint64_t frame = g_frame.load();
   const bool jitter = g_jitter_on.load() && !(imm && g_ui_phase.load());
+  // Vert+ first: the camera DLSS and the UI pass see is the widened one (set_vert_plus).
+  const float zoom = vert_zoom();
+  if (zoom != 1.0f) apply_zoom(c, zoom);
   if (imm) {
     std::lock_guard lk(g_cam_mu);
     g_cur = c;
@@ -2160,7 +2228,10 @@ void camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
     g_imm_orig = c;
     g_imm_jittered = jitter;
   }
-  if (!jitter) return;
+  if (!jitter) {
+    if (zoom != 1.0f) memcpy(data, &c, kCamBytes);
+    return;
+  }
   const uint64_t index = imm ? frame : frame + uint64_t(g_lag.load());
   float jx, jy;
   jitter_px(index, &jx, &jy);

@@ -44,6 +44,15 @@ void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UIN
 void show_mode(UINT* w, UINT* h);  // a real mode's size -> the size the game is shown
 bool real_mode(UINT* w, UINT* h);  // a shown mode's real size (false: not one we showed)
 void shown_size(UINT w, UINT h, UINT* sw, UINT* sh);  // a real size as the shown modes scale it
+// A real size as the game renders it (its client size; the same as shown_size unless the port's
+// profile reshapes modes, profile().mode_shape).
+void client_size(UINT w, UINT h, UINT* cw, UINT* ch);
+// Vert+ (Lumière): a main camera whose scene is narrower than min_aspect is widened vertically so it
+// keeps min_aspect's horizontal field of view; 0 = off (the game's projection as it is).
+void set_vert_plus(float min_aspect);
+// The real display mode the game last switched to (or was asked to switch to) through a scaled one
+// (0x0 before): its window covers it.
+void display_size(UINT* w, UINT* h);
 void before_present(IDXGISwapChain* sc);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
 // before_present calls the request function (anvil11.cpp posts a message to the game's window); its

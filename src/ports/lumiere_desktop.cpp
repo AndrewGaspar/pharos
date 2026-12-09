@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 
 #include "core/iat.h"
 #include "core/log.h"
@@ -74,7 +75,35 @@ void shown(LONG w, LONG h, LONG* sw, LONG* sh) {
   *sw = LONG(a);
   *sh = LONG(b);
 }
-bool faking() { return anvil11::sr::scaling_modes(); }
+// The size the game renders at for a real size (its client size: the render scale, the real shape).
+void client(LONG w, LONG h, LONG* cw, LONG* ch) {
+  UINT a = UINT(w), b = UINT(h);
+  if (w > 0 && h > 0) anvil11::sr::client_size(UINT(w), UINT(h), &a, &b);
+  *cw = LONG(a);
+  *ch = LONG(b);
+}
+bool faking() { return anvil11::sr::installed(); }
+// A size the game must be told as its mode's: the monitor's at startup, or the display mode the
+// swapchain is in now (after a live [display] resolution change the window covers that mode).
+bool real_size(LONG w, LONG h) {
+  if (w == g_real_w.load() && h == g_real_h.load()) return true;
+  UINT dw, dh;
+  anvil11::sr::display_size(&dw, &dh);
+  return dw && LONG(dw) == w && LONG(dh) == h;
+}
+bool real_axis(LONG v, bool x, LONG* other) {
+  if (v == (x ? g_real_w.load() : g_real_h.load())) {
+    *other = x ? g_real_h.load() : g_real_w.load();
+    return true;
+  }
+  UINT dw, dh;
+  anvil11::sr::display_size(&dw, &dh);
+  if (dw && v == LONG(x ? dw : dh)) {
+    *other = LONG(x ? dh : dw);
+    return true;
+  }
+  return false;
+}
 bool log_one() { return g_logs.fetch_add(1) < 48; }
 
 ULONG_PTR WINAPI hk_call_two(ULONG_PTR a, ULONG_PTR b, ULONG code) {
@@ -112,9 +141,10 @@ ULONG_PTR WINAPI hk_call_one(ULONG_PTR a, ULONG code) {
       (a == SM_CXSCREEN || a == SM_CYSCREEN || a == SM_CXVIRTUALSCREEN || a == SM_CYVIRTUALSCREEN) && from_game()) {
     ULONG_PTR out = r;
     const bool x = a == SM_CXSCREEN || a == SM_CXVIRTUALSCREEN;
-    if (faking() && LONG(r) == (x ? g_real_w.load() : g_real_h.load())) {
+    LONG other = 0;
+    if (faking() && real_axis(LONG(r), x, &other)) {
       LONG sw, sh;
-      shown(g_real_w.load(), g_real_h.load(), &sw, &sh);
+      shown(x ? LONG(r) : other, x ? other : LONG(r), &sw, &sh);
       out = ULONG_PTR(x ? sw : sh);
     }
     if (log_one()) ACO_LOG("desktop: game GetSystemMetrics(%llu) %llu -> %llu", (unsigned long long)a,
@@ -150,15 +180,15 @@ ULONG_PTR WINAPI hk_call_hwnd_param(HWND w, DWORD_PTR p, DWORD code) {
     t_learn = 0;
   }
   ULONG_PTR r = o_call_hwnd_param(w, p, code);
-  const bool client = code == g_code_client.load(), window = code == g_code_window.load();
-  if (!r || !p || (!client && !window) || !faking()) return r;
+  const bool is_client = code == g_code_client.load(), window = code == g_code_window.load();
+  if (!r || !p || (!is_client && !window) || !faking()) return r;
   auto* rc = *reinterpret_cast<RECT**>(p);
-  if (!rc || rc->right - rc->left != g_real_w.load() || rc->bottom - rc->top != g_real_h.load() || !from_game())
-    return r;
+  if (!rc || !real_size(rc->right - rc->left, rc->bottom - rc->top) || !from_game()) return r;
   LONG sw, sh;
-  shown(g_real_w.load(), g_real_h.load(), &sw, &sh);
+  client(rc->right - rc->left, rc->bottom - rc->top, &sw, &sh);
+  if (sw == rc->right - rc->left && sh == rc->bottom - rc->top) return r;
   if (log_one())
-    ACO_LOG("desktop: game %s %ldx%ld -> %ldx%ld", client ? "GetClientRect" : "GetWindowRect", rc->right - rc->left,
+    ACO_LOG("desktop: game %s %ldx%ld -> %ldx%ld", is_client ? "GetClientRect" : "GetWindowRect", rc->right - rc->left,
             rc->bottom - rc->top, sw, sh);
   rc->right = rc->left + sw;
   rc->bottom = rc->top + sh;
@@ -170,9 +200,10 @@ INT WINAPI hk_device_caps(HDC dc, INT index) {
   if ((index == HORZRES || index == VERTRES || index == DESKTOPHORZRES || index == DESKTOPVERTRES) && from_game()) {
     INT out = r;
     const bool x = index == HORZRES || index == DESKTOPHORZRES;
-    if (faking() && r == (x ? g_real_w.load() : g_real_h.load())) {
+    LONG other = 0;
+    if (faking() && real_axis(LONG(r), x, &other)) {
       LONG sw, sh;
-      shown(g_real_w.load(), g_real_h.load(), &sw, &sh);
+      shown(x ? LONG(r) : other, x ? other : LONG(r), &sw, &sh);
       out = INT(x ? sw : sh);
     }
     if (log_one()) ACO_LOG("desktop: game GetDeviceCaps(%d) %d -> %d", index, r, out);
@@ -182,11 +213,52 @@ INT WINAPI hk_device_caps(HDC dc, INT index) {
 }
 }  // namespace
 
+void install_lab_watch();  // lumiere_lab.cpp
+
+// ---- display shapes Unity accepts (docs/LUMIERE.md, "Display shapes"; static, dump r46) ----
+// The game files its display modes by aspect class (0x215c0b0): floor(100 w / h) / 100 must be 1.25,
+// 1.33, 1.6, 1.77 or 2.33 (double compare within 2^-23), or w / h at least 2.3 (Surround: the
+// renderer then counts the display as w / (h * 16/9) side-by-side 16:9 screens, 0x21f6ba0). Other
+// modes are left out of its tables; when its desktop's mode is one of them, resolving it gives -1
+// and its mode switch reads mode -1 (access violation at 0x2305ef3, live r49): the game exits about
+// 9 s after launch (2868x1320, 1707x1067). The arithmetic below is the game's (single precision).
+bool unity_class(unsigned w, unsigned h) {
+  if (!w || !h) return false;
+  const float a = float(w) / float(h);
+  const float r = std::floor(a * 100.0f) * 0.0099999998f;
+  for (double c : {1.33, 1.25, 1.77, 1.6, 2.33})
+    if (std::fabs(double(r) - c) < 1.1920928955078125e-07) return true;
+  return a >= 2.3f;
+}
+// profile().mode_shape: a mode of a shape the game classifies is shown as it is; any other is shown
+// at the nearest class's shape, the same height (a few pixels for 1707x1067 -> 1708x1067; 16:9 for
+// 2868x1320). The game picks that mode, which maps back to the real one, and then renders at its
+// window's client size, which keeps the real shape (client_size).
+void mode_shape(unsigned rw, unsigned rh, unsigned* sw, unsigned* sh) {
+  *sw = rw;
+  *sh = rh;
+  if (!rw || !rh || unity_class(rw, rh)) return;
+  const double a = double(rw) / rh;
+  double best = 0, err = 1e9;
+  for (double c : {1.25, 4.0 / 3.0, 1.6, 16.0 / 9.0, 2.3}) {
+    const double e = std::fabs(std::log(a / c));
+    if (e < err) err = e, best = c;
+  }
+  const long base = std::lround(best * rh);
+  for (long d : {0L, 1L, -1L, 2L, -2L, 3L, -3L, 4L, 5L, 6L}) {
+    if (base + d > 0 && unity_class(unsigned(base + d), rh)) {
+      *sw = unsigned(base + d);
+      return;
+    }
+  }
+}
+
 // profile().install: at the game's first device.
 void install_desktop() {
   static bool done = false;
   if (done) return;
   done = true;
+  install_lab_watch();
   HMODULE u = GetModuleHandleW(L"user32.dll");
   const bool two = aco::iat_hook(u, "win32u.dll", "NtUserCallTwoParam", reinterpret_cast<void*>(hk_call_two),
                                  reinterpret_cast<void**>(&o_call_two));
@@ -233,9 +305,13 @@ void install_desktop() {
 void window_message(unsigned msg, intptr_t* l) {
   if ((msg != WM_SIZE && msg != WM_DISPLAYCHANGE) || !faking()) return;
   const LONG w = LOWORD(*l), h = HIWORD(*l);
-  if (w != g_real_w.load() || h != g_real_h.load()) return;
+  if (!real_size(w, h)) return;
   LONG sw, sh;
-  shown(w, h, &sw, &sh);
+  if (msg == WM_SIZE)
+    client(w, h, &sw, &sh);
+  else
+    shown(w, h, &sw, &sh);
+  if (sw == w && sh == h) return;
   const LPARAM s = MAKELPARAM(sw, sh);
   if (log_one())
     ACO_LOG("desktop: %s %ldx%ld told as %ux%u", msg == WM_SIZE ? "WM_SIZE" : "WM_DISPLAYCHANGE", w, h, LOWORD(s),

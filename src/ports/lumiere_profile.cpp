@@ -7,6 +7,7 @@
 namespace lumiere {
 void install_desktop();  // lumiere_desktop.cpp
 void window_message(unsigned msg, intptr_t* l);
+void mode_shape(unsigned rw, unsigned rh, unsigned* sw, unsigned* sh);
 }
 namespace lumiere_game {
 extern const anvil11::GameHooks kHooks;  // lumiere_game.cpp
@@ -27,7 +28,7 @@ constexpr PassHash kPasses[] = {
 constexpr Profile kProfile = {kPasses, sizeof(kPasses) / sizeof(kPasses[0]),
                               {608, 10, 14, 18, 22, 23, 30, 32, 33},
                               1, DXGI_FORMAT_R8G8B8A8_UNORM, &lumiere_game::kHooks, true, lumiere::install_desktop,
-                              lumiere::window_message, true, true, true};
+                              lumiere::window_message, lumiere::mode_shape, true, true};
 }  // namespace
 const Profile& profile() { return kProfile; }
 }  // namespace anvil11

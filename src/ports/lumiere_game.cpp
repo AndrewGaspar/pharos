@@ -27,6 +27,7 @@
 #include "core/log.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_sr.h"
 
 namespace lumiere_game {
 namespace {
@@ -288,6 +289,60 @@ void write_ini(const std::wstring& ini, const Field& f, int v) {
   WritePrivateProfileStringW(L"Graphics", f.key, buf, ini.c_str());
 }
 
+// ---- the frame's shape (docs/LUMIERE.md, "Display shapes"; static from dump r46, live r50) ----
+// The renderer (a global, RVA 0x523e648 in this build) points at its config at +0x50; the config's
+// int +0xc0 is the frame fit the game gives every view (0x2226e80 copies it into the view, 0x21f69c0
+// computes the view's rectangle from it): 2 = a 16:9 rectangle inside the back buffer (on 16:10 a
+// letterbox, stretched by the final copy when Stretching=1; on shapes between 16:9 and 2.3 a
+// pillarbox), 1/3 = 4:3, 0 = the whole back buffer. The game sets 2. [display] view = extend writes
+// 0, so the scene (and the HUD's layout) fill the display: the game's projection keeps its vertical
+// field of view, which makes wider shapes Hor+, and the SR engine widens narrower ones (Vert+,
+// sr::set_vert_plus) so they keep 16:9's horizontal one. view = game: the game's own value.
+constexpr uintptr_t kWmApp = 0x2178f80, kViewSync = 0x2226e70, kFinalFit = 0x22edd0e, kFitFn = 0x21f69c0;
+uintptr_t g_renderer_rva = 0;
+bool g_view_ok = false;
+bool g_extend = false;
+int g_fit_game = -1;  // the game's own value, once seen
+uintptr_t g_cfg = 0;  // the renderer's config, once readable
+
+bool check_view() {
+  if (!match(kWmApp + 22, "48 8b 1d") ||
+      !match(kViewSync, "48 8b 81 20 04 00 00 48 85 c0 74 ?? 48 8b 48 50 8b 81 c0 00 00 00 39 87 44 02 00 00") ||
+      !match(kFinalFit, "48 8b 46 50 f3 0f 11 45 c8 f3 0f 11 4d cc 44 8b 88 c0 00 00 00 e8") ||
+      rel_target(kFinalFit + 21, 1, 5) != kFitFn ||
+      !match(kFitFn, "48 83 ec 28 41 83 f9 04 0f 84 ?? ?? ?? ?? 48 8b 81 20 04 00 00"))
+    return false;
+  g_renderer_rva = rel_target(kWmApp + 22, 3, 7);
+  return readable(g_base + g_renderer_rva, 8);
+}
+
+void view_frame() {
+  if (!g_view_ok) return;
+  const uintptr_t renderer = *reinterpret_cast<const uintptr_t*>(g_base + g_renderer_rva);
+  if (!renderer) return;
+  if (!g_cfg) {
+    if (!readable(renderer + 0x50, 8)) return;
+    const uintptr_t cfg = *reinterpret_cast<const uintptr_t*>(renderer + 0x50);
+    if (!cfg || !readable(cfg + 0xc0, 4)) return;
+    g_cfg = cfg;
+  } else if (*reinterpret_cast<const uintptr_t*>(renderer + 0x50) != g_cfg) {
+    g_cfg = 0;
+    return;
+  }
+  auto* fit = reinterpret_cast<volatile int32_t*>(g_cfg + 0xc0);
+  const int cur = *fit;
+  if (cur < 0 || cur > 4) return;  // not the field this build has
+  if (g_extend) {
+    if (cur == 0) return;
+    g_fit_game = cur;
+    *fit = 0;
+    ACO_LOG("game: frame fit %d -> 0 (the whole display: [display] view=extend)", cur);
+  } else if (g_fit_game > 0 && cur == 0) {
+    *fit = g_fit_game;
+    ACO_LOG("game: frame fit 0 -> %d (the game's: [display] view=game)", g_fit_game);
+  }
+}
+
 void present_impl(uint64_t frame) {
   // The game has read ACU.ini and applied its mode, and nothing of its own is pending.
   if (frame < 120 || busy()) return;
@@ -366,6 +421,12 @@ bool init() {
             "graphics options off, the render scale applies at the next start");
     return false;
   }
+  g_view_ok = check_view();
+  if (!g_view_ok)
+    ACO_LOG("game: ACU.exe's frame fit code differs from the build Lumière knows: [display] view off (the game's "
+            "16:9 frame)");
+  else
+    ACO_LOG("game: renderer at RVA 0x%llx", (unsigned long long)g_renderer_rva);
   return true;
 }
 
@@ -386,6 +447,15 @@ bool request_mode(unsigned w, unsigned h, unsigned refresh) {
 void present(uint64_t frame) {
   if (!g_ok) return;
   std::lock_guard lk(g_mu);
+  static unsigned view_gen = ~0u;
+  if (const unsigned gen = anvil11::config_generation(); gen != view_gen) {
+    const bool extend = anvil11::ini_read(L"display", L"view", "extend") != "game";
+    if (extend != g_extend || view_gen == ~0u) ACO_LOG("config: [display] view=%s", extend ? "extend" : "game");
+    view_gen = gen;
+    g_extend = extend;
+    anvil11::sr::set_vert_plus(extend && g_view_ok ? 16.0f / 9.0f : 0.0f);
+  }
+  view_frame();
   present_impl(frame);
 }
 
@@ -405,7 +475,10 @@ const char* status() {
   for (int i = 0; i < kNumFields; ++i)
     s += std::string(i ? "," : "") + "\"" + kFields[i].name + "\":[" + std::to_string(get(g_settings, kFields[i])) +
          "," + std::to_string(get(g_applied, kFields[i])) + "]";
-  s += "},\"last\":\"" + g_last_change + "\"}";
+  s += "},\"last\":\"" + g_last_change + "\",\"view\":{\"ok\":" + (g_view_ok ? "true" : "false") +
+       ",\"extend\":" + (g_extend ? "true" : "false") + ",\"fit\":" +
+       std::to_string(g_cfg ? *reinterpret_cast<const int32_t*>(g_cfg + 0xc0) : -1) + ",\"fit_game\":" +
+       std::to_string(g_fit_game) + "}}";
   g_status = s;
   return g_status.c_str();
 }

@@ -65,10 +65,12 @@ struct Profile {
   void (*install)();  // the port's own hooks, at the game's first device (nullptr: none)
   // A message to the game's window, before the game sees it: may rewrite *l (nullptr: none).
   void (*window_message)(unsigned msg, intptr_t* l);
-  // Scaled modes keep their real mode's exact shape (a multiple of its reduced aspect, within 1 % of
-  // the render scale): Unity exits at startup on a desktop of 1707x1067 for 2560x1600 and runs on
-  // 1704x1065 (docs/LUMIERE.md, "The render size"). Syndicate: per-axis rounding (false).
-  bool exact_shape;
+  // The size a display mode is shown as, from the size it renders at (the real mode scaled per axis,
+  // or the real mode at render scale 1): Unity accepts only display modes of a shape it classifies
+  // and crashes at startup when its desktop's mode is not one (docs/LUMIERE.md, "Display shapes").
+  // The game then renders at its window's client size, which keeps the mode's shape. nullptr
+  // (Syndicate): the mode is shown at its render size.
+  void (*mode_shape)(unsigned rw, unsigned rh, unsigned* sw, unsigned* sh);
   // kCopy is drawn with blending off: Unity's copy blends premultiplied over a back buffer it
   // cleared (docs/LUMIERE.md, "The frame"). Syndicate: the game's own state (false).
   bool copy_unblended;

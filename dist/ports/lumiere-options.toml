@@ -16,7 +16,7 @@ options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["graphics.window_mode", "graphics.stretching"]
+options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching"]
 
 [[page]]
 id = "graphics"
@@ -47,7 +47,7 @@ apply = "live"
 type = "enum"
 label = "DLSS mode"
 values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The render resolution as a share of the display's, on each axis; in fullscreen it changes live (the game switches display modes). On a display narrower than 16:9 (16:10) the game draws the world at 16:9 and DLSS upscales that picture (see Display, Stretching)."
+help = "The render resolution as a share of the display's, on each axis; in fullscreen it changes live (the game switches display modes). In borderless the game renders at the desktop's size."
 apply = "live"
 
 [option."upscaler.scale"]
@@ -89,7 +89,7 @@ apply = "live"
 type = "enum"
 label = "Stretching"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off (letterboxed)"}, {value="1", label="On (fills the screen)"}]
-help = "On a display narrower than 16:9 (16:10) the game draws a 16:9 picture: stretched to fill the screen, or letterboxed with black bars above and below (ACU.ini Stretching)."
+help = "With View set to the game's 16:9 picture, on a display narrower than 16:9 (16:10): stretched to fill the screen, or letterboxed with black bars above and below (ACU.ini Stretching)."
 apply = "live"
 
 [option."graphics.environment"]
@@ -146,6 +146,27 @@ type = "enum"
 label = "VSync"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
 help = "The game's VSync (ACU.ini VSync)."
+apply = "live"
+
+[option."display.resolution"]
+type = "string"
+pattern = '^(game|desktop|[0-9]+x[0-9]+)$'
+label = "Resolution"
+help = "game: the game's Display page decides; desktop: the display's own size; WxH: one of the display's modes, of any shape (such as 2868x1320 or 5120x1440, which the game's page cannot list). Fullscreen only, with DLSS's render scale on top."
+apply = "live"
+
+[option."display.refresh"]
+type = "string"
+pattern = '^(game|max|[0-9]+)$'
+label = "Refresh rate"
+help = "game: the game's choice. max: the highest the mode has. A number in Hz: the highest rate at or below it."
+apply = "live"
+
+[option."display.view"]
+type = "enum"
+label = "View"
+values = [{value="extend", label="Fill the display"}, {value="game", label="The game's 16:9 picture"}]
+help = "Fill the display: the picture has the display's shape, with no bars and no stretching; wider than 16:9 shows more to the sides, narrower (16:10, 4:3) more above and below, keeping 16:9's width. The game's 16:9 picture: the game's own framing (pillarboxed on shapes between 16:9 and 21:9; on 16:10 see Stretching)."
 apply = "live"
 
 [option."trace.enabled"]
