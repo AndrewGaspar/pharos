@@ -19,6 +19,8 @@ bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);
 bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation = nullptr,
                ID3D11Texture2D** buffer = nullptr, bool* evaluate = nullptr);
 bool evaluate_early(IDXGISwapChain* chain);
+// Advertise the render mode only while a negotiated HDR carrier owns the split.
+bool layout_game_mode_ready(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);
 bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
