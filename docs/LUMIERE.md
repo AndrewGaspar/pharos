@@ -100,6 +100,20 @@ contexts**, as Syndicate does; then a 1280x720 windowed swapchain; it enumerates
 layer. So Lumière uses Gaslight's SR engine (`src/ports/anvil11_sr.cpp`) with a Unity profile
 (`src/ports/lumiere_profile.cpp`) for the pass hashes and camera layout.
 
+With a 1280x720 output at DLSS Quality, the private Wine DXGI test exercised Unity's exclusive
+resize sequence before the first rendering buffer request. The mode list and first descriptors
+reported 853x480. The monitor query reported 1280x720 and the first buffer was 569x320, so only one
+of four synthetic HUD corner marks landed on that buffer. The monitor queries now use the same
+display sizing logic as mode enumeration before renderer selection. When an unowned
+exclusive chain resizes to a size from that table, the driver receives the physical mode and the
+game sees the logical client and descriptor size. The same test then read 853x480 from both
+descriptors and the first buffer and found all four marks. The first rendering buffer request
+still selects the renderer (static ownership check and measured DXGI test).
+
+The live r81 splash stall at 1280x720 remains open. That run had already selected its renderer
+and listed 17 modes before stalling ahead of the first resize. The same build reached its first
+Present on a 1920x1080 output in r82 (archived lab logs).
+
 ## The frame (measured, capture r13 cap-001: prologue, AA off, 1920x1080; r26, r31)
 
 Unity's frame ends the way Syndicate's does, and three of its five passes have Syndicate's own

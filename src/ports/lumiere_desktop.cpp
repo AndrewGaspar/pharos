@@ -45,7 +45,7 @@ void shown(LONG w, LONG h, LONG* sw, LONG* sh) {
   *sw = LONG(a);
   *sh = LONG(b);
 }
-bool faking() { return anvil11::sr::installed() && !anvil11::sr::t_internal; }
+bool faking() { return anvil11::sr::display_configured() && !anvil11::sr::t_internal; }
 // A size the game must be told as its mode's: the monitor's at startup, or the display mode the
 // swapchain is in now (after a live [display] resolution change the window covers that mode).
 bool real_size(LONG w, LONG h) {
@@ -208,6 +208,7 @@ void install_desktop() {
   const bool caps = aco::iat_hook(GetModuleHandleW(L"gdi32.dll"), "win32u.dll", "NtGdiGetDeviceCaps",
                                   reinterpret_cast<void*>(hk_device_caps), reinterpret_cast<void**>(&o_device_caps));
   if (two) {
+    anvil11::sr::InternalScope internal;
     MONITORINFO mi{sizeof(mi)};
     t_learn_arg = reinterpret_cast<ULONG_PTR>(&mi);
     t_learn = 1;

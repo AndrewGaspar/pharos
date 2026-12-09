@@ -22,7 +22,7 @@ using CallHwndParam = ULONG_PTR(WINAPI*)(HWND, DWORD_PTR, DWORD);
 CallHwndParam original = nullptr;
 std::atomic<HWND> game_window{};
 std::atomic<bool> game_windowed{true};
-constexpr wchar_t kPlannedClient[] = L"anvil11.borderless-client";
+constexpr wchar_t kPlannedClient[] = L"anvil11.monitor-client";
 std::atomic<int> logs{0};
 enum class Call { client_rect, window_rect, screen_to_client, client_to_screen, map_points, none };
 thread_local Call learning = Call::none;
@@ -292,7 +292,7 @@ bool borderless_client(HWND window, RECT* client) {
   return window == game_window.load() && monitor_filling_client(window, client);
 }
 
-void plan_borderless(HWND window, UINT width, UINT height) {
+void plan_monitor_client(HWND window, UINT width, UINT height) {
   if (!width || !height) {
     RemovePropW(window, kPlannedClient);
     return;
