@@ -855,12 +855,13 @@ frame on an SDR back buffer.
 - `stereo trace 64` also saves per-eye screenshots of the known lighting, fog, tonemap and
   grade targets from the native AA-off trace. The `shadow` raw target is float32, the
   `first-light`, `lighting` and `fog` targets are four-channel float16, and the `tonemap`
-  and `grade` targets are four-channel uint8. Files have no header or row padding and use
-  the width and height reported by the matching capture. `stereo trace-shadow 64` adds an
+  and `grade` targets are four-channel uint8. Target guards can omit files when the native
+  pass or resource differs. Files have no header or row padding and use the reported extent. `stereo trace-shadow 64` adds an
   experimental correction at the shadow-resolve draw and reports how many draws passed the
   guards in each eye.
 - `stereo show 64 10` presents a ten-frame packed demo and saves its final back buffer.
-  Poll `stereo` for the result. The frame count accepts 1 through 60.
+  It applies the guarded shadow correction and accepts 1 through 60 frames. Poll `stereo`
+  for the result.
 
 Rayblaster r98 measured the first native replay at a fixed 1280×720 Sequence 4 alley. At zero
 separation the mean absolute RGB difference was 0.0193 out of 255 across the image. At 64 mm,
@@ -877,7 +878,12 @@ transposed view-to-world transform. The guarded experiment changes the atlas loo
 eye by composing the eye translation and off-axis projection with the four view-to-shadow
 matrices in that buffer. The offline check used those six cameras to compare 6,480 homogeneous
 components against the native transform, with a maximum absolute difference of 0.000029.
-The correction remains opt-in pending live comparison.
+Rayblaster r102 compared the guard off, on, and off from a fixed scene, with one shadow draw
+qualified in each eye. Across registered brick-wall patches, the median right/left luminance
+error was −1.26, −0.012 and −1.21 EV. The corrected shadow mask matched in those patches and
+the measured disparity of the posters stayed between 9.05 and 9.09 px. The ten- and sixty-frame
+half-SBS controls matched the required 2:1 horizontal average of their saved native eyes to
+within 0.5 out of 255 per channel. The lab SDK reported mono, half-SBS, then mono in both runs.
 
 ### D3D11 replay
 

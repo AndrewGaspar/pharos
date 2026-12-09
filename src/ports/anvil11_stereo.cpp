@@ -492,7 +492,8 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     }
     return "{\"state\":\"packed\",\"frames\":" + std::to_string(g_packed) +
            ",\"remaining\":" + std::to_string(g_pack_remaining) + ",\"camera_lists\":" +
-           std::to_string(g_last_lists) + ",\"saved\":" + (saved ? "true" : "false") +
+           std::to_string(g_last_lists) + ",\"shadow_fixed_left\":" + std::to_string(g_shadow_fixed[0]) +
+           ",\"shadow_fixed_right\":" + std::to_string(g_shadow_fixed[1]) + ",\"saved\":" + (saved ? "true" : "false") +
            ",\"render\":[" + std::to_string(g_width) + "," + std::to_string(g_height) + "]" +
            ",\"display\":[" + std::to_string(g_display_width) + "," + std::to_string(g_display_height) + "]" + dlss + "}";
   }
@@ -560,7 +561,7 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   g_half_separation = separation / 2000;
   g_reconstruct = reconstruct;
   g_tapping = tapping;
-  g_fix_shadow = fix_shadow;
+  g_fix_shadow = fix_shadow || (pack && !reconstruct && profile().cam.bytes == sizeof(Camera));
   g_pack_remaining = frames;
   g_packed = 0;
   g_requested = true;
@@ -721,7 +722,7 @@ void drawn(ID3D11DeviceContext* context) {
   context->PSGetShader(&shader, nullptr, nullptr);
   const auto hash = trace::shader_hash(shader.Get());
   if (!hash) return;
-  if (g_fix_shadow && !g_warm && g_half_separation && context == g_immediate && hash == 0x1627a5c81a2e6ff4ULL)
+  if (context == g_immediate && g_fix_shadow && !g_warm && g_half_separation && hash == 0x1627a5c81a2e6ff4ULL)
     fix_shadow_draw();
   const auto& title = profile();
   for (size_t i = 0; i < title.npasses; ++i) {
@@ -737,11 +738,12 @@ void drawn(ID3D11DeviceContext* context) {
 }
 
 void after_draw(ID3D11DeviceContext* context) {
-  if (context != g_immediate || !g_active || !g_tapping || g_warm) return;
+  if (context != g_immediate || !g_active || g_warm) return;
   if (g_shadow_restore) {
     g_immediate->PSSetConstantBuffers(0, 1, g_shadow_restore.GetAddressOf());
     g_shadow_restore.Reset();
   }
+  if (!g_tapping) return;
   ComPtr<ID3D11PixelShader> shader;
   context->PSGetShader(&shader, nullptr, nullptr);
   const auto hash = trace::shader_hash(shader.Get());
@@ -828,6 +830,7 @@ bool present(IDXGISwapChain* chain) {
   const auto result = why ? "{\"state\":\"failed\",\"reason\":" + aco::json_str(why) + "}"
                           : capture(chain, recording.get(), image_ready);
   if (!why && g_pack_remaining && result.starts_with(R"({"state":"packed")")) {
+    reset_shadow_frame();
     g_last_lists = 0;
     g_executed = 0;
     g_scene_passes = 0;
