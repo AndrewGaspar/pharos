@@ -3,12 +3,13 @@
 // pixels; motion vectors describe the move. After evaluating frame A then frame B, the generated frame
 // should show the square halfway (if it is untouched/copied, generation doesn't work).
 //   WINEDLLOVERRIDES="d3d11,dxgi,d3d12,d3d12core,nvapi64=n" wine dlssg_d3d12_test.exe <dir with nvngx_dlssg.dll>
-//     [count] [opts r/h/u/s/p] [frames] [step px] [mvscale_x [mvscale_y]] [width height]
+//     [count] [opts r/h/u/s/p/q] [frames] [step px] [mvscale_x [mvscale_y]] [width height]
 // count = DLSSG.MultiFrameCount (generated frames per real frame: 1 = 2x, 3 = 4x, 5 = 6x). Every
 // generated index gets its own output; the test reports where each one put the square (expected at
 // t = index / (count + 1) between the last two real frames) and each index's GPU time.
 // opts: r OutputReal, h HUDLess, u log UAVs, s one command list + fence signal per index (as the mod).
 // p: two same-size, independent NGX handles with mirrored motion and the same frame/index IDs.
+// q (with p): both witnesses move right at a constant 96-pixel stereo disparity.
 // Env DLSSG_CREATE="k=v,..." / DLSSG_EVAL="k=v,..." add unsigned-int parameters (v with '.' = float).
 #include <windows.h>
 #include <d3d12.h>
@@ -267,6 +268,7 @@ int main(int argc, char** argv) {
   bool want_real = opts.find('r') != std::string::npos, want_hudless = opts.find('h') != std::string::npos;
   bool split = opts.find('s') != std::string::npos;
   const int eyes = opts.find('p') != std::string::npos ? 2 : 1;
+  const UINT disparity = eyes == 2 && opts.find('q') != std::string::npos ? 96 : 0;
   // e<k>: evaluate with MultiFrameCount k (created with count); d: alternate k and count per frame
   // (changing the multiplier without re-creating the feature; the last frame uses k).
   unsigned ec = count;
@@ -279,7 +281,7 @@ int main(int argc, char** argv) {
   const float MVSCALE_X = argc > 6 ? float(atof(argv[6])) : 1.0f;
   const float MVSCALE_Y = argc > 7 ? float(atof(argv[7])) : MVSCALE_X;
   if (argc > 9) W = atoi(argv[8]), H = atoi(argv[9]);
-  if (frames < 3 || !STEP || H < Y0 + SQ || W < X0 + SQ || uint64_t(frames - 1) * STEP + X0 + SQ > W) {
+  if (frames < 3 || !STEP || H < Y0 + SQ || uint64_t(frames - 1) * STEP + X0 + SQ + disparity > W) {
     printf("invalid witness geometry: need at least three frames and a square that stays within the image\n");
     return 1;
   }
@@ -365,7 +367,8 @@ int main(int argc, char** argv) {
   } eye[2];
   auto sq_x = [&](int f, int side) {
     const UINT x = X0 + f * STEP;
-    return side == 0 ? x : W - SQ - x;
+    if (side == 0) return x;
+    return disparity ? x + disparity : W - SQ - x;
   };
   std::vector<uint32_t> img(W * H);
   auto draw = [&](int f, int side) {
@@ -386,7 +389,7 @@ int main(int argc, char** argv) {
   // Motion vectors of frame f (prev - cur, normalised UV): -STEP/W inside the square, 0 elsewhere.
   std::vector<uint32_t> mvs(W * H);
   auto draw_mv = [&](int f, int side) {
-    const float dx = (side == 0 ? -float(STEP) : float(STEP)) / W;
+    const float dx = (side == 0 || disparity ? -float(STEP) : float(STEP)) / W;
     for (UINT y = 0; y < H; ++y)
       for (UINT x = 0; x < W; ++x) {
         bool in = f > 0 && y >= Y0 && y < Y0 + SQ && x >= sq_x(f, side) && x < sq_x(f, side) + SQ;
@@ -525,6 +528,7 @@ int main(int argc, char** argv) {
   }
   bool all_ok = true;
   std::vector<double> phase(count + 1);
+  std::vector<double> other_x(count + 1);
   for (int side = 0; side < eyes; ++side) {
     const auto& e = eye[side];
     const double prev_x = sq_x(frames - 2, side) + SQ / 2.0;
@@ -541,13 +545,16 @@ int main(int argc, char** argv) {
       const double t = (x - prev_x) / (cur_x - prev_x), want = double(idx) / (ec + 1);
       const double ms = gpu_n[idx] ? gpu_ms[idx] / gpu_n[idx] : 0;
       const double pair_delta = side == 0 ? 0 : std::fabs(t - phase[idx]);
-      bool ok = magenta_px == 0 && x > 0 && t > last_t && t < 1 && pair_delta <= 0.15;
+      const double disparity_error = side && disparity ? std::fabs(x - other_x[idx] - disparity) : 0;
+      bool ok = magenta_px == 0 && x > 0 && t > last_t && t < 1 && pair_delta <= 0.15 && disparity_error <= 2.0;
       phase[idx] = t;
+      other_x[idx] = x;
       last_t = t;
       all_ok = all_ok && ok;
       printf("eye %d index %u/%u: square x = %.1f, t = %.3f (expected %.3f, phase delta %.3f; bright %d..%d) "
-             "untouched %u px, mean GPU %.3f ms %s\n",
-             side, idx, ec, x, t, want, pair_delta, ext[0], ext[1], magenta_px, ms, ok ? "ok" : "WRONG");
+             "untouched %u px, disparity error %.3f px, mean GPU %.3f ms %s\n",
+             side, idx, ec, x, t, want, pair_delta, ext[0], ext[1], magenta_px, disparity_error, ms,
+             ok ? "ok" : "WRONG");
     }
     if (want_real)
       printf("eye %d: OutputReal square centre x = %.1f\n", side, square_x(readback(c, e.outreal, uav)));

@@ -45,6 +45,7 @@ struct Config {
   std::string fg_toggle_key = "F9";
   int fg_count = 2, fg_count_min = 2, fg_count_max = 4;  // 0 count selects Automatic.
   int fg_target_hz = 0;  // 0 detects the display refresh.
+  int fg_trace_presents = 1200, fg_trace_shots = 120;  // lab-only present tracing limits
 
   float eye_offset_m = 0.0325f, convergence_m = 4.0f;
   aco::ReflexOptions reflex;

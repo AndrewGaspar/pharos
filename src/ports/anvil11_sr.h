@@ -99,6 +99,8 @@ void display_size(UINT* w, UINT* h);
 void before_present(IDXGISwapChain* sc, bool image_ready = false);
 // Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).
 bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
+// As above, returning two matching frame stamps only after both eye snapshots have completed.
+bool fg_stereo_inputs(IDXGISwapChain* sc, aco::FgInputs (&out)[2]);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
 // before_present calls the request function (anvil11.cpp posts a message to the game's window); its
 // window procedure then calls apply_live_scale on the game's window thread, with a function that makes

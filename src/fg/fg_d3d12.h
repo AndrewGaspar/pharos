@@ -8,6 +8,7 @@ struct ID3D11Texture2D;
 
 namespace aco {
 struct FgInputs;
+struct FgStereoInputs;
 
 // [fg] mode=d3d12: DLSS Frame Generation through NGX D3D12 on a vkd3d-proton device of our own,
 // fed through textures shared with DXVK. Same contract as fg_present; with the proxy backbuffer
@@ -16,6 +17,11 @@ struct FgInputs;
 // history and presents normally.
 bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                   const FgInputs* external = nullptr);
+// Inline-only: one matched pair of eye-local inputs, with the currently rendered stereo image
+// already packed into the native swapchain. Each generated Present contains both eye outputs
+// from the same evaluation index. Returns false if the caller should present the rendered pair.
+bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+                         const FgStereoInputs& inputs);
 void fg12_break_history();
 
 // IDXGISwapChain::GetBuffer hook: with [fg] mode=d3d12 and present_thread=1 (decided at the first

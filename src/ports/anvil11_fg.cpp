@@ -14,6 +14,9 @@
 #include "fg/color.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_sr.h"
+#ifdef ANVIL11_STEREO_REPLAY
+#include "ports/anvil11_stereo.h"
+#endif
 
 namespace anvil11::fg {
 namespace {
@@ -63,13 +66,21 @@ bool nvidia_device(ID3D11Device* device) {
          SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId == 0x10de;
 }
 
-bool eligible_chain(IDXGISwapChain* sc) {
+bool eligible_chain(IDXGISwapChain* sc, bool stereo_image) {
   using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
   DXGI_SWAP_CHAIN_DESC desc{};
   return SUCCEEDED(aco::orig<GetDesc>(sc, aco::vt::SwapChain_GetDesc)(sc, &desc)) &&
-         desc.BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM && desc.SampleDesc.Count == 1 &&
+         (desc.BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+          (stereo_image && desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)) &&
+         desc.SampleDesc.Count == 1 &&
          (desc.SwapEffect == DXGI_SWAP_EFFECT_DISCARD || desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL) &&
          aco::fg_color::space(sc, desc.BufferDesc.Format) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+}
+
+void release_inputs(const aco::FgInputs& in) {
+  if (in.mv) in.mv->Release();
+  if (in.depth) in.depth->Release();
+  if (in.hudless) in.hudless->Release();
 }
 }  // namespace
 
@@ -78,21 +89,22 @@ const aco::Config& settings() {
 }
 
 bool capture_enabled() {
-  return g_capture.load(std::memory_order_relaxed) && !sr::stereo_active();
+  return g_capture.load(std::memory_order_relaxed);
 }
 
 void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
 void resize() { g_resized = true; }
 
-bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames) {
+bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+             bool stereo_image) {
   const auto& cfg = config();
   g_toggle.update(cfg);
-  if (!g_toggle.enabled || sr::stereo_active()) {
+  if (!g_toggle.enabled) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }
   if ((flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) != 0 ||
-      !eligible_chain(sc)) {
+      !eligible_chain(sc, stereo_image)) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }
@@ -120,16 +132,35 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   backend.fg_count_min = cfg.fg_count_min;
   backend.fg_count_max = cfg.fg_count_max;
   backend.fg_target_hz = float(cfg.fg_target_hz);
+  backend.fg_trace_presents = cfg.fg_trace_presents;
+  backend.fg_trace_shots = cfg.fg_trace_shots;
   backend.reflex_fps_limit = cfg.reflex.fps_limit;
 
-  aco::FgInputs in{};
-  const bool have_inputs = sr::fg_inputs(sc, &in);
-  const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in);
-  if (have_inputs) {
-    in.mv->Release();
-    in.depth->Release();
-    if (in.hudless) in.hudless->Release();
+#ifdef ANVIL11_STEREO_REPLAY
+  if (stereo_image) {
+    aco::FgStereoInputs pair{};
+    ComPtr<ID3D11Texture2D> left, right;
+    if (!stereo::fg_colors(sc, left.GetAddressOf(), right.GetAddressOf()) || !sr::fg_stereo_inputs(sc, pair.eye)) {
+      if (frames % 300 == 0) ACO_LOG("fg: the packed stereo frame lacks two matching FG snapshots");
+      aco::fg12_break_history();
+      return false;
+    }
+    pair.color[0] = left.Get();
+    pair.color[1] = right.Get();
+    pair.compose = stereo::compose_generated;
+    const bool handled = aco::fg12_present_stereo(sc, sync, flags, real, hr, frames, pair);
+    for (const auto& eye : pair.eye) release_inputs(eye);
+    return handled;
   }
+#endif
+  if (sr::stereo_active()) {
+    aco::fg12_break_history();
+    return false;
+  }
+  aco::FgInputs in{};
+  sr::fg_inputs(sc, &in);
+  const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in);
+  release_inputs(in);
   return handled;
 }
 
