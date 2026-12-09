@@ -1019,6 +1019,24 @@ adapter uses the HypXRland monitor of the game's presenting window or Quiver's
 `output=auto` requests half-width packing on the desktop and full-width packing with
 the stream hint. An explicit `output=hsbs` or `sbs` requests that layout.
 
+For full-resolution per-eye output on a native HypXRland desktop, set
+`output=sbs` at startup. The tested hypxr GE-Proton build uses
+`PROTON_ENABLE_WAYLAND=1` and `WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN=1`.
+The game renders to an eye-sized buffer. After HypXRland identifies its native
+Wayland window on the stereo monitor, the mod can allocate a surface twice as
+wide while retaining the game's original camera and window dimensions. In a
+flat sequence, the desktop shows the same image to both eyes with its tag
+cleared. A dedicated stereo stream instead receives two copies across its
+fixed double-width video frame.
+
+In an isolated HypXRland test, both port DLLs presented through the installed
+GE-Proton11-12-hypxr Vulkan driver. A 640×360 test window retained its
+640×360 game texture across first mapping and a subsequent resize. DXVK
+reported a 1280×360 surface, and the outer compositor recorded the expected
+colour blocks in both panes. A separate one-pixel stripe pattern through
+that driver retained left/right contrast of 56/48 code values. The same
+pattern with the larger-swapchain switch disabled measured 0/0.
+
 The renderer calls `packed` only after composing two independently rendered eyes onto
 back buffer zero. At a successful real Present, the adapter reports that layout to
 Quiver and applies the matching HypXRland window tag. A stereo monitor or an eye-pair

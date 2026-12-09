@@ -64,7 +64,9 @@ bool stereo_ui_phase();
 bool eye_camera(unsigned eye, void* data, size_t bytes, bool depth_camera, ID3D11CommandList* depth_list = nullptr);
 // Complete a pending final blit for this eye before the caller copies the eye out.
 bool finish_eye(IDXGISwapChain* sc);
-// Negotiated, double-width Quiver stream. Returns the composed eye (AddRef) if requested.
+// The full-SBS output path owns a private eye. Its target may still be at
+// normal width until Wine's native Wayland surface becomes visible to HypXRland.
+// Returns that game's composed eye (AddRef) if requested.
 bool full_stream_target(IDXGISwapChain* sc, ID3D11Texture2D** eye = nullptr);
 bool full_stream_visible(IDXGISwapChain* sc);
 void stream_mono_frame(IDXGISwapChain* sc);
