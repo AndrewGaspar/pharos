@@ -75,6 +75,21 @@ per frame is generated at x = 226 between real 220 and 236 (count 1 and 2).
 DLSS-G on D3D12 costs ~1.55 ms GPU per evaluation at 768x480 (2x). (The option then called `count=1`, one
 generated frame per real frame, is now `count=2`, the multiplier; see "Multi Frame Generation" for 3x-6x.)
 
+### Two independent eyes (synthetic, 2026-12-09)
+
+The `p` option in `tools/interop-test/dlssg_d3d12_test.cpp` creates two same-size NGX
+features on one D3D12 device. Each has separate texture inputs and an opposite-moving
+square. Both receive the same frame number and interpolation index. The test requires
+distinct handles, overwritten output pixels and strictly ordered positions between the
+last two real images in each stream.
+
+On Framework's RTX 5070 Laptop GPU (NVIDIA 620.85.02, GE-Proton11-12 and DLSS-G
+310.9.16), both 1280×720 streams passed. At 2× the interpolation fractions were
+.431 and .536. At 4× they were {.181, .431, .691} and {.274, .536, .740}. The
+largest inter-eye phase difference was .105 of the 32-pixel real-frame movement.
+These data establish independent histories in the SDK. The game integration still
+needs paired eye-local motion and depth, then a check of rendered stereo disparity.
+
 ### D3D12 route measurements (2026-11-16)
 
 `tools/gpu-exclusive t3 tools/latency-bench t3 <label> upscaler.render_scale=0.5 ...` — DLSS

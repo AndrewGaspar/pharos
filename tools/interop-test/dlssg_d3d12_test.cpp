@@ -3,11 +3,12 @@
 // pixels; motion vectors describe the move. After evaluating frame A then frame B, the generated frame
 // should show the square halfway (if it is untouched/copied, generation doesn't work).
 //   WINEDLLOVERRIDES="d3d11,dxgi,d3d12,d3d12core,nvapi64=n" wine dlssg_d3d12_test.exe <dir with nvngx_dlssg.dll>
-//     [count] [opts r/h/u/s] [frames] [step px] [mvscale_x [mvscale_y]] [width height]
+//     [count] [opts r/h/u/s/p] [frames] [step px] [mvscale_x [mvscale_y]] [width height]
 // count = DLSSG.MultiFrameCount (generated frames per real frame: 1 = 2x, 3 = 4x, 5 = 6x). Every
 // generated index gets its own output; the test reports where each one put the square (expected at
 // t = index / (count + 1) between the last two real frames) and each index's GPU time.
 // opts: r OutputReal, h HUDLess, u log UAVs, s one command list + fence signal per index (as the mod).
+// p: two same-size, independent NGX handles with mirrored motion and the same frame/index IDs.
 // Env DLSSG_CREATE="k=v,..." / DLSSG_EVAL="k=v,..." add unsigned-int parameters (v with '.' = float).
 #include <windows.h>
 #include <d3d12.h>
@@ -265,6 +266,7 @@ int main(int argc, char** argv) {
   std::string opts = argc > 3 ? argv[3] : "";
   bool want_real = opts.find('r') != std::string::npos, want_hudless = opts.find('h') != std::string::npos;
   bool split = opts.find('s') != std::string::npos;
+  const int eyes = opts.find('p') != std::string::npos ? 2 : 1;
   // e<k>: evaluate with MultiFrameCount k (created with count); d: alternate k and count per frame
   // (changing the multiplier without re-creating the feature; the last frame uses k).
   unsigned ec = count;
@@ -277,6 +279,10 @@ int main(int argc, char** argv) {
   const float MVSCALE_X = argc > 6 ? float(atof(argv[6])) : 1.0f;
   const float MVSCALE_Y = argc > 7 ? float(atof(argv[7])) : MVSCALE_X;
   if (argc > 9) W = atoi(argv[8]), H = atoi(argv[9]);
+  if (frames < 3 || !STEP || H < Y0 + SQ || W < X0 + SQ || uint64_t(frames - 1) * STEP + X0 + SQ > W) {
+    printf("invalid witness geometry: need at least three frames and a square that stays within the image\n");
+    return 1;
+  }
 
   IDXGIFactory4* fac = nullptr;
   CHECK(CreateDXGIFactory1(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&fac)));
@@ -344,27 +350,33 @@ int main(int argc, char** argv) {
                         "DLSSG.GetCurrentSettingsCallback", "DLSSG.EstimateVRAMCallback", "DLSSG.ModelVersion"})
     printf("caps: %s\n", capsp.show(n).c_str());
 
-  // Inputs.
-  auto rt = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  ID3D12Resource* color[2] = {tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, rt, false), tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, rt, false)};
-  ID3D12Resource* depth = tex(c, DXGI_FORMAT_R32_FLOAT, rt, false);
-  ID3D12Resource* mv = tex(c, DXGI_FORMAT_R16G16_FLOAT, rt, false);
-  std::vector<ID3D12Resource*> out(count + 1, nullptr);  // out[idx], idx 1..count
-  for (unsigned i = 1; i <= count; ++i) out[i] = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
-  ID3D12Resource* outreal = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
-  // Frame f: textured background (static), white square at x = X0 + f*STEP moving right.
-  auto sq_x = [&](int f) { return X0 + f * STEP; };
+  // Paired mode submits eye-local textures and handles with the same frame numbers. Mirrored
+  // witnesses travel in opposite directions, so sharing history can be detected in the images.
+  const auto rt = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+  struct Eye {
+    ID3D12Resource* color[2]{};
+    ID3D12Resource* depth = nullptr;
+    ID3D12Resource* mv = nullptr;
+    ID3D12Resource* outreal = nullptr;
+    std::vector<ID3D12Resource*> out;  // indexed 1..count
+    NVSDK_NGX_Parameter* raw = nullptr;
+    NVSDK_NGX_Handle* feature = nullptr;
+  } eye[2];
+  auto sq_x = [&](int f, int side) {
+    const UINT x = X0 + f * STEP;
+    return side == 0 ? x : W - SQ - x;
+  };
   std::vector<uint32_t> img(W * H);
-  auto draw = [&](int f) {
+  auto draw = [&](int f, int side) {
     for (UINT y = 0; y < H; ++y)
       for (UINT x = 0; x < W; ++x) {
-        bool in = y >= Y0 && y < Y0 + SQ && x >= sq_x(f) && x < sq_x(f) + SQ;
+        bool in = y >= Y0 && y < Y0 + SQ && x >= sq_x(f, side) && x < sq_x(f, side) + SQ;
         uint32_t g = ((x / 8 + y / 8) & 1) ? 0x50 : 0x30;
         img[y * W + x] = in ? 0xffffffffu : (0xff000000u | g << 16 | g << 8 | g);
       }
   };
   std::vector<float> dep(W * H, 0.5f);
-  upload(c, depth, dep.data(), 4, rt);
   auto half = [](float v) {
     uint32_t b;
     memcpy(&b, &v, 4);
@@ -373,35 +385,51 @@ int main(int argc, char** argv) {
   };
   // Motion vectors of frame f (prev - cur, normalised UV): -STEP/W inside the square, 0 elsewhere.
   std::vector<uint32_t> mvs(W * H);
-  auto draw_mv = [&](int f) {
+  auto draw_mv = [&](int f, int side) {
+    const float dx = (side == 0 ? -float(STEP) : float(STEP)) / W;
     for (UINT y = 0; y < H; ++y)
       for (UINT x = 0; x < W; ++x) {
-        bool in = f > 0 && y >= Y0 && y < Y0 + SQ && x >= sq_x(f) && x < sq_x(f) + SQ;
-        mvs[y * W + x] = in ? half(-float(STEP) / W) : 0;
+        bool in = f > 0 && y >= Y0 && y < Y0 + SQ && x >= sq_x(f, side) && x < sq_x(f, side) + SQ;
+        mvs[y * W + x] = in ? half(dx) : 0;
       }
   };
-  std::vector<uint32_t> magenta(W * H, 0xffff00ffu);
-  for (unsigned i = 1; i <= count; ++i) upload(c, out[i], magenta.data(), 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-  NVSDK_NGX_Parameter* raw = nullptr;
-  alloc(&raw);
-  P p{raw};
-  p.ui(NVSDK_NGX_Parameter_CreationNodeMask, 1);
-  p.ui(NVSDK_NGX_Parameter_VisibilityNodeMask, 1);
-  p.ui(NVSDK_NGX_Parameter_Width, W);
-  p.ui(NVSDK_NGX_Parameter_Height, H);
-  p.ui(NVSDK_NGX_DLSSG_Parameter_Width, W);
-  p.ui(NVSDK_NGX_DLSSG_Parameter_Height, H);
-  p.ui(NVSDK_NGX_DLSSG_Parameter_BackbufferFormat, DXGI_FORMAT_R8G8B8A8_UNORM);
-  p.ui(NVSDK_NGX_DLSSG_Parameter_InternalWidth, W);
-  p.ui(NVSDK_NGX_DLSSG_Parameter_InternalHeight, H);
-  p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, count);
-  p.extra("DLSSG_CREATE");
-  NVSDK_NGX_Handle* h = nullptr;
-  r = create(c.cl, NVSDK_NGX_Feature_FrameGeneration, raw, &h);
-  c.run();
-  printf("CreateFeature(FrameGeneration %ux%u, count %u) -> 0x%x\n", W, H, count, r);
-  if (NVSDK_NGX_FAILED(r)) return 1;
+  const std::vector<uint32_t> magenta(W * H, 0xffff00ffu);
+  for (int side = 0; side < eyes; ++side) {
+    auto& e = eye[side];
+    for (auto& t : e.color) t = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, rt, false);
+    e.depth = tex(c, DXGI_FORMAT_R32_FLOAT, rt, false);
+    e.mv = tex(c, DXGI_FORMAT_R16G16_FLOAT, rt, false);
+    if (want_real) e.outreal = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, uav, true);
+    upload(c, e.depth, dep.data(), 4, rt);
+    e.out.resize(count + 1);
+    for (unsigned i = 1; i <= count; ++i) {
+      e.out[i] = tex(c, DXGI_FORMAT_R8G8B8A8_UNORM, uav, true);
+      upload(c, e.out[i], magenta.data(), 4, uav);
+    }
+    r = alloc(&e.raw);
+    if (NVSDK_NGX_FAILED(r) || !e.raw) return 1;
+    P p{e.raw};
+    p.ui(NVSDK_NGX_Parameter_CreationNodeMask, 1);
+    p.ui(NVSDK_NGX_Parameter_VisibilityNodeMask, 1);
+    p.ui(NVSDK_NGX_Parameter_Width, W);
+    p.ui(NVSDK_NGX_Parameter_Height, H);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_Width, W);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_Height, H);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_BackbufferFormat, DXGI_FORMAT_R8G8B8A8_UNORM);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_InternalWidth, W);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_InternalHeight, H);
+    p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, count);
+    p.extra("DLSSG_CREATE");
+    r = create(c.cl, NVSDK_NGX_Feature_FrameGeneration, e.raw, &e.feature);
+    c.run();
+    printf("CreateFeature(FrameGeneration %ux%u, count %u, eye %d) -> 0x%x (handle %p)\n",
+           W, H, count, side, r, static_cast<void*>(e.feature));
+    if (NVSDK_NGX_FAILED(r) || !e.feature) return 1;
+    if (side != 0 && e.feature == eye[0].feature) {
+      printf("RESULT: feature handles alias\n");
+      return 2;
+    }
+  }
   // GetCurrentSettings (what the feature reports about itself after creation).
   {
     void* cb = nullptr;
@@ -409,7 +437,7 @@ int main(int argc, char** argv) {
     if (cb) {
       NVSDK_NGX_Parameter* sp = nullptr;
       alloc(&sp);
-      NVSDK_NGX_Result sr = reinterpret_cast<PFN_NVSDK_NGX_DLSSG_GetCurrentSettingsCallback>(cb)(h, sp);
+      NVSDK_NGX_Result sr = reinterpret_cast<PFN_NVSDK_NGX_DLSSG_GetCurrentSettingsCallback>(cb)(eye[0].feature, sp);
       P spp{sp};
       printf("GetCurrentSettings -> 0x%x\n", sr);
       for (const char* n : {NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount,
@@ -427,92 +455,106 @@ int main(int argc, char** argv) {
   int wall_n = 0;
   for (int f = 0; f < frames; ++f) {
     const unsigned fc = f == frames - 1 ? ec : dyn && (f & 1) ? count : ec;  // this frame's MultiFrameCount
-    draw(f);
-    upload(c, color[f & 1], img.data(), 4, rt);
-    draw_mv(f);
-    upload(c, mv, mvs.data(), 4, rt);
-    for (unsigned idx = 1; idx <= fc; ++idx) {
-      slot<void(NVSDK_NGX_Parameter*)>(raw, kReset)(raw);
-      p.res(NVSDK_NGX_DLSSG_Parameter_Backbuffer, color[f & 1]);
-      p.res(NVSDK_NGX_DLSSG_Parameter_Depth, depth);
-      p.res(NVSDK_NGX_DLSSG_Parameter_MVecs, mv);
-      p.res(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, out[idx]);
-      if (want_real) p.res(NVSDK_NGX_DLSSG_Parameter_OutputReal, outreal);
-      if (want_hudless) p.res(NVSDK_NGX_DLSSG_Parameter_HUDLess, color[f & 1]);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, fc);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, idx);
-      for (const char* m : {NVSDK_NGX_DLSSG_Parameter_CameraViewToClip, NVSDK_NGX_DLSSG_Parameter_ClipToCameraView,
-                            NVSDK_NGX_DLSSG_Parameter_ClipToLensClip, NVSDK_NGX_DLSSG_Parameter_ClipToPrevClip,
-                            NVSDK_NGX_DLSSG_Parameter_PrevClipToClip})
-        p.ptr(m, ident);
-      p.f(NVSDK_NGX_DLSSG_Parameter_MvecScaleX, MVSCALE_X);
-      p.f(NVSDK_NGX_DLSSG_Parameter_MvecScaleY, MVSCALE_Y);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraUpY, 1.0f);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraRightX, 1.0f);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraFwdZ, 1.0f);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraNear, 0.1f);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraFar, 1000.0f);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraFOV, 1.0f);
-      p.f(NVSDK_NGX_DLSSG_Parameter_CameraAspectRatio, float(W) / H);
-      p.f(NVSDK_NGX_DLSSG_Parameter_MvecInvalidValue, 1.17549435e-38f);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_CameraMotionIncluded, 1);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_Reset, f == 0 ? 1 : 0);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_MVecsSubrectWidth, W);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_MVecsSubrectHeight, H);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_DepthSubrectWidth, W);
-      p.ui(NVSDK_NGX_DLSSG_Parameter_DepthSubrectHeight, H);
-      p.ull(NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, f + 1);
-      p.extra("DLSSG_EVAL");
-      c.cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (idx - 1));
-      r = eval(c.cl, h, raw, nullptr);
-      c.cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (idx - 1) + 1);
-      if (NVSDK_NGX_FAILED(r)) printf("Evaluate(frame %d, index %u) -> 0x%x\n", f, idx, r);
-      if (f == frames - 1 && idx == fc) {
-        printf("after the last Evaluate:");
-        for (const char* n : {NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, "DLSSG.DynamicMaxFrameCount",
-                              "DLSSG.OutputDisableInterpolation"})
-          printf(" %s", p.show(n).c_str());
-        printf("\n");
+    for (int side = 0; side < eyes; ++side) {
+      const auto& e = eye[side];
+      P p{e.raw};
+      draw(f, side);
+      upload(c, e.color[f & 1], img.data(), 4, rt);
+      draw_mv(f, side);
+      upload(c, e.mv, mvs.data(), 4, rt);
+      for (unsigned idx = 1; idx <= fc; ++idx) {
+        slot<void(NVSDK_NGX_Parameter*)>(e.raw, kReset)(e.raw);
+        p.res(NVSDK_NGX_DLSSG_Parameter_Backbuffer, e.color[f & 1]);
+        p.res(NVSDK_NGX_DLSSG_Parameter_Depth, e.depth);
+        p.res(NVSDK_NGX_DLSSG_Parameter_MVecs, e.mv);
+        p.res(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, e.out[idx]);
+        if (want_real) p.res(NVSDK_NGX_DLSSG_Parameter_OutputReal, e.outreal);
+        if (want_hudless) p.res(NVSDK_NGX_DLSSG_Parameter_HUDLess, e.color[f & 1]);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, fc);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, idx);
+        for (const char* m : {NVSDK_NGX_DLSSG_Parameter_CameraViewToClip, NVSDK_NGX_DLSSG_Parameter_ClipToCameraView,
+                              NVSDK_NGX_DLSSG_Parameter_ClipToLensClip, NVSDK_NGX_DLSSG_Parameter_ClipToPrevClip,
+                              NVSDK_NGX_DLSSG_Parameter_PrevClipToClip})
+          p.ptr(m, ident);
+        p.f(NVSDK_NGX_DLSSG_Parameter_MvecScaleX, MVSCALE_X);
+        p.f(NVSDK_NGX_DLSSG_Parameter_MvecScaleY, MVSCALE_Y);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraUpY, 1.0f);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraRightX, 1.0f);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraFwdZ, 1.0f);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraNear, 0.1f);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraFar, 1000.0f);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraFOV, 1.0f);
+        p.f(NVSDK_NGX_DLSSG_Parameter_CameraAspectRatio, float(W) / H);
+        p.f(NVSDK_NGX_DLSSG_Parameter_MvecInvalidValue, 1.17549435e-38f);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_CameraMotionIncluded, 1);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_Reset, f == 0 ? 1 : 0);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_MVecsSubrectWidth, W);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_MVecsSubrectHeight, H);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_DepthSubrectWidth, W);
+        p.ui(NVSDK_NGX_DLSSG_Parameter_DepthSubrectHeight, H);
+        p.ull(NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, f + 1);
+        p.extra("DLSSG_EVAL");
+        c.cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (idx - 1));
+        r = eval(c.cl, e.feature, e.raw, nullptr);
+        c.cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, 2 * (idx - 1) + 1);
+        if (NVSDK_NGX_FAILED(r)) {
+          printf("Evaluate(frame %d, index %u, eye %d) -> 0x%x\n", f, idx, side, r);
+          return 2;
+        }
+        if (f == frames - 1 && idx == fc) {
+          printf("after the last Evaluate:");
+          for (const char* n : {NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, "DLSSG.DynamicMaxFrameCount",
+                                "DLSSG.OutputDisableInterpolation"})
+            printf(" %s", p.show(n).c_str());
+          printf("\n");
+        }
+        if (idx == fc) c.cl->ResolveQueryData(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 * fc, ts_buf, 0);
+        if (split || idx == fc) c.run();
       }
-      if (idx == fc) c.cl->ResolveQueryData(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 * fc, ts_buf, 0);
-      if (split || idx == fc) c.run();
-    }
-    if (f >= 2) {
-      UINT64* m = nullptr;
-      ts_buf->Map(0, nullptr, reinterpret_cast<void**>(&m));
-      for (unsigned i = 1; i <= fc; ++i) {
-        gpu_ms[i] += double(m[2 * i - 1] - m[2 * i - 2]) * 1000.0 / double(ts_freq);
-        ++gpu_n[i];
+      if (f >= 2) {
+        UINT64* m = nullptr;
+        ts_buf->Map(0, nullptr, reinterpret_cast<void**>(&m));
+        for (unsigned i = 1; i <= fc; ++i) {
+          gpu_ms[i] += double(m[2 * i - 1] - m[2 * i - 2]) * 1000.0 / double(ts_freq);
+          ++gpu_n[i];
+        }
+        if (fc == ec) wall_ms += double(m[2 * fc - 1] - m[0]) * 1000.0 / double(ts_freq), ++wall_n;
+        ts_buf->Unmap(0, nullptr);
       }
-      if (fc == ec) wall_ms += double(m[2 * fc - 1] - m[0]) * 1000.0 / double(ts_freq), ++wall_n;
-      ts_buf->Unmap(0, nullptr);
     }
   }
-  double prev_x = sq_x(frames - 2) + SQ / 2.0, cur_x = sq_x(frames - 1) + SQ / 2.0;
-  printf("previous real square centre %.1f, current real %.1f (%u px/frame, %ux%u, %s)\n", prev_x, cur_x, STEP, W, H,
-         split ? "one command list per index" : "one command list");
   bool all_ok = true;
-  double total = 0, last_t = 0;
-  for (unsigned idx = 1; idx <= ec; ++idx) {
-    std::vector<uint32_t> o = readback(c, out[idx], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    UINT magenta_px = 0;
-    for (uint32_t px : o) magenta_px += px == 0xffff00ffu;
-    int ext[2];
-    double sx = square_x(o, ext);
-    double t = (sx - prev_x) / (cur_x - prev_x), want = double(idx) / (ec + 1);
-    double ms = gpu_n[idx] ? gpu_ms[idx] / gpu_n[idx] : 0;
-    total += ms;
-    // Written, between the real frames and after the previous index. (Absolute positions in this
-    // synthetic scene lag t by up to ~0.1: count 1 puts the square at t ~ 0.39.)
-    bool ok = magenta_px == 0 && sx > 0 && t > last_t && t < 1;
-    last_t = t;
-    all_ok = all_ok && ok;
-    printf("index %u/%u: square x = %.1f -> t = %.3f (expected %.3f; bright %d..%d) untouched %u px, GPU %.3f ms %s\n", idx,
-           ec, sx, t, want, ext[0], ext[1], magenta_px, ms, ok ? "ok" : "WRONG");
+  std::vector<double> phase(count + 1);
+  for (int side = 0; side < eyes; ++side) {
+    const auto& e = eye[side];
+    const double prev_x = sq_x(frames - 2, side) + SQ / 2.0;
+    const double cur_x = sq_x(frames - 1, side) + SQ / 2.0;
+    printf("eye %d: previous real square centre %.1f, current real %.1f (%u px/frame, %ux%u, %s)\n",
+           side, prev_x, cur_x, STEP, W, H, split ? "one command list per index" : "one command list");
+    double last_t = 0;
+    for (unsigned idx = 1; idx <= ec; ++idx) {
+      const auto output = readback(c, e.out[idx], uav);
+      UINT magenta_px = 0;
+      for (uint32_t px : output) magenta_px += px == 0xffff00ffu;
+      int ext[2];
+      const double x = square_x(output, ext);
+      const double t = (x - prev_x) / (cur_x - prev_x), want = double(idx) / (ec + 1);
+      const double ms = gpu_n[idx] ? gpu_ms[idx] / gpu_n[idx] : 0;
+      const double pair_delta = side == 0 ? 0 : std::fabs(t - phase[idx]);
+      bool ok = magenta_px == 0 && x > 0 && t > last_t && t < 1 && pair_delta <= 0.15;
+      phase[idx] = t;
+      last_t = t;
+      all_ok = all_ok && ok;
+      printf("eye %d index %u/%u: square x = %.1f, t = %.3f (expected %.3f, phase delta %.3f; bright %d..%d) "
+             "untouched %u px, mean GPU %.3f ms %s\n",
+             side, idx, ec, x, t, want, pair_delta, ext[0], ext[1], magenta_px, ms, ok ? "ok" : "WRONG");
+    }
+    if (want_real)
+      printf("eye %d: OutputReal square centre x = %.1f\n", side, square_x(readback(c, e.outreal, uav)));
   }
-  printf("GPU total %.3f ms (sum of per-index times), %.3f ms first start to last end, per real frame for %u generated frames\n",
-         total, wall_n ? wall_ms / wall_n : 0.0, ec);
-  if (want_real) printf("OutputReal square centre x = %.1f\n", square_x(readback(c, outreal, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)));
-  printf(all_ok ? "RESULT: INTERPOLATED (every index written, in order between the real frames)\n" : "RESULT: NOT INTERPOLATED\n");
+  printf("GPU first start to last end %.3f ms per eye of each real frame for %u generated frames\n",
+         wall_n ? wall_ms / wall_n : 0.0, ec);
+  printf(all_ok ? "RESULT: INTERPOLATED (every index written, in order between the real frames)\n"
+                : "RESULT: NOT INTERPOLATED\n");
   return all_ok ? 0 : 2;
 }

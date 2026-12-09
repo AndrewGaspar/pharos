@@ -379,6 +379,9 @@ void swap_sets() {
 }
 
 bool init(ID3D11Device* dev) {
+#ifdef ANVIL11_FG
+  ACO_LOG("fg12: initialising from a complete in-world DLSS frame");
+#endif
   HRESULT hr = dev->QueryInterface(__uuidof(ID3D11Device5), reinterpret_cast<void**>(&S.dev));
   ID3D11DeviceContext* ctx = nullptr;
   dev->GetImmediateContext(&ctx);
@@ -410,6 +413,9 @@ bool init(ID3D11Device* dev) {
     dxgi_dev->GetAdapter(&adapter);
     dxgi_dev->Release();
   }
+#ifdef ANVIL11_FG
+  ACO_LOG("fg12: D3D12 loaded, creating the device on the game's adapter");
+#endif
   int64_t t0 = now_us();
   hr = create_device(adapter, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&S.d12));
   safe_release(adapter);
@@ -1748,8 +1754,8 @@ bool fg12_generating() { return g_fg_generating.load(); }
 void fg12_break_history() {
   S.reset = true;
   S.last_real_present = 0;
-  g_fg_generating = false;
-  g_auto_cap = 0;
+  S.frame_interval_us = 0;
+  pacing_update(false);
 }
 
 // The display's refresh rate for [fg] refresh_hz=0 / target_hz=0: the swapchain's fullscreen mode, else
@@ -1904,8 +1910,12 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
 
   // NGX/D3D12 initialisation runs on its own thread; presents stay normal until it is ready.
   update_toggle();
-  // NGX/D3D12 are initialised whenever mode=d3d12 (also while toggled off, so F9 is instant).
-  const bool want_init = cfg.fg_mode == "d3d12" && frames >= 300;
+  const bool qualified_external = external && external->mv && external->depth &&
+                                  (!cfg.fg_hudless || external->hudless) && external->cam.valid;
+  // The inline ports don't start D3D12 while the title still has its startup logo or while
+  // DLSS-SR's own warmup is in progress. Once ready, keep handling their native-frame gaps.
+  const bool want_init = cfg.fg_mode == "d3d12" && frames >= 300 &&
+                         (!external || qualified_external || P.init_state != 0);
   // Aegis's portrait dialogue: the game renders a 16:9 frame of which a crop is presented
   // (core/vswap.h); its motion and depth don't match the presented frame, so no generation.
 #ifdef AEGIS_ODYSSEY
@@ -1934,7 +1944,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
   if (want && P.init_state == 2) {
     if (external) {
       in = *external;
-      have_in = in.mv && in.depth && in.hudless && in.cam.valid;
+      have_in = qualified_external;
     }
 #ifndef ANVIL11_FG
     else {
@@ -2016,6 +2026,10 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
               if (cfg.fg_sync != "gpu" && !wait_eval(st.gen_v[k], S.game_event, 200) && external) {
                 S.reset = true;
                 break;
+              }
+              if (external && k == 0) {
+                P.ready_lag_sum += now_us() - arrive;
+                ++P.ready_lag_n;
               }
               if (k && step > 0) wait_until(now_us() + step);
               fill(dst, true, cfg.fg_show, st, k);
