@@ -213,6 +213,24 @@ extent. On Unity, the centered-third fix can also handle the witnessed
 720p logical viewport, with both the shader source and destination
 required to match the supported logical size.
 
+The layout-only follow-up `0e8b43f` confirmed the native render size in
+Unity r97 and Syndicate r131. Both live settings copies reported
+1280×720 at 60 Hz. Unity vault Presents 3784–3785 and Syndicate
+Whitechapel Presents 2995–2996 show render-sized linear depth, FP16
+tone-map input, grade and return, and the original 2× MSAA HUD. The
+pre-hook trace records Unity's malformed x=426, width=426 final viewport
+on its 1280×720 buffer. The mod log records the exact viewport repair,
+and the final readback confirms the full-width image. Syndicate's final
+viewport already fills the logical target and needs no repair.
+
+Paired 1920×1080 physical scRGB readbacks cover all 240 columns in each
+outer edge band in both games. The world comparison to the corresponding
+spatial SDR reference reached 0.068 SDR-code p99 error in Unity
+(frame 3577) and 0.216 in Syndicate (frame 2784). The title comparisons
+reached 0.087 and 0.094 SDR-code p99 error. Peak paper white was 202.97
+nits. Quiver independently recorded both games and the output in HDR
+with FP16 scRGB swapchains. DLSS remained off in all four captures.
+
 A software D3D11/DXGI fixture exercised both startup sizes on
 llvmpipe. An outstanding physical-buffer reference made the first
 resize fail and kept the original descriptor, client extent and logical
