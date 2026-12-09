@@ -366,7 +366,18 @@ the player responded to controller input. The sealed four-file
 `lab-courtyard-cold-r102` fixture matches the stopped r102 clone and
 provides a verified starting point after the vault traversal. The
 original clone, save bytes and modes, and display settings were
-verified after restoration. A cold Versailles resume remains pending.
+verified after restoration.
+
+Rayblaster r110 installed that sealed courtyard fixture in the disposable
+clone and reached the same duel after a fresh Continue. It completed both
+duels, played the original Bishop cinematic and reached young Arno in
+the Palais de Versailles. The preboot watcher saw a distinct canonical
+slot-2 publication as Sequence 1 Memory 1 became playable. After a
+graceful exit, r111 Continue explicitly identified Sequence 1 Memory 1,
+loaded the Versailles gallery, and responded to movement and camera
+input. The new four-file `lab-versailles-cold-r111` fixture matches the
+stopped r111 clone. Save bytes and modes, clone configuration, and the
+earlier sealed fixtures were verified after the original lab was restored.
 
 ## The render size (live, r14-r33)
 
