@@ -763,8 +763,7 @@ the movies.
 
 ### Not verified
 
-- Mouse and menu cursor at R (the lab runs used the pad only). The game sees R-sized modes, so
-  the cursor should map, but this was not checked.
+- Mouse aiming and menu hit testing in the game at R (the game lab runs used the pad only).
 - The Display options page with SR on: it lists the scaled modes. Applying a resolution change
   there was not tried. Switching to borderless made the game take the unscaled desktop size
   (r19, and r88 through `window_mode=1`).
@@ -783,6 +782,16 @@ the movies.
 - The display's behaviour during a long stall in exclusive fullscreen outside gamescope.
 - The cache warm-up on other drivers, GPUs and on Windows (only rayblaster's 5090 under Proton);
   how long the person's driver cache survives between launches.
+
+### Mouse coordinates (isolated Proton/DXVK test)
+
+The actual Gaslight proxy on a synthetic 1600×1000 window reported native client and mouse
+coordinates at 50% scale, with an 800×500 render surface. On a dedicated 2560×720 Quiver SBS
+carrier at the same scale, `WM_SIZE` reported the 640×360 logical eye, while native rectangle and
+mouse queries still returned carrier coordinates. The shared fix aligns those paths on a dedicated
+SBS carrier. The same harness measured `(1280, 360)` → `(320, 180)` and `(2559, 719)` → `(639, 359)`
+for actual mouse motion, click messages and client point conversions. Ordinary mono retains native
+window units. Real menus and aiming remain to be checked in-game.
 
 ### Next steps (SR)
 
