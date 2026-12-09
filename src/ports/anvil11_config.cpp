@@ -1,4 +1,5 @@
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_stereo_display.h"
 
 #include <windows.h>
 
@@ -54,6 +55,7 @@ const Config& config() { return g_config; }
 void reload_config() {
   const std::wstring ini = ini_path();
   Config c = g_config;
+  stereo_display::configure(read(ini, L"stereo", L"mode", "off"), read(ini, L"stereo", L"output", "auto"));
   if (!g_loaded) {
     // The recorder's hooks go in with the device, so [trace] is fixed from then on.
     std::string trace = read(ini, L"trace", L"enabled", "auto");

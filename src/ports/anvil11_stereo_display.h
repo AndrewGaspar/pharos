@@ -1,0 +1,21 @@
+#pragma once
+
+#include <d3d11.h>
+#include <dxgi.h>
+#include <string>
+
+namespace anvil11::stereo_display {
+enum class Layout { mono, hsbs, sbs };
+
+// A request from the matched display. Only the final composer can report actual packing.
+Layout requested(IDXGISwapChain* chain);
+// Call only after both independent eye renders were successfully composed onto this back buffer.
+void packed(IDXGISwapChain* chain, Layout layout, ID3D11Texture2D* left, ID3D11Texture2D* right,
+            ID3D11Texture2D* target);
+
+void configure(const std::string& mode, const std::string& output);
+void created(IDXGISwapChain* chain);
+void invalidate(IDXGISwapChain* chain);
+void begin(IDXGISwapChain* chain, UINT flags, bool game_chain);
+void finish(IDXGISwapChain* chain, UINT flags, HRESULT result);
+}  // namespace anvil11::stereo_display

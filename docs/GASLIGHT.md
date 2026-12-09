@@ -920,3 +920,27 @@ for the second eye and gives each eye its own camera:
 - Framework launch exit code 42 on a fresh gold copy (rayblaster works).
 - The 1024×768/4:3 entries on the Display page at 32:9: what happens on apply. A mode-list fix
   is not possible without lying about sizes ([Wide and tall displays](#wide-and-tall-displays)).
+
+### Stereo display reporting in the shared D3D11 ports
+
+Gaslight and Lumiere share the output adapter in `src/ports/anvil11_stereo_display.cpp`.
+Source inspection shows that `[stereo] mode=off` is the default. With `mode=auto`, the
+adapter uses the HypXRland monitor of the game's presenting window or Quiver's
+`QUIVER_DISPLAY_STEREO=sbs` stream hint. With `mode=sbs`, it requests stereo explicitly.
+`output=auto` requests half-width packing on the desktop and full-width packing with
+the stream hint. An explicit `output=hsbs` or `sbs` requests that layout.
+
+The renderer calls `packed` only after composing two independently rendered eyes onto
+back buffer zero. At a successful real Present, the adapter reports that layout to
+Quiver and applies the matching HypXRland window tag. A stereo monitor or an eye-pair
+file capture alone leaves the output mono. A successful unpaired frame, resize or
+disabled mode clears the previous announcement. Quiver's stereo stream owns its own
+window tag.
+
+The isolated `tools/gaslight/stereo_display_check.cpp` Wine fixture tested native-width
+and double-width pairs, duplicate eyes, an offscreen destination, deferred presentation,
+test-only and occluded Presents, resize, off and mono fallback. The private compositor
+fixture in `tools/lab/hyprland/check.py` exercised headless and wrong-window detection
+and moving a tag between two mapped Wine windows. These checks cover the output
+protocol. End-to-end stereo rendering still requires a game capture and compositor
+verification for each title.

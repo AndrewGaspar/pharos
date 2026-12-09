@@ -27,6 +27,7 @@
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
+#include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
 #ifdef ANVIL11_STEREO_REPLAY
 #include "ports/anvil11_stereo.h"
@@ -175,18 +176,40 @@ std::string poke(const std::string& what, const std::vector<std::string>& args) 
   return "ok";
 }
 
-HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
-  uint64_t n = g_presents.fetch_add(1) + 1;
-  if (n == 1) describe_swapchain(sc, "first present");
-  if (n % 64 == 0) anvil11::reload_config();
+// DXGI can implement Present through Present1 or vice versa. Only the outer call owns this frame.
+thread_local bool presenting = false;
+template <class Present>
+HRESULT present_frame(IDXGISwapChain* sc, UINT flags, bool full_image, Present real) {
+  if (presenting || (flags & DXGI_PRESENT_TEST)) return real();
+  presenting = true;
+  if (full_image) {
+    uint64_t n = g_presents.fetch_add(1) + 1;
+    if (n == 1) describe_swapchain(sc, "first present");
+    if (n % 64 == 0) anvil11::reload_config();
+  }
+  anvil11::stereo_display::begin(sc, flags, sc == g_sc);
+  if (full_image) {
 #ifdef ANVIL11_STEREO_REPLAY
-  if (sc == g_sc && !(flags & DXGI_PRESENT_TEST)) anvil11::stereo::present(sc);
+    if (sc == g_sc) anvil11::stereo::present(sc);
 #endif
-  anvil11::sr::before_present(sc);
-  if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
-  lab_on_present();
-  if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) return DXGI_STATUS_OCCLUDED;
-  return orig<decltype(hk_Present)>(sc, SwapChain_Present)(sc, sync, flags);
+    anvil11::sr::before_present(sc);
+    if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
+    lab_on_present();
+  }
+  HRESULT result = full_image && g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0
+      ? DXGI_STATUS_OCCLUDED : real();
+  anvil11::stereo_display::finish(sc, flags, result);
+  presenting = false;
+  return result;
+}
+
+HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
+  return present_frame(sc, flags, true, [&] { return orig<decltype(hk_Present)>(sc, SwapChain_Present)(sc, sync, flags); });
+}
+
+HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
+  const bool full_image = !p || (!p->DirtyRectsCount && !p->pScrollRect);
+  return present_frame(sc, flags, full_image, [&] { return orig<decltype(hk_Present1)>(sc, SwapChain1_Present1)(sc, sync, flags, p); });
 }
 
 // Called from the game's executable itself (not DXVK, whose swapchain calls the output's methods too).
@@ -205,6 +228,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT 
 #ifdef ANVIL11_STEREO_REPLAY
   if (sc == g_sc) anvil11::stereo::resize();
 #endif
+  anvil11::stereo_display::invalidate(sc);
   HRESULT hr = E_FAIL;
   if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
     hr = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
@@ -370,6 +394,7 @@ void install_output_hooks(IDXGIAdapter* adapter) {
 }
 
 void install_swapchain(IDXGISwapChain* sc) {
+  anvil11::stereo_display::created(sc);
   describe_swapchain(sc, "created");
   g_sc = sc;
   DXGI_SWAP_CHAIN_DESC d{};
@@ -389,6 +414,7 @@ void install_swapchain(IDXGISwapChain* sc) {
   hook_vtable(sc, SwapChain_ResizeTarget, reinterpret_cast<void*>(hk_ResizeTarget));
   IDXGISwapChain1* sc1 = nullptr;
   if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&sc1)))) {
+    hook_vtable(sc1, SwapChain1_Present1, reinterpret_cast<void*>(hk_Present1));
     hook_vtable(sc1, SwapChain1_GetDesc1, reinterpret_cast<void*>(hk_GetDesc1));
     sc1->Release();
   }

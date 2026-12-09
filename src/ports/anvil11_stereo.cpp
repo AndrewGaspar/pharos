@@ -21,6 +21,7 @@
 #include "dlss/kernels.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_stereo_camera.h"
+#include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
 #include "stereo/record.h"
@@ -170,15 +171,21 @@ float4 main(float4 pos : SV_Position) : SV_Target {
 )";
 ComPtr<ID3D11VertexShader> g_pack_vertex;
 ComPtr<ID3D11PixelShader> g_pack_pixel;
+ComPtr<ID3D11RasterizerState> g_pack_rasterizer;
 
 bool init_pack() {
-  if (g_pack_vertex && g_pack_pixel) return true;
+  if (g_pack_vertex && g_pack_pixel && g_pack_rasterizer) return true;
+  D3D11_RASTERIZER_DESC rasterizer{};
+  rasterizer.FillMode = D3D11_FILL_SOLID;
+  rasterizer.CullMode = D3D11_CULL_NONE;
+  rasterizer.DepthClipEnable = TRUE;
   ComPtr<ID3DBlob> vs, ps;
   vs.Attach(aco::kernels::compile_code(kPackVertex, sizeof(kPackVertex) - 1, "anvil11_sbs_vs.hlsl", "vs_5_0"));
   ps.Attach(aco::kernels::compile_code(kPackPixel, sizeof(kPackPixel) - 1, "anvil11_sbs_ps.hlsl", "ps_5_0"));
   return vs && ps &&
          SUCCEEDED(g_device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &g_pack_vertex)) &&
-         SUCCEEDED(g_device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_pack_pixel));
+         SUCCEEDED(g_device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_pack_pixel)) &&
+         SUCCEEDED(g_device->CreateRasterizerState(&rasterizer, &g_pack_rasterizer));
 }
 
 bool qualified(ID3D11Resource* resource) {
@@ -268,11 +275,11 @@ struct Frame {
     return SUCCEEDED(g_device->CreateTexture2D(&copy, nullptr, &readback));
   }
   void pack() const {
-    g_immediate->CopyResource(right.Get(), source.Get());
     g_immediate->ClearState();
     g_immediate->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     D3D11_VIEWPORT viewport{0, 0, float(desc.Width), float(desc.Height), 0, 1};
     g_immediate->RSSetViewports(1, &viewport);
+    g_immediate->RSSetState(g_pack_rasterizer.Get());
     g_immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_immediate->VSSetShader(g_pack_vertex.Get(), nullptr, 0);
     g_immediate->PSSetShader(g_pack_pixel.Get(), nullptr, 0);
@@ -281,9 +288,9 @@ struct Frame {
     g_immediate->Draw(3, 0);
     g_immediate->ClearState();
   }
-  std::vector<uint8_t> pixels() const {
+  std::vector<uint8_t> pixels(ID3D11Texture2D* texture) const {
     std::vector<uint8_t> pixels(size_t(desc.Width) * desc.Height * 4);
-    g_immediate->CopyResource(readback.Get(), source.Get());
+    g_immediate->CopyResource(readback.Get(), texture);
     D3D11_MAPPED_SUBRESOURCE map{};
     if (FAILED(g_immediate->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &map))) return {};
     for (UINT y = 0; y < desc.Height; ++y)
@@ -343,7 +350,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording) {
     return R"({"state":"failed","reason":"no qualified deferred camera bindings"})";
   ReplayState state;
   g_immediate->CopyResource(frame.left.Get(), frame.source.Get());
-  auto left = pack ? std::vector<uint8_t>{} : frame.pixels();
+  auto left = pack ? std::vector<uint8_t>{} : frame.pixels(frame.source.Get());
   const auto stem = aco::out_dir() + L"\\stereo-" + std::to_wstring(g_number + 1);
   unsigned taps = g_tapping ? save_taps(stem, 0) : 0;
   {
@@ -357,13 +364,21 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording) {
   const bool got_world = g_executed >= 5 && (g_scene_passes & kScenePasses) == kScenePasses;
   const bool got_camera = !g_half_separation || g_last_lists != 0;
   if (pack && got_world && got_camera) {
+    g_immediate->CopyResource(frame.right.Get(), frame.source.Get());
     frame.pack();
+    if (FAILED(g_device->GetDeviceRemovedReason()))
+      return R"({"state":"failed","reason":"device removed during packing"})";
+    stereo_display::packed(chain, stereo_display::Layout::hsbs, frame.left.Get(), frame.right.Get(), frame.source.Get());
     ++g_packed;
     --g_pack_remaining;
     bool saved = false;
     if (!g_pack_remaining) {
-      auto output = frame.pixels();
-      saved = frame.save(aco::out_dir() + L"\\stereo-packed.bmp", output);
+      const auto stem = aco::out_dir() + L"\\stereo-packed";
+      auto native_left = frame.pixels(frame.left.Get());
+      auto native_right = frame.pixels(frame.right.Get());
+      auto output = frame.pixels(frame.source.Get());
+      saved = frame.save(stem + L"-left.bmp", native_left) && frame.save(stem + L"-right.bmp", native_right) &&
+              frame.save(stem + L".bmp", output);
     }
     return "{\"state\":\"packed\",\"frames\":" + std::to_string(g_packed) +
            ",\"remaining\":" + std::to_string(g_pack_remaining) + ",\"camera_lists\":" +
@@ -373,7 +388,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording) {
     g_immediate->CopyResource(frame.source.Get(), frame.left.Get());
     return R"({"state":"failed","reason":"unable to replay world and camera"})";
   }
-  auto right = frame.pixels();
+  auto right = frame.pixels(frame.source.Get());
   if (g_tapping) taps += save_taps(stem, 1);
   g_immediate->CopyResource(frame.source.Get(), frame.left.Get());
   if (left.empty() || right.size() != left.size())
