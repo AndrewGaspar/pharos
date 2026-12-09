@@ -383,6 +383,45 @@ in either path. On the 450 spatial edge pixels blending different source
 texels, the 99th-percentile difference was 0.79 nit. Substituting the
 mirror filter for the spatial filter changed 828 pixels by more than 5 nits.
 
+### First live HDR frame generation comparisons
+
+Signed build `83776d3` created the NVIDIA D3D12 frame-generation
+feature in both games on the Rayblaster lab. The logs identify the
+1920×1080 FP16 scRGB backbuffer, 1280×720 depth and motion vectors,
+RGB10A2 PQ NGX colour surfaces, HDR and HUD-less evaluation, and return
+to FP16 scRGB. The armed recorder captured the exact physical buffers
+of consecutive successful real, generated and real Presents. The HUD
+source was the game's verified 1280×720 spatial layer in every captured
+leg. An opening Bink capture in each run showed zero admitted FG
+sources and remained at or below 203 nits.
+
+Syndicate r134 Whitechapel preserved stable scene highlights at 2×.
+The mask used pixels above 203 nits in both consecutive real frames,
+with a separately captured clear-HUD mask. Among 173 stable pixels in
+the stationary bracket, generated luminance drift from the real mean
+was −0.91% at the median and 2.20% absolute p95. The 1,145 opaque HUD
+white pixels measured 202.97 nits in all three frames. During a brief
+pan, 253 stable highlight pixels gave −0.75% median and 2.59% absolute
+p95, and all 1,133 opaque HUD whites measured 202.97 nits. The generated
+peak was 464.30 nits between real peaks of 470.13 and 467.67 nits. The
+pan moved the real frames by a median 1.69 pixels in eight usable
+textured tiles. This sample qualifies luminosity during camera motion.
+A larger displacement is needed to measure interpolation accuracy.
+
+Unity r99's vault bracket peaked at 956.96, 833.58 and 935.42 nits.
+All 81 pixels above 203 nits in both real frames stayed above paper
+white in the generated frame. The 151 opaque HUD white pixels measured
+202.97 nits in every leg. Across the 81 shared highlight pixels, the
+median ratio of generated luminance to the two real frames' mean was
+92.3%. In five 17×17
+candle windows, the generated luma integrated above 203 nits was
+86.0–87.1% of the real-frame mean. An unwarped PQ midpoint computed
+from the same real images retained 97.5–98.2% in those windows. The
+flickering candles provide too few stable pixels to qualify the Unity
+scene brightness. The measured local loss also exceeds that midpoint
+control, so attribution requires the raw NGX inputs and output and a
+static bright fixture.
+
 ## HDR Super Resolution colour stages
 
 The isolated SR shader bundle prepares the same bounded highlight gain
