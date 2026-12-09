@@ -29,7 +29,7 @@ constexpr PassHash kPasses[] = {
 constexpr Profile kProfile = {kPasses, sizeof(kPasses) / sizeof(kPasses[0]),
                               {608, 10, 14, 18, 22, 23, 30, 32, 33},
                               1, DXGI_FORMAT_R8G8B8A8_UNORM, &lumiere_game::kHooks, true, lumiere::install_desktop,
-                              lumiere::window_message, lumiere::mode_shape, true, true, 0x11dc3757bbff5a19ULL};
+                              lumiere::window_message, lumiere::mode_shape, true, true, 0x11dc3757bbff5a19ULL, 1280, 720};
 }  // namespace
 const Profile& profile() { return kProfile; }
 }  // namespace anvil11

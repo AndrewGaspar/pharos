@@ -136,7 +136,10 @@ bool title_options() {
 }
 
 bool desktop_window(HWND window, UINT width, UINT height, bool startup = false) {
-  if ((width != kWidth || height != kHeight) && (!startup || width != 1280 || height != 720)) return false;
+  const auto& title = profile();
+  const bool placeholder = startup && width != 0 && height != 0 &&
+                           width == title.hdr_startup_width && height == title.hdr_startup_height;
+  if ((width != kWidth || height != kHeight) && !placeholder) return false;
   if (!stereo_display::game_window(window)) return false;
   sr::InternalScope internal;
   MONITORINFO desktop{sizeof(desktop)};
@@ -282,6 +285,15 @@ bool shape(ID3D11Texture2D* tex, DXGI_FORMAT format, UINT width, UINT height, UI
          d.SampleDesc.Count == samples;
 }
 
+bool whole_sdr_view(ID3D11RenderTargetView* target) {
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  target->GetDesc(&view);
+  return view.Format == kSdr &&
+         ((view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && view.Texture2D.MipSlice == 0) ||
+          (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY && view.Texture2DArray.MipSlice == 0 &&
+           view.Texture2DArray.FirstArraySlice == 0 && view.Texture2DArray.ArraySize == 1));
+}
+
 bool typed_input(ID3D11ShaderResourceView* view, DXGI_FORMAT format, D3D11_SRV_DIMENSION dimension) {
   if (!view) return false;
   D3D11_SHADER_RESOURCE_VIEW_DESC d{};
@@ -360,13 +372,7 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
   if (!sole_target) return false;
   const auto destination = texture(target.Get());
   if (destination.Get() != c.game.Get() || !shape(destination.Get(), kSdr, desc.Width, desc.Height)) return false;
-  D3D11_RENDER_TARGET_VIEW_DESC view{};
-  target->GetDesc(&view);
-  const bool whole_target = (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) ||
-                            (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY &&
-                             !view.Texture2DArray.MipSlice && !view.Texture2DArray.FirstArraySlice &&
-                             view.Texture2DArray.ArraySize == 1);
-  if (!whole_target || view.Format != kSdr) return false;
+  if (!whole_sdr_view(target.Get())) return false;
 
   ComPtr<ID3D11ShaderResourceView> input;
   context->PSGetShaderResources(0, 1, &input);
@@ -659,9 +665,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   context->PSGetShaderResources(0, 1, &input);
   const auto dst = texture(rt.Get()), src = texture(input.Get());
   if (extra_target || !src || !shape(dst.Get(), kSdr, d.Width, d.Height)) return false;
-  D3D11_RENDER_TARGET_VIEW_DESC view{};
-  rt->GetDesc(&view);
-  if (view.Format != kSdr || view.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice) return false;
+  if (!whole_sdr_view(rt.Get())) return false;
   const auto target = reinterpret_cast<uintptr_t>(dst.Get()), source = reinterpret_cast<uintptr_t>(src.Get());
   const DrawReceipt draw{c->frame.key, source, target};
   if ((hash == kUnity || hash == kSyndicate) && count == 3 && vertex == kNativeVs && !depth && blend_matches(context, false)) {

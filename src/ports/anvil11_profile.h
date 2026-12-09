@@ -88,6 +88,9 @@ struct Profile {
   bool scene_fit;
   // Vertex shader for the verified full-screen movie quad, or 0 if the port has no movie hook.
   uint64_t movie_vs = 0;
+  // Observed DXGI startup surface before a verified 1920x1080 borderless HDR mode takes effect.
+  UINT hdr_startup_width = 0;
+  UINT hdr_startup_height = 0;
 };
 const Profile& profile();
 

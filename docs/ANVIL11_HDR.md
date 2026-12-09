@@ -87,9 +87,10 @@ The fixture used a synthetic receipt and did not establish HDR scanout.
 The lab-only `[hdr] mono_probe=1` carrier requires verified saved
 borderless mode, an actual 1920×1080 desktop, and SR, FG and stereo
 disabled. Both toggle keys must be set to `none`. The startup path
-accepts the recorded 1280×720 placeholder while the game opens its
-display. The world transform requires the monitor-filling 1920×1080
-frame. The creation wrappers preflight a separate two-buffer FP16 flip
+accepts the title's recorded placeholder while the game opens its
+display (1280×720 in Unity r94, 1600×900 in Syndicate r128). The world
+transform requires the monitor-filling 1920×1080 frame. The creation
+wrappers preflight a separate two-buffer FP16 flip
 carrier. The game retains its private one-buffer RGBA8 DISCARD view.
 The driver and output negotiator use the physical chain. If initial
 negotiation fails, the normal stock creation path runs. The software
@@ -143,6 +144,26 @@ The immutable `dump_frame`, `dump_receipt` and `dump_kind` fields
 and matching log entry identify that pair. Receipt bits 0–4 are the
 five world steps and bit 5 is a current-frame movie. Verify a world
 witness with all five world bits and an independent HDR capture.
+
+On the original candidate, Unity r94 presented an independently
+captured 1920×1080 scRGB movie at 202.97 nits peak. The movie pair
+was frame 435 with receipt 32 and a maximum SDR round-trip error
+of 0.093 code values. The title and vault rendered through the
+paper-white fallback. Their 640-pixel centered viewport was already
+in the logical game buffer. The vault trace shows full-width tone
+map, grade, grade return and HUD draws before the final native copy
+sets `[640,0,640,1080]` on the logical buffer. The trace also
+shows the single-mip, single-layer targets presented as one-slice
+Texture2DArray views. The world guard now admits precisely that view
+type, mip and slice alongside plain Texture2D.
+
+The same original candidate on Syndicate r128 logged a 1600×900
+legacy swapchain creation followed by a resize to 1920×1080 and a
+first game Present at stock RGBA8. Quiver's compositor was in HDR
+mode and recorded SDR transport with a full-width title and
+Whitechapel scene. The original startup size guard declined the
+carrier before querying HDR output. The title-specific startup size
+and view changes still require a new world and transport check.
 
 ## Frame generation interoperability
 
