@@ -560,6 +560,21 @@ of that motion, against 50% for one generated frame. All 146 measured
 opaque HUD white pixels stayed at 202.97 nits. Both rendered endpoints
 had above-paper-white pixels, and those pixels had zero overlap.
 
+Unity r112 installed the verified `lab-versailles-cold-r111` fixture
+and cold-continued into the sunlit gallery. On the same signed
+`29044d0` build, the stationary natural 2× bracket had 3,434 stable
+highlight pixels out of 3,439 pixels above paper white in both
+rendered endpoints. The generated image differed from their mean by
+−0.117% at the median and 0.510% absolute p95. The 149 opaque HUD
+white pixels measured 202.97 nits in all three frames. Over the
+stable scene cohort, raw NGX PQ retained 99.923% of the rendered
+luminance and the physical scRGB result retained 99.886%. The mean
+absolute difference between decoded NGX and the physical image was
+0.090 nit. The three physical peaks were 729.56, 720.77 and 729.12 nits.
+The 1,636 stable sunlit floor pixels gave −0.099% median and 0.462%
+absolute p95 drift. This measured daylight scene gives a natural Unity
+brightness control alongside the smaller dynamic vault candle sample.
+
 ## HDR Super Resolution colour stages
 
 The isolated SR shader bundle prepares the same bounded highlight gain

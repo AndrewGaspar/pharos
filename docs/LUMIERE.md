@@ -378,6 +378,10 @@ loaded the Versailles gallery, and responded to movement and camera
 input. The new four-file `lab-versailles-cold-r111` fixture matches the
 stopped r111 clone. Save bytes and modes, clone configuration, and the
 earlier sealed fixtures were verified after the original lab was restored.
+Rayblaster r112 installed the sealed Versailles fixture and cold-continued
+into the same gallery for the natural HDR frame-generation comparison.
+The stopped restore check again matched the six original save hashes and modes.
+[Natural HDR frame-generation measurements](ANVIL11_HDR.md#first-live-hdr-frame-generation-comparisons).
 
 ## The render size (live, r14-r33)
 
