@@ -155,12 +155,13 @@ std::atomic<int> g_occlude{0};        // Presents left to answer DXGI_STATUS_OCC
 std::atomic<int> g_windowed_lies{0};  // GetFullscreenState calls left to answer "windowed"
 std::atomic<int> g_fs_calls{0};
 
-HWND render_window(IDXGISwapChain* sc) {
+HWND render_window(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* description = nullptr) {
   using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
   DXGI_SWAP_CHAIN_DESC desc{};
   if (FAILED(orig<GetDesc>(sc, SwapChain_GetDesc)(sc, &desc)) || !(desc.BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) ||
       !anvil11::stereo_display::game_window(desc.OutputWindow) ||
       (GetWindowLongPtrW(desc.OutputWindow, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return nullptr;
+  if (description) *description = desc;
   return desc.OutputWindow;
 }
 
@@ -390,6 +391,8 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d
     if (g_desc_logs.fetch_add(1) < 8)
       ACO_LOG("swapchain GetDesc %ux%u -> %ux%u for the game (caller 0x%llx)", w, h, d->BufferDesc.Width,
               d->BufferDesc.Height, game_caller(__builtin_return_address(0)));
+  } else if (SUCCEEDED(hr) && d && !g_sc.load() && d->Windowed && from_game(__builtin_return_address(0))) {
+    anvil11::coordinates::planned_client_size(d->OutputWindow, &d->BufferDesc.Width, &d->BufferDesc.Height);
   }
   return hr;
 }
@@ -397,6 +400,11 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d
 HRESULT STDMETHODCALLTYPE hk_GetDesc1(IDXGISwapChain1* sc, DXGI_SWAP_CHAIN_DESC1* d) {
   HRESULT hr = orig<decltype(hk_GetDesc1)>(sc, SwapChain1_GetDesc1)(sc, d);
   if (SUCCEEDED(hr) && d && sc == g_sc.load()) anvil11::sr::adjust_desc(sc, &d->Width, &d->Height);
+  else if (SUCCEEDED(hr) && d && !g_sc.load() && from_game(__builtin_return_address(0))) {
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (const HWND window = render_window(sc, &desc); window && desc.Windowed)
+      anvil11::coordinates::planned_client_size(window, &d->Width, &d->Height);
+  }
   return hr;
 }
 
@@ -416,6 +424,11 @@ HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL fs, IDX
   const bool was_windowed = game && anvil11::coordinates::set_windowed(false);
   HRESULT hr = orig<decltype(hk_SetFullscreenState)>(sc, SwapChain_SetFullscreenState)(sc, fs, o);
   if (game) anvil11::coordinates::set_windowed(hr == S_OK ? !fs : was_windowed);
+  else if (hr == S_OK && !g_sc.load()) {
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (const HWND window = render_window(sc, &desc))
+      anvil11::coordinates::plan_borderless(window, fs ? 0 : desc.BufferDesc.Width, fs ? 0 : desc.BufferDesc.Height);
+  }
   ACO_LOG("swapchain SetFullscreenState(%d) -> 0x%08lx (caller 0x%llx)", fs, hr, game_caller(__builtin_return_address(0)));
   return hr;
 }
@@ -571,6 +584,9 @@ void observe_swapchain(IDXGISwapChain* sc) {
   }
   // The app can set the DXGI color space before it asks for its first buffer.
   anvil11::fg::watch(sc);
+  DXGI_SWAP_CHAIN_DESC desc{};
+  if (const HWND window = render_window(sc, &desc); window && desc.Windowed)
+    anvil11::coordinates::plan_borderless(window, desc.BufferDesc.Width, desc.BufferDesc.Height);
 }
 
 bool select_render_owner(IDXGISwapChain* sc) {

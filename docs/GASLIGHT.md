@@ -589,6 +589,20 @@ chain still topped out at 853×480. The auxiliary targets stayed 296×172. The S
 and legacy Present FG attachment receipts all named the game device or its immediate context.
 The deferred draw trace contained the game's clears across interleaved auxiliary Presents.
 
+The ownership change exposed an early borderless sizing mismatch. In the AMD Wayland fixture,
+the frozen `a3ef699` build reported the monitor dimensions to the first size queries and then
+supplied a smaller Quality texture on the first `GetBuffer`. The corner HUD was cropped on the
+first frame in both ports. For an observed, monitor-filling borderless window with matching native
+swapchain dimensions, the game-facing queries now use the same effective render scale as the
+render texture. The hint records geometry on the window. Ownership and subclassing still begin
+with a rendering buffer request or a real Present.
+
+The repaired fixture read `GetClientRect`, `GetDesc` and `GetDesc1` before `GetBuffer`. They all
+reported 1280×720 on a 1920×1080 Syndicate surface and 1912×880 on a 2868×1320 Unity surface. The
+original window procedure was still installed during those queries. In both cases the first
+frame's corner marker reached the physical corner. Native-size, client-size and zero-size
+resizes, a decorated window, and entry to and exit from exclusive fullscreen were also measured.
+
 To reproduce, cross-compile `tools/gaslight/device_owner_fixture.cpp` with
 `x86_64-w64-mingw32-g++ -std=c++20 -Os -static` and `-ld3d11 -ldxgi`. In a disposable 60 Hz
 Wine/Proton display and prefix, place a copy of the synthetic executable named `ACS.exe` or
