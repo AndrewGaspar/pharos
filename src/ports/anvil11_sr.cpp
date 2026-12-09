@@ -307,11 +307,12 @@ void refresh_carrier(HWND window) {
       h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return;
   g_carrier.store((uint64_t(w) << 32) | UINT(h));
 }
-bool desktop_transport_requested() {
+bool desktop_transport_available() {
   static const bool opted_in = aco::process_env("WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN") == "1" &&
                                GetModuleHandleW(L"winewayland.drv") && aco::hypr_available();
-  return opted_in && stereo_display::desktop_full_requested();
+  return opted_in;
 }
+bool desktop_transport_requested() { return desktop_transport_available() && stereo_display::desktop_full_requested(); }
 // The hypxr Wine-Wayland/DXVK build can present a 2W buffer behind a W-wide client.
 Size carrier_for(IDXGISwapChain* chain, HWND window) {
   if (!game_surface(chain, window)) return {};
@@ -399,7 +400,7 @@ struct Chain {
   // The DXGI surface. An opt-in native Wayland window may first map at its
   // ordinary width. The game retains its eye texture while the surface grows.
   ComPtr<ID3D11Texture2D> carrier;
-  bool waiting_for_map = false;
+  bool desktop_single_pane = false;
   ULONGLONG next_map_check = 0;
   ComPtr<ID3D11RenderTargetView> desktop_carrier_rtv;
   ComPtr<ID3D11ShaderResourceView> desktop_eye_srv;
@@ -1360,7 +1361,8 @@ bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height) {
 
 void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
   const bool stereo = native_fg_stereo();
-  if (!fg::capture_enabled() || (C.carrier && !stereo) || stereo_active() || fg12_bootstrapping() || config().compare ||
+  if (!fg::capture_enabled() || (C.carrier && !C.desktop_single_pane && !stereo) || stereo_active() ||
+      fg12_bootstrapping() || config().compare ||
       !C.real_bb || scene == C.real_bb.Get() || !g_game || !g_game->native_aa_off || !g_game->native_aa_off() ||
       C.rw != C.dw || C.rh != C.dh || !full_viewport(c, C.sw, C.sh))
     return;
@@ -2552,9 +2554,12 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
                                                                     reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
   g_wide_owner.store(nullptr);
   const bool desktop = !aco::display_hint_sbs();
-  const bool wait = desktop && !carrier.w && desktop_transport_requested() && C.dw >= 256 &&
+  // Full width is a startup option, but stereo mode is live. Give the game a stable private
+  // eye from startup even if the actual desktop swapchain starts as a regular flat surface.
+  const bool wait = desktop && !carrier.w && desktop_transport_available() &&
+                    stereo_display::desktop_full_configured() && C.dw >= 256 &&
                     C.dw <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 2 && C.dh >= 144 && C.dh <= 4320;
-  C.waiting_for_map = false;
+  C.desktop_single_pane = false;
   C.next_map_check = 0;
   if (C.real_bb && (wait || (carrier.w && carrier == Size{C.dw, C.dh})) && game_surface(sc, d.OutputWindow)) {
     D3D11_TEXTURE2D_DESC td{};
@@ -2572,7 +2577,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
         C.carrier.Swap(C.real_bb);
         C.real_bb = std::move(eye);
         C.dw = td.Width;
-        C.waiting_for_map = wait;
+        C.desktop_single_pane = wait;
         g_wide_owner.store(sc);
         if (wait) ACO_LOG("stereo: waiting for the native Wayland game window to map, eye %ux%u", C.dw, C.dh);
         else ACO_LOG("stereo: %s carrier %ux%u, each optical view %ux%u", desktop ? "native Wayland" : "Quiver stream",
@@ -2920,14 +2925,14 @@ bool get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
   if (sc != C.sc || index != 0 || !out) return false;
-  auto* buffer = C.virt ? C.virt_tex.Get() : C.carrier ? C.real_bb.Get() : nullptr;
+  auto* buffer = C.virt ? C.virt_tex.Get() : (C.carrier || C.desktop_eye_srv) ? C.real_bb.Get() : nullptr;
   return buffer && SUCCEEDED(buffer->QueryInterface(riid, out));
 }
 
 void adjust_desc(IDXGISwapChain* sc, UINT* w, UINT* h) {
   if (!g_installed) return;
   std::lock_guard lk(g_mu);
-  if (sc != C.sc || (!C.virt && !C.carrier)) return;
+  if (sc != C.sc || (!C.virt && !C.carrier && !C.desktop_eye_srv)) return;
   if (w) *w = C.rw;
   if (h) *h = C.rh;
 }
@@ -3053,65 +3058,93 @@ bool full_stream_visible(IDXGISwapChain* sc) {
   std::lock_guard lock(g_mu);
   InternalScope internal;
   WINDOWINFO info{sizeof(info)};
-  return C.sc == sc && C.carrier && !C.waiting_for_map &&
+  return C.sc == sc && C.carrier && !C.desktop_single_pane &&
          (!C.desktop_eye_srv || aco::hypr_display_stereo() == 1) && GetWindowInfo(C.window, &info) &&
          info.rcClient.right - info.rcClient.left == LONG(C.desktop_eye_srv ? C.dw : C.dw * 2) &&
          info.rcClient.bottom - info.rcClient.top == LONG(C.dh);
 }
 
-// Films, menus and loading screens are one composed game image. The stream
-// layout stays wide for the session, so both panes carry that image in full.
-void stream_mono_frame(IDXGISwapChain* sc) {
-  if (!sc || sc != g_wide_owner.load()) return;
+// The game's private eye remains valid while only the compositor's buffer is resized.
+static bool bind_desktop_carrier(IDXGISwapChain* sc) {
+  const auto buffer = reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer));
+  ComPtr<ID3D11Texture2D> carrier;
+  if (FAILED(buffer(sc, 0, IID_PPV_ARGS(&carrier)))) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  carrier->GetDesc(&desc);
+  if (desc.Height != C.dh || desc.Format != C.fmt || desc.SampleDesc.Count != 1 ||
+      desc.MipLevels != 1 || desc.ArraySize != 1 || (desc.Width != C.dw && desc.Width != 2 * C.dw))
+    return false;
+  const bool single = desc.Width == C.dw;
+  if (!single && FAILED(g_dev->CreateRenderTargetView(carrier.Get(), nullptr, &C.desktop_carrier_rtv)))
+    return false;
+  C.carrier = std::move(carrier);
+  C.desktop_single_pane = single;
+  return true;
+}
+
+static void resize_desktop_carrier(IDXGISwapChain* sc, Size size) {
+  DXGI_SWAP_CHAIN_DESC before{};
+  const auto describe = reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc));
+  if (FAILED(describe(sc, &before))) return;
+  const bool was_single = C.desktop_single_pane;
+  const auto resize = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers));
+  C.desktop_carrier_rtv.Reset();
+  C.carrier.Reset();
+  const HRESULT hr = resize(sc, 0, size.w, size.h, DXGI_FORMAT_UNKNOWN, before.Flags);
+  if (!bind_desktop_carrier(sc) && SUCCEEDED(hr)) {
+    resize(sc, 0, before.BufferDesc.Width, before.BufferDesc.Height, DXGI_FORMAT_UNKNOWN, before.Flags);
+    if (!bind_desktop_carrier(sc)) return;
+  }
+  if (C.desktop_single_pane == was_single) return;
+  S.fg_native = {};
+  S.fg_frame = S.fg_copy = kNoFrame;
+  fg::resize();
+  fg12_break_history();
+  if (C.desktop_single_pane)
+    ACO_LOG("stereo: restored native Wayland single-pane carrier %ux%u", C.dw, C.dh);
+  else
+    ACO_LOG("stereo: mapped native Wayland carrier %ux%u, each optical view %ux%u", 2 * C.dw, C.dh, C.dw, C.dh);
+}
+
+// Films, menus and loading screens are one composed game image. A Quiver stream remains
+// double width for the session. A flat desktop can return to its normal single-pane swapchain.
+bool stream_mono_frame(IDXGISwapChain* sc, bool resize_carrier) {
+  if (!sc || sc != g_wide_owner.load()) return false;
   std::lock_guard lock(g_mu);
-  if (!C.carrier || C.sc != sc) return;
-  if (C.waiting_for_map) {
-    // The first ordinary Present maps Wine's native surface. Grow the private
-    // DXGI buffer only after the compositor has identified this HWND. No
-    // texture already given to the game changes identity in this transition.
+  if (!C.real_bb || C.sc != sc) return false;
+  if (C.desktop_eye_srv) {
+    if (!C.carrier && !bind_desktop_carrier(sc)) return false;
+    const bool requested = desktop_transport_requested();
     const ULONGLONG now = GetTickCount64();
-    if (aco::hypr_display_stereo() == 1 && now >= C.next_map_check) {
-      C.next_map_check = now + 1000;
-      const Size size = carrier_for(sc, C.window);
-      DXGI_SWAP_CHAIN_DESC d{};
-      if (size == Size{2 * C.dw, C.dh} &&
-          SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
-        const auto resize = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers));
-        const auto buffer = reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer));
-        C.desktop_carrier_rtv.Reset();
-        C.carrier.Reset();
-        HRESULT hr = resize(sc, 0, size.w, size.h, DXGI_FORMAT_UNKNOWN, d.Flags);
-        buffer(sc, 0, IID_PPV_ARGS(&C.carrier));
-        if (!C.carrier) return;
-        if (SUCCEEDED(hr)) {
-          if (SUCCEEDED(g_dev->CreateRenderTargetView(C.carrier.Get(), nullptr, &C.desktop_carrier_rtv))) {
-            C.waiting_for_map = false;
-            ACO_LOG("stereo: mapped native Wayland carrier %ux%u, each optical view %ux%u", size.w, size.h, C.dw, C.dh);
-          } else {
-            C.carrier.Reset();
-            resize(sc, 0, C.dw, C.dh, DXGI_FORMAT_UNKNOWN, d.Flags);
-            buffer(sc, 0, IID_PPV_ARGS(&C.carrier));
-            if (!C.carrier) return;
-          }
-        }
+    if (resize_carrier && now >= C.next_map_check) {
+      Size next{};
+      if (C.desktop_single_pane && requested && aco::hypr_display_stereo() == 1) {
+        const Size candidate = carrier_for(sc, C.window);
+        if (candidate == Size{2 * C.dw, C.dh}) next = candidate;
+      } else if (!C.desktop_single_pane && !requested) {
+        next = {C.dw, C.dh};
+      }
+      if (next.w) {
+        C.next_map_check = now + 1000;
+        resize_desktop_carrier(sc, next);
       }
     }
-    if (C.waiting_for_map) {
+    if (!C.carrier) return false;
+    if (C.desktop_single_pane) {
       InternalScope internal;
       g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
-      return;
+      return true;
     }
-  }
-  if (C.desktop_eye_srv) {
-    // Removing the desktop tag fits the entire oversized buffer to one pane.
-    // Fill that whole buffer with one frame so the resulting image is flat.
+    // The untagged wider surface is scaled to one pane while gameplay is temporarily flat.
     if (C.desktop_carrier_rtv) draw_flat(C.desktop_carrier_rtv.Get(), C.desktop_eye_srv.Get(), 2 * C.dw, C.dh);
-    return;
+    return false;
   }
+  if (!C.carrier) return false;
   InternalScope internal;
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, C.dw, 0, 0, C.real_bb.Get(), 0, nullptr);
   stereo_display::mirrored_stream(sc, C.real_bb.Get(), C.carrier.Get());
+  return false;
 }
 
 bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {

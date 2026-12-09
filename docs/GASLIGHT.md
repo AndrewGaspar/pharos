@@ -1075,10 +1075,14 @@ For full-resolution per-eye output on a native HypXRland desktop, set
 `PROTON_ENABLE_WAYLAND=1` and `WINE_VULKAN_ALLOW_LARGER_SWAPCHAIN=1`.
 The game renders to an eye-sized buffer. After HypXRland identifies its native
 Wayland window on the stereo monitor, the mod can allocate a surface twice as
-wide while retaining the game's original camera and window dimensions. In a
-flat sequence, the desktop shows the same image to both eyes with its tag
-cleared. A dedicated stereo stream instead receives two copies across its
-fixed double-width video frame.
+wide while retaining the game's original camera and window dimensions. A
+launch with `mode=off` keeps an eye-sized desktop surface and prepares a
+stable game buffer so enabling stereo live can widen the surface. Turning
+the mode off again restores the eye-sized desktop surface and makes regular
+mono frame generation eligible. In a flat sequence with stereo still enabled,
+the desktop shows the same image to both eyes with its tag cleared. A
+dedicated stereo stream receives two copies across its fixed double-width
+video frame.
 
 In an isolated HypXRland test, both port DLLs presented through the installed
 GE-Proton11-12-hypxr Vulkan driver. A 640×360 test window retained its
@@ -1087,6 +1091,15 @@ reported a 1280×360 surface, and the outer compositor recorded the expected
 colour blocks in both panes. A separate one-pixel stripe pattern through
 that driver retained left/right contrast of 56/48 code values. The same
 pattern with the larger-swapchain switch disabled measured 0/0.
+
+A second isolated GE-Proton11-12-hypxr fixture switched stereo off, on, off,
+and on without an application resize. DXVK switched between 640×360 and
+1280×360, and the application kept the same 640×360 texture. The previous DLL
+stayed at 640×360 through all four phases. Outer compositor screenshots in
+each phase had zero mismatches beyond two RGB code values in the scored colour
+bands. The SDK stayed `mono` and the window stayed untagged because the fixture
+supplied flat images. The mono path reached the FG backend at launch. This
+fixture supplies no scene motion or depth for interpolation.
 
 The renderer calls `packed` only after composing two independently rendered eyes onto
 back buffer zero. At a successful real Present, the adapter reports that layout to

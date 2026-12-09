@@ -82,6 +82,11 @@ void configure(const std::string& setting, const std::string& output) {
   }
 }
 
+bool desktop_full_configured() {
+  std::lock_guard lock(mutex);
+  return desired_packing == Layout::sbs;
+}
+
 bool desktop_full_requested() {
   std::lock_guard lock(mutex);
   return mode != Mode::off && desired_packing == Layout::sbs;

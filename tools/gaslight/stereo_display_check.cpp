@@ -56,6 +56,8 @@ int main() {
   auto done=[&](HRESULT hr=S_OK) { finish(sc,0,hr); };
   auto pack=[&](Layout l) { packed(sc,l,&a.api,&b.api,&out.api); };
   start(); done(); expect(metadata=="mono"&&requested(sc)==Layout::mono,"default mono");
+  configure("off","sbs");
+  expect(desktop_full_configured() && !desktop_full_requested(),"full output configured for a later live enable");
   configure("auto","auto");
   expect(watched==hwnd && requested(sc)==Layout::mono,"auto uses the matched window");
   display=1; start(); done(); expect(requested(sc)==Layout::hsbs && metadata=="mono","display without pair");
