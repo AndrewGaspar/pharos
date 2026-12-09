@@ -824,6 +824,12 @@ For the bounded `stereo dlss 64 60` lab command, warm FG in mono first, set
 `[fg] trace_presents=80` and `trace_shots=80`, then trigger the trace after the stereo
 history seed. The trigger is polled every 250 ms.
 
+With Super Resolution off, the monoscopic path can also use native SDR frames when
+the game's antialiasing is off and the graded scene and final copy cover the display.
+It observes the original composite, verifies that the depth pass was submitted in
+that frame, copies the HUD-less colour and reconstructs motion from consecutive
+native cameras. It picks up the game's final copy without changing the game's draw.
+
 To check bootstrap fallback in the lab, set `[fg] bootstrap_delay_ms=4000` before
 launch and leave SR and FG enabled. During the hold, the RGBA8 swapchain should continue
 presenting rendered frames and the SR evaluation count should hold steady. After the same
