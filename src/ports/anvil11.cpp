@@ -219,7 +219,12 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   g_inside_present = true;
   struct PresentScope {
     bool& entered;
-    ~PresentScope() { entered = false; }
+    ~PresentScope() {
+#ifdef ANVIL11_STEREO_REPLAY
+      anvil11::stereo::end_present();
+#endif
+      entered = false;
+    }
   } scope{g_inside_present};
 
   // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.

@@ -8,6 +8,11 @@ namespace anvil11::stereo {
 void install(ID3D11DeviceContext* immediate);
 bool present(IDXGISwapChain* swapchain);  // this frame already owns its physical back buffer
 void resize();
+// Valid only inside the outer game Present following a successful binocular pack.
+// fg_colors AddRefs the two native-sized sources for the caller.
+bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right);
+bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Texture2D* right);
+void end_present();
 
 unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT start, UINT count,
                        ID3D11Buffer* const* buffers, const UINT* first, const UINT* lengths,

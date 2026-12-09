@@ -286,6 +286,13 @@ struct EyeSurfaces {
   }
 } g_eye_surfaces;
 
+struct PresentedEyes {
+  IDXGISwapChain* chain = nullptr;
+  ComPtr<ID3D11Texture2D> left, right;
+  D3D11_TEXTURE2D_DESC target{};
+};
+thread_local PresentedEyes g_presented_eyes;
+
 struct Frame {
   ComPtr<ID3D11Texture2D> source;
   ComPtr<ID3D11RenderTargetView> target;
@@ -303,7 +310,7 @@ struct Frame {
                  FAILED(g_device->CreateRenderTargetView(source.Get(), nullptr, &target)))) return false;
     return g_eye_surfaces.ensure(desc, pack, read);
   }
-  void pack() const {
+  void pack(ID3D11ShaderResourceView* left, ID3D11ShaderResourceView* right) const {
     sr::InternalScope internal;
     g_immediate->ClearState();
     g_immediate->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
@@ -313,7 +320,7 @@ struct Frame {
     g_immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_immediate->VSSetShader(g_pack_vertex.Get(), nullptr, 0);
     g_immediate->PSSetShader(g_pack_pixel.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* eyes[] = {g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get()};
+    ID3D11ShaderResourceView* eyes[] = {left, right};
     g_immediate->PSSetShaderResources(0, 2, eyes);
     g_immediate->Draw(3, 0);
     g_immediate->ClearState();
@@ -419,9 +426,10 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
   const bool got_camera = (!g_half_separation && !g_reconstruct) || g_last_lists != 0;
   if (pack && got_world && got_camera) {
     g_immediate->CopyResource(g_eye_surfaces.right.Get(), frame.source.Get());
-    frame.pack();
+    frame.pack(g_eye_surfaces.left_view.Get(), g_eye_surfaces.right_view.Get());
     if (FAILED(g_device->GetDeviceRemovedReason()))
       return R"({"state":"failed","reason":"device removed during packing"})";
+    g_presented_eyes = {chain, g_eye_surfaces.left, g_eye_surfaces.right, frame.desc};
     stereo_display::packed(chain, stereo_display::Layout::hsbs, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.source.Get());
     image_ready = true;
     ++g_packed;
@@ -653,7 +661,45 @@ void after_draw(ID3D11DeviceContext* context) {
     }
 }
 
+void end_present() { g_presented_eyes = {}; }
+
+bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right) {
+  if (!left || !right || left == right) return false;
+  *left = *right = nullptr;
+  if (!chain || chain != g_presented_eyes.chain) return false;
+  g_presented_eyes.left.CopyTo(left);
+  g_presented_eyes.right.CopyTo(right);
+  return true;
+}
+
+bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Texture2D* right) {
+  if (!g_presented_eyes.chain || !target || !left || !right || left == right || left == target || right == target)
+    return false;
+  // The current renderer packs two native-size eyes into one half-SBS destination.
+  const auto& packed = g_presented_eyes.target;
+  for (auto* texture : {target, left, right}) {
+    ComPtr<ID3D11Device> owner;
+    texture->GetDevice(&owner);
+    D3D11_TEXTURE2D_DESC d{};
+    texture->GetDesc(&d);
+    if (owner.Get() != g_device.Get() || d.Width != packed.Width || d.Height != packed.Height ||
+        d.Format != packed.Format || d.SampleDesc.Count != 1 || d.ArraySize != 1 || d.MipLevels != 1)
+      return false;
+  }
+  Frame frame;
+  frame.desc = packed;
+  ComPtr<ID3D11ShaderResourceView> lview, rview;
+  if (FAILED(g_device->CreateShaderResourceView(left, nullptr, &lview)) ||
+      FAILED(g_device->CreateShaderResourceView(right, nullptr, &rview)) ||
+      FAILED(g_device->CreateRenderTargetView(target, nullptr, &frame.target)))
+    return false;
+  ReplayState state;
+  frame.pack(lview.Get(), rview.Get());
+  return SUCCEEDED(g_device->GetDeviceRemovedReason());
+}
+
 void resize() {
+  end_present();
   g_eye_surfaces = {};
   if (!g_active) return;
   aco::rec_free(aco::rec_stop(false));
