@@ -6,12 +6,20 @@
 #include <cstdint>
 #include <string>
 
+#include "ports/anvil11_hdr_layout.h"
+
 namespace anvil11::hdr {
 
 bool configured();
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
 bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);
 bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);
+// One snapshot of the tagged layout owner. The optional buffer is retained under
+// the same lock as the generation and dimensions.
+bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation = nullptr,
+               ID3D11Texture2D** buffer = nullptr);
+bool layout_client(HWND window, unsigned* width, unsigned* height);
+bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
 bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result);
 void leaving_borderless(IDXGISwapChain* chain);

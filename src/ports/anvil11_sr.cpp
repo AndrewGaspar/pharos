@@ -192,6 +192,7 @@ void jitter_px(uint64_t index, float* x, float* y) {
 }
 
 std::atomic<bool> g_routing{false};    // the frame goes through Gaslight (a held render size, or SR on)
+std::atomic<bool> g_hdr_layout{false};  // this owner's logical buffer is supplied directly by HDR
 std::atomic<bool> g_jitter_on{false};  // SR is on and DLSS can run: main-camera uploads are jittered
 std::atomic<bool> g_motion_flags_on{false};
 std::atomic<int> g_lag{0};             // deferred lists run this many frames after they are recorded
@@ -1547,7 +1548,8 @@ constexpr int kNgxUnavailable = 3;
 std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable for this process
 
 bool sr_route_requested() {
-  return g_toggle.value && g_startup == Startup::ordinary && g_ngx_state.load() != kNgxUnavailable;
+  return !g_hdr_layout.load() && g_toggle.value && g_startup == Startup::ordinary &&
+         g_ngx_state.load() != kNgxUnavailable;
 }
 
 UINT vulkan_adapter_vendor(ID3D11Device* device) {
@@ -2673,7 +2675,7 @@ using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, 
 // The display size is the desired scale when SR is off or unavailable. Keep the active
 // backbuffer at its existing extent until the game's normal window-thread mode change.
 float wanted_scale() {
-  if (!config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
+  if (g_hdr_layout.load() || !config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
   return std::clamp(config().render_scale(), 0.25f, 1.0f);
 }
 
@@ -2714,19 +2716,23 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   C.desktop_eye_srv.Reset();
   C.real_rtv.Reset();
   C.virt = false;
-  if (!hdr::logical_buffer(sc, C.real_bb.GetAddressOf()))
+  hdr::RenderLayout hdr_layout;
+  const bool owns_hdr_layout = hdr::sr_layout(sc, hdr_layout, nullptr, C.real_bb.GetAddressOf());
+  g_hdr_layout = owns_hdr_layout;
+  if (!owns_hdr_layout && !hdr::logical_buffer(sc, C.real_bb.GetAddressOf()))
     reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
                                                                       reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
   g_wide_owner.store(nullptr);
   const bool desktop = !aco::display_hint_sbs();
   // Full width is a startup option, but stereo mode is live. Give the game a stable private
   // eye from startup even if the actual desktop swapchain starts as a regular flat surface.
-  const bool wait = desktop && !carrier.w && desktop_transport_available() &&
+  const bool wait = !owns_hdr_layout && desktop && !carrier.w && desktop_transport_available() &&
                     stereo_display::desktop_full_configured() && C.dw >= 256 &&
                     C.dw <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 2 && C.dh >= 144 && C.dh <= 4320;
   C.desktop_single_pane = false;
   C.next_map_check = 0;
-  if (C.real_bb && (wait || (carrier.w && carrier == Size{C.dw, C.dh})) && game_surface(sc, d.OutputWindow)) {
+  if (!owns_hdr_layout && C.real_bb && (wait || (carrier.w && carrier == Size{C.dw, C.dh})) &&
+      game_surface(sc, d.OutputWindow)) {
     D3D11_TEXTURE2D_DESC td{};
     C.real_bb->GetDesc(&td);
     if (td.Width == C.dw && td.Height == C.dh && td.ArraySize == 1 && td.MipLevels == 1 &&
@@ -2764,7 +2770,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
     rd.Format = back_buffer_view_format(td.Format);
     rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     g_dev->CreateRenderTargetView(C.real_bb.Get(), &rd, &C.real_rtv);
-    if (C.rw != C.dw || C.rh != C.dh) {
+    if (!owns_hdr_layout && (C.rw != C.dw || C.rh != C.dh)) {
       td.Width = C.rw;
       td.Height = C.rh;
       td.BindFlags |= D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -2780,7 +2786,12 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
         C.virt = true;
     }
   }
-  if (!C.virt) {
+  if (owns_hdr_layout) {
+    C.rw = hdr_layout.render.width;
+    C.rh = hdr_layout.render.height;
+    C.dw = hdr_layout.output.width;
+    C.dh = hdr_layout.output.height;
+  } else if (!C.virt) {
     C.rw = C.dw;
     C.rh = C.dh;
   }
@@ -2867,7 +2878,8 @@ void swapchain_created(IDXGISwapChain* sc) {
   // takes this route as well as both factory creation methods.
   DXGI_SWAP_CHAIN_DESC d{};
   Size carrier{};
-  if (SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
+  hdr::RenderLayout hdr_layout;
+  if (!hdr::sr_layout(sc, hdr_layout) && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
     carrier = carrier_for(sc, d.OutputWindow);
     if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
       auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h, DXGI_FORMAT_UNKNOWN, d.Flags);
@@ -3530,7 +3542,8 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
   if (g_game) {
-    const bool disable_native_aa = config().game_aa_off && (wants_stereo || sr_route_requested() || fg::capture_enabled());
+    const bool disable_native_aa = !g_hdr_layout.load() && config().game_aa_off &&
+                                   (wants_stereo || sr_route_requested() || fg::capture_enabled());
     g_game->present(frame, disable_native_aa);
   }
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
@@ -3856,7 +3869,7 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
   if (!g_installed || (t_internal && !native_replay)) return false;
   const bool routing = g_routing.load(std::memory_order_relaxed);
-  const bool observe_fg = fg::capture_enabled() && !fg12_bootstrapping();
+  const bool observe_fg = !g_hdr_layout.load() && fg::capture_enabled() && !fg12_bootstrapping();
   const bool movie_quad = !native_replay && profile().movie_vs && ctx == g_imm && n == 4 && !start;
   if (!routing && !observe_fg && !movie_quad) return false;
   ID3D11PixelShader* ps = nullptr;

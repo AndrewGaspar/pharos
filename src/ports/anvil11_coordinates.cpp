@@ -12,6 +12,7 @@
 #include "core/hyprland.h"
 #include "core/iat.h"
 #include "core/log.h"
+#include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 
@@ -69,6 +70,9 @@ Mapping mapping(HWND window, Extent physical) {
     if (planned_client_size(window, &w, &h)) return {physical, {LONG(w), LONG(h)}};
   }
   if (!sr::installed()) return {};
+  UINT layout_w = UINT(physical.width), layout_h = UINT(physical.height);
+  if (hdr::layout_client(window, &layout_w, &layout_h))
+    return {physical, {LONG(layout_w), LONG(layout_h)}};
   if (profile().desktop_mode_scaled) {
     if (!display_extent(window, physical)) return {};
   } else {

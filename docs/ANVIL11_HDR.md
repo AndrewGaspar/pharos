@@ -169,6 +169,41 @@ Whitechapel scene. The original startup size guard declined the
 carrier before querying HDR output. The title-specific startup size
 and view changes still require a new world and transport check.
 
+## HDR and Super Resolution layout probe
+
+The lab-only `[hdr] sr_layout_probe=1` startup flag also requires
+`mono_probe=1` and its original admission checks. SR, FG and stereo
+remain off. Unity's 1280×720 and Syndicate's 1600×900 startup buffers
+retain their original sizes. At the first matching resize with the
+verified monitor-filling 1920×1080 client, the carrier keeps a physical
+1920×1080 output and gives the game one private 1280×720 RGBA8 buffer.
+The game sees the same logical extent through the DXGI descriptor,
+buffer and client-coordinate hooks. The carrier associates that extent
+and texture with a generation. It publishes them after successful
+allocation and DXGI resize. A matching repeat can reuse the exact same
+driver surface, while an unrelated resize returns to native sizing.
+
+The ordinary D3D11 SR route observes those extents without creating a
+second virtual framebuffer or evaluating DLSS. The probe presents the
+whole logical image through a spatial paper-white blit while scRGB is
+active, or through a spatial RGBA8 blit after HDR retirement. The
+existing equal-extent HDR world compose uses its original shader.
+The opt-in `hdr` status includes the render extent, output extent and
+generation and identifies the path as spatial only. A licensed follow-up
+must verify that the game actually draws its scene at the logical size,
+then qualify the HDR evaluation and the full-output HUD separately.
+
+A software D3D11/DXGI fixture exercised both startup sizes on
+llvmpipe. An outstanding physical-buffer reference made the first
+resize fail and kept the original descriptor, client extent and logical
+texture. After releasing the reference, both fixtures committed
+1280×720 over 1920×1080, reused the verified physical carrier on a
+logical-size echo, and discarded the previous logical texture and
+frame receipt. An unrelated resize left the split mode. The fixture
+read the expected left and right colors on the first and last rows of
+both the FP16 image and the RGBA8 fallback. The native 1920×1080 control
+reported the same edge values with the probe off.
+
 ## Frame generation interoperability
 
 Pharos and Aegis already share the mono `fg_color::Converter` and
