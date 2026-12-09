@@ -422,6 +422,30 @@ scene brightness. The measured local loss also exceeds that midpoint
 control, so attribution requires the raw NGX inputs and output and a
 static bright fixture.
 
+Unity r100 on signed `29044d0` recorded the inputs and output on
+either side of NGX, and the actual FP16 images presented to DXGI. A
+separate calibration run used five fixed neutral levels from 101.5 to
+812 nits, each at alpha zero and one. In all ten patches, all 1,536
+scored pixels per patch were within 3% of the rendered brightness.
+The median output-to-input ratio was 1.000 in every patch, and the
+physical FP16 image agreed with the decoded PQ value within 1.5 nits.
+The backbuffer and HUD-less PQ inputs matched byte for byte. Both
+input encoders were within one 10-bit code of the reference.
+
+With the chart removed in the same vault, only 12 of 86 shared bright
+pixels met the stability threshold. Five candle apertures retained
+89.61–90.37% of their rendered above-paper-white luminance in NGX's
+raw PQ output. The conversion into the actual FP16 Present retained
+99.925–99.939% of that raw result. This locates the smaller generated
+candle highlights in DLSS-G's reconstruction. The chart and the wider
+gameplay samples in Whitechapel establish stable HDR transfer.
+
+The r100 camera pan gave 19 textured clear tiles with 3.276 pixels
+median end-to-end displacement. The generated frame reached 50.58%
+of that motion, against 50% for one generated frame. All 146 measured
+opaque HUD white pixels stayed at 202.97 nits. Both rendered endpoints
+had above-paper-white pixels, and those pixels had zero overlap.
+
 ## HDR Super Resolution colour stages
 
 The isolated SR shader bundle prepares the same bounded highlight gain
@@ -579,3 +603,32 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -Isrc -static \
     tools/interop-test/fg_hdr_capture_files_test.cpp -ladvapi32 -o fg-hdr-files.exe
 wine fg-hdr-files.exe cpu-fg-group
 ```
+
+### Mono FG PQ boundary evidence
+
+A lab-only `fg-hdr-capture arm-pq` extends the existing contiguous physical R/G…/R interval with the
+pre-encode FP16 HUD-less world and the actual RGB10A2 NGX Backbuffer and HUDLess parameter resources
+at both endpoints. D3D11 copies precede the shared D3D11→D3D12 fence. Each generated RGB10A2 copy
+follows the corresponding D3D12 completion fence and precedes the decoder and HUD pass. The recorder
+requires a genuine evaluating inline HDR adapter with stock parameters, a single device and successful
+physical Presents. Serial, generation, physical submission sequence, SHA-256 and exact resource format
+join each tight little-endian dump to the presentation bracket. Wait for `fg-hdr-capture status` to say
+`saved`. A timeout, gap, resize or unsuccessful Present discards the interval. The physical and boundary
+readbacks share a 224 MiB budget and map at most one staging image per subsequent poll.
+
+For an independent transfer control, `fg-hdr-capture arm-pq-chart` inserts five neutral 96×96 patches
+centered on the screen at 101.5/203/406/609/812 nits. Each patch has alpha 0 on its top half and 1 on
+its bottom half. The chart uses a private copy of the SR output for both real presentation and FG, leaves
+normal motion/depth and the real HUD in place, and lasts at most eight source frames. Hold a stationary
+game camera. FG resets history at entry and exit. This stimulus is synthetic. Use a separate `arm-pq`
+bracket for native materials. An ordinary `arm` captures only the physical bracket.
+
+Run `python tools/interop-test/fg_hdr_pq_grade.py <copied-group>` locally. The script verifies the two
+actual NGX color inputs byte-for-byte, checks both against the independently encoded linear scene
+within one PQ code, and reports the physical presentation, raw interpolation and decode closure
+separately. On the chart it scores 1,536 interior pixels per patch/alpha half, requiring at least 90%
+unobstructed by HUD, 95% within 3% (2 nit absolute floor), and 99% physical-to-decoded agreement
+within 1.5 nits per RGB channel. On a natural scene it reports stable endpoint coverage, energy
+and clear-pixel decode error as diagnostics. Use the ordinary physical group grader for scene parity.
+`python tools/interop-test/fg_hdr_pq_fixture.py` verifies the file/grading pipeline with a CPU-only
+packed-10-bit oracle, including injected dimming and mismatched submission metadata.
