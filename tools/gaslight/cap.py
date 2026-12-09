@@ -5,8 +5,11 @@ cap.py CAP frames                      -> events per frame
 cap.py CAP list FRAME [FROM [TO]]      -> one line per event with shaders, targets (with sample count), viewport
 cap.py CAP cb FRAME INDEX              -> constant buffer floats of one event, as float4 rows
 cap.py CAP find FRAME HASHPREFIX       -> events using a shader
+cap.py CAP stereo                     -> binary b2 blocks from traced camera-motion draws
 """
 import json
+import math
+import struct
 import sys
 from pathlib import Path
 
@@ -85,8 +88,31 @@ def line(i, e):
     return s
 
 
+def stereo_blocks(cap):
+    motion = {"059d6806949c811c", "4dea28cc11b4b6a9", "a052ac84d5e58a49", "217208ec8865c6a7"}
+    with (Path(cap) / "events.jsonl").open() as events:
+        for line in events:
+            event = json.loads(line)
+            if event.get("ps") not in motion:
+                continue
+            data = event.get("pscbd", {}).get("2", [])
+            bound = event.get("pscb", {}).get("2")
+            view = event.get("vp", [])
+            if len(data) != 164 or not bound or bound[1:3] != [656, 0] or len(view) != 6:
+                continue
+            if view[:2] != [0, 0] or view[2] <= 0 or view[3] <= 0:
+                continue
+            if not all(v is not None and math.isclose(v * pixels, 1, rel_tol=1e-3)
+                       for v, pixels in zip(data[128:130], view[2:4])):
+                continue
+            sys.stdout.buffer.write(struct.pack("<164f", *(math.nan if x is None else x for x in data)))
+
+
 def main():
     cap, cmd = sys.argv[1], sys.argv[2]
+    if cmd == "stereo":
+        stereo_blocks(cap)
+        return
     fr = frames(cap)
     if cmd == "frames":
         print([len(f) for f in fr])

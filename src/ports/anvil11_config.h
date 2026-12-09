@@ -25,6 +25,7 @@ struct Config {
   // Diagnostics (lab): jitter=0 stops the camera jitter; jitter_x / jitter_y are sign multipliers
   // on the offsets reported to DLSS.
   bool jitter = true;
+  bool dump_motion_flags = false;  // Gaslight lab: include the native history flags in an explicit SR dump.
   // min_mode_h: on a desktop of an unusual shape, the render scale is raised until the tallest
   // 4:3/5:4/16:9/16:10 display mode is shown at least this tall (docs/GASLIGHT.md, "Smallest render
   // size"); 0 = no floor.

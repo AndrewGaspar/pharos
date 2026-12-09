@@ -16,7 +16,8 @@ namespace anvil11 {
 //  * kLinearDepth: the pass whose render target `depth_rt` is an R32F copy of the device depth.
 //  * kTonemap, kGrade: their Draw marks the frame's scene as made.
 //  * kMovie: Unity's pre-rendered video conversion draw.
-enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade, kMovie, kRoles };
+enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade,
+                  kMotionBase, kMotionFlagZ, kMotionFlagW, kMovie, kRoles };
 struct PassHash {
   uint64_t hash;  // the first 8 bytes of the DXBC checksum, as the recorder names shaders
   Role role;
