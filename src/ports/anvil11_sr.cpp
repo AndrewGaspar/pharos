@@ -90,6 +90,16 @@ struct EyeInput {
   ID3D11CommandList* depth_list = nullptr;  // identity during the submitted simulation frame
   float jitter_x = 0, jitter_y = 0;
 };
+struct FgHudLayer {
+  uint64_t frame = kNoFrame;
+  bool valid = false;
+  ComPtr<ID3D11Texture2D> layer, composited;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11PixelShader> shader;
+  ComPtr<ID3D11BlendState> blend;
+  float blend_factor[4]{};
+};
 struct EyeScene {
   std::atomic<uint64_t> graded{kNoFrame};
   std::atomic<bool> ui_phase{false};
@@ -109,6 +119,7 @@ struct EyeScene {
   ComPtr<ID3D11Texture2D> depth;
   uint64_t depth_frame = kNoFrame;
   ID3D11CommandList* depth_list = nullptr;
+  FgHudLayer fg_hud;
 };
 std::array<EyeInput, 2> g_eye_input;  // g_cam_mu
 std::array<EyeScene, 2> g_eye_scene;
@@ -790,6 +801,7 @@ void reset_sources() {
     eye.output.Reset();
     eye.fitted_source_srv.Reset();
     eye.fitted_source.Reset();
+    eye.fg_hud = {};
   }
 }
 
@@ -1336,14 +1348,92 @@ void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam
   S.fg_frame = frame;
 }
 
-bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height) {
+bool full_viewport(ID3D11DeviceContext* c, UINT width, UINT height, float tolerance = 0.5f) {
   D3D11_VIEWPORT viewport{};
   UINT count = 0;
   c->RSGetViewports(&count, nullptr);
   if (count != 1) return false;
   c->RSGetViewports(&count, &viewport);
-  return count == 1 && std::fabs(viewport.TopLeftX) <= 0.5f && std::fabs(viewport.TopLeftY) <= 0.5f &&
-         std::fabs(viewport.Width - float(width)) <= 0.5f && std::fabs(viewport.Height - float(height)) <= 0.5f;
+  return count == 1 && same_scene_rect({viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height},
+                                      {0, 0, float(width), float(height)}, tolerance);
+}
+
+void capture_fg_hud(ID3D11DeviceContext* c, ID3D11ShaderResourceView* ui, UINT n, UINT start) {
+  if (!config().fg_recompose_hud || !config().fg_hudless || !fg::capture_enabled() || !eye_sources_active() ||
+      !ui || n != 6 || start != 0)
+    return;
+  auto& saved = g_eye_scene[current_eye()].fg_hud;
+  const uint64_t frame = g_frame.load();
+  if (saved.frame == frame) {
+    saved.valid = false;
+    return;  // This experiment only handles the one world HUD composite.
+  }
+  saved.frame = frame;
+  saved.valid = false;
+  // Both ports use 72080aaf for this composite: average the two RGBA8 UI samples, then
+  // premultiplied source-over on the scene. Reject any other view, extent, or blend.
+  auto source = texture(ui);
+  if (!source) return;
+  ComPtr<ID3D11RenderTargetView> target_view;
+  c->OMGetRenderTargets(1, &target_view, nullptr);
+  auto destination = texture(target_view.Get());
+  if (!destination) return;
+  D3D11_TEXTURE2D_DESC desc{}, dest{};
+  source->GetDesc(&desc);
+  destination->GetDesc(&dest);
+  D3D11_RENDER_TARGET_VIEW_DESC td{};
+  target_view->GetDesc(&td);
+  if (desc.Width != dest.Width || desc.Height != dest.Height || dest.SampleDesc.Count != 1 ||
+      dest.ArraySize != 1 || dest.MipLevels != 1 || td.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D ||
+      td.Texture2D.MipSlice != 0 || td.Format != dest.Format ||
+      (dest.Format != DXGI_FORMAT_R8G8B8A8_UNORM && dest.Format != DXGI_FORMAT_B8G8R8A8_UNORM) ||
+      desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count != 2 || desc.ArraySize != 1 ||
+      desc.MipLevels != 1 || !full_viewport(c, desc.Width, desc.Height, 0.01f))
+    return;
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+  ui->GetDesc(&sd);
+  if (sd.Format != desc.Format || sd.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DMS) return;
+  UINT classes = 0;
+  c->PSGetShader(saved.shader.ReleaseAndGetAddressOf(), nullptr, &classes);
+  if (!saved.shader || classes || trace::shader_hash(saved.shader.Get()) != 0x72080aafa0b724ffULL) return;
+  ComPtr<ID3D11RasterizerState> raster;
+  c->RSGetState(&raster);
+  if (raster) {
+    D3D11_RASTERIZER_DESC rd{};
+    raster->GetDesc(&rd);
+    if (rd.ScissorEnable) {
+      UINT count = 1;
+      D3D11_RECT rect{};
+      c->RSGetScissorRects(&count, &rect);
+      if (count != 1 || rect.left > 0 || rect.top > 0 || rect.right < LONG(desc.Width) ||
+          rect.bottom < LONG(desc.Height)) return;
+    }
+  }
+  UINT sample_mask = 0;
+  c->OMGetBlendState(saved.blend.ReleaseAndGetAddressOf(), saved.blend_factor, &sample_mask);
+  if (!saved.blend || !(sample_mask & 1)) return;
+  D3D11_BLEND_DESC blend{};
+  saved.blend->GetDesc(&blend);
+  const auto& target = blend.RenderTarget[0];
+  if (blend.AlphaToCoverageEnable || !target.BlendEnable || target.SrcBlend != D3D11_BLEND_ONE ||
+      target.DestBlend != D3D11_BLEND_INV_SRC_ALPHA || target.BlendOp != D3D11_BLEND_OP_ADD ||
+      target.RenderTargetWriteMask != D3D11_COLOR_WRITE_ENABLE_ALL)
+    return;
+  D3D11_TEXTURE2D_DESC old{};
+  if (saved.layer) saved.layer->GetDesc(&old);
+  if (!saved.layer || old.Width != desc.Width || old.Height != desc.Height || old.SampleDesc.Quality != desc.SampleDesc.Quality) {
+    saved.srv.Reset();
+    saved.rtv.Reset();
+    saved.composited.Reset();
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.MiscFlags = desc.CPUAccessFlags = 0;
+    if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, saved.layer.ReleaseAndGetAddressOf()))) return;
+  }
+  InternalScope internal;
+  // Retain both samples. Resolving to RGBA8 here would round the alpha before blending.
+  c->CopyResource(saved.layer.Get(), source.Get());
+  saved.valid = true;
 }
 
 void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
@@ -2175,7 +2265,9 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   return true;
 }
 
-bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear);
+bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear,
+                  ID3D11BlendState* blend = nullptr, const float* blend_factor = nullptr,
+                  ID3D11PixelShader* pixel_shader = nullptr);
 
 bool place_eye_output(EyeScene& eye, ID3D11ShaderResourceView* source, SceneRect rect, bool clear) {
   if (!source || !C.real_bb) return false;
@@ -2241,6 +2333,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     set_scene(sd.Width, sd.Height);
   if (!routing) {
     capture_native_fg(c, scene.Get());
+    capture_fg_hud(c, t0.Get(), n, start);
     return false;  // native FG observes the game pass; it does not replace any game draw
   }
   if (!make_resources()) return false;
@@ -2287,6 +2380,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     // game's own, pixel for pixel (docs/GASLIGHT.md, "Start-up and flicker").
     if (produce(scene.Get(), true, false)) eye.upscaled = frame;
     else st.kept++;
+    capture_fg_hud(c, t0.Get(), n, start);
     if (dumping) {
       InternalScope internal;
       dump_tex(c, scene.Get(), L"out");
@@ -2313,6 +2407,7 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     set_sc(c, 1, &r);
     ID3D11ShaderResourceView* src = S.ui_twin_srv.Get();
     c->PSSetShaderResources(0, 1, &src);
+    capture_fg_hud(c, src, n, start);
     draw_orig(c, n, start);
     ID3D11RenderTargetView* back = rt.Get();
     set_rt(c, 1, &back, ds.Get());
@@ -2475,7 +2570,8 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
 // render size, scaled into the real back buffer. A frame we composited at the display size but the
 // game did not copy out (it composited straight into its back buffer) is presented from S.out, which
 // holds its UI; the game's back buffer does not (0.1.0-dev.3 showed it without).
-bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear) {
+bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src, SceneRect rect, bool clear,
+                  ID3D11BlendState* blend, const float* blend_factor, ID3D11PixelShader* pixel_shader) {
   return privately([&](ID3D11DeviceContext* c) {
     if (clear) {
       const float black[4]{0, 0, 0, 1};
@@ -2486,12 +2582,12 @@ bool draw_to_rect(ID3D11RenderTargetView* target, ID3D11ShaderResourceView* src,
     D3D11_VIEWPORT vp{rect.x, rect.y, rect.width, rect.height, 0, 1};
     c->RSSetViewports(1, &vp);
     c->RSSetState(S.rs.Get());
-    c->OMSetBlendState(S.blend.Get(), nullptr, 0xffffffff);
+    c->OMSetBlendState(blend ? blend : S.blend.Get(), blend_factor, 0xffffffff);
     c->OMSetDepthStencilState(S.dss.Get(), 0);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->IASetInputLayout(nullptr);
     c->VSSetShader(S.vs_full.Get(), nullptr, 0);
-    c->PSSetShader(S.ps_blit.Get(), nullptr, 0);
+    c->PSSetShader(pixel_shader ? pixel_shader : S.ps_blit.Get(), nullptr, 0);
     ID3D11SamplerState* l = S.linear.Get();
     c->PSSetShaderResources(0, 1, &src);
     c->PSSetSamplers(0, 1, &l);
@@ -3419,6 +3515,67 @@ bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
             out[0].render_w, out[0].render_h);
     logged_native_pair = true;
   }
+  return true;
+}
+
+bool fg_stereo_overlays(IDXGISwapChain* sc, uint64_t frame, const FgSceneRegion& region,
+                        ID3D11Texture2D** left, ID3D11Texture2D** right) {
+  std::lock_guard lk(g_mu);
+  if (sc != C.sc || !S.ok) return false;
+  const auto active = region.resolved(C.dw, C.dh);
+  if (!active.fits(C.dw, C.dh)) return false;
+  const SceneRect placement{float(active.x), float(active.y), float(active.width), float(active.height)};
+  for (const auto& scene : g_eye_scene) {
+    const auto& hud = scene.fg_hud;
+    if (hud.frame != frame || !hud.valid || !hud.layer) return false;
+    if (region != FgSceneRegion{} &&
+        (scene.fitted_copy != frame || !same_scene_rect(scene.fitted_rect, placement, 0.01f)))
+      return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    hud.layer->GetDesc(&desc);
+    if (desc.Width != active.width || desc.Height != active.height) return false;
+  }
+  const auto& l = g_eye_scene[0].fg_hud.layer;
+  const auto& r = g_eye_scene[1].fg_hud.layer;
+  if (l == r) return false;
+  l.CopyTo(left);
+  r.CopyTo(right);
+  return true;
+}
+
+bool draw_fg_stereo_overlay(unsigned eye, ID3D11Texture2D* generated, ID3D11Texture2D* overlay,
+                            ID3D11Texture2D** composite) {
+  std::lock_guard lk(g_mu);
+  if (eye >= g_eye_scene.size() || !generated || !overlay) return false;
+  auto& saved = g_eye_scene[eye].fg_hud;
+  if (!saved.valid || saved.layer.Get() != overlay || !saved.blend || !saved.shader) return false;
+  D3D11_TEXTURE2D_DESC from{}, ui{};
+  generated->GetDesc(&from);
+  overlay->GetDesc(&ui);
+  if (ui.Width != from.Width || ui.Height != from.Height || ui.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+      ui.SampleDesc.Count != 2 || from.SampleDesc.Count != 1 || from.ArraySize != 1 || from.MipLevels != 1 ||
+      (from.Format != DXGI_FORMAT_R8G8B8A8_UNORM && from.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return false;
+  if (!saved.srv && FAILED(g_dev->CreateShaderResourceView(overlay, nullptr, saved.srv.ReleaseAndGetAddressOf())))
+    return false;
+  D3D11_TEXTURE2D_DESC old{};
+  if (saved.composited) saved.composited->GetDesc(&old);
+  if (!saved.composited || !saved.rtv || old.Width != from.Width || old.Height != from.Height || old.Format != from.Format) {
+    from.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    from.Usage = D3D11_USAGE_DEFAULT;
+    from.MiscFlags = from.CPUAccessFlags = 0;
+    saved.rtv.Reset();
+    if (FAILED(g_dev->CreateTexture2D(&from, nullptr, saved.composited.ReleaseAndGetAddressOf())) ||
+        FAILED(g_dev->CreateRenderTargetView(saved.composited.Get(), nullptr, saved.rtv.ReleaseAndGetAddressOf())))
+      return false;
+  }
+  InternalScope internal;
+  g_imm->CopyResource(saved.composited.Get(), generated);
+  if (!draw_to_rect(saved.rtv.Get(), saved.srv.Get(), {0, 0, float(from.Width), float(from.Height)}, false,
+                    saved.blend.Get(), saved.blend_factor, saved.shader.Get()))
+    return false;
+  *composite = saved.composited.Get();
+  (*composite)->AddRef();
   return true;
 }
 

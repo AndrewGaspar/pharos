@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace aco { struct FgInputs; }
+namespace aco { struct FgInputs; struct FgSceneRegion; }
 
 // DLSS Super Resolution (anvil11_sr.cpp), called by the shared proxy (anvil11.cpp) and recorder
 // (anvil11_trace.cpp). What differs between the games, the passes by shader hash and the camera
@@ -115,6 +115,12 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo);
 bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
 // As above, returning two matching frame stamps only after both eye snapshots have completed.
 bool fg_stereo_inputs(IDXGISwapChain* sc, aco::FgInputs (&out)[2]);
+// Both returned UI layers are AddRef'd and belong to the requested presented frame.
+bool fg_stereo_overlays(IDXGISwapChain* sc, uint64_t frame, const aco::FgSceneRegion& region,
+                        ID3D11Texture2D** left, ID3D11Texture2D** right);
+// Overlay is a layer returned by fg_stereo_overlays. The resulting texture is AddRef'd.
+bool draw_fg_stereo_overlay(unsigned eye, ID3D11Texture2D* generated, ID3D11Texture2D* overlay,
+                            ID3D11Texture2D** composite);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
 // before_present calls the request function (anvil11.cpp posts a message to the game's window); its
 // window procedure then calls apply_live_scale on the game's window thread, with a function that makes

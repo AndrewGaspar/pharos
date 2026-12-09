@@ -150,6 +150,14 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     pair.color[0] = left.Get();
     pair.color[1] = right.Get();
     pair.compose = stereo::compose_generated;
+    ComPtr<ID3D11Texture2D> overlay[2];
+    if (cfg.fg_recompose_hud && cfg.fg_hudless &&
+        sr::fg_stereo_overlays(sc, pair.eye[0].frame, pair.eye[0].scene_region, overlay[0].GetAddressOf(),
+                              overlay[1].GetAddressOf())) {
+      pair.overlay[0] = overlay[0].Get();
+      pair.overlay[1] = overlay[1].Get();
+      pair.draw_overlay = sr::draw_fg_stereo_overlay;
+    }
     const bool handled = aco::fg12_present_stereo(sc, sync, flags, real, hr, frames, pair);
     for (const auto& eye : pair.eye) release_inputs(eye);
     return handled;
