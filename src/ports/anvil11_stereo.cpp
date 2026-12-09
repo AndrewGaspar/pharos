@@ -300,11 +300,12 @@ bool stage_camera(Shadow& shadow) {
   return true;
 }
 
-void upload(const Bindings& bindings, bool right, ID3D11CommandList* depth_list = nullptr) {
+void upload(const Bindings& bindings, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr) {
   sr::InternalScope internal;
   for (const auto& binding : bindings) {
     auto constants = right ? binding->right : binding->left;
-    if (g_reconstruct) sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes, depth_list != nullptr, depth_list);
+    if (reconstruct)
+      sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes, depth_list != nullptr, depth_list);
     g_immediate->UpdateSubresource(binding->copy.Get(), 0, nullptr, constants.data(), 0, 0);
   }
 }
@@ -312,10 +313,11 @@ void upload(const Bindings& bindings, bool right, ID3D11CommandList* depth_list 
 // Native command lists already being built can outlive the capture. Their redirected buffers
 // receive the original bytes before the lab mode releases its references.
 void stop(const std::string& result) {
+  // SR holds its state lock when it restores the immediate UI camera.
+  if (g_reconstruct) sr::set_stereo_active(false);
   const std::lock_guard lk(g_mutex);
   g_active = false;
   g_continuous = false;
-  if (g_reconstruct) sr::set_stereo_active(false);
   reset_taps();
   sr::InternalScope internal;
   reset_shadow_frame();
@@ -484,7 +486,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     sr::EyeScope eye(1);
     {
       const std::lock_guard lk(g_mutex);
-      upload(g_immediate_bindings, true);
+      upload(g_immediate_bindings, true, g_reconstruct);
     }
     if (g_reconstruct) {
       aco::rec_replay(recording, g_immediate);
@@ -618,6 +620,15 @@ bool qualified_frame(IDXGISwapChain* chain, sr::StereoExtent* size) {
 
 }  // namespace
 
+bool unjitter_ui_camera(bool right_eye) {
+  const std::lock_guard lk(g_mutex);
+  if (!g_active || !g_reconstruct || g_immediate_bindings.empty()) return false;
+  // Preserve the eye projection for world markers while keeping the HUD clear of the
+  // temporal offset that the world uses for reconstruction.
+  upload(g_immediate_bindings, right_eye, false);
+  return true;
+}
+
 void install(ID3D11DeviceContext* immediate) {
   if (g_immediate) return;
   g_immediate = immediate;
@@ -712,7 +723,7 @@ unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT star
   auto& bindings = context == g_immediate ? g_immediate_bindings : g_deferred[context];
   if (std::find(bindings.begin(), bindings.end(), shadow.binding) == bindings.end()) {
     bindings.push_back(shadow.binding);
-    if (g_reconstruct && context == g_immediate) upload({shadow.binding}, false);
+    if (g_reconstruct && context == g_immediate) upload({shadow.binding}, false, !sr::stereo_ui_phase());
   }
   output[i] = shadow.binding->copy.Get();
   offsets[i] = 0;
@@ -748,7 +759,7 @@ void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   }
   if (!found->second.bindings.empty()) {
     const auto depth_list = found->second.passes & (1u << kLinearDepth) ? list : nullptr;
-    upload(found->second.bindings, aco::g_rec_replaying != 0, depth_list);
+    upload(found->second.bindings, aco::g_rec_replaying != 0, g_reconstruct, depth_list);
     ++g_last_lists;
   }
 }
@@ -894,8 +905,8 @@ bool present(IDXGISwapChain* chain) {
     g_last_lists = 0;
     g_executed = 0;
     g_scene_passes = 0;
-    const std::lock_guard lk(g_mutex);
     if (g_reconstruct) sr::set_stereo_active(true);
+    const std::lock_guard lk(g_mutex);
     g_active = true;
     g_requested = false;
     return false;

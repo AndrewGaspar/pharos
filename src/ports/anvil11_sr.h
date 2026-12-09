@@ -57,6 +57,7 @@ class EyeScope {
 };
 void set_stereo_active(bool active);
 bool stereo_active();
+bool stereo_ui_phase();
 // The private binding contains the actual eye transform, without jitter. Apply the frame's
 // jitter to that copy. Only a proven linear-depth list supplies the corresponding camera.
 // Pass that command list for a deferred depth camera. Null is the immediate draw path.
