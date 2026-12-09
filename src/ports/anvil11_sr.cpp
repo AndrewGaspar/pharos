@@ -2717,6 +2717,8 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
 
 bool installed() { return g_installed.load(); }
 
+bool display_configured() { return g_display_configured.load(); }
+
 void configure_display() {
   refresh_carrier(nullptr);
   const float scale = wanted_scale();

@@ -150,6 +150,7 @@ Microsoft::WRL::ComPtr<ID3D11Device> g_render_device;
 uint64_t g_render_chain_serial = 0;  // g_owner_mu
 std::atomic<uint64_t> g_created_chains{0};
 constexpr GUID kChainSerial{0xcd1848b9, 0x0fc0, 0x4d3e, {0x8b, 0x32, 0x67, 0xe1, 0xa5, 0x02, 0x66, 0x5d}};
+constexpr GUID kExclusiveSize{0xe57935f1, 0x2266, 0x4fc2, {0xae, 0x67, 0x05, 0x6b, 0x09, 0xe9, 0x8c, 0xa2}};
 std::atomic<bool> g_new_present_chain{false};
 std::atomic<int> g_occlude{0};        // Presents left to answer DXGI_STATUS_OCCLUDED without presenting
 std::atomic<int> g_windowed_lies{0};  // GetFullscreenState calls left to answer "windowed"
@@ -364,21 +365,53 @@ bool from_game(void* ret) {
   return a >= lo && a < hi;
 }
 
+struct ExclusiveSize {
+  UINT width, height;
+};
+
+void adjust_startup_desc(IDXGISwapChain* sc, HWND window, BOOL windowed, UINT* w, UINT* h) {
+  if (windowed) {
+    anvil11::coordinates::planned_client_size(window, w, h);
+    return;
+  }
+  ExclusiveSize native{};
+  UINT bytes = sizeof(native);
+  if (SUCCEEDED(sc->GetPrivateData(kExclusiveSize, &bytes, &native)) &&
+      bytes == sizeof(native) && native.width == *w && native.height == *h)
+    anvil11::sr::client_size(native.width, native.height, w, h);
+}
+
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+  const auto resize = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers);
   if (sc != g_sc.load()) {
-    if (!g_sc.load() && w && h && from_game(__builtin_return_address(0))) {
-      DXGI_SWAP_CHAIN_DESC desc{};
-      if (const HWND window = render_window(sc, &desc); window && desc.Windowed) {
-        UINT logical_w = desc.BufferDesc.Width, logical_h = desc.BufferDesc.Height;
-        if (anvil11::coordinates::planned_client_size(window, &logical_w, &logical_h) && w == logical_w && h == logical_h) {
-          // The game echoed the provisional size before asking for a buffer. Keep the physical
-          // buffer native so selecting the renderer applies the scale exactly once.
-          w = desc.BufferDesc.Width;
-          h = desc.BufferDesc.Height;
-        }
+    DXGI_SWAP_CHAIN_DESC desc{};
+    const HWND window = !g_sc.load() && from_game(__builtin_return_address(0)) ? render_window(sc, &desc) : nullptr;
+    if (window && desc.Windowed && w && h) {
+      UINT logical_w = desc.BufferDesc.Width, logical_h = desc.BufferDesc.Height;
+      if (anvil11::coordinates::planned_client_size(window, &logical_w, &logical_h) && w == logical_w && h == logical_h) {
+        // The game echoed the provisional size before asking for a buffer. Keep the physical
+        // buffer native so selecting the renderer applies the scale exactly once.
+        w = desc.BufferDesc.Width;
+        h = desc.BufferDesc.Height;
       }
     }
-    return orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
+    if (window && !desc.Windowed && anvil11::profile().desktop_mode_scaled) {
+      // Unity can enter exclusive before requesting a back buffer. Translate only a resolution
+      // the game was shown during mode listing, and keep its real buffers at that mode.
+      ExclusiveSize native{w, h};
+      const bool mapped = w && h && anvil11::sr::real_mode(&native.width, &native.height) &&
+                          (native.width != w || native.height != h);
+      const HRESULT result = resize(sc, count, native.width, native.height, fmt, flags);
+      if (SUCCEEDED(result) && mapped && SUCCEEDED(sc->SetPrivateData(kExclusiveSize, sizeof(native), &native))) {
+        anvil11::coordinates::plan_monitor_client(window, native.width, native.height);
+        ACO_LOG("swapchain startup exclusive ResizeBuffers %ux%u -> %ux%u", w, h, native.width, native.height);
+      } else if (SUCCEEDED(result)) {
+        sc->SetPrivateData(kExclusiveSize, 0, nullptr);
+        anvil11::coordinates::plan_monitor_client(window, 0, 0);
+      }
+      return result;
+    }
+    return resize(sc, count, w, h, fmt, flags);
   }
 #ifdef ANVIL11_STEREO_REPLAY
   anvil11::stereo::resize();
@@ -387,7 +420,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT 
   anvil11::fg::resize();
   HRESULT hr = E_FAIL;
   if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
-    hr = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
+    hr = resize(sc, count, w, h, fmt, flags);
   if (SUCCEEDED(hr)) {
     reflex_on_resize();
     frame_metrics_swapchain();
@@ -405,8 +438,8 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* sc, DXGI_SWAP_CHAIN_DESC* d
     if (g_desc_logs.fetch_add(1) < 8)
       ACO_LOG("swapchain GetDesc %ux%u -> %ux%u for the game (caller 0x%llx)", w, h, d->BufferDesc.Width,
               d->BufferDesc.Height, game_caller(__builtin_return_address(0)));
-  } else if (SUCCEEDED(hr) && d && !g_sc.load() && d->Windowed && from_game(__builtin_return_address(0))) {
-    anvil11::coordinates::planned_client_size(d->OutputWindow, &d->BufferDesc.Width, &d->BufferDesc.Height);
+  } else if (SUCCEEDED(hr) && d && !g_sc.load() && from_game(__builtin_return_address(0))) {
+    adjust_startup_desc(sc, d->OutputWindow, d->Windowed, &d->BufferDesc.Width, &d->BufferDesc.Height);
   }
   return hr;
 }
@@ -416,8 +449,8 @@ HRESULT STDMETHODCALLTYPE hk_GetDesc1(IDXGISwapChain1* sc, DXGI_SWAP_CHAIN_DESC1
   if (SUCCEEDED(hr) && d && sc == g_sc.load()) anvil11::sr::adjust_desc(sc, &d->Width, &d->Height);
   else if (SUCCEEDED(hr) && d && !g_sc.load() && from_game(__builtin_return_address(0))) {
     DXGI_SWAP_CHAIN_DESC desc{};
-    if (const HWND window = render_window(sc, &desc); window && desc.Windowed)
-      anvil11::coordinates::planned_client_size(window, &d->Width, &d->Height);
+    if (const HWND window = render_window(sc, &desc))
+      adjust_startup_desc(sc, window, desc.Windowed, &d->Width, &d->Height);
   }
   return hr;
 }
@@ -439,9 +472,10 @@ HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL fs, IDX
   HRESULT hr = orig<decltype(hk_SetFullscreenState)>(sc, SwapChain_SetFullscreenState)(sc, fs, o);
   if (game) anvil11::coordinates::set_windowed(hr == S_OK ? !fs : was_windowed);
   else if (hr == S_OK && !g_sc.load()) {
+    sc->SetPrivateData(kExclusiveSize, 0, nullptr);
     DXGI_SWAP_CHAIN_DESC desc{};
     if (const HWND window = render_window(sc, &desc))
-      anvil11::coordinates::plan_borderless(window, fs ? 0 : desc.BufferDesc.Width, fs ? 0 : desc.BufferDesc.Height);
+      anvil11::coordinates::plan_monitor_client(window, fs ? 0 : desc.BufferDesc.Width, fs ? 0 : desc.BufferDesc.Height);
   }
   ACO_LOG("swapchain SetFullscreenState(%d) -> 0x%08lx (caller 0x%llx)", fs, hr, game_caller(__builtin_return_address(0)));
   return hr;
@@ -600,7 +634,7 @@ void observe_swapchain(IDXGISwapChain* sc) {
   anvil11::fg::watch(sc);
   DXGI_SWAP_CHAIN_DESC desc{};
   if (const HWND window = render_window(sc, &desc); window && desc.Windowed)
-    anvil11::coordinates::plan_borderless(window, desc.BufferDesc.Width, desc.BufferDesc.Height);
+    anvil11::coordinates::plan_monitor_client(window, desc.BufferDesc.Width, desc.BufferDesc.Height);
 }
 
 bool select_render_owner(IDXGISwapChain* sc) {
