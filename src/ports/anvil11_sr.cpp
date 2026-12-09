@@ -137,6 +137,7 @@ void jitter_px(uint64_t index, float* x, float* y) {
 
 std::atomic<bool> g_routing{false};    // the frame goes through Gaslight (a held render size, or SR on)
 std::atomic<bool> g_jitter_on{false};  // SR is on and DLSS can run: main-camera uploads are jittered
+std::atomic<bool> g_motion_flags_on{false};
 std::atomic<int> g_lag{0};             // deferred lists run this many frames after they are recorded
 std::atomic<bool> g_ui_phase{false};   // between the UI target's first clear or bind and the composite
 
@@ -158,6 +159,18 @@ std::vector<MapRec> g_maps;
 std::atomic<int> g_nmaps{0};
 std::unordered_map<ID3D11DeviceContext*, uint64_t> g_ctx_index;  // deferred: jitter index of its last upload
 std::unordered_map<ID3D11CommandList*, uint64_t> g_list_index;
+// Native motion flags are drawn in a deferred list. Record the bindings with the list and
+// publish them only after that list executes on the immediate context.
+struct MotionInputs {
+  ComPtr<ID3D11Texture2D> flags, depth;
+};
+struct MotionList {
+  MotionInputs inputs;
+  int next = kMotionBase;
+};
+std::unordered_map<ID3D11DeviceContext*, MotionList> g_motion_lists;  // g_map_mu
+constexpr GUID kMotionFlagsTag{0x267ac7b5, 0x1eab, 0x4319, {0x97, 0x03, 0xc1, 0x01, 0xd7, 0xda, 0xdd, 0x69}};
+constexpr GUID kMotionDepthTag{0xcdb3a2c4, 0xfb7e, 0x4a93, {0x93, 0x76, 0x6a, 0xf1, 0x4e, 0xec, 0x7e, 0x33}};
 
 // Statistics (reported every few hundred frames and by `quiver lab call <instance> sr`).
 struct Stats {
@@ -313,6 +326,8 @@ struct Res {
   UINT mw = 0, mh = 0;
   ComPtr<ID3D11Texture2D> mv;
   ComPtr<ID3D11UnorderedAccessView> mv_uav;
+  MotionInputs motion;
+  uint64_t motion_frame = ~0ull;
   ComPtr<ID3D11ShaderResourceView> scene_srv, depth_srv;
   ID3D11Resource* scene_key = nullptr;
   ID3D11Resource* depth_key = nullptr;
@@ -380,6 +395,50 @@ ComPtr<ID3D11Texture2D> texture(V* view) {
     res.As(&tex);
   }
   return tex;
+}
+
+void note_motion_draw(ID3D11DeviceContext* ctx, Role role, UINT count, UINT start) {
+  if (!g_motion_flags_on.load(std::memory_order_relaxed) || ctx == g_imm) return;
+  std::lock_guard lk(g_map_mu);
+  if (role == kMotionBase) g_motion_lists.erase(ctx);
+  const auto previous = g_motion_lists.find(ctx);
+  if (role != kMotionBase &&
+      (previous == g_motion_lists.end() || previous->second.next != role)) {
+    g_motion_lists.erase(ctx);
+    return;
+  }
+  MotionInputs inputs;
+  if (count == 4 && start == 0) {
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ctx->OMGetRenderTargets(1, &rtv, nullptr);
+    ComPtr<ID3D11ShaderResourceView> depth_srv;
+    ctx->PSGetShaderResources(0, 1, &depth_srv);
+    inputs.flags = texture(rtv.Get());
+    inputs.depth = texture(depth_srv.Get());
+  }
+  if (inputs.flags && inputs.depth) {
+    D3D11_TEXTURE2D_DESC packed{}, depth{};
+    inputs.flags->GetDesc(&packed);
+    inputs.depth->GetDesc(&depth);
+    D3D11_VIEWPORT viewport{};
+    UINT viewports = 1;
+    ctx->RSGetViewports(&viewports, &viewport);
+    constexpr UINT required = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (packed.Format != DXGI_FORMAT_R10G10B10A2_UNORM || packed.MipLevels != 1 ||
+        packed.ArraySize != 1 || packed.SampleDesc.Count != 1 || (packed.BindFlags & required) != required ||
+        depth.Format != DXGI_FORMAT_R32_FLOAT || depth.SampleDesc.Count != 1 || depth.MipLevels != 1 ||
+        depth.ArraySize != 1 || packed.Width != depth.Width || packed.Height != depth.Height ||
+        viewports != 1 || viewport.TopLeftX != 0 || viewport.TopLeftY != 0 ||
+        viewport.Width != float(packed.Width) || viewport.Height != float(packed.Height))
+      inputs = {};
+  }
+  if (!inputs.flags ||
+      (previous != g_motion_lists.end() &&
+       (previous->second.inputs.flags != inputs.flags || previous->second.inputs.depth != inputs.depth))) {
+    g_motion_lists.erase(ctx);
+    return;
+  }
+  g_motion_lists[ctx] = {std::move(inputs), role + 1};
 }
 
 // ---- hooked context methods we call ourselves (originals, no recursion) ----
@@ -560,6 +619,8 @@ void release_sized() {
   S.ow = S.oh = 0;
   S.mv.Reset();
   S.mv_uav.Reset();
+  S.motion = {};
+  S.motion_frame = ~0ull;
   S.mw = S.mh = 0;
   S.scene_srv.Reset();
   S.depth_srv.Reset();
@@ -1462,7 +1523,8 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
   tex->GetDesc(&d);
   const bool rgba8 = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                      d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
-  if (!rgba8 || d.SampleDesc.Count != 1) {
+  const bool motion_flags = d.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
+  if ((!rgba8 && !motion_flags) || d.SampleDesc.Count != 1) {
     ACO_LOG("sr: dump %ls: %ux%u fmt=%d x%u not dumped", name, d.Width, d.Height, d.Format, d.SampleDesc.Count);
     return;
   }
@@ -1486,9 +1548,18 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
     for (UINT y = 0; y < d.Height; ++y) {
       auto* p = static_cast<const unsigned char*>(m.pData) + size_t(y) * m.RowPitch;
       for (UINT x = 0; x < d.Width; ++x) {
-        row[x * 3 + 0] = p[x * 4 + (bgra ? 2 : 0)];
-        row[x * 3 + 1] = p[x * 4 + 1];
-        row[x * 3 + 2] = p[x * 4 + (bgra ? 0 : 2)];
+        if (motion_flags) {
+          uint32_t packed;
+          memcpy(&packed, p + x * 4, sizeof(packed));
+          // Red shows the native B history flag. Green shows the native A history flag.
+          row[x * 3] = ((packed >> 20) & 1023u) >= 512 ? 255 : 0;
+          row[x * 3 + 1] = (packed >> 30) != 0 ? 255 : 0;
+          row[x * 3 + 2] = 0;
+        } else {
+          row[x * 3] = p[x * 4 + (bgra ? 2 : 0)];
+          row[x * 3 + 1] = p[x * 4 + 1];
+          row[x * 3 + 2] = p[x * 4 + (bgra ? 0 : 2)];
+        }
       }
       fwrite(row.data(), 1, row.size(), f);
     }
@@ -1496,6 +1567,25 @@ void dump_tex(ID3D11DeviceContext* c, ID3D11Texture2D* tex, const wchar_t* name)
     ACO_LOG("sr: dump %ls: %ux%u fmt=%d written", name, d.Width, d.Height, d.Format);
   }
   c->Unmap(st.Get(), 0);
+}
+
+void dump_motion_flags(ID3D11DeviceContext* c, ID3D11Texture2D* scene, uint64_t frame) {
+  if (!g_motion_flags_on.load(std::memory_order_relaxed)) return;
+  {
+    std::lock_guard lk(g_depth_mu);
+    if (S.motion_frame != frame || !S.motion.flags || S.motion.depth != g_depth) {
+      ACO_LOG("sr: motion flag dump skipped: no matching native motion list on frame %llu",
+              (unsigned long long)frame);
+      return;
+    }
+  }
+  D3D11_TEXTURE2D_DESC flags{}, color{};
+  S.motion.flags->GetDesc(&flags);
+  scene->GetDesc(&color);
+  if (flags.Width != color.Width || flags.Height != color.Height) return;
+  const auto suffix = L"-f" + std::to_wstring(frame);
+  dump_tex(c, scene, (L"motion-scene" + suffix).c_str());
+  dump_tex(c, S.motion.flags.Get(), (L"motion-flags" + suffix).c_str());
 }
 
 // The scene may be smaller than the back buffer on one axis (profile().scene_fit): Unity on a display
@@ -1569,23 +1659,29 @@ bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
     g_ui_phase = false;
     return false;
   }
+  const bool dumping = g_dump.exchange(false);
+  if (dumping) {
+    t_internal = true;
+    dump_tex(c, scene.Get(), L"scene");
+    dump_motion_flags(c, scene.Get(), frame);
+    t_internal = false;
+  }
   if (!C.virt) {
     // At the display size (DLAA) the game composites its UI and copies the frame out itself, as
     // without Gaslight: DLSS's output only replaces the scene first, and a frame DLSS can't run on
     // (the game's anti-aliasing on, the first frames, NGX still starting) is the
     // game's own, pixel for pixel (docs/GASLIGHT.md, "Start-up and flicker").
     if (!produce(scene.Get(), true, false)) st.kept++;
+    if (dumping) {
+      t_internal = true;
+      dump_tex(c, scene.Get(), L"out");
+      t_internal = false;
+    }
     g_ui_phase = false;
     return false;
   }
   st.composites++;
   note(frame).taken++;
-  const bool dumping = g_dump.exchange(false);
-  if (dumping) {
-    t_internal = true;
-    dump_tex(c, scene.Get(), L"scene");
-    t_internal = false;
-  }
   const bool ui_at_display = S.ui_redirected_frame == frame && S.ui_twin_srv;
   if (!ui_at_display) {
     // The UI was drawn at the render size (the first frame after a resize): composite it there and
@@ -1820,6 +1916,7 @@ void install(ID3D11Device* dev) {
   hook_vtable(g_imm, Context_RSSetScissorRects, reinterpret_cast<void*>(hk_RSSetScissorRects));
   hook_vtable(g_imm, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
   g_toggle.sync();
+  g_motion_flags_on = config().dump_motion_flags;
   const float s = wanted_scale();
   {
     std::lock_guard lk(g_modes_mu);
@@ -2137,6 +2234,9 @@ void before_present(IDXGISwapChain* sc) {
       g_live_request();
     }
     g_routing = C.virt || g_toggle.value;
+    g_motion_flags_on = config().dump_motion_flags;
+    S.motion = {};
+    S.motion_frame = ~0ull;
     // Jitter only while DLSS runs: the first DLSS frames after a switch, a resize or a menu are
     // unjittered, and a frame that falls back to the spatial scale stops it within a few frames.
     const bool recent = S.last_eval_frame != ~0ull && frame - S.last_eval_frame < 8;
@@ -2317,6 +2417,11 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
     case kGrade:
       if (ctx == g_imm) g_scene_frame = g_frame.load();
       return false;
+    case kMotionBase:
+    case kMotionFlagZ:
+    case kMotionFlagW:
+      note_motion_draw(ctx, role, n, start);
+      return false;
     case kComposite:
       return ctx == g_imm && composite(ctx, n, start);
     case kCopy:
@@ -2353,12 +2458,37 @@ ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilVi
 }
 
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
-  if (!g_installed || !cl) return;
+  if (!g_installed) return;
   std::lock_guard lk(g_map_mu);
+  auto motion = g_motion_lists.find(ctx);
+  if (motion != g_motion_lists.end()) {
+    if (cl && g_motion_flags_on.load(std::memory_order_relaxed) && motion->second.next == kMotionFlagW + 1 &&
+        SUCCEEDED(cl->SetPrivateDataInterface(kMotionFlagsTag, motion->second.inputs.flags.Get())) &&
+        FAILED(cl->SetPrivateDataInterface(kMotionDepthTag, motion->second.inputs.depth.Get())))
+      cl->SetPrivateDataInterface(kMotionFlagsTag, nullptr);
+    g_motion_lists.erase(motion);
+  }
+  if (!cl) return;
   auto it = g_ctx_index.find(ctx);
   if (it == g_ctx_index.end()) return;
   g_list_index[cl] = it->second;
   g_ctx_index.erase(it);
+}
+
+void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
+  if (!g_motion_flags_on.load(std::memory_order_relaxed) || t_internal || ctx != g_imm || !cl) return;
+  ComPtr<IUnknown> flags, depth;
+  UINT size = sizeof(IUnknown*);
+  if (FAILED(cl->GetPrivateData(kMotionFlagsTag, &size, flags.GetAddressOf())) || !flags) return;
+  size = sizeof(IUnknown*);
+  if (FAILED(cl->GetPrivateData(kMotionDepthTag, &size, depth.GetAddressOf())) || !depth) return;
+  MotionInputs inputs;
+  if (FAILED(flags.As(&inputs.flags)) || FAILED(depth.As(&inputs.depth))) return;
+  std::lock_guard lk(g_mu);
+  const uint64_t frame = g_frame.load();
+  // Multiple complete lists before this frame's composite make the source ambiguous.
+  S.motion = S.motion_frame == frame ? MotionInputs{} : std::move(inputs);
+  S.motion_frame = frame;
 }
 
 void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {

@@ -14,6 +14,9 @@ constexpr PassHash kPasses[] = {
     {0x7f6fde001d284fa0ULL, kLinearDepth, "linear depth"},
     {0x24ba79c3ea437f5bULL, kTonemap, "tonemap"},
     {0xaef3629947b07c15ULL, kGrade, "colour grade"},
+    {0x059d6806949c811cULL, kMotionBase, "motion base"},
+    {0x4dea28cc11b4b6a9ULL, kMotionFlagZ, "motion history flag Z"},
+    {0xa052ac84d5e58a49ULL, kMotionFlagW, "motion history flag W"},
 };
 // b2, 656 bytes = 41 rows: projection 10-13, view-projection 14-17, camera-relative
 // view-projection 18-21, eye 22, inverse projection and inverse view-projection 23-30, 1/size 32,

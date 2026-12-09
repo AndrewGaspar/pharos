@@ -21,6 +21,10 @@
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "ports/anvil11_sr.h"
+#ifdef GASLIGHT_STEREO_CAMERA_PROBE
+#include "core/lab.h"
+#include "ports/gaslight_stereo_camera.h"
+#endif
 
 using namespace aco;
 using namespace aco::vt;
@@ -205,7 +209,30 @@ bool read_cb(ID3D11DeviceContext* ctx, ID3D11Buffer* b, std::vector<uint8_t>& ou
 
 enum class Stage { vs, ps, cs };
 
-void cb_list(std::string& s, ID3D11DeviceContext* ctx, Stage stage, uint64_t shader, bool data) {
+#ifdef GASLIGHT_STEREO_CAMERA_PROBE
+void describe_stereo_camera(std::string& s, const uint8_t* bytes, const D3D11_VIEWPORT& vp) {
+  using namespace gaslight_stereo;
+  if (!lab_active() || vp.TopLeftX || vp.TopLeftY || !(vp.Width >= 1 && vp.Width <= 32768) ||
+      !(vp.Height >= 1 && vp.Height <= 32768) || std::floor(vp.Width) != vp.Width ||
+      std::floor(vp.Height) != vp.Height)
+    return;
+  Camera left;
+  memcpy(&left, bytes, sizeof left);
+  auto right = left;
+  if (!reproject(left, unsigned(vp.Width), unsigned(vp.Height), -kProbeHalfSeparation, kProbeConvergence) ||
+      !reproject(right, unsigned(vp.Width), unsigned(vp.Height), kProbeHalfSeparation, kProbeConvergence)) {
+    s = ",\"stereo_camera_probe\":{\"accepted\":false}";
+    return;
+  }
+  appendf(s, ",\"stereo_camera_probe\":{\"accepted\":true,\"left_eye\":[%.9g,%.9g,%.9g],"
+             "\"right_eye\":[%.9g,%.9g,%.9g],\"left_p02\":%.9g,\"right_p02\":%.9g}",
+          left[22][0], left[22][1], left[22][2], right[22][0], right[22][1], right[22][2],
+          left[10][2], right[10][2]);
+}
+#endif
+
+void cb_list(std::string& s, ID3D11DeviceContext* ctx, Stage stage, uint64_t shader, bool data,
+             [[maybe_unused]] const D3D11_VIEWPORT* viewport = nullptr) {
   const char* key = stage == Stage::vs ? "vscb" : stage == Stage::ps ? "pscb" : "cscb";
   constexpr UINT n = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
   ID3D11Buffer* b[n] = {};
@@ -225,6 +252,9 @@ void cb_list(std::string& s, ID3D11DeviceContext* ctx, Stage stage, uint64_t sha
   }
   bool any = false;
   std::string dump;
+#ifdef GASLIGHT_STEREO_CAMERA_PROBE
+  std::string stereo;
+#endif
   for (UINT i = 0; i < n; ++i) {
     if (!b[i]) continue;
     D3D11_BUFFER_DESC d;
@@ -243,6 +273,11 @@ void cb_list(std::string& s, ID3D11DeviceContext* ctx, Stage stage, uint64_t sha
           if (off > bytes.size()) off = uint32_t(bytes.size());
           if (off + size > bytes.size()) size = uint32_t(bytes.size()) - off;
           size = std::min<uint32_t>(size, 64 * 1024);
+#ifdef GASLIGHT_STEREO_CAMERA_PROBE
+          if (viewport && stage == Stage::ps && i == 2 && !off && size == sizeof(gaslight_stereo::Camera) &&
+              d.ByteWidth == sizeof(gaslight_stereo::Camera) && gaslight_stereo::observed_motion_shader(shader))
+            describe_stereo_camera(stereo, bytes.data(), *viewport);
+#endif
           appendf(dump, "%s\"%u\":[", dump.empty() ? "" : ",", i);
           for (uint32_t k = 0; k + 4 <= size; k += 4) {
             float f;
@@ -259,6 +294,9 @@ void cb_list(std::string& s, ID3D11DeviceContext* ctx, Stage stage, uint64_t sha
   }
   if (any) s += "}";
   if (!dump.empty()) s += std::string(",\"") + key + "d\":{" + dump + "}";
+#ifdef GASLIGHT_STEREO_CAMERA_PROBE
+  s += stereo;
+#endif
 }
 
 template <typename T, typename Fn>
@@ -325,14 +363,17 @@ void record_draw(ID3D11DeviceContext* ctx, const char* op, const std::string& ar
   }
   view_list<ID3D11ShaderResourceView>(
       s, "srv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(a, b, v); }, 32);
+  const bool watch_vs = watched(vh);
+  // Opt-in when inspecting instance and geometry tables above the ordinary trace's VS range.
   view_list<ID3D11ShaderResourceView>(
-      s, "vsrv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->VSGetShaderResources(a, b, v); }, 16);
-  bool data = g_all_cbs || fullscreen || watched(ph) || watched(vh);
-  cb_list(s, ctx, Stage::ps, ph, data);
-  cb_list(s, ctx, Stage::vs, vh, data);
+      s, "vsrv", [&](UINT a, UINT b, ID3D11ShaderResourceView** v) { ctx->VSGetShaderResources(a, b, v); },
+      watch_vs ? D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT : 16);
+  bool data = g_all_cbs || fullscreen || watched(ph) || watch_vs;
   D3D11_VIEWPORT vp[1];
   UINT nvp = 1;
   ctx->RSGetViewports(&nvp, vp);
+  cb_list(s, ctx, Stage::ps, ph, data, nvp == 1 ? vp : nullptr);
+  cb_list(s, ctx, Stage::vs, vh, data);
   if (nvp) appendf(s, ",\"vp\":[%g,%g,%g,%g,%g,%g]", vp[0].TopLeftX, vp[0].TopLeftY, vp[0].Width, vp[0].Height,
                    vp[0].MinDepth, vp[0].MaxDepth);
   D3D11_RECT sc[1];
@@ -585,7 +626,7 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
 }
 HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D11CommandList** out) {
   HRESULT hr = CTX_ORIG(hk_FinishCommandList, Context_FinishCommandList)(ctx, restore, out);
-  if (SUCCEEDED(hr) && out) sr::finished_list(ctx, *out);
+  sr::finished_list(ctx, SUCCEEDED(hr) && out ? *out : nullptr);
   std::lock_guard lock(g_mu);
   auto it = g_deferred.find(ctx);
   if (it != g_deferred.end()) {
@@ -614,6 +655,7 @@ void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* c
     if (it != g_lists.end()) g_lists.erase(it);
   }
   CTX_ORIG(hk_ExecuteCommandList, Context_ExecuteCommandList)(ctx, cl, restore);
+  sr::executed_list(ctx, cl);
 }
 
 void hook_context(ID3D11DeviceContext* ctx) {

@@ -77,6 +77,7 @@ ID3D11RenderTargetView* clear_rtv(ID3D11DeviceContext* ctx, ID3D11RenderTargetVi
 ID3D11DepthStencilView* clear_dsv(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* v);
 void finished_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 void executing_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
+void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 
 std::string status_json();
 // The flicker probe (lab): "on", "off" or "" (state only); returns its counters as JSON.

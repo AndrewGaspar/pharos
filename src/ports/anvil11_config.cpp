@@ -67,6 +67,7 @@ void reload_config() {
   c.scale = float(atof(read(ini, L"upscaler", L"scale", "0").c_str()));
   c.compare = truthy(read(ini, L"upscaler", L"compare", "0"));
   c.jitter = truthy(read(ini, L"upscaler", L"jitter", "1"));
+  c.dump_motion_flags = aco::lab_active() && truthy(read(ini, L"upscaler", L"dump_motion_flags", "0"));
   c.min_mode_h = atoi(read(ini, L"upscaler", L"min_mode_h", "720").c_str());
   c.jitter_x = float(atof(read(ini, L"upscaler", L"jitter_x", "1").c_str()));
   c.jitter_y = float(atof(read(ini, L"upscaler", L"jitter_y", "1").c_str()));

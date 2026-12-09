@@ -15,7 +15,8 @@ namespace anvil11 {
 //  * kCopy: the final copy into the game's back buffer.
 //  * kLinearDepth: the pass whose render target `depth_rt` is an R32F copy of the device depth.
 //  * kTonemap, kGrade: their Draw marks the frame's scene as made.
-enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade, kRoles };
+enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade,
+                  kMotionBase, kMotionFlagZ, kMotionFlagW, kRoles };
 struct PassHash {
   uint64_t hash;  // the first 8 bytes of the DXBC checksum, as the recorder names shaders
   Role role;
