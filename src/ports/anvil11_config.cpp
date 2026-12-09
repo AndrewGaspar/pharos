@@ -122,6 +122,7 @@ void reload_config() {
   if (aco::lab_active()) {
     c.fg_trace_presents = fg_number(read(ini, L"fg", L"trace_presents", "1200"), 1, 2400, 1200);
     c.fg_trace_shots = std::min(c.fg_trace_presents, fg_number(read(ini, L"fg", L"trace_shots", "120"), 0, 240, 120));
+    c.fg_bootstrap_delay_ms = fg_number(read(ini, L"fg", L"bootstrap_delay_ms", "0"), 0, 10000, 0);
   }
   if (!g_loaded || c.fg_enabled != g_config.fg_enabled || c.fg_hudless != g_config.fg_hudless ||
       c.fg_toggle_key != g_config.fg_toggle_key || c.fg_count != g_config.fg_count ||

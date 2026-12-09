@@ -809,7 +809,11 @@ the rendered pair is presented directly.
 The D3D12 worker also waits for a qualified frame before initialising. In the launch lab,
 initialising during the logo coincided with a stall at frame 301 after a live resolution change
 (Rayblaster r100). With the display mode set before startup, the same earlier build reached FG
-initialisation successfully (r101).
+initialisation successfully (r101). Later startup runs reached D3D12 device creation and then
+stalled before NGX init returned, including a run with no other GPU client (r108). The worker
+serializes NGX bootstrap against D3D11 feature operations. The render thread uses its existing
+spatial or native path whenever the gate is occupied. This path leaves real presents with DXGI
+and counts those that successfully return while NGX is still starting.
 
 This revision synthesizes vectors from the camera and depth. NPCs and vehicles can have
 interpolation artifacts. For lab verification, trigger `fgtrace-start` in the port's output
@@ -819,6 +823,12 @@ off SR, entering the menu, or resizing produces a gap and a fresh history.
 For the bounded `stereo dlss 64 60` lab command, warm FG in mono first, set
 `[fg] trace_presents=80` and `trace_shots=80`, then trigger the trace after the stereo
 history seed. The trigger is polled every 250 ms.
+
+To check bootstrap fallback in the lab, set `[fg] bootstrap_delay_ms=4000` before
+launch and leave SR and FG enabled. During the hold, the RGBA8 swapchain should continue
+presenting rendered frames and the SR evaluation count should hold steady. After the same
+worker finishes, the log should report a nonzero number of native presents during bootstrap,
+and both SR evaluations and the generated-frame count should advance again.
 
 The mono path was measured on Rayblaster. In SDR at 60 Hz, r101 recorded 600
 generated and 600 rendered presents in 20.011 s. The median interpolated image

@@ -268,7 +268,10 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     if (!fg_present) fg12_break_history();
     const int64_t call = present_now_us();
     result = present();
-    if (result == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
+    if (result == S_OK) {
+      frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
+      fg12_note_bootstrap_present();
+    }
   }
   if (real_clock) {
     options.frame_generation_active = fg12_generating();

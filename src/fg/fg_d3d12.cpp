@@ -45,12 +45,20 @@
 #include "core/frame_metrics.h"
 
 #ifdef ANVIL11_FG
-namespace anvil11::fg { const aco::Config& settings(); }
+namespace anvil11::fg {
+const aco::Config& settings();
+int bootstrap_delay_ms();
+}
 #endif
 
 namespace aco {
 
 namespace {
+
+#ifdef ANVIL11_FG
+std::mutex g_ngx_bootstrap_gate;
+std::atomic<uint32_t> g_bootstrap_presents{0};
+#endif
 
 const Config& fg_settings() {
 #ifdef ANVIL11_FG
@@ -1784,6 +1792,17 @@ void fg12_after_resize(IDXGISwapChain* sc) {
 float fg12_auto_cap() { return g_auto_cap.load(); }
 bool fg12_generating() { return g_fg_generating.load(); }
 
+#ifdef ANVIL11_FG
+std::mutex& fg12_ngx_bootstrap_gate() { return g_ngx_bootstrap_gate; }
+bool fg12_bootstrapping() { return P.init_state.load() == 1; }
+void fg12_note_bootstrap_present() {
+  if (!fg12_bootstrapping()) return;
+  const auto count = ++g_bootstrap_presents;
+  if (count == 1 || count % 300 == 0)
+    ACO_LOG("fg12: waiting for bootstrap, %u real Presents completed", count);
+}
+#endif
+
 void fg12_break_history() {
   S.reset = true;
   Stereo.reset = true;
@@ -1930,13 +1949,30 @@ static void start_fg_device(IDXGISwapChain* sc) {
   if (P.init_state != 0) return;
   ID3D11Device* dev = nullptr;
   if (FAILED(sc->GetDevice(IID_PPV_ARGS(&dev)))) return;
+#ifdef ANVIL11_FG
+  const int delay_ms = anvil11::fg::bootstrap_delay_ms();
+  g_bootstrap_presents = 0;
+  ACO_LOG("fg12: pausing D3D11 NGX calls during bootstrap; keeping the native Present path");
+#else
+  constexpr int delay_ms = 0;
+#endif
   P.init_state = 1;
-  std::thread([dev] {
+  std::thread([dev, delay_ms] {
+#ifdef ANVIL11_FG
+    const std::lock_guard bootstrap(g_ngx_bootstrap_gate);
+#endif
     int64_t t0 = now_us();
+    if (delay_ms > 0) {
+      ACO_LOG("fg12: lab holding the bootstrap gate for %d ms", delay_ms);
+      Sleep(DWORD(delay_ms));
+    }
     bool ok = init(dev);
     dev->Release();
     ACO_LOG("fg12: %s (init thread, %.2f s)", ok ? "ready" : "unavailable, presenting normally", (now_us() - t0) / 1e6);
     P.init_state = ok ? 2 : 3;
+#ifdef ANVIL11_FG
+    ACO_LOG("fg12: bootstrap completed after %u real Presents on the native path", g_bootstrap_presents.load());
+#endif
   }).detach();
 }
 
@@ -1962,6 +1998,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     Stereo.active = false;
     fg12_break_history();
   }
+  if (external && P.init_state == 1) return false;  // pass the real frame through while the worker runs
   update_frame_latency(sc);
   auto proxy_bb = proxy_backbuffer(sc);
   const bool proxy = proxy_bb.Get() != nullptr;
@@ -1993,6 +2030,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
 #endif
   if (!want) S.reset = true;
   if (want_init) start_fg_device(sc);
+  if (external && P.init_state == 1) return false;
   bool done = false;
   bool generated = false;
   FgInputs in{};

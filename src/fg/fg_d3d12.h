@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <mutex>
 
 #include "fg/fg.h"
 
@@ -23,6 +24,13 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
 bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                          const FgStereoInputs& inputs);
 void fg12_break_history();
+#ifdef ANVIL11_FG
+// AnvilNext's SR acquires this with try_lock so the game can continue presenting while
+// the D3D12 bootstrap holds it. The two NGX API paths cannot initialise/evaluate concurrently.
+std::mutex& fg12_ngx_bootstrap_gate();
+bool fg12_bootstrapping();
+void fg12_note_bootstrap_present();
+#endif
 
 // IDXGISwapChain::GetBuffer hook: with [fg] mode=d3d12 and present_thread=1 (decided at the first
 // call) the game renders into a backbuffer of ours instead of the swapchain's.
