@@ -1074,6 +1074,15 @@ A title frame trace locates the squeeze before packing. Five indexed
 title draws set an approximately 639×720 viewport inside the 1280×720
 UI texture. The Bink conversion itself still fills its 1920×1080 target.
 
+Rayblaster r123 also tested changing the reported Win32 monitor width.
+The title remained visibly squeezed and the logged camera stayed at 3.556.
+The caller RVA 0x1d37d65 returned from `IDXGISwapChain::Present` through
+the driver, as verified by the recorded code bytes. Queries observed
+under that return address do not establish that the game consumed the
+modified monitor extent. The game’s live borderless switch and a separate
+check with Super Resolution off both left the title squeezed. These
+candidates remain outside the release branch pending a verified fix.
+
 ## Stereo plan
 
 ### Camera reprojection probe
