@@ -17,10 +17,10 @@ inline float vertical_zoom(float min_aspect, unsigned width, unsigned height) {
   return aspect < min_aspect * 0.999f ? aspect / min_aspect : 1.0f;
 }
 
-// The full-size synthetic camera for Unity's flat HUD has the same perspective and viewport
-// signature as the world camera. Identify it before changing the b2 upload (r50, r76).
+// Both games upload a full-size synthetic HUD camera into the current b2 without a rebind.
+// The zero origin, fixed basis and exposure were observed on Unity r50/r76 and Syndicate r116.
 template <typename Rows>
-bool flat_lumiere_camera(const Rows& camera, unsigned bytes) {
+bool flat_hud_camera(const Rows& camera, unsigned bytes) {
   constexpr Camera::value_type zero{};
   constexpr Camera::value_type exposure{1, 1, 0, 0};
   constexpr std::array<Camera::value_type, 8> basis{{
@@ -30,7 +30,8 @@ bool flat_lumiere_camera(const Rows& camera, unsigned bytes) {
   const auto equal = [&](unsigned row, const Camera::value_type& values) {
     return std::equal(values.begin(), values.end(), std::begin(camera[row]));
   };
-  if (bytes != kUnityCameraBytes || !equal(0, zero) || !equal(22, zero) || !equal(35, exposure)) return false;
+  if ((bytes != kUnityCameraBytes && bytes != sizeof(Camera)) ||
+      !equal(0, zero) || !equal(22, zero) || !equal(35, exposure)) return false;
   for (unsigned i = 0; i < basis.size(); ++i)
     if (!equal(i + 2, basis[i])) return false;
   return true;

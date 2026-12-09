@@ -3634,7 +3634,7 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data) {
   memcpy(&c, data, kCamBytes);
   const bool imm = ctx == g_imm;
   const float zoom = vert_zoom();
-  if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_lumiere_camera(c.r, kCamBytes))) {
+  if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_hud_camera(c.r, kCamBytes))) {
     st.cam_other++;
     if (imm) {
       std::lock_guard lk(g_cam_mu);
