@@ -199,6 +199,7 @@ function(add_anvil11_port name executable title game)
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
     src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
     ${ARGN})
+  target_include_directories(${name} PRIVATE ${VULKAN_HEADERS}/include)
   target_compile_definitions(${name} PRIVATE ANVIL11_FG ANVIL11_STEREO_REPLAY PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
   target_link_libraries(${name} PRIVATE ws2_32 shell32 ole32)
   port_version(${name} ${name})

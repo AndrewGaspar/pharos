@@ -87,6 +87,7 @@ void configure_display();  // config and mode mapping, before the game has acqui
 bool display_configured();
 void install(ID3D11Device* dev);  // the game's rendering device, after its context hooks are in
 bool installed();
+UINT selected_adapter_vendor();  // physical vendor of the presenting device, independent of SR availability
 
 // Swapchain (anvil11.cpp).
 void swapchain_created(IDXGISwapChain* sc);

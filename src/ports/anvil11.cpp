@@ -243,14 +243,8 @@ int64_t present_now_us() {
 void bind_present_device(IDXGISwapChain* sc) {
   using Microsoft::WRL::ComPtr;
   ComPtr<ID3D11Device> device;
-  ComPtr<IDXGIDevice> dxgi;
-  ComPtr<IDXGIAdapter> adapter;
-  DXGI_ADAPTER_DESC desc{};
-  const bool nvidia = SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&device))) &&
-                      SUCCEEDED(device.As(&dxgi)) &&
-                      SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
-                      SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId == 0x10de;
-  reflex_on_device(nvidia ? device.Get() : nullptr);
+  if (anvil11::sr::selected_adapter_vendor() == 0x10de) sc->GetDevice(IID_PPV_ARGS(&device));
+  reflex_on_device(device.Get());
 }
 
 thread_local bool g_inside_present = false;

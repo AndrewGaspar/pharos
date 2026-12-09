@@ -684,6 +684,31 @@ at the display size in every screenshot):
   Syndicate gameplay and generated frames in borderless still need a live check.
 - **Focus loss and return.** The game re-applies the mode it already has; the shown→real mapping
   keeps the mode the game last resized to (static; see the r19 notes below).
+- **When DLSS is unavailable.** The shared renderer uses DXVK's physical adapter vendor when
+  available, with DXGI as the fallback. In an isolated native-Wayland fixture, DXVK gave the
+  AMD Radeon 890M NVIDIA's DXGI vendor ID under `ACS.exe`. Both port DLLs skipped NGX and FG
+  on the physical AMD device. NVIDIA FG admission uses the adapter check independently of SR.
+  Only adapter admission, NGX initialization or the driver capability check can make SR
+  unavailable for the process (`sr` reports `ngx_state=3`). With NGX ready (`ngx_state=2`),
+  feature creation failures are logged for the attempted size, preset and eye. A new feature
+  key allows another creation attempt. Evaluation failures are logged for the eye and frame and leave
+  later evaluations eligible. Those two paths leave the selected adapter and mode intact
+  (source inspection of the shared SR state transitions).
+  With a verified game mode callback, the fallback can advertise a native mode while continuing
+  to expose the existing spatial buffer to the game. A synthetic Gaslight callback returned busy,
+  accepted the retry, then delayed the real `ResizeBuffers` call by 12 frames. The DXGI mode
+  catalogue already offered 640×360. `GetClientRect`, `GetDesc` and `GetBuffer` all kept 320×180
+  until the resize succeeded, then all returned 640×360. An injected DXGI resize error preserved
+  the existing buffer identity. The displayed RGB remained the same throughout the comparison.
+  The window thread retries a busy callback. Once the engine has accepted the mode request,
+  a rejected DXGI resize keeps the spatial render extent and logs that it is waiting for the
+  game's next display change. The accepted engine settings change may still be in progress.
+  In a separate native-Wayland control, the 640×360 physical HWND stayed the same while the
+  raw DXGI carrier alternated between 1280×360 and 640×360. The previous build misreported
+  the logical client in 52 of 64 samples. With the client keyed to the private eye, the three
+  game-facing APIs agreed in all 64 samples, including both carrier states. An injected resize
+  error at frame 231 kept the private buffer until the game-driven native resize at frame 331.
+  Live behavior on AMD remains unmeasured.
 - **Unverified**: the scale floor on a live change on a desktop of an unknown shape. Only the
   5120×1440 floor was tested live: Ultra Performance was raised to 0.5, as at startup. Real
   desktops outside gamescope were not tried.
@@ -858,6 +883,16 @@ per port relative to the direct control, measured through DXGI. With no vendor D
 unmodified candidates presented a scaled colour target in the compositor from a 320×180 game
 back buffer. Cold start responsiveness and retained memory at other sizes remain unmeasured
 in a live game.
+
+The shared Anvil ports check the selected D3D11 device before starting NGX. On DXVK the Vulkan
+physical vendor takes precedence over the advertised DXGI vendor. The AMD 890M Wayland fixture
+reported real vendor 1002 even when the Syndicate compatibility profile advertised 10de, skipped
+both NGX initialization calls, and continued showing its scaled image. A terminal failure releases
+the SR-specific AA override and requests native scale through the existing window-thread apply
+path after startup settles. Existing render targets stay usable while a mode change is pending.
+A synthetic busy-mode control verified the retry and native resize with unchanged displayed
+pixels. The signature-checked game settings hooks remain necessary for applying a mode change in either
+game.
 
 | | NGX init | feature creation | game thread blocked |
 |---|---|---|---|
