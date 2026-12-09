@@ -193,6 +193,26 @@ generation and identifies the path as spatial only. A licensed follow-up
 must verify that the game actually draws its scene at the logical size,
 then qualify the HDR evaluation and the full-output HUD separately.
 
+Unity r96 reached the exact split but its game settings still reported
+1920×1080. In the vault trace the depth, tone-map, grade and HUD stages
+all ran at 1920×1080. The final copy used a 426×720 viewport at x=426
+on the logical 1280×720 buffer. The spatial output reproduced that
+buffer at 1920×1080 with 0.040 SDR-code p99 error, so the transport
+alone did not establish the render mode.
+Gaslight r130 kept full-width title and gameplay with the same split.
+Its world spatial comparison reached 0.173 SDR-code p99 error, but the
+engine continued to draw the scene, depth, grade and HUD at 1920×1080.
+In both ports only the final private game buffer had become smaller.
+
+The layout follow-up uses the existing window-thread Settings::Apply
+path after a committed scRGB split survives startup. It re-enumerates
+render modes at two thirds, requests 1280×720 and retains 1920×1080 as
+the physical output. An accepted mode request is a settings receipt.
+Only the subsequent scene and depth trace verifies the applied render
+extent. On Unity, the centered-third fix can also handle the witnessed
+720p logical viewport, with both the shader source and destination
+required to match the supported logical size.
+
 A software D3D11/DXGI fixture exercised both startup sizes on
 llvmpipe. An outstanding physical-buffer reference made the first
 resize fail and kept the original descriptor, client extent and logical

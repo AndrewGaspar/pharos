@@ -410,12 +410,14 @@ bool full_view(ID3D11DeviceContext* context, UINT width, UINT height) {
 bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
   const auto& desc = c.logical.BufferDesc;
   const auto& cfg = config();
+  const auto extent = render_extent(c);
+  const bool split = c.split_client.load() && extent == kLayoutQuality && c.output == kLayoutOutput;
   if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || cfg.fg_enabled ||
-      desc.Width != kWidth || desc.Height != kHeight || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
+      (extent != kLayoutOutput && !split) || c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
     return false;
 
-  // Unity r94's world draws into a full-size composite, then places it in the middle third
-  // of the logical 1920x1080 back buffer. Correct only the witnessed final-copy geometry.
+  // Unity r94 and r96 place this final copy in the middle third of the logical buffer.
+  // Correct only that viewport, and only once the source matches the logical size too.
   D3D11_VIEWPORT original_view{};
   UINT view_count = 0;
   context->RSGetViewports(&view_count, nullptr);
@@ -460,7 +462,8 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context) {
   set_view(context, 1, &original_view);
   c.frame.final_copy = {c.frame.key, reinterpret_cast<uintptr_t>(source.Get()), c.frame.game_buffer};
   static std::atomic<bool> logged{false};
-  if (!logged.exchange(true)) ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to 1920x1080");
+  if (!logged.exchange(true))
+    ACO_LOG("hdr: corrected Unity final-copy viewport from centered third to %ux%u", desc.Width, desc.Height);
   return true;
 }
 
@@ -699,6 +702,15 @@ bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation
   return true;
 }
 
+bool layout_game_mode_ready(IDXGISwapChain* chain) {
+  if (!chain || !sr_layout_configured()) return false;
+  const auto c = carrier(chain);
+  if (!c || !c->sr_layout) return false;
+  std::lock_guard lock(c->mutex);
+  return !c->retired_hdr && c->display.monitor && c->logical.Windowed && c->split_client.load() &&
+         render_extent(*c.Get()) == kLayoutQuality && c->output == kLayoutOutput;
+}
+
 bool layout_client(HWND window, unsigned* width, unsigned* height) {
   if (!window || !width || !height || Extent{*width, *height} != kLayoutOutput || !sr_layout_configured()) return false;
   std::lock_guard lock(g_owner_mutex);
@@ -893,7 +905,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   if (count) next.BufferCount = count;
   next.Flags = flags;
   const Extent requested{d.Width, d.Height};
-  const bool canonical_client = c->sr_layout && next.Windowed && d.Format == kSdr &&
+  const bool canonical_client = c->sr_layout && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
                                 desktop_window(next.OutputWindow, kWidth, kHeight);
   const auto layout = plan_layout(requested, render_extent(*c.Get()), canonical_client);
   d.Width = layout.render.width;

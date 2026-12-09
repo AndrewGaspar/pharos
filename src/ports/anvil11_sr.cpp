@@ -193,6 +193,7 @@ void jitter_px(uint64_t index, float* x, float* y) {
 
 std::atomic<bool> g_routing{false};    // the frame goes through Gaslight (a held render size, or SR on)
 std::atomic<bool> g_hdr_layout{false};  // this owner's logical buffer is supplied directly by HDR
+std::atomic<bool> g_hdr_game_mode{false};  // the active HDR split can request its verified render extent
 std::atomic<bool> g_jitter_on{false};  // SR is on and DLSS can run: main-camera uploads are jittered
 std::atomic<bool> g_motion_flags_on{false};
 std::atomic<int> g_lag{0};             // deferred lists run this many frames after they are recorded
@@ -2675,7 +2676,9 @@ using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, 
 // The display size is the desired scale when SR is off or unavailable. Keep the active
 // backbuffer at its existing extent until the game's normal window-thread mode change.
 float wanted_scale() {
-  if (g_hdr_layout.load() || !config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
+  if (g_hdr_layout.load())
+    return g_hdr_game_mode.load() ? float(hdr::kLayoutQuality.width) / hdr::kLayoutOutput.width : 1.0f;
+  if (!config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
   return std::clamp(config().render_scale(), 0.25f, 1.0f);
 }
 
@@ -3007,7 +3010,8 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   float want, old;
   Size real, res;
   unsigned hz;
-  bool keep_spatial_geometry;
+  bool keep_spatial_geometry, hdr_owner;
+  ComPtr<IDXGISwapChain> hdr_chain;
   {
     std::lock_guard lk(g_mu);
     if (!g_live_pending) return;
@@ -3015,12 +3019,15 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     real = {C.dw, C.dh};
     res = g_live_res;
     hz = g_live_refresh;
+    hdr_owner = g_hdr_layout.load();
+    if (hdr_owner && want < 1.0f) hdr_chain = C.sc;
     keep_spatial_geometry = C.virt && g_ngx_state.load() == kNgxUnavailable;
   }
+  if (hdr_owner && want < 1.0f && !hdr::layout_game_mode_ready(hdr_chain.Get())) return;
   {
     std::lock_guard ml(g_modes_mu);
     old = g_scale;
-    if (g_game_real.w) real = g_game_real;
+    if (!hdr_owner && g_game_real.w) real = g_game_real;
     if (res.w) {
       // Only a size the output offers (the game would otherwise fall back to its last mode).
       bool listed = false;
@@ -3445,6 +3452,11 @@ void note_successful_present() {
 void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   if (!g_installed) return;
   const uint64_t frame = g_frame.load();
+  // A small logical backbuffer alone does not change the engine's scene targets.
+  // After startup, use the window-thread Settings::Apply path to make the game
+  // adopt the same size even when the layout probe intentionally keeps NGX off.
+  const bool hdr_game_mode = frame >= 120 && g_hdr_layout.load() && hdr::layout_game_mode_ready(sc);
+  g_hdr_game_mode.store(hdr_game_mode);
   {
     // The longest time between two Presents, for the stats line (NGX used to stall a frame for 15 s).
     static LARGE_INTEGER last{};
@@ -3490,7 +3502,9 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       g_logged_scale = want;
       if (g_game && g_live_request) {
         g_live_pending = true;
-        if (unavailable) ACO_LOG("sr: requesting native render scale after DLSS became unavailable");
+        if (hdr_game_mode)
+          ACO_LOG("hdr: requesting 1280x720 game mode for 1920x1080 output through the native settings path");
+        else if (unavailable) ACO_LOG("sr: requesting native render scale after DLSS became unavailable");
         else ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
       } else if (unavailable) {
         ACO_LOG("sr: keeping spatial scaling because the game's live mode change is unavailable");
