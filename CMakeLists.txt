@@ -194,6 +194,7 @@ port_version(bifrost bifrost)
 # options files are <name>.log and <name>.ini.
 function(add_anvil11_port name executable title game)
   add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp
+    src/ports/anvil11_stereo_display.cpp src/core/hyprland.cpp
     src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/ports/anvil11_fg.cpp src/core/d3d11_forward.cpp
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
     src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def

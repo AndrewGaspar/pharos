@@ -31,6 +31,7 @@
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
+#include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
 #include "reflex/reflex.h"
 
@@ -207,7 +208,8 @@ void bind_present_device(IDXGISwapChain* sc) {
 thread_local bool g_inside_present = false;
 
 template <typename Present>
-HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent fg_present, const Present& present) {
+HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image, PFN_RealPresent fg_present,
+                      const Present& present) {
   // Some DXGI implementations forward one entry point to the other. Only the outer call
   // represents a game tick. Probe windows and TEST calls never start a sequence.
   if (g_inside_present || (flags & DXGI_PRESENT_TEST) || sc != g_sc.load()) return present();
@@ -217,6 +219,14 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent
     ~PresentScope() { entered = false; }
   } scope{g_inside_present};
 
+  // Partial updates cannot replace both eyes. A successful partial Present clears the pair tag.
+  if (!full_image) {
+    anvil11::stereo_display::begin(sc, flags, true);
+    const HRESULT result = present();
+    anvil11::stereo_display::finish(sc, flags, result);
+    fg12_break_history();
+    return result;
+  }
   const int64_t arrive = present_now_us();
   static const bool real_clock = GetEnvironmentVariableW(L"QUIVER_VCLOCK", nullptr, 0) == 0;
   if (g_new_present_chain.exchange(false)) {
@@ -227,10 +237,14 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent
   const uint64_t n = g_presents.fetch_add(1) + 1;
   if (n == 1) describe_swapchain(sc, "first present");
   if (n % 64 == 0) anvil11::reload_config();
+  anvil11::stereo_display::begin(sc, flags, true);
   anvil11::sr::before_present(sc);
   if (g_traced.load(std::memory_order_relaxed)) anvil11::trace::on_present();
   lab_on_present();
-  if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) return DXGI_STATUS_OCCLUDED;
+  if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) {
+    anvil11::stereo_display::finish(sc, flags, DXGI_STATUS_OCCLUDED);
+    return DXGI_STATUS_OCCLUDED;
+  }
 
   auto options = anvil11::config().reflex;
   options.frame_generation_active = fg12_generating();
@@ -248,17 +262,19 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent
     options.frame_generation_cap = fg12_auto_cap();
     reflex_on_present_end(options, result == S_OK);
   }
+  anvil11::stereo_display::finish(sc, flags, result);
   return result;
 }
 
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
   const auto real = orig<decltype(hk_Present)>(sc, SwapChain_Present);
-  return present_frame(sc, sync, flags, real, [&] { return real(sc, sync, flags); });
+  return present_frame(sc, sync, flags, true, real, [&] { return real(sc, sync, flags); });
 }
 
 HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
   const auto real = orig<decltype(hk_Present1)>(sc, SwapChain1_Present1);
-  return present_frame(sc, sync, flags, nullptr, [&] { return real(sc, sync, flags, params); });
+  const bool full_image = !params || (!params->DirtyRectsCount && !params->pScrollRect);
+  return present_frame(sc, sync, flags, full_image, nullptr, [&] { return real(sc, sync, flags, params); });
 }
 
 // Called from the game's executable itself (not DXVK, whose swapchain calls the output's methods too).
@@ -274,6 +290,7 @@ bool from_game(void* ret) {
 }
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+  anvil11::stereo_display::invalidate(sc);
   if (sc == g_sc.load()) anvil11::fg::resize();
   HRESULT hr = E_FAIL;
   if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
@@ -446,6 +463,7 @@ void install_output_hooks(IDXGIAdapter* adapter) {
 }
 
 void install_swapchain(IDXGISwapChain* sc) {
+  anvil11::stereo_display::created(sc);
   describe_swapchain(sc, "created");
   g_sc.store(sc);
   g_new_present_chain.store(true);
@@ -466,6 +484,7 @@ void install_swapchain(IDXGISwapChain* sc) {
   hook_vtable(sc, SwapChain_ResizeTarget, reinterpret_cast<void*>(hk_ResizeTarget));
   IDXGISwapChain1* sc1 = nullptr;
   if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&sc1)))) {
+    hook_vtable(sc1, SwapChain1_Present1, reinterpret_cast<void*>(hk_Present1));
     hook_vtable(sc1, SwapChain1_GetDesc1, reinterpret_cast<void*>(hk_GetDesc1));
     hook_vtable(sc1, SwapChain1_Present1, reinterpret_cast<void*>(hk_Present1));
     sc1->Release();

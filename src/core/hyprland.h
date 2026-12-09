@@ -22,6 +22,9 @@ void hypr_set_window_tag(const std::string& tag);
 
 // Start the background poll (window tag, display state) if running under Hyprland. Idempotent.
 void hypr_start();
+// Watch only this presenting HWND. Switching windows clears the old display result and desired tag.
+// The compositor worker discovers the matched client asynchronously.
+void hypr_watch_window(HWND hwnd);
 // Stereo on the mapped compositor client verified for this process. A missing client
 // is mono (0); unavailable IPC is unknown (-1). The startup probe uses the swapchain
 // HWND when supplied so auto can choose stereo before FG allocates a back buffer.

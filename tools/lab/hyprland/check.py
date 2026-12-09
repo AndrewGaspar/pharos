@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -55,7 +56,7 @@ def clients(work, stage, env, splash_tagged):
     if stage == "other_pid":
         game.update(title="Origins window", pid=9988)  # address reused by another process
     result.append(game)
-    if stage.startswith("splash_") and stage != "splash_unmapped":
+    if stage == "pair" or (stage.startswith("splash_") and stage != "splash_unmapped"):
         result.append(dict(address="0x456", mapped=True, pid=1144,
                            title=window_title(work / "splash_xid", env),
                            monitor=1 if stage == "splash_mono" else 2,
@@ -110,6 +111,19 @@ def check(work, proton, display_env):
                             'dispatch hl.dsp.window.tag({ tag = "+stereo-hsbs", window = "address:0x456" })',
                             'dispatch hl.dsp.window.tag({ tag = "-stereo-hsbs", window = "address:0x456" })'):
                         splash_tagged = "+stereo-hsbs" in request
+                        client.sendall(b"ok")
+                        continue
+                    elif stage == "pair" and request.startswith("dispatch "):
+                        actions = {
+                            ("+stereo-hsbs", "0x123"): "game-tag",
+                            ("-stereo-hsbs", "0x123"): "game-clear",
+                            ("+stereo-sbs", "0x456"): "second-tag",
+                            ("-stereo-sbs", "0x456"): "second-clear",
+                        }
+                        m = re.fullmatch(r'dispatch hl\.dsp\.window\.tag\(\{ tag = "([^"]+)", window = "address:([^"]+)" \}\)', request)
+                        if not m or m.groups() not in actions:
+                            raise AssertionError(f"tag sent to wrong owner: {request!r}")
+                        (work / actions[m.groups()]).touch()
                         client.sendall(b"ok")
                         continue
                     else:
