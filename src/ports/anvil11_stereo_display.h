@@ -7,6 +7,9 @@
 namespace anvil11::stereo_display {
 enum class Layout { mono, hsbs, sbs };
 
+// A top-level, unowned window of this process, including before it becomes visible.
+bool game_window(HWND window);
+
 // A request from the matched display. Only the final composer can report actual packing.
 Layout requested(IDXGISwapChain* chain);
 // Explicit full-sized desktop packing for a Wine-Wayland client with the DXVK larger-buffer option.

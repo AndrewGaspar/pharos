@@ -206,6 +206,10 @@ DLAA, at 64 mm separation. The original zero-separation eyes were identical.
 
 ## The render size (live, r14-r33)
 
+Lumière uses the shared [device ownership and display mode rules](GASLIGHT.md#which-device-owns-the-renderer).
+The paired synthetic Framework tests covered the probe-first and probe-second cases with the same
+Lumière proxy. Real Unity startup and scene presentation still need acceptance after this change.
+
 Syndicate picks its mode from the DXGI mode list, so showing it scaled modes is enough. Unity does
 not:
 

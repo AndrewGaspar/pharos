@@ -127,6 +127,7 @@ std::array<EyeScene, 2> g_eye_scene;
 
 
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_display_configured{false};
 // The port's hooks into the game's own settings code (profile().game), once their checks passed.
 const GameHooks* g_game = nullptr;
 ID3D11Device* g_dev = nullptr;
@@ -304,10 +305,8 @@ Size stream_carrier() {
   return {UINT(size >> 32), UINT(size)};
 }
 bool game_surface(IDXGISwapChain* sc, HWND window) {
-  DWORD pid = 0;
   ComPtr<ID3D11Device> device;
-  return IsWindow(window) && GetAncestor(window, GA_ROOT) == window && !GetWindow(window, GW_OWNER) &&
-         GetWindowThreadProcessId(window, &pid) && pid == GetCurrentProcessId() &&
+  return stereo_display::game_window(window) &&
          SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&device))) && device.Get() == g_dev;
 }
 void refresh_carrier(HWND window) {
@@ -2731,8 +2730,19 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
 
 bool installed() { return g_installed.load(); }
 
-void install(ID3D11Device* dev) {
+void configure_display() {
   refresh_carrier(nullptr);
+  const float scale = wanted_scale();
+  {
+    std::lock_guard lk(g_modes_mu);
+    g_scale = scale;
+    g_logged_scale = scale;
+  }
+  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
+  g_display_configured.store(true, std::memory_order_release);
+}
+
+void install(ID3D11Device* dev) {
   g_dev = dev;
   dev->GetImmediateContext(&g_imm);
   g_imm->Release();  // the device keeps it
@@ -2746,16 +2756,9 @@ void install(ID3D11Device* dev) {
   hook_vtable(g_imm, Context_ClearState, reinterpret_cast<void*>(hk_ClearState));
   g_toggle.sync();
   g_motion_flags_on = config().dump_motion_flags;
-  const float s = wanted_scale();
-  {
-    std::lock_guard lk(g_modes_mu);
-    g_scale = s;
-    g_logged_scale = s;
-  }
-  if (const GameHooks* gh = profile().game; gh && gh->init()) g_game = gh;
   g_installed = true;
   ACO_LOG("sr: installed (SR %s at startup, render scale %.3f%s; device flags 0x%x)", config().sr_enabled ? "on" : "off",
-          s, g_game ? ", live render scale through the game's apply path" : ", applies at startup only",
+          cur_scale(), g_game ? ", live render scale through the game's apply path" : ", applies at startup only",
           dev->GetCreationFlags());
   // NGX starts now, on a worker thread, so DLSS is ready when the game first needs it.
   if (config().sr_enabled) start_ngx();
@@ -2952,13 +2955,13 @@ void display_size(UINT* w, UINT* h) {
   *h = g_dh.load();
 }
 
-bool scaling_modes() { return g_installed && cur_scale() < 1.0f; }
+bool scaling_modes() { return g_display_configured && cur_scale() < 1.0f; }
 #ifdef ANVIL11_STEREO_REPLAY
 bool stereo_native_frame() { return g_installed && !g_routing; }
 float stereo_projection_zoom() { return vert_zoom(); }
 #endif
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes) {
-  if (!g_installed) return;
+  if (!g_display_configured) return;
   std::lock_guard lk(g_modes_mu);
   // The desktop as first seen: once the game is in fullscreen the output reports its mode instead.
   if (!g_desk.w) g_desk = {desk_w, desk_h};
@@ -2973,7 +2976,7 @@ void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UIN
 }
 
 void show_mode(UINT* w, UINT* h) {
-  if (!g_installed || !w || !h) return;
+  if (!g_display_configured || !w || !h) return;
   std::lock_guard lk(g_modes_mu);
   const float s = safe_scale(g_scale, g_floor);
   Size real{*w, *h}, shown = shown_of(*w, *h, s), client = client_of(*w, *h, s);
@@ -3011,7 +3014,7 @@ void show_mode(UINT* w, UINT* h) {
 
 void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
   Size r{w, h};
-  if (g_installed) {
+  if (g_display_configured) {
     std::lock_guard lk(g_modes_mu);
     const float s = safe_scale(g_scale, g_floor);
     if (s < 1.0f || profile().mode_shape || stream_carrier().w) r = shown_of(w, h, s);
@@ -3022,7 +3025,7 @@ void shown_size(UINT w, UINT h, UINT* sw, UINT* sh) {
 
 void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
   Size r{w, h};
-  if (g_installed) {
+  if (g_display_configured) {
     std::lock_guard lk(g_modes_mu);
     r = client_of(w, h, safe_scale(g_scale, g_floor));
   }
@@ -3033,7 +3036,7 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
 bool packed_stream_client(UINT w, UINT h) { return w && h && stream_carrier() == Size{w, h}; }
 
 bool real_mode(UINT* w, UINT* h) {
-  if (!g_installed || !w || !h) return false;
+  if (!g_display_configured || !w || !h) return false;
   return real_of(*w, *h, w, h);
 }
 
