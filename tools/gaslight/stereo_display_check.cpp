@@ -22,6 +22,8 @@ void expect(bool ok, const char* why) {
 void STDMETHODCALLTYPE describe(ID3D11Texture2D* texture,D3D11_TEXTURE2D_DESC* d) {
   const auto* t = reinterpret_cast<Surface*>(texture);
   *d = {}; d->Width = t->width; d->Height = t->height;
+  d->Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  d->ArraySize = d->MipLevels = d->SampleDesc.Count = 1;
 }
 HRESULT STDMETHODCALLTYPE back(IDXGISwapChain* chain,UINT index,REFIID,void** result) {
   if (index) return E_INVALIDARG;
@@ -35,6 +37,7 @@ ULONG STDMETHODCALLTYPE unref(ID3D11Texture2D*) { return 1; }
 namespace aco {
 SlotEntry g_slots[kMaxSlots][kMaxVtblsPerSlot]{};
 int hypr_display_stereo() { return hint ? 1 : display; }
+bool display_hint_sbs() { return hint; }
 bool stereo_output_full(const std::string& value) { return value=="sbs" || (hint && value=="auto"); }
 void hypr_watch_window(HWND hwnd) { watched=hwnd; }
 void hypr_set_window_tag(const std::string&) {}
@@ -66,12 +69,26 @@ int main() {
   start();pack(Layout::hsbs);invalidate(sc);done();expect(metadata=="mono","resized during composition");
   start();pack(Layout::hsbs);done(DXGI_STATUS_OCCLUDED);expect(metadata=="mono","occluded Present");
   start();pack(Layout::hsbs);display=0;done();expect(metadata=="mono","window moved to mono");
+  out.width=2560; start();mirrored_stream(sc,&a.api,&out.api);done();expect(metadata=="mono","mirrored desktop stays mono");
+  out.width=1280;
   hint=true; configure("auto","auto");start();expect(requested(sc)==Layout::sbs,"stereo stream requests full width");
   pack(Layout::sbs);done();expect(metadata=="mono","native width is not full SBS");
+  start();mirrored_stream(sc,&a.api,&out.api);done();expect(metadata=="mono","mirror requires a two-eye carrier");
+  out.width=2560; other.width=2560;
+  start();mirrored_stream(sc,&a.api,&other.api);done();expect(metadata=="mono","mirror requires the actual swapchain buffer");
+  start();mirrored_stream(sc,&a.api,&out.api);expect(metadata=="mono","mirror waits for Present");
+  done(DXGI_ERROR_WAS_STILL_DRAWING);expect(metadata=="mono","unsubmitted mirror has no declaration");
+  start();mirrored_stream(sc,&a.api,&out.api);done();expect(metadata=="sbs","mirrored menu keeps the negotiated stream layout");
   out.width=2560;start();pack(Layout::sbs);done();expect(metadata=="sbs","real full SBS");
-  configure("off","auto");expect(requested(sc)==Layout::mono && metadata=="mono","stream off override");
+  configure("off","auto");expect(requested(sc)==Layout::mono && metadata=="sbs","stream off stops parallax with the same carrier");
+  start();mirrored_stream(sc,&a.api,&out.api);done(DXGI_STATUS_OCCLUDED);
+  expect(metadata=="sbs","occluded stream keeps the preceding carrier metadata");
+  invalidate(sc);expect(metadata=="sbs","resize leaves preceding stream layout until a new frame");
+  start();mirrored_stream(sc,&a.api,&out.api);done();expect(metadata=="sbs","flat off-mode frame stays packed");
+  out.width=1280;start();mirrored_stream(sc,&a.api,&out.api);done();expect(metadata=="mono","successful one-pane replacement clears packing");
+  out.width=2560;
   configure("sbs","sbs");start();pack(Layout::sbs);done();created(sc);
-  expect(metadata=="mono" && !watched && requested(sc)==Layout::mono,"recycled swapchain address");
+  expect(metadata=="sbs" && !watched && requested(sc)==Layout::mono,"recycled stream chain clears ownership while retaining the old frame");
   start();pack(Layout::sbs);done();expect(metadata=="sbs","recreated chain acquired on present");
   DestroyWindow(hwnd);puts("Passed stereo receipt, display, resize, presentation and fallback controls.");
 }

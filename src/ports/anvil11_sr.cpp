@@ -3126,6 +3126,7 @@ void stream_mono_frame(IDXGISwapChain* sc) {
   InternalScope internal;
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, 0, 0, 0, C.real_bb.Get(), 0, nullptr);
   g_imm->CopySubresourceRegion(C.carrier.Get(), 0, C.dw, 0, 0, C.real_bb.Get(), 0, nullptr);
+  stereo_display::mirrored_stream(sc, C.real_bb.Get(), C.carrier.Get());
 }
 
 bool finish_eye(IDXGISwapChain* sc, ID3D11Texture2D** output) {
