@@ -253,12 +253,14 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   if (n == 1) describe_swapchain(sc, "first present");
   anvil11::stereo_display::begin(sc, flags, true);
 #ifdef ANVIL11_STEREO_REPLAY
-  const bool stereo_image = anvil11::stereo::present(sc);
+  const bool wants_stereo = anvil11::stereo::wants_packed_output(sc);
+  const bool stereo_image = anvil11::stereo::present(sc, wants_stereo);
 #else
+  const bool wants_stereo = false;
   const bool stereo_image = false;
 #endif
   if (n % 64 == 0) anvil11::reload_config();
-  anvil11::sr::before_present(sc, stereo_image);
+  anvil11::sr::before_present(sc, stereo_image, wants_stereo);
   const bool wide = anvil11::sr::full_stream_target(sc);
 #ifdef ANVIL11_STEREO_REPLAY
   const bool wide_mono = wide && !anvil11::stereo::packed_pair(sc);

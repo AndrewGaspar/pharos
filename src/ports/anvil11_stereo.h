@@ -7,7 +7,8 @@
 namespace anvil11::stereo {
 
 void install(ID3D11DeviceContext* immediate);
-bool present(IDXGISwapChain* swapchain);  // this frame already owns its physical back buffer
+bool wants_packed_output(IDXGISwapChain* swapchain);
+bool present(IDXGISwapChain* swapchain, bool wants_packed);  // this frame already owns its physical back buffer
 void end_frame();                       // after actual Present and releasing its replay recording
 void resize();
 bool unjitter_ui_camera(bool right_eye);

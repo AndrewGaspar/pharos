@@ -48,7 +48,7 @@ struct GameHooks {
   // it can't now (busy) or at all.
   bool (*request_mode)(unsigned w, unsigned h, unsigned refresh);
   // Every Present: the port's graphics options.
-  void (*present)(uint64_t frame);
+  void (*present)(uint64_t frame, bool disable_native_aa);
   // Lab: state as JSON.
   const char* (*status)();
   // Optional: the title has applied native antialiasing Off and is not pending a change.

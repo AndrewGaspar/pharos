@@ -257,6 +257,7 @@ struct Want {
 Want g_last[kNumFields];  // the options as last applied
 bool g_first = true;
 unsigned g_seen_gen = ~0u;
+bool g_last_disable_aa = false;
 int g_saved_aa = -1;  // the game's AA before Lumière switched it off for DLSS
 uint64_t g_ini_check = 0;
 std::mutex g_mu;
@@ -343,7 +344,7 @@ void view_frame() {
   }
 }
 
-void present_impl(uint64_t frame) {
+void present_impl(uint64_t frame, bool disable_native_aa) {
   // The game has read ACU.ini and applied its mode, and nothing of its own is pending.
   if (frame < 120 || busy()) return;
   if (g_mode_sync) {  // as the menus' Apply copies the applied copy to the current settings
@@ -353,18 +354,18 @@ void present_impl(uint64_t frame) {
   if (geti(g_settings, kModeIndex) < 0) return;
   // While the game's AA is off for DLSS, ACU.ini keeps the person's choice: the game rewrites the
   // file from its settings object when its menus apply something, and that object has AA off.
-  if (g_saved_aa > 0 && frame >= g_ini_check) {
+  if (disable_native_aa && g_saved_aa > 0 && frame >= g_ini_check && get(g_settings, kFields[kAA]) == 0) {
     g_ini_check = frame + 300;
     const std::wstring ini = acu_ini();
     if (!ini.empty() && int(GetPrivateProfileIntW(L"Graphics", kFields[kAA].key, -1, ini.c_str())) != g_saved_aa) {
       write_ini(ini, kFields[kAA], g_saved_aa);
-      ACO_LOG("game: ACU.ini AntiAliasingMode set back to %d (the game wrote its DLSS-time 0)", g_saved_aa);
+      ACO_LOG("game: restored ACU.ini AntiAliasingMode=%d during temporary AA override", g_saved_aa);
     }
   }
   const unsigned gen = anvil11::config_generation();
-  if (gen == g_seen_gen) return;
+  if (gen == g_seen_gen && disable_native_aa == g_last_disable_aa) return;
   g_seen_gen = gen;
-  const auto& cfg = anvil11::config();
+  g_last_disable_aa = disable_native_aa;
   const std::wstring ini = acu_ini();
   std::string changes, opts;
   bool any = false;
@@ -376,7 +377,8 @@ void present_impl(uint64_t frame) {
     if (changed) opts += std::string(" ") + f.name + "=" + (w.set ? std::to_string(w.value) : "game");
     if (!changed || !w.set) continue;
     const int cur = get(g_settings, f);
-    if (cur == w.value && get(g_applied, f) == w.value) continue;
+    // A temporary override can already hold the requested value in memory while the file differs.
+    if (cur == w.value && get(g_applied, f) == w.value && !(i == kAA && g_saved_aa > 0)) continue;
     set_field(i, w.value);
     write_ini(ini, f, w.value);
     if (i == kAA) g_saved_aa = -1;
@@ -384,21 +386,23 @@ void present_impl(uint64_t frame) {
     changes += std::string(changes.empty() ? "" : ", ") + f.name + " " + std::to_string(cur) + " -> " +
                std::to_string(w.value);
   }
-  // DLSS replaces the game's anti-aliasing: switched off while DLSS is enabled, given back after
-  // (not written to ACU.ini, so the person's choice stays theirs).
+  // DLSS and native stereo both require the game's AA to be off. Preserve its saved setting.
   const Field& aa = kFields[kAA];
-  const bool aa_off = cfg.sr_enabled && cfg.game_aa_off;
   const int cur_aa = get(g_settings, aa);
-  if (aa_off && cur_aa != 0) {
+  if (disable_native_aa && cur_aa != 0) {
     g_saved_aa = cur_aa;
     set_field(kAA, 0);
     any = true;
-    changes += std::string(changes.empty() ? "" : ", ") + "antialiasing " + std::to_string(cur_aa) + " -> 0 (DLSS)";
-  } else if (!aa_off && g_saved_aa > 0 && cur_aa == 0) {
+    changes += std::string(changes.empty() ? "" : ", ") + "antialiasing " + std::to_string(cur_aa) + " -> 0 (renderer)";
+  } else if (!disable_native_aa && g_saved_aa > 0 && cur_aa == 0) {
     set_field(kAA, g_saved_aa);
     any = true;
     changes += std::string(changes.empty() ? "" : ", ") + "antialiasing 0 -> " + std::to_string(g_saved_aa) +
-               " (DLSS off)";
+               " (restored)";
+  }
+  if (!disable_native_aa && g_saved_aa > 0) {
+    // A settings-menu Apply may have saved the temporary zero shortly before the override ended.
+    write_ini(ini, aa, get(g_settings, aa));
     g_saved_aa = -1;
   }
   g_first = false;
@@ -444,7 +448,7 @@ bool request_mode(unsigned w, unsigned h, unsigned refresh) {
   return true;
 }
 
-void present(uint64_t frame) {
+void present(uint64_t frame, bool disable_native_aa) {
   if (!g_ok) return;
   std::lock_guard lk(g_mu);
   static unsigned view_gen = ~0u;
@@ -456,7 +460,7 @@ void present(uint64_t frame) {
     anvil11::sr::set_vert_plus(extend && g_view_ok ? 16.0f / 9.0f : 0.0f);
   }
   view_frame();
-  present_impl(frame);
+  present_impl(frame, disable_native_aa);
 }
 
 const char* status() {

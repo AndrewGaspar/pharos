@@ -1272,13 +1272,17 @@ void resize() {
   stop(R"({"state":"failed","reason":"rendering mode changed during capture"})");
 }
 
-bool present(IDXGISwapChain* chain) {
+bool wants_packed_output(IDXGISwapChain* chain) {
   if (!g_scratch) return false;
   // The requested layout is tied to this window and can change when the glasses or stream move.
   const auto requested = stereo_display::requested(chain);
   const bool wide = sr::full_stream_target(chain);
-  const bool wants_packed = wide ? requested == stereo_display::Layout::sbs && sr::full_stream_visible(chain)
-                                 : requested == stereo_display::Layout::hsbs;
+  return wide ? requested == stereo_display::Layout::sbs && sr::full_stream_visible(chain)
+              : requested == stereo_display::Layout::hsbs;
+}
+
+bool present(IDXGISwapChain* chain, bool wants_packed) {
+  if (!g_scratch) return false;
   if (g_continuous && (!wants_packed || g_half_separation != config().eye_offset_m ||
                        g_convergence != config().convergence_m)) {
     resize();

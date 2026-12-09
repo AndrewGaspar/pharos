@@ -206,7 +206,7 @@ apply = "live"
 type = "enum"
 label = "Anti-aliasing"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="FXAA"}, {value="2", label="MSAA 2x + FXAA"}, {value="3", label="MSAA 4x + FXAA"}]
-help = "The game's Anti-aliasing (AC.ini AntiAliasingMode). While DLSS runs it is off (see 'Game anti-aliasing off with DLSS')."
+help = "The game's Anti-aliasing (AC.ini AntiAliasingMode). DLSS and stereo can temporarily disable this mode."
 apply = "live"
 
 [option."graphics.reflection"]
@@ -267,8 +267,8 @@ apply = "live"
 
 [option."upscaler.game_aa_off"]
 type = "bool"
-label = "Game anti-aliasing off with DLSS"
-help = "While DLSS is on, the game's own anti-aliasing is switched off (DLSS replaces it; with it on, MSAA costs time and FXAA blurs DLSS's input). AC.ini keeps your choice, and it is back when DLSS is off."
+label = "Manage game anti-aliasing for DLSS and stereo"
+help = "Turn off native anti-aliasing while DLSS is enabled or the game display requests stereo. AC.ini keeps the selected mode, which returns in native mono. With this option off, select native AA Off manually to use stereo."
 apply = "live"
 
 [option."display.resolution"]

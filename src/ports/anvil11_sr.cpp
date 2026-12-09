@@ -2771,7 +2771,7 @@ bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   return true;
 }
 
-void before_present(IDXGISwapChain* sc, bool image_ready) {
+void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   if (!g_installed) return;
   const uint64_t frame = g_frame.load();
   {
@@ -2861,7 +2861,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready) {
     for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
   if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
-  if (g_game) g_game->present(frame);
+  if (g_game) g_game->present(frame, config().game_aa_off && (wants_stereo || g_toggle.value));
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
   if (frame % 120 == 119) {
     int64_t h[5];

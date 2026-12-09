@@ -101,7 +101,7 @@ void set_vert_plus(float min_aspect);
 // The real display mode the game last switched to (or was asked to switch to) through a scaled one
 // (0x0 before): its window covers it.
 void display_size(UINT* w, UINT* h);
-void before_present(IDXGISwapChain* sc, bool image_ready = false);
+void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo);
 // Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).
 bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
 // As above, returning two matching frame stamps only after both eye snapshots have completed.

@@ -33,8 +33,7 @@ struct Config {
   // size"); 0 = no floor.
   int min_mode_h = 720;
   float jitter_x = 1, jitter_y = 1;
-  // game_aa_off: while DLSS is enabled, the game's own anti-aliasing is switched off (ports with game
-  // hooks; docs/GASLIGHT.md, "Graphics options").
+  // Temporarily disable the game's AA when DLSS is enabled or its display requests stereo.
   bool game_aa_off = true;
   // [display] (ports with game hooks): the display mode, applied through the game's own path.
   // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.
