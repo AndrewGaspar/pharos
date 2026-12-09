@@ -391,7 +391,7 @@ Prefilter, clear-HUD and overlay errors were 0.010, 0.010 and 0.059 nit
 p99. Opaque HUD white was still 202.97 nits.
 
 Both ports qualify HDR Super Resolution with a spatial native HUD.
-Output-sized HUD mirroring still needs a successful live capture.
+Unity also qualifies the output-size HUD mirror, as measured below.
 
 ## Frame generation interoperability
 
@@ -598,6 +598,44 @@ as before. When the signed composite cannot expose the mirror, the first
 occurrence of each missing prerequisite per generation now records the
 native resource match, both clear receipts, mirrored draw count, twin,
 previous composite frame and invalidation flags.
+
+Syndicate r133 logged the exact Evie-menu rejection at frame 987 of
+generation 3. The DSV was `Texture2DMSArray` with first slice 0, one
+slice and flags 0, backed by a single-mip, single-layer 1280×720
+texture with two samples at quality 0. The resource was
+`R24G8_TYPELESS` and the view `D24_UNORM_S8_UINT`. Unity r98's title
+diagnostic captured the equivalent shape at frame 1196 of generation 3
+with resource `R32G8X24_TYPELESS` and view `D32_FLOAT_S8X24_UINT`.
+Both array views cover the same sole subresource as the corresponding
+plain multisampled view. The HUD mirror accepts the measured format
+pair for each title in draw and clear. The private depth twin remains a
+plain view of its sole subresource. These captures used `spatial_native`
+for HDR SR.
+Unity r106 then reached the verified array DSV but rejected the color
+clear's RTV. Its log recorded `Texture2DMSArray` (dimension 7),
+`R8G8B8A8_UNORM` (format 28), first slice 0 and one slice. The mirror
+had both depth/stencil clear bits and zero deferred or depth rejection
+counters. Unity now accepts that view on its already witnessed native
+single-layer RGBA8 MSAA 2x texture in both the clear and draw paths.
+The viewport, scissor, camera, texture identity and deferred-writer
+checks still apply.
+The software fixture accepts the exact 2x description and rejects altered
+formats, extents, sample counts, slices and usage. The local software device
+exposes 4x MSAA, where both real RTV types resolved an identical 3,686,400-byte
+clear. It verifies the driver alias semantics separately from the 2x guard.
+[Color view checks](../src/ports/anvil11_hdr_hud_views.h)
+
+Unity r109 verified the output-size HUD using signed `ef0eef7`. The
+vault ran HDR DLSS at 1280×720 over a 1920×1080 scRGB carrier. Identical
+frame stamps tie the evaluated world, the resolved 1920×1080 RGBA8
+HUD and the physical image together at carrier frame 3472 (SR frame 3469,
+generation 3). The prefilter, clear-HUD output and visible overlay
+matched their references within 0.009, 0.010 and 0.070 nit p99. The
+253 sampled opaque white pixels stayed within 0.032 nit of 203-nit
+paper white. The actual world measured 844.67 nits peak luminance.
+The same run's separate Quiver capture confirmed a 1920×1080 FP16
+scRGB output. This qualifies Unity's full-output HUD mirror. The
+Syndicate measurements above characterize the spatial HUD path.
 
 ## Full-width FP16 stereo transport fixture
 
