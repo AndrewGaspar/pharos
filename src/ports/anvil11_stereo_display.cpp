@@ -54,10 +54,7 @@ HWND owned_window(IDXGISwapChain* chain) {
   using GetDesc = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, DXGI_SWAP_CHAIN_DESC*);
   if (!chain || FAILED(aco::orig<GetDesc>(chain, aco::vt::SwapChain_GetDesc)(chain, &desc))) return nullptr;
   HWND h = desc.OutputWindow;
-  DWORD pid = 0;
-  if (!IsWindowVisible(h) || !GetWindowThreadProcessId(h, &pid) || pid != GetCurrentProcessId() ||
-      GetAncestor(h, GA_ROOT) != h || GetWindow(h, GW_OWNER)) return nullptr;
-  return h;
+  return IsWindowVisible(h) && game_window(h) ? h : nullptr;
 }
 
 bool matches_buffer(IDXGISwapChain* chain, ID3D11Texture2D* target) {
@@ -67,6 +64,12 @@ bool matches_buffer(IDXGISwapChain* chain, ID3D11Texture2D* target) {
          real.Get() == target;
 }
 }  // namespace
+
+bool game_window(HWND window) {
+  DWORD pid = 0;
+  return IsWindow(window) && GetAncestor(window, GA_ROOT) == window && !GetWindow(window, GW_OWNER) &&
+         GetWindowThreadProcessId(window, &pid) && pid == GetCurrentProcessId();
+}
 
 void configure(const std::string& setting, const std::string& output) {
   const Mode next = setting == "auto" ? Mode::automatic : setting == "sbs" ? Mode::forced : Mode::off;

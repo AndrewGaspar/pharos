@@ -83,7 +83,8 @@ bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size);
 void reset_stereo_history();
 std::string stereo_receipt_json();
 
-void install(ID3D11Device* dev);  // the game's device, once its hooks are in (anvil11_trace)
+void configure_display();  // config and mode mapping, before the game has acquired a chain
+void install(ID3D11Device* dev);  // the game's rendering device, after its context hooks are in
 bool installed();
 
 // Swapchain (anvil11.cpp).

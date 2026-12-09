@@ -531,6 +531,39 @@ mod), [16:10 world](img/gaslight-sr-16x10-world.jpg) (full-width HUD, as without
 The hooks are shared with the frame recorder (one hook per vtable slot): the trace module's
 device and context hooks call into SR, and the recorder only records when `[trace]` is on.
 
+### Which device owns the renderer
+
+The two D3D11 ports establish their mode mapping when the first device is created. Shader and
+deferred-context hooks observe each device at creation. A rendering back-buffer request on an
+unowned, top-level game window selects the swapchain, and the swapchain supplies the device and
+immediate context. This lets SR prepare its private target before returning a buffer to the
+game. A later chain on the same device can replace the game chain on that window. Auxiliary
+windows and other devices retain their native buffers and presentations. The window subclass
+keeps its original procedure on the individual window. These are the source-level ownership
+rules in `src/ports/anvil11.cpp` and `src/ports/anvil11_trace.cpp`.
+
+Measured with the synthetic Win32/DXGI fixture on Framework's RTX 5070 under Proton/DXVK. Before
+the fix, both ports returned the idle probe device's texture to the game with the probe first.
+With the probe second, its 296×172 chain received a 197×115 texture on the game device and a
+message sent to the game window reached the probe's original window procedure. All six cases
+passed in each fixed port, including a separate visible idle chain, an auxiliary chain that
+renders and presents before and after the game's first Present, and a same-window replacement
+using `CreateSwapChainForHwnd` and `Present1`. The four display modes learned before the game
+chain still topped out at 853×480. The auxiliary targets stayed 296×172. The SR, stereo recorder
+and legacy Present FG attachment receipts all named the game device or its immediate context.
+The deferred draw trace contained the game's clears across interleaved auxiliary Presents.
+
+To reproduce, cross-compile `tools/gaslight/device_owner_fixture.cpp` with
+`x86_64-w64-mingw32-g++ -std=c++20 -Os -static` and `-ld3d11 -ldxgi`. In a disposable 60 Hz
+Wine/Proton display and prefix, place a copy of the synthetic executable named `ACS.exe` or
+`ACU.exe` by the matching port's proxy. Set SR to Quality, `[upscaler] min_mode_h=0`, `[trace]
+enabled=on`, `[stereo] mode=sbs` and `[fg] enabled=1`. Keep `_nvngx` and `nvngx` disabled in this
+isolated ownership test. Run each case in a separate process with `first-bare`,
+`first-visible-idle`, `first-aux`, `second-aux`, `second-aux-before-present` or
+`second-aux-modern-replace`. Compare the device and context pointers, buffer sizes and window
+message results in `fixture-results.txt` with the port log. This tests attachment and routing.
+Actual game startup, live scene reconstruction and FG still need in-game acceptance.
+
 ### Live render scale
 
 `quality` and `scale` apply while the game runs, in fullscreen, through the game's own display-mode

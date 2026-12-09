@@ -120,7 +120,8 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     g_chain = sc;
     g_device = device;
     aco::fg12_break_history();
-    ACO_LOG("fg: attached to the SDR game swapchain (inline)");
+    ACO_LOG("fg: attached to the SDR game swapchain %p on D3D11 device %p (inline)",
+            static_cast<void*>(sc), static_cast<void*>(device.Get()));
   }
   if (g_resized.exchange(false)) aco::fg12_break_history();
   g_capture = true;
