@@ -174,11 +174,12 @@ zero and 64 mm separation. At zero, all 921,600 pixels matched between eyes. At
 64 mm, the mean absolute channel difference was 3.91 out of 255 and the HUD glyph
 masks retained at least 0.982 intersection-over-union with the mono reference.
 
-The 64 mm Quality run reconstructed 853×480 to 1280×720 in each eye for all 12
-packed frames. The last pair's SR receipt at simulation frame 12584 identifies
-both immediate depth cameras, both successful evaluations, and equal jitter
-(0.375, 0.055556) with the HUD drawn unjittered. These vault runs used half-SBS
-and frame generation off.
+The 64 mm Quality run at 853×480 internal and 1280×720 output failed the
+right-eye image check. At simulation frame 12584 the SR receipt recorded two
+successful evaluations, both immediate depth cameras and equal jitter
+(0.375, 0.055556). The saved left eye contained the scene and HUD. All 921,600
+RGB pixels in the saved right eye were black, and the packed output reproduced
+that black pane. These vault runs used half-SBS and frame generation off.
 
 ## The render size (live, r14-r33)
 
