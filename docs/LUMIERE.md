@@ -485,3 +485,5 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   were not inspected beyond the screenshots), cutscenes and the pause/map screens at 5:4 and 16:10
   with `view=extend`, `view` switched during a cutscene, and a real (non-gamescope) display's mode
   change with `[display] resolution` (the lab output keeps its size). The HUD's layout at 4:3.
+
+For the shared window matching and stereo output protocol, see [Stereo display reporting in the shared D3D11 ports](GASLIGHT.md#stereo-display-reporting-in-the-shared-d3d11-ports).

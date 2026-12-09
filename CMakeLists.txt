@@ -180,7 +180,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/ports/bifrost_resources.cpp
   src/ports/bifrost_uploads.cpp
   src/ports/bifrost_slots.cpp
-  src/ports/bifrost_config.cpp
+  src/ports/core_config_defaults.cpp
   src/ports/bifrost_pacer.cpp
   src/ports/bifrost_trace.cpp
   src/ports/bifrost.def)
@@ -194,9 +194,11 @@ port_version(bifrost bifrost)
 # options files are <name>.log and <name>.ini.
 function(add_anvil11_port name executable title game)
   add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp
+    src/ports/anvil11_stereo_display.cpp src/core/hyprland.cpp src/core/quiver.cpp src/ports/core_config_defaults.cpp
     src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/core/lab.cpp src/d3d11.def
     ${ARGN})
   target_compile_definitions(${name} PRIVATE PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
+  target_link_libraries(${name} PRIVATE ws2_32)
   port_version(${name} ${name})
 endfunction()
 # Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
