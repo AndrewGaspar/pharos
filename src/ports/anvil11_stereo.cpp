@@ -25,6 +25,7 @@
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_stereo_camera.h"
 #include "ports/anvil11_stereo_display.h"
+#include "ports/anvil11_stereo_lifetime.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
 #include "ports/gaslight_stereo_shadow.h"
@@ -42,33 +43,54 @@ using Constants = std::array<float, 48 * 4>;
 struct Binding {
   ComPtr<ID3D11Buffer> copy;
   Constants native, left, right;
+  uint64_t generation = 0;
+  bool projected = false, untracked = false;
 };
 using Bindings = std::vector<std::shared_ptr<Binding>>;
 
 struct Shadow {
-  ComPtr<ID3D11Resource> owner;
+  std::weak_ptr<const char> context, resource;
   Camera camera{};
   const void* mapping = nullptr;
   bool valid = false;
   std::shared_ptr<Binding> binding;
 };
-struct List {
-  ComPtr<ID3D11CommandList> owner;
+using Slots = std::array<std::shared_ptr<Binding>, 3>;
+struct Deferred {
+  std::weak_ptr<const char> identity;
   Bindings bindings;
   unsigned passes = 0;
 };
+
+// Bound concurrent metadata rather than the total number of lists ever submitted.
+constexpr size_t kMaxCameraCopies = 4096, kMaxCameraShadows = 4096, kMaxDeferredContexts = 256;
+constexpr size_t kMaxListEntries = 16384;
+constexpr size_t kMaxShadowUploads = 256, kMaxShadowDraws = 256;
+std::atomic<size_t> g_list_entries{0};
+struct List {
+  Bindings bindings;
+  unsigned passes = 0;
+  size_t entries = 0;
+  ~List() { g_list_entries.fetch_sub(entries, std::memory_order_relaxed); }
+};
+
+constexpr GUID kListKey{0xf34f6e87, 0xdeed, 0x4cb3, {0xbd, 0x79, 0x55, 0xe9, 0xf7, 0x81, 0xa2, 0x4f}};
+constexpr GUID kContextKey{0x03bb1b62, 0xdf25, 0x4aa0, {0x87, 0xcf, 0xa9, 0xf6, 0xa0, 0xa1, 0xa9, 0xa9}};
+constexpr GUID kResourceKey{0x360e4348, 0x1a9c, 0x42e1, {0xb6, 0x8c, 0xa2, 0x41, 0xdd, 0x37, 0x55, 0xf4}};
 
 ID3D11DeviceContext* g_immediate = nullptr;
 ComPtr<ID3D11Device> g_device;
 ComPtr<ID3D11DeviceContext1> g_immediate1;
 ComPtr<ID3DDeviceContextState> g_scratch;
 std::atomic<bool> g_active = false;
+std::atomic<bool> g_tracking_failed = false;
 std::mutex g_mutex;
 std::map<std::pair<ID3D11DeviceContext*, ID3D11Resource*>, Shadow> g_shadows;
-std::map<ID3D11DeviceContext*, Bindings> g_deferred;
-std::map<ID3D11DeviceContext*, unsigned> g_deferred_passes;
-std::map<ID3D11CommandList*, List> g_lists;
-Bindings g_all, g_immediate_bindings;
+std::map<ID3D11DeviceContext*, Deferred> g_deferred;
+lifetime::CameraCopies<Binding> g_copies;
+Bindings g_immediate_bindings, g_unpublished;
+Slots g_immediate_initial;
+uint64_t g_generation = 1;
 unsigned g_width = 0, g_height = 0, g_warm = 0, g_number = 0, g_attempt = 0;
 unsigned g_display_width = 0, g_display_height = 0;
 bool g_reconstruct = false;  // this lab request must deliver both DLSS evaluations
@@ -77,7 +99,7 @@ constexpr unsigned kScenePasses = (1u << kLinearDepth) | (1u << kTonemap) | (1u 
 float g_half_separation = 0.032f, g_convergence = 4;
 bool g_requested = false, g_tapping = false, g_fix_shadow = false;
 struct ShadowUpload {
-  ComPtr<ID3D11Resource> owner;
+  std::weak_ptr<const char> resource;
   const void* mapping = nullptr;
   ShadowResolve values{};
   bool valid = false;
@@ -126,13 +148,33 @@ void reset_shadow_frame() {
 }
 
 bool is_shadow_buffer(ID3D11DeviceContext* context, ID3D11Resource* resource) {
-  if (context != g_immediate || !g_active || !g_fix_shadow || aco::g_rec_replaying || !resource) return false;
+  if (context != g_immediate || !g_active || !g_fix_shadow || sr::t_internal || aco::g_rec_replaying || !resource)
+    return false;
   D3D11_RESOURCE_DIMENSION kind;
   resource->GetType(&kind);
   if (kind != D3D11_RESOURCE_DIMENSION_BUFFER) return false;
   D3D11_BUFFER_DESC desc{};
   static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
   return desc.ByteWidth == sizeof(ShadowResolve) && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER);
+}
+
+void prune_shadow_uploads() {
+  std::erase_if(g_shadow_uploads, [](const auto& item) { return item.second.resource.expired(); });
+}
+
+ShadowUpload* shadow_upload(ID3D11Resource* resource, bool create) {
+  if (auto it = g_shadow_uploads.find(resource); it != g_shadow_uploads.end()) {
+    if (!it->second.resource.expired()) return &it->second;
+    g_shadow_uploads.erase(it);
+  }
+  if (!create) return nullptr;
+  if (g_shadow_uploads.size() >= kMaxShadowUploads) prune_shadow_uploads();
+  if (g_shadow_uploads.size() >= kMaxShadowUploads) return nullptr;
+  const auto id = lifetime::identify(resource, kResourceKey);
+  if (!id) return nullptr;
+  auto& upload = g_shadow_uploads[resource];
+  upload.resource = id;
+  return &upload;
 }
 
 void fix_shadow_draw() {
@@ -144,13 +186,15 @@ void fix_shadow_draw() {
   g_immediate1->PSGetConstantBuffers1(0, 1, &native, &first, &count);
   const unsigned eye = aco::g_rec_replaying != 0;
   if (!eye) {
+    const std::lock_guard lk(g_mutex);
+    if (g_shadow_draws.size() >= kMaxShadowDraws) return;
     g_shadow_draws.emplace_back();
     auto& draw = g_shadow_draws.back();
-    const auto upload = g_shadow_uploads.find(native.Get());
+    const auto* upload = shadow_upload(native.Get(), false);
     if (first || count < sizeof(ShadowResolve) / 16 || !g_depth_camera_valid ||
-        upload == g_shadow_uploads.end() || !upload->second.valid)
+        !upload || !upload->valid)
       return;
-    draw.eye = {upload->second.values, upload->second.values};
+    draw.eye = {upload->values, upload->values};
     draw.valid = gaslight_stereo::reproject_shadow(draw.eye[0], g_depth_camera, -g_half_separation, g_convergence) &&
                  gaslight_stereo::reproject_shadow(draw.eye[1], g_depth_camera, g_half_separation, g_convergence);
   }
@@ -163,6 +207,7 @@ void fix_shadow_draw() {
     desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_shadow_buffer))) return;
   }
+  sr::InternalScope internal;
   g_immediate->UpdateSubresource(g_shadow_buffer.Get(), 0, nullptr,
                                  g_shadow_draws[index].eye[eye].data(), 0, 0);
   g_immediate->PSSetConstantBuffers(0, 1, g_shadow_buffer.GetAddressOf());
@@ -277,36 +322,161 @@ bool qualified(ID3D11Resource* resource) {
   return desc.ByteWidth == profile().cam.bytes && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER);
 }
 
-bool stage_camera(Shadow& shadow) {
-  auto left = shadow.camera, right = shadow.camera;
+void prune_camera_records() {
+  std::erase_if(g_shadows, [](const auto& item) {
+    return item.second.context.expired() || item.second.resource.expired();
+  });
+  std::erase_if(g_deferred, [](const auto& item) { return item.second.identity.expired(); });
+  g_copies.prune();
+  prune_shadow_uploads();
+}
+
+Shadow* camera_shadow(ID3D11DeviceContext* context, ID3D11Resource* resource, bool create) {
+  const auto key = std::pair{context, resource};
+  if (auto it = g_shadows.find(key); it != g_shadows.end()) {
+    if (!it->second.context.expired() && !it->second.resource.expired()) return &it->second;
+    g_shadows.erase(it);
+  }
+  if (!create) return nullptr;
+  if (g_shadows.size() >= kMaxCameraShadows) prune_camera_records();
+  if (g_shadows.size() >= kMaxCameraShadows) {
+    g_tracking_failed = true;
+    return nullptr;
+  }
+  const auto context_id = lifetime::identify(context, kContextKey);
+  const auto resource_id = lifetime::identify(resource, kResourceKey);
+  if (!context_id || !resource_id) {
+    g_tracking_failed = true;
+    return nullptr;
+  }
+  auto& shadow = g_shadows[key];
+  shadow.context = context_id;
+  shadow.resource = resource_id;
+  return &shadow;
+}
+
+Deferred* deferred_state(ID3D11DeviceContext* context, bool create) {
+  if (auto it = g_deferred.find(context); it != g_deferred.end()) {
+    if (!it->second.identity.expired()) return &it->second;
+    g_deferred.erase(it);
+  }
+  if (!create) return nullptr;
+  if (g_deferred.size() >= kMaxDeferredContexts) prune_camera_records();
+  if (g_deferred.size() >= kMaxDeferredContexts) {
+    g_tracking_failed = true;
+    return nullptr;
+  }
+  const auto id = lifetime::identify(context, kContextKey);
+  if (!id) {
+    g_tracking_failed = true;
+    return nullptr;
+  }
+  auto& state = g_deferred[context];
+  state.identity = id;
+  return &state;
+}
+
+bool project(Binding& binding) {
+  if (binding.untracked) return false;
+  if (binding.generation == g_generation) return binding.projected;
+  binding.generation = g_generation;
   const unsigned bytes = profile().cam.bytes;
-  if (!stereo_camera::reproject(left, bytes, g_width, g_height, -g_half_separation, g_convergence) ||
-      !stereo_camera::reproject(right, bytes, g_width, g_height, g_half_separation, g_convergence))
-    return false;
-  D3D11_BUFFER_DESC desc{};
-  desc.ByteWidth = sizeof(Constants);
-  desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-  auto binding = std::make_shared<Binding>();
-  binding->native = {};
-  binding->left = {};
-  binding->right = {};
-  std::memcpy(binding->native.data(), &shadow.camera, bytes);
-  std::memcpy(binding->left.data(), &left, bytes);
-  std::memcpy(binding->right.data(), &right, bytes);
-  const D3D11_SUBRESOURCE_DATA initial{binding->left.data(), 0, 0};
-  if (FAILED(g_device->CreateBuffer(&desc, &initial, &binding->copy))) return false;
-  g_all.push_back(binding);
-  shadow.binding = binding;
+  Camera left{};
+  std::memcpy(left.data(), binding.native.data(), bytes);
+  auto right = left;
+  binding.projected = stereo_camera::reproject(left, bytes, g_width, g_height, -g_half_separation, g_convergence) &&
+                      stereo_camera::reproject(right, bytes, g_width, g_height, g_half_separation, g_convergence);
+  if (!binding.projected) return false;
+  binding.left = binding.native;
+  binding.right = binding.native;
+  std::memcpy(binding.left.data(), left.data(), bytes);
+  std::memcpy(binding.right.data(), right.data(), bytes);
   return true;
 }
 
-void upload(const Bindings& bindings, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr) {
+bool stage_camera(Shadow& shadow) {
+  if (!g_copies.has_room(kMaxCameraCopies)) {
+    g_tracking_failed = true;
+    return false;
+  }
+  auto binding = std::make_shared<Binding>();
+  binding->native = {};
+  std::memcpy(binding->native.data(), shadow.camera.data(), profile().cam.bytes);
+  if (!project(*binding)) return false;
+  D3D11_BUFFER_DESC desc{};
+  desc.ByteWidth = sizeof(Constants);
+  desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+  const D3D11_SUBRESOURCE_DATA initial{binding->native.data(), 0, 0};
+  if (FAILED(g_device->CreateBuffer(&desc, &initial, &binding->copy))) {
+    g_tracking_failed = true;
+    return false;
+  }
+  g_copies.insert(binding->copy.Get(), binding);
+  shadow.binding = std::move(binding);
+  return true;
+}
+
+void native(const Binding& binding) {
+  g_immediate->UpdateSubresource(binding.copy.Get(), 0, nullptr, binding.native.data(), 0, 0);
+}
+
+bool upload_binding(Binding& binding, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr) {
+  if (!project(binding)) {
+    native(binding);
+    return false;
+  }
+  auto constants = right ? binding.right : binding.left;
+  if (reconstruct)
+    sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes, depth_list != nullptr, depth_list);
+  g_immediate->UpdateSubresource(binding.copy.Get(), 0, nullptr, constants.data(), 0, 0);
+  return true;
+}
+
+bool upload(const Bindings& bindings, bool right, bool reconstruct, ID3D11CommandList* depth_list = nullptr) {
   sr::InternalScope internal;
-  for (const auto& binding : bindings) {
-    auto constants = right ? binding->right : binding->left;
-    if (reconstruct)
-      sr::eye_camera(unsigned(right), constants.data(), profile().cam.bytes, depth_list != nullptr, depth_list);
-    g_immediate->UpdateSubresource(binding->copy.Get(), 0, nullptr, constants.data(), 0, 0);
+  bool projected = false;
+  for (const auto& binding : bindings) projected |= upload_binding(*binding, right, reconstruct, depth_list);
+  return projected;
+}
+
+void restore_unpublished() {
+  if (g_unpublished.empty()) return;
+  sr::InternalScope internal;
+  for (auto& binding : g_unpublished) native(*binding);
+  g_unpublished.clear();
+}
+
+Slots bound_slots(ID3D11DeviceContext* context) {
+  Slots slots{};
+  if (g_copies.empty()) return slots;
+  using Getter = void (ID3D11DeviceContext::*)(UINT, UINT, ID3D11Buffer**);
+  static const Getter getters[]{&ID3D11DeviceContext::VSGetConstantBuffers,
+                                &ID3D11DeviceContext::PSGetConstantBuffers,
+                                &ID3D11DeviceContext::CSGetConstantBuffers};
+  for (unsigned i = 0; i < slots.size(); ++i) {
+    ComPtr<ID3D11Buffer> buffer;
+    (context->*getters[i])(2, 1, buffer.GetAddressOf());
+    slots[i] = g_copies.find(buffer.Get());
+  }
+  return slots;
+}
+
+// The recorder starts from a clean D3D state; retain only the camera slots inherited by this frame.
+void seed_immediate_replay() {
+  sr::InternalScope internal;
+  using Setter = void (ID3D11DeviceContext1::*)(UINT, UINT, ID3D11Buffer* const*, const UINT*, const UINT*);
+  static const Setter setters[]{&ID3D11DeviceContext1::VSSetConstantBuffers1,
+                                &ID3D11DeviceContext1::PSSetConstantBuffers1,
+                                &ID3D11DeviceContext1::CSSetConstantBuffers1};
+  for (unsigned i = 0; i < g_immediate_initial.size(); ++i) {
+    const auto& binding = g_immediate_initial[i];
+    if (!binding) continue;
+    if (std::find(g_immediate_bindings.begin(), g_immediate_bindings.end(), binding) == g_immediate_bindings.end() &&
+        std::find(g_immediate_initial.begin(), g_immediate_initial.begin() + i, binding) == g_immediate_initial.begin() + i)
+      upload_binding(*binding, true, g_reconstruct);
+    ID3D11Buffer* buffer = binding->copy.Get();
+    const UINT first = 0, count = sizeof(Constants) / 16;
+    (g_immediate1.Get()->*setters[i])(2, 1, &buffer, &first, &count);
   }
 }
 
@@ -322,15 +492,20 @@ void stop(const std::string& result) {
   sr::InternalScope internal;
   reset_shadow_frame();
   g_shadow_uploads.clear();
+  if (g_shadow_restore) {
+    g_immediate->PSSetConstantBuffers(0, 1, g_shadow_restore.GetAddressOf());
+    g_shadow_restore.Reset();
+  }
   g_shadow_buffer.Reset();
-  for (const auto& binding : g_all)
-    g_immediate->UpdateSubresource(binding->copy.Get(), 0, nullptr, binding->native.data(), 0, 0);
+  g_copies.for_each_live(native);
   g_shadows.clear();
   g_deferred.clear();
-  g_deferred_passes.clear();
-  g_lists.clear();
-  g_all.clear();
+  g_unpublished.clear();
   g_immediate_bindings.clear();
+  g_immediate_initial = {};
+  ++g_generation;
+  g_tracking_failed = false;
+  prune_camera_records();
   g_status = result;
   ACO_LOG("stereo: %s", g_status.c_str());
 }
@@ -490,6 +665,8 @@ class ReplayState {
 };
 
 std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
+  if (g_tracking_failed)
+    return R"({"state":"failed","reason":"unable to track camera resource lifetime"})";
   Frame frame;
   const bool pack = g_continuous || g_pack_remaining > 0;
   if (!frame.open(chain, pack, !g_continuous && (!pack || g_pack_remaining == 1)) ||
@@ -520,6 +697,7 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     {
       const std::lock_guard lk(g_mutex);
       upload(g_immediate_bindings, true, g_reconstruct);
+      seed_immediate_replay();
     }
     if (g_reconstruct) {
       aco::rec_replay(recording, g_immediate);
@@ -656,11 +834,16 @@ bool qualified_frame(IDXGISwapChain* chain, sr::StereoExtent* size) {
 
 bool unjitter_ui_camera(bool right_eye) {
   const std::lock_guard lk(g_mutex);
-  if (!g_active || !g_reconstruct || g_immediate_bindings.empty()) return false;
+  if (!g_active || !g_reconstruct) return false;
   // Preserve the eye projection for world markers while keeping the HUD clear of the
   // temporal offset that the world uses for reconstruction.
-  upload(g_immediate_bindings, right_eye, false);
-  return true;
+  bool changed = upload(g_immediate_bindings, right_eye, false);
+  sr::InternalScope internal;
+  for (const auto& binding : bound_slots(g_immediate))
+    if (binding && std::find(g_immediate_bindings.begin(), g_immediate_bindings.end(), binding) ==
+                       g_immediate_bindings.end())
+      changed |= upload_binding(*binding, right_eye, false);
+  return changed;
 }
 
 void install(ID3D11DeviceContext* immediate) {
@@ -679,70 +862,73 @@ void install(ID3D11DeviceContext* immediate) {
 }
 
 void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, D3D11_MAP mode, const void* data) {
-  if (subresource || mode != D3D11_MAP_WRITE_DISCARD) return;
+  if (subresource || mode == D3D11_MAP_READ) return;
+  const bool full = mode == D3D11_MAP_WRITE_DISCARD && data;
   if (is_shadow_buffer(context, resource)) {
-    auto& shadow = g_shadow_uploads[resource];
-    shadow.owner = resource;
-    shadow.mapping = data;
-    shadow.valid = false;
+    const std::lock_guard lk(g_mutex);
+    if (auto* upload = g_active ? shadow_upload(resource, full) : nullptr) {
+      upload->mapping = full ? data : nullptr;
+      upload->valid = false;
+    }
     return;
   }
   if (!qualified(resource)) return;
   const std::lock_guard lk(g_mutex);
   if (!g_active) return;
-  auto& shadow = g_shadows[{context, resource}];
-  shadow.owner = resource;
-  shadow.mapping = data;
-  shadow.valid = false;
-  shadow.binding.reset();
+  auto* shadow = camera_shadow(context, resource, full);
+  if (!shadow) return;
+  shadow->mapping = full ? data : nullptr;
+  shadow->valid = false;
+  shadow->binding.reset();
 }
 
 void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource) {
   if (subresource) return;
   if (is_shadow_buffer(context, resource)) {
-    auto found = g_shadow_uploads.find(resource);
-    if (found == g_shadow_uploads.end() || !found->second.mapping) return;
-    auto& shadow = found->second;
-    memcpy(shadow.values.data(), shadow.mapping, sizeof(ShadowResolve));
-    shadow.mapping = nullptr;
-    shadow.valid = true;
+    const std::lock_guard lk(g_mutex);
+    auto* upload = shadow_upload(resource, false);
+    if (!upload || !upload->mapping) return;
+    std::memcpy(upload->values.data(), upload->mapping, sizeof(ShadowResolve));
+    upload->mapping = nullptr;
+    upload->valid = true;
     return;
   }
   if (!qualified(resource)) return;
   const std::lock_guard lk(g_mutex);
-  auto found = g_shadows.find({context, resource});
-  if (found == g_shadows.end() || !found->second.mapping) return;
-  auto& shadow = found->second;
-  memcpy(&shadow.camera, shadow.mapping, profile().cam.bytes);
-  shadow.mapping = nullptr;
-  shadow.valid = true;
+  auto* shadow = camera_shadow(context, resource, false);
+  if (!shadow || !shadow->mapping) return;
+  std::memcpy(shadow->camera.data(), shadow->mapping, profile().cam.bytes);
+  shadow->mapping = nullptr;
+  shadow->valid = true;
 }
 
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
              const void* data) {
   if (subresource) return;
+  const bool full = !box && data;
   if (is_shadow_buffer(context, resource)) {
-    auto& shadow = g_shadow_uploads[resource];
-    shadow.owner = resource;
-    shadow.mapping = nullptr;
-    shadow.valid = !box && data;
-    if (shadow.valid) memcpy(shadow.values.data(), data, sizeof(ShadowResolve));
+    const std::lock_guard lk(g_mutex);
+    if (auto* upload = g_active ? shadow_upload(resource, full) : nullptr) {
+      upload->mapping = nullptr;
+      upload->valid = full;
+      if (full) std::memcpy(upload->values.data(), data, sizeof(ShadowResolve));
+    }
     return;
   }
   if (!qualified(resource)) return;
   const std::lock_guard lk(g_mutex);
   if (!g_active) return;
-  auto& shadow = g_shadows[{context, resource}];
-  shadow.owner = resource;
-  shadow.mapping = nullptr;
-  shadow.valid = !box && data;
-  shadow.binding.reset();
-  if (shadow.valid) memcpy(&shadow.camera, data, profile().cam.bytes);
+  auto* shadow = camera_shadow(context, resource, full);
+  if (!shadow) return;
+  shadow->mapping = nullptr;
+  shadow->valid = full;
+  shadow->binding.reset();
+  if (shadow->valid) std::memcpy(shadow->camera.data(), data, profile().cam.bytes);
 }
 
 unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT start, UINT count,
                        ID3D11Buffer* const* buffers, const UINT* first, const UINT* lengths,
-                       ID3D11Buffer** output, UINT* offsets, UINT* sizes) {
+                       ID3D11Buffer** output, UINT* offsets, UINT* sizes, std::shared_ptr<void>& pin) {
   if (!g_active || sr::t_internal || aco::g_rec_replaying || (!g_half_separation && !g_reconstruct) || !scene_stage || !buffers ||
       start > 2 || count <= 2 - start)
     return 0;
@@ -750,31 +936,58 @@ unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT star
   if ((first && first[i]) || (lengths && lengths[i] < profile().cam.bytes / 16)) return 0;
   const std::lock_guard lk(g_mutex);
   if (!g_active) return 0;
-  auto found = g_shadows.find({context, buffers[i]});
-  if (found == g_shadows.end() || !found->second.valid) return 0;
-  auto& shadow = found->second;
-  if (!shadow.binding && (g_all.size() >= 4096 || !stage_camera(shadow))) return 0;
-  auto& bindings = context == g_immediate ? g_immediate_bindings : g_deferred[context];
-  if (std::find(bindings.begin(), bindings.end(), shadow.binding) == bindings.end()) {
-    bindings.push_back(shadow.binding);
-    if (g_reconstruct && context == g_immediate) upload({shadow.binding}, false, !sr::stereo_ui_phase());
+  auto* shadow = camera_shadow(context, buffers[i], false);
+  if (!shadow || !shadow->valid) return 0;
+  if ((!shadow->binding || shadow->binding->untracked) && !stage_camera(*shadow)) return 0;
+  const bool immediate = context == g_immediate;
+  auto* state = immediate ? nullptr : deferred_state(context, true);
+  if (!immediate && !state) return 0;
+  auto& bindings = immediate ? g_immediate_bindings : state->bindings;
+  if (std::find(bindings.begin(), bindings.end(), shadow->binding) == bindings.end()) {
+    bindings.push_back(shadow->binding);
+    if (immediate) {
+      sr::InternalScope internal;
+      upload_binding(*shadow->binding, false, g_reconstruct && !sr::stereo_ui_phase());
+    }
   }
-  output[i] = shadow.binding->copy.Get();
+  pin = shadow->binding;  // Stop may release tracking while the intercepted setter is still running.
+  output[i] = shadow->binding->copy.Get();
   offsets[i] = 0;
   sizes[i] = sizeof(Constants) / 16;
   return 1u << i;
 }
 
 void finish_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
-  if (!g_active) return;
+  if (!g_active || !list) return;
   const std::lock_guard lk(g_mutex);
-  auto found = g_deferred.find(context);
-  auto passes = g_deferred_passes.find(context);
-  if (list && (found != g_deferred.end() || passes != g_deferred_passes.end()))
-    g_lists[list] = {list, found != g_deferred.end() ? std::move(found->second) : Bindings{},
-                    passes != g_deferred_passes.end() ? passes->second : 0};
-  if (found != g_deferred.end()) g_deferred.erase(found);
-  if (passes != g_deferred_passes.end()) g_deferred_passes.erase(passes);
+  if (!g_active) return;
+  auto* state = deferred_state(context, false);
+  if (!state) return;
+  auto carried = bound_slots(context);
+  if (!state->bindings.empty() || state->passes) {
+    const auto entries = state->bindings.size() + 1;
+    auto note = g_list_entries.load(std::memory_order_relaxed) + entries <= kMaxListEntries
+        ? lifetime::attach<List>(list, kListKey) : nullptr;
+    if (note) {
+      g_list_entries.fetch_add(entries, std::memory_order_relaxed);
+      note->value.entries = entries;
+      note->value.bindings = std::move(state->bindings);
+      note->value.passes = state->passes;
+    } else {
+      // Untagged lists may live indefinitely. Restore their buffers and exclude those copies
+      // from future eye updates, even if a different list shares one of them.
+      for (auto& binding : state->bindings) {
+        if (!binding->untracked) g_unpublished.push_back(binding);
+        binding->untracked = true;
+      }
+      g_tracking_failed = true;
+    }
+  }
+  state->bindings.clear();
+  state->passes = 0;
+  for (auto& binding : carried)
+    if (binding && std::find(state->bindings.begin(), state->bindings.end(), binding) == state->bindings.end())
+      state->bindings.push_back(std::move(binding));
 }
 
 void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
@@ -783,18 +996,20 @@ void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   if (!g_active || context != g_immediate || (sr::t_internal && g_reconstruct)) return;
   ++g_executed;
   const std::lock_guard lk(g_mutex);
-  auto found = g_lists.find(list);
-  if (found == g_lists.end()) return;
-  g_scene_passes |= found->second.passes;
-  if (g_fix_shadow && !aco::g_rec_replaying && (found->second.passes & (1u << kLinearDepth))) {
-    g_depth_camera_valid = found->second.bindings.size() == 1;
+  if (!g_active) return;
+  restore_unpublished();
+  auto note = lifetime::find<List>(list, kListKey);
+  if (!note) return;
+  const auto& record = note->value;
+  g_scene_passes |= record.passes;
+  if (g_fix_shadow && !aco::g_rec_replaying && (record.passes & (1u << kLinearDepth))) {
+    g_depth_camera_valid = record.bindings.size() == 1 && project(*record.bindings.front());
     if (g_depth_camera_valid)
-      memcpy(g_depth_camera.data(), found->second.bindings.front()->native.data(), sizeof(Camera));
+      std::memcpy(g_depth_camera.data(), record.bindings.front()->native.data(), sizeof(Camera));
   }
-  if (!found->second.bindings.empty()) {
-    const auto depth_list = found->second.passes & (1u << kLinearDepth) ? list : nullptr;
-    upload(found->second.bindings, aco::g_rec_replaying != 0, g_reconstruct, depth_list);
-    ++g_last_lists;
+  if (!record.bindings.empty()) {
+    const auto depth_list = record.passes & (1u << kLinearDepth) ? list : nullptr;
+    if (upload(record.bindings, aco::g_rec_replaying != 0, g_reconstruct, depth_list)) ++g_last_lists;
   }
 }
 
@@ -813,7 +1028,8 @@ void drawn(ID3D11DeviceContext* context) {
     if (context == g_immediate) g_scene_passes |= flag;
     else {
       const std::lock_guard lk(g_mutex);
-      if (g_active) g_deferred_passes[context] |= flag;
+      if (g_active)
+        if (auto* state = deferred_state(context, true)) state->passes |= flag;
     }
     break;
   }
@@ -838,7 +1054,10 @@ void after_draw(ID3D11DeviceContext* context) {
 
 bool packed_pair(IDXGISwapChain* chain) { return chain && chain == g_presented_eyes.chain; }
 
-void end_present() { g_presented_eyes = {}; }
+void end_present() {
+  g_presented_eyes = {};
+  end_frame();
+}
 
 bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right) {
   if (!left || !right || left == right) return false;
@@ -882,6 +1101,24 @@ bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Tex
   ReplayState state;
   frame.pack(lview.Get(), rview.Get(), g_presented_eyes.swapped);
   return SUCCEEDED(g_device->GetDeviceRemovedReason());
+}
+
+void end_frame() {
+  const std::lock_guard lk(g_mutex);
+  if (g_active) {
+    restore_unpublished();
+    g_immediate_initial = bound_slots(g_immediate);
+    sr::InternalScope internal;
+    for (unsigned i = 0; i < g_immediate_initial.size(); ++i) {
+      const auto& binding = g_immediate_initial[i];
+      if (!binding || std::find(g_immediate_initial.begin(), g_immediate_initial.begin() + i, binding) !=
+                          g_immediate_initial.begin() + i)
+        continue;
+      upload_binding(*binding, false, g_reconstruct);
+    }
+    g_immediate_bindings.clear();
+  }
+  prune_camera_records();
 }
 
 void resize() {
