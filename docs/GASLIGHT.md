@@ -786,20 +786,24 @@ the movies.
    ([Live render scale](#live-render-scale)) shows up on real systems.
 
 
-## Frame Generation plan
+## Frame Generation
 
-FG uses the shared present-path FG (`src/fg`, docs/FRAME_GENERATION.md), as Pharos does on
-Origins (D3D11 under DXVK):
+The experimental `[fg] enabled=1` path uses the shared DLSS-G D3D12 backend. It is off by
+default. The first candidate uses inline 2× presents on the game's native NVIDIA SDR RGBA8
+swapchain. [Frame Generation](FRAME_GENERATION.md)
 
-- hudless colour: the graded scene before the UI composite;
-- UI colour and alpha: the resolved UI layer. Syndicate gives both separately, which is
-  unusually clean.
-- depth and the same motion vectors as SR;
-- Reflex and frame pacing: the shared modules.
+By code inspection, the input is DLSS's display-sized result copied just before UI composition,
+the full-size reversed device-depth copy from the identified depth pass, and SR's camera-reprojected
+motion vectors. The hook requires the depth pass to have been submitted in the same frame, a
+successful non-reset DLSS evaluation, and a matching final copy. Comparison mode, cropped views
+and frames without the required inputs use the game's current frame. The first complete frame
+after a gap seeds DLSS-G history without showing an intermediate frame.
 
-**Risk.** FG depends on motion vectors even more than SR does. With camera-only motion, moving
-NPCs and vehicles will double or tear in generated frames. Measure this right after SR, using
-the Aegis method of tracked corners and silhouette widening, before committing to FG.
+This revision still synthesizes vectors from the camera and depth. NPCs and vehicles can have
+interpolation artifacts. For lab verification, trigger `fgtrace-start` in the port's output
+directory and inspect `fgtrace/presents.csv` and `fgtrace/bands.bin` with `tools/fg-pacing.py`.
+Compare a moving-player or traffic sequence against a locked camera, and check that turning
+off SR, entering the menu, or resizing produces a gap and a fresh history.
 
 ## Stereo plan
 

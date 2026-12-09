@@ -15,6 +15,7 @@ struct Config {
   // enabled: DLSS SR on (live; toggle_key flips it during play). When it is off at startup the
   // game renders at the display's size and the port changes nothing.
   bool sr_enabled = true;
+  bool fg_enabled = false;  // [fg] enabled: experimental 2x Frame Generation (live)
   std::string toggle_key = "F10";
   // preset: default (the driver's choice) | K | L | M ... (live)
   std::string preset = "default";

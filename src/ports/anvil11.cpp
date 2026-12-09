@@ -28,6 +28,7 @@
 #include "core/vtidx.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_fg.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
@@ -206,7 +207,7 @@ void bind_present_device(IDXGISwapChain* sc) {
 thread_local bool g_inside_present = false;
 
 template <typename Present>
-HRESULT present_frame(IDXGISwapChain* sc, UINT flags, const Present& present) {
+HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent fg_present, const Present& present) {
   // Some DXGI implementations forward one entry point to the other. Only the outer call
   // represents a game tick. Probe windows and TEST calls never start a sequence.
   if (g_inside_present || (flags & DXGI_PRESENT_TEST) || sc != g_sc.load()) return present();
@@ -231,23 +232,33 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT flags, const Present& present) {
   lab_on_present();
   if (g_occlude.load() > 0 && g_occlude.fetch_sub(1) > 0) return DXGI_STATUS_OCCLUDED;
 
-  const auto options = anvil11::config().reflex;
+  auto options = anvil11::config().reflex;
+  options.frame_generation_active = fg12_generating();
+  options.frame_generation_cap = fg12_auto_cap();
   if (real_clock) reflex_on_present_begin(sc, options);
-  const int64_t call = present_now_us();
-  const HRESULT result = present();
-  if (result == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
-  if (real_clock) reflex_on_present_end(options, result == S_OK);
+  HRESULT result;
+  if (!real_clock || !fg_present || !anvil11::fg::present(sc, sync, flags, fg_present, &result, n)) {
+    if (!fg_present) fg12_break_history();
+    const int64_t call = present_now_us();
+    result = present();
+    if (result == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, present_now_us());
+  }
+  if (real_clock) {
+    options.frame_generation_active = fg12_generating();
+    options.frame_generation_cap = fg12_auto_cap();
+    reflex_on_present_end(options, result == S_OK);
+  }
   return result;
 }
 
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
   const auto real = orig<decltype(hk_Present)>(sc, SwapChain_Present);
-  return present_frame(sc, flags, [&] { return real(sc, sync, flags); });
+  return present_frame(sc, sync, flags, real, [&] { return real(sc, sync, flags); });
 }
 
 HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
   const auto real = orig<decltype(hk_Present1)>(sc, SwapChain1_Present1);
-  return present_frame(sc, flags, [&] { return real(sc, sync, flags, params); });
+  return present_frame(sc, sync, flags, nullptr, [&] { return real(sc, sync, flags, params); });
 }
 
 // Called from the game's executable itself (not DXVK, whose swapchain calls the output's methods too).
@@ -263,6 +274,7 @@ bool from_game(void* ret) {
 }
 
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+  if (sc == g_sc.load()) anvil11::fg::resize();
   HRESULT hr = E_FAIL;
   if (!anvil11::sr::resize_buffers(sc, count, w, h, fmt, flags, &hr))
     hr = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers)(sc, count, w, h, fmt, flags);
@@ -459,6 +471,7 @@ void install_swapchain(IDXGISwapChain* sc) {
     sc1->Release();
   }
   anvil11::sr::swapchain_created(sc);
+  anvil11::fg::watch(sc);
 }
 
 HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc,

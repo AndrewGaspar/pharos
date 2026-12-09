@@ -11,7 +11,7 @@ reload = "poll"
 [[page]]
 id = "rendering"
 title = "DLSS"
-options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare"]
+options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare", "fg.enabled"]
 
 [[page]]
 id = "display"
@@ -37,6 +37,12 @@ options = ["trace.enabled"]
 type = "bool"
 label = "DLSS Super Resolution"
 help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. DLSS replaces the game's anti-aliasing (see Graphics)."
+apply = "live"
+
+[option."fg.enabled"]
+type = "bool"
+label = "DLSS Frame Generation (experimental)"
+help = "Generates one intermediate frame per rendered frame in supported SDR modes with DLSS Super Resolution or DLAA active. Moving objects may show artifacts."
 apply = "live"
 
 [option."upscaler.toggle_key"]

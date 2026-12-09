@@ -8,7 +8,6 @@
 #include "fg/fg_d3d12.h"
 #include "fg/camera.h"
 #include "fg/color.h"
-#include "core/ctxhooks.h"
 #include "core/hook.h"
 #include "core/vtidx.h"
 #ifdef AEGIS_ODYSSEY
@@ -37,6 +36,7 @@
 #include <vector>
 
 #include "core/config.h"
+#include "core/function_key.h"
 #include "core/ctxgate.h"
 #include "core/log.h"
 #include "dlss/ngx.h"
@@ -44,9 +44,26 @@
 #include "reflex/reflex.h"
 #include "core/frame_metrics.h"
 
+#ifdef ANVIL11_FG
+namespace anvil11::fg { const aco::Config& settings(); }
+#endif
+
 namespace aco {
 
 namespace {
+
+const Config& fg_settings() {
+#ifdef ANVIL11_FG
+  return anvil11::fg::settings();
+#else
+  return config();
+#endif
+}
+
+void execute_list(ID3D11DeviceContext* ctx, ID3D11CommandList* list) {
+  using Execute = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11CommandList*, BOOL);
+  orig<Execute>(ctx, vt::Context_ExecuteCommandList)(ctx, list, TRUE);
+}
 
 constexpr unsigned long long kAppId = 0x41434f444c5353ull;  // "ACODLSS", as for DLSS-SR
 // Multi Frame Generation: up to 5 generated frames per real frame (6x; DLSSG.MultiFrameCountMax is 5
@@ -202,7 +219,7 @@ struct State {
 // says (detect_refresh in fg12_present). 0 = unknown.
 std::atomic<float> g_display_hz{0};
 float display_hz() {
-  float c = config().fg_refresh_hz;
+  float c = fg_settings().fg_refresh_hz;
   return c > 0 ? c : g_display_hz.load();
 }
 
@@ -267,7 +284,7 @@ bool make_shared(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt, bool uav) {
 }
 
 // The fence CPU waits use ([fg] done_fence).
-ID3D12Fence* wait_fence() { return S.priv12 && config().fg_done_fence == "private" ? S.priv12 : S.done12; }
+ID3D12Fence* wait_fence() { return S.priv12 && fg_settings().fg_done_fence == "private" ? S.priv12 : S.done12; }
 
 bool wait_on(ID3D12Fence* f, UINT64 v, HANDLE event, DWORD timeout_ms);
 void wait_d3d12(UINT64 v) {
@@ -323,7 +340,7 @@ bool submit(F&& record, bool cpu_wait, bool after_d3d11 = true) {
   // D3D12 -> D3D11. sync=gpu: later context work waits on the GPU (vkd3d-proton resolves the D3D12
   // side's wait on the shared fence on the CPU, so this stalls the D3D11 queue on a CPU round trip).
   // sync=cpu: whoever copies the output out first waits on the CPU (wait_eval).
-  if ((cpu_wait || config().fg_sync == "gpu") && S.done11) S.imm->Wait(S.done11, v_out);
+  if ((cpu_wait || fg_settings().fg_sync == "gpu") && S.done11) S.imm->Wait(S.done11, v_out);
   if (cpu_wait) wait_d3d12(v_out);
   return ok;
 }
@@ -350,7 +367,7 @@ bool wait_on(ID3D12Fence* f, UINT64 v, HANDLE event, DWORD timeout_ms) {
 bool wait_eval(UINT64 v, HANDLE event, DWORD timeout_ms) { return wait_on(wait_fence(), v, event, timeout_ms); }
 
 void swap_sets() {
-  if (config().fg_sets >= 3) {
+  if (fg_settings().fg_sets >= 3) {
     // (cur, prev, oldest) -> (oldest, cur, prev): the oldest set becomes current.
     Set* c = S.cur;
     S.cur = S.oldest;
@@ -375,7 +392,7 @@ bool init(ID3D11Device* dev) {
   // vkd3d-proton's descriptor-heap mode: in its default descriptor-buffer mode two of DLSS-G's raw
   // buffer UAVs have no CUDA descriptor (NvAPI_D3D12_GetCudaIndependentDescriptorObject fails).
   // vkd3d reads VKD3D_CONFIG when it creates its instance, i.e. at our D3D12CreateDevice.
-  if (config().fg12_descriptor_heap) {
+  if (fg_settings().fg12_descriptor_heap) {
     wchar_t cur[512] = {};
     DWORD n = GetEnvironmentVariableW(L"VKD3D_CONFIG", cur, 512);
     std::wstring v = n ? std::wstring(cur) + L",descriptor_heap" : L"descriptor_heap";
@@ -523,7 +540,7 @@ bool ensure_feature(uint32_t w, uint32_t h, uint32_t rw, uint32_t rh, DXGI_FORMA
   p.set(NVSDK_NGX_DLSSG_Parameter_InternalWidth, rw);
   p.set(NVSDK_NGX_DLSSG_Parameter_InternalHeight, rh);
   p.set(NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
-  for (const auto& kv : config().fg_create_extra) p.set(kv.first.c_str(), kv.second);
+  for (const auto& kv : fg_settings().fg_create_extra) p.set(kv.first.c_str(), kv.second);
   NVSDK_NGX_Result r = NVSDK_NGX_Result_Fail;
   int64_t t0 = now_us();
   submit([&](ID3D12GraphicsCommandList* cl) {
@@ -642,10 +659,10 @@ void gen_fail(const char* why) {
 // generated) on a feature created for feat_gen (>= n_gen; the count may change per frame without
 // re-creating the feature, checked with tools/interop-test/dlssg_d3d12_test.cpp).
 bool generate(const FgInputs& in, ID3D11Texture2D* bb, unsigned n_gen, unsigned feat_gen) {
-  const Config& cfg = config();
+  const Config& cfg = fg_settings();
   Set& st = *S.cur;
   st.n_gen = 0;
-  if (st.encode) orig_ExecuteCommandList(S.imm, st.encode.Get(), TRUE); // st.real already holds bb
+  if (st.encode) execute_list(S.imm, st.encode.Get()); // st.real already holds bb
   else S.imm->CopyResource(st.color.t11, bb);
   if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) { gen_fail("inputs"); return false; }
   // The upscaler's HUD-less output is SDR, before the game's HDR output transform.
@@ -933,7 +950,7 @@ void verify_read() {
 ID3D11Texture2D* display_output(const Set& st, unsigned k, bool outreal) {
   auto* pass = outreal ? st.decode_outreal.Get() : st.decode[k].Get();
   if (!pass) return outreal ? S.outreal.t11 : st.out[k].t11;
-  orig_ExecuteCommandList(S.imm, pass, TRUE);
+  execute_list(S.imm, pass);
   return st.decoded.Get();
 }
 
@@ -1110,7 +1127,7 @@ bool job_gen_ready(const Job& j, unsigned k, HANDLE event) {
     ++P.gen_checked;
     if (*end == j.ts_old[k]) {
       ++P.gen_early;
-      if (config().fg_ts_guard) {
+      if (fg_settings().fg_ts_guard) {
         int64_t deadline = now_us() + 50000;
         while (*end == j.ts_old[k] && now_us() < deadline) Sleep(0);
         if (*end == j.ts_old[k]) ++P.gen_early_timeout;
@@ -1313,14 +1330,14 @@ std::atomic<int> g_mult{2};
 
 // Presents per second to aim for: [fg] target_hz, else the display's refresh.
 float target_hz() {
-  const Config& cfg = config();
+  const Config& cfg = fg_settings();
   return cfg.fg_target_hz > 0 ? cfg.fg_target_hz : display_hz();
 }
 
 // Multiplier range: fixed count = [count, count]; auto = [count_min, count_max]; both within what
 // DLSS-G supports (MultiFrameCountMax + 1).
 void mult_range(int& lo, int& hi) {
-  const Config& cfg = config();
+  const Config& cfg = fg_settings();
   int caps = int(S.caps_max_gen) + 1;
   if (cfg.fg_count > 0) {
     lo = hi = std::max(2, std::min(cfg.fg_count, caps));
@@ -1341,7 +1358,7 @@ struct Pacer {
 } PC;
 
 void pacing_update(bool fg_active) {
-  const Config& cfg = config();
+  const Config& cfg = fg_settings();
   int64_t now = now_us();
   ++PC.frames;
   int lo, hi;
@@ -1481,20 +1498,20 @@ void enqueue(IDXGISwapChain* sc, PFN_RealPresent present, UINT sync, UINT flags,
   j.arrive_us = arrive;
   j.n_gen = st.n_gen;
   for (unsigned k = 0; k < st.n_gen; ++k) {
-    j.wait_value[k] = config().fg_sync == "gpu" ? 0 : st.gen_v[k];
+    j.wait_value[k] = fg_settings().fg_sync == "gpu" ? 0 : st.gen_v[k];
     j.ts_slot[k] = st.gen_slot[k];
     j.ts_old[k] = st.gen_ts_old[k];
   }
   j.set = &st;
-  j.show = config().fg_skip == "present2" ? std::string("skip_present2") : show;
-  j.gate = config().fg_present_gate;
+  j.show = fg_settings().fg_skip == "present2" ? std::string("skip_present2") : show;
+  j.gate = fg_settings().fg_present_gate;
   j.frame = S.backbuffer_id;
-  const std::string& pm = config().fg_pace;
+  const std::string& pm = fg_settings().fg_pace;
   j.pace = pm == "smooth" ? 1 : pm == "arrival" ? 2 : pm == "content" ? 3 : 0;
   static int64_t prev_arrive = 0;
   j.dt_us = prev_arrive ? arrive - prev_arrive : 0;
   prev_arrive = arrive;
-  j.relax = config().fg_pace_relax;
+  j.relax = fg_settings().fg_pace_relax;
   std::lock_guard<std::mutex> lk(P.m);
   // A job that hasn't started yet is late: its generated frames would only delay the real ones.
   for (Job& q : g_jobs) {
@@ -1572,7 +1589,7 @@ void perf_join_report() {
   ACO_LOG("perf: fg12 completion check: %u of %u generated frames were about to be presented before DLSS-G's end "
           "timestamp (guard timeouts %u) [done_fence=%s ts_guard=%d]",
           P.gen_early.exchange(0), P.gen_checked.exchange(0), P.gen_early_timeout.exchange(0),
-          S.priv12 && config().fg_done_fence == "private" ? "private" : "shared", config().fg_ts_guard ? 1 : 0);
+          S.priv12 && fg_settings().fg_done_fence == "private" ? "private" : "shared", fg_settings().fg_ts_guard ? 1 : 0);
   double s[6];
   for (int i = 0; i < 6; ++i) s[i] = n ? P.seg_us[i].exchange(0) / 1000.0 / n : 0.0;
   ACO_LOG("perf: fg12 present thread steps (ms/job): pickup %.2f | copy %.2f, Present %.2f (generated) | wait %.2f | "
@@ -1589,7 +1606,7 @@ void perf_join_report() {
 }
 
 void trace_poll(ID3D11Texture2D* bb) {
-  const Config& cfg = config();
+  const Config& cfg = fg_settings();
   int64_t now = now_us();
   if (!T.active) {
     if (now - T.last_check < 250000) return;
@@ -1696,7 +1713,7 @@ HRESULT fg12_get_buffer(IDXGISwapChain* sc, UINT index, const _GUID& riid, void*
   BOOL enabled = FALSE;
   UINT size = sizeof(enabled);
   if (FAILED(sc->GetPrivateData(kProxyMode, &size, &enabled))) {
-    enabled = config().fg_mode == "d3d12" && config().fg_present_thread;
+    enabled = fg_settings().fg_mode == "d3d12" && fg_settings().fg_present_thread;
     sc->SetPrivateData(kProxyMode, sizeof(enabled), &enabled);
   }
   if (!enabled) return real(sc, index, riid, out);
@@ -1727,6 +1744,13 @@ void fg12_after_resize(IDXGISwapChain* sc) {
 
 float fg12_auto_cap() { return g_auto_cap.load(); }
 bool fg12_generating() { return g_fg_generating.load(); }
+
+void fg12_break_history() {
+  S.reset = true;
+  S.last_real_present = 0;
+  g_fg_generating = false;
+  g_auto_cap = 0;
+}
 
 // The display's refresh rate for [fg] refresh_hz=0 / target_hz=0: the swapchain's fullscreen mode, else
 // the current display mode of the output the swapchain is on (under Wine: the X/Xwayland mode).
@@ -1764,8 +1788,8 @@ static void detect_refresh(IDXGISwapChain* sc) {
   if (std::fabs(hz - g_display_hz.load()) > 0.5f) {
     ACO_LOG("fg12: display refresh %.2f Hz (swapchain mode %.2f Hz, %s; display mode %.0f Hz); [fg] refresh_hz=%.0f "
             "target_hz=%.0f -> target %.0f presents/s", hz, sc_hz, fullscreen ? "fullscreen" : "windowed", mode_hz,
-            config().fg_refresh_hz, config().fg_target_hz, config().fg_target_hz > 0 ? config().fg_target_hz :
-            config().fg_refresh_hz > 0 ? config().fg_refresh_hz : hz);
+            fg_settings().fg_refresh_hz, fg_settings().fg_target_hz, fg_settings().fg_target_hz > 0 ? fg_settings().fg_target_hz :
+            fg_settings().fg_refresh_hz > 0 ? fg_settings().fg_refresh_hz : hz);
     g_display_hz = hz;
   }
 }
@@ -1774,7 +1798,7 @@ static void detect_refresh(IDXGISwapChain* sc) {
 // D3D12 device, NGX and the present thread stay alive while off; frames then go out like mode=off.
 bool g_fg_on = true;
 void update_toggle() {
-  const Config& cfg = config();
+  const Config& cfg = fg_settings();
   static bool init = false, last_cfg = true, key_was_down = false;
   if (!init || cfg.fg_enabled != last_cfg) {  // start-up, or [fg] enabled changed in the live ini
     if (init) ACO_LOG("fg12: [fg] enabled=%d in the ini -> Frame Generation %s", cfg.fg_enabled, cfg.fg_enabled ? "on" : "off");
@@ -1783,7 +1807,7 @@ void update_toggle() {
     g_fg_on = cfg.fg_enabled;
     S.reset = true;
   }
-  if (int vk = config_key_vk(cfg.fg_toggle_key)) {
+  if (int vk = function_key(std::string_view(cfg.fg_toggle_key))) {
     bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
     if (down && !key_was_down) {
       g_fg_on = !g_fg_on;
@@ -1851,8 +1875,8 @@ static void update_frame_latency(IDXGISwapChain* sc) {
       d1->GetMaximumFrameLatency(&lat);
       d1->Release();
     }
-    int want = config().fg_frame_latency;
-    if (want > 0 && config().fg_mode == "d3d12" && lat != UINT(want) &&
+    int want = fg_settings().fg_frame_latency;
+    if (want > 0 && fg_settings().fg_mode == "d3d12" && lat != UINT(want) &&
         SUCCEEDED(sc->GetDevice(__uuidof(IDXGIDevice1), reinterpret_cast<void**>(&d1)))) {
       d1->SetMaximumFrameLatency(want);
       d1->Release();
@@ -1862,8 +1886,8 @@ static void update_frame_latency(IDXGISwapChain* sc) {
   }
 }
 
-bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames) {
-  const Config& cfg = config();
+bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames, const FgInputs* external) {
+  const Config& cfg = fg_settings();
   update_frame_latency(sc);
   auto proxy_bb = proxy_backbuffer(sc);
   const bool proxy = proxy_bb.Get() != nullptr;
@@ -1908,7 +1932,15 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
   FgInputs in{};
   bool have_in = false;
   if (want && P.init_state == 2) {
-    have_in = upscaler_fg_inputs(&in);
+    if (external) {
+      in = *external;
+      have_in = in.mv && in.depth && in.hudless && in.cam.valid;
+    }
+#ifndef ANVIL11_FG
+    else {
+      have_in = upscaler_fg_inputs(&in);
+    }
+#endif
     if (!have_in) {  // no DLSS this frame (menus, loading): present normally
       S.reset = true;
       static int64_t last = 0;
@@ -1919,7 +1951,8 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     }
   }
   ID3D11Texture2D* bb = proxy ? proxy_bb.Detach() : real_backbuffer(sc);
-  if (proxy && bb) trace_poll(bb);
+  const bool inline_trace = external && P.init_state == 2;
+  if (bb && (proxy || inline_trace)) trace_poll(bb);
   if (have_in && bb) {
     detect_refresh(sc);
     if (in.frame != S.last_input_frame + 1) S.reset = true;
@@ -1948,7 +1981,9 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
       Set& st = *S.cur;
       ID3D11Texture2D* prev_real = cfg.fg_sync != "gpu" ? S.prev->real : nullptr;  // previous real frame
       S.imm->CopyResource(st.real, bb);
+      const bool warming_up = external && S.reset;
       if (generate(in, bb, n_gen, feat_gen)) {
+        if (warming_up) st.n_gen = 0;
         if (verify && S.verify_pending <= 0 && now_us() - S.verify_last > 2000000 && st.n_gen) {
           // The generated frame closest to the midpoint.
           S.verify_last = now_us();
@@ -1964,7 +1999,11 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
         int64_t step = cfg.fg_pacing && S.frame_interval_us > 0
                            ? static_cast<int64_t>(std::min(S.frame_interval_us, 50000.0) / double(mult))
                            : 0;
-        if (proxy && config().fg_present_thread == 1) {
+        unsigned shown = st.n_gen;
+        if (external && !st.n_gen) {
+          // The first frame after a gap seeds DLSS-G. The backbuffer remains the game's frame.
+          shown = 0;
+        } else if (proxy && fg_settings().fg_present_thread == 1) {
           // All presents (generated now, then one step apart, real last) on the present thread.
           enqueue(sc, real, sync, flags, step, cfg.fg_show, arrive);
           *hr = P.hr;
@@ -1972,34 +2011,56 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
           if (proxy) join(0);
           ID3D11Texture2D* dst = proxy ? real_backbuffer(sc) : bb;
           if (dst) {
+            shown = 0;
             for (unsigned k = 0; k < st.n_gen; ++k) {
-              if (cfg.fg_sync != "gpu") wait_eval(st.gen_v[k], S.game_event, 200);
+              if (cfg.fg_sync != "gpu" && !wait_eval(st.gen_v[k], S.game_event, 200) && external) {
+                S.reset = true;
+                break;
+              }
               if (k && step > 0) wait_until(now_us() + step);
               fill(dst, true, cfg.fg_show, st, k);
+              const int ti = inline_trace ? trace_begin('G', frames, arrive, step, dst, S.imm, k + 1, st.n_gen) : -1;
               const int64_t call = now_us();
               *hr = real(sc, sync, flags);
-              frame_metrics_present(FrameKind::generated, arrive, call, now_us());
+              trace_end(ti);
+              if (*hr == S_OK) {
+                frame_metrics_present(FrameKind::generated, arrive, call, now_us());
+                ++shown;
+              } else if (external) {
+                S.reset = true;
+                break;
+              }
             }
-            if (step > 0) wait_until(now_us() + step);
+            if (shown && step > 0) wait_until(now_us() + step);
             fill(dst, false, cfg.fg_show, st, 0);
+            const int ti = inline_trace ? trace_begin('R', frames, arrive, step, dst, S.imm) : -1;
             const int64_t call = now_us();
             *hr = real(sc, sync, flags);
-            frame_metrics_present(st.n_gen ? FrameKind::real : FrameKind::alone, arrive, call, now_us());
+            trace_end(ti);
+            if (*hr == S_OK) frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, arrive, call, now_us());
             if (proxy) dst->Release();
           }
         }
-        generated = st.n_gen != 0;
-        S.perf_generated += st.n_gen;
-        done = true;
+        generated = shown != 0;
+        S.perf_generated += shown;
+        done = !external || st.n_gen != 0;
       } else {
         ++S.perf_fail;
       }
     }
   }
-  if (have_in) {
+  if (have_in && !external) {
     safe_release(in.mv);
     safe_release(in.depth);
     safe_release(in.hudless);
+  }
+  if (!done && bb && inline_trace && T.active) {
+    const int ti = trace_begin('N', frames, arrive, 0, bb, S.imm);
+    const int64_t call = now_us();
+    *hr = real(sc, sync, flags);
+    trace_end(ti);
+    if (*hr == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, now_us());
+    done = true;
   }
   if (!done && proxy && bb) {
     // A normal present of the game's frame (after any queued FG presents).

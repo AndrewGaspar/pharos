@@ -14,7 +14,6 @@
 #include "core/lab.h"
 #include "core/log.h"
 
-extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 namespace aco {
 
@@ -273,13 +272,6 @@ bool same(const Config& a, const Config& b) {
          a.world_npc_units_rate == b.world_npc_units_rate && a.world_tls_extend == b.world_tls_extend;
 }
 } // namespace
-
-std::wstring module_dir() {
-  wchar_t buf[MAX_PATH];
-  GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), buf, MAX_PATH);
-  std::wstring s(buf);
-  return s.substr(0, s.find_last_of(L"\\/"));
-}
 
 void config_block_fg() {
   std::lock_guard lock(g_mutex);

@@ -62,6 +62,9 @@ void reload_config() {
     ACO_LOG("config: [trace] enabled=%s: frame recorder %s", trace.c_str(), c.trace ? "on" : "off");
   }
   c.sr_enabled = truthy(read(ini, L"upscaler", L"enabled", "1"));
+  c.fg_enabled = truthy(read(ini, L"fg", L"enabled", "0"));
+  if (!g_loaded || c.fg_enabled != g_config.fg_enabled)
+    ACO_LOG("config: [fg] enabled=%d", c.fg_enabled);
   c.toggle_key = read(ini, L"upscaler", L"toggle_key", "F10");
   c.preset = read(ini, L"upscaler", L"preset", "default");
   c.quality = read(ini, L"upscaler", L"quality", "quality");

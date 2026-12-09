@@ -12,10 +12,9 @@ namespace aco {
 // thread waiting for it (our present thread, for its copy + Present) can starve for most of the
 // frame. The present thread raises the gate while it needs the context; the context hooks (which
 // the render thread passes through constantly) then wait before their next call, with a deadline.
-extern std::atomic<int> g_ctx_gate;      // > 0: a presenting thread wants the immediate context
-extern thread_local int g_ctx_gate_exempt;  // > 0: this thread must not wait (it is the presenter,
-                                            // or it holds the context lock itself)
-extern ID3D11DeviceContext* g_ctx_gate_imm;  // the immediate context (set when the gate is used)
+inline std::atomic<int> g_ctx_gate{0};  // > 0: a presenting thread wants the immediate context
+inline thread_local int g_ctx_gate_exempt = 0;  // the presenting thread or one holding the context lock
+inline ID3D11DeviceContext* g_ctx_gate_imm = nullptr;  // set when the gate is used
 
 void ctx_gate_wait();
 

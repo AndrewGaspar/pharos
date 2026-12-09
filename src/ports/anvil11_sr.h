@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+namespace aco { struct FgInputs; }
+
 // DLSS Super Resolution (anvil11_sr.cpp), called by the shared proxy (anvil11.cpp) and recorder
 // (anvil11_trace.cpp). What differs between the games, the passes by shader hash and the camera
 // buffer's layout, is in the port's profile (anvil11_profile.h). Described for Syndicate
@@ -54,6 +56,8 @@ void set_vert_plus(float min_aspect);
 // (0x0 before): its window covers it.
 void display_size(UINT* w, UINT* h);
 void before_present(IDXGISwapChain* sc);
+// Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).
+bool fg_inputs(IDXGISwapChain* sc, aco::FgInputs* out);
 // Live render scale (ports whose profile has game hooks): when the configured scale changes,
 // before_present calls the request function (anvil11.cpp posts a message to the game's window); its
 // window procedure then calls apply_live_scale on the game's window thread, with a function that makes
