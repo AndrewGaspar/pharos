@@ -160,6 +160,13 @@ of rows 31 onward, and rejection of incompatible byte counts, projections and ey
 This validates the camera transform on recorded data. The two-eye renderer needs a live replay
 check.
 
+Rayblaster r76 `cap-001` and `cap-002` traced all 22 native and nonzero-stereo draws into the same
+2× MSAA HUD target. In mono the game overwrote the immediate b2 with a fixed camera basis and
+zero origin. The nonzero left eye still had the larger private world-camera buffer bound during
+those draws. When the game uploads the verified HUD camera, the fix rebinds the native buffer in
+only the stages still using a replacement of that buffer. The recorder also replays those
+bindings for the right eye.
+
 ## The render size (live, r14-r33)
 
 Syndicate picks its mode from the DXGI mode list, so showing it scaled modes is enough. Unity does

@@ -662,6 +662,9 @@ void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
   if (ctx == aco::g_rec_imm && !aco::g_rec_replaying) aco::rec_unmap(r, sub, false, nullptr);
 #endif
   CTX_ORIG(hk_Unmap, Context_Unmap)(ctx, r, sub);
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::camera_uploaded(ctx, r, sub);
+#endif
 }
 void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                  const void* data, UINT pitch, UINT depth) {
@@ -680,6 +683,9 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
   stereo::updated(ctx, r, sub, box, data);
 #endif
   CTX_ORIG(hk_UpdateSubresource, Context_UpdateSubresource)(ctx, r, sub, box, data, pitch, depth);
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::camera_uploaded(ctx, r, sub);
+#endif
 }
 HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D11CommandList** out) {
   HRESULT hr = CTX_ORIG(hk_FinishCommandList, Context_FinishCommandList)(ctx, restore, out);

@@ -42,6 +42,7 @@ using Microsoft::WRL::ComPtr;
 using Constants = std::array<float, 48 * 4>;
 struct Binding {
   ComPtr<ID3D11Buffer> copy;
+  std::weak_ptr<const char> source;
   Constants native, left, right;
   uint64_t generation = 0;
   bool projected = false, untracked = false;
@@ -53,6 +54,7 @@ struct Shadow {
   Camera camera{};
   const void* mapping = nullptr;
   bool valid = false;
+  bool uploaded_flat = false;
   std::shared_ptr<Binding> binding;
 };
 using Slots = std::array<std::shared_ptr<Binding>, 3>;
@@ -397,12 +399,25 @@ bool project(Binding& binding) {
   return true;
 }
 
+bool flat_lumiere_camera(const Camera& camera) {
+  // Unity r76 cap-001 used this untranslated view basis and unit colour scale for its HUD.
+  constexpr Camera::value_type zero{};
+  constexpr std::array<Camera::value_type, 8> basis{{
+      {1, 0, 0, 0}, {0, 0, -1, 0}, {0, 1, 0, 0}, {0, 0, 0, 1},
+      {1, 0, 0, 0}, {0, 0, 1, 0}, {0, -1, 0, 0}, {0, 0, 0, 1},
+  }};
+  return profile().cam.bytes == 608 && camera[0] == zero && camera[22] == zero &&
+         camera[35] == Camera::value_type{1, 1, 0, 0} && std::equal(basis.begin(), basis.end(), camera.begin() + 2);
+}
+
 bool stage_camera(Shadow& shadow) {
+  if (flat_lumiere_camera(shadow.camera)) return false;
   if (!g_copies.has_room(kMaxCameraCopies)) {
     g_tracking_failed = true;
     return false;
   }
   auto binding = std::make_shared<Binding>();
+  binding->source = shadow.resource;
   binding->native = {};
   std::memcpy(binding->native.data(), shadow.camera.data(), profile().cam.bytes);
   if (!project(*binding)) return false;
@@ -939,6 +954,7 @@ void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subreso
   if (!shadow) return;
   shadow->mapping = full ? data : nullptr;
   shadow->valid = false;
+  shadow->uploaded_flat = false;
   shadow->binding.reset();
 }
 
@@ -960,6 +976,7 @@ void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subre
   std::memcpy(shadow->camera.data(), shadow->mapping, profile().cam.bytes);
   shadow->mapping = nullptr;
   shadow->valid = true;
+  shadow->uploaded_flat = context == g_immediate && flat_lumiere_camera(shadow->camera);
 }
 
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
@@ -984,6 +1001,53 @@ void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subres
   shadow->valid = full;
   shadow->binding.reset();
   if (shadow->valid) std::memcpy(shadow->camera.data(), data, profile().cam.bytes);
+  shadow->uploaded_flat = shadow->valid && context == g_immediate && flat_lumiere_camera(shadow->camera);
+}
+
+void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource) {
+  if (subresource || context != g_immediate || profile().cam.bytes != 608 || !qualified(resource)) return;
+  lifetime::Identity source;
+  {
+    const std::lock_guard lk(g_mutex);
+    auto* shadow = camera_shadow(context, resource, false);
+    if (!shadow || !std::exchange(shadow->uploaded_flat, false)) return;
+    source = shadow->resource.lock();
+  }
+  if (!source) return;
+
+  // WRITE_DISCARD leaves the game's resource bound. Restore it in stages where our private
+  // world camera for that exact resource would hide the HUD upload.
+  constexpr std::array getters{&ID3D11DeviceContext::VSGetConstantBuffers, &ID3D11DeviceContext::PSGetConstantBuffers,
+                               &ID3D11DeviceContext::CSGetConstantBuffers};
+  constexpr std::array setters{&ID3D11DeviceContext::VSSetConstantBuffers, &ID3D11DeviceContext::PSSetConstantBuffers,
+                               &ID3D11DeviceContext::CSSetConstantBuffers};
+  const ComPtr<ID3D11Buffer> native(static_cast<ID3D11Buffer*>(resource));
+  unsigned restored = 0;
+  for (size_t i = 0; i < getters.size(); ++i) {
+    ComPtr<ID3D11Buffer> current;
+    (context->*getters[i])(2, 1, current.GetAddressOf());
+    {
+      const std::lock_guard lk(g_mutex);
+      const auto binding = g_copies.find(current.Get());
+      if (!binding || binding->source.lock() != source) continue;
+    }
+    const auto set = setters[i];
+    sr::InternalScope internal;
+    auto* buffer = native.Get();
+    (context->*set)(2, 1, &buffer);
+    if (aco::g_rec_on.load(std::memory_order_relaxed)) {
+      aco::rec_push([native, set](ID3D11DeviceContext* replay) {
+        auto* buffer = native.Get();
+        (replay->*set)(2, 1, &buffer);
+      });
+    }
+    ++restored;
+  }
+  if (restored) {
+    static std::atomic<unsigned> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 4)
+      ACO_LOG("stereo: restored Unity's flat HUD camera in %u stage(s)", restored);
+  }
 }
 
 unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT start, UINT count,

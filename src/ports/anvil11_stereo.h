@@ -26,6 +26,7 @@ void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subreso
 void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
              const void* data);
+void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
 void finish_list(ID3D11DeviceContext* context, ID3D11CommandList* list);
 void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list);
 void drawn(ID3D11DeviceContext* context);
