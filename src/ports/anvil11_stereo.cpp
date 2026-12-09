@@ -1304,12 +1304,16 @@ void end_frame() {
   prune_camera_records();
 }
 
-void resize() {
+static void cancel_recording(const char* result) {
   end_present();
   g_eye_surfaces = {};
   if (!g_active) return;
   aco::rec_free(aco::rec_stop(false));
-  stop(R"({"state":"failed","reason":"rendering mode changed during capture"})");
+  stop(result);
+}
+
+void resize() {
+  cancel_recording(R"({"state":"failed","reason":"rendering mode changed during capture"})");
 }
 
 bool wants_packed_output(IDXGISwapChain* chain) {
@@ -1325,7 +1329,8 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
   if (!g_scratch) return false;
   if (g_continuous && (!wants_packed || g_half_separation != config().eye_offset_m ||
                        g_convergence != config().convergence_m)) {
-    resize();
+    cancel_recording(wants_packed ? R"({"state":"waiting","reason":"camera settings changed"})"
+                                  : R"({"state":"idle"})");
     g_retry_after = 0;
   }
   bool arm = false;
@@ -1352,7 +1357,7 @@ bool present(IDXGISwapChain* chain, bool wants_packed) {
   if (!qualified_frame(chain, &size)) {
     if (g_continuous) {
       g_retry_after = 15;
-      if (g_active) resize();
+      if (g_active) cancel_recording(R"({"state":"waiting","reason":"no qualified scene"})");
       else g_continuous = false;
       return false;
     }

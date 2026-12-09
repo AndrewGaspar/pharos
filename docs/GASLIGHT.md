@@ -920,6 +920,17 @@ black Quality pane in Unity r78 despite two successful DLSS evaluations.
 `stereo resources` reports cumulative private camera buffer creations, current live
 camera buffers, command-list metadata entries and the replay generation.
 
+Rayblaster r109 on `cc32660` presented 2,250 additional native half-SBS pairs
+in 75 seconds at 1280×720 with the 30 fps cap. The run allocated 60,811 new
+camera buffers during that interval. At most 37 remained live in the 26 samples.
+The game's early and late median GPU memory use was 3,828 MiB, and CPU resident
+memory went from 4,089 to 4,153 MiB. Unity was also running. After stereo was
+switched off, the live camera and list counts both fell to zero and the game
+restored FXAA. The saved game setting was FXAA throughout. The same-camera
+screen captures also show a regression: the minimap, weapon HUD and pause
+labels disappeared in stereo. Successful rendering and stable buffer counts
+in this run cover the scene and resource lifetime only.
+
 Rayblaster r98 measured the first native replay at a fixed 1280×720 Sequence 4 alley. At zero
 separation the mean absolute RGB difference was 0.0193 out of 255 across the image. At 64 mm,
 phase correlation measured −12.86, +9.04 and +13.04 px horizontal disparities on the near trim,
