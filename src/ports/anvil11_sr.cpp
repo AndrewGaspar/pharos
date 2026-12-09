@@ -53,15 +53,16 @@ thread_local bool t_internal = false;
 namespace {
 
 // ---- the game's passes, by pixel shader (the port's profile: gaslight_profile.cpp, lumiere_profile.cpp) ----
-constexpr int kPerRole = 4;
-std::atomic<ID3D11PixelShader*> g_role_ps[kRoles][kPerRole];
+// DXGI may reuse a released shader's address. The role belongs to the actual D3D11 object.
+constexpr GUID kPassRoleTag{0x93ca6cbb, 0x7f49, 0x4e51, {0xaa, 0xb0, 0xba, 0x26, 0xe5, 0xb2, 0xa5, 0x05}};
 
 Role role_of(ID3D11PixelShader* ps) {
-  if (!ps) return kNone;
-  for (int r = 1; r < kRoles; ++r)
-    for (auto& p : g_role_ps[r])
-      if (p.load(std::memory_order_relaxed) == ps) return Role(r);
-  return kNone;
+  Role role = kNone;
+  UINT bytes = sizeof(role);
+  if (!ps || FAILED(ps->GetPrivateData(kPassRoleTag, &bytes, &role)) || bytes != sizeof(role) ||
+      role <= kNone || role >= kRoles)
+    return kNone;
+  return role;
 }
 
 // ---- the main camera buffer (the profile's CamLayout; Syndicate: b2, 656 bytes = 41 float4 rows,
@@ -3354,13 +3355,9 @@ void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
   for (size_t i = 0; i < prof.npasses; ++i) {
     const PassHash& rh = prof.passes[i];
     if (rh.hash != hash) continue;
-    for (auto& slot : g_role_ps[rh.role]) {
-      ID3D11PixelShader* expected = nullptr;
-      if (slot.compare_exchange_strong(expected, ps)) {
-        ACO_LOG("sr: pixel shader %016llx (%s) created", (unsigned long long)hash, rh.name);
-        return;
-      }
-    }
+    if (role_of(ps) != rh.role && SUCCEEDED(ps->SetPrivateData(kPassRoleTag, sizeof(rh.role), &rh.role)))
+      ACO_LOG("sr: pixel shader %016llx (%s) created", (unsigned long long)hash, rh.name);
+    return;
   }
 }
 

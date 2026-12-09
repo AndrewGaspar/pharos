@@ -44,6 +44,7 @@ struct Shader {
   const char* kind;
   std::vector<uint8_t> bytecode;
 };
+bool g_save_bytecode = false;  // Set before installing the shader creation hooks.
 std::shared_mutex g_shaders_mu;
 std::unordered_map<uint64_t, Shader> g_shaders;
 
@@ -778,17 +779,19 @@ void hook_context(ID3D11DeviceContext* ctx) {
 
 // ---- device hooks ----
 
-void remember(ID3D11DeviceChild* shader, const char* kind, const void* bytes, SIZE_T size) {
-  if (!shader || !bytes || size < 20 || memcmp(bytes, "DXBC", 4)) return;
+uint64_t remember(ID3D11DeviceChild* shader, const char* kind, const void* bytes, SIZE_T size) {
+  if (!shader || !bytes || size < 20 || memcmp(bytes, "DXBC", 4)) return 0;
   uint64_t h;
   memcpy(&h, static_cast<const uint8_t*>(bytes) + 4, sizeof(h));
   shader->SetPrivateData(kHashTag, sizeof(h), &h);
+  if (!g_save_bytecode) return h;
   std::unique_lock lock(g_shaders_mu);
   auto [it, inserted] = g_shaders.try_emplace(h);
   if (inserted) {
     it->second.kind = kind;
     it->second.bytecode.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + size);
   }
+  return h;
 }
 
 template <typename T, const size_t& slot>
@@ -796,13 +799,9 @@ HRESULT WINAPI hk_CreateShader(ID3D11Device* dev, const void* bytes, SIZE_T size
   HRESULT hr = orig<decltype(hk_CreateShader<T, slot>)>(dev, slot)(dev, bytes, size, link, out);
   if (SUCCEEDED(hr) && out && *out) {
     const char* kind = std::is_same_v<T, ID3D11VertexShader> ? "vs" : std::is_same_v<T, ID3D11PixelShader> ? "ps" : "cs";
-    remember(*out, kind, bytes, size);
+    const uint64_t h = remember(*out, kind, bytes, size);
     if constexpr (std::is_same_v<T, ID3D11PixelShader>) {
-      if (bytes && size >= 20 && !memcmp(bytes, "DXBC", 4)) {
-        uint64_t h;
-        memcpy(&h, static_cast<const uint8_t*>(bytes) + 4, sizeof(h));
-        sr::pixel_shader_created(*out, h);
-      }
+      if (h) sr::pixel_shader_created(*out, h);
     }
   }
   return hr;
@@ -848,7 +847,8 @@ uint64_t shader_hash(ID3D11DeviceChild* shader) {
   return h;
 }
 
-void install(ID3D11Device* dev) {
+void install(ID3D11Device* dev, bool save_bytecode) {
+  g_save_bytecode = save_bytecode;
   hook_vtable(dev, Device_CreateVertexShader,
               reinterpret_cast<void*>(hk_CreateShader<ID3D11VertexShader, Device_CreateVertexShader>));
   hook_vtable(dev, Device_CreatePixelShader,

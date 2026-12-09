@@ -719,7 +719,7 @@ void d3d11_device_created(ID3D11Device* dev, const char* via) {
   // The recorder's device and context hooks are SR's too; recording itself needs [trace].
   if (n == 1) {
     g_traced = anvil11::config().trace;
-    anvil11::trace::install(dev);
+    anvil11::trace::install(dev, g_traced.load());
     anvil11::sr::install(dev);
   }
 }

@@ -15,7 +15,7 @@
 // shaders listed by hash prefix in <out>\cbwatch.txt, and every draw with `capture N all`.
 namespace anvil11::trace {
 // Device and context hooks. Call for the game's device before it records anything.
-void install(ID3D11Device* device);
+void install(ID3D11Device* device, bool save_bytecode);
 // From the swapchain's Present.
 void on_present();
 // Arms a capture of `frames` frames; `all_cbs` dumps constant buffers for every draw.
