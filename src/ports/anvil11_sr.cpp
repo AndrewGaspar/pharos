@@ -3341,8 +3341,9 @@ bool fitted_fg_scene(unsigned index, uint64_t frame, FgInputs& in) {
 bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
-  if (eye_sources_active() || sc != C.sc || frame == kNoFrame || S.fg_frame != frame || S.fg_copy != frame || !S.mv ||
-      !S.fg_depth)
+  // The mirrored transport has two copies of the real frame and no independent eye inputs.
+  if (eye_sources_active() || C.carrier || sc != C.sc || frame == kNoFrame || S.fg_frame != frame ||
+      S.fg_copy != frame || !S.mv || !S.fg_depth)
     return false;
   FgInputs input{};
   input.mv = S.mv.Get();
