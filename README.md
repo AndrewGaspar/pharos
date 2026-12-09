@@ -1,24 +1,38 @@
-# Pharos
+# Pharos and ports
 
-A from-source mod for **Assassin's Creed Origins** (PC, v1.62): NVIDIA DLSS 4.5 Super Resolution in
-place of the game's TAA, NVIDIA Reflex, DLSS Frame Generation / Multi Frame Generation, and denser
-city crowds. Named after the Lighthouse of Alexandria.
+From-source rendering mods for five **Assassin’s Creed** PC games on Linux/Proton. Each mod ships
+NVIDIA DLSS 4.5 Super Resolution and native-resolution DLAA. Pharos, the original mod for Origins
+v1.62, is named after the Lighthouse of Alexandria.
 
-Development ports for Odyssey (Aegis) and Valhalla (Bifrost) are documented in [the port notes](docs/PORTS.md).
+| Game | Mod | Release features |
+| --- | --- | --- |
+| Origins | Pharos (D3D11) | Reflex, Frame Generation, experimental stereo 3D, denser crowds, longer draw distances and smoother cloth animation |
+| Odyssey | [Aegis](docs/PORTS.md#aegis--odyssey) (D3D11) | Reflex, Frame Generation, experimental stereo 3D and Discovery Tour controls for phone streams |
+| Valhalla | [Bifrost](docs/PORTS.md#bifrost--valhalla) (D3D12) | Native D3D12 Frame Generation in SDR, experimental stereo 3D and live render-scale controls |
+| Unity | [Lumière](docs/LUMIERE.md) (D3D11) | A full-resolution HUD, full-frame rendering on wide and tall displays, and live display and graphics options |
+| Syndicate | [Gaslight](docs/GASLIGHT.md) (D3D11) | A full-resolution HUD, live render scale and display controls, and selected live graphics options |
 
-The Origins lab also supports [face-mounted sensor rigs](docs/SENSOR_RIG.md) for virtual-clock camera and pose capture.
+Pharos, Aegis and Bifrost offer fixed 2× through 6× frame generation where the GPU and driver support it,
+plus an automatic multiplier. Stereo uses a separate presentation mode selected at launch and renders
+both eyes from the same simulation step. It supports half-width and full-width side-by-side output
+and layered startup artwork.
+Pharos and Aegis preserve HDR highlights in generated frames when the game outputs HDR.
+[Frame generation](docs/FRAME_GENERATION.md) and [stereo setup](docs/STEREO.md).
 
-Built with mingw; it loads as a `d3d11.dll` proxy. The exe is Denuvo + VMProtect protected and is
-never modified on disk: rendering changes happen at the D3D11 API level, and the world tweaks
-(crowds, LOD, cloth) adjust engine data and object vtables in memory at runtime.
+Aegis adapts Discovery Tour to portrait and landscape phone streams with tap-to-walk, touch camera
+controls, maps, menus and tour information. Tap-to-walk follows the game’s navigation mesh where
+it can find a route. [Touch controls](docs/TOUCH.md) and [Odyssey port notes](docs/PORTS.md#aegis--odyssey).
 
-Status: DLSS SR (all quality modes + DLAA), NVIDIA Reflex and DLSS Frame Generation (D3D12 route via
-vkd3d-proton, F9 toggle) working; see [docs/FRAME_GENERATION.md](docs/FRAME_GENERATION.md).
-Game-data tweaks: `[world] npc_density` / `npc_distance` (bigger crowds: the engine's spawn cap
-and spawn distance), `[world] lod_distance`, `[cloth] mode=render`; see `dist/pharos.ini` and
-docs/ENGINE_NOTES.md.
+## Install with Quiver
 
-## Results (RTX 5070 Laptop, 2560x1600, Discovery Tour / Siwa village, uncapped)
+Add the game’s mod to a [Quiver](https://github.com/AndrewGaspar/quiver) profile and launch that
+profile. The mod’s Options page exposes the available rendering controls. **Skip intro videos** is a
+separate fix for each game. It skips startup logos and localized notices. Quiver provides the Origins
+fix. The repository includes packages for [Odyssey](dist/ports/odyssey-skip-intros),
+[Valhalla](dist/ports/valhalla-skip-intros), [Unity](dist/ports/unity-skip-intros) and
+[Syndicate](dist/ports/syndicate-skip-intros). [Build and install from source](#build-from-source).
+
+## Pharos results (RTX 5070 Laptop, 2560x1600, Discovery Tour / Siwa village, uncapped)
 
 Render scale 0.5 (DLSS Performance, 1280x800 -> 2560x1600), same view, GPU-bound:
 
@@ -45,20 +59,27 @@ display scanout not included):
 | DLSS Performance | 48.6 ms | **36.5 ms** (no fps cost) |
 | Game TAA (CPU-bound, 144 fps) | 27.0 ms | 26.5 ms (142 fps) |
 
+### Pharos controls
+
 Press **F10** in game (`toggle_key`) to switch between DLSS and the game's own TAA live.
 
 Press **F9** in game (`[fg] toggle_key`) to turn DLSS Frame Generation on and off live (with
 `[fg] mode=d3d12`, the default; `[fg] enabled` sets the state at start). Off presents each frame
 straight away like `mode=off`, so the latency difference can be felt directly.
 
-DLSS Multi Frame Generation (RTX 50): `[fg] count=2..6` sets the multiplier (frames presented per
-real frame, up to 6x with the SDK's nvngx_dlssg 310.9.16), `count=auto` picks it per second so that
-real fps x multiplier reaches the display refresh (`[fg] target_hz`, default the detected refresh;
-the real rate is capped at refresh / multiplier). See docs/FRAME_GENERATION.md, "Multi Frame Generation".
+On RTX 50, `[fg] count=2..6` sets the number of frames presented per real frame. `count=auto`
+adjusts the multiplier toward `[fg] target_hz`, which defaults to the detected display refresh.
+[Multi Frame Generation](docs/FRAME_GENERATION.md#multi-frame-generation-2026-11-17).
 
-## How it works
+`[world] npc_density` and `npc_distance` raise the crowd spawn cap and distance. Use
+`[world] lod_distance` for distant geometry and `[cloth] mode=render` for cloth animation at the
+render rate. [Pharos settings](dist/pharos.ini) and [engine notes](docs/ENGINE_NOTES.md).
 
-See [docs/ENGINE_NOTES.md](docs/ENGINE_NOTES.md) for the reverse-engineered frame structure.
+## How Pharos works
+
+Pharos builds with MinGW-w64 and loads as a `d3d11.dll` proxy. It leaves the game executable on
+disk intact. Rendering changes happen at the D3D11 API level, and the crowd, LOD and cloth tweaks
+adjust engine data in memory. [Origins frame structure](docs/ENGINE_NOTES.md).
 
 1. **Pass classification** — shaders are classified at creation by names in their DXBC reflection
    data (`TemporalAA_*`, `ConvertLinearZParams_*`, `UICompositingParameters_*`), so all ~60 TAA
@@ -93,30 +114,47 @@ What injection can't reach is the game's own simulation → render pipeline (~3 
 to the frame being recorded): the simulation thread's frame start isn't visible at the API level
 (see docs/ENGINE_NOTES.md, "Threads and input").
 
-## Build
+## Build from source
+
+Install CMake, Ninja and MinGW-w64, then fetch the SDKs and build Pharos.
 
 ```sh
-scripts/fetch-deps     # NVIDIA DLSS SDK 310.9.16 (headers + nvngx_dlss.dll) into third_party/
-scripts/package        # CMake + mingw-w64 -> build/mod/{d3d11.dll,nvngx_dlss.dll,pharos.ini}
+scripts/fetch-deps
+scripts/package        # build/mod contains the Origins proxy, DLSS libraries and settings
 ```
 
-## Install
+Package the ports with the commands below. Aegis and Bifrost read shader signatures from your
+installed game and need a new signature table after a game update. Lumière and Gaslight use
+embedded shader signatures.
 
-Copy `build/mod/*` next to `ACOrigins.exe` (settings: `pharos.ini`, log: `pharos.log`; an
-older install's `aco_dlss.ini` is still read if there is no `pharos.ini`). Under Proton/Wine (Lutris), the game must load the
-native `d3d11.dll` from its directory: add `WINEDLLOVERRIDES=d3d11=n,b` to the environment of the
-Ubisoft Connect runner (the game inherits Connect's environment). NVAPI must be enabled
-(`PROTON_ENABLE_NVAPI=1`, default in GE-Proton).
+```sh
+scripts/package-port odyssey "/path/to/Assassin's Creed Odyssey"
+scripts/package-port valhalla "/path/to/Assassin's Creed Valhalla"
+scripts/package-port unity -
+scripts/package-port syndicate -
+```
+
+Install the resulting `build/ports/<mod>/package` with Quiver. For example, run
+`quiver mods 5059 install build/ports/aegis/package` for Odyssey, then add Aegis to a profile.
+[Port packaging notes](docs/PORTS.md#build-and-run).
+
+### Install Pharos manually
+
+Copy the contents of `build/mod` next to `ACOrigins.exe`. Settings are in `pharos.ini` and the log
+is `pharos.log`. Older installs can still use `aco_dlss.ini` when `pharos.ini` is absent. Under
+Proton or Wine, add `WINEDLLOVERRIDES=d3d11=n,b` to the Ubisoft Connect runner’s environment so
+the game loads the proxy. Enable NVAPI with `PROTON_ENABLE_NVAPI=1`, the default in GE-Proton.
 
 Set the render resolution with the game's *Resolution Scale* option (or `render_scale` in
 `pharos.ini`): 0.5 = Performance, 0.58 = Balanced, 0.667 = Quality, 1.0 = DLAA. Keep
 *Adaptive Quality* off. See `dist/pharos.ini` for all options; most are reloaded live.
 
-## Development workflow (headless, Linux)
+## Origins development and optical capture
 
-Tests run in a Quiver lab instance (`quiver lab`, a disposable headless clone of the installed game
-in podman with gamescope and the GPU, licensed through quiverd; see `CLAUDE.md` and
-docs/ENGINE_NOTES.md, Tools):
+Tests run in a disposable headless Quiver lab clone with gamescope and GPU access. The Origins lab
+also supports virtual-clock recording of calibrated camera images and poses from animated
+face-mounted or fixed world rigs. [Development workflow](CLAUDE.md) and
+[sensor rig protocol](docs/SENSOR_RIG.md).
 
 ```sh
 tools/lab/setup origins            # once: configure the instance for Pharos (d3d11=n,b, build/mod, aliases)
@@ -127,14 +165,3 @@ quiver lab set origins 'pharos:[reflex]fps_limit=60' --wait   # live pharos.ini 
 quiver lab shot origins out.png --settle 2
 quiver lab logs origins            # the run folder: pharos.log, captures, DXVK and game logs
 ```
-
-The old podman harness (`scripts/aco`, `aco-t*` containers) is deprecated.
-
-## Roadmap
-
-- Reflex (NVAPI low-latency markers) and DLSS Frame Generation (D3D11 has no native DLSS-G path;
-  needs D3D11->D3D12/Vulkan interop or a Vulkan-level implementation under DXVK).
-- Feed the engine's `ResponsiveAA` mask (particles) to DLSS as bias-current-colour mask.
-- Longer jitter sequence for upscaling ratios (engine uses ~8-16 phases).
-- HDR (pre-tonemap) DLSS placement, running tonemap/bloom at display resolution.
-- Camera-cut detection for DLSS reset.
