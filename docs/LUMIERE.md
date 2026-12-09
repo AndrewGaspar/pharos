@@ -355,6 +355,19 @@ saw no numbered file events through the garden and the apple objective after
 owner-write permission was restored. A restartable Versailles checkpoint
 still needs a separate live verification.
 
+Rayblaster r101 used the fixed Quiver fixture installer. The six
+original save files matched the stopped clone by hash and were
+owner-writable before launch. A watcher armed before boot observed
+the game close `2.save.tmp`, rename the previous canonical save and
+publish a new `2.save` as the first courtyard objective completed.
+After a graceful exit, fresh run r102 used the untouched working save.
+Continue loaded the first courtyard duel with the parry prompt, and
+the player responded to controller input. The sealed four-file
+`lab-courtyard-cold-r102` fixture matches the stopped r102 clone and
+provides a verified starting point after the vault traversal. The
+original clone, save bytes and modes, and display settings were
+verified after restoration. A cold Versailles resume remains pending.
+
 ## The render size (live, r14-r33)
 
 Lumière uses the shared [device ownership and display mode rules](GASLIGHT.md#which-device-owns-the-renderer).
