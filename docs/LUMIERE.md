@@ -10,10 +10,17 @@ Each claim says how it was established. **Static** means read from files in the 
 from the protected code). **Live** means seen in a lab run. **Measured** means taken from a
 capture, log or timed run, with the run number.
 
-## Released baseline and SDR candidate
+## Quiver release
 
-The package manifest remains at `0.1.0-dev.3`. The later SDR frame-generation and
-stereo results below describe the candidate source. Both features default to off.
+Lumière `0.1.0-dev.4` adds opt-in native HDR for mono Quiver streams.
+Rayblaster lab r115 verified Unity's vault at the native iPhone mode of
+2868×1320 at 120 Hz. The game produced the signed tone-map and HUD graph
+at 3036×1320, and Lumière used the game's final-copy coordinates to
+filter it into the FP16 scRGB swapchain. The independent Gamescope
+capture peaked at 999.375 nits. The 16:9 Bink image fit within the
+phone frame and peaked at 202.45 nits. [Quiver HDR setup](ANVIL11_HDR.md)
+
+SDR frame generation and stereo default to off.
 `scripts/package-port unity -` builds the D3D11 proxy and includes the bundled
 NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
 options. [Frame Generation](FRAME_GENERATION.md)

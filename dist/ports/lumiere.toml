@@ -2,7 +2,7 @@ id = "lumiere"
 name = "Lumière"
 version = "0.1.0-dev.4"
 kind = "mod"
-description = "DLSS Super Resolution for Assassin's Creed Unity, with the HUD drawn at the display's resolution (development build)."
+description = "DLSS Super Resolution with a full-resolution HUD, plus opt-in native HDR for mono Quiver streams in Assassin's Creed Unity (development build)."
 save_compatible = true
 products = [857]
 

@@ -113,9 +113,13 @@ mode-list translation may normalize a requested alias only when it
 resolves to the actual monitor extent. The game's completed image is
 presented at 203-nit paper white on incomplete or movie frames. The
 operator can check for actual world HDR in the mod's `present scene`
-log and the stream's capture format. The phone-size geometry test
-establishes the admitted dimensions. End-to-end client delivery
-requires a live stream.
+log and the stream's capture format. Rayblaster's live lab fixtures
+verified both ports at the native iPhone mode of 2868×1320 at 120 Hz.
+Unity's distinct 3036×1320 scene alias is currently qualified only for
+that measured output mode. The 1080p-class setting in Quiver for iOS
+preserves the phone's aspect ratio and requests a different width.
+The lab verifies HDR from the game into Gamescope. The phone client
+can separately show `HDR10 · PQ` in its full stream statistics.
 
 Unity r113 negotiated a 2868×1320 HDR lab output and resolved the
 engine's 3036×1320 mode alias to it. During the disclaimer, the trace
@@ -141,6 +145,28 @@ mode list's alias, keeps the game's refresh setting and makes one
 request per native extent, with the normal retry while the game is
 busy. The HDR pass still requires the separately witnessed matching
 scene and HUD graph. Gaslight keeps its ordinary native mode selection.
+
+After the mode request, the r114 vault trace measured a 3036×1320 tone,
+grade and multisampled HUD feeding the signed full-width 2868×1320 final
+copy. The HDR path uses the native final-copy vertex shader and UVs to
+filter the composed scene and HUD horizontally in linear light. This
+keeps the game's clip transform. It falls back to the completed SDR
+frame at paper white if any frame, extent or resource check fails.
+The software D3D11 fixture compared both normal and reflected final-copy
+UVs with a CPU area filter. All 432 white HUD component samples were
+202.97 nits, and the 99th-percentile absolute error was 0.00433 scRGB.
+
+The r115 Unity movie capture measured 2348 active columns including the
+filtered edges of the 2346.67-pixel 16:9 fit. It peaked at 202.45 nits
+of luminance. The signed Bink conversion compensates for the same
+3036-to-2868 mapping before the native final copy.
+
+By the r115 vault capture, the mod had composed 375 alias HDR frames.
+The paired world dump recorded all five signed passes at frame 2091,
+and the independent 2868×1320 Gamescope scRGB image peaked at 999.375
+nits. The r138 Gaslight lab used the same physical mode with its
+same-size scene graph. Its raw Whitechapel image peaked at 854.85 nits,
+and the rendered Evie menu reached 999.375 nits.
 
 The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
 exercises the same mono stream geometry and DXGI output checks in a
