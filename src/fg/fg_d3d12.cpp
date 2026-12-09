@@ -240,7 +240,7 @@ struct StereoState {
   FgSceneRegion scene_region;
   uint64_t last_input_frame = 0;
   int64_t retry_at = 0;
-  bool reset = true, active = false;
+  bool reset = true, active = false, recompose_hud = false;
 } Stereo;
 
 // The display's refresh rate: [fg] refresh_hz, or (0) what the swapchain's mode / the display mode
@@ -2301,7 +2301,8 @@ bool stereo_device(const FgStereoInputs& inputs, ID3D11Texture2D* target) {
   for (unsigned i = 0; i < 2; ++i) {
     for (auto* resource : {static_cast<ID3D11Resource*>(inputs.color[i]), inputs.eye[i].depth,
                            static_cast<ID3D11Resource*>(inputs.eye[i].mv),
-                           static_cast<ID3D11Resource*>(inputs.eye[i].hudless)}) {
+                           static_cast<ID3D11Resource*>(inputs.eye[i].hudless),
+                           static_cast<ID3D11Resource*>(inputs.overlay[i])}) {
       if (!resource) continue;
       ComPtr<ID3D11Device> device;
       resource->GetDevice(&device);
@@ -2352,14 +2353,25 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
   const unsigned feat_gen = unsigned(hi - 1);
   const auto region = inputs.eye[0].scene_region;
   const auto scene = region.resolved(eye_desc.Width, eye_desc.Height);
+  const bool recompose = cfg.fg_hudless && region == FgSceneRegion{} && inputs.draw_overlay &&
+                         inputs.overlay[0] != inputs.overlay[1] &&
+                         eye_texture(inputs.overlay[0], DXGI_FORMAT_R8G8B8A8_UNORM, scene.width, scene.height) &&
+                         eye_texture(inputs.overlay[1], DXGI_FORMAT_R8G8B8A8_UNORM, scene.width, scene.height);
   if (arrive < Stereo.retry_at) return fallback();
   if (!stereo_resources(eye_desc, bd, region, feat_gen)) {
     Stereo.retry_at = arrive + 2000000;
     return fallback();
   }
-  Stereo.reset |= inputs.eye[0].frame != Stereo.last_input_frame + 1 || Stereo.scene_region != region;
+  if (Stereo.recompose_hud != recompose) {
+    static unsigned hud_notices = 0;
+    if (hud_notices++ < 8)
+      ACO_LOG("fg12: stereo native HUD recomposition %s", recompose ? "on" : "off");
+  }
+  Stereo.reset |= inputs.eye[0].frame != Stereo.last_input_frame + 1 || Stereo.scene_region != region ||
+                  Stereo.recompose_hud != recompose;
   Stereo.last_input_frame = inputs.eye[0].frame;
   Stereo.scene_region = region;
+  Stereo.recompose_hud = recompose;
   const Interpolation interp{n_gen, feat_gen, ++S.backbuffer_id};
   for (unsigned i = 0; i < 2; ++i) {
     const auto& input = inputs.eye[i];
@@ -2371,7 +2383,8 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
   for (unsigned i = 0; i < 2; ++i) {
     auto& eye = Stereo.eye[i];
     bool reset = Stereo.reset;
-    if (!generate(inputs.eye[i], inputs.color[i], eye.textures, eye.feature, interp, reset)) return fallback();
+    auto* backbuffer = recompose ? inputs.eye[i].hudless : inputs.color[i];
+    if (!generate(inputs.eye[i], backbuffer, eye.textures, eye.feature, interp, reset)) return fallback();
   }
   Stereo.reset = false;
   if (warming_up) {
@@ -2398,6 +2411,14 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
       wait_until(now_us() + step);
     }
     ID3D11Texture2D* colors[] = {left.out[i].t11, right.out[i].t11};
+    ComPtr<ID3D11Texture2D> composited[2];
+    if (recompose) {
+      if (!inputs.draw_overlay(0, colors[0], inputs.overlay[0], composited[0].GetAddressOf()) ||
+          !inputs.draw_overlay(1, colors[1], inputs.overlay[1], composited[1].GetAddressOf()))
+        break;
+      colors[0] = composited[0].Get();
+      colors[1] = composited[1].Get();
+    }
     if (region != FgSceneRegion{}) {
       for (unsigned eye = 0; eye < 2; ++eye) {
         auto* full = Stereo.eye[eye].composed.Get();

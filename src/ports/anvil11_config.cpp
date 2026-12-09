@@ -130,6 +130,7 @@ void reload_config() {
   if (c.fg_count_min > c.fg_count_max) std::swap(c.fg_count_min, c.fg_count_max);
   c.fg_target_hz = fg_number(read(ini, L"fg", L"target_hz", "0"), 30, 1000, 0);
   if (aco::lab_active()) {
+    c.fg_recompose_hud = truthy(read(ini, L"fg", L"recompose_hud", "0"));
     c.fg_trace_presents = fg_number(read(ini, L"fg", L"trace_presents", "1200"), 1, 2400, 1200);
     c.fg_trace_shots = std::min(c.fg_trace_presents, fg_number(read(ini, L"fg", L"trace_shots", "120"), 0, 240, 120));
     c.fg_bootstrap_delay_ms = fg_number(read(ini, L"fg", L"bootstrap_delay_ms", "0"), 0, 10000, 0);
