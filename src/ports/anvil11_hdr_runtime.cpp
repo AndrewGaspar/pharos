@@ -82,7 +82,19 @@ float4 presentOutput(float4 position : SV_Position) : SV_Target {
   float4 completed = composeOutput(position);
   return float4(completed.rgb * (PaperWhiteNits / 80.0), completed.a);
 }
+float4 presentSpatialHud(float4 position : SV_Position) : SV_Target {
+  float4 completed = composeSpatialHud(position);
+  return float4(completed.rgb * (PaperWhiteNits / 80.0), completed.a);
+}
 )";
+
+enum class HudPath { none, output_mirror, spatial_native };
+
+const char* hud_name(HudPath path) {
+  if (path == HudPath::output_mirror) return "output_mirror";
+  if (path == HudPath::spatial_native) return "spatial_native";
+  return "none";
+}
 
 struct SrSurface {
   ComPtr<ID3D11Texture2D> texture;
@@ -100,6 +112,7 @@ struct Carrier final : IUnknown {
   Extent output{};
   bool sr_layout = false;
   bool sr_eval = false;
+  bool sr_spatial_hud = false;
   std::atomic<bool> split_client{false};
   Output display;
   bool retired_hdr = false;
@@ -112,6 +125,7 @@ struct Carrier final : IUnknown {
   uint64_t dump_frame = 0;
   uint64_t dump_sr_frame = 0, dump_sr_generation = 0;
   bool dump_sr_reset = false;
+  HudPath dump_hud_path = HudPath::none, sr_hud_path = HudPath::none;
   const char* dump_kind = "none";
   uint64_t generation = 1, number = 0, world_frames = 0, sdr_frames = 0, stock_frames = 0;
   int previous_path = -1;
@@ -129,10 +143,13 @@ struct Carrier final : IUnknown {
   ComPtr<ID3D11SamplerState> scale_sampler;
   ComPtr<ID3D11Buffer> constants;
   ComPtr<ID3D11RasterizerState> raster;
-  ComPtr<ID3D11PixelShader> prefilter, gain_guide, sr_present;
+  ComPtr<ID3D11PixelShader> prefilter, gain_guide, sr_present, sr_spatial_present;
   ComPtr<ID3D11Buffer> sr_constants;
   SrSurface sr_input, sr_gain, sr_output;
   ComPtr<ID3D11ShaderResourceView> sr_hud;
+  ComPtr<ID3D11Texture2D> native_hud_snapshot;
+  ComPtr<ID3D11ShaderResourceView> native_hud_view;
+  uintptr_t native_hud_source = 0;
   uint64_t sr_frames = 0, sr_submitted = 0, sr_pending = 0;
   sr::HdrEvaluation last_sr;
 
@@ -315,7 +332,9 @@ bool sr_programs(Carrier& c) {
   };
   const D3D11_BUFFER_DESC constants{sizeof(SrShaderParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
   return make("prefilter", c.prefilter) && make("prepareGainGuide", c.gain_guide) &&
-         make("presentOutput", c.sr_present) && SUCCEEDED(c.device->CreateBuffer(&constants, nullptr, &c.sr_constants));
+         make("presentOutput", c.sr_present) &&
+         (!c.sr_spatial_hud || make("presentSpatialHud", c.sr_spatial_present)) &&
+         SUCCEEDED(c.device->CreateBuffer(&constants, nullptr, &c.sr_constants));
 }
 
 bool enable_output(IDXGISwapChain* chain, Carrier& c) {
@@ -342,6 +361,7 @@ void fresh_frame(Carrier& c) {
   c.frame.game_buffer = reinterpret_cast<uintptr_t>(c.game.Get());
   c.hud_srv.Reset();
   c.sr_hud.Reset();
+  c.native_hud_source = 0;
 }
 
 HRESULT driver_resize(IDXGISwapChain* chain, const Carrier& c, UINT width, UINT height, DXGI_FORMAT format) {
@@ -688,9 +708,12 @@ bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
     c.last_sr.status = "missing signed scene or final copy";
     return false;
   }
-  if (!c.sr_hud || !hud::still_ready(c.immediate.Get(), c.generation, c.number) ||
-      !typed_input(c.sr_hud.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2DMS) ||
-      !shape(texture(c.sr_hud.Get()).Get(), kSdr, c.output.width, c.output.height, 2)) {
+  const bool mirror = c.sr_hud && hud::still_ready(c.immediate.Get(), c.generation, c.number) &&
+                      typed_input(c.sr_hud.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2DMS) &&
+                      shape(texture(c.sr_hud.Get()).Get(), kSdr, c.output.width, c.output.height, 2);
+  const bool spatial = !mirror && c.sr_spatial_hud && c.native_hud_view &&
+                       c.native_hud_source && c.native_hud_source == c.frame.hud.source;
+  if (!mirror && !spatial) {
     c.last_sr.status = "missing current output HUD";
     return false;
   }
@@ -714,14 +737,43 @@ bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
     return false;
   ID3D11ShaderResourceView* guide_inputs[6]{nullptr, c.grade_srv.Get(), c.sr_input.srv.Get()};
   draw_sr_pass(c, c.gain_guide.Get(), c.sr_gain.rtv.Get(), c.output, params, guide_inputs);
-  ID3D11ShaderResourceView* present_inputs[6]{nullptr, nullptr, nullptr, c.sr_output.srv.Get(), c.sr_gain.srv.Get(),
-                                               c.sr_hud.Get()};
-  draw_sr_pass(c, c.sr_present.Get(), target.Get(), c.output, params, present_inputs);
+  auto* overlay = mirror ? c.sr_hud.Get() : c.native_hud_view.Get();
+  ID3D11ShaderResourceView* present_inputs[6]{nullptr, nullptr, nullptr, c.sr_output.srv.Get(), c.sr_gain.srv.Get(), overlay};
+  draw_sr_pass(c, mirror ? c.sr_present.Get() : c.sr_spatial_present.Get(), target.Get(), c.output, params, present_inputs);
+  c.sr_hud_path = mirror ? HudPath::output_mirror : HudPath::spatial_native;
   ++c.sr_frames;
   if (c.sr_frames == 1)
-    ACO_LOG("hdr: first SR scene rendered %ux%u -> %ux%u in FP16 with output HUD (unit exposure, no jitter, HDR frame %llu)",
-            render.width, render.height, c.output.width, c.output.height, static_cast<unsigned long long>(c.number));
+    ACO_LOG("hdr: first SR scene rendered %ux%u -> %ux%u in FP16 (HUD=%s, unit exposure, no jitter, HDR frame %llu)",
+            render.width, render.height, c.output.width, c.output.height, hud_name(c.sr_hud_path),
+            static_cast<unsigned long long>(c.number));
   return true;
+}
+
+void capture_spatial_hud(Carrier& c, ID3D11Texture2D* source) {
+  c.native_hud_source = 0;
+  if (!c.sr_spatial_hud || !source) return;
+  D3D11_TEXTURE2D_DESC original{};
+  source->GetDesc(&original);
+  ComPtr<ID3D11Device> device;
+  source->GetDevice(&device);
+  if (device != c.device || original.Usage != D3D11_USAGE_DEFAULT) return;
+  D3D11_TEXTURE2D_DESC cached{};
+  if (c.native_hud_snapshot) c.native_hud_snapshot->GetDesc(&cached);
+  if (!c.native_hud_view || cached.Width != original.Width || cached.Height != original.Height ||
+      cached.SampleDesc.Quality != original.SampleDesc.Quality) {
+    ComPtr<ID3D11Texture2D> copy;
+    ComPtr<ID3D11ShaderResourceView> view;
+    original.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    original.MiscFlags = original.CPUAccessFlags = 0;
+    if (FAILED(c.device->CreateTexture2D(&original, nullptr, &copy)) ||
+        FAILED(c.device->CreateShaderResourceView(copy.Get(), nullptr, &view)))
+      return;
+    c.native_hud_snapshot = std::move(copy);
+    c.native_hud_view = std::move(view);
+  }
+  sr::InternalScope internal;
+  c.immediate->CopyResource(c.native_hud_snapshot.Get(), source);
+  c.native_hud_source = reinterpret_cast<uintptr_t>(source);
 }
 
 bool dump_image(Carrier& c, ID3D11Texture2D* source, const wchar_t* filename) {
@@ -756,10 +808,12 @@ bool dump_image(Carrier& c, ID3D11Texture2D* source, const wchar_t* filename) {
 }
 
 bool dump_sr_overlay(Carrier& c) {
-  const auto source = texture(c.sr_hud.Get());
+  const auto source = c.sr_hud_path == HudPath::spatial_native ? c.native_hud_snapshot : texture(c.sr_hud.Get());
+  if (!source) return false;
+  const auto extent = c.sr_hud_path == HudPath::spatial_native ? render_extent(c) : c.output;
   ComPtr<ID3D11Texture2D> resolved;
   ComPtr<ID3D11ShaderResourceView> unused;
-  if (!source || !game_image(c, c.output.width, c.output.height, kSdr, resolved, unused)) return false;
+  if (!game_image(c, extent.width, extent.height, kSdr, resolved, unused)) return false;
   sr::InternalScope internal;
   c.immediate->ResolveSubresource(resolved.Get(), 0, source.Get(), 0, kSdr);
   return dump_image(c, resolved.Get(), L"hdr-sr-hud-resolved.bin");
@@ -809,6 +863,7 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
     return false;
   }
   if (c->sr_layout && ini_read(L"hdr", L"sr_eval_probe", "0") == "1") {
+    c->sr_spatial_hud = ini_read(L"hdr", L"sr_spatial_hud_probe", "0") == "1";
     c->sr_eval = sr_programs(*c.Get());
     if (!c->sr_eval) ACO_LOG("hdr: HDR SR shaders unavailable; keeping spatial probe");
   }
@@ -988,8 +1043,10 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     context->CopyResource(c->grade.Get(), dst.Get());
     c->frame.hud = draw;
     c->hud_srv = input;
-    if (can_evaluate(*c.Get()))
+    if (can_evaluate(*c.Get())) {
       c->sr_hud.Attach(hud::learn_composite(context, input.Get(), c->generation, c->number));
+      capture_spatial_hud(*c.Get(), src.Get());
+    }
   }
   return false;
 }
@@ -999,6 +1056,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   if (!c) return S_FALSE;
   std::lock_guard lock(c->mutex);
   c->last_sr = {};
+  c->sr_hud_path = HudPath::none;
   c->sr_pending = 0;
   if (!c->retired_hdr) {
     const auto& cfg = config();
@@ -1063,6 +1121,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     c->dump_sr_frame = evaluated ? c->last_sr.frame : 0;
     c->dump_sr_generation = evaluated ? c->generation : 0;
     c->dump_sr_reset = evaluated && c->last_sr.reset;
+    c->dump_hud_path = evaluated ? c->sr_hud_path : HudPath::none;
     c->dump_next = DumpRequest::none;
     c->dump_frame = c->number;
     c->dump_receipt = c->last_receipt;
@@ -1070,9 +1129,10 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     ACO_LOG("hdr: paired dump frame=%llu receipt=%u path=%s world_inputs=%d", static_cast<unsigned long long>(c->dump_frame),
             c->dump_receipt, c->dump_kind, c->dump_world_inputs);
     if (evaluated)
-      ACO_LOG("hdr: SR dump frame=%llu generation=%llu render_frame=%llu reset=%d sr_inputs=%d",
+      ACO_LOG("hdr: SR dump frame=%llu generation=%llu render_frame=%llu reset=%d sr_inputs=%d HUD=%s",
               static_cast<unsigned long long>(c->dump_frame), static_cast<unsigned long long>(c->dump_sr_generation),
-              static_cast<unsigned long long>(c->dump_sr_frame), c->dump_sr_reset, c->dump_sr_inputs);
+              static_cast<unsigned long long>(c->dump_sr_frame), c->dump_sr_reset, c->dump_sr_inputs,
+              hud_name(c->dump_hud_path));
   }
   fresh_frame(*c.Get());
   setup_hdr_hud(*c.Get());
@@ -1148,6 +1208,8 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     c->sr_input = {};
     c->sr_gain = {};
     c->sr_output = {};
+    c->native_hud_snapshot.Reset();
+    c->native_hud_view.Reset();
   }
   setup_hdr_hud(*c.Get());
   ACO_LOG("hdr: revalidated physical carrier and renewed logical RGBA8 buffer (%ux%u)", d.Width, d.Height);
@@ -1194,17 +1256,19 @@ std::string status(DumpRequest dump) {
                 c->dump_world_inputs ? "true" : "false");
   if (!c->sr_layout) return reply;
   const auto render = render_extent(*c.Get());
-  char layout[500];
+  char layout[640];
   std::snprintf(layout, sizeof(layout),
                 ",\"sr_layout\":{\"render\":[%u,%u],\"output\":[%u,%u],\"generation\":%llu,\"spatial_only\":%s},"
                 "\"hdr_sr\":{\"armed\":%s,\"composed\":%llu,\"submitted\":%llu,\"status\":\"%s\","
+                "\"hud_path\":\"%s\",\"dump_hud_path\":\"%s\","
                 "\"dump_inputs\":%s,\"dump_sr_frame\":%llu,"
                 "\"dump_sr_generation\":%llu,\"dump_sr_reset\":%s}}",
                 render.width, render.height, c->output.width, c->output.height,
                 static_cast<unsigned long long>(c->generation), can_evaluate(*c.Get()) ? "false" : "true",
                 c->sr_eval ? "true" : "false",
                 static_cast<unsigned long long>(c->sr_frames), static_cast<unsigned long long>(c->sr_submitted),
-                c->last_sr.status, c->dump_sr_inputs ? "true" : "false",
+                c->last_sr.status, hud_name(c->sr_hud_path), hud_name(c->dump_hud_path),
+                c->dump_sr_inputs ? "true" : "false",
                 static_cast<unsigned long long>(c->dump_sr_frame), static_cast<unsigned long long>(c->dump_sr_generation),
                 c->dump_sr_reset ? "true" : "false");
   std::string result(reply);
