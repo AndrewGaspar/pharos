@@ -1498,22 +1498,22 @@ FeatureKey expected_key() {
 }
 
 // On the NGX thread: NGX and one feature on a device of our own, then NGX shut down again. Leaves
-// the driver's caches warm. False if the private device can't be made (then nothing was touched).
+// the driver's caches warm. Initialization on the game device can proceed if warming was skipped
+// or the private NGX session shut down successfully.
 bool warm_caches(ID3D11Device* game_dev) {
   auto create = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(d3d11_system_module(), "D3D11CreateDevice"));
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<IDXGIAdapter> adapter;
-  if (!create || FAILED(game_dev->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return false;
+  if (!create || FAILED(game_dev->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return true;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
   const D3D_FEATURE_LEVEL level = game_dev->GetFeatureLevel();
   if (FAILED(create(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)))
-    return false;
+    return true;
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
   if (!ngx::init(dev.Get(), out_dir()) || !ngx::dlss_available()) {
-    ngx::shutdown(dev.Get());
-    return false;
+    return ngx::shutdown(dev.Get());
   }
   const double init_ms = ms_since(t0);
   const FeatureKey k = expected_key();
@@ -1529,8 +1529,7 @@ bool warm_caches(ID3D11Device* game_dev) {
   }
   ACO_LOG("sr: driver caches warmed on a private device: NGX %.0f ms, DLSS feature %ux%u -> %ux%u %s in %.0f ms (at frame %llu)",
           init_ms, k.rw, k.rh, k.dw, k.dh, made ? "created" : "FAILED", ms_since(t0), (unsigned long long)g_frame.load());
-  ngx::shutdown(dev.Get());
-  return true;
+  return ngx::shutdown(dev.Get());
 }
 
 void ngx_init_on(ID3D11Device* dev, const char* where) {
@@ -1552,8 +1551,15 @@ void start_ngx() {
   }
   g_dev->AddRef();  // the thread's, until NGX is up
   std::thread([dev = g_dev] {
-    if (!warm_caches(dev)) ACO_LOG("sr: no private device for warming the driver's caches");
-    ngx_init_on(dev, "on a thread of its own");
+    // Standalone FG may already be starting when the player enables SR.
+    // Wait on the worker so real frames can keep passing through both bootstrap paths.
+    const std::lock_guard bootstrap(fg12_ngx_bootstrap_gate());
+    if (warm_caches(dev)) {
+      ngx_init_on(dev, "on a thread of its own");
+    } else {
+      ACO_LOG("sr: NGX warmup cleanup failed; keeping spatial scaling");
+      g_ngx_state = 3;
+    }
     dev->Release();
   }).detach();
 }

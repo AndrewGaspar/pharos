@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <cstdio>
 
 #include "core/log.h"
@@ -38,7 +39,9 @@ Fn* slot(NVSDK_NGX_Parameter* p, size_t i) {
 
 using PFN_Init_Ext = NVSDK_NGX_Result(__cdecl*)(unsigned long long, const wchar_t*, ID3D11Device*, NVSDK_NGX_Version,
                                                 const NVSDK_NGX_Parameter*);
-using PFN_Shutdown1 = NVSDK_NGX_Result(__cdecl*)(ID3D11Device*);
+// This is the driver's dispatch entry, not the public SDK wrapper. For a device-specific
+// shutdown the bundled x64 SDK passes writable DWORD storage as the second argument.
+using PFN_Shutdown1 = NVSDK_NGX_Result(__cdecl*)(ID3D11Device*, std::uint32_t*);
 using PFN_GetParams = NVSDK_NGX_Result(__cdecl*)(NVSDK_NGX_Parameter**);
 using PFN_DestroyParams = NVSDK_NGX_Result(__cdecl*)(NVSDK_NGX_Parameter*);
 using PFN_CreateFeature = NVSDK_NGX_Result(__cdecl*)(ID3D11DeviceContext*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*,
@@ -59,7 +62,8 @@ struct Api {
   PFN_ReleaseFeature release_feature = nullptr;
 } g;
 
-bool g_initialized = false;
+// The caller retains the device through its NGX session. This pointer is used only for identity.
+ID3D11Device* g_initialized_device = nullptr;
 bool g_dlss_available = false;
 
 // The NGX core lives in the driver store; its directory is published in the registry. Under
@@ -158,7 +162,8 @@ HMODULE core_module() {
 }
 
 bool init(ID3D11Device* dev, const std::wstring& data_path) {
-  if (g_initialized) return true;
+  if (!dev) return false;
+  if (g_initialized_device) return dev == g_initialized_device;
   if (!g.dll) g.dll = load_core();
   if (!g.dll) {
     ACO_LOG("ngx: NGX core not found (no NVIDIA driver / Proton without PROTON_ENABLE_NVAPI?)");
@@ -178,7 +183,8 @@ bool init(ID3D11Device* dev, const std::wstring& data_path) {
   NVSDK_NGX_Result r = g.init_ext(kAppId, data_path.c_str(), dev, NVSDK_NGX_Version_API, nullptr);
   ACO_LOG("ngx: D3D11_Init_Ext -> %s", result_str(r));
   if (NVSDK_NGX_FAILED(r)) return false;
-  g_initialized = true;
+  g_initialized_device = dev;
+  g_dlss_available = false;
 
   NVSDK_NGX_Parameter* caps = nullptr;
   r = g.get_capability_params(&caps);
@@ -202,17 +208,26 @@ bool init(ID3D11Device* dev, const std::wstring& data_path) {
   return true;
 }
 
-void shutdown(ID3D11Device* dev) {
-  if (g_initialized && g.shutdown1) g.shutdown1(dev);
-  g_initialized = false;
+bool shutdown(ID3D11Device* dev) {
+  if (!g_initialized_device) return true;
+  if (dev != g_initialized_device || !g.shutdown1) return false;
+  std::uint32_t remaining = 0;
+  const auto result = g.shutdown1(dev, &remaining);
+  if (NVSDK_NGX_FAILED(result)) {
+    ACO_LOG("ngx: D3D11_Shutdown1 -> %s", result_str(result));
+    return false;
+  }
+  g_initialized_device = nullptr;
+  g_dlss_available = false;
+  return true;
 }
 
-bool initialized() { return g_initialized; }
+bool initialized() { return g_initialized_device != nullptr; }
 bool dlss_available() { return g_dlss_available; }
 
 Params alloc_params() {
   NVSDK_NGX_Parameter* p = nullptr;
-  if (g_initialized) g.allocate_params(&p);
+  if (g_initialized_device) g.allocate_params(&p);
   return Params(p);
 }
 
