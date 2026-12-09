@@ -2,11 +2,14 @@
 
 #include <cstdint>
 
+#include "ports/anvil11_hdr_compose.h"
+
 namespace anvil11::hdr_fg_capture {
 
 struct Leg {
   uint64_t serial, epoch, world, sequence;
   unsigned index, multiplier;  // 0 is the rendered frame. Generated indices begin at 1.
+  hdr::HudPath hud = hdr::HudPath::none;
 };
 
 enum class Decision { skip, keep, finish, reject };
@@ -19,10 +22,10 @@ struct Group {
 
   Decision next(const Leg& leg) const {
     if (leg.multiplier < 2 || leg.multiplier > 6 || leg.index >= leg.multiplier ||
-        !leg.epoch || !leg.serial || !leg.world)
+        !leg.epoch || !leg.serial || !leg.world || leg.hud == hdr::HudPath::none)
       return size ? Decision::reject : Decision::skip;
     if (!size) return leg.index == 0 ? Decision::keep : Decision::skip;
-    if (leg.serial != anchor.serial + 1 || leg.epoch != anchor.epoch ||
+    if (leg.serial != anchor.serial + 1 || leg.epoch != anchor.epoch || leg.hud != anchor.hud ||
         leg.world != anchor.world + 1 || leg.sequence != anchor.sequence + size ||
         (size > 1 && leg.multiplier != multiplier))
       return Decision::reject;

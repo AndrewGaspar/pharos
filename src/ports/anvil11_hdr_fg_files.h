@@ -57,7 +57,7 @@ bool save_manifest(const std::wstring& directory, const Group& group, const Shot
     json += "{\"serial\":" + to_string(l.serial) + ",\"kind\":\"" + (l.index ? "G" : "R") +
             "\",\"index\":" + to_string(l.index) + ",\"multiplier\":" + to_string(l.multiplier) +
             ",\"present_seq\":" + to_string(l.sequence) + ",\"swapchain_epoch\":" + to_string(l.epoch) +
-            ",\"carrier_frame\":" + to_string(l.world) + ",\"result\":\"S_OK\",\"capture\":\"" +
+            ",\"hud_path\":\"" + hdr::hud_name(l.hud) + "\",\"carrier_frame\":" + to_string(l.world) + ",\"result\":\"S_OK\",\"capture\":\"" +
             to_string(i) + ".json\",\"sha256\":\"" + shot.hash + "\"}";
   }
   const auto temp = directory + L"\\manifest.tmp";

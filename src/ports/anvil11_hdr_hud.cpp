@@ -39,6 +39,7 @@ struct Frame {
   uint64_t id = 0;
   bool invalid = false, color_cleared = false, closed = false, ready = false, depth_conflict = false;
   unsigned depth_clear = 0, draws = 0;
+  unsigned incomplete_lists = 0, color_lists = 0, depth_lists = 0, depth_rejections = 0;
   ComPtr<ID3D11Texture2D> observed_depth;
 };
 
@@ -55,6 +56,8 @@ struct State {
   ComPtr<ID3D11Buffer> camera, scales;
   ComPtr<ID3D11UnorderedAccessView> camera_words;
   unsigned reported = 0;
+  unsigned depth_descriptions = 0;
+  unsigned composite_rejections = 0;
   bool coverage_lost = false;
   Frame frame;
 };
@@ -197,6 +200,8 @@ constexpr std::array kUnityDraws{
     ui_draw::Shaders{0xe13c7c757db2a972ULL, 0x0465fcf1678e43fdULL},
     ui_draw::Shaders{0x224d4d83e058fdbeULL, 0x0465fcf1678e43fdULL},
     ui_draw::Shaders{0x335b234c773dfd00ULL, 0x225ab6208497c643ULL},
+    // Unity r76 cap-001/cap-002. Pixel input v1.xy and b2[35].x only, no screen-position calculation.
+    ui_draw::Shaders{0xa73304b265666951ULL, 0x5582c8679e5929a4ULL},
 };
 
 bool title_draw(ID3D11DeviceContext* context, bool& resize_camera) {
@@ -365,6 +370,27 @@ bool scaled_raster(ID3D11DeviceContext* context, Raster& out) {
   return true;
 }
 
+bool complete_composite(bool same_color, uint64_t frame) {
+  const auto& f = S.frame;
+  const unsigned missing = (unsigned(!same_color) << 0) |
+      (unsigned(!S.native_depth || S.native_depth != f.observed_depth) << 1) |
+      (unsigned(!f.color_cleared) << 2) | (unsigned(f.depth_clear != kClearBoth) << 3) |
+      (unsigned(!f.draws) << 4) | (unsigned(!S.output) << 5) |
+      (unsigned(S.last_composite + 1 != frame) << 6) | (unsigned(f.invalid) << 7) |
+      (unsigned(S.coverage_lost) << 8);
+  if (!missing) return true;
+  const auto newly_missing = missing & ~S.composite_rejections;
+  if (!newly_missing) return false;
+  S.composite_rejections |= newly_missing;
+  ACO_LOG("hdr: HUD composite waiting frame=%llu generation=%llu reasons=0x%x new=0x%x "
+          "color-match=%u depth-expected=%p depth-observed=%p clears=%u/%u mirrored=%u twin=%u prior=%llu invalid=%u coverage-lost=%u",
+          static_cast<unsigned long long>(frame), static_cast<unsigned long long>(S.generation), missing, newly_missing,
+          unsigned(same_color), static_cast<void*>(S.native_depth.Get()), static_cast<void*>(f.observed_depth.Get()),
+          unsigned(f.color_cleared), f.depth_clear, f.draws, unsigned(bool(S.output)),
+          static_cast<unsigned long long>(S.last_composite), unsigned(f.invalid), unsigned(S.coverage_lost));
+  return false;
+}
+
 }  // namespace
 
 bool observing() { return g_immediate.load(std::memory_order_acquire) != nullptr; }
@@ -419,8 +445,7 @@ ID3D11ShaderResourceView* learn_composite(ID3D11DeviceContext* context, ID3D11Sh
   if (!native_extent(color.Get(), texture) || texture.Format != kColor || srv.Format != kColor ||
       srv.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DMS) return nullptr;
   const bool same_color = S.native_color == color;
-  f.ready = !S.coverage_lost && !f.invalid && same_color && S.native_depth && S.native_depth == f.observed_depth &&
-            f.color_cleared && f.depth_clear == kClearBoth && f.draws && S.output && S.last_composite + 1 == frame;
+  f.ready = complete_composite(same_color, frame);
   if (!same_color) {
     S.native_color = std::move(color);
     S.native_depth.Reset();
@@ -436,6 +461,11 @@ ID3D11ShaderResourceView* learn_composite(ID3D11DeviceContext* context, ID3D11Sh
     make_twins(S.native_color.Get(), S.native_depth.Get());
   }
   S.last_composite = frame;
+  if (!f.ready && !(frame % 120))
+    ACO_LOG("hdr: HUD frame %llu generation %llu: rejected=%d color-clear=%d depth-clear=%u "
+            "mirrored=%u incomplete-lists=%u color-lists=%u depth-lists=%u depth-rejections=%u",
+            static_cast<unsigned long long>(frame), static_cast<unsigned long long>(generation), f.invalid,
+            f.color_cleared, f.depth_clear, f.draws, f.incomplete_lists, f.color_lists, f.depth_lists, f.depth_rejections);
   if (!f.ready) return nullptr;
   report(Skip::ready, "verified at the signed native composite");
   S.output->AddRef();
@@ -472,6 +502,21 @@ void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
   }
   auto& f = S.frame;
   if (!native_depth_view(native_dsv.Get(), depth_texture.Get())) {
+    ++f.depth_rejections;
+    if (S.depth_descriptions < 4) {
+      D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+      D3D11_TEXTURE2D_DESC texture{};
+      if (native_dsv) native_dsv->GetDesc(&view);
+      if (depth_texture) depth_texture->GetDesc(&texture);
+      const auto slice = view.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY ? view.Texture2DMSArray.FirstArraySlice : 0;
+      const auto count = view.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY ? view.Texture2DMSArray.ArraySize : 0;
+      ACO_LOG("hdr: HUD rejected DSV bound=%d dimension=%u flags=0x%x view-format=%u first-slice=%u slices=%u "
+              "texture=%ux%u format=%u arrays=%u mips=%u samples=%u quality=%u usage=%u",
+              bool(native_dsv), UINT(view.ViewDimension), view.Flags, UINT(view.Format), slice, count, texture.Width,
+              texture.Height, UINT(texture.Format), texture.ArraySize, texture.MipLevels, texture.SampleDesc.Count,
+              texture.SampleDesc.Quality, UINT(texture.Usage));
+      ++S.depth_descriptions;
+    }
     reject(Skip::missed_draw, "declined an unexpected native depth view");
     return;
   }
@@ -578,7 +623,11 @@ void execute_deferred(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   const auto contains = [&](uintptr_t value) {
     return value && std::find(w.texture, w.texture + w.count, value) != w.texture + w.count;
   };
-  if (!w.complete || contains(color) || contains(depth))
+  const bool color_write = contains(color), depth_write = contains(depth);
+  S.frame.incomplete_lists += !w.complete;
+  S.frame.color_lists += color_write;
+  S.frame.depth_lists += depth_write;
+  if (!w.complete || color_write || depth_write)
     reject(Skip::deferred, "declined an incomplete or HUD-writing deferred command list");
 }
 

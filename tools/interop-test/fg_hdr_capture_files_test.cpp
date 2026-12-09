@@ -7,6 +7,7 @@
 #include <cstring>
 
 using namespace anvil11::hdr_fg_capture;
+using anvil11::hdr::HudPath;
 
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
@@ -16,9 +17,9 @@ int main(int argc, char** argv) {
   struct Shot { Leg leg; std::string hash; };
   std::array<Shot, 7> shots{};
   Group four;
-  Leg leg{12, 7, 82, 119, 0, 2};
+  Leg leg{12, 7, 82, 119, 0, 2, HudPath::spatial_native};
   for (unsigned i = 0; i < 5; ++i) {
-    if (i) leg = {13, 7, 83, 119 + i, i == 4 ? 0u : i, 4};
+    if (i) leg = {13, 7, 83, 119 + i, i == 4 ? 0u : i, 4, HudPath::spatial_native};
     assert(four.next(leg) == (i == 4 ? Decision::finish : Decision::keep));
     shots[i].leg = leg;
     four.accepted(leg);
@@ -36,11 +37,11 @@ int main(int argc, char** argv) {
 
   for (unsigned multiplier=2; multiplier<=6; ++multiplier) {
     Group group;
-    Leg first{44,5,91,900,0,3};
-    assert(group.next({44,5,91,899,1,3})==Decision::skip);
+    Leg first{44,5,91,900,0,3,HudPath::output_mirror};
+    assert(group.next({44,5,91,899,1,3,HudPath::output_mirror})==Decision::skip);
     group.accepted(first);
     for (unsigned index=1; index<multiplier; ++index) {
-      Leg g{45,5,92,900+index,index,multiplier};
+      Leg g{45,5,92,900+index,index,multiplier,HudPath::output_mirror};
       assert(group.next(g)==Decision::keep);
       auto wrong=g; ++wrong.serial; assert(group.next(wrong)==Decision::reject);
       wrong=g; ++wrong.epoch; assert(group.next(wrong)==Decision::reject);
@@ -48,9 +49,11 @@ int main(int argc, char** argv) {
       wrong=g; ++wrong.sequence; assert(group.next(wrong)==Decision::reject);
       wrong=g; --wrong.index; assert(group.next(wrong)==Decision::reject);
       wrong=g; wrong.index=0; assert(group.next(wrong)==Decision::reject);
+      wrong=g; wrong.hud=HudPath::spatial_native; assert(group.next(wrong)==Decision::reject);
+      wrong=g; wrong.hud=HudPath::none; assert(group.next(wrong)==Decision::reject);
       group.accepted(g);
     }
-    Leg r{45,5,92,900+multiplier,0,multiplier};
+    Leg r{45,5,92,900+multiplier,0,multiplier,HudPath::output_mirror};
     assert(group.next(r)==Decision::finish);
     auto changed=r; changed.multiplier = multiplier==2 ? 3 : 2;
     assert(group.next(changed)==Decision::reject);

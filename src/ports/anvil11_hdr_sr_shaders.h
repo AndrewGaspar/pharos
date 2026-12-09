@@ -26,6 +26,7 @@ bool valid_sr_shader_params(const SrShaderParams& params);
 // prepareGainGuide: t1 same grade, t2 the exact normalized FP16 texture submitted to HDR SR.
 // composeOutput: t3 finite normalized HDR SR result, t4 matched FP16 RGB gain guide,
 // and t5 raw RGBA8 UNORM 2x MSAA output-sized HUD. All three must fill the same output viewport.
+// composeSpatialHud: same bindings, with the diagnostic HUD at native render extent.
 // The caller validates the texture shapes, graph receipts, pixel origin and stable SR output.
 extern const char kSrSceneShaders[];
 

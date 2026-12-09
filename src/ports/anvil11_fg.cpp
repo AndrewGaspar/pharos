@@ -27,6 +27,7 @@ std::atomic<bool> g_capture{false};
 std::atomic<bool> g_resized{false};
 ComPtr<ID3D11Device> g_device;
 uint64_t g_hdr_generation = 0;
+hdr::HudPath g_hdr_hud = hdr::HudPath::none;
 IDXGISwapChain* g_chain = nullptr;  // the last chain passed to FG, identity only
 
 struct Toggle {
@@ -140,8 +141,10 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   if (hdr_chain) {
     aco::FgInputs in{};
     aco::FgHdrOverlay overlay{};
-    if (!hdr::fg_inputs(sc, in, overlay)) return decline();
-    if (g_hdr_generation != overlay.generation) aco::fg12_break_history();
+    const auto hud = hdr::fg_inputs(sc, in, overlay);
+    if (hud == hdr::HudPath::none) return decline();
+    if (g_hdr_generation != overlay.generation || g_hdr_hud != hud) aco::fg12_break_history();
+    g_hdr_hud = hud;
     g_hdr_generation = overlay.generation;
     const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in, &overlay);
     release_inputs(in);

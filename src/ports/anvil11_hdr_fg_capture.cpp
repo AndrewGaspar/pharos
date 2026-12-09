@@ -132,8 +132,9 @@ uint64_t before(IDXGISwapChain* chain, ID3D11Texture2D* submitted, uint64_t seri
     stop("failed", "overlapping Presents");
     return 0;
   }
-  const auto frame = hdr::prepared_world(chain);
-  const Leg leg{serial, frame.generation, frame.frame, sequence + 1, index, multiplier};
+  hdr::HudPath hud;
+  const auto frame = hdr::prepared_world(chain, hud);
+  const Leg leg{serial, frame.generation, frame.frame, sequence + 1, index, multiplier, hud};
   const auto decision = group.next(leg);
   if (decision == Decision::skip) {
     staged = request;

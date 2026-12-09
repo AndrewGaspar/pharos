@@ -311,6 +311,26 @@ output and resolved native HUD to the same logical and physical frame
 receipt. The dump reports the associated SR frame, generation and
 history reset. The shaders passed independently with software D3D11.
 
+Gaslight r132 established the first licensed negative control. The
+1280×720 → 1920×1080 NGX feature was created with flags `0xb`. The
+Whitechapel world trace showed the complete scene chain (mask 31) at
+1280×720, but the output HUD mirror was unavailable and evaluation
+stayed at zero. The full-width game image still presented in scRGB at
+paper white. The opening Bink sequence also stayed at about 203 nits
+without an evaluation.
+
+`[hdr] sr_spatial_hud_probe=1` allows a separate qualification of the
+evaluator when the mirror is unavailable. The signed original HUD
+composite snapshots both native 1280×720 MSAA samples before the game
+can reuse the texture. The output pass bilinearly samples their RGBA
+average at 1920×1080 and applies the same HDR overlay composition and
+203-nit paper white. The option keeps preferring the qualified native
+output-size mirror when it exists. The immutable dump identifies
+`spatial_native` or `output_mirror` and uses the corresponding
+render-sized or output-sized resolved HUD file. A successful spatial
+diagnostic establishes HDR evaluation with the game's native overlay.
+The output-resolution HUD mirror still requires its own live witness.
+
 ## Frame generation interoperability
 
 The mono HDR FG lab adapter uses the Pharos and Aegis
@@ -318,14 +338,15 @@ The mono HDR FG lab adapter uses the Pharos and Aegis
 `[hdr] fg_probe=1` alongside `mono_probe=1`, `sr_layout_probe=1` and
 `sr_eval_probe=1` at startup. Use `[fg] enabled=1`, `hudless=1` and
 `toggle_key=none` with the existing mono HDR SR settings. `hdr` reports
-`hdr_fg_sources` for frames handed to the backend. An untagged swapchain
+`hdr_fg_sources` for frames handed to the backend and
+`hdr_fg_spatial_sources` for the subset using spatial HUD sampling. An untagged swapchain
 or a missing world packet continues rendering real frames.
 
 The adapter requires the negotiated 1920×1080 FP16 scRGB flip carrier,
 a successful 1280×720 HDR SR submission and a consecutive camera. It
 copies that evaluation's R32F reversed depth and RG16F camera motion
-before advancing the history. It saves the output-size two-sample HUD
-and converts the pre-HUD SR result from paper-white units (203 nits) to
+before advancing the history. It saves the two-sample HUD selected by
+the real frame and converts the pre-HUD SR result from paper-white units (203 nits) to
 scRGB (80 nits per unit). The common converter encodes that world image
 to RGB10A2 PQ with Rec. 2020 primaries. DLSS-G receives identical
 encoded pixels in its backbuffer and HUD-less inputs with the HDR flag.
@@ -333,7 +354,13 @@ The original composed real frame stays in its own FP16 texture.
 
 Each completed generated image is decoded to scRGB and composited with
 the saved HUD, sampling the same current-frame gain guide as the real
-present. A transparent HUD returns the decoded FP16 pixel directly.
+present. The output-size mirror has priority. With
+`[hdr] sr_spatial_hud_probe=1`, the signed 1280×720 native HUD can qualify
+when the mirror does not. Its two samples pass through the same four-texel
+bilinear filter on both real and generated frames. A switch between these
+paths starts a new FG history. Each physical FG capture records the selected
+`hud_path` on every leg and rejects intervals spanning a change. A transparent
+HUD returns the decoded FP16 pixel directly.
 The inline backend restores the original FP16 picture before presenting
 the real frame. Camera resets, missing signed world/HUD draws, failed
 Presents, partial updates and output changes break FG history. The
@@ -347,6 +374,14 @@ samples 0 and 1 of the software renderer's four-sample texture and an
 identity interpolator between PQ encode and decode. The live 2× HUD,
 NGX generation, timing and motion still require physical capture in
 each game after both titles pass real HDR SR qualification.
+
+A second software fixture compared both candidate real shaders with the
+corresponding shaders in `a93c503`. All 1,152 FP16 pixels per HUD path
+matched bit-for-bit, including after restoring the real image. With the PQ
+identity interpolator, the maximum generated luma difference was 0.94 nit
+in either path. On the 450 spatial edge pixels blending different source
+texels, the 99th-percentile difference was 0.79 nit. Substituting the
+mirror filter for the spatial filter changed 828 pixels by more than 5 nits.
 
 ## HDR Super Resolution colour stages
 
@@ -404,6 +439,32 @@ against the two-lane reference was 0.793 nit at 203-nit paper white. A
 deliberately shifted guide increased it to 10.110 nits. This measures
 shader math and resource bindings through D3D11. Actual HDR DLSS
 reconstruction and a game-owned 2× HUD still require live validation.
+
+### Native HUD admission evidence
+
+The Unity r76 cap-001 and cap-002 archives contain the same retail
+`a73304b265666951` / `5582c8679e5929a4` indexed-indirect HUD pair. The
+two archived pixel shader blobs have SHA-256
+`c3a5a9540ff3abaed27a4acff09652613398e148f8cd846d796c651c4d5dbd70`.
+The pixel shader reads interpolated `v1.xy`, material constants and
+exposure at `b2[35].x`. Its bytecode has no pixel-position input and no
+read of `b2[32]`, so this signed pair needs no inverse-extent adjustment.
+
+Gaslight Whitechapel r131 frames 2995/2996 show 46 actual HUD writes
+per frame across the eight verified pairs. r132 frames 3084/3085 show
+49 writes per frame across the same pairs, all immediate. Both runs use
+one 1280×720 2× MSAA depth resource with format 44 and view format 45,
+zero read-only flags, a full depth/stencil clear and a later stencil-only
+clear. The existing DSV trace field `slice` stores those view flags. It
+does not distinguish a `Texture2DMS` view from a `Texture2DMSArray`
+view. The early r132 Evie-menu DSV rejection therefore does not establish
+a DSV failure in the later Whitechapel sample. `ExecuteCommandList n=0`
+also records the trace event count, separate from the mirror's own write
+receipt. The HDR HUD admission rules for depth and deferred writes stay
+as before. When the signed composite cannot expose the mirror, the first
+occurrence of each missing prerequisite per generation now records the
+native resource match, both clear receipts, mirrored draw count, twin,
+previous composite frame and invalidation flags.
 
 ## Reproduce the offline checks
 
