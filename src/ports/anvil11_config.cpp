@@ -10,7 +10,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <utility>
 
 #include "core/lab.h"
 #include "core/function_key.h"
@@ -21,6 +23,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace anvil11 {
 namespace {
 Config g_config;
+std::mutex g_reload, g_publish;
 bool g_loaded = false;
 std::atomic<unsigned> g_generation{0};
 
@@ -66,9 +69,21 @@ float Config::render_scale() const {
   return 2.0f / 3.0f;  // quality
 }
 
-const Config& config() { return g_config; }
+// Present reloads the ini while the SR/FG workers and deferred contexts can be reading it.
+// Keep one complete version on each reader. The lock and string copies occur once per generation.
+const Config& config() {
+  thread_local Config snapshot;
+  thread_local unsigned generation = 0;
+  if (generation != g_generation.load()) {
+    const std::lock_guard lock(g_publish);
+    snapshot = g_config;
+    generation = g_generation.load();
+  }
+  return snapshot;
+}
 
 void reload_config() {
+  const std::lock_guard writer(g_reload);
   const std::wstring ini = ini_path();
   Config c = g_config;
   c.swap_eyes = truthy(read(ini, L"stereo", L"swap", "0"));
@@ -140,8 +155,9 @@ void reload_config() {
       c.fg_target_hz != g_config.fg_target_hz)
     ACO_LOG("config: [fg] enabled=%d hudless=%d toggle_key=%s count=%d range=%d..%d target_hz=%d",
             c.fg_enabled, c.fg_hudless, c.fg_toggle_key.c_str(), c.fg_count, c.fg_count_min, c.fg_count_max, c.fg_target_hz);
-  g_config = c;
   g_loaded = true;
+  const std::lock_guard publish(g_publish);
+  g_config = std::move(c);
   g_generation.fetch_add(1);
 }
 
@@ -152,19 +168,20 @@ std::string ini_read(const wchar_t* section, const wchar_t* key, const char* fal
 }
 
 std::string config_json() {
+  const auto& cfg = config();
   char buf[640];
   snprintf(buf, sizeof(buf),
            "{\"trace\":%s,\"upscaler\":{\"enabled\":%s,\"toggle_key\":\"%s\",\"preset\":\"%s\",\"quality\":\"%s\","
            "\"scale\":%g,\"render_scale\":%.4f,\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}, "
            "\"fg\":{\"enabled\":%s,\"count\":%d,\"count_min\":%d,\"count_max\":%d,\"target_hz\":%d,\"hudless\":%s},"
            "\"reflex\":{\"mode\":\"%s\",\"fps_limit\":%g,\"limiter\":\"%s\",\"markers\":%s}}",
-           g_config.trace ? "true" : "false", g_config.sr_enabled ? "true" : "false", g_config.toggle_key.c_str(),
-           g_config.preset.c_str(), g_config.quality.c_str(), g_config.scale, g_config.render_scale(),
-           g_config.compare ? "true" : "false", g_config.jitter ? "true" : "false", g_config.jitter_x,
-           g_config.jitter_y, g_config.fg_enabled ? "true" : "false", g_config.fg_count,
-           g_config.fg_count_min, g_config.fg_count_max, g_config.fg_target_hz, g_config.fg_hudless ? "true" : "false",
-           g_config.reflex.mode.data(), g_config.reflex.fps_limit, g_config.reflex.limiter.data(),
-           g_config.reflex.markers ? "true" : "false");
+           cfg.trace ? "true" : "false", cfg.sr_enabled ? "true" : "false", cfg.toggle_key.c_str(),
+           cfg.preset.c_str(), cfg.quality.c_str(), cfg.scale, cfg.render_scale(),
+           cfg.compare ? "true" : "false", cfg.jitter ? "true" : "false", cfg.jitter_x,
+           cfg.jitter_y, cfg.fg_enabled ? "true" : "false", cfg.fg_count,
+           cfg.fg_count_min, cfg.fg_count_max, cfg.fg_target_hz, cfg.fg_hudless ? "true" : "false",
+           cfg.reflex.mode.data(), cfg.reflex.fps_limit, cfg.reflex.limiter.data(),
+           cfg.reflex.markers ? "true" : "false");
   return buf;
 }
 }  // namespace anvil11

@@ -704,6 +704,15 @@ frame is logged (`probe: frame N flickers: …`) with what SR did in it (composi
 the game, final copies, present blits, DLSS, the threads). It only reads; `quiver lab call
 gaslight sr probe` returns its counters.
 
+The two ports publish a complete settings snapshot when the ini reloads. An SR
+worker that is reading the preset can finish with that version while the render
+thread applies new settings. A threaded test of the shared production parser
+alternated Quality with 2× FG and Ultra Performance with 6× FG across 500 reloads.
+All 4,000 reader checks retained the previous pair until their next settings read,
+then observed the new pair. The same test against the earlier parser observed
+the new settings through all 4,000 outstanding references. The test supplies
+the ini values in memory.
+
 ### Start-up and flicker
 
 Reported on 0.1.0-dev.3 (the person's run: rayblaster, 5120×1440@240 exclusive fullscreen,
