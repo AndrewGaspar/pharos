@@ -104,6 +104,8 @@ void shown_size(UINT w, UINT h, UINT* sw, UINT* sh);  // a real size as the show
 // A real size as the game renders it (its client size; the same as shown_size unless the port's
 // profile reshapes modes, profile().mode_shape).
 void client_size(UINT w, UINT h, UINT* cw, UINT* ch);
+// Whether the Win32 client spans both packed eyes of a negotiated Quiver stream.
+bool packed_stream_client(UINT w, UINT h);
 // Vert+ (Lumière): a main camera whose scene is narrower than min_aspect is widened vertically so it
 // keeps min_aspect's horizontal field of view; 0 = off (the game's projection as it is).
 void set_vert_plus(float min_aspect);

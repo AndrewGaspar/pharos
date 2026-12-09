@@ -3005,6 +3005,8 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
   *ch = r.h;
 }
 
+bool packed_stream_client(UINT w, UINT h) { return w && h && stream_carrier() == Size{w, h}; }
+
 bool real_mode(UINT* w, UINT* h) {
   if (!g_installed || !w || !h) return false;
   return real_of(*w, *h, w, h);

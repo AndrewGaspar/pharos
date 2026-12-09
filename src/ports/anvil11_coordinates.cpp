@@ -42,6 +42,7 @@ struct Extent {
 };
 struct Mapping {
   Extent physical{}, logical{};
+  LONG second_eye = 0;
   explicit operator bool() const { return physical != logical; }
 };
 Extent size(const RECT& rect) { return {rect.right - rect.left, rect.bottom - rect.top}; }
@@ -64,7 +65,8 @@ Mapping mapping(HWND window, Extent physical) {
   if (profile().desktop_mode_scaled ? !display_extent(window, physical) : window != game_window.load()) return {};
   UINT w = 0, h = 0;
   sr::client_size(UINT(physical.width), UINT(physical.height), &w, &h);
-  return {physical, {LONG(w), LONG(h)}};
+  const LONG second_eye = sr::packed_stream_client(UINT(physical.width), UINT(physical.height)) ? physical.width / 2 : 0;
+  return {physical, {LONG(w), LONG(h)}, second_eye};
 }
 
 Mapping pointer_mapping(HWND window) {
@@ -87,8 +89,13 @@ LONG scale(LONG point, LONG from, LONG to, bool inverse) {
 }
 
 POINT remap(POINT point, const Mapping& client, bool inverse = false) {
-  const auto from = inverse ? client.logical : client.physical;
-  const auto to = inverse ? client.physical : client.logical;
+  // The client sends absolute positions into the left half of a packed stream. A host input can
+  // also land over the right eye. Both visible copies of a control use the same game position.
+  // When a game point becomes a host position, choose the left eye as the client does.
+  const Extent eye{client.physical.width - client.second_eye, client.physical.height};
+  if (!inverse && client.second_eye && point.x >= client.second_eye) point.x -= client.second_eye;
+  const auto from = inverse ? client.logical : eye;
+  const auto to = inverse ? eye : client.logical;
   return {scale(point.x, from.width, to.width, inverse), scale(point.y, from.height, to.height, inverse)};
 }
 
