@@ -5,8 +5,16 @@ AnvilNext 2.0, Direct3D 11 under DXVK). This document covers what was found, how
 established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2), and the lab results
 for frame generation and stereo.
 
-The package manifest remains at `0.1.0-dev.5`. The later SDR frame-generation and
-stereo results below describe the candidate source. Both features default to off.
+Gaslight `0.1.0-dev.6` adds opt-in native HDR for mono Quiver streams.
+Rayblaster lab r138 verified the stream geometry at 2868×1320 and 120 Hz.
+The mod matched all five world passes in Whitechapel, and Gamescope
+independently reported the FP16 scRGB swapchain and HDR output. The raw
+Whitechapel frame peaked at 854.85 nits. The rendered Evie menu peaked
+at 999.375 nits. HDR uses 203 nits for paper white and is available in
+a dedicated profile with DLSS, frame generation and stereo disabled.
+[Quiver HDR setup](ANVIL11_HDR.md)
+
+SDR frame generation and stereo default to off.
 `scripts/package-port syndicate -` builds the D3D11 proxy and includes the bundled
 NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
 options. The manifest names Ubisoft product 1875. Quiver's read-only plans verify
