@@ -1083,6 +1083,24 @@ modified monitor extent. The game’s live borderless switch and a separate
 check with Super Resolution off both left the title squeezed. These
 candidates remain outside the release branch pending a verified fix.
 
+Matched r124 mono and r125 full-SBS captures isolated a second aspect input.
+Both render modes stayed at 853×480 and both per-mode aspect fields held 1.777083.
+The 1280×720 mono desktop contributed a 1.777778 aspect and a full 853×480
+fit. The 2560×720 carrier contributed 3.555556 and the native renderer fitted
+the title to 426.5×480 at x=213.25 before scaling into each eye. This matches
+the narrow title in the packed capture. The source and carrier buffers both
+had their expected dimensions.
+
+The native code read in r125 shows where Syndicate gets that desktop size.
+It uses `QueryDisplayConfig` to find the active target, then reads the
+width and height from `DisplayConfigGetDeviceInfo`'s target-preferred record.
+The candidate adjusts that width in the game's matched call for a negotiated
+full-SBS stream. It checks the native callers, the single active path and its
+mode and target identities, and the physical dimensions of the query. The
+physical display path, swapchain and preferred timing fields keep the carrier
+size. Both ports cross-build. The candidate still needs a live comparison at
+title and in the Sequence 4 alley.
+
 ## Stereo plan
 
 ### Camera reprojection probe
