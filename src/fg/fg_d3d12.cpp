@@ -730,6 +730,9 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
     hudless = hd.Width == width && hd.Height == height && storage_format(hd.Format) == format &&
               copy_in(st.hudless, in.hudless);
   }
+#ifdef ANVIL11_FG
+  if (cfg.fg_hudless && !hudless) { gen_fail("HUD-less input"); return false; }
+#endif
   if (!ensure_feature(feature, width, height, in.render_w, in.render_h, format, interpolation.capacity, reset)) { gen_fail("feature"); return false; }
 
   ngx::Params& p = feature.eval_params;

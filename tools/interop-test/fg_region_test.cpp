@@ -1,6 +1,8 @@
-// Build with MinGW C++20, -Isrc -static -ld3d11. Runs against DXVK without a game or swapchain.
+// Build with MinGW C++20, -Isrc -static -ld3d11 -ld3dcompiler. Runs without a game or swapchain.
+#include "dlss/color_blit.h"
 #include "fg/d3d11-region.h"
 
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -37,14 +39,15 @@ bool test_regions() {
 }
 
 ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, UINT w, UINT h, const uint32_t* pixels = nullptr,
-                              bool read = false) {
+                              bool read = false, DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM, UINT bind = 0) {
   D3D11_TEXTURE2D_DESC desc{};
   desc.Width = w;
   desc.Height = h;
   desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-  desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  desc.Format = format;
   desc.Usage = read ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT;
   desc.CPUAccessFlags = read ? D3D11_CPU_ACCESS_READ : 0;
+  desc.BindFlags = bind;
   D3D11_SUBRESOURCE_DATA data{pixels, w * 4, 0};
   ComPtr<ID3D11Texture2D> result;
   device->CreateTexture2D(&desc, pixels ? &data : nullptr, &result);
@@ -52,7 +55,9 @@ ComPtr<ID3D11Texture2D> texture(ID3D11Device* device, UINT w, UINT h, const uint
 }
 
 std::vector<uint32_t> contents(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, UINT w, UINT h) {
-  auto staging = texture(dev, w, h, nullptr, true);
+  D3D11_TEXTURE2D_DESC desc{};
+  src->GetDesc(&desc);
+  auto staging = texture(dev, w, h, nullptr, true, desc.Format);
   if (!staging) return {};
   ctx->CopyResource(staging.Get(), src);
   D3D11_MAPPED_SUBRESOURCE map{};
@@ -107,6 +112,57 @@ bool test_eye(ID3D11Device* device, ID3D11DeviceContext* context, unsigned eye) 
               wrong_inside, changed_outside);
   return changed_inside == 2 * 48 * 144 && !wrong_inside && !changed_outside;
 }
+
+bool test_bgra_swatches(ID3D11Device* device, ID3D11DeviceContext* ctx, unsigned w, unsigned h, bool resize) {
+  const unsigned src_w = resize ? w / 2 : w, src_h = resize ? h / 2 : h;
+  constexpr uint32_t rgba[] = {0x832910e1, 0xaa8732cd, 0x54c75c1c};
+  constexpr uint32_t bgra[] = {0x83e11029, 0xaacd3287, 0x541c5cc7};
+  std::vector<uint32_t> swatches(src_w * src_h);
+  for (unsigned y = 0; y < src_h; ++y)
+    for (unsigned x = 0; x < src_w; ++x) swatches[y * src_w + x] = rgba[x * 3 / src_w];
+  auto source = texture(device, src_w, src_h, swatches.data(), false, DXGI_FORMAT_R8G8B8A8_UNORM,
+                        D3D11_BIND_SHADER_RESOURCE);
+  auto target = texture(device, w, h, nullptr, false, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+  if (!source || !target) return false;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  if (FAILED(device->CreateShaderResourceView(source.Get(), nullptr, &srv)) ||
+      FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv))) return false;
+  constexpr auto& code = aco::kernels::kColorBlit;
+  ComPtr<ID3DBlob> vertex, pixel;
+  if (FAILED(D3DCompile(code, sizeof(code) - 1, "blit", nullptr, nullptr, "vsmain", "vs_5_0", 0, 0, &vertex, nullptr)) ||
+      FAILED(D3DCompile(code, sizeof(code) - 1, "blit", nullptr, nullptr, "psmain", "ps_5_0", 0, 0, &pixel, nullptr)))
+    return false;
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  if (FAILED(device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &vs)) ||
+      FAILED(device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &ps))) return false;
+  D3D11_SAMPLER_DESC sampling{};
+  sampling.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  sampling.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+  sampling.MaxLOD = D3D11_FLOAT32_MAX;
+  ComPtr<ID3D11SamplerState> sampler;
+  if (FAILED(device->CreateSamplerState(&sampling, &sampler))) return false;
+  D3D11_VIEWPORT viewport{0, 0, float(w), float(h), 0, 1};
+  ctx->ClearState();
+  ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+  ctx->RSSetViewports(1, &viewport);
+  ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->VSSetShader(vs.Get(), nullptr, 0);
+  ctx->PSSetShader(ps.Get(), nullptr, 0);
+  ctx->PSSetShaderResources(0, 1, srv.GetAddressOf());
+  ctx->PSSetSamplers(0, 1, sampler.GetAddressOf());
+  ctx->Draw(3, 0);
+  ctx->ClearState();
+  const auto result = contents(device, ctx, target.Get(), w, h);
+  if (result.size() != size_t(w) * h) return false;
+  unsigned mismatch = 0;
+  for (unsigned i = 0; i < 3; ++i)
+    mismatch += result[(h / 2) * w + (2 * i + 1) * w / 6] != bgra[i];
+  std::printf("RGBA %ux%u to BGRA %ux%u: %u of 3 swatches mismatched\n", src_w, src_h, w, h, mismatch);
+  return mismatch == 0;
+}
 }  // namespace
 
 int main() {
@@ -118,5 +174,8 @@ int main() {
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                &device, nullptr, &context)))
     return std::puts("FAIL device"), 1;
-  return test_eye(device.Get(), context.Get(), 0) && test_eye(device.Get(), context.Get(), 1) ? 0 : 1;
+  const bool valid = test_eye(device.Get(), context.Get(), 0) && test_eye(device.Get(), context.Get(), 1) &&
+                     test_bgra_swatches(device.Get(), context.Get(), width, height, false) &&
+                     test_bgra_swatches(device.Get(), context.Get(), active.width, active.height, true);
+  return valid ? 0 : 1;
 }

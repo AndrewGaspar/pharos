@@ -25,6 +25,7 @@
 #include "core/hyprland.h"
 #include "core/log.h"
 #include "core/vtidx.h"
+#include "dlss/color_blit.h"
 #include "dlss/ngx.h"
 #include "dlss/sr_settings.h"
 #include "dlss/upscaler.h"
@@ -671,20 +672,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-constexpr char kBlitPs[] = R"(
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-V vsmain(uint id : SV_VertexID) {
-  V o;
-  float2 t = float2((id << 1) & 2, id & 2);
-  o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
-  o.uv = t;
-  return o;
-}
-Texture2D<float4> src : register(t0);
-SamplerState lin : register(s0);
-float4 psmain(V i) : SV_Target { return src.SampleLevel(lin, i.uv, 0); }
-)";
-
 ID3DBlob* compile(const char* src, size_t len, const char* entry, const char* target) {
   static pD3DCompile fn = [] {
     HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
@@ -721,11 +708,11 @@ bool make_resources() {
     g_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.cs_blit);
     b->Release();
   }
-  if (ID3DBlob* b = compile(kBlitPs, sizeof(kBlitPs) - 1, "vsmain", "vs_5_0")) {
+  if (ID3DBlob* b = compile(kernels::kColorBlit, sizeof(kernels::kColorBlit) - 1, "vsmain", "vs_5_0")) {
     g_dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.vs_full);
     b->Release();
   }
-  if (ID3DBlob* b = compile(kBlitPs, sizeof(kBlitPs) - 1, "psmain", "ps_5_0")) {
+  if (ID3DBlob* b = compile(kernels::kColorBlit, sizeof(kernels::kColorBlit) - 1, "psmain", "ps_5_0")) {
     g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &S.ps_blit);
     b->Release();
   }
@@ -3320,33 +3307,42 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   g_frame.fetch_add(1);
 }
 
-bool fitted_fg_scene(unsigned index, uint64_t frame, FgInputs& in) {
-  if (!fitted_scene()) return true;
-  const auto& scene = g_eye_scene[index];
-  if (scene.fitted_copy != frame) return false;
-  const SceneRect& viewport = scene.fitted_rect;
-  const auto region = raster_scene_region(viewport.x, viewport.y, viewport.width, viewport.height, C.dw, C.dh);
-  if (!region) return false;
-  in.scene_region = *region;
+bool prepare_fg_scene(unsigned index, uint64_t frame, FgInputs& in) {
+  if (!C.real_bb) return false;
+  D3D11_TEXTURE2D_DESC output{};
+  C.real_bb->GetDesc(&output);
+  if (output.Width != C.dw || output.Height != C.dh ||
+      (output.Format != DXGI_FORMAT_R8G8B8A8_UNORM && output.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return false;
+  SceneRect viewport{0, 0, float(C.dw), float(C.dh)};
+  FgSceneRegion region{0, 0, C.dw, C.dh};
+  if (fitted_scene()) {
+    const auto& scene = g_eye_scene[index];
+    if (scene.fitted_copy != frame) return false;
+    viewport = scene.fitted_rect;
+    const auto fitted = raster_scene_region(viewport.x, viewport.y, viewport.width, viewport.height, C.dw, C.dh);
+    if (!fitted) return false;
+    in.scene_region = region = *fitted;
+  }
   if (!in.hudless) return true;
 
   D3D11_TEXTURE2D_DESC source{};
   in.hudless->GetDesc(&source);
-  const SceneRect local{viewport.x - float(region->x), viewport.y - float(region->y), viewport.width, viewport.height};
-  if (source.Width == region->width && source.Height == region->height && source.Format == C.fmt &&
+  const SceneRect local{viewport.x - float(region.x), viewport.y - float(region.y), viewport.width, viewport.height};
+  if (source.Width == region.width && source.Height == region.height && source.Format == output.Format &&
       same_scene_rect(local, {0, 0, float(source.Width), float(source.Height)}, 0.01f))
     return true;
 
   auto& view = S.fg_eye[index];
   D3D11_TEXTURE2D_DESC current{};
   if (view.placed_hudless) view.placed_hudless->GetDesc(&current);
-  if (current.Width != region->width || current.Height != region->height || current.Format != C.fmt ||
+  if (current.Width != region.width || current.Height != region.height || current.Format != output.Format ||
       !view.placed_hudless_rtv) {
     D3D11_TEXTURE2D_DESC placed{};
-    placed.Width = region->width;
-    placed.Height = region->height;
+    placed.Width = region.width;
+    placed.Height = region.height;
     placed.MipLevels = placed.ArraySize = placed.SampleDesc.Count = 1;
-    placed.Format = C.fmt;
+    placed.Format = output.Format;
     placed.Usage = D3D11_USAGE_DEFAULT;
     placed.BindFlags = D3D11_BIND_RENDER_TARGET;
     if (FAILED(g_dev->CreateTexture2D(&placed, nullptr, view.placed_hudless.ReleaseAndGetAddressOf())) ||
@@ -3355,6 +3351,7 @@ bool fitted_fg_scene(unsigned index, uint64_t frame, FgInputs& in) {
       return false;
   }
   auto* src = srv_for(in.hudless, view.raw_hudless_key, view.raw_hudless_srv, source.Format);
+  // Typed views preserve logical RGBA when the eye stores its channels in BGRA order.
   if (!src || !draw_to_rect(view.placed_hudless_rtv.Get(), src, local, false)) return false;
   in.hudless = view.placed_hudless.Get();
   return true;
@@ -3377,7 +3374,7 @@ bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   input.jitter_y = S.fg_jy;
   input.frame = frame;
   input.cam = S.fg_camera;
-  if (!fitted_fg_scene(0, frame, input)) return false;
+  if (!prepare_fg_scene(0, frame, input)) return false;
   input.mv->AddRef();
   input.depth->AddRef();
   if (input.hudless) input.hudless->AddRef();
@@ -3406,7 +3403,7 @@ bool fg_stereo_inputs(IDXGISwapChain* sc, FgInputs (&out)[2]) {
     in.jitter_y = view.jitter_y;
     in.frame = frame;
     in.cam = view.camera;
-    if (!fitted_fg_scene(eye, frame, in)) return false;
+    if (!prepare_fg_scene(eye, frame, in)) return false;
   }
   if (pair[0].scene_region != pair[1].scene_region) return false;
   for (unsigned eye = 0; eye < 2; ++eye) {
