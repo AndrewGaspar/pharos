@@ -15,7 +15,6 @@ struct Config {
   // enabled: DLSS SR on (live; toggle_key flips it during play). When it is off at startup the
   // game renders at the display's size and the port changes nothing.
   bool sr_enabled = true;
-  bool fg_enabled = false;  // [fg] enabled: experimental 2x Frame Generation (live)
   std::string toggle_key = "F10";
   // preset: default (the driver's choice) | K | L | M ... (live)
   std::string preset = "default";
@@ -40,6 +39,12 @@ struct Config {
   // [display] (ports with game hooks): the display mode, applied through the game's own path.
   // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.
   std::string resolution = "game", refresh = "game";
+
+  // [fg]: experimental NVIDIA DLSS Frame Generation (live).
+  bool fg_enabled = false, fg_hudless = true;
+  std::string fg_toggle_key = "F9";
+  int fg_count = 2, fg_count_min = 2, fg_count_max = 4;  // 0 count selects Automatic.
+  int fg_target_hz = 0;  // 0 detects the display refresh.
 
   aco::ReflexOptions reflex;
 

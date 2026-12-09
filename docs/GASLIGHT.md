@@ -789,8 +789,11 @@ the movies.
 ## Frame Generation
 
 The experimental `[fg] enabled=1` path uses the shared DLSS-G D3D12 backend. It is off by
-default. The first candidate uses inline 2× presents on the game's native NVIDIA SDR RGBA8
-swapchain. [Frame Generation](FRAME_GENERATION.md)
+default. It presents inline on the game's native NVIDIA SDR RGBA8 swapchain. The options select
+2× through 6× or Automatic, within the driver's limits. Automatic uses the requested multiplier
+range, measured frame rate and display refresh or explicit target rate. Stereo retains those
+settings and pauses mono interpolation while it presents two eyes.
+[Frame Generation](FRAME_GENERATION.md)
 
 By code inspection, the input is DLSS's display-sized result copied just before UI composition,
 the full-size reversed device-depth copy from the identified depth pass, and SR's camera-reprojected
@@ -798,8 +801,12 @@ motion vectors. The hook requires the depth pass to have been submitted in the s
 successful non-reset DLSS evaluation, and a matching final copy. Comparison mode, cropped views
 and frames without the required inputs use the game's current frame. The first complete frame
 after a gap seeds DLSS-G history without showing an intermediate frame.
+The D3D12 worker also waits for a qualified frame before initialising. In the launch lab,
+initialising during the logo coincided with a stall at frame 301 after a live resolution change
+(Rayblaster r100). With the display mode set before startup, the same earlier build reached FG
+initialisation successfully (r101).
 
-This revision still synthesizes vectors from the camera and depth. NPCs and vehicles can have
+This revision synthesizes vectors from the camera and depth. NPCs and vehicles can have
 interpolation artifacts. For lab verification, trigger `fgtrace-start` in the port's output
 directory and inspect `fgtrace/presents.csv` and `fgtrace/bands.bin` with `tools/fg-pacing.py`.
 Compare a moving-player or traffic sequence against a locked camera, and check that turning

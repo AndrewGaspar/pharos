@@ -11,7 +11,7 @@ reload = "poll"
 [[page]]
 id = "rendering"
 title = "DLSS"
-options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare", "fg.enabled"]
+options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare", "fg.enabled", "fg.toggle_key", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "fg.hudless"]
 
 [[page]]
 id = "display"
@@ -42,7 +42,53 @@ apply = "live"
 [option."fg.enabled"]
 type = "bool"
 label = "DLSS Frame Generation (experimental)"
-help = "Generates one intermediate frame per rendered frame in supported SDR modes with DLSS Super Resolution or DLAA active. Moving objects may show artifacts."
+help = "Generates intermediate frames in supported monoscopic SDR modes with DLSS Super Resolution or DLAA active. Moving objects may show artifacts."
+apply = "live"
+
+[option."fg.toggle_key"]
+type = "key"
+format = "vk-name"
+allowed = "F1-F24"
+none = "none"
+label = "Switch frame generation on or off"
+apply = "live"
+
+[option."fg.count"]
+type = "enum"
+label = "Display multiplier"
+values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
+help = "The driver limits the available multipliers. Automatic adjusts to the frame rate."
+apply = "live"
+
+[option."fg.count_min"]
+type = "int"
+label = "Minimum automatic multiplier"
+min = 2
+max = 6
+when = { "fg.count" = "auto" }
+apply = "live"
+
+[option."fg.count_max"]
+type = "int"
+label = "Maximum automatic multiplier"
+min = 2
+max = 6
+when = { "fg.count" = "auto" }
+apply = "live"
+
+[option."fg.target_hz"]
+type = "int"
+label = "Target presentation rate"
+unit = "Hz"
+min = 30
+max = 1000
+special = [{value = 0, label = "Display refresh rate"}]
+apply = "live"
+
+[option."fg.hudless"]
+type = "bool"
+label = "Supply the scene before HUD composition"
+help = "Gives DLSS-G a separate scene image when available."
 apply = "live"
 
 [option."upscaler.toggle_key"]

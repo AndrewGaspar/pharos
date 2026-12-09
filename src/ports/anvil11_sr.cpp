@@ -378,6 +378,7 @@ struct Res {
   ComPtr<ID3D11Texture2D> mv;
   ComPtr<ID3D11UnorderedAccessView> mv_uav;
   ComPtr<ID3D11Texture2D> fg_hudless, fg_depth;
+  bool fg_snapshot = false;
   FgCamera fg_camera{};
   uint64_t fg_frame = ~0ull, fg_copy = ~0ull;
   float fg_jx = 0, fg_jy = 0;
@@ -1166,13 +1167,15 @@ void capture_fg_inputs(ID3D11DeviceContext* c, ID3D11Texture2D* depth, const Cam
   }
   FgCamera camera{};
   if (!fg_camera(cur, previous, camera)) return;
-  if (!S.fg_hudless) {
+  const bool snapshot = config().fg_hudless;
+  if (snapshot && !S.fg_hudless) {
     D3D11_TEXTURE2D_DESC desc{};
     S.out->GetDesc(&desc);
     desc.BindFlags = 0;
     if (FAILED(g_dev->CreateTexture2D(&desc, nullptr, &S.fg_hudless))) return;
   }
-  c->CopyResource(S.fg_hudless.Get(), S.out.Get());
+  if (snapshot) c->CopyResource(S.fg_hudless.Get(), S.out.Get());
+  S.fg_snapshot = snapshot;
   S.fg_depth = depth;
   S.fg_camera = camera;
   S.fg_jx = jx * config().jitter_x;
@@ -2654,15 +2657,14 @@ void before_present(IDXGISwapChain* sc, bool image_ready) {
 bool fg_inputs(IDXGISwapChain* sc, FgInputs* out) {
   std::lock_guard lk(g_mu);
   const uint64_t frame = g_frame.load() - 1;  // before_present just advanced the frame
-  if (stereo_active() || sc != C.sc || frame == kNoFrame || S.fg_frame != frame || S.fg_copy != frame || !S.mv || !S.fg_depth ||
-      !S.fg_hudless)
+  if (stereo_active() || sc != C.sc || frame == kNoFrame || S.fg_frame != frame || S.fg_copy != frame || !S.mv || !S.fg_depth)
     return false;
   out->mv = S.mv.Get();
   out->depth = S.fg_depth.Get();
-  out->hudless = S.fg_hudless.Get();
+  out->hudless = S.fg_snapshot ? S.fg_hudless.Get() : nullptr;
   out->mv->AddRef();
   out->depth->AddRef();
-  out->hudless->AddRef();
+  if (out->hudless) out->hudless->AddRef();
   out->render_w = C.sw;
   out->render_h = C.sh;
   out->jitter_x = S.fg_jx;

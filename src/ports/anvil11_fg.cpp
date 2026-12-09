@@ -6,6 +6,7 @@
 #include <atomic>
 
 #include "core/config.h"
+#include "core/function_key.h"
 #include "core/hook.h"
 #include "core/log.h"
 #include "core/vtidx.h"
@@ -22,6 +23,37 @@ std::atomic<bool> g_capture{false};
 std::atomic<bool> g_resized{false};
 ComPtr<ID3D11Device> g_device;
 IDXGISwapChain* g_chain = nullptr;  // the last chain passed to FG, identity only
+
+struct Toggle {
+  bool enabled = false, ini_on = false, down = false;
+  void update(const anvil11::Config& cfg) {
+    if (ini_on != cfg.fg_enabled) {
+      ini_on = cfg.fg_enabled;
+      enabled = ini_on;
+    }
+    const int key = aco::function_key(std::string_view(cfg.fg_toggle_key));
+    const bool pressed = key && (GetAsyncKeyState(key) & 0x8000);
+    if (pressed && !down) {
+      enabled = !enabled;
+      ACO_LOG("fg: %s toggled Frame Generation %s", cfg.fg_toggle_key.c_str(), enabled ? "on" : "off");
+    }
+    down = pressed;
+  }
+} g_toggle;
+
+aco::Config& backend_settings() {
+  // Inline evaluation reads this on the render thread. The NGX init thread sees the same
+  // immutable initialisation defaults in its own copy.
+  static thread_local aco::Config settings = [] {
+    aco::Config c;
+    c.fg_mode = "d3d12";
+    c.fg_present_thread = 0;
+    c.fg_toggle_key = "none";
+    c.fg_camera_unjitter = false;
+    return c;
+  }();
+  return settings;
+}
 
 bool nvidia_device(ID3D11Device* device) {
   ComPtr<IDXGIDevice> dxgi;
@@ -42,33 +74,20 @@ bool eligible_chain(IDXGISwapChain* sc) {
 }  // namespace
 
 const aco::Config& settings() {
-  // Read by the FG initialisation thread too. Both variants are immutable after construction.
-  static const aco::Config on = [] {
-    aco::Config c;
-    c.fg_mode = "d3d12";
-    c.fg_present_thread = 0;
-    c.fg_count = 2;
-    c.fg_toggle_key = "none";
-    c.fg_camera_unjitter = false;
-    c.fg_auto_cap = false;
-    return c;
-  }();
-  static const aco::Config off = [] {
-    auto c = on;
-    c.fg_mode = "off";
-    c.fg_enabled = false;
-    return c;
-  }();
-  return g_capture.load(std::memory_order_relaxed) ? on : off;
+  return backend_settings();
 }
 
-bool capture_enabled() { return g_capture.load(std::memory_order_relaxed); }
+bool capture_enabled() {
+  return g_capture.load(std::memory_order_relaxed) && !sr::stereo_active();
+}
 
 void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
 void resize() { g_resized = true; }
 
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames) {
-  if (!config().fg_enabled || sr::stereo_active()) {
+  const auto& cfg = config();
+  g_toggle.update(cfg);
+  if (!g_toggle.enabled || sr::stereo_active()) {
     if (g_capture.exchange(false)) aco::fg12_break_history();
     return false;
   }
@@ -87,10 +106,21 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     g_chain = sc;
     g_device = device;
     aco::fg12_break_history();
-    ACO_LOG("fg: attached to the SDR game swapchain, 2x inline");
+    ACO_LOG("fg: attached to the SDR game swapchain (inline)");
   }
   if (g_resized.exchange(false)) aco::fg12_break_history();
   g_capture = true;
+  auto& backend = backend_settings();
+  if (backend.fg_hudless != cfg.fg_hudless || backend.fg_count != cfg.fg_count ||
+      backend.fg_count_min != cfg.fg_count_min || backend.fg_count_max != cfg.fg_count_max ||
+      backend.fg_target_hz != float(cfg.fg_target_hz))
+    aco::fg12_break_history();
+  backend.fg_hudless = cfg.fg_hudless;
+  backend.fg_count = cfg.fg_count;
+  backend.fg_count_min = cfg.fg_count_min;
+  backend.fg_count_max = cfg.fg_count_max;
+  backend.fg_target_hz = float(cfg.fg_target_hz);
+  backend.reflex_fps_limit = cfg.reflex.fps_limit;
 
   aco::FgInputs in{};
   const bool have_inputs = sr::fg_inputs(sc, &in);
@@ -98,7 +128,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   if (have_inputs) {
     in.mv->Release();
     in.depth->Release();
-    in.hudless->Release();
+    if (in.hudless) in.hudless->Release();
   }
   return handled;
 }

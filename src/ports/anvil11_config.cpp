@@ -3,7 +3,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +13,7 @@
 #include <string>
 
 #include "core/lab.h"
+#include "core/function_key.h"
 #include "core/log.h"
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -40,6 +43,12 @@ std::string read(const std::wstring& ini, const wchar_t* section, const wchar_t*
 }
 
 bool truthy(const std::string& s) { return s == "1" || s == "on" || s == "true" || s == "yes"; }
+
+int fg_number(const std::string& text, int low, int high, int fallback) {
+  int value = 0;
+  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+  return ec == std::errc{} && end == text.data() + text.size() && value >= low && value <= high ? value : fallback;
+}
 }  // namespace
 
 float Config::render_scale() const {
@@ -64,9 +73,6 @@ void reload_config() {
     ACO_LOG("config: [trace] enabled=%s: frame recorder %s", trace.c_str(), c.trace ? "on" : "off");
   }
   c.sr_enabled = truthy(read(ini, L"upscaler", L"enabled", "1"));
-  c.fg_enabled = truthy(read(ini, L"fg", L"enabled", "0"));
-  if (!g_loaded || c.fg_enabled != g_config.fg_enabled)
-    ACO_LOG("config: [fg] enabled=%d", c.fg_enabled);
   c.toggle_key = read(ini, L"upscaler", L"toggle_key", "F10");
   c.preset = read(ini, L"upscaler", L"preset", "default");
   c.quality = read(ini, L"upscaler", L"quality", "quality");
@@ -103,6 +109,22 @@ void reload_config() {
             "jitter=%d (%g,%g) min_mode_h=%d game_aa_off=%d",
             c.sr_enabled, c.toggle_key.c_str(), c.preset.c_str(), c.quality.c_str(), c.scale, c.render_scale(),
             c.compare, c.jitter, c.jitter_x, c.jitter_y, c.min_mode_h, c.game_aa_off);
+  c.fg_enabled = truthy(read(ini, L"fg", L"enabled", "0"));
+  c.fg_hudless = truthy(read(ini, L"fg", L"hudless", "1"));
+  c.fg_toggle_key = read(ini, L"fg", L"toggle_key", "F9");
+  if (!aco::function_key(std::string_view(c.fg_toggle_key))) c.fg_toggle_key = "none";
+  const auto count = read(ini, L"fg", L"count", "2");
+  c.fg_count = count == "auto" ? 0 : fg_number(count, 2, 6, 2);
+  c.fg_count_min = fg_number(read(ini, L"fg", L"count_min", "2"), 2, 6, 2);
+  c.fg_count_max = fg_number(read(ini, L"fg", L"count_max", "4"), 2, 6, 4);
+  if (c.fg_count_min > c.fg_count_max) std::swap(c.fg_count_min, c.fg_count_max);
+  c.fg_target_hz = fg_number(read(ini, L"fg", L"target_hz", "0"), 30, 1000, 0);
+  if (!g_loaded || c.fg_enabled != g_config.fg_enabled || c.fg_hudless != g_config.fg_hudless ||
+      c.fg_toggle_key != g_config.fg_toggle_key || c.fg_count != g_config.fg_count ||
+      c.fg_count_min != g_config.fg_count_min || c.fg_count_max != g_config.fg_count_max ||
+      c.fg_target_hz != g_config.fg_target_hz)
+    ACO_LOG("config: [fg] enabled=%d hudless=%d toggle_key=%s count=%d range=%d..%d target_hz=%d",
+            c.fg_enabled, c.fg_hudless, c.fg_toggle_key.c_str(), c.fg_count, c.fg_count_min, c.fg_count_max, c.fg_target_hz);
   g_config = c;
   g_loaded = true;
   g_generation.fetch_add(1);
@@ -119,11 +141,14 @@ std::string config_json() {
   snprintf(buf, sizeof(buf),
            "{\"trace\":%s,\"upscaler\":{\"enabled\":%s,\"toggle_key\":\"%s\",\"preset\":\"%s\",\"quality\":\"%s\","
            "\"scale\":%g,\"render_scale\":%.4f,\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}, "
+           "\"fg\":{\"enabled\":%s,\"count\":%d,\"count_min\":%d,\"count_max\":%d,\"target_hz\":%d,\"hudless\":%s},"
            "\"reflex\":{\"mode\":\"%s\",\"fps_limit\":%g,\"limiter\":\"%s\",\"markers\":%s}}",
            g_config.trace ? "true" : "false", g_config.sr_enabled ? "true" : "false", g_config.toggle_key.c_str(),
            g_config.preset.c_str(), g_config.quality.c_str(), g_config.scale, g_config.render_scale(),
            g_config.compare ? "true" : "false", g_config.jitter ? "true" : "false", g_config.jitter_x,
-           g_config.jitter_y, g_config.reflex.mode.data(), g_config.reflex.fps_limit, g_config.reflex.limiter.data(),
+           g_config.jitter_y, g_config.fg_enabled ? "true" : "false", g_config.fg_count,
+           g_config.fg_count_min, g_config.fg_count_max, g_config.fg_target_hz, g_config.fg_hudless ? "true" : "false",
+           g_config.reflex.mode.data(), g_config.reflex.fps_limit, g_config.reflex.limiter.data(),
            g_config.reflex.markers ? "true" : "false");
   return buf;
 }
