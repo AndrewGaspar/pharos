@@ -117,6 +117,31 @@ log and the stream's capture format. The phone-size geometry test
 establishes the admitted dimensions. End-to-end client delivery
 requires a live stream.
 
+Unity r113 negotiated a 2868×1320 HDR lab output and resolved the
+engine's 3036×1320 mode alias to it. During the disclaimer, the trace
+recorded the signed Bink quad writing a 1920×1080 RGBA8 texture. The
+signed opaque final copy read that same texture in the same frame and
+wrote to the private 2868×1320 buffer. Its original viewport was
+956×1320 starting at x=956, which matched the visible squeeze. The
+mono-stream correction fits that authored image into a centered
+2346.67×1320 viewport, clears the side bars and restores the original
+viewport before the subsequent native HUD. The same guarded copy can
+fill the phone canvas for a source that already matches the full
+logical extent. Both cases require the exact malformed viewport,
+current target and compatible scissor; intentionally fitted draws
+retain their existing geometry.
+
+The r113 Unity vault trace also shows why moving the swapchain alone
+can leave the world at paper white. Its tone map, colour grade and
+native HUD were still 1920×1080 after the logical game buffer reached
+2868×1320. Once Unity's borderless mono stream carrier has settled,
+the mod asks the game to use that verified native display size
+through the existing window-thread Settings::Apply path. It uses the
+mode list's alias, keeps the game's refresh setting and makes one
+request per native extent, with the normal retry while the game is
+busy. The HDR pass still requires the separately witnessed matching
+scene and HUD graph. Gaslight keeps its ordinary native mode selection.
+
 The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
 exercises the same mono stream geometry and DXGI output checks in a
 Quiver HDR lab. The layout, SR, FG and stereo experiments stay behind

@@ -406,6 +406,8 @@ uint64_t g_live_retry = 0;
 std::string g_logged_res = "game", g_logged_refresh = "game";
 Size g_live_res;              // g_mu
 unsigned g_live_refresh = 0;  // g_mu
+Size g_hdr_stream_mode;       // g_mu, queued once per owner's native stream extent
+bool g_live_hdr_stream = false;  // g_mu
 // The desktop at startup and the real modes of the last list the game was shown (begin_modes).
 Size g_desk;                                   // g_modes_mu
 std::vector<std::pair<UINT, UINT>> g_real_modes;  // g_modes_mu
@@ -2349,7 +2351,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   c->VSGetShader(&vs, nullptr, nullptr);
   if (trace::shader_hash(vs.Get()) != profile().movie_vs) return skip(0, "sr: movie fit skipped (vertex shader)");
 
-  std::lock_guard lock(g_mu);
+  std::unique_lock lock(g_mu);
   ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
   ComPtr<ID3D11DepthStencilView> depth;
   c->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
@@ -2373,11 +2375,26 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
     return skip(1, "sr: movie fit skipped (render-target view)");
   D3D11_TEXTURE2D_DESC target{};
   dest->GetDesc(&target);
+  if (!C.sc || target.Format != DXGI_FORMAT_R8G8B8A8_UNORM || target.SampleDesc.Count != 1 ||
+      target.ArraySize != 1 || target.MipLevels != 1)
+    return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
   const bool frame_size = (target.Width == C.rw && target.Height == C.rh) ||
                           (target.Width == C.dw && target.Height == C.dh);
-  if (!C.sc || !frame_size || target.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
-      target.SampleDesc.Count != 1 || target.ArraySize != 1 || target.MipLevels != 1)
-    return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+  UINT movie_width = target.Width, movie_height = target.Height;
+  if (!frame_size) {
+    // Unity r114 rendered the Bink quad into the engine's 3036x1320
+    // mode alias, then copied it across the native 2868x1320 picture.
+    // Fit in the real mode's space and map onto that known source grid.
+    if (!g_hdr_stream_mode.w)
+      return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+    const ComPtr<IDXGISwapChain> owner{C.sc};
+    lock.unlock();  // HDR validation takes the carrier lock before SR.
+    const auto physical = hdr::stream_game_mode_target(owner.Get());
+    lock.lock();
+    if (owner.Get() != C.sc || physical != hdr::Extent{C.dw, C.dh} ||
+        !real_mode(&movie_width, &movie_height) || physical != hdr::Extent{movie_width, movie_height})
+      return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+  }
 
   D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
   UINT count = UINT(std::size(viewports));
@@ -2423,7 +2440,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
       planes[3].Width != 4 || planes[3].Height != 4)
     return skip(4, "sr: movie fit skipped (movie planes)");
 
-  const auto fit = fit_movie(target.Width, target.Height, source_width, source_height);
+  const auto fit = fit_movie(movie_width, movie_height, source_width, source_height);
   if (fit.x == 0 && fit.y == 0) return false;
   ComPtr<ID3D11RasterizerState> rasterizer;
   c->RSGetState(&rasterizer);
@@ -2440,7 +2457,10 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   InternalScope internal;
   const float black[4] = {0, 0, 0, 1};
   c->ClearRenderTargetView(rtv.Get(), black);
-  viewports[0] = {fit.x, fit.y, fit.width, fit.height, native.MinDepth, native.MaxDepth};
+  const float x_scale = float(target.Width) / movie_width;
+  const float y_scale = float(target.Height) / movie_height;
+  viewports[0] = {fit.x * x_scale, fit.y * y_scale, fit.width * x_scale, fit.height * y_scale,
+                  native.MinDepth, native.MaxDepth};
   set_vp(c, count, viewports);
   draw_orig(c, n, start);
   viewports[0] = native;
@@ -2448,7 +2468,7 @@ bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
   static std::atomic<unsigned> logs{0};
   if (logs.fetch_add(1, std::memory_order_relaxed) < 4)
     ACO_LOG("sr: movie %ux%u fit to %.1fx%.1f@%.1f,%.1f in %ux%u (%u viewports)",
-            source_width, source_height, fit.width, fit.height, fit.x, fit.y, target.Width, target.Height, count);
+            source_width, source_height, fit.width, fit.height, fit.x, fit.y, movie_width, movie_height, count);
   return true;
 }
 
@@ -3031,6 +3051,13 @@ void swapchain_created(IDXGISwapChain* sc) {
   if (!owner.owns_layout) hdr::logical_buffer(sc, owner.logical.GetAddressOf());
   {
     std::lock_guard lk(g_mu);
+    if (sc != C.sc) {
+      g_hdr_stream_mode = {};
+      if (g_live_hdr_stream) {
+        g_live_pending = g_live_hdr_stream = false;
+        g_live_res = {};
+      }
+    }
     const bool was_hdr = g_hdr_eval.exchange(false);
     release_sized();
     if (was_hdr || owner.evaluate) {
@@ -3175,7 +3202,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   float want, old;
   Size real, res;
   unsigned hz;
-  bool keep_spatial_geometry, hdr_owner;
+  bool keep_spatial_geometry, hdr_owner, hdr_stream;
   ComPtr<IDXGISwapChain> hdr_chain;
   {
     std::lock_guard lk(g_mu);
@@ -3185,8 +3212,18 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     res = g_live_res;
     hz = g_live_refresh;
     hdr_owner = g_hdr_layout.load();
-    if (hdr_owner && want < 1.0f) hdr_chain = C.sc;
+    hdr_stream = g_live_hdr_stream;
+    if (hdr_stream || (hdr_owner && want < 1.0f)) hdr_chain = C.sc;
     keep_spatial_geometry = C.virt && g_ngx_state.load() == kNgxUnavailable;
+  }
+  if (hdr_stream && hdr::stream_game_mode_target(hdr_chain.Get()) != hdr::Extent{res.w, res.h}) {
+    std::lock_guard lk(g_mu);
+    if (g_live_hdr_stream && hdr_chain.Get() == C.sc && g_live_res == res) {
+      g_live_pending = g_live_hdr_stream = false;
+      g_live_res = {};
+      g_hdr_stream_mode = {};
+    }
+    return;
   }
   if (hdr_owner && want < 1.0f && !hdr::layout_game_mode_ready(hdr_chain.Get())) return;
   {
@@ -3200,6 +3237,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
       if (listed) {
         real = res;
       } else {
+        if (hdr_stream) return;
         ACO_LOG("sr: [display] resolution %ux%u is not one of the output's modes: kept %ux%u", res.w, res.h, real.w,
                 real.h);
       }
@@ -3233,6 +3271,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   {
     std::lock_guard lk(g_mu);
     g_live_pending = false;
+    g_live_hdr_stream = false;
     g_live_res = {};
     g_live_refresh = 0;
   }
@@ -3739,6 +3778,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   // adopt the same size even when the layout probe intentionally keeps NGX off.
   const bool hdr_game_mode = frame >= 120 && g_hdr_layout.load() && hdr::layout_game_mode_ready(sc);
   g_hdr_game_mode.store(hdr_game_mode);
+  const auto stream_mode = frame >= 120 && frame % 30 == 0 ? hdr::stream_game_mode_target(sc) : hdr::Extent{};
   {
     // The longest time between two Presents, for the stats line (NGX used to stall a frame for 15 s).
     static LARGE_INTEGER last{};
@@ -3783,6 +3823,8 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     if (g_startup == Startup::ordinary && want != g_logged_scale && (!unavailable || frame >= 120)) {
       g_logged_scale = want;
       if (g_game && g_live_request) {
+        if (g_live_hdr_stream) g_live_res = {};
+        g_live_hdr_stream = false;
         g_live_pending = true;
         if (hdr_game_mode)
           ACO_LOG("hdr: requesting 1280x720 game mode for 1920x1080 output through the native settings path");
@@ -3816,9 +3858,19 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
         g_live_res = want_res;
         g_live_refresh = want_hz;
         g_live_pending = true;
+        g_live_hdr_stream = false;
         ACO_LOG("sr: [display] resolution=%s refresh=%s: asking the game for %ux%u (0: its own) at %s", r.c_str(),
                 g_logged_refresh.c_str(), want_res.w, want_res.h, g_logged_refresh.c_str());
       }
+    }
+    const Size native_stream{stream_mode.width, stream_mode.height};
+    if (g_game && g_live_request && sc == C.sc && !g_live_pending &&
+        native_stream.w && native_stream != g_hdr_stream_mode) {
+      g_hdr_stream_mode = g_live_res = native_stream;
+      g_live_refresh = 0;
+      g_live_pending = g_live_hdr_stream = true;
+      ACO_LOG("hdr: requesting Unity native %ux%u scene mode through the game's settings path",
+              native_stream.w, native_stream.h);
     }
     if (g_live_pending && frame >= g_live_retry) {
       g_live_retry = frame + 30;

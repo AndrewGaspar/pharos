@@ -35,8 +35,7 @@ float3 srgbToLinear(float3 color) {
   return lerp(color / 12.92, pow((color + .055) / 1.055, 2.4), step(.04045, color));
 }
 
-float4 composeWorld(float4 position : SV_Position) : SV_Target {
-  int2 xy = int2(position.xy);
+float4 composeWorldPixel(int2 xy) {
   float4 grade = Graded.Load(int3(xy, 0));
   float3 linearGrade = srgbToLinear(grade.rgb);
   float3 light = Exposed.Load(int3(xy, 0)).rgb;
@@ -57,6 +56,31 @@ float4 composeWorld(float4 position : SV_Position) : SV_Target {
   float3 afterNative = srgbToLinear(saturate(grade.rgb * transparency + hud.rgb));
   float3 emission = max(0, afterNative - afterShade);
   return float4((world * transmission + emission) * (paperWhite / 80), grade.a);
+}
+
+float4 composeWorld(float4 position : SV_Position) : SV_Target {
+  return composeWorldPixel(int2(position.xy));
+}
+
+// Use Unity's live final-copy UV, including its clip transform. Only the
+// horizontal axis shrinks in the verified phone mode. Filter composed linear
+// colour so scene light and paper-white UI keep their native coverage.
+float4 composeUnityAlias(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+  uint w, h;
+  Graded.GetDimensions(w, h);
+  float width = clamp(abs(ddx(uv.x)) * w, 1, 2);
+  float left = uv.x * w - 0.5 * width;
+  int x = int(floor(left));
+  int y = clamp(int(floor(uv.y * h)), 0, int(h) - 1);
+  float first = clamp(x + 1 - left, 0, 1);
+  float second = min(1, width - first);
+  float third = max(0, width - first - second);
+  int limit = int(w) - 1;
+  float4 total = first * composeWorldPixel(int2(clamp(x, 0, limit), y)) +
+                 second * composeWorldPixel(int2(clamp(x + 1, 0, limit), y));
+  if (third > 0)
+    total += third * composeWorldPixel(int2(clamp(x + 2, 0, limit), y));
+  return total / width;
 }
 
 float4 paperWhiteOnly(float4 position : SV_Position) : SV_Target {
