@@ -66,6 +66,8 @@ bool finish_eye(IDXGISwapChain* sc);
 struct StereoExtent { unsigned render_width, render_height, display_width, display_height; };
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size);
 bool stereo_eye_evaluated(unsigned eye);
+void reset_stereo_history();
+std::string stereo_receipt_json();
 
 void install(ID3D11Device* dev);  // the game's device, once its hooks are in (anvil11_trace)
 bool installed();

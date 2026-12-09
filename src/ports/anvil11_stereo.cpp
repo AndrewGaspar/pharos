@@ -390,7 +390,8 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     }
   }
   const std::string dlss = ",\"dlss_eyes\":[" + std::string(left_dlss ? "true" : "false") + "," +
-                           (right_dlss ? "true" : "false") + "]";
+                           (right_dlss ? "true" : "false") + "]" +
+                           (g_reconstruct ? ",\"sr_receipt\":" + sr::stereo_receipt_json() : "");
   if (g_reconstruct && (!left_dlss || !right_dlss)) {
     g_immediate->CopyResource(frame.source.Get(), frame.left.Get());
     return R"({"state":"failed","reason":"missing per-eye DLSS evaluation")" + dlss + "}";
@@ -683,6 +684,9 @@ bool present(IDXGISwapChain* chain) {
   }
   if (g_warm) {
     if (!--g_warm) {
+      // The warm-up qualifies native bindings. Start the first measured pair with the same
+      // empty history in each eye, even though native left frames ran during warm-up.
+      if (g_reconstruct) sr::reset_stereo_history();
       g_last_lists = 0;
       g_executed = 0;
       g_scene_passes = 0;
