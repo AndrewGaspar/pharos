@@ -372,6 +372,8 @@ struct PresentedEyes {
   stereo_display::Layout layout = stereo_display::Layout::mono;
 };
 thread_local PresentedEyes g_presented_eyes;
+enum class Snapshot { idle, pending, saved, failed };
+std::atomic<Snapshot> g_snapshot{Snapshot::idle};
 
 struct Frame {
   ComPtr<ID3D11Texture2D> source, output;
@@ -488,7 +490,8 @@ class ReplayState {
 std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool& image_ready) {
   Frame frame;
   const bool pack = g_continuous || g_pack_remaining > 0;
-  if (!frame.open(chain, pack, !g_continuous && (!pack || g_pack_remaining == 1)) ||
+  const bool snapshot = g_continuous && g_snapshot.load() == Snapshot::pending;
+  if (!frame.open(chain, pack, snapshot || (!g_continuous && (!pack || g_pack_remaining == 1))) ||
       frame.desc.Width != g_display_width || frame.desc.Height != g_display_height)
     return R"({"state":"failed","reason":"back buffer changed"})";
   if (g_executed < 5 || (g_scene_passes & kScenePasses) != kScenePasses)
@@ -543,16 +546,17 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
     stereo_display::packed(chain, frame.layout, g_eye_surfaces.left.Get(), g_eye_surfaces.right.Get(), frame.output.Get());
     image_ready = true;
     ++g_packed;
-    if (g_continuous) return R"({"state":"packed"})";
-    --g_pack_remaining;
+    if (g_continuous && !snapshot) return R"({"state":"packed"})";
+    if (!g_continuous) --g_pack_remaining;
     bool saved = false;
-    if (!g_pack_remaining) {
+    if (snapshot || !g_pack_remaining) {
       const auto stem = aco::out_dir() + L"\\stereo-packed";
       auto native_left = frame.pixels(g_eye_surfaces.left.Get());
       auto native_right = frame.pixels(g_eye_surfaces.right.Get());
       auto output = frame.pixels(frame.output.Get());
       saved = frame.save(stem + L"-left.bmp", native_left) && frame.save(stem + L"-right.bmp", native_right) &&
               frame.save(stem + L".bmp", output);
+      if (snapshot) g_snapshot.store(saved ? Snapshot::saved : Snapshot::failed);
     }
     return "{\"state\":\"packed\",\"frames\":" + std::to_string(g_packed) +
            ",\"remaining\":" + std::to_string(g_pack_remaining) + ",\"camera_lists\":" +
@@ -605,6 +609,15 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
     if (g_continuous && g_packed.load())
       return "{\"state\":\"presenting\",\"frames\":" + std::to_string(g_packed.load()) + "}";
     return g_status;
+  }
+  if (args[0] == "snapshot" && (args.size() == 1 || (args.size() == 2 && args[1] == "status"))) {
+    if (args.size() == 1) g_snapshot.store(Snapshot::pending);
+    switch (g_snapshot.load()) {
+      case Snapshot::pending: return R"({"state":"pending"})";
+      case Snapshot::saved: return R"({"state":"saved"})";
+      case Snapshot::failed: return R"({"state":"failed"})";
+      default: return R"({"state":"idle"})";
+    }
   }
   const bool reconstruct = (args.size() == 2 || args.size() == 3) && args[0] == "dlss";
   const bool pack = args.size() == 3 && (args[0] == "show" || reconstruct);
