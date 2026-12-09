@@ -144,18 +144,22 @@ The immutable `dump_frame`, `dump_receipt` and `dump_kind` fields
 and matching log entry identify that pair. Receipt bits 0–4 are the
 five world steps and bit 5 is a current-frame movie. Verify a world
 witness with all five world bits and an independent HDR capture.
+For a world capture only, append `world-inputs` to `hdr dump` to
+request the exposed FP16 scene and the actual pre-HUD RGBA8 grade.
+`hdr-exposed.bin` and `hdr-grade.bin` use the same packed format as
+the paired files. Use them only when `dump_world_inputs=true` and
+both file log entries match the pair's immutable frame. Movie, title
+and fallback frames skip the additional readbacks.
 
 On the original candidate, Unity r94 presented an independently
 captured 1920×1080 scRGB movie at 202.97 nits peak. The movie pair
 was frame 435 with receipt 32 and a maximum SDR round-trip error
-of 0.093 code values. The title and vault rendered through the
-paper-white fallback. Their 640-pixel centered viewport was already
-in the logical game buffer. The vault trace shows full-width tone
-map, grade, grade return and HUD draws before the final native copy
-sets `[640,0,640,1080]` on the logical buffer. The trace also
-shows the single-mip, single-layer targets presented as one-slice
-Texture2DArray views. The world guard now admits precisely that view
-type, mip and slice alongside plain Texture2D.
+of 0.093 code values. The title and vault used the paper-white
+fallback. Their paired logical and physical frames and the independent
+WSI image all had the same active columns, x=640 through x=1279.
+The vault draw trace shows single-mip, single-layer render targets
+presented as one-slice Texture2DArray views. The world guard now
+admits precisely that view type, mip and slice alongside plain Texture2D.
 
 The same original candidate on Syndicate r128 logged a 1600×900
 legacy swapchain creation followed by a resize to 1920×1080 and a

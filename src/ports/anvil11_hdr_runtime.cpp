@@ -70,7 +70,8 @@ struct Carrier final : IUnknown {
   Output display;
   bool retired_hdr = false;
   bool failed_to_retire = false;
-  bool dump_next = false;
+  DumpRequest dump_next = DumpRequest::none;
+  bool dump_world_inputs = false;
   unsigned last_receipt = 0;
   unsigned dump_receipt = 0;
   uint64_t dump_frame = 0;
@@ -707,6 +708,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   }
   auto physical = driver_buffer(chain);
   bool ready = false;
+  bool composed_world = false;
   const char* kind = "stock";
   const auto& f = c->frame;
   c->last_receipt = (f.linear_sidecar != 0) | (unsigned(f.grade.target != 0) << 1) |
@@ -722,6 +724,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     const bool world = path == FramePath::hdr_world && c->hud_srv && desktop_window(c->logical.OutputWindow, d.Width, d.Height);
     if (compose(*c.Get(), physical.Get(), world)) {
       ready = true;
+      composed_world = world;
       if (world) ++c->world_frames;
       else ++c->sdr_frames;
       const int frame_kind = world ? 2 : c->frame.movie == c->frame.key ? 1 : 0;
@@ -742,14 +745,17 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
       }
     }
   }
-  if (ready && c->dump_next && dump_image(*c.Get(), c->game.Get(), L"hdr-logical.bin") &&
+  if (ready && c->dump_next != DumpRequest::none && dump_image(*c.Get(), c->game.Get(), L"hdr-logical.bin") &&
       dump_image(*c.Get(), physical.Get(), L"hdr-physical.bin")) {
-    c->dump_next = false;
+    c->dump_world_inputs = composed_world && c->dump_next == DumpRequest::world_inputs &&
+                           dump_image(*c.Get(), c->linear.Get(), L"hdr-exposed.bin") &&
+                           dump_image(*c.Get(), c->grade.Get(), L"hdr-grade.bin");
+    c->dump_next = DumpRequest::none;
     c->dump_frame = c->number;
     c->dump_receipt = c->last_receipt;
     c->dump_kind = kind;
-    ACO_LOG("hdr: paired dump frame=%llu receipt=%u path=%s", static_cast<unsigned long long>(c->dump_frame),
-            c->dump_receipt, c->dump_kind);
+    ACO_LOG("hdr: paired dump frame=%llu receipt=%u path=%s world_inputs=%d", static_cast<unsigned long long>(c->dump_frame),
+            c->dump_receipt, c->dump_kind, c->dump_world_inputs);
   }
   fresh_frame(*c.Get());
   return ready ? S_OK : DXGI_ERROR_INVALID_CALL;
@@ -814,7 +820,7 @@ void set_windowed(IDXGISwapChain* chain, BOOL windowed) {
   c->logical.Windowed = windowed;
 }
 
-std::string status(bool dump) {
+std::string status(DumpRequest dump) {
   ComPtr<Carrier> c;
   {
     std::lock_guard lock(g_owner_mutex);
@@ -822,17 +828,19 @@ std::string status(bool dump) {
   }
   if (!c) return "{\"carrier\":false}";
   std::lock_guard lock(c->mutex);
-  if (dump) c->dump_next = true;
+  if (dump != DumpRequest::none) c->dump_next = dump;
   char reply[512];
   std::snprintf(reply, sizeof(reply),
                 "{\"carrier\":true,\"active\":%s,\"real_format\":%d,\"logical_format\":%d,"
                 "\"world\":%llu,\"paper_white\":%llu,\"stock\":%llu,\"display_peak\":%.1f,"
-                "\"receipt\":%u,\"dump_pending\":%s,\"dump_frame\":%llu,\"dump_receipt\":%u,\"dump_kind\":\"%s\"}",
+                "\"receipt\":%u,\"dump_pending\":%s,\"dump_frame\":%llu,\"dump_receipt\":%u,\"dump_kind\":\"%s\","
+                "\"dump_world_inputs\":%s}",
                 c->display.monitor ? "true" : "false", c->retired_hdr ? int(c->logical.BufferDesc.Format) : int(kHdr),
                 int(c->logical.BufferDesc.Format), static_cast<unsigned long long>(c->world_frames),
                 static_cast<unsigned long long>(c->sdr_frames), static_cast<unsigned long long>(c->stock_frames),
-                c->display.max_nits, c->last_receipt, c->dump_next ? "true" : "false",
-                static_cast<unsigned long long>(c->dump_frame), c->dump_receipt, c->dump_kind);
+                c->display.max_nits, c->last_receipt, c->dump_next != DumpRequest::none ? "true" : "false",
+                static_cast<unsigned long long>(c->dump_frame), c->dump_receipt, c->dump_kind,
+                c->dump_world_inputs ? "true" : "false");
   return reply;
 }
 

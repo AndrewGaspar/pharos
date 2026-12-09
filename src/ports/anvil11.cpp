@@ -880,8 +880,13 @@ void register_lab_verbs() {
     return json_str(anvil11::trace::arm(frames, all));
   });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
-  lab_verb("hdr", [](const std::vector<std::string>& args, bool&) {
-    return anvil11::hdr::status(!args.empty() && args[0] == "dump");
+  lab_verb("hdr", [](const std::vector<std::string>& args, bool& ok) {
+    using anvil11::hdr::DumpRequest;
+    if (args.empty()) return anvil11::hdr::status();
+    if (args[0] == "dump" && args.size() == 1) return anvil11::hdr::status(DumpRequest::pair);
+    if (args[0] == "dump" && args.size() == 2 && args[1] == "world-inputs")
+      return anvil11::hdr::status(DumpRequest::world_inputs);
+    return lab_error(ok, "usage: hdr [dump [world-inputs]]");
   });
   lab_verb("game", [](const std::vector<std::string>&, bool&) { return anvil11::sr::game_status(); });
   lab_verb("sr", [](const std::vector<std::string>& args, bool&) {
