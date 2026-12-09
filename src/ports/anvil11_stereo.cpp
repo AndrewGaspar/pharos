@@ -91,6 +91,7 @@ lifetime::CameraCopies<Binding> g_copies;
 Bindings g_immediate_bindings, g_unpublished;
 Slots g_immediate_initial;
 uint64_t g_generation = 1;
+uint64_t g_camera_copies_created = 0;
 unsigned g_width = 0, g_height = 0, g_warm = 0, g_number = 0, g_attempt = 0;
 unsigned g_display_width = 0, g_display_height = 0;
 bool g_reconstruct = false;  // this lab request must deliver both DLSS evaluations
@@ -412,6 +413,7 @@ bool stage_camera(Shadow& shadow) {
     return false;
   }
   g_copies.insert(binding->copy.Get(), binding);
+  ++g_camera_copies_created;
   shadow.binding = std::move(binding);
   return true;
 }
@@ -794,6 +796,15 @@ std::string capture(IDXGISwapChain* chain, const aco::RecFrame* recording, bool&
 
 std::string command(const std::vector<std::string>& args, bool& ok) {
   const std::lock_guard lk(g_mutex);
+  if (args.size() == 1 && args[0] == "resources") {
+    prune_camera_records();
+    return "{\"generation\":" + std::to_string(g_generation) +
+           ",\"camera_copies_created\":" + std::to_string(g_camera_copies_created) +
+           ",\"live_camera_copies\":" + std::to_string(g_copies.size()) +
+           ",\"live_list_entries\":" + std::to_string(g_list_entries.load(std::memory_order_relaxed)) +
+           ",\"camera_sources\":" + std::to_string(g_shadows.size()) +
+           ",\"deferred_contexts\":" + std::to_string(g_deferred.size()) + "}";
+  }
   if (args.empty()) {
     if (g_continuous && g_packed.load())
       return "{\"state\":\"presenting\",\"frames\":" + std::to_string(g_packed.load()) + "}";
@@ -815,7 +826,7 @@ std::string command(const std::vector<std::string>& args, bool& ok) {
   if (!pack && !tapping && !reconstruct && (args.size() != 2 || args[0] != "capture"))
     return aco::lab_error(ok, "usage: stereo capture SEPARATION_MM | stereo show SEPARATION_MM FRAMES | "
                          "stereo trace SEPARATION_MM | stereo trace-shadow SEPARATION_MM (Gaslight) | "
-                         "stereo dlss SEPARATION_MM [FRAMES]");
+                         "stereo dlss SEPARATION_MM [FRAMES] | stereo resources | stereo snapshot [status]");
   char* end = nullptr;
   const float separation = std::strtof(args[1].c_str(), &end);
   if (end == args[1].c_str() || *end || !std::isfinite(separation) || separation < 0 || separation > 100)

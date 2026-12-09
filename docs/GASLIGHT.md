@@ -2,8 +2,8 @@
 
 Gaslight is the Pharos port for Assassin's Creed Syndicate (Ubisoft product 1875, `ACS.exe`,
 AnvilNext 2.0, Direct3D 11 under DXVK). This document covers what was found, how each finding was
-established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2) and the plan for Frame
-Generation (FG) and stereo. Stereo replay is available in the lab for testing.
+established, DLSS Super Resolution (SR, implemented in 0.1.0-dev.2), and the lab results
+for frame generation and stereo.
 
 Phase 1 delivered:
 
@@ -859,7 +859,7 @@ world camera blocks. All nine passed the offline checker, with a maximum project
 ### Native stereo in the lab
 
 The experimental lab replay submits the same simulation frame twice with independent
-camera constants. It runs only after an explicit lab request, with game AA and DLSS disabled.
+camera constants. The bounded native captures below require game AA and DLSS disabled.
 The replay checks for the known depth, tonemap and colour grade shader passes in both eyes.
 The compositor can temporarily pack the independent images into a half-width side-by-side
 frame on an SDR back buffer.
@@ -877,6 +877,17 @@ frame on an SDR back buffer.
 - `stereo show 64 10` presents a ten-frame packed demo and saves its final back buffer.
   It applies the guarded shadow correction and accepts 1 through 60 frames. Poll `stereo`
   for the result.
+
+The integration build also supports sustained presentation. With a qualified game
+frame and a matching stereo display, `[stereo] mode=auto` enables replay. For a
+disposable half-SBS test, select `mode=sbs` and `output=hsbs`.
+`separation` is the offset of each eye in millimetres (default 32.5) and
+`convergence` is in metres (default 4). The bounded lab commands take the total
+eye separation instead. These settings and defaults come from the shared config parser.
+During a sustained run, `stereo snapshot` requests both native eyes and their packed
+frame at the same Present. Poll `stereo snapshot status` for completion.
+`stereo resources` reports cumulative private camera buffer creations, current live
+camera buffers, command-list metadata entries and the replay generation.
 
 Rayblaster r98 measured the first native replay at a fixed 1280×720 Sequence 4 alley. At zero
 separation the mean absolute RGB difference was 0.0193 out of 255 across the image. At 64 mm,
@@ -940,8 +951,11 @@ for the second eye and gives each eye its own camera:
 1. **SR.** Done (0.1.0-dev.2): the render size through scaled display modes, b2 jitter, motion
    vectors from depth and the UI pass at D. Moving NPCs and carriages show mild camera-only
    artefacts (soft detail, occasional short trails; see Image quality).
-2. **FG.** It reuses SR's inputs and the shared FG path. It goes ahead only if step 1 shows
-   acceptable moving-object quality, or after per-object motion vectors are added.
+2. **FG.** Rayblaster r105 measured 800 generated and 400 real Presents at fixed 3×,
+   and 960 generated and 240 real at fixed 5×, with a 20 fps game cap and 120 Hz target.
+   Automatic selected 6× in the same test. These were mono sequences. The driver can
+   interpolate between positions even with camera-only vectors, but independently
+   moving NPCs and carriages remain a separate image-quality check.
 3. **Stereo.** This is the largest Syndicate-specific piece: the per-eye b2, the HUD/marker split
    in the UI pass and per-eye temporal state. It builds on SR's camera handling.
 
