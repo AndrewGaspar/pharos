@@ -443,13 +443,20 @@ The UI is **3D geometry drawn with the scene camera**, not a 2D overlay:
   Whether they are placed at the target's 3D position or projected to the screen first is not
   known yet. This matters for stereo.
 
-Rayblaster r109 lost the gameplay HUD and pause labels in both packed eyes. Disabling
-stereo restored them at the same pose, and AA-off mono still showed the HUD. The archived
-Sequence 4 and pause traces contain 123 and 204 matching indexed-indirect UI draws. Each
-uses a full 656-byte b2 in VS and PS. The scoped fix uses the latest native bytes behind a
-redirected camera only during the known shader pairs on the 2× UI target. It records the
-same temporary bindings for replay. This restores the native UI placement and keeps scene
-camera redirection outside those draws. Live verification of this candidate is pending.
+Rayblaster r109 lost the gameplay HUD and pause labels in both packed eyes. The initial
+per-draw camera restore matched shader pairs from the Sequence 4 and pause traces. In r116
+the minimap, weapon indicator and LB prompt were visible in both native 0 mm replay eyes
+and disappeared in both 64 mm eyes. The same 2× UI target had 36,612 nonblack pixels in
+mono and zero in stereo before composition. All 184 captured HUD draws in each trace
+read VS b2. In mono this was the native 656-byte camera at the origin facing +Y. In
+stereo it was a 768-byte copy of the previous world camera near (−604, 290, 26).
+
+The native HUD upload has zero origins in rows 0 and 22, the same fixed eight view and
+inverse-view rows as Unity, and unit exposure in row 35 (r116 constant-buffer dumps).
+On an immediate upload with that signature, the renderer rebinds the original buffer in
+each VS, PS or CS slot that still holds a private stereo copy of that same resource.
+Replay records the binding at the same position. A subsequent world camera bind takes
+the ordinary stereo path. The existing per-draw restore also remains available.
 
 ### Translucent HUD in generated stereo frames
 
