@@ -27,6 +27,8 @@
 #include "dlss/sr_settings.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_profile.h"
+#include "ports/anvil11_trace.h"
+#include "ports/lumiere_movie_fit.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace aco;
@@ -1524,6 +1526,125 @@ void set_scene(UINT w, UINT h) {
             w, h, C.rw, C.rh, w, h, C.ow, C.oh);
 }
 
+// Unity's video draw converts full-resolution Y and half-resolution U/V into a
+// single RGB scene target. Shrink the video quad here so the game's subsequent
+// composite and subtitles continue to cover the whole scene.
+bool draw_movie(ID3D11DeviceContext* c, UINT n, UINT start) {
+  // Report a recognized pixel shader with unexpected draw state once for each cause.
+  auto skip = [](unsigned reason, const char* detail, auto... args) {
+    static std::atomic<unsigned> seen{0};
+    if (!(seen.fetch_or(1u << reason, std::memory_order_relaxed) & (1u << reason)))
+      ACO_LOG(detail, args...);
+    return false;
+  };
+  ComPtr<ID3D11VertexShader> vs;
+  c->VSGetShader(&vs, nullptr, nullptr);
+  if (trace::shader_hash(vs.Get()) != profile().movie_vs) return skip(0, "sr: movie fit skipped (vertex shader)");
+
+  std::lock_guard lock(g_mu);
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  c->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  ComPtr<ID3D11RenderTargetView> rtv;
+  rtv.Attach(targets[0]);
+  bool single_target = rtv && !depth;
+  D3D11_RENDER_TARGET_VIEW_DESC view{};
+  if (rtv) rtv->GetDesc(&view);
+  auto dest = texture(rtv.Get());
+  for (UINT i = 1; i < std::size(targets); ++i) {
+    if (targets[i]) {
+      single_target = false;
+      targets[i]->Release();
+    }
+  }
+  const bool whole_view = (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) ||
+                          (view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY &&
+                           !view.Texture2DArray.MipSlice && !view.Texture2DArray.FirstArraySlice &&
+                           view.Texture2DArray.ArraySize == 1);
+  if (!single_target || !dest || !whole_view || view.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+    return skip(1, "sr: movie fit skipped (render-target view)");
+  D3D11_TEXTURE2D_DESC target{};
+  dest->GetDesc(&target);
+  const bool frame_size = (target.Width == C.rw && target.Height == C.rh) ||
+                          (target.Width == C.dw && target.Height == C.dh);
+  if (!C.sc || !frame_size || target.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+      target.SampleDesc.Count != 1 || target.ArraySize != 1 || target.MipLevels != 1)
+    return skip(2, "sr: movie fit skipped (render-target texture does not match the active frame)");
+
+  D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+  UINT count = UINT(std::size(viewports));
+  c->RSGetViewports(&count, viewports);
+  const auto native = viewports[0];
+  if (!count || count > std::size(viewports) || native.TopLeftX != 0 || native.TopLeftY != 0 ||
+      native.Width != target.Width || native.Height != target.Height)
+    return skip(3, "sr: movie fit skipped (%u viewport(s), first %.2fx%.2f@%.2f,%.2f in %ux%u)", count,
+                native.Width, native.Height, native.TopLeftX, native.TopLeftY, target.Width, target.Height);
+  // The verified vertex shader uses viewport 0. Keep other viewports intact, and only assume
+  // the default viewport index if no geometry shader can change it.
+  if (count > 1) {
+    ComPtr<ID3D11GeometryShader> gs;
+    c->GSGetShader(&gs, nullptr, nullptr);
+    if (gs) return skip(6, "sr: movie fit skipped (geometry shader can select another viewport)");
+  }
+
+  ID3D11ShaderResourceView* views[4]{};
+  c->PSGetShaderResources(0, UINT(std::size(views)), views);
+  D3D11_TEXTURE2D_DESC planes[4]{};
+  bool movie_sources = true;
+  for (UINT i = 0; i < std::size(views); ++i) {
+    ComPtr<ID3D11ShaderResourceView> srv;
+    srv.Attach(views[i]);
+    if (auto plane = texture(srv.Get())) {
+      plane->GetDesc(&planes[i]);
+      D3D11_SHADER_RESOURCE_VIEW_DESC plane_view{};
+      srv->GetDesc(&plane_view);
+      const auto format = i == 3 ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8_UNORM;
+      if (plane_view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || plane_view.Texture2D.MostDetailedMip ||
+          plane_view.Format != format || planes[i].SampleDesc.Count != 1 || planes[i].ArraySize != 1)
+        movie_sources = false;
+    } else {
+      movie_sources = false;
+    }
+  }
+  const UINT source_width = planes[0].Width;
+  const UINT source_height = planes[0].Height;
+  if (!movie_sources || !source_width || !source_height ||
+      uint64_t(source_width) * 9 != uint64_t(source_height) * 16 ||
+      planes[1].Width * 2 != source_width || planes[2].Width != planes[1].Width ||
+      planes[1].Height * 2 != source_height || planes[2].Height != planes[1].Height ||
+      planes[3].Width != 4 || planes[3].Height != 4)
+    return skip(4, "sr: movie fit skipped (movie planes)");
+
+  const auto fit = fit_movie(target.Width, target.Height, source_width, source_height);
+  if (fit.x == 0 && fit.y == 0) return false;
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  c->RSGetState(&rasterizer);
+  D3D11_RASTERIZER_DESC raster{};
+  if (rasterizer) rasterizer->GetDesc(&raster);
+  ComPtr<ID3D11BlendState> blender;
+  c->OMGetBlendState(&blender, nullptr, nullptr);
+  D3D11_BLEND_DESC blend{};
+  if (blender) blender->GetDesc(&blend);
+  if (raster.ScissorEnable || blend.AlphaToCoverageEnable || blend.RenderTarget[0].BlendEnable ||
+      (blender && blend.RenderTarget[0].RenderTargetWriteMask != D3D11_COLOR_WRITE_ENABLE_ALL))
+    return skip(5, "sr: movie fit skipped (scissor or blend state)");
+
+  t_internal = true;
+  const float black[4] = {0, 0, 0, 1};
+  c->ClearRenderTargetView(rtv.Get(), black);
+  viewports[0] = {fit.x, fit.y, fit.width, fit.height, native.MinDepth, native.MaxDepth};
+  set_vp(c, count, viewports);
+  draw_orig(c, n, start);
+  viewports[0] = native;
+  set_vp(c, count, viewports);
+  t_internal = false;
+  static std::atomic<unsigned> logs{0};
+  if (logs.fetch_add(1, std::memory_order_relaxed) < 4)
+    ACO_LOG("sr: movie %ux%u fit to %.1fx%.1f@%.1f,%.1f in %ux%u (%u viewports)",
+            source_width, source_height, fit.width, fit.height, fit.x, fit.y, target.Width, target.Height, count);
+  return true;
+}
+
 bool composite(ID3D11DeviceContext* c, UINT n, UINT start) {
   std::lock_guard lk(g_mu);
   const bool routing = C.virt || g_toggle.value;
@@ -2287,11 +2408,16 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
 }
 
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
-  if (!g_installed || t_internal || !g_routing.load(std::memory_order_relaxed)) return false;
+  if (!g_installed || t_internal) return false;
+  const bool routing = g_routing.load(std::memory_order_relaxed);
+  const bool movie_quad = profile().movie_vs && ctx == g_imm && n == 4 && !start;
+  if (!routing && !movie_quad) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
   Role role = role_of(ps);
   if (ps) ps->Release();
+  if (role == kMovie) return movie_quad && draw_movie(ctx, n, start);
+  if (!routing) return false;
   switch (role) {
     case kLinearDepth: {
       ID3D11RenderTargetView* rts[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};

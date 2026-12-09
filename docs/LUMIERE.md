@@ -336,6 +336,33 @@ while the scene takes the whole frame. Plan:
    projected with the main camera (b2), which Vert+ already adjusts, and would need the same 16:9
    x scale if the UI view's projection is narrower.
 
+### Pre-rendered 16:9 movies
+
+The Rayblaster r64 trace at 2868×1320 recorded five full-frame conversions with vertex shader
+`11dc3757bbff5a19` and pixel shader `e6114769e6f11784`. The vertex shader draws a full-screen
+quad from vertex IDs. The observed bindings were a 1920×1080 luma plane, two 960×540 chroma
+planes, and a 4×4 alpha plane. The draw writes the single-sample RGBA8 scene target through a
+one-slice view before the game copies and composites it. The r66 trace shows the same draw at
+1912×880 with DLSS enabled for a 2868×1320 display. The r68 runtime recorded 15 bound viewports.
+The verified draw uses viewport 0, which Lumière resizes for the draw before restoring the
+full viewport array.
+
+An earlier comparison used the same disclaimer movie in a native 1920×1080 capture (r25) and
+three 2868×1320 captures (r61–r63). The text's high-pass correlation was 0.998 when the wide
+frames were scaled back at both axes and 0.248 when first cropped to the centre 16:9. This
+measures a 22.2% horizontal stretch at the phone's resolution.
+
+Lumière fits that opaque draw to the aspect ratio of the verified movie planes. A full-frame
+movie at 2868×1320 takes a centred 2346.7×1320 area with black bars at the sides. On tall displays
+the bars are above and below. The game then copies the fitted picture and draws its overlays.
+Equal-aspect draws and the blended startup logo draws observed in r66 retain their original state.
+
+The Rayblaster r68 check at 2868×1320 and 120 Hz with DLSS enabled measured 260 black pixels at
+each edge of the disclaimer using a two-code-value threshold. The text's high-pass correlation
+to the native 1920×1080 reference moved from 0.101 to 0.978 when comparing the centre 16:9 crop
+before and after the correction. The r68 title screen, menu, and live gameplay captures fill
+the entire 2868×1320 frame, including both side regions.
+
 ## Unity's graphics settings (static, live)
 
 `Documents/Assassin's Creed Unity/ACU.ini` in the prefix (`drive_c/users/steamuser/...`), section

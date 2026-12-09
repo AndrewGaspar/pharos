@@ -15,7 +15,8 @@ namespace anvil11 {
 //  * kCopy: the final copy into the game's back buffer.
 //  * kLinearDepth: the pass whose render target `depth_rt` is an R32F copy of the device depth.
 //  * kTonemap, kGrade: their Draw marks the frame's scene as made.
-enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade, kRoles };
+//  * kMovie: Unity's pre-rendered video conversion draw.
+enum Role : int { kNone, kComposite, kCopy, kLinearDepth, kTonemap, kGrade, kMovie, kRoles };
 struct PassHash {
   uint64_t hash;  // the first 8 bytes of the DXBC checksum, as the recorder names shaders
   Role role;
@@ -78,6 +79,8 @@ struct Profile {
   // Unity on a display narrower than 16:9 draws a 16:9 frame (docs/LUMIERE.md, "Displays narrower
   // than 16:9"). DLSS then runs on that scene. Syndicate renders every shape natively (false).
   bool scene_fit;
+  // Vertex shader for the verified full-screen movie quad, or 0 if the port has no movie hook.
+  uint64_t movie_vs = 0;
 };
 const Profile& profile();
 
