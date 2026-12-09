@@ -28,6 +28,9 @@ void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subre
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
              const void* data);
 void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
+struct HudDraw;
+std::shared_ptr<HudDraw> begin_hud_draw(ID3D11DeviceContext* context, bool record);
+void end_hud_draw(const std::shared_ptr<HudDraw>& draw, bool record);
 void finish_list(ID3D11DeviceContext* context, ID3D11CommandList* list);
 void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list);
 void drawn(ID3D11DeviceContext* context);

@@ -434,6 +434,14 @@ The UI is **3D geometry drawn with the scene camera**, not a 2D overlay:
   Whether they are placed at the target's 3D position or projected to the screen first is not
   known yet. This matters for stereo.
 
+Rayblaster r109 lost the gameplay HUD and pause labels in both packed eyes. Disabling
+stereo restored them at the same pose, and AA-off mono still showed the HUD. The archived
+Sequence 4 and pause traces contain 123 and 204 matching indexed-indirect UI draws. Each
+uses a full 656-byte b2 in VS and PS. The scoped fix uses the latest native bytes behind a
+redirected camera only during the known shader pairs on the 2× UI target. It records the
+same temporary bindings for replay. This restores the native UI placement and keeps scene
+camera redirection outside those draws. Live verification of this candidate is pending.
+
 ## DLSS Super Resolution
 
 Gaslight 0.1.0-dev.2 runs DLSS SR (`src/ports/gaslight_sr.cpp`, options `[upscaler]`). The game

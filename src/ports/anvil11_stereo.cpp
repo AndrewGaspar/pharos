@@ -28,21 +28,31 @@
 #include "ports/anvil11_stereo_lifetime.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_trace.h"
+#include "ports/anvil11_ui_draw.h"
 #include "ports/gaslight_stereo_shadow.h"
 #include "stereo/record.h"
 
 namespace anvil11::stereo {
+using Microsoft::WRL::ComPtr;
+// D3D11.1 window lengths are aligned to 16 constant registers. Leave the extra bytes zero.
+using Constants = std::array<float, 48 * 4>;
+struct HudDraw {
+  struct Slot {
+    ComPtr<ID3D11Buffer> original;
+    Constants native{};
+    UINT first = 0, count = 0;
+  };
+  std::array<Slot, 2> slots;
+};
+
 namespace {
 
 using stereo_camera::Camera;
 using gaslight_stereo::ShadowResolve;
-using Microsoft::WRL::ComPtr;
-
-// D3D11.1 window lengths are aligned to 16 constant registers. Leave the extra bytes zero.
-using Constants = std::array<float, 48 * 4>;
 struct Binding {
   ComPtr<ID3D11Buffer> copy;
   std::weak_ptr<const char> source;
+  ID3D11Resource* source_key = nullptr;  // Used only with the lifetime token to find a CPU shadow.
   Constants native, left, right;
   uint64_t generation = 0;
   bool projected = false, untracked = false;
@@ -95,6 +105,12 @@ std::map<ID3D11DeviceContext*, Deferred> g_deferred;
 lifetime::CameraCopies<Binding> g_copies;
 Bindings g_immediate_bindings, g_unpublished;
 Slots g_immediate_initial;
+struct HudCamera {
+  ComPtr<ID3D11Buffer> buffer;
+  Constants contents{};
+  bool uploaded = false;
+};
+std::array<HudCamera, 2> g_hud_cameras;
 uint64_t g_generation = 1;
 uint64_t g_camera_copies_created = 0;
 unsigned g_width = 0, g_height = 0, g_warm = 0, g_number = 0, g_attempt = 0;
@@ -421,7 +437,7 @@ bool flat_lumiere_camera(const Camera& camera) {
          camera[35] == Camera::value_type{1, 1, 0, 0} && std::equal(basis.begin(), basis.end(), camera.begin() + 2);
 }
 
-bool stage_camera(Shadow& shadow) {
+bool stage_camera(ID3D11Resource* source, Shadow& shadow) {
   if (flat_lumiere_camera(shadow.camera)) return false;
   if (!g_copies.has_room(kMaxCameraCopies)) {
     g_tracking_failed = true;
@@ -429,6 +445,7 @@ bool stage_camera(Shadow& shadow) {
   }
   auto binding = std::make_shared<Binding>();
   binding->source = shadow.resource;
+  binding->source_key = source;
   binding->native = {};
   std::memcpy(binding->native.data(), shadow.camera.data(), profile().cam.bytes);
   if (!project(*binding)) return false;
@@ -553,6 +570,7 @@ void stop(const std::string& result) {
   g_unpublished.clear();
   g_immediate_bindings.clear();
   g_immediate_initial = {};
+  g_hud_cameras = {};
   ++g_generation;
   g_tracking_failed = false;
   prune_camera_records();
@@ -918,7 +936,109 @@ bool qualified_frame(IDXGISwapChain* chain, sr::StereoExtent* size) {
   return w && h;
 }
 
+bool gaslight_ui_draw(ID3D11DeviceContext* context) {
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  context->VSGetShader(vs.GetAddressOf(), nullptr, nullptr);
+  context->PSGetShader(ps.GetAddressOf(), nullptr, nullptr);
+  const auto vs_hash = trace::shader_hash(vs.Get()), ps_hash = trace::shader_hash(ps.Get());
+  if (!std::ranges::any_of(ui_draw::gaslight, [&](auto pair) { return pair.vs == vs_hash && pair.ps == ps_hash; }))
+    return false;
+  ComPtr<ID3D11RenderTargetView> target;
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
+  if (!target || !depth) return false;
+  D3D11_RENDER_TARGET_VIEW_DESC rt{};
+  D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+  target->GetDesc(&rt);
+  depth->GetDesc(&ds);
+  if (rt.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2DMS || rt.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+      ds.ViewDimension != D3D11_DSV_DIMENSION_TEXTURE2DMS || ds.Format != DXGI_FORMAT_D24_UNORM_S8_UINT)
+    return false;
+  ComPtr<ID3D11Resource> resource;
+  ComPtr<ID3D11Texture2D> texture;
+  target->GetResource(resource.GetAddressOf());
+  if (FAILED(resource.As(&texture))) return false;
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+  return desc.SampleDesc.Count == 2;
+}
+
+constexpr std::array hud_getters{&ID3D11DeviceContext1::VSGetConstantBuffers1,
+                                 &ID3D11DeviceContext1::PSGetConstantBuffers1};
+constexpr std::array hud_setters{&ID3D11DeviceContext1::VSSetConstantBuffers1,
+                                 &ID3D11DeviceContext1::PSSetConstantBuffers1};
+
+void bind_hud(const HudDraw& draw, bool native_view) {
+  sr::InternalScope internal;
+  for (size_t i = 0; i < draw.slots.size(); ++i) {
+    const auto& slot = draw.slots[i];
+    if (!slot.original) continue;
+    ID3D11Buffer* buffer = slot.original.Get();
+    if (native_view) {
+      auto& hud = g_hud_cameras[i];
+      if (!hud.uploaded || std::memcmp(hud.contents.data(), slot.native.data(), sizeof(Constants)) != 0) {
+        g_immediate->UpdateSubresource(hud.buffer.Get(), 0, nullptr, slot.native.data(), 0, 0);
+        hud.contents = slot.native;
+        hud.uploaded = true;
+      }
+      buffer = hud.buffer.Get();
+    }
+    (g_immediate1.Get()->*hud_setters[i])(2, 1, &buffer, &slot.first, &slot.count);
+  }
+  if (native_view) {
+    static std::array<bool, 2> logged{};
+    const unsigned eye = aco::g_rec_replaying != 0;
+    if (!std::exchange(logged[eye], true))
+      ACO_LOG("stereo: restored Gaslight HUD camera for eye %u", eye);
+  }
+}
+
 }  // namespace
+
+std::shared_ptr<HudDraw> begin_hud_draw(ID3D11DeviceContext* context, bool record) {
+  if (!g_active || context != g_immediate || aco::g_rec_replaying || sr::t_internal ||
+      profile().cam.bytes != sizeof(Camera) || !gaslight_ui_draw(context))
+    return {};
+  const std::lock_guard lk(g_mutex);
+  if (!g_active) return {};
+  HudDraw draw;
+  bool changed = false;
+  for (size_t i = 0; i < draw.slots.size(); ++i) {
+    ComPtr<ID3D11Buffer> original;
+    auto& slot = draw.slots[i];
+    (g_immediate1.Get()->*hud_getters[i])(2, 1, original.GetAddressOf(), &slot.first, &slot.count);
+    if (slot.first || slot.count != sizeof(Constants) / 16) continue;
+    const auto binding = g_copies.find(original.Get());
+    if (!binding || binding->untracked) continue;
+    const auto identity = binding->source.lock();
+    const auto* shadow = identity ? camera_shadow(context, binding->source_key, false) : nullptr;
+    if (!shadow || !shadow->valid || shadow->resource.lock() != identity) continue;
+    auto& hud = g_hud_cameras[i];
+    if (!hud.buffer) {
+      D3D11_BUFFER_DESC desc{};
+      desc.ByteWidth = sizeof(Constants);
+      desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+      if (FAILED(g_device->CreateBuffer(&desc, nullptr, hud.buffer.GetAddressOf()))) continue;
+    }
+    // The game's native buffer may have been overwritten since its last SetConstantBuffers.
+    // Keep those exact bytes at this draw, including exposure, for both eyes.
+    std::memcpy(slot.native.data(), shadow->camera.data(), sizeof(Camera));
+    slot.original = std::move(original);
+    changed = true;
+  }
+  if (!changed) return {};
+  auto saved = std::make_shared<HudDraw>(std::move(draw));
+  bind_hud(*saved, true);
+  if (record) aco::rec_push([saved](ID3D11DeviceContext*) { bind_hud(*saved, true); });
+  return saved;
+}
+
+void end_hud_draw(const std::shared_ptr<HudDraw>& draw, bool record) {
+  if (!draw) return;
+  bind_hud(*draw, false);
+  if (record) aco::rec_push([draw](ID3D11DeviceContext*) { bind_hud(*draw, false); });
+}
 
 bool unjitter_ui_camera(bool right_eye) {
   const std::lock_guard lk(g_mutex);
@@ -1114,7 +1234,7 @@ unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT star
   if (!g_active) return 0;
   auto* shadow = camera_shadow(context, buffers[i], false);
   if (!shadow || !shadow->valid) return 0;
-  if ((!shadow->binding || shadow->binding->untracked) && !stage_camera(*shadow)) return 0;
+  if ((!shadow->binding || shadow->binding->untracked) && !stage_camera(buffers[i], *shadow)) return 0;
   const bool immediate = context == g_immediate;
   auto* state = immediate ? nullptr : deferred_state(context, true);
   if (!immediate && !state) return 0;

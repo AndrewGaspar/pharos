@@ -513,9 +513,16 @@ void WINAPI hk_DrawIndexedInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst,
   CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst);
 }
 void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
-  RECORD_REPLAY(draw_indexed_instanced_indirect(b, off));
+#ifdef ANVIL11_STEREO_REPLAY
+  const bool record = ACO_REC_WANT(ctx);
+  const auto hud = stereo::begin_hud_draw(ctx, record);
+  if (record) aco::rec_draw_indexed_instanced_indirect(b, off);
+#endif
   if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
   CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off);
+#ifdef ANVIL11_STEREO_REPLAY
+  stereo::end_hud_draw(hud, record);
+#endif
 }
 void WINAPI hk_DrawInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buffer* b, UINT off) {
   RECORD_REPLAY(draw_instanced_indirect(b, off));
