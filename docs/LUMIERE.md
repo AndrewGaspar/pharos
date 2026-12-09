@@ -363,6 +363,13 @@ to the native 1920×1080 reference moved from 0.101 to 0.978 when comparing the 
 before and after the correction. The r68 title screen, menu, and live gameplay captures fill
 the entire 2868×1320 frame, including both side regions.
 
+The Bishop scene from the iPhone report was identified in the 1920×1080
+`videos/HE02_SC020_Bink.bk2` (file metadata read by `ffprobe`). For Rayblaster r71, a byte-identical
+copy replaced `videos/en/warning_disclaimer.bk2` in the disposable lab. Startup playback matched
+the report's Bishop shot, chair, and background. Four successive 2868×1320 captures each have
+260 fully black columns on either side and a full-height 2348-pixel image between them. The
+original story transition and its overlays remain unverified.
+
 ## Unity's graphics settings (static, live)
 
 `Documents/Assassin's Creed Unity/ACU.ini` in the prefix (`drive_c/users/steamuser/...`), section
