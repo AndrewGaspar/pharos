@@ -32,6 +32,7 @@
 #include "ports/anvil11_hdr_sr_shaders.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
+#include "ports/anvil11_stereo.h"
 #include "ports/anvil11_stereo_display.h"
 #include "ports/anvil11_trace.h"
 #include "stereo/record.h"
@@ -84,6 +85,16 @@ constexpr char kWideMonoShader[] = R"(
 Texture2D<float4> Eye : register(t0);
 float4 main(float4 position : SV_Position) : SV_Target {
   return Eye.Load(int3(uint(position.x) / 2, uint(position.y), 0));
+}
+)";
+
+constexpr char kStreamMonoShader[] = R"(
+Texture2D<float4> Eye : register(t0);
+float4 main(float4 position : SV_Position) : SV_Target {
+  uint width, height;
+  Eye.GetDimensions(width, height);
+  uint2 point = uint2(uint(position.x) % 1920, uint(position.y));
+  return Eye.Load(int3(point * uint2(width, height) / uint2(1920, 1080), 0));
 }
 )";
 
@@ -142,6 +153,7 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   StereoStamp wide_pending{};
   uint64_t wide_recorder_serial = 0;
   bool wide_pending_capture = false;
+  bool headless_wide = false;
   uint64_t wide_world_frames = 0, wide_movie_frames = 0;
   uint64_t wide_dump_serial = 0;
   ComPtr<ID3D11VertexShader> vs;
@@ -213,16 +225,23 @@ bool sr_layout_configured() {
   return enabled;
 }
 
+bool quiver_wide_configured() {
+  static const bool enabled = native_wide_configured() && !sr_layout_configured() && aco::display_hint_sbs() &&
+                              ini_read(L"hdr", L"headless_wide_probe", "0") == "1";
+  return enabled;
+}
+
 bool title_options() {
   const auto& cfg = config();
   const auto stereo_mode = ini_read(L"stereo", L"mode", "off");
   const bool native_wide = native_wide_configured() && !sr_layout_configured() &&
-                           stereo_display::native_full_transport_available() &&
+                           (aco::display_hint_sbs() ? quiver_wide_configured()
+                                                   : stereo_display::native_full_transport_available()) &&
                            ini_read(L"stereo", L"output", "auto") == "sbs" &&
                            (stereo_mode == "sbs" || stereo_mode == "auto");
   return !cfg.sr_enabled && !cfg.fg_enabled && cfg.toggle_key == "none" && cfg.fg_toggle_key == "none" &&
-         cfg.resolution == "game" && cfg.refresh == "game" && (stereo_mode == "off" || native_wide) &&
-         !aco::display_hint_sbs();
+         cfg.resolution == "game" && cfg.refresh == "game" &&
+         (native_wide || (stereo_mode == "off" && !aco::display_hint_sbs()));
 }
 
 Extent render_extent(const Carrier& c) { return {c.logical.BufferDesc.Width, c.logical.BufferDesc.Height}; }
@@ -262,6 +281,25 @@ bool desktop_window(HWND window, UINT width, UINT height, bool startup = false) 
   if (startup) return true;
   RECT client{};
   return coordinates::monitor_filling_client(window, &client);
+}
+
+Extent quiver_eye(HWND window, Extent requested, bool startup) {
+  if (!quiver_wide_configured() || !stereo_display::game_window(window)) return {};
+  sr::InternalScope internal;
+  MONITORINFO monitor{sizeof(monitor)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor)) return {};
+  WINDOWINFO info{sizeof(info)};
+  if (!startup && (!GetWindowInfo(window, &info) || !EqualRect(&info.rcClient, &monitor.rcMonitor))) return {};
+  const auto& m = monitor.rcMonitor;
+  const Extent extent{UINT(m.right - m.left), UINT(m.bottom - m.top)};
+  if (!sr::packed_stream_client(extent.width, extent.height)) return {};
+  const auto& title = profile();
+  return headless_eye_extent(requested, extent, startup ? Extent{title.hdr_startup_width, title.hdr_startup_height} : Extent{});
+}
+
+bool carrier_window(const Carrier& c, Extent eye, bool startup = false) {
+  return c.headless_wide ? quiver_eye(c.window, eye, startup) == eye
+                         : desktop_window(c.window, eye.width, eye.height, startup);
 }
 
 bool desktop_output(ID3D11Device* device, HWND window) {
@@ -402,7 +440,9 @@ bool retire_hdr(IDXGISwapChain* chain, Carrier& c) {
   invalidate_wide_pair(c);
   if (c.retired_hdr) return true;
   const auto& d = c.logical.BufferDesc;
-  const auto hr = driver_resize(chain, c, c.output.width, c.output.height, d.Format);
+  const auto fallback = c.headless_wide && d.Format == kSdr && carrier_window(c, c.output, c.number <= 120)
+      ? kNativeSbsOutput : c.output;
+  const auto hr = driver_resize(chain, c, fallback.width, fallback.height, d.Format);
   if (FAILED(hr)) {
     if (!c.failed_to_retire)
       ACO_LOG("hdr: native SDR carrier resize failed (0x%08lx); using the SDR image at paper white", hr);
@@ -450,7 +490,7 @@ bool same_output_buffer(const Carrier& c, ID3D11Texture2D* buffer, Extent extent
 }
 
 bool reusable_output(IDXGISwapChain* chain, const Carrier& c, Extent extent, DXGI_FORMAT format, UINT flags) {
-  if (c.output != extent) return false;
+  if (c.output != extent && !(c.headless_wide && extent == kNativeSbsOutput)) return false;
   ComPtr<IDXGISwapChain1> native;
   if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&native)))) return false;
   DXGI_SWAP_CHAIN_DESC1 desc{};
@@ -816,10 +856,10 @@ bool dump_sr_overlay(Carrier& c) {
 bool native_eye_frame(IDXGISwapChain* chain, const Carrier& c) {
   const auto& cfg = config();
   const auto requested = stereo_display::requested(chain);
-  return !c.retired_hdr && !c.sr_layout && !c.sr_eval && !cfg.sr_enabled && !cfg.fg_enabled &&
+  return c.logical.Windowed && !c.retired_hdr && !c.sr_layout && !c.sr_eval && !cfg.sr_enabled && !cfg.fg_enabled &&
          c.display.monitor && c.output == kLayoutOutput && c.output == render_extent(c) &&
-         (requested == stereo_display::Layout::mono || (c.wide_probe && requested == stereo_display::Layout::sbs)) &&
-         desktop_window(c.logical.OutputWindow, c.output.width, c.output.height) &&
+         ((!c.headless_wide && requested == stereo_display::Layout::mono) ||
+          (c.wide_probe && requested == stereo_display::Layout::sbs)) && carrier_window(c, c.output) &&
          MonitorFromWindow(c.logical.OutputWindow, MONITOR_DEFAULTTONULL) == c.display.monitor;
 }
 
@@ -868,21 +908,28 @@ bool stage_native_pair(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physi
   c.wide_pending_capture = capture;
   if (world)
     stereo_display::packed(chain, stereo_display::Layout::sbs, left.image, right.image, physical);
+  else if (c.headless_wide)
+    stereo_display::mirrored_stream(chain, left.image, physical);
   else
     stereo_display::mirrored_native_hdr(chain, left.image, physical);
   return true;
 }
 
-bool draw_wide_mono(Carrier& c, ID3D11Texture2D* image, ID3D11Texture2D* physical) {
+bool draw_wide_mono(Carrier& c, ID3D11Texture2D* image, ID3D11Texture2D* physical, DXGI_FORMAT format = kHdr) {
+  if (!image || !same_output_buffer(c, physical, kNativeSbsOutput, format)) return false;
+  sr::InternalScope internal;
+  if (c.headless_wide && same_output_buffer(c, image, kLayoutOutput, format)) {
+    stereo::copy_full_pair(c.immediate.Get(), physical, kLayoutOutput.width, image, image, false);
+    return SUCCEEDED(c.device->GetDeviceRemovedReason());
+  }
   ComPtr<ID3D11ShaderResourceView> source;
   ComPtr<ID3D11RenderTargetView> target;
-  if (!c.wide_mono || !image || !same_output_buffer(c, physical, kNativeSbsOutput, kHdr) ||
+  if (!c.wide_mono || !same_output_buffer(c, image, c.output, format) ||
       FAILED(c.device->CreateShaderResourceView(image, nullptr, &source)) ||
       FAILED(c.device->CreateRenderTargetView(physical, nullptr, &target))) return false;
   ComPtr<ID3D10Multithread> multithread;
   c.device.As(&multithread);
   if (multithread) multithread->Enter();
-  sr::InternalScope internal;
   ComPtr<ID3DDeviceContextState> prior;
   c.context->SwapDeviceContextState(c.isolated.Get(), &prior);
   const D3D11_VIEWPORT viewport{0, 0, float(kNativeSbsOutput.width), float(kNativeSbsOutput.height), 0, 1};
@@ -903,6 +950,14 @@ bool draw_wide_mono(Carrier& c, ID3D11Texture2D* image, ID3D11Texture2D* physica
   return SUCCEEDED(c.device->GetDeviceRemovedReason());
 }
 
+bool prepare_stock_present(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
+  if (!c.headless_wide || !same_output_buffer(c, physical, kNativeSbsOutput, kSdr))
+    return present_stock(c, physical);
+  const bool ready = draw_wide_mono(c, c.game.Get(), physical, kSdr);
+  if (ready && carrier_window(c, c.output)) stereo_display::mirrored_stream(chain, c.game.Get(), physical);
+  return ready;
+}
+
 bool prepare_native_wide_present(IDXGISwapChain* chain, Carrier& c, bool full_image) {
   if (c.wide_pending.chain && full_image) return c.wide_pending.carrier == c.frame.key;
   const auto physical = driver_buffer(chain);
@@ -913,7 +968,7 @@ bool prepare_native_wide_present(IDXGISwapChain* chain, Carrier& c, bool full_im
                        !compose(c, c.native_eye_surfaces[0].Get(), path == FramePath::hdr_world && c.hud_srv)))
     return false;
   auto* image = cached_left ? c.native_left.Get() : c.native_eye_surfaces[0].Get();
-  if (full_image && stereo_display::requested(chain) == stereo_display::Layout::sbs &&
+  if (full_image && native_eye_frame(chain, c) && stereo_display::requested(chain) == stereo_display::Layout::sbs &&
       path == FramePath::sdr_paper_white && c.frame.movie == c.frame.key) {
     NativeEyePair movie;
     movie.stamp = {chain, c.frame.key, c.frame.key.frame};
@@ -922,7 +977,9 @@ bool prepare_native_wide_present(IDXGISwapChain* chain, Carrier& c, bool full_im
     movie.eyes[0] = image;
     if (stage_native_pair(chain, c, physical.Get(), movie, false)) return true;
   }
-  return draw_wide_mono(c, image, physical.Get());
+  const bool ready = draw_wide_mono(c, image, physical.Get());
+  if (ready && c.headless_wide && carrier_window(c, c.output)) stereo_display::mirrored_stream(chain, image, physical.Get());
+  return ready;
 }
 
 bool dump_wide_pair(const StereoPresent& pair, uint64_t recorder_serial) {
@@ -971,6 +1028,7 @@ NativeWideState update_native_wide(IDXGISwapChain* chain, UINT present_flags) {
   const auto c = carrier(chain);
   if (!c || !c->wide_probe) return {};
   std::lock_guard lock(c->mutex);
+  if (c->headless_wide) return {current_owner(c.Get()) && c->wide_active, false};
   if (!current_owner(c.Get()) || c->retired_hdr || (present_flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)))
     return {c->wide_active, false};
   const bool wants = native_eye_frame(chain, *c.Get()) && c->logical.Windowed &&
@@ -1140,33 +1198,39 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   const auto& b = desc.BufferDesc;
   const bool native_options = title_options();
   const bool borderless = sr::game_startup_borderless();
-  const bool desktop = desktop_window(desc.OutputWindow, b.Width, b.Height, true);
+  const bool headless = quiver_wide_configured();
+  const Extent requested{b.Width, b.Height};
+  const Extent eye = headless ? quiver_eye(desc.OutputWindow, requested, true) : requested;
+  const bool geometry = headless ? eye.width != 0 : desktop_window(desc.OutputWindow, b.Width, b.Height, true);
   if (!native_options || !device || !desc.Windowed || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
       desc.BufferCount != 1 || desc.SwapEffect != DXGI_SWAP_EFFECT_DISCARD || b.Format != kSdr ||
       !(desc.BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) || (desc.Flags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) ||
-      !borderless || !desktop) {
+      !borderless || !geometry) {
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true))
       ACO_LOG("hdr: startup eligibility declined (%ux%u format=%u buffers=%u swap=%u windowed=%d flags=0x%x "
-              "samples=%u native-options=%d verified-borderless=%d desktop-1920x1080=%d)",
+              "samples=%u native-options=%d verified-borderless=%d geometry=%d Quiver=%d)",
               b.Width, b.Height, UINT(b.Format), desc.BufferCount, UINT(desc.SwapEffect), desc.Windowed, desc.Flags,
-              desc.SampleDesc.Count, native_options, borderless, desktop);
+              desc.SampleDesc.Count, native_options, borderless, geometry, headless);
     return false;
   }
   ComPtr<Carrier> c;
   c.Attach(new (std::nothrow) Carrier);
   if (!c) return false;
   c->logical = desc;
+  c->logical.BufferDesc.Width = eye.width;
+  c->logical.BufferDesc.Height = eye.height;
   c->window = desc.OutputWindow;
-  c->output = {b.Width, b.Height};
+  c->output = eye;
   c->sr_layout = sr_layout_configured();
-  c->wide_probe = native_wide_configured() && !c->sr_layout && stereo_display::native_full_transport_available();
+  c->headless_wide = headless;
+  c->wide_probe = headless || (native_wide_configured() && !c->sr_layout && stereo_display::native_full_transport_available());
   if (FAILED(device->QueryInterface(IID_PPV_ARGS(&c->device))) || !desktop_output(c->device.Get(), desc.OutputWindow)) {
     ACO_LOG("hdr: active HDR output unavailable; retaining SDR swapchain");
     return false;
   }
   if (c->wide_probe) {
-    const auto shader = compile(kWideMonoShader, "main", "ps_5_0");
+    const auto shader = compile(headless ? kStreamMonoShader : kWideMonoShader, "main", "ps_5_0");
     if (!shader || FAILED(c->device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), nullptr,
                                                        &c->wide_mono)))
       return false;
@@ -1174,7 +1238,7 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   ComPtr<IDXGIFactory2> factory2;
   if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factory2))) || !programs(*c.Get()) ||
       (c->sr_layout && !layout_programs(*c.Get())) ||
-      !game_image(*c.Get(), b.Width, b.Height, b.Format, c->game, c->game_srv)) {
+      !game_image(*c.Get(), eye.width, eye.height, b.Format, c->game, c->game_srv)) {
     ACO_LOG("hdr: carrier preflight failed; retaining SDR swapchain");
     return false;
   }
@@ -1183,8 +1247,9 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
     if (!c->sr_eval) ACO_LOG("hdr: HDR SR shaders unavailable; keeping spatial probe");
   }
   DXGI_SWAP_CHAIN_DESC1 native{};
-  native.Width = b.Width;
-  native.Height = b.Height;
+  const Extent actual = headless ? kNativeSbsOutput : eye;
+  native.Width = actual.width;
+  native.Height = actual.height;
   native.Format = kHdr;
   native.SampleDesc.Count = 1;
   native.BufferUsage = desc.BufferUsage;
@@ -1200,13 +1265,14 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
     ACO_LOG("hdr: FP16 flip carrier creation failed (0x%08lx); retaining SDR swapchain", hr);
     return false;
   }
-  if (!enable_output(physical.Get(), *c.Get()) ||
+  if (!native_physical_output(physical.Get(), *c.Get(), actual) ||
       FAILED(physical->SetPrivateDataInterface(kCarrierTag, c.Get())))
     return false;
+  c->wide_active = headless;
   fresh_frame(*c.Get());
   *chain = physical.Detach();
-  ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier on 1920x1080, output peak %.1f nits", b.Width, b.Height,
-          c->display.max_nits);
+  ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier, logical %ux%u, output peak %.1f nits%s",
+          actual.width, actual.height, eye.width, eye.height, c->display.max_nits, headless ? " (Quiver SBS)" : "");
   return true;
 }
 
@@ -1263,7 +1329,17 @@ bool layout_client(HWND window, unsigned* width, unsigned* height) {
 }
 
 bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode) {
-  if (Extent{mode.Width, mode.Height} != kLayoutQuality || !sr_layout_configured()) return false;
+  const Extent wanted{mode.Width, mode.Height};
+  if (wanted == kLayoutOutput && quiver_wide_configured()) {
+    const auto c = carrier(chain);
+    if (!c) return false;
+    std::lock_guard lock(c->mutex);
+    if (!c->headless_wide || !c->logical.Windowed || !carrier_window(*c.Get(), wanted, c->number <= 120)) return false;
+    mode.Width = kNativeSbsOutput.width;
+    mode.Height = kNativeSbsOutput.height;
+    return true;
+  }
+  if (wanted != kLayoutQuality || !sr_layout_configured()) return false;
   const auto c = carrier(chain);
   if (!c || !c->split_client.load()) return false;
   mode.Width = kLayoutOutput.width;
@@ -1385,7 +1461,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     const bool layout_allowed = layout == stereo_display::Layout::mono || (c->wide_probe && layout == stereo_display::Layout::sbs);
     if (!full_image || cfg.sr_enabled || cfg.fg_enabled || !c->display.monitor ||
         !layout_allowed ||
-        !desktop_window(c->logical.OutputWindow, c->output.width, c->output.height, startup) ||
+        !carrier_window(*c.Get(), c->output, startup) ||
         MonitorFromWindow(c->logical.OutputWindow, MONITOR_DEFAULTTONULL) != c->display.monitor)
       retire_hdr(chain, *c.Get());
     else if (c->number % 60 == 0 && !enable_output(chain, *c.Get()))
@@ -1408,7 +1484,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   const char* kind = "stock";
   if (c->retired_hdr && physical) {
     c->last_sr.status = "HDR retired";
-    ready = present_stock(*c.Get(), physical.Get());
+    ready = prepare_stock_present(chain, *c.Get(), physical.Get());
     if (ready) ++c->stock_frames;
   } else {
     const auto path = frame_path(c->frame, c->display.monitor != nullptr);
@@ -1435,7 +1511,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
       physical.Reset();
       if (retire_hdr(chain, *c.Get())) {
         physical = driver_buffer(chain);
-        ready = present_stock(*c.Get(), physical.Get());
+        ready = prepare_stock_present(chain, *c.Get(), physical.Get());
       }
     }
   }
@@ -1501,7 +1577,11 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   const Extent requested{d.Width, d.Height};
   const bool canonical_client = c->sr_layout && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
                                 desktop_window(next.OutputWindow, kWidth, kHeight);
-  const auto layout = plan_layout(requested, render_extent(*c.Get()), canonical_client);
+  const bool startup = c->number <= 120;
+  const auto stream_eye = c->headless_wide && next.Windowed && d.Format == kSdr
+      ? quiver_eye(next.OutputWindow, requested, startup) : Extent{};
+  const auto layout = stream_eye.width ? RenderLayout{stream_eye, stream_eye}
+                                      : plan_layout(requested, render_extent(*c.Get()), canonical_client);
   d.Width = layout.render.width;
   d.Height = layout.render.height;
   ComPtr<ID3D11Texture2D> game;
@@ -1512,15 +1592,16 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     return true;
   }
   const bool retain = !c->retired_hdr && d.Format == kSdr &&
-                      desktop_window(next.OutputWindow, layout.output.width, layout.output.height, c->number <= 120);
+      (c->headless_wide ? stream_eye.width != 0 : carrier_window(*c.Get(), layout.output, startup));
+  const Extent actual = stream_eye.width ? kNativeSbsOutput : layout.output;
   const DXGI_FORMAT physical_format = retain ? kHdr : d.Format;
-  const bool reuse = layout.split() && reusable_output(chain, *c.Get(), layout.output, physical_format, flags);
+  const bool reuse = (layout.split() || stream_eye.width) && reusable_output(chain, *c.Get(), actual, physical_format, flags);
   result = reuse ? S_OK : orig<Resize>(chain, SwapChain_ResizeBuffers)(
-      chain, 2, layout.output.width, layout.output.height, physical_format, flags);
+      chain, 2, actual.width, actual.height, physical_format, flags);
   if (FAILED(result)) return true;
   c->logical = next;
   c->output = layout.output;
-  c->wide_active = false;
+  c->wide_active = stream_eye.width && retain;
   c->next_wide_probe = 0;
   invalidate_wide_pair(*c.Get());
   c->native_eye_surfaces = {};
@@ -1536,7 +1617,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   c->grade_srv.Reset();
   ++c->generation;
   fresh_frame(*c.Get());
-  if (!retain || !enable_output(chain, *c.Get())) retire_hdr(chain, *c.Get());
+  if (!retain || !native_physical_output(chain, *c.Get(), actual)) retire_hdr(chain, *c.Get());
   c->split_client.store(layout.split());
   if (c->sr_eval && !layout.split()) {
     end_hdr_hud(*c.Get());
@@ -1546,6 +1627,9 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   }
   setup_hdr_hud(*c.Get());
   ACO_LOG("hdr: revalidated physical carrier and renewed logical RGBA8 buffer (%ux%u)", d.Width, d.Height);
+  if (stream_eye.width)
+    ACO_LOG("hdr: Quiver carrier %ux%u, logical eye %ux%u, epoch=%llu, physical-reuse=%d", actual.width, actual.height,
+            d.Width, d.Height, static_cast<unsigned long long>(c->generation), reuse);
   if (c->sr_layout)
     ACO_LOG("hdr: layout render=%ux%u output=%ux%u generation=%llu physical-reuse=%d", d.Width, d.Height,
             layout.output.width, layout.output.height, static_cast<unsigned long long>(c->generation), reuse);
@@ -1594,9 +1678,10 @@ std::string status(DumpRequest dump) {
   if (c->wide_probe) {
     char wide[400];
     std::snprintf(wide, sizeof(wide),
-                  ",\"native_sbs\":{\"active\":%s,\"physical\":[%u,%u],\"eye\":[%u,%u],\"epoch\":%llu,"
+                  ",\"native_sbs\":{\"active\":%s,\"transport\":\"%s\",\"physical\":[%u,%u],\"eye\":[%u,%u],\"epoch\":%llu,"
                   "\"world_submitted\":%llu,\"movie_submitted\":%llu,\"dump_present\":%llu}}",
-                  c->wide_active && c->display.monitor ? "true" : "false", c->display.width, c->display.height,
+                  c->wide_active && c->display.monitor ? "true" : "false", c->headless_wide ? "quiver" : "wayland",
+                  c->display.width, c->display.height,
                   c->output.width, c->output.height, static_cast<unsigned long long>(c->generation),
                   static_cast<unsigned long long>(c->wide_world_frames), static_cast<unsigned long long>(c->wide_movie_frames),
                   static_cast<unsigned long long>(c->wide_dump_serial));

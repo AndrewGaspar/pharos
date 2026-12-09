@@ -456,10 +456,53 @@ Rayblaster's SDR r93 Lumière capture measured 1920×1080 per eye in the actual
 3840×1080 Quiver carrier, and Gaslight r127 measured 1280×720 per eye in
 2560×720. Independent eye and packed captures reported zero packing error.
 Mono HDR runs have separately verified Vulkan format 97 and linear scRGB at
-1920×1080 with `display.hdr=on`. Headless HDR stereo needs its own trusted
-Quiver stream admission that keeps the exact 3840×1080 raw client and HDR output
-paired to a 1920×1080 private game eye. The native Wayland prototype above
+1920×1080 with `display.hdr=on`. The new headless admission requires the trusted
+Quiver SBS hint, the exact 3840×1080 monitor geometry and an actual scRGB flip
+surface of that size. A successful pair requires a raw client filling the same
+monitor and a 1920×1080 private game eye. The native desktop admission still
 requires a 1920×1080 raw client and the HypXR capability check. [Lumière r93](LUMIERE.md) · [Gaslight r127](GASLIGHT.md)
+
+### Rayblaster headless HDR SBS fixture
+
+After the shared licence and GPU slots clear, use the existing `lumiere` lab
+with the `lab-prologue-vault` save. Save the stopped lab's display and environment
+fields and the exact cloned `ACU.ini` bytes. Use the same isolated overlay and
+real clock as r93, adding the HDR display setting from r95. The known startup
+placeholder is 1280×720 for Unity and 1600×900 for Syndicate, from the prior
+mono HDR swapchain traces. Either placeholder stays the game's logical size
+until its native resize. The physical buffer stays at 3840×1080, and only a
+native logical frame with the complete per-eye replay can issue a world receipt.
+The software guards exercise both placeholders, a mismatched title, a stale
+placeholder and three wrong output sizes. [Extent checks](../tools/interop-test/anvil11_hdr_stereo_test.cpp)
+
+Use these lab settings and the overlay's `[hdr] mono_probe=1`,
+`native_wide_probe=1`, `headless_wide_probe=1` with `[stereo] mode=sbs` and
+`output=sbs`. Keep native antialiasing, SR and FG off, the mod's resolution and
+refresh set to `game`, and the live DLSS toggle bindings set to `none`.
+
+```bash
+quiver --source agent:pharos-codex --machine rayblaster lab edit lumiere \
+    display=3840x1080@60 display.fullscreen=on display.hdr=on env.QUIVER_DISPLAY_STEREO=sbs
+quiver --source agent:pharos-codex --machine rayblaster lab set lumiere \
+    acini:Graphics.WindowMode=1 acini:Graphics.DisplayWidth=1920 \
+    acini:Graphics.DisplayHeight=1080 acini:Graphics.RefreshRate=60 \
+    acini:Graphics.AntiAliasingMode=0
+```
+
+Confirm the exact overlay and stream hint from the run receipt. At the stable
+vault anchor, `hdr` should report `transport=quiver`, `active=true`, physical
+3840×1080, eye 1920×1080, and a growing `world_submitted` count. Request separate
+`hdr dump stereo` captures on Bink and in-world. An unwitnessed flat or a
+transient replay miss duplicates the game image for the stream without a
+qualified pair receipt. Independently require Quiver's app and Gamescope HDR
+status and the actual full-width `shot --hdr` raw WSI image for each control.
+The raw sidecar from `shot --hdr` has a capture request number. Compare the
+actual pixels to associate it with a renderer Present and record a standalone
+WSI witness if the raw images came from different frames. At teardown take down
+only this run and restore the saved display geometry, fullscreen and HDR flags,
+entire environment and exact cloned INI. Confirm they match the saved baseline
+before releasing the lab. Syndicate can repeat the same geometry in the existing
+`gaslight` lab using `seq4-evie` and its cloned `AC.ini`.
 
 ## Reproduce the offline checks
 

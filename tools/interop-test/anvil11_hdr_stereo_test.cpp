@@ -1,6 +1,7 @@
 // Disposable D3D11 flip chain. The output receipt is synthetic even when Present succeeds.
 #include "ports/anvil11_hdr_stereo.h"
 #include "ports/anvil11_hdr_native_eyes.h"
+#include "ports/anvil11_hdr_layout.h"
 #include "ports/anvil11_stereo_camera.h"
 
 #include <array>
@@ -156,6 +157,18 @@ void write_capture(const char* stem, const StereoPresent& capture) {
 }
 
 void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11DeviceContext* context, HWND window) {
+  require(headless_eye_extent(kNativeSbsOutput, kNativeSbsOutput) == kLayoutOutput &&
+          headless_eye_extent(kLayoutOutput, kNativeSbsOutput) == kLayoutOutput,
+          "headless full-width echo and native request agree on one logical eye");
+  require(headless_eye_extent({1280, 720}, kNativeSbsOutput, {1280, 720}) == Extent{1280, 720} &&
+          headless_eye_extent({1600, 900}, kNativeSbsOutput, {1600, 900}) == Extent{1600, 900},
+          "known Unity and Syndicate boot placeholders remain logical");
+  require(headless_eye_extent({1600, 900}, kNativeSbsOutput, {1280, 720}) == Extent{} &&
+          headless_eye_extent({1280, 720}, kNativeSbsOutput) == Extent{}, "wrong title and settled placeholders rejected");
+  require(headless_eye_extent(kLayoutOutput, kLayoutOutput) == Extent{} &&
+          headless_eye_extent(kLayoutOutput, {2560, 720}) == Extent{} &&
+          headless_eye_extent(kLayoutOutput, {3839, 1080}) == Extent{}, "single, smaller and odd headless carriers rejected");
+  std::puts("exact Quiver geometry and title-placeholder controls passed");
   constexpr UINT width = 1920, height = 1080;
   constexpr DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT;
   ComPtr<ID3D11Texture2D> back;
@@ -228,6 +241,7 @@ void check_full_width(IDXGISwapChain1* chain, ID3D11Device* device, ID3D11Device
   l.native.movie = stamp.carrier;
   const auto film_image = texture(device, film.data(), width, height);
   l.image = film_image.Get();
+  require(!prepare(wide, false), "wide Bink frame cannot qualify as independent world eyes");
   verify(21, true);
   require(chain->GetBuffer(0, IID_PPV_ARGS(&back)) == S_OK, "wide buffer before demotion");
   resize(width);
