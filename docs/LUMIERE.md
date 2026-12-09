@@ -573,12 +573,19 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   the mode the game is asked for, and `[display] resolution`/`refresh` are live options (r54,
   [Live display options](#live-display-options-live-r54)). The game's own Display items (Aspect
   Ratio, Resolution, Refresh Rate, Window Mode) were not tried with SR.
+- **Borderless sizing**. In a private GE-Proton11-12-hypxr/DXVK fixture at 2868×1320 and Quality,
+  the previous DLL gave the game a 1912×880 client and virtual texture at startup. After a
+  `ResizeBuffers(2868,1320)` request the texture grew to 2868×1320 while the game still saw a
+  1912×880 client. The synthetic lower-right marker ended at about (1911, 879) on the physical
+  output. With the shared borderless fix, both dimensions stayed 1912×880 and the marker reached
+  (2867, 1319). The DXVK output remained 2868×1320. An exclusive-fullscreen control kept its prior
+  behavior. This fixture measured size and placement through the spatial fallback on AMD.
 
 ## Not verified
 
 - 4:3 with DLSS (5:4, 5:3, 16:10, 21:9, 2.17 and 32:9 work, r52-r60). `window_mode` and `stretching` as live options
-  (static only); the game's Display page (resolution, aspect ratio) with SR. Borderless (`WindowMode=1`) with SR: broken before the fixes
-  (r16, UI drawn into 213x120), not retried.
+  (static only); the game's Display page (resolution, aspect ratio) with SR. Unity r16 drew the
+  borderless UI into 213×120. The shared sizing fix still needs a live Unity check at that setting.
 - Mouse aiming and menu hit testing in the actual game, focus loss and return, the in-game
   resolution menu with SR, Balanced/Performance scales at 32:9 and the scale floor there.
 - Gaslight after the shared edits: live at 4ed9cee (r92, r93: 1080p and 5120x1440, live quality

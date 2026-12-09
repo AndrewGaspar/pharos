@@ -368,7 +368,11 @@ HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* sc, UINT index, REFIID ri
 }
 
 HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL fs, IDXGIOutput* o) {
+  const bool game = sc == g_sc.load();
+  // The driver can send WM_SIZE as it enters fullscreen, before SetFullscreenState returns.
+  const bool was_windowed = game && anvil11::coordinates::set_windowed(false);
   HRESULT hr = orig<decltype(hk_SetFullscreenState)>(sc, SwapChain_SetFullscreenState)(sc, fs, o);
+  if (game) anvil11::coordinates::set_windowed(hr == S_OK ? !fs : was_windowed);
   ACO_LOG("swapchain SetFullscreenState(%d) -> 0x%08lx (caller 0x%llx)", fs, hr, game_caller(__builtin_return_address(0)));
   return hr;
 }
