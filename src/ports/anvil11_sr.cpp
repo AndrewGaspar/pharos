@@ -368,7 +368,7 @@ std::vector<ModeGen> g_gens;
 // list says now (live, r19): that size keeps its real mode, even if the newest list maps it to
 // another one.
 Size g_game_mode, g_game_real;
-Size g_applied_surface, g_applied_render;  // g_modes_mu; the actual DXGI and game buffer extents
+Size g_applied_client, g_applied_render;  // g_modes_mu; the HWND client and game buffer extents
 float g_logged_scale = 0;  // the configured scale last logged (before_present)
 // Live render scale: the window procedure's request (anvil11.cpp) and whether one is outstanding.
 LiveRequestFn g_live_request = nullptr;
@@ -1541,7 +1541,7 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
 // first: NGX on a private device with a throwaway feature of the same sizes and preset, then NGX on
 // the game's device; the game's own feature is then created at the next Present in milliseconds.
 constexpr int kNgxUnavailable = 3;
-std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable
+std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable for this process
 
 bool sr_route_requested() {
   return g_toggle.value && g_ngx_state.load() != kNgxUnavailable;
@@ -1647,8 +1647,11 @@ void warm_caches(ID3D11Device* game_dev) {
 void ngx_init_on(ID3D11Device* dev, const char* where) {
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
-  const bool ok = ngx::init(dev, out_dir()) && ngx::dlss_available();
-  ACO_LOG("sr: NGX %s (%s, %.0f ms, at frame %llu)", ok ? "ready, DLSS SR available" : "unavailable: spatial scaling only",
+  const bool initialized = ngx::init(dev, out_dir());
+  const bool ok = initialized && ngx::dlss_available();
+  const char* status = "initialization failed for this process";
+  if (initialized) status = ok ? "ready, DLSS SR available" : "reported DLSS SR unavailable for this process";
+  ACO_LOG("sr: NGX %s (%s, %.0f ms, at frame %llu)", status,
           where, ms_since(t0), (unsigned long long)g_frame.load());
   g_ngx_state = ok ? 2 : kNgxUnavailable;
 }
@@ -1698,7 +1701,11 @@ bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
   feature.preset = preset;
   feature.history.reset();
   if (!S.create_p) S.create_p = ngx::alloc_params();
-  if (!S.create_p) return false;
+  if (!S.create_p) {
+    ACO_LOG("sr: could not allocate DLSS feature parameters for %ux%u -> %ux%u preset=%s (eye %u)",
+            C.sw, C.sh, C.ow, C.oh, preset.c_str(), eye);
+    return false;
+  }
   const int flags = fill_create_params(S.create_p, {C.sw, C.sh, C.ow, C.oh, preset});
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
@@ -1710,7 +1717,8 @@ bool ensure_feature(ID3D11DeviceContext* c, unsigned eye) {
     feature.handle = handle;
   }
   ACO_LOG("sr: DLSS feature %ux%u -> %ux%u preset=%s flags=0x%x: %s in %.0f ms (eye %u, frame %llu, thread %lu)", C.sw,
-          C.sh, C.ow, C.oh, preset.c_str(), flags, feature.handle ? "created" : "FAILED", ms_since(t0), eye,
+          C.sh, C.ow, C.oh, preset.c_str(), flags, feature.handle ? "created" : "creation failed for this size/preset",
+          ms_since(t0), eye,
           (unsigned long long)g_frame.load(), GetCurrentThreadId());
   return feature.handle != nullptr;
 }
@@ -1776,7 +1784,9 @@ bool evaluate(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* scene, ID3D
   NVSDK_NGX_Result r = ngx::evaluate(c, feature.handle, p);
   g_last_result = int(r);
   if (NVSDK_NGX_FAILED(r)) {
-    if (st.dlss_fail.fetch_add(1) < 4) ACO_LOG("sr: DLSS evaluate failed: %s", ngx::result_str(r));
+    if (st.dlss_fail.fetch_add(1) < 4)
+      ACO_LOG("sr: DLSS evaluate failed for this frame (eye %u, frame %llu): %s", eye,
+              (unsigned long long)frame, ngx::result_str(r));
     feature.history.evaluated = kNoFrame;
     return false;
   }
@@ -2772,7 +2782,8 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   }
   {
     std::lock_guard ml(g_modes_mu);
-    g_applied_surface = surface;
+    // The verified private Wayland eye stays the HWND's size while the carrier becomes double width.
+    g_applied_client = C.desktop_eye_srv ? Size{C.dw, C.dh} : surface;
     g_applied_render = {C.rw, C.rh};
   }
   C.sw = C.rw;
@@ -2863,8 +2874,9 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   // The game can keep a private buffer when its resize fails. Keep its identity, without
   // retaining references to the actual DXGI buffers that must be released before resize.
   const bool had_carrier = bool(C.carrier);
+  const bool holding_spatial = C.virt && g_ngx_state.load() == kNgxUnavailable;
   Chain old;
-  if (had_carrier || (C.virt && g_ngx_state.load() == kNgxUnavailable)) {
+  if (had_carrier || holding_spatial) {
     old = C;
     old.carrier.Reset();
     old.desktop_carrier_rtv.Reset();
@@ -2932,6 +2944,9 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
       restore_real_back_buffer(sc, old);
     }
     C = std::move(old);
+    if (holding_spatial)
+      ACO_LOG("sr: kept spatial render extent %ux%u after the failed resize; waiting for the game's next display change",
+              C.rw, C.rh);
     return true;
   }
   if (mapped && !borderless.w) ACO_LOG("sr: the swapchain is %ux%u", dw, dh);
@@ -3027,7 +3042,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     g_live_res = {};
     g_live_refresh = 0;
   }
-  ACO_LOG("sr: render scale %.3f -> %.3f (%.3f after the floor): the game switches to the mode shown %ux%u (real %ux%u)",
+  ACO_LOG("sr: render scale %.3f -> %.3f (%.3f after the floor): the game accepted the request for mode %ux%u (real %ux%u)",
           old, want, s, shown.w, shown.h, real.w, real.h);
 }
 
@@ -3118,7 +3133,7 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
     std::lock_guard lk(g_modes_mu);
     // A terminal SR fallback can advertise a native mode before the game accepts or applies it.
     // Keep the current Win32 client in the same coordinate space as GetDesc and GetBuffer.
-    if (g_ngx_state.load() == kNgxUnavailable && g_applied_render.w && r == g_applied_surface)
+    if (g_ngx_state.load() == kNgxUnavailable && g_applied_render.w && r == g_applied_client)
       r = g_applied_render;
     else
       r = client_of(w, h, safe_scale(g_scale, g_floor));

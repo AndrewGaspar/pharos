@@ -688,12 +688,26 @@ at the display size in every screenshot):
   available, with DXGI as the fallback. In an isolated native-Wayland fixture, DXVK gave the
   AMD Radeon 890M NVIDIA's DXGI vendor ID under `ACS.exe`. Both port DLLs skipped NGX and FG
   on the physical AMD device. NVIDIA FG admission uses the adapter check independently of SR.
+  Only adapter admission, NGX initialization or the driver capability check can make SR
+  unavailable for the process (`sr` reports `ngx_state=3`). With NGX ready (`ngx_state=2`),
+  feature creation failures are logged for the attempted size, preset and eye. A new feature
+  key allows another creation attempt. Evaluation failures are logged for the eye and frame and leave
+  later evaluations eligible. Those two paths leave the selected adapter and mode intact
+  (source inspection of the shared SR state transitions).
   With a verified game mode callback, the fallback can advertise a native mode while continuing
   to expose the existing spatial buffer to the game. A synthetic Gaslight callback returned busy,
   accepted the retry, then delayed the real `ResizeBuffers` call by 12 frames. The DXGI mode
   catalogue already offered 640×360. `GetClientRect`, `GetDesc` and `GetBuffer` all kept 320×180
   until the resize succeeded, then all returned 640×360. An injected DXGI resize error preserved
   the existing buffer identity. The displayed RGB remained the same throughout the comparison.
+  The window thread retries a busy callback. Once the engine has accepted the mode request,
+  a rejected DXGI resize keeps the spatial render extent and logs that it is waiting for the
+  game's next display change. The accepted engine settings change may still be in progress.
+  In a separate native-Wayland control, the 640×360 physical HWND stayed the same while the
+  raw DXGI carrier alternated between 1280×360 and 640×360. The previous build misreported
+  the logical client in 52 of 64 samples. With the client keyed to the private eye, the three
+  game-facing APIs agreed in all 64 samples, including both carrier states. An injected resize
+  error at frame 231 kept the private buffer until the game-driven native resize at frame 331.
   Live behavior on AMD remains unmeasured.
 - **Unverified**: the scale floor on a live change on a desktop of an unknown shape. Only the
   5120×1440 floor was tested live: Ultra Performance was raised to 0.5, as at startup. Real
