@@ -2437,11 +2437,20 @@ bool final_copy(ID3D11DeviceContext* c, UINT n, UINT start) {
   if (!t || t.Get() != game_bb || !C.real_rtv) return false;
   ComPtr<ID3D11ShaderResourceView> t0;
   c->PSGetShaderResources(0, 1, &t0);
+  const auto source = (fg_native || fitted_scene()) ? texture(t0.Get()) : ComPtr<ID3D11Texture2D>{};
+  if (fg_native && source != native_view.scene) {
+    // The real image comes from a different scene than the native FG snapshot.
+    // Invalidate both history admission and any candidate built earlier this frame.
+    native_view.candidate = false;
+    native_view.history.reset();
+    if (native_fg_stereo()) S.fg_eye[index].frame = kNoFrame;
+    else S.fg_frame = S.fg_copy = kNoFrame;
+    return false;
+  }
   std::optional<SceneRect> placement;
   if (fitted_scene() && (fg_native || ((stereo_fit || fg_source) && eye.upscaled == frame))) {
     // The final copy must read the scene just reconstructed for this eye. Its native viewport
     // supplies the fitted scene's placement, independently of the SR output texture size.
-    auto source = texture(t0.Get());
     auto* observed = fg_native ? native_view.scene.Get() : note(frame).scene;
     if (source && source.Get() == observed) {
       D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};

@@ -151,6 +151,35 @@ These measurements cover the render chain under controlled input. They leave
 the games' live selection of scene, depth, camera and HUD passes to gameplay
 acceptance.
 
+### Native-resolution stereo with Super Resolution off
+
+A Framework RTX 5070 Laptop fixture ran both port proxies with SR disabled and
+the SR DLL absent. It issued the archived depth, grade, UI composite and final
+copy shaders through the normal D3D11 draw hooks and replayed the other eye
+through the normal stereo recorder. Unity used an immediate depth draw and
+Syndicate supplied depth from a deferred command list. Each used its archived
+camera layout and Unity r79's pre-DLSS colour pair, resampled to 1280×720 with
+correspondence-estimated depth. The off-game fixture supplied the AA-off
+settings answer, a controlled camera pan, and distinct HUD colours per eye.
+
+With the guard based on `6b18bf0`, each port displayed 30 full-SBS scanouts
+that matched the 2560×720 back buffer pixel for pixel. Normal output order
+and the swapped-eye configuration both preserved the intended marker
+colours. All tracked patches in four bracketed moving intervals per port
+advanced in order, with median phases close to 0.333 and 0.667 and a
+90th-percentile disparity change below 0.043 px. When the fixture omitted the
+depth target for one simulation frame, both native eyes still presented. The
+next frame restored camera history, the following real pair seeded both FG
+histories, and 3× output resumed on the fourth frame.
+
+A second shader-resource view of the qualified scene texture also produced
+both generated pairs. When the copy instead read a different texture,
+`81cef0b` still displayed two generated pairs from mismatched inputs. The
+guard rejected those inputs in both ports and kept showing the real pairs,
+then reseeded before resuming generation. The fixture synchronized readback
+with each Present. Its results measure image delivery and history recovery
+under controlled input. Live gameplay acceptance still needs an in-game run.
+
 ### D3D12 route measurements (2026-11-16)
 
 `tools/gpu-exclusive t3 tools/latency-bench t3 <label> upscaler.render_scale=0.5 ...` — DLSS
