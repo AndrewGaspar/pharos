@@ -193,6 +193,17 @@ copy to place it. A host test checks placement against r35's letterbox,
 r53's phone viewport and r56's ultrawide viewport. A live Quality stereo
 retest is pending.
 
+A Proton/DXVK test exercised the post-HUD path in both ports at 640×360
+per eye. The fixture supplied two known composites and left the old output
+black. The corrected eye textures matched all 230,400 expected RGB pixels
+in each eye. The 1280×360 HypXRland scanout preserved 0 and 12 pixels of
+scene disparity for RGBA and BGRA inputs. The stationary HUD marker moved
+by at most 0.20 pixels after display filtering.
+
+In the r78 vault captures, eight registered opaque regions gave 95th-percentile
+left/right differences of 0.47 luma codes at native resolution and 0.41 with
+DLAA, at 64 mm separation. The original zero-separation eyes were identical.
+
 ## The render size (live, r14-r33)
 
 Syndicate picks its mode from the DXGI mode list, so showing it scaled modes is enough. Unity does

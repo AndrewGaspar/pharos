@@ -292,6 +292,15 @@ frame has about 60 `ExecuteCommandList` calls and ~10,000 `DrawIndexedInstancedI
 from GPU-driven batches with compute culling (`1f354a43`, `3b8597d6` and others). There are also
 a few hundred immediate-context draws and dispatches (measured).
 
+The proxy stores each recognized pixel shader's pass on the D3D11 shader
+object. A DXVK 3.1.1 fixture created 12 simultaneous shaders with identical
+captured composite bytecode. Each had a different COM address. The former
+four-slot registry missed eight. After release, DXVK also reused addresses
+for shaders with different passes. The two port DLLs correctly classified
+all 3,546 creations, including 2,163 cross-role address reuses. A normal
+launch keeps the runtime shader tags. Only a trace-enabled launch retains
+bytecode for export.
+
 Pass order (shader hashes are the first 8 bytes of the DXBC checksum):
 
 | Pass | Shaders | Output |
