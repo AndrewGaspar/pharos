@@ -1083,6 +1083,27 @@ modified monitor extent. The game’s live borderless switch and a separate
 check with Super Resolution off both left the title squeezed. These
 candidates remain outside the release branch pending a verified fix.
 
+Matched Rayblaster controls r124 and r125 ran the same `5c30038` DLL and
+configuration. The 1280×720 mono display and 2560×720 side-by-side display
+both selected 853×480 at Quality. Read-only live checks of the renderer
+found the same per-mode aspect, 1.777083, in `+0x95c` and `+0x960`.
+The renderer’s separate desktop aspect at `+0x92c` and `+0x930` measured
+1.777778 in mono and 3.555556 in full SBS. In full SBS its fitted rectangle
+was 426.5×480 at x=213.25, half the render width before the mod packed it.
+The r125 title scanout shows a 178×51 px wordmark in each 1280×720 eye,
+compared with 355×50 px in r124 mono.
+
+Static disassembly of the r124 and r125 rendering routines shows how
+those values arise. `ACS.exe+0x1d3aa50` reads the selected output’s float
+width and height from the table at the display wrapper’s `+0x44`. Its
+entry zero was 2560×720 in the live r125 sample. The game caches the
+dimensions in the wrapper and computes the desktop ratio from the cached
+extent at `0x1d3abd0`. The fit at `0x1d23260` can use that desktop ratio
+against its 16:9 reference. In matched Whitechapel traces, the native
+camera’s `P00` changed from 1.37196052 to 0.68598026 and `P11` stayed at
+2.4390409. Both camera ratios, 1.777778 and 3.555556, matched their
+respective desktop values to float precision.
+
 ## Stereo plan
 
 ### Camera reprojection probe
