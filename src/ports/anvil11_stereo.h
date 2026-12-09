@@ -24,9 +24,9 @@ unsigned filter_camera(ID3D11DeviceContext* context, bool scene_stage, UINT star
                        ID3D11Buffer* const* buffers, const UINT* first, const UINT* lengths,
                        ID3D11Buffer** output, UINT* offsets, UINT* sizes, std::shared_ptr<void>& pin);
 void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, D3D11_MAP mode, const void* data);
-void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
+void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, float zoom);
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
-             const void* data);
+             const void* data, float zoom);
 void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
 struct HudDraw;
 std::shared_ptr<HudDraw> begin_hud_draw(ID3D11DeviceContext* context, bool record);

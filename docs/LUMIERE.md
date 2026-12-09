@@ -359,6 +359,27 @@ the jitter, so DLSS's motion vectors and the UI pass's world markers see the sam
 and the brazier at the right sit at the same columns; the game's picture is stretched 11 % vertically).
 The "Run" prompt over Arno and the off-screen target marker stay where they belong.
 
+Stereo uses the same widened b2 upload for both eyes. The Map/Unmap and UpdateSubresource hooks
+record the bytes after the mono projection change. The stereo replay checks that the upload's
+scale matches the current view, moves each eye from that projection, then applies render-pixel
+jitter for SR. The depth witness and previous-frame motion use each eye's unjittered camera.
+World markers inherit that same unjittered projection. The synthetic flat HUD camera also
+matches the main perspective and render-size signature in r50 and r76, so it keeps its own
+projection and exposure. A display projection change restarts stereo capture and temporal
+history.
+
+Offline checks used six real r50 world-camera blocks at 1704×1065 and four flat-camera blocks
+from r50/r76. The 24 world cases included the archived dimensions and 5:4, portrait and 16:9
+projection controls. Across both eyes the largest framing, disparity and jitter differences
+from the analytic positions were below 0.003 render pixels. The zero-separation control was
+byte-identical to the widened mono world camera. The inverse round trip differed by at most
+0.00012 world units, and previous-eye reprojection by less than 0.00003 render pixels. Stereo
+preserved the clip depth and W rows exactly. Applying the Gaslight shadow-resolve signature to
+the recorded r50 world views yielded zero matches. The stereo camera guard also rejected all
+four orthographic depth cameras and both quarter-resolution perspective cameras from r50.
+Off-axis shadow coverage and HUD placement still need an in-game stereo image check at narrow
+aspect ratios.
+
 ### Results (Quality unless noted, real clock, in-world prologue; `sr: frames` line)
 
 | display | shown / render | run | DLSS ok / fail | framing | HUD | screenshot |

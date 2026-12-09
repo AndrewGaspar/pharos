@@ -652,7 +652,7 @@ HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D
   return hr;
 }
 void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
-  if (sub == 0) sr::before_unmap(ctx, r);
+  [[maybe_unused]] const float camera_zoom = sub == 0 ? sr::before_unmap(ctx, r) : 0.0f;
   if (g_shadow.load(std::memory_order_relaxed) && !internal()) {
     std::lock_guard lock(g_mu);
     auto it = g_maps.find({ctx, r});
@@ -666,7 +666,7 @@ void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
     }
   }
 #ifdef ANVIL11_STEREO_REPLAY
-  stereo::unmapped(ctx, r, sub);
+  stereo::unmapped(ctx, r, sub, camera_zoom);
   if (ctx == aco::g_rec_imm && !aco::g_rec_replaying) aco::rec_unmap(r, sub, false, nullptr);
 #endif
   CTX_ORIG(hk_Unmap, Context_Unmap)(ctx, r, sub);
@@ -677,7 +677,8 @@ void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
 void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                  const void* data, UINT pitch, UINT depth) {
   alignas(16) unsigned char scratch[1024];
-  if (sub == 0) data = sr::filter_update(ctx, r, box, data, scratch, sizeof(scratch));
+  float camera_zoom = 0.0f;
+  if (sub == 0) data = sr::filter_update(ctx, r, box, data, scratch, sizeof(scratch), camera_zoom);
   if (g_shadow.load(std::memory_order_relaxed) && !internal() && data && !box && is_cb(r)) {
     D3D11_BUFFER_DESC d;
     static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
@@ -688,7 +689,7 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
   }
   RECORD_REPLAY(update(r, sub, box, data, pitch, depth, 0, false));
 #ifdef ANVIL11_STEREO_REPLAY
-  stereo::updated(ctx, r, sub, box, data);
+  stereo::updated(ctx, r, sub, box, data, camera_zoom);
 #endif
   CTX_ORIG(hk_UpdateSubresource, Context_UpdateSubresource)(ctx, r, sub, box, data, pitch, depth);
 #ifdef ANVIL11_STEREO_REPLAY
