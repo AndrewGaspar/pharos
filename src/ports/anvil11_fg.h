@@ -5,6 +5,7 @@
 namespace anvil11::fg {
 
 void watch(IDXGISwapChain* sc);
+void resize();
 // Thread-safe signal for depth collection on deferred D3D11 contexts.
 bool capture_enabled();
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames);

@@ -159,7 +159,6 @@ bool config_reload();
 void config_block_fg();
 // Lab channel verb `cfg section.key [value]` (core/lab.h); inert outside the lab.
 void config_register_lab();
-std::wstring module_dir();
 // Runtime toggle (hotkey) between DLSS and the game's TAA; reverts when the file changes.
 void config_toggle_upscaler();
 int config_toggle_vk();  // virtual-key code of [upscaler] toggle_key, 0 = none

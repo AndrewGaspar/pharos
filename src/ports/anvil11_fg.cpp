@@ -19,6 +19,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 std::atomic<bool> g_capture{false};
+std::atomic<bool> g_resized{false};
 ComPtr<ID3D11Device> g_device;
 IDXGISwapChain* g_chain = nullptr;  // the last chain passed to FG, identity only
 
@@ -64,6 +65,7 @@ const aco::Config& settings() {
 bool capture_enabled() { return g_capture.load(std::memory_order_relaxed); }
 
 void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
+void resize() { g_resized = true; }
 
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames) {
   if (!config().fg_enabled) {
@@ -87,6 +89,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     aco::fg12_break_history();
     ACO_LOG("fg: attached to the SDR game swapchain, 2x inline");
   }
+  if (g_resized.exchange(false)) aco::fg12_break_history();
   g_capture = true;
 
   aco::FgInputs in{};

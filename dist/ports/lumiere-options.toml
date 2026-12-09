@@ -24,6 +24,11 @@ title = "Graphics"
 options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.bloom", "graphics.tessellation", "graphics.vsync"]
 
 [[page]]
+id = "latency"
+title = "Latency (Reflex)"
+options = ["reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers"]
+
+[[page]]
 id = "diagnostics"
 title = "Diagnostics"
 options = ["trace.enabled"]
@@ -181,3 +186,98 @@ label = "Frame recorder"
 values = [{value="auto", label="Lab only"}, {value="on", label="On"}, {value="off", label="Off"}]
 help = "Records frames on request for rendering research. Lab only runs it in Quiver lab instances; it costs nothing until a capture is requested."
 apply = "restart"
+
+[option."reflex.mode"]
+type = "enum"
+label = "NVIDIA Reflex"
+help = "Low-latency mode for supported NVIDIA GPUs. Boost keeps GPU clocks high."
+values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", label="On + Boost"}]
+apply = "live"
+
+[option."reflex.fps_limit"]
+type = "float"
+label = "Frame rate cap"
+help = "Caps the game’s rendered frame rate. Works without Reflex through the CPU limiter."
+unit = "fps"
+min = 30
+max = 360
+step = 1
+special = [{value=0, label="No cap"}]
+apply = "live"
+
+[option."reflex.limiter"]
+type = "enum"
+label = "How the cap is enforced"
+values = [{value="auto", label="Automatic"}, {value="driver", label="Reflex (driver)"}, {value="cpu", label="Mod (CPU wait)"}]
+help = "Use the driver on a supported device while Reflex is running, or select a CPU wait after Present."
+level = "advanced"
+apply = "live"
+
+[option."reflex.markers"]
+type = "bool"
+label = "Latency markers"
+help = "Delimits frames for the NVIDIA driver."
+level = "advanced"
+apply = "live"
+
+[provides."fps.cap"]
+option = "reflex.fps_limit"
+off = 0
+
+[provides."latency.mode"]
+option = "reflex.mode"
+map = {off="off", on="on", app="@keep"}
+off = "off"
+
+# ---------------------------------------------------------------- metrics (Quiver SIGHT-HUD 3.18)
+# Every present the mod makes, so Quiver's HUD shows the base frame rate and the frame-generation
+# multiplier without Reflex (src/core/frame_metrics.cpp declares the same descriptors; keep them
+# together). `frame` carries the ring records (real, generated, real alone); the gauges stand in
+# for a Quiver without a ring.
+
+[metric.frame]
+kind = "frame"
+label = "Presents"
+help = "One record per Present the mod makes: generated, real after generated, or real alone."
+clock = "qpc"
+key = "present_seq"
+fields = ["game_present", "present_call", "present_return"]
+sample = "per-frame"
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.real"]
+kind = "gauge"
+label = "Rendered FPS"
+short = "BASE"
+help = "Frames the game rendered per second."
+unit = "fps"
+format = { precision = 0 }
+better = "higher"
+sample = 2
+roles = ["fps.base"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.generated"]
+kind = "gauge"
+label = "Generated FPS"
+short = "GEN"
+help = "Generated frames presented per second."
+unit = "fps"
+format = { precision = 0 }
+sample = 2
+roles = ["fps.generated"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fg.multiplier"]
+kind = "gauge"
+label = "FG multiplier"
+help = "Presents per rendered frame; 1 while no frames are generated."
+unit = "x"
+format = { precision = 1 }
+sample = 2
+roles = ["fg.ratio"]
+group = "Frame generation"
+level = "advanced"

@@ -3,6 +3,9 @@
 
 namespace aco {
 
+// The directory containing the proxy DLL and its configuration and runtime libraries.
+std::wstring module_dir();
+
 // Directory for logs, captures and debug triggers (framedump, memtool, ...): ACO_DLSS_OUT (a Windows
 // path) if set, else the Quiver lab run folder (QUIVER_LAB_RUN_DIR, a fresh folder per launch), else
 // the directory containing our DLL (the game directory).

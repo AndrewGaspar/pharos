@@ -16,6 +16,13 @@ FILE* g_file = nullptr;
 std::wstring g_out;
 } // namespace
 
+std::wstring module_dir() {
+  wchar_t buf[MAX_PATH]{};
+  GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), buf, MAX_PATH);
+  std::wstring path(buf);
+  return path.substr(0, path.find_last_of(L"\\/"));
+}
+
 const std::wstring& out_dir() {
   if (g_out.empty()) {
     wchar_t buf[MAX_PATH];
@@ -24,9 +31,7 @@ const std::wstring& out_dir() {
     if (n > 0 && n < MAX_PATH) {
       g_out = buf;
     } else {
-      GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), buf, MAX_PATH);
-      g_out = buf;
-      g_out.resize(g_out.find_last_of(L"\\/"));
+      g_out = module_dir();
     }
     CreateDirectoryW(g_out.c_str(), nullptr);
   }

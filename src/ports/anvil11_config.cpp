@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,6 +76,17 @@ void reload_config() {
   c.jitter_x = float(atof(read(ini, L"upscaler", L"jitter_x", "1").c_str()));
   c.jitter_y = float(atof(read(ini, L"upscaler", L"jitter_y", "1").c_str()));
   c.game_aa_off = truthy(read(ini, L"upscaler", L"game_aa_off", "1"));
+  const auto mode = read(ini, L"reflex", L"mode", "on");
+  c.reflex.mode = mode == "boost" ? "boost" : mode == "off" ? "off" : "on";
+  const auto limiter = read(ini, L"reflex", L"limiter", "auto");
+  c.reflex.limiter = limiter == "cpu" ? "cpu" : limiter == "driver" ? "driver" : "auto";
+  const float limit = std::strtof(read(ini, L"reflex", L"fps_limit", "0").c_str(), nullptr);
+  c.reflex.fps_limit = std::isfinite(limit) && limit >= 1 && limit <= 1000 ? limit : 0;
+  c.reflex.markers = truthy(read(ini, L"reflex", L"markers", "1"));
+  if (!g_loaded || c.reflex.mode != g_config.reflex.mode || c.reflex.fps_limit != g_config.reflex.fps_limit ||
+      c.reflex.limiter != g_config.reflex.limiter || c.reflex.markers != g_config.reflex.markers)
+    ACO_LOG("config: [reflex] mode=%s fps_limit=%g limiter=%s markers=%d", c.reflex.mode.data(),
+            c.reflex.fps_limit, c.reflex.limiter.data(), c.reflex.markers);
   c.resolution = read(ini, L"display", L"resolution", "game");
   c.refresh = read(ini, L"display", L"refresh", "game");
   if (!g_loaded || c.resolution != g_config.resolution || c.refresh != g_config.refresh)
@@ -101,14 +113,16 @@ std::string ini_read(const wchar_t* section, const wchar_t* key, const char* fal
 }
 
 std::string config_json() {
-  char buf[512];
+  char buf[640];
   snprintf(buf, sizeof(buf),
            "{\"trace\":%s,\"upscaler\":{\"enabled\":%s,\"toggle_key\":\"%s\",\"preset\":\"%s\",\"quality\":\"%s\","
-           "\"scale\":%g,\"render_scale\":%.4f,\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}}",
+           "\"scale\":%g,\"render_scale\":%.4f,\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}, "
+           "\"reflex\":{\"mode\":\"%s\",\"fps_limit\":%g,\"limiter\":\"%s\",\"markers\":%s}}",
            g_config.trace ? "true" : "false", g_config.sr_enabled ? "true" : "false", g_config.toggle_key.c_str(),
            g_config.preset.c_str(), g_config.quality.c_str(), g_config.scale, g_config.render_scale(),
            g_config.compare ? "true" : "false", g_config.jitter ? "true" : "false", g_config.jitter_x,
-           g_config.jitter_y);
+           g_config.jitter_y, g_config.reflex.mode.data(), g_config.reflex.fps_limit, g_config.reflex.limiter.data(),
+           g_config.reflex.markers ? "true" : "false");
   return buf;
 }
 }  // namespace anvil11
