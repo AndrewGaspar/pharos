@@ -313,15 +313,40 @@ history reset. The shaders passed independently with software D3D11.
 
 ## Frame generation interoperability
 
-Pharos and Aegis already share the mono `fg_color::Converter` and
-`fg12_present` path. With an accepted scRGB buffer the backend packs to
-RGB10A2 PQ for generation, tags the input HDR, decodes generated frames
-back into FP16 scRGB, and preserves the original real frame. The
-existing Anvil11 entry point admits SDR legacy swapchains, and its fitted
-and paired FG paths require SDR. Mono HDR should first validate raw real
-frames with SR, stereo and FG disabled. Later FG work can admit the
-verified mono HDR chain, keep the SDR HUD-less source out of the HDR
-evaluation, and test history across size and colour-space changes.
+The mono HDR FG lab adapter uses the Pharos and Aegis
+`fg_color::Converter` and inline `fg12_present` backend. Enable
+`[hdr] fg_probe=1` alongside `mono_probe=1`, `sr_layout_probe=1` and
+`sr_eval_probe=1` at startup. Use `[fg] enabled=1`, `hudless=1` and
+`toggle_key=none` with the existing mono HDR SR settings. `hdr` reports
+`hdr_fg_sources` for frames handed to the backend. An untagged swapchain
+or a missing world packet continues rendering real frames.
+
+The adapter requires the negotiated 1920×1080 FP16 scRGB flip carrier,
+a successful 1280×720 HDR SR submission and a consecutive camera. It
+copies that evaluation's R32F reversed depth and RG16F camera motion
+before advancing the history. It saves the output-size two-sample HUD
+and converts the pre-HUD SR result from paper-white units (203 nits) to
+scRGB (80 nits per unit). The common converter encodes that world image
+to RGB10A2 PQ with Rec. 2020 primaries. DLSS-G receives identical
+encoded pixels in its backbuffer and HUD-less inputs with the HDR flag.
+The original composed real frame stays in its own FP16 texture.
+
+Each completed generated image is decoded to scRGB and composited with
+the saved HUD, sampling the same current-frame gain guide as the real
+present. A transparent HUD returns the decoded FP16 pixel directly.
+The inline backend restores the original FP16 picture before presenting
+the real frame. Camera resets, missing signed world/HUD draws, failed
+Presents, partial updates and output changes break FG history. The
+initial valid evaluation after a gap seeds the interpolator.
+
+A CPU-only llvmpipe D3D11 fixture ran the production HLSL and both
+Pharos colour conversion command lists on 512 synthetic pixels. A
+neutral 811.88-nit real highlight round-tripped to 812.50 nits, and
+opaque white HUD measured 202.97 nits on both legs. The fixture used
+samples 0 and 1 of the software renderer's four-sample texture and an
+identity interpolator between PQ encode and decode. The live 2× HUD,
+NGX generation, timing and motion still require physical capture in
+each game after both titles pass real HDR SR qualification.
 
 ## HDR Super Resolution colour stages
 

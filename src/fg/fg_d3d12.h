@@ -11,13 +11,21 @@ namespace aco {
 struct FgInputs;
 struct FgStereoInputs;
 
+// Only for an inline mono scRGB producer. Its HUD-less texture contains physical scRGB
+// (1.0 = 80 nits); draw the matching current HUD after decoding each generated PQ frame.
+struct FgHdrOverlay {
+  uint64_t generation = 0;
+  bool (*compose)(IDXGISwapChain*, uint64_t generation, uint64_t render_frame,
+                  ID3D11Texture2D* target, ID3D11Texture2D* decoded) = nullptr;
+};
+
 // [fg] mode=d3d12: DLSS Frame Generation through NGX D3D12 on a vkd3d-proton device of our own,
 // fed through textures shared with DXVK. Same contract as fg_present; with the proxy backbuffer
 // active it always presents (also when not generating).
 // external supplies borrowed inputs for an inline producer. An empty external frame breaks FG
 // history and presents normally.
 bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
-                  const FgInputs* external = nullptr);
+                  const FgInputs* external = nullptr, const FgHdrOverlay* hdr_overlay = nullptr);
 // Inline-only: one matched pair of eye-local inputs, with the currently rendered stereo image
 // already packed into the native swapchain. Each generated Present contains both eye outputs
 // from the same evaluation index. Returns false if the caller should present the rendered pair.

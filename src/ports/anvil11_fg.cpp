@@ -13,6 +13,7 @@
 #include "dlss/upscaler.h"
 #include "fg/color.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_sr.h"
 #ifdef ANVIL11_STEREO_REPLAY
 #include "ports/anvil11_stereo.h"
@@ -25,6 +26,7 @@ using Microsoft::WRL::ComPtr;
 std::atomic<bool> g_capture{false};
 std::atomic<bool> g_resized{false};
 ComPtr<ID3D11Device> g_device;
+uint64_t g_hdr_generation = 0;
 IDXGISwapChain* g_chain = nullptr;  // the last chain passed to FG, identity only
 
 struct Toggle {
@@ -90,32 +92,37 @@ void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
 void resize() { g_resized = true; }
 
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,
-             bool stereo_image) {
+             bool stereo_image, bool hdr_chain) {
   const auto& cfg = config();
+  const auto decline = [] {
+    if (g_capture.exchange(false) || g_hdr_generation) aco::fg12_break_history();
+    g_hdr_generation = 0;
+    return false;
+  };
   g_toggle.update(cfg);
   if (!g_toggle.enabled || sr::selected_adapter_vendor() != 0x10de || aco::fg12_bootstrap_failed()) {
-    if (g_capture.exchange(false)) aco::fg12_break_history();
-    return false;
+    return decline();
   }
   if ((flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) != 0 ||
-      !eligible_chain(sc)) {
-    if (g_capture.exchange(false)) aco::fg12_break_history();
-    return false;
+      (hdr_chain ? !cfg.fg_hudless || stereo_image : !eligible_chain(sc))) {
+    return decline();
   }
   if (g_chain != sc) {
     ComPtr<ID3D11Device> device;
     if (FAILED(sc->GetDevice(IID_PPV_ARGS(&device))) || (g_device && g_device != device)) {
-      if (g_capture.exchange(false)) aco::fg12_break_history();
-      return false;  // this process's FG12 backend belongs to its original NVIDIA device
+      return decline();  // this process's FG12 backend belongs to its original NVIDIA device
     }
     g_chain = sc;
     g_device = device;
     aco::fg12_break_history();
-    ACO_LOG("fg: attached to the SDR game swapchain %p on D3D11 device %p (inline)",
+    ACO_LOG("fg: attached to the %s game swapchain %p on D3D11 device %p (inline)", hdr_chain ? "HDR" : "SDR",
             static_cast<void*>(sc), static_cast<void*>(device.Get()));
   }
   if (g_resized.exchange(false)) aco::fg12_break_history();
-  g_capture = true;
+  if (!hdr_chain && g_hdr_generation) aco::fg12_break_history();
+  if (!hdr_chain) g_hdr_generation = 0;
+  // HDR snapshots belong to the successful HDR SR evaluation. Keep the SDR capture hooks off.
+  g_capture = !hdr_chain;
   auto& backend = backend_settings();
   if (backend.fg_hudless != cfg.fg_hudless || backend.fg_count != cfg.fg_count ||
       backend.fg_count_min != cfg.fg_count_min || backend.fg_count_max != cfg.fg_count_max ||
@@ -129,6 +136,17 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   backend.fg_trace_presents = cfg.fg_trace_presents;
   backend.fg_trace_shots = cfg.fg_trace_shots;
   backend.reflex_fps_limit = cfg.reflex.fps_limit;
+
+  if (hdr_chain) {
+    aco::FgInputs in{};
+    aco::FgHdrOverlay overlay{};
+    if (!hdr::fg_inputs(sc, in, overlay)) return decline();
+    if (g_hdr_generation != overlay.generation) aco::fg12_break_history();
+    g_hdr_generation = overlay.generation;
+    const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in, &overlay);
+    release_inputs(in);
+    return handled;
+  }
 
 #ifdef ANVIL11_STEREO_REPLAY
   if (stereo_image) {

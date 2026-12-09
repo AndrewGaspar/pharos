@@ -90,10 +90,7 @@ float4 prepareGainGuide(float4 position : SV_Position) : SV_Target {
   return float4(lerp(1.0.xxx, guide, step(1e-6, denominator)), 1.0);
 }
 
-float4 composeOutput(float4 position : SV_Position) : SV_Target {
-  int2 xy = int2(position.xy);
-  float4 hdr = OutputFromSr.Load(int3(xy, 0));
-  float4 ui = 0.5 * (OutputHud.Load(xy, 0) + OutputHud.Load(xy, 1));
+float4 compositeHud(int2 xy, float4 hdr, float4 ui) {
   if (all(ui == 0)) return hdr;  // Preserve finite normalized HDR values exactly with no visible HUD.
 
   float3 guide = GainGuide.Load(int3(xy, 0)).rgb;
@@ -103,6 +100,33 @@ float4 composeOutput(float4 position : SV_Position) : SV_Target {
   float3 n = decodeSrgb(saturate(retainedCode + ui.rgb));
   float3 t = lerp((1.0 - ui.a).xxx, min(1.0, d / max(base, 1e-6)), step(1e-6, base));
   return float4(n + (hdr.rgb - base) * t, hdr.a);
+}
+
+float4 hudAt(int2 xy) { return 0.5 * (OutputHud.Load(xy, 0) + OutputHud.Load(xy, 1)); }
+
+float4 composeOutput(float4 position : SV_Position) : SV_Target {
+  int2 xy = int2(position.xy);
+  return compositeHud(xy, OutputFromSr.Load(int3(xy, 0)), hudAt(xy));
+}
+
+float4 presentOutput(float4 position : SV_Position) : SV_Target {
+  float4 completed = composeOutput(position);
+  return float4(completed.rgb * (PaperWhiteNits / 80.0), completed.a);
+}
+
+float4 worldScRgb(float4 position : SV_Position) : SV_Target {
+  float4 scene = OutputFromSr.Load(int3(int2(position.xy), 0));
+  return float4(scene.rgb * (PaperWhiteNits / 80.0), scene.a);
+}
+
+float4 generatedScRgb(float4 position : SV_Position) : SV_Target {
+  int2 xy = int2(position.xy);
+  float4 scene = OutputFromSr.Load(int3(xy, 0));
+  float4 ui = hudAt(xy);
+  if (all(ui == 0)) return scene;
+  float4 relative = float4(scene.rgb * (80.0 / PaperWhiteNits), scene.a);
+  float4 completed = compositeHud(xy, relative, ui);
+  return float4(completed.rgb * (PaperWhiteNits / 80.0), completed.a);
 }
 )";
 
