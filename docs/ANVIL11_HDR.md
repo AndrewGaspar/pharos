@@ -265,3 +265,42 @@ xvfb-run -a sh -c '
 '
 python3 tools/interop-test/anvil11_hdr_compose_qa.py build/hdr-probe --verify
 ```
+
+## Recording physical mono FG output
+
+In a disposable lab, `fg-hdr-capture arm` requests one uninterrupted group. Poll
+`fg-hdr-capture status` or use `fg-hdr-capture cancel`. The probe waits for
+two consecutive, qualified scRGB world frames from the inline mono FG presenter.
+It copies the actual swapchain buffer immediately before each driver Present and
+accepts only `S_OK`. The full group contains the previous rendered image, every
+generated leg in order, and the current rendered image. A resize, native-only
+interruption, wrong binding or rejected Present prevents completion. The
+existing SDR band and pacing trace has its own trigger and format.
+
+After `saved`, collect the returned directory under the mod's run output.
+`manifest.json` appears only after every frame and its SHA-256 have been saved.
+Each indexed `.raw` holds tightly packed little-endian RGBA16F STAGING bytes from
+the physical image. The sidecar gives its DXGI format and colour space, plus
+equivalent Vulkan values for Quiver's raw capture reader. Each manifest entry
+gives the game serial, HDR swapchain generation, HDR carrier frame and generated
+index. Present sequence numbers count successful submissions during this capture.
+Use a copy of the manifest to add preregistered `regions` for the grader. A
+physical buffer sampled before Present demonstrates the application's submitted
+pixels. Display or streaming measurements establish downstream delivery.
+
+The recorder keeps at most seven full images, up to 224 MiB of packed pixels.
+It reads one staging texture per later Present, after the measured interval.
+The wait and readback each expire after 240 Present polls or 20 seconds (tested
+on the next poll or status request). The current master enables FG on SDR only.
+A request on that path cannot produce an HDR group. The capture adds no HDR
+generation and requires the qualified mono HDR presenter to admit FG first.
+
+A CPU-only fixture exercises the output writer with padded rows, signed scRGB,
+complete 2× through 6× sequences and rejected gaps. It creates a new output
+directory, with a synthetic 4× group for decoder checks.
+
+```sh
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -Isrc -static \
+    tools/interop-test/fg_hdr_capture_files_test.cpp -ladvapi32 -o fg-hdr-files.exe
+wine fg-hdr-files.exe cpu-fg-group
+```

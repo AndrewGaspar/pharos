@@ -6,8 +6,11 @@
 #include <cstdint>
 #include <string>
 
+#include "ports/anvil11_hdr_compose.h"
+
 namespace anvil11::hdr {
 
+FrameKey prepared_world(IDXGISwapChain* chain);
 bool configured();
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain);
 bool logical_desc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC& desc);

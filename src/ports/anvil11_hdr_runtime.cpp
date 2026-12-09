@@ -79,6 +79,7 @@ struct Carrier final : IUnknown {
   uint64_t generation = 1, number = 0, world_frames = 0, sdr_frames = 0, stock_frames = 0;
   int previous_path = -1;
   FrameReceipt frame{};
+  FrameKey last_world{};
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
   ComPtr<ID3D11DeviceContext1> context;
@@ -691,6 +692,15 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   return false;
 }
 
+FrameKey prepared_world(IDXGISwapChain* chain) {
+  const auto c = carrier(chain);
+  if (!c) return {};
+  std::lock_guard lock(c->mutex);
+  if (c->retired_hdr || !c->display.monitor || c->last_world.generation != c->generation ||
+      c->last_world.frame + 1 != c->number) return {};
+  return c->last_world;
+}
+
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   const auto c = carrier(chain);
   if (!c) return S_FALSE;
@@ -757,6 +767,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     ACO_LOG("hdr: paired dump frame=%llu receipt=%u path=%s world_inputs=%d", static_cast<unsigned long long>(c->dump_frame),
             c->dump_receipt, c->dump_kind, c->dump_world_inputs);
   }
+  c->last_world = ready && composed_world ? f.key : FrameKey{};
   fresh_frame(*c.Get());
   return ready ? S_OK : DXGI_ERROR_INVALID_CALL;
 }

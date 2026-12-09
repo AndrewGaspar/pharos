@@ -46,6 +46,7 @@
 #include "core/frame_metrics.h"
 
 #ifdef ANVIL11_FG
+#include "ports/anvil11_hdr_fg_capture.h"
 namespace anvil11::fg {
 const aco::Config& settings();
 int bootstrap_delay_ms();
@@ -2012,6 +2013,22 @@ static void record_cadence(int64_t arrive, int64_t joined) {
   perf_report();
 }
 
+// Observe only the inline mono adapter's physical Presents. The common SDR tracer,
+// the stereo backend and the Pharos/Aegis presenter keep their own accounting.
+static HRESULT mono_present_leg(PFN_RealPresent real, IDXGISwapChain* sc, UINT sync, UINT flags,
+                                [[maybe_unused]] ID3D11Texture2D* dst, [[maybe_unused]] uint64_t serial,
+                                [[maybe_unused]] unsigned index, [[maybe_unused]] unsigned multiplier) {
+#ifdef ANVIL11_FG
+  if (anvil11::hdr_fg_capture::active.load(std::memory_order_acquire)) {
+    const auto ticket = anvil11::hdr_fg_capture::before(sc, dst, serial, index, multiplier);
+    const auto hr = real(sc, sync, flags);
+    anvil11::hdr_fg_capture::after(ticket, hr);
+    return hr;
+  }
+#endif
+  return real(sc, sync, flags);
+}
+
 bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames, const FgInputs* external) {
   const Config& cfg = fg_settings();
   if (Stereo.active) {
@@ -2155,7 +2172,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
               fill(dst, true, cfg.fg_show, st, k);
               const int ti = inline_trace ? trace_begin('G', frames, arrive, step, dst, S.imm, k + 1, int(mult)) : -1;
               const int64_t call = now_us();
-              *hr = real(sc, sync, flags);
+              *hr = mono_present_leg(real, sc, sync, flags, dst, frames, k + 1, unsigned(mult));
               trace_end(ti, *hr == S_OK);
               if (*hr == S_OK) {
                 frame_metrics_present(FrameKind::generated, arrive, call, now_us());
@@ -2173,7 +2190,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
                                ? trace_begin(shown ? 'R' : 'N', frames, arrive, step, dst, S.imm, 0, int(shown + 1))
                                : -1;
             const int64_t call = now_us();
-            *hr = real(sc, sync, flags);
+            *hr = mono_present_leg(real, sc, sync, flags, dst, frames, 0, shown + 1);
             trace_end(ti, *hr == S_OK);
             if (*hr == S_OK) frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, arrive, call, now_us());
             if (proxy) dst->Release();
