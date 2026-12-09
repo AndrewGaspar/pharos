@@ -1017,10 +1017,12 @@ int trace_begin(char kind, uint64_t frame, int64_t arrive, int64_t half_us, ID3D
   return int(T.ev.size() - 1);
 }
 
-void trace_end(int idx) {
+void trace_end(int idx, bool displayed = true) {
   if (idx < 0) return;
   std::lock_guard<std::mutex> lk(T.m);
-  T.ev[size_t(idx)].ret = now_us();
+  auto& event = T.ev[size_t(idx)];
+  event.ret = now_us();
+  if (!displayed) event.kind = 'D';  // the Present call did not display this frame
   if (T.ev.size() >= T.max_ev) T.complete = true;
 }
 
@@ -1977,6 +1979,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     const unsigned n_gen = unsigned(std::max(lo, std::min(hi, g_mult.load())) - 1);
     const unsigned feat_gen = unsigned(hi - 1);
     if (prepare_output(sc, bd, feat_gen, proxy, arrive)) {
+      bool reusable = true;
       bool verify = cfg.fg_verify && verify_textures();
       if (verify && S.verify_pending > 0 && --S.verify_pending == 0) verify_read();
       if (cfg.fg_sync != "gpu") {
@@ -1985,14 +1988,14 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
         swap_sets();
         if (wait_fence()->GetCompletedValue() < S.cur->eval_v) {
           ++S.perf_cpu_waits;
-          wait_eval(S.cur->eval_v, S.game_event, 200);
+          reusable = wait_eval(S.cur->eval_v, S.game_event, 200) || !external;
         }
       }
       Set& st = *S.cur;
       ID3D11Texture2D* prev_real = cfg.fg_sync != "gpu" ? S.prev->real : nullptr;  // previous real frame
-      S.imm->CopyResource(st.real, bb);
+      if (reusable) S.imm->CopyResource(st.real, bb);
       const bool warming_up = external && S.reset;
-      if (generate(in, bb, n_gen, feat_gen)) {
+      if (reusable && generate(in, bb, n_gen, feat_gen)) {
         if (warming_up) st.n_gen = 0;
         if (verify && S.verify_pending <= 0 && now_us() - S.verify_last > 2000000 && st.n_gen) {
           // The generated frame closest to the midpoint.
@@ -2033,10 +2036,10 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
               }
               if (k && step > 0) wait_until(now_us() + step);
               fill(dst, true, cfg.fg_show, st, k);
-              const int ti = inline_trace ? trace_begin('G', frames, arrive, step, dst, S.imm, k + 1, st.n_gen) : -1;
+              const int ti = inline_trace ? trace_begin('G', frames, arrive, step, dst, S.imm, k + 1, int(mult)) : -1;
               const int64_t call = now_us();
               *hr = real(sc, sync, flags);
-              trace_end(ti);
+              trace_end(ti, *hr == S_OK);
               if (*hr == S_OK) {
                 frame_metrics_present(FrameKind::generated, arrive, call, now_us());
                 ++shown;
@@ -2047,18 +2050,29 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
             }
             if (shown && step > 0) wait_until(now_us() + step);
             fill(dst, false, cfg.fg_show, st, 0);
-            const int ti = inline_trace ? trace_begin('R', frames, arrive, step, dst, S.imm) : -1;
+            // G uses the requested interpolation denominator. The real row records the multiplier
+            // actually shown so a fence timeout or skipped Present cannot look like a complete set.
+            const int ti = inline_trace
+                               ? trace_begin(shown ? 'R' : 'N', frames, arrive, step, dst, S.imm, 0, int(shown + 1))
+                               : -1;
             const int64_t call = now_us();
             *hr = real(sc, sync, flags);
-            trace_end(ti);
+            trace_end(ti, *hr == S_OK);
             if (*hr == S_OK) frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, arrive, call, now_us());
             if (proxy) dst->Release();
           }
+        }
+        if (external && shown < st.n_gen) {
+          ++S.perf_fail;
+          if (S.perf_fail == 1)
+            ACO_LOG("fg12: incomplete inline batch (displayed %u of %u generated); restoring the real frame", shown,
+                    st.n_gen);
         }
         generated = shown != 0;
         S.perf_generated += shown;
         done = !external || st.n_gen != 0;
       } else {
+        if (external) S.reset = true;
         ++S.perf_fail;
       }
     }
@@ -2072,7 +2086,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     const int ti = trace_begin('N', frames, arrive, 0, bb, S.imm);
     const int64_t call = now_us();
     *hr = real(sc, sync, flags);
-    trace_end(ti);
+    trace_end(ti, *hr == S_OK);
     if (*hr == S_OK) frame_metrics_present(FrameKind::alone, arrive, call, now_us());
     done = true;
   }
