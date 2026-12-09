@@ -110,6 +110,27 @@ creation, returned the same 3× phases immediately after switching down from 6×
 driver did not report `DLSSG.DynamicMaxFrameCount`. Our Automatic setting picks a
 multiplier within the driver's limit and passes that count to the same feature.
 
+### Captured Syndicate stereo pair and Automatic frame generation
+
+An isolated NVIDIA SDK replay used a captured r102 gameplay pair with a controlled
+16-pixel horizontal pan, constant depth and matching motion. Each of the five fixed
+multipliers from 2× through 6× produced ordered intermediate images in each eye.
+At 4× the three left-eye positions relative to the current real frame were
+−11.88, −8.02 and −4.08 pixels. At 6× they were −12.88, −10.65, −8.02, −5.07
+and −2.66. At both multipliers, swapping the inputs swapped every generated pixel,
+and duplicating one input produced identical panes at every index.
+
+A second replay fed recorded game arrival times into the production Automatic
+multiplier calculation. At a 120 Hz target it selected 4× for approximately
+30 rendered FPS and 6× for approximately 20. On Framework's RTX 5070 Laptop,
+a replay of the resulting multiplier changes with a history gap and recovery
+generated 27 stereo pairs. Each retained its eye order across all 921,600 pixels
+per pane under an input swap. The largest 90th-percentile disparity change in the
+tracked textured regions was 0.771 px. No intermediates were emitted during
+the two idle or two history-seeding steps. These captures exercise scheduling
+and interpolation on a controlled pan. Moving characters and vehicles need
+separate in-game tests.
+
 ### D3D12 route measurements (2026-11-16)
 
 `tools/gpu-exclusive t3 tools/latency-bench t3 <label> upscaler.render_scale=0.5 ...` — DLSS

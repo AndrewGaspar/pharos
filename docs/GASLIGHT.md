@@ -1146,6 +1146,17 @@ after a stereo request with no world rendered, after a successful swapchain resi
 and after switching parallax off again. The SDK log recorded `mono` before the first
 frame and stayed `sbs` after the first successful mirrored Present.
 
+A full-width presentation fixture supplied Unity r79's completed 1280×720
+eye images to the two port renderers at their post-HUD boundary. With either
+port and either eye order, the software D3D11 stream scanout reproduced all
+1,843,200 pixels at 2560×720. A one-pixel marker moved from +11 to −11 pixels
+of disparity when the eye order was swapped. Its HUD marker stayed at the
+same columns in both eyes. A separate Gaslight run on the Radeon 890M with
+native Wayland and GE-Proton/DXVK reproduced every pixel of the same full-width
+pair on the outer HypXRland scanout. The compositor reported two eye composites
+for the pair, one for the menu and film frames, and two on return. These
+fixtures start with completed eyes and bypass the game's camera and HUD draws.
+
 The isolated `tools/gaslight/stereo_display_check.cpp` Wine fixture tested native-width
 and double-width pairs, duplicate eyes, an offscreen destination, deferred presentation,
 test-only and occluded Presents, resize, off and mono fallback. The private compositor
