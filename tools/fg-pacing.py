@@ -14,6 +14,7 @@ For side-by-side output, --sbs reports each eye's measured interpolation ratio
 separately. A missing sample means the captured band had insufficient motion or texture.
 """
 import json
+from itertools import groupby
 import struct
 import sys
 
@@ -49,6 +50,24 @@ def load(d):
     except FileNotFoundError:
         pass
     return rows, bands
+
+
+def recover_inline_multipliers(rows):
+    """Early inline traces wrote the generated count on G and 1 on R (Gaslight r101)."""
+    recovered = 0
+    for _, siblings in groupby(rows, key=lambda row: row["frame"]):
+        group = list(siblings)
+        generated, real = group[:-1], group[-1]
+        count = len(generated)
+        if not count or (real["kind"], real["gi"], real["gn"]) != ("R", 0, 1):
+            continue
+        # A complete, ordered run proves the multiplier. Leave partial runs and other writers alone.
+        if all((row["kind"], row["gi"], row["gn"]) == ("G", index, count)
+               for index, row in enumerate(generated, 1)):
+            for row in group:
+                row["gn"] = count + 1
+            recovered += 1
+    return recovered
 
 
 def phase_shift(a, b):
@@ -160,7 +179,11 @@ def display_models(t, pos, res):
 def main():
     d = sys.argv[1]
     rows, bands = load(d)
+    recovered = recover_inline_multipliers(rows)
     res = {}
+    if recovered:
+        res["recovered_inline_multiplier_runs"] = recovered
+        print(f"Recovered multiplier from {recovered} complete legacy inline runs")
     kinds = "".join(r["kind"] for r in rows)
     print(f"{d}: {len(rows)} presents ({kinds.count('G')} G, {kinds.count('R')} R, {kinds.count('N')} N)")
     span = (rows[-1]["call_us"] - rows[0]["call_us"]) / 1e6 if len(rows) > 1 else 0
