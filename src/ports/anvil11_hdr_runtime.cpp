@@ -51,6 +51,7 @@ using aco::orig;
 using namespace aco::vt;
 
 constexpr UINT kWidth = kLayoutOutput.width, kHeight = kLayoutOutput.height;
+constexpr Extent kUnityPhoneOutput{2868, 1320}, kUnityPhoneAlias{3036, 1320};
 constexpr float kPaperWhite = 203, kRequestedPeak = 1000, kKnee = 4, kKneeWidth = 12;
 constexpr auto kSdr = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr auto kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -160,6 +161,10 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   uint64_t wide_dump_serial = 0;
   ComPtr<ID3D11VertexShader> vs;
   ComPtr<ID3D11PixelShader> world, sdr;
+  ComPtr<ID3D11PixelShader> unity_alias;
+  SrSurface unity_alias_image;
+  FrameKey unity_alias_key{};
+  uint64_t unity_alias_frames = 0;
   ComPtr<ID3D11PixelShader> wide_mono;
   ComPtr<ID3D11PixelShader> paper_scaled, stock_scaled;
   ComPtr<ID3D11SamplerState> scale_sampler;
@@ -425,6 +430,12 @@ bool programs(Carrier& c) {
       FAILED(device->CreatePixelShader(world->GetBufferPointer(), world->GetBufferSize(), nullptr, &c.world)) ||
       FAILED(device->CreatePixelShader(sdr->GetBufferPointer(), sdr->GetBufferSize(), nullptr, &c.sdr)))
     return false;
+  if (c.stream_mono && profile().scene_fit) {
+    const auto alias = compile(kComposeShader, "composeUnityAlias", "ps_5_0");
+    if (!alias || FAILED(device->CreatePixelShader(alias->GetBufferPointer(), alias->GetBufferSize(), nullptr,
+                                                    &c.unity_alias)))
+      ACO_LOG("hdr: Unity phone alias shader unavailable; keeping paper-white fallback");
+  }
   D3D11_RASTERIZER_DESC raster{};
   raster.FillMode = D3D11_FILL_SOLID;
   raster.CullMode = D3D11_CULL_NONE;
@@ -493,6 +504,7 @@ void invalidate_wide_pair(Carrier& c) {
 
 void fresh_frame(Carrier& c) {
   c.begin({c.generation, ++c.number}, reinterpret_cast<uintptr_t>(c.game.Get()));
+  c.unity_alias_key = {};
   c.movie_source = {};
   c.movie_probe.count = 0;
   c.movie_probe.armed = c.dump_next == DumpRequest::movie && profile().scene_fit && !c.wide_active;
@@ -593,6 +605,13 @@ bool typed_input(ID3D11ShaderResourceView* view, DXGI_FORMAT format, D3D11_SRV_D
   return d.Format == format && d.ViewDimension == dimension;
 }
 
+bool sdr_2d_mip_zero(ID3D11ShaderResourceView* view) {
+  if (!typed_input(view, kSdr, D3D11_SRV_DIMENSION_TEXTURE2D)) return false;
+  D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+  view->GetDesc(&d);
+  return d.Texture2D.MostDetailedMip == 0;
+}
+
 enum class BlendMode { opaque, premultiplied, authored };
 
 bool blend_matches(ID3D11DeviceContext* context, BlendMode mode) {
@@ -625,12 +644,17 @@ bool full_scissor(ID3D11DeviceContext* context, UINT width, UINT height) {
   return n == 1 && rect.left <= 0 && rect.top <= 0 && rect.right >= LONG(width) && rect.bottom >= LONG(height);
 }
 
-bool full_view(ID3D11DeviceContext* context, UINT width, UINT height) {
+bool full_view(ID3D11DeviceContext* context, UINT width, UINT height, bool exact = false) {
   UINT n = 1;
+  if (exact) {
+    context->RSGetViewports(&n, nullptr);
+    if (n != 1) return false;
+  }
   D3D11_VIEWPORT vp{};
   context->RSGetViewports(&n, &vp);
   return n == 1 && vp.TopLeftX == 0 && vp.TopLeftY == 0 && vp.Width == float(width) &&
-         vp.Height == float(height) && full_scissor(context, width, height);
+         vp.Height == float(height) && (!exact || (vp.MinDepth == 0 && vp.MaxDepth == 1)) &&
+         full_scissor(context, width, height);
 }
 
 template <class View, class Desc>
@@ -889,10 +913,20 @@ bool bound_tonemap_inputs(ID3D11DeviceContext* context, uint64_t shader, UINT w,
 }
 
 bool shaders_for_tap(Carrier& c, UINT w, UINT h) {
-  if (c.linear && c.grade) return true;
-  return game_image(c, w, h, kHdr, c.linear, c.linear_srv) &&
-         SUCCEEDED(c.device->CreateRenderTargetView(c.linear.Get(), nullptr, &c.linear_rtv)) &&
-         game_image(c, w, h, kSdr, c.grade, c.grade_srv);
+  if (shape(c.linear.Get(), kHdr, w, h) && shape(c.grade.Get(), kSdr, w, h)) return true;
+  ComPtr<ID3D11Texture2D> linear, grade;
+  ComPtr<ID3D11ShaderResourceView> linear_srv, grade_srv;
+  ComPtr<ID3D11RenderTargetView> linear_rtv;
+  if (!game_image(c, w, h, kHdr, linear, linear_srv) ||
+      FAILED(c.device->CreateRenderTargetView(linear.Get(), nullptr, &linear_rtv)) ||
+      !game_image(c, w, h, kSdr, grade, grade_srv))
+    return false;
+  c.linear = std::move(linear);
+  c.linear_srv = std::move(linear_srv);
+  c.linear_rtv = std::move(linear_rtv);
+  c.grade = std::move(grade);
+  c.grade_srv = std::move(grade_srv);
+  return true;
 }
 
 void record_tonemap(Carrier& c, ID3D11DeviceContext* context, ID3D11PixelShader* ps, ID3D11RenderTargetView* rt,
@@ -980,6 +1014,62 @@ bool sr_surface(Carrier& c, SrSurface& target, Extent extent, bool uav) {
       FAILED(c.device->CreateRenderTargetView(next.texture.Get(), nullptr, &next.rtv)))
     return false;
   target = std::move(next);
+  return true;
+}
+
+bool unity_phone_alias(const Carrier& c) {
+  if (!c.unity_alias || c.retired_hdr || !c.logical.Windowed || c.output != kUnityPhoneOutput ||
+      render_extent(c) != c.output || Extent{c.display.width, c.display.height} != c.output)
+    return false;
+  auto native = kUnityPhoneAlias;
+  return sr::real_mode(&native.width, &native.height) && native == c.output;
+}
+
+bool compose_unity_alias(Carrier& c, ID3D11PixelShader* native_shader, ID3D11RenderTargetView* native_rtv) {
+  auto* context = c.context.Get();
+  D3D11_PRIMITIVE_TOPOLOGY topology{};
+  context->IAGetPrimitiveTopology(&topology);
+  ComPtr<ID3D11GeometryShader> geometry;
+  context->GSGetShader(&geometry, nullptr, nullptr);
+  ComPtr<ID3D11Predicate> predicate;
+  BOOL predicate_value = FALSE;
+  context->GetPredication(&predicate, &predicate_value);
+  if (topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST || geometry || predicate ||
+      (!blend_matches(context, BlendMode::opaque) && !blend_matches(context, BlendMode::premultiplied)))
+    return false;
+  ID3D11Buffer* stream_out[D3D11_SO_BUFFER_SLOT_COUNT]{};
+  context->SOGetTargets(UINT(std::size(stream_out)), stream_out);
+  bool writing_stream = false;
+  for (auto* buffer : stream_out) {
+    if (!buffer) continue;
+    writing_stream = true;
+    buffer->Release();
+  }
+  if (writing_stream || !sr_surface(c, c.unity_alias_image, c.output, false)) return false;
+
+  // Run with the native final quad, UV and raster state, over the same black
+  // backdrop. The game still performs the original draw into its RGBA8 image.
+  ID3D11ShaderResourceView* native_inputs[3]{};
+  context->PSGetShaderResources(0, UINT(std::size(native_inputs)), native_inputs);
+  ComPtr<ID3D11Buffer> native_cb;
+  UINT first = 0, count = 0;
+  context->PSGetConstantBuffers1(0, 1, &native_cb, &first, &count);
+  const float params[]{kPaperWhite, std::clamp(c.display.max_nits, kPaperWhite, kRequestedPeak), kKnee, kKneeWidth};
+  const float black[4]{};
+  ID3D11ShaderResourceView* sources[]{c.linear_srv.Get(), c.grade_srv.Get(), c.hud_srv.Get()};
+  sr::InternalScope internal;
+  context->ClearRenderTargetView(c.unity_alias_image.rtv.Get(), black);
+  context->UpdateSubresource(c.constants.Get(), 0, nullptr, params, 0, 0);
+  context->OMSetRenderTargets(1, c.unity_alias_image.rtv.GetAddressOf(), nullptr);
+  context->PSSetShader(c.unity_alias.Get(), nullptr, 0);
+  context->PSSetConstantBuffers(0, 1, c.constants.GetAddressOf());
+  context->PSSetShaderResources(0, UINT(std::size(sources)), sources);
+  orig<Draw>(context, Context_Draw)(context, 6, 0);
+  context->PSSetShaderResources(0, UINT(std::size(native_inputs)), native_inputs);
+  context->PSSetConstantBuffers1(0, 1, native_cb.GetAddressOf(), &first, &count);
+  context->PSSetShader(native_shader, nullptr, 0);
+  context->OMSetRenderTargets(1, &native_rtv, nullptr);
+  for (auto* view : native_inputs) if (view) view->Release();
   return true;
 }
 
@@ -1803,7 +1893,11 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     }
   }
   const auto& d = c->logical.BufferDesc;
-  if (!full_view(context, d.Width, d.Height)) return false;
+  const bool logical_view = full_view(context, d.Width, d.Height);
+  const bool alias = !replay && unity_phone_alias(*c.Get());
+  const bool alias_view = alias && !logical_view && full_view(context, kUnityPhoneAlias.width, kUnityPhoneAlias.height, true);
+  if (!logical_view && !alias_view) return false;
+  const Extent extent = alias_view ? kUnityPhoneAlias : render_extent(*c.Get());
   ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
   ComPtr<ID3D11DepthStencilView> depth;
   context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
@@ -1818,24 +1912,35 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   ComPtr<ID3D11ShaderResourceView> input;
   context->PSGetShaderResources(0, 1, &input);
   const auto dst = texture(rt.Get()), src = texture(input.Get());
-  if (extra_target || !src || !shape(dst.Get(), kSdr, d.Width, d.Height)) return false;
+  if (extra_target || !src || !shape(dst.Get(), kSdr, extent.width, extent.height)) return false;
   if (!whole_sdr_view(rt.Get())) return false;
+  if (alias_view && hash == kCopy && !sdr_2d_mip_zero(input.Get())) return false;
   const auto target = reinterpret_cast<uintptr_t>(dst.Get()), source = reinterpret_cast<uintptr_t>(src.Get());
   const DrawReceipt draw{c->frame.key, source, target};
   if ((hash == kUnity || hash == kSyndicate) && count == 3 && vertex == kNativeVs && !depth &&
       blend_matches(context, BlendMode::opaque)) {
-    record_tonemap(*c.Get(), context, ps.Get(), rt.Get(), depth.Get(), source, target, hash, d.Width, d.Height);
+    record_tonemap(*c.Get(), context, ps.Get(), rt.Get(), depth.Get(), source, target, hash, extent.width, extent.height);
   } else if (hash == kGrade && vertex == kNativeVs && count == 3 && source == c->frame.tone.target &&
-             typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) && shape(src.Get(), kSdr, d.Width, d.Height)) {
+             typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) && shape(src.Get(), kSdr, extent.width, extent.height)) {
     c->frame.grade = draw;
   } else if (hash == kCopy) {
     if (source == c->frame.grade.target && target == c->frame.tone.target)
       c->frame.grade_copy = draw;
-    if (target == c->frame.game_buffer && ((vertex == kNativeVs && count == 3) || (vertex == kUnityCopyVs && count == 6)))
+    if (target == c->frame.game_buffer && ((vertex == kNativeVs && count == 3) || unity_copy)) {
+      c->unity_alias_key = {};
       c->frame.final_copy = draw;
+      if (alias && unity_copy && !depth && full_view(context, d.Width, d.Height, true) && sdr_2d_mip_zero(input.Get()) &&
+          shape(src.Get(), kSdr, kUnityPhoneAlias.width, kUnityPhoneAlias.height) &&
+          shape(c->linear.Get(), kHdr, kUnityPhoneAlias.width, kUnityPhoneAlias.height) &&
+          shape(c->grade.Get(), kSdr, kUnityPhoneAlias.width, kUnityPhoneAlias.height) && c->hud_srv &&
+          frame_path(c->frame, true) == FramePath::hdr_world &&
+          compose_unity_alias(*c.Get(), ps.Get(), rt.Get()))
+        c->unity_alias_key = c->frame.key;
+    }
   } else if (hash == kHud && vertex == kHudVs && count == 6 && target == c->frame.grade_copy.target && c->grade &&
              typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2DMS) && blend_matches(context, BlendMode::premultiplied) &&
-             shape(src.Get(), kSdr, d.Width, d.Height, 2)) {
+             shape(src.Get(), kSdr, extent.width, extent.height, 2) &&
+             shape(c->grade.Get(), kSdr, extent.width, extent.height)) {
     // The game may reuse the earlier grade target. The actual compositing destination
     // immediately before HUD provides its authoritative display-referred image.
     context->CopyResource(c->grade.Get(), dst.Get());
@@ -1967,22 +2072,32 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     if (ready) ++c->stock_frames;
   } else {
     const auto path = frame_path(c->frame, c->display.monitor != nullptr);
+    const auto extent = render_extent(*c.Get());
+    const bool alias_world = path == FramePath::hdr_world && c->unity_alias_key == f.key &&
+                             same_output_buffer(*c.Get(), physical.Get(), c->output, kHdr);
     const bool world = !c->split_client.load() && path == FramePath::hdr_world && c->hud_srv &&
+                       (alias_world || shape(c->linear.Get(), kHdr, extent.width, extent.height)) &&
                        (c->stream_mono ? carrier_window(*c.Get(), c->output)
                                        : desktop_window(c->logical.OutputWindow, c->output.width, c->output.height));
     evaluated = compose_sr(chain, *c.Get(), physical.Get());
     if (evaluated) c->sr_pending = c->number;
     const bool cached_left = c->native_left && c->native_left_key == f.key;
-    if (evaluated || (cached_left ? copy_scrgb(c->immediate.Get(), c->native_left.Get(), physical.Get(), c->display)
-                                  : compose(*c.Get(), physical.Get(), world))) {
+    if (world && alias_world) c->context->CopyResource(physical.Get(), c->unity_alias_image.texture.Get());
+    if (evaluated || (world && alias_world) ||
+        (cached_left ? copy_scrgb(c->immediate.Get(), c->native_left.Get(), physical.Get(), c->display)
+                     : compose(*c.Get(), physical.Get(), world))) {
       ready = true;
       composed_world = world || evaluated;
       if (world) ++c->world_frames;
       else if (!evaluated) ++c->sdr_frames;
-      const int frame_kind = evaluated ? 3 : world ? 2 : c->frame.movie == c->frame.key ? 1 : 0;
-      kind = evaluated ? "hdr_sr" : world ? "world" : frame_kind == 1 ? "movie_paper_white" : "sdr_paper_white";
+      if (world && alias_world && ++c->unity_alias_frames == 1)
+        ACO_LOG("hdr: Unity world alias %ux%u -> %ux%u using the native final-copy UV",
+                kUnityPhoneAlias.width, kUnityPhoneAlias.height, c->output.width, c->output.height);
+      const int frame_kind = evaluated ? 3 : world && alias_world ? 4 : world ? 2 : c->frame.movie == c->frame.key ? 1 : 0;
+      kind = evaluated ? "hdr_sr" : frame_kind == 4 ? "world_alias" : world ? "world" :
+             frame_kind == 1 ? "movie_paper_white" : "sdr_paper_white";
       if (frame_kind != c->previous_path) {
-        ACO_LOG("hdr: present %s (frame %llu)", evaluated ? "scene with SR" : world ? "scene" :
+        ACO_LOG("hdr: present %s (frame %llu)", evaluated ? "scene with SR" : world && alias_world ? "scene alias" : world ? "scene" :
                 frame_kind == 1 ? "movie paper-white" : "SDR paper-white",
                 static_cast<unsigned long long>(c->number));
         c->previous_path = frame_kind;
@@ -2097,6 +2212,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   c->native_eye_surfaces = {};
   c->native_backup.Reset();
   c->native_right_graph = {};
+  c->unity_alias_image = {};
   c->fg_key = {};
   c->fg_motion = {};
   c->sr_pending = 0;
@@ -2166,11 +2282,12 @@ std::string status(DumpRequest dump) {
   char reply[512];
   std::snprintf(reply, sizeof(reply),
                 "{\"carrier\":true,\"active\":%s,\"real_format\":%d,\"logical_format\":%d,"
-                "\"world\":%llu,\"paper_white\":%llu,\"stock\":%llu,\"display_peak\":%.1f,"
+                "\"world\":%llu,\"world_alias\":%llu,\"paper_white\":%llu,\"stock\":%llu,\"display_peak\":%.1f,"
                 "\"receipt\":%u,\"dump_pending\":%s,\"dump_frame\":%llu,\"dump_receipt\":%u,\"dump_kind\":\"%s\","
                 "\"dump_world_inputs\":%s}",
                 c->display.monitor ? "true" : "false", c->retired_hdr ? int(c->logical.BufferDesc.Format) : int(kHdr),
                 int(c->logical.BufferDesc.Format), static_cast<unsigned long long>(c->world_frames),
+                static_cast<unsigned long long>(c->unity_alias_frames),
                 static_cast<unsigned long long>(c->sdr_frames), static_cast<unsigned long long>(c->stock_frames),
                 c->display.max_nits, c->last_receipt, c->dump_next != DumpRequest::none ? "true" : "false",
                 static_cast<unsigned long long>(c->dump_frame), c->dump_receipt, c->dump_kind,
