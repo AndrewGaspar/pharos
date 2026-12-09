@@ -137,8 +137,18 @@ modes and back buffer therefore agree. Once a full game Present succeeds and the
 reaches the existing 120-frame display-settings threshold, the configured scale goes through
 the normal window-thread mode apply. If NGX reports a terminal failure before the switch, the game
 keeps its native size and the requested configuration stays intact.
-This sequence needs a matched live run to confirm the startup and automatic quality switch
-together.
+
+On Rayblaster, the combined SDR build `c6771a7` ran both saved modes on the same
+1280×720@60 exclusive display with Quality already enabled. The renderer log reports the
+first actual game Present at native size and the automatic switch about two seconds later.
+The title screenshot and the `Kill the Assassin` objective identify the title and the loaded
+vault. Two status samples 1.5 seconds apart, plus command overhead, confirmed live DLSS
+evaluations at 853×480 to 1280×720 in the vault.
+
+| Live run | Saved mode | First native Present | Title observed | Additional successful vault evaluations |
+| --- | --- | ---: | ---: | ---: |
+| r90 | 1280×720 | 6.963 s | 52.17 s | 99 |
+| r91 | 1920×1080 | 6.777 s | 51.99 s | 105 |
 
 ## The frame (measured, capture r13 cap-001: prologue, AA off, 1920x1080; r26, r31)
 
