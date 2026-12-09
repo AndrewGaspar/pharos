@@ -11,6 +11,7 @@ bool present(IDXGISwapChain* swapchain);  // this frame already owns its physica
 void end_frame();                       // after actual Present and releasing its replay recording
 void resize();
 bool unjitter_ui_camera(bool right_eye);
+bool observe_depth_camera(ID3D11DeviceContext* context);
 // Valid only inside the outer game Present following a successful binocular pack.
 // fg_colors AddRefs the two native-sized sources for the caller.
 bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right);
@@ -25,6 +26,7 @@ void mapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subreso
 void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
              const void* data);
+void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource);
 void finish_list(ID3D11DeviceContext* context, ID3D11CommandList* list);
 void before_list(ID3D11DeviceContext* context, ID3D11CommandList* list);
 void drawn(ID3D11DeviceContext* context);
