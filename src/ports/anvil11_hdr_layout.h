@@ -48,4 +48,12 @@ constexpr RenderLayout plan_layout(Extent requested, Extent current_render, bool
   return {requested, requested};
 }
 
+// After a verified native stream settles, only the engine's explicit Quality
+// request may enter the split. Keep a committed split on a client-size echo
+// until the game accepts the native fallback mode.
+constexpr bool stream_sr_split(Extent requested, bool split, bool quality_requested) {
+  return (requested == kLayoutQuality && (split || quality_requested)) ||
+         (requested == kLayoutOutput && split && quality_requested);
+}
+
 }  // namespace anvil11::hdr

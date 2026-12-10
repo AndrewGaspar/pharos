@@ -170,8 +170,37 @@ and the rendered Evie menu reached 999.375 nits.
 
 The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
 exercises the same mono stream geometry and DXGI output checks in a
-Quiver HDR lab. The layout, SR, FG and stereo experiments stay behind
-their lab-only settings.
+Quiver HDR lab. The experimental layout, frame generation and stereo
+paths remain lab-only.
+
+### HDR Super Resolution in a 1080p Quiver stream
+
+The opt-in **HDR Super Resolution** setting uses the same scene evaluator
+measured in Unity r98 and Syndicate r133 below. It requires a negotiated
+1920×1080 at 60 Hz mono HDR stream, the native Borderless window, NVIDIA
+and game antialiasing Off. Leave ordinary DLSS and frame generation
+disabled and keep the default game resolution and refresh settings. The
+stream stays at 1920×1080 when the game begins rendering at 1280×720.
+
+The game starts at its native size while NGX initializes. It also keeps
+native HDR if the display, device or backend cannot qualify. If DLSS
+feature creation fails after the game changes modes, the same window-thread
+settings path requests the native mode again. While switching modes or
+on a frame with an incomplete HDR receipt, the completed game image is
+shown at paper white. Movies follow that path too. A valid world frame
+uses the matching output-resolution HUD when it qualifies, or the
+original native HUD layer with spatial filtering.
+
+The private acceptance setup uses the same 1080p/60 HDR lab output and
+adds `[hdr] stream_sr=1` to the `mono_probe` and `stream_geometry_probe`
+settings. Run `hdr dump world-inputs` after a matching world frame.
+Check `hdr` for a successful submission and its HUD path, the raw game
+trace for 1280×720 depth and scene stages, and an independent 1920×1080
+scRGB capture. The same build with `stream_sr=0` provides the native
+HDR control. The 2868×1320 iPhone mode and the 2346×1080 iOS 1080p-class
+mode remain native HDR. Both need separate render extent and motion
+validation. Unity also needs the signed final-copy mapping from the
+selected render mode to the physical phone mode.
 
 ### Native desktop lab
 

@@ -22,7 +22,7 @@ options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.stream", "hdr.startup_window_mode"]
+options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
 
 [[page]]
 id = "graphics"
@@ -49,6 +49,14 @@ file = "ini"
 type = "bool"
 label = "HDR in Quiver streams"
 help = "Use native HDR in a negotiated landscape stream with the game set to Borderless and its own resolution and refresh. Turn off DLSS, frame generation, their hotkeys, and stereo."
+apply = "restart"
+
+[option."hdr.stream_sr"]
+file = "ini"
+type = "bool"
+label = "HDR Super Resolution"
+help = "Renders at 1280×720 in a 1920×1080 at 60 Hz HDR stream. Needs NVIDIA and game anti-aliasing off. Keep ordinary DLSS off."
+when = { "hdr.stream" = true }
 apply = "restart"
 
 [option."hdr.startup_window_mode"]
