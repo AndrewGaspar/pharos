@@ -2,6 +2,26 @@
 
 An external recorder can attach a rigid body to an animated character, render calibrated camera rays and stream the body's world pose on a virtual clock. Origins v1.62 supplies the `face` anchor in Discovery Tour. Its origin is the midpoint of the animated eyes, with orientation from the evaluated head joint. The basis is right, down, forward. Translation uses world metres. The original head motion is retained, including movement during locomotion.
 
+## Pharos v31 candidate
+
+The Origins package includes the validated optical renderer from the rig
+integration. Sensor cameras can request the native visibility range for
+mesh sectors, impostors, water, terrain and particle sprites. The `world`
+anchor supports repeatable fixed-camera comparisons. Select direct clouds,
+local light grids or indirect light per capture with the session files below.
+These paths require a Quiver lab and a valid rig capture request. See the
+registered harbour comparisons and software shader fixtures for the measured
+coverage and remaining limitations.
+
+The exact v31 package rendered Discovery Tour with DLSS SR and 2× frame
+generation in Framework lab r45. In the dedicated sensor capture profile
+(r48), three fixed-lens 742×418 raw FP16 captures compared stock visibility,
+native sectors with water and terrain, and restored stock visibility. The
+middle image recovered the column, palms, market buildings and pedestrians.
+The engine reported 11,847 optical admissions in 18,680 sector checks and
+restored the original camera state afterward. The paired capture had zero
+clock escapes and no additional overruns, with 55 creeping frames.
+
 ## Capture contract
 
 Start a Quiver lab with a fixed virtual clock, the D3D11 renderer and frame generation off. Choose the rate so each camera period is an integral number of game presents. The client checks that the clock is engaged, has the requested rate, and stays on the exact tick grid with unchanged creep, escape and overrun counters. Capture samples one pose from the game per present. Extra renders for other views consume wall time without advancing the game.
