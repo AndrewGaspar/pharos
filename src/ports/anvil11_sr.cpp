@@ -30,6 +30,7 @@
 #include "dlss/sr_settings.h"
 #include "dlss/upscaler.h"
 #include "fg/camera.h"
+#include "fg/color.h"
 #include "fg/dxvk_interop.h"
 #include "fg/fg_d3d12.h"
 #include "ports/anvil11_config.h"
@@ -169,9 +170,13 @@ void apply_jitter(Cam& c, float jx, float jy) {
 // y are scaled by k = aspect / min_aspect: P' = S P for the projection and both view-projections,
 // (S P)^-1 = P^-1 S^-1 for the inverses (their first two columns). 0: off.
 std::atomic<float> g_vert_min{0};
+constexpr UINT kDeckWidth = 1280, kDeckHeight = 800;
+std::atomic<bool> g_deck_native_projection{false};
 float vert_zoom() {
-  return stereo_camera::vertical_zoom(g_vert_min.load(std::memory_order_relaxed),
-                                      g_rw.load(std::memory_order_relaxed), g_rh.load(std::memory_order_relaxed));
+  const UINT w = g_rw.load(std::memory_order_relaxed), h = g_rh.load(std::memory_order_relaxed);
+  if (w == kDeckWidth && h == kDeckHeight && g_deck_native_projection.load() && !stereo_active())
+    return 1.0f;
+  return stereo_camera::vertical_zoom(g_vert_min.load(std::memory_order_relaxed), w, h);
 }
 
 float halton(int i, int b) {
@@ -2871,6 +2876,7 @@ struct HdrOwner {
 
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
 void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}, const HdrOwner* hdr_owner = nullptr) {
+  g_deck_native_projection.store(false);
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
   coordinates::set_windowed(d.Windowed);
@@ -3877,6 +3883,17 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       g_live_request();
     }
     g_routing = C.virt || sr_route_requested();
+    // Unity submits the frustum planes and HZB projection separately from the
+    // b2 upload widened by Vert+. Keep them aligned on the verified Deck mode
+    // while the game's full-frame fit still provides an unstretched 16:10 view.
+    const auto& cfg = config();
+    const bool deck_native = profile().scene_fit && C.sc == sc && C.real_bb && !C.carrier && !g_hdr_layout.load() &&
+        C.dw == kDeckWidth && C.dh == kDeckHeight && C.rw == C.dw && C.rh == C.dh &&
+        C.fmt == DXGI_FORMAT_R8G8B8A8_UNORM && !wants_stereo && !stereo_active() &&
+        !cfg.sr_enabled && !g_routing.load() && !cfg.fg_enabled && !fg::capture_enabled() &&
+        fg_color::space(sc, C.fmt) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    if (g_deck_native_projection.exchange(deck_native) != deck_native)
+      ACO_LOG("sr: Unity 1280x800 SDR native projection %s", deck_native ? "on" : "off");
     g_motion_flags_on = config().dump_motion_flags;
     S.motion = {};
     S.motion_frame = ~0ull;
