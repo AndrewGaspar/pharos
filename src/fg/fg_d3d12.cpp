@@ -1999,7 +1999,7 @@ static void start_fg_device(IDXGISwapChain* sc) {
   P.init_state = 1;
   std::thread([dev, delay_ms] {
 #ifdef ANVIL11_FG
-    const std::lock_guard bootstrap(g_ngx_bootstrap_gate);
+    std::unique_lock bootstrap(g_ngx_bootstrap_gate);
 #endif
     int64_t t0 = now_us();
     if (delay_ms > 0) {
@@ -2007,6 +2007,10 @@ static void start_fg_device(IDXGISwapChain* sc) {
       Sleep(DWORD(delay_ms));
     }
     bool ok = init(dev);
+#ifdef ANVIL11_FG
+    // The real-frame HDR compositor may resume NGX as soon as it sees state 2 or 3.
+    bootstrap.unlock();
+#endif
     dev->Release();
     ACO_LOG("fg12: %s (init thread, %.2f s)", ok ? "ready" : "unavailable, presenting normally", (now_us() - t0) / 1e6);
     P.init_state = ok ? 2 : 3;

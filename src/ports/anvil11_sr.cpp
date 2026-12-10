@@ -3247,7 +3247,8 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     return;
   }
   hdr::RenderLayout stream_target;
-  if (hdr_owner && want < 1.0f && !hdr::layout_game_mode_ready(hdr_chain.Get(), &stream_target)) return;
+  if (hdr_owner && want < 1.0f &&
+      !hdr::layout_game_mode_ready(hdr_chain.Get(), &stream_target, hdr_quality_request ? &hz : nullptr)) return;
   {
     std::lock_guard ml(g_modes_mu);
     old = g_scale;
@@ -3298,8 +3299,6 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
       return;
     }
   }
-  if (hdr_quality_request && stream_target == hdr::kGaslightPhoneSrLayout)
-    hz = hdr::stream_sr_hz(stream_target);
   // Ordinary mode switches may change the window before ResizeBuffers. During terminal SR
   // recovery, keep the old spatial mode active while the game consumes the native mode list.
   if (!keep_spatial_geometry) {
@@ -3316,7 +3315,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
       ACO_LOG("sr: the game is busy with a display change: render scale %.3f asked again shortly", want);
       return;
     }
-    if (hdr_quality_request) g_hdr_mode_request.accepted = true;
+    if (hdr_quality_request) g_hdr_mode_request.accepted_hz = hz;
     g_live_pending = false;
     g_live_hdr_stream = false;
     g_live_res = {};
@@ -3720,7 +3719,7 @@ bool stream_hdr_mode_pending(IDXGISwapChain* chain) {
 bool stream_hdr_mode_echo(IDXGISwapChain* chain, unsigned w, unsigned h, unsigned hz) {
   {
     std::lock_guard lock(g_mu);
-    if (chain != C.sc || !g_hdr_mode_request.accepts_echo(g_frame.load())) return false;
+    if (chain != C.sc || !g_hdr_mode_request.accepts_echo(g_frame.load(), hz)) return false;
   }
   return g_game && g_game->hdr_game_mode_matches && g_game->hdr_game_mode_matches(w, h, hz);
 }

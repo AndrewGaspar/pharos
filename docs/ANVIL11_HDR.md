@@ -177,10 +177,26 @@ paths remain lab-only.
 
 The opt-in **HDR Super Resolution** setting uses the same scene evaluator
 measured in Unity r98 and Syndicate r133 below. It requires a negotiated
-1920×1080 at 60 Hz mono HDR stream, the native Borderless window, NVIDIA
-and game antialiasing Off. Leave ordinary DLSS and frame generation
-disabled and keep the default game resolution and refresh settings. The
+1920×1080 mono HDR stream at 60 or 120 Hz, the native Borderless window,
+NVIDIA and game antialiasing Off. Disable ordinary DLSS and its hotkey,
+set the FG hotkey to none, and keep the game's resolution and refresh settings. The
 stream stays at 1920×1080 when the game begins rendering at 1280×720.
+
+For 2× frame generation, enable FG, use fixed count 2 and turn on the
+pre-HUD scene input. Generation starts after HDR SR supplies consecutive
+qualified world frames. With Reflex On and the automatic or CPU limiter,
+the inline presenter spaces each generated/real pair and applies the real-frame
+cap on the CPU. This avoids an extra driver sleep observed on the 120 Hz
+stream. Reflex Boost and an explicit driver limiter keep the requested driver
+behavior. Other multipliers and Dynamic keep presenting the
+real HDR SR image. While DLSS-G initializes, a world frame with a complete
+same-frame receipt uses bilinear scaling of its linear FP16 scene, then
+composites its normal HUD at 1080p. Movies and incomplete scene receipts
+keep the paper-white path. The `hdr_fg_bootstrap_worlds` counter and the
+`hdr_spatial_fg_bootstrap` paired dump identify this interval. SR and FG
+resume from fresh inputs when initialization completes. At Gaslight’s exact
+2868×1320 phone mode, the 1912×880 HDR SR path continues presenting real frames
+when FG is selected. Unity uses native HDR at that phone size.
 
 The game starts at its native size while NGX initializes. It also keeps
 native HDR if the display, device or backend cannot qualify. If DLSS
@@ -203,7 +219,9 @@ resize echoed the 1920×1080 client. The initial implementation kept the
 native private buffer and repeated the settings call. The resize now
 accepts that first echo only from the game on the owned carrier, after
 the game's settings path accepted the request and its version-checked
-size, refresh, borderless and antialiasing fields agree. Promotion
+size, refresh, borderless and antialiasing fields agree. The Quality request
+uses the refresh measured on the presenting window's display. A native-size
+echo requires that same rate in the accepted request and the game's row. Promotion
 expires after 180 Presents if no corresponding buffer commits.
 
 The 2346×1080 iOS 1080p-class mode remains native HDR. Unity also
