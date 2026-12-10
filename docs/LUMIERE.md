@@ -560,6 +560,21 @@ the jitter, so DLSS's motion vectors and the UI pass's world markers see the sam
 and the brazier at the right sit at the same columns; the game's picture is stretched 11 % vertically).
 The "Run" prompt over Arno and the off-screen target marker stay where they belong.
 
+On the 1280×800 SDR mono mode with DLSS and frame generation off, Lumière keeps the
+game's native camera projection. A trace of Unity's world rendering (r113) shows that
+instance and triangle culling receive their own frustum planes in `b8`, plus a separate
+hierarchical depth projection in `b7`. The late Vert+ change only widens the render
+camera in `b2`. The native projection keeps those views aligned on the Steam Deck stream
+mode where edge popping was reported. `view=extend` still fills the 16:10 frame without
+stretching. The camera keeps Unity's vertical field of view and shows less to either side
+than Vert+. The fallback checks the actual SDR back buffer and the current scene extent.
+
+In the Versailles gallery lab (r116), Vert+ placed Unity's side planes 64 pixels
+inside each horizontal edge and 40 pixels inside the top and bottom of the 1280×800
+image. With the dev.5 package (r119), all 36 captured main-camera dispatches with
+both bindings agreed to within 0.000003 degrees. The captured hierarchical depth
+projection matched both camera axes, and a gameplay capture filled the 16:10 frame.
+
 Stereo uses the same widened b2 upload for both eyes. The Map/Unmap and UpdateSubresource hooks
 record the bytes after the mono projection change. The stereo replay checks that the upload's
 scale matches the current view, moves each eye from that projection, then applies render-pixel
