@@ -211,6 +211,26 @@ mode remain native HDR. Both need separate render extent and motion
 validation. Unity also needs the signed final-copy mapping from the
 selected render mode to the physical phone mode.
 
+In Rayblaster lab r140, Syndicate accepted the game's 1280×720 settings
+row while the window returned a 1920×1080 buffer size. The original
+stream SR candidate retried until it had issued 120 requests with zero
+successful evaluations. The guarded resize fix in r142 accepted one
+1920×1080 echo from the active Quality request and held the same buffer
+generation through 3,156 HDR SR compositions in Whitechapel. A paired
+capture recorded 1280×720 scene, grade, DLSS input and HUD textures and
+a 1920×1080 DLSS output and physical scRGB frame. The independent
+Gamescope capture reached 381.63 nits. The packaged Gaslight dev.7
+repeated the result in r143 with 1,644 successful HDR SR submissions
+and a 395.33-nit raw output peak.
+
+Lumière dev.6 ran the same physical and logical extents in the Versailles
+gallery (Rayblaster r121). The first world capture recorded 597 successful
+HDR SR submissions, the output-resolution HUD mirror and a 624.58-nit
+peak in the raw Gamescope frame. Native controls in the same fixtures
+(Syndicate r141 and Unity r120) matched the same-frame exposed-light and
+stock-grade reference in the HDR composition. These were separate launches,
+so their peak values do not measure the effect of changing SR on the same pixel.
+
 ### Native desktop lab
 
 The lab-only `[hdr] mono_probe=1` carrier requires verified saved

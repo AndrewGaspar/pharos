@@ -23,6 +23,10 @@ Aegis adapts Discovery Tour to portrait and landscape phone streams with tap-to-
 controls, maps, menus and tour information. Tap-to-walk follows the game’s navigation mesh where
 it can find a route. [Touch controls](docs/TOUCH.md) and [Odyssey port notes](docs/PORTS.md#aegis--odyssey).
 
+Lumière and Gaslight offer native HDR in mono Quiver streams. At 1920×1080 and 60 Hz,
+their separate HDR Super Resolution option renders at 1280×720 while keeping the stream at
+1920×1080. [Quiver HDR setup and tested modes](docs/ANVIL11_HDR.md#quiver-mono-hdr-streams).
+
 ## Install with Quiver
 
 Add the game’s mod to a [Quiver](https://github.com/AndrewGaspar/quiver) profile and launch that
