@@ -16,11 +16,22 @@ constexpr bool request_has_one_bounded_window() {
 }
 
 static_assert(request_has_one_bounded_window());
-static_assert(!stream_sr_split(kLayoutOutput, false, true));
-static_assert(stream_sr_split(kLayoutOutput, false, true, true));
-static_assert(!stream_sr_split(kLayoutOutput, false, false, true));
-static_assert(stream_sr_split(kLayoutOutput, true, true));
-static_assert(!stream_sr_split(kLayoutOutput, true, false));  // restore the native allocation
-static_assert(stream_sr_split(kLayoutQuality, false, true));
-static_assert(!stream_sr_split(kLayoutQuality, false, false));
-static_assert(!stream_sr_split({1912, 880}, false, true, true));
+static_assert(!stream_sr_split(kCanonicalSrLayout, kLayoutOutput, false, true));
+static_assert(stream_sr_split(kCanonicalSrLayout, kLayoutOutput, false, true, true));
+static_assert(!stream_sr_split(kCanonicalSrLayout, kLayoutOutput, false, false, true));
+static_assert(stream_sr_split(kCanonicalSrLayout, kLayoutOutput, true, true));
+static_assert(!stream_sr_split(kCanonicalSrLayout, kLayoutOutput, true, false));  // restore the native allocation
+static_assert(stream_sr_split(kCanonicalSrLayout, kLayoutQuality, false, true));
+static_assert(!stream_sr_split(kCanonicalSrLayout, kLayoutQuality, false, false));
+static_assert(!stream_sr_split(kCanonicalSrLayout, {1912, 880}, false, true, true));
+
+static_assert(stream_sr_layout({1920, 1080}, 60, false) == kCanonicalSrLayout);
+static_assert(!stream_sr_layout({1920, 1080}, 120, true).split());
+static_assert(!stream_sr_layout({2868, 1320}, 120, false).split());
+static_assert(!stream_sr_layout({2868, 1320}, 60, true).split());
+static_assert(!stream_sr_layout({3036, 1320}, 120, true).split());
+static_assert(!stream_sr_layout({2346, 1080}, 120, true).split());
+static_assert(stream_sr_layout({2868, 1320}, 120, true) == kGaslightPhoneSrLayout);
+static_assert(stream_sr_split(kGaslightPhoneSrLayout, {2868, 1320}, false, true, true));
+static_assert(!stream_sr_split(kGaslightPhoneSrLayout, {2868, 1320}, false, true));
+static_assert(!stream_sr_split(kGaslightPhoneSrLayout, {1721, 792}, false, true, true));

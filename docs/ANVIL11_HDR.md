@@ -206,10 +206,9 @@ the game's settings path accepted the request and its version-checked
 size, refresh, borderless and antialiasing fields agree. Promotion
 expires after 180 Presents if no corresponding buffer commits.
 
-The 2868×1320 iPhone mode and the 2346×1080 iOS 1080p-class
-mode remain native HDR. Both need separate render extent and motion
-validation. Unity also needs the signed final-copy mapping from the
-selected render mode to the physical phone mode.
+The 2346×1080 iOS 1080p-class mode remains native HDR. Unity also
+keeps native HDR at 2868×1320. Unity needs a separate render extent,
+motion and signed final-copy test for phone HDR SR.
 
 In Rayblaster lab r140, Syndicate accepted the game's 1280×720 settings
 row while the window returned a 1920×1080 buffer size. The original
@@ -230,6 +229,66 @@ peak in the raw Gamescope frame. Native controls in the same fixtures
 (Syndicate r141 and Unity r120) matched the same-frame exposed-light and
 stock-grade reference in the HDR composition. These were separate launches,
 so their peak values do not measure the effect of changing SR on the same pixel.
+
+### Native phone HDR SR investigation
+
+Gaslight dev.8 offers a phone HDR SR prototype, using the existing
+HDR Super Resolution opt-in on an exact 2868×1320 at 120 Hz negotiated
+mono stream. The established 1920×1080 at 60 Hz stream route remains
+available. The Gaslight-only disposable lab diagnostic adds `stream_sr_phone_probe=1` beside
+`mono_probe=1`, `stream_geometry_probe=1` and `stream_sr=1` in
+a disposable lab. Use a 2868×1320 at 120 Hz mono HDR display,
+`WindowMode=1` and `AntiAliasingMode=0` with the saved mode at
+2868×1320 at 120 Hz. Keep ordinary SR, FG and stereo off. The phone
+diagnostic leaves the existing game mode floor in place. Syndicate
+r22/r47 measured a working 1721×792 SDR render at scale 0.600 on that
+desktop shape, and r66 measured the same floor with a window at the
+native extent. Gaslight r138 attested a native 2868×1320 world frame
+(`receipt=31`, HDR output Vulkan format 97 under Gamescope). At the
+Quality ratio both axes calculate to 1912×880. Rayblaster r144
+confirmed the 1912×880 borderless startup split at 120 Hz. In-world
+HDR SR validation of the prototype is in progress.
+
+The carrier pins that render/output pair at creation, checks the
+monitor-filling client and actual refresh again before committing a
+resize, and asks the game for the exact mapped 1912×880 at 120 Hz
+mode. The signed settings request must agree before a native-size
+ResizeBuffers echo can create the logical split. After a rejected
+mapping or expired request the mode goes back to native. A frame with
+an incomplete scene/NGX receipt uses the completed game image at
+paper white. The spatial fallback shader normalizes its sample centres
+using the actual output extent. The full-SBS experiment and HDR FG
+keep their own 1080p boundaries.
+
+For a live trace, verify the selected 1912×880 at 120 Hz game row and
+the 2868×1320 Vulkan scRGB carrier independently. In one settled world
+frame verify the full logical viewport and the exact exposure/bloom
+and FP16 tone-map input, both grade/copy targets, the 2× MSAA native
+HUD or its witnessed 2868×1320 mirror, and the final logical copy. The
+deferred LinearDepth draw must read render-sized R24 depth, write
+1912×880 R32F and have its matching current b2 camera. Check that the
+camera inverse dimensions and viewport describe 1912×880. Compare an
+exact static and moving submitted SR frame, with a 2868×1320 FP16
+readback and fixed HUD positions. The existing SR evaluator uses
+render-grid motion vectors and requires fresh history after a movie
+or generation change. Verify actual motion across the width, including
+the edges, and paper white in a Bink control. This matrix has a separate
+native HDR control with `stream_sr=0`. 2346×1080 requires its own
+mode-list and trace evidence.
+
+Unity's r114 native HDR graph uses a 3036×1320 alias for tone, grade
+and HUD, then the signed full-frame `e3f30cf40f70f0a9` /
+`286fe95ae4a8e233` copy into 2868×1320. A separate Unity prototype
+must first trace its reduced scene and depth under the actual
+scaled mode row. The 2024×880 shape is the arithmetic result of
+scaling the native alias by two thirds. It needs an engine witness.
+Use the measured reduced camera/ray grid as NGX input, reconstruct
+into a 3036×1320 FP16 alias, and compose matching HUD there. Then
+qualify and reuse the original final copy's viewport, UV and blend
+into 2868×1320, as the native alias path does. Test that private
+HDR output against the signed SDR copy and independent physical
+readback. Incomplete scene, invalid alias state or movie frames
+retain the completed game image as paper white with the native fit.
 
 ### Native desktop lab
 

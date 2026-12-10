@@ -55,7 +55,7 @@ apply = "restart"
 file = "ini"
 type = "bool"
 label = "HDR Super Resolution"
-help = "Renders at 1280×720 in a 1920×1080, 60 Hz HDR stream on NVIDIA. Turn off game antialiasing and ordinary DLSS."
+help = "Uses NVIDIA DLSS in 1920×1080 at 60 Hz and experimentally in 2868×1320 at 120 Hz. Turn off game antialiasing and ordinary DLSS."
 when = { "hdr.stream" = true }
 apply = "restart"
 
