@@ -51,9 +51,22 @@ constexpr RenderLayout plan_layout(Extent requested, Extent current_render, bool
 // After a verified native stream settles, only the engine's explicit Quality
 // request may enter the split. Keep a committed split on a client-size echo
 // until the game accepts the native fallback mode.
-constexpr bool stream_sr_split(Extent requested, bool split, bool quality_requested) {
+constexpr bool stream_sr_split(Extent requested, bool split, bool quality_requested, bool signed_echo = false) {
   return (requested == kLayoutQuality && (split || quality_requested)) ||
-         (requested == kLayoutOutput && split && quality_requested);
+         (requested == kLayoutOutput && quality_requested && (split || signed_echo));
 }
+
+// An accepted display mode may briefly report native client dimensions while
+// Settings::Apply is still busy. Give that one attempt time to resize.
+struct StreamSrRequest {
+  static constexpr uint64_t timeout = 180;
+  uint64_t deadline = 0;
+  bool accepted = false;
+
+  constexpr void begin(uint64_t frame) { *this = {frame + timeout, false}; }
+  constexpr bool waiting(uint64_t frame) const { return deadline && frame < deadline; }
+  constexpr bool expired(uint64_t frame) const { return deadline && frame >= deadline; }
+  constexpr bool accepts_echo(uint64_t frame) const { return accepted && waiting(frame); }
+};
 
 }  // namespace anvil11::hdr

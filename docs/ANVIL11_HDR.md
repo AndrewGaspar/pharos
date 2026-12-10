@@ -197,7 +197,16 @@ settings. Run `hdr dump world-inputs` after a matching world frame.
 Check `hdr` for a successful submission and its HUD path, the raw game
 trace for 1280×720 depth and scene stages, and an independent 1920×1080
 scRGB capture. The same build with `stream_sr=0` provides the native
-HDR control. The 2868×1320 iPhone mode and the 2346×1080 iOS 1080p-class
+HDR control. Gaslight r140 picked the 1280×720 settings row and
+allocated 1280×720 render targets, while its first borderless swapchain
+resize echoed the 1920×1080 client. The initial implementation kept the
+native private buffer and repeated the settings call. The resize now
+accepts that first echo only from the game on the owned carrier, after
+the game's settings path accepted the request and its version-checked
+size, refresh, borderless and antialiasing fields agree. Promotion
+expires after 180 Presents if no corresponding buffer commits.
+
+The 2868×1320 iPhone mode and the 2346×1080 iOS 1080p-class
 mode remain native HDR. Both need separate render extent and motion
 validation. Unity also needs the signed final-copy mapping from the
 selected render mode to the physical phone mode.

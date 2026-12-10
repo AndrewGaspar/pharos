@@ -202,6 +202,8 @@ std::atomic<bool> g_hdr_layout{false};  // this owner's logical buffer is suppli
 std::atomic<bool> g_hdr_game_mode{false};  // the active HDR split can request its verified render extent
 std::atomic<IDXGISwapChain*> g_hdr_stream_quality_owner{nullptr};
 std::atomic<bool> g_hdr_feature_failed{false};  // first failed creation on the current HDR owner
+std::atomic<bool> g_hdr_mode_failed{false};
+hdr::StreamSrRequest g_hdr_mode_request;  // guarded by g_mu
 std::atomic<bool> g_hdr_eval{false};
 std::atomic<uint64_t> g_hdr_generation{0};
 std::atomic<uint64_t> g_hdr_epoch{0};  // Never reused across chain replacement or resize.
@@ -3066,6 +3068,8 @@ void swapchain_created(IDXGISwapChain* sc) {
     if (sc != C.sc) {
       g_hdr_stream_quality_owner = nullptr;
       g_hdr_feature_failed = false;
+      g_hdr_mode_failed = false;
+      g_hdr_mode_request = {};
       g_hdr_stream_mode = {};
       if (g_live_hdr_stream) {
         g_live_pending = g_live_hdr_stream = false;
@@ -3216,7 +3220,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   float want, old;
   Size real, res;
   unsigned hz;
-  bool keep_spatial_geometry, hdr_owner, hdr_stream;
+  bool keep_spatial_geometry, hdr_owner, hdr_stream, hdr_quality_request;
   ComPtr<IDXGISwapChain> hdr_chain;
   {
     std::lock_guard lk(g_mu);
@@ -3228,6 +3232,8 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     hdr_owner = g_hdr_layout.load();
     hdr_stream = g_live_hdr_stream;
     if (hdr_stream || (hdr_owner && want < 1.0f)) hdr_chain = C.sc;
+    hdr_quality_request = hdr_chain && hdr_chain.Get() == g_hdr_stream_quality_owner.load() &&
+                          g_hdr_mode_request.waiting(g_frame.load());
     keep_spatial_geometry = C.virt && g_ngx_state.load() == kNgxUnavailable;
   }
   if (hdr_stream && hdr::stream_game_mode_target(hdr_chain.Get()) != hdr::Extent{res.w, res.h}) {
@@ -3270,6 +3276,26 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   show_mode(&sw, &shh);
   const float s = cur_scale();
   const Size shown{sw, shh};
+  if (hdr_quality_request) {
+    UINT mapped_w = sw, mapped_h = shh;
+    if (hdr::Extent{sw, shh} != hdr::kLayoutQuality || hdr::Extent{real.w, real.h} != hdr::kLayoutOutput ||
+        !real_mode(&mapped_w, &mapped_h) || hdr::Extent{mapped_w, mapped_h} != hdr::kLayoutOutput) {
+      {
+        std::lock_guard ml(g_modes_mu);
+        g_scale = old;
+      }
+      reenumerate();
+      std::lock_guard lk(g_mu);
+      if (hdr_chain.Get() == C.sc) {
+        g_hdr_mode_failed = true;
+        g_hdr_mode_request = {};
+        g_live_pending = false;
+        ACO_LOG("hdr: mode list did not offer the exact Quality pair (%ux%u for %ux%u); keeping native HDR",
+                sw, shh, real.w, real.h);
+      }
+      return;
+    }
+  }
   // Ordinary mode switches may change the window before ResizeBuffers. During terminal SR
   // recovery, keep the old spatial mode active while the game consumes the native mode list.
   if (!keep_spatial_geometry) {
@@ -3278,12 +3304,15 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   }
   // The game takes one display change at a time: while one of its own is pending, the next request
   // (30 frames on) tries again.
-  if (!g_game->request_mode(shown.w, shown.h, hz)) {
-    ACO_LOG("sr: the game is busy with a display change: render scale %.3f asked again shortly", want);
-    return;
-  }
   {
     std::lock_guard lk(g_mu);
+    if (hdr_quality_request && (hdr_chain.Get() != C.sc || !g_hdr_mode_request.waiting(g_frame.load())))
+      return;
+    if (!g_game->request_mode(shown.w, shown.h, hz)) {
+      ACO_LOG("sr: the game is busy with a display change: render scale %.3f asked again shortly", want);
+      return;
+    }
+    if (hdr_quality_request) g_hdr_mode_request.accepted = true;
     g_live_pending = false;
     g_live_hdr_stream = false;
     g_live_res = {};
@@ -3674,8 +3703,27 @@ void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation) {
 }
 
 bool stream_hdr_backend_ready(bool split) {
-  return selected_adapter_vendor() == 0x10de && g_ngx_state.load() == 2 && !g_hdr_feature_failed.load() &&
+  return selected_adapter_vendor() == 0x10de && g_ngx_state.load() == 2 &&
+         !g_hdr_feature_failed.load() && !g_hdr_mode_failed.load() &&
          (split || (g_game && g_game->native_aa_off && g_game->native_aa_off()));
+}
+
+bool stream_hdr_mode_pending(IDXGISwapChain* chain) {
+  std::lock_guard lock(g_mu);
+  return chain == C.sc && g_hdr_mode_request.waiting(g_frame.load());
+}
+
+bool stream_hdr_mode_echo(IDXGISwapChain* chain, unsigned w, unsigned h, unsigned hz) {
+  {
+    std::lock_guard lock(g_mu);
+    if (chain != C.sc || !g_hdr_mode_request.accepts_echo(g_frame.load())) return false;
+  }
+  return g_game && g_game->hdr_game_mode_matches && g_game->hdr_game_mode_matches(w, h, hz);
+}
+
+void stream_hdr_mode_committed(IDXGISwapChain* chain) {
+  std::lock_guard lock(g_mu);
+  if (chain == C.sc) g_hdr_mode_request = {};
 }
 
 bool stream_hdr_quality_requested(IDXGISwapChain* chain) {
@@ -3800,6 +3848,14 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
   // A small logical backbuffer alone does not change the engine's scene targets.
   // After startup, use the window-thread Settings::Apply path to make the game
   // adopt the same size even when the layout probe intentionally keeps NGX off.
+  if (g_hdr_layout.load()) {
+    std::lock_guard lock(g_mu);
+    if (sc == C.sc && g_hdr_mode_request.expired(frame)) {
+      g_hdr_mode_request = {};
+      g_hdr_mode_failed = true;
+      ACO_LOG("hdr: Quality settings request timed out waiting for the game buffer; returning to native HDR");
+    }
+  }
   bool warmup_stream_sr = false;
   const bool hdr_game_mode = frame >= 120 && g_hdr_layout.load() && hdr::layout_game_mode_ready(sc, &warmup_stream_sr);
   g_hdr_game_mode.store(hdr_game_mode);
@@ -3854,10 +3910,11 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
         if (g_live_hdr_stream) g_live_res = {};
         g_live_hdr_stream = false;
         g_live_pending = true;
-        if (hdr_game_mode)
+        if (hdr_game_mode) {
+          if (warmup_stream_sr && !g_hdr_eval.load()) g_hdr_mode_request.begin(frame);
           ACO_LOG("hdr: requesting 1280x720 game mode for 1920x1080 output through the native settings path");
-        else if (warmup_stream_sr && g_hdr_feature_failed.load())
-          ACO_LOG("hdr: requesting the native game mode after stream SR feature creation failed");
+        } else if (warmup_stream_sr && (g_hdr_feature_failed.load() || g_hdr_mode_failed.load()))
+          ACO_LOG("hdr: requesting the native game mode after stream SR became unavailable");
         else if (unavailable) ACO_LOG("sr: requesting native render scale after DLSS became unavailable");
         else ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
       } else if (unavailable) {

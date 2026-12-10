@@ -49,7 +49,8 @@ bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
 void headless_startup_modes(const DXGI_OUTPUT_DESC& output, UINT count, DXGI_MODE_DESC* modes, const void* caller);
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
 void submitted_present(IDXGISwapChain* chain, HRESULT result);
-bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result);
+bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
+            bool from_game, HRESULT& result);
 void leaving_borderless(IDXGISwapChain* chain);
 void set_windowed(IDXGISwapChain* chain, BOOL windowed);
 void watch(IDXGISwapChain* chain);

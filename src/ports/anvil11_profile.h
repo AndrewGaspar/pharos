@@ -59,6 +59,9 @@ struct GameHooks {
   bool (*startup_borderless)() = nullptr;
   // Optional: recognize the title's startup mode-list fill call from its verified bytes.
   bool (*hdr_headless_modes_caller)(const void* return_address) = nullptr;
+  // Optional: verified borderless settings agree with our active HDR mode
+  // request even while the native display apply is in progress.
+  bool (*hdr_game_mode_matches)(unsigned w, unsigned h, unsigned hz) = nullptr;
 };
 
 struct Profile {

@@ -130,6 +130,9 @@ bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, ID3D11Texture2D* s
 void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation);
 bool stream_hdr_backend_ready(bool split);
 bool stream_hdr_quality_requested(IDXGISwapChain* chain = nullptr);
+bool stream_hdr_mode_pending(IDXGISwapChain* chain);
+bool stream_hdr_mode_echo(IDXGISwapChain* chain, unsigned w, unsigned h, unsigned hz);
+void stream_hdr_mode_committed(IDXGISwapChain* chain);
 void drop_hdr_history(IDXGISwapChain* chain, uint64_t generation);
 void note_successful_present();
 // Immediately after before_present(): last complete FG inputs for this presenting chain (AddRef'd).

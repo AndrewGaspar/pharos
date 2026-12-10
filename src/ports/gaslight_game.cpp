@@ -490,5 +490,10 @@ const anvil11::GameHooks kHooks = {
       return g_ok && !*g_flag_display && !*g_flag_apply && geti(kWindowMode) == 1;
     },
     .hdr_headless_modes_caller = hdr_headless_modes_caller,
+    .hdr_game_mode_matches = [](unsigned w, unsigned h, unsigned hz) {
+      std::lock_guard lk(g_mu);
+      return g_ok && g_settings && geti(kWidth) == int(w) && geti(kHeight) == int(h) &&
+             geti(kRefresh) == int(hz) && geti(kWindowMode) == 1 && get(g_settings, kFields[kAA]) == 0;
+    },
 };
 }  // namespace gaslight_game

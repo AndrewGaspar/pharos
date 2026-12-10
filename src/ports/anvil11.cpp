@@ -435,7 +435,7 @@ void adjust_startup_desc(IDXGISwapChain* sc, HWND window, BOOL windowed, UINT* w
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* sc, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
   const auto resize = orig<decltype(hk_ResizeBuffers)>(sc, SwapChain_ResizeBuffers);
   HRESULT hdr = S_OK;
-  if (anvil11::hdr::resize(sc, count, w, h, fmt, flags, hdr)) {
+  if (anvil11::hdr::resize(sc, count, w, h, fmt, flags, from_game(__builtin_return_address(0)), hdr)) {
     if (sc == g_sc.load()) anvil11::fg::resize();
     if (SUCCEEDED(hdr) && sc == g_sc.load()) {
 #ifdef ANVIL11_STEREO_REPLAY

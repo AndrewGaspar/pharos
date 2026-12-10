@@ -1807,7 +1807,7 @@ bool layout_game_mode_ready(IDXGISwapChain* chain, bool* warmup_stream_sr) {
   if (c->number < 120 || (!split && render_extent(*c.Get()) != kLayoutOutput) || !title_options() ||
       !carrier_window(*c.Get(), kLayoutOutput)) return false;
   if (warmup_stream_sr) *warmup_stream_sr = true;
-  return sr::stream_hdr_backend_ready(split);
+  return sr::stream_hdr_backend_ready(split || sr::stream_hdr_mode_pending(chain));
 }
 
 Extent stream_game_mode_target(IDXGISwapChain* chain) {
@@ -2199,7 +2199,8 @@ void submitted_present(IDXGISwapChain* chain, HRESULT result) {
   c->sr_pending = 0;
 }
 
-bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result) {
+bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
+            bool from_game, HRESULT& result) {
   const auto c = carrier(chain);
   if (!c) return false;
   std::lock_guard lock(c->mutex);
@@ -2221,9 +2222,13 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   const Extent requested{d.Width, d.Height};
   const bool canonical_client = c->sr_layout && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
                                 desktop_window(next.OutputWindow, kWidth, kHeight);
-  const bool stream_split = c->stream_sr && c->output == kLayoutOutput && canonical_client &&
-      canonical_sr_stream(next.OutputWindow, false) &&
-      stream_sr_split(requested, c->split_client.load(), sr::stream_hdr_quality_requested(chain));
+  const bool was_split = c->split_client.load();
+  const bool stream_ready = c->stream_sr && c->output == kLayoutOutput && canonical_client &&
+                            canonical_sr_stream(next.OutputWindow, false);
+  const bool signed_echo = stream_ready && !was_split && requested == kLayoutOutput && from_game &&
+                           sr::stream_hdr_mode_echo(chain, kLayoutQuality.width, kLayoutQuality.height, 60);
+  const bool stream_split = stream_ready &&
+      stream_sr_split(requested, was_split, sr::stream_hdr_quality_requested(chain), signed_echo);
   const bool startup = c->number <= 120;
   Extent stream{};
   if (next.Windowed && d.Format == kSdr) {
@@ -2275,6 +2280,11 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   fresh_frame(*c.Get());
   if (!retain || !native_physical_output(chain, *c.Get(), actual)) retire_hdr(chain, *c.Get());
   c->split_client.store(layout.split());
+  if (stream_split && !was_split && !c->retired_hdr) {
+    sr::stream_hdr_mode_committed(chain);
+    if (signed_echo)
+      ACO_LOG("hdr: accepted the native backbuffer echo for the signed 1280x720 Quality mode request");
+  }
   if (c->sr_eval && !layout.split()) {
     end_hdr_hud(*c.Get());
     c->sr_input = {};
