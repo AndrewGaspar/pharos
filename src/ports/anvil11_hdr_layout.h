@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 
 namespace anvil11::hdr {
 
@@ -19,15 +20,14 @@ inline constexpr Extent kLayoutOutput{1920, 1080};
 inline constexpr Extent kLayoutQuality{1280, 720};
 inline constexpr RenderLayout kCanonicalSrLayout{kLayoutQuality, kLayoutOutput};
 inline constexpr RenderLayout kGaslightPhoneSrLayout{{1912, 880}, {2868, 1320}};
-constexpr unsigned stream_sr_hz(RenderLayout layout) { return layout == kGaslightPhoneSrLayout ? 120 : 60; }
 static_assert(kGaslightPhoneSrLayout.render.width * 3 == kGaslightPhoneSrLayout.output.width * 2 &&
               kGaslightPhoneSrLayout.render.height * 3 == kGaslightPhoneSrLayout.output.height * 2);
 
 // Both ports support the canonical route. Only Gaslight can select the
 // exact native phone pair, after checking the owning stream or lab.
 constexpr RenderLayout stream_sr_layout(Extent monitor, unsigned hz, bool gaslight_phone) {
-  if (monitor == kLayoutOutput && hz == 60) return kCanonicalSrLayout;
-  if (gaslight_phone && monitor == kGaslightPhoneSrLayout.output && hz == stream_sr_hz(kGaslightPhoneSrLayout))
+  if (monitor == kLayoutOutput && (hz == 60 || hz == 120)) return kCanonicalSrLayout;
+  if (gaslight_phone && monitor == kGaslightPhoneSrLayout.output && hz == 120)
     return kGaslightPhoneSrLayout;
   return {};
 }
@@ -72,17 +72,29 @@ constexpr bool stream_sr_split(RenderLayout mode, Extent requested, bool split, 
                           (requested == mode.output && quality_requested && (split || signed_echo)));
 }
 
+constexpr bool stream_fg_mode(RenderLayout layout, int multiplier, bool hudless) {
+  return layout == kCanonicalSrLayout && multiplier == 2 && hudless;
+}
+
+// The inline FG presenter already spaces the two physical submissions. On the
+// mono HDR stream, ordinary NVAPI low-latency sleep can add 51 ms per pair.
+constexpr bool stream_fg_cpu_pacing(bool generating, std::string_view mode, std::string_view limiter) {
+  return generating && mode == "on" && (limiter == "auto" || limiter == "cpu");
+}
+
 // An accepted display mode may briefly report native client dimensions while
 // Settings::Apply is still busy. Give that one attempt time to resize.
 struct StreamSrRequest {
   static constexpr uint64_t timeout = 180;
   uint64_t deadline = 0;
-  bool accepted = false;
+  unsigned accepted_hz = 0;  // Rate sent to Settings::Apply for this request.
 
-  constexpr void begin(uint64_t frame) { *this = {frame + timeout, false}; }
+  constexpr void begin(uint64_t frame) { *this = {frame + timeout, 0}; }
   constexpr bool waiting(uint64_t frame) const { return deadline && frame < deadline; }
   constexpr bool expired(uint64_t frame) const { return deadline && frame >= deadline; }
-  constexpr bool accepts_echo(uint64_t frame) const { return accepted && waiting(frame); }
+  constexpr bool accepts_echo(uint64_t frame, unsigned display_hz) const {
+    return (display_hz == 60 || display_hz == 120) && accepted_hz == display_hz && waiting(frame);
+  }
 };
 
 }  // namespace anvil11::hdr

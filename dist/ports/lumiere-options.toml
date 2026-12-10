@@ -48,14 +48,14 @@ options = ["trace.enabled"]
 file = "ini"
 type = "bool"
 label = "HDR in Quiver streams"
-help = "Use native HDR in a negotiated landscape stream with the game set to Borderless and its own resolution and refresh. Turn off DLSS, frame generation, their hotkeys, and stereo."
+help = "Use Borderless with the game's resolution and refresh, and disable ordinary DLSS, both mod hotkeys and stereo. Frame generation requires HDR Super Resolution."
 apply = "restart"
 
 [option."hdr.stream_sr"]
 file = "ini"
 type = "bool"
 label = "HDR Super Resolution"
-help = "Renders at 1280×720 in a 1920×1080, 60 Hz HDR stream on NVIDIA. Turn off game antialiasing and ordinary DLSS."
+help = "Renders at 1280×720 for a 1920×1080 HDR stream at 60 or 120 Hz. Requires NVIDIA with game anti-aliasing and ordinary DLSS off."
 when = { "hdr.stream" = true }
 apply = "restart"
 
@@ -128,7 +128,7 @@ apply = "live"
 file = "ini"
 type = "bool"
 label = "DLSS Frame Generation (experimental)"
-help = "Generates intermediate SDR frames on supported NVIDIA GPUs. Native rendering needs game anti-aliasing off, and fast-moving objects can show artifacts."
+help = "For 1080p mono HDR, use HDR Super Resolution, fixed 2× and the pre-HUD scene. Native SDR requires game anti-aliasing off, and fast motion can show artifacts."
 apply = "live"
 
 [option."fg.toggle_key"]
@@ -145,7 +145,7 @@ file = "ini"
 type = "enum"
 label = "Display multiplier"
 values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
-help = "GeForce RTX 40 supports 2×, and 3×–6× need Multi Frame Generation hardware such as RTX 50. Automatic aims for the target rate within the driver’s limits."
+help = "SDR supports 2× on RTX 40, 3×–6× on Multi Frame Generation hardware such as RTX 50, and Automatic within the driver’s limits. Mono HDR streams support fixed 2× at 1080p."
 apply = "live"
 
 [option."fg.count_min"]

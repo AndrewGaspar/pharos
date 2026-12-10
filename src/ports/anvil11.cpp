@@ -360,6 +360,13 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   auto options = anvil11::config().reflex;
   options.frame_generation_active = fg12_generating();
   options.frame_generation_cap = fg12_auto_cap();
+  if (hdr_chain && anvil11::hdr::stream_fg_cpu_pacing(options.frame_generation_active, options.mode, options.limiter) &&
+      anvil11::hdr::has_stream_fg_world(sc)) {
+    options.mode = "off";
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+      ACO_LOG("hdr: using CPU pacing for inline mono stream FG while preserving the real-frame cap");
+  }
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
   const bool hdr_probe = anvil11::hdr::fg_configured();
