@@ -119,6 +119,7 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   bool sr_layout = false;
   bool stream_mono = false;
   bool stream_sr = false;
+  RenderLayout sr_target = kCanonicalSrLayout;
   bool sr_eval = false;
   bool wide_probe = false, wide_active = false;
   ULONGLONG next_wide_probe = 0;
@@ -169,7 +170,7 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   ComPtr<ID3D11PixelShader> wide_mono;
   ComPtr<ID3D11PixelShader> paper_scaled, stock_scaled;
   ComPtr<ID3D11SamplerState> scale_sampler;
-  ComPtr<ID3D11Buffer> constants;
+  ComPtr<ID3D11Buffer> constants, scale_size;
   ComPtr<ID3D11RasterizerState> raster;
   ComPtr<ID3D11PixelShader> prefilter, gain_guide, sr_present, sr_spatial_present;
   ComPtr<ID3D11Buffer> sr_constants;
@@ -342,17 +343,24 @@ bool desktop_window(HWND window, UINT width, UINT height, bool startup = false) 
   return coordinates::monitor_filling_client(window, &client);
 }
 
-bool canonical_sr_stream(HWND window, bool startup) {
-  if (!desktop_window(window, kWidth, kHeight, startup)) return false;
+RenderLayout stream_sr_display(HWND window, bool startup) {
+  if (!stereo_display::game_window(window)) return {};
   sr::InternalScope internal;
+  RECT client{};
+  if (!startup && !coordinates::monitor_filling_client(window, &client)) return {};
   MONITORINFOEXW monitor{};
   monitor.cbSize = sizeof(monitor);
   if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), reinterpret_cast<MONITORINFO*>(&monitor)))
-    return false;
+    return {};
   DEVMODEW mode{};
   mode.dmSize = sizeof(mode);
-  return EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
-         mode.dmPelsWidth == kWidth && mode.dmPelsHeight == kHeight && mode.dmDisplayFrequency == 60;
+  const auto& bounds = monitor.rcMonitor;
+  if (!EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) ||
+      int64_t(mode.dmPelsWidth) != int64_t(bounds.right) - bounds.left ||
+      int64_t(mode.dmPelsHeight) != int64_t(bounds.bottom) - bounds.top) return {};
+  static const bool gaslight_phone = !profile().mode_shape &&
+      (stream_configured() || (lab_stream_geometry() && ini_read(L"hdr", L"stream_sr_phone_probe", "0") == "1"));
+  return stream_sr_layout({mode.dmPelsWidth, mode.dmPelsHeight}, mode.dmDisplayFrequency, gaslight_phone);
 }
 
 Extent quiver_eye(HWND window, Extent requested, bool startup) {
@@ -481,7 +489,9 @@ bool layout_programs(Carrier& c) {
   sampler.MaxAnisotropy = 1;
   sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
   sampler.MaxLOD = D3D11_FLOAT32_MAX;
-  return SUCCEEDED(c.device->CreateSamplerState(&sampler, &c.scale_sampler));
+  D3D11_BUFFER_DESC size{16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  return SUCCEEDED(c.device->CreateSamplerState(&sampler, &c.scale_sampler)) &&
+         SUCCEEDED(c.device->CreateBuffer(&size, nullptr, &c.scale_size));
 }
 
 bool sr_programs(Carrier& c) {
@@ -977,7 +987,7 @@ bool compose(Carrier& c, ID3D11Texture2D* buffer, bool world, bool stock = false
   const bool scaled = c.output != render_extent(c);
   ID3D11PixelShader* pixel = world ? c.world.Get() : c.sdr.Get();
   if (scaled) {
-    if (!c.sr_layout || world || c.output != kLayoutOutput || render_extent(c) != kLayoutQuality ||
+    if (!c.sr_layout || world || RenderLayout{render_extent(c), c.output} != c.sr_target ||
         !same_output_buffer(c, buffer, c.output, stock ? kSdr : kHdr))
       return false;
     pixel = stock ? c.stock_scaled.Get() : c.paper_scaled.Get();
@@ -1002,7 +1012,12 @@ bool compose(Carrier& c, ID3D11Texture2D* buffer, bool world, bool stock = false
   context->VSSetShader(c.vs.Get(), nullptr, 0);
   context->PSSetShader(pixel, nullptr, 0);
   context->PSSetConstantBuffers(0, 1, c.constants.GetAddressOf());
-  if (scaled) context->PSSetSamplers(0, 1, c.scale_sampler.GetAddressOf());
+  if (scaled) {
+    const float size[]{float(c.output.width), float(c.output.height), 0, 0};
+    context->UpdateSubresource(c.scale_size.Get(), 0, nullptr, size, 0, 0);
+    context->PSSetConstantBuffers(1, 1, c.scale_size.GetAddressOf());
+    context->PSSetSamplers(0, 1, c.scale_sampler.GetAddressOf());
+  }
   ID3D11ShaderResourceView* sources[]{c.linear_srv.Get(), c.grade_srv.Get(), c.hud_srv.Get(), c.game_srv.Get()};
   context->PSSetShaderResources(0, 4, sources);
   orig<Draw>(context, Context_Draw)(context, 3, 0);
@@ -1182,7 +1197,8 @@ ID3D11ShaderResourceView* chart_world(Carrier& c, uint64_t request) {
 
 bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
   c.last_sr = {};
-  if (!can_evaluate(c) || !same_output_buffer(c, physical, c.output, kHdr)) return false;
+  if (!can_evaluate(c) || RenderLayout{render_extent(c), c.output} != c.sr_target ||
+      !same_output_buffer(c, physical, c.output, kHdr)) return false;
   if (frame_path(c.frame, true) != FramePath::hdr_world) {
     c.last_sr.status = "missing signed scene or final copy";
     return false;
@@ -1214,7 +1230,7 @@ bool compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
   draw_sr_pass(c, c.prefilter.Get(), c.sr_input.rtv.Get(), render, params, prefilter_inputs);
   const bool fg = c.fg_export && (mirror ? c.fg_composite : c.fg_spatial_composite) &&
                   config().fg_enabled && config().fg_hudless;
-  if (!sr::evaluate_hdr(chain, c.generation, c.sr_input.texture.Get(), c.sr_output.texture.Get(), c.last_sr,
+  if (!sr::evaluate_hdr(chain, c.generation, c.sr_target, c.sr_input.texture.Get(), c.sr_output.texture.Get(), c.last_sr,
                         fg ? &c.fg_motion : nullptr))
     return false;
   ID3D11ShaderResourceView* guide_inputs[6]{nullptr, c.grade_srv.Get(), c.sr_input.srv.Get()};
@@ -1688,10 +1704,14 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   c->window = desc.OutputWindow;
   c->output = eye;
   c->stream_mono = mono_stream;
-  c->stream_sr = stream_sr_configured() && canonical_sr_stream(c->window, true);
+  if (stream_sr_configured()) {
+    const auto target = stream_sr_display(c->window, true);
+    c->stream_sr = target.split();
+    if (c->stream_sr) c->sr_target = target;
+  }
   if (stream_sr_configured() && !c->stream_sr) {
     static std::atomic<bool> logged{false};
-    if (!logged.exchange(true)) ACO_LOG("hdr: stream SR requires the native 1920x1080@60 display; keeping native HDR");
+    if (!logged.exchange(true)) ACO_LOG("hdr: no recognized stream SR display mode; keeping native HDR");
   }
   c->sr_layout = sr_layout_configured() || c->stream_sr;
   c->headless_wide = headless;
@@ -1720,7 +1740,9 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
       c->stream_sr = c->sr_layout = false;
       ACO_LOG("hdr: stream SR shaders unavailable; keeping native HDR");
     } else {
-      ACO_LOG("hdr: stream SR candidate admitted for 1920x1080@60; waiting for the native game and NGX");
+      ACO_LOG("hdr: stream SR candidate admitted %ux%u -> %ux%u @%u; waiting for the native game and NGX",
+              c->sr_target.render.width, c->sr_target.render.height, c->sr_target.output.width,
+              c->sr_target.output.height, stream_sr_hz(c->sr_target));
     }
   } else if (c->sr_layout && ini_read(L"hdr", L"sr_eval_probe", "0") == "1") {
     c->sr_spatial_hud = ini_read(L"hdr", L"sr_spatial_hud_probe", "0") == "1";
@@ -1795,18 +1817,19 @@ bool evaluate_early(IDXGISwapChain* chain) {
   return c && c->sr_eval && c->split_client.load();
 }
 
-bool layout_game_mode_ready(IDXGISwapChain* chain, bool* warmup_stream_sr) {
-  if (warmup_stream_sr) *warmup_stream_sr = false;
+bool layout_game_mode_ready(IDXGISwapChain* chain, RenderLayout* warmup_stream_sr) {
+  if (warmup_stream_sr) *warmup_stream_sr = {};
   if (!chain || !any_sr_layout_configured()) return false;
   const auto c = carrier(chain);
   if (!c || !c->sr_layout) return false;
   std::lock_guard lock(c->mutex);
-  if (c->retired_hdr || !c->display.monitor || !c->logical.Windowed || c->output != kLayoutOutput) return false;
-  const bool split = c->split_client.load() && render_extent(*c.Get()) == kLayoutQuality;
+  const auto target = c->sr_target;
+  if (c->retired_hdr || !c->display.monitor || !c->logical.Windowed || c->output != target.output) return false;
+  const bool split = c->split_client.load() && render_extent(*c.Get()) == target.render;
   if (!c->stream_sr) return split;
-  if (c->number < 120 || (!split && render_extent(*c.Get()) != kLayoutOutput) || !title_options() ||
-      !carrier_window(*c.Get(), kLayoutOutput)) return false;
-  if (warmup_stream_sr) *warmup_stream_sr = true;
+  if (c->number < 120 || (!split && render_extent(*c.Get()) != target.output) || !title_options() ||
+      !carrier_window(*c.Get(), target.output)) return false;
+  if (warmup_stream_sr) *warmup_stream_sr = target;
   return sr::stream_hdr_backend_ready(split || sr::stream_hdr_mode_pending(chain));
 }
 
@@ -1827,12 +1850,14 @@ Extent stream_game_mode_target(IDXGISwapChain* chain) {
 }
 
 bool layout_client(HWND window, unsigned* width, unsigned* height) {
-  if (!window || !width || !height || Extent{*width, *height} != kLayoutOutput || !any_sr_layout_configured()) return false;
+  if (!window || !width || !height || !any_sr_layout_configured()) return false;
   std::lock_guard lock(g_owner_mutex);
   if (!g_owner || g_owner->window != window || !g_owner->split_client.load()) return false;
-  if (g_owner->stream_sr && !sr::stream_hdr_quality_requested()) return false;
-  *width = kLayoutQuality.width;
-  *height = kLayoutQuality.height;
+  const auto target = g_owner->sr_target;
+  if (Extent{*width, *height} != target.output || (g_owner->stream_sr && !sr::stream_hdr_quality_requested()))
+    return false;
+  *width = target.render.width;
+  *height = target.render.height;
   return true;
 }
 
@@ -1849,11 +1874,11 @@ bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode) {
     mode.Height = kNativeSbsOutput.height;
     return true;
   }
-  if (wanted != kLayoutQuality || !any_sr_layout_configured()) return false;
+  if (!any_sr_layout_configured()) return false;
   const auto c = carrier(chain);
-  if (!c || !c->split_client.load()) return false;
-  mode.Width = kLayoutOutput.width;
-  mode.Height = kLayoutOutput.height;
+  if (!c || !c->split_client.load() || wanted != c->sr_target.render) return false;
+  mode.Width = c->sr_target.output.width;
+  mode.Height = c->sr_target.output.height;
   return true;
 }
 
@@ -2222,20 +2247,21 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   const Extent requested{d.Width, d.Height};
   const bool canonical_client = c->sr_layout && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
                                 desktop_window(next.OutputWindow, kWidth, kHeight);
+  const auto target = c->sr_target;
   const bool was_split = c->split_client.load();
-  const bool stream_ready = c->stream_sr && c->output == kLayoutOutput && canonical_client &&
-                            canonical_sr_stream(next.OutputWindow, false);
-  const bool signed_echo = stream_ready && !was_split && requested == kLayoutOutput && from_game &&
-                           sr::stream_hdr_mode_echo(chain, kLayoutQuality.width, kLayoutQuality.height, 60);
+  const bool stream_ready = c->stream_sr && c->output == target.output && !c->retired_hdr &&
+      next.Windowed && d.Format == kSdr && stream_sr_display(next.OutputWindow, false) == target;
+  const bool signed_echo = stream_ready && !was_split && requested == target.output && from_game &&
+      sr::stream_hdr_mode_echo(chain, target.render.width, target.render.height, stream_sr_hz(target));
   const bool stream_split = stream_ready &&
-      stream_sr_split(requested, was_split, sr::stream_hdr_quality_requested(chain), signed_echo);
+      stream_sr_split(target, requested, was_split, sr::stream_hdr_quality_requested(chain), signed_echo);
   const bool startup = c->number <= 120;
   Extent stream{};
   if (next.Windowed && d.Format == kSdr) {
     if (c->stream_mono) stream = quiver_mono(next.OutputWindow, requested, startup);
     else if (c->headless_wide) stream = quiver_eye(next.OutputWindow, requested, startup);
   }
-  const auto layout = stream_split ? RenderLayout{kLayoutQuality, kLayoutOutput}
+  const auto layout = stream_split ? target
                     : stream.width ? RenderLayout{stream, stream}
                                    : plan_layout(requested, render_extent(*c.Get()), canonical_client && !c->stream_sr);
   d.Width = layout.render.width;
@@ -2283,7 +2309,8 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   if (stream_split && !was_split && !c->retired_hdr) {
     sr::stream_hdr_mode_committed(chain);
     if (signed_echo)
-      ACO_LOG("hdr: accepted the native backbuffer echo for the signed 1280x720 Quality mode request");
+      ACO_LOG("hdr: accepted the native backbuffer echo for the signed %ux%u Quality mode request",
+              target.render.width, target.render.height);
   }
   if (c->sr_eval && !layout.split()) {
     end_hdr_hud(*c.Get());

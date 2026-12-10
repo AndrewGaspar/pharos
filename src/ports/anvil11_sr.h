@@ -24,7 +24,7 @@ namespace aco { struct FgInputs; struct FgSceneRegion; }
 //    and previous cameras, DLSS from the graded scene at R to D, then the composite and the final
 //    copy run at D into the real back buffer. The UI pass itself is redirected to a D-sized copy
 //    of its 2x MSAA target with scaled viewports, so the HUD is drawn sharp at D.
-namespace anvil11::hdr { struct FgMotion; }
+namespace anvil11::hdr { struct FgMotion; struct RenderLayout; }
 namespace anvil11::sr {
 #ifdef ANVIL11_STEREO_REPLAY
 bool stereo_native_frame();
@@ -125,7 +125,7 @@ struct HdrEvaluation {
 };
 // Only the tagged mono HDR owner can submit this render-sized FP16 scene and
 // its output-sized FP16 target. The depth/camera come from the submitted game draw.
-bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, ID3D11Texture2D* scene,
+bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, hdr::RenderLayout window, ID3D11Texture2D* scene,
                   ID3D11Texture2D* output, HdrEvaluation& receipt, hdr::FgMotion* fg = nullptr);
 void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation);
 bool stream_hdr_backend_ready(bool split);

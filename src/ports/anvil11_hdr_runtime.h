@@ -41,7 +41,7 @@ bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation
 bool evaluate_early(IDXGISwapChain* chain);
 // The lab path owns the split already. A production stream waits for backend
 // readiness before the first game-mode request. Warmup is eligible at native size.
-bool layout_game_mode_ready(IDXGISwapChain* chain, bool* warmup_stream_sr = nullptr);
+bool layout_game_mode_ready(IDXGISwapChain* chain, RenderLayout* warmup_stream_sr = nullptr);
 // Unity's phone-size carrier may be ready before the engine adopts its scene mode.
 Extent stream_game_mode_target(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);

@@ -11,11 +11,26 @@ struct Extent {
 
 struct RenderLayout {
   Extent render, output;
+  constexpr bool operator==(const RenderLayout&) const = default;
   constexpr bool split() const { return render != output; }
 };
 
 inline constexpr Extent kLayoutOutput{1920, 1080};
 inline constexpr Extent kLayoutQuality{1280, 720};
+inline constexpr RenderLayout kCanonicalSrLayout{kLayoutQuality, kLayoutOutput};
+inline constexpr RenderLayout kGaslightPhoneSrLayout{{1912, 880}, {2868, 1320}};
+constexpr unsigned stream_sr_hz(RenderLayout layout) { return layout == kGaslightPhoneSrLayout ? 120 : 60; }
+static_assert(kGaslightPhoneSrLayout.render.width * 3 == kGaslightPhoneSrLayout.output.width * 2 &&
+              kGaslightPhoneSrLayout.render.height * 3 == kGaslightPhoneSrLayout.output.height * 2);
+
+// Both ports support the canonical route. Only Gaslight can select the
+// exact native phone pair, after checking the owning stream or lab.
+constexpr RenderLayout stream_sr_layout(Extent monitor, unsigned hz, bool gaslight_phone) {
+  if (monitor == kLayoutOutput && hz == 60) return kCanonicalSrLayout;
+  if (gaslight_phone && monitor == kGaslightPhoneSrLayout.output && hz == stream_sr_hz(kGaslightPhoneSrLayout))
+    return kGaslightPhoneSrLayout;
+  return {};
+}
 inline constexpr Extent kNativeSbsOutput{2 * kLayoutOutput.width, kLayoutOutput.height};
 
 // Games may start with a known single-eye placeholder or echo the native stream extent.
@@ -44,16 +59,17 @@ constexpr Extent mono_stream_extent(Extent requested, Extent monitor, bool start
 // logical-buffer echo into the split. Other requests go through normal native sizing.
 constexpr RenderLayout plan_layout(Extent requested, Extent current_render, bool canonical_client) {
   if (canonical_client && (requested == kLayoutOutput || requested == current_render))
-    return {kLayoutQuality, kLayoutOutput};
+    return kCanonicalSrLayout;
   return {requested, requested};
 }
 
 // After a verified native stream settles, only the engine's explicit Quality
 // request may enter the split. Keep a committed split on a client-size echo
 // until the game accepts the native fallback mode.
-constexpr bool stream_sr_split(Extent requested, bool split, bool quality_requested, bool signed_echo = false) {
-  return (requested == kLayoutQuality && (split || quality_requested)) ||
-         (requested == kLayoutOutput && quality_requested && (split || signed_echo));
+constexpr bool stream_sr_split(RenderLayout mode, Extent requested, bool split, bool quality_requested,
+                               bool signed_echo = false) {
+  return mode.split() && ((requested == mode.render && (split || quality_requested)) ||
+                          (requested == mode.output && quality_requested && (split || signed_echo)));
 }
 
 // An accepted display mode may briefly report native client dimensions while

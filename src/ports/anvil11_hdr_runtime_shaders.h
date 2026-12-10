@@ -10,9 +10,10 @@ float4 fullScreenVS(uint i : SV_VertexID) : SV_Position {
 )";
 
 inline constexpr char kScaleShader[] = R"(
+cbuffer FallbackSize : register(b1) { float2 outputSize; };
 SamplerState clampSampler : register(s0);
 float4 stockScaled(float4 position : SV_Position) : SV_Target {
-  return Complete.SampleLevel(clampSampler, position.xy / float2(1920, 1080), 0);
+  return Complete.SampleLevel(clampSampler, position.xy / outputSize, 0);
 }
 float4 paperWhiteScaled(float4 position : SV_Position) : SV_Target {
   float4 stock = stockScaled(position);

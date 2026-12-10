@@ -24,8 +24,9 @@ controls, maps, menus and tour information. Tap-to-walk follows the game’s nav
 it can find a route. [Touch controls](docs/TOUCH.md) and [Odyssey port notes](docs/PORTS.md#aegis--odyssey).
 
 Lumière and Gaslight offer native HDR in mono Quiver streams. At 1920×1080 and 60 Hz,
-their separate HDR Super Resolution option renders at 1280×720 while keeping the stream at
-1920×1080. [Quiver HDR setup and tested modes](docs/ANVIL11_HDR.md#quiver-mono-hdr-streams).
+their HDR Super Resolution option renders at 1280×720. Gaslight also has an opt-in prototype
+for 2868×1320 at 120 Hz, rendering at 1912×880.
+[Quiver HDR setup and tested modes](docs/ANVIL11_HDR.md#quiver-mono-hdr-streams).
 
 ## Install with Quiver
 
