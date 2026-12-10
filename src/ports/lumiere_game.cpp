@@ -517,5 +517,13 @@ const anvil11::GameHooks kHooks = {
     .startup_borderless = [] {
       return g_ok && !busy() && geti(g_settings, kWindowMode) == 1 && geti(g_applied, kWindowMode) == 1;
     },
+    .hdr_game_mode_matches = [](unsigned w, unsigned h, unsigned hz) {
+      std::lock_guard lk(g_mu);
+      if (!g_ok) return false;
+      const auto& aa = kFields[kAA];
+      return geti(g_applied, kWidth) == int(w) && geti(g_applied, kHeight) == int(h) &&
+             geti(g_applied, kRefresh) == int(hz) && geti(g_applied, kWindowMode) == 1 &&
+             geti(g_settings, kWindowMode) == 1 && get(g_settings, aa) == 0 && get(g_applied, aa) == 0;
+    },
 };
 }  // namespace lumiere_game

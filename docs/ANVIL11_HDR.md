@@ -170,8 +170,66 @@ and the rendered Evie menu reached 999.375 nits.
 
 The separate `[hdr] mono_probe=1` and `stream_geometry_probe=1` pair
 exercises the same mono stream geometry and DXGI output checks in a
-Quiver HDR lab. The layout, SR, FG and stereo experiments stay behind
-their lab-only settings.
+Quiver HDR lab. The experimental layout, frame generation and stereo
+paths remain lab-only.
+
+### HDR Super Resolution in a 1080p Quiver stream
+
+The opt-in **HDR Super Resolution** setting uses the same scene evaluator
+measured in Unity r98 and Syndicate r133 below. It requires a negotiated
+1920×1080 at 60 Hz mono HDR stream, the native Borderless window, NVIDIA
+and game antialiasing Off. Leave ordinary DLSS and frame generation
+disabled and keep the default game resolution and refresh settings. The
+stream stays at 1920×1080 when the game begins rendering at 1280×720.
+
+The game starts at its native size while NGX initializes. It also keeps
+native HDR if the display, device or backend cannot qualify. If DLSS
+feature creation fails after the game changes modes, the same window-thread
+settings path requests the native mode again. While switching modes or
+on a frame with an incomplete HDR receipt, the completed game image is
+shown at paper white. Movies follow that path too. A valid world frame
+uses the matching output-resolution HUD when it qualifies, or the
+original native HUD layer with spatial filtering.
+
+The private acceptance setup uses the same 1080p/60 HDR lab output and
+adds `[hdr] stream_sr=1` to the `mono_probe` and `stream_geometry_probe`
+settings. Run `hdr dump world-inputs` after a matching world frame.
+Check `hdr` for a successful submission and its HUD path, the raw game
+trace for 1280×720 depth and scene stages, and an independent 1920×1080
+scRGB capture. The same build with `stream_sr=0` provides the native
+HDR control. Gaslight r140 picked the 1280×720 settings row and
+allocated 1280×720 render targets, while its first borderless swapchain
+resize echoed the 1920×1080 client. The initial implementation kept the
+native private buffer and repeated the settings call. The resize now
+accepts that first echo only from the game on the owned carrier, after
+the game's settings path accepted the request and its version-checked
+size, refresh, borderless and antialiasing fields agree. Promotion
+expires after 180 Presents if no corresponding buffer commits.
+
+The 2868×1320 iPhone mode and the 2346×1080 iOS 1080p-class
+mode remain native HDR. Both need separate render extent and motion
+validation. Unity also needs the signed final-copy mapping from the
+selected render mode to the physical phone mode.
+
+In Rayblaster lab r140, Syndicate accepted the game's 1280×720 settings
+row while the window returned a 1920×1080 buffer size. The original
+stream SR candidate retried until it had issued 120 requests with zero
+successful evaluations. The guarded resize fix in r142 accepted one
+1920×1080 echo from the active Quality request and held the same buffer
+generation through 3,156 HDR SR compositions in Whitechapel. A paired
+capture recorded 1280×720 scene, grade, DLSS input and HUD textures and
+a 1920×1080 DLSS output and physical scRGB frame. The independent
+Gamescope capture reached 381.63 nits. The packaged Gaslight dev.7
+repeated the result in r143 with 1,644 successful HDR SR submissions
+and a 395.33-nit raw output peak.
+
+Lumière dev.6 ran the same physical and logical extents in the Versailles
+gallery (Rayblaster r121). The first world capture recorded 597 successful
+HDR SR submissions, the output-resolution HUD mirror and a 624.58-nit
+peak in the raw Gamescope frame. Native controls in the same fixtures
+(Syndicate r141 and Unity r120) matched the same-frame exposed-light and
+stock-grade reference in the HDR composition. These were separate launches,
+so their peak values do not measure the effect of changing SR on the same pixel.
 
 ### Native desktop lab
 

@@ -39,8 +39,9 @@ bool logical_buffer(IDXGISwapChain* chain, ID3D11Texture2D** buffer);
 bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation = nullptr,
                ID3D11Texture2D** buffer = nullptr, bool* evaluate = nullptr);
 bool evaluate_early(IDXGISwapChain* chain);
-// Advertise the render mode only while a negotiated HDR carrier owns the split.
-bool layout_game_mode_ready(IDXGISwapChain* chain);
+// The lab path owns the split already. A production stream waits for backend
+// readiness before the first game-mode request. Warmup is eligible at native size.
+bool layout_game_mode_ready(IDXGISwapChain* chain, bool* warmup_stream_sr = nullptr);
 // Unity's phone-size carrier may be ready before the engine adopts its scene mode.
 Extent stream_game_mode_target(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);
@@ -48,7 +49,8 @@ bool layout_target(IDXGISwapChain* chain, DXGI_MODE_DESC& mode);
 void headless_startup_modes(const DXGI_OUTPUT_DESC& output, UINT count, DXGI_MODE_DESC* modes, const void* caller);
 HRESULT prepare_present(IDXGISwapChain* chain, bool full_image);
 void submitted_present(IDXGISwapChain* chain, HRESULT result);
-bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, HRESULT& result);
+bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
+            bool from_game, HRESULT& result);
 void leaving_borderless(IDXGISwapChain* chain);
 void set_windowed(IDXGISwapChain* chain, BOOL windowed);
 void watch(IDXGISwapChain* chain);
