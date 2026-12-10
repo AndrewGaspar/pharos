@@ -246,8 +246,19 @@ desktop shape, and r66 measured the same floor with a window at the
 native extent. Gaslight r138 attested a native 2868×1320 world frame
 (`receipt=31`, HDR output Vulkan format 97 under Gamescope). At the
 Quality ratio both axes calculate to 1912×880. Rayblaster r144
-confirmed the 1912×880 borderless startup split at 120 Hz. In-world
-HDR SR validation of the prototype is in progress.
+confirmed the 1912×880 borderless startup split at 120 Hz. The same run
+held one HDR generation through 925 successful SR submissions by the
+paired Whitechapel capture. Gamescope independently reported a full-width
+2868×1320 scRGB frame peaking at 731.57 nits. The paired physical output
+peaked at 719.86 nits and matched the independently recomposed scene
+within 0.077 nit at the 99th percentile. Opaque white HUD samples held
+202.97 nits. The earlier Animus loading capture reached 967.99 nits.
+Gaslight dev.8 repeated the result in r146. A settled Gamescope capture
+peaked at 827.38 nits. The paired scene and HUD passed the same numerical
+composition checks. A controlled 650 ms camera pan kept the original HDR
+generation and continued to submit evaluated frames. Its startup movie
+stayed at or below 202.97 nits. An on-device iPhone playback check remains
+separate from the lab capture.
 
 The carrier pins that render/output pair at creation, checks the
 monitor-filling client and actual refresh again before committing a
