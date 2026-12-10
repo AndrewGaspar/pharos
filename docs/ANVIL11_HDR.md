@@ -198,6 +198,22 @@ resume from fresh inputs when initialization completes. At Gaslight’s exact
 2868×1320 phone mode, the 1912×880 HDR SR path continues presenting real frames
 when FG is selected. Unity uses native HDR at that phone size.
 
+The packaged Gaslight dev.9 and Lumière dev.7 builds were tested with
+Reflex On and its automatic limiter. Gaslight r149 presented 78.64 frames/s
+in Whitechapel on the 120 Hz lab output, with median generated-to-real and
+real-to-generated intervals of 12.74 and 12.63 ms. Lumière r123 presented
+60.11 frames/s in Versailles on the 60 Hz output, with median intervals
+of 18.98 and 13.99 ms. Earlier builds in these fixtures settled near 20
+frames/s before the driver sleep was bypassed for qualified HDR FG.
+
+Tagged FP16 rendered/generated/rendered captures gave a median generated
+highlight difference of −1.42% in Gaslight and −0.10% in Lumière. The 95th
+percentile absolute difference was 2.77% and 0.49%, respectively. All
+selected opaque white HUD samples were 202.97 nits in each leg. Separate
+moving-camera controls measured 0.500 of the real-frame displacement in
+each game. Switching Gaslight to count 3 in r149 kept the same physical HDR
+carrier and advanced SR with zero new FG sources in the sampled interval.
+
 The game starts at its native size while NGX initializes. It also keeps
 native HDR if the display, device or backend cannot qualify. If DLSS
 feature creation fails after the game changes modes, the same window-thread
@@ -1298,9 +1314,8 @@ pixels. Display or streaming measurements establish downstream delivery.
 The recorder keeps at most seven full images, up to 224 MiB of packed pixels.
 It reads one staging texture per later Present, after the measured interval.
 The wait and readback each expire after 240 Present polls or 20 seconds (tested
-on the next poll or status request). The current master enables FG on SDR only.
-A request on that path cannot produce an HDR group. The capture adds no HDR
-generation and requires the qualified mono HDR presenter to admit FG first.
+on the next poll or status request). The capture requires a qualified mono HDR
+FG Present path. With SDR or real-only HDR, the request expires without an HDR group.
 
 A CPU-only fixture exercises the output writer with padded rows, signed scRGB,
 complete 2× through 6× sequences and rejected gaps. It creates a new output
