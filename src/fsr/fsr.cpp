@@ -7,6 +7,7 @@
 // uploaded with Map(WRITE_DISCARD) per dispatch. Everything runs on the immediate context the caller
 // hands in, under the caller's private device context state.
 #include "fsr/fsr.h"
+#include "core/ctxgate.h"
 
 #include <windows.h>
 #include <d3d11_1.h>
@@ -1066,10 +1067,19 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   // uses the same immediate context), so hold it for the whole evaluation, as the upscaler does.
   ComPtr<ID3D10Multithread> mt;
   if (FAILED(ctx->QueryInterface(IID_PPV_ARGS(&mt)))) mt.Reset();
+  // Where the CPU time goes when an evaluation is slow (logged below; a stall diagnostic).
+  LARGE_INTEGER qf, q[7];
+  QueryPerformanceFrequency(&qf);
+  QueryPerformanceCounter(&q[0]);
   if (mt) mt->Enter();
+  // Holding the context lock: the present thread's gate must not hold us (it would wait for this lock
+  // while each of our context calls waits out the gate's 20 ms deadline: seconds per frame on the Deck).
+  ++g_ctx_gate_exempt;
+  QueryPerformanceCounter(&q[1]);
   ComPtr<ID3DDeviceContextState> prev;
   ctx1->SwapDeviceContextState(G.own_state.Get(), &prev);
   const int t = G.timer.start(ctx);
+  QueryPerformanceCounter(&q[2]);
 
   FfxResource depth = fg_texture(in.depth, L"Pharos depth"), mv = fg_texture(in.mv, L"Pharos motion");
   FfxResource color = fg_texture(in.color, L"Pharos backbuffer"), output = fg_texture(in.output, L"Pharos generated");
@@ -1097,6 +1107,7 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   memcpy(&p.cameraForward, in.cam_fwd, sizeof(in.cam_fwd));
   FfxErrorCode r = ffxFrameInterpolationPrepare(&c.fi, &p);
   G.timer.mark(ctx, t, 1);
+  QueryPerformanceCounter(&q[3]);
 
   FfxOpticalflowDispatchDescription o{};
   o.commandList = ctx;
@@ -1108,6 +1119,7 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   o.minMaxLuminance = {0.0f, 1.0f};
   if (r == FFX_OK) r = ffxOpticalflowContextDispatch(&c.of, &o);
   G.timer.mark(ctx, t, 2);
+  QueryPerformanceCounter(&q[4]);
 
   FfxFrameInterpolationDispatchDescription d{};
   d.commandList = ctx;
@@ -1137,9 +1149,19 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   d.reconstructedPrevDepth = p.reconstructedPrevDepth;
   if (r == FFX_OK) r = ffxFrameInterpolationDispatch(&c.fi, &d);
   G.timer.stop(ctx, t);
+  QueryPerformanceCounter(&q[5]);
 
   ctx1->SwapDeviceContextState(prev.Get(), nullptr);
+  --g_ctx_gate_exempt;
   if (mt) mt->Leave();
+  QueryPerformanceCounter(&q[6]);
+  const auto ms = [&](int a, int b) { return 1000.0 * double(q[b].QuadPart - q[a].QuadPart) / double(qf.QuadPart); };
+  if (ms(0, 6) > 50.0) {
+    static std::atomic<int> slow{0};
+    if (slow++ < 40)
+      ACO_LOG("fsr-fg: slow evaluation %.1f ms: lock %.1f, state %.1f, prepare %.1f, optical flow %.1f, interpolation %.1f, "
+              "restore %.1f", ms(0, 6), ms(0, 1), ms(1, 2), ms(2, 3), ms(3, 4), ms(4, 5), ms(5, 6));
+  }
   if (r != FFX_OK) {
     static std::atomic<int> n{0};
     if (n++ < 5) ACO_LOG("fsr-fg: dispatch failed: 0x%08x", unsigned(r));

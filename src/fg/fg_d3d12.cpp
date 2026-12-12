@@ -1506,6 +1506,13 @@ void present_loop() {
     // the later generated presents' own copy/Present time.
     int64_t between = t_real - t_gen_ret;
     if (shown > 1) between -= (copy_g + pres_g) * int64_t(shown - 1) / int64_t(shown);
+    if (t5 - j.arrive_us > 200000) {  // a stall diagnostic: which step held this job
+      static std::atomic<int> slow{0};
+      if (slow++ < 40)
+        ACO_LOG("fg12: slow present job %.1f ms: pickup %.1f | copy %.1f, Present %.1f (generated) | wait %.1f | copy %.1f, "
+                "Present %.1f (real)", (t5 - j.arrive_us) / 1000.0, (t_first - j.arrive_us) / 1000.0, copy_g / 1000.0,
+                pres_g / 1000.0, between / 1000.0, (t4 - t_real) / 1000.0, (t5 - t4) / 1000.0);
+    }
     P.seg_us[0] += t_first - j.arrive_us;
     P.seg_us[1] += copy_g;
     P.seg_us[2] += pres_g;

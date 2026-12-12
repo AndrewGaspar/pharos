@@ -1,0 +1,35 @@
+# Steam Deck lab (ac-dlss tools/lab/profiles/deck.set): the High preset at the instance's display size (the
+# values the Deck's own ACO.ini had on 2026-12-12: below lab.set's Ultra High on Character, Clutter, Environment,
+# Fog, Shadow, SSAO, Tessellation and Water), uncapped in the game; Pharos's [reflex] fps_limit (the Deck preset: 45)
+# holds the base rate.
+aco:[Graphics]WindowMode=3
+aco:[Graphics]FullscreenWidth={width}
+aco:[Graphics]FullscreenHeight={height}
+aco:[Graphics]VSyncMode=0
+aco:[Graphics]MaxFPS=0
+aco:[Graphics]AdaptiveQuality=0
+aco:[Graphics]Antialiasing=3
+aco:[Graphics]Bloom=1
+aco:[Graphics]Character=3
+aco:[Graphics]CharacterTexture=3
+aco:[Graphics]Cloud=1
+aco:[Graphics]Clutter=3
+aco:[Graphics]CrowdDensity=0
+aco:[Graphics]Culling=0
+aco:[Graphics]DOF=1
+aco:[Graphics]Environment=3
+aco:[Graphics]Fog=1
+aco:[Graphics]Lighting=0
+aco:[Graphics]Particle=0
+aco:[Graphics]PostEffect=0
+aco:[Graphics]Reflection=2
+aco:[Graphics]Shadow=3
+aco:[Graphics]SSAO=1
+aco:[Graphics]Terrain=1
+aco:[Graphics]Tessellation=2
+aco:[Graphics]Texture=3
+aco:[Graphics]TextureFiltering=2
+aco:[Graphics]Water=2
+aco:[Graphics]Wind=0
+aco:[Graphics]RefreshRate={refresh}
+pharos:[reflex]fps_limit=45

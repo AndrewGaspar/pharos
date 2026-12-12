@@ -327,7 +327,12 @@ std::vector<D3D_SHADER_MACRO> defines_for(Key key, bool half) {
     case kOpticalFlow:
       // Defined (empty, no WaveSize attribute in SM5): keeps the search's msad4 path, the SDK's choice
       // for hardware with a fast msad4 (AMD). Elsewhere the plain SAD loop.
-      if (g_amd.load()) d.push_back({"FFX_PREFER_WAVE64", ""});
+      // Diagnostic override: PHAROS_FSR_MSAD4=0|1 in the environment.
+      static const int msad4 = [] {
+        char v[8] = {};
+        return GetEnvironmentVariableA("PHAROS_FSR_MSAD4", v, sizeof v) ? atoi(v) : -1;
+      }();
+      if (msad4 == 1 || (msad4 < 0 && g_amd.load())) d.push_back({"FFX_PREFER_WAVE64", ""});
       break;
   }
   d.push_back({nullptr, nullptr});
