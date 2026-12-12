@@ -9,7 +9,11 @@ namespace aco {
 //
 // [upscaler]
 // enabled=1             ; 0 = leave the game's TAA alone
-// backend=dlss          ; dlss | bilinear (no temporal AA; for A/B and debugging)
+// backend=auto          ; auto (DLSS on NVIDIA, else FSR) | dlss | fsr | bilinear (no temporal AA; debugging)
+// quality=custom        ; custom (render_scale as set) | native | quality | balanced | performance |
+//                       ; ultra_performance: the render scale at the backend's own ratio
+// fsr_sharpness=0.5     ; FSR's RCAS sharpening, 0 (off) .. 1
+// fsr_fp16=auto         ; auto (if the device has 16-bit min precision) | on | off: FSR's FP16 shaders
 // preset=M              ; DLSS render preset letter (J,K,L,M), or "default"
 // debug=none            ; none | motion | depth  (replaces the output with a visualisation)
 // jitter_x=1            ; multipliers applied to the engine's SubPixelJitter before DLSS
@@ -26,7 +30,10 @@ namespace aco {
 // fps_limit=0           ; >0: Reflex frame rate cap (e.g. 160 just below a 165 Hz refresh)
 struct Config {
   bool enabled = true;
-  std::string backend = "dlss";
+  std::string backend = "auto";
+  std::string quality = "custom";
+  float fsr_sharpness = 0.5f;
+  std::string fsr_fp16 = "auto";
   std::string preset = "M";
   std::string debug = "none";
   float jitter_x = 1.0f, jitter_y = 1.0f;
@@ -36,7 +43,8 @@ struct Config {
   std::string mip_bias = "auto";
   float mip_bias_offset = 0.0f;
   bool latency_log = false;
-  std::string fg_mode = "off";  // [fg] mode: off | on (Vulkan route, broken) | d3d12 (DLSS Frame Generation)
+  std::string fg_mode = "off";  // [fg] mode: off | on (Vulkan route, broken) | d3d12 (Frame Generation: DLSS-G or FSR)
+  std::string fg_backend = "auto";  // [fg] backend: auto (DLSS-G on NVIDIA, else FSR 3.1) | dlss | fsr
   float fg_mv_scale = 1.0f;     // [fg] mv_scale: motion vector normalisation (UV units -> 1)
   std::string fg_show = "both";  // [fg] show: both | generated | real (debug: present only one kind)
   bool fg_pacing = true;

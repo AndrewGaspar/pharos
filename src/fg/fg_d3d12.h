@@ -59,5 +59,8 @@ void fg12_after_resize(IDXGISwapChain* sc);
 float fg12_auto_cap();
 // Frame Generation presented generated frames for the last game frame (mode=d3d12, toggled on, ready).
 bool fg12_generating();
+// [fg] mode=d3d12 can run on an adapter of this PCI vendor: DLSS-G needs NVIDIA, FSR 3.1 ([fg] backend
+// auto or fsr) runs anywhere.
+bool fg12_supported(uint32_t vendor);
 
 } // namespace aco

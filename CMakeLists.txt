@@ -8,6 +8,34 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(DLSS_SDK ${CMAKE_SOURCE_DIR}/third_party/DLSS-310.9.16 CACHE PATH "NVIDIA DLSS SDK root")
+# AMD FidelityFX SDK (MIT; scripts/fetch-deps): FSR 3.1 host code (upscaler, frame interpolation, optical
+# flow) and HLSL (src/fsr).
+set(FFX_SDK ${CMAKE_SOURCE_DIR}/third_party/FidelityFX-SDK-1.1.4/sdk CACHE PATH "AMD FidelityFX SDK sdk/ directory")
+if(NOT EXISTS "${FFX_SDK}/src/components/opticalflow/ffx_opticalflow.cpp")
+  message(FATAL_ERROR "FidelityFX SDK not found at ${FFX_SDK}: run scripts/fetch-deps")
+endif()
+set(FFX_HOST_SOURCES
+  ${FFX_SDK}/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+  ${FFX_SDK}/src/components/frameinterpolation/ffx_frameinterpolation.cpp
+  ${FFX_SDK}/src/components/opticalflow/ffx_opticalflow.cpp
+  ${FFX_SDK}/src/shared/ffx_object_management.cpp
+  ${FFX_SDK}/src/shared/ffx_assert.cpp)
+# The SDK's code as it is: its own include paths, <bit> and <cstring> (std::popcount, memset: MSVC gets
+# them implicitly), no warnings.
+set_source_files_properties(${FFX_HOST_SOURCES} PROPERTIES
+  INCLUDE_DIRECTORIES "${FFX_SDK}/include/FidelityFX/host;${FFX_SDK}/src/shared;${FFX_SDK}/src/components/fsr3upscaler;${FFX_SDK}/src/components/frameinterpolation;${FFX_SDK}/src/components/opticalflow"
+  COMPILE_OPTIONS "-include;bit;-include;cstring;-w")
+# Its HLSL, embedded for the runtime compile (src/fsr/shaders.cpp).
+file(GLOB_RECURSE FFX_HLSL_INPUTS CONFIGURE_DEPENDS
+  ${FFX_SDK}/include/FidelityFX/gpu/*.h ${FFX_SDK}/src/backends/dx12/shaders/fsr3upscaler/*.hlsl
+  ${FFX_SDK}/src/backends/dx12/shaders/frameinterpolation/*.hlsl ${FFX_SDK}/src/backends/dx12/shaders/opticalflow/*.hlsl)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
+  COMMAND ${CMAKE_COMMAND} -DSDK=${FFX_SDK} -DOUT=${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
+          -P ${CMAKE_SOURCE_DIR}/cmake/embed_fsr_hlsl.cmake
+  DEPENDS ${CMAKE_SOURCE_DIR}/cmake/embed_fsr_hlsl.cmake ${FFX_HLSL_INPUTS}
+  COMMENT "Embedding the FidelityFX FSR 3.1 HLSL (upscaler, frame interpolation, optical flow)")
+set_source_files_properties(src/fsr/shaders.cpp PROPERTIES
+  OBJECT_DEPENDS ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc)
 
 # d3d11.dll proxy: loaded from the game directory, forwards to the system d3d11 (DXVK under Proton).
 set(D3D11_RENDER_SOURCES
@@ -60,6 +88,10 @@ set(D3D11_RENDER_SOURCES
   src/world/lodpatch.cpp
   src/dlss/upscaler.cpp
   src/dlss/render_scale.cpp
+  src/fsr/fsr.cpp
+  src/fsr/shaders.cpp
+  ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
+  ${FFX_HOST_SOURCES}
   src/trace/bloom_probe.cpp
   src/trace/trace.cpp
   src/proxy.cpp
@@ -90,8 +122,9 @@ add_stereo_splash(aco_d3d11 src/core/art/origins_splash_stereo.bmp)
 set(VULKAN_HEADERS ${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers-1.4.329 CACHE PATH "Khronos Vulkan-Headers root")
 function(configure_d3d11_renderer target)
   set_target_properties(${target} PROPERTIES OUTPUT_NAME d3d11 PREFIX "")
-  target_include_directories(${target} PRIVATE src ${DLSS_SDK}/include ${VULKAN_HEADERS}/include)
-  target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+  target_include_directories(${target} PRIVATE src ${DLSS_SDK}/include ${VULKAN_HEADERS}/include ${FFX_SDK}/include
+    ${CMAKE_BINARY_DIR}/generated)
+  target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1 FFX_GCC)
   target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wno-unknown-pragmas;-fno-strict-aliasing>")
   target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++ -Wl,--enable-stdcall-fixup)
   target_link_libraries(${target} PRIVATE dxguid uuid ole32 shell32 advapi32 ws2_32)

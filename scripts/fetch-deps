@@ -17,3 +17,21 @@ VKH=1.4.329
 if [[ ! -d Vulkan-Headers-$VKH ]]; then
   curl -L https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$VKH.tar.gz | tar xz
 fi
+# AMD FidelityFX SDK v1.1.4 (MIT): the host code and HLSL of FSR 3.1.4's upscaler, frame interpolation
+# and optical flow, for Pharos's D3D11 FSR backend (src/fsr/). Only the files that backend builds from
+# (sparse checkout, a few MB of 450). Re-fetched when an older checkout lacks a component.
+FFX=1.1.4
+if [[ ! -d FidelityFX-SDK-$FFX/sdk/src/components/opticalflow ]]; then
+  rm -rf "FidelityFX-SDK-$FFX"
+  rm -rf "FidelityFX-SDK-$FFX.tmp"
+  git clone -q --depth 1 --filter=blob:none --sparse --branch "v$FFX" \
+    https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git "FidelityFX-SDK-$FFX.tmp"
+  git -C "FidelityFX-SDK-$FFX.tmp" sparse-checkout set --no-cone /LICENSE.txt '/sdk/include/FidelityFX/host/*.h' \
+    '/sdk/include/FidelityFX/gpu/*.h' /sdk/include/FidelityFX/gpu/fsr3upscaler/ /sdk/include/FidelityFX/gpu/spd/ /sdk/include/FidelityFX/gpu/fsr1/ \
+    /sdk/include/FidelityFX/gpu/frameinterpolation/ /sdk/include/FidelityFX/gpu/opticalflow/ \
+    /sdk/src/components/fsr3upscaler/ /sdk/src/components/frameinterpolation/ /sdk/src/components/opticalflow/ \
+    /sdk/src/shared/ /sdk/src/backends/dx12/shaders/fsr3upscaler/ /sdk/src/backends/dx12/shaders/frameinterpolation/ \
+    /sdk/src/backends/dx12/shaders/opticalflow/
+  rm -rf "FidelityFX-SDK-$FFX.tmp/.git"
+  mv "FidelityFX-SDK-$FFX.tmp" "FidelityFX-SDK-$FFX"
+fi

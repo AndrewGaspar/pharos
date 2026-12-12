@@ -165,11 +165,19 @@ bool render_chain(const ChainDevice& info, bool presenting = false) {
       info.dev->AddRef();  // the renderer's device-bound caches last for the game session
       trace_set_immediate(imm.Get());
       stereo_init(info.dev, imm.Get());
+      // The upscaler and Frame Generation run on every vendor ([upscaler] / [fg] backend: DLSS and
+      // DLSS-G need NVIDIA, FSR 3.1 doesn't). Reflex is NVIDIA-only: one line says so, and its callers
+      // stay inert ([reflex] fps_limit is then kept by the CPU limiter, reflex.cpp cpu_limit).
+      upscaler_init(info.dev, imm.Get(), info.vendor == kNvidia);
       if (info.vendor == kNvidia) {
-        upscaler_init(info.dev, imm.Get());
         reflex_on_device(info.dev);
       } else {
-        ACO_LOG("upscaler: presenting adapter vendor=%04x, using game TAA", info.vendor);
+        ACO_LOG("reflex: presenting adapter vendor=%04x is not NVIDIA: Reflex off ([reflex] fps_limit still holds, on the CPU)",
+                info.vendor);
+        if (config().fg_mode != "off")
+          ACO_LOG("fg: presenting adapter vendor=%04x is not NVIDIA: %s", info.vendor,
+                  fg12_supported(info.vendor) ? "Frame Generation uses FSR 3.1 ([fg] backend)"
+                                              : "DLSS Frame Generation off ([fg] backend=dlss)");
       }
       g_present_window = info.window;
       g_present_device.store(info.dev, std::memory_order_release);
@@ -262,7 +270,8 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   QueryPerformanceCounter(&a);
   HRESULT hr = S_OK;
   const bool plain =
-      info.vendor != kNvidia || stereo_active() || stereo_wide(self) || !fg_present(self, sync, flags, real_present, &hr);
+      !(info.vendor == kNvidia || fg12_supported(info.vendor)) || stereo_active() || stereo_wide(self) ||
+      !fg_present(self, sync, flags, real_present, &hr);
   LARGE_INTEGER call;
   QueryPerformanceCounter(&call);
   if (plain) hr = real_present(self, sync, flags);
@@ -305,7 +314,7 @@ HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* self, UINT index, REFIID 
   if (eligible && vswap_get_buffer(self, index, riid, out)) return S_OK;
 #endif
   if (eligible && stereo_get_buffer(self, index, riid, out, real)) return S_OK;
-  return fg12_get_buffer(self, index, riid, out, real, eligible && info.vendor == kNvidia);
+  return fg12_get_buffer(self, index, riid, out, real, eligible && fg12_supported(info.vendor));
 }
 HRESULT STDMETHODCALLTYPE hk_GetDesc(IDXGISwapChain* self, DXGI_SWAP_CHAIN_DESC* d);
 HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* self, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
@@ -316,7 +325,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* self, UINT n, UINT w,
     if (SUCCEEDED(hr)) fg12_after_resize(self);
     return hr;
   }
-  if (info.vendor == kNvidia && n && config().fg_mode == "d3d12" && config().fg_buffers > 0 &&
+  if (fg12_supported(info.vendor) && n && config().fg_buffers > 0 &&
       n < UINT(config().fg_buffers)) n = config().fg_buffers;
   ACO_LOG("ResizeBuffers %ux%u fmt=%d n=%u", w, h, f, n);
 #ifdef AEGIS_ODYSSEY
@@ -389,7 +398,7 @@ void install_swapchain(IDXGISwapChain* sc) {
 HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** out) {
   const auto info = creating_chain(dev, desc ? desc->OutputWindow : nullptr);
   const bool eligible = render_chain(info);
-  if (eligible && info.vendor == kNvidia && config().fg_mode == "d3d12" && config().fg_buffers > 0 && desc->BufferCount < UINT(config().fg_buffers)) {
+  if (eligible && fg12_supported(info.vendor) && config().fg_buffers > 0 && desc->BufferCount < UINT(config().fg_buffers)) {
     ACO_LOG("fg: swapchain buffer count %u -> %d", desc->BufferCount, config().fg_buffers);
     desc->BufferCount = config().fg_buffers;
   }
@@ -491,7 +500,8 @@ namespace aco {
 HMODULE d3d11_system_module() { return real_d3d11(); }
 bool d3d11_upscale_device(ID3D11Device* dev) {
   auto* active = g_present_device.load(std::memory_order_acquire);
-  return (!active || active == dev) && device_vendor(dev) == kNvidia;
+  // Any vendor: FSR upscales there too. (Only the presenting device, once there is one.)
+  return !active || active == dev;
 }
 void d3d11_device_created(ID3D11Device* dev, const char* via) { on_device(dev, via); }
 void d3d11_swapchain_created(IDXGISwapChain* sc) { install_swapchain(sc); }

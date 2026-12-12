@@ -55,7 +55,12 @@ float read_float(const wchar_t* key, float def, const wchar_t* section = L"upsca
 Config load() {
   Config c;
   c.enabled = read_float(L"enabled", 1.0f) != 0.0f;
-  c.backend = read_str(L"backend", "dlss");
+  // auto: DLSS where NGX runs (NVIDIA), FSR elsewhere. The other titles' ports keep DLSS-only until
+  // FSR is verified there.
+  c.backend = read_str(L"backend", title::origins ? "auto" : "dlss");
+  c.quality = read_str(L"quality", "custom");
+  c.fsr_sharpness = read_float(L"fsr_sharpness", 0.5f);
+  c.fsr_fp16 = read_str(L"fsr_fp16", "auto");
   c.preset = read_str(L"preset", "M");
   c.debug = read_str(L"debug", "none");
   c.jitter_x = read_float(L"jitter_x", 1.0f);
@@ -68,6 +73,7 @@ Config load() {
   c.mip_bias_offset = read_float(L"mip_bias_offset", 0.0f);
   c.latency_log = read_float(L"latency_log", 0.0f) != 0.0f;
   c.fg_mode = read_str(L"mode", "off", L"fg");
+  c.fg_backend = read_str(L"backend", "auto", L"fg");
   c.fg_mv_scale = read_float(L"mv_scale", 1.0f, L"fg");
   c.fg_pacing = read_float(L"pacing", 1.0f, L"fg") != 0.0f;
   c.fg_show = read_str(L"show", "both", L"fg");
@@ -247,11 +253,12 @@ Config load() {
 }
 
 bool same(const Config& a, const Config& b) {
-  return a.enabled == b.enabled && a.backend == b.backend && a.preset == b.preset && a.debug == b.debug &&
+  return a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
+         a.fsr_sharpness == b.fsr_sharpness && a.fsr_fp16 == b.fsr_fp16 && a.preset == b.preset && a.debug == b.debug &&
          a.jitter_x == b.jitter_x && a.jitter_y == b.jitter_y && a.mv_x == b.mv_x && a.mv_y == b.mv_y &&
          a.render_scale == b.render_scale && a.particle_samples == b.particle_samples &&
          a.mip_bias == b.mip_bias && a.mip_bias_offset == b.mip_bias_offset &&
-         a.latency_log == b.latency_log && a.fg_mode == b.fg_mode && a.fg_mv_scale == b.fg_mv_scale && a.fg_pacing == b.fg_pacing && a.fg_show == b.fg_show && a.fg_debug_fill == b.fg_debug_fill && a.fg_ngx_log == b.fg_ngx_log && a.fg_bb_format_dxgi == b.fg_bb_format_dxgi && a.fg_extra == b.fg_extra && a.fg_input == b.fg_input && a.fg_swap_outputs == b.fg_swap_outputs && a.fg_hudless == b.fg_hudless && a.fg_refresh_hz == b.fg_refresh_hz && a.fg_target_hz == b.fg_target_hz && a.fg_count == b.fg_count && a.fg_count_min == b.fg_count_min && a.fg_count_max == b.fg_count_max && a.fg_show_index == b.fg_show_index && a.fg_raw_output == b.fg_raw_output && a.fg_trace_cu == b.fg_trace_cu && a.fg_hide_handle64 == b.fg_hide_handle64 && a.fg12_descriptor_heap == b.fg12_descriptor_heap && a.fg_verify == b.fg_verify && a.fg_camera == b.fg_camera && a.fg_pace == b.fg_pace && a.fg_sets == b.fg_sets && a.fg_auto_cap == b.fg_auto_cap && a.fg_auto_cap_lag == b.fg_auto_cap_lag && a.fg_auto_cap_lag_from == b.fg_auto_cap_lag_from && a.fg_auto_cap_min == b.fg_auto_cap_min && a.fg_auto_cap_max == b.fg_auto_cap_max && a.fg_pace_relax == b.fg_pace_relax && a.fg_done_fence == b.fg_done_fence && a.fg_ts_guard == b.fg_ts_guard && a.fg_camera_unjitter == b.fg_camera_unjitter && a.fg_mv_units == b.fg_mv_units && a.fg_trace_presents == b.fg_trace_presents && a.fg_trace_shots == b.fg_trace_shots && a.fg_present_gate == b.fg_present_gate && a.fg_sync == b.fg_sync && a.fg_frame_latency == b.fg_frame_latency && a.fg_skip == b.fg_skip && a.fg_enabled == b.fg_enabled && a.fg_toggle_key == b.fg_toggle_key && a.fg_buffers == b.fg_buffers && a.fg_present_thread == b.fg_present_thread && a.fg_create_extra == b.fg_create_extra && a.reflex == b.reflex && a.reflex_fps_limit == b.reflex_fps_limit && a.reflex_limiter == b.reflex_limiter &&
+         a.latency_log == b.latency_log && a.fg_mode == b.fg_mode && a.fg_backend == b.fg_backend && a.fg_mv_scale == b.fg_mv_scale && a.fg_pacing == b.fg_pacing && a.fg_show == b.fg_show && a.fg_debug_fill == b.fg_debug_fill && a.fg_ngx_log == b.fg_ngx_log && a.fg_bb_format_dxgi == b.fg_bb_format_dxgi && a.fg_extra == b.fg_extra && a.fg_input == b.fg_input && a.fg_swap_outputs == b.fg_swap_outputs && a.fg_hudless == b.fg_hudless && a.fg_refresh_hz == b.fg_refresh_hz && a.fg_target_hz == b.fg_target_hz && a.fg_count == b.fg_count && a.fg_count_min == b.fg_count_min && a.fg_count_max == b.fg_count_max && a.fg_show_index == b.fg_show_index && a.fg_raw_output == b.fg_raw_output && a.fg_trace_cu == b.fg_trace_cu && a.fg_hide_handle64 == b.fg_hide_handle64 && a.fg12_descriptor_heap == b.fg12_descriptor_heap && a.fg_verify == b.fg_verify && a.fg_camera == b.fg_camera && a.fg_pace == b.fg_pace && a.fg_sets == b.fg_sets && a.fg_auto_cap == b.fg_auto_cap && a.fg_auto_cap_lag == b.fg_auto_cap_lag && a.fg_auto_cap_lag_from == b.fg_auto_cap_lag_from && a.fg_auto_cap_min == b.fg_auto_cap_min && a.fg_auto_cap_max == b.fg_auto_cap_max && a.fg_pace_relax == b.fg_pace_relax && a.fg_done_fence == b.fg_done_fence && a.fg_ts_guard == b.fg_ts_guard && a.fg_camera_unjitter == b.fg_camera_unjitter && a.fg_mv_units == b.fg_mv_units && a.fg_trace_presents == b.fg_trace_presents && a.fg_trace_shots == b.fg_trace_shots && a.fg_present_gate == b.fg_present_gate && a.fg_sync == b.fg_sync && a.fg_frame_latency == b.fg_frame_latency && a.fg_skip == b.fg_skip && a.fg_enabled == b.fg_enabled && a.fg_toggle_key == b.fg_toggle_key && a.fg_buffers == b.fg_buffers && a.fg_present_thread == b.fg_present_thread && a.fg_create_extra == b.fg_create_extra && a.reflex == b.reflex && a.reflex_fps_limit == b.reflex_fps_limit && a.reflex_limiter == b.reflex_limiter &&
          a.reflex_probe == b.reflex_probe && a.reflex_markers == b.reflex_markers &&
          a.reflex_marker_set == b.reflex_marker_set && a.reflex_optimize == b.reflex_optimize &&
          a.toggle_key == b.toggle_key && a.cloth_mode == b.cloth_mode && a.cloth_scale == b.cloth_scale &&
@@ -295,9 +302,10 @@ bool config_reload() {
     g_generation.fetch_add(1);
     g_file = c;
     g_config = c;
-    ACO_LOG("config: enabled=%d backend=%s preset=%s debug=%s jitter=(%g,%g) mv=(%g,%g) render_scale=%g mip_bias=%s%+g latency_log=%d reflex=%s fps_limit=%g",
-            c.enabled, c.backend.c_str(), c.preset.c_str(), c.debug.c_str(), c.jitter_x, c.jitter_y, c.mv_x, c.mv_y,
-            c.render_scale, c.mip_bias.c_str(), c.mip_bias_offset, c.latency_log, c.reflex.c_str(), c.reflex_fps_limit);
+    ACO_LOG("config: enabled=%d backend=%s quality=%s fsr_sharpness=%g preset=%s debug=%s jitter=(%g,%g) mv=(%g,%g) render_scale=%g mip_bias=%s%+g latency_log=%d reflex=%s fps_limit=%g",
+            c.enabled, c.backend.c_str(), c.quality.c_str(), c.fsr_sharpness, c.preset.c_str(), c.debug.c_str(), c.jitter_x,
+            c.jitter_y, c.mv_x, c.mv_y, c.render_scale, c.mip_bias.c_str(), c.mip_bias_offset, c.latency_log,
+            c.reflex.c_str(), c.reflex_fps_limit);
   }
   g_loaded = true;
   return changed;

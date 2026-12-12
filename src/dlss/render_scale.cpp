@@ -11,6 +11,7 @@
 #include "core/config.h"
 #include "core/d3d11_title.h"
 #include "core/log.h"
+#include "dlss/upscaler.h"
 
 namespace aco {
 namespace {
@@ -86,6 +87,22 @@ struct State {
   float pending_value = 0.0f;
   int not_ready = 0;
 } S;
+
+// [upscaler] quality -> render scale, at the backend's own ratios: DLSS's (NVIDIA's programming guide:
+// 0.667 / 0.58 / 0.5 / 0.333) or FSR's (AMD's: 1/1.5, 1/1.7, 1/2, 1/3). Before the backend is known
+// (DllMain, backend=auto), DLSS's: the live apply moves to FSR's once auto has resolved to it.
+float configured_scale(const Config& cfg) {
+  if (cfg.quality.empty() || cfg.quality == "custom") return cfg.render_scale;
+  const char* b = upscaler_backend();
+  const bool fsr = !strcmp(b, "fsr") || (!*b && cfg.backend == "fsr");
+  const std::string& q = cfg.quality;
+  if (q == "native") return 1.0f;
+  if (q == "quality") return fsr ? 1.0f / 1.5f : 0.667f;
+  if (q == "balanced") return fsr ? 1.0f / 1.7f : 0.58f;
+  if (q == "performance") return 0.5f;
+  if (q == "ultra_performance") return fsr ? 1.0f / 3.0f : 0.333f;
+  return cfg.render_scale;
+}
 
 uintptr_t image() { return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)); }
 
@@ -182,10 +199,12 @@ float render_scale_preinit() {
   if (ini.empty()) return 1.0f;
   S.game_value = read_ini_scale(ini);
   if (!plausible(S.game_value)) S.game_value = 1.0f;
-  S.last_config = cfg.render_scale;
-  if (cfg.enabled && cfg.render_scale > 0.0f) {
-    write_ini_scale(ini, cfg.render_scale);
-    ACO_LOG("upscaler: set %ls PixelDensity=%.5f (the ini had %g)", title::game_ini + 1, cfg.render_scale, S.game_value);
+  const float want = configured_scale(cfg);
+  S.last_config = want;
+  if (cfg.enabled && want > 0.0f) {
+    write_ini_scale(ini, want);
+    ACO_LOG("upscaler: set %ls PixelDensity=%.5f (the ini had %g; quality=%s)", title::game_ini + 1, want, S.game_value,
+            cfg.quality.c_str());
   }
   const float start = read_ini_scale(ini);
   ACO_LOG("upscaler: render scale (PixelDensity) %g", start);
@@ -194,9 +213,10 @@ float render_scale_preinit() {
 
 void render_scale_on_present() {
   const Config& cfg = config();
-  if (cfg.render_scale != S.last_config) {
-    S.last_config = cfg.render_scale;
-    const float v = cfg.render_scale > 0.0f ? cfg.render_scale : S.game_value;
+  const float want = configured_scale(cfg);
+  if (want != S.last_config) {
+    S.last_config = want;
+    const float v = want > 0.0f ? want : S.game_value;
     if (!plausible(v)) {
       ACO_LOG("render scale: %g is out of range; ignored", v);
       return;

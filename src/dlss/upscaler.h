@@ -11,7 +11,7 @@ struct IDXGISwapChain;
 
 namespace aco {
 
-// Replaces the engine's TAA resolve with DLSS Super Resolution.
+// Replaces the engine's TAA resolve with DLSS Super Resolution or AMD FSR 3.1 ([upscaler] backend).
 //
 // Frame flow (AnvilNext 2.0, Origins): ... tonemap (LDR RGBA8, render res) -> TemporalAA resolve
 // (render res) -> UI composite (display res, samples the TAA output with UVs).
@@ -19,7 +19,12 @@ namespace aco {
 //  * TemporalAA draw: record motion vectors and preserve the native TAA resolve and history.
 //  * When the split list executes on the immediate context, evaluate the upscaler.
 //  * UI composite: submit the draw with a matching successful output, otherwise use native TAA.
-void upscaler_init(ID3D11Device* dev, ID3D11DeviceContext* immediate);
+//
+// Called once with the device that presents, after device hooks. `nvidia`: its adapter is NVIDIA's
+// (DLSS is possible there; backend=auto picks DLSS there and FSR elsewhere, never loading NGX).
+void upscaler_init(ID3D11Device* dev, ID3D11DeviceContext* immediate, bool nvidia);
+// What [upscaler] backend resolves to on this machine: "dlss", "fsr", "bilinear", or "" (none / not yet).
+const char* upscaler_backend();
 void upscaler_on_resize(IDXGISwapChain* sc);  // after a successful resize of the rendering chain
 void upscaler_on_present(IDXGISwapChain* sc);
 uint64_t upscaler_frame();  // identifier used by TAA jobs for the pending Present

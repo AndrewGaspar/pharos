@@ -5,6 +5,12 @@
 // evaluate DLSS-G on our D3D12 queue (which waits on that fence), and have the D3D11 context wait for
 // the D3D12 signal before it copies the generated frame into the swapchain. No CPU waits in the
 // steady state. See docs/FRAME_GENERATION.md (D3D12 route) and tools/interop-test/.
+//
+// [fg] backend=fsr (and auto on other vendors, or when DLSS-G can't start): the same present thread,
+// proxy backbuffer, texture sets and pacing, with AMD FSR 3.1 frame interpolation + optical flow
+// evaluated on the game's own D3D11 device instead (src/fsr/, docs/FSR.md). No D3D12 device, NGX or
+// shared textures then; the generated frame is complete in the immediate context's GPU order, and an
+// event query tells the present thread when the GPU has finished it.
 #include "fg/fg_d3d12.h"
 #include "fg/camera.h"
 #include "fg/color.h"
@@ -44,6 +50,11 @@
 #include "dlss/upscaler.h"
 #include "reflex/reflex.h"
 #include "core/frame_metrics.h"
+
+#ifndef ANVIL11_FG
+#define PHAROS_FSR_FG 1
+#include "fsr/fsr.h"
+#endif
 
 #ifdef ANVIL11_FG
 #include "ports/anvil11_hdr_fg_capture.h"
@@ -144,6 +155,9 @@ struct Set {
   UINT64 gen_v[kMaxGen] = {};
   int gen_slot[kMaxGen] = {};
   UINT64 gen_ts_old[kMaxGen] = {};
+  // [fg] backend=fsr: an event query issued after the evaluation (D3D11; the GPU has finished it once
+  // GetData returns S_OK).
+  Microsoft::WRL::ComPtr<ID3D11Query> fsr_done[kMaxGen];
 };
 
 struct Feature {
@@ -155,6 +169,9 @@ struct Feature {
 };
 
 struct State {
+  // [fg] backend resolved to FSR 3.1 (decided once, on the init thread): no D3D12 objects exist.
+  bool fsr = false;
+  uint32_t vendor = 0;  // PCI vendor of the game's adapter
 
   ID3D11Device5* dev = nullptr;
   ID3D11DeviceContext4* imm = nullptr;
@@ -281,11 +298,19 @@ bool make_shared(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt, bool uav) {
   d.SampleDesc.Count = 1;
   d.Usage = D3D11_USAGE_DEFAULT;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
-  d.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
+  // FSR evaluates on this device: plain textures, nothing to share.
+  d.MiscFlags = S.fsr ? 0 : D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
   HRESULT hr = S.dev->CreateTexture2D(&d, nullptr, &s.t11);
   if (FAILED(hr)) {
     ACO_LOG("fg12: CreateTexture2D(shared %ux%u fmt %d) -> 0x%08lx", w, h, fmt, hr);
     return false;
+  }
+  if (S.fsr) {
+    s.w = w;
+    s.h = h;
+    s.fmt = fmt;
+    s.has_uav = uav;
+    return true;
   }
   IDXGIResource1* r1 = nullptr;
   HANDLE handle = nullptr;
@@ -420,6 +445,20 @@ bool init(ID3D11Device* dev) {
     return false;
   }
   ctx->Release();
+  {
+    IDXGIDevice* dxgi_dev = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    DXGI_ADAPTER_DESC ad{};
+    if (SUCCEEDED(S.dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi_dev)))) {
+      if (SUCCEEDED(dxgi_dev->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&ad))) S.vendor = ad.VendorId;
+      safe_release(adapter);
+      dxgi_dev->Release();
+    }
+  }
+#ifdef PHAROS_FSR_FG
+  // [fg] backend: fsr, or auto on an adapter that isn't NVIDIA's -> FSR 3.1, nothing below.
+  if (const std::string& b = fg_settings().fg_backend; b == "fsr" || (b != "dlss" && S.vendor != 0x10de)) return false;
+#endif
 
   // vkd3d-proton's descriptor-heap mode: in its default descriptor-buffer mode two of DLSS-G's raw
   // buffer UAVs have no CUDA descriptor (NvAPI_D3D12_GetCudaIndependentDescriptorObject fails).
@@ -546,6 +585,29 @@ bool init(ID3D11Device* dev) {
   if (avail != 1) return false;
   return true;
 }
+
+#ifdef PHAROS_FSR_FG
+// [fg] backend=fsr: compile FSR's frame interpolation and optical flow passes (this is the init thread)
+// and use them from now on. One log line says why FSR and not DLSS-G.
+bool init_fsr() {
+  const std::string& b = fg_settings().fg_backend;
+  const char* why = b == "fsr" ? "[fg] backend=fsr" : S.vendor != 0x10de ? "auto: the adapter isn't NVIDIA's"
+                                                                         : "auto: DLSS Frame Generation unavailable";
+  S.fsr = true;
+  S.caps_max_gen = 1;  // 2x
+  if (!S.fence_event) S.fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!S.game_event) S.game_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  const std::string& fp16 = fg_settings().fsr_fp16;
+  const int64_t t0 = now_us();
+  fsr::fg_start(S.dev, S.vendor, fp16 == "on" ? 1 : fp16 == "off" ? 0 : -1);
+  while (fsr::fg_status() == fsr::Status::compiling) Sleep(20);
+  const bool ok = fsr::fg_status() == fsr::Status::ready;
+  ACO_LOG("fg12: Frame Generation backend FSR 3.1 frame interpolation (%s, vendor %04x): %s after %.1f s", why, S.vendor,
+          ok ? "shaders ready" : "shaders FAILED, presenting normally", (now_us() - t0) / 1e6);
+  if (!ok) S.fsr = false;
+  return ok;
+}
+#endif
 
 bool feature_params(Feature& feature) {
   if (feature.create_params && feature.eval_params) return true;
@@ -711,6 +773,82 @@ struct Interpolation {
   unsigned long long frame_id;
 };
 
+#ifdef PHAROS_FSR_FG
+// [fg] backend=fsr: one generated frame (2x) from the set's copies of the real frame, its depth and
+// motion, on the immediate context. Same inputs as DLSS-G gets (camera from the engine, motion vectors
+// scaled to render pixels, jitter in pixels).
+bool generate_fsr(const FgInputs& in, Set& st, const Interpolation& interpolation, bool& reset, bool hudless) {
+  const Config& cfg = fg_settings();
+  st.n_gen = 0;
+  st.eval_v = 0;
+  st.gen_v[0] = 0;
+  st.gen_slot[0] = -1;
+  st.gen_ts_old[0] = 0;
+  const CamOut cam = camera_from(in.cam, cfg.fg_camera_unjitter);
+  fsr::FgFrame f;
+  f.color = st.color.t11;
+  f.hudless = hudless ? st.hudless.t11 : nullptr;
+  f.depth = st.depth.t11;
+  f.mv = st.mv.t11;
+  f.output = st.out[0].t11;
+  f.render_w = in.render_w;
+  f.render_h = in.render_h;
+  f.jitter_x = in.jitter_x;
+  f.jitter_y = in.jitter_y;
+  // Our motion vectors are UV units, prev - cur: FSR takes them scaled to render pixels.
+  f.mv_scale_x = cfg.fg_mv_scale * float(in.render_w);
+  f.mv_scale_y = cfg.fg_mv_scale * float(in.render_h);
+  f.dt_ms = S.frame_interval_us > 0 ? float(S.frame_interval_us / 1000.0) : 16.7f;
+  if (cam.ok) {
+    f.near_z = cam.near_z;
+    f.fov_y = cam.fov;
+    for (int i = 0; i < 3; ++i) {
+      f.cam_pos[i] = cam.pos[i];
+      f.cam_up[i] = cam.up[i];
+      f.cam_right[i] = cam.right[i];
+      f.cam_fwd[i] = cam.fwd[i];
+    }
+  } else {
+    f.near_z = 0.1f;
+    f.fov_y = 0.789f;  // the engine's 45.2 degrees (docs/FRAME_GENERATION.md, Camera)
+  }
+  f.reset = reset;
+  f.frame_id = interpolation.frame_id;
+  if (reset) ++S.perf_resets;
+  const int64_t t0 = now_us();
+  const bool ok = fsr::fg_dispatch(S.imm, f);
+  if (ok) {
+    if (!st.fsr_done[0]) {
+      D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+      S.dev->CreateQuery(&qd, &st.fsr_done[0]);
+    }
+    if (st.fsr_done[0]) S.imm->End(st.fsr_done[0].Get());
+    st.n_gen = 1;
+    reset = false;
+  }
+  S.perf_eval_cpu_ms += (now_us() - t0) / 1000.0;
+  static int logged = 0;
+  if (logged < 3 || (!ok && logged < 20)) {
+    ++logged;
+    ACO_LOG("fg12: FSR evaluate -> %s (reset=%d, render %ux%u, jitter %.3f,%.3f, hudless %d, camera %s)", ok ? "ok" : "failed",
+            int(f.reset), in.render_w, in.render_h, in.jitter_x, in.jitter_y, int(hudless), cam.ok ? "engine" : "default");
+  }
+  if (!ok) gen_fail("FSR evaluation");
+  return ok;
+}
+
+// The present thread / inline path: wait (CPU) until the GPU has finished FSR's generated frame.
+bool fsr_wait(ID3D11Query* q, DWORD timeout_ms) {
+  if (!q) return true;
+  const int64_t deadline = now_us() + int64_t(timeout_ms) * 1000;
+  for (UINT flags = 0;; flags = D3D11_ASYNC_GETDATA_DONOTFLUSH) {  // the first call flushes
+    if (S.imm->GetData(q, nullptr, 0, flags) == S_OK) return true;
+    if (now_us() >= deadline) return false;
+    Sleep(0);
+  }
+}
+#endif
+
 bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature, const Interpolation& interpolation,
               bool& reset, bool scene_local = false, bool hdr_world = false,
               [[maybe_unused]] uint64_t serial = 0, [[maybe_unused]] uint64_t chart = 0) {
@@ -747,6 +885,9 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
   }
 #ifdef ANVIL11_FG
   if (cfg.fg_hudless && !hudless) { gen_fail("HUD-less input"); return false; }
+#endif
+#ifdef PHAROS_FSR_FG
+  if (S.fsr) return generate_fsr(in, st, interpolation, reset, hudless);
 #endif
   if (!ensure_feature(feature, width, height, in.render_w, in.render_h, format, interpolation.capacity, reset)) { gen_fail("feature"); return false; }
 
@@ -885,13 +1026,23 @@ void perf_report() {
   if (!S.perf_last) S.perf_last = now;
   double secs = (now - S.perf_last) / 1e6;
   if (secs < 2.0) return;
+#ifdef PHAROS_FSR_FG
+  double prepare = 0, flow = 0, interpolate = 0;
+  uint32_t n = 0;
+  if (S.fsr && fsr::fg_gpu_ms(&prepare, &flow, &interpolate, &n)) {
+    ACO_LOG("perf: fsr-fg gpu %.3f ms per generated frame = prepare %.3f + optical flow %.3f + interpolation %.3f (%u frames)",
+            prepare + flow + interpolate, prepare, flow, interpolate, n);
+    S.perf_gpu_ms += (prepare + flow + interpolate) * n;
+    S.perf_gpu_n += n;
+  }
+#endif
   // GPU: per real frame (all of its generated frames) and per generated frame (one evaluation).
   ACO_LOG("perf: fg real %.1f fps + generated %.1f fps = %.1f presents/s (fail %u, resets %u, cpu waits %u), eval CPU "
-          "%.2f ms GPU %.3f ms/frame (%.3f ms per generated frame, x%.2f) [d3d12]",
+          "%.2f ms GPU %.3f ms/frame (%.3f ms per generated frame, x%.2f) [%s]",
           S.perf_real / secs, S.perf_generated / secs, (S.perf_real + S.perf_generated) / secs, S.perf_fail,
           S.perf_resets, S.perf_cpu_waits, S.perf_real ? S.perf_eval_cpu_ms / S.perf_real : 0.0,
           S.perf_real ? S.perf_gpu_ms / S.perf_real : 0.0, S.perf_gpu_n ? S.perf_gpu_ms / S.perf_gpu_n : 0.0,
-          S.perf_real ? 1.0 + double(S.perf_generated) / S.perf_real : 0.0);
+          S.perf_real ? 1.0 + double(S.perf_generated) / S.perf_real : 0.0, S.fsr ? "fsr" : "d3d12");
   S.perf_last = now;
   S.perf_real = S.perf_generated = S.perf_fail = S.perf_resets = S.perf_cpu_waits = 0;
   S.perf_eval_cpu_ms = S.perf_gpu_ms = 0;
@@ -1187,6 +1338,7 @@ struct Job {
   // Per generated index: the frame is ready when the D3D12 fence reaches wait_value; its texture;
   // ring slot of its evaluation (timestamp check, -1 = none) and that slot's end timestamp before it.
   UINT64 wait_value[kMaxGen] = {};
+  ID3D11Query* fsr_done[kMaxGen] = {};  // [fg] backend=fsr: the evaluation's event query (the set owns it)
   const Set* set = nullptr;
   int ts_slot[kMaxGen] = {};
   UINT64 ts_old[kMaxGen] = {};
@@ -1203,6 +1355,9 @@ int g_active = 0;        // jobs being processed (0/1), guarded by P.m
 
 // Waits until generated frame k of the job is done on the GPU (fence, then the end-timestamp check).
 bool job_gen_ready(const Job& j, unsigned k, HANDLE event) {
+#ifdef PHAROS_FSR_FG
+  if (S.fsr) return fsr_wait(j.fsr_done[k], 100);
+#endif
   if (!wait_eval(j.wait_value[k], event, 100)) return false;
   if (j.ts_slot[k] >= 0 && S.ts_map) {
     // The evaluation's command list ends by resolving its end timestamp into this slot: until the
@@ -1583,6 +1738,7 @@ void enqueue(IDXGISwapChain* sc, PFN_RealPresent present, UINT sync, UINT flags,
   j.n_gen = st.n_gen;
   for (unsigned k = 0; k < st.n_gen; ++k) {
     j.wait_value[k] = fg_settings().fg_sync == "gpu" ? 0 : st.gen_v[k];
+    j.fsr_done[k] = st.fsr_done[k].Get();
     j.ts_slot[k] = st.gen_slot[k];
     j.ts_old[k] = st.gen_ts_old[k];
   }
@@ -1829,6 +1985,15 @@ void fg12_after_resize(IDXGISwapChain* sc) {
 float fg12_auto_cap() { return g_auto_cap.load(); }
 bool fg12_generating() { return g_fg_generating.load(); }
 
+bool fg12_supported(uint32_t vendor) {
+  const Config& cfg = fg_settings();
+  if (cfg.fg_mode != "d3d12") return false;
+#ifdef PHAROS_FSR_FG
+  if (cfg.fg_backend != "dlss") return true;  // FSR 3.1 runs on any D3D11 device
+#endif
+  return vendor == 0x10de;
+}
+
 #ifdef ANVIL11_FG
 std::mutex& fg12_ngx_bootstrap_gate() { return g_ngx_bootstrap_gate; }
 bool fg12_bootstrapping() { return P.init_state.load() == 1; }
@@ -1949,6 +2114,13 @@ static bool prepare_output(IDXGISwapChain* sc, const D3D11_TEXTURE2D_DESC& bd, F
   bool convert = fg_color::needs_pq(current.cs, bd.Format);
   if (!fg_color::supported(current.cs, bd.Format) || (convert && S.converter.compiler_failed()) || now < next_try)
     return false;
+  if (S.fsr && fg_color::is_hdr(current.cs)) {  // FSR here is wired for SDR (sRGB) back buffers only
+    static bool logged = false;
+    if (!logged) ACO_LOG("fg12: FSR frame generation runs on SDR back buffers; HDR (color space %u) presents normally",
+                         unsigned(current.cs));
+    logged = true;
+    return false;
+  }
   // Old command lists and texture sets may still be in use by a queued present or GPU evaluation.
   if (proxy && !join(0)) return false;
   if (S.done12) {
@@ -2007,6 +2179,11 @@ static void start_fg_device(IDXGISwapChain* sc) {
       Sleep(DWORD(delay_ms));
     }
     bool ok = init(dev);
+#ifdef PHAROS_FSR_FG
+    // FSR 3.1 when [fg] backend asks for it (or auto off NVIDIA: init stopped before D3D12), and as
+    // auto's fallback when DLSS-G can't start (D3D12, NGX or the feature unavailable).
+    if (!ok && S.dev && fg_settings().fg_backend != "dlss") ok = init_fsr();
+#endif
 #ifdef ANVIL11_FG
     // The real-frame HDR compositor may resume NGX as soon as it sees state 2 or 3.
     bootstrap.unlock();
@@ -2151,7 +2328,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
         // Frames alternate between two texture sets; the one we're about to overwrite was last read
         // and written by the evaluation two frames ago (normally long done).
         swap_sets();
-        if (wait_fence()->GetCompletedValue() < S.cur->eval_v) {
+        if (!S.fsr && wait_fence()->GetCompletedValue() < S.cur->eval_v) {
           ++S.perf_cpu_waits;
           reusable = wait_eval(S.cur->eval_v, S.game_event, 200) || !external;
         }
@@ -2201,6 +2378,9 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
           if (dst) {
             shown = 0;
             for (unsigned k = 0; k < st.n_gen; ++k) {
+#ifdef PHAROS_FSR_FG
+              if (S.fsr) fsr_wait(st.fsr_done[k].Get(), 200);
+#endif
               if (cfg.fg_sync != "gpu" && !wait_eval(st.gen_v[k], S.game_event, 200) && external) {
                 S.reset = true;
                 break;
@@ -2398,6 +2578,7 @@ bool stereo_device(const FgStereoInputs& inputs, ID3D11Texture2D* target) {
 bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                          const FgStereoInputs& inputs) {
   const Config& cfg = fg_settings();
+  if (S.fsr) return false;  // stereo frame generation is DLSS-G only
   if (!Stereo.active) {
     Stereo.active = true;
     fg12_break_history();

@@ -31,6 +31,8 @@
 #include "dlss/ngx.h"
 #include "dlss/render_scale.h"
 #include "dlss/sr_settings.h"
+#include "fg/camera.h"
+#include "fsr/fsr.h"
 #include "trace/trace.h"
 #include "trace/bloom_probe.h"
 
@@ -219,6 +221,18 @@ struct State {
   } feat[2];
   bool ngx_tried = false;
   std::atomic<bool> ngx_unavailable{false};
+  // The presenting adapter: NVIDIA (DLSS possible) or not; its PCI vendor id (FSR's AMD choices).
+  bool nvidia = false;
+  uint32_t vendor = 0;
+  std::atomic<int> kind{-1};  // the backend [upscaler] backend resolved to last (Kind), logged on change
+  // FSR's per-eye history bookkeeping (its contexts live in fsr.cpp).
+  struct FsrEye {
+    bool reset_next = true;
+    uint64_t last_job_frame = 0;
+    LARGE_INTEGER last_eval_time{};
+  } fsr_eye[2];
+  float fsr_fov = 1.0f, fsr_near = 0.1f;  // the last camera read (used while a frame has none)
+  bool fsr_logged = false;
   // Last job executed (for Frame Generation).
   ID3D11Resource* fg_depth = nullptr;
   uint32_t fg_rw = 0, fg_rh = 0;
@@ -246,7 +260,7 @@ struct State {
   std::atomic<uint64_t> resize_generation{0};
   std::atomic<uint64_t> frame{0};
   // per perf-window counters
-  std::atomic<uint32_t> n_taa_calls{0}, n_bail{0}, n_taa{0}, n_jobs{0}, n_dlss{0}, n_comp{0}, n_swap{0};
+  std::atomic<uint32_t> n_taa_calls{0}, n_bail{0}, n_taa{0}, n_jobs{0}, n_dlss{0}, n_fsr{0}, n_comp{0}, n_swap{0};
   std::mutex jit_mutex;
   std::set<std::pair<float, float>> jitters;
   // The render scale for the sampler LOD bias: PixelDensity from the ini before the first frame, then
@@ -260,6 +274,39 @@ struct State {
 void note_fallback(const char* reason) {
   if (!S.logged_fallback.exchange(true))
     ACO_LOG("upscaler: no upscale output (%s); using the game's TAA", reason);
+}
+
+// ---- Which upscaler ------------------------------------------------------------------------------
+// [upscaler] backend: auto = DLSS where it runs (an NVIDIA adapter whose NGX initialises), else FSR;
+// dlss = DLSS only (other adapters keep the game's TAA, without loading NGX); fsr; bilinear (debug).
+// Resolved per frame, so a live change of the key (or NGX failing) takes effect at once.
+enum class Kind { none, dlss, fsr, bilinear };
+const char* kind_name(Kind k) {
+  switch (k) {
+    case Kind::dlss: return "dlss";
+    case Kind::fsr: return "fsr";
+    case Kind::bilinear: return "bilinear";
+    default: return "";
+  }
+}
+
+Kind backend_kind(const Config& cfg) {
+  if (!S.dev) return Kind::none;
+  Kind k;
+  if (cfg.backend == "bilinear") k = Kind::bilinear;
+  else if (cfg.backend == "fsr") k = Kind::fsr;
+  else if (cfg.backend == "dlss") k = S.nvidia ? Kind::dlss : Kind::none;
+  else k = S.nvidia && !S.ngx_unavailable.load() ? Kind::dlss : Kind::fsr;  // auto (and unknown values)
+  if (k == Kind::fsr) fsr::start(S.dev, S.vendor, cfg.fsr_fp16 == "on" ? 1 : cfg.fsr_fp16 == "off" ? 0 : -1);
+  if (S.kind.exchange(int(k)) != int(k)) {
+    const char* why = k == Kind::none          ? "DLSS needs an NVIDIA GPU; the game's TAA"
+                      : cfg.backend != "auto"  ? "as set"
+                      : k == Kind::dlss        ? "NVIDIA adapter"
+                      : S.nvidia               ? "NGX unavailable on this NVIDIA adapter"
+                                               : "not an NVIDIA adapter";
+    ACO_LOG("upscaler: backend=%s -> %s (%s)", cfg.backend.c_str(), k == Kind::none ? "none" : kind_name(k), why);
+  }
+  return k;
 }
 
 bool ensure_kernels() {
@@ -510,6 +557,58 @@ bool evaluate_dlss(const Job& job, uint64_t frame) {
   return true;
 }
 
+// FSR 3.1 with the inputs DLSS gets (fsr/fsr.h): the same colour, depth, motion vectors, jitter and
+// reset rules, plus the camera's near plane and vertical FOV, which FSR uses to tell disocclusions.
+bool evaluate_fsr(const Job& job, uint64_t frame) {
+  if (!job.depth || fsr::status() != fsr::Status::ready) return false;
+  const Config& cfg = config();
+  const int eye = stereo_eye();
+  auto& F = S.fsr_eye[eye];
+  LARGE_INTEGER now, freq;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  const float dt_ms = F.last_eval_time.QuadPart ? 1000.0f * (now.QuadPart - F.last_eval_time.QuadPart) / freq.QuadPart : 16.6f;
+  F.last_eval_time = now;
+  if (job.cam.valid) {
+    const CamOut c = camera_from(job.cam, false);
+    if (c.ok && std::isfinite(c.fov) && c.fov > 0.1f && c.fov < 3.0f) {
+      S.fsr_fov = c.fov;
+      S.fsr_near = c.near_z;
+    }
+  }
+  fsr::Inputs in;
+  in.color = srv_for(job.color);
+  in.depth = srv_for(job.depth, DXGI_FORMAT_R32_FLOAT);
+  in.mv = job.mv_srv.Get();
+  in.output = S.out_uav;
+  in.render_w = job.render_w;
+  in.render_h = job.render_h;
+  in.out_w = S.out_w;
+  in.out_h = S.out_h;
+  in.jitter_x = job.jitter_x * cfg.jitter_x;
+  in.jitter_y = job.jitter_y * cfg.jitter_y;
+  in.mv_scale_x = job.render_w * cfg.mv_x;
+  in.mv_scale_y = job.render_h * cfg.mv_y;
+  in.dt_ms = dt_ms;
+  in.reset = F.reset_next || frame > F.last_job_frame + 1;
+  in.near_z = S.fsr_near;
+  in.fov_y = S.fsr_fov;
+  in.sharpness = std::clamp(cfg.fsr_sharpness, 0.0f, 1.0f);
+  if (!fsr::evaluate(S.imm, eye, in)) {
+    F.reset_next = true;
+    return false;
+  }
+  F.reset_next = false;
+  F.last_job_frame = frame;
+  if (!S.fsr_logged) {
+    S.fsr_logged = true;
+    ACO_LOG("upscaler: first FSR evaluate ok (render %ux%u -> %ux%u, jitter %g,%g, camera %s: fov %.3f near %.3f)",
+            job.render_w, job.render_h, S.out_w, S.out_h, job.jitter_x, job.jitter_y, job.cam.valid ? "read" : "not read",
+            S.fsr_fov, S.fsr_near);
+  }
+  return true;
+}
+
 void run_job(const Job& job) {
   S.valid_scene = nullptr;
   S.output_backend = nullptr;
@@ -550,18 +649,24 @@ void run_job(const Job& job) {
 
   S.n_jobs++;
   int timer = S.gpu_timer.start(S.imm);
+  const Kind kind = backend_kind(cfg);
   if (cfg.debug == "motion") {
     if (blit(job.mv_srv.Get(), job.render_w, job.render_h, kernels::kBlitMotion, 0.05f))
       S.output_backend = "motion";
   } else if (cfg.debug == "depth") {
     if (blit(srv_for(job.depth, DXGI_FORMAT_R32_FLOAT), job.render_w, job.render_h, kernels::kBlitDepth, 0.25f))
       S.output_backend = "depth";
-  } else if (cfg.backend == "bilinear") {
+  } else if (kind == Kind::bilinear) {
     if (blit(srv_for(job.color), job.render_w, job.render_h, kernels::kBlitColor, 1.0f))
       S.output_backend = "bilinear";
-  } else if (cfg.backend == "dlss" && evaluate_dlss(job, frame)) {
+  } else if (kind == Kind::dlss && evaluate_dlss(job, frame)) {
     S.output_backend = "dlss";
     S.n_dlss++;
+    std::lock_guard lock(S.jit_mutex);
+    S.jitters.emplace(job.jitter_x, job.jitter_y);
+  } else if (kind == Kind::fsr && evaluate_fsr(job, frame)) {
+    S.output_backend = "fsr";
+    S.n_fsr++;
     std::lock_guard lock(S.jit_mutex);
     S.jitters.emplace(job.jitter_x, job.jitter_y);
   }
@@ -574,6 +679,9 @@ void run_job(const Job& job) {
     S.fg_cam = job.cam;
     if (bloom_probe_wants(frame))
       bloom_probe_sample(S.dev, S.imm, frame, S.valid_eye, srv_for(job.color), S.out_srv);
+  } else if (kind == Kind::fsr) {
+    // While FSR's shaders compile (a few seconds after start), frames keep the game's TAA quietly.
+    if (fsr::status() != fsr::Status::compiling) note_fallback("FSR failed: see the fsr: lines");
   } else {
     note_fallback(S.ngx_unavailable ? "NGX initialization or capability check failed" : "upscaler job failed");
   }
@@ -607,7 +715,12 @@ bool split_here(ID3D11DeviceContext* ctx, std::shared_ptr<Job> job = {}) {
 
 bool wants_upscale() {
   const Config& cfg = config();
-  return cfg.enabled && (!S.ngx_unavailable.load() || cfg.backend == "bilinear" || cfg.debug != "none");
+  if (!cfg.enabled) return false;
+  const Kind k = backend_kind(cfg);
+  if (cfg.debug != "none" || k == Kind::bilinear) return true;
+  if (k == Kind::dlss) return !S.ngx_unavailable.load();
+  if (k == Kind::fsr) return fsr::status() != fsr::Status::failed;
+  return false;
 }
 
 bool on_linear_z(ID3D11DeviceContext* ctx) {
@@ -712,8 +825,10 @@ bool on_taa(ID3D11DeviceContext* ctx) {
   // Camera for Frame Generation ([fg] camera=engine): PassParams (cb1) and InstanceParams (cb3) are
   // pooled too; shadow them by size as well (until the first write after this, no camera).
   FgCamera cam;
-  if (((cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine") || cfg.touch_walk_to) && cb[title::pass_slot] &&
-      cb[title::instance_slot]) {
+  // FSR too: its disocclusion test needs the near plane and the vertical FOV.
+  if (((cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine") || cfg.touch_walk_to ||
+       (upscale && S.kind.load() == int(Kind::fsr))) &&
+      cb[title::pass_slot] && cb[title::instance_slot]) {
     D3D11_BUFFER_DESC b1{}, b3{};
     cb[title::pass_slot]->GetDesc(&b1);
     cb[title::instance_slot]->GetDesc(&b3);
@@ -1007,10 +1122,26 @@ ID3D11SamplerState* const* upscaler_bind_samplers(ID3D11SamplerState* const* v, 
   return swapped ? tmp : v;
 }
 
-void upscaler_init(ID3D11Device* dev, ID3D11DeviceContext* immediate) {
+const char* upscaler_backend() {
+  const int k = S.kind.load();
+  return k < 0 ? "" : kind_name(Kind(k));
+}
+
+void upscaler_init(ID3D11Device* dev, ID3D11DeviceContext* immediate, bool nvidia) {
   bloom_probe_init();
-  S.dev = dev;
   S.imm = immediate;
+  S.nvidia = nvidia;
+  {
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC ad{};
+    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->GetDesc(&ad)))
+      S.vendor = ad.VendorId;
+  }
+  S.dev = dev;
+  // Resolve the backend now: FSR's shaders start compiling while the game loads.
+  if (config().enabled) backend_kind(config());
   dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&S.dev1));
   immediate->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&S.imm1));
   D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
@@ -1056,6 +1187,7 @@ void upscaler_on_present(IDXGISwapChain* sc) {
       feature.reset_next = true;
       if (!feature.handle) feature.rw = 0;  // a fresh swapchain may permit feature creation
     }
+    for (auto& eye : S.fsr_eye) eye.reset_next = true;
     for (auto& [resource, view] : S.srv_cache) {
       resource->Release();
       safe_release(view);
@@ -1097,9 +1229,9 @@ void upscaler_on_present(IDXGISwapChain* sc) {
             S.mv_w, S.mv_h, S.out_w, S.out_h);
     {
       std::lock_guard jl(S.jit_mutex);
-      ACO_LOG("perf: taa_calls=%u bails=%u taa=%u jobs=%u dlss=%u game_composite=%u swapped=%u distinct_jitters=%zu", S.n_taa_calls.exchange(0), S.n_bail.load(), S.n_taa.exchange(0),
-              S.n_jobs.exchange(0), S.n_dlss.exchange(0), S.n_comp.exchange(0), S.n_swap.exchange(0),
-              S.jitters.size());
+      ACO_LOG("perf: taa_calls=%u bails=%u taa=%u jobs=%u dlss=%u fsr=%u game_composite=%u swapped=%u distinct_jitters=%zu",
+              S.n_taa_calls.exchange(0), S.n_bail.load(), S.n_taa.exchange(0), S.n_jobs.exchange(0), S.n_dlss.exchange(0),
+              S.n_fsr.exchange(0), S.n_comp.exchange(0), S.n_swap.exchange(0), S.jitters.size());
       S.jitters.clear();
     }
     S.perf_last = now;
