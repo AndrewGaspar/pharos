@@ -1,0 +1,33 @@
+# Steam Deck lab (ac-dlss tools/lab/profiles/deck-lower.set): one step below deck.set (High) on the heavy GPU
+# settings: Environment 2, Fog 0, Shadow 2, SSAO 0; the rest High. Pharos's [reflex] fps_limit holds the base rate.
+aco:[Graphics]WindowMode=3
+aco:[Graphics]FullscreenWidth={width}
+aco:[Graphics]FullscreenHeight={height}
+aco:[Graphics]VSyncMode=0
+aco:[Graphics]MaxFPS=0
+aco:[Graphics]AdaptiveQuality=0
+aco:[Graphics]Antialiasing=3
+aco:[Graphics]Bloom=1
+aco:[Graphics]Character=3
+aco:[Graphics]CharacterTexture=3
+aco:[Graphics]Cloud=1
+aco:[Graphics]Clutter=3
+aco:[Graphics]CrowdDensity=0
+aco:[Graphics]Culling=0
+aco:[Graphics]DOF=1
+aco:[Graphics]Environment=2
+aco:[Graphics]Fog=0
+aco:[Graphics]Lighting=0
+aco:[Graphics]Particle=0
+aco:[Graphics]PostEffect=0
+aco:[Graphics]Reflection=2
+aco:[Graphics]Shadow=2
+aco:[Graphics]SSAO=0
+aco:[Graphics]Terrain=1
+aco:[Graphics]Tessellation=2
+aco:[Graphics]Texture=3
+aco:[Graphics]TextureFiltering=2
+aco:[Graphics]Water=2
+aco:[Graphics]Wind=0
+aco:[Graphics]RefreshRate={refresh}
+pharos:[reflex]fps_limit=45

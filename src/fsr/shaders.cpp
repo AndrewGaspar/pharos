@@ -325,14 +325,16 @@ std::vector<D3D_SHADER_MACRO> defines_for(Key key, bool half) {
       });
       break;
     case kOpticalFlow:
-      // Defined (empty, no WaveSize attribute in SM5): keeps the search's msad4 path, the SDK's choice
-      // for hardware with a fast msad4 (AMD). Elsewhere the plain SAD loop.
-      // Diagnostic override: PHAROS_FSR_MSAD4=0|1 in the environment.
-      static const int msad4 = [] {
+      // FFX_PREFER_WAVE64 (defined empty: no WaveSize attribute in SM5) selects the search's msad4
+      // path, the SDK's D3D12 choice for AMD. Under DXVK msad4 has no SPIR-V instruction and is
+      // emulated, and AMD's own Vulkan build of the pass uses the plain SAD loop: so do we, everywhere
+      // (measured on the Steam Deck, r3/r4: optical flow 3.42 -> 2.83-3.01 ms). PHAROS_FSR_MSAD4=1 in
+      // the environment brings msad4 back (a diagnostic).
+      static const bool msad4 = [] {
         char v[8] = {};
-        return GetEnvironmentVariableA("PHAROS_FSR_MSAD4", v, sizeof v) ? atoi(v) : -1;
+        return GetEnvironmentVariableA("PHAROS_FSR_MSAD4", v, sizeof v) && atoi(v) == 1;
       }();
-      if (msad4 == 1 || (msad4 < 0 && g_amd.load())) d.push_back({"FFX_PREFER_WAVE64", ""});
+      if (msad4) d.push_back({"FFX_PREFER_WAVE64", ""});
       break;
   }
   d.push_back({nullptr, nullptr});

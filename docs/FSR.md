@@ -128,7 +128,9 @@ state:
   same camera, motion vector scale, jitter and reset as DLSS-G gets.
 
 The generated frame is then complete in the GPU's order before the present thread copies it to
-the swapchain. A D3D11 event query tells the present thread when the GPU has finished it, so
+the swapchain. The evaluation holds the context lock and is exempt from the present thread's
+context gate, like the upscaler; before that fix it stalled on the Deck (see Steam Deck,
+Measured). A D3D11 event query tells the present thread when the GPU has finished it, so
 pacing waits for real completion (`fsr_wait`).
 
 Limits:
@@ -155,6 +157,10 @@ passes fail visibly:
 - **FI's `UnpackVectorFieldEntries`** (`ffx_frameinterpolation_common.h`): its `out` struct is
   zero-initialised (X3508).
 - **SPD** (all effects) uses its LDS path (`FFX_SPD_NO_WAVE_OPERATIONS`).
+- **Optical flow's msad4 path** (`FFX_PREFER_WAVE64`, the SDK's D3D12 choice for AMD) is not used:
+  DXVK emulates msad4, and AMD's own Vulkan build of the pass uses the plain SAD loop.
+  Measured on the Deck: optical flow 3.41-3.43 ms with msad4, 2.83-3.01 ms without (r3 against r4).
+  `PHAROS_FSR_MSAD4=1` in the environment brings it back.
 
 The patched passes compute the same results as the originals (static: the zeroed members are
 written before use or unused; the reductions are the same sum/min over the group).
@@ -263,69 +269,180 @@ Not verified yet:
 
 ## Steam Deck
 
-### The preset
+### The presets
 
-The goal is 90 presents per second on the Steam Deck OLED's 90 Hz panel: FSR 3.1 Quality,
-then FSR frame generation 2x on a 45 fps base.
+Measured on a Steam Deck OLED at its 15 W limit (below): frame generation can't hold a 45 fps
+base there. Two Quiver presets (dist/quiver-options.toml) cover the Deck:
 
-Quiver preset `steam-deck-90` (dist/quiver-options.toml) sets:
+| preset | upscaler | frame generation | base cap (`reflex.fps_limit`) | output | panel |
+| --- | --- | --- | --- | --- | --- |
+| `steam-deck-45` | FSR 3.1 Quality (`backend=auto`) | off (`fg.enabled=0`; the F9 key turns it on) | 45 | 45 fps | 90 Hz |
+| `steam-deck-fg-72` | FSR 3.1 Quality | FSR 2x (`fg.backend=auto`, `count=2`, `target_hz=72`) | 36 | 72 presents/s | 72 Hz, game graphics one step below High on Shadows, Ambient Occlusion, Fog and Environment |
 
-| key | value |
-| --- | --- |
-| `upscaler.enabled` | 1 |
-| `upscaler.backend` | auto |
-| `upscaler.quality` | quality (render 853x533 at 1280x800) |
-| `fg.mode` | d3d12 |
-| `fg.backend` | auto |
-| `fg.enabled` | 1 |
-| `fg.count` | 2 |
-| `fg.target_hz` | 90 |
-| `reflex.fps_limit` | 45 (the base rate, held by the CPU limiter, since Reflex is off on AMD) |
-
-The ini's shipped defaults stay desktop defaults (`quality=custom`, `fps_limit=0`). The
-pharos.ini `[fg] backend` comment names the preset.
+The ini's shipped defaults stay desktop defaults (`quality=custom`, `fps_limit=0`).
 
 SteamOS settings, from the quick-access menu, Performance tab:
 
-- **Frame limit: off, or 90.** gamescope's limiter counts presents, and with FG every generated
-  frame is one. A limit of 45 would halve the output to 45 presents/s and drop the generated
-  frames or make the game wait. Pharos's own `fps_limit=45` is the base cap.
-- **Refresh rate: 90 Hz.** At a lower panel rate, set `fg.target_hz` to it and `fps_limit` to
-  half: for example 80 Hz with 40.
+- **Frame limit: off.** gamescope's limiter counts presents, and with FG every generated frame
+  is one. A limit at the base rate would halve the output. Pharos's own `fps_limit` is the base
+  cap.
+- **Refresh rate:** 90 Hz for `steam-deck-45`, 72 Hz for `steam-deck-fg-72`. In general the
+  refresh rate is twice the FG base cap, with `fg.target_hz` set to it.
 - **Allow tearing: off.**
 - **Half-rate shading: off.**
-- In the game: VSync off, frame-rate cap unlimited (Pharos caps), the High preset, the
-  1280x800 display.
+- In the game: VSync off, frame-rate cap unlimited (Pharos caps), the 1280x800 display.
 
-### Is a 45 fps base on High reachable on the Deck? (estimate)
+The pre-measurement estimate was right that 45 + FG doesn't hold, but for the wrong reason.
+- The limit is GPU time at the clocks the shared 15 W leaves the GPU (1.0-1.3 GHz).
+- FSR FG costs 5.2-6.4 ms per generated frame there, at least 2.5x the estimate's low end.
+- The CPU, which public reports name, is not the limit in Discovery Tour.
 
-This is an estimate, not a measurement.
+### Measured on the Deck (lab, 2026-12-12)
 
-- **GPU** (estimated from measured ratios):
-  - The Deck's GPU (RDNA2, 8 CU at up to 1.6 GHz, 1.6 TFLOPS FP32, 88 GB/s shared LPDDR5) is
-    about 4-5x slower in bandwidth and over 10x in compute than this lab's RTX 5070 Laptop.
-  - Scaling the measured 0.22 ms (upscale) and 0.61 ms (FG) gives roughly 1-2.5 ms for FSR
-    upscaling and 2.5-6 ms per generated frame on the Deck. That is 4-9 ms of a 22.2 ms frame:
-    a real but bearable cost, because these passes are bandwidth-bound, short and run in FP16
-    there.
-  - FSR Quality renders 0.44x the native pixels, which roughly halves the game's
-    resolution-bound GPU work.
-- **CPU** (the limit, by public reports):
-  - Origins on the Deck: SteamDeckHQ recommends a 30 fps cap
-    (https://steamdeckhq.com/news/every-assassins-creed-tested-on-steam-deck/).
-  - A ProtonDB report holds a mostly locked 40 fps with lowered settings
-    (https://protondb.com/users/1978120721).
-  - The AnvilNext engine is heavily CPU-bound in cities on a 4-core Zen 2, and frame generation
-    doesn't reduce CPU work.
-- **Estimate:**
-  - 45 fps base on High is unlikely to hold in Alexandria and Memphis.
-  - It may hold in the desert and the open countryside, where GPU time dominates.
-  - Expect a 35-45 fps base in cities, plus whatever Medium shadows and draw distance recover.
-- **Fallback:**
-  - If 45 doesn't hold, a 40 fps base at 80 Hz (`fps_limit=40`, `fg.target_hz=80`, panel at
-    80 Hz) keeps the cadence even.
-  - Don't let the base float under a 90 cap: an uneven base makes the generated frames uneven.
-  - Pharos's `[fg] auto_cap` can find the rate on its own, with `fps_limit=0`.
+All runs are on the user's Steam Deck OLED as a Quiver lab machine:
+
+| item | value |
+| --- | --- |
+| APU | "AMD Custom GPU 0932", RADV VANGOGH, vendor 1002 device 1435 |
+| GPU clock range | 200-1600 MHz |
+| power cap | 15 W (`power1_cap`), shared by CPU and GPU |
+| Proton / DXVK | GE-Proton11-16, DXVK v3.2-11 |
+| lab instance | `origins` with headless gamescope, real clock |
+| settings | 1280x800, Discovery Tour |
+| graphics profile `deck` | tools/lab/profiles/deck.set: High, the values from the Deck's own ACO.ini |
+| graphics profile `deck-lower` | tools/lab/profiles/deck-lower.set: High with Environment 2, Fog 0, Shadow 2, SSAO 0 |
+| locations | `giza-sphinx` (desert) and `alexandria-port` (Alexandria harbour market) |
+
+Discovery Tour's Alexandria has a few dozen people at the port, not a story-mode crowd, so its
+CPU load is a lower bound for the city.
+
+Method: `quiver lab set` applies each setting live. After it settles for 6 s, 12 s of Pharos
+`perf:` lines (2 s windows) are averaged. Over the same 12 s, GPU busy %, clock and power are
+sampled from amdgpu's sysfs, and CPU utilisation from /proc/stat. The pacing traces are 1200
+presents while `quiver lab mouse` turns the camera, analysed with `tools/fg-pacing.py --hz=<panel>`.
+
+**Two bugs, found and fixed on the Deck.**
+
+1. **Stalls (r1, r2).** With FSR FG on, the game froze for 0.4-1.4 s every 5-10 s, and the
+   frozen times were exact multiples of 20 ms.
+   - Cause: the present thread raises the context gate, then needs the context lock. The FSR FG
+     evaluation holds that lock and wasn't exempt from the gate, so each of its roughly 70
+     context calls waited out the gate's 20 ms deadline. The `fsr-fg: slow evaluation` line
+     showed 960 ms in optical flow and 400 ms in interpolation.
+   - Fix: the evaluation is exempt from the gate while it holds the lock, as the upscaler already
+     is.
+   - After the fix (r3-r8): 0 slow evaluations, and worst frames of 44-100 ms, except at setting
+     changes.
+2. **Optical flow's msad4 path.** Under DXVK it is emulated, and AMD's own Vulkan build doesn't
+   use it.
+   - With `PHAROS_FSR_MSAD4=0` (r4 against r3, Giza, Quality, same clocks), optical flow took
+     2.83-3.01 ms instead of 3.41-3.43 ms.
+   - The plain SAD loop is now the default on every vendor; `PHAROS_FSR_MSAD4=1` brings msad4
+     back.
+
+**GPU costs on the Deck** (timestamps, 1280x800 output, GPU at 1.0-1.3 GHz under the 15 W cap):
+
+| pass | Quality (854x534) | Balanced | Performance (640x400) |
+| --- | --- | --- | --- |
+| FSR 3.1 upscale | 2.9-3.6 ms | 2.8-3.0 ms | 2.5-2.8 ms |
+| FG prepare | 0.18-0.20 ms | 0.14 ms | 0.10 ms |
+| optical flow (plain SAD) | 2.8-3.3 ms | 2.84 ms | 2.95-3.4 ms |
+| interpolation | 2.6-2.9 ms | 2.4 ms | 2.2-2.5 ms |
+| **FG per generated frame** | **5.7-6.4 ms** | 5.4 ms | 5.2-5.8 ms |
+
+These costs barely depend on the render scale, because FG runs at the 1280x800 output size.
+
+**Base and output rates.** FG on unless noted; "45/90" means `fps_limit=45`, `fg.target_hz=90`.
+
+| run | graphics | location | setting | base fps (worst frame) | presents/s | GPU | CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| r1 | High | Giza | Quality, FG off, cap 45 | **45.0** (41 ms) | 45 | 98 %, 1.0 GHz, 14.7 W | – |
+| r3 | High | Giza | Quality 45/90 | 38.9-39.4 (54-83 ms) | 78.5-78.9 | 98-100 %, 1.23-1.27 GHz, 15 W | – |
+| r3 | High | Giza | Balanced 45/90 | 39.0-41.9 | 78-84 | 99-100 % | – |
+| r3 | High | Giza | Performance 45/90 | 42.1-44.0 (52-81 ms) | 85-88 | 97-99 % | – |
+| r4 | High | Giza | Quality 45/90, plain SAD | 37.6-39.6 | 75-79 | 95-99 % | 70-73 % |
+| r4 | High | Giza | Performance 45/90, plain SAD | 41.5-43.5 | 83-87 | 98-99 % | 75-79 % |
+| r3 | High | Alexandria | Quality, FG off, cap 45 | 44.2 (66 ms) | 44 | 98 %, 0.97 GHz | – |
+| r3 | High | Alexandria | Quality, FG off, uncapped | 46.3 | 46 | 95 % | – |
+| r3 | High | Alexandria | Performance, FG off, uncapped | 49.4-49.8 | 50 | 97-99 %, 1.0 GHz | **92 %** |
+| r3 | High | Alexandria | Quality 45/90 | 38.2 (93 ms) | 76.5 | 99 % | – |
+| r3 | High | Alexandria | Performance 45/90 | 42.6 (92 ms) | 85.3 | 100 % | – |
+| r3 | High | Alexandria | Performance 40/80 | 37.3 | 74.6 | 99 %, 1.05 GHz | 83 % |
+| r3 | High | Alexandria | Quality 36/72 | 35.2 | 69.6 | 99 % | 80 % |
+| r7 | High, 80 Hz panel | Giza | Quality, cap 45 (40 intended), target 80 [1] | 38.3-40.2 | 77-80 | 97 %, 1.2-1.3 GHz, 15.3-15.8 W | 71-73 % |
+| r7 | High, 80 Hz panel | Alexandria | Quality, cap 45 (40 intended), target 80 [1] | 40.3 (101 ms) | 80.5 | 100 % | 75 % |
+| r5 | deck-lower | Giza | Quality, FG off, uncapped | **53.1** (47 ms) | 53 | 99 %, 1.25 GHz | 81 % |
+| r5 | deck-lower | Alexandria | Quality, FG off, uncapped | **55.2** (46 ms) | 55 | 100 % | 88 % |
+| r5 | deck-lower | Giza | Quality 45/90 | 38.2-40.8 | 76-82 | 93-98 % | 71-73 % |
+| r5 | deck-lower | Alexandria | Quality 45/90 | 38.3-40.0 | 77-80 | 100 % | 81-82 % |
+| r5 | deck-lower | Alexandria | Quality 40/80 (90 Hz panel) | 38.7-39.4 | 77-78 | 98-99 % | 81-82 % |
+| r5 | deck-lower | Alexandria | Performance 45/90 | 42.0 | 84.2 | 94 %, 1.1 GHz | 86 % |
+| r5 | deck-lower | Giza | Quality 36/72 | 36.0 (61 ms) | 72.0 | 96 %, 1.07 GHz | 67 % |
+| r5 | deck-lower | Alexandria | Quality 36/72 | 34.1-35.9 | 69-72 | 99 %, 1.0 GHz | 77-78 % |
+| r8 | deck-lower, 72 Hz panel | Giza | Quality 36/72 | 35.6 (90 ms) | 71.2 | 95 %, 1.02 GHz, 14.4 W | 62 % |
+| r8 | deck-lower, 72 Hz panel | Alexandria | Quality 36/72 | 35.4 (70 ms) | 71.6 | 96 %, 1.02 GHz | 75 % |
+
+[1] Launched with `reflex.fps_limit=40`, but the `deck` graphics profile's
+`pharos:[reflex]fps_limit=45` won. tools/lab/launch can only re-apply overrides from a local
+profile file, so the cap was 45 with `target_hz=80`. The 36/72 rows of r8 were set live
+(`quiver lab set`) after the same happened.
+
+**Pacing** (fg-pacing.py at the panel's rate; `pace=smooth` unless noted):
+
+| run | setup | present interval p50 (p10-p90) | G->R / R->G p50 | shift ratio p50 | fifo model: frames never shown |
+| --- | --- | --- | --- | --- | --- |
+| r7 | Giza, High Quality, base 42, 80 Hz | 11.1 (8.1-16.1) ms | 9.3 / 14.5 ms | 0.499 | 4.7 % |
+| r7 | same, `pace=content` | 11.3 (8.2-16.9) ms | 11.5 / 11.0 ms | 0.499 | 4.7 %; position residual 3.05 px against 1.88 with smooth |
+| r8 | Giza, deck-lower Quality 36/72, 72 Hz | **13.8 (12.0-16.0) ms** | 13.8 / 13.3 ms | 0.499 | **2.5 %** (0.8 % repeats) |
+| r8 | Alexandria, same | 13.6 (11.2-17.0) ms | 13.3 / 14.4 ms | 0.498 | 2.7 %, with 10.6 % repeats: game frames arrive unevenly while turning (sd 6.3 ms) |
+
+The generated frame is always at the midpoint (shift ratio 0.50). Only an uneven base makes the
+output uneven. `pace=content` was worse on the Deck, so `pace=smooth` stays.
+
+**Findings:**
+
+- **A 45 fps base with FG 2x doesn't hold at 15 W, on any setting tried.**
+  - With FG on, the base settles at 38-42 fps whatever the render scale or graphics level:
+    Quality 38-40, Performance 42-44, deck-lower 38-41.
+  - FG plus FSR cost 8.5-10 ms of GPU time per real frame at the clocks the shared 15 W allows
+    (1.0-1.3 GHz).
+  - Lowering the game's own GPU work moves the base only a little: deck-lower runs at 53-55 fps
+    without FG, but still only 38-41 with it.
+- **The game wait and the 45-50 ms present delay are GPU-bound queueing, not the stall bug.**
+  - The fix removed the stalls, but while the base can't reach its cap, the game waits for the
+    present thread 50-70 times per 2 s. Then the generated frame is presented about 40 ms and
+    the real one about 47 ms after the game's Present.
+  - With a reachable cap (36) the waits drop to 8-14 per 2 s and the delays to +28-31 / +41-43 ms.
+  - That remaining delay is the price of interpolation at this frame time: the GPU needs most of
+    a 28 ms frame to finish frame N, then FG, then half a frame of pacing.
+- **CPU:** in Alexandria the CPU is 75-92 % busy at 3.15 GHz, with ACOrigins.exe at about 700 %.
+  The engine's job threads spin, so this overstates the real work. But the CPU's draw is what
+  leaves the GPU 1.0-1.2 GHz of the 15 W.
+  - Without FG, Alexandria and Giza run within 2-4 fps of each other: the city isn't
+    CPU-limited at these frame rates in Discovery Tour.
+  - A story-mode crowd would add CPU load (not measured: no story fixture on the Deck, and the
+    user's saves were not copied).
+  - Untested: on the user's device, the Performance overlay's manual GPU clock or a lower CPU
+    clock would move power from the CPU to the GPU. The lab doesn't change the Deck's power
+    settings.
+
+**Recommendation** (the presets in dist/quiver-options.toml):
+
+1. **`steam-deck-45` (the default for the Deck):**
+   - FSR 3.1 Quality, frame generation off, `fps_limit=45` on the 90 Hz panel, High.
+   - Holds 45.0 at Giza (worst frame 41 ms) and 44.2 in Alexandria (r3).
+   - With deck-lower graphics it has 8-10 fps of headroom (53-55 uncapped, r5).
+   - It has the lowest latency of these options.
+2. **`steam-deck-fg-72` (smoothness over latency):**
+   - FSR 3.1 Quality plus FSR FG 2x on a 36 fps base: 72 presents per second.
+   - Set the panel to 72 Hz and the deck-lower graphics (High with Shadow, SSAO, Fog and
+     Environment one step down).
+   - Giza is steady: present interval p50 13.8 ms, fifo model 2.5 % frames never shown (r8).
+   - Alexandria holds a 35.4-35.9 base, with uneven arrivals while turning.
+   - The real frame shows about 43 ms after the game's Present.
+3. **Not recommended at 15 W:**
+   - 45/90 with FG: 38-44 fps base, 76-88 presents per second, never steady.
+   - 40/80 with FG: 37-40 fps base, not steady either.
 
 ### Deck lab recipe
 
@@ -342,8 +459,14 @@ the person isn't playing there.
 3. **Instance:**
    - `quiver --machine deck lab create` (or reuse) an `origins` instance with
      `display=1280x800@90`, `clock=real` and the game's High preset.
-   - Write a `deck` graphics profile like `tools/lab/profiles/measure.set`, with the High preset
-     values and without the 30 fps `fps_limit`.
+   - Copy tools/lab/profiles/deck.set (High) and deck-lower.set into the Deck's
+     `~/Games/quiver-lab/profiles/3539/`, and tools/locations.txt into
+     `~/Games/quiver-lab/fixtures/3539/`. tools/lab/setup does this only on the local machine.
+   - Set `quiver --machine deck lab edit origins dll.d3d11=n,b file.pharos=install:pharos.ini
+     file.aco=... graphics=deck` and the rest as in tools/lab/setup.
+   - The profiles set `pharos:[reflex]fps_limit=45`, and this wins over a launch override,
+     because tools/lab/launch re-applies overrides only from a local profile file. Set any other
+     cap live, with `quiver --machine deck lab set origins 'pharos:[reflex]fps_limit=36' --wait`.
 4. **Launch the preset** with the defaults otherwise:
 
    ```sh
@@ -353,7 +476,7 @@ the person isn't playing there.
 
    Then, for each location: `quiver --machine deck lab teleport origins <loc>`. Locations:
    - `giza-sphinx` (desert);
-   - `alexandria-port` and `memphis-temple` (cities, the CPU limit);
+   - `alexandria-port` and `memphis-temple` (cities; Discovery Tour's crowds are light);
    - `siwa` (tools/locations.txt).
 
 5. **Read in `quiver --machine deck lab logs origins`, pharos.log:**
@@ -371,47 +494,54 @@ the person isn't playing there.
    - **FG GPU cost:** `perf: fsr-fg gpu X ms per generated frame = prepare A + optical flow B + interpolation C`.
      These are the Deck's GPU costs to record.
    - **Present thread:** `perf: fg12 present thread: game waited for it N times ...; generated presented +X ms, real +Y ms; generated frames dropped N`.
-     Y-X should be about 11.1 ms, and the waits and drops should stay at 0.
+     Y-X should be about half the base interval. Many waits (50-70 per 2 s) mean the base can't
+     reach its cap: the GPU is the limit.
+   - **Stalls:** `fsr-fg: slow evaluation` and `fg12: slow present job` lines (a diagnostic, over
+     50 and 200 ms) name the step that held a frame. After the gate fix there should be none.
    - `fg12: auto cap ...` lines (every few seconds) show the limiter's sleep per frame. On the
      Deck this is the CPU headroom: near 0 ms means the base rate is CPU-bound.
 6. **Pacing trace** at each location, while turning the camera:
    - Start `quiver --machine deck lab mouse origins 6000 0 --steps 1500` in the background, then
      touch `fgtrace-start` in the run folder.
    - Wait for `fg12: trace written`, fetch `fgtrace/`, and run
-     `tools/fg-pacing.py <dir> --hz=90`.
-   - Record the present-interval p10/p50/p90, the shift ratio and the 90 Hz display models.
+     `tools/fg-pacing.py <dir> --hz=<panel Hz>`.
+   - Record the present-interval p10/p50/p90, the shift ratio and the display models at the panel rate.
 7. **Frame-time overlay:**
    - MangoHud (`env.MANGOHUD=1`; SteamOS's performance overlay level 3-4 on the device) shows
      gamescope's view of the presents.
-   - Compare its frame time with the 11.1 ms present cadence. A sawtooth between 0 and 22 ms
+   - Compare its frame time with the present cadence (13.9 ms at 72 Hz). A sawtooth between 0 and twice that
      means the present thread and vblank are out of phase.
    - Then try `[fg] pace=content`, which is live.
 8. **Record:**
    - base fps and worst frame per location;
    - FSR upscale ms and FG ms (prepare, optical flow, interpolation);
    - presents/s and the pacing numbers;
-   - APU power and clocks from the overlay;
+   - APU power and clocks: the overlay, or amdgpu's sysfs (`gpu_busy_percent`, `hwmon/*/freq1_input`,
+     `power1_average`, `power1_cap`), read-only;
    - whether the cities hold 45.
 
    Add them to the Verification section with the run numbers.
 
 ### Deck test checklist (by hand on the device)
 
-Settings (Quiver options page "Upscaling" and "Frame generation", or the `steam-deck-90` preset):
+Settings (Quiver options page "Upscaling" and "Frame generation", or the `steam-deck-45` /
+`steam-deck-fg-72` presets):
 
 1. Upscaling: `backend = auto`, `quality = quality` (then `balanced` and `performance`),
    `fsr_sharpness = 0.5`.
-2. Frame generation: `mode = d3d12` (On), `backend = auto`, `count = 2`, `target_hz = 90`;
-   `[reflex] fps_limit = 45`.
-3. SteamOS: frame limit off (or 90), refresh rate 90 Hz, tearing off. In the game: 1280x800,
-   VSync off, frame-rate cap unlimited, and the render scale is set by Pharos (leave it).
+2. Frame generation: either off with `[reflex] fps_limit = 45` (`steam-deck-45`), or `mode = d3d12`
+   (On), `backend = auto`, `count = 2`, `target_hz = 72`, `[reflex] fps_limit = 36`
+   (`steam-deck-fg-72`).
+3. SteamOS: frame limit off, refresh rate 90 Hz (or 72 Hz with FG), tearing off. In the game:
+   1280x800, VSync off, frame-rate cap unlimited, and the render scale is set by Pharos (leave it).
+   With FG, one step below High on Shadows, Ambient Occlusion, Fog and Environment.
 
 What to look at:
 
 - **Frame rate:**
   - The base rate (`perf: N fps`) and the presents per second (`perf: fg real ... presents/s`).
   - The frame time with F9 (FG on/off) and F10 (FSR / game TAA).
-  - The SteamOS overlay's frame time should be a flat 11.1 ms line with FG on.
+  - The SteamOS overlay's frame time should be a flat line at the panel interval with FG on (13.9 ms at 72 Hz).
 - **Stills:** edges and thin geometry (ropes, palm fronds, scaffolding) should be steady when the
   camera stops, and text on signs sharp at Quality.
 - **Motion:**
@@ -420,7 +550,7 @@ What to look at:
     (fire, dust) leaving trails.
   - With FG, look for doubled edges on fast pans and broken HUD-adjacent edges. The HUD itself
     is never interpolated (HUD-less input).
-- **Latency:** FG adds about half a base frame (11 ms at 45 fps), and Reflex is unavailable on
+- **Latency:** FG adds latency: on the Deck at 36/72 the real frame shows about 43 ms after the game's Present (r8), and Reflex is unavailable on
   AMD. Compare aiming and camera feel with FG off.
 
 Reading pharos.log (in the game folder): the lines listed in step 5 of the recipe, plus these:

@@ -1078,10 +1078,16 @@ apply = "live"
 # ---------------------------------------------------------------- presets
 
 [[preset]]
-id = "steam-deck-90"
-label = "Steam Deck OLED, 90 fps"
-help = "FSR 3.1 Quality and FSR frame generation 2x on a 45 fps base: 90 presents per second on the 90 Hz panel. Set SteamOS's frame-rate limit off (or 90) and the game's own cap to unlimited."
-set = { "upscaler.enabled" = true, "upscaler.backend" = "auto", "upscaler.quality" = "quality", "fg.mode" = "d3d12", "fg.backend" = "auto", "fg.enabled" = true, "fg.count" = "2", "fg.target_hz" = 90, "reflex.fps_limit" = 45 }
+id = "steam-deck-45"
+label = "Steam Deck, 45 fps"
+help = "FSR 3.1 Quality at a steady 45 fps on the 90 Hz panel, frame generation off (the Frame Generation key still turns it on). Measured on a Deck OLED at 15 W: holds 45 at High. Set SteamOS's frame-rate limit off."
+set = { "upscaler.enabled" = true, "upscaler.backend" = "auto", "upscaler.quality" = "quality", "fg.mode" = "d3d12", "fg.backend" = "auto", "fg.enabled" = false, "fg.count" = "2", "fg.target_hz" = 90, "reflex.fps_limit" = 45 }
+
+[[preset]]
+id = "steam-deck-fg-72"
+label = "Steam Deck, 72 fps with frame generation"
+help = "FSR 3.1 Quality and FSR frame generation 2x on a 36 fps base: 72 presents per second. Set the panel to 72 Hz and SteamOS's frame-rate limit off; in the game, lower Shadows, Ambient Occlusion, Fog and Environment one step from High. At 15 W the Deck can't hold a 45 fps base with frame generation."
+set = { "upscaler.enabled" = true, "upscaler.backend" = "auto", "upscaler.quality" = "quality", "fg.mode" = "d3d12", "fg.backend" = "auto", "fg.enabled" = true, "fg.count" = "2", "fg.target_hz" = 72, "reflex.fps_limit" = 36 }
 
 [[preset]]
 id = "crowds"

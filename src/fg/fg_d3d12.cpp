@@ -841,10 +841,12 @@ bool generate_fsr(const FgInputs& in, Set& st, const Interpolation& interpolatio
 bool fsr_wait(ID3D11Query* q, DWORD timeout_ms) {
   if (!q) return true;
   const int64_t deadline = now_us() + int64_t(timeout_ms) * 1000;
-  for (UINT flags = 0;; flags = D3D11_ASYNC_GETDATA_DONOTFLUSH) {  // the first call flushes
+  // Sleep(1) between polls, not a spin: on the Steam Deck CPU and GPU share 15 W, and this wait is
+  // often 20-40 ms per frame there (a busy core here takes power from the GPU that is being waited on).
+  for (UINT flags = 0, n = 0;; flags = D3D11_ASYNC_GETDATA_DONOTFLUSH, ++n) {  // the first call flushes
     if (S.imm->GetData(q, nullptr, 0, flags) == S_OK) return true;
     if (now_us() >= deadline) return false;
-    Sleep(0);
+    Sleep(n < 4 ? 0 : 1);
   }
 }
 #endif
