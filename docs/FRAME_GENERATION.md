@@ -4,6 +4,10 @@ Status (2026-11-16): **working through the D3D12 route (`[fg] mode=d3d12`)**: ge
 interpolated frames in game. The Vulkan route below (`mode=on`) still never generates and is kept
 for reference.
 
+On adapters other than NVIDIA's (and with `[fg] backend=fsr`) the same D3D12-route machinery (present
+thread, texture sets, pacing) runs AMD FSR 3.1 frame interpolation on the game's D3D11 device
+instead of DLSS-G: [FSR.md](FSR.md#frame-generation-fsr-31-frame-interpolation).
+
 ## D3D12 route (`src/fg/fg_d3d12.cpp`, `[fg] mode=d3d12`)
 
 For an FP16 scRGB swapchain, Pharos converts the input from linear BT.709 at 80 nits per

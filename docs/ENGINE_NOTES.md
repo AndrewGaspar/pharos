@@ -128,6 +128,9 @@ Bindings: `t86 TemporalAA_Color`, `t87 TemporalAA_Motion`, `t88 TemporalAA_Depth
 `t89 TemporalAA_ResponsiveAA`, `t90 TemporalAA_ColorAccumulation`, `t91 ..._ResponsiveAAAccumulation`;
 `cb1 PassParams`, `cb3 InstanceParams`, `cb5 TemporalAA`. ~58 permutations exist; all share the names.
 
+Pharos replaces this resolve with DLSS or AMD FSR 3.1 (the inputs both get, the FSR backend, its
+frame generation and the Steam Deck notes: [FSR.md](FSR.md)).
+
 `TemporalAA_cbuffer` (128 bytes):
 
 ```

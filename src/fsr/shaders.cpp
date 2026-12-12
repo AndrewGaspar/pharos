@@ -95,15 +95,82 @@ FfxUInt32 PharosGroupMin64(FfxUInt32 v, FfxInt32 i)
     const size_t at = t.find("FfxUInt32 BlockSad64(");
     if (at == std::string::npos) return std::string();
     t.insert(at, helpers);
+    // fxc (unlike DXC) refuses group barriers after a branch on UAV data (X4026): the scene-change
+    // early return becomes a flag, and the search's store writes zero vectors instead (the same
+    // 2x2 flow texels per group the early return zeroed).
     const bool ok = replace_all(t, "ffxWaveSum(blockSadSum)", "PharosGroupSum64(blockSadSum, iLocalIndex)") == 1 &&
                     replace_all(t, "ffxWaveMin(min0123)", "PharosGroupMin64(min0123, iLocalIndex)") == 1 &&
                     replace_all(t, "ffxWaveLaneCount() == 32", "false") == 2 &&
                     replace_all(t, "ffxWaveIsFirstLane()", "(iLocalIndex == 0)") == 2 &&
+                    replace_all(t, R"(    if (IsSceneChanged())
+    {
+        if ((iSearchId.y & 0x7) == 0 && (iSearchId.x & 0x1) == 0)
+        {
+            StoreOpticalFlow(currentOFPos, FfxInt32x2(0, 0));
+        }
+
+        return;
+    }
+)", "    const FfxBoolean bPharosSceneChanged = IsSceneChanged();\n") == 1 &&
+                    replace_all(t, "StoreOpticalFlow(ofGroupOffset + blockId, newVector);",
+                                "StoreOpticalFlow(ofGroupOffset + blockId, bPharosSceneChanged ? FfxInt32x2(0, 0) : newVector);") == 1 &&
                     t.find("ffxWave") == std::string::npos;
     if (!ok) ACO_LOG("fsr: the optical flow search header changed shape; not patched for cs_5_0");
     return ok ? t : std::string();
   }();
   return text;
+}
+
+// Other headers fxc (cs_5_0) rejects where DXC accepts them. Each patch must apply exactly once or the
+// header is served empty (its passes then fail to compile, and the log says which header).
+struct Patch {
+  const char* from;
+  const char* to;
+};
+struct PatchedHeader {
+  const char* name;
+  std::vector<Patch> patches;
+};
+const std::vector<PatchedHeader>& patched_headers() {
+  static const std::vector<PatchedHeader> list = {
+      // X3508: inout structs passed on before every member is written.
+      {"fsr3upscaler/ffx_fsr3upscaler_accumulate.h",
+       {{"    AccumulationPassCommonParams params;\n    AccumulationPassData data;\n",
+         "    AccumulationPassCommonParams params = (AccumulationPassCommonParams)0;\n"
+         "    AccumulationPassData data = (AccumulationPassData)0;\n"}}},
+      // X3508: an out struct with members left unwritten (fVelocity, bNegOutside, ...).
+      {"frameinterpolation/ffx_frameinterpolation_common.h",
+       {{"void UnpackVectorFieldEntries(FfxUInt32x2 packed, out VectorFieldEntry vfElement)\n{\n",
+         "void UnpackVectorFieldEntries(FfxUInt32x2 packed, out VectorFieldEntry vfElement)\n{\n"
+         "    vfElement = (VectorFieldEntry)0;\n"}}},
+      // X4026: the scene-change early return before group barriers becomes a flag; every thread
+      // then stores zero where the early return stored zero (z == 0 threads cover the same texels).
+      {"opticalflow/ffx_opticalflow_scale_optical_flow_advanced_v5.h",
+       {{"    if (IsSceneChanged())\n    {\n        StoreOpticalFlowNextLevel(iGlobalId.xy, FfxInt32x2(0, 0));\n\n        return;\n    }\n",
+         "    const FfxBoolean bPharosSceneChanged = IsSceneChanged();\n"},
+        {"StoreOpticalFlowNextLevel(iGlobalId.xy, outputVector);",
+         "StoreOpticalFlowNextLevel(iGlobalId.xy, bPharosSceneChanged ? FfxInt32x2(0, 0) : outputVector);"}}},
+  };
+  return list;
+}
+
+// The patched text of `name` if it is one of patched_headers(); nullptr otherwise.
+const std::string* patched_header(const char* name) {
+  static const std::vector<std::string> texts = [] {
+    std::vector<std::string> out;
+    for (const PatchedHeader& h : patched_headers()) {
+      std::string t = text_of(find_file(h.name));
+      bool ok = !t.empty();
+      for (const Patch& pa : h.patches) ok = ok && replace_all(t, pa.from, pa.to) == 1;
+      if (!ok) ACO_LOG("fsr: %s changed shape; not patched for cs_5_0", h.name);
+      out.push_back(ok ? t : std::string());
+    }
+    return out;
+  }();
+  const auto& list = patched_headers();
+  for (size_t i = 0; i < list.size(); ++i)
+    if (!strcmp(list[i].name, name)) return &texts[i];
+  return nullptr;
 }
 
 struct Include final : ID3DInclude {
@@ -113,8 +180,9 @@ struct Include final : ID3DInclude {
       ACO_LOG("fsr: shader include %s not embedded", name);
       return E_FAIL;
     }
-    if (!strcmp(f->name, kOpticalFlowSearch)) {
-      const std::string& t = patched_optical_flow();
+    const std::string* patched = !strcmp(f->name, kOpticalFlowSearch) ? &patched_optical_flow() : patched_header(f->name);
+    if (patched) {
+      const std::string& t = *patched;
       if (t.empty()) return E_FAIL;
       *data = t.data();
       *bytes = static_cast<UINT>(t.size());

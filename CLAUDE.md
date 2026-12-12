@@ -11,10 +11,11 @@ Quiver mod with an options surface (`dist/quiver-options.toml`, surface `aco-dls
 - `src/core/`: log (`pharos.log` and debug outputs in `out_dir()`: `ACO_DLSS_OUT`, else the lab run
   folder `QUIVER_LAB_RUN_DIR`, else the game folder), config (`pharos.ini`, re-read every 64
   presents), lab channel (`lab.cpp`: `lab_state`, `lab_verb`, `on_present`), hooks, Quiver SDK.
-- `src/dlss/`, `src/fg/`, `src/reflex/`, `src/stereo/`, `src/world/` (NPCs, LOD, teleport), `src/cloth/`.
+- `src/dlss/`, `src/fsr/` (AMD FSR 3.1 upscaler + frame interpolation on D3D11), `src/fg/`, `src/reflex/`, `src/stereo/`, `src/world/` (NPCs, LOD, teleport), `src/cloth/`.
 - `dist/`: `pharos.ini` (shipped defaults) and `quiver-options.toml`. **Change them together** and
   lint: `quiver mods origins options lint build/mod`.
-- `docs/`: ENGINE_NOTES.md (engine RE and the Tools section), STEREO.md, FRAME_GENERATION.md.
+- `docs/`: ENGINE_NOTES.md (engine RE and the Tools section), STEREO.md, FRAME_GENERATION.md, FSR.md
+  (FSR backends, Steam Deck preset and lab recipe).
 - `tools/lab/`: the lab harness (setup, launch, dt, screen, teleport, profiles).
 
 ## Build and run (Quiver lab)
