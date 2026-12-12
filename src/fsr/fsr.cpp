@@ -1156,6 +1156,13 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   d.dilatedDepth = p.dilatedDepth;
   d.dilatedMotionVectors = p.dilatedMotionVectors;
   d.reconstructedPrevDepth = p.reconstructedPrevDepth;
+  // Diagnostic: PHAROS_FSR_FG_DEBUG=<FfxFrameInterpolationDispatchFlags> in the environment draws the
+  // SDK's debug overlays into generated frames (2: reset (red) and scene change (blue) bands at the top).
+  static const uint32_t debug_flags = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("PHAROS_FSR_FG_DEBUG", v, sizeof v) ? uint32_t(atoi(v)) : 0u;
+  }();
+  d.flags = debug_flags;
   if (r == FFX_OK) r = ffxFrameInterpolationDispatch(&c.fi, &d);
   G.timer.stop(ctx, t);
   QueryPerformanceCounter(&q[5]);

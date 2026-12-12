@@ -20,8 +20,8 @@ Bifrost, the Valhalla D3D12 port, has the same backends through AMD's signed Fid
 The choice is resolved per frame (`upscaler: backend=auto -> fsr (not an NVIDIA adapter)` in
 pharos.log when it changes), so editing the key in a running game switches backends; FSR's
 shaders compile in the background the first time FSR is chosen, and frames keep the game's TAA
-until they are ready. The code default is `auto` for Origins; the Odyssey port (aegis.ini) keeps
-`dlss` until FSR is verified there.
+until they are ready. The code default is `auto` for Origins and for Aegis, the Odyssey port (see
+"Aegis (Assassin's Creed Odyssey)" below).
 
 Related keys:
 
@@ -932,3 +932,123 @@ held the GPU.
 - The hitch the first time FSR is chosen in a session: the 0.5 s context creation runs
   synchronously on the game thread.
 - The NGX-failure fallback on NVIDIA (static only).
+
+## Aegis (Assassin's Creed Odyssey)
+
+Aegis, the Odyssey port, builds the same D3D11 renderer, so it gets both FSR backends, the
+fallbacks and the selection logic described above unchanged. Only its configuration and options
+are its own. The defaults are the same as Pharos v33: `[upscaler] backend=auto`, `quality=custom`,
+`fsr_sharpness=0.5`, `fsr_fp16=auto`, `[fg] backend=auto` and `[reflex] fps_limit=0`
+(dist/aegis.ini). They appear in Options on the page "DLSS or FSR" (dist/ports/aegis-options.toml).
+Backend, quality, sharpness and frame cap apply live. `fsr_fp16` and `[fg] backend` apply at the
+next start. `render_scale` shows only with quality Custom. The shared Upscaler and Frame
+Generation labels in dist/ports/options.toml.in no longer say DLSS.
+
+### Odyssey specifics (static, then live where noted)
+
+- **SR hooks.** Odyssey's TAA replacement is the shared renderer's hook, with Odyssey's slots and
+  constant-buffer ranges (docs/PORTS.md). FSR is fed at the same point and with the same inputs as
+  DLSS: colour, depth, motion, jitter, camera near plane and fov. Odyssey's far plane reads about
+  39946 in-world, effectively infinite, so the FSR contexts' `DEPTH_INVERTED | DEPTH_INFINITE`
+  flags apply as they do for Origins (live: no artefacts in r34's stills). `src/ports/aegis_sr.cpp`
+  is not part of the main build. It is a probe (an offscreen NGX reset-frame capture behind
+  `QUIVER_LAB` and `AEGIS_SR_CAPTURE=1`), so it has nothing to port.
+- **A render larger than the output.** A windowed portrait Odyssey can render larger than the
+  window on one axis (docs/PORTS.md, dev.38). DLSS has handled this with an intermediate
+  "mid" texture box-filtered down to the output. FSR now does the same: it writes the mid texture
+  through a UAV at max(render, output), then the same blit filters it down (`src/dlss/upscaler.cpp`,
+  `evaluate_fsr`). Live in r34 with render scale 1.25 at 1280x800:
+  `upscaler output 1600x1000, box-filtered to 1280x800`, a clean image, 0.69 ms GPU.
+- **Render scale while running.** Aegis dev.47's live PixelDensity apply follows FSR's ratios.
+  Live in r32 (1280x720) and r34 (1280x800): quality Quality, Balanced, Performance, Native and Ultra
+  Performance gave renders of 854x480, 752x424, 640x360, 1280x720 and 426x240 (r32), and 854x534,
+  752x470, 640x400 and 1280x800 (r34). Each size arrived within about 0.15–0.3 s, with the texture
+  LOD bias following.
+- **Touch and phone modes.** While Aegis holds a virtual swapchain (core/vswap.h: portrait dialogue,
+  map and menus on a phone), frame generation is off for either backend (`fg_d3d12.cpp`: no
+  generation while `vswap_active()`). The FSR upscaler goes through the same path as DLSS,
+  including the down path above. Only static: no phone stream was run with FSR.
+- **Stereo.** Each eye has its own FSR context, as each has its own DLSS feature. Stereo frame
+  generation stays DLSS-G only (`if (S.fsr) return false` in the stereo path). Not run live with FSR on Odyssey (Pharos's per-eye FSR is verified on Origins).
+- **HDR.** FSR FG runs on SDR back buffers only. With Odyssey's scRGB HDR output it logs one line
+  and presents normally, while DLSS-G keeps its HDR path (Aegis dev.6). Static only.
+
+### Verification (lab, 2026-12-12)
+
+Instance `aegis` (framework: RTX 5070 Laptop, GE-Proton, DXVK), story save at the Heir of
+Memories cliff, in-game graphics as the instance has them. Display 1280x800@60 (and the game's
+FullscreenHeight=800), 1280x720 in r32. The instance and the game's ini were restored afterwards.
+The lab's virtual clock doesn't engage for Aegis (Aegis presents through its own hooks), so every
+run is effectively real clock. With frame generation on, the auto cap gives 30 real + 30
+generated at 60 Hz.
+
+**All GPU numbers here are rough.** Agents porting Bifrost and Gaslight shared the GPU during these
+runs, and in r33 the 8 GB GPU ran out of memory with three games loaded (Xid 109 for
+ACOdyssey.exe: a hang, environmental, killed and relaunched as r34).
+
+| run | setup | result |
+| --- | --- | --- |
+| r32 | 1280x720, `upscaler.backend=fsr quality=quality`, `fg.backend=fsr` | Shaders: FSR FG ready 1.9 s after start. First FSR evaluate 854x480 -> 1280x720. `fg real 30.0 fps + generated 30.0 fps = 60.0 presents/s (fail 0, resets 0, cpu waits 0) ... [fsr]`. **Live switching** with `quiver lab set`: quality through all five modes (sizes above), backend fsr -> dlss -> auto -> fsr (`upscaler: backend=dlss -> dlss (as set)`, `first DLSS evaluate ok`, back to FSR without a restart), `fsr_sharpness` 0 / 1 / 0.5, `enabled=0` (the game's TAA, LOD bias back to +0.00). |
+| r33 | as r34 | GPU out of memory (see above); no data |
+| r34 | 1280x800@60, as r32 | Stills below (FSR Quality / Balanced / Performance / native AA, DLSS Quality, the game's TAA at 0.667, an FSR FG generated frame), backend fsr -> dlss -> fsr live, render scale 1.25 through the down path. |
+| r35 | shipped defaults (auto) on NVIDIA | **DLSS regression:** `upscaler: backend=auto -> dlss (NVIDIA adapter)`, `fg12: NVSDK_NGX_D3D12_Init -> Success`, `first DLSS evaluate ok (render 854x534 ...)`, `fg real 29.9 fps + generated 29.9 fps = 59.9 presents/s ... [d3d12]`; present trace below |
+| r37 | FSR Quality + FSR FG | Present trace below. GPU numbers in the table. Run with `PHAROS_FSR_FG_DEBUG=2`, a new diagnostic that draws the SDK's reset and scene-change bands into generated frames (not otherwise used here). |
+
+![Odyssey 1280x800: the game's TAA, FSR native AA / Quality / Balanced / Performance, DLSS Quality, an FSR FG generated frame (r34)](img/aegis-fsr-modes-r34.jpg)
+
+**GPU cost** (D3D11 timestamp queries, the `perf:` lines every 2 s; medians; rough, see above):
+
+| pass | RTX 5070 Laptop, shared | how |
+| --- | --- | --- |
+| FSR Quality 854x534 -> 1280x800 | 0.27 ms (r34, n=191; 0.24 ms in r37) | `upscale gpu X ms [fsr]` |
+| FSR Balanced 752x470 / Performance 640x400 | 0.57 / 0.52 ms (n=5 / 4) | same; few samples, taken while switching |
+| FSR native AA 1280x800 / render scale 1.25 (down path) | 0.83 / 0.69 ms (n=4 / 14) | same |
+| FSR FG per generated frame | 0.59–0.78 ms (r32), 0.60–1.13 ms (r34), 0.64–1.02 ms (r37): prepare 0.026 + optical flow 0.36–0.51 + interpolation 0.26–0.49 | `perf: fsr-fg gpu ...` |
+| for comparison: DLSS Quality / DLSS-G per generated frame | 1.24 ms (r35, n=140, min 0.80) / 2.1–2.5 ms | r35, same scene and size |
+
+**Pacing** (`tools/fg-pacing.py <trace> --hz=60`, 20 s traces while the camera turns; the
+trace starts when `<run>/fgtrace-start` appears):
+
+| | FSR FG (r37) | DLSS-G (r35) |
+| --- | --- | --- |
+| presents/s, real | 60.1, 30.0 | 60.0, 30.0 |
+| present interval G->R p50 (p1–p99) | 16.66 (16.57–17.05) ms | 16.67 (16.58–17.03) ms |
+| present interval R->G p50 (p1–p99) | 16.40 (12.71–22.51) ms | 16.35 (12.26–22.55) ms |
+| generated-frame shift ratio p50 (p10–p90) | 0.501 (0.490–0.519) | 0.502 (0.494–0.509) |
+| fifo @60 Hz: repeated vblanks / frames never shown | 0.0 % / 1.2 % | 0.3 % / 1.0 % |
+
+FSR places its frames at the midpoint as DLSS-G does. Its shift ratio has a wider tail (sd 0.218,
+with values from -0.9 to 1.0 in 117 frames, against sd 0.008 for DLSS-G). A few frames came out
+equal to the current real frame (ratio 1.0), which is what the SDK outputs on a reset or a detected
+scene change. Not investigated further. An earlier trace (r34) read
+1.000 everywhere: `[fg] show=real` was still set from the stills, and that mode puts the real frame
+in the generated slot. Note for anyone tracing: `[fg] show=compare` shows black on the right with
+FSR, because it reads DLSS-G's output-real texture. Use `compare_gen`.
+
+### Not verified
+
+- The simulated-AMD run (vendor 1002 with NVAPI off, as Pharos's r89) and stereo with FSR: not run.
+  The lab had to stop while the person played on the Deck. `auto` resolves the backend in the same
+  shared code as for Origins, where r89 verified it, but on Odyssey that is static only.
+- A real AMD GPU, the Steam Deck, and Intel.
+- FSR FG motion quality beyond the pacing numbers: no artefact survey (fine edges, HUD, cuts).
+- `[fg] backend` switching (restart only, by design), HDR with FSR FG (refused by design, not run),
+  and phone streams and portrait with FSR.
+
+### Steam Deck: no presets yet
+
+Aegis has no `steam-deck-*` presets. Pharos's (`steam-deck-45`: FSR Quality, FG off, 45 fps;
+`steam-deck-fg-72`: FSR Quality + FG 2x at 36/72) come from Origins measured on the Deck. Odyssey
+is a heavier game and hasn't been run there: it isn't installed on the Deck. A Deck test would need:
+
+1. Odyssey installed on the Deck and an `aegis` lab instance there, display 1280x800@90 with the
+   real clock, the Deck graphics profile (High, as `deck` for Origins) and a story save in
+   the open world (these runs used the Heir of Memories cliff).
+2. Aegis built with `scripts/package-port odyssey` and launched with `upscaler.backend=fsr
+   quality=quality`. Then two settings, as for Pharos: `fg.mode=off reflex.fps_limit=45` and
+   `fg.backend=fsr fg.count=2 reflex.fps_limit=36 fg.target_hz=72`. For each, check the
+   `perf:` lines (base rate held? `fsr-fg gpu`, `upscale gpu`) and take a present trace for
+   tools/fg-pacing.py with `--hz=90` / 72.
+3. Presets only for the settings that hold their rate over a few minutes, in
+   dist/ports/aegis-options.toml and aegis.ini together (the "Deck lab recipe" above applies,
+   including its fixes).
