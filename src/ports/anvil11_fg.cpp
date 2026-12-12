@@ -49,13 +49,16 @@ struct Toggle {
 
 aco::Config& backend_settings() {
   // Inline evaluation reads this on the render thread. The NGX init thread sees the same
-  // immutable initialisation defaults in its own copy.
+  // immutable initialisation defaults in its own copy, with the backend choice as the port's ini
+  // has it when frame generation starts ([fg] backend and [upscaler] fsr_fp16 apply at the next start).
   static thread_local aco::Config settings = [] {
     aco::Config c;
     c.fg_mode = "d3d12";
     c.fg_present_thread = 0;
     c.fg_toggle_key = "none";
     c.fg_camera_unjitter = false;
+    c.fg_backend = config().fg_backend;
+    c.fsr_fp16 = config().fsr_fp16;
     return c;
   }();
   return settings;
@@ -101,7 +104,23 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     return false;
   };
   g_toggle.update(cfg);
-  if (!g_toggle.enabled || sr::selected_adapter_vendor() != 0x10de || aco::fg12_bootstrap_failed()) {
+  // [fg] backend=dlss needs an NVIDIA adapter; auto and fsr run FSR 3.1 frame interpolation on any
+  // vendor (fg_d3d12.cpp decides once, at its start: docs/FSR.md, "Gaslight and Lumiere").
+  const bool dlss_only = cfg.fg_backend == "dlss";
+  if (g_toggle.enabled && dlss_only && sr::selected_adapter_vendor() != 0x10de) {
+    static std::atomic<bool> logged{false};
+    if (sr::selected_adapter_vendor() && !logged.exchange(true))
+      ACO_LOG("fg: adapter vendor %04x is not NVIDIA: DLSS Frame Generation off ([fg] backend=dlss)",
+              sr::selected_adapter_vendor());
+  }
+  if (!g_toggle.enabled || (dlss_only && sr::selected_adapter_vendor() != 0x10de) || aco::fg12_bootstrap_failed()) {
+    return decline();
+  }
+  // FSR frame generation here is SDR only (as in Pharos): an HDR chain presents normally.
+  if (hdr_chain && (cfg.fg_backend == "fsr" || (cfg.fg_backend == "auto" && !sr::nvapi_adapter()))) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+      ACO_LOG("fg: FSR 3.1 frame generation runs on SDR swapchains only: the HDR chain presents normally");
     return decline();
   }
   if ((flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) != 0 ||
@@ -134,6 +153,8 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   backend.fg_count_min = cfg.fg_count_min;
   backend.fg_count_max = cfg.fg_count_max;
   backend.fg_target_hz = float(cfg.fg_target_hz);
+  backend.fg_backend = cfg.fg_backend;
+  backend.fsr_fp16 = cfg.fsr_fp16;
   backend.fg_trace_presents = cfg.fg_trace_presents;
   backend.fg_trace_shots = cfg.fg_trace_shots;
   backend.reflex_fps_limit = cfg.reflex.fps_limit;

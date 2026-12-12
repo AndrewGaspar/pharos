@@ -604,6 +604,7 @@ struct Eye {
   uint32_t out_w = 0, out_h = 0;
   Res dilated_depth, dilated_mv, reconstructed_depth;
   bool failed = false;  // creation failed at this size: don't retry every frame
+  bool infinite = true;  // the far plane the context was created for (DEPTH_INFINITE)
 };
 
 struct State {
@@ -625,19 +626,21 @@ void destroy(Eye& e) {
   e.dilated_depth = e.dilated_mv = e.reconstructed_depth = Res{};
 }
 
-bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h) {
+bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h, bool infinite) {
   destroy(e);
   e.out_w = out_w;
   e.out_h = out_h;
+  e.infinite = infinite;
   e.failed = true;
   if (!init_backend(e.backend, S.dev, S.vendor, S.fp16, e.iface)) {
     ACO_LOG("fsr: backend objects for eye %d failed", index);
     return false;
   }
   FfxFsr3UpscalerContextDescription d{};
-  // Reversed-Z with an infinite far plane; motion vectors at render resolution, without jitter; LDR
-  // (tonemapped) colour. The render may be any size up to the output (render_scale changes live).
-  d.flags = FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED | FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE;
+  // Reversed-Z with an infinite far plane (Origins; AnvilNext 2.0 has a finite one, Inputs::far_z);
+  // motion vectors at render resolution, without jitter; LDR (tonemapped) colour. The render may be any
+  // size up to the output (render_scale changes live).
+  d.flags = FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED | (infinite ? FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE : 0);
   d.maxRenderSize = {out_w, out_h};
   d.maxUpscaleSize = {out_w, out_h};
   d.fpMessage = on_message;
@@ -662,8 +665,9 @@ bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h) {
     return false;
   }
   e.failed = false;
-  ACO_LOG("fsr: context (eye %d) up to %ux%u, %zu textures, fp16=%d lut=%d, created in %.1f ms", index, out_w, out_h,
-          e.backend.res.size(), S.fp16, S.vendor == kAmd, 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart));
+  ACO_LOG("fsr: context (eye %d) up to %ux%u, %zu textures, fp16=%d lut=%d far plane %s, created in %.1f ms", index,
+          out_w, out_h, e.backend.res.size(), S.fp16, S.vendor == kAmd, infinite ? "infinite" : "finite",
+          1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart));
   return true;
 }
 
@@ -753,9 +757,10 @@ bool evaluate(ID3D11DeviceContext* ctx, int index, const Inputs& in) {
   if (!slot) slot = std::make_unique<Eye>();
   Eye& e = *slot;
   bool fresh = false;
-  if (!e.live || e.out_w != in.out_w || e.out_h != in.out_h) {
-    if (e.failed && e.out_w == in.out_w && e.out_h == in.out_h) return false;
-    if (!create(e, index, in.out_w, in.out_h)) return false;
+  const bool infinite = !(in.far_z > in.near_z);
+  if (!e.live || e.out_w != in.out_w || e.out_h != in.out_h || e.infinite != infinite) {
+    if (e.failed && e.out_w == in.out_w && e.out_h == in.out_h && e.infinite == infinite) return false;
+    if (!create(e, index, in.out_w, in.out_h, infinite)) return false;
     fresh = true;
   }
   Res color, depth, mv, reactive, output;
@@ -779,7 +784,7 @@ bool evaluate(ID3D11DeviceContext* ctx, int index, const Inputs& in) {
   d.preExposure = 1.0f;
   d.reset = in.reset || fresh;
   d.cameraNear = in.near_z;
-  d.cameraFar = 1e5f;  // unused with DEPTH_INFINITE
+  d.cameraFar = infinite ? 1e5f : in.far_z;  // unused with DEPTH_INFINITE
   d.cameraFovAngleVertical = in.fov_y;
   d.viewSpaceToMetersFactor = 1.0f;  // the engine's units are metres
   const FfxErrorCode r = ffxFsr3UpscalerContextDispatch(&e.ctx, &d);
@@ -873,6 +878,7 @@ struct FgContext {
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   Res flow_vector, flow_scd, dilated_depth, dilated_mv, reconstructed_depth;
   bool failed = false;
+  bool infinite = true;  // the far plane the contexts were created for (DEPTH_INFINITE)
 };
 
 struct FgState {
@@ -897,11 +903,12 @@ void fg_destroy(FgContext& c) {
   c.flow_vector = c.flow_scd = c.dilated_depth = c.dilated_mv = c.reconstructed_depth = Res{};
 }
 
-bool fg_create(FgContext& c, uint32_t w, uint32_t h, DXGI_FORMAT format) {
+bool fg_create(FgContext& c, uint32_t w, uint32_t h, DXGI_FORMAT format, bool infinite) {
   fg_destroy(c);
   c.w = w;
   c.h = h;
   c.format = format;
+  c.infinite = infinite;
   c.failed = true;
   const FfxSurfaceFormat ffx_fmt = ffx_format(format);
   if (ffx_fmt == FFX_SURFACE_FORMAT_UNKNOWN) {
@@ -925,8 +932,9 @@ bool fg_create(FgContext& c, uint32_t w, uint32_t h, DXGI_FORMAT format) {
   }
   c.of_live = true;
   FfxFrameInterpolationContextDescription fd{};
-  // Reversed-Z, infinite far plane; motion vectors at render resolution, without jitter; SDR colour.
-  fd.flags = FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE;
+  // Reversed-Z, an infinite far plane unless FgFrame::far_z gives one; motion vectors at render resolution,
+  // without jitter; SDR colour.
+  fd.flags = FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED | (infinite ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0);
   fd.maxRenderSize = {w, h};
   fd.displaySize = {w, h};
   fd.backBufferFormat = ffx_fmt;
@@ -1042,10 +1050,11 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   if (!G.ctx) G.ctx = std::make_unique<FgContext>();
   FgContext& c = *G.ctx;
   bool fresh = false;
-  if (!c.fi_live || c.w != cd.Width || c.h != cd.Height || c.format != cd.Format) {
-    if (c.failed && c.w == cd.Width && c.h == cd.Height && c.format == cd.Format) return false;
+  const bool infinite = !(in.far_z > in.near_z);
+  if (!c.fi_live || c.w != cd.Width || c.h != cd.Height || c.format != cd.Format || c.infinite != infinite) {
+    if (c.failed && c.w == cd.Width && c.h == cd.Height && c.format == cd.Format && c.infinite == infinite) return false;
     G.views.clear();
-    if (!fg_create(c, cd.Width, cd.Height, cd.Format)) return false;
+    if (!fg_create(c, cd.Width, cd.Height, cd.Format, infinite)) return false;
     fresh = true;
   }
   if (!G.state_tried) {
@@ -1092,7 +1101,7 @@ bool fg_dispatch(ID3D11DeviceContext* ctx, const FgFrame& in) {
   p.motionVectorScale = {in.mv_scale_x, in.mv_scale_y};
   p.frameTimeDelta = in.dt_ms;
   p.cameraNear = in.near_z;
-  p.cameraFar = 1e5f;  // unused with DEPTH_INFINITE
+  p.cameraFar = infinite ? 1e5f : in.far_z;  // unused with DEPTH_INFINITE
   p.viewSpaceToMetersFactor = 1.0f;
   p.cameraFovAngleVertical = in.fov_y;
   p.depth = depth;

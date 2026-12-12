@@ -51,13 +51,13 @@
 #include "reflex/reflex.h"
 #include "core/frame_metrics.h"
 
-#ifndef ANVIL11_FG
+// FSR 3.1 frame interpolation: every build of this file (Pharos, Aegis, Gaslight and Lumiere).
 #define PHAROS_FSR_FG 1
 #include "fsr/fsr.h"
-#endif
 
 #ifdef ANVIL11_FG
 #include "ports/anvil11_hdr_fg_capture.h"
+#include "ports/anvil11_sr.h"
 namespace anvil11::fg {
 const aco::Config& settings();
 int bootstrap_delay_ms();
@@ -172,6 +172,9 @@ struct State {
   // [fg] backend resolved to FSR 3.1 (decided once, on the init thread): no D3D12 objects exist.
   bool fsr = false;
   uint32_t vendor = 0;  // PCI vendor of the game's adapter
+  // [fg] backend=auto may try DLSS-G: the adapter's vendor is NVIDIA's (Gaslight and Lumiere: physically
+  // and as DXGI presents it, anvil11::sr::nvapi_adapter).
+  bool nvidia = false;
 
   ID3D11Device5* dev = nullptr;
   ID3D11DeviceContext4* imm = nullptr;
@@ -455,9 +458,17 @@ bool init(ID3D11Device* dev) {
       dxgi_dev->Release();
     }
   }
+#ifdef ANVIL11_FG
+  // The shared Anvil ports decide by the physical adapter (a game profile can present AMD as NVIDIA) and
+  // by what DXGI presents (an NVIDIA GPU shows as AMD while NVAPI is off): docs/FSR.md.
+  S.nvidia = anvil11::sr::nvapi_adapter();
+  if (anvil11::sr::selected_adapter_vendor() == 0x1002) S.vendor = 0x1002;  // FSR's AMD shader choices
+#else
+  S.nvidia = S.vendor == 0x10de;
+#endif
 #ifdef PHAROS_FSR_FG
   // [fg] backend: fsr, or auto on an adapter that isn't NVIDIA's -> FSR 3.1, nothing below.
-  if (const std::string& b = fg_settings().fg_backend; b == "fsr" || (b != "dlss" && S.vendor != 0x10de)) return false;
+  if (const std::string& b = fg_settings().fg_backend; b == "fsr" || (b != "dlss" && !S.nvidia)) return false;
 #endif
 
   // vkd3d-proton's descriptor-heap mode: in its default descriptor-buffer mode two of DLSS-G's raw
@@ -591,8 +602,8 @@ bool init(ID3D11Device* dev) {
 // and use them from now on. One log line says why FSR and not DLSS-G.
 bool init_fsr() {
   const std::string& b = fg_settings().fg_backend;
-  const char* why = b == "fsr" ? "[fg] backend=fsr" : S.vendor != 0x10de ? "auto: the adapter isn't NVIDIA's"
-                                                                         : "auto: DLSS Frame Generation unavailable";
+  const char* why = b == "fsr" ? "[fg] backend=fsr" : !S.nvidia ? "auto: the adapter isn't NVIDIA's"
+                                                                : "auto: DLSS Frame Generation unavailable";
   S.fsr = true;
   S.caps_max_gen = 1;  // 2x
   if (!S.fence_event) S.fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -802,6 +813,9 @@ bool generate_fsr(const FgInputs& in, Set& st, const Interpolation& interpolatio
   if (cam.ok) {
     f.near_z = cam.near_z;
     f.fov_y = cam.fov;
+#ifdef ANVIL11_FG
+    if (cam.far_z < 1e6f) f.far_z = cam.far_z;  // AnvilNext 2.0's projection has a finite far plane
+#endif
     for (int i = 0; i < 3; ++i) {
       f.cam_pos[i] = cam.pos[i];
       f.cam_up[i] = cam.up[i];
@@ -2587,7 +2601,12 @@ bool stereo_device(const FgStereoInputs& inputs, ID3D11Texture2D* target) {
 bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                          const FgStereoInputs& inputs) {
   const Config& cfg = fg_settings();
-  if (S.fsr) return false;  // stereo frame generation is DLSS-G only
+  if (S.fsr) {  // stereo frame generation is DLSS-G only
+    static bool logged = false;
+    if (!logged) ACO_LOG("fg12: stereo frame generation is DLSS-G only: FSR 3.1 leaves stereo frames to present normally");
+    logged = true;
+    return false;
+  }
   if (!Stereo.active) {
     Stereo.active = true;
     fg12_break_history();

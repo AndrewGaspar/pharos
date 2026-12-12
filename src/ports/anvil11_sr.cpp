@@ -33,6 +33,7 @@
 #include "fg/color.h"
 #include "fg/dxvk_interop.h"
 #include "fg/fg_d3d12.h"
+#include "fsr/fsr.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_eye_history.h"
@@ -133,6 +134,12 @@ std::array<EyeScene, 2> g_eye_scene;
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_display_configured{false};
 std::atomic<UINT> g_selected_adapter_vendor{0};
+// The vendor DXGI presents for the same adapter (DXVK presents an NVIDIA GPU as AMD's while NVAPI is
+// off, and a game profile can present AMD as NVIDIA: the physical vendor above decides DLSS).
+std::atomic<UINT> g_dxgi_vendor{0};
+// Before the rendering device is selected: the first D3D11 device's (note_first_device), so the
+// render scale at startup already has the right backend's ratio.
+std::atomic<UINT> g_first_vendor{0}, g_first_dxgi_vendor{0};
 enum class Startup { ordinary, native, presented };
 std::atomic<Startup> g_startup{Startup::ordinary};
 // The port's hooks into the game's own settings code (profile().game), once their checks passed.
@@ -467,6 +474,9 @@ struct EyeFeature {
   std::string preset;
   bool tried = false, hdr = false;
   EyeHistory<Cam> history;
+  // The backend whose evaluation the history belongs to (a switch resets it), and FSR's sizes.
+  int history_backend = -1;
+  UINT fsr_rw = 0, fsr_rh = 0, fsr_dw = 0, fsr_dh = 0;
 };
 
 // ---- SR resources ----
@@ -511,6 +521,7 @@ struct Res {
   UINT mw = 0, mh = 0;
   ComPtr<ID3D11Texture2D> mv;
   ComPtr<ID3D11UnorderedAccessView> mv_uav;
+  ComPtr<ID3D11ShaderResourceView> mv_srv;  // FSR's motion vector input
   ComPtr<ID3D11Texture2D> fg_hudless, fg_depth;
   bool fg_snapshot = false;
   FgCamera fg_camera{};
@@ -839,6 +850,7 @@ void release_features() {
     feature = {};
   }
   if (ngx_calls) release_retired_features();
+  aco::fsr::release();  // FSR's per-eye contexts: their history is stale too
   reset_temporal();
 }
 
@@ -881,6 +893,7 @@ void release_sized() {
   S.ow = S.oh = 0;
   S.mv.Reset();
   S.mv_uav.Reset();
+  S.mv_srv.Reset();
   S.fg_hudless.Reset();
   S.motion = {};
   S.motion_frame = ~0ull;
@@ -931,6 +944,7 @@ bool ensure_mv() {
   if (S.mv && S.mw == C.sw && S.mh == C.sh) return true;
   S.mv.Reset();
   S.mv_uav.Reset();
+  S.mv_srv.Reset();
   D3D11_TEXTURE2D_DESC d{};
   d.Width = C.sw;
   d.Height = C.sh;
@@ -938,8 +952,11 @@ bool ensure_mv() {
   d.Format = DXGI_FORMAT_R16G16_FLOAT;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
   if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &S.mv)) ||
-      FAILED(g_dev->CreateUnorderedAccessView(S.mv.Get(), nullptr, &S.mv_uav))) {
+      FAILED(g_dev->CreateUnorderedAccessView(S.mv.Get(), nullptr, &S.mv_uav)) ||
+      FAILED(g_dev->CreateShaderResourceView(S.mv.Get(), nullptr, &S.mv_srv))) {
     S.mv.Reset();
+    S.mv_uav.Reset();
+    S.mv_srv.Reset();
     return false;
   }
   S.mw = C.sw;
@@ -1696,9 +1713,9 @@ void capture_native_fg(ID3D11DeviceContext* c, ID3D11Texture2D* scene) {
 constexpr int kNgxUnavailable = 3;
 std::atomic<int> g_ngx_state{0};  // 0 not started, 1 initialising, 2 ready, 3 unavailable for this process
 
+int sr_state();
 bool sr_route_requested() {
-  return !g_hdr_layout.load() && g_toggle.value && g_startup == Startup::ordinary &&
-         g_ngx_state.load() != kNgxUnavailable;
+  return !g_hdr_layout.load() && g_toggle.value && g_startup == Startup::ordinary && sr_state() != kNgxUnavailable;
 }
 
 UINT vulkan_adapter_vendor(ID3D11Device* device) {
@@ -1734,6 +1751,109 @@ UINT adapter_vendor(ID3D11Device* device) {
     return desc.VendorId;
   return 0;
 }
+UINT dxgi_vendor(ID3D11Device* device) {
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc{};
+  if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+      SUCCEEDED(adapter->GetDesc(&desc)))
+    return desc.VendorId;
+  return 0;
+}
+
+// ---- the upscaler backend ([upscaler] backend; docs/FSR.md, "Gaslight and Lumiere") ----
+// Resolved per call from the live config: switching backends needs no restart. FSR 3.1 runs on any
+// vendor through the shared D3D11 FfxInterface backend (src/fsr). Its contexts, like DLSS features,
+// are per eye; HDR Super Resolution (evaluate_hdr) stays DLSS-only.
+enum class Backend { none, dlss, fsr };
+const char* backend_name(Backend b) { return b == Backend::dlss ? "dlss" : b == Backend::fsr ? "fsr" : "none"; }
+constexpr UINT kNvidia = 0x10de;
+std::atomic<int> g_backend_logged{-1};
+
+Backend pick_backend(const char** why) {
+  const std::string& want = config().backend;
+  const bool known = g_installed.load();
+  const UINT vendor = known ? g_selected_adapter_vendor.load() : g_first_vendor.load();
+  const UINT dxgi = known ? g_dxgi_vendor.load() : g_first_dxgi_vendor.load();
+  if (want == "fsr") {
+    *why = "[upscaler] backend=fsr";
+    return Backend::fsr;
+  }
+  if (want == "dlss") {
+    if (vendor && vendor != kNvidia) {
+      *why = "DLSS needs an NVIDIA GPU; the game's own rendering";
+      return Backend::none;
+    }
+    *why = "[upscaler] backend=dlss";
+    return Backend::dlss;
+  }
+  // auto: DLSS on an adapter that is NVIDIA's physically and as DXGI presents it (DXVK shows an NVIDIA
+  // GPU as AMD's while NVAPI is off, and NGX needs NVAPI), while NGX hasn't failed; FSR otherwise.
+  // Until any device is known, DLSS (its ratios at startup).
+  if (!vendor) {
+    *why = "auto, adapter not known yet";
+    return Backend::dlss;
+  }
+  if (vendor != kNvidia) {
+    *why = "auto: not an NVIDIA adapter";
+    return Backend::fsr;
+  }
+  if (dxgi && dxgi != kNvidia) {
+    *why = "auto: DXGI presents the NVIDIA adapter as another vendor (NVAPI off)";
+    return Backend::fsr;
+  }
+  if (g_ngx_state.load() == kNgxUnavailable) {
+    *why = "auto: NGX unavailable on this NVIDIA adapter";
+    return Backend::fsr;
+  }
+  *why = "auto: NVIDIA adapter";
+  return Backend::dlss;
+}
+
+Backend backend() {
+  const char* why = "";
+  const Backend b = pick_backend(&why);
+  if (g_installed.load() && g_backend_logged.exchange(int(b)) != int(b))
+    ACO_LOG("sr: upscaler backend %s (%s; adapter vendor %04x, DXGI %04x)", backend_name(b), why,
+            g_selected_adapter_vendor.load(), g_dxgi_vendor.load());
+  return b;
+}
+
+// FSR's shaders: the AMD permutations (the Lanczos LUT, the SDK's choice for AMD) when the physical
+// or the presented vendor is AMD's.
+UINT fsr_vendor() {
+  return g_selected_adapter_vendor.load() == 0x1002 || g_dxgi_vendor.load() == 0x1002 ? 0x1002
+                                                                                      : g_selected_adapter_vendor.load();
+}
+int fsr_fp16_mode() {
+  const auto& f = config().fsr_fp16;
+  return f == "on" ? 1 : f == "off" ? 0 : -1;
+}
+
+// The selected backend's state, in g_ngx_state's terms: 0 not started, 1 starting (NGX initialising,
+// FSR's shaders compiling), 2 ready, kNgxUnavailable (none, NGX failed, or FSR's shaders failed).
+int sr_state(Backend b) {
+  if (b == Backend::dlss) return g_ngx_state.load();
+  if (b == Backend::none) return kNgxUnavailable;
+  // The compile runs once per process, so ready and failed are final.
+  static std::atomic<int> settled{0};
+  if (const int known = settled.load()) return known;
+  if (!g_dev) return 0;
+  if (aco::fsr::status() == aco::fsr::Status::off) aco::fsr::start(g_dev, fsr_vendor(), fsr_fp16_mode());
+  switch (aco::fsr::status()) {
+    case aco::fsr::Status::off: return 0;
+    case aco::fsr::Status::compiling: return 1;
+    case aco::fsr::Status::ready:
+      if (settled.exchange(2) != 2) ACO_LOG("sr: FSR 3.1 ready (shaders compiled, frame %llu)", (unsigned long long)g_frame.load());
+      return 2;
+    default: break;
+  }
+  if (settled.exchange(kNgxUnavailable) != kNgxUnavailable)
+    ACO_LOG("sr: FSR 3.1's shaders failed to compile: the game's own rendering (see fsr: lines)");
+  return kNgxUnavailable;
+}
+int sr_state() { return sr_state(backend()); }
+
 double ms_since(const LARGE_INTEGER& t0) {
   LARGE_INTEGER t1, f;
   QueryPerformanceCounter(&t1);
@@ -1893,7 +2013,8 @@ void prepare_feature() {
   if (!ngx_calls) return;
   release_retired_features();
   const bool hdr = g_hdr_eval.load();
-  if ((!hdr && !sr_route_requested()) || !C.sc || !C.dw || g_ngx_state.load() != 2) return;
+  if ((!hdr && (!sr_route_requested() || backend() != Backend::dlss)) || !C.sc || !C.dw || g_ngx_state.load() != 2)
+    return;
   const unsigned eyes = !hdr && stereo_active() ? 2 : 1;
   for (unsigned eye = 0; eye < eyes; ++eye) {
     if (feature_matches(S.features[eye], config().preset, hdr)) continue;
@@ -1961,6 +2082,72 @@ bool evaluate(ID3D11DeviceContext* c, unsigned eye, ID3D11Texture2D* scene, ID3D
   return true;
 }
 
+// FSR 3.1 for one eye, from the inputs DLSS gets: the graded LDR scene at the render size, the R32F
+// device depth (reversed Z, the game's finite far plane), our camera motion vectors (UV, previous minus
+// current, scaled to render pixels) and the jitter in pixels; output S.out (docs/FSR.md, "Gaslight and
+// Lumiere"). c: the immediate context, inside privately.
+bool fsr_history_matches(const EyeFeature& f) {
+  return f.history_backend == int(Backend::fsr) && f.fsr_rw == C.sw && f.fsr_rh == C.sh && f.fsr_dw == C.ow &&
+         f.fsr_dh == C.oh;
+}
+bool evaluate_fsr(ID3D11DeviceContext* c, unsigned eye, ID3D11ShaderResourceView* scene, ID3D11ShaderResourceView* depth,
+                  const Cam& cur, float jx, float jy, bool reset, uint64_t frame, int64_t* applied_time) {
+  auto& feature = S.features[eye];
+  feature.history.attempted = frame;
+  if (!S.mv_srv || !S.out_uav) return false;
+  reset |= !fsr_history_matches(feature);
+  LARGE_INTEGER now, freq;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  const float dt = !reset && feature.history.evaluation_time ?
+      float(1000.0 * double(now.QuadPart - feature.history.evaluation_time) / double(freq.QuadPart)) : 16.7f;
+  const auto& cfg = config();
+  // Near plane, far plane and vertical field of view from the unjittered projection (as frame
+  // generation reads them, fg/camera.cpp); FSR uses them in its disocclusion test.
+  FgCamera camera{};
+  CamOut cam{};
+  if (fg_camera(cur, cur, camera)) cam = camera_from(camera, false);
+  aco::fsr::Inputs in;
+  in.color = scene;
+  in.depth = depth;
+  in.mv = S.mv_srv.Get();
+  in.output = S.out_uav.Get();
+  in.render_w = C.sw;
+  in.render_h = C.sh;
+  in.out_w = C.ow;
+  in.out_h = C.oh;
+  in.jitter_x = jx * cfg.jitter_x;
+  in.jitter_y = jy * cfg.jitter_y;
+  in.mv_scale_x = float(C.sw);
+  in.mv_scale_y = float(C.sh);
+  in.dt_ms = std::clamp(dt, 1.0f, 100.0f);
+  in.reset = reset;
+  in.near_z = cam.ok ? cam.near_z : 0.1f;
+  in.far_z = cam.ok && cam.far_z < 1e6f ? cam.far_z : 0.0f;
+  in.fov_y = cam.ok ? cam.fov : 1.0f;
+  in.sharpness = cfg.fsr_sharpness;
+  const bool ok = aco::fsr::evaluate(c, int(eye), in);
+  if (!ok) {
+    if (st.dlss_fail.fetch_add(1) < 4)
+      ACO_LOG("sr: FSR evaluate failed for this frame (eye %u, frame %llu)", eye, (unsigned long long)frame);
+    feature.history.evaluated = kNoFrame;
+    return false;
+  }
+  st.dlss_ok.fetch_add(1);
+  feature.history_backend = int(Backend::fsr);
+  feature.fsr_rw = C.sw;
+  feature.fsr_rh = C.sh;
+  feature.fsr_dw = C.ow;
+  feature.fsr_dh = C.oh;
+  *applied_time = now.QuadPart;
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true))
+    ACO_LOG("sr: first FSR 3.1 evaluate ok: %ux%u -> %ux%u, jitter (%.3f, %.3f), %d phases, near %.3f far %.0f fov "
+            "%.1f deg (camera %s), sharpness %.2f", C.sw, C.sh, C.ow, C.oh, jx, jy, g_phases.load(), in.near_z, in.far_z,
+            in.fov_y * 57.2958f, cam.ok ? "engine" : "default", in.sharpness);
+  return true;
+}
+
 // The display-size frame in S.out, from the game's graded scene at the render size: DLSS when it
 // can run this frame, else (and left of centre in compare mode) a bilinear scale when `spatial`.
 // At the display size (C.virt off), DLSS's output is copied back into the scene, so the game
@@ -2003,16 +2190,23 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
       if (g_jitter_on.load() && config().jitter) jitter_px(frame, &jx, &jy);
     }
   }
+  // DLSS waits out frame generation's NGX bootstrap; FSR makes no NGX calls.
+  const Backend upscaler = backend();
   bool want = allow_dlss && sr_route_requested() && view.graded == frame && depth && cur_ok &&
-              (!stereo || history.attempted != frame) && !fg12_bootstrapping();
+              (!stereo || history.attempted != frame) && (upscaler == Backend::fsr || !fg12_bootstrapping());
   std::unique_lock ngx_calls(fg12_ngx_bootstrap_gate(), std::defer_lock);
-  want = want && ngx_calls.try_lock() && ensure_ngx() && ensure_mv();
+  if (upscaler == Backend::fsr) want = want && sr_state(upscaler) == 2 && ensure_mv();
+  else want = want && ngx_calls.try_lock() && ensure_ngx() && ensure_mv();
   ID3D11ShaderResourceView* dsrv = depth ? srv_for(depth.Get(), S.depth_key, S.depth_srv, DXGI_FORMAT_R32_FLOAT) : nullptr;
   want = want && dsrv;
   bool reset = true;
   float m[16];
   if (want) {
-    reset = !history.consecutive(frame) || !feature_matches(S.features[eye], config().preset);
+    const auto& feature = S.features[eye];
+    reset = !history.consecutive(frame) ||
+            (upscaler == Backend::fsr ? !fsr_history_matches(feature)
+                                      : !feature_matches(feature, config().preset) ||
+                                            (feature.history_backend >= 0 && feature.history_backend != int(Backend::dlss)));
     if (!reset) {
       const float* e = cur.r[L.eye];
       const float* pe = history.previous.r[L.eye];
@@ -2029,7 +2223,9 @@ bool produce(ID3D11Texture2D* scene, bool allow_dlss, bool spatial) {
   privately([&](ID3D11DeviceContext* c) {
     GpuTimer* timer = want ? gpu_begin(c) : nullptr;
     if (want && dispatch_camera_motion(c, dsrv, m, jx, jy)) {
-      done = evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
+      done = upscaler == Backend::fsr ? evaluate_fsr(c, eye, ssrv, dsrv, cur, jx, jy, reset, frame, &applied_time)
+                                      : evaluate(c, eye, scene, depth.Get(), jx, jy, reset, frame, &applied_time);
+      if (done && upscaler == Backend::dlss) S.features[eye].history_backend = int(Backend::dlss);
       if (done && !reset) {
         if (stereo) capture_fg_eye(c, eye, depth.Get(), S.out.Get(), cur, history.previous, jx, jy, frame);
         else capture_fg_inputs(c, depth.Get(), cur, history.previous, jx, jy, frame);
@@ -2854,8 +3050,9 @@ using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, 
 float wanted_scale() {
   if (g_hdr_layout.load())
     return g_hdr_game_mode.load() ? float(hdr::kLayoutQuality.width) / hdr::kLayoutOutput.width : 1.0f;
-  if (!config().sr_enabled || g_ngx_state.load() == kNgxUnavailable) return 1.0f;
-  return std::clamp(config().render_scale(), 0.25f, 1.0f);
+  const Backend upscaler = backend();
+  if (!config().sr_enabled || sr_state(upscaler) == kNgxUnavailable) return 1.0f;
+  return std::clamp(config().render_scale(upscaler == Backend::fsr), 0.25f, 1.0f);
 }
 
 DXGI_FORMAT back_buffer_view_format(DXGI_FORMAT format) {
@@ -3013,6 +3210,19 @@ bool game_startup_borderless() { return g_game && g_game->startup_borderless && 
 
 UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
 
+UINT dxgi_adapter_vendor() { return g_dxgi_vendor.load(); }
+
+bool nvapi_adapter() {
+  const UINT dxgi = g_dxgi_vendor.load();
+  return g_selected_adapter_vendor.load() == kNvidia && (!dxgi || dxgi == kNvidia);
+}
+
+void note_first_device(ID3D11Device* dev) {
+  if (!dev || g_first_vendor.load()) return;
+  g_first_dxgi_vendor = dxgi_vendor(dev);
+  g_first_vendor = adapter_vendor(dev);
+}
+
 void configure_display() {
   refresh_carrier(nullptr);
   const float scale = wanted_scale();
@@ -3044,17 +3254,22 @@ void install(ID3D11Device* dev) {
   g_toggle.sync();
   const UINT vendor = adapter_vendor(dev);
   g_selected_adapter_vendor.store(vendor);
+  g_dxgi_vendor.store(dxgi_vendor(dev));
   if (vendor && vendor != 0x10de) {
     g_ngx_state = kNgxUnavailable;
-    ACO_LOG("sr: DLSS unavailable on the selected D3D11 adapter (vendor %04x)", vendor);
+    ACO_LOG("sr: DLSS unavailable on the selected D3D11 adapter (vendor %04x): NGX is not loaded ([upscaler] "
+            "backend=auto|fsr uses FSR 3.1)", vendor);
   }
   g_motion_flags_on = config().dump_motion_flags;
   g_installed = true;
   ACO_LOG("sr: installed (SR %s at startup, render scale %.3f%s; device flags 0x%x)", config().sr_enabled ? "on" : "off",
           cur_scale(), g_game ? ", live render scale through the game's apply path" : ", applies at startup only",
           dev->GetCreationFlags());
-  // NGX starts now, on a worker thread, so DLSS is ready when the game first needs it.
-  if (config().sr_enabled) start_ngx();
+  // NGX starts now, on a worker thread, so DLSS is ready when the game first needs it; FSR's shaders
+  // compile on a thread of their own (sr_state). Neither starts for a backend that isn't selected.
+  const Backend upscaler = backend();
+  if (config().sr_enabled && upscaler == Backend::dlss) start_ngx();
+  else if (config().sr_enabled && upscaler == Backend::fsr) sr_state(upscaler);
 }
 
 void swapchain_created(IDXGISwapChain* sc) {
@@ -3099,6 +3314,14 @@ void swapchain_created(IDXGISwapChain* sc) {
     g_hdr_generation.store(owner.generation);
     if (owner.evaluate) g_hdr_epoch.fetch_add(1);
     g_hdr_eval.store(owner.evaluate && g_selected_adapter_vendor.load() == 0x10de);
+    if (owner.evaluate) {
+      static std::atomic<bool> logged{false};
+      if (!g_hdr_eval.load() && !logged.exchange(true))
+        ACO_LOG("hdr: HDR Super Resolution is DLSS-only and this adapter (vendor %04x) is not NVIDIA's: the stream keeps "
+                "the game's own path", g_selected_adapter_vendor.load());
+      else if (g_hdr_eval.load() && config().backend == "fsr" && !logged.exchange(true))
+        ACO_LOG("hdr: HDR Super Resolution is DLSS-only: [upscaler] backend=fsr applies to SDR frames");
+    }
   }
   if (g_hdr_eval.load()) start_ngx();
 }
@@ -3110,7 +3333,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   // The game can keep a private buffer when its resize fails. Keep its identity, without
   // retaining references to the actual DXGI buffers that must be released before resize.
   const bool had_carrier = bool(C.carrier);
-  const bool holding_spatial = C.virt && g_ngx_state.load() == kNgxUnavailable;
+  const bool holding_spatial = C.virt && sr_state() == kNgxUnavailable;
   Chain old;
   if (had_carrier || holding_spatial) {
     old = C;
@@ -3235,7 +3458,7 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
     if (hdr_stream || (hdr_owner && want < 1.0f)) hdr_chain = C.sc;
     hdr_quality_request = hdr_chain && hdr_chain.Get() == g_hdr_stream_quality_owner.load() &&
                           g_hdr_mode_request.waiting(g_frame.load());
-    keep_spatial_geometry = C.virt && g_ngx_state.load() == kNgxUnavailable;
+    keep_spatial_geometry = C.virt && sr_state() == kNgxUnavailable;
   }
   if (hdr_stream && hdr::stream_game_mode_target(hdr_chain.Get()) != hdr::Extent{res.w, res.h}) {
     std::lock_guard lk(g_mu);
@@ -3412,7 +3635,7 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
     std::lock_guard lk(g_modes_mu);
     // A terminal SR fallback can advertise a native mode before the game accepts or applies it.
     // Keep the current Win32 client in the same coordinate space as GetDesc and GetBuffer.
-    if (g_ngx_state.load() == kNgxUnavailable && g_applied_render.w && r == g_applied_client)
+    if (sr_state() == kNgxUnavailable && g_applied_render.w && r == g_applied_client)
       r = g_applied_render;
     else
       r = client_of(w, h, safe_scale(g_scale, g_floor));
@@ -3685,7 +3908,7 @@ bool stereo_frame_placement_matches() {
 bool stereo_extent(IDXGISwapChain* sc, StereoExtent* size) {
   std::lock_guard lk(g_mu);
   if (sc != C.sc || !size || !sr_route_requested() || !C.real_bb || config().compare ||
-      g_ngx_state.load() != 2 || !C.sw || !C.sh)
+      sr_state() != 2 || !C.sw || !C.sh)
     return false;
   if (fitted_scene() && (!profile().scene_fit || !scene_fits(C.sw, C.sh) || !C.ow || !C.oh || C.ow > C.dw || C.oh > C.dh))
     return false;
@@ -3902,7 +4125,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     // thread (apply_live_scale); without them it takes effect at the next start (docs/GASLIGHT.md,
     // "Live render scale").
     const float want = wanted_scale();
-    const bool unavailable = g_ngx_state.load() == kNgxUnavailable;
+    const bool unavailable = sr_state() == kNgxUnavailable;
     if (g_startup == Startup::presented && frame >= 120) {
       g_logged_scale = 1.0f;
       g_startup = Startup::ordinary;
@@ -3921,7 +4144,7 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
                   target.render.width, target.render.height, target.output.width, target.output.height);
         } else if (warmup_stream_sr && (g_hdr_feature_failed.load() || g_hdr_mode_failed.load()))
           ACO_LOG("hdr: requesting the native game mode after stream SR became unavailable");
-        else if (unavailable) ACO_LOG("sr: requesting native render scale after DLSS became unavailable");
+        else if (unavailable) ACO_LOG("sr: requesting native render scale after the upscaler became unavailable");
         else ACO_LOG("sr: render scale %.3f in the config: asking the game to switch modes (now %.3f)", want, cur_scale());
       } else if (unavailable) {
         ACO_LOG("sr: keeping spatial scaling because the game's live mode change is unavailable");
@@ -3992,7 +4215,9 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     g_jitter_on = sr_route_requested() && config().jitter && ready && !fg12_bootstrapping();
     for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
-  if (flipped) ACO_LOG("sr: %s toggled DLSS %s", config().toggle_key.c_str(), g_toggle.value ? "on" : "off");
+  if (flipped)
+    ACO_LOG("sr: %s toggled the upscaler (%s) %s", config().toggle_key.c_str(), backend_name(backend()),
+            g_toggle.value ? "on" : "off");
   if (g_game) {
     const bool disable_native_aa = !g_hdr_layout.load() && config().game_aa_off &&
                                    (wants_stereo || sr_route_requested() || fg::capture_enabled());
@@ -4014,10 +4239,12 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     }
   }
   if (frame % 600 == 599) {
-    ACO_LOG("sr: frames %llu: composites %llu (left to the game %llu), DLSS ok %llu fail %llu, spatial %llu, copies %llu, "
+    ACO_LOG("sr: frames %llu: backend %s, GPU %.3f ms (motion + upscale, render %ux%u -> %ux%u); "
+            "composites %llu (left to the game %llu), upscaled ok %llu fail %llu, spatial %llu, copies %llu, "
             "present blits %llu, UI redirects %llu, unjitter %llu; camera uploads imm %llu (jittered %llu) deferred %llu "
             "(%llu), other %llu; lists on frame %llu, off %llu; lag %d; last %lld us; longest frame %.1f ms",
-            (unsigned long long)(frame + 1), (unsigned long long)st.composites.load(),
+            (unsigned long long)(frame + 1), backend_name(backend()), g_gpu_us.load() / 1000.0, C.sw, C.sh, C.ow, C.oh,
+            (unsigned long long)st.composites.load(),
             (unsigned long long)st.kept.load(),
             (unsigned long long)st.dlss_ok.load(), (unsigned long long)st.dlss_fail.load(),
             (unsigned long long)st.spatial.load(), (unsigned long long)st.copies.load(),
@@ -4638,7 +4865,8 @@ std::string status_json() {
            "\"lists_match\":%llu,\"lists_off\":%llu,\"last_us\":%lld,\"gpu_us\":%d,\"scale\":%.4f,"
            "\"scale_floor\":%.4f,\"game_mode\":[%u,%u],\"mode_lists\":%zu,\"kept\":%llu,\"ngx_state\":%d,"
            "\"scene\":[%u,%u],\"output\":[%u,%u],\"stereo_sr\":%s,\"eye_features\":[%s,%s],"
-           "\"eye_eval_frames\":[%lld,%lld]}",
+           "\"eye_eval_frames\":[%lld,%lld],\"backend\":\"%s\",\"backend_state\":%d,\"vendor\":\"%04x\","
+           "\"dxgi_vendor\":\"%04x\"}",
            sr_route_requested() ? "true" : "false", C.dw, C.dh, C.rw, C.rh, C.virt ? "true" : "false",
            (unsigned long long)g_frame.load(), g_ngx_state.load() == 2 ? "true" : "false", S.features[0].handle ? "true" : "false",
            ngx::result_str(NVSDK_NGX_Result(g_last_result.load())), g_jitter_on.load() ? "true" : "false",
@@ -4656,7 +4884,8 @@ std::string status_json() {
            stereo_active() ? "true" : "false", S.features[0].handle ? "true" : "false",
            S.features[1].handle ? "true" : "false",
            static_cast<long long>(S.features[0].history.evaluated == kNoFrame ? -1 : int64_t(S.features[0].history.evaluated)),
-           static_cast<long long>(S.features[1].history.evaluated == kNoFrame ? -1 : int64_t(S.features[1].history.evaluated)));
+           static_cast<long long>(S.features[1].history.evaluated == kNoFrame ? -1 : int64_t(S.features[1].history.evaluated)),
+           backend_name(backend()), sr_state(), g_selected_adapter_vendor.load(), g_dxgi_vendor.load());
   return buf;
 }
 

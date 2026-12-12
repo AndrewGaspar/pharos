@@ -21,6 +21,7 @@ struct Inputs {
   float dt_ms = 16.6f;
   bool reset = false;
   float near_z = 0.1f, fov_y = 1.0f;  // camera (radians)
+  float far_z = 0;                   // the far plane; 0 = infinite (Origins); a finite one for AnvilNext 2.0
   float sharpness = 0;               // RCAS, 0 = off .. 1
 };
 
@@ -51,6 +52,7 @@ struct FgFrame {
   float mv_scale_x = 1, mv_scale_y = 1;  // motion vector -> render pixels
   float dt_ms = 16.6f;                   // real-frame interval
   float near_z = 0.1f, fov_y = 1.0f;     // camera (radians)
+  float far_z = 0;                       // the far plane; 0 = infinite
   float cam_pos[3] = {}, cam_up[3] = {0, 1, 0}, cam_right[3] = {1, 0, 0}, cam_fwd[3] = {0, 0, 1};
   bool reset = false;
   uint64_t frame_id = 0;  // +1 per call; a gap resets the history

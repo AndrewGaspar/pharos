@@ -16,8 +16,8 @@ owner = "program"
 
 [[page]]
 id = "rendering"
-title = "DLSS"
-options = ["upscaler.enabled", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.compare", "fg.enabled", "fg.toggle_key", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "fg.hudless"]
+title = "Upscaling and frame generation"
+options = ["upscaler.enabled", "upscaler.backend", "upscaler.toggle_key", "upscaler.quality", "upscaler.scale", "upscaler.preset", "upscaler.fsr_sharpness", "upscaler.fsr_fp16", "upscaler.compare", "fg.enabled", "fg.backend", "fg.toggle_key", "fg.count", "fg.count_min", "fg.count_max", "fg.target_hz", "fg.hudless"]
 
 [[page]]
 id = "display"
@@ -74,9 +74,38 @@ apply = "restart"
 [option."upscaler.enabled"]
 file = "ini"
 type = "bool"
-label = "DLSS Super Resolution"
-help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS; the HUD stays at full resolution. DLSS replaces the game's anti-aliasing (see Graphics)."
+label = "Super Resolution"
+help = "Renders the scene at a lower resolution and reconstructs it at the display's with DLSS or FSR 3.1; the HUD stays at full resolution. The upscaler replaces the game's anti-aliasing (see Graphics)."
 apply = "live"
+
+[option."upscaler.backend"]
+file = "ini"
+type = "enum"
+label = "Upscaler"
+help = "Automatic uses NVIDIA DLSS on an NVIDIA GPU and AMD FSR 3.1 on any other (Steam Deck, Radeon, Intel), or when DLSS can't start. HDR Super Resolution stays DLSS."
+values = [{value="auto", label="Automatic"}, {value="dlss", label="DLSS (NVIDIA)"}, {value="fsr", label="FSR 3.1"}]
+apply = "live"
+
+[option."upscaler.fsr_sharpness"]
+file = "ini"
+type = "float"
+label = "FSR sharpening"
+help = "FSR's RCAS sharpening pass after upscaling; 0 skips it."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{value = 0, label = "Off"}]
+apply = "live"
+
+[option."upscaler.fsr_fp16"]
+file = "ini"
+type = "enum"
+label = "FSR 16-bit shaders"
+help = "FSR's half-precision shader variants (upscaler and frame generation). Automatic uses them where the GPU reports 16-bit shader precision (the Steam Deck does)."
+values = [{value="auto", label="Automatic"}, {value="on", label="On"}, {value="off", label="Off"}]
+level = "advanced"
+apply = "restart"
 
 [option."stereo.mode"]
 file = "ini"
@@ -124,10 +153,18 @@ type = "bool"
 label = "Swap left and right eyes"
 apply = "live"
 
+[option."fg.backend"]
+file = "ini"
+type = "enum"
+label = "Frame generator"
+help = "Automatic uses DLSS Frame Generation on an NVIDIA GPU and AMD FSR 3.1 frame generation (2×, SDR) on any other, or when DLSS-G can't start."
+values = [{value="auto", label="Automatic"}, {value="dlss", label="DLSS Frame Generation (NVIDIA)"}, {value="fsr", label="FSR 3.1 (2×)"}]
+apply = "restart"
+
 [option."fg.enabled"]
 file = "ini"
 type = "bool"
-label = "DLSS Frame Generation (experimental)"
+label = "Frame generation (experimental)"
 help = "For 1080p mono HDR, use HDR Super Resolution, fixed 2× and the pre-HUD scene. Native SDR requires game anti-aliasing off, and fast motion can show artifacts."
 apply = "live"
 
@@ -145,7 +182,7 @@ file = "ini"
 type = "enum"
 label = "Display multiplier"
 values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
-help = "SDR supports 2× on RTX 40, 3×–6× on Multi Frame Generation hardware such as RTX 50, and Automatic within the driver’s limits. Mono HDR streams support fixed 2× at 1080p."
+help = "DLSS-G supports 2× on RTX 40, 3×–6× on Multi Frame Generation hardware such as RTX 50, and Automatic within the driver’s limits; mono HDR streams use fixed 2× at 1080p. FSR 3.1 generates 2×."
 apply = "live"
 
 [option."fg.count_min"]
@@ -181,7 +218,7 @@ apply = "live"
 file = "ini"
 type = "bool"
 label = "Supply the scene before HUD composition"
-help = "Gives DLSS-G a separate scene image when available."
+help = "Gives the frame generator a separate scene image when available."
 apply = "live"
 
 [option."upscaler.toggle_key"]
@@ -190,16 +227,16 @@ type = "key"
 format = "vk-name"
 allowed = "F1-F24"
 none = "none"
-label = "Switch DLSS on or off"
-help = "Off keeps the render resolution and scales the frame up without DLSS."
+label = "Switch the upscaler on or off"
+help = "Off keeps the render resolution and scales the frame up without DLSS or FSR."
 apply = "live"
 
 [option."upscaler.quality"]
 file = "ini"
 type = "enum"
-label = "DLSS mode"
-values = [{value="dlaa", label="DLAA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (58%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "The per-axis render scale changes live in exclusive fullscreen. A borderless window that fills its monitor keeps native output and uses the selected scale."
+label = "Quality mode"
+values = [{value="dlaa", label="DLAA / FSR native AA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (DLSS 58%, FSR 59%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
+help = "At the upscaler's own ratios (FSR: 1/1.5, 1/1.7, 1/2, 1/3); the per-axis render scale changes live in exclusive fullscreen. A borderless window that fills its monitor keeps native output and uses the selected scale."
 apply = "live"
 
 [option."upscaler.scale"]
@@ -209,8 +246,8 @@ label = "Custom render scale"
 min = 0
 max = 1
 step = 0.01
-special = [{value = 0, label = "From the DLSS mode"}]
-help = "Overrides the DLSS mode with a render scale from 0.33 to 1. Changes apply live in exclusive fullscreen."
+special = [{value = 0, label = "From the quality mode"}]
+help = "Overrides the quality mode with a render scale from 0.33 to 1. Changes apply live in exclusive fullscreen."
 apply = "live"
 
 [option."upscaler.preset"]
@@ -224,7 +261,7 @@ apply = "live"
 file = "ini"
 type = "bool"
 label = "Compare with the plain scale"
-help = "Shows the frame scaled up without DLSS in the left half of the screen."
+help = "Shows the frame scaled up without the upscaler in the left half of the screen."
 apply = "live"
 
 [option."upscaler.game_aa_off"]

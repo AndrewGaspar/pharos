@@ -60,13 +60,13 @@ int fg_number(const std::string& text, int low, int high, int fallback) {
 }
 }  // namespace
 
-float Config::render_scale() const {
+float Config::render_scale(bool fsr_ratios) const {
   if (scale > 0) return scale < 0.33f ? 0.33f : scale > 1 ? 1.0f : scale;
   if (quality == "dlaa") return 1.0f;
-  if (quality == "balanced") return 0.58f;
+  if (quality == "balanced") return fsr_ratios ? 1.0f / 1.7f : 0.58f;
   if (quality == "performance") return 0.5f;
   if (quality == "ultra_performance") return 1.0f / 3.0f;
-  return 2.0f / 3.0f;  // quality
+  return fsr_ratios ? 1.0f / 1.5f : 2.0f / 3.0f;  // quality
 }
 
 // Present reloads the ini while the SR/FG workers and deferred contexts can be reading it.
@@ -100,6 +100,12 @@ void reload_config() {
   c.sr_enabled = truthy(read(ini, L"upscaler", L"enabled", "1"));
   c.toggle_key = read(ini, L"upscaler", L"toggle_key", "F10");
   c.preset = read(ini, L"upscaler", L"preset", "default");
+  const auto backend = read(ini, L"upscaler", L"backend", "auto");
+  c.backend = backend == "dlss" || backend == "fsr" ? backend : "auto";
+  const float sharpness = std::strtof(read(ini, L"upscaler", L"fsr_sharpness", "0.5").c_str(), nullptr);
+  c.fsr_sharpness = std::isfinite(sharpness) ? std::clamp(sharpness, 0.0f, 1.0f) : 0.5f;
+  const auto fp16 = read(ini, L"upscaler", L"fsr_fp16", "auto");
+  c.fsr_fp16 = fp16 == "on" || fp16 == "off" ? fp16 : "auto";
   c.quality = read(ini, L"upscaler", L"quality", "quality");
   c.scale = float(atof(read(ini, L"upscaler", L"scale", "0").c_str()));
   c.compare = truthy(read(ini, L"upscaler", L"compare", "0"));
@@ -127,15 +133,19 @@ void reload_config() {
   bool changed = !g_loaded || c.sr_enabled != g_config.sr_enabled || c.preset != g_config.preset ||
                  c.quality != g_config.quality || c.scale != g_config.scale || c.compare != g_config.compare ||
                  c.jitter != g_config.jitter || c.jitter_x != g_config.jitter_x || c.jitter_y != g_config.jitter_y ||
-                 c.toggle_key != g_config.toggle_key ||
+                 c.toggle_key != g_config.toggle_key || c.backend != g_config.backend ||
+                 c.fsr_sharpness != g_config.fsr_sharpness || c.fsr_fp16 != g_config.fsr_fp16 ||
                  c.min_mode_h != g_config.min_mode_h || c.game_aa_off != g_config.game_aa_off;
   if (changed)
-    ACO_LOG("config: [upscaler] enabled=%d toggle_key=%s preset=%s quality=%s scale=%g (render scale %.3f) compare=%d "
-            "jitter=%d (%g,%g) min_mode_h=%d game_aa_off=%d",
-            c.sr_enabled, c.toggle_key.c_str(), c.preset.c_str(), c.quality.c_str(), c.scale, c.render_scale(),
-            c.compare, c.jitter, c.jitter_x, c.jitter_y, c.min_mode_h, c.game_aa_off);
+    ACO_LOG("config: [upscaler] enabled=%d toggle_key=%s backend=%s preset=%s quality=%s scale=%g (render scale DLSS "
+            "%.3f, FSR %.3f) fsr_sharpness=%.2f fsr_fp16=%s compare=%d jitter=%d (%g,%g) min_mode_h=%d game_aa_off=%d",
+            c.sr_enabled, c.toggle_key.c_str(), c.backend.c_str(), c.preset.c_str(), c.quality.c_str(), c.scale,
+            c.render_scale(false), c.render_scale(true), c.fsr_sharpness, c.fsr_fp16.c_str(), c.compare, c.jitter,
+            c.jitter_x, c.jitter_y, c.min_mode_h, c.game_aa_off);
   c.fg_enabled = truthy(read(ini, L"fg", L"enabled", "0"));
   c.fg_hudless = truthy(read(ini, L"fg", L"hudless", "1"));
+  const auto fg_backend = read(ini, L"fg", L"backend", "auto");
+  c.fg_backend = fg_backend == "dlss" || fg_backend == "fsr" ? fg_backend : "auto";
   c.fg_toggle_key = read(ini, L"fg", L"toggle_key", "F9");
   if (!aco::function_key(std::string_view(c.fg_toggle_key))) c.fg_toggle_key = "none";
   const auto count = read(ini, L"fg", L"count", "2");
@@ -153,9 +163,10 @@ void reload_config() {
   if (!g_loaded || c.fg_enabled != g_config.fg_enabled || c.fg_hudless != g_config.fg_hudless ||
       c.fg_toggle_key != g_config.fg_toggle_key || c.fg_count != g_config.fg_count ||
       c.fg_count_min != g_config.fg_count_min || c.fg_count_max != g_config.fg_count_max ||
-      c.fg_target_hz != g_config.fg_target_hz)
-    ACO_LOG("config: [fg] enabled=%d hudless=%d toggle_key=%s count=%d range=%d..%d target_hz=%d",
-            c.fg_enabled, c.fg_hudless, c.fg_toggle_key.c_str(), c.fg_count, c.fg_count_min, c.fg_count_max, c.fg_target_hz);
+      c.fg_target_hz != g_config.fg_target_hz || c.fg_backend != g_config.fg_backend)
+    ACO_LOG("config: [fg] enabled=%d backend=%s hudless=%d toggle_key=%s count=%d range=%d..%d target_hz=%d",
+            c.fg_enabled, c.fg_backend.c_str(), c.fg_hudless, c.fg_toggle_key.c_str(), c.fg_count, c.fg_count_min,
+            c.fg_count_max, c.fg_target_hz);
   g_loaded = true;
   const std::lock_guard publish(g_publish);
   g_config = std::move(c);
@@ -170,16 +181,19 @@ std::string ini_read(const wchar_t* section, const wchar_t* key, const char* fal
 
 std::string config_json() {
   const auto& cfg = config();
-  char buf[640];
+  char buf[900];
   snprintf(buf, sizeof(buf),
-           "{\"trace\":%s,\"upscaler\":{\"enabled\":%s,\"toggle_key\":\"%s\",\"preset\":\"%s\",\"quality\":\"%s\","
-           "\"scale\":%g,\"render_scale\":%.4f,\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}, "
-           "\"fg\":{\"enabled\":%s,\"count\":%d,\"count_min\":%d,\"count_max\":%d,\"target_hz\":%d,\"hudless\":%s},"
+           "{\"trace\":%s,\"upscaler\":{\"enabled\":%s,\"toggle_key\":\"%s\",\"backend\":\"%s\",\"preset\":\"%s\","
+           "\"quality\":\"%s\",\"scale\":%g,\"render_scale\":%.4f,\"render_scale_fsr\":%.4f,\"fsr_sharpness\":%.2f,"
+           "\"fsr_fp16\":\"%s\",\"compare\":%s,\"jitter\":%s,\"jitter_x\":%g,\"jitter_y\":%g}, "
+           "\"fg\":{\"enabled\":%s,\"backend\":\"%s\",\"count\":%d,\"count_min\":%d,\"count_max\":%d,\"target_hz\":%d,"
+           "\"hudless\":%s},"
            "\"reflex\":{\"mode\":\"%s\",\"fps_limit\":%g,\"limiter\":\"%s\",\"markers\":%s}}",
            cfg.trace ? "true" : "false", cfg.sr_enabled ? "true" : "false", cfg.toggle_key.c_str(),
-           cfg.preset.c_str(), cfg.quality.c_str(), cfg.scale, cfg.render_scale(),
+           cfg.backend.c_str(), cfg.preset.c_str(), cfg.quality.c_str(), cfg.scale, cfg.render_scale(false),
+           cfg.render_scale(true), cfg.fsr_sharpness, cfg.fsr_fp16.c_str(),
            cfg.compare ? "true" : "false", cfg.jitter ? "true" : "false", cfg.jitter_x,
-           cfg.jitter_y, cfg.fg_enabled ? "true" : "false", cfg.fg_count,
+           cfg.jitter_y, cfg.fg_enabled ? "true" : "false", cfg.fg_backend.c_str(), cfg.fg_count,
            cfg.fg_count_min, cfg.fg_count_max, cfg.fg_target_hz, cfg.fg_hudless ? "true" : "false",
            cfg.reflex.mode.data(), cfg.reflex.fps_limit, cfg.reflex.limiter.data(),
            cfg.reflex.markers ? "true" : "false");

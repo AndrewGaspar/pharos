@@ -281,10 +281,26 @@ bool bindings_of(uint32_t effect, const std::string& pass_src, Shader& s, std::s
 using PFN_D3DCompile = HRESULT(WINAPI*)(const void*, SIZE_T, const char*, const D3D_SHADER_MACRO*, ID3DInclude*,
                                         const char*, const char*, UINT, UINT, ID3DBlob**, ID3DBlob**);
 
+// Wine's own DLLs carry this text after the DOS header, where Microsoft's carry the DOS stub.
+bool wine_builtin(HMODULE m) {
+  const char* stub = reinterpret_cast<const char*>(m) + 0x40;
+  return !memcmp(stub, "Wine builtin DLL", 16) || !memcmp(stub, "Wine placeholder DLL", 20);
+}
+
+// d3dcompiler_47.dll as the process finds it: next to the game first. Origins ships Microsoft's; Syndicate
+// doesn't, and Proton's builtin (vkd3d-shader's HLSL compiler, Proton 11) refuses FSR 3.1's
+// HLSL (measured: Gaslight r5/r6, docs/FSR.md). One log line says which compiler runs.
 PFN_D3DCompile compiler() {
   static PFN_D3DCompile fn = [] {
     HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
-    return m ? reinterpret_cast<PFN_D3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
+    if (!m) return PFN_D3DCompile(nullptr);
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(m, path, MAX_PATH);
+    const bool wine = wine_builtin(m);
+    ACO_LOG("fsr: shader compiler %ls (%s)", path,
+            wine ? "Wine's builtin: FSR 3.1's shaders need Microsoft's d3dcompiler_47.dll next to the game"
+                 : "Microsoft's");
+    return reinterpret_cast<PFN_D3DCompile>(GetProcAddress(m, "D3DCompile"));
   }();
   return fn;
 }

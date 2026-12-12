@@ -140,10 +140,14 @@ Limits:
 - 2x only (`caps_max_gen = 1`; `count = auto` stays at 2x).
 - SDR back buffers only: with an HDR swapchain, frames present normally and one log line says so.
 - No stereo frame generation: SBS stays DLSS-G only.
-- Not in the Gaslight/Lumière ports (`ANVIL11_FG` builds compile it out).
+- In the Gaslight/Lumière ports since the anvil11 port (see "Gaslight and Lumière" below), inline
+  on the game's present thread.
 
-**Shader changes for fxc.** The SDK's HLSL is written for DXC (SM 6.x). Under `cs_5_0`, Wine's
-and Windows' `d3dcompiler_47` refuse four spots. `src/fsr/shaders.cpp` patches the headers as it
+**Shader changes for fxc.** The SDK's HLSL is written for DXC (SM 6.x). Under `cs_5_0`, Microsoft's
+`d3dcompiler_47` refuses four spots. Origins ships Microsoft's d3dcompiler_47.dll next to
+ACOrigins.exe (static: the install folder), so r86/r87 used that compiler, not Wine's. Proton 11's
+builtin compiler (vkd3d-shader's HLSL compiler) refuses much more: see "Gaslight and Lumière". The
+log now names the compiler (`fsr: shader compiler <path> (Microsoft's | Wine's builtin ...)`). `src/fsr/shaders.cpp` patches the headers as it
 serves them, and each patch must match exactly once or that header is served empty, so its
 passes fail visibly:
 
@@ -268,6 +272,159 @@ Not verified yet:
 - `[fg] backend` switching live (it is `apply = restart`).
 - HDR with FSR FG (refused by design).
 - The Deck's real vblank behaviour.
+
+## Gaslight and Lumière (anvil11)
+
+The shared Anvil D3D11 engine (`src/ports/anvil11*`) that serves Gaslight (AC Syndicate) and
+Lumière (AC Unity) links the same FSR backend (`src/fsr`) and frame generation code
+(`src/fg/fg_d3d12.cpp`, `PHAROS_FSR_FG` is now defined in every build). The FSR upscaler takes the
+inputs the port already builds for DLSS: the graded scene colour, the R32F depth copy (reversed Z,
+near 0.1), the depth-derived camera motion vectors (RG16F, render-size units through
+`motionVectorScale` = render size) and the jitter in pixels with the port's `jitter_x/y` signs. It
+writes the port's RGBA8 output, so scene fit, Vert+, `mode_shape`, the live render scale, UI
+redirection and the unjitter of UI draws are the same code for both backends.
+
+AnvilNext 2.0 has a **finite far plane** (about 1200-3500 in the engine camera; Origins has an
+infinite one), so `fsr::Inputs` and `fsr::FgFrame` gained `far_z`; 0 keeps DEPTH_INFINITE (Origins
+and Aegis are unchanged) and a finite value creates the contexts without it. Static.
+
+### Options (gaslight.ini / lumiere.ini, page "Upscaling and frame generation")
+
+| key | values | applies |
+| --- | --- | --- |
+| `[upscaler] backend` | `auto` (default) \| `dlss` \| `fsr` | live (r6, r11) |
+| `[upscaler] quality` | as before; FSR's ratios 1/1.5, 1/1.7, 1/2, 1/3 when FSR is the backend; `dlaa` = FSR native AA | live (r11, r13) |
+| `[upscaler] fsr_sharpness` | 0..1, default 0.5 | live (read every evaluate; not compared visually) |
+| `[upscaler] fsr_fp16` | `auto` \| `on` \| `off` | restart |
+| `[fg] backend` | `auto` (default) \| `dlss` \| `fsr` | restart |
+
+`[upscaler] backend=auto` picks DLSS only when the physical adapter (Vulkan interop) **and** the
+DXGI vendor are NVIDIA's (DXGI unknown counts as NVIDIA) and NGX isn't unavailable; otherwise FSR.
+The physical vendor matters because a DXVK game profile can present an AMD GPU as 10de to ACS; the
+DXGI vendor because DXVK presents an NVIDIA GPU as 1002 when NVAPI is off. `dlss` keeps the old
+physical-only check, so it behaves as before. `[fg] backend=auto` uses the same rule
+(`anvil11::sr::nvapi_adapter`), and also falls back to FSR on NVIDIA when DLSS-G can't start
+(as in Origins: before this, a failed D3D12 device meant no frame generation). Static and live
+(r12 log lines below).
+
+Fallbacks without NVIDIA, one log line each (live, r12):
+
+- NGX: not loaded (no `ngx:` line); `sr: upscaler backend fsr (auto: DXGI presents the NVIDIA
+  adapter as another vendor (NVAPI off); adapter vendor 10de, DXGI 1002)`.
+- NGX warm-up device: not created (it belongs to the NGX start, which only `dlss` runs).
+- Reflex / NVAPI: `reflex: presenting adapter (vendor %04x, DXGI %04x) is not an NVIDIA adapter
+  with NVAPI: Reflex off, NVAPI not loaded ([reflex] fps_limit still holds, on the CPU)`.
+- DLSS-G: `fg12: Frame Generation backend FSR 3.1 frame interpolation (auto: the adapter isn't
+  NVIDIA's, vendor 1002): shaders ready after 1.7 s`; with `[fg] backend=dlss`: `fg: adapter vendor
+  %04x is not NVIDIA: DLSS Frame Generation off ([fg] backend=dlss)`.
+
+Limits (static): HDR Super Resolution and HDR frame generation stay DLSS-only. On an HDR swapchain
+with FSR selected, one `sr:` / `fg:` line says so and the game's own path runs, as in Pharos.
+Stereo SR uses FSR's two eye contexts but is unverified. Stereo FG stays DLSS-G only, with one
+`fg12:` line.
+
+### The shader compiler: Microsoft's d3dcompiler_47.dll is required
+
+Syndicate ships no d3dcompiler_47.dll (static: its install folder; Unity's install on rayblaster is unchecked), so the process gets
+Proton's builtin. In GE-Proton11-12 that is vkd3d-shader's HLSL compiler, and it refuses FSR 3.1's
+HLSL (measured):
+
+- **r6, upscaler:** 5 of 9 passes compiled; prepare_inputs, luma_pyramid, shading_change_pyramid
+  and accumulate failed.
+- **r5, frame interpolation and optical flow:** 6 of 17 compiled.
+- **Errors (E5xxx, not fxc's X codes):**
+  - `Function "ffxFract" / "ffxLerp" is already defined`, because `min16float` overloads collide
+    with `float` ones;
+  - `Unexpected modifier used on a function`;
+  - `Unknown modifier "globallycoherent"`;
+  - `Failed to evaluate constant expression` and duplicate `case`.
+
+The fallbacks work as designed. The upscaler logs `sr: FSR 3.1's shaders failed to compile: the
+game's own rendering (see fsr: lines)` and the game renders natively with its own AA (r6). Frame
+generation presents normally (r5). In both cases, `[upscaler] backend=dlss` live still worked (r6).
+
+With Microsoft's d3dcompiler_47.dll placed next to ACS.exe, everything compiles: upscaler 9/0 in
+0.9 s, frame generation in 2.4-3.0 s. For the lab runs, the copy came from the Origins install and
+was put in a scratch mod folder only; it was not committed or packaged.
+
+**Shipping question, open.** The packages don't include that DLL. Microsoft's Windows SDK
+redistribution terms list d3dcompiler_47.dll, but the repo carries no SDK binaries. So FSR in
+Gaslight and Lumière works only where the person has Microsoft's compiler: winetricks
+`d3dcompiler_47`, or a copy next to the game.
+
+Two fixes are possible, neither attempted:
+
+- precompiled DXBC for the permutations the host asks for;
+- HLSL changes that vkd3d-shader accepts.
+
+### Verification (Gaslight, framework RTX 5070 Laptop, lab, 2026-12-12)
+
+All runs used the `gaslight` instance on framework, the `seq4-evie` fixture (imported from
+rayblaster's cache) and the real clock. The Aegis and Bifrost agents ran Odyssey and Valhalla on
+the same 8 GB GPU throughout, so **every timing is rough**. VRAM sat at 7.6-7.7 of 8.1 GB with
+three games.
+
+| run | setup | result |
+| --- | --- | --- |
+| r5 | 1280x800, defaults + `fg.enabled=1`, Wine's compiler | DLSS SR as before. DLSS-G: `D3D12CreateDevice -> 0x80004005` (VRAM pressure, see r14), so `auto` fell back to FSR FG, whose shaders failed (11 of 17), and presents stayed normal. The game later exited with an Xlib `GLXBadContextState` error. |
+| r6 | 1280x800, `upscaler.backend=fsr`, Wine's compiler | FSR shaders failed, the game's own rendering, one log line. Live `backend=auto` then gave `sr: upscaler backend dlss (auto: NVIDIA adapter ...)`: NGX started lazily, and the first DLSS evaluate was ok. |
+| r7, r8 | 1280x800, FSR SR + FSR FG, Microsoft's compiler | Both generated (r7: `fg real 30.5 fps + generated 30.5 fps = 61.0 presents/s [fsr]`, 0.66 ms per generated frame). Then r7 froze about 65 s in, during a VRAM-starved stretch (2-10 real fps), and r8 exited with an Xlib `BadAlloc` (GLX). |
+| r9, r10 | 1280x800, FSR SR, **FG off** | r9 also exited with `BadAlloc` (GLX), so the exits aren't FG's. r10 never presented, and a container restart cleared it. The exits match the host's VRAM pressure; ACS.exe itself makes the GLX call. |
+| r11 | 1280x800, FSR SR, Microsoft's compiler, then FG live | Stills below. `quality` was switched live to Quality 853x533, Balanced 753x471 and Performance 640x400; native was 1280x800. `backend` fsr→dlss→fsr live: one `sr: upscaler backend` line each and no failures. `[fg] enabled=1` live: FSR FG ready in 3.0 s, then a pacing trace (below). |
+| r12 | 1920x800, simulated AMD (`env.PROTON_ENABLE_NVAPI=0 env.DXVK_ENABLE_NVAPI=0 DXVK_CONFIG=dxgi.customVendorId=1002`), defaults + `fg.enabled=1` | Both `auto`s picked FSR (lines above), and nothing loaded NGX. **The game's own rendering was corrupt** with the vendor faked, even with SR off (`on=false`, native 1920x800). Syndicate itself takes vendor-specific paths, so this run checks only selection, not images. |
+| r13 | 1920x800 (2.4:1), FSR SR, Microsoft's compiler | Stills: Quality 1280x533, Balanced 1129x471, Performance 960x400, native 1920x800. Vert+ framing, HUD in the 16:9 core. |
+| r14 | 1920x800, shipped gaslight.ini (defaults), no extra DLL | DLSS regression: `sr: upscaler backend dlss (auto: NVIDIA adapter ...)`, first DLSS evaluate ok at 1280x533 → 1920x800, image as before. `[fg] enabled=1` live: D3D12 device ok, `FrameGeneration available=1, MultiFrameCountMax=5`, `fg real 30.0 + generated 30.0 = 60.0 presents/s [d3d12]`, 2.2 ms per generated frame. DLSS-G is unchanged. |
+
+**Stills** (r11, 1280x800; r13, 1920x800; Quality/Balanced/Performance and native, idle camera):
+
+- No ghosting, shimmering or broken areas in the scene or on the character.
+- The HUD is unaffected.
+- The images look as expected for each ratio.
+- They were not committed: the main-menu frames show the account name, and in-world frames were
+  only inspected.
+
+**FSR FG pacing** (r11, trace of 1200 presents during a slow right-stick yaw, `tools/fg-pacing.py`):
+
+- 60.1 presents/s: 600 generated and 600 real.
+- Present-call interval: G→R 16.71 ± 0.07 ms, R→G 16.62 ± 1.54 ms.
+- 0 ordering violations.
+- Position residual against present time: σ 0.021 px (1.0 ms).
+- The game's arrivals were 33.3 ± 1.7 ms apart (the 30 fps cap from the auto cap at 60 Hz).
+
+**GPU time** (rough, under contention; `quiver lab gpu` held the lock but Odyssey kept running):
+
+| what | 1280x800 | 1920x800 |
+| --- | --- | --- |
+| FSR SR (camera motion + upscale, Quality) | 0.24-0.28 ms (r11) | 0.28-0.32 ms (r13) |
+| DLSS SR (same, Quality) | 0.58-0.63 ms (r11) | about 1.0 ms (r14, one sample) |
+| FSR FG per generated frame | 0.61 ms = optical flow 0.36 + interpolation 0.24 (r11) | not measured |
+| DLSS-G per generated frame | not measured | 2.2 ms (r14) |
+
+Not verified:
+
+- **Lumière:** its instance is on rayblaster, which didn't answer for this whole session. It
+  shares every line of the engine code (only the profile, game and camera files differ), but no
+  run exists.
+- Without Microsoft's compiler, FSR doesn't run at all in either port.
+- A real AMD GPU and the Deck: Syndicate is owned but not installed on the Deck, and Unity isn't
+  listed there.
+- Stereo with FSR SR.
+- HDR (DLSS-only by design).
+- `fsr_sharpness` visually.
+- FSR FG in fast motion.
+- `[fg] backend` live (it is `apply = restart`).
+
+Lumière run to do on rayblaster (`lumiere`, 1920x1080@60):
+
+1. Run the same matrix as r11/r13/r14 with Microsoft's compiler in a scratch mod folder.
+2. Check that Unity's camera and finite far plane reach FSR: look for the `sr: first FSR 3.1
+   evaluate ok ... near/far/fov` line.
+
+A Deck test needs:
+
+- Syndicate installed on the Deck;
+- Microsoft's d3dcompiler_47.dll available to it;
+- the checklist below with the port's ini instead of pharos.ini.
 
 ## Steam Deck
 
