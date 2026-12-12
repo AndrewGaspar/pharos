@@ -71,6 +71,8 @@ class Pacer {
   void stamp(ID3D12GraphicsCommandList* list, int slot, int which);
   // Game-thread bookkeeping for the periodic log line.
   void game_waited(int64_t limiter_us) { limiter_total += limiter_us; }
+  // The frame generation backend named in the 5 s report ("DLSS-G" or "FSR FG").
+  void backend_label(const char* name) { label.store(name); }
   void trace_poll();
 
  private:
@@ -111,6 +113,7 @@ class Pacer {
   const UINT64* stamp_values{};
   static constexpr int stamp_frames = 32, stamp_presents = 64;
   int next_frame_stamp{};
+  std::atomic<const char*> label{"DLSS-G"};
   double ticks_per_us{};
 
   std::thread thread;

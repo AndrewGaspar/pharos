@@ -206,6 +206,8 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/ports/bifrost_replay.cpp
   src/ports/bifrost_composite.cpp
   src/ports/bifrost_sr.cpp
+  src/ports/bifrost_backend.cpp
+  src/ports/bifrost_fsr.cpp
   src/ports/bifrost_verify.cpp
   src/ports/bifrost_present.cpp
   src/ports/bifrost_scene.cpp
@@ -220,6 +222,13 @@ add_anvil_port(bifrost ACValhalla d3d12
 target_link_libraries(bifrost PRIVATE ws2_32 shell32 ole32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
 target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA)
+# FSR 3.1 through the FidelityFX API (its C headers; AMD's signed amd_fidelityfx_dx12.dll is loaded at
+# runtime and copied into the package by scripts/package-port). scripts/fetch-deps fetches both.
+set(FFX_API_DX12 ${CMAKE_SOURCE_DIR}/third_party/FidelityFX-SDK-1.1.4-dx12 CACHE PATH "FidelityFX API (headers, signed DX12 DLL)")
+if(NOT EXISTS "${FFX_API_DX12}/ffx-api/include/ffx_api/ffx_api.h")
+  message(WARNING "FidelityFX API not found at ${FFX_API_DX12}: run scripts/fetch-deps (the bifrost target needs it)")
+endif()
+target_include_directories(bifrost SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
 port_version(bifrost bifrost)
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and

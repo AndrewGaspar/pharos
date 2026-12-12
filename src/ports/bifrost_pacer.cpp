@@ -405,10 +405,10 @@ void Pacer::report(int64_t now) {
   const double frames = std::max(1u, shown_real);
   ACO_LOG(
       "Bifrost: FG presents %.1f/s (%.1f real), interval %.2f ms sd %.2f max %.1f, step %.2f ms, real interval %.1f ms, "
-      "DLSS-G %.2f ms; late %u, caught up %u, dropped %u; game waited %u times %.2f ms/frame, limiter %.2f ms/frame, "
+      "%s %.2f ms; late %u, caught up %u, dropped %u; game waited %u times %.2f ms/frame, limiter %.2f ms/frame, "
       "%u frames without generation",
       (shown_real + shown_generated) / seconds, shown_real / seconds, mean, sd, gap_max, current_step / 1000.0,
-      interval_us / 1000.0, dlssg_n ? dlssg_us / dlssg_n / 1000 : 0.0, late, catchups, dropped, joins,
+      interval_us / 1000.0, label.load(), dlssg_n ? dlssg_us / dlssg_n / 1000 : 0.0, late, catchups, dropped, joins,
       joined / 1000.0 / frames, limited / 1000.0 / frames, plain.exchange(0));
   report_at = now;
   shown_real = shown_generated = dropped = late = catchups = gaps = dlssg_n = 0;

@@ -35,3 +35,18 @@ if [[ ! -d FidelityFX-SDK-$FFX/sdk/src/components/opticalflow ]]; then
   rm -rf "FidelityFX-SDK-$FFX.tmp/.git"
   mv "FidelityFX-SDK-$FFX.tmp" "FidelityFX-SDK-$FFX"
 fi
+# The same tag's FidelityFX API for D3D12 (Bifrost, docs/FSR.md "Bifrost"): its C headers and AMD's
+# signed amd_fidelityfx_dx12.dll (the SDK's DX12 backend with its DXIL shader permutations, as AMD
+# builds and signs it; the SDK says applications must use the signed DLL). The DLL is copied into
+# Bifrost's package, never into git. A separate folder, so the checkout above is never re-fetched.
+FFX_DX12_SHA256=12a5081257ec95b0b53ad51b4a87fb3c03f97fe0bbb59f9496968f8d50ef93a6
+if [[ ! -f FidelityFX-SDK-$FFX-dx12/PrebuiltSignedDLL/amd_fidelityfx_dx12.dll ]]; then
+  rm -rf "FidelityFX-SDK-$FFX-dx12.tmp"
+  git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --sparse --branch "v$FFX" \
+    https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git "FidelityFX-SDK-$FFX-dx12.tmp"
+  git -C "FidelityFX-SDK-$FFX-dx12.tmp" sparse-checkout set --no-cone /LICENSE.txt /ffx-api/include/ \
+    /PrebuiltSignedDLL/amd_fidelityfx_dx12.dll
+  echo "$FFX_DX12_SHA256  FidelityFX-SDK-$FFX-dx12.tmp/PrebuiltSignedDLL/amd_fidelityfx_dx12.dll" | sha256sum -c --quiet
+  rm -rf "FidelityFX-SDK-$FFX-dx12.tmp/.git"
+  mv "FidelityFX-SDK-$FFX-dx12.tmp" "FidelityFX-SDK-$FFX-dx12"
+fi

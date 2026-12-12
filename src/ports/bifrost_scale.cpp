@@ -24,6 +24,7 @@
 #include <string>
 
 #include "core/log.h"
+#include "ports/bifrost_backend.h"
 
 namespace bifrost {
 namespace {
@@ -83,8 +84,10 @@ std::wstring setting(const wchar_t* key, const wchar_t* fallback) {
   return text;
 }
 
-// 0: the game's own setting; otherwise clamped to the option's range.
+// [upscaler] quality other than custom: its ratio for the resolved upscaler (bifrost_backend.cpp).
+// Otherwise render_scale: 0, the game's own setting, or a value clamped to the option's range.
 float wanted() {
+  if (const float q = quality_scale(); q > 0.0f) return std::clamp(q, minimum, maximum);
   float v = wcstof(setting(L"render_scale", L"0").c_str(), nullptr);
   if (!(v > 0.0f)) return 0.0f;
   return std::clamp(v, minimum, maximum);

@@ -26,6 +26,8 @@
 #include "dlss/ngx.h"
 #include "fg/camera.h"
 #include "ports/bifrost_scene.h"
+#include "ports/bifrost_backend.h"
+#include "ports/bifrost_fsr.h"
 #include "ports/bifrost_pacer.h"
 #include "ports/bifrost_rate.h"
 #include "ports/bifrost_scale.h"
@@ -237,8 +239,10 @@ class Session final : public IUnknown {
       return flip();
     auto bd = bb->GetDesc();
     FeatureDesc wanted{UINT(bd.Width), bd.Height, scene.info.width, scene.info.height, bd.Format};
-    if (wanted != last) prepare(wanted);
-    if (!feature || !sets[0].real || !sets[0].generated[0] || !begin()) return flip();
+    const Backend backend = fg_backend();
+    if (backend == Backend::none) return flip();
+    if (wanted != last || backend != fg_kind) prepare(wanted, backend);
+    if (!fg_ready() || !sets[0].real || !sets[0].generated[0] || !begin()) return flip();
     auto camera = camera_from(scene.info.camera, true);
     if (!camera.ok) {
       list->Close();
@@ -255,23 +259,23 @@ class Session final : public IUnknown {
     transition(list.Get(), bb.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
     ngx::Params p(raw_params);
     const bool use_hudless = hudless && scene.output && scene.output->GetDesc().Format == bd.Format;
-    fg_params(p, sets[0].real.Get(), scene, camera, wanted, use_hudless);
-    p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, sets[0].generated[0].Get());
+    begin_fg(p, sets[0].real.Get(), scene, camera, wanted, use_hudless);
     rate.frame(period.count() ? 1e9 / double(period.count()) : 0, std::exchange(own_wait, {}));
     const UINT generated_count = rate.count() - 1;
-    p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
+    if (fg_kind == Backend::dlss) p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
     const bool insert = !reset_history;
     bool flipped = false;
     for (unsigned i = 1; i <= generated_count; ++i) {
-      p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, i);
-      auto result = evaluate(list.Get(), feature, p.get(), nullptr);
+      const char* result = "";
+      const bool ok = evaluate_fg(p, i, sets[0].real.Get(), sets[0].generated[0].Get(), scene, camera, wanted,
+                                  use_hudless, result);
       if (i == 1 && (frame_id <= 3 || frame_id % 300 == 0))
         ACO_LOG(
-            "Bifrost: FG evaluate #%u %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
+            "Bifrost: FG evaluate #%u [%s] %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
             "HUD-less %d",
-            frame_id, ngx::result_str(result), generated_count + 1, scene.info.jitter[0], scene.info.jitter[1],
+            frame_id, backend_name(fg_kind), result, generated_count + 1, scene.info.jitter[0], scene.info.jitter[1],
             camera.pos[0], camera.pos[1], camera.pos[2], real_presents, generated_presents, use_hudless);
-      if (NVSDK_NGX_FAILED(result)) {
+      if (!ok) {
         list->Close();
         reset_history = true;
         if (!flipped) return flip();
@@ -350,11 +354,17 @@ class Session final : public IUnknown {
     if (!proxy) return false;
     const auto bd = proxy->GetDesc();
     FeatureDesc wanted{UINT(bd.Width), bd.Height, scene.info.width, scene.info.height, bd.Format};
-    if (wanted != last) {
-      pacer->join(0);
-      prepare(wanted);
+    // [fg] backend, resolved per frame (bifrost_backend.cpp): a change recreates the feature.
+    const Backend kind = fg_backend();
+    if (kind == Backend::none) {
+      reset_history = true;
+      return false;
     }
-    if (!feature || !sets[1].real || !begin()) return false;
+    if (wanted != last || kind != fg_kind) {
+      pacer->join(0);
+      prepare(wanted, kind);
+    }
+    if (!fg_ready() || !sets[1].real || !begin()) return false;
     auto camera = camera_from(scene.info.camera, true);
     if (!camera.ok) {
       list->Close();
@@ -381,11 +391,11 @@ class Session final : public IUnknown {
     transition(list.Get(), proxy, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
     ngx::Params p(raw_params);
     const bool use_hudless = hudless && scene.output && scene.output->GetDesc().Format == bd.Format;
-    fg_params(p, set.real.Get(), scene, camera, wanted, use_hudless);
+    begin_fg(p, set.real.Get(), scene, camera, wanted, use_hudless);
     const double target = target_rate(chain);
     rate.frame(target, std::exchange(own_wait, {}));
     const UINT multiplier = rate.count(), generated_count = multiplier - 1;
-    p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
+    if (fg_kind == Backend::dlss) p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameCount, generated_count);
     Pacer::Job job;
     job.chain = chain;
     job.interval = interval;
@@ -400,16 +410,16 @@ class Session final : public IUnknown {
     job.continued = continued;
     unsigned done = 0;
     for (unsigned i = 1; i <= generated_count; ++i) {
-      p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, i);
-      p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, set.generated[i - 1].Get());
-      auto result = evaluate(list.Get(), feature, p.get(), nullptr);
+      const char* result = "";
+      const bool ok = evaluate_fg(p, i, set.real.Get(), set.generated[i - 1].Get(), scene, camera, wanted, use_hudless,
+                                  result);
       if (i == 1 && (frame_id <= 3 || frame_id % 300 == 0))
         ACO_LOG(
-            "Bifrost: FG evaluate #%u %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
+            "Bifrost: FG evaluate #%u [%s] %s (%ux), jitter %.3f %.3f, camera %.2f %.2f %.2f, real %u generated %u, "
             "HUD-less %d",
-            frame_id, ngx::result_str(result), multiplier, scene.info.jitter[0], scene.info.jitter[1], camera.pos[0],
-            camera.pos[1], camera.pos[2], real_presents, generated_presents, use_hudless);
-      if (NVSDK_NGX_FAILED(result)) {
+            frame_id, backend_name(fg_kind), result, multiplier, scene.info.jitter[0], scene.info.jitter[1],
+            camera.pos[0], camera.pos[1], camera.pos[2], real_presents, generated_presents, use_hudless);
+      if (!ok) {
         list->Close();
         reset_history = true;
         if (i == 1) return false;
@@ -477,6 +487,55 @@ class Session final : public IUnknown {
     return 0;
   }
   using Clock = std::chrono::steady_clock;
+  bool fg_ready() const { return fg_kind == Backend::dlss ? feature != nullptr : fg_kind == Backend::fsr && fsr_fg.ready(); }
+  // Per real frame, before the evaluations: DLSS-G's parameters, or FSR's frame interval.
+  void begin_fg(ngx::Params& p, ID3D12Resource* real, const Scene& scene, CamOut& camera, const FeatureDesc& wanted,
+                bool use_hudless) {
+    if (fg_kind == Backend::dlss) {
+      fg_params(p, real, scene, camera, wanted, use_hudless);
+      return;
+    }
+    ++frame_id;  // FSR's frameID: one per real frame; a gap resets its history
+    const auto now = Clock::now();
+    fsr_ms = fsr_previous.time_since_epoch().count()
+                 ? std::chrono::duration<float, std::milli>(now - fsr_previous).count()
+                 : 16.667f;
+    if (reset_history || fsr_ms > 250.f) fsr_ms = 16.667f;
+    fsr_previous = now;
+  }
+  // One generated frame (DLSS-G's MultiFrameIndex i, or FSR 3.1's single interpolated frame) into out.
+  bool evaluate_fg(ngx::Params& p, unsigned i, ID3D12Resource* real, ID3D12Resource* out, const Scene& scene,
+                   const CamOut& camera, const FeatureDesc& wanted, bool use_hudless, const char*& text) {
+    if (fg_kind == Backend::dlss) {
+      p.set(NVSDK_NGX_DLSSG_Parameter_MultiFrameIndex, i);
+      p.set(NVSDK_NGX_DLSSG_Parameter_OutputInterpolated, out);
+      const auto r = evaluate(list.Get(), feature, p.get(), nullptr);
+      text = ngx::result_str(r);
+      return NVSDK_NGX_SUCCEED(r);
+    }
+    fsr::FrameInputs in;
+    in.real = real;
+    in.real_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    in.hudless = use_hudless ? scene.output.Get() : nullptr;
+    in.hudless_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    in.depth = scene.depth.Get();
+    in.motion = scene.motion.Get();
+    in.output = out;
+    in.output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    in.render_width = wanted.render_width;
+    in.render_height = wanted.render_height;
+    in.jitter[0] = scene.info.jitter[0];
+    in.jitter[1] = scene.info.jitter[1];
+    in.near_z = camera.near_z;
+    in.far_z = camera.far_z;
+    in.fov = camera.fov;
+    in.ms = fsr_ms;
+    in.reset = reset_history;
+    in.frame = frame_id;
+    const bool ok = fsr_fg.dispatch(list.Get(), in);
+    text = ok ? "ok" : "failed";
+    return ok;
+  }
   void fg_params(ngx::Params& p, ID3D12Resource* real, const Scene& scene, CamOut& camera,
                  const FeatureDesc& wanted, bool use_hudless) {
     p.reset();
@@ -524,6 +583,7 @@ class Session final : public IUnknown {
       fg_switch.read(L"fg", L"F9", false);
       sr_switch.read(L"upscaler", L"F10", false);
       sr_preset(option_text(L"upscaler", L"preset", L"M"));
+      read_backend_options();
       scale_poll();
       if (dual::enabled()) track_markers = option(L"stereo", L"markers", 1) != 0;
       UINT target = option(L"fg", L"target_hz", 0);
@@ -579,15 +639,25 @@ class Session final : public IUnknown {
     }
     next_flip = (now > next_flip + period ? now : next_flip) + period;
   }
-  void prepare(const FeatureDesc& wanted) {
+  void prepare(const FeatureDesc& wanted, Backend kind) {
     last = wanted;
-    if (!open_commands()) return;
+    if (!open_commands(kind)) return;
     if (!drain()) return;
     reset_history = true;
     for (auto& set : sets) set = {};
     if (feature) {
       release(feature);
       feature = nullptr;
+    }
+    fsr_fg.release();
+    fg_kind = kind;
+    configure_rate();
+    if (pacer) pacer->backend_label(kind == Backend::fsr ? "FSR FG" : "DLSS-G");
+    if (kind == Backend::fsr && !fsr::frame_format_supported(wanted.format)) {
+      if (!format_refused) ACO_LOG("Bifrost: FSR frame generation: back buffer format %u is not an SDR format it takes "
+                                   "(HDR); frames present normally", UINT(wanted.format));
+      format_refused = true;
+      return;
     }
     ComPtr<ID3D12Device> dev;
     if (FAILED(queue->GetDevice(IID_PPV_ARGS(&dev)))) return;
@@ -601,6 +671,12 @@ class Session final : public IUnknown {
                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                 sets[k].generated[i].GetAddressOf())))
           return;
+    }
+    if (kind == Backend::fsr) {
+      // The FidelityFX context makes its pipelines here (DXIL through vkd3d-proton), on this thread.
+      fsr_fg.create(dev.Get(), wanted.width, wanted.height, wanted.render_width, wanted.render_height, wanted.format);
+      fsr_previous = {};
+      return;
     }
     if (!begin()) return;
     ngx::Params p(raw_params);
@@ -636,25 +712,43 @@ class Session final : public IUnknown {
     drain();
     if (feature) release(feature);
     if (raw_params) destroy(raw_params);
+    fsr_fg.release();
   }
-  bool open_commands() {
-    if (raw_params) return true;
+  // The command lists and fence (both backends), then NGX's entry points for DLSS-G. FSR 3.1 frame
+  // interpolation makes one frame per real frame: its multiplier is at most 2.
+  bool open_commands(Backend kind) {
+    if (!fence) {
+      ComPtr<ID3D12Device> dev;
+      ComPtr<ID3D12Fence> f;
+      if (FAILED(queue->GetDevice(IID_PPV_ARGS(&dev))) ||
+          FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f))))
+        return false;
+      for (auto& slot : slots) {
+        if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.allocator))) ||
+            FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, slot.allocator.Get(), nullptr,
+                                          IID_PPV_ARGS(&slot.commands))) ||
+            FAILED(slot.commands->Close()))
+          return false;
+      }
+      fence = f;
+    }
+    if (kind == Backend::fsr) {
+      driver_limit = 2;
+      return true;
+    }
+    if (raw_params) {
+      driver_limit = ngx_limit;
+      return true;
+    }
     evaluate = ngx_proc<decltype(evaluate)>("NVSDK_NGX_D3D12_EvaluateFeature");
     create = ngx_proc<CreateFeature>("NVSDK_NGX_D3D12_CreateFeature");
     release = ngx_proc<ReleaseFeature>("NVSDK_NGX_D3D12_ReleaseFeature");
     destroy = ngx_proc<Destroy>("NVSDK_NGX_D3D12_DestroyParameters");
     const auto alloc = ngx_proc<Parameters>("NVSDK_NGX_D3D12_AllocateParameters");
-    if (!alloc || !create || !release || !destroy || !evaluate) return false;
-    ComPtr<ID3D12Device> dev;
-    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&dev))) ||
-        FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+    if (!alloc || !create || !release || !destroy || !evaluate) {
+      ACO_LOG("Bifrost: DLSS Frame Generation unavailable (no D3D12 NGX)");
+      set_ngx_state(ngx_sr_state(), 0);
       return false;
-    for (auto& slot : slots) {
-      if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.allocator))) ||
-          FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, slot.allocator.Get(), nullptr,
-                                        IID_PPV_ARGS(&slot.commands))) ||
-          FAILED(slot.commands->Close()))
-        return false;
     }
     auto caps = ngx_proc<Parameters>("NVSDK_NGX_D3D12_GetCapabilityParameters");
     NVSDK_NGX_Parameter* limits{};
@@ -663,8 +757,7 @@ class Session final : public IUnknown {
       ngx::Params(limits).get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &maximum);
       destroy(limits);
     }
-    driver_limit = std::clamp(maximum, 1u, 5u) + 1;
-    configure_rate();
+    ngx_limit = driver_limit = std::clamp(maximum, 1u, 5u) + 1;
     return NVSDK_NGX_SUCCEED(alloc(&raw_params)) && raw_params;
   }
   void configure_rate() {
@@ -700,7 +793,7 @@ class Session final : public IUnknown {
     transition(list.Get(), src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
   }
   bool wait_for(UINT64 value) {
-    if (!value) return true;
+    if (!value || !fence) return true;
     auto done = fence->GetCompletedValue();
     return done != UINT64_MAX && (done >= value || SUCCEEDED(fence->SetEventOnCompletion(value, nullptr)));
   }
@@ -763,6 +856,12 @@ class Session final : public IUnknown {
   CreateFeature create{};
   ReleaseFeature release{};
   FeatureDesc last{};
+  Backend fg_kind = Backend::none;
+  UINT ngx_limit = 2;
+  bool format_refused = false;
+  fsr::FrameGen fsr_fg;
+  Clock::time_point fsr_previous{};
+  float fsr_ms = 16.667f;
 };
 Session* session_of(IDXGISwapChain* chain, ComPtr<IUnknown>& holder) {
   UINT n = sizeof(void*);

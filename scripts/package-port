@@ -42,6 +42,13 @@ if [[ $target == aegis || $target == bifrost ]]; then
   mkdir -p "$pkg/files"
   cp "$out/$proxy.dll" "$out/nvngx_dlss.dll" "$out/nvngx_dlssg.dll" "$out/$target.ini" "$out/shaders.tsv" "$pkg/files/"
   if [[ -f $out/touch.json ]]; then cp "$out/touch.json" "$pkg/files/"; fi
+  if [[ $target == bifrost ]]; then
+    # FSR 3.1 (docs/FSR.md, "Bifrost"): AMD's signed FidelityFX API DLL (MIT) and its licence.
+    ffx=$root/third_party/FidelityFX-SDK-1.1.4-dx12
+    cp "$ffx/PrebuiltSignedDLL/amd_fidelityfx_dx12.dll" "$out/"
+    cp "$ffx/LICENSE.txt" "$out/LICENSE-FidelityFX.txt"
+    cp "$out/amd_fidelityfx_dx12.dll" "$out/LICENSE-FidelityFX.txt" "$pkg/files/"
+  fi
   if [[ $target == aegis ]]; then
     # The touch cards' fonts are embedded in the DLL; their licences travel with it.
     cp "$root/src/ui/fonts/OFL-Barlow.txt" "$root/src/ui/fonts/OFL-Noto.txt" "$out/"

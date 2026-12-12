@@ -13,6 +13,7 @@
 #include "core/startup_splash.h"
 #include "dlss/ngx.h"
 #include "ports/bifrost_present.h"
+#include "ports/bifrost_backend.h"
 #include "ports/bifrost_composite.h"
 #include "ports/bifrost_resources.h"
 #include "ports/bifrost_replay.h"
@@ -42,9 +43,16 @@ Fn real(const char* name) {
 
 void check_features(ID3D12Device* dev) {
   bifrost::dual::Internal internal;
+  // On another vendor NGX is never loaded (bifrost_backend.cpp logged why); FSR serves both.
+  const unsigned vendor = bifrost::adapter_vendor();
+  if (vendor && vendor != 0x10de) {
+    bifrost::set_ngx_state(0, 0);
+    return;
+  }
   HMODULE core = ngx::core_module();
   if (!core) {
     ACO_LOG("Bifrost: NGX driver unavailable");
+    bifrost::set_ngx_state(0, 0);
     return;
   }
   using Init = NVSDK_NGX_Result (*)(unsigned long long, const wchar_t*, ID3D12Device*, NVSDK_NGX_Version,
@@ -56,17 +64,20 @@ void check_features(ID3D12Device* dev) {
   auto destroy = reinterpret_cast<Destroy>(GetProcAddress(core, "NVSDK_NGX_D3D12_DestroyParameters"));
   if (!init || !caps || !destroy) {
     ACO_LOG("Bifrost: D3D12 NGX API unavailable");
+    bifrost::set_ngx_state(0, 0);
     return;
   }
   auto result = init(0x424946524f5354ull, out_dir().c_str(), dev, NVSDK_NGX_Version_API, nullptr);
   if (NVSDK_NGX_FAILED(result)) {
     ACO_LOG("Bifrost: NGX init %s", ngx::result_str(result));
+    bifrost::set_ngx_state(0, 0);
     return;
   }
   NVSDK_NGX_Parameter* params = nullptr;
   result = caps(&params);
   if (NVSDK_NGX_FAILED(result) || !params) {
     ACO_LOG("Bifrost: NGX capabilities %s", ngx::result_str(result));
+    bifrost::set_ngx_state(0, 0);
     return;
   }
   int sr = -1, fg = -1;
@@ -74,6 +85,7 @@ void check_features(ID3D12Device* dev) {
   p.get(NVSDK_NGX_Parameter_SuperSampling_Available, &sr);
   p.get(NVSDK_NGX_Parameter_FrameGeneration_Available, &fg);
   ACO_LOG("Bifrost: D3D12 NGX capabilities SR=%d FG=%d", sr, fg);
+  bifrost::set_ngx_state(sr > 0 ? 1 : 0, fg > 0 ? 1 : 0);
   destroy(params);
 }
 
@@ -445,6 +457,7 @@ extern "C" HRESULT WINAPI bifrost_create(IUnknown* adapter, D3D_FEATURE_LEVEL le
       bifrost::observe_descriptors(dev.Get());
       if (bifrost::dual::enabled()) hook_vtable(dev.Get(), port::create_queue, reinterpret_cast<void*>(create_queue));
       ACO_LOG("Bifrost %s: D3D12 device, requested feature level 0x%x", PORT_VERSION, level);
+      bifrost::observe_adapter(dev.Get());
       hook_vtable(dev.Get(), port::create_root, reinterpret_cast<void*>(root_signature));
       hook_vtable(dev.Get(), port::graphics_pso, reinterpret_cast<void*>(graphics));
       hook_vtable(dev.Get(), port::compute_pso, reinterpret_cast<void*>(compute));
