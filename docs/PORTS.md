@@ -125,6 +125,16 @@ Aegis 0.1.0-dev.25 draws Odyssey's menus for a phone (`[touch] menu_cards`, on; 
 
 Aegis 0.1.0-dev.26 brings the phone's menu screens to portrait and adds settings (`[touch] menu_cards`, on; layout revision 18, unchanged; docs/MENUS.md, "Portrait and settings"). On a portrait phone the screens take dialogue's portrait path: the game renders its 16:9 frame and Aegis shows a phone-shaped slice of it under a bottom stack (the pause, Continue nearest the thumb), a bottom row of NO and YES, or a full-height Tours list with the tabs at the bottom, with no letterbox. The pause's Options opens quick settings: Brightness, Subtitle Display and Speaker Name, Dialog Text Size and Background, and the Voice, Music and Sound FX volumes, as sliders, switches and steppers in the game's style, set through the game's own setters. Links below them open the Gameplay, HUD, Sound and Language sections in full, and "All game options" shows Odyssey's own page. As in dev.25, only phone apps that report groups get these screens. Checked live in `touch-dt` r39–r42 with faked phones, landscape and portrait.
 
+Bifrost (next build, unreleased) adds AMD FSR 3.1 upscaling and 2x frame generation for GPUs without DLSS.
+- **Options.** `[upscaler] backend` and `[fg] backend` take `auto`, `dlss` or `fsr`. With `auto`, Bifrost uses DLSS and DLSS-G on NVIDIA and FSR 3.1 on any other vendor. `[upscaler] quality` and `fsr_sharpness` are new. All four apply live.
+- **How it runs.** FSR comes from AMD's signed FidelityFX SDK 1.1.4 DX12 DLL, which ships in the mod. On another vendor NGX is never loaded, and each fallback logs one line.
+- **Lab results** (docs/FSR.md, "Bifrost (Valhalla, D3D12)"):
+  - r83/r84: FSR stills and 60/s FSR FG pacing.
+  - r85: a simulated-AMD run, where `auto` picked FSR.
+  - r86: DLSS/DLSS-G unchanged on defaults.
+- **Not checked yet:** a real AMD GPU, the Steam Deck and motion quality.
+- **Valhalla's own "FSR" setting** is FSR 1 (spatial, `FSRQuality` in ACValhalla.ini). Keep it off while Bifrost's upscaler runs.
+
 Bifrost 0.1.0-dev.8: render scale is a Quiver option that applies during play (`[upscaler] render_scale`, 0.33–1, live; 0 keeps Valhalla's own Resolution Scale). Bifrost sets the game's live option record and calls the same apply request as the graphics menu, so the render size changes within about 0.2 s and SR and FG follow (lab r74, r75 in stereo, r78; see "Render scale" below). While a value is set it holds Valhalla's slider, which only keeps tenths from 50% to 200%. The value is also saved to ACValhalla.ini, and 0 puts back the game's own value. A render NGX refuses, such as Resolution Scale above 100%, is now tried once per size instead of every frame.
 
 Bifrost 0.1.0-dev.7: Quiver's HUD can show the base frame rate and frame generation multiplier. Bifrost reports every present to Quiver as rendered or generated, and also sends base rate, generated rate and multiplier gauges for a Quiver without per-frame rings (lab r66/r68: Quiver accepted the gauges; 2x read 30 + 30 fps, 2.00x; FG off 1.00x). The per-frame records and the HUD drawing them were not checked in the lab, which ran without Sight. Bifrost now opens the Quiver SDK on every launch.

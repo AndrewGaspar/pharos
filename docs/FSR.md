@@ -3,6 +3,8 @@
 Pharos's second upscaler and frame generation backend, for GPUs without DLSS: the Steam Deck (RDNA2, 1280x800,
 SteamOS, Proton/DXVK) first, and any AMD or Intel GPU. It replaces the engine's TAA resolve
 exactly where DLSS does (docs/ENGINE_NOTES.md, "TAA") and is fed the same inputs.
+Bifrost, the Valhalla D3D12 port, has the same backends through AMD's signed FidelityFX DX12 DLL
+(section "Bifrost (Valhalla, D3D12)" at the end).
 
 ## Selection
 
@@ -561,3 +563,215 @@ Reading pharos.log (in the game folder): the lines listed in step 5 of the recip
 - `reflex: presenting adapter vendor=1002 is not NVIDIA: Reflex off ...` and
   `fg: presenting adapter vendor=1002 is not NVIDIA: Frame Generation uses FSR 3.1 ([fg] backend)`.
   Both are expected on the Deck.
+
+## Bifrost (Valhalla, D3D12)
+
+Bifrost, the AC Valhalla port (`ubisoft:13504`, D3D12 under vkd3d-proton), has the same two
+backends. FSR replaces DLSS at the same points and takes the same inputs. Code:
+`src/ports/bifrost_fsr.cpp` (the FidelityFX API), `bifrost_backend.cpp` (adapter, backend
+choice, quality ratios), `bifrost_sr.cpp` and `bifrost_present.cpp`.
+
+### Shader route: AMD's signed FidelityFX DLL
+
+Bifrost does not compile FSR itself. It loads **`amd_fidelityfx_dx12.dll`** from the FidelityFX
+SDK v1.1.4 tag (`PrebuiltSignedDLL/`, MIT; sha256 `12a50812…f93a6`, checked by
+`scripts/fetch-deps`). That DLL is the SDK's own DX12 backend, with AMD's DXC-compiled DXIL
+permutations built in. It exports the C entry points `ffxCreateContext`, `ffxConfigure`,
+`ffxQuery`, `ffxDispatch` and `ffxDestroyContext`. Bifrost loads it with `LoadLibraryExW`
+from its own folder and calls those entry points from mingw code through the SDK's
+`ffx-api/include` headers. The SDK's docs/getting-started/ffx-api.md asks for exactly this
+("An application using the FidelityFX API must use one of the provided signed DLLs. This can be
+loaded at runtime with LoadLibrary and GetProcAddress").
+
+Established statically:
+- The DLL's imports are KERNEL32, USER32, MSVCP140, VCRUNTIME140(_1), the api-ms-win-crt
+  DLLs, WINMM and dxgi. Proton provides all of them.
+- It loads D3D12.dll and `amdxc64.dll` dynamically.
+
+It works live (r83 onwards): `FSR: ...\amd_fidelityfx_dx12.dll loaded (FidelityFX API, DX12
+backend)`, then upscaler provider 3.1.4 and frame generation provider 1.1.3.
+
+`scripts/fetch-deps` sparse-clones only `LICENSE.txt`, `ffx-api/include/` and the DLL into
+`third_party/FidelityFX-SDK-1.1.4-dx12`. The DLL is not in the repo. `scripts/package-port`
+copies it and `LICENSE-FidelityFX.txt` into the mod.
+
+Rejected alternatives:
+- **Compiling `ffx_dx12.cpp` with mingw, plus permutations from Linux DXC.** This would mean
+  rebuilding FidelityFX_SC's permutation and reflection headers for about 35 passes.
+- **Compiling at runtime with dxcompiler.** Proton doesn't ship dxcompiler.dll.
+- **Pharos's route (fxc to DXBC through Wine's d3dcompiler, above).** On D3D12 it needs an own
+  backend instead of the SDK's, and Pharos needed source patches to get it working.
+
+### Frame generation without the FidelityFX swapchain
+
+Bifrost keeps its own swapchain and pacer (docs/PORTS.md, Bifrost pacing), so FSR frame
+generation runs in the provider's no-swapchain mode:
+1. Configure with `FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY`, a null `swapChain`
+   and the HUD-less color.
+2. Each frame, `DispatchPrepare` gets depth, motion vectors, jitter and the camera.
+3. `DispatchFrameGeneration` follows, with:
+   - `presentColor` (the finished backbuffer copy);
+   - `outputs[0]` (the generated frame);
+   - one generated frame and an SRGB transfer;
+   - a frame ID that increases by 1 per real frame.
+
+Both dispatches record onto Bifrost's own command list on the presenting queue, where DLSS-G is
+evaluated. This was verified in `ffx-api/src/ffx_provider_framegeneration.cpp`: the provider
+runs optical flow and interpolation directly on the given list. The pacer then shows the
+generated frame and the real one exactly as it does for DLSS-G, and its 5 s report names the
+backend (`FSR FG 0.61 ms`).
+
+FSR FG accepts the SDR formats RGBA8 and BGRA8 (and their sRGB variants) and RGB10A2. On any
+other format it logs one line and presents plain frames.
+
+### Options
+
+These are in dist/bifrost.ini and on the Quiver page "Upscaler and frame generator"
+(dist/ports/bifrost-options.toml). All are live (the options poll runs once a second; verified
+in r83–r86).
+
+| key | values | notes |
+| --- | --- | --- |
+| `[upscaler] backend` | `auto` (default), `dlss`, `fsr` | `auto`: DLSS on an NVIDIA adapter whose NGX initialises, else FSR. `dlss` on another vendor keeps the game's TAA. `enabled=0` still turns SR off. |
+| `[upscaler] quality` | `custom` (default), `native`, `quality`, `balanced`, `performance`, `ultra_performance` | Sets the render scale through Bifrost's live PixelDensity path, at the backend's ratio: FSR 1/1.5, 1/1.7, 1/2, 1/3; DLSS 0.667, 0.58, 0.5, 0.333. `custom` uses `render_scale`. |
+| `[upscaler] fsr_sharpness` | 0–1, default 0.5 | FSR's RCAS. 0 turns it off. |
+| `[fg] backend` | `auto` (default), `dlss`, `fsr` | `auto`: DLSS-G on NVIDIA with D3D12 NGX FG, else FSR 3.1. FSR is 2x only (the multiplier is capped at 2). `dlss` on another vendor presents plain frames. |
+
+There are no Deck presets, because Valhalla has not been measured on the Deck. The Deck could
+not be reached from framework during this work (`quiver --machine deck playing`: "deck can't be
+reached").
+
+### Fallbacks without NVIDIA (one log line each)
+
+Bifrost reads the presenting adapter's vendor through DXGI (`GetAdapterLuid`, then
+`EnumAdapterByLuid`). It uses no NVAPI or Reflex, so NGX is its only NVIDIA dependency. Lines
+observed in r85 (simulated AMD, below):
+
+| situation | line |
+| --- | --- |
+| another vendor | `presenting adapter vendor=1002 is not NVIDIA: NGX is not loaded (DLSS and DLSS Frame Generation off; [upscaler] and [fg] backend=auto use FSR 3.1); Bifrost uses no NVAPI or Reflex` (no `ngx:` line follows) |
+| upscaler auto | `upscaler: backend=auto -> fsr (not an NVIDIA adapter)` |
+| upscaler dlss | `upscaler: backend=dlss -> none (DLSS needs an NVIDIA GPU; the game's TAA)` |
+| FG auto | `frame generation: backend=auto -> fsr (not an NVIDIA adapter)` |
+| FG dlss | `frame generation: backend=dlss -> none (DLSS Frame Generation needs an NVIDIA GPU; frames present normally)` |
+| NGX failing on NVIDIA (static only) | `no upscale output (NGX unavailable); backend=auto falls back to FSR` and `DLSS Frame Generation unavailable (no D3D12 NGX)`; `auto` then picks FSR for both |
+
+### Valhalla's own FSR is FSR 1 (static)
+
+Valhalla ships its own AMD FidelityFX Super Resolution. It is **FSR 1** (spatial), not a
+temporal FSR 2 or 3. This was established statically from the install files only (no memory
+dump):
+- The install has no FidelityFX DLLs. Its only AMD DLL is `amd_ags_x64.dll`.
+- ACValhalla.exe contains `FsrIntermediateTexture` and the wide string `FSRQuality`.
+- The game's shader bank (`shaders.tsv`, extracted by the packager) has only `CS/fsr.hlsl`
+  `CS_FsrEasu` (FsrEasu, FsrEasuHalfSupported, …Budget) and `CS_FsrRcas` (FsrRcas, FsrRcasHdr,
+  FsrRcasHalfSupported…). These are FSR 1's EASU upscale and RCAS sharpen.
+- ACValhalla.ini `[Graphics]` has `FSRQuality=0`, beside `PixelDensity` and `AdaptiveQuality`.
+
+So there is no temporal integration to drive or upgrade, and the plan above is unchanged.
+
+How the game's FSR 1 interacts with Bifrost (reasoned from the code, not tested):
+- Bifrost's SR replaces the scene input of the UI composite with its own display-size image.
+  While Bifrost's SR runs, the game's FSR 1 output is never shown and its GPU cost is wasted.
+  Keep `FSRQuality=0` (the lab instance's value) when Bifrost's upscaler is on.
+- With `[upscaler] enabled=0`, the game's FSR 1 works as it does without the mod.
+
+### FSR 4 under vkd3d-proton (static, not built for)
+
+The signed 3.1.4 DLL can upgrade itself to FSR 4 through `amdxc64.dll`
+(`AmdExtD3DCreateInterface`, `UpdateFfxApiProvider`). Both come from the system on Windows.
+Under Proton:
+- GE-Proton11-12 ships its own `amdxc64.dll`. It implements that interface and loads
+  `amdxcffx64.dll`. Its strings include "FSR4 FP8 supported!", "FSR4 FP16 emulation is not
+  recommended, please use FSR 4.1.1" and "FSR4_UPGRADE".
+- GE-Proton's protonfixes (`upscalers.py`) download `amdxcffx64.dll` and set `FSR4_UPGRADE=1`
+  when `PROTON_FSR4_UPGRADE` is set.
+
+So FSR 4 looks reachable for Bifrost on RDNA4 under GE-Proton with `PROTON_FSR4_UPGRADE=1`. The
+SDK headers also have a version-override descriptor (`ffxOverrideVersion`). Bifrost does
+nothing for FSR 4, and the route is unverified: no RDNA4 GPU was available. On NVIDIA and on
+the Deck (RDNA2), the 3.1.4 providers run.
+
+### Verification (lab, 2026-12-12)
+
+The `bifrost` instance ran on an RTX 5070 Laptop GPU with GE-Proton11-12 and vkd3d-proton:
+- **Display:** the instance display and the game's FullscreenHeight were 1280x800@60 for these
+  runs, then restored to 1280x720@60.
+- **Clock:** real clock. The game's own 30 fps cap gives 60 presents/s with FG.
+- **Scene:** the Ravensthorpe longhouse interior, from Continue (the `ravensthorpe-stereo-baseline`
+  fixture from r84 on).
+- **Contention:** two other agents' lab games (Odyssey and Syndicate) shared the GPU the whole
+  time (`quiver lab host`: GPU 77–99%, 7.7 of 8.1 GB VRAM). **All timings are rough.**
+
+| run | setup | result |
+| --- | --- | --- |
+| r82 | defaults, title only | Adapter `vendor=10de`; NGX SR=1 FG=1; `auto -> dlss` for both (DLSS path unchanged). |
+| r83 | `backend=fsr` for both, `quality=quality` | DLL loaded. Contexts took 474 ms (upscaler) and 518 ms (FG) to create the first time, from cold vkd3d pipelines on the game thread; later recreations took 11–73 ms. In world: `FG presents 60.0/s (30.0 real), interval 16.67 ms sd 1.00 ... FSR FG 0.63 ms; late 0, dropped 0`; `SR gpu 0.30–0.33 ms [fsr 3.1.4]` at 854x534 -> 1280x800. Live stills of every mode, TAA and DLSS (below). |
+| r84 | same, Ravensthorpe fixture | Live `fsr_sharpness` 0 → 1 → 0.5: the still sharpness metric went 11.85 → 13.22 → 12.32. Live `[fg] backend` fsr → dlss → fsr: `native FG create ... Success`, then `FSR frame generation 1.1.3 context ... created in 34 ms`; 60.0/s throughout. FSR FG pacing trace below. |
+| r85 | defaults, **simulated AMD**: `PROTON_ENABLE_NVAPI=0 DXVK_ENABLE_NVAPI=0 DXVK_CONFIG="dxgi.customVendorId = 1002; dxgi.customDeviceId = 163f; dxgi.hideNvidiaGpu = True"` | `vendor=1002`; no `ngx:` line; both `auto -> fsr (not an NVIDIA adapter)`; `FG presents 60.0/s (30.0 real)`, sd 0.9–1.0 ms, `FSR FG 0.77 ms`. Live `quality=performance` gave render 640x400. `fg.backend=dlss` and `upscaler.backend=dlss` gave the fallback lines above. |
+| r86 | defaults (env restored) | **DLSS/DLSS-G regression:** `auto -> dlss` for both; `SR gpu 0.88–1.0 ms [dlss]`; `FG presents 60.0/s (30.0 real)` with DLSS-G, 0 dropped; DLSS-G pacing trace below. Live `upscaler.backend` dlss → fsr (`FSR upscaler 3.1.4 context ... created in 73 ms`) → auto (back to `dlss`). |
+
+The spoofed vendor also changed the game's ini. Valhalla saw a new adapter at startup and
+rewrote ACValhalla.ini: it updated AdapterVendorID/AdapterDeviceID and reset `PixelDensity`
+to 1.00000. So r85 started at 1280x800 native until `quality` was set. The game's ini was
+restored afterwards.
+
+**Stills** (r83, same camera, 1280x800, `quiver lab shot --settle 4 --metrics`; sharpness is the
+tool's Laplacian metric):
+
+| mode | render scale (size) | sharpness |
+| --- | --- | --- |
+| game TAA, native (`enabled=0`) | 1.0 | 14.23 |
+| game TAA | 0.667 (854x534) | 11.86 |
+| FSR native (AA only) | 1.0 | 16.21 |
+| FSR Quality | 0.667 (854x534) | 14.06 |
+| FSR Balanced | 0.588 (752x470) | 13.70 |
+| FSR Performance | 0.5 (640x400) | 13.03 |
+| FSR Ultra Performance | 0.333 | 12.29 |
+| DLSS native (DLAA) | 1.0 | 14.09 |
+| DLSS Quality | 0.667 (854x534) | 13.41 |
+
+- FSR Quality is sharper than the game's TAA at the same render size, and slightly sharper
+  than DLSS Quality. Part of that is RCAS at 0.5.
+- Back-to-back FSR and DLSS Quality frames at one camera matched in content and exposure (means
+  20.0 and 20.6).
+- No FSR artefacts were visible in the stills. Motion quality (ghosting, disocclusion) was not
+  judged, because the camera was still.
+
+**Pacing** (`touch <run>/fgtrace-start`, `tools/fg-pacing.py`, 1,200 presents):
+
+| | FSR FG (r84) | DLSS-G (r86) |
+| --- | --- | --- |
+| presents/s over the trace | 46.0 (one 5 s stall, below) | 58.7 |
+| G→R interval p50 / p99 | 16.72 / 25.18 ms | 17.00 / 19.11 ms |
+| R→G interval p50 / p99 | 16.38 / 79.8 ms | 16.61 / 26.3 ms |
+| ordering violations | 0 | 0 |
+
+The FSR trace began about 10 s after the save loaded, while the game was still streaming (4.8
+real fps in that 5 s window). One real present waited 5.0 s on the GPU during that window. The
+stall is not attributed to FSR: no context was being created, and the GPU was contended. Outside
+that window the 5 s reports read `60.0/s (30.0 real), interval 16.66 ms sd 0.75–1.04`. DLSS-G
+read `16.66–16.70 ms sd 0.78–2.46` in the same scene.
+
+**GPU time** (rough, contended; SR timestamps around the evaluation, mean over 5 s):
+- **FSR upscaler**, 854x534 → 1280x800: 0.30–0.55 ms. Higher readings: one of 0.82 ms, and
+  1.4–2.2 ms while another agent's load peaked in r86.
+- **DLSS**, same sizes: 0.55–1.0 ms, and 3.4 ms at that peak.
+- **FG copy plus first evaluation** (the pacer's CPU-side stamps): FSR FG 0.6–0.8 ms, DLSS-G
+  1.1–1.7 ms. DLSS-G read 3.6–5.5 ms in r86 under the heavier load.
+
+None of this was measured exclusively under `quiver lab gpu`, because two other agents' games
+held the GPU.
+
+### Unverified
+
+- Any real AMD or Intel GPU, and the Steam Deck. The AMD path was simulated with a DXVK vendor
+  spoof on NVIDIA, so the FSR shaders ran on NVIDIA hardware.
+- FSR 4 (above).
+- Motion quality of FSR SR and FG (ghosting, HUD handling in motion).
+- FSR FG on HDR output. It is refused by design (SDR formats only).
+- FSR with stereo, and on the legacy `present_thread=0` path. Both exist in code but were not
+  run.
+- The hitch the first time FSR is chosen in a session: the 0.5 s context creation runs
+  synchronously on the game thread.
+- The NGX-failure fallback on NVIDIA (static only).
