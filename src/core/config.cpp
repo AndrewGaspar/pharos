@@ -55,9 +55,8 @@ float read_float(const wchar_t* key, float def, const wchar_t* section = L"upsca
 Config load() {
   Config c;
   c.enabled = read_float(L"enabled", 1.0f) != 0.0f;
-  // auto: DLSS where NGX runs (NVIDIA), FSR elsewhere. The other titles' ports keep DLSS-only until
-  // FSR is verified there.
-  c.backend = read_str(L"backend", title::origins ? "auto" : "dlss");
+  // auto: DLSS where NGX runs (NVIDIA), FSR elsewhere (Origins and Odyssey: docs/FSR.md).
+  c.backend = read_str(L"backend", "auto");
   c.quality = read_str(L"quality", "custom");
   c.fsr_sharpness = read_float(L"fsr_sharpness", 0.5f);
   c.fsr_fp16 = read_str(L"fsr_fp16", "auto");

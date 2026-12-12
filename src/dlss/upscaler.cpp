@@ -204,9 +204,10 @@ struct State {
   ID3D11UnorderedAccessView* out_uav = nullptr;
   ID3D11ShaderResourceView* out_srv = nullptr;
   uint32_t out_w = 0, out_h = 0;
-  // DLSS's own output when the render is larger than the output on one axis (see evaluate_dlss).
+  // The upscaler's own output when the render is larger than the output on one axis (see evaluate_dlss).
   ID3D11Texture2D* mid = nullptr;
   ID3D11ShaderResourceView* mid_srv = nullptr;
+  ID3D11UnorderedAccessView* mid_uav = nullptr;  // FSR writes it through a UAV
   uint32_t mid_w = 0, mid_h = 0;
   std::unordered_map<ID3D11Resource*, ID3D11ShaderResourceView*> srv_cache;
   ngx::Params create_params, eval_params;
@@ -376,7 +377,8 @@ bool ensure_output(uint32_t w, uint32_t h) {
 
 // Render thread.
 bool ensure_mid(uint32_t w, uint32_t h) {
-  if (S.mid_srv && S.mid_w == w && S.mid_h == h) return true;
+  if (S.mid_srv && S.mid_uav && S.mid_w == w && S.mid_h == h) return true;
+  safe_release(S.mid_uav);
   safe_release(S.mid_srv);
   safe_release(S.mid);
   S.mid_w = S.mid_h = 0;
@@ -390,14 +392,16 @@ bool ensure_mid(uint32_t w, uint32_t h) {
   d.Usage = D3D11_USAGE_DEFAULT;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
   if (FAILED(S.dev->CreateTexture2D(&d, nullptr, &S.mid)) ||
-      FAILED(S.dev->CreateShaderResourceView(S.mid, nullptr, &S.mid_srv))) {
+      FAILED(S.dev->CreateShaderResourceView(S.mid, nullptr, &S.mid_srv)) ||
+      FAILED(S.dev->CreateUnorderedAccessView(S.mid, nullptr, &S.mid_uav))) {
+    safe_release(S.mid_uav);
     safe_release(S.mid_srv);
     safe_release(S.mid);
     return false;
   }
   S.mid_w = w;
   S.mid_h = h;
-  ACO_LOG("upscaler: DLSS output %ux%u, box-filtered to %ux%u (the render is larger than the output on one axis)", w, h,
+  ACO_LOG("upscaler: upscaler output %ux%u, box-filtered to %ux%u (the render is larger than the output on one axis)", w, h,
           S.out_w, S.out_h);
   return true;
 }
@@ -576,15 +580,20 @@ bool evaluate_fsr(const Job& job, uint64_t frame) {
       S.fsr_near = c.near_z;
     }
   }
+  // FSR doesn't scale down either: a render larger than the output on one axis (Odyssey windowed in
+  // portrait, see evaluate_dlss) is upscaled to the larger size on each axis, then box-filtered.
+  const uint32_t fw = std::max(job.render_w, S.out_w), fh = std::max(job.render_h, S.out_h);
+  const bool down = fw != S.out_w || fh != S.out_h;
+  if (down && !ensure_mid(fw, fh)) return false;
   fsr::Inputs in;
   in.color = srv_for(job.color);
   in.depth = srv_for(job.depth, DXGI_FORMAT_R32_FLOAT);
   in.mv = job.mv_srv.Get();
-  in.output = S.out_uav;
+  in.output = down ? S.mid_uav : S.out_uav;
   in.render_w = job.render_w;
   in.render_h = job.render_h;
-  in.out_w = S.out_w;
-  in.out_h = S.out_h;
+  in.out_w = fw;
+  in.out_h = fh;
   in.jitter_x = job.jitter_x * cfg.jitter_x;
   in.jitter_y = job.jitter_y * cfg.jitter_y;
   in.mv_scale_x = job.render_w * cfg.mv_x;
@@ -600,6 +609,7 @@ bool evaluate_fsr(const Job& job, uint64_t frame) {
   }
   F.reset_next = false;
   F.last_job_frame = frame;
+  if (down && !blit(S.mid_srv, fw, fh, kernels::kBlitDown, 1.0f)) return false;
   if (!S.fsr_logged) {
     S.fsr_logged = true;
     ACO_LOG("upscaler: first FSR evaluate ok (render %ux%u -> %ux%u, jitter %g,%g, camera %s: fov %.3f near %.3f)",
