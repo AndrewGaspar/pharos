@@ -3210,6 +3210,8 @@ bool game_startup_borderless() { return g_game && g_game->startup_borderless && 
 
 UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
 
+UINT dxgi_adapter_vendor() { return g_dxgi_vendor.load(); }
+
 bool nvapi_adapter() {
   const UINT dxgi = g_dxgi_vendor.load();
   return g_selected_adapter_vendor.load() == kNvidia && (!dxgi || dxgi == kNvidia);

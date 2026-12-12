@@ -93,6 +93,7 @@ UINT selected_adapter_vendor();  // physical vendor of the presenting device, in
 // The adapter is NVIDIA's physically and as DXGI presents it: [fg] backend=auto may try DLSS-G (the
 // rule [upscaler] backend=auto uses for DLSS; docs/FSR.md, "Gaslight and Lumiere").
 bool nvapi_adapter();
+UINT dxgi_adapter_vendor();  // the presenting adapter's vendor as DXGI reports it (0 before install)
 // The first D3D11 device the game creates, before the rendering device is selected: its vendor gives
 // the render scale at startup the selected backend's ratio.
 void note_first_device(ID3D11Device* dev);

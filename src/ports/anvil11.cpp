@@ -253,8 +253,9 @@ void bind_present_device(IDXGISwapChain* sc) {
   } else {
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true))
-      ACO_LOG("reflex: presenting adapter (vendor %04x) is not an NVIDIA adapter with NVAPI: Reflex off, NVAPI not "
-              "loaded ([reflex] fps_limit still holds, on the CPU)", anvil11::sr::selected_adapter_vendor());
+      ACO_LOG("reflex: presenting adapter (vendor %04x, DXGI %04x) is not an NVIDIA adapter with NVAPI: Reflex off, "
+              "NVAPI not loaded ([reflex] fps_limit still holds, on the CPU)",
+              anvil11::sr::selected_adapter_vendor(), anvil11::sr::dxgi_adapter_vendor());
   }
   reflex_on_device(device.Get());
 }

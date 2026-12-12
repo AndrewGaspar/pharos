@@ -50,6 +50,13 @@ unless another size is stated, with the instance's default (real) clock.
 - **Framework.** A second instance of the same name exists on framework and is down. Launches
   there failed: ACS.exe exited with code 42 about 3 s in, on a fresh gold copy without a bridge
   connection (live). The cause was not investigated, because it lies in the protection.
+  On 2026-12-12, runs r4-r14 there worked with the Ubisoft bridge (live).
+  - They used `seq4-evie`, imported from rayblaster's fixture cache with `quiver lab fixture
+    import`.
+  - Getting to the world takes the same pad presses (A through the intros and title, A on
+    Continue): about 70 s to the menu, then 40 s to the world.
+  - Some runs exited with an Xlib GLX error (`BadAlloc`, `GLXBadContextState`) while three games
+    shared the 8 GB GPU (docs/FSR.md, "Gaslight and Lumière").
 - **Protection.** The executable is packed (VMProtect sections). Whether Denuvo is present is
   unknown, and was not analysed.
 - **Reaching the world.** The fixture `seq4-evie` is a Sequence 4 save in a Whitechapel alley.
@@ -511,6 +518,22 @@ composite on test inputs. In-game admission of the overlay and moving
 projected markers still need live verification.
 
 ## DLSS Super Resolution
+
+**FSR 3.1.** The shared anvil11 engine also has AMD FSR 3.1 upscaling and frame generation. The
+keys are `[upscaler] backend=auto|dlss|fsr` (live), `fsr_sharpness`, `fsr_fp16` and `[fg]
+backend=auto|dlss|fsr`, on the Options page "Upscaling and frame generation".
+
+On framework (r5-r14, 2026-12-12), the following was measured:
+
+- FSR Quality, Balanced and Performance at 1280x800 and 1920x800 render at FSR's ratios.
+- Backends switch live.
+- FSR FG paces 30 + 30 = 60 presents/s.
+- A simulated AMD adapter picks FSR for both without loading NGX.
+- DLSS SR and DLSS-G are unchanged on defaults.
+
+FSR needs Microsoft's d3dcompiler_47.dll, which Syndicate doesn't ship. Proton's builtin can't
+compile FSR's shaders, so the game then keeps its own rendering. The runs, timings and limits are
+in [FSR.md, "Gaslight and Lumière"](FSR.md#gaslight-and-lumière-anvil11).
 
 Gaslight 0.1.0-dev.2 runs DLSS SR (`src/ports/gaslight_sr.cpp`, options `[upscaler]`). The game
 renders the scene at a render size R below the display size D, DLSS reconstructs it at D, and

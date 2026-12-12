@@ -415,6 +415,21 @@ not:
   replaced by `mode_shape`, which follows the game's own rule ([Display shapes](#display-shapes)):
   the game is shown 1708x1067 and renders 1707x1067 (r52).
 
+## FSR 3.1 (built, not run in Unity)
+
+Lumière shares the anvil11 engine's AMD FSR 3.1 upscaling and frame generation with Gaslight. The
+keys are `[upscaler] backend=auto|dlss|fsr` (live), `fsr_sharpness`, `fsr_fp16` and `[fg]
+backend=auto|dlss|fsr`, on the Options page "Upscaling and frame generation".
+
+**Not run in Unity.** Rayblaster, where the `lumiere` instance lives, didn't answer for the whole
+session (2026-12-12). The code paths are the ones Gaslight verified on framework (r5-r14).
+
+**Shader compiler.** Syndicate ships no d3dcompiler_47.dll (static). Whether Unity does is unchecked: its install is on rayblaster. FSR's shaders
+need Microsoft's compiler; with Proton's builtin, the game keeps its own rendering.
+
+The Gaslight results and the run Unity still needs are in
+[FSR.md, "Gaslight and Lumière"](FSR.md#gaslight-and-lumière-anvil11).
+
 ## SR results (measured)
 
 Quality (0.667), AA off, in-world (prologue, after the title, Continue), real clock, `sr status`.
