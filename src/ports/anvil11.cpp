@@ -246,7 +246,16 @@ int64_t present_now_us() {
 void bind_present_device(IDXGISwapChain* sc) {
   using Microsoft::WRL::ComPtr;
   ComPtr<ID3D11Device> device;
-  if (anvil11::sr::selected_adapter_vendor() == 0x10de) sc->GetDevice(IID_PPV_ARGS(&device));
+  // Reflex needs NVAPI on an NVIDIA adapter: DXVK presents an NVIDIA GPU as another vendor while NVAPI is
+  // off, so both the physical and the DXGI vendor must be NVIDIA's (the DLSS rule, docs/FSR.md).
+  if (anvil11::sr::nvapi_adapter()) {
+    sc->GetDevice(IID_PPV_ARGS(&device));
+  } else {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+      ACO_LOG("reflex: presenting adapter (vendor %04x) is not an NVIDIA adapter with NVAPI: Reflex off, NVAPI not "
+              "loaded ([reflex] fps_limit still holds, on the CPU)", anvil11::sr::selected_adapter_vendor());
+  }
   reflex_on_device(device.Get());
 }
 
@@ -993,6 +1002,7 @@ HMODULE d3d11_system_module() {
 
 void d3d11_device_created(ID3D11Device* dev, const char* via) {
   if (!port::active()) return;
+  anvil11::sr::note_first_device(dev);  // before configure_display: the startup render scale's backend
   configure_process();
   static std::atomic<int> devices{0};
   const int n = ++devices;
@@ -1003,10 +1013,12 @@ void d3d11_device_created(ID3D11Device* dev, const char* via) {
 
 void d3d11_swapchain_created(IDXGISwapChain* sc) {
   if (!port::active()) return;
-  configure_process();
   // D3D11CreateDeviceAndSwapChain may return a chain without returning the device separately.
   Microsoft::WRL::ComPtr<ID3D11Device> device;
-  if (SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&device)))) anvil11::trace::observe_device(device.Get());
+  const bool have_device = SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&device)));
+  if (have_device) anvil11::sr::note_first_device(device.Get());
+  configure_process();
+  if (have_device) anvil11::trace::observe_device(device.Get());
   observe_swapchain(sc);
 }
 }  // namespace aco

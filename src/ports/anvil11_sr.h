@@ -90,6 +90,12 @@ bool game_startup_borderless();
 void install(ID3D11Device* dev);  // the game's rendering device, after its context hooks are in
 bool installed();
 UINT selected_adapter_vendor();  // physical vendor of the presenting device, independent of SR availability
+// The adapter is NVIDIA's physically and as DXGI presents it: [fg] backend=auto may try DLSS-G (the
+// rule [upscaler] backend=auto uses for DLSS; docs/FSR.md, "Gaslight and Lumiere").
+bool nvapi_adapter();
+// The first D3D11 device the game creates, before the rendering device is selected: its vendor gives
+// the render scale at startup the selected backend's ratio.
+void note_first_device(ID3D11Device* dev);
 
 // Swapchain (anvil11.cpp).
 void swapchain_created(IDXGISwapChain* sc);

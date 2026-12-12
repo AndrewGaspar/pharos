@@ -16,10 +16,16 @@ struct Config {
   // game renders at the display's size and the port changes nothing.
   bool sr_enabled = true;
   std::string toggle_key = "F10";
+  // backend: auto (DLSS on an NVIDIA adapter whose NGX initialises, else AMD FSR 3.1) | dlss | fsr
+  // (live; docs/FSR.md, "Gaslight and Lumiere"). fsr_sharpness: FSR's RCAS pass, 0 (off) .. 1 (live).
+  // fsr_fp16: auto | on | off, FSR's 16-bit shader variants (restart).
+  std::string backend = "auto";
+  float fsr_sharpness = 0.5f;
+  std::string fsr_fp16 = "auto";
   // preset: default (the driver's choice) | K | L | M ... (live)
   std::string preset = "default";
   // quality: dlaa | quality | balanced | performance | ultra_performance, or scale (0.33..1) for a
-  // custom render scale. The render size is set when the game sizes its swapchain (restart).
+  // custom render scale, at the backend's own ratios (render_scale). Live through the game's mode path.
   std::string quality = "quality";
   float scale = 0;  // 0 = from quality
   // compare: the left half shows the game's frame at the render size, scaled up without DLSS.
@@ -39,8 +45,10 @@ struct Config {
   // resolution: "game" (the game's choice), "desktop" or WxH (a real size); refresh: "game", "max" or Hz.
   std::string resolution = "game", refresh = "game";
 
-  // [fg]: experimental NVIDIA DLSS Frame Generation (live).
+  // [fg]: experimental frame generation (live). backend: auto (DLSS-G on NVIDIA, else FSR 3.1 2x) |
+  // dlss | fsr, chosen once when frame generation first starts (restart).
   bool fg_enabled = false, fg_hudless = true;
+  std::string fg_backend = "auto";
   bool fg_recompose_hud = false;  // Lab-only native UI overlay on generated stereo images.
   std::string fg_toggle_key = "F9";
   int fg_count = 2, fg_count_min = 2, fg_count_max = 4;  // 0 count selects Automatic.
@@ -52,7 +60,9 @@ struct Config {
   float eye_offset_m = 0.0325f, convergence_m = 4.0f;
   aco::ReflexOptions reflex;
 
-  float render_scale() const;
+  // The render scale of `quality` (or `scale`) at the backend's ratios: DLSS 0.667 / 0.58 / 0.5 / 0.333,
+  // FSR 1/1.5, 1/1.7, 1/2, 1/3 (AMD's FfxFsr3UpscalerQualityMode table); dlaa = 1 (FSR native AA).
+  float render_scale(bool fsr_ratios = false) const;
 };
 const Config& config();
 void reload_config();

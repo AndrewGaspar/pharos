@@ -234,13 +234,15 @@ function(add_anvil11_port name executable title game)
     src/ports/anvil11_hdr_compose.cpp src/ports/anvil11_hdr_stereo.cpp src/ports/anvil11_hdr_fg_capture.cpp src/world/lodpatch.cpp
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
     src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
+    # AMD FSR 3.1 upscaling and frame generation (docs/FSR.md, "Gaslight and Lumiere").
+    src/fsr/fsr.cpp src/fsr/shaders.cpp ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc ${FFX_HOST_SOURCES}
     ${ARGN})
-  target_include_directories(${name} PRIVATE ${VULKAN_HEADERS}/include)
-  target_compile_definitions(${name} PRIVATE ANVIL11_FG ANVIL11_STEREO_REPLAY PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}")
+  target_include_directories(${name} PRIVATE ${VULKAN_HEADERS}/include ${FFX_SDK}/include ${CMAKE_BINARY_DIR}/generated)
+  target_compile_definitions(${name} PRIVATE ANVIL11_FG ANVIL11_STEREO_REPLAY PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}" FFX_GCC)
   target_link_libraries(${name} PRIVATE ws2_32 shell32 ole32)
   port_version(${name} ${name})
 endfunction()
-# Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS SR.
+# Gaslight: Assassin's Creed Syndicate (D3D11): proxy, log, options, frame recorder, DLSS / FSR 3.1 SR and FG.
 add_anvil11_port(gaslight ACS Gaslight "Assassin's Creed Syndicate" src/ports/gaslight_profile.cpp
   src/ports/gaslight_game.cpp src/ports/gaslight_stereo_camera.cpp)
 target_compile_definitions(gaslight PRIVATE GASLIGHT_STEREO_CAMERA_PROBE)
