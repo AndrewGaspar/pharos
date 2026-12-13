@@ -50,3 +50,20 @@ if [[ ! -f FidelityFX-SDK-$FFX-dx12/PrebuiltSignedDLL/amd_fidelityfx_dx12.dll ]]
   rm -rf "FidelityFX-SDK-$FFX-dx12.tmp/.git"
   mv "FidelityFX-SDK-$FFX-dx12.tmp" "FidelityFX-SDK-$FFX-dx12"
 fi
+# Microsoft's HLSL compiler for the build (not the mod): d3dcompiler_47.dll (x64) from the Windows SDK's
+# official NuGet package, Microsoft.Windows.SDK.CPP (the DLL that the SDK's fxc.exe wraps). The build runs
+# it under Wine to precompile FSR 3.1's D3D11 shaders to DXBC (cmake/fsr_precompile.sh, docs/FSR.md).
+# Only the DLL is kept; it is never committed or packaged.
+WINSDK=10.0.26100.7705
+WINSDK_SHA256=ff455660bee071a744715a9665666fa29c07681579d3d815959a9eec5a556424
+if [[ ! -f winsdk-$WINSDK/x64/d3dcompiler_47.dll ]]; then
+  rm -rf "winsdk-$WINSDK.tmp"
+  mkdir -p "winsdk-$WINSDK.tmp/x64"
+  curl -fL -o "winsdk-$WINSDK.tmp/sdk.nupkg" \
+    "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/$WINSDK/microsoft.windows.sdk.cpp.$WINSDK.nupkg"
+  echo "$WINSDK_SHA256  winsdk-$WINSDK.tmp/sdk.nupkg" | sha256sum -c --quiet
+  unzip -q -j "winsdk-$WINSDK.tmp/sdk.nupkg" "c/bin/10.0.26100.0/x64/d3dcompiler_47.dll" -d "winsdk-$WINSDK.tmp/x64"
+  unzip -q -j "winsdk-$WINSDK.tmp/sdk.nupkg" Microsoft.Windows.SDK.CPP.nuspec -d "winsdk-$WINSDK.tmp"
+  rm "winsdk-$WINSDK.tmp/sdk.nupkg"
+  mv "winsdk-$WINSDK.tmp" "winsdk-$WINSDK"
+fi

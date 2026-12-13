@@ -18,8 +18,9 @@ Bifrost, the Valhalla D3D12 port, has the same backends through AMD's signed Fid
 | `bilinear` | debugging: no temporal AA |
 
 The choice is resolved per frame (`upscaler: backend=auto -> fsr (not an NVIDIA adapter)` in
-pharos.log when it changes), so editing the key in a running game switches backends; FSR's
-shaders compile in the background the first time FSR is chosen, and frames keep the game's TAA
+pharos.log when it changes), so editing the key in a running game switches backends. The first
+time FSR is chosen, its shader objects are created in the background from DXBC precompiled at
+build time (see "Precompiled shaders"), which takes milliseconds; frames keep the game's TAA
 until they are ready. The code default is `auto` for Origins and for Aegis, the Odyssey port (see
 "Aegis (Assassin's Creed Odyssey)" below).
 
@@ -52,19 +53,21 @@ Pharos runs FSR natively on D3D11 (`src/fsr/`):
   `ClearUnorderedAccessView{Float,Uint}` per mip. The app inputs (colour, depth, motion vectors,
   output) are bound as the views Pharos already has: no copies.
 - **Shaders**: the SDK's own HLSL passes (`sdk/src/backends/dx12/shaders/fsr3upscaler/*.hlsl` and
-  the `gpu/` headers), embedded in d3d11.dll at build time (cmake/embed_fsr_hlsl.cmake) and
-  compiled for `cs_5_0` at runtime with the process's `d3dcompiler_47` (the route Pharos's own
-  kernels take, dlss/kernels.cpp), on a background thread, with the defines the SDK's shader build
-  uses (`FFX_HLSL_SM=50`: half types are `min16float`). Resource names and registers come from the
+  the `gpu/` headers), compiled for `cs_5_0` **at build time** with Microsoft's `d3dcompiler_47`
+  under Wine and embedded in the DLL as DXBC (see "Precompiled shaders" below), with the defines
+  the SDK's shader build uses (`FFX_HLSL_SM=50`: half types are `min16float`). The HLSL itself is
+  embedded too (cmake/embed_fsr_hlsl.cmake): the runtime reads the bindings from it, and compiles
+  a variant missing from the precompiled table with the process's `d3dcompiler_47`, as every
+  variant was compiled before. Resource names and registers come from the
   passes' `#define FSR3UPSCALER_BIND_*` lines and the declarations in
   `ffx_fsr3upscaler_callbacks_hlsl.h`, so binding doesn't depend on the compiler's reflection
   data. Only the permutations the host will ask for are compiled: passes 0-8 with
   low-resolution motion vectors, inverted depth, the Lanczos LUT on AMD (the SDK's choice for
   32-64-lane devices), FP16 where available (a pass that fails in FP16 is retried in FP32), and
   the sharpening variant of the accumulate pass. fxc refuses a few DXC-only spots in the SDK's
-  HLSL; they are patched as the headers are served (see "Shader changes for fxc" below). Measured
-  compile time: 0.8-0.9 s for the upscaler, 1.6-2.7 s for frame generation, off the game thread
-  (r87, r89).
+  HLSL; they are patched as the headers are served (see "Shader changes for fxc" below). The
+  runtime compile this replaced took 0.8-0.9 s for the upscaler and 1.6-2.7 s for frame
+  generation, off the game thread (r87, r89); the precompiled shaders are ready in 2-25 ms.
 
 Alternatives considered:
 
@@ -73,9 +76,10 @@ Alternatives considered:
   needs DXVK's interop lock and a flush of its CS thread every frame (a CPU sync mid-frame, costly
   on the Deck's 4-core CPU), the device features FSR's SPIR-V wants (fp16, subgroups) enabled on
   DXVK's device, and a prebuilt Vulkan backend DLL or SPIR-V tool chain.
-- **Precompiled DXBC (fxc at build time)**: avoids the runtime compile, but needs Microsoft's
-  fxc.exe run under Wine in the build, which was not available to this work; it remains the
-  natural next step if the runtime compile proves slow or fragile on some Proton.
+- **Compiling at runtime only** (how this backend began): it needs Microsoft's
+  `d3dcompiler_47.dll` in the game's process, which Origins and Odyssey ship and Syndicate doesn't
+  (Proton's builtin refuses FSR's HLSL), and costs 1-3 s per launch. Since the precompiled shaders
+  it is only the fallback for a missing variant.
 
 Inputs given to FSR (static, from upscaler.cpp's DLSS path and the TAA cbuffer):
 
@@ -105,7 +109,8 @@ next start). With `[fg] mode = d3d12`:
 | `fsr` | FSR 3.1 on any vendor, NVIDIA included (how the lab tests it) |
 
 pharos.log says which, once: `fg12: Frame Generation backend FSR 3.1 frame interpolation (auto:
-the adapter isn't NVIDIA's, vendor 1002): shaders ready after 1.6 s`.
+the adapter isn't NVIDIA's, vendor 1002): shaders ready after 0.0 s` (1.6 s when the shaders still
+compiled at runtime).
 
 **How it is built.** The same shape as the upscaler: the SDK's own `ffx_frameinterpolation.cpp`
 and `ffx_opticalflow.cpp` (FSR 3.1.4's frame interpolation 1.1.3 and optical flow 1.1.2, MIT)
@@ -147,9 +152,11 @@ Limits:
 `d3dcompiler_47` refuses four spots. Origins ships Microsoft's d3dcompiler_47.dll next to
 ACOrigins.exe (static: the install folder), so r86/r87 used that compiler, not Wine's. Proton 11's
 builtin compiler (vkd3d-shader's HLSL compiler) refuses much more: see "Gaslight and Lumière". The
-log now names the compiler (`fsr: shader compiler <path> (Microsoft's | Wine's builtin ...)`). `src/fsr/shaders.cpp` patches the headers as it
-serves them, and each patch must match exactly once or that header is served empty, so its
-passes fail visibly:
+build now precompiles with Microsoft's compiler (see "Precompiled shaders"); a runtime compile of
+a missing variant names its compiler (`fsr: runtime shader compiler <path> (Microsoft's | Wine's
+builtin ...)`). `src/fsr/hlsl.cpp` patches the headers as it serves them, for the build's
+precompiler and the runtime alike, and each patch must match exactly once or that header is served
+empty, so its passes fail visibly (in the build, the precompile step fails):
 
 - **Optical flow search** (`ffx_opticalflow_compute_optical_flow_v5.h`):
   - Its wave reductions (`ffxWaveSum`, `ffxWaveMin`, `ffxWaveIsFirstLane`, the wave32 branch) are
@@ -166,10 +173,93 @@ passes fail visibly:
 - **Optical flow's msad4 path** (`FFX_PREFER_WAVE64`, the SDK's D3D12 choice for AMD) is not used:
   DXVK emulates msad4, and AMD's own Vulkan build of the pass uses the plain SAD loop.
   Measured on the Deck: optical flow 3.41-3.43 ms with msad4, 2.83-3.01 ms without (r3 against r4).
-  `PHAROS_FSR_MSAD4=1` in the environment brings it back.
+  `PHAROS_FSR_MSAD4=1` in the environment brings it back (its variants are precompiled too).
 
 The patched passes compute the same results as the originals (static: the zeroed members are
 written before use or unused; the reductions are the same sum/min over the group).
+
+## Precompiled shaders
+
+Since 2026-12-12 the D3D11 ports (Pharos, Aegis, Gaslight, Lumière) ship FSR 3.1's shaders as DXBC
+compiled at build time. The game process needs no shader compiler, and the 1-3 s compile at
+startup is gone. Bifrost is unaffected: it uses AMD's signed DX12 DLL.
+
+**The compiler.** `scripts/fetch-deps` downloads Microsoft's official NuGet package
+**Microsoft.Windows.SDK.CPP 10.0.26100.7705** (153 MB, sha256 `ff455660…a556424`, pinned and
+checked). It keeps only `c/bin/10.0.26100.0/x64/d3dcompiler_47.dll` (file version
+10.0.26100.7705), in `third_party/winsdk-10.0.26100.7705/x64/`. The package Microsoft names first
+for build tools, Microsoft.Windows.SDK.BuildTools, has no fxc.exe or d3dcompiler_47.dll (checked:
+10.0.22000.194, 10.0.22621.756 and 10.0.26100.7705). The DLL is never committed or packaged.
+
+**The build step.**
+- `fsr_precompile.exe` (src/fsr/precompile_main.cpp, built with mingw like the mod) runs under
+  Wine (`cmake/fsr_precompile.sh`). It loads that DLL and calls its `D3DCompile`: the function
+  fxc.exe wraps. It refuses to run if Wine's builtin compiler was loaded instead.
+- It compiles with exactly the text, include handler, patches, defines, entry point, target
+  (`cs_5_0`) and flags (`D3DCOMPILE_OPTIMIZATION_LEVEL3`) of the runtime compile. These now live
+  in one place, `src/fsr/hlsl.cpp`, which the tool and the DLLs share.
+- It strips reflection and debug data (`D3DStripShader`; bindings come from the HLSL source, not
+  reflection) and stores identical blobs once.
+- It writes `build/generated/fsr_dxbc.inc`. `src/fsr/precompiled.cpp` (one object, linked into
+  every D3D11 target, built with `-g0` so the debug info doesn't repeat the data) embeds it.
+- Wine runs in the build's own prefix, `build/wine-fxc`: `WINEDEBUG=-all`, no display
+  (`DISPLAY`/`WAYLAND_DISPLAY` unset), winemenubuilder, mono and gecko off, and that prefix's
+  wineserver stopped at the end. Nothing outside the prefix is written.
+- The step reruns only when `fsr_precompile.exe` changes: the SDK's HLSL, the patches, defines or
+  permutation list (hlsl.cpp), or the tool. A variant that fails to compile fails the build. An
+  fp16 variant that fails in fp16 is stored without it, as the runtime did.
+- `-DFSR_PRECOMPILE=OFF` builds without Wine. The table is then empty and every shader compiles
+  at runtime as before.
+
+**The permutation set** (`hlsl::all_variants()`, from the same functions `fsr.cpp` requests with):
+
+| effect | passes | dimensions | variants |
+| --- | --- | --- | --- |
+| upscaler | 0-8 (prepare inputs .. RCAS; the debug view and reactive generators are never used) | Lanczos LUT (AMD) on/off x fp16 on/off (RCAS has no fp16 bit) | 34 |
+| frame interpolation | 0-9 (the debug view is never used) | fp16 on/off | 20 |
+| optical flow | 0-6 | fp16 on/off x msad4 on/off (`PHAROS_FSR_MSAD4`) | 28 |
+
+The fixed bits are low-resolution motion vectors and inverted depth, which are always set. HDR
+input, jittered motion vectors and display-resolution motion vectors are never set. FORCE_WAVE64
+is never set either: the backend reports SM 5.1. The infinite far plane has no permutation bit.
+In all, 82 variants make 36 distinct blobs, 517,328 bytes (1,078,632 before stripping and merging).
+
+**Cost** (measured on framework, Ryzen AI 9 HX 370, wine-11.23):
+- The precompile step takes 4.8-5.9 s of wall time on 16 threads (22-28 s of compile time),
+  plus about 6 s the first time while Wine creates its prefix. Its output is bit-identical
+  between runs.
+- DLL growth: +522 KB, both with and without debug info. d3d11.dll for Origins is 7.24 to 7.77 MB
+  stripped and Gaslight's 3.53 to 4.05 MB. Compressed (gzip -6), Gaslight's grows by 67 KB.
+
+**Runtime.**
+- `shaders.cpp` creates each shader object straight from its blob; no D3DCompile is called and
+  d3dcompiler_47 isn't loaded.
+- `pharos.log` (or the port's log) says, once, `fsr: shader compiler: none at runtime, shaders
+  precompiled at build time (82 variants, Microsoft's d3dcompiler_47.dll 10.0.26100.7705)`, then
+  `fsr: shaders ready: 9 precompiled, 0 compiled at runtime, 0 failed`.
+- A variant missing from the table logs `fsr: no precompiled shader for <effect> pass N flags
+  0xNN (<file>): compiling it at runtime` and takes the old path with the process's
+  d3dcompiler_47.
+
+### Verification (lab, framework RTX 5070 Laptop, 2026-12-12)
+
+| run | game, setup | result |
+| --- | --- | --- |
+| Gaslight r15 | Syndicate (no d3dcompiler_47.dll in the install), real clock, 1280x720, `upscaler.backend=fsr`, FSR FG, `seq4-evie` | `fsr: shaders ready: 9 precompiled, 0 compiled at runtime, 0 failed, 1 ms` 22 ms after the upscaler started; FG `26 precompiled ... 2 ms`, `shaders ready after 0.0 s` (r11, with Microsoft's DLL beside the game: 1.0 s and 3.0 s). No `fsr: compiled` or compiler line. `sr: first FSR 3.1 evaluate ok: 853x480 -> 1280x720`, FSR 0.20-0.24 ms, `fg real 30.0 fps + generated 30.0 fps = 59.9 presents/s ... [fsr]`, FG 0.57-0.66 ms per generated frame. |
+| Gaslight r16 | A/B: the same scene with an `FSR_PRECOMPILE=OFF` build and Origins' Microsoft DLL beside the game (scratch mod folder) | `0 precompiled, 9 compiled at runtime ... 628 ms`. The FSR Quality still matches r15's in detail and sharpness. Only the scene content differs (an NPC, swaying foliage, the light). |
+| Gaslight r17 | shipped gaslight.ini (defaults) | DLSS unchanged: `sr: upscaler backend dlss (auto: NVIDIA adapter ...)`, `CreateFeature(1) -> Success`, upscaled ok, 0.56 ms. No `fsr:` line. |
+| Pharos r94 | Origins, `tools/lab/launch --clock real --dt giza-sphinx upscaler.backend=fsr upscaler.quality=quality fg.backend=fsr` | Swapchain at 05.853, `9 precompiled ... 1 ms` at 06.029 (0.18 s after the swapchain, 16 ms after the request), FG `shaders ready after 0.1 s`. FSR 0.20 ms, `fg real 30.0 + generated 30.0 = 60.0 presents/s [fsr]`, FG 0.56-0.57 ms. Stills: FSR Quality (`show=real`) and a generated frame (`show=generated`), clean. |
+| Pharos r95 | A/B: the same, `FSR_PRECOMPILE=OFF` build (Origins ships Microsoft's DLL) | `fsr: runtime shader compiler ...assassins-creed-origins\d3dcompiler_47.dll (Microsoft's)`, `0 precompiled, 9 compiled at runtime ... 803 ms`, FG `shaders ready after 1.5 s`. Its FSR Quality still matches r94's (below). |
+| Aegis r38 | Odyssey, `upscaler.backend=fsr quality=quality`, `fg.backend=fsr`, title menu | `9 precompiled ... 1 ms`, FG `26 precompiled`, `shaders ready after 0.0 s`. `first FSR evaluate ok (render 854x480 -> 1280x720)` on the menu's 3D background, `fg real 30.0 + generated 30.0 = 60.0 presents/s [fsr]`. Not taken into the world. |
+
+![FSR Quality at Giza: precompiled (r94, left) and runtime-compiled with the game's d3dcompiler_47 10.0.14393 (r95, right)](img/fsr-precompiled-ab-giza-r94-r95.jpg)
+
+Not verified:
+- Lumière: rayblaster was unreachable. It links the same code and table as Gaslight.
+- A real AMD GPU and the Deck: the LUT (`lut=1`) and msad4 variants were compiled but not run in
+  these runs.
+- Bit-exact equality with runtime-compiled output: the compilers differ (10.0.26100.7705 at build
+  time, 10.0.14393.33 in Origins' install), so the comparison is visual.
 
 ## NVIDIA dependencies and their fallbacks
 
@@ -323,7 +413,11 @@ with FSR selected, one `sr:` / `fg:` line says so and the game's own path runs, 
 Stereo SR uses FSR's two eye contexts but is unverified. Stereo FG stays DLSS-G only, with one
 `fg12:` line.
 
-### The shader compiler: Microsoft's d3dcompiler_47.dll is required
+### The shader compiler (solved by the precompiled shaders)
+
+Since the precompiled shaders (see "Precompiled shaders"), Gaslight and Lumière need no shader
+compiler at runtime: Gaslight r15 ran FSR SR and FSR FG from them, with no d3dcompiler_47.dll in
+the install. What follows is why they were needed.
 
 Syndicate ships no d3dcompiler_47.dll (static: its install folder; Unity's install on rayblaster is unchecked), so the process gets
 Proton's builtin. In GE-Proton11-12 that is vkd3d-shader's HLSL compiler, and it refuses FSR 3.1's
@@ -347,15 +441,11 @@ With Microsoft's d3dcompiler_47.dll placed next to ACS.exe, everything compiles:
 0.9 s, frame generation in 2.4-3.0 s. For the lab runs, the copy came from the Origins install and
 was put in a scratch mod folder only; it was not committed or packaged.
 
-**Shipping question, open.** The packages don't include that DLL. Microsoft's Windows SDK
-redistribution terms list d3dcompiler_47.dll, but the repo carries no SDK binaries. So FSR in
-Gaslight and Lumière works only where the person has Microsoft's compiler: winetricks
-`d3dcompiler_47`, or a copy next to the game.
-
-Two fixes are possible, neither attempted:
-
-- precompiled DXBC for the permutations the host asks for;
-- HLSL changes that vkd3d-shader accepts.
+**Shipping question, closed.** The packages don't include that DLL, and the repo carries no SDK
+binaries. Before the precompiled shaders, FSR in Gaslight and Lumière worked only where the person
+had Microsoft's compiler (winetricks `d3dcompiler_47`, or a copy next to the game). Of the two
+fixes considered (precompiled DXBC for the permutations the host asks for, or HLSL changes that
+vkd3d-shader accepts), the first is now built.
 
 ### Verification (Gaslight, framework RTX 5070 Laptop, lab, 2026-12-12)
 
@@ -405,7 +495,8 @@ Not verified:
 - **Lumière:** its instance is on rayblaster, which didn't answer for this whole session. It
   shares every line of the engine code (only the profile, game and camera files differ), but no
   run exists.
-- Without Microsoft's compiler, FSR doesn't run at all in either port.
+- ~~Without Microsoft's compiler, FSR doesn't run at all in either port.~~ Fixed by the
+  precompiled shaders (Gaslight r15; Lumière static only).
 - A real AMD GPU and the Deck: Syndicate is owned but not installed on the Deck, and Unity isn't
   listed there.
 - Stereo with FSR SR.
@@ -416,14 +507,15 @@ Not verified:
 
 Lumière run to do on rayblaster (`lumiere`, 1920x1080@60):
 
-1. Run the same matrix as r11/r13/r14 with Microsoft's compiler in a scratch mod folder.
+1. Run the same matrix as r11/r13/r14 with the packaged mod alone (precompiled shaders; no
+   compiler in the mod folder). The log should say `fsr: shaders ready: 9 precompiled, 0 compiled
+   at runtime, 0 failed`.
 2. Check that Unity's camera and finite far plane reach FSR: look for the `sr: first FSR 3.1
    evaluate ok ... near/far/fov` line.
 
 A Deck test needs:
 
 - Syndicate installed on the Deck;
-- Microsoft's d3dcompiler_47.dll available to it;
 - the checklist below with the port's ini instead of pharos.ini.
 
 ## Steam Deck
@@ -642,9 +734,9 @@ the person isn't playing there.
    - **Backends:**
      - `upscaler: backend=auto -> fsr (not an NVIDIA adapter)`;
      - `fg12: Frame Generation backend FSR 3.1 frame interpolation (auto: the adapter isn't NVIDIA's, vendor 1002): shaders ready after X s`.
-   - **Shaders:** `fsr: shaders ready: 9 compiled, 0 failed` (upscaler) and `26 compiled, 0 failed`
-     (FG). Any `failed to compile` line or `changed shape; not patched` means the Deck's Proton
-     compiler differs; send the log.
+   - **Shaders:** `fsr: shaders ready: 9 precompiled, 0 compiled at runtime, 0 failed` (upscaler)
+     and `26 precompiled, ...` (FG). A `no precompiled shader for ...` line means a variant is
+     missing from the build's table (then the Deck's Proton compiler is used for it); send the log.
    - **Base rate:** `perf: 45.0 fps (22.2 ms avg, X ms worst) | upscale gpu X ms [fsr] render 854x534 -> 1280x800`.
      The fps column is the base rate, and the worst frame shows the CPU stalls.
    - **Output rate:** `perf: fg real 45.0 fps + generated 45.0 fps = 90.0 presents/s (fail 0, resets N, cpu waits N) ... [fsr]`.
@@ -714,8 +806,9 @@ What to look at:
 
 Reading pharos.log (in the game folder): the lines listed in step 5 of the recipe, plus these:
 
-- `fsr: FidelityFX FSR 3.1.4 upscaler on D3D11, vendor 1002; compiling its shaders (fp16=1: device min16 yes)`;
-- `fsr-fg: FidelityFX frame interpolation 1.1.3 + optical flow 1.1.2 on D3D11, vendor 1002; compiling their shaders (fp16=1)`;
+- `fsr: FidelityFX FSR 3.1.4 upscaler on D3D11, vendor 1002; loading its shaders (fp16=1: device min16 yes)`;
+- `fsr-fg: FidelityFX frame interpolation 1.1.3 + optical flow 1.1.2 on D3D11, vendor 1002; loading their shaders (fp16=1)`;
+- `fsr: shader compiler: none at runtime, shaders precompiled at build time (82 variants, ...)`;
 - `fsr-fg: contexts 1280x800 format 28 ...` and `fsr-fg: first generated frame: 1280x800 from render 854x534, hudless=1 ...`;
 - `reflex: presenting adapter vendor=1002 is not NVIDIA: Reflex off ...` and
   `fg: presenting adapter vendor=1002 is not NVIDIA: Frame Generation uses FSR 3.1 ([fg] backend)`.
@@ -756,8 +849,9 @@ Rejected alternatives:
 - **Compiling `ffx_dx12.cpp` with mingw, plus permutations from Linux DXC.** This would mean
   rebuilding FidelityFX_SC's permutation and reflection headers for about 35 passes.
 - **Compiling at runtime with dxcompiler.** Proton doesn't ship dxcompiler.dll.
-- **Pharos's route (fxc to DXBC through Wine's d3dcompiler, above).** On D3D12 it needs an own
-  backend instead of the SDK's, and Pharos needed source patches to get it working.
+- **Pharos's route (FSR's HLSL to DXBC with Microsoft's d3dcompiler_47, precompiled at build
+  time, above).** On D3D12 it needs an own backend instead of the SDK's, and Pharos needed source
+  patches to get it working.
 
 ### Frame generation without the FidelityFX swapchain
 

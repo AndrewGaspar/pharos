@@ -25,7 +25,7 @@ set(FFX_HOST_SOURCES
 set_source_files_properties(${FFX_HOST_SOURCES} PROPERTIES
   INCLUDE_DIRECTORIES "${FFX_SDK}/include/FidelityFX/host;${FFX_SDK}/src/shared;${FFX_SDK}/src/components/fsr3upscaler;${FFX_SDK}/src/components/frameinterpolation;${FFX_SDK}/src/components/opticalflow"
   COMPILE_OPTIONS "-include;bit;-include;cstring;-w")
-# Its HLSL, embedded for the runtime compile (src/fsr/shaders.cpp).
+# Its HLSL, embedded for the build's precompile and the runtime (src/fsr/hlsl.cpp).
 file(GLOB_RECURSE FFX_HLSL_INPUTS CONFIGURE_DEPENDS
   ${FFX_SDK}/include/FidelityFX/gpu/*.h ${FFX_SDK}/src/backends/dx12/shaders/fsr3upscaler/*.hlsl
   ${FFX_SDK}/src/backends/dx12/shaders/frameinterpolation/*.hlsl ${FFX_SDK}/src/backends/dx12/shaders/opticalflow/*.hlsl)
@@ -34,8 +34,47 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
           -P ${CMAKE_SOURCE_DIR}/cmake/embed_fsr_hlsl.cmake
   DEPENDS ${CMAKE_SOURCE_DIR}/cmake/embed_fsr_hlsl.cmake ${FFX_HLSL_INPUTS}
   COMMENT "Embedding the FidelityFX FSR 3.1 HLSL (upscaler, frame interpolation, optical flow)")
-set_source_files_properties(src/fsr/shaders.cpp PROPERTIES
+set_source_files_properties(src/fsr/hlsl.cpp PROPERTIES
   OBJECT_DEPENDS ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc)
+# FSR 3.1's D3D11 shaders, precompiled to DXBC at build time (docs/FSR.md, "Precompiled shaders"):
+# fsr_precompile.exe compiles every variant the backend can request (src/fsr/hlsl.cpp, all_variants)
+# with Microsoft's d3dcompiler_47.dll (scripts/fetch-deps; never packaged), run under Wine in the build's
+# own prefix (build/wine-fxc). It reruns only when the exe changes: the SDK's HLSL, the patches, the
+# defines or the permutation list (all in hlsl.cpp), or the tool. -DFSR_PRECOMPILE=OFF builds without
+# Wine: an empty table, and every shader compiles at runtime as before.
+option(FSR_PRECOMPILE "Precompile FSR 3.1's D3D11 shaders at build time (needs Wine)" ON)
+set(FSR_D3DCOMPILER ${CMAKE_SOURCE_DIR}/third_party/winsdk-10.0.26100.7705/x64/d3dcompiler_47.dll CACHE FILEPATH
+  "Microsoft's d3dcompiler_47.dll (x64) for the FSR shader precompile")
+if(FSR_PRECOMPILE)
+  find_program(WINE_EXECUTABLE wine)
+  if(NOT WINE_EXECUTABLE)
+    message(FATAL_ERROR "Wine not found: the build precompiles FSR's shaders under Wine (install wine, or -DFSR_PRECOMPILE=OFF)")
+  endif()
+  if(NOT EXISTS "${FSR_D3DCOMPILER}")
+    message(FATAL_ERROR "${FSR_D3DCOMPILER} not found: run scripts/fetch-deps (or -DFSR_PRECOMPILE=OFF)")
+  endif()
+  add_executable(fsr_precompile EXCLUDE_FROM_ALL src/fsr/precompile_main.cpp src/fsr/hlsl.cpp
+    ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc)
+  target_include_directories(fsr_precompile PRIVATE src ${FFX_SDK}/include ${CMAKE_BINARY_DIR}/generated)
+  target_compile_definitions(fsr_precompile PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE FFX_GCC)
+  target_link_options(fsr_precompile PRIVATE -static -municode)
+  target_link_libraries(fsr_precompile PRIVATE version)
+  add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/generated/fsr_dxbc.inc
+    COMMAND bash ${CMAKE_SOURCE_DIR}/cmake/fsr_precompile.sh ${WINE_EXECUTABLE} ${CMAKE_BINARY_DIR}/wine-fxc
+            $<TARGET_FILE:fsr_precompile> ${FSR_D3DCOMPILER} ${CMAKE_BINARY_DIR}/generated/fsr_dxbc.inc
+    DEPENDS fsr_precompile ${CMAKE_SOURCE_DIR}/cmake/fsr_precompile.sh ${FSR_D3DCOMPILER}
+    COMMENT "Precompiling FSR 3.1's D3D11 shaders (Microsoft's d3dcompiler_47 under Wine)" VERBATIM)
+else()
+  file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/fsr_dxbc.inc CONTENT
+    "// FSR_PRECOMPILE=OFF: no precompiled shaders.\nstatic const Precompiled kPrecompiled[] = {{0, 0, 0, false, false, nullptr, 0}};\nstatic const char kPrecompiledCompiler[] = \"\";\n")
+endif()
+# The table, compiled once and linked into every D3D11 target.
+add_library(fsr_dxbc OBJECT src/fsr/precompiled.cpp ${CMAKE_BINARY_DIR}/generated/fsr_dxbc.inc)
+target_include_directories(fsr_dxbc PRIVATE src ${CMAKE_BINARY_DIR}/generated)
+# Data only: without -g0, GCC's debug info repeats every blob (DW_AT_const_value), doubling the cost.
+target_compile_options(fsr_dxbc PRIVATE -g0)
+set_source_files_properties(src/fsr/precompiled.cpp PROPERTIES
+  OBJECT_DEPENDS ${CMAKE_BINARY_DIR}/generated/fsr_dxbc.inc)
 
 # d3d11.dll proxy: loaded from the game directory, forwards to the system d3d11 (DXVK under Proton).
 set(D3D11_RENDER_SOURCES
@@ -90,7 +129,9 @@ set(D3D11_RENDER_SOURCES
   src/dlss/render_scale.cpp
   src/fsr/fsr.cpp
   src/fsr/shaders.cpp
+  src/fsr/hlsl.cpp
   ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
+  $<TARGET_OBJECTS:fsr_dxbc>
   ${FFX_HOST_SOURCES}
   src/trace/bloom_probe.cpp
   src/trace/trace.cpp
@@ -244,7 +285,8 @@ function(add_anvil11_port name executable title game)
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
     src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
     # AMD FSR 3.1 upscaling and frame generation (docs/FSR.md, "Gaslight and Lumiere").
-    src/fsr/fsr.cpp src/fsr/shaders.cpp ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc ${FFX_HOST_SOURCES}
+    src/fsr/fsr.cpp src/fsr/shaders.cpp src/fsr/hlsl.cpp ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
+    $<TARGET_OBJECTS:fsr_dxbc> ${FFX_HOST_SOURCES}
     ${ARGN})
   target_include_directories(${name} PRIVATE ${VULKAN_HEADERS}/include ${FFX_SDK}/include ${CMAKE_BINARY_DIR}/generated)
   target_compile_definitions(${name} PRIVATE ANVIL11_FG ANVIL11_STEREO_REPLAY PORT_WNAME=L"${name}" PORT_TITLE="${title}" PORT_GAME="${game}" FFX_GCC)

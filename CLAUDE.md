@@ -20,6 +20,11 @@ Quiver mod with an options surface (`dist/quiver-options.toml`, surface `aco-dls
 
 ## Build and run (Quiver lab)
 
+Prerequisites: CMake, Ninja, MinGW-w64, **Wine** (`/usr/bin/wine`) and `scripts/fetch-deps`. The
+build runs Microsoft's `d3dcompiler_47.dll` (Windows SDK NuGet package, fetched into third_party,
+never committed or packaged) under Wine in its own prefix `build/wine-fxc` to precompile the D3D11
+FSR 3.1 shaders (docs/FSR.md, "Precompiled shaders"); `-DFSR_PRECOMPILE=OFF` builds without Wine.
+
 ```sh
 tools/npc-re/userplaying.sh && echo STOP   # exit 0 = the user is playing Origins: launch nothing
 scripts/package                            # mingw-w64 -> build/mod/{d3d11.dll,nvngx_*.dll,pharos.ini,...}

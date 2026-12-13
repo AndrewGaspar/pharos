@@ -122,12 +122,19 @@ to the frame being recorded): the simulation thread's frame start isn't visible 
 
 ## Build from source
 
-Install CMake, Ninja and MinGW-w64, then fetch the SDKs and build Pharos.
+Install CMake, Ninja, MinGW-w64 and Wine, then fetch the SDKs and build Pharos.
 
 ```sh
 scripts/fetch-deps
 scripts/package        # build/mod contains the Origins proxy, DLSS libraries and settings
 ```
+
+The build runs Microsoft's shader compiler (`d3dcompiler_47.dll` from the Windows SDK's NuGet
+package, which `scripts/fetch-deps` downloads and checks) under Wine. It precompiles the FSR 3.1
+shaders for the D3D11 mods. It uses a private Wine prefix in `build/wine-fxc` and needs no display.
+The compiler isn't part of any mod. To build without Wine, configure with
+`-DFSR_PRECOMPILE=OFF`. FSR then compiles its shaders when the game starts, which needs Microsoft's
+`d3dcompiler_47.dll` in the game folder ([docs/FSR.md](docs/FSR.md#precompiled-shaders)).
 
 Package the ports with the commands below. Aegis and Bifrost read shader signatures from your
 installed game and need a new signature table after a game update. Lumière and Gaslight use

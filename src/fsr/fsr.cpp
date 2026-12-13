@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "fsr/hlsl.h"
 #include "fsr/shaders.h"
 
 using Microsoft::WRL::ComPtr;
@@ -55,10 +56,6 @@ namespace aco::fsr {
 namespace {
 
 constexpr uint32_t kAmd = 0x1002;
-
-// The permutation bits of ffx_fsr3upscaler_private.h (not a public header).
-constexpr uint32_t kPermLut = 1u << 0, kPermLowResMv = 1u << 2, kPermDepthInverted = 1u << 4, kPermSharpen = 1u << 5,
-                   kPermFp16 = 1u << 7;
 
 DXGI_FORMAT dxgi_format(FfxSurfaceFormat f) {
   switch (f) {
@@ -706,18 +703,6 @@ FfxResource own_resource(Res& r, const wchar_t* name) {
   return out;
 }
 
-std::vector<Key> permutations(uint32_t vendor, bool fp16) {
-  const uint32_t base = kPermLowResMv | kPermDepthInverted | (vendor == kAmd ? kPermLut : 0);
-  std::vector<Key> keys;
-  for (uint32_t pass = FFX_FSR3UPSCALER_PASS_PREPARE_INPUTS; pass <= FFX_FSR3UPSCALER_PASS_RCAS; ++pass) {
-    uint32_t flags = base;
-    if (pass == FFX_FSR3UPSCALER_PASS_ACCUMULATE_SHARPEN) flags |= kPermSharpen;
-    if (fp16 && pass != FFX_FSR3UPSCALER_PASS_RCAS) flags |= kPermFp16;
-    keys.push_back({pass, flags});
-  }
-  return keys;
-}
-
 }  // namespace
 
 void start(ID3D11Device* dev, uint32_t vendor, int fp16) {
@@ -728,11 +713,11 @@ void start(ID3D11Device* dev, uint32_t vendor, int fp16) {
   const bool min16 = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_SHADER_MIN_PRECISION_SUPPORT, &mp, sizeof(mp))) &&
                      (mp.AllOtherShaderStagesMinPrecision & D3D11_SHADER_MIN_PRECISION_16_BIT);
   S.fp16 = fp16 < 0 ? min16 : fp16 > 0;
-  ACO_LOG("fsr: FidelityFX FSR %d.%d.%d upscaler on D3D11, vendor %04x; compiling its shaders (fp16=%d: device min16 %s)",
+  ACO_LOG("fsr: FidelityFX FSR %d.%d.%d upscaler on D3D11, vendor %04x; loading its shaders (fp16=%d: device min16 %s)",
           FFX_FSR3UPSCALER_VERSION_MAJOR, FFX_FSR3UPSCALER_VERSION_MINOR, FFX_FSR3UPSCALER_VERSION_PATCH, vendor, S.fp16,
           min16 ? "yes" : "no");
   shaders_set_amd(vendor == kAmd);
-  shaders_request(dev, permutations(vendor, S.fp16));
+  shaders_request(dev, hlsl::upscaler_keys(vendor == kAmd, S.fp16));  // the SDK picks the LUT on AMD
 }
 
 Status status() {
@@ -1006,18 +991,6 @@ FfxResource fg_texture(ID3D11Texture2D* t, const wchar_t* name) {
   return out;
 }
 
-std::vector<Key> fg_permutations(bool fp16) {
-  std::vector<Key> keys;
-  // FRAMEINTERPOLATION_SHADER_PERMUTATION_LOW_RES_MOTION_VECTORS | DEPTH_INVERTED (| ALLOW_FP16).
-  const uint32_t fi = (1u << 0) | (1u << 2) | (fp16 ? 1u << 4 : 0);
-  for (uint32_t pass = FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_AND_DILATE;
-       pass <= FFX_FRAMEINTERPOLATION_PASS_GAME_VECTOR_FIELD_INPAINTING_PYRAMID; ++pass)
-    keys.push_back({pass, fi, kFrameInterpolation});
-  for (uint32_t pass = FFX_OPTICALFLOW_PASS_PREPARE_LUMA; pass < FFX_OPTICALFLOW_PASS_COUNT; ++pass)
-    keys.push_back({pass, fp16 ? 1u << 1 : 0u, kOpticalFlow});
-  return keys;
-}
-
 }  // namespace
 
 void fg_start(ID3D11Device* dev, uint32_t vendor, int fp16) {
@@ -1028,12 +1001,12 @@ void fg_start(ID3D11Device* dev, uint32_t vendor, int fp16) {
   const bool min16 = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_SHADER_MIN_PRECISION_SUPPORT, &mp, sizeof(mp))) &&
                      (mp.AllOtherShaderStagesMinPrecision & D3D11_SHADER_MIN_PRECISION_16_BIT);
   G.fp16 = fp16 < 0 ? min16 : fp16 > 0;
-  ACO_LOG("fsr-fg: FidelityFX frame interpolation %d.%d.%d + optical flow %d.%d.%d on D3D11, vendor %04x; compiling "
+  ACO_LOG("fsr-fg: FidelityFX frame interpolation %d.%d.%d + optical flow %d.%d.%d on D3D11, vendor %04x; loading "
           "their shaders (fp16=%d)", FFX_FRAMEINTERPOLATION_VERSION_MAJOR, FFX_FRAMEINTERPOLATION_VERSION_MINOR,
           FFX_FRAMEINTERPOLATION_VERSION_PATCH, FFX_OPTICALFLOW_VERSION_MAJOR, FFX_OPTICALFLOW_VERSION_MINOR,
           FFX_OPTICALFLOW_VERSION_PATCH, vendor, G.fp16);
   shaders_set_amd(vendor == kAmd);
-  shaders_request(dev, fg_permutations(G.fp16));
+  shaders_request(dev, hlsl::fg_keys(G.fp16));
 }
 
 Status fg_status() {

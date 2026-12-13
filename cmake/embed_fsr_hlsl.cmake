@@ -1,6 +1,7 @@
 # Embeds the FidelityFX SDK's HLSL for FSR 3.1 (upscaler, frame interpolation, optical flow; MIT;
-# third_party, not in git) into the build as byte arrays, for src/fsr/shaders.cpp to compile at runtime
-# with D3DCompile and an include handler.
+# third_party, not in git) into the build as byte arrays, for src/fsr/hlsl.cpp: the build's precompiler
+# (fsr_precompile.exe) and a runtime compile of a missing variant both compile them through its include
+# handler, and the runtime reads the passes' bindings from them.
 #   cmake -DSDK=<FidelityFX-SDK>/sdk -DOUT=<file.inc> -P embed_fsr_hlsl.cmake
 # Paths are relative to sdk/include/FidelityFX/gpu (as the shaders include them); the pass entry files
 # (sdk/src/backends/dx12/shaders/<effect>/*.hlsl, unique names) go under "pass/".
