@@ -1,6 +1,6 @@
 id = "gaslight"
 name = "Gaslight"
-version = "0.1.0-dev.9"
+version = "0.1.0-dev.10"
 kind = "mod"
 description = "DLSS Super Resolution with a full-resolution HUD in Assassin's Creed Syndicate. Mono Quiver streams support native HDR, HDR Super Resolution and fixed 2× HDR Frame Generation at 1080p (development build)."
 save_compatible = true
