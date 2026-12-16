@@ -634,7 +634,7 @@ bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h, bool infinite) {
     return false;
   }
   FfxFsr3UpscalerContextDescription d{};
-  // Reversed-Z with an infinite far plane (Origins; AnvilNext 2.0 has a finite one, Inputs::far_z);
+  // Reversed-Z, with the camera's far plane (Inputs::far_z; 0 = infinite, then DEPTH_INFINITE);
   // motion vectors at render resolution, without jitter; LDR (tonemapped) colour. The render may be any
   // size up to the output (render_scale changes live).
   d.flags = FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED | (infinite ? FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE : 0);

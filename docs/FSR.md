@@ -84,8 +84,9 @@ Alternatives considered:
 Inputs given to FSR (static, from upscaler.cpp's DLSS path and the TAA cbuffer):
 
 - colour: the tonemapped LDR render-resolution image the engine's TAA resolves (no HDR flag);
-- depth: R32F device depth, reversed-Z, infinite far plane (`DEPTH_INVERTED | DEPTH_INFINITE`;
-  near plane from the camera, about 0.1);
+- depth: R32F device depth, reversed-Z (`DEPTH_INVERTED`), with the camera's near and far planes:
+  near 0.1 and far about 60 km in the world, near 1 and far 8 km on the world map. Up to Pharos v34
+  the far plane was given as infinite (`DEPTH_INFINITE`); see "The world map" below;
 - motion vectors: Pharos's RG16F vectors (UV units, previous minus current), scale
   `render size x mv_x/y`, i.e. the same `MV_Scale` DLSS gets;
 - jitter: the TAA cbuffer's SubPixelJitter in pixels x `jitter_x/y`, as for DLSS;
@@ -362,6 +363,82 @@ Not verified yet:
 - `[fg] backend` switching live (it is `apply = restart`).
 - HDR with FSR FG (refused by design).
 - The Deck's real vblank behaviour.
+
+## The world map (Deck report, 2026-12-15)
+
+**The report:** on the Steam Deck with FSR 3.1 Quality, FG off, `fps_limit=45`, the High preset and
+1280x800, the world map looks noisy while it pans or zooms. It looks fine when the map is still, and
+gameplay looks fine. This happens on both the Discovery Tour map and the story map. The Deck run that
+would reproduce it was stopped because the person was using the Deck, so **the cause on the Deck is
+still open**. What was established on framework:
+
+**Camera** (live: one log line per change since this fix, `upscaler: FSR camera near N far F fov D`;
+r97-r100):
+
+| view | near | far | vertical FOV | camera height |
+| --- | --- | --- | --- | --- |
+| world (Giza, Siwa) | 0.1 | 59,919 | 45 deg | on the ground |
+| world map, as opened | 1.0 | 8,005 | 60 deg | about 1,000 m |
+| world map, zoomed out | 1.0 | 8,005 | 60 deg | about 2,000 m |
+
+Origins' projection has a **finite** far plane (static: `camera_from` reads it from ClipXYZToViewPos;
+an infinite projection would give 1e7). In the world it is far enough that the infinite
+approximation is off by under 2 % at 1 km. On the map the terrain lies at 1-4 km against an 8 km far
+plane, so FSR's `DEPTH_INFINITE` reading of the map's depth was 14 % (1 km) to 50 % (4 km) too far,
+and non-linearly so (static: reversed-Z device depth `n(f-z)/(z(f-n))` read back as `n/d`).
+
+**Fix** (this commit): `evaluate_fsr` passes the camera's far plane (`fsr::Inputs::far_z`) whenever
+it is finite (under 1e6), and FSR's contexts are created without `DEPTH_INFINITE`. FSR frame
+generation in Origins and Aegis gets it too: before, only the anvil11 ports had it. `[upscaler]
+debug=fsr_infinite` brings back v34's infinite far plane live, for A/B checks. FSR uses the planes
+only to turn depth into view-space depth: in its disocclusion test (a relative threshold, 0.67 % of
+the depth at 854x480), its velocity and distance factors (`ReconstructedDepthMvPxThreshold`, the
+20 m accumulation factor) and the luma instability. So the fix corrects those, but it isn't
+expected to remove a large artefact by itself: on NVIDIA the map looked the same both ways.
+
+**Ruled out on framework** (RTX 5070 Laptop, 1280x720, FSR Quality 854x480, `fsr_fp16` auto = on):
+
+| check | how | result |
+| --- | --- | --- |
+| camera read on the map | a per-frame log line in a test build (r97-r100) | valid every frame; `c.ok`, FOV in range, so the map's planes are used, not stale world values |
+| resets, skipped frames | a counter in a test build (r97-r99) | 0 resets and 0 frame gaps per 60 FSR evaluations on the map; one TAA pass per present |
+| motion vectors, panning | `debug=motion` vs the content shift between two consecutive frames (phase correlation, 3x3 patches; Siwa map, virtual clock, `d` held 20 frames) | content -4.5..-5.0 px per frame, MVs +4.5..+5.0 px (prev - cur): ratio 0.95-1.01, sign right |
+| motion vectors, zooming | the same on a wheel step (4 frames in) | radial field, ratio 0.88-1.13 in the 8 outer patches (the scale change lowers the correlation peaks) |
+| temporal stability, still | frame-to-frame RMSE over a 560x400 crop, 8 stepped frames (r97) | FSR 0.0045, DLSS 0.0065, game TAA 0.0030 (drifting cloud shadows included) |
+| look while panning | stills mid-pan on the paused virtual clock, the same frame for each backend (r100, below) | FSR as clean as DLSS, with or without the far plane (no visible difference between them); the game's TAA is softer |
+| FSR frame generation on the map | `fg.backend=fsr`, `show=generated` vs `show=real` (r98) | generated frames as clean as real ones |
+
+![Siwa world map mid-pan, the same frame: FSR with v34's infinite far plane (top left), FSR with the far plane (top right), DLSS (bottom left), the game's TAA (bottom right); 2x crops](img/fsr-map-pan-siwa-r100.jpg)
+
+**What only the Deck has** (the hypotheses left, in order):
+
+1. **RADV and real 16-bit maths.** FSR's FP16 variants (`min16float`) most likely run in FP32 on
+   NVIDIA under DXVK (not checked), so framework may never see FP16 precision. On RDNA2 they may run
+   at 16 bits, and motion makes FSR
+   reproject history and dilated depth and velocity. `fsr_fp16=off` (restart) on the Deck
+   separates this.
+2. **The Lanczos LUT variant** (`lut=1`, AMD only). On framework it ran only in r89 (simulated
+   AMD, in the world), never on the map.
+3. **45 fps and 1280x800.** Panning moves more per frame at 45 fps (about 4.3 render px, against 3.1
+   at 62.5 Hz in r100, if the map pans at a fixed speed), and the aspect differs. On framework the
+   real clock at 45 fps (r99) was only checked still, not panning.
+4. **The far plane** (fixed here). It changes the disocclusion threshold by 1.1-2x on the map,
+   enough to tip borderline pixels in motion.
+
+**The Deck test to run** (when the person isn't using the Deck; the recipe above for the instance):
+
+1. Upload a stripped build: `x86_64-w64-mingw32-strip` a copy of `build/mod/d3d11.dll`, plus
+   pharos.ini and quiver-options.toml. The nvngx DLLs aren't needed on the Deck. The unstripped DLL
+   is 54 MB, too slow over the Deck's Wi-Fi.
+2. Launch with the person's settings: `upscaler.quality=quality fg.enabled=0
+   reflex.fps_limit=45` (backend auto = FSR), the `deck` profile (High), real clock, `--dt
+   giza-sphinx`, then `m` for the map.
+3. Pan by holding `d` for about 1 s and zoom with the wheel (`quiver lab exec origins -- xdotool
+   click 5`). Take a shot mid-motion (`--settle 0`) for each of `debug=none` (the fix),
+   `debug=fsr_infinite` (v34) and `enabled=0` (the game's TAA), all live through `quiver lab set`.
+4. Relaunch with `upscaler.fsr_fp16=off` and repeat step 3. If that is clean, hypothesis 1 holds.
+5. Check pharos.log for `fsr: context ... fp16=1 lut=1 far plane finite` and the
+   `upscaler: FSR camera near 1.000 far 8005` line when the map opens.
 
 ## Gaslight and Lumière (anvil11)
 
