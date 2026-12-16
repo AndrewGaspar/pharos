@@ -419,7 +419,8 @@ Since the precompiled shaders (see "Precompiled shaders"), Gaslight and Lumière
 compiler at runtime: Gaslight r15 ran FSR SR and FSR FG from them, with no d3dcompiler_47.dll in
 the install. What follows is why they were needed.
 
-Syndicate ships no d3dcompiler_47.dll (static: its install folder; Unity's install on rayblaster is unchecked), so the process gets
+Syndicate ships no d3dcompiler_47.dll (static: its install folder), and neither does Unity (static: no `d3dcompiler*` file
+in the `lumiere` lab clone of the Steam install on rayblaster, 2026-12-15), so the process gets
 Proton's builtin. In GE-Proton11-12 that is vkd3d-shader's HLSL compiler, and it refuses FSR 3.1's
 HLSL (measured):
 

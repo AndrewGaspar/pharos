@@ -424,8 +424,9 @@ backend=auto|dlss|fsr`, on the Options page "Upscaling and frame generation".
 **Not run in Unity.** Rayblaster, where the `lumiere` instance lives, didn't answer for the whole
 session (2026-12-12). The code paths are the ones Gaslight verified on framework (r5-r14).
 
-**Shader compiler.** Syndicate ships no d3dcompiler_47.dll (static). Whether Unity does is unchecked: its install is on rayblaster. FSR's shaders
-need Microsoft's compiler; with Proton's builtin, the game keeps its own rendering.
+**Shader compiler.** Neither Syndicate nor Unity ships a d3dcompiler_47.dll (static: Syndicate's install folder; for Unity,
+no `d3dcompiler*` file in the `lumiere` lab clone of the Steam install on rayblaster, 2026-12-15). Since dev.8 the FSR
+shaders are precompiled into d3d11.dll, so no compiler is needed at runtime ([FSR.md, "Precompiled shaders"](FSR.md#precompiled-shaders)).
 
 The Gaslight results and the run Unity still needs are in
 [FSR.md, "Gaslight and Lumière"](FSR.md#gaslight-and-lumière-anvil11).
