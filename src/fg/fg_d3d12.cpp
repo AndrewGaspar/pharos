@@ -813,9 +813,9 @@ bool generate_fsr(const FgInputs& in, Set& st, const Interpolation& interpolatio
   if (cam.ok) {
     f.near_z = cam.near_z;
     f.fov_y = cam.fov;
-#ifdef ANVIL11_FG
-    if (cam.far_z < 1e6f) f.far_z = cam.far_z;  // AnvilNext 2.0's projection has a finite far plane
-#endif
+    // Finite far planes: AnvilNext 2.0's (1200-3500), and Origins' (about 60 km in the world, 8 km on the
+    // world map, see evaluate_fsr in dlss/upscaler.cpp).
+    if (cam.far_z < 1e6f && cam.far_z > cam.near_z) f.far_z = cam.far_z;
     for (int i = 0; i < 3; ++i) {
       f.cam_pos[i] = cam.pos[i];
       f.cam_up[i] = cam.up[i];

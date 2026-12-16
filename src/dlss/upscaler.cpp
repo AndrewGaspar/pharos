@@ -232,7 +232,7 @@ struct State {
     uint64_t last_job_frame = 0;
     LARGE_INTEGER last_eval_time{};
   } fsr_eye[2];
-  float fsr_fov = 1.0f, fsr_near = 0.1f;  // the last camera read (used while a frame has none)
+  float fsr_fov = 1.0f, fsr_near = 0.1f, fsr_far = 0.0f;  // the last camera read (used while a frame has none); far 0 = infinite
   bool fsr_logged = false;
   // Last job executed (for Frame Generation).
   ID3D11Resource* fg_depth = nullptr;
@@ -573,12 +573,27 @@ bool evaluate_fsr(const Job& job, uint64_t frame) {
   QueryPerformanceFrequency(&freq);
   const float dt_ms = F.last_eval_time.QuadPart ? 1000.0f * (now.QuadPart - F.last_eval_time.QuadPart) / freq.QuadPart : 16.6f;
   F.last_eval_time = now;
-  if (job.cam.valid) {
-    const CamOut c = camera_from(job.cam, false);
-    if (c.ok && std::isfinite(c.fov) && c.fov > 0.1f && c.fov < 3.0f) {
-      S.fsr_fov = c.fov;
-      S.fsr_near = c.near_z;
+  // The camera, latched while reads are valid and plausible. Origins' projection has a finite far
+  // plane: about 60 km in the world, but 8 km on the world map, whose camera hovers 1-2 km above the
+  // terrain (near 1 m). Read as infinite there, the map's depth is off by 14-50 %.
+  CamOut c;
+  if (job.cam.valid) c = camera_from(job.cam, false);
+  if (c.ok && std::isfinite(c.fov) && c.fov > 0.1f && c.fov < 3.0f) {
+    const float far_z = c.far_z < 1e6f && c.far_z > c.near_z ? c.far_z : 0.0f;  // 0: infinite
+    // One line when the near or far plane changes by over 10 % (the world map, loading screens); 200 at most.
+    static float logged_near = 0, logged_far = -1;
+    static int lines = 0;
+    if ((std::fabs(c.near_z - logged_near) > 0.1f * logged_near || std::fabs(far_z - logged_far) > 0.1f * logged_far) &&
+        lines < 200) {
+      ++lines;
+      ACO_LOG("upscaler: FSR camera near %.3f far %.0f fov %.1f deg (camera at %.0f,%.0f,%.0f)", c.near_z, far_z,
+              c.fov * 57.2958f, c.pos[0], c.pos[1], c.pos[2]);
+      logged_near = c.near_z;
+      logged_far = far_z;
     }
+    S.fsr_fov = c.fov;
+    S.fsr_near = c.near_z;
+    S.fsr_far = far_z;
   }
   // FSR doesn't scale down either: a render larger than the output on one axis (Odyssey windowed in
   // portrait, see evaluate_dlss) is upscaled to the larger size on each axis, then box-filtered.
@@ -602,6 +617,7 @@ bool evaluate_fsr(const Job& job, uint64_t frame) {
   in.reset = F.reset_next || frame > F.last_job_frame + 1;
   in.near_z = S.fsr_near;
   in.fov_y = S.fsr_fov;
+  in.far_z = cfg.debug == "fsr_infinite" ? 0.0f : S.fsr_far;  // debug: the infinite far plane FSR had before (A/B)
   in.sharpness = std::clamp(cfg.fsr_sharpness, 0.0f, 1.0f);
   if (!fsr::evaluate(S.imm, eye, in)) {
     F.reset_next = true;
@@ -612,9 +628,9 @@ bool evaluate_fsr(const Job& job, uint64_t frame) {
   if (down && !blit(S.mid_srv, fw, fh, kernels::kBlitDown, 1.0f)) return false;
   if (!S.fsr_logged) {
     S.fsr_logged = true;
-    ACO_LOG("upscaler: first FSR evaluate ok (render %ux%u -> %ux%u, jitter %g,%g, camera %s: fov %.3f near %.3f)",
+    ACO_LOG("upscaler: first FSR evaluate ok (render %ux%u -> %ux%u, jitter %g,%g, camera %s: fov %.3f near %.3f far %.0f)",
             job.render_w, job.render_h, S.out_w, S.out_h, job.jitter_x, job.jitter_y, job.cam.valid ? "read" : "not read",
-            S.fsr_fov, S.fsr_near);
+            S.fsr_fov, S.fsr_near, S.fsr_far);
   }
   return true;
 }

@@ -11,7 +11,7 @@ namespace aco::fsr {
 
 struct Inputs {
   ID3D11ShaderResourceView* color = nullptr;     // render res (the texture may be larger)
-  ID3D11ShaderResourceView* depth = nullptr;     // R32F device depth, reversed-Z, infinite far plane
+  ID3D11ShaderResourceView* depth = nullptr;     // R32F device depth, reversed-Z
   ID3D11ShaderResourceView* mv = nullptr;        // RG motion vectors, render res
   ID3D11ShaderResourceView* reactive = nullptr;  // optional R8 reactive mask, render res
   ID3D11UnorderedAccessView* output = nullptr;   // out_w x out_h, typed UAV
@@ -21,7 +21,7 @@ struct Inputs {
   float dt_ms = 16.6f;
   bool reset = false;
   float near_z = 0.1f, fov_y = 1.0f;  // camera (radians)
-  float far_z = 0;                   // the far plane; 0 = infinite (Origins); a finite one for AnvilNext 2.0
+  float far_z = 0;                   // the far plane; 0 = infinite. Finite in AnvilNext 2.0 and in Origins (60 km; 8 km on the map)
   float sharpness = 0;               // RCAS, 0 = off .. 1
 };
 
