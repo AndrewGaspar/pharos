@@ -23,6 +23,7 @@ struct Inputs {
   float near_z = 0.1f, fov_y = 1.0f;  // camera (radians)
   float far_z = 0;                   // the far plane; 0 = infinite. Finite in AnvilNext 2.0 and in Origins (60 km; 8 km on the map)
   float sharpness = 0;               // RCAS, 0 = off .. 1
+  int lut = -1;  // the Lanczos LUT reprojection permutation: -1 = the SDK's choice (AMD), 0 = off, 1 = on (A/B)
 };
 
 enum class Status { off, compiling, ready, failed };

@@ -504,6 +504,84 @@ GPU whose driver reports min16 (bug 1), and for the upscaler in every configurat
 FSR frame generation is not affected by either. Bifrost (Valhalla) is not: it uses AMD's signed
 DX12 DLL and AMD's own blobs.
 
+**Live checks** (framework, NVIDIA, FSR Quality forced, `fsr_fp16=on`):
+- Origins, virtual clock, Giza, before (r101) and after (r102) the fix: crop RMSE between stepped
+  still frames 0.0042 -> 0.0020, pixels changing by more than 4/255 0.90 % -> 0.11 % (measured;
+  the time of day differed between the runs, so indicative only).
+- DLSS regression (Origins, defaults, real clock), r103 (after) and r104 (before): the same in
+  both. `backend=auto -> dlss`, feature 854x480 -> 1280x720 ok, first evaluate ok, 30 fps, DLSS
+  0.855 ms on the GPU. DLSS-G initialised (`available=1`) but generated no frames in either run:
+  a lab condition that predates this change, not a regression.
+- The user then ran the Deck with `fsr_fp16=off`: Odyssey still boiled with the camera still. So
+  bug 1 was real but not the Deck's main cause; that is the LUT below.
+
+## The Lanczos LUT on AMD GPUs (Deck report, 2026-12-17)
+
+**The bug: the LUT that AMD GPUs reproject history with held 1.0 for every x < 1** (static, then
+measured). The SDK's host code fills a 128-texel R16_SNORM table with `lanczos2(x) * 32767` for
+x = 0..2. Only the accumulate pass's history reprojection reads it, and only in the LUT
+permutation, which the SDK picks for devices whose wave lanes span 32..64. Pharos reports that
+range for AMD adapters, so only AMD gets the LUT (`fsr.cpp`, `get_caps`).
+`lanczos2()` begins `abs(value) < FFX_EPSILON ? 1.f : ...`. With only `<cmath>` included, MinGW's
+unqualified `abs(float)` is the C library's `abs(int)`; MSVC's headers give it a float overload.
+So every x below 1 truncated to 0 and got the weight 1.0. The bug was in the build, not the SDK:
+- Measured: a test program built with the same flags prints `abs(0.5f)` as 0. With `-include
+  math.h` (whose `using std::abs` adds the float overload to the global namespace) it prints 0.5.
+  `-Wfloat-conversion` over the SDK host sources finds this line and the same function in
+  `ffx_frameinterpolation.cpp`. Frame interpolation never uses it: it has no LUT resource.
+- Live, Aegis r42 (framework, AMD simulated): a one-time readback of the LUT texture
+  (`fsr: Lanczos LUT read back`) gave `[32]=32767 [48]=32767 [64]=-162`, where 18601 belongs at
+  [32]. Texels 0..63 all held 1.0.
+- Effect (static): even with no motion, the reprojection samples at x = 1 sit between texels
+  63 (1.0) and 64 (about 0), so each frame filtered the history with weights of about
+  [0.5, 1, 0.5]. The deringing clamp then cut it back to its four nearest texels. The history was
+  blurred again every frame while the new jittered samples kept adding detail. The result was
+  blotchy, "watercolour" history that shimmers with a still camera. In motion the history weighs
+  less, so it looked better, which fits "boiling except when the camera is in motion".
+
+**Reproduced on framework** (live, measured): Aegis in the `aegis` lab at 1280x800, real clock,
+`fps_limit=45`, FSR Quality forced, FG off. AMD was simulated with `DXVK_CONFIG="dxgi.customVendorId
+= 1002; dxgi.customDeviceId = 163f; dxgi.hideNvidiaGpu = True"` and NVAPI off, so the log read
+`vendor 1002` and `lut=1`. `debug=fsr_lut_on|fsr_lut_off` (new, live) forces the permutation for an
+A/B within one run. Detail is the Laplacian variance of a rock and grass crop, mean of 8 shots
+(x1e-4). The scene was the Heir of Memories cliff, standing still. The camera sways 1-2 px by itself
+and the grass moves in the wind, so frame-to-frame RMSE doesn't isolate the upscaler here; detail
+does:
+
+| run | LUT texture | FSR Quality, LUT on | LUT off | FSR at 0.5, LUT on | LUT off | game TAA |
+|-----|-------------|--------------------:|--------:|-------------------:|--------:|---------:|
+| r41 | broken | 21.6 | 50.4 | 10.7 | 24.9 | 4.2 |
+| r43 | fixed (read back exact) | 47.9 | 48.8 | 26.8 | 25.6 | 4.6 |
+
+On NVIDIA without simulation (r39), FSR Quality measured 40.2 and DLSS Quality 47.3. Shots are in
+the session's scratchpad (`lut_fix_ab.jpg`: frames 4 and 5 of the crop, before and after). They
+show the blotchy history before the fix and clean grass after.
+
+**Fix:** `CMakeLists.txt` force-includes `<math.h>` for the SDK host sources. They stay unmodified.
+`fsr.cpp` reads the LUT back once per process when the LUT permutation runs and logs `ok` or
+`WRONG` with the largest error against `lanczos2`. That makes it a one-line check on a real AMD GPU.
+
+**Affected:** every D3D11 port built from this tree (Pharos, Aegis, Gaslight, Lumière) on AMD GPUs
+(the Steam Deck included) with FSR, whatever `fsr_fp16` says. NVIDIA and Intel are not affected,
+because they never get the LUT unless `debug=fsr_lut_on`. Neither is FSR frame generation, nor
+Bifrost, which runs AMD's MSVC-built DLL.
+
+**Other Deck questions, checked on framework** (live, Aegis r39-r43):
+- The "50%" in Odyssey's menu: Options > Display > Resolution Modifier showed "50%" with
+  `PixelDensity=0.66667` in the lab's ACOdyssey.ini and the log reading `render 854x534 ->
+  1280x800`. The slider's label rounds an off-step value; the game renders at 0.667. Answering YES
+  to the "apply changed settings" dialog left both unchanged. Aegis writes PixelDensity through
+  `SHGetKnownFolderPath(FOLDERID_Documents)` inside the game process, the same Documents folder the
+  game reads (static; a Quiver profile's own Documents copy was not checked on the Deck).
+- Jitter: Odyssey's sequence has 8 phases (`distinct_jitters=8`) at both 0.667 (854x534) and 0.5
+  (640x400). FSR's own sequence would have 18 and 32. Fewer phases cost some convergence, as they
+  do for DLSS, which gets the same 8. They don't change with the render scale and are not the
+  boiling.
+- FSR at 0.5 with the fixed LUT keeps about half the detail of Quality (26.8 against 47.9 above),
+  as expected for a quarter of the pixels.
+
+**Not verified:** a run on a real AMD GPU. The Deck was unavailable (the user was travelling).
+
 ## Gaslight and Lumière (anvil11)
 
 The shared Anvil D3D11 engine (`src/ports/anvil11*`) that serves Gaslight (AC Syndicate) and

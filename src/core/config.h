@@ -15,7 +15,7 @@ namespace aco {
 // fsr_sharpness=0.5     ; FSR's RCAS sharpening, 0 (off) .. 1
 // fsr_fp16=auto         ; auto (if the device has 16-bit min precision) | on | off: FSR's FP16 shaders
 // preset=M              ; DLSS render preset letter (J,K,L,M), or "default"
-// debug=none            ; none | motion | depth  (replaces the output with a visualisation) | fsr_infinite (A/B: FSR told the far plane is infinite)
+// debug=none            ; none | motion | depth  (replaces the output with a visualisation) | fsr_infinite (A/B: FSR told the far plane is infinite) | fsr_lut_on / fsr_lut_off (A/B: FSR's Lanczos LUT permutations, AMD's default, forced)
 // jitter_x=1            ; multipliers applied to the engine's SubPixelJitter before DLSS
 // jitter_y=1
 // mv_x=1                ; multipliers applied to motion vectors (sign conventions)
