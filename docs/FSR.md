@@ -413,7 +413,9 @@ expected to remove a large artefact by itself: on NVIDIA the map looked the same
 
 ![Siwa world map mid-pan, the same frame: FSR with v34's infinite far plane (top left), FSR with the far plane (top right), DLSS (bottom left), the game's TAA (bottom right); 2x crops](img/fsr-map-pan-siwa-r100.jpg)
 
-**What only the Deck has** (the hypotheses left, in order):
+**What only the Deck has** (the hypotheses as of 2026-12-15; on 2026-12-17 two bugs were found
+statically, one of them in FSR's FP16 build: see "FP16 pyramids and the accumulate pass's motion
+vectors" below):
 
 1. **RADV and real 16-bit maths.** FSR's FP16 variants (`min16float`) most likely run in FP32 on
    NVIDIA under DXVK (not checked), so framework may never see FP16 precision. On RDNA2 they may run
