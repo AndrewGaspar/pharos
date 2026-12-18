@@ -163,12 +163,14 @@ apply = "live"
 [option."upscaler.debug"]
 type = "enum"
 label = "Debug view"
-help = "Replaces the image with a visualisation of the motion vectors or the depth buffer. \"FSR: infinite far plane\" is an A/B check: FSR is told the far plane is infinite, as Pharos v34 did."
+help = "Replaces the image with a visualisation of the motion vectors or the depth buffer. \"FSR: infinite far plane\" is an A/B check: FSR is told the far plane is infinite, as Pharos v34 did. \"FSR: Lanczos LUT on/off\" forces the reprojection permutation FSR picks on AMD GPUs."
 values = [
   { value = "none", label = "Off" },
   { value = "motion", label = "Motion vectors" },
   { value = "depth", label = "Depth" },
   { value = "fsr_infinite", label = "FSR: infinite far plane" },
+  { value = "fsr_lut_on", label = "FSR: Lanczos LUT on (AMD's default)" },
+  { value = "fsr_lut_off", label = "FSR: Lanczos LUT off" },
 ]
 level = "debug"
 apply = "live"

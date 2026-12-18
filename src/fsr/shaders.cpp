@@ -190,7 +190,7 @@ bool build(ID3D11Device* dev, Key key, Shader& out, bool& from_table) {
   }
   std::string error;
   Shader s;
-  if (!bindings_of(key.effect, src, s, error)) {
+  if (!bindings_of(key.effect, hlsl::active_source(src, key, msad4()), s, error)) {
     ACO_LOG("fsr: %s: %s", file, error.c_str());
     return false;
   }
@@ -218,7 +218,7 @@ bool build(ID3D11Device* dev, Key key, Shader& out, bool& from_table) {
     ACO_LOG("fsr: d3dcompiler_47.dll not available");
     return false;
   }
-  const bool half = (key.flags & hlsl::half_bit(key.effect)) != 0;
+  const bool half = hlsl::uses_half(key);
   double ms = 0, ms2 = 0;
   bool ok = compile_once(dev, key, file, src, half, s, ms);
   if (!ok && half) ok = compile_once(dev, key, file, src, false, s, ms2);

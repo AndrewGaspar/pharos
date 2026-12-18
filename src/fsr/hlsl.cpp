@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -292,6 +293,81 @@ std::vector<D3D_SHADER_MACRO> defines(Key key, bool half, bool msad4) {
 
 uint32_t half_bit(uint32_t effect) {
   return effect == kFrameInterpolation ? kFiFp16 : effect == kOpticalFlow ? kOfFp16 : kPermFp16;
+}
+
+bool uses_half(Key key) {
+  if (!(key.flags & half_bit(key.effect)) || key.effect != kUpscaler) return false;
+  switch (key.pass) {
+    case FFX_FSR3UPSCALER_PASS_SHADING_CHANGE:
+    case FFX_FSR3UPSCALER_PASS_PREPARE_REACTIVITY:
+    case FFX_FSR3UPSCALER_PASS_ACCUMULATE:
+    case FFX_FSR3UPSCALER_PASS_ACCUMULATE_SHARPEN:
+    case FFX_FSR3UPSCALER_PASS_GENERATE_REACTIVE: return true;
+    default: return false;
+  }
+}
+
+std::string active_source(const std::string& src, Key key, bool msad4) {
+  const auto d = defines(key, uses_half(key), msad4);
+  auto defined = [&](const std::string& name) {
+    for (const auto& m : d)
+      if (m.Name && name == m.Name) return true;
+    return false;
+  };
+  auto value = [&](const std::string& name) {  // `#if NAME`: a define's value, 0 when undefined
+    for (const auto& m : d)
+      if (m.Name && name == m.Name) return m.Definition && atoi(m.Definition) != 0;
+    return false;
+  };
+  struct Level {
+    bool parent, taken, active;
+  };
+  std::vector<Level> stack;
+  bool active = true;
+  std::string out;
+  size_t pos = 0;
+  while (pos < src.size()) {
+    size_t end = src.find('\n', pos);
+    if (end == std::string::npos) end = src.size();
+    const std::string line = src.substr(pos, end - pos);
+    pos = end + 1;
+    size_t i = line.find_first_not_of(" \t");
+    if (i != std::string::npos && line[i] == '#') {
+      size_t j = line.find_first_not_of(" \t", i + 1);
+      const std::string rest = j == std::string::npos ? "" : line.substr(j);
+      auto word = [&](size_t from) {
+        size_t a = rest.find_first_not_of(" \t(", from);
+        if (a == std::string::npos) return std::string();
+        size_t b = rest.find_first_of(" \t)\r/", a);
+        return rest.substr(a, b == std::string::npos ? std::string::npos : b - a);
+      };
+      auto starts = [&](const char* w) { return rest.compare(0, strlen(w), w) == 0; };
+      if (starts("ifdef") || starts("ifndef") || (starts("if") && !starts("ifn") && !starts("ifd"))) {
+        bool cond;
+        if (starts("ifdef")) cond = defined(word(5));
+        else if (starts("ifndef")) cond = !defined(word(6));
+        else if (rest.find("defined") != std::string::npos) cond = defined(word(rest.find("defined") + 7));
+        else cond = value(word(2));
+        stack.push_back({active, cond, active && cond});
+        active = stack.back().active;
+        continue;
+      }
+      if (starts("else") && !stack.empty()) {
+        Level& l = stack.back();
+        l.active = l.parent && !l.taken;
+        l.taken = true;
+        active = l.active;
+        continue;
+      }
+      if (starts("endif") && !stack.empty()) {
+        active = stack.back().parent;
+        stack.pop_back();
+        continue;
+      }
+    }
+    if (active) out.append(line).push_back('\n');
+  }
+  return out;
 }
 
 std::vector<Key> upscaler_keys(bool lut, bool fp16) {

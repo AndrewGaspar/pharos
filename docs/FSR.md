@@ -59,11 +59,13 @@ Pharos runs FSR natively on D3D11 (`src/fsr/`):
   embedded too (cmake/embed_fsr_hlsl.cmake): the runtime reads the bindings from it, and compiles
   a variant missing from the precompiled table with the process's `d3dcompiler_47`, as every
   variant was compiled before. Resource names and registers come from the
-  passes' `#define FSR3UPSCALER_BIND_*` lines and the declarations in
+  passes' `#define FSR3UPSCALER_BIND_*` lines (only those in the `#if` branches the permutation
+  compiles: see "FP16 pyramids and the accumulate pass's motion vectors") and the declarations in
   `ffx_fsr3upscaler_callbacks_hlsl.h`, so binding doesn't depend on the compiler's reflection
   data. Only the permutations the host will ask for are compiled: passes 0-8 with
   low-resolution motion vectors, inverted depth, the Lanczos LUT on AMD (the SDK's choice for
-  32-64-lane devices), FP16 where available (a pass that fails in FP16 is retried in FP32), and
+  32-64-lane devices), FP16 where available on the passes AMD builds in FP16 (shading change,
+  prepare reactivity, accumulate; a pass that fails in FP16 is retried in FP32), and
   the sharpening variant of the accumulate pass. fxc refuses a few DXC-only spots in the SDK's
   HLSL; they are patched as the headers are served (see "Shader changes for fxc" below). The
   runtime compile this replaced took 0.8-0.9 s for the upscaler and 1.6-2.7 s for frame
@@ -216,14 +218,15 @@ for build tools, Microsoft.Windows.SDK.BuildTools, has no fxc.exe or d3dcompiler
 
 | effect | passes | dimensions | variants |
 | --- | --- | --- | --- |
-| upscaler | 0-8 (prepare inputs .. RCAS; the debug view and reactive generators are never used) | Lanczos LUT (AMD) on/off x fp16 on/off (RCAS has no fp16 bit) | 34 |
-| frame interpolation | 0-9 (the debug view is never used) | fp16 on/off | 20 |
-| optical flow | 0-6 | fp16 on/off x msad4 on/off (`PHAROS_FSR_MSAD4`) | 28 |
+| upscaler | 0-8 (prepare inputs .. RCAS; the debug view and reactive generators are never used) | Lanczos LUT (AMD) on/off x fp16 bit on/off (RCAS has no fp16 bit; only passes 3, 4, 6 and 7 are built with `FFX_HALF=1`, `hlsl::uses_half`) | 34 |
+| frame interpolation | 0-9 (the debug view is never used) | fp16 bit on/off (built without `FFX_HALF` either way, as AMD's) | 20 |
+| optical flow | 0-6 | fp16 bit on/off (likewise) x msad4 on/off (`PHAROS_FSR_MSAD4`) | 28 |
 
 The fixed bits are low-resolution motion vectors and inverted depth, which are always set. HDR
 input, jittered motion vectors and display-resolution motion vectors are never set. FORCE_WAVE64
 is never set either: the backend reports SM 5.1. The infinite far plane has no permutation bit.
-In all, 82 variants make 36 distinct blobs, 517,328 bytes (1,078,632 before stripping and merging).
+In all, 82 variants make 35 distinct blobs, 516,516 bytes (1,404,224 before stripping and merging;
+36 and 517,328 before the FP16 fix below).
 
 **Cost** (measured on framework, Ryzen AI 9 HX 370, wine-11.23):
 - The precompile step takes 4.8-5.9 s of wall time on 16 threads (22-28 s of compile time),
@@ -410,7 +413,9 @@ expected to remove a large artefact by itself: on NVIDIA the map looked the same
 
 ![Siwa world map mid-pan, the same frame: FSR with v34's infinite far plane (top left), FSR with the far plane (top right), DLSS (bottom left), the game's TAA (bottom right); 2x crops](img/fsr-map-pan-siwa-r100.jpg)
 
-**What only the Deck has** (the hypotheses left, in order):
+**What only the Deck has** (the hypotheses as of 2026-12-15; on 2026-12-17 two bugs were found
+statically, one of them in FSR's FP16 build: see "FP16 pyramids and the accumulate pass's motion
+vectors" below):
 
 1. **RADV and real 16-bit maths.** FSR's FP16 variants (`min16float`) most likely run in FP32 on
    NVIDIA under DXVK (not checked), so framework may never see FP16 precision. On RDNA2 they may run
@@ -439,6 +444,143 @@ expected to remove a large artefact by itself: on NVIDIA the map looked the same
 4. Relaunch with `upscaler.fsr_fp16=off` and repeat step 3. If that is clean, hypothesis 1 holds.
 5. Check pharos.log for `fsr: context ... fp16=1 lut=1 far plane finite` and the
    `upscaler: FSR camera near 1.000 far 8005` line when the map opens.
+
+## FP16 pyramids and the accumulate pass's motion vectors (Deck report, 2026-12-17)
+
+**The report:** on the Steam Deck (RDNA2, RADV, Proton/DXVK) FSR 3.1 Quality with FG off at 45 fps:
+Odyssey (Aegis dev.49) is "a boiling mess except when the camera is in motion". In Origins (Pharos
+v34) the world map is noisy while it pans or zooms. On framework (NVIDIA, FSR forced) both looked
+clean (r97-r100, "The world map" above).
+
+**Bug 1: the luma and shading change pyramids did nothing with FP16 on** (static, then measured
+in the precompiled table). `fsr_fp16=auto` turns FP16 on where the device reports 16-bit min
+precision. DXVK reports it on both framework and the Deck (`device min16 yes`). The SDK's host
+code then sets `ALLOW_FP16` on every upscaler pass but RCAS, and Pharos compiled each of them with
+`FFX_HALF=1`. AMD doesn't:
+- AMD's blob accessors (`sdk/src/backends/shared/blob_accessors/ffx_fsr3upscaler_shaderblobs.cpp`,
+  v1.1.4) use the 16-bit flag only for shading change, prepare reactivity, accumulate (and
+  sharpen), RCAS on Xbox and the reactive generator. The luma pyramid, shading change pyramid,
+  prepare inputs, luma instability and debug view passes take it as an unnamed, ignored
+  parameter (static: the source, read 2026-12-17). The frame interpolation and optical flow
+  accessors ignore it in every pass.
+- The two pyramids can't work in FP16 anyway. In `ffx_fsr3upscaler_luma_pyramid.h` and
+  `ffx_fsr3upscaler_shading_change_pyramid.h` the `FFX_HALF` versions of `SpdLoadSourceImageH`,
+  `SpdLoadH` and `SpdStoreH` are stubs that return zero and store nothing (static).
+- So Pharos's FP16 builds of passes 1 and 2 were the same 812-byte shader, against 23,620 and
+  136,880 bytes in FP32 (measured: build/generated/fsr_dxbc.inc). They wrote no luma mips, no
+  `FarthestDepthMip1`, no shading change pyramid and no frame info.
+- What reads those: the accumulate pass's distance factor (`0.75 - FarthestDepthMip1 / 20 m`), the
+  luma instability pass (also `FarthestDepthMip1`) and the shading change pass (the SPD mips), which
+  feed the history weights and locks; the frame info's scene luma feeds the lock logic (static).
+  The SDK clears the SPD mips and frame info only on a reset. `FarthestDepthMip1` is never cleared
+  (it is one of the SDK's aliasable, discardable resources), so it held whatever memory D3D11/DXVK
+  gave the texture: harmless on framework, evidently not on RADV. These terms weigh most when the
+  camera is still (motion lowers the history weight by itself), which fits "boiling except in
+  motion".
+
+**Bug 2: the accumulate pass read the raw motion vectors** (static; vendor-independent). Its pass
+file binds `r_dilated_motion_vectors` to t2 under `#if FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS`
+and `r_input_motion_vectors` to t2 under `#else`. Pharos read the bindings from every
+`#define *_BIND_*` line, ignoring the `#if`, so both were bound to t2 in turn and the input
+vectors, bound last, won. With `mv_x/y=1` they have the dilated vectors' scale, so the history was
+reprojected with undilated motion: wrong only at depth edges in motion.
+
+**Fix** (both in `src/fsr/hlsl.cpp`, shared by the runtime and the build's precompiler):
+- `hlsl::uses_half(key)` builds with `FFX_HALF=1` only the passes AMD builds in FP16 (shading
+  change, prepare reactivity, accumulate and accumulate-sharpen; the reactive generator, unused).
+  Keys keep the host's flag bits, so the table still has every variant the host asks for. Frame
+  interpolation and optical flow build without `FFX_HALF` (their FP16 blobs were already identical
+  to the FP32 ones: their passes `#undef FFX_HALF`).
+- `hlsl::active_source(src, key)` drops the lines of inactive `#if/#ifdef/#ifndef/#else` branches
+  before the bindings are read. Checked with a test program over every pass (under Wine): only
+  the accumulate passes change, 14 -> 13 bindings, t2 = `DILATED_MOTION_VECTORS` with low-res
+  motion vectors (`INPUT_MOTION_VECTORS` without).
+- Precompiled table after the fix: the FP16 pyramids are 23,620 and 136,880 bytes like the FP32
+  ones; 82 variants, 35 distinct blobs, 516,516 bytes.
+
+**Affected:** every D3D11 port that uses `src/fsr`: Pharos (Origins), Aegis (Odyssey), Gaslight
+(Syndicate) and Lumière (Unity), for the upscaler with `fsr_fp16` on or auto (the default) on any
+GPU whose driver reports min16 (bug 1), and for the upscaler in every configuration (bug 2).
+FSR frame generation is not affected by either. Bifrost (Valhalla) is not: it uses AMD's signed
+DX12 DLL and AMD's own blobs.
+
+**Live checks** (framework, NVIDIA, FSR Quality forced, `fsr_fp16=on`):
+- Origins, virtual clock, Giza, before (r101) and after (r102) the fix: crop RMSE between stepped
+  still frames 0.0042 -> 0.0020, pixels changing by more than 4/255 0.90 % -> 0.11 % (measured;
+  the time of day differed between the runs, so indicative only).
+- DLSS regression (Origins, defaults, real clock), r103 (after) and r104 (before): the same in
+  both. `backend=auto -> dlss`, feature 854x480 -> 1280x720 ok, first evaluate ok, 30 fps, DLSS
+  0.855 ms on the GPU. DLSS-G initialised (`available=1`) but generated no frames in either run:
+  a lab condition that predates this change, not a regression.
+- The user then ran the Deck with `fsr_fp16=off`: Odyssey still boiled with the camera still. So
+  bug 1 was real but not the Deck's main cause; that is the LUT below.
+
+## The Lanczos LUT on AMD GPUs (Deck report, 2026-12-17)
+
+**The bug: the LUT that AMD GPUs reproject history with held 1.0 for every x < 1** (static, then
+measured). The SDK's host code fills a 128-texel R16_SNORM table with `lanczos2(x) * 32767` for
+x = 0..2. Only the accumulate pass's history reprojection reads it, and only in the LUT
+permutation, which the SDK picks for devices whose wave lanes span 32..64. Pharos reports that
+range for AMD adapters, so only AMD gets the LUT (`fsr.cpp`, `get_caps`).
+`lanczos2()` begins `abs(value) < FFX_EPSILON ? 1.f : ...`. With only `<cmath>` included, MinGW's
+unqualified `abs(float)` is the C library's `abs(int)`; MSVC's headers give it a float overload.
+So every x below 1 truncated to 0 and got the weight 1.0. The bug was in the build, not the SDK:
+- Measured: a test program built with the same flags prints `abs(0.5f)` as 0. With `-include
+  math.h` (whose `using std::abs` adds the float overload to the global namespace) it prints 0.5.
+  `-Wfloat-conversion` over the SDK host sources finds this line and the same function in
+  `ffx_frameinterpolation.cpp`. Frame interpolation never uses it: it has no LUT resource.
+- Live, Aegis r42 (framework, AMD simulated): a one-time readback of the LUT texture
+  (`fsr: Lanczos LUT read back`) gave `[32]=32767 [48]=32767 [64]=-162`, where 18601 belongs at
+  [32]. Texels 0..63 all held 1.0.
+- Effect (static): even with no motion, the reprojection samples at x = 1 sit between texels
+  63 (1.0) and 64 (about 0), so each frame filtered the history with weights of about
+  [0.5, 1, 0.5]. The deringing clamp then cut it back to its four nearest texels. The history was
+  blurred again every frame while the new jittered samples kept adding detail. The result was
+  blotchy, "watercolour" history that shimmers with a still camera. In motion the history weighs
+  less, so it looked better, which fits "boiling except when the camera is in motion".
+
+**Reproduced on framework** (live, measured): Aegis in the `aegis` lab at 1280x800, real clock,
+`fps_limit=45`, FSR Quality forced, FG off. AMD was simulated with `DXVK_CONFIG="dxgi.customVendorId
+= 1002; dxgi.customDeviceId = 163f; dxgi.hideNvidiaGpu = True"` and NVAPI off, so the log read
+`vendor 1002` and `lut=1`. `debug=fsr_lut_on|fsr_lut_off` (new, live) forces the permutation for an
+A/B within one run. Detail is the Laplacian variance of a rock and grass crop, mean of 8 shots
+(x1e-4). The scene was the Heir of Memories cliff, standing still. The camera sways 1-2 px by itself
+and the grass moves in the wind, so frame-to-frame RMSE doesn't isolate the upscaler here; detail
+does:
+
+| run | LUT texture | FSR Quality, LUT on | LUT off | FSR at 0.5, LUT on | LUT off | game TAA |
+|-----|-------------|--------------------:|--------:|-------------------:|--------:|---------:|
+| r41 | broken | 21.6 | 50.4 | 10.7 | 24.9 | 4.2 |
+| r43 | fixed (read back exact) | 47.9 | 48.8 | 26.8 | 25.6 | 4.6 |
+
+On NVIDIA without simulation (r39), FSR Quality measured 40.2 and DLSS Quality 47.3. Shots are in
+the session's scratchpad (`lut_fix_ab.jpg`: frames 4 and 5 of the crop, before and after). They
+show the blotchy history before the fix and clean grass after.
+
+**Fix:** `CMakeLists.txt` force-includes `<math.h>` for the SDK host sources. They stay unmodified.
+`fsr.cpp` reads the LUT back once per process when the LUT permutation runs and logs `ok` or
+`WRONG` with the largest error against `lanczos2`. That makes it a one-line check on a real AMD GPU.
+
+**Affected:** every D3D11 port built from this tree (Pharos, Aegis, Gaslight, Lumière) on AMD GPUs
+(the Steam Deck included) with FSR, whatever `fsr_fp16` says. NVIDIA and Intel are not affected,
+because they never get the LUT unless `debug=fsr_lut_on`. Neither is FSR frame generation, nor
+Bifrost, which runs AMD's MSVC-built DLL.
+
+**Other Deck questions, checked on framework** (live, Aegis r39-r43):
+- The "50%" in Odyssey's menu: Options > Display > Resolution Modifier showed "50%" with
+  `PixelDensity=0.66667` in the lab's ACOdyssey.ini and the log reading `render 854x534 ->
+  1280x800`. The slider's label rounds an off-step value; the game renders at 0.667. Answering YES
+  to the "apply changed settings" dialog left both unchanged. Aegis writes PixelDensity through
+  `SHGetKnownFolderPath(FOLDERID_Documents)` inside the game process, the same Documents folder the
+  game reads (static; a Quiver profile's own Documents copy was not checked on the Deck).
+- Jitter: Odyssey's sequence has 8 phases (`distinct_jitters=8`) at both 0.667 (854x534) and 0.5
+  (640x400). FSR's own sequence would have 18 and 32. Fewer phases cost some convergence, as they
+  do for DLSS, which gets the same 8. They don't change with the render scale and are not the
+  boiling.
+- FSR at 0.5 with the fixed LUT keeps about half the detail of Quality (26.8 against 47.9 above),
+  as expected for a quarter of the pixels.
+
+**Not verified:** a run on a real AMD GPU. The Deck was unavailable (the user was travelling).
 
 ## Gaslight and Lumière (anvil11)
 

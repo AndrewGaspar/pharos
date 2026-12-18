@@ -21,10 +21,13 @@ set(FFX_HOST_SOURCES
   ${FFX_SDK}/src/shared/ffx_object_management.cpp
   ${FFX_SDK}/src/shared/ffx_assert.cpp)
 # The SDK's code as it is: its own include paths, <bit> and <cstring> (std::popcount, memset: MSVC gets
-# them implicitly), no warnings.
+# them implicitly), no warnings. And <math.h>, whose `using std::abs` gives the global abs() its float
+# overload, as MSVC's headers do: with <cmath> alone, MinGW's abs(float) is the C abs(int), and the
+# SDK's host lanczos2() (upscaler and frame interpolation) wrote 1.0 into the Lanczos LUT for every
+# x < 1, which blurred the history on AMD GPUs, the only ones given the LUT (docs/FSR.md, "The Lanczos LUT").
 set_source_files_properties(${FFX_HOST_SOURCES} PROPERTIES
   INCLUDE_DIRECTORIES "${FFX_SDK}/include/FidelityFX/host;${FFX_SDK}/src/shared;${FFX_SDK}/src/components/fsr3upscaler;${FFX_SDK}/src/components/frameinterpolation;${FFX_SDK}/src/components/opticalflow"
-  COMPILE_OPTIONS "-include;bit;-include;cstring;-w")
+  COMPILE_OPTIONS "-include;bit;-include;cstring;-include;math.h;-w")
 # Its HLSL, embedded for the build's precompile and the runtime (src/fsr/hlsl.cpp).
 file(GLOB_RECURSE FFX_HLSL_INPUTS CONFIGURE_DEPENDS
   ${FFX_SDK}/include/FidelityFX/gpu/*.h ${FFX_SDK}/src/backends/dx12/shaders/fsr3upscaler/*.hlsl

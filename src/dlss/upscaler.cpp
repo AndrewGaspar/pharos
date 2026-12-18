@@ -618,6 +618,7 @@ bool evaluate_fsr(const Job& job, uint64_t frame) {
   in.near_z = S.fsr_near;
   in.fov_y = S.fsr_fov;
   in.far_z = cfg.debug == "fsr_infinite" ? 0.0f : S.fsr_far;  // debug: the infinite far plane FSR had before (A/B)
+  in.lut = cfg.debug == "fsr_lut_on" ? 1 : cfg.debug == "fsr_lut_off" ? 0 : -1;  // debug: AMD's LUT permutations (A/B)
   in.sharpness = std::clamp(cfg.fsr_sharpness, 0.0f, 1.0f);
   if (!fsr::evaluate(S.imm, eye, in)) {
     F.reset_next = true;

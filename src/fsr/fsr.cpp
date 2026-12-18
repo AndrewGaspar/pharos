@@ -176,6 +176,7 @@ struct Backend {
   ID3D11Device* dev = nullptr;
   uint32_t vendor = 0;
   bool fp16 = false;
+  bool lut = false;  // report AMD's 32..64 lanes, so the SDK picks its Lanczos LUT permutations
   std::vector<Res> res;
   std::vector<Job> jobs;
   ComPtr<ID3D11Buffer> cbuf[FFX_MAX_NUM_CONST_BUFFERS];
@@ -284,7 +285,7 @@ FfxErrorCode get_caps(FfxInterface* i, FfxDeviceCapabilities* caps) {
   caps->maximumSupportedShaderModel = FFX_SHADER_MODEL_5_1;  // no wave intrinsics, no 16-bit types: cs_5_0
   // The SDK picks its Lanczos LUT for 32..64-lane devices (AMD's wave32/wave64); others compute it.
   caps->waveLaneCountMin = 32;
-  caps->waveLaneCountMax = b->vendor == kAmd ? 64 : 32;
+  caps->waveLaneCountMax = b->lut ? 64 : 32;
   caps->fp16Supported = b->fp16;
   return FFX_OK;
 }
@@ -549,6 +550,7 @@ bool init_backend(Backend& b, ID3D11Device* dev, uint32_t vendor, bool fp16, Ffx
   b.dev = dev;
   b.vendor = vendor;
   b.fp16 = fp16;
+  b.lut = vendor == kAmd;
   for (auto& cb : b.cbuf) {
     D3D11_BUFFER_DESC d{};
     d.ByteWidth = 256;
@@ -602,6 +604,7 @@ struct Eye {
   Res dilated_depth, dilated_mv, reconstructed_depth;
   bool failed = false;  // creation failed at this size: don't retry every frame
   bool infinite = true;  // the far plane the context was created for (DEPTH_INFINITE)
+  bool lut = false;      // created with the Lanczos LUT permutations
 };
 
 struct State {
@@ -623,16 +626,18 @@ void destroy(Eye& e) {
   e.dilated_depth = e.dilated_mv = e.reconstructed_depth = Res{};
 }
 
-bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h, bool infinite) {
+bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h, bool infinite, bool lut) {
   destroy(e);
   e.out_w = out_w;
   e.out_h = out_h;
   e.infinite = infinite;
+  e.lut = lut;
   e.failed = true;
   if (!init_backend(e.backend, S.dev, S.vendor, S.fp16, e.iface)) {
     ACO_LOG("fsr: backend objects for eye %d failed", index);
     return false;
   }
+  e.backend.lut = lut;
   FfxFsr3UpscalerContextDescription d{};
   // Reversed-Z, with the camera's far plane (Inputs::far_z; 0 = infinite, then DEPTH_INFINITE);
   // motion vectors at render resolution, without jitter; LDR (tonemapped) colour. The render may be any
@@ -663,7 +668,7 @@ bool create(Eye& e, int index, uint32_t out_w, uint32_t out_h, bool infinite) {
   }
   e.failed = false;
   ACO_LOG("fsr: context (eye %d) up to %ux%u, %zu textures, fp16=%d lut=%d far plane %s, created in %.1f ms", index,
-          out_w, out_h, e.backend.res.size(), S.fp16, S.vendor == kAmd, infinite ? "infinite" : "finite",
+          out_w, out_h, e.backend.res.size(), S.fp16, e.lut, infinite ? "infinite" : "finite",
           1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart));
   return true;
 }
@@ -726,6 +731,43 @@ Status status() {
   return shaders_any_failed(kUpscaler) ? Status::failed : Status::ready;
 }
 
+// Once per process with the LUT permutations: reads the Lanczos LUT back and checks it against
+// lanczos2(x) * 32767 at x = 2i/127 (what the SDK means to write). A MinGW build of the SDK's host code
+// without <math.h>'s float abs() wrote 1.0 for every x < 1 (CMakeLists.txt; docs/FSR.md).
+void log_lut(Backend& b, ID3D11DeviceContext* ctx) {
+  static bool done = false;
+  if (done) return;
+  for (const Res& r : b.res) {
+    if (r.desc.format != FFX_SURFACE_FORMAT_R16_SNORM || r.desc.width != 128 || r.desc.height != 1 || !r.res) continue;
+    done = true;
+    ComPtr<ID3D11Texture2D> tex;
+    if (FAILED(r.res.As(&tex))) return;
+    D3D11_TEXTURE2D_DESC t{};
+    tex->GetDesc(&t);
+    t.Usage = D3D11_USAGE_STAGING;
+    t.BindFlags = 0;
+    t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    t.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(b.dev->CreateTexture2D(&t, nullptr, &staging))) return;
+    ctx->CopyResource(staging.Get(), tex.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+    const int16_t* v = static_cast<const int16_t*>(m.pData);
+    int worst = 0, at = 0;
+    for (int i = 0; i < 128; ++i) {
+      const double x = 2.0 * i / 127.0, px = 3.14159265358979 * x;
+      const double y = x < 1e-6 ? 1.0 : (std::sin(px) / px) * (std::sin(0.5 * px) / (0.5 * px));
+      const int d = std::abs(int(v[i]) - int(std::lround(y * 32767.0)));
+      if (d > worst) worst = d, at = i;
+    }
+    ACO_LOG("fsr: Lanczos LUT read back: %s (largest error %d/32767 at x=%.3f; [32]=%d [64]=%d [96]=%d)",
+            worst <= 2 ? "ok" : "WRONG", worst, 2.0 * at / 127.0, v[32], v[64], v[96]);
+    ctx->Unmap(staging.Get(), 0);
+    return;
+  }
+}
+
 bool evaluate(ID3D11DeviceContext* ctx, int index, const Inputs& in) {
   if (status() != Status::ready || index < 0 || index > 1) return false;
   if (!in.color || !in.depth || !in.mv || !in.output || !in.render_w || !in.render_h) return false;
@@ -743,9 +785,10 @@ bool evaluate(ID3D11DeviceContext* ctx, int index, const Inputs& in) {
   Eye& e = *slot;
   bool fresh = false;
   const bool infinite = !(in.far_z > in.near_z);
-  if (!e.live || e.out_w != in.out_w || e.out_h != in.out_h || e.infinite != infinite) {
-    if (e.failed && e.out_w == in.out_w && e.out_h == in.out_h && e.infinite == infinite) return false;
-    if (!create(e, index, in.out_w, in.out_h, infinite)) return false;
+  const bool lut = in.lut < 0 ? S.vendor == kAmd : in.lut > 0;
+  if (!e.live || e.out_w != in.out_w || e.out_h != in.out_h || e.infinite != infinite || e.lut != lut) {
+    if (e.failed && e.out_w == in.out_w && e.out_h == in.out_h && e.infinite == infinite && e.lut == lut) return false;
+    if (!create(e, index, in.out_w, in.out_h, infinite, lut)) return false;
     fresh = true;
   }
   Res color, depth, mv, reactive, output;
@@ -778,6 +821,7 @@ bool evaluate(ID3D11DeviceContext* ctx, int index, const Inputs& in) {
     if (n++ < 5) ACO_LOG("fsr: dispatch (eye %d) failed: 0x%08x", index, unsigned(r));
     return false;
   }
+  if (e.lut) log_lut(e.backend, ctx);
   return true;
 }
 

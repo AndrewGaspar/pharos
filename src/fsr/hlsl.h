@@ -44,6 +44,19 @@ struct Include final : ID3DInclude {
 std::vector<D3D_SHADER_MACRO> defines(Key key, bool half, bool msad4);
 // The FP16 permutation bit of each effect (*_SHADER_PERMUTATION_ALLOW_FP16).
 uint32_t half_bit(uint32_t effect);
+// Whether `key` is compiled with FFX_HALF=1. The SDK's host code sets the FP16 bit on every pass but
+// RCAS, but AMD's shader blobs (sdk/src/backends/shared/blob_accessors/*_shaderblobs.cpp) have FP16
+// builds only of the upscaler's shading change, prepare reactivity, accumulate (+ sharpen) and
+// reactive generator passes; every other pass ignores the bit. Two of those others don't work in FP16
+// at all: the luma and shading change pyramids' FFX_HALF paths are stubs (SpdLoadH, SpdLoadSourceImageH
+// and SpdStoreH do nothing), so built with FFX_HALF they write nothing. Frame interpolation and
+// optical flow have no FP16 builds.
+bool uses_half(Key key);
+// The pass source with the lines of inactive #if/#ifdef/#ifndef/#else branches removed, evaluated
+// against defines(key, ...): the bindings are read from this, so a binding #defined in a branch the
+// permutation doesn't compile (the accumulate pass's DILATED_MOTION_VECTORS / INPUT_MOTION_VECTORS,
+// both slot 2) isn't bound.
+std::string active_source(const std::string& src, Key key, bool msad4);
 // The compile call's target, entry point and flags.
 constexpr const char* kEntry = "CS";
 constexpr const char* kTarget = "cs_5_0";
