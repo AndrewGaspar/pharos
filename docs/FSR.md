@@ -561,6 +561,12 @@ show the blotchy history before the fix and clean grass after.
 `fsr.cpp` reads the LUT back once per process when the LUT permutation runs and logs `ok` or
 `WRONG` with the largest error against `lanczos2`. That makes it a one-line check on a real AMD GPU.
 
+**On the Deck** (live): Pharos v35 in a Deck lab (r9, 1280x800, FSR Quality, fp16 on) logged
+`fsr: Lanczos LUT read back: ok (largest error 0/32767)` at 44.2 fps. On 2026-12-18 the user played
+Aegis dev.50 and Pharos v35 on the Deck with `fsr_fp16` on and reported that Odyssey no longer boils
+with the camera still, and that Origins' world map is clean while panning and zooming (user report,
+not measured).
+
 **Affected:** every D3D11 port built from this tree (Pharos, Aegis, Gaslight, Lumière) on AMD GPUs
 (the Steam Deck included) with FSR, whatever `fsr_fp16` says. NVIDIA and Intel are not affected,
 because they never get the LUT unless `debug=fsr_lut_on`. Neither is FSR frame generation, nor
