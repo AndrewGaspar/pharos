@@ -1,6 +1,6 @@
 id = "aegis"
 name = "Aegis"
-version = "0.1.0-dev.49"
+version = "0.1.0-dev.50"
 kind = "mod"
 description = "DLSS or AMD FSR 3.1 upscaling and frame generation, and stereoscopic rendering, for Assassin's Creed Odyssey."
 save_compatible = true
