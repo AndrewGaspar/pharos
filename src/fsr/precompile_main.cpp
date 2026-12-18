@@ -107,7 +107,7 @@ int wmain(int argc, wchar_t** argv) {
         continue;
       }
       // As shaders.cpp: an fp16 permutation that doesn't build is built without FFX_HALF.
-      const bool want_half = (v.key.flags & hlsl::half_bit(v.key.effect)) != 0;
+      const bool want_half = hlsl::uses_half(v.key);
       for (int attempt = 0; attempt < (want_half ? 2 : 1) && !r.ok; ++attempt) {
         const bool half = want_half && attempt == 0;
         const auto defines = hlsl::defines(v.key, half, v.msad4);
@@ -163,7 +163,7 @@ int wmain(int argc, wchar_t** argv) {
       ++failed;
       continue;
     }
-    if (r.half != ((v.key.flags & hlsl::half_bit(v.key.effect)) != 0))
+    if (r.half != hlsl::uses_half(v.key))
       fprintf(stderr, "fsr_precompile: %s pass %u flags 0x%02x: fp16 failed, stored without FFX_HALF\n",
               hlsl::effect_name(v.key.effect), v.key.pass, v.key.flags);
     full += r.full;
