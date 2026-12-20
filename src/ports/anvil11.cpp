@@ -972,6 +972,7 @@ void register_lab_verbs() {
       return json_str(poke(args[1], std::vector<std::string>(args.begin() + 2, args.end())));
     if (!args.empty() && args[0] == "probe") return anvil11::sr::probe(args.size() > 1 ? args[1] : "");
     if (!args.empty() && args[0] == "dump") return anvil11::sr::dump();
+    if (!args.empty() && args[0] == "cull") return anvil11::sr::cull(args.size() > 1 ? args[1] : "");
     return anvil11::sr::status_json();
   });
 }

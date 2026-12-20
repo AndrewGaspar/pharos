@@ -1,4 +1,4 @@
-// Lab-only diagnostics for Lumière: who ends the process.
+// Lab-only diagnostics for Lumière: who ends the process, and where the camera is (`where`).
 //
 // Unity exits during startup on some display shapes, with no exception logged and no message
 // (docs/LUMIERE.md, "Display shapes"). In the lab this logs, for an ExitProcess (the DLLs' detach on
@@ -9,6 +9,7 @@
 // Inert outside the lab.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include "core/iat.h"
 #include "core/lab.h"
 #include "core/log.h"
+#include "ports/anvil11_sr.h"
 
 namespace lumiere {
 namespace {
@@ -180,6 +182,23 @@ void install_lab_watch() {
                        reinterpret_cast<void*>(hk_terminate), reinterpret_cast<void**>(&o_terminate));
   AddVectoredExceptionHandler(1, veh);
   aco::lab_verb("lmem", [](const std::vector<std::string>& a, bool& ok) { return lmem(a, ok); });
+  // `quiver lab where lumiere`: the main camera's position and heading from its b2 upload (Anvil's
+  // world is Z up; yaw 0 = +X, 90 = +Y). `quiver lab turn` does not move Unity's camera (the
+  // lab's mouse is not read in-world); turn with the pad's right stick (docs/LUMIERE.md, Culling).
+  aco::lab_verb("where", [](const std::vector<std::string>&, bool& ok) -> std::string {
+    float eye[3], f[3];
+    uint64_t frame;
+    if (!anvil11::sr::main_camera_pose(eye, f, &frame))
+      return aco::lab_error(ok, "where: no main camera yet");
+    constexpr double kDeg = 180 / 3.14159265358979;
+    const double yaw = std::atan2(f[1], f[0]) * kDeg;
+    const double pitch = std::asin(std::clamp(f[2], -1.0f, 1.0f)) * kDeg;
+    char buf[200];
+    snprintf(buf, sizeof buf,
+             "{\"camera\":{\"pos\":[%.3f,%.3f,%.3f],\"yaw\":%.2f,\"pitch\":%.2f},\"frame\":%llu}",
+             eye[0], eye[1], eye[2], yaw, pitch, (unsigned long long)frame);
+    return buf;
+  });
   ACO_LOG("lab: exit watch on (TerminateProcess hook %d, exception handler, process detach)", kb);
 }
 }  // namespace lumiere

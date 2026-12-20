@@ -164,6 +164,7 @@ std::string game_status();
 
 // From the shared device and context hooks (anvil11_trace.cpp).
 void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash);
+void compute_shader_created(uint64_t hash);
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m);
 // Both upload paths report the projection zoom of a submitted unjittered main camera, or 0 otherwise.
 float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r);
@@ -183,6 +184,11 @@ void executed_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl);
 std::string status_json();
 // The flicker probe (lab): "on", "off" or "" (state only); returns its counters as JSON.
 std::string probe(const std::string& arg);
+// Lab: Vert+ on the game's culling buffers: "fix" (widened, the default), "off" (left native), "none"
+// (the main camera's GPU frustum and occlusion culling off), or "" (state only).
+std::string cull(const std::string& arg);
+// The last main camera the game uploaded on the immediate context (b2 rows 0 and 1): false before one.
+bool main_camera_pose(float eye[3], float forward[3], uint64_t* frame);
 // Lab: the next composite writes its scene (render size) and our display-size output as PPMs into
 // the output folder (sr-scene.ppm, sr-out.ppm).
 std::string dump();
