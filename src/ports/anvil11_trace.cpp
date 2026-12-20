@@ -951,6 +951,9 @@ HRESULT WINAPI hk_CreateShader(ID3D11Device* dev, const void* bytes, SIZE_T size
         anvil11::hdr::shader_created(dev, *out, bytes, size, h);
       }
     }
+    if constexpr (std::is_same_v<T, ID3D11ComputeShader>) {
+      if (h) sr::compute_shader_created(h);
+    }
   }
   return hr;
 }

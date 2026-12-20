@@ -30,11 +30,11 @@
 #include "dlss/sr_settings.h"
 #include "dlss/upscaler.h"
 #include "fg/camera.h"
-#include "fg/color.h"
 #include "fg/dxvk_interop.h"
 #include "fg/fg_d3d12.h"
 #include "fsr/fsr.h"
 #include "ports/anvil11_config.h"
+#include "ports/anvil11_vert_cull.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_eye_history.h"
 #include "ports/anvil11_fg.h"
@@ -176,14 +176,21 @@ void apply_jitter(Cam& c, float jx, float jy) {
 // field of view. The game's projection keeps its vertical one (Hor+), so the main camera's clip x and
 // y are scaled by k = aspect / min_aspect: P' = S P for the projection and both view-projections,
 // (S P)^-1 = P^-1 S^-1 for the inverses (their first two columns). 0: off.
+// The game's GPU culling has its own frustum planes and occlusion camera (anvil11_vert_cull.h), which
+// are widened by the same k as they are uploaded (cull_upload). Vert+ waits until one of the profile's
+// culling shaders is created: without the known layout the camera stays native (16:9's vertical view,
+// less to the sides), as a wider picture than the culling would lose geometry at its edges.
 std::atomic<float> g_vert_min{0};
-constexpr UINT kDeckWidth = 1280, kDeckHeight = 800;
-std::atomic<bool> g_deck_native_projection{false};
+std::atomic<bool> g_cull_known{false};
+// The last main camera Vert+ widened: its frame and its native y scale / x scale. The culling buffers
+// are widened only while b2 is (a main camera of another size, which main_view rejects, keeps both
+// native), and their aspect is checked against that camera's.
+std::atomic<uint64_t> g_vert_frame{~0ull};
+std::atomic<float> g_vert_aspect{0};
 float vert_zoom() {
-  const UINT w = g_rw.load(std::memory_order_relaxed), h = g_rh.load(std::memory_order_relaxed);
-  if (w == kDeckWidth && h == kDeckHeight && g_deck_native_projection.load() && !stereo_active())
-    return 1.0f;
-  return stereo_camera::vertical_zoom(g_vert_min.load(std::memory_order_relaxed), w, h);
+  if (!g_cull_known.load(std::memory_order_relaxed)) return 1.0f;
+  return stereo_camera::vertical_zoom(g_vert_min.load(std::memory_order_relaxed), g_rw.load(std::memory_order_relaxed),
+                                      g_rh.load(std::memory_order_relaxed));
 }
 
 float halton(int i, int b) {
@@ -231,6 +238,7 @@ struct MapRec {
   ID3D11Resource* r;
   void* p;
   uint64_t hdr_generation;
+  UINT bytes;  // kCamBytes, or a culling buffer's size (cull_upload)
 };
 std::mutex g_map_mu;
 std::vector<MapRec> g_maps;
@@ -291,6 +299,8 @@ struct Stats {
   std::atomic<int64_t> gap_us{0};  // the longest time between two Presents since the last stats line
   std::atomic<uint64_t> ui_redirects{0}, ui_unjitter{0};
   std::atomic<int64_t> delta_hist[5]{};  // index - executing frame, -2..2
+  // Vert+ on the culling buffers: widened (the main camera's) and left (other cameras').
+  std::atomic<uint64_t> cull_planes{0}, cull_planes_other{0}, cull_hzb{0}, cull_hzb_other{0};
 } st;
 std::atomic<int> g_last_result{0};
 std::atomic<int64_t> g_last_eval_us{0};
@@ -3082,7 +3092,6 @@ struct HdrOwner {
 
 // req: the render size the game asked for in ResizeBuffers (0: the display size scaled).
 void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrier = {}, const HdrOwner* hdr_owner = nullptr) {
-  g_deck_native_projection.store(false);
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) return;
   coordinates::set_windowed(d.Windowed);
@@ -3552,8 +3561,9 @@ std::string game_status() { return g_game ? g_game->status() : "null"; }
 
 void set_vert_plus(float min_aspect) {
   if (g_vert_min.exchange(min_aspect) != min_aspect)
-    ACO_LOG("sr: Vert+ %s (a scene narrower than %.4f keeps its horizontal field of view)",
-            min_aspect > 0 ? "on" : "off", min_aspect);
+    ACO_LOG("sr: Vert+ %s (a scene narrower than %.4f keeps its horizontal field of view%s)",
+            min_aspect > 0 ? "on" : "off", min_aspect,
+            min_aspect > 0 && !g_cull_known.load() ? "; native camera until the game's culling shaders are seen" : "");
 }
 
 void display_size(UINT* w, UINT* h) {
@@ -4193,17 +4203,6 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       g_live_request();
     }
     g_routing = C.virt || sr_route_requested();
-    // Unity submits the frustum planes and HZB projection separately from the
-    // b2 upload widened by Vert+. Keep them aligned on the verified Deck mode
-    // while the game's full-frame fit still provides an unstretched 16:10 view.
-    const auto& cfg = config();
-    const bool deck_native = profile().scene_fit && C.sc == sc && C.real_bb && !C.carrier && !g_hdr_layout.load() &&
-        C.dw == kDeckWidth && C.dh == kDeckHeight && C.rw == C.dw && C.rh == C.dh &&
-        C.fmt == DXGI_FORMAT_R8G8B8A8_UNORM && !wants_stereo && !stereo_active() &&
-        !cfg.sr_enabled && !g_routing.load() && !cfg.fg_enabled && !fg::capture_enabled() &&
-        fg_color::space(sc, C.fmt) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-    if (g_deck_native_projection.exchange(deck_native) != deck_native)
-      ACO_LOG("sr: Unity 1280x800 SDR native projection %s", deck_native ? "on" : "off");
     g_motion_flags_on = config().dump_motion_flags;
     S.motion = {};
     S.motion_frame = ~0ull;
@@ -4254,6 +4253,11 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
             (unsigned long long)st.jit_def.load(), (unsigned long long)st.cam_other.load(),
             (unsigned long long)st.lists_match.load(), (unsigned long long)st.lists_mismatch.load(), g_lag.load(),
             (long long)g_last_eval_us.load(), double(st.gap_us.exchange(0)) / 1000.0);
+    if (const float zoom = vert_zoom(); zoom != 1.0f)
+      ACO_LOG("sr: Vert+ k %.4f: culling frustums widened %llu (other cameras %llu), occlusion cameras widened %llu "
+              "(other cameras %llu)",
+              zoom, (unsigned long long)st.cull_planes.load(), (unsigned long long)st.cull_planes_other.load(),
+              (unsigned long long)st.cull_hzb.load(), (unsigned long long)st.cull_hzb_other.load());
   }
   g_frame.fetch_add(1);
 }
@@ -4445,6 +4449,17 @@ void pixel_shader_created(ID3D11PixelShader* ps, uint64_t hash) {
   }
 }
 
+// Lab A/B (`quiver lab call <instance> sr cull fix|off|none`): 0 widens the culling buffers with the
+// camera, 1 leaves them native (the bug Vert+ had before), 2 turns the main camera's frustum and
+// occlusion culling off (a reference with nothing culled on the GPU). Outside the lab: 0.
+std::atomic<int> g_cull_mode{0};
+
+// A culling buffer's size while Vert+ widens the camera (anvil11_vert_cull.h).
+bool cull_bytes(UINT bytes) {
+  return (bytes == vert_cull::kFrustumBytes || bytes == vert_cull::kHzbBytes) && profile().cull_shaders &&
+         g_cull_mode.load(std::memory_order_relaxed) != 1 && vert_zoom() != 1.0f;
+}
+
 void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, const D3D11_MAPPED_SUBRESOURCE* m) {
   if (!g_installed || t_internal || !m || !m->pData) return;
   if (!g_hdr_eval.load() && !g_routing.load(std::memory_order_relaxed) && !fg::capture_enabled() &&
@@ -4459,13 +4474,60 @@ void after_map(ID3D11DeviceContext* ctx, ID3D11Resource* r, D3D11_MAP type, cons
   if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return;
   D3D11_BUFFER_DESC d;
   static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
-  if (d.ByteWidth != kCamBytes || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return;
+  if ((d.ByteWidth != kCamBytes && !cull_bytes(d.ByteWidth)) || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return;
   std::lock_guard lk(g_map_mu);
-  g_maps.push_back({ctx, r, m->pData, g_hdr_eval.load() ? g_hdr_epoch.load() : 0});
+  g_maps.push_back({ctx, r, m->pData, g_hdr_eval.load() ? g_hdr_epoch.load() : 0, d.ByteWidth});
   g_nmaps.fetch_add(1);
 }
 
+void compute_shader_created(uint64_t hash) {
+  const Profile& prof = profile();
+  for (size_t i = 0; i < prof.ncull_shaders; ++i)
+    if (prof.cull_shaders[i] == hash) {
+      if (!g_cull_known.exchange(true))
+        ACO_LOG("sr: culling shader %016llx created: Vert+ widens the game's frustum planes and occlusion camera "
+                "with its camera", (unsigned long long)hash);
+      return;
+    }
+}
+
 namespace {
+// Vert+ on the game's culling buffers (anvil11_vert_cull.h): the main camera's frustum planes and
+// occlusion camera get the zoom b2 gets; other cameras' are left alone. True when data changed.
+bool cull_upload(void* data, UINT bytes) {
+  const float zoom = vert_zoom();
+  const uint64_t widened = g_vert_frame.load(std::memory_order_relaxed), frame = g_frame.load(std::memory_order_relaxed);
+  if (zoom == 1.0f || widened == ~0ull || frame > widened + 2) return false;
+  const double aspect = g_vert_aspect.load(std::memory_order_relaxed);
+  if (bytes == vert_cull::kFrustumBytes) {
+    vert_cull::Frustum f;
+    memcpy(&f, data, sizeof f);
+    if (vert_cull::widen_frustum(f, aspect, zoom) != vert_cull::Result::widened) {
+      st.cull_planes_other++;
+      return false;
+    }
+    if (g_cull_mode.load(std::memory_order_relaxed) == 2) {
+      f.count = 0;
+      f.flags &= ~vert_cull::kFlagOcclusion;
+    }
+    memcpy(data, &f, sizeof f);
+    st.cull_planes++;
+    return true;
+  }
+  if (bytes == vert_cull::kHzbBytes) {
+    vert_cull::Hzb v;
+    memcpy(&v, data, sizeof v);
+    if (vert_cull::widen_hzb(v, aspect, zoom) != vert_cull::Result::widened) {
+      st.cull_hzb_other++;
+      return false;
+    }
+    memcpy(data, &v, sizeof v);
+    st.cull_hzb++;
+    return true;
+  }
+  return false;
+}
+
 // A positive zoom certifies an unjittered main camera for the stereo recorder. A list
 // produced while mono SR was applying jitter can finish just as stereo is armed.
 float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uint64_t hdr_generation) {
@@ -4501,7 +4563,11 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
   const bool jitter = !stereo_active() && g_jitter_on.load() && !fg12_bootstrapping() &&
                       !(imm && g_eye_scene[0].ui_phase.load());
   // Vert+ first: the camera DLSS and the UI pass see is the widened one (set_vert_plus).
-  if (zoom != 1.0f) stereo_camera::scale_clip(c.r, L, zoom);
+  if (zoom != 1.0f) {
+    g_vert_aspect.store(c.r[L.proj + 1][1] / c.r[L.proj][0], std::memory_order_relaxed);
+    g_vert_frame.store(frame, std::memory_order_relaxed);
+    stereo_camera::scale_clip(c.r, L, zoom);
+  }
   if (imm) {
     std::lock_guard lk(g_cam_mu);
     g_cur = c;
@@ -4534,19 +4600,26 @@ float before_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r) {
   if (!g_installed || t_internal || g_nmaps.load(std::memory_order_relaxed) == 0) return 0.0f;
   void* p = nullptr;
   uint64_t hdr_generation = 0;
+  UINT bytes = 0;
   {
     std::lock_guard lk(g_map_mu);
     for (size_t i = 0; i < g_maps.size(); ++i)
       if (g_maps[i].ctx == ctx && g_maps[i].r == r) {
         p = g_maps[i].p;
         hdr_generation = g_maps[i].hdr_generation;
+        bytes = g_maps[i].bytes;
         g_maps[i] = g_maps.back();
         g_maps.pop_back();
         g_nmaps.fetch_sub(1);
         break;
       }
   }
-  return p ? camera_upload(ctx, r, p, hdr_generation) : 0.0f;
+  if (!p) return 0.0f;
+  if (bytes != kCamBytes) {
+    cull_upload(p, bytes);
+    return 0.0f;
+  }
+  return camera_upload(ctx, r, p, hdr_generation);
 }
 
 void invalidate_hdr_camera(ID3D11DeviceContext* ctx, ID3D11Resource* destination) {
@@ -4572,7 +4645,12 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
   if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return data;
   D3D11_BUFFER_DESC d;
   static_cast<ID3D11Buffer*>(r)->GetDesc(&d);
-  if (d.ByteWidth != kCamBytes || !(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return data;
+  if (!(d.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return data;
+  if (d.ByteWidth != kCamBytes) {
+    if (!cull_bytes(d.ByteWidth) || d.ByteWidth > scratch_size) return data;
+    memcpy(scratch, data, d.ByteWidth);
+    return cull_upload(scratch, d.ByteWidth) ? scratch : data;
+  }
   st.updates++;
   memcpy(scratch, data, kCamBytes);
   zoom = camera_upload(ctx, r, scratch, g_hdr_eval.load() ? g_hdr_epoch.load() : 0);
@@ -4825,6 +4903,29 @@ std::string dump() {
   return "\"armed\"";
 }
 
+bool main_camera_pose(float eye[3], float forward[3], uint64_t* frame) {
+  std::lock_guard lk(g_cam_mu);
+  if (g_cur_frame == kNoFrame || g_cur_frame == 0) return false;
+  for (int i = 0; i < 3; ++i) {
+    eye[i] = g_cur.r[0][i];
+    forward[i] = g_cur.r[1][i];  // row 1: the view direction (row 8, world -> view z, is its opposite)
+  }
+  *frame = g_cur_frame;
+  return true;
+}
+
+std::string cull(const std::string& arg) {
+  static const char* const kModes[] = {"fix", "off", "none"};
+  for (int i = 0; i < 3; ++i)
+    if (arg == kModes[i] && g_cull_mode.exchange(i) != i) ACO_LOG("sr: lab: Vert+ culling %s", kModes[i]);
+  char buf[200];
+  snprintf(buf, sizeof buf, "{\"cull\":\"%s\",\"zoom\":%.5f,\"planes\":[%llu,%llu],\"hzb\":[%llu,%llu]}",
+           kModes[g_cull_mode.load()], vert_zoom(), (unsigned long long)st.cull_planes.load(),
+           (unsigned long long)st.cull_planes_other.load(), (unsigned long long)st.cull_hzb.load(),
+           (unsigned long long)st.cull_hzb_other.load());
+  return buf;
+}
+
 std::string probe(const std::string& arg) {
   if (arg == "on" || arg == "off") {
     P.on = arg == "on";
@@ -4886,7 +4987,15 @@ std::string status_json() {
            static_cast<long long>(S.features[0].history.evaluated == kNoFrame ? -1 : int64_t(S.features[0].history.evaluated)),
            static_cast<long long>(S.features[1].history.evaluated == kNoFrame ? -1 : int64_t(S.features[1].history.evaluated)),
            backend_name(backend()), sr_state(), g_selected_adapter_vendor.load(), g_dxgi_vendor.load());
-  return buf;
+  std::string out = buf;
+  char vert[256];
+  snprintf(vert, sizeof vert,
+           ",\"vert\":{\"min_aspect\":%.4f,\"cull_known\":%s,\"zoom\":%.5f,\"planes\":[%llu,%llu],\"hzb\":[%llu,%llu]}}",
+           g_vert_min.load(), g_cull_known.load() ? "true" : "false", vert_zoom(),
+           (unsigned long long)st.cull_planes.load(), (unsigned long long)st.cull_planes_other.load(),
+           (unsigned long long)st.cull_hzb.load(), (unsigned long long)st.cull_hzb_other.load());
+  out.pop_back();
+  return out + vert;
 }
 
 }  // namespace anvil11::sr

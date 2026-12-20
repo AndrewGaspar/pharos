@@ -576,20 +576,105 @@ the jitter, so DLSS's motion vectors and the UI pass's world markers see the sam
 and the brazier at the right sit at the same columns; the game's picture is stretched 11 % vertically).
 The "Run" prompt over Arno and the off-screen target marker stay where they belong.
 
-On the 1280×800 SDR mono mode with DLSS and frame generation off, Lumière keeps the
-game's native camera projection. A trace of Unity's world rendering (r113) shows that
-instance and triangle culling receive their own frustum planes in `b8`, plus a separate
-hierarchical depth projection in `b7`. The late Vert+ change only widens the render
-camera in `b2`. The native projection keeps those views aligned on the Steam Deck stream
-mode where edge popping was reported. `view=extend` still fills the 16:10 frame without
-stretching. The camera keeps Unity's vertical field of view and shows less to either side
-than Vert+. The fallback checks the actual SDR back buffer and the current scene extent.
+#### Culling (static r113, r116, r119; live r125-r128)
 
-In the Versailles gallery lab (r116), Vert+ placed Unity's side planes 64 pixels
-inside each horizontal edge and 40 pixels inside the top and bottom of the 1280×800
-image. With the dev.5 package (r119), all 36 captured main-camera dispatches with
-both bindings agreed to within 0.000003 degrees. The captured hierarchical depth
-projection matched both camera axes, and a gameplay capture filled the 16:10 frame.
+Unity culls on the GPU with constants of its own, not with b2's projection, so widening b2 alone
+widened the picture but not what is drawn in it: geometry in the added margins (the outer 64 px
+on each side and 40 px top and bottom at 1280x800, k = 0.9) popped in and out (the Deck stream
+report, 2026-12-20, dev.7 with DLSS Quality; first seen in r116). Found statically in the
+compute shaders' disassembly and the constant buffers of the r113 (vault, 2868x1320), r116 and
+r119 (Versailles gallery, 1280x800) frame traces:
+
+- **Frustum planes, cb8 (560 bytes)** of the instance and triangle culling shaders
+  (`ed7163eb`, `0b699c2b`, `37f3ba9a`, `63a6e9a8`, `f9e8fb51`, `b7e934b4`, `4b510fd1`):
+  row 0 the eye, row 1 the camera's back vector, rows 2-17 up to 16 planes (unit normal pointing
+  out; a box wholly on a plane's positive side is culled), rows 18-33 "anti" planes, row 34 the
+  counts and flags (16: test the planes, 4: test occlusion). The main camera has 6 planes (near,
+  x pair, y pair, far) and no anti planes; the shadow cascades have orthographic boxes with the
+  previous cascade as anti planes. The same buffer is refilled for several cameras in a frame.
+- **Occlusion camera, cb7 (272 bytes)**: rows 1-4 world -> clip (x, y, depth, w) project each
+  box into a 512x256 depth pyramid (row 5: its size and mips) built from the depth the main
+  camera drew with b2 (r113: the pyramid's producer and its consumers bind the same b2). Left
+  native, the test looks up the pyramid 11 % away from where the box is, toward the edges: it can
+  hide objects anywhere off-centre, not only at the edges.
+
+In the r116 Vert+ capture the main camera's planes ended 64 px inside the left and right edges and
+40 px inside the top and bottom, and cb7's clip rows were b2's divided by 0.9 (relative difference
+0.111).
+
+**The fix** (`src/ports/anvil11_vert_cull.h`, applied in the SR engine's Map/Unmap and
+UpdateSubresource hooks as each buffer is uploaded): the main camera's x and y planes are
+rewritten as W ± kX from the uploaded pair (which also holds for an off-centre frustum), and cb7's
+rows 1 and 2 are scaled by k, exactly as b2's. A buffer is taken as the main camera's only from
+its contents: 6 unit planes whose near and far planes face along the back vector, two
+perpendicular symmetric pairs, y scale / x scale = the scene's aspect within 0.5 %, an eye not at
+the origin (the synthetic HUD camera's, whose b2 Vert+ also leaves alone); for cb7 a perspective w
+row, perpendicular x and y rows of the scene's aspect, and a whole pyramid size. Everything else
+(shadow cascades, the top-down camera, the HUD camera) is left as written. Vert+ itself now waits
+for one of the culling shaders above to be created (`sr: culling shader ... created` in the log):
+on a game whose shaders differ, the camera stays native (the game's vertical field of view: 16:10
+then sees less to the sides than 16:9, but nothing pops). This replaces the earlier special case
+which kept the native camera only at 1280x800 SDR mono with SR and FG off (80318d0): with DLSS on,
+as in the report, Vert+ stayed on and culling stayed native.
+
+Offline check (`tools/lumiere/vert_cull_check.py` | `vert_cull_check`, built from the same
+header): in r116 cap-001 (Vert+ on, k = 0.9) all 74 main-camera cb8 uploads and all 50 cb7 uploads
+are widened, and the 60 + 52 of other cameras rejected; the widened planes end within 0.0001 px of
+the display's edges (before: 64 px and 40 px inside) and cb7's clip rows equal b2's to 8e-8. With
+b2 widened in the checker, r119 (1280x800, the native Deck mode) gives the same counts and
+agreement, and r113 at k = 0.8 (a 2868x1320 frame, 188 + 50 main-camera uploads) ends within
+0.0001 px with no other camera touched. With k = 1 nothing changes.
+
+Live (rayblaster lab, the Versailles gallery fixture `lab-versailles-cold-r111`, virtual clock).
+The lab verb `quiver lab call lumiere sr cull fix|off|none` switches, for A/B only, between the
+fix, culling left native (the old behaviour) and the main camera's GPU culling turned off (no
+planes, no occlusion: everything in view is drawn, the reference). The camera was turned with the
+pad's right stick in steps of about 2.4° (`quiver lab pad lumiere seq "rstick=0.42,0 200ms;
+neutral"`; `quiver lab turn` does not move Unity's camera) and at each pose one screenshot was taken
+in each mode; the table gives the mean absolute difference (0-255) from the reference in the outer
+10 % of each side. The moving scene (cloth, people, light) alone gives 1-3 there and 1-5 in the
+centre.
+
+| run | display, SR, window | k | poses (edge) | native culling: worst side | fix: worst side |
+|---|---|---|---|---|---|
+| r125 | 1280x800, DLSS Quality (853x533), borderless | 0.9002 | 15 + 11 (left), 11 (right) | left 7.50, right 18.75 | 1.63 |
+| r126 | 2560x1600, DLSS Quality (1707x1067), exclusive | 0.8999 | 15 (left), 11 (right) | left 9.56, right 9.15 | 2.88 (centre 5.00 at that pose) |
+| r127 | 1280x800, SR off, exclusive | 0.9 | 13 (left) | left 11.82 (13.5 % of the band off by more than 24) | 2.13 (centre 4.71) |
+
+With native culling the margins lose walls and door frames (the sky shows through) and get them
+back a step later; with the fix the image equals the reference to the
+scene's noise at every pose, in every run, and no fix margin differs more than the centre at that
+pose ([left and right edges, r125](img/lumiere-vert-cull-edges.jpg): before, after, no culling;
+the green line is where the native frustum ended). Capture checks of the same runs (one frame,
+`quiver lab call lumiere capture 1`, the culling dispatches' cb8/cb7 against their b2, b2
+unjittered): r125 cap-001 112 dispatches, 60 main-camera cb8 and 36 cb7 uploads widened, planes at
+the display edges within 0.001 px, cb7 equal to b2 to 1e-15; r126 cap-001 138 dispatches, 78 and
+50, 0.0001 px, 1e-16; r127 cap-001 (SR off) 134 dispatches, 74 and 50, 0.0001 px, exact. The
+counters in `quiver lab call lumiere sr` (`vert.planes`, `vert.hzb`: main camera, other cameras)
+kept climbing in all three runs (r126 after about 28000 frames: 204458 / 163577 and 350891 /
+704439). At 1920x1080 (r128, DLSS Quality 1280x720, k = 1) nothing is widened: counters 0, no
+`culling frustums widened` log line, and in an in-world capture (cap-002, 201 dispatches) every
+cb8 and cb7 upload is as the game wrote it.
+
+The first build widened cb8/cb7 whenever Vert+ was on. In r125, switching SR off live in
+borderless left the game rendering at 853x533 at 1280x800 output, so `main_view` rejected b2
+(its size row no longer matched the render size) and b2 stayed native while the culling buffers
+were widened (cap-002: planes 47 px outside the picture, cb7 off by 0.1). The culling buffers are
+now widened only within two frames of a main camera Vert+ widened, with that camera's aspect, so
+both stay native together (static; the live SR toggle was not rerun with this build, r127 starts
+with SR off).
+
+Not widened (static, r116 cap-001): other passes that still take the native projection, so they
+compute their effect for a camera 11 % narrower than the picture at 16:10. Quarter-resolution
+full-screen passes with their own b2 (320x200, VS `43503d98`, PS `c929c308` and `5f09b0eb`);
+the volumetric passes' b2 sized to their atlas (`a26ef1de`, `6b44d669`, `a2cb510a`, `d614203f`,
+`438eba13`, `e1d7d6c3`, `a84c7516`, `e70997d5`, `178e9a03`, `705a5035`) with their view rays in
+cb8 (64 bytes) and cb6 (4912 bytes, rows 298-299); and the inverse scales (1/sx, 1/sy) of the
+ambient occlusion chain and other screen-space compute passes (cb5: 112 bytes in `e1a2b742`,
+`d9f51975`, `cedfa582`, `c5ef2708`, `261b844c`, `8ee2d747`, `670e39f9`; 7008 bytes in `443e5180`;
+5200 bytes rows 320-321 in `b4b57b82`, `cffa2faf`). None of these decides what geometry is drawn.
+Widening the camera where the game builds it (its vertical field of view) would cover them all and
+any CPU-side culling, but needs the unpacked rendering code (a lab dump; the r46 snapshot is gone).
 
 Stereo uses the same widened b2 upload for both eyes. The Map/Unmap and UpdateSubresource hooks
 record the bytes after the mono projection change. The stereo replay checks that the upload's
@@ -813,8 +898,14 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   and resolution changes, 0 DLSS failures); after the display-shape edits (`mode_shape`,
   `client_of`, Vert+, `display_size`; Gaslight has no `mode_shape` and Vert+ off, so its sizes
   and camera are unchanged by construction): live r95 at 5120x1440, Quality, 3413x960 -> 5120x1440 as before, in-world (The Strand), 13392 DLSS frames, 0 failures; the 1080p and live-change checks were not rerun.
-- Display shapes: Vert+ near the top and bottom edges (culling, shadows, screen-space effects
-  were not inspected beyond the screenshots), cutscenes and the pause/map screens at 5:4 and 16:10
+- Vert+ culling (r125-r128 above): with stereo and with frame generation (the same b2 upload
+  and the same hooks, static only); the top and bottom margins (only turned left and right);
+  CPU-side culling, which the GPU-culling-off reference would not show (no pose had anything
+  missing with the fix); the passes listed under "Not widened"; switching SR off live in
+  borderless with the current build. At 2560x1600 borderless (r126 before the live switch to
+  exclusive) the menu's picture sat in the middle 853 columns: not investigated, possibly
+  unrelated to culling.
+- Display shapes: Vert+ shadows and screen-space effects (not inspected beyond the screenshots), cutscenes and the pause/map screens at 5:4 and 16:10
   with `view=extend`, `view` switched during a cutscene, and a real (non-gamescope) display's mode
   change with `[display] resolution` (the lab output keeps its size). The HUD's layout at 4:3.
 

@@ -96,6 +96,12 @@ struct Profile {
   // Observed DXGI startup surface before a verified 1920x1080 borderless HDR mode takes effect.
   UINT hdr_startup_width = 0;
   UINT hdr_startup_height = 0;
+  // Vert+ (sr::set_vert_plus) widens the b2 camera only. The game's GPU culling keeps its own
+  // frustum planes and occlusion camera (Unity: anvil11_vert_cull.h): the compute shaders known to
+  // read them in that layout. Vert+ applies once one of them is created and widens those buffers
+  // too; until then the camera stays native. nullptr: no Vert+ (the port's projection is kept).
+  const uint64_t* cull_shaders = nullptr;
+  size_t ncull_shaders = 0;
 };
 const Profile& profile();
 
