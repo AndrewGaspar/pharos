@@ -22,7 +22,7 @@ options = ["upscaler.enabled", "upscaler.backend", "upscaler.toggle_key", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
+options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.desktop", "hdr.paper_white", "hdr.peak", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
 
 [[page]]
 id = "graphics"
@@ -43,6 +43,35 @@ options = ["reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers"
 id = "diagnostics"
 title = "Diagnostics"
 options = ["trace.enabled"]
+
+[option."hdr.desktop"]
+file = "ini"
+type = "bool"
+label = "HDR on this monitor"
+help = "Native HDR on an HDR monitor of any size, in Borderless at the monitor's resolution, with DLSS at any quality, DLAA or upscaling off (DLSS quality changes apply at the next start; Vert+ keeps working). Frame generation, stereo 3D and FSR keep the game in SDR; on Linux the monitor must be in HDR mode and the game needs PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1, or it stays SDR with the reason in the log."
+apply = "restart"
+
+[option."hdr.paper_white"]
+file = "ini"
+type = "int"
+label = "HDR paper white (nits)"
+help = "Brightness of the game's white and of the HUD in HDR. 203 is the HDR reference level."
+min = 80
+max = 500
+when = { "hdr.desktop" = true }
+level = "advanced"
+apply = "restart"
+
+[option."hdr.peak"]
+file = "ini"
+type = "int"
+label = "HDR peak brightness (nits)"
+help = "Ceiling for HDR highlights. 0 uses the monitor's reported peak, at most 1000; set your monitor's real peak if it reports none or a wrong one."
+min = 0
+max = 10000
+when = { "hdr.desktop" = true }
+level = "advanced"
+apply = "restart"
 
 [option."hdr.stream"]
 file = "ini"
@@ -65,9 +94,9 @@ section = "Graphics"
 key = "WindowMode"
 type = "enum"
 label = "Game window mode at startup"
-help = "Set Borderless for HDR before the first frame. Use a separate Quiver profile with its own game settings."
+help = "Set Borderless for HDR before the first frame. For Quiver streams use a separate Quiver profile with its own game settings."
 values = [{value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
-when = { "hdr.stream" = true }
+when_any = [{ "hdr.stream" = true }, { "hdr.desktop" = true }]
 level = "advanced"
 apply = "restart"
 

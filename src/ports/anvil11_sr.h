@@ -94,6 +94,8 @@ UINT selected_adapter_vendor();  // physical vendor of the presenting device, in
 // rule [upscaler] backend=auto uses for DLSS; docs/FSR.md, "Gaslight and Lumiere").
 bool nvapi_adapter();
 UINT dxgi_adapter_vendor();  // the presenting adapter's vendor as DXGI reports it (0 before install)
+// [upscaler] backend resolves to DLSS on this adapter (HDR upscaling is DLSS-only).
+bool upscaler_dlss();
 // The first D3D11 device the game creates, before the rendering device is selected: its vendor gives
 // the render scale at startup the selected backend's ratio.
 void note_first_device(ID3D11Device* dev);
@@ -136,6 +138,10 @@ bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, hdr::RenderLayout 
                   ID3D11Texture2D* output, HdrEvaluation& receipt, hdr::FgMotion* fg = nullptr);
 void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation);
 bool stream_hdr_backend_ready(bool split);
+// An HDR split on a desktop monitor ([hdr] desktop): the render size and the size the game is shown
+// for real mode w x h at render scale `scale`, after the same scale floor as SDR DLSS. False when
+// the floor leaves the scale at 1 (DLAA).
+bool hdr_mode_sizes(unsigned w, unsigned h, float scale, unsigned* rw, unsigned* rh, unsigned* sw, unsigned* sh);
 bool stream_hdr_quality_requested(IDXGISwapChain* chain = nullptr);
 bool stream_hdr_mode_pending(IDXGISwapChain* chain);
 bool stream_hdr_mode_echo(IDXGISwapChain* chain, unsigned w, unsigned h, unsigned hz);

@@ -55,6 +55,18 @@ constexpr Extent mono_stream_extent(Extent requested, Extent monitor, bool start
   return {};
 }
 
+// A local HDR monitor (`[hdr] desktop`): any size a D3D11 FP16 flip chain can hold. After
+// startup the game's buffer must equal the monitor-filling client. Before then its bootstrap
+// surface may be any size up to the monitor (Syndicate 1600x900, Unity 1280x720 or the saved mode).
+constexpr Extent desktop_extent(Extent requested, Extent monitor, bool startup) {
+  if (monitor.width < 640 || monitor.height < 360 || monitor.width > 16384 || monitor.height > 16384) return {};
+  if (requested == monitor) return requested;
+  if (startup && requested.width >= 64 && requested.height >= 64 && requested.width <= monitor.width &&
+      requested.height <= monitor.height)
+    return requested;
+  return {};
+}
+
 // Only a verified monitor-filling client may turn a native request or the current
 // logical-buffer echo into the split. Other requests go through normal native sizing.
 constexpr RenderLayout plan_layout(Extent requested, Extent current_render, bool canonical_client) {
@@ -66,9 +78,12 @@ constexpr RenderLayout plan_layout(Extent requested, Extent current_render, bool
 // After a verified native stream settles, only the engine's explicit Quality
 // request may enter the split. Keep a committed split on a client-size echo
 // until the game accepts the native fallback mode.
+// Unity's reshaped mode list (profile().mode_shape) shows some render sizes at a neighbouring shape;
+// the game may resize to that shown size before its client-size resize. `shown` accepts it as well.
 constexpr bool stream_sr_split(RenderLayout mode, Extent requested, bool split, bool quality_requested,
-                               bool signed_echo = false) {
-  return mode.split() && ((requested == mode.render && (split || quality_requested)) ||
+                               bool signed_echo = false, Extent shown = {}) {
+  const bool render = requested == mode.render || (shown.width && shown.height && requested == shown);
+  return mode.split() && ((render && (split || quality_requested)) ||
                           (requested == mode.output && quality_requested && (split || signed_echo)));
 }
 
@@ -93,7 +108,7 @@ struct StreamSrRequest {
   constexpr bool waiting(uint64_t frame) const { return deadline && frame < deadline; }
   constexpr bool expired(uint64_t frame) const { return deadline && frame >= deadline; }
   constexpr bool accepts_echo(uint64_t frame, unsigned display_hz) const {
-    return (display_hz == 60 || display_hz == 120) && accepted_hz == display_hz && waiting(frame);
+    return display_hz && accepted_hz == display_hz && waiting(frame);
   }
 };
 

@@ -42,7 +42,16 @@ bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation
 bool evaluate_early(IDXGISwapChain* chain);
 // The lab path owns the split already. A production stream waits for backend
 // readiness before the first game-mode request. Warmup is eligible at native size.
-bool layout_game_mode_ready(IDXGISwapChain* chain, RenderLayout* warmup_stream_sr = nullptr, unsigned* stream_hz = nullptr);
+// scale: the render scale the game is asked for (the desktop's configured DLSS scale, or the
+// streams' two thirds).
+bool layout_game_mode_ready(IDXGISwapChain* chain, RenderLayout* warmup_stream_sr = nullptr, unsigned* stream_hz = nullptr,
+                            float* scale = nullptr);
+// `[hdr] desktop` is requested for this launch (the first swapchain decides whether HDR runs).
+bool desktop_requested();
+// DLAA on the desktop route: the carrier evaluates NGX at its native size (generation for the SR engine).
+bool native_evaluation(IDXGISwapChain* chain, uint64_t* generation);
+// The desktop route runs DLSS in HDR: the game's own antialiasing goes off as for SDR DLSS.
+bool desktop_dlss(IDXGISwapChain* chain);
 // Unity's phone-size carrier may be ready before the engine adopts its scene mode.
 Extent stream_game_mode_target(IDXGISwapChain* chain);
 bool layout_client(HWND window, unsigned* width, unsigned* height);
