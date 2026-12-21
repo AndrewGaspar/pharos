@@ -1935,9 +1935,15 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
         const auto monitor = desktop_monitor(desc.OutputWindow);
         ACO_LOG("hdr: HDR output requested; using SDR because %s",
                 !native_options ? desktop_refusal
-                : !borderless ? "the game's window mode is not Borderless (set Game window mode at startup to Borderless)"
+                : !borderless ? "the game did not start in Borderless"
                 : !geometry ? "the game's window is not on a monitor it can fill"
                             : "the game's swapchain is not the expected single-buffer RGBA8 window");
+        // [graphics] window_mode is applied once the game runs, after this swapchain exists (docs/ANVIL11_HDR.md).
+        if (native_options && !borderless)
+          ACO_LOG("hdr: %s", ini_read(L"graphics", L"window_mode", "game") == "1"
+                  ? "[graphics] window_mode=1 switches this session to Borderless in a few seconds and the game saves it: "
+                    "restart the game once more for HDR (Game window mode at startup = Borderless avoids the extra restart)"
+                  : "set Game window mode at startup to Borderless and restart the game for HDR");
         if (!geometry)
           ACO_LOG("hdr: startup buffer %ux%u, monitor %ux%u", b.Width, b.Height, monitor.width, monitor.height);
       }

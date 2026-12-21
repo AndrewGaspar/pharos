@@ -275,6 +275,19 @@ and `native_eval` in `src/ports/anvil11_hdr_runtime.cpp`,
   motion matches a Vert+ scene on a display narrower than 16:9 (static;
   Unity not run, see below).
 
+**Borderless at the first launch.** The carrier is chosen when the game
+creates its swapchain, from the window mode in the game's own settings
+object. `[graphics] window_mode=1` is applied only from frame 120, so
+turning it on together with `desktop=1` in a game saved as Fullscreen
+gives SDR on that launch (`verified-borderless=0`); the game saves
+Borderless and the next launch is HDR (reported from a real session). The
+log now says that one more restart is needed. **Game window mode at
+startup** = Borderless avoids it: Quiver writes `WindowMode` to the game's
+ini before launch (static; this combination was not run). The mod doesn't
+write the mode into the settings object before the swapchain: nothing
+shows that the renderer hasn't already read Fullscreen by then, and a game
+that then goes exclusive on the flip carrier is untested.
+
 **SDR-only (static).** Frame generation, stereo 3D and FSR. With any of them on at
 startup the carrier is not created and the game runs the ordinary SDR
 path, with the reason logged (`hdr: HDR output requested; using SDR

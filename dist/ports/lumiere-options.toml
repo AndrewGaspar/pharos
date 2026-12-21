@@ -48,7 +48,7 @@ options = ["trace.enabled"]
 file = "ini"
 type = "bool"
 label = "HDR on this monitor"
-help = "Native HDR on an HDR monitor of any size, in Borderless at the monitor's resolution, with DLSS at any quality, DLAA or upscaling off (DLSS quality changes apply at the next start; Vert+ keeps working). Frame generation, stereo 3D and FSR keep the game in SDR; on Linux the monitor must be in HDR mode and the game needs PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1, or it stays SDR with the reason in the log."
+help = "Native HDR on an HDR monitor of any size, in Borderless at the monitor's resolution, with DLSS at any quality, DLAA or upscaling off (DLSS quality changes apply at the next start; Vert+ keeps working). Frame generation, stereo 3D and FSR keep the game in SDR; on Linux the monitor must be in HDR mode and the game needs PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1, or it stays SDR with the reason in the log; if the game was in Fullscreen, set Game window mode at startup to Borderless too, or HDR starts one restart later."
 apply = "restart"
 
 [option."hdr.paper_white"]
@@ -94,7 +94,7 @@ section = "Graphics"
 key = "WindowMode"
 type = "enum"
 label = "Game window mode at startup"
-help = "Set Borderless for HDR before the first frame. For Quiver streams use a separate Quiver profile with its own game settings."
+help = "Set Borderless for HDR: it is written to the game's settings before launch, so HDR works from the first start. For Quiver streams use a separate Quiver profile with its own game settings."
 values = [{value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
 when_any = [{ "hdr.stream" = true }, { "hdr.desktop" = true }]
 level = "advanced"
@@ -305,7 +305,7 @@ file = "ini"
 type = "enum"
 label = "Window mode"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Windowed"}, {value="1", label="Borderless"}, {value="2", label="Fullscreen"}]
-help = "A borderless window that fills its monitor keeps native output and uses the configured DLSS render scale. Ordinary framed windows follow the game's window sizing."
+help = "A borderless window that fills its monitor keeps native output and uses the configured DLSS render scale; framed windows follow the game's window sizing. HDR on this monitor needs the game to start in Borderless, so restart once more after changing it here."
 apply = "live"
 
 [option."graphics.stretching"]
