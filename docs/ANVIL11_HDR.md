@@ -40,13 +40,19 @@ scene, the HUD composite and the final placed copy. All receipts need the
 same owner, frame, extent and resource identities. An actual recorded
 Bink draw invalidates scene expansion even if tone-map and depth shaders
 also ran. Synthetic and recorded UI checks support decoding the final
-stock SDR transfer once, preserving the LUT colour below the highlight
-knee, and using only a bounded luminance gain above it. Preserve the
+stock SDR transfer once, keeping the graded image as the base and
+applying a bounded highlight gain to it (see "The highlight curve"
+below). Preserve the
 native HUD's blend with the unexpanded graded scene as a reference.
 Syndicate's r116 HUD capture includes positive RGB in zero-alpha
 texels, so unpremultiplying the HUD as an isolated layer destroys part of
 the interface. Startup movies and ambiguous frames should retain the
 completed stock SDR appearance at explicit paper white.
+
+The compose probe results in the next paragraph, and every live nit
+figure in this document, were measured with the luminance-knee curve
+used up to Gaslight dev.12 and Lumière dev.10. "The highlight curve"
+gives the current fixture results.
 
 The private software Wine compose probe ran a 1024×4 neutral ramp and
 a 1280×720 mixed archive control. Both used synthetic radiance through
@@ -67,6 +73,145 @@ difference, and the movie stayed below 203 nits. The current-frame movie
 tag takes precedence over a complete world graph. The fixture also
 exercises stale generation, wrong resource identity and unverified
 physical output.
+
+### The highlight curve
+
+`highlightGain` in `src/ports/anvil11_hdr_curve.h` is the only copy. The
+mono, native-eye, Unity alias, HDR SR and HDR FG paths all use it
+(static: `kComposeShader` and `kSrSceneShaders` both include that text,
+and the FG composite works on the finished SR scene).
+
+**What was wrong.** Up to Gaslight dev.12 and Lumière dev.10 the world
+was the finished SDR grade times one luminance gain with a knee at
+exposed luminance L = 4, half way to peak at L = 16. Below the knee the
+game's own shoulder stayed in force, so the two stops from L = 1 to 4
+added about 75 nits. Above it the output more than doubled from L = 8 to
+16. In log-log terms the slope fell to 0.14 and then rose to 1.2 (the
+table below). The colour came from the grade, which the shoulder had
+already bleached: at L 3.5-4 the median saturation (1 - min/max, linear)
+was 0.40 in the light and 0.15 in the grade (measured, Syndicate
+`hdr-live-gaslight-r2/world`). A true HDR screenshot of a cloudy
+Syndicate sky on a 1000-nit monitor shows both effects (measured on the
+final output only): 90% of the frame is below 199 nits and 95% below
+253, the clouds have a median saturation of 0.01-0.04, and the sun is a
+near-1000-nit patch with a steep edge.
+
+**The game's shoulder.** Both retail tone maps end in the same
+per-channel operator, `x / (0.9771 x + 1.4656)`, clamped to 1, which it
+reaches at x = 64. A 1/2.2 power and the film LUTs follow (static: the
+Syndicate disassembly, and the same constants in Unity's DXBC). The
+exposed-light tap is x.
+
+**The curve.** With `r = peak / paper white`, each channel of the
+decoded grade is multiplied by
+
+```
+L = luminance of the exposed light
+x = L * (channel / L) ^ (L^2 / (L^2 + 4))
+gain = 1 + (r - 1) * x / (x + 2.5 r) * x^2 / (x^2 + 1)
+```
+
+- The grade is still the base, so the LUT's tint, contrast and shadows
+  carry over. The last factor keeps the gain near 1 where the game barely
+  compresses: +0.3% at L = 0.2 and +3% at 0.5.
+- `x / (x + 2.5 r)` has no knee and approaches peak asymptotically. Fully
+  undoing the shoulder is 1.5 in place of 2.5 (derived: B/A of the
+  shoulder). See "Why 2.5".
+- In the mid-tones x is the luminance, so the game's saturation is kept.
+  In the highlights x moves to each channel's own light (half way at
+  L = 2), which gives back what the per-channel shoulder removed. No
+  colour is added that the exposed light does not have: neutral light
+  gets the same gain on all three channels.
+- Each gain is within [1, r]. No channel can exceed peak, and with
+  peak = paper white the result is the stock SDR image. NaN and negative
+  light count as zero and infinite light as 65504.
+
+Neutral light at paper 203 and peak 1000, in nits, with the local log-log
+slope in brackets (the curves are exact; the SDR response is a smoothed
+fit of the medians of eight Syndicate captures, measured up to L = 17.7
+and interpolated to the shoulder's white at 64;
+`anvil11_hdr_curve_qa.py table`):
+
+| L | SDR grade | Old | New |
+|---|---|---|---|
+| 0.01 | 1.1 | 1.1 (0.94) | 1.1 (0.94) |
+| 0.05 | 4.5 | 4.5 (0.99) | 4.5 (0.99) |
+| 0.2 | 21 | 21 (1.18) | 21 (1.19) |
+| 0.5 | 60 | 60 (1.03) | 62 (1.11) |
+| 1 | 110 | 110 (0.68) | 126 (0.93) |
+| 2 | 156 | 156 (0.36) | 225 (0.74) |
+| 4 | 184 | 184 (0.14) | 350 (0.55) |
+| 5.5 | 191 | 202 (0.50) | 415 (0.49) |
+| 8 | 195 | 273 (1.07) | 494 (0.43) |
+| 11 | 198 | 395 (1.20) | 561 (0.39) |
+| 16 | 200 | 594 (0.90) | 642 (0.32) |
+| 32 | 202 | 871 (0.28) | 773 (0.22) |
+| 64 | 203 | 968 (0.07) | 871 (0.13) |
+
+Above L = 0.5 the new slope only falls; the old one rebounds by 1.07.
+
+Medians on saved captures (measured inputs; both curves computed offline):
+
+| Capture, L | SDR | Old | New | Saturation: light / SDR and old / new |
+|---|---|---|---|---|
+| Syndicate r2, 0.18-0.25 | 23 | 23 | 23 | 0.38 / 0.35 / 0.35 |
+| Syndicate r2, 0.9-1.1 | 109 | 109 | 125 | 0.52 / 0.52 / 0.53 |
+| Syndicate r2, 2.5-3 | 172 | 172 | 278 | 0.42 / 0.22 / 0.33 |
+| Syndicate r2, 3.5-4 | 183 | 183 | 338 | 0.40 / 0.15 / 0.28 |
+| Syndicate r2, 5-6 | 191 | 201 | 411 | 0.28 / 0.06 / 0.17 |
+| Unity r120, 0.18-0.25 | 26 | 26 | 26 | 0.82 / 0.82 / 0.82 |
+| Unity r120, 0.9-1.1 | 87 | 87 | 100 | 0.93 / 0.76 / 0.79 |
+| Unity r120, 3.5-4 | 158 | 158 | 287 | 0.92 / 0.34 / 0.68 |
+| Unity r120, 8-10 | 178 | 268 | 456 | 0.77 / 0.06 / 0.41 |
+
+**Why 2.5 (large bright areas).** A cloud deck fills much of the frame at
+L of about 1.5-8, so its level was chosen explicitly. The old curve was
+inverted on the screenshot above and replaced (approximate: it assumes
+neutral light and the Syndicate response, and it moves HUD pixels too):
+
+| Constant | Frame mean | 90% / 95% / 99% | Above 400 / 600 nits |
+|---|---|---|---|
+| old curve | 74 | 199 / 253 / 459 | 1.3% / 0.7% |
+| 1.5 (undo the shoulder) | 132 | 491 / 572 / 686 | 16% / 3.1% |
+| **2.5** | 113 | 407 / 478 / 589 | 10.5% / 0.9% |
+| 4 | 99 | 343 / 401 / 500 | 5.1% / 0.5% |
+
+With 1.5 the bright clouds reach 60% of peak, which leaves the sun less
+than twice as bright. With 2.5 they sit near 400-480 nits, with the sun
+at about twice that. 4 is the softer alternative. This is a judgement,
+not a measurement of preference.
+
+**Synthetic sky test.** The captures have under 0.6% of pixels above
+L = 4, so the captured Syndicate light was scaled up 2-4 stops and
+regraded through a fit of the measured light-to-grade response (1.35 code
+values RMS on the captures; 3.9 for Unity). At +3 stops, 34% of the frame
+is above L = 4: the 50/90/99% levels go from 163/284/540 nits to
+246/499/617, no pixel is above 80% of peak, and the median saturation at
+L 4-16 goes from 0.09 to 0.30 (light 0.50). This is synthetic; it isn't a
+capture of a real sky.
+
+**Noise.** Title grain is added to the light before the shoulder (static)
+and stays in the grade. On smooth areas Syndicate's grade residual is
+0.34 code values, about 8-bit rounding, and Unity's is 0.72 (measured).
+The gain comes from the smooth FP16 light, so the relative noise is
+unchanged within 0.01 percentage points in every range checked (computed
+on the captures).
+
+**Fixtures (software Wine D3D11, current curve).** The compose probe
+matches its CPU reference within one half-float ULP. With peak = paper
+white the world path matches the native composite within one 8-bit code
+value (one also in shadows below L = 0.1 at peak 1000). Stale-grade and
+movie fallbacks still round-trip with zero code difference. NaN and
+negative infinity give 202.97 nits and positive infinity 999.375.
+`compose.exe --paths` runs one captured world through the mono, Unity
+alias, HDR SR (identity in place of NGX) and HDR FG shaders: mono matches
+the CPU within 0.1%, SR and FG within 0.17%, and opaque white HUD is
+202.97 nits in all four. Luminance is monotone in exposure for 6,000 hues
+at seven peak/paper ratios from 1 to 125 (computed); the weakest channel
+of a strongly coloured light can fall very slightly as it does.
+
+**Not verified.** No game has run with this curve: not on a monitor, not
+through NGX or DLSS-G, and not in a stream.
 
 The transport helper checks the actual containing output
 (`IDXGIOutput6::GetDesc1`). It requires attached HDR10/PQ output with
@@ -203,7 +348,8 @@ SDR paper-white`) and the world in HDR (`present scene with SR`).
 output in each HDR run. At 32:9 the game kept its HUD in the 16:9 centre
 and showed more to the sides (r22 capture). The highlights above paper
 white in r18 were 1,876 pixels (212 above 400 nits), on the hidden blade
-and lit stone.
+and lit stone. These highlight figures predate the current highlight
+curve.
 
 **Not verified.**
 
@@ -973,18 +1119,16 @@ The isolated SR shader bundle prepares the same bounded highlight gain
 as the mono HDR prototype before reconstruction. `prefilter` takes the
 verified exposed FP16 tap at t0 and the raw UNORM pre-HUD graded color
 at t1. Both inputs and the private FP16 target have the render extent.
-The target's linear Rec.709 RGB uses paper white = 1. A single scalar
-gain applies to all three channels. At and below the knee the stage
-passes the decoded grade unchanged within FP16 precision. Nonpositive
-light and NaN keep gain at 1. Positive infinity is bounded at the
-configured peak ratio. The bounded shoulder also remains finite with a
-narrow valid knee width.
+The target's linear Rec.709 RGB uses paper white = 1. The gain is the
+shared `highlightGain` ("The highlight curve" above): one gain per
+channel, equal for neutral light. Nonpositive light and NaN keep gain at
+1, and positive infinity is bounded at the configured peak ratio.
 
 `prepareGainGuide` reads that same grade at t1 and the exact prefiltered
 FP16 SR input at t2. It computes an RGB ratio between their spatial
-footprints at output size. The prefilter gain stays scalar per render
-pixel. The output ratio needs three channels because spatial filtering
-can mix differently colored texels with different gains. Guide channels
+footprints at output size. The prefilter gain can differ per channel,
+and spatial filtering can mix differently colored texels with different
+gains. Guide channels
 are bounded to `[1, peak / paper white]` and near-zero references use 1.
 The software control uses output pixel centers and zero render-pixel
 offset. A live jitter-to-sample-origin conversion still needs proof.
@@ -1407,7 +1551,7 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
     -ld3d11 -ld3dcompiler -ldxguid -o build/hdr-probe/output.exe
 x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Isrc \
     tools/interop-test/anvil11_hdr_compose_test.cpp \
-    src/ports/anvil11_hdr_{compose,scene}.cpp src/world/lodpatch.cpp \
+    src/ports/anvil11_hdr_{compose,scene,sr_shaders}.cpp src/world/lodpatch.cpp \
     -ld3d11 -ld3dcompiler -ldxguid -o build/hdr-probe/compose.exe
 
 capture_root=../..
@@ -1426,6 +1570,20 @@ xvfb-run -a sh -c '
     wine build/hdr-probe/compose.exe build/hdr-probe/nonfinite.bin build/hdr-probe/cebd49b1c7b69643.ps.dxbc build/hdr-probe/nonfinite.fp16
 '
 python3 tools/interop-test/anvil11_hdr_compose_qa.py build/hdr-probe --verify
+```
+
+The highlight curve has its own scorer. `DUMP` is a folder from `hdr dump
+world-inputs`, with `hdr-exposed.bin` and `hdr-grade.bin`. The previews
+contain game images, so keep them in `build/`.
+
+```bash
+qa=tools/interop-test/anvil11_hdr_curve_qa.py
+python3 $qa table
+python3 $qa captures DUMP...
+python3 $qa preview build/hdr-curve/preview DUMP...
+python3 $qa synthetic build/hdr-curve/synthetic DUMP...
+xvfb-run -a wine build/hdr-probe/compose.exe --paths DUMP/hdr-exposed.bin DUMP/hdr-grade.bin build/hdr-probe/paths.fp16 203 1000
+python3 $qa paths DUMP build/hdr-probe/paths.fp16 203 1000
 ```
 
 ## Recording physical mono FG output

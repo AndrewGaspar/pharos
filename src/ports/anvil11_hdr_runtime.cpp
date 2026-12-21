@@ -53,7 +53,7 @@ using namespace aco::vt;
 
 constexpr UINT kWidth = kLayoutOutput.width, kHeight = kLayoutOutput.height;
 constexpr Extent kUnityPhoneOutput{2868, 1320}, kUnityPhoneAlias{3036, 1320};
-constexpr float kPaperWhite = 203, kRequestedPeak = 1000, kKnee = 4, kKneeWidth = 12;
+constexpr float kPaperWhite = 203, kRequestedPeak = 1000;
 constexpr auto kSdr = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr auto kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr uint64_t kUnity = 0xcebd49b1c7b69643, kSyndicate = 0x24ba79c3ea437f5b;
@@ -1167,7 +1167,7 @@ bool compose(Carrier& c, ID3D11Texture2D* buffer, bool world, bool stock = false
   sr::InternalScope internal;
   ComPtr<ID3DDeviceContextState> prior;
   context->SwapDeviceContextState(c.isolated.Get(), &prior);
-  const float params[]{c.paper, peak_nits(c), kKnee, kKneeWidth};
+  const float params[4]{c.paper, peak_nits(c)};
   const D3D11_VIEWPORT viewport{0, 0, float(c.output.width), float(c.output.height), 0, 1};
   context->UpdateSubresource(c.constants.Get(), 0, nullptr, params, 0, 0);
   context->RSSetState(c.raster.Get());
@@ -1252,7 +1252,7 @@ bool compose_unity_alias(Carrier& c, ID3D11PixelShader* native_shader, ID3D11Ren
   ComPtr<ID3D11Buffer> native_cb;
   UINT first = 0, count = 0;
   context->PSGetConstantBuffers1(0, 1, &native_cb, &first, &count);
-  const float params[]{c.paper, peak_nits(c), kKnee, kKneeWidth};
+  const float params[4]{c.paper, peak_nits(c)};
   const float black[4]{};
   ID3D11ShaderResourceView* sources[]{c.linear_srv.Get(), c.grade_srv.Get(), c.hud_srv.Get()};
   sr::InternalScope internal;
@@ -1383,7 +1383,7 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
     return Reconstruction::none;
   }
   const SrShaderParams params{render.width, render.height, c.output.width, c.output.height, 0, 0, c.paper,
-                              peak_nits(c), kKnee, kKneeWidth};
+                              peak_nits(c)};
   ComPtr<ID3D11RenderTargetView> target;
   if (!valid_sr_shader_params(params) || FAILED(c.device->CreateRenderTargetView(physical, nullptr, &target)) ||
       !sr_surface(c, c.sr_input, render, false) || !sr_surface(c, c.sr_gain, c.output, false) ||

@@ -8,8 +8,9 @@ import struct
 import numpy as np
 from PIL import Image
 
+from anvil11_hdr_curve_qa import highlight_gain
 
-PAPER, PEAK, KNEE, KNEE_WIDTH = 203.0, 1000.0, 4.0, 12.0
+PAPER, PEAK = 203.0, 1000.0
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 
 
@@ -67,13 +68,13 @@ def prepare(folder, archive, movie_path):
 
 
 def verify_nonfinite(folder):
-    tapped, world, fallback, movie = np.fromfile(folder / "nonfinite.fp16", "<f2").reshape(4, 4, 4).astype(float)
+    tapped, world, fallback, movie, flat = np.fromfile(folder / "nonfinite.fp16", "<f2").reshape(5, 4, 4).astype(float)
     assert np.isnan(tapped[0, 0]) and np.isposinf(tapped[1, 0]) and np.isneginf(tapped[2, 0])
     nits = (world[:, :3] @ LUMA) * 80
     assert np.isfinite(nits).all() and nits.min() >= PAPER - 0.2
-    assert nits[0] <= PAPER and nits[1] >= PEAK - 1 and nits[1] <= PEAK and nits[2] <= PAPER and nits[3] <= PAPER
-    assert np.array_equal(fallback, movie)
-    return {"input": ["NaN", "+Inf", "-Inf", "knee"], "finite_output_nits": nits.tolist()}
+    assert nits[0] <= PAPER and nits[1] >= PEAK - 1 and nits[1] <= PEAK and nits[2] <= PAPER
+    assert PAPER < nits[3] < PEAK / 2 and np.array_equal(fallback, movie) and np.array_equal(flat, movie)
+    return {"input": ["NaN", "+Inf", "-Inf", "4.0"], "finite_output_nits": nits.tolist()}
 
 
 def verify(folder, name):
@@ -81,15 +82,17 @@ def verify(folder, name):
     w, h = struct.unpack_from("<II", raw)
     ramp = np.frombuffer(raw, "<f2", offset=8, count=h * w * 4).reshape(h, w, 4)
     grade, hud, completed, movie = np.frombuffer(raw, np.uint8, offset=8 + ramp.nbytes).reshape(4, h, w, 4)
-    tapped, world, fallback, video = np.fromfile(folder / f"{name}.fp16", "<f2").reshape(4, h, w, 4).astype(float)
+    tapped, world, fallback, video, flat = np.fromfile(folder / f"{name}.fp16", "<f2").reshape(5, h, w, 4).astype(float)
     # The fixture ran the guarded retail shader. Unity's fixed unit exposure and
     # zero bloom/vignette make the synthetic radiance its exact reference.
     np.testing.assert_array_equal(tapped, ramp)
-    below = ramp[:, :, 0].astype(float) <= KNEE
-    low_error = np.abs(to_sdr_codes(world[below, :3]) - completed[below, :3].astype(np.int16))
+    # With peak at paper white the world path is the native composite. With real headroom the shadows still are.
+    flat_error = np.abs(to_sdr_codes(flat[:, :, :3]) - completed[:, :, :3].astype(np.int16))
+    shadow = ramp[:, :, 0].astype(float) <= .1
+    low_error = np.abs(to_sdr_codes(world[shadow, :3]) - completed[shadow, :3].astype(np.int16))
     fallback_error = np.abs(to_sdr_codes(fallback[:, :, :3]) - completed[:, :, :3].astype(np.int16))
     video_error = np.abs(to_sdr_codes(video[:, :, :3]) - movie[:, :, :3].astype(np.int16))
-    assert low_error.max() <= 1 and fallback_error.max() == 0 and video_error.max() == 0
+    assert flat_error.max() <= 1 and low_error.max() <= 1 and fallback_error.max() == 0 and video_error.max() == 0
     assert np.max(video[:, :, :3]) * 80 <= PAPER
 
     graded = grade[:, :, :3] / 255
@@ -100,9 +103,8 @@ def verify(folder, name):
     transparency = np.divide(shaded, graded_linear, out=np.broadcast_to(transmission, graded.shape).copy(),
                              where=graded_linear > 1e-6)
     emission = decode(np.clip(graded * transmission + emission_code, 0, 1)) - shaded
-    q = np.maximum(0, ramp[:, :, 0].astype(float) - KNEE) / KNEE_WIDTH
-    gain = 1 + (PEAK / PAPER - 1) * q**2 / (1 + q**2)
-    expected = (graded_linear * gain[:, :, None] * transparency + emission) * PAPER / 80
+    gain = highlight_gain(ramp[:, :, :3], PEAK / PAPER)
+    expected = (graded_linear * gain * transparency + emission) * PAPER / 80
     gpu_bits = world[:, :, :3].astype("<f2").view("<u2").astype(np.int32)
     expected_bits = expected.astype("<f2").view("<u2").astype(np.int32)
     maximum_half_error = int(np.abs(gpu_bits - expected_bits).max())
@@ -118,14 +120,15 @@ def verify(folder, name):
                                 stock_color / stock_color.sum(axis=1, keepdims=True)))
     assert color_error < 1e-3
     if name == "neutral":
-        assert np.all(np.diff(nits, axis=1) >= 0) and nits.max() >= 999
+        assert np.all(np.diff(nits, axis=1) >= 0) and nits.max() >= 995
     else:
         assert np.count_nonzero(additive) > 3000 and np.count_nonzero(nits[clear] > PAPER) > 1000
     return {
         "extent": [w, h],
         "exact_F16_tap_pixels": w * h,
-        "below_knee_pixels": int(below.sum()),
-        "below_knee_maximum_SDR_error_DN": int(low_error.max()),
+        "peak_equals_paper_maximum_SDR_error_DN": int(flat_error.max()),
+        "shadow_pixels": int(shadow.sum()),
+        "shadow_maximum_SDR_error_DN": int(low_error.max()),
         "maximum_compose_error_FP16_ULP": maximum_half_error,
         "stale_grade_fallback_error_DN": int(fallback_error.max()),
         "movie_roundtrip_error_DN": int(video_error.max()),

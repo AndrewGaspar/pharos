@@ -1,6 +1,7 @@
 // Use an exact retail tone-map prefix and archived SDR witnesses in a private D3D11 fixture.
 #include "ports/anvil11_hdr_compose.h"
 #include "ports/anvil11_hdr_scene.h"
+#include "ports/anvil11_hdr_sr_shaders.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace {
@@ -156,10 +158,96 @@ void check_receipts(const FrameReceipt& world) {
 
 template <class T>
 uintptr_t address(const ComPtr<T>& texture) { return reinterpret_cast<uintptr_t>(texture.Get()); }
+
+// Reads a "hdr dump" file: width, height and DXGI format, then tightly packed pixels.
+std::vector<uint8_t> dump(const char* path, UINT format, UINT pixel_bytes, UINT& w, UINT& h) {
+  std::ifstream file(path, std::ios::binary);
+  std::array<UINT, 3> header{};
+  file.read(reinterpret_cast<char*>(header.data()), sizeof(header));
+  require(file && header[2] == format && (!w || (w == header[0] && h == header[1])), "matching hdr dump header");
+  w = header[0];
+  h = header[1];
+  require(w && h && w <= 5120 && h <= 2160, "hdr dump dimensions");
+  std::vector<uint8_t> pixels(size_t(w) * h * pixel_bytes);
+  file.read(reinterpret_cast<char*>(pixels.data()), pixels.size());
+  require(bool(file), "complete hdr dump");
+  return pixels;
+}
+
+// Runs one captured exposed light and grade through every world path at one size, with an identity
+// in place of NGX. The paths share one highlight curve, so they must agree.
+int check_paths(const char* exposed_path, const char* grade_path, const char* output_path, float paper, float peak) {
+  UINT w = 0, h = 0;
+  const auto light = dump(exposed_path, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, w, h);
+  const auto codes = dump(grade_path, DXGI_FORMAT_R8G8B8A8_UNORM, 4, w, h);
+  Fixture gpu;
+  constexpr auto kFP16 = DXGI_FORMAT_R16G16B16A16_FLOAT, kRGBA = DXGI_FORMAT_R8G8B8A8_UNORM;
+  constexpr UINT kSRV = D3D11_BIND_SHADER_RESOURCE, kRT = D3D11_BIND_RENDER_TARGET;
+  const auto exposed = gpu.image(kFP16, w, h, kSRV, 1, light.data(), w * 8);
+  const auto graded = gpu.image(kRGBA, w, h, kSRV, 1, codes.data(), w * 4);
+  // HUD: the top eighth is opaque white, the next eighth half-covered grey, and the rest is clear.
+  std::vector<uint8_t> ui(size_t(w) * h * 4);
+  for (UINT y = 0; y != h / 4; ++y)
+    std::fill_n(ui.begin() + size_t(y) * w * 4, size_t(w) * 4, uint8_t(y < h / 8 ? 255 : 128));
+  const auto flat_ui = gpu.image(kRGBA, w, h, kSRV, 1, ui.data(), w * 4);
+  UINT samples = 2, quality = 0;
+  gpu.device->CheckMultisampleQualityLevels(kRGBA, samples, &quality);
+  if (!quality) samples = 4;
+  const auto hud = gpu.image(kRGBA, w, h, kSRV | kRT, samples);
+  const auto copy = gpu.pixel(kFixtureShader, "exactCopy");
+  gpu.texture(0, flat_ui.Get());
+  gpu.draw(copy.Get(), hud.Get(), w, h);
+
+  std::ofstream measured(output_path, std::ios::binary);
+  const auto target = [&] { return gpu.image(kFP16, w, h, kSRV | kRT); };
+  const auto mono = [&](const char* entry, float top) {
+    const float params[4]{paper, top};
+    gpu.cb(0, params, sizeof(params));
+    gpu.texture(0, exposed.Get());
+    gpu.texture(1, graded.Get());
+    gpu.texture(2, hud.Get());
+    gpu.texture(3, graded.Get());
+    const auto image = target();
+    gpu.draw(gpu.pixel(kComposeShader, entry).Get(), image.Get(), w, h);
+    gpu.read(image.Get(), w, h, measured);
+  };
+  mono("composeWorld", peak);
+  mono("composeUnityAlias", peak);
+  mono("composeWorld", paper);
+  mono("paperWhiteOnly", peak);
+
+  const SrShaderParams params{w, h, w, h, 0, 0, paper, peak};
+  require(valid_sr_shader_params(params), "HDR SR constants");
+  gpu.cb(0, &params, sizeof(params));
+  const auto pass = [&](const char* entry, ID3D11Texture2D* output) {
+    gpu.draw(gpu.pixel(kSrSceneShaders, entry).Get(), output, w, h);
+  };
+  const auto scene = target(), guide = target(), present = target(), world = target(), generated = target();
+  gpu.texture(0, exposed.Get());
+  gpu.texture(1, graded.Get());
+  pass("prefilter", scene.Get());
+  gpu.texture(2, scene.Get());
+  pass("prepareGainGuide", guide.Get());
+  gpu.texture(3, scene.Get());
+  gpu.texture(4, guide.Get());
+  gpu.texture(5, hud.Get());
+  pass("presentOutput", present.Get());
+  pass("worldScRgb", world.Get());
+  gpu.texture(3, world.Get());
+  pass("generatedScRgb", generated.Get());
+  gpu.read(present.Get(), w, h, measured);
+  gpu.read(generated.Get(), w, h, measured);
+  std::printf("%ux%u mono, Unity alias, peak=paper, paper white, HDR SR and HDR FG written as FP16 (MSAA %u)\n", w, h,
+              samples);
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
-  require(argc == 4, "usage: anvil11_hdr_compose_test PACKED_WITNESS UNITY_DXBC FLOAT16_OUTPUT");
+  if (argc == 7 && !std::strcmp(argv[1], "--paths"))
+    return check_paths(argv[2], argv[3], argv[4], std::strtof(argv[5], nullptr), std::strtof(argv[6], nullptr));
+  require(argc == 4, "usage: anvil11_hdr_compose_test PACKED_WITNESS UNITY_DXBC FLOAT16_OUTPUT | "
+                     "--paths EXPOSED GRADE FLOAT16_OUTPUT PAPER PEAK");
   std::ifstream input(argv[1], std::ios::binary);
   std::array<UINT, 2> size{};
   input.read(reinterpret_cast<char*>(size.data()), sizeof(size));
@@ -234,7 +322,7 @@ int main(int argc, char** argv) {
   check_receipts(frame);
   const auto world_program = gpu.pixel(kComposeShader, "composeWorld");
   const auto sdr_program = gpu.pixel(kComposeShader, "paperWhiteOnly");
-  constexpr float output_parameters[]{203, 1000, 4, 12};
+  constexpr float output_parameters[4]{203, 1000};
   gpu.cb(0, output_parameters, sizeof(output_parameters));
   gpu.texture(0, linear.Get());
   gpu.texture(1, graded.Get());
@@ -257,5 +345,11 @@ int main(int argc, char** argv) {
   frame.final_copy.target = frame.game_buffer = address(movie);
   gpu.texture(3, movie.Get());
   render(frame);
-  std::printf("%ux%u DXBC tap, world compose (MSAA %u), stale-grade fallback and movie written as FP16\n", w, h, samples);
+  // With peak at paper white the curve is off: the world is the stock composite.
+  constexpr float flat_parameters[4]{203, 203};
+  gpu.cb(0, flat_parameters, sizeof(flat_parameters));
+  gpu.texture(3, complete.Get());
+  gpu.draw(world_program.Get(), carrier.Get(), w, h);
+  gpu.read(carrier.Get(), w, h, measured);
+  std::printf("%ux%u DXBC tap, world compose (MSAA %u), stale-grade fallback, movie and peak=paper written as FP16\n", w, h, samples);
 }

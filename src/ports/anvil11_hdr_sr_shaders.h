@@ -12,12 +12,9 @@ struct alignas(16) SrShaderParams {
   uint32_t output_width, output_height;
   float render_offset_x, render_offset_y;
   float paper_white_nits, peak_nits;
-  float knee, knee_width;
-  uint32_t reserved[2]{};
 };
-static_assert(sizeof(SrShaderParams) == 48);
+static_assert(sizeof(SrShaderParams) == 32);
 static_assert(offsetof(SrShaderParams, render_offset_x) == 16);
-static_assert(offsetof(SrShaderParams, knee) == 32);
 
 bool valid_sr_shader_params(const SrShaderParams& params);
 

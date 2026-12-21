@@ -1,4 +1,5 @@
 #include "ports/anvil11_hdr_compose.h"
+#include "ports/anvil11_hdr_curve.h"
 
 namespace anvil11::hdr {
 
@@ -18,7 +19,7 @@ FramePath frame_path(const FrameReceipt& frame, bool sc_rgb_output) {
 
 // The graded RGB comes from a code-value UNORM view before the game's HUD composite.
 // See docs/ANVIL11_HDR.md for the verified paper-white reference and the bounded highlight extension.
-const char kComposeShader[] = R"(
+const char kComposeShader[] = ANVIL11_HDR_CURVE_HLSL R"(
 Texture2D<float4> Exposed : register(t0);
 Texture2D<float4> Graded : register(t1);
 Texture2DMS<float4> Hud : register(t2);
@@ -27,8 +28,7 @@ Texture2D<float4> Complete : register(t3);
 cbuffer Output : register(b0) {
   float paperWhite;
   float peak;
-  float knee;
-  float kneeWidth;
+  float2 unused;
 };
 
 float3 srgbToLinear(float3 color) {
@@ -38,14 +38,7 @@ float3 srgbToLinear(float3 color) {
 float4 composeWorldPixel(int2 xy) {
   float4 grade = Graded.Load(int3(xy, 0));
   float3 linearGrade = srgbToLinear(grade.rgb);
-  float3 light = Exposed.Load(int3(xy, 0)).rgb;
-  float luminance = dot(max(light, 0), float3(.2126, .7152, .0722));
-  if (!(luminance >= 0) || any(light != light)) luminance = 0;
-  luminance = min(luminance, 65504.0);
-  float distance = max(0, luminance - knee) / kneeWidth;
-  float distanceSquared = distance * distance;
-  float gain = 1 + (peak / paperWhite - 1) * distanceSquared / (1 + distanceSquared);
-  float3 world = linearGrade * gain;
+  float3 world = linearGrade * highlightGain(Exposed.Load(int3(xy, 0)).rgb, peak / paperWhite);
 
   float4 hud = .5 * (Hud.Load(xy, 0) + Hud.Load(xy, 1));
   if (all(hud == 0)) return float4(world * (paperWhite / 80), grade.a);

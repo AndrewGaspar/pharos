@@ -1,5 +1,7 @@
 #include "ports/anvil11_hdr_sr_shaders.h"
 
+#include "ports/anvil11_hdr_curve.h"
+
 #include <cmath>
 #include <limits>
 
@@ -13,16 +15,13 @@ bool valid_sr_shader_params(const SrShaderParams& p) {
       !(std::abs(p.render_offset_x) <= kMaxD3D11TextureAxis) ||
       !(std::abs(p.render_offset_y) <= kMaxD3D11TextureAxis))
     return false;
-  if (!std::isfinite(p.paper_white_nits) || !std::isfinite(p.peak_nits) ||
-      p.paper_white_nits < std::numeric_limits<float>::min() || p.peak_nits < p.paper_white_nits ||
-      p.peak_nits > 80 * kMaxFp16 || double(p.peak_nits) / double(p.paper_white_nits) > kMaxFp16)
-    return false;
-  return std::isfinite(p.knee) && p.knee >= 0 && std::isfinite(p.knee_width) &&
-         p.knee_width >= std::numeric_limits<float>::min();
+  return std::isfinite(p.paper_white_nits) && std::isfinite(p.peak_nits) &&
+         p.paper_white_nits >= std::numeric_limits<float>::min() && p.peak_nits >= p.paper_white_nits &&
+         p.peak_nits <= 80 * kMaxFp16 && double(p.peak_nits) / double(p.paper_white_nits) <= kMaxFp16;
 }
 
 // Normalized linear Rec.709 until the caller's negotiated scRGB presentation boundary.
-const char kSrSceneShaders[] = R"(
+const char kSrSceneShaders[] = ANVIL11_HDR_CURVE_HLSL R"(
 Texture2D<float4> ExposedScene : register(t0);
 Texture2D<float4> NativeGrade : register(t1);  // Raw code values through a UNORM view.
 Texture2D<float4> SceneForSr : register(t2);   // Exact same FP16 pixels given to HDR SR.
@@ -36,8 +35,6 @@ cbuffer Frame : register(b0) {
   float2 RenderPixelOffset;  // Agreed sample origin; zero for the offline oracle.
   float PaperWhiteNits;
   float PeakNits;
-  float Knee;
-  float KneeWidth;
 };
 
 float3 decodeSrgb(float3 code) {
@@ -48,27 +45,10 @@ float3 encodeSrgb(float3 light) {
   return lerp(12.92 * light, 1.055 * pow(light, 1.0 / 2.4) - 0.055, step(0.0031308, light));
 }
 
-float gainForLight(float3 exposed) {
-  float luma = dot(max(exposed, 0), float3(0.2126, 0.7152, 0.0722));
-  if (!(luma >= 0) || any(exposed != exposed)) luma = 0;
-  float distance = max(0, min(luma, 65504.0) - Knee);
-  if (!(distance > 0)) return 1.0;
-  // Evaluate the same squared shoulder without overflowing on a narrow knee.
-  float weight;
-  if (distance <= KneeWidth) {
-    float q = distance / KneeWidth;
-    weight = (q * q) / (1.0 + q * q);
-  } else {
-    float inv = KneeWidth / distance;
-    weight = 1.0 / (1.0 + inv * inv);
-  }
-  return 1.0 + (PeakNits / PaperWhiteNits - 1.0) * weight;
-}
-
 float4 prefilter(float4 position : SV_Position) : SV_Target {
   int3 xy = int3(int2(position.xy), 0);
   float4 sdr = NativeGrade.Load(xy);
-  return float4(decodeSrgb(sdr.rgb) * gainForLight(ExposedScene.Load(xy).rgb), sdr.a);
+  return float4(decodeSrgb(sdr.rgb) * highlightGain(ExposedScene.Load(xy).rgb, PeakNits / PaperWhiteNits), sdr.a);
 }
 
 float4 prepareGainGuide(float4 position : SV_Position) : SV_Target {
