@@ -17,6 +17,9 @@
 #ifndef HIGHLIGHT_ROLLOFF
 #define HIGHLIGHT_ROLLOFF 2.5
 #endif
+#ifndef HUD_SCALE  // the HUD's white over paper white: [hdr] hud_white
+#define HUD_SCALE 1.0
+#endif
 float3 highlightGain(float3 light, float peakRatio) {
   if (any(light != light)) light = 0;
   light = clamp(light, 0, 65504.0);

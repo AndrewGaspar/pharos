@@ -311,6 +311,17 @@ float peak_option() {
   return nits;
 }
 
+// The HUD's own white in nits (0: as paper white), as a factor of paper white for the shaders.
+const char* hud_scale() {
+  static const std::string scale = [] {
+    char text[32];
+    const float hud = ini_nits(L"hud_white", 0, 80, 500);
+    snprintf(text, sizeof(text), "%.4f", desktop_configured() && hud > 0 ? hud / paper_white_option() : 1.0f);
+    return std::string(text);
+  }();
+  return scale.c_str();
+}
+
 // How bright the range between paper white and peak is (anvil11_hdr_curve.h). Lower is brighter.
 const char* highlight_rolloff() {
   static const char* const value = [] {
@@ -591,7 +602,7 @@ ComPtr<ID3DBlob> compile(const char* source, const char* entry, const char* prof
     const HMODULE module = LoadLibraryW(L"d3dcompiler_47.dll");
     return module ? reinterpret_cast<Compiler>(reinterpret_cast<void*>(GetProcAddress(module, "D3DCompile"))) : nullptr;
   }();
-  const D3D_SHADER_MACRO macros[]{{"HIGHLIGHT_ROLLOFF", highlight_rolloff()}, {nullptr, nullptr}};
+  const D3D_SHADER_MACRO macros[]{{"HIGHLIGHT_ROLLOFF", highlight_rolloff()}, {"HUD_SCALE", hud_scale()}, {nullptr, nullptr}};
   ComPtr<ID3DBlob> code, diagnostics;
   if (fn && FAILED(fn(source, std::strlen(source), nullptr, macros, nullptr, entry, profile, 0, 0, &code, &diagnostics))) {
     if (diagnostics) ACO_LOG("hdr: compile %s: %s", entry, static_cast<const char*>(diagnostics->GetBufferPointer()));

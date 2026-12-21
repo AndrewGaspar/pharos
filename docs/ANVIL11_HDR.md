@@ -221,7 +221,12 @@ maximum was 393 nits, and DLSS had no failures. In r27 (upscaling off, soft)
 the physical buffer matched the CPU reference with a median error of 0.03%
 above 200 nits, and HUD white was 202.97 nits.
 
-**Not verified.** A real monitor, Unity, DLSS-G, a stream, and a scene with
+**In Unity (live, rayblaster lab, peak 1000).** In r134–r135 the output matched
+the CPU reference with a median error of 0.2–0.9%. In r139 sky seen through
+windows measured 841 nits median (434–907 for 5–95%) with a treetop still
+distinct in it. Runs and sizes: [LUMIERE.md](LUMIERE.md#hdr-on-a-desktop-monitor).
+
+**Not verified.** A real monitor, DLSS-G, a stream, and a scene with
 the sun in view (the brightest light in the captured sky is L = 5).
 
 The transport helper checks the actual containing output
@@ -276,15 +281,17 @@ and `native_eval` in `src/ports/anvil11_hdr_runtime.cpp`,
 - The game's antialiasing is switched off for DLSS and DLAA through
   `[upscaler] game_aa_off`, as for SDR DLSS (live, r18: `antialiasing 1 -> 0 (renderer)`).
 - **Paper white and peak.** `[hdr] paper_white` (default 203, 80–500)
-  sets the game's white and the HUD; `[hdr] peak` (default 0 = the
+  sets the game's white; `[hdr] hud_white` (default 0 = the same, else
+  80–500; "HDR HUD brightness") sets the HUD's during play, while full-screen
+  menus and movies follow paper white; `[hdr] peak` (default 0 = the
   monitor's reported peak, at most 1000; else 80–10000) bounds the
-  highlights. Both are read at startup and only for the desktop route:
+  highlights. All are read at startup and only for the desktop route:
   Quiver streams keep the fixed 203-nit policy.
 - **Vert+ and Unity's culling** are untouched by the carrier: they run
   on the camera and culling uploads. HDR DLSS now records the camera
   after Vert+ (it used to drop any camera with a Vert+ zoom), so its
-  motion matches a Vert+ scene on a display narrower than 16:9 (static;
-  Unity not run, see below).
+  motion matches a Vert+ scene on a display narrower than 16:9 (live in Unity
+  at 2560×1600, r141–r143).
 
 **Borderless at the first launch.** The carrier is chosen when the game
 creates its swapchain, from the window mode in the game's own settings
@@ -298,6 +305,21 @@ ini before launch (static; this combination was not run). The mod doesn't
 write the mode into the settings object before the swapchain: nothing
 shows that the renderer hasn't already read Fullscreen by then, and a game
 that then goes exclusive on the flip carrier is untested.
+
+**Reflex under a headless HDR output.** With an HDR (scRGB FP16) swapchain
+under the lab's headless gamescope, NVIDIA's driver sleep can hold every
+frame for about 100 ms: 10 fps on an idle GPU (live, NVIDIA 620.85.02:
+Unity r129, r131, r135, r137; Syndicate lab runs since r18, including r28,
+the last check of Gaslight dev.13). It varies from run to run, and the cap,
+limiter, vsync, markers and boost make no difference. It was not seen in SDR
+runs or in a real session on a desktop. A Quiver HDR stream uses the same
+kind of output, so it could happen there (not tested). The cause is not
+known. `hold_check` (`src/reflex/reflex.cpp`, all ports) now looks for it:
+when the sleep takes over 60% of the time below 15 fps for two seconds, the
+sleep mode goes off for 1.5 s, and if the frame rate at least doubles it stays
+off for the session (Unity r135: 10 to 57 fps; r137: 10 to 226 fps; Syndicate
+framework r29: 10 to 192 fps). The frame cap
+still holds.
 
 **SDR-only (static).** Frame generation, stereo 3D and FSR. With any of them on at
 startup the carrier is not created and the game runs the ordinary SDR

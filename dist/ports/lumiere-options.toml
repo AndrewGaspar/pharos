@@ -22,7 +22,7 @@ options = ["upscaler.enabled", "upscaler.backend", "upscaler.toggle_key", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.desktop", "hdr.highlights", "hdr.paper_white", "hdr.peak", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
+options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.desktop", "hdr.highlights", "hdr.paper_white", "hdr.hud_white", "hdr.peak", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
 
 [[page]]
 id = "graphics"
@@ -68,11 +68,29 @@ apply = "restart"
 file = "ini"
 type = "int"
 label = "HDR paper white (nits)"
-help = "Brightness of the game's white and of the HUD in HDR. 203 is the HDR reference level."
+help = "Brightness of the game's white in HDR. 203 is the HDR reference level."
 min = 80
 max = 500
 when = { "hdr.desktop" = true }
 level = "advanced"
+apply = "restart"
+
+[option."hdr.hud_white"]
+file = "ini"
+type = "enum"
+label = "HDR HUD brightness"
+help = "Brightness of the HUD during play, separate from the picture's. Full-screen menus follow HDR paper white."
+values = [
+  { value = "0", label = "Same as paper white" },
+  { value = "80", label = "80 nits" },
+  { value = "100", label = "100 nits" },
+  { value = "120", label = "120 nits" },
+  { value = "150", label = "150 nits" },
+  { value = "203", label = "203 nits" },
+  { value = "250", label = "250 nits" },
+  { value = "300", label = "300 nits" },
+]
+when = { "hdr.desktop" = true }
 apply = "restart"
 
 [option."hdr.peak"]
@@ -278,7 +296,7 @@ file = "ini"
 type = "enum"
 label = "Quality mode"
 values = [{value="dlaa", label="DLAA / FSR native AA (100%)"}, {value="quality", label="Quality (67%)"}, {value="balanced", label="Balanced (DLSS 58%, FSR 59%)"}, {value="performance", label="Performance (50%)"}, {value="ultra_performance", label="Ultra performance (33%)"}]
-help = "At the upscaler's own ratios (FSR: 1/1.5, 1/1.7, 1/2, 1/3); the per-axis render scale changes live in exclusive fullscreen. A borderless window that fills its monitor keeps native output and uses the selected scale."
+help = "At the upscaler's own ratios (FSR: 1/1.5, 1/1.7, 1/2, 1/3), live in exclusive fullscreen; a Borderless window keeps native output at the selected scale. With HDR on this monitor, a change needs a restart."
 apply = "live"
 
 [option."upscaler.scale"]

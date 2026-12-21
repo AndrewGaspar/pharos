@@ -62,6 +62,8 @@ struct GameHooks {
   // Optional: verified borderless settings agree with our active HDR mode
   // request even while the native display apply is in progress.
   bool (*hdr_game_mode_matches)(unsigned w, unsigned h, unsigned hz) = nullptr;
+  // Optional: the title has settled (nothing pending) on a display mode other than w x h.
+  bool (*mode_lost)(unsigned w, unsigned h) = nullptr;
 };
 
 struct Profile {

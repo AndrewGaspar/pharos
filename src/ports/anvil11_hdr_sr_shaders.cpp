@@ -77,7 +77,8 @@ float4 composeHud(float4 hdr, float3 guide, float4 ui) {
   float3 d = decodeSrgb(retainedCode);
   float3 n = decodeSrgb(saturate(retainedCode + ui.rgb));
   float3 t = lerp((1.0 - ui.a).xxx, min(1.0, d / max(base, 1e-6)), step(1e-6, base));
-  return float4(n + (hdr.rgb - base) * t, hdr.a);
+  // n = d (the scene through the HUD) + the HUD's own light; only that light follows HUD_SCALE.
+  return float4(n + (hdr.rgb - base) * t + (n - d) * (HUD_SCALE - 1.0), hdr.a);
 }
 
 float4 outputHudAt(int2 xy) {

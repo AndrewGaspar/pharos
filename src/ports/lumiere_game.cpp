@@ -29,6 +29,10 @@
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 
+namespace lumiere {
+void lab_present();  // lumiere_lab.cpp
+}
+
 namespace lumiere_game {
 namespace {
 
@@ -461,6 +465,7 @@ void present(uint64_t frame, bool disable_native_aa) {
   }
   view_frame();
   present_impl(frame, disable_native_aa);
+  lumiere::lab_present();
 }
 
 const char* status() {
@@ -524,6 +529,11 @@ const anvil11::GameHooks kHooks = {
       return geti(g_applied, kWidth) == int(w) && geti(g_applied, kHeight) == int(h) &&
              geti(g_applied, kRefresh) == int(hz) && geti(g_applied, kWindowMode) == 1 &&
              geti(g_settings, kWindowMode) == 1 && get(g_settings, aa) == 0 && get(g_applied, aa) == 0;
+    },
+    .mode_lost = [](unsigned w, unsigned h) {
+      std::lock_guard lk(g_mu);
+      return g_ok && !busy() && !g_mode_sync && geti(g_settings, kModeIndex) >= 0 &&
+             (geti(g_applied, kWidth) != int(w) || geti(g_applied, kHeight) != int(h));
     },
 };
 }  // namespace lumiere_game

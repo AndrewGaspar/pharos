@@ -62,6 +62,11 @@ struct State {
   int64_t sleep_started = 0;
   int64_t overrun_since = 0;              // render thread stopped sleeping (watchdog) at
   uint32_t overrun_skips = 0, overruns = 0, hangs = 0;
+  // A driver that holds every frame for about 100 ms (hold_check below).
+  enum class Hold { watch, trial, done } hold = Hold::watch;
+  int64_t hold_since = 0;
+  uint32_t hold_frames = 0, hold_slow = 0;
+  double hold_sleep_ms = 0, hold_fps = 0;
   // perf
   double sleep_ms_sum = 0;
   uint32_t sleeps = 0;
@@ -191,18 +196,19 @@ bool cpu_limiter(const ReflexOptions& options) {
 void apply_mode(const ReflexOptions& options) {
   const float limit = effective_limit(options);
   if (S.stalled) return;
-  if (S.applied_dev == S.dev && S.applied_mode == options.mode && std::fabs(S.applied_limit - limit) < 0.5f &&
+  const std::string mode(S.hold == State::Hold::trial ? std::string_view("off") : std::string_view(options.mode));
+  if (S.applied_dev == S.dev && S.applied_mode == mode && std::fabs(S.applied_limit - limit) < 0.5f &&
       S.applied_optimize == options.optimize && S.applied_limiter == (cpu_limiter(options) ? "cpu" : "driver"))
     return;
   S.applied_limiter = cpu_limiter(options) ? "cpu" : "driver";
   S.applied_optimize = options.optimize;
   S.applied_dev = S.dev;
-  S.applied_mode = options.mode;
+  S.applied_mode = mode;
   S.applied_limit = limit;
   nv::SetSleepModeParams p{};
   p.version = nv::kSetSleepModeVer;
-  p.bLowLatencyMode = options.mode == "on" || options.mode == "boost";
-  p.bLowLatencyBoost = options.mode == "boost";
+  p.bLowLatencyMode = mode == "on" || mode == "boost";
+  p.bLowLatencyBoost = mode == "boost";
   p.minimumIntervalUs = limit > 0 && S.applied_limiter != "cpu" ? static_cast<nv::NvU32>(1e6 / limit) : 0;
   p.bUseMarkersToOptimize = options.optimize;
   nv::Status st = S.set_sleep_mode(S.dev, &p);
@@ -431,6 +437,49 @@ void cpu_limit(const ReflexOptions& options) {
   g_wait_us += uint64_t(now_us() - now);
 }
 
+// With an HDR (scRGB) swapchain under gamescope the NVIDIA driver can hold every frame until 100 ms
+// after the last one, at any load, cap or vsync setting: 10 fps on an idle GPU, 57-76 with the sleep
+// mode off (Unity r129, r131; driver 620.85.02). Not seen in SDR. When the sleep takes most of the
+// frame below 15 fps for two seconds, the sleep mode goes off for a second and a half; if the game
+// then runs at least twice as fast, Reflex stays off for the session (the frame cap still holds).
+void hold_check() {
+  if (S.hold == State::Hold::done || S.stalled) return;
+  const int64_t now = now_us();
+  if (!S.hold_since || now - S.hold_since > 5000000) {
+    S.hold_since = now;
+    S.hold_frames = S.hold_slow = 0;
+    S.hold_sleep_ms = 0;
+    return;
+  }
+  ++S.hold_frames;
+  const double ms = (now - S.hold_since) / 1000.0;
+  if (S.hold == State::Hold::watch) {
+    if (ms < 1000) return;
+    const bool slow = S.sleeping && S.hold_frames * 1000.0 / ms < 15 && S.hold_sleep_ms > 0.6 * ms;
+    S.hold_slow = slow ? S.hold_slow + 1 : 0;
+    S.hold_fps = S.hold_frames * 1000.0 / ms;
+    if (S.hold_slow >= 2) {
+      S.hold = State::Hold::trial;
+      ACO_LOG("reflex: the driver's sleep holds the game at %.0f fps; trying without it", S.hold_fps);
+    }
+  } else {
+    if (ms < 1500) return;
+    const double fps = S.hold_frames * 1000.0 / ms;
+    if (fps >= 2 * S.hold_fps) {
+      S.hold = State::Hold::done;
+      S.stalled = true;  // the sleep mode is off
+      ACO_LOG("reflex: %.0f fps without the driver's sleep, %.0f with it: Reflex stays off for this session", fps, S.hold_fps);
+    } else {
+      S.hold = State::Hold::done;
+      ACO_LOG("reflex: %.0f fps without the driver's sleep, %.0f with it: keeping Reflex", fps, S.hold_fps);
+    }
+    S.hold_slow = 0;
+  }
+  S.hold_since = now;
+  S.hold_frames = 0;
+  S.hold_sleep_ms = 0;
+}
+
 void reflex_on_present_end(const ReflexOptions& options, bool presented) {
   std::lock_guard lock(S.mutex);
   if (S.present_begun) marker(nv::PRESENT_END, options);
@@ -442,6 +491,7 @@ void reflex_on_present_end(const ReflexOptions& options, bool presented) {
     return;
   }
   cpu_limit(options);
+  hold_check();
   if (!S.present_begun || S.stalled) return;
   ++S.frame_id;
   int64_t t0 = now_us();
@@ -490,6 +540,7 @@ void reflex_on_present_end(const ReflexOptions& options, bool presented) {
   marker(nv::SIMULATION_START, options);
   S.frame_begun = true;
   S.sleep_ms_sum += (t1 - t0) / 1000.0;
+  S.hold_sleep_ms += (t1 - t0) / 1000.0;
   g_wait_us += uint64_t(t1 - t0);
   ++S.sleeps;
   if (t1 - S.last_report >= 2000000) {

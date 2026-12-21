@@ -4,13 +4,21 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Lumière 0.1.0-dev.11 and Gaslight 0.1.0-dev.14:
+
+- **HDR on a desktop monitor works in Unity** (Lumière). With DLSS below 100 %, dev.10's code never showed HDR or DLSS in the world: Unity didn't know the DLSS size as a display mode. Lumière now adds it to the game's mode list, and 16:10 monitors use the size Unity really renders at. Live in the lab at 5120x1440 and 2560x1600, with DLSS Quality, DLAA and upscaling off. Not yet seen on a physical monitor. See [LUMIERE.md](LUMIERE.md#hdr-on-a-desktop-monitor).
+- **The new highlight curve** of Gaslight dev.13 is in Lumière too (`[hdr] highlights`).
+- **HUD brightness** (`[hdr] hud_white`, Sight: Display, restart; both ports): the HUD can be dimmer or brighter than the picture. Default: the same.
+- **Reflex watchdog** (both ports): when NVIDIA's driver sleep holds the game near 10 fps, as in some HDR lab runs, Reflex switches off for the session.
+- Unity's cloth already moves on every frame, so Lumière has no cloth option ([measured](LUMIERE.md#cloth-simulation-rate)).
+
 Gaslight 0.1.0-dev.13:
 
 - **Cloth follows the frame rate** (`[cloth] mode=render`, Sight: Graphics, live). Syndicate moves clothes at 30 Hz near the camera and 20 to 10 Hz further away. This turns on the game's own AC.ini switch, `FlexibleMotionSimulationFPS`, without a restart. Evie's coat went from a new pose in 14-50 % of frames to 98-99 % (lab r26). Off by default. See [GASLIGHT.md](GASLIGHT.md#cloth-simulation-rate).
 - **New HDR highlight curve** (shared with Lumière's next build). The old one flattened bright clouds and sunlit surfaces, then rose abruptly, and bleached their colour. Highlights now follow the scene's light smoothly up to the monitor's peak. `[hdr] highlights` picks soft, standard or strong. See [ANVIL11_HDR.md](ANVIL11_HDR.md).
 - When HDR is refused because the game started in Fullscreen, the log says that one more restart is needed.
 
-Gaslight 0.1.0-dev.12 (Lumière: next development build, not yet run in Unity): **HDR on a desktop monitor** (`[hdr] desktop`). Native FP16 scRGB HDR on a local HDR monitor of any size and refresh, in Borderless at the monitor's resolution, with DLSS at any quality or scale, DLAA, or upscaling off; paper white and peak are options (`[hdr] paper_white`, `peak`). Frame generation, stereo and FSR keep the game in SDR, and an output that isn't HDR falls back to SDR with a log line naming the switches to set (Linux: the monitor in HDR mode, `PROTON_ENABLE_WAYLAND=1`, `PROTON_ENABLE_HDR=1`). Syndicate was measured on framework at 2560×1440 and 5120×1440 (lab r18–r24: 0 DLSS failures, world to 981 nits, HUD 202.97 nits); Unity is static only so far. Details: [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desktop-monitor).
+Gaslight 0.1.0-dev.12 (Lumière: dev.11): **HDR on a desktop monitor** (`[hdr] desktop`). Native FP16 scRGB HDR on a local HDR monitor of any size and refresh, in Borderless at the monitor's resolution, with DLSS at any quality or scale, DLAA, or upscaling off; paper white and peak are options (`[hdr] paper_white`, `peak`). Frame generation, stereo and FSR keep the game in SDR, and an output that isn't HDR falls back to SDR with a log line naming the switches to set (Linux: the monitor in HDR mode, `PROTON_ENABLE_WAYLAND=1`, `PROTON_ENABLE_HDR=1`). Syndicate was measured on framework at 2560×1440 and 5120×1440 (lab r18–r24: 0 DLSS failures, world to 981 nits, HUD 202.97 nits); Unity is static only so far. Details: [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desktop-monitor).
 
 Lumière 0.1.0-dev.3: Unity renders at any display shape and size.
 

@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -107,6 +109,130 @@ struct ExitWatch {
     if (g_lo) log_stack("the process is ending (ExitProcess: DLL detach)", nullptr);
   }
 } g_exit_watch;
+// ---- cloth probe N: does every cloth get a new pose on every rendered frame? ----
+// (docs/LUMIERE.md, "Cloth simulation rate"). Reads only: at each Present, a hash of each cloth's
+// simulated vertices, the frame time its component was stepped with and the component's step mode.
+// The component of the task UpdateMotionComponentsSim (0x1d96e10) is recognised by its shape: a vtable
+// among the cloth classes', a list of cloths at +0x2d0, and vertices behind each of them.
+constexpr uintptr_t kClothVtables = 0x3028000, kClothVtablesEnd = 0x302c000;
+struct ClothSample {
+  uint32_t frame;
+  uintptr_t component, cloth;
+  uint32_t vertices;
+  uint64_t pose;
+  float dt, carry;
+  int mode, rate, active;
+  int64_t qpc;
+};
+std::atomic<int> g_cloth_probe{0};
+bool g_cloth_probing = false;
+uint32_t g_cloth_frame = 0;
+std::vector<uintptr_t> g_cloth_components;
+std::vector<ClothSample> g_cloth_samples;
+
+bool peek(uintptr_t a, void* out, size_t n) {
+  SIZE_T got = 0;
+  return a && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(a), out, n, &got) && got == n;
+}
+template <typename T>
+bool peek(uintptr_t a, T& out) {
+  return peek(a, &out, sizeof(T));
+}
+
+bool cloth_vtable(uintptr_t v) { return v >= g_lo + kClothVtables && v < g_lo + kClothVtablesEnd && !(v & 7); }
+
+bool has_cloth(uintptr_t c) {
+  uintptr_t list = 0, inst = 0, cloth = 0, data = 0;
+  uint16_t count = 0;
+  uint32_t vertices = 0;
+  int mode = -1;
+  float last[4];
+  return peek(c + 0x2da, count) && count && count <= 64 && peek(c + 0x5c, mode) && mode >= 0 && mode < 8 &&
+         peek(c + 0x2d0, list) && peek(list, inst) && peek(inst + 8, cloth) && peek(cloth + 0x200, vertices) &&
+         vertices && vertices <= 20000 && peek(cloth + 0x1f8, data) && peek(data + 16 * (vertices - 1), last);
+}
+
+void find_cloth_components() {
+  g_cloth_components.clear();
+  std::vector<uint8_t> buf;
+  MEMORY_BASIC_INFORMATION m{};
+  for (uintptr_t a = 0x10000; a < 0x7fff00000000 && VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m));
+       a = reinterpret_cast<uintptr_t>(m.BaseAddress) + m.RegionSize) {
+    if (m.State != MEM_COMMIT || m.Type != MEM_PRIVATE || (m.Protect & 0xff) != PAGE_READWRITE || (m.Protect & PAGE_GUARD))
+      continue;
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(m.BaseAddress);
+    for (size_t off = 0; off < m.RegionSize; off += 1 << 20) {
+      buf.resize(std::min<size_t>(m.RegionSize - off, 1 << 20));
+      if (!peek(begin + off, buf.data(), buf.size())) continue;
+      for (size_t i = 0; i + 8 <= buf.size(); i += 16)
+        if (cloth_vtable(*reinterpret_cast<const uintptr_t*>(buf.data() + i)) && has_cloth(begin + off + i))
+          g_cloth_components.push_back(begin + off + i);
+    }
+  }
+}
+
+void sample_cloth() {
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  std::vector<uint8_t> verts;
+  for (const uintptr_t c : g_cloth_components) {
+    uintptr_t vt = 0, list = 0;
+    uint16_t count = 0;
+    uint8_t active = 0;
+    ClothSample s{g_cloth_frame, c, 0, 0, 0, 0, 0, -1, -1, 0, now.QuadPart};
+    if (!peek(c, vt) || !cloth_vtable(vt) || !peek(c + 0x2d0, list) || !peek(c + 0x2da, count) || !count ||
+        count > 64 || !peek(c + 0x2b4, s.dt) || !peek(c + 0x2f0, s.carry) || !peek(c + 0x5c, s.mode) ||
+        !peek(c + 0x6c, s.rate) || !peek(c + 0x2bc, active))
+      continue;
+    s.active = active;
+    for (unsigned i = 0; i < count; ++i) {
+      uintptr_t inst = 0, data = 0;
+      s.cloth = 0;
+      if (!peek(list + 8 * i, inst) || !peek(inst + 8, s.cloth) || !peek(s.cloth + 0x200, s.vertices) ||
+          !peek(s.cloth + 0x1f8, data) || !s.vertices || s.vertices > 20000)
+        continue;
+      verts.resize(size_t(s.vertices) * 16);
+      if (!peek(data, verts.data(), verts.size())) continue;
+      s.pose = 0xcbf29ce484222325ull;
+      for (const uint8_t b : verts) s.pose = (s.pose ^ b) * 0x100000001b3ull;
+      g_cloth_samples.push_back(s);
+    }
+  }
+}
+
+void cloth_present() {
+  const int left = g_cloth_probe.load();
+  if (left <= 0) return;
+  if (!g_cloth_probing) {
+    g_cloth_probing = true;
+    g_cloth_samples.clear();
+    find_cloth_components();
+  }
+  ++g_cloth_frame;
+  sample_cloth();
+  if (left == 1) {
+    if (FILE* f = _wfopen((aco::out_dir() + L"\\cloth-steps.csv").c_str(), L"w")) {
+      LARGE_INTEGER hz;
+      QueryPerformanceFrequency(&hz);
+      fprintf(f, "frame,seconds,component,cloth,vertices,pose,dt,carry,mode,rate,active\n");
+      for (const auto& s : g_cloth_samples)
+        fprintf(f, "%u,%.6f,%llx,%llx,%u,%016llx,%.6f,%.6f,%d,%d,%d\n", s.frame, double(s.qpc) / double(hz.QuadPart),
+                (unsigned long long)s.component, (unsigned long long)s.cloth, s.vertices, (unsigned long long)s.pose, s.dt,
+                s.carry, s.mode, s.rate, s.active);
+      fclose(f);
+    }
+    std::string kinds;
+    for (size_t i = 0; i < g_cloth_components.size() && i < 12; ++i) {
+      uintptr_t vt = 0;
+      char b[24];
+      if (peek(g_cloth_components[i], vt)) snprintf(b, sizeof(b), " 0x%llx", (unsigned long long)(vt - g_lo)), kinds += b;
+    }
+    ACO_LOG("cloth: probe wrote %zu samples of %zu components, vtables%s", g_cloth_samples.size(),
+            g_cloth_components.size(), kinds.c_str());
+    g_cloth_probing = false;
+  }
+  g_cloth_probe = left - 1;
+}
 }  // namespace
 
 // `quiver lab call lumiere lmem ptr +RVA [off...]`: follows pointers (the value at +RVA, then at
@@ -170,6 +296,8 @@ std::string lmem(const std::vector<std::string>& a, bool& ok) {
 }
 
 // At the game's first device, in the lab only.
+void lab_present() { cloth_present(); }
+
 void install_lab_watch() {
   if (!aco::lab_active() || g_lo) return;
   g_lo = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -182,6 +310,14 @@ void install_lab_watch() {
                        reinterpret_cast<void*>(hk_terminate), reinterpret_cast<void**>(&o_terminate));
   AddVectoredExceptionHandler(1, veh);
   aco::lab_verb("lmem", [](const std::vector<std::string>& a, bool& ok) { return lmem(a, ok); });
+  aco::lab_verb("cloth", [](const std::vector<std::string>& a, bool& ok) -> std::string {
+    if (a.empty() || a[0] != "probe" || g_cloth_probe.load() > 0) {
+      ok = false;
+      return "\"cloth probe [FRAMES] (one at a time)\"";
+    }
+    g_cloth_probe = a.size() > 1 ? std::clamp(atoi(a[1].c_str()), 1, 2000) : 240;
+    return "{\"probe\":" + std::to_string(g_cloth_probe.load()) + "}";
+  });
   // `quiver lab where lumiere`: the main camera's position and heading from its b2 upload (Anvil's
   // world is Z up; yaw 0 = +X, 90 = +Y). `quiver lab turn` does not move Unity's camera (the
   // lab's mouse is not read in-world); turn with the pad's right stick (docs/LUMIERE.md, Culling).

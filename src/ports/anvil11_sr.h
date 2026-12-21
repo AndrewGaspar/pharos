@@ -112,6 +112,11 @@ bool scaling_modes();
 // A mode list for the game follows: the desktop size and the real modes (they set the smallest
 // render scale the game survives; docs/GASLIGHT.md, "Smallest render size").
 void begin_modes(UINT desk_w, UINT desk_h, const std::vector<std::pair<UINT, UINT>>& modes);
+// Desktop HDR with DLSS starts at the monitor's size and asks for the render size once NGX is ready.
+// Unity reads the mode list only at startup and takes the closest mode of the shape when the size
+// isn't in it: the size to add to that list (false: nothing to add).
+bool hdr_startup_mode(UINT desk_w, UINT desk_h, UINT* w, UINT* h);
+void enter_mode(UINT shown_w, UINT shown_h, UINT real_w, UINT real_h);
 void show_mode(UINT* w, UINT* h);  // a real mode's size -> the size the game is shown
 bool real_mode(UINT* w, UINT* h);  // a shown mode's real size (false: not one we showed)
 void shown_size(UINT w, UINT h, UINT* sw, UINT* sh);  // a real size as the shown modes scale it

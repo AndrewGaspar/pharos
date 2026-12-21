@@ -20,12 +20,10 @@ filter it into the FP16 scRGB swapchain. The independent Gamescope
 capture peaked at 999.375 nits. The 16:9 Bink image fit within the
 phone frame and peaked at 202.45 nits. [Quiver HDR setup](ANVIL11_HDR.md)
 
-Desktop HDR (`[hdr] desktop=1`, Sight **HDR on this monitor**; development, not yet
-released) gives Unity native HDR on a local HDR monitor of any size, with DLSS at any quality,
+Desktop HDR (`[hdr] desktop=1`, Sight **HDR on this monitor**) gives Unity native HDR on a local HDR monitor of any size, with DLSS at any quality,
 DLAA or upscaling off; Vert+ and the culling widening keep running, and HDR DLSS now records the
-camera after Vert+. It was verified live with Syndicate on framework (2560×1440 and 5120×1440,
-r18–r24) but **not yet run in Unity** (static only: the build and the options lint). What
-remains is in [HDR on a desktop monitor](#hdr-on-a-desktop-monitor-not-run-in-unity).
+camera after Vert+. It runs in Unity since dev.11 (rayblaster lab, r134-r143, 5120×1440 and
+2560×1600): [HDR on a desktop monitor](#hdr-on-a-desktop-monitor).
 [Desktop HDR](ANVIL11_HDR.md#hdr-on-a-desktop-monitor)
 
 SDR frame generation and stereo default to off.
@@ -895,11 +893,42 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   (2867, 1319). The DXVK output remained 2868×1320. An exclusive-fullscreen control kept its prior
   behavior. This fixture measured size and placement through the spatial fallback on AMD.
 
-## HDR on a desktop monitor (not run in Unity)
+## HDR on a desktop monitor
 
 The shared carrier is described in [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desktop-monitor).
-What is Unity-specific, all static (Unity is not installed on framework, where the feature was
-tested with Syndicate):
+
+**Live** (rayblaster lab, headless HDR10, peak 1499 nits, `highlights=standard` unless noted; NVIDIA 620.85.02):
+
+| Run | Display | Scaling | World max (nits) | DLSS ok / failed | Notes |
+|---|---|---|---|---|---|
+| r130 | 5120×1440@60 | Quality | 203 | 0 / 0 | dev.10's code: HDR and DLSS never ran (first fix below) |
+| r134-r135 | 5120×1440@60 | Quality, 3413×960 | 811-816 | 2629 / 0 | median error against the CPU curve 0.2-0.9 % |
+| r136, r138, r139 | 5120×1440@240 | Quality | 826; 937 with sky | 12198 / 0 | sky through windows: median 841 nits, 5-95 % 434-907 |
+| r137 | 5120×1440@240 | off | 900 | - | night courtyard, fires |
+| r141 | 2560×1600@240 | DLAA | 701 | 2519 / 0 | |
+| r142 | 2560×1600@240 | Quality | 203 | 0 / 0 | picture in the middle third (second fix below) |
+| r143 | 2560×1600@240 | Quality, 1708×1067, `strong` | 750 | 1696 / 0 | |
+| r144 | 5120×1440@240 | Quality, SDR | - | 1361 / 0 | HDR off: unchanged, 229 fps |
+
+- **The mode has to be in the list at startup.** Unity reads the DXGI mode list once and resolves a
+  requested size to its closest entry. The HDR split starts at the monitor's size and then asks for
+  the DLSS size, which was not in the list, so the game went back to the monitor's size (r130). With
+  desktop HDR and DLSS below 100 %, Lumière now adds that size to the list, once for each refresh
+  rate of the monitor's size, in place of the smallest modes (`add_mode`, `src/ports/anvil11.cpp`).
+  If the game still leaves the mode, it is asked again up to five times (`mode_lost`).
+- **One size on 16:10.** 2560×1600 Quality is 1707×1067, but Unity accepts only 1708×1067 and makes
+  its targets that size. The copy correction needs equal sizes, so the picture stayed in the middle
+  third (r142; probably also r126's 853 columns). With desktop HDR, a row that differs by at most 4
+  pixels is now the render size too (`client_of`, `src/ports/anvil11_sr.cpp`).
+- **HUD brightness.** `[hdr] hud_white=100` took the minimap from 203 to 100 nits and left the world
+  unchanged (r134-r135). Full-screen menus and movies stay at paper white.
+- **Reflex.** The driver's sleep held some HDR runs at 10 fps; see "Reflex under a headless HDR
+  output" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
+
+Not verified: a physical monitor, the open garden or Paris by day, the sun in view, alt-tab, monitors
+whose shape Unity has no class for (3:2, 2:1), and a change of quality while HDR runs (it needs a restart).
+
+Unity-specific details (static, before the runs above):
 
 - **Reshaped mode rows.** On a display whose shape Unity has no class for, the game is shown a
   neighbouring shape ([Display shapes](#display-shapes)): at 2560×1600 Quality it picks
@@ -918,20 +947,15 @@ tested with Syndicate):
   `[display] view=extend` (the default) is assumed; with `view=game` on 16:10 the scene is smaller
   than the buffer and HDR DLSS is expected to decline (paper white world), not tested.
 
-To verify on rayblaster (when nothing plays there and the Ubisoft login is free), with the
-`lumiere` lab instance, `--source agent:<name>`:
+## Cloth simulation rate
 
-1. Save its `lab.toml` and cloned `AC.ini`. `quiver --machine rayblaster lab edit lumiere
-   display=2560x1600@60 display.hdr=on display.fullscreen=on`; `lab set lumiere
-   acini:Graphics.WindowMode=1 acini:Graphics.DisplayWidth=2560 acini:Graphics.DisplayHeight=1600`.
-2. Launch `build/ports/lumiere/mod` with `lumiere.ini` `[hdr] desktop=1` and `[upscaler]
-   enabled=1 quality=quality`; reach the world; check `quiver lab call lumiere hdr` (`desktop.mode`
-   `dlss`, target 1707×1067 → 2560×1600, `hdr_sr.status` `evaluated`), `sr` (DLSS ok, 0 failures),
-   the log (`desktop DLSS plan`, `accepted the native backbuffer echo`, `first SR scene rendered`,
-   `sr: Vert+ on`), and `quiver lab shot lumiere --hdr` (world above 203 nits, HUD at 202.97).
-3. Repeat with `quality=dlaa`, `enabled=0` (expect `requesting Unity native 2560x1600 scene mode`),
-   and at 5120×1440 (3413×960) and 1920×1080. Check the Bink intro fits 16:9 at 2560×1600.
-4. Restore the instance's display, HDR, fullscreen and Sight flags and `AC.ini`.
+Unity needs no counterpart of Gaslight's `[cloth] mode`. Its cloth task (`UpdateMotionComponentsSim`,
+0x1d96e10; step 0x1d96e80, the solver's only caller) steps at least once per rendered frame and has no
+table of rates by distance (static, r135 dump). **Measured** (r140, `quiver lab call lumiere cloth probe
+300`, which hashes each cloth's vertices at every Present): the 8 active cloths had a new pose on
+96-100 % of frames standing (82 fps) and 97-100 % walking (78 fps). Only the prologue's Versailles hall
+was measured, not a crowd. Static only: the step uses a fixed 1/30 s (mode 1, rate 0 = 30) however short
+the frame is, so cloth may move faster than real time above 30 fps.
 
 ## Not verified
 

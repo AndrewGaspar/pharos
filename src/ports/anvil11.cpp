@@ -599,6 +599,36 @@ HRESULT STDMETHODCALLTYPE hk_ResizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DE
 std::atomic<int> g_mode_logs{0};
 std::atomic<int> g_desc_out_logs{0};
 HRESULT STDMETHODCALLTYPE hk_OutputGetDesc(IDXGIOutput* o, DXGI_OUTPUT_DESC* d);
+// Enters w x h in a mode list of n entries, once for each refresh rate of the desktop's size dw x dh,
+// in place of the smallest modes (the game asked for n entries). The list keeps DXGI's size order.
+template <class Mode>
+void add_mode(Mode* modes, UINT n, UINT dw, UINT dh, UINT w, UINT h) {
+  std::vector<Mode> list(modes, modes + n), added;
+  for (const Mode& m : list) {
+    if (m.Width == w && m.Height == h) return;
+    if (m.Width != dw || m.Height != dh) continue;
+    Mode extra = m;
+    extra.Width = w;
+    extra.Height = h;
+    added.push_back(extra);
+  }
+  const auto area = [](const Mode& m) { return uint64_t(m.Width) * m.Height; };
+  size_t kept = 0;  // modes under 720 lines: nobody plays at them
+  for (const Mode& m : list) kept += m.Height >= 720;
+  if (added.empty() || added.size() > list.size() - kept) {
+    ACO_LOG("hdr: no room for %ux%u in the game's mode list (%u modes, %zu refresh rates)", w, h, n, added.size());
+    return;
+  }
+  for (size_t i = 0; i < added.size(); ++i)
+    list.erase(std::min_element(list.begin(), list.end(), [&](const Mode& a, const Mode& b) { return area(a) < area(b); }));
+  const auto at = std::find_if(list.begin(), list.end(),
+                               [&](const Mode& m) { return m.Width > w || (m.Width == w && m.Height > h); });
+  list.insert(at, added.begin(), added.end());
+  std::copy(list.begin(), list.end(), modes);
+  anvil11::sr::enter_mode(w, h, dw, dh);
+  ACO_LOG("hdr: %ux%u added to the game's mode list for %ux%u (%zu refresh rates)", w, h, dw, dh, added.size());
+}
+
 template <class Mode>
 void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT hr, void* caller) {
   if (FAILED(hr) || !n || !from_game(caller)) return;
@@ -632,6 +662,7 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
     }
     anvil11::sr::begin_modes(dw, dh, real);
     for (UINT i = 0; i < *n; ++i) anvil11::sr::show_mode(&modes[i].Width, &modes[i].Height);
+    if (UINT w = 0, h = 0; anvil11::sr::hdr_startup_mode(dw, dh, &w, &h)) add_mode(modes, *n, dw, dh, w, h);
   }
   if (g_mode_logs.fetch_add(1) < 64)
     ACO_LOG("output %s: %u modes%s%s (caller 0x%llx)", what, *n, modes ? "" : " (count)",

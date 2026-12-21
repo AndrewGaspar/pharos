@@ -409,7 +409,17 @@ std::atomic<IDXGISwapChain*> g_wide_owner{nullptr};
 Size client_of(UINT w, UINT h, float s) {
   if (w && stream_carrier() == Size{w, h}) w /= 2;
   if (s >= 1.0f || !w || !h) return {w, h};
-  return {scaled_by(w, s), scaled_by(h, s)};
+  const Size r{scaled_by(w, s), scaled_by(h, s)};
+  // Desktop HDR copies between the game's scene targets and the split's buffer, so both need one
+  // size. Unity makes the targets at the row it was shown: 1708x1067 for 2560x1600's 1707x1067,
+  // and with a pixel between them neither HDR nor DLSS ran and the picture stayed in the middle
+  // third (live, r142). A row that differs by rounding only is taken as the render size.
+  if (profile().mode_shape && hdr::desktop_requested()) {
+    Size row = r;
+    profile().mode_shape(r.w, r.h, &row.w, &row.h);
+    if (row.h == r.h && std::abs(int(row.w) - int(r.w)) <= 4) return row;
+  }
+  return r;
 }
 // A real mode's size at render scale s, as the game is shown it in mode lists and desktop queries
 // (profile().mode_shape; otherwise its render size).
@@ -3606,6 +3616,21 @@ void display_size(UINT* w, UINT* h) {
 }
 
 bool scaling_modes() { return g_display_configured && cur_scale() < 1.0f; }
+
+bool hdr_startup_mode(UINT desk_w, UINT desk_h, UINT* w, UINT* h) {
+  if (!profile().mode_shape || !hdr::desktop_requested() || !config().sr_enabled || !g_display_configured ||
+      cur_scale() < 1.0f)
+    return false;
+  unsigned rw, rh;
+  return hdr_mode_sizes(desk_w, desk_h, std::clamp(config().render_scale(false), 0.25f, 1.0f), &rw, &rh, w, h) &&
+         (*w != desk_w || *h != desk_h);
+}
+
+void enter_mode(UINT shown_w, UINT shown_h, UINT real_w, UINT real_h) {
+  std::lock_guard lk(g_modes_mu);
+  if (g_gens.empty()) g_gens.push_back({1.0f, {}});
+  g_gens.back().map.push_back({{shown_w, shown_h}, {real_w, real_h}});
+}
 #ifdef ANVIL11_STEREO_REPLAY
 bool stereo_native_frame() { return g_installed && !g_routing; }
 float stereo_projection_zoom() { return vert_zoom(); }
@@ -4273,6 +4298,27 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       g_live_pending = g_live_hdr_stream = true;
       ACO_LOG("hdr: requesting Unity native %ux%u scene mode through the game's settings path",
               native_stream.w, native_stream.h);
+    }
+    // A game that settles on another mode than the HDR split asked for leaves a scene that doesn't
+    // match the split's buffer: neither DLSS nor the HDR scene runs. In Unity that happened because
+    // the size wasn't in the mode list it read at startup (live, r130), which add_mode() in
+    // anvil11.cpp now prevents (r134). This is the safety net: ask again, a few times.
+    if (hdr_desktop_dlss && hdr_game_mode && sc == C.sc && g_game && g_game->mode_lost && g_live_request &&
+        !g_live_pending && frame % 30 == 0) {
+      static unsigned lost = 0, asked = 0;
+      UINT w = C.dw, h = C.dh;
+      shown_size(w, h, &w, &h);
+      if (!g_game->mode_lost(w, h)) {
+        lost = asked = 0;
+      } else if (++lost >= 2 && asked < 5) {
+        lost = 0;
+        ++asked;
+        g_live_res = {};
+        g_live_refresh = 0;
+        g_live_hdr_stream = false;
+        g_live_pending = true;
+        ACO_LOG("hdr: the game left the %ux%u mode the HDR split needs: asking for it again (%u of 5)", w, h, asked);
+      }
     }
     if (g_live_pending && frame >= g_live_retry) {
       g_live_retry = frame + 30;

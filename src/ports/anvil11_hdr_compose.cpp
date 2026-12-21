@@ -48,7 +48,7 @@ float4 composeWorldPixel(int2 xy) {
                              step(1e-6, linearGrade));
   float3 afterNative = srgbToLinear(saturate(grade.rgb * transparency + hud.rgb));
   float3 emission = max(0, afterNative - afterShade);
-  return float4((world * transmission + emission) * (paperWhite / 80), grade.a);
+  return float4((world * transmission + emission * HUD_SCALE) * (paperWhite / 80), grade.a);
 }
 
 float4 composeWorld(float4 position : SV_Position) : SV_Target {
