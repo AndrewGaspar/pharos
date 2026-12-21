@@ -32,7 +32,7 @@ constexpr bool checked_stream_modes() {
     StreamSrRequest request;
     request.begin(10);
     request.accepted_hz = hz;
-    if (request.accepts_echo(11, hz) != (hz == 60 || hz == 120)) return false;
+    if (request.accepts_echo(11, hz) != (hz != 0)) return false;  // the request's own rate, any refresh
   }
   return true;
 }
@@ -64,3 +64,20 @@ static_assert(stream_sr_layout({2868, 1320}, 120, true) == kGaslightPhoneSrLayou
 static_assert(stream_sr_split(kGaslightPhoneSrLayout, {2868, 1320}, false, true, true));
 static_assert(!stream_sr_split(kGaslightPhoneSrLayout, {2868, 1320}, false, true));
 static_assert(!stream_sr_split(kGaslightPhoneSrLayout, {1721, 792}, false, true, true));
+
+// Unity's reshaped mode row (2560x1600 at Quality: rendered 1707x1067, shown 1708x1067).
+constexpr RenderLayout kDesktop1610{{1707, 1067}, {2560, 1600}};
+static_assert(stream_sr_split(kDesktop1610, {1708, 1067}, false, true, false, {1708, 1067}));
+static_assert(!stream_sr_split(kDesktop1610, {1708, 1067}, false, true));
+static_assert(!stream_sr_split(kDesktop1610, {1708, 1067}, false, false, false, {1708, 1067}));
+static_assert(stream_sr_split(kDesktop1610, {2560, 1600}, false, true, true, {1708, 1067}));
+static_assert(StreamSrRequest{}.accepts_echo(0, 240) == false);
+
+// Desktop geometry: the monitor at any shape, or before startup ends a smaller bootstrap surface.
+static_assert(desktop_extent({5120, 1440}, {5120, 1440}, false) == Extent{5120, 1440});
+static_assert(desktop_extent({2560, 1600}, {2560, 1600}, false) == Extent{2560, 1600});
+static_assert(desktop_extent({1600, 900}, {2560, 1440}, true) == Extent{1600, 900});
+static_assert(desktop_extent({1600, 900}, {2560, 1440}, false) == Extent{});
+static_assert(desktop_extent({2560, 1440}, {1920, 1080}, true) == Extent{});
+static_assert(desktop_extent({0, 900}, {2560, 1440}, true) == Extent{});
+static_assert(desktop_extent({320, 200}, {320, 200}, false) == Extent{});

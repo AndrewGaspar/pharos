@@ -84,6 +84,145 @@ The fixture used a synthetic receipt and did not establish HDR scanout.
 
 ## Guarded runtime candidate
 
+### HDR on a desktop monitor
+
+`[hdr] desktop=1` (Sight: **HDR on this monitor**, Display page) gives
+Lumière and Gaslight native HDR on a local HDR monitor of any size and
+refresh. It is the same carrier as the Quiver streams (a private RGBA8
+game buffer, a 2-buffer FP16 scRGB flip swapchain, the exact tone-map
+tap, five-pass frame receipts) with a desktop geometry guard instead of
+the stream's. Code: `desktop_configured`, `desktop_mono`, `plan_desktop`
+and `native_eval` in `src/ports/anvil11_hdr_runtime.cpp`,
+`desktop_extent` in `src/ports/anvil11_hdr_layout.h`, and
+`hdr_mode_sizes`, `wanted_scale` and the DLAA arming in
+`src/ports/anvil11_sr.cpp`. Default off; with it off nothing changes
+(static: every new path is behind `desktop_configured()`).
+
+**What runs in HDR (live, framework lab r18–r24, below).**
+
+- **Any monitor size.** The game's buffer must be the monitor's size once
+  startup is over, in Borderless (`Game window mode at startup`). Before
+  then any bootstrap surface up to the monitor's size is carried
+  (Syndicate's 1600×900, Unity's 1280×720 or the saved mode).
+- **DLSS at any quality or custom scale.** After 120 frames, with the
+  game filling the monitor, the target is planned from the configured
+  render scale with the same scale floor and mode-list shapes as SDR
+  DLSS (`sr::hdr_mode_sizes`: `client_of`, `shown_of`, `safe_scale`).
+  Once NGX is ready the game is asked for that mode through its own
+  settings path (the stream's signed Quality request), and NGX
+  reconstructs the linear FP16 scene (IsHDR, unit exposure) to the
+  monitor's size. The quality is read at startup: a change applies at the
+  next start.
+- **DLAA** (`quality=dlaa` or scale 1, or a floor that lifts the scale
+  to 1): no mode change; NGX evaluates the native scene at the monitor's
+  size once NGX is up and the game's antialiasing is off.
+- **Upscaling off:** native HDR, the game's own antialiasing.
+- The game's antialiasing is switched off for DLSS and DLAA through
+  `[upscaler] game_aa_off`, as for SDR DLSS (live, r18: `antialiasing 1 -> 0 (renderer)`).
+- **Paper white and peak.** `[hdr] paper_white` (default 203, 80–500)
+  sets the game's white and the HUD; `[hdr] peak` (default 0 = the
+  monitor's reported peak, at most 1000; else 80–10000) bounds the
+  highlights. Both are read at startup and only for the desktop route:
+  Quiver streams keep the fixed 203-nit policy.
+- **Vert+ and Unity's culling** are untouched by the carrier: they run
+  on the camera and culling uploads. HDR DLSS now records the camera
+  after Vert+ (it used to drop any camera with a Vert+ zoom), so its
+  motion matches a Vert+ scene on a display narrower than 16:9 (static;
+  Unity not run, see below).
+
+**SDR-only (static).** Frame generation, stereo 3D and FSR. With any of them on at
+startup the carrier is not created and the game runs the ordinary SDR
+path, with the reason logged (`hdr: HDR output requested; using SDR
+because frame generation is on …`). Turning FG on later is ignored while
+HDR runs (logged once); turning stereo on retires HDR to SDR for the
+session. `[display] resolution` and `refresh` are ignored while HDR owns
+the layout (logged); the monitor's mode is used. The DLSS hotkey does
+nothing in HDR. HDR DLSS runs without camera jitter (as in the streams),
+so DLAA in HDR is temporal smoothing without sub-pixel jitter.
+
+**Fallback.** If DXGI reports no HDR output on the game's monitor, the
+log lists each output's colour space, bit depth and peak and says what to
+set, for example (framework r24, SDR gamescope):
+
+```
+hdr: output 0 (the game's monitor): colour space 0 (12 = HDR10/PQ), 10 bits, peak 1499.0 nits, attached=1
+hdr: HDR requested but the output isn't HDR (PROTON_ENABLE_HDR=unset DXVK_HDR=unset PROTON_ENABLE_WAYLAND=unset ENABLE_GAMESCOPE_WSI=unset): launch with PROTON_ENABLE_HDR=1 (DXVK's HDR colour spaces) and PROTON_ENABLE_WAYLAND=1 under a compositor with HDR on for this monitor; using SDR
+```
+
+The game then runs SDR with the configured upscaler (r24: the SDR DLSS
+Quality request at frame 120, 980 DLSS evaluations, 0 failures). A
+window that leaves the monitor-filling size, a partial Present or an
+output that leaves HDR retires the carrier to RGBA8 SDR for the session
+(`hdr: desktop HDR retired …`), as for the streams. Nothing presents
+black: before a world frame is matched the game's own image is shown at
+paper white.
+
+**Linux (Proton, Wayland).** The mod only sees DXGI. DXVK reports an HDR
+output (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020` in `GetDesc1`) only
+with `DXVK_HDR=1` (GE-Proton sets it from `PROTON_ENABLE_HDR=1`) and a
+Vulkan surface that offers HDR10 PQ. With `PROTON_ENABLE_WAYLAND=1` the
+game uses Wine's Wayland driver, whose Vulkan surface gets HDR colour
+spaces only when the compositor implements `wp_color_management_v1` and
+the monitor is in HDR mode (Hyprland: the monitor rule's `cm, hdr` with
+`bitdepth, 10`, or its automatic HDR switching for fullscreen HDR
+clients where the installed version has it). So a desktop launch needs:
+the monitor in HDR in the compositor, `PROTON_ENABLE_WAYLAND=1`,
+`PROTON_ENABLE_HDR=1` (or `DXVK_HDR=1`), `[hdr] desktop=1`, and
+Borderless at the monitor's resolution. A nested gamescope with
+`--hdr-enabled` (`ENABLE_GAMESCOPE_WSI=1`, `DXVK_HDR=1`) is the other
+route; that is what the lab uses. These requirements are static (from
+DXVK's and Proton's documented switches); the real Hyprland route was
+not run (see "Not verified").
+
+**Lab results (framework RTX 5070 Laptop, `gaslight` instance, Syndicate,
+`seq4-evie` in Whitechapel, headless gamescope HDR10 PQ with
+`display.fullscreen=on`, Borderless, real clock).** Nits are from
+`quiver lab shot --hdr` raw scRGB captures (BT.709 luminance, 1.0 =
+80 nits); HUD white is the median of neutral pixels near the brightest in
+the HUD's "LB" prompt, ammo count and minimap.
+
+| Run | Display | Mode | Render | Mod status | DLSS ok / fail | World max | HUD white |
+|---|---|---|---|---|---|---|---|
+| r18 | 2560×1440 | DLSS Quality | 1707×960 → 2560×1440 | `dlss`, 4,919 HDR SR frames | 4,823 / 0 | 897 nits | 202.97 nits |
+| r19 | 2560×1440 | DLAA | 2560×1440 → 2560×1440 | `dlaa`, 3,624 HDR SR frames | 3,857 / 0 | 981 nits | 202.97 nits |
+| r20 | 2560×1440 | upscaling off | 2560×1440 | `native`, 4,940 world frames | — | 965 nits | 202.97 nits |
+| r21 | 2560×1440 | DLSS Performance, paper 250, peak 600 | 1280×720 → 2560×1440 | `dlss`, 3,152 HDR SR frames | 3,047 / 0 | 347 nits (≤ 600) | 250.00 nits |
+| r22 | 5120×1440 | DLSS Quality | 3413×960 → 5120×1440 | `dlss`, 3,054 HDR SR frames | 3,174 / 0 | 505 nits | 202.97 nits |
+| r23 | 1920×1080 | Quiver stream route (regression: `mono_probe`, `stream_geometry_probe`, `stream_sr`) | 1280×720 → 1920×1080 | 3,567 HDR SR frames, `spatial_native` HUD | 4,135 / 0 | 885 nits | — |
+| r24 | 2560×1440 SDR | DLSS Quality, `desktop=1` | 1707×960 → 2560×1440 (SDR) | carrier not created, log above | 980 / 0 (SDR) | SDR | — |
+
+Every HDR run logged the same sequence (r18): `negotiated scRGB 1600x900
+FP16 flip carrier … (desktop)`, `desktop resize 2560x1440 -> 2560x1440`,
+`desktop DLSS plan 1707x960 -> 2560x1440`, `requesting 1707x960 game mode`,
+`accepted the native backbuffer echo for the signed 1707x960 Quality mode
+request`, `layout render=1707x960 output=2560x1440`, `first SR scene
+rendered 1707x960 -> 2560x1440 in FP16`. The world frames before the save
+loaded, menus and the loading screen presented at paper white (`present
+SDR paper-white`) and the world in HDR (`present scene with SR`).
+`quiver lab hdr` reported the FP16 scRGB swapchain and gamescope's HDR
+output in each HDR run. At 32:9 the game kept its HUD in the 16:9 centre
+and showed more to the sides (r22 capture). The highlights above paper
+white in r18 were 1,876 pixels (212 above 400 nits), on the hidden blade
+and lit stone.
+
+**Not verified.**
+
+- Lumière (Unity) on any desktop shape: Unity is not installed on
+  framework. Static: the Unity-specific parts are generalised (the final
+  copy and Bink fit use the planned target instead of the fixed
+  1280×720 → 1920×1080 pair; Unity's reshaped mode row, for example
+  1708×1067 shown for 1707×1067 at 2560×1600 Quality, is accepted as the
+  same split and passed to the signed echo; SR off and DLAA ask Unity for
+  the monitor's native mode as the phone stream does, so its scene targets
+  match the buffer). `scripts/package-port unity -` builds and the options
+  lint.
+- A real monitor under Hyprland with `PROTON_ENABLE_WAYLAND=1`, refresh
+  above 60 Hz (the request carries `EnumDisplaySettings`' rate; the lab
+  is 60 Hz), and NVIDIA's Wayland HDR surface. The 5070 Laptop's 8 GB
+  ran 5120×1440; the RTX 5090 was not used.
+- FG or stereo with `desktop=1` (static: the startup refusal and the
+  retire rules above).
+
 ### Quiver mono HDR streams
 
 `[hdr] stream=1` opts Lumière or Gaslight into native mono HDR on

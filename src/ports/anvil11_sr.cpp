@@ -214,6 +214,14 @@ void jitter_px(uint64_t index, float* x, float* y) {
 std::atomic<bool> g_routing{false};    // the frame goes through Gaslight (a held render size, or SR on)
 std::atomic<bool> g_hdr_layout{false};  // this owner's logical buffer is supplied directly by HDR
 std::atomic<bool> g_hdr_game_mode{false};  // the active HDR split can request its verified render extent
+// The render scale an HDR split asks the game for: the streams' two thirds, or the desktop's
+// configured DLSS scale (`[hdr] desktop`). Read by wanted_scale under g_mu, so it is published here.
+std::atomic<float> g_hdr_scale{2.0f / 3.0f};
+// DLAA on the HDR desktop: NGX evaluates the carrier's native-size scene (no split).
+std::atomic<bool> g_hdr_native{false};
+// `[hdr] desktop`: the first game swapchain has decided whether HDR owns DLSS. Until then (and the
+// first 120 frames) the game starts at its native mode, as the Quiver HDR route does.
+std::atomic<bool> g_hdr_desktop_settled{false};
 std::atomic<IDXGISwapChain*> g_hdr_stream_quality_owner{nullptr};
 std::atomic<bool> g_hdr_feature_failed{false};  // first failed creation on the current HDR owner
 std::atomic<bool> g_hdr_mode_failed{false};
@@ -453,6 +461,21 @@ bool real_of(UINT w, UINT h, UINT* rw, UINT* rh) {
       }
   return false;
 }
+}  // namespace (reopened below)
+
+bool hdr_mode_sizes(unsigned w, unsigned h, float scale, unsigned* rw, unsigned* rh, unsigned* sw, unsigned* sh) {
+  std::lock_guard lk(g_modes_mu);
+  const float s = safe_scale(scale, g_floor);
+  if (s >= 1.0f || !w || !h) return false;
+  const Size client = client_of(w, h, s), shown = shown_of(w, h, s);
+  *rw = client.w;
+  *rh = client.h;
+  *sw = shown.w;
+  *sh = shown.h;
+  return true;
+}
+
+namespace {
 struct Chain {
   IDXGISwapChain* sc = nullptr;  // identity only
   UINT dw = 0, dh = 0, rw = 0, rh = 0;
@@ -1829,6 +1852,13 @@ Backend backend() {
   return b;
 }
 
+}  // namespace (reopened below)
+bool upscaler_dlss() {
+  const char* why = "";
+  return pick_backend(&why) == Backend::dlss;
+}
+namespace {
+
 // FSR's shaders: the AMD permutations (the Lanczos LUT, the SDK's choice for AMD) when the physical
 // or the presented vendor is AMD's.
 UINT fsr_vendor() {
@@ -3058,8 +3088,8 @@ using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, 
 // The display size is the desired scale when SR is off or unavailable. Keep the active
 // backbuffer at its existing extent until the game's normal window-thread mode change.
 float wanted_scale() {
-  if (g_hdr_layout.load())
-    return g_hdr_game_mode.load() ? float(hdr::kLayoutQuality.width) / hdr::kLayoutOutput.width : 1.0f;
+  if (g_hdr_layout.load()) return g_hdr_game_mode.load() ? g_hdr_scale.load() : 1.0f;
+  if (hdr::desktop_requested() && (!g_hdr_desktop_settled.load() || g_frame.load() < 120)) return 1.0f;
   const Backend upscaler = backend();
   if (!config().sr_enabled || sr_state(upscaler) == kNgxUnavailable) return 1.0f;
   return std::clamp(config().render_scale(upscaler == Backend::fsr), 0.25f, 1.0f);
@@ -3323,6 +3353,8 @@ void swapchain_created(IDXGISwapChain* sc) {
     g_hdr_generation.store(owner.generation);
     if (owner.evaluate) g_hdr_epoch.fetch_add(1);
     g_hdr_eval.store(owner.evaluate && g_selected_adapter_vendor.load() == 0x10de);
+    g_hdr_native.store(g_hdr_eval.load() && !owner.layout.split());
+    g_hdr_desktop_settled.store(true);
     if (owner.evaluate) {
       static std::atomic<bool> logged{false};
       if (!g_hdr_eval.load() && !logged.exchange(true))
@@ -3513,7 +3545,9 @@ void apply_live_scale(const std::function<void()>& reenumerate) {
   const Size shown{sw, shh};
   if (hdr_quality_request) {
     UINT mapped_w = sw, mapped_h = shh;
-    if (hdr::Extent{sw, shh} != stream_target.render || hdr::Extent{real.w, real.h} != stream_target.output ||
+    // The render size the game will take (its client size); Unity's reshaped row may be shown.
+    const Size client = client_of(real.w, real.h, s);
+    if (hdr::Extent{client.w, client.h} != stream_target.render || hdr::Extent{real.w, real.h} != stream_target.output ||
         !real_mode(&mapped_w, &mapped_h) || hdr::Extent{mapped_w, mapped_h} != stream_target.output) {
       {
         std::lock_guard ml(g_modes_mu);
@@ -3980,7 +4014,8 @@ bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, hdr::RenderLayout 
   if (!g_hdr_eval.load() || !chain || !scene || !output || scene == output) return false;
   std::lock_guard lock(g_mu);
   if (!g_hdr_eval.load() || chain != C.sc || generation != g_hdr_generation.load() ||
-      !layout.split() || hdr::Extent{C.sw, C.sh} != layout.render || hdr::Extent{C.ow, C.oh} != layout.output ||
+      !(layout.split() || (g_hdr_native.load() && layout.render == layout.output)) ||
+      hdr::Extent{C.sw, C.sh} != layout.render || hdr::Extent{C.ow, C.oh} != layout.output ||
       !g_game || !g_game->native_aa_off || !g_game->native_aa_off())
     return false;
 
@@ -4093,9 +4128,42 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     }
   }
   hdr::RenderLayout stream_target;
-  const bool hdr_game_mode = frame >= 120 && g_hdr_layout.load() && hdr::layout_game_mode_ready(sc, &stream_target);
+  float hdr_scale = g_hdr_scale.load();
+  const bool hdr_game_mode =
+      frame >= 120 && g_hdr_layout.load() && hdr::layout_game_mode_ready(sc, &stream_target, nullptr, &hdr_scale);
   const bool warmup_stream_sr = stream_target.split();
+  g_hdr_scale.store(hdr_scale);
   g_hdr_game_mode.store(hdr_game_mode);
+  // DLAA on the HDR desktop: no mode change, NGX evaluates the native scene once the carrier is
+  // ready (NGX started, the game's antialiasing off).
+  const bool hdr_desktop = hdr::desktop_requested();
+  uint64_t native_generation = 0;
+  if (hdr_desktop && g_hdr_layout.load() && !g_hdr_eval.load() && frame >= 120 && frame % 30 == 0 &&
+      hdr::native_evaluation(sc, &native_generation)) {
+    bool armed = false;
+    UINT native_w = 0, native_h = 0;
+    {
+      std::lock_guard lock(g_mu);
+      if (sc == C.sc && native_generation == g_hdr_generation.load() && !g_hdr_eval.load() &&
+          hdr::Extent{C.sw, C.sh} == hdr::Extent{C.ow, C.oh}) {
+        {
+          std::lock_guard map_lock(g_map_mu);
+          g_hdr_recordings.clear();
+        }
+        g_hdr_epoch.fetch_add(1);
+        g_hdr_native = true;
+        g_hdr_eval = true;
+        armed = true;
+        native_w = C.ow;
+        native_h = C.oh;
+      }
+    }
+    if (armed) {
+      ACO_LOG("hdr: DLAA armed at %ux%u: NGX evaluates the native HDR scene", native_w, native_h);
+      start_ngx();
+    }
+  }
+  const bool hdr_desktop_dlss = hdr_desktop && hdr::desktop_dlss(sc);
   g_hdr_stream_quality_owner = hdr_game_mode && warmup_stream_sr ? sc : nullptr;
   if (warmup_stream_sr && selected_adapter_vendor() == 0x10de &&
       !(g_dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) start_ngx(stream_target);
@@ -4163,7 +4231,15 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
       }
     }
     // [display] resolution / refresh: a real mode, switched to the same way (once the game has picked
-    // its own at startup).
+    // its own at startup). HDR on a desktop follows the monitor's mode instead.
+    if (hdr_desktop && g_hdr_layout.load() && g_startup == Startup::ordinary && frame >= 120 &&
+        (config().resolution != g_logged_res || config().refresh != g_logged_refresh)) {
+      g_logged_res = config().resolution;
+      g_logged_refresh = config().refresh;
+      if (g_logged_res != "game" || g_logged_refresh != "game")
+        ACO_LOG("sr: [display] resolution=%s refresh=%s ignored: HDR output keeps the monitor's mode",
+                g_logged_res.c_str(), g_logged_refresh.c_str());
+    }
     if (g_game && g_live_request && g_startup == Startup::ordinary && frame >= 120 &&
         (config().resolution != g_logged_res || config().refresh != g_logged_refresh)) {
       g_logged_res = config().resolution;
@@ -4218,8 +4294,9 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     ACO_LOG("sr: %s toggled the upscaler (%s) %s", config().toggle_key.c_str(), backend_name(backend()),
             g_toggle.value ? "on" : "off");
   if (g_game) {
-    const bool disable_native_aa = !g_hdr_layout.load() && config().game_aa_off &&
-                                   (wants_stereo || sr_route_requested() || fg::capture_enabled());
+    // HDR on a desktop runs DLSS (or DLAA) on the game's unantialiased scene, as SDR DLSS does.
+    const bool disable_native_aa = config().game_aa_off &&
+        ((!g_hdr_layout.load() && (wants_stereo || sr_route_requested() || fg::capture_enabled())) || hdr_desktop_dlss);
     g_game->present(frame, disable_native_aa);
   }
   // Deferred lists: learn how many frames after their recording they run (docs/GASLIGHT.md).
@@ -4535,22 +4612,25 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
   memcpy(&c, data, kCamBytes);
   const bool imm = ctx == g_imm;
   const float zoom = vert_zoom();
-  if (hdr_generation && hdr_generation == g_hdr_epoch.load() && g_hdr_eval.load()) {
+  // HDR SR records the camera its depth was drawn with: the main camera after Vert+ (below), so
+  // DLSS's motion matches a widened scene (Lumière on a display narrower than 16:9).
+  const auto record_hdr = [&](const Cam& camera, bool main) {
+    if (!hdr_generation || hdr_generation != g_hdr_epoch.load() || !g_hdr_eval.load()) return;
     std::lock_guard lock(g_map_mu);
     auto entry = g_hdr_recordings.find(ctx);
-    if (entry != g_hdr_recordings.end() || g_hdr_recordings.size() < 64) {
-      auto& recording = g_hdr_recordings[ctx];
-      auto upload = std::find_if(recording.uploads.begin(), recording.uploads.end(),
-                                 [=](const auto& entry) { return entry.buffer.Get() == r; });
-      if (upload == recording.uploads.end())
-        upload = recording.uploads.begin() + recording.next_upload++ % recording.uploads.size();
-      upload->buffer = static_cast<ID3D11Buffer*>(r);
-      const auto* inv_size = c.r[L.inv_size];
-      const bool valid = main_view(c) && zoom == 1.0f && std::isfinite(inv_size[0]) && std::isfinite(inv_size[1]);
-      upload->camera = {c, valid ? hdr_generation : 0, g_frame.load()};
-    }
-  }
+    if (entry == g_hdr_recordings.end() && g_hdr_recordings.size() >= 64) return;
+    auto& recording = g_hdr_recordings[ctx];
+    auto upload = std::find_if(recording.uploads.begin(), recording.uploads.end(),
+                               [=](const auto& entry) { return entry.buffer.Get() == r; });
+    if (upload == recording.uploads.end())
+      upload = recording.uploads.begin() + recording.next_upload++ % recording.uploads.size();
+    upload->buffer = static_cast<ID3D11Buffer*>(r);
+    const auto* inv_size = camera.r[L.inv_size];
+    const bool valid = main && std::isfinite(inv_size[0]) && std::isfinite(inv_size[1]);
+    upload->camera = {camera, valid ? hdr_generation : 0, g_frame.load()};
+  };
   if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_hud_camera(c.r, kCamBytes))) {
+    record_hdr(c, false);
     st.cam_other++;
     if (imm) {
       std::lock_guard lk(g_cam_mu);
@@ -4568,6 +4648,7 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
     g_vert_frame.store(frame, std::memory_order_relaxed);
     stereo_camera::scale_clip(c.r, L, zoom);
   }
+  record_hdr(c, true);
   if (imm) {
     std::lock_guard lk(g_cam_mu);
     g_cur = c;

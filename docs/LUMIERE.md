@@ -20,6 +20,14 @@ filter it into the FP16 scRGB swapchain. The independent Gamescope
 capture peaked at 999.375 nits. The 16:9 Bink image fit within the
 phone frame and peaked at 202.45 nits. [Quiver HDR setup](ANVIL11_HDR.md)
 
+Desktop HDR (`[hdr] desktop=1`, Sight **HDR on this monitor**; development, not yet
+released) gives Unity native HDR on a local HDR monitor of any size, with DLSS at any quality,
+DLAA or upscaling off; Vert+ and the culling widening keep running, and HDR DLSS now records the
+camera after Vert+. It was verified live with Syndicate on framework (2560×1440 and 5120×1440,
+r18–r24) but **not yet run in Unity** (static only: the build and the options lint). What
+remains is in [HDR on a desktop monitor](#hdr-on-a-desktop-monitor-not-run-in-unity).
+[Desktop HDR](ANVIL11_HDR.md#hdr-on-a-desktop-monitor)
+
 SDR frame generation and stereo default to off.
 `scripts/package-port unity -` builds the D3D11 proxy and includes the bundled
 NVIDIA Super Resolution and Frame Generation libraries, the INI and the Quiver
@@ -886,6 +894,44 @@ Labels are the menu's, read by cycling each item with the pad (r45;
   output. With the shared borderless fix, both dimensions stayed 1912×880 and the marker reached
   (2867, 1319). The DXVK output remained 2868×1320. An exclusive-fullscreen control kept its prior
   behavior. This fixture measured size and placement through the spatial fallback on AMD.
+
+## HDR on a desktop monitor (not run in Unity)
+
+The shared carrier is described in [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desktop-monitor).
+What is Unity-specific, all static (Unity is not installed on framework, where the feature was
+tested with Syndicate):
+
+- **Reshaped mode rows.** On a display whose shape Unity has no class for, the game is shown a
+  neighbouring shape ([Display shapes](#display-shapes)): at 2560×1600 Quality it picks
+  1708×1067 for a 1707×1067 render. The HDR plan takes both from the SR engine (`client_of`,
+  `shown_of`), accepts a resize to the shown row as the same split, and passes the shown row to
+  the signed echo check (`hdr_game_mode_matches`, the applied settings row). 5120×1440 is
+  Surround-class: shown = render = 3413×960, as in Syndicate's r22.
+- **Native scene targets.** With upscaling off or DLAA, once the carrier fills the monitor, Lumière
+  asks Unity for the monitor's own mode through its settings path (the phone stream's request,
+  `stream_game_mode_target`), so the tone map, grade and HUD are the buffer's size even when the
+  saved mode differs. With DLSS the Quality request does this.
+- **Final copy and Bink.** The malformed final-copy viewport correction and the 16:9 Bink fit run
+  for the planned split of any size (they were pinned to 1280×720 → 1920×1080).
+- **Vert+.** The camera HDR DLSS records is taken after Vert+'s clip scaling. Before, HDR SR
+  rejected any camera with a Vert+ zoom, which would have left a 16:10 monitor without DLSS.
+  `[display] view=extend` (the default) is assumed; with `view=game` on 16:10 the scene is smaller
+  than the buffer and HDR DLSS is expected to decline (paper white world), not tested.
+
+To verify on rayblaster (when nothing plays there and the Ubisoft login is free), with the
+`lumiere` lab instance, `--source agent:<name>`:
+
+1. Save its `lab.toml` and cloned `AC.ini`. `quiver --machine rayblaster lab edit lumiere
+   display=2560x1600@60 display.hdr=on display.fullscreen=on`; `lab set lumiere
+   acini:Graphics.WindowMode=1 acini:Graphics.DisplayWidth=2560 acini:Graphics.DisplayHeight=1600`.
+2. Launch `build/ports/lumiere/mod` with `lumiere.ini` `[hdr] desktop=1` and `[upscaler]
+   enabled=1 quality=quality`; reach the world; check `quiver lab call lumiere hdr` (`desktop.mode`
+   `dlss`, target 1707×1067 → 2560×1600, `hdr_sr.status` `evaluated`), `sr` (DLSS ok, 0 failures),
+   the log (`desktop DLSS plan`, `accepted the native backbuffer echo`, `first SR scene rendered`,
+   `sr: Vert+ on`), and `quiver lab shot lumiere --hdr` (world above 203 nits, HUD at 202.97).
+3. Repeat with `quality=dlaa`, `enabled=0` (expect `requesting Unity native 2560x1600 scene mode`),
+   and at 5120×1440 (3413×960) and 1920×1080. Check the Bink intro fits 16:9 at 2560×1600.
+4. Restore the instance's display, HDR, fullscreen and Sight flags and `AC.ini`.
 
 ## Not verified
 

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -129,7 +130,14 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   Extent output{};
   bool sr_layout = false;
   bool stream_mono = false;
-  bool stream_sr = false;
+  // `[hdr] desktop`: a local HDR monitor of any size. Its DLSS target is planned once the game fills
+  // the monitor (desktop_planned), from the configured render scale and the game's mode list.
+  bool desktop = false, desktop_planned = false, desktop_dlss = false;
+  float desktop_scale = 1;
+  Extent sr_shown{};  // the mode row the game is asked for (Unity's reshaped modes differ from render)
+  // Paper white and the highlight ceiling ([hdr] paper_white, peak; 0 = the display's, at most 1000).
+  float paper = 203, peak_cap = 0;
+  bool stream_sr = false;  // the production DLSS route: a Quiver stream or the desktop
   RenderLayout sr_target = kCanonicalSrLayout;
   bool sr_eval = false;
   bool wide_probe = false, wide_active = false;
@@ -276,6 +284,39 @@ bool stream_configured() {
   return enabled;
 }
 
+// `[hdr] desktop=1`: native HDR on a local HDR monitor (docs/ANVIL11_HDR.md, "HDR on a desktop
+// monitor"). A negotiated Quiver stream and the lab-only probes keep their own routes.
+bool desktop_configured() {
+  static const bool enabled = ini_read(L"hdr", L"desktop", "0") == "1" && !stream_configured() &&
+                              !lab_configured() && !aco::display_hint_sbs();
+  return enabled;
+}
+
+float ini_nits(const wchar_t* key, float fallback, float low, float high) {
+  const auto text = ini_read(L"hdr", key, "");
+  char* end = nullptr;
+  const float value = text.empty() ? fallback : std::strtof(text.c_str(), &end);
+  if (text.empty() || !end || *end || !std::isfinite(value)) return fallback;
+  return value == 0 && fallback == 0 ? 0 : std::clamp(value, low, high);
+}
+
+// Read once with the carrier. Paper white is where the game's SDR white (and the HUD) lands; the
+// peak bounds expanded highlights (0: the display's reported peak, at most 1000 nits).
+float paper_white_option() {
+  static const float nits = ini_nits(L"paper_white", 203, 80, 500);
+  return nits;
+}
+float peak_option() {
+  static const float nits = ini_nits(L"peak", 0, 80, 10000);
+  return nits;
+}
+
+const char* env_flag(const wchar_t* name) {
+  wchar_t value[8]{};
+  const DWORD n = GetEnvironmentVariableW(name, value, 8);
+  return !n ? "unset" : n == 1 && value[0] == L'1' ? "1" : n == 1 && value[0] == L'0' ? "0" : "set";
+}
+
 bool native_wide_configured() {
   static const bool enabled = lab_configured() && !lab_stream_geometry() &&
       ini_read(L"hdr", L"native_wide_probe", "0") == "1";
@@ -294,7 +335,7 @@ bool stream_sr_configured() {
   return enabled;
 }
 
-bool any_sr_layout_configured() { return sr_layout_configured() || stream_sr_configured(); }
+bool any_sr_layout_configured() { return sr_layout_configured() || stream_sr_configured() || desktop_configured(); }
 
 bool quiver_wide_configured() {
   static const bool enabled = native_wide_configured() && !sr_layout_configured() && aco::display_hint_sbs() &&
@@ -315,16 +356,46 @@ bool title_options() {
          cfg.resolution == "game" && cfg.refresh == "game" && (mono || (native_wide && !cfg.fg_enabled));
 }
 
+// The desktop route at startup: frame generation, stereo and FSR stay SDR-only, so any of them keeps
+// the whole session on the normal SDR path (with the reason logged). DLSS SR is allowed.
+const char* desktop_startup_refusal() {
+  const auto& cfg = config();
+  if (cfg.fg_enabled) return "frame generation is on (SDR-only: turn it off for HDR)";
+  if (ini_read(L"stereo", L"mode", "off") != "off" || aco::display_hint_sbs())
+    return "stereo 3D is on (SDR-only: turn it off for HDR)";
+  if (cfg.sr_enabled && !sr::upscaler_dlss())
+    return "the upscaler is FSR (HDR upscaling is DLSS-only: DLSS on an NVIDIA GPU, or upscaling off)";
+  return nullptr;
+}
+
 Extent render_extent(const Carrier& c) { return {c.logical.BufferDesc.Width, c.logical.BufferDesc.Height}; }
 
+// Live checks shared by the readiness and mode-request paths.
+bool carrier_options(const Carrier& c) {
+  return c.desktop ? ini_read(L"stereo", L"mode", "off") == "off" && !aco::display_hint_sbs() : title_options();
+}
+
+float peak_nits(const Carrier& c) {
+  const float cap = c.peak_cap > 0 ? c.peak_cap : std::min(c.display.max_nits, kRequestedPeak);
+  return std::max(cap, c.paper);
+}
+
+// DLAA on the desktop route: NGX evaluates at the native size, without a game mode change.
+bool native_eval(const Carrier& c) {
+  return c.desktop && c.desktop_planned && c.desktop_dlss && !c.sr_target.split() && !c.split_client.load() &&
+         RenderLayout{render_extent(c), c.output} == c.sr_target;
+}
+
 bool can_evaluate(const Carrier& c) {
-  return c.sr_eval && c.split_client.load() && !c.retired_hdr && c.display.monitor &&
-         sr::selected_adapter_vendor() == 0x10de && (!c.stream_sr || sr::stream_hdr_backend_ready(true));
+  const bool native = native_eval(c);
+  return c.sr_eval && (c.split_client.load() || native) && !c.retired_hdr && c.display.monitor &&
+         sr::selected_adapter_vendor() == 0x10de &&
+         (native ? sr::stream_hdr_backend_ready(false) : (!c.stream_sr || sr::stream_hdr_backend_ready(true)));
 }
 
 bool wants_fg(const Carrier& c) {
   const auto& cfg = config();
-  if (!cfg.fg_enabled) return false;
+  if (!cfg.fg_enabled || c.desktop) return false;
   if (!c.stream_mono) return cfg.fg_hudless;
   if (c.stream_sr && stream_fg_mode(c.sr_target, cfg.fg_count, cfg.fg_hudless)) return true;
   if (c.stream_sr) {
@@ -337,7 +408,8 @@ bool wants_fg(const Carrier& c) {
 }
 
 void setup_hdr_hud(Carrier& c) {
-  if (can_evaluate(c)) {
+  // The output-size HUD mirror serves a split. DLAA's native HUD is already at the output size.
+  if (c.split_client.load() && can_evaluate(c)) {
     std::lock_guard lock(g_owner_mutex);
     if (g_owner.Get() != &c) return;
     const auto render = render_extent(c);
@@ -426,13 +498,60 @@ Extent quiver_mono(HWND window, Extent requested, bool startup) {
   return mono_stream_extent(requested, actual, startup, {title.hdr_startup_width, title.hdr_startup_height});
 }
 
+// The game's window on a desktop HDR monitor: after startup its client fills the monitor and the
+// requested buffer is the monitor's size. The monitor's actual mode is the output.
+Extent desktop_monitor(HWND window) {
+  sr::InternalScope internal;
+  MONITORINFO monitor{sizeof(monitor)};
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor)) return {};
+  const auto& rect = monitor.rcMonitor;
+  return {UINT(rect.right - rect.left), UINT(rect.bottom - rect.top)};
+}
+
+Extent desktop_mono(HWND window, Extent requested, bool startup) {
+  if (!stereo_display::game_window(window)) return {};
+  const auto monitor = desktop_monitor(window);
+  sr::InternalScope internal;
+  RECT client{};
+  if (!startup && !coordinates::monitor_filling_client(window, &client)) return {};
+  return desktop_extent(requested, monitor, startup);
+}
+
+// The desktop DLSS target while the game still fills a monitor of the planned size.
+RenderLayout desktop_sr_display(const Carrier& c, HWND window, unsigned* refresh) {
+  if (refresh) *refresh = 0;
+  if (!c.desktop_planned || !stereo_display::game_window(window)) return {};
+  sr::InternalScope internal;
+  RECT client{};
+  if (!coordinates::monitor_filling_client(window, &client)) return {};
+  MONITORINFOEXW monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), reinterpret_cast<MONITORINFO*>(&monitor)))
+    return {};
+  DEVMODEW mode{};
+  mode.dmSize = sizeof(mode);
+  const auto& bounds = monitor.rcMonitor;
+  if (!EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) ||
+      int64_t(mode.dmPelsWidth) != int64_t(bounds.right) - bounds.left ||
+      int64_t(mode.dmPelsHeight) != int64_t(bounds.bottom) - bounds.top ||
+      Extent{mode.dmPelsWidth, mode.dmPelsHeight} != c.sr_target.output)
+    return {};
+  if (refresh) *refresh = mode.dmDisplayFrequency;
+  return c.sr_target;
+}
+
+RenderLayout sr_display(const Carrier& c, HWND window, bool startup, unsigned* refresh) {
+  return c.desktop ? desktop_sr_display(c, window, refresh) : stream_sr_display(window, startup, refresh);
+}
+
 bool carrier_window(const Carrier& c, Extent eye, bool startup = false) {
   if (c.stream_mono) return quiver_mono(c.window, eye, startup) == eye;
+  if (c.desktop) return desktop_mono(c.window, eye, startup) == eye;
   return c.headless_wide ? quiver_eye(c.window, eye, startup) == eye
                          : desktop_window(c.window, eye.width, eye.height, startup);
 }
 
-bool desktop_output(ID3D11Device* device, HWND window) {
+bool desktop_output(ID3D11Device* device, HWND window, bool report = false) {
   const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
   if (!monitor) return false;
   ComPtr<IDXGIDevice> dxgi;
@@ -444,6 +563,16 @@ bool desktop_output(ID3D11Device* device, HWND window) {
     DXGI_OUTPUT_DESC1 caps{};
     if (query_hdr_display(output.Get(), caps) && caps.Monitor == monitor && caps.MaxLuminance > kPaperWhite)
       return true;
+    if (!report) continue;
+    // What DXGI says about each output: the reason a desktop launch stays SDR.
+    ComPtr<IDXGIOutput6> described;
+    caps = {};
+    if (SUCCEEDED(output.As(&described)) && SUCCEEDED(described->GetDesc1(&caps)))
+      ACO_LOG("hdr: output %u%s: colour space %u (12 = HDR10/PQ), %u bits, peak %.1f nits, attached=%d",
+              index, caps.Monitor == monitor ? " (the game's monitor)" : "", UINT(caps.ColorSpace),
+              caps.BitsPerColor, caps.MaxLuminance, caps.AttachedToDesktop);
+    else
+      ACO_LOG("hdr: output %u: IDXGIOutput6::GetDesc1 unavailable", index);
   }
 }
 
@@ -580,10 +709,8 @@ HRESULT driver_resize(IDXGISwapChain* chain, const Carrier& c, UINT width, UINT 
 }
 
 bool retire_hdr(IDXGISwapChain* chain, Carrier& c) {
-  if (c.sr_eval && c.split_client.load()) {
-    sr::suspend_hdr_evaluation(chain, c.generation);
-    end_hdr_hud(c);
-  }
+  if (c.sr_eval) sr::suspend_hdr_evaluation(chain, c.generation);  // split or DLAA
+  if (c.sr_eval && c.split_client.load()) end_hdr_hud(c);
   c.display = {};
   invalidate_wide_pair(c);
   if (c.retired_hdr) return true;
@@ -830,12 +957,14 @@ ComPtr<ID3D11RenderTargetView> sole_color_target(ID3D11DeviceContext* context) {
 }
 
 bool unity_hdr_split(const Carrier& c) {
-  return c.split_client.load() && render_extent(c) == kLayoutQuality && c.output == kLayoutOutput;
+  return c.split_client.load() && RenderLayout{render_extent(c), c.output} == c.sr_target;
 }
+
+bool mono_carrier(const Carrier& c) { return c.stream_mono || c.desktop; }
 
 MovieSource unity_bink_source(const Carrier& c, ID3D11DeviceContext* context) {
   if (!profile().scene_fit || c.wide_active || c.retired_hdr || !c.logical.Windowed || !c.frame.key.frame ||
-      !(unity_hdr_split(c) || c.stream_mono) || !blend_matches(context, BlendMode::authored))
+      !(unity_hdr_split(c) || mono_carrier(c)) || !blend_matches(context, BlendMode::authored))
     return {};
 
   const auto target = sole_color_target(context);
@@ -877,8 +1006,8 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const Mo
   const auto& cfg = config();
   const auto extent = render_extent(c);
   const bool split = unity_hdr_split(c);
-  if (c.retired_hdr || !c.logical.Windowed || cfg.sr_enabled || (cfg.fg_enabled && !fg_configured()) ||
-      (extent != kLayoutOutput && !split && !c.stream_mono) ||
+  if (c.retired_hdr || !c.logical.Windowed || (!c.desktop && (cfg.sr_enabled || (cfg.fg_enabled && !fg_configured()))) ||
+      (extent != kLayoutOutput && !split && !mono_carrier(c)) ||
       c.frame.game_buffer != reinterpret_cast<uintptr_t>(c.game.Get()))
     return false;
 
@@ -903,8 +1032,8 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const Mo
   const auto source = texture(input.Get());
   if (source == destination || !typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D))
     return false;
-  const bool stream = c.stream_mono && !split && extent == c.output && carrier_window(c, extent);
-  if (c.stream_mono && !split && !stream) return false;
+  const bool stream = mono_carrier(c) && !split && extent == c.output && carrier_window(c, extent);
+  if (mono_carrier(c) && !split && !stream) return false;
   const bool same_size = shape(source.Get(), kSdr, desc.Width, desc.Height);
   const bool authored_movie = !same_size && (split || stream) && !c.wide_active &&
       movie.key == c.frame.key && source == movie.texture && shape(source.Get(), kSdr, kWidth, kHeight) &&
@@ -915,7 +1044,8 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const Mo
   if (read.Texture2D.MostDetailedMip) return false;
 
   D3D11_VIEWPORT corrected{0, 0, float(desc.Width), float(desc.Height), 0, 1};
-  if (authored_movie && stream) {
+  // A desktop monitor of any shape keeps the movie's 16:9 (Lumière's SDR path does the same).
+  if (authored_movie && (stream || c.desktop)) {
     const auto fit = fit_movie(desc.Width, desc.Height, kWidth, kHeight);
     corrected = {fit.x, fit.y, fit.width, fit.height, 0, 1};
     // The movie copy is opaque. Clear the area outside its fitted
@@ -930,7 +1060,7 @@ bool correct_unity_final_copy(Carrier& c, ID3D11DeviceContext* context, const Mo
   set_view(context, 1, &original_view);
   c.frame.final_copy = {c.frame.key, reinterpret_cast<uintptr_t>(source.Get()), c.frame.game_buffer};
   static std::atomic<bool> logged{false}, movie_logged{false}, stream_movie_logged{false}, stream_copy_logged{false};
-  if (authored_movie && stream && !stream_movie_logged.exchange(true)) {
+  if (authored_movie && (stream || c.desktop) && !stream_movie_logged.exchange(true)) {
     ACO_LOG("hdr: fitted Unity Bink 1920x1080 to %.2fx%.2f@%.2f,%.2f in mono stream %ux%u",
             corrected.Width, corrected.Height, corrected.TopLeftX, corrected.TopLeftY, desc.Width, desc.Height);
   } else if (authored_movie && split && !movie_logged.exchange(true)) {
@@ -1037,7 +1167,7 @@ bool compose(Carrier& c, ID3D11Texture2D* buffer, bool world, bool stock = false
   sr::InternalScope internal;
   ComPtr<ID3DDeviceContextState> prior;
   context->SwapDeviceContextState(c.isolated.Get(), &prior);
-  const float params[]{kPaperWhite, std::clamp(c.display.max_nits, kPaperWhite, kRequestedPeak), kKnee, kKneeWidth};
+  const float params[]{c.paper, peak_nits(c), kKnee, kKneeWidth};
   const D3D11_VIEWPORT viewport{0, 0, float(c.output.width), float(c.output.height), 0, 1};
   context->UpdateSubresource(c.constants.Get(), 0, nullptr, params, 0, 0);
   context->RSSetState(c.raster.Get());
@@ -1122,7 +1252,7 @@ bool compose_unity_alias(Carrier& c, ID3D11PixelShader* native_shader, ID3D11Ren
   ComPtr<ID3D11Buffer> native_cb;
   UINT first = 0, count = 0;
   context->PSGetConstantBuffers1(0, 1, &native_cb, &first, &count);
-  const float params[]{kPaperWhite, std::clamp(c.display.max_nits, kPaperWhite, kRequestedPeak), kKnee, kKneeWidth};
+  const float params[]{c.paper, peak_nits(c), kKnee, kKneeWidth};
   const float black[4]{};
   ID3D11ShaderResourceView* sources[]{c.linear_srv.Get(), c.grade_srv.Get(), c.hud_srv.Get()};
   sr::InternalScope internal;
@@ -1252,8 +1382,8 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
     c.last_sr.status = "render-sized color rejected";
     return Reconstruction::none;
   }
-  const SrShaderParams params{render.width, render.height, c.output.width, c.output.height, 0, 0, kPaperWhite,
-                              std::clamp(c.display.max_nits, kPaperWhite, kRequestedPeak), kKnee, kKneeWidth};
+  const SrShaderParams params{render.width, render.height, c.output.width, c.output.height, 0, 0, c.paper,
+                              peak_nits(c), kKnee, kKneeWidth};
   ComPtr<ID3D11RenderTargetView> target;
   if (!valid_sr_shader_params(params) || FAILED(c.device->CreateRenderTargetView(physical, nullptr, &target)) ||
       !sr_surface(c, c.sr_input, render, false) || !sr_surface(c, c.sr_gain, c.output, false) ||
@@ -1526,10 +1656,64 @@ bool dump_wide_pair(const StereoPresent& pair, uint64_t recorder_serial) {
   return std::fclose(f) == 0 && written && MoveFileW((path + L".tmp").c_str(), (path + L".json").c_str());
 }
 
+// Once the game fills the monitor at its native size, fix the DLSS target from the configured scale
+// and the game's mode list (sr::hdr_mode_sizes applies the same scale floor and Unity's reshaped
+// rows as SDR DLSS). Below scale 1 the game is asked for that mode through its own settings path,
+// as in the Quiver stream; at scale 1 (DLAA) NGX evaluates at the native size.
+void plan_desktop(Carrier& c) {
+  const bool replan = c.desktop_planned && !c.split_client.load() && c.sr_target.output != c.output;
+  if (!c.desktop || !c.desktop_dlss || (c.desktop_planned && !replan) || c.retired_hdr || c.number < 120 ||
+      !c.display.monitor || render_extent(c) != c.output || !carrier_window(c, c.output))
+    return;
+  RenderLayout target{c.output, c.output};
+  Extent shown = c.output;
+  if (c.desktop_scale < 1) {
+    unsigned rw = 0, rh = 0, sw = 0, sh = 0;
+    if (sr::hdr_mode_sizes(c.output.width, c.output.height, c.desktop_scale, &rw, &rh, &sw, &sh) && rw && rh) {
+      target.render = {rw, rh};
+      shown = {sw, sh};
+    }
+  }
+  c.sr_target = target;
+  c.sr_shown = target.split() ? shown : target.render;
+  c.stream_sr = target.split();
+  c.desktop_planned = true;
+  if (target.split())
+    ACO_LOG("hdr: desktop DLSS plan %ux%u -> %ux%u (game mode %ux%u, scale %.3f); asking the game once NGX is ready",
+            target.render.width, target.render.height, target.output.width, target.output.height, shown.width,
+            shown.height, c.desktop_scale);
+  else
+    ACO_LOG("hdr: desktop DLAA plan at %ux%u (scale %.3f): NGX evaluates once it is ready and the game's AA is off",
+            target.output.width, target.output.height, c.desktop_scale);
+  if (sr::selected_adapter_vendor() && sr::selected_adapter_vendor() != 0x10de)
+    ACO_LOG("hdr: HDR DLSS needs an NVIDIA adapter (vendor %04x): the desktop presents native HDR",
+            sr::selected_adapter_vendor());
+}
+
 }  // namespace
 
 bool configured() {
-  return lab_configured() || stream_configured();
+  return lab_configured() || stream_configured() || desktop_configured();
+}
+
+bool desktop_requested() { return desktop_configured(); }
+
+bool native_evaluation(IDXGISwapChain* chain, uint64_t* generation) {
+  if (!desktop_configured()) return false;
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  if (!native_eval(*c.Get()) || !can_evaluate(*c.Get())) return false;
+  if (generation) *generation = c->generation;
+  return true;
+}
+
+bool desktop_dlss(IDXGISwapChain* chain) {
+  if (!desktop_configured()) return false;
+  const auto c = carrier(chain);
+  if (!c) return false;
+  std::lock_guard lock(c->mutex);
+  return c->desktop && c->desktop_dlss && c->sr_eval && !c->retired_hdr;
 }
 
 bool native_eyes_configured() {
@@ -1722,28 +1906,42 @@ bool fg_configured() {
 bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& desc, IDXGISwapChain** chain) {
   if (!configured()) return false;
   const auto& b = desc.BufferDesc;
-  const bool native_options = title_options();
+  const bool desktop = desktop_configured();
+  const char* desktop_refusal = desktop ? desktop_startup_refusal() : nullptr;
+  const bool native_options = desktop ? !desktop_refusal : title_options();
   const bool borderless = sr::game_startup_borderless();
   const bool headless = quiver_wide_configured();
   const bool mono_stream = stream_configured() || lab_stream_geometry();
   const Extent requested{b.Width, b.Height};
   Extent eye = requested;
   if (mono_stream) eye = quiver_mono(desc.OutputWindow, requested, true);
+  else if (desktop) eye = desktop_mono(desc.OutputWindow, requested, true);
   else if (headless) eye = quiver_eye(desc.OutputWindow, requested, true);
-  const bool geometry = (mono_stream || headless) ? eye.width != 0
+  const bool geometry = (mono_stream || headless || desktop) ? eye.width != 0
       : desktop_window(desc.OutputWindow, b.Width, b.Height, true);
   const char* mode = lab_stream_geometry() ? "lab stream geometry" : mono_stream ? "Quiver mono stream"
-                                          : headless ? "Quiver SBS" : "lab desktop";
+                     : desktop ? "desktop" : headless ? "Quiver SBS" : "lab desktop";
   if (!native_options || !device || !desc.Windowed || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
       desc.BufferCount != 1 || desc.SwapEffect != DXGI_SWAP_EFFECT_DISCARD || b.Format != kSdr ||
       !(desc.BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) || (desc.Flags & ~DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) ||
       !borderless || !geometry) {
     static std::atomic<bool> logged{false};
-    if (!logged.exchange(true))
+    if (!logged.exchange(true)) {
       ACO_LOG("hdr: startup eligibility declined (%ux%u format=%u buffers=%u swap=%u windowed=%d flags=0x%x "
               "samples=%u native-options=%d verified-borderless=%d geometry=%d, %s)",
               b.Width, b.Height, UINT(b.Format), desc.BufferCount, UINT(desc.SwapEffect), desc.Windowed, desc.Flags,
               desc.SampleDesc.Count, native_options, borderless, geometry, mode);
+      if (desktop) {
+        const auto monitor = desktop_monitor(desc.OutputWindow);
+        ACO_LOG("hdr: HDR output requested; using SDR because %s",
+                !native_options ? desktop_refusal
+                : !borderless ? "the game's window mode is not Borderless (set Game window mode at startup to Borderless)"
+                : !geometry ? "the game's window is not on a monitor it can fill"
+                            : "the game's swapchain is not the expected single-buffer RGBA8 window");
+        if (!geometry)
+          ACO_LOG("hdr: startup buffer %ux%u, monitor %ux%u", b.Width, b.Height, monitor.width, monitor.height);
+      }
+    }
     return false;
   }
   ComPtr<Carrier> c;
@@ -1755,6 +1953,18 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   c->window = desc.OutputWindow;
   c->output = eye;
   c->stream_mono = mono_stream;
+  c->desktop = desktop;
+  if (desktop) {  // Quiver streams keep the fixed 203-nit policy
+    c->paper = paper_white_option();
+    c->peak_cap = peak_option();
+  }
+  if (desktop) {
+    const auto& cfg = config();
+    c->desktop_dlss = cfg.sr_enabled;  // DLSS: desktop_startup_refusal turned FSR away
+    c->desktop_scale = c->desktop_dlss ? std::clamp(cfg.render_scale(false), 0.25f, 1.0f) : 1.0f;
+    c->sr_layout = c->desktop_dlss;
+    c->sr_target = {};
+  }
   unsigned stream_hz = 0;
   if (stream_sr_configured()) {
     const auto target = stream_sr_display(c->window, true, &stream_hz);
@@ -1765,11 +1975,21 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true)) ACO_LOG("hdr: no recognized stream SR display mode; keeping native HDR");
   }
-  c->sr_layout = sr_layout_configured() || c->stream_sr;
+  if (!desktop) {
+    c->sr_layout = sr_layout_configured() || c->stream_sr;
+    c->sr_shown = c->sr_target.render;
+  }
   c->headless_wide = headless;
   c->wide_probe = headless || (native_wide_configured() && !c->sr_layout && stereo_display::native_full_transport_available());
-  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&c->device))) || !desktop_output(c->device.Get(), desc.OutputWindow)) {
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&c->device))) ||
+      !desktop_output(c->device.Get(), desc.OutputWindow, desktop)) {
     ACO_LOG("hdr: active HDR output unavailable; retaining SDR swapchain");
+    if (desktop)
+      ACO_LOG("hdr: HDR requested but the output isn't HDR (PROTON_ENABLE_HDR=%s DXVK_HDR=%s PROTON_ENABLE_WAYLAND=%s "
+              "ENABLE_GAMESCOPE_WSI=%s): launch with PROTON_ENABLE_HDR=1 (DXVK's HDR colour spaces) and "
+              "PROTON_ENABLE_WAYLAND=1 under a compositor with HDR on for this monitor; using SDR",
+              env_flag(L"PROTON_ENABLE_HDR"), env_flag(L"DXVK_HDR"), env_flag(L"PROTON_ENABLE_WAYLAND"),
+              env_flag(L"ENABLE_GAMESCOPE_WSI"));
     return false;
   }
   if (c->wide_probe) {
@@ -1785,7 +2005,18 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
     ACO_LOG("hdr: carrier preflight failed; retaining SDR swapchain");
     return false;
   }
-  if (c->stream_sr) {
+  if (c->desktop && c->desktop_dlss) {
+    // The target is planned once the game fills the monitor (plan_desktop).
+    c->sr_spatial_hud = true;
+    c->sr_eval = layout_programs(*c.Get()) && sr_programs(*c.Get());
+    if (!c->sr_eval) {
+      c->desktop_dlss = c->sr_layout = false;
+      ACO_LOG("hdr: HDR DLSS shaders unavailable; the desktop presents native HDR");
+    } else {
+      ACO_LOG("hdr: desktop HDR DLSS candidate at render scale %.3f; waiting for the game to fill the monitor and NGX",
+              c->desktop_scale);
+    }
+  } else if (c->stream_sr) {
     c->sr_spatial_hud = true;
     c->sr_eval = layout_programs(*c.Get()) && sr_programs(*c.Get());
     if (!c->sr_eval) {
@@ -1832,6 +2063,9 @@ bool create(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC&
   *chain = physical.Detach();
   ACO_LOG("hdr: negotiated scRGB %ux%u FP16 flip carrier, logical %ux%u, output peak %.1f nits (%s)",
           actual.width, actual.height, eye.width, eye.height, c->display.max_nits, mode);
+  if (desktop)
+    ACO_LOG("hdr: desktop HDR: paper white %.0f nits, highlights up to %.0f nits%s", c->paper, peak_nits(*c.Get()),
+            c->peak_cap > 0 ? " ([hdr] peak)" : " (the display's peak, at most 1000)");
   return true;
 }
 
@@ -1866,39 +2100,50 @@ bool sr_layout(IDXGISwapChain* chain, RenderLayout& layout, uint64_t* generation
 bool evaluate_early(IDXGISwapChain* chain) {
   if (!any_sr_layout_configured()) return false;
   const auto c = carrier(chain);
-  return c && c->sr_eval && c->split_client.load();
+  if (!c || !c->sr_eval) return false;
+  if (c->split_client.load()) return true;
+  std::lock_guard lock(c->mutex);
+  return native_eval(*c.Get());
 }
 
-bool layout_game_mode_ready(IDXGISwapChain* chain, RenderLayout* warmup_stream_sr, unsigned* stream_hz) {
+bool layout_game_mode_ready(IDXGISwapChain* chain, RenderLayout* warmup_stream_sr, unsigned* stream_hz, float* scale) {
   if (stream_hz) *stream_hz = 0;
   if (warmup_stream_sr) *warmup_stream_sr = {};
+  if (scale) *scale = float(kLayoutQuality.width) / float(kLayoutOutput.width);
   if (!chain || !any_sr_layout_configured()) return false;
   const auto c = carrier(chain);
   if (!c || !c->sr_layout) return false;
   std::lock_guard lock(c->mutex);
   const auto target = c->sr_target;
+  if (c->desktop && scale) *scale = c->desktop_scale;
   if (c->retired_hdr || !c->display.monitor || !c->logical.Windowed || c->output != target.output) return false;
-  const bool split = c->split_client.load() && render_extent(*c.Get()) == target.render;
+  // Unity may first resize to the reshaped row it was shown, then to its client size.
+  const auto render = render_extent(*c.Get());
+  const bool split = c->split_client.load() && (render == target.render || (c->desktop && render == c->sr_shown));
   if (!c->stream_sr) return split;
-  if (c->number < 120 || (!split && render_extent(*c.Get()) != target.output) || !title_options() ||
+  if (c->number < 120 || (!split && render != target.output) || !carrier_options(*c.Get()) ||
       !carrier_window(*c.Get(), target.output)) return false;
-  if (stream_hz && stream_sr_display(c->window, false, stream_hz) != target) return false;
+  if (stream_hz && sr_display(*c.Get(), c->window, false, stream_hz) != target) return false;
   if (warmup_stream_sr) *warmup_stream_sr = target;
   return sr::stream_hdr_backend_ready(split || sr::stream_hdr_mode_pending(chain));
 }
 
 Extent stream_game_mode_target(IDXGISwapChain* chain) {
-  if (!(stream_configured() || lab_stream_geometry()) || !profile().scene_fit) return {};
+  if (!(stream_configured() || lab_stream_geometry() || desktop_configured()) || !profile().scene_fit) return {};
   const auto c = carrier(chain);
-  if (!c || !c->stream_mono) return {};
+  if (!c || !mono_carrier(*c.Get())) return {};
   std::lock_guard lock(c->mutex);
   // Unity's normal 1080p mono HDR run has matching native engine targets.
   // For a phone mode, require the confirmed physical and private image sizes
   // before offering the engine the same native resolution through Settings::Apply.
+  // A desktop monitor gets the same request (its saved mode may be another size) unless DLSS
+  // will ask for its own scaled mode.
   const auto output = c->output;
-  if (c->number < 120 || c->retired_hdr || !c->logical.Windowed || !c->display.monitor || output == kLayoutOutput ||
+  const bool desktop_native = c->desktop && (!c->desktop_dlss || (c->desktop_planned && !c->sr_target.split()));
+  if (c->number < 120 || c->retired_hdr || !c->logical.Windowed || !c->display.monitor ||
+      (output == kLayoutOutput && !c->desktop) || (c->desktop && !desktop_native) ||
       Extent{c->display.width, c->display.height} != output || render_extent(*c.Get()) != output ||
-      !title_options() || !carrier_window(*c.Get(), output))
+      !carrier_options(*c.Get()) || !carrier_window(*c.Get(), output))
     return {};
   return output;
 }
@@ -2069,7 +2314,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     c->frame.hud = draw;
     c->hud_srv = input;
     if (can_evaluate(*c.Get())) {
-      c->sr_hud.Attach(hud::learn_composite(context, input.Get(), c->generation, c->number));
+      if (c->split_client.load()) c->sr_hud.Attach(hud::learn_composite(context, input.Get(), c->generation, c->number));
       capture_spatial_hud(*c.Get(), src.Get());
     }
   }
@@ -2169,16 +2414,29 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
   if (!c->retired_hdr) {
     const auto& cfg = config();
     const bool startup = c->number <= 120;
+    const bool was_retired = c->retired_hdr;
     const auto layout = stereo_display::requested(chain);
     const bool layout_allowed = layout == stereo_display::Layout::mono || (c->wide_probe && layout == stereo_display::Layout::sbs);
-    const bool fg_allowed = !cfg.fg_enabled || (!c->wide_probe && fg_configured());
-    if (!full_image || cfg.sr_enabled || !fg_allowed || !c->display.monitor ||
+    // The desktop route owns DLSS itself. Frame generation never runs on an HDR carrier; there it
+    // stays off for the session (the startup check keeps an FG launch on SDR).
+    const bool fg_allowed = c->desktop || !cfg.fg_enabled || (!c->wide_probe && fg_configured());
+    if (c->desktop && cfg.fg_enabled) {
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true))
+        ACO_LOG("hdr: frame generation is SDR-only: it stays off while HDR output runs (restart with HDR off for FG)");
+    }
+    if (!full_image || (cfg.sr_enabled && !c->desktop) || !fg_allowed || !c->display.monitor ||
         !layout_allowed ||
         !carrier_window(*c.Get(), c->output, startup) ||
         MonitorFromWindow(c->logical.OutputWindow, MONITOR_DEFAULTTONULL) != c->display.monitor)
       retire_hdr(chain, *c.Get());
     else if (c->number % 60 == 0 && !enable_output(chain, *c.Get()))
       retire_hdr(chain, *c.Get());
+    if (c->desktop && c->retired_hdr && !was_retired)
+      ACO_LOG("hdr: desktop HDR retired at frame %llu (partial Present, stereo, a window that no longer fills its "
+              "monitor, or the output left HDR): SDR from here", static_cast<unsigned long long>(c->number));
+    else if (c->desktop)
+      plan_desktop(*c.Get());
   }
   if (c->wide_active) {
     if (!full_image || !c->display.monitor) {
@@ -2206,8 +2464,8 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
                              same_output_buffer(*c.Get(), physical.Get(), c->output, kHdr);
     const bool world = !c->split_client.load() && path == FramePath::hdr_world && c->hud_srv &&
                        (alias_world || shape(c->linear.Get(), kHdr, extent.width, extent.height)) &&
-                       (c->stream_mono ? carrier_window(*c.Get(), c->output)
-                                       : desktop_window(c->logical.OutputWindow, c->output.width, c->output.height));
+                       (mono_carrier(*c.Get()) ? carrier_window(*c.Get(), c->output)
+                                               : desktop_window(c->logical.OutputWindow, c->output.width, c->output.height));
     const auto reconstruction = compose_sr(chain, *c.Get(), physical.Get());
     const bool reconstructed = reconstruction != Reconstruction::none;
     evaluated = reconstruction == Reconstruction::sr;
@@ -2308,21 +2566,23 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   if (count) next.BufferCount = count;
   next.Flags = flags;
   const Extent requested{d.Width, d.Height};
-  const bool canonical_client = c->sr_layout && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
+  const bool canonical_client = c->sr_layout && !c->desktop && !c->retired_hdr && next.Windowed && d.Format == kSdr &&
                                 desktop_window(next.OutputWindow, kWidth, kHeight);
   const auto target = c->sr_target;
   const bool was_split = c->split_client.load();
   unsigned stream_hz = 0;
   const bool stream_ready = c->stream_sr && c->output == target.output && !c->retired_hdr &&
-      next.Windowed && d.Format == kSdr && stream_sr_display(next.OutputWindow, false, &stream_hz) == target;
+      next.Windowed && d.Format == kSdr && sr_display(*c.Get(), next.OutputWindow, false, &stream_hz) == target;
   const bool signed_echo = stream_ready && !was_split && requested == target.output && from_game &&
-      sr::stream_hdr_mode_echo(chain, target.render.width, target.render.height, stream_hz);
+      sr::stream_hdr_mode_echo(chain, c->sr_shown.width, c->sr_shown.height, stream_hz);
   const bool stream_split = stream_ready &&
-      stream_sr_split(target, requested, was_split, sr::stream_hdr_quality_requested(chain), signed_echo);
+      stream_sr_split(target, requested, was_split, sr::stream_hdr_quality_requested(chain), signed_echo,
+                      c->desktop ? c->sr_shown : Extent{});
   const bool startup = c->number <= 120;
   Extent stream{};
   if (next.Windowed && d.Format == kSdr) {
     if (c->stream_mono) stream = quiver_mono(next.OutputWindow, requested, startup);
+    else if (c->desktop) stream = desktop_mono(next.OutputWindow, requested, startup);
     else if (c->headless_wide) stream = quiver_eye(next.OutputWindow, requested, startup);
   }
   const auto layout = stream_split ? target
@@ -2338,8 +2598,13 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     return true;
   }
   const bool retain = !c->retired_hdr && d.Format == kSdr &&
-      (stream_split || ((c->stream_mono || c->headless_wide) ? stream.width != 0
-                                                           : carrier_window(*c.Get(), layout.output, startup)));
+      (stream_split || ((mono_carrier(*c.Get()) || c->headless_wide) ? stream.width != 0
+                                                                     : carrier_window(*c.Get(), layout.output, startup)));
+  if (c->desktop && !retain && !c->retired_hdr)
+    ACO_LOG("hdr: desktop HDR cannot follow the game's %ux%u buffer (monitor %ux%u, split target %ux%u -> %ux%u); "
+            "using SDR: keep the game's resolution at the monitor's in Borderless", requested.width, requested.height,
+            desktop_monitor(next.OutputWindow).width, desktop_monitor(next.OutputWindow).height,
+            target.render.width, target.render.height, target.output.width, target.output.height);
   const bool stream_wide = c->headless_wide && stream.width;
   const Extent actual = stream_wide ? kNativeSbsOutput : layout.output;
   const DXGI_FORMAT physical_format = retain ? kHdr : d.Format;
@@ -2390,8 +2655,9 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   if (stream_wide)
     ACO_LOG("hdr: Quiver carrier %ux%u, logical eye %ux%u, epoch=%llu, physical-reuse=%d", actual.width, actual.height,
             d.Width, d.Height, static_cast<unsigned long long>(c->generation), reuse);
-  if (c->stream_mono && stream.width)
-    ACO_LOG("hdr: mono stream resize %ux%u -> %ux%u, epoch=%llu, physical-reuse=%d", requested.width, requested.height,
+  if (mono_carrier(*c.Get()) && stream.width)
+    ACO_LOG(c->desktop ? "hdr: desktop resize %ux%u -> %ux%u, epoch=%llu, physical-reuse=%d"
+                       : "hdr: mono stream resize %ux%u -> %ux%u, epoch=%llu, physical-reuse=%d", requested.width, requested.height,
             d.Width, d.Height, static_cast<unsigned long long>(c->generation), reuse);
   if (c->sr_layout)
     ACO_LOG("hdr: layout render=%ux%u output=%ux%u generation=%llu physical-reuse=%d", d.Width, d.Height,
@@ -2428,7 +2694,7 @@ std::string status(DumpRequest dump) {
     return "{\"error\":\"use hdr dump stereo with the native HDR SBS carrier\"}";
   if (dump == DumpRequest::movie && !profile().scene_fit) return "{\"error\":\"movie probe is available only in Unity\"}";
   if (dump != DumpRequest::none) c->dump_next = dump;
-  char reply[512];
+  char reply[1024];
   std::snprintf(reply, sizeof(reply),
                 "{\"carrier\":true,\"active\":%s,\"real_format\":%d,\"logical_format\":%d,"
                 "\"world\":%llu,\"world_alias\":%llu,\"paper_white\":%llu,\"stock\":%llu,\"display_peak\":%.1f,"
@@ -2441,6 +2707,23 @@ std::string status(DumpRequest dump) {
                 c->display.max_nits, c->last_receipt, c->dump_next != DumpRequest::none ? "true" : "false",
                 static_cast<unsigned long long>(c->dump_frame), c->dump_receipt, c->dump_kind,
                 c->dump_world_inputs ? "true" : "false");
+  if (c->desktop) {
+    // `[hdr] desktop`: the route, its plan and the composition's nits.
+    char desk[400];
+    std::snprintf(desk, sizeof(desk),
+                  ",\"desktop\":{\"output\":[%u,%u],\"dlss\":%s,\"scale\":%.4f,\"planned\":%s,\"target\":[%u,%u,%u,%u],"
+                  "\"shown\":[%u,%u],\"mode\":\"%s\",\"paper_white\":%.0f,\"peak\":%.0f}}",
+                  c->output.width, c->output.height, c->desktop_dlss ? "true" : "false", c->desktop_scale,
+                  c->desktop_planned ? "true" : "false", c->sr_target.render.width, c->sr_target.render.height,
+                  c->sr_target.output.width, c->sr_target.output.height, c->sr_shown.width, c->sr_shown.height,
+                  c->retired_hdr ? "sdr" : !c->desktop_dlss ? "native" : !c->desktop_planned ? "waiting"
+                  : c->sr_target.split() ? (c->split_client.load() ? "dlss" : "dlss-pending") : "dlaa",
+                  c->paper, peak_nits(*c.Get()));
+    std::string with(reply);
+    with.pop_back();
+    with += desk;
+    std::snprintf(reply, sizeof(reply), "%s", with.c_str());
+  }
   if (c->wide_probe) {
     char wide[400];
     std::snprintf(wide, sizeof(wide),
