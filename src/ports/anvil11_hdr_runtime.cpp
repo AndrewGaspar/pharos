@@ -311,6 +311,15 @@ float peak_option() {
   return nits;
 }
 
+// How bright the range between paper white and peak is (anvil11_hdr_curve.h). Lower is brighter.
+const char* highlight_rolloff() {
+  static const char* const value = [] {
+    const auto text = ini_read(L"hdr", L"highlights", "standard");
+    return text == "soft" ? "4.0" : text == "strong" ? "1.5" : "2.5";
+  }();
+  return value;
+}
+
 const char* env_flag(const wchar_t* name) {
   wchar_t value[8]{};
   const DWORD n = GetEnvironmentVariableW(name, value, 8);
@@ -582,8 +591,9 @@ ComPtr<ID3DBlob> compile(const char* source, const char* entry, const char* prof
     const HMODULE module = LoadLibraryW(L"d3dcompiler_47.dll");
     return module ? reinterpret_cast<Compiler>(reinterpret_cast<void*>(GetProcAddress(module, "D3DCompile"))) : nullptr;
   }();
+  const D3D_SHADER_MACRO macros[]{{"HIGHLIGHT_ROLLOFF", highlight_rolloff()}, {nullptr, nullptr}};
   ComPtr<ID3DBlob> code, diagnostics;
-  if (fn && FAILED(fn(source, std::strlen(source), nullptr, nullptr, nullptr, entry, profile, 0, 0, &code, &diagnostics))) {
+  if (fn && FAILED(fn(source, std::strlen(source), nullptr, macros, nullptr, entry, profile, 0, 0, &code, &diagnostics))) {
     if (diagnostics) ACO_LOG("hdr: compile %s: %s", entry, static_cast<const char*>(diagnostics->GetBufferPointer()));
     return {};
   }

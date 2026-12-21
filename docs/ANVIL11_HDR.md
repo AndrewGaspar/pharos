@@ -210,8 +210,19 @@ the CPU within 0.1%, SR and FG within 0.17%, and opaque white HUD is
 at seven peak/paper ratios from 1 to 125 (computed); the weakest channel
 of a strongly coloured light can fall very slightly as it does.
 
-**Not verified.** No game has run with this curve: not on a monitor, not
-through NGX or DLSS-G, and not in a stream.
+**Strength.** `[hdr] highlights = soft | standard | strong` (restart) sets
+the constant: 4, 2.5 or 1.5. The shaders compile with it at startup.
+
+**In Syndicate (live, framework lab, headless HDR10 2560x1440, peak 1000).**
+In r25 (DLSS Quality, 1707x960, standard) a real cloudy sky was captured
+with its light and grade. Light at L 2.5-3 gives 276 nits and at 3.5-4 gives
+339, against 172 and 184 with the old curve on the same capture; the frame's
+maximum was 393 nits, and DLSS had no failures. In r27 (upscaling off, soft)
+the physical buffer matched the CPU reference with a median error of 0.03%
+above 200 nits, and HUD white was 202.97 nits.
+
+**Not verified.** A real monitor, Unity, DLSS-G, a stream, and a scene with
+the sun in view (the brightest light in the captured sky is L = 5).
 
 The transport helper checks the actual containing output
 (`IDXGIOutput6::GetDesc1`). It requires attached HDR10/PQ output with

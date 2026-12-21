@@ -95,6 +95,35 @@ disassembly, in the run folder. The format is the one used by `tools/capsum.py` 
 Syndicate's shaders are stripped: there is no RDEF, so no cbuffer or texture names. Everything
 below was identified from bytecode and from data.
 
+## Cloth simulation rate
+
+`[cloth] mode=render` (Sight: Graphics, "Cloth simulation") makes clothes follow the frame rate. It is live.
+
+**The game (static, from the r25 memory dump).** MotionCloth is Origins's system (docs/ENGINE_NOTES.md,
+"Cloth simulation rate"), at 0x1ae34a0 here. Each cloth steps with a fixed interval picked by its LOD:
+1/30, 1/20, 1/15 or 1/10 s. The drawn cloth is not interpolated. One switch, byte +0x418 of the object
+that 0x178ec60 returns, scales those intervals by `clamp(dt, 5 ms) * 30` when a frame is shorter than
+1/30 s: 1, 1.5, 2 and 3 frames per step. The game sets it at startup from AC.ini
+`[Options] FlexibleMotionSimulationFPS` (0x5be4; added by Ubisoft's patch 1.31, off without the key).
+The cloth step is the only reader of the byte. Gaslight writes the byte, after checking the code that
+reads it, and restores AC.ini's value for `mode=game`. No code or constant is patched.
+
+**Measured** (lab r26, framework, `quiver lab call gaslight cloth probe N`, which records every cloth's
+simulation time at each Present; Evie's two cloths, both LOD 0):
+
+| Mode | Scene | fps | Frames with a new pose | Updates per second |
+|---|---|---|---|---|
+| game | idle | 60 | 50 % | 29.8 |
+| game | idle | 144 | 21 % | 29.8 |
+| game | walking | 200 | 14 % | 28.7 |
+| render | idle | 91 | 98 % | 89.0 |
+| render | walking | 99 | 99 % | 97.6 |
+| render | walking | 136 | 99 % | 134.6 |
+
+The remaining 1-2 % are frames without a step, followed by a frame with two. Not measured: other
+characters' cloth (none was near), LOD 1-3, the CPU cost in a crowd, and frame rates above 200, where
+the 5 ms floor applies.
+
 ## Skip intro videos (`dist/ports/syndicate-skip-intros`)
 
 At launch the game plays these movies (live, screenshots every ~1.2 s):

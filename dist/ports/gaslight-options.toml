@@ -22,12 +22,12 @@ options = ["upscaler.enabled", "upscaler.backend", "upscaler.toggle_key", "upsca
 [[page]]
 id = "display"
 title = "Display"
-options = ["display.resolution", "display.refresh", "graphics.window_mode", "hdr.desktop", "hdr.paper_white", "hdr.peak", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
+options = ["display.resolution", "display.refresh", "graphics.window_mode", "hdr.desktop", "hdr.highlights", "hdr.paper_white", "hdr.peak", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
 
 [[page]]
 id = "graphics"
 title = "Graphics"
-options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.reflection", "graphics.character", "graphics.bloom", "graphics.fog", "graphics.postfx", "graphics.gi", "graphics.vsync"]
+options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.reflection", "graphics.character", "graphics.bloom", "graphics.fog", "graphics.postfx", "graphics.gi", "graphics.vsync", "cloth.mode"]
 
 [[page]]
 id = "stereo"
@@ -49,6 +49,19 @@ file = "ini"
 type = "bool"
 label = "HDR on this monitor"
 help = "Native HDR on an HDR monitor of any size, in Borderless at the monitor's resolution, with DLSS at any quality, DLAA or upscaling off (DLSS quality changes apply at the next start). Frame generation, stereo 3D and FSR keep the game in SDR; on Linux the monitor must be in HDR mode and the game needs PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1, or it stays SDR with the reason in the log; if the game was in Fullscreen, set Game window mode at startup to Borderless too, or HDR starts one restart later."
+apply = "restart"
+
+[option."hdr.highlights"]
+file = "ini"
+type = "enum"
+label = "HDR highlights"
+help = "How bright clouds, sky and sunlit surfaces get. Shadows and the HUD don't change."
+values = [
+  { value = "soft", label = "Soft" },
+  { value = "standard", label = "Standard" },
+  { value = "strong", label = "Strong" },
+]
+when_any = [{ "hdr.desktop" = true }, { "hdr.stream" = true }]
 apply = "restart"
 
 [option."hdr.paper_white"]
@@ -99,6 +112,17 @@ values = [{value="0", label="Windowed"}, {value="1", label="Borderless"}, {value
 when_any = [{ "hdr.stream" = true }, { "hdr.desktop" = true }]
 level = "advanced"
 apply = "restart"
+
+[option."cloth.mode"]
+file = "ini"
+type = "enum"
+label = "Cloth simulation"
+help = "The game moves clothes at 30 Hz near the camera and 20 to 10 Hz further away, whatever the frame rate, which looks choppy in motion."
+values = [
+  { value = "game", label = "Game default" },
+  { value = "render", label = "Follow the frame rate", help = "Nearby clothes move every frame, distant ones every 1.5 to 3 frames. Costs some CPU in crowds." },
+]
+apply = "live"
 
 [option."upscaler.enabled"]
 file = "ini"
