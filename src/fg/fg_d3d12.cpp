@@ -12,6 +12,7 @@
 // shared textures then; the generated frame is complete in the immediate context's GPU order, and an
 // event query tells the present thread when the GPU has finished it.
 #include "fg/fg_d3d12.h"
+#include "fg/auto_cap.h"
 #include "fg/camera.h"
 #include "fg/color.h"
 #include "fg/d3d11-region.h"
@@ -1593,13 +1594,15 @@ bool join(size_t outstanding = 0) {
 // DLSS-G is done well within a frame. Every second: if DLSS-G (the first generated frame) finished
 // later than auto_cap_lag of a frame interval after the game's Present on average, or the game had to
 // wait for the present thread, the headroom cap drops 4 %; if it finished within auto_cap_lag - 0.15
-// and the game never waited, it rises 1 % (4 % when far below the target). Starts 2 s after FG
-// starts, at 90 % of the rate then.
+// and the game never waited, it rises 1 % (4 % when far below the target), or straight towards the rate
+// that fits when the limiter leaves clear room (auto_cap.h). Starts 2 s after FG starts, at 90 % of the
+// rate then.
 //
 // Refresh target (Multi Frame Generation): presents = real fps x multiplier should not exceed the
 // display's refresh ([fg] target_hz, default the detected refresh), so the cap is also at most
-// target / multiplier (e.g. 165 Hz: 82.5 real fps at 2x, 55 at 3x, 41.25 at 4x). With VRR that gives
-// one present per refresh at an even cadence. The headroom cap only rises while it is the binding
+// target / multiplier (e.g. 165 Hz: 82.5 real fps at 2x, 55 at 3x, 41.25 at 4x), or 2.5 % less once
+// the display has held Presents back at that rate. With VRR that gives one present per refresh at an
+// even cadence. The headroom cap only rises while it is the binding
 // one (otherwise it would climb unchecked while the refresh cap holds the rate).
 //
 // count=auto (dynamic multiplier): the multiplier is the smallest in [count_min, count_max] at which
@@ -1635,7 +1638,7 @@ struct Pacer {
   int64_t last = 0, since = 0;
   uint32_t frames = 0;
   uint64_t wait0 = 0;    // reflex_wait_us() at the last update
-  float head = 0;        // headroom cap
+  HeadroomCap headroom;
   int mult = 0;
   int up_n = 0, down_n = 0;
   int64_t last_down = 0, block_until = 0, backoff = 10000000;
@@ -1653,7 +1656,7 @@ void pacing_update(bool fg_active) {
   if (!fg_active) {
     g_auto_cap = 0;
     PC.last = PC.since = 0;
-    PC.head = 0;
+    PC.headroom = {};
     PC.up_n = PC.down_n = 0;
     return;
   }
@@ -1698,26 +1701,19 @@ void pacing_update(bool fg_active) {
     auto refresh_cap = [&](int m) { return target > 0 ? target / float(m) : 1e9f; };
     float cur_cap = g_auto_cap.load();
     float r = refresh_cap(PC.mult);
-    if (PC.head <= 0) {
-      PC.head = static_cast<float>((cur_cap > 0 ? std::min<double>(cur_cap, fps) : fps) * 0.9);
-    } else if (overloaded) {
-      PC.head = static_cast<float>(std::min<double>(cur_cap > 0 ? cur_cap : PC.head, fps) * 0.96);
-    } else if (PC.head <= r * 1.001f && waits == 0) {  // only while the headroom cap binds
-      if (ratio < cfg.fg_auto_cap_lag - 0.35) PC.head *= 1.04f;
-      else if (ratio < cfg.fg_auto_cap_lag - 0.15) PC.head *= 1.01f;
-    }
+    float& head = PC.headroom.head;
+    const AutoCapWindow window{now, fps, interval, slack, lag, lag_gpu, waits, cur_cap, r, cfg.fg_auto_cap_lag};
+    PC.headroom.update(window);
     // (30 fps as before, lower only where the refresh target at the highest multiplier needs it)
     float flo = cfg.fg_auto_cap_min > 0 ? cfg.fg_auto_cap_min : std::min(30.0f, target > 0 ? target / float(hi) * 0.75f : 30.0f);
     float fhi = cfg.fg_auto_cap_max > 0 ? cfg.fg_auto_cap_max : 240.0f;
-    PC.head = std::max(flo, std::min(fhi, PC.head));
-    // A window with a hitch (loading, a trace being written, a config change) says nothing about the
-    // steady state: no multiplier change on it.
-    const bool hitch = cur_cap > 0 && fps < 0.6 * cur_cap;
+    head = std::max(flo, std::min(fhi, head));
+    const bool hitch = HeadroomCap::hitch(window);  // no multiplier change on it
     if (lo < hi && target > 0 && !hitch) {
       // Up: the headroom cap can't hold target / multiplier (presents > 10 % short of the target;
       // within that a lower multiplier at the headroom cap is the better trade: fewer generated
       // frames, less latency).
-      if (PC.head < r * 0.9f && PC.mult < hi) {
+      if (head < r * 0.9f && !PC.headroom.rising && PC.mult < hi) {
         if (++PC.up_n >= 2) {
           if (now - PC.last_down < 6000000) {  // undoing a step down: back off
             PC.block_until = now + PC.backoff;
@@ -1740,12 +1736,12 @@ void pacing_update(bool fg_active) {
       if (PC.down_n >= 3) {
         --PC.mult;
         PC.last_down = now;
-        PC.head = std::max(PC.head, refresh_cap(PC.mult));
+        head = std::max(head, refresh_cap(PC.mult));
       }
       if (PC.mult != old_mult) PC.up_n = PC.down_n = 0;
       if (PC.last_down && now - PC.last_down > 20000000) PC.backoff = 10000000;  // a step down that held
     }
-    cap = std::min(PC.head, refresh_cap(PC.mult));
+    cap = std::min(head, PC.headroom.limit(refresh_cap(PC.mult)));
   } else if (lo < hi && target > 0) {
     // Dynamic multiplier without the automatic cap: from the real rate (an explicit fps_limit, or
     // what the game reaches), presents at or just below the target.
@@ -1762,7 +1758,7 @@ void pacing_update(bool fg_active) {
   if (std::fabs(cap - logged) > 3.0f || PC.mult != logged_mult) {
     ACO_LOG("fg12: auto cap %.1f fps, %dx (real %.1f fps, DLSS-G done %.1f ms = %.2f frames after the game's Present, game "
             "waited %u times, limiter/Reflex sleep %.1f ms/frame, headroom cap %.1f, target %.0f Hz; lag ready %.1f / GPU end %.1f ms)",
-            cap, PC.mult, fps, lag / 1000.0, ratio, waits, slack / 1000.0, PC.head, target, lag_ready / 1000.0, lag_gpu / 1000.0);
+            cap, PC.mult, fps, lag / 1000.0, ratio, waits, slack / 1000.0, PC.headroom.head, target, lag_ready / 1000.0, lag_gpu / 1000.0);
     logged = cap;
     logged_mult = PC.mult;
   }

@@ -1,6 +1,6 @@
 id = "gaslight"
 name = "Gaslight"
-version = "0.1.0-dev.17"
+version = "0.1.0-dev.18"
 kind = "mod"
 description = "DLSS Super Resolution with a full-resolution HUD in Assassin's Creed Syndicate. Native HDR on HDR monitors and in Quiver streams, with DLSS and DLSS Frame Generation (development build)."
 save_compatible = true

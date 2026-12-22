@@ -633,6 +633,19 @@ index 1 of 1 = index 2 of 3 at t = 0.5).
   feedback described above (DLSS-G's first generated frame done within `auto_cap_lag` frames, no
   joins); it now rises only while it is the binding cap, otherwise it climbed unchecked while the
   refresh cap held the rate. With VRR at 165 Hz: 82.5 real fps at 2x, 55 at 3x, 41.25 at 4x.
+- *Recovery of the automatic cap* (src/fg/auto_cap.h, 2026-12-22). A user's Unity session (5120x1440,
+  240 Hz, 3x) was tabbed out: the cap fell to 30 and was only at 48 ten seconds after the rate returned
+  (their log). Now: up to two windows below 60 % of the cap leave it alone; when the limiter sleeps and
+  DLSS-G is early, the cap goes straight towards the rate at which the frame's own work and DLSS-G's lag
+  would fit (at most 1.35 x the measured rate per window), staying 4 % below a cap that proved too high
+  in the last 30 s; the window after a cut doesn't mark a new such cap (it still works off the backlog);
+  `count=auto` doesn't step up while the cap is rising that way. If the game waits for the present thread
+  at the refresh cap with the GPU done early, the display is holding the Presents back: the cap then
+  stays 2.5 % below target / multiplier. Live in the Unity lab at the user's settings, with the process
+  stopped most of the time for 15 s to imitate a hidden window: back at 78 rendered (234 shown) 7 s after
+  release (r163), full rate about 10 s after loading in, and steady 78.0 afterwards where the old cap
+  swung between 72 and 80 (r159). Not tested: a real tab-out on a physical monitor, and a scene whose
+  GPU load alone is too high for 3x.
 - *count=auto* (dynamic): every second, in `[count_min, count_max]` (default 2..4): one step up when
   the headroom cap stays more than 10 % below target / multiplier for 2 s (within 10 % the lower
   multiplier at the headroom cap is the better trade); one step down when the frame's own work

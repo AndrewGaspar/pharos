@@ -4,6 +4,14 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Lumière 0.1.0-dev.15 and Gaslight 0.1.0-dev.18:
+
+- **Frame generation recovers quickly after tabbing out or loading.** The automatic cap on rendered frames climbed back from 30 fps at 1-4 % per second. It now takes about 7 seconds (Unity at 5120x1440, 3x, simulated slump, r163). A hitch of a second or two no longer lowers it.
+- **The cap stays 2.5 % below the refresh rate** once the display has held frames back there, instead of swinging between 72 and 80 rendered fps at 3x on 240 Hz.
+- Checked in Syndicate too (r172, 5120x1440 HDR, DLSS Quality): Automatic with a 234 Hz target holds 78 rendered + 156 generated.
+- Known: Gaslight's frame generation in **SDR** can drop to about 24 rendered fps where the game does 150 without it (dev.16 build, r169). Not new, not fixed; HDR isn't affected.
+- See [FRAME_GENERATION.md](FRAME_GENERATION.md), "Recovery of the automatic cap".
+
 Gaslight 0.1.0-dev.17 and Lumière 0.1.0-dev.14:
 
 - **DLSS Frame Generation in HDR on a desktop monitor** (both), at any size, with DLSS or DLAA on. It switches live. Syndicate at 5120x1440 DLSS Quality: 151 fps without it, 101 rendered + 101 generated with it. With upscaling off or FSR frame generation the game starts in SDR and the log says why.
