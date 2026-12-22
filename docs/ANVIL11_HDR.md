@@ -325,6 +325,12 @@ NVIDIA 620.85.02, 22 December):
   session of 24 minutes had no hold.
 - Turning the sleep mode off and on again does not clear it (r59, r60).
 
+Quiver's layer leaves the tag out since commit 811cdbde. With it installed
+(live, rayblaster RTX 5090, 22 December), three exact captures per launch
+changed nothing: Syndicate r168 at 5120×1440 stayed at 155-157 fps with 0.12 ms
+of sleep, Unity r157 at 2560×1440 at 120 fps with 0.06-0.08 ms. Not tested: a
+remote play capture, which tags its own submit.
+
 Whether the driver or the layer's use of the tag is at fault is not known:
 no test without the layer was made. `hold_check` (`src/reflex/reflex.cpp`,
 all ports) stays as the safety net: when the sleep takes over 60% of the
