@@ -262,6 +262,7 @@ struct HdrCamera {
   Cam camera{};
   uint64_t epoch = 0;
   uint64_t upload_frame = kNoFrame;
+  float jitter_x = 0, jitter_y = 0;  // render pixels, as submitted; `camera` itself is unjittered
 };
 struct HdrUpload {
   ComPtr<ID3D11Buffer> buffer;
@@ -598,7 +599,8 @@ HdrCamera g_hdr_camera;             // g_depth_mu
 uint64_t g_hdr_depth_frame = kNoFrame;
 
 bool same_hdr_camera(const HdrCamera& a, const HdrCamera& b) {
-  return a.epoch && a.epoch == b.epoch && !std::memcmp(&a.camera, &b.camera, kCamBytes);
+  return a.epoch && a.epoch == b.epoch && a.jitter_x == b.jitter_x && a.jitter_y == b.jitter_y &&
+         !std::memcmp(&a.camera, &b.camera, kCamBytes);
 }
 
 void note_hdr_depth(ID3D11Texture2D* texture, ID3D11Texture2D* source, const HdrCamera& camera) {
@@ -4026,6 +4028,13 @@ bool stream_hdr_quality_requested(IDXGISwapChain* chain) {
   return owner && (!chain || owner == chain);
 }
 
+void hdr_hud_composited(ID3D11Texture2D* ui) {
+  std::lock_guard lock(g_mu);
+  if (!g_hdr_eval.load() || C.virt || !ui) return;
+  if (ui != S.ui_game.Get()) learn_ui(ui);  // no twin: HDR scales or mirrors the HUD itself
+  g_eye_scene[0].ui_phase = false;
+}
+
 void drop_hdr_history(IDXGISwapChain* chain, uint64_t generation) {
   if (!g_hdr_eval.load()) return;
   std::lock_guard lock(g_mu);
@@ -4121,17 +4130,22 @@ bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, hdr::RenderLayout 
   }
   int64_t applied = 0;
   receipt.reset = reset;
+  receipt.jitter_x = input.jitter_x;
+  receipt.jitter_y = input.jitter_y;
   const bool success = privately([&](ID3D11DeviceContext* ctx) {
-    return dispatch_camera_motion(ctx, depth_texture, projection, 0, 0) &&
-           evaluate(ctx, 0, scene, depth.Get(), 0, 0, reset, frame, &applied, output);
+    return dispatch_camera_motion(ctx, depth_texture, projection, input.jitter_x, input.jitter_y) &&
+           evaluate(ctx, 0, scene, depth.Get(), input.jitter_x, input.jitter_y, reset, frame, &applied, output);
   });
   if (success) {
     InternalScope internal;
     if (fg && !reset && fg_camera(input.camera, history.previous, fg->camera) &&
         camera_from(fg->camera, false).ok &&
         snapshot_eye_texture(g_imm, fg->depth, depth.Get()) &&
-        snapshot_eye_texture(g_imm, fg->vectors, S.mv.Get()))
+        snapshot_eye_texture(g_imm, fg->vectors, S.mv.Get())) {
       fg->frame = frame;
+      fg->jitter_x = input.jitter_x * config().jitter_x;
+      fg->jitter_y = input.jitter_y * config().jitter_y;
+    }
     history.accept(frame, applied, input.camera);
   }
   receipt.status = success ? "evaluated" : "motion dispatch or NGX evaluate failed";
@@ -4333,7 +4347,9 @@ void before_present(IDXGISwapChain* sc, bool image_ready, bool wants_stereo) {
     const bool ready = stereo_active() ?
         g_eye_scene[0].upscaled == frame && g_eye_scene[1].upscaled == frame :
         S.features[0].history.recent(frame);
-    g_jitter_on = sr_route_requested() && config().jitter && ready && !fg12_bootstrapping();
+    // HDR evaluates DLSS from the composed frame (evaluate_hdr), with the same jitter.
+    const bool hdr_jitter = g_hdr_eval.load() && !stereo_active();
+    g_jitter_on = (sr_route_requested() || hdr_jitter) && config().jitter && ready && !fg12_bootstrapping();
     for (auto& eye : g_eye_scene) eye.ui_phase = false;
   }
   if (flipped)
@@ -4660,6 +4676,7 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
   const float zoom = vert_zoom();
   // HDR SR records the camera its depth was drawn with: the main camera after Vert+ (below), so
   // DLSS's motion matches a widened scene (Lumière on a display narrower than 16:9).
+  float jx = 0, jy = 0;
   const auto record_hdr = [&](const Cam& camera, bool main) {
     if (!hdr_generation || hdr_generation != g_hdr_epoch.load() || !g_hdr_eval.load()) return;
     std::lock_guard lock(g_map_mu);
@@ -4673,7 +4690,7 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
     upload->buffer = static_cast<ID3D11Buffer*>(r);
     const auto* inv_size = camera.r[L.inv_size];
     const bool valid = main && std::isfinite(inv_size[0]) && std::isfinite(inv_size[1]);
-    upload->camera = {camera, valid ? hdr_generation : 0, g_frame.load()};
+    upload->camera = {camera, valid ? hdr_generation : 0, g_frame.load(), jx, jy};
   };
   if (!main_view(c) || (zoom != 1.0f && stereo_camera::flat_hud_camera(c.r, kCamBytes))) {
     record_hdr(c, false);
@@ -4694,6 +4711,8 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
     g_vert_frame.store(frame, std::memory_order_relaxed);
     stereo_camera::scale_clip(c.r, L, zoom);
   }
+  const uint64_t index = imm ? frame : frame + uint64_t(g_lag.load());
+  if (jitter) jitter_px(index, &jx, &jy);
   record_hdr(c, true);
   if (imm) {
     std::lock_guard lk(g_cam_mu);
@@ -4707,9 +4726,6 @@ float camera_upload(ID3D11DeviceContext* ctx, ID3D11Resource* r, void* data, uin
     if (zoom != 1.0f) memcpy(data, &c, kCamBytes);
     return zoom;
   }
-  const uint64_t index = imm ? frame : frame + uint64_t(g_lag.load());
-  float jx, jy;
-  jitter_px(index, &jx, &jy);
   apply_jitter(c, 2.0f * jx / float(g_rw.load()), -2.0f * jy / float(g_rh.load()));
   memcpy(data, &c, kCamBytes);
   if (imm) {

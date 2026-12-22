@@ -922,8 +922,11 @@ The shared carrier is described in [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desk
   pixels is now the render size too (`client_of`, `src/ports/anvil11_sr.cpp`).
 - **HUD brightness.** `[hdr] hud_white=100` took the minimap from 203 to 100 nits and left the world
   unchanged (r134-r135). Full-screen menus and movies stay at paper white.
-- **Reflex.** The driver's sleep held some HDR runs at 10 fps; see "Reflex under a headless HDR
-  output" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
+- **Reflex.** The driver's sleep held some runs at 10 fps; see "Reflex stuck at 10 fps" in
+  [ANVIL11_HDR.md](ANVIL11_HDR.md).
+- **Jitter and HUD (dev.12, r145).** HDR DLSS now jitters the camera, and the HUD is drawn at output
+  size in play and the pause menu; the full map stays on the paper-white picture without DLSS. See
+  "Camera jitter in HDR, and the HUD at output size" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
 
 Not verified: a physical monitor, the open garden or Paris by day, the sun in view, alt-tab, monitors
 whose shape Unity has no class for (3:2, 2:1), and a change of quality while HDR runs (it needs a restart).

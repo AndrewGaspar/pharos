@@ -198,7 +198,7 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   ComPtr<ID3D11Texture2D> native_hud_snapshot;
   ComPtr<ID3D11ShaderResourceView> native_hud_view;
   uintptr_t native_hud_source = 0;
-  uint64_t sr_frames = 0, sr_submitted = 0, sr_pending = 0, bootstrap_worlds = 0;
+  uint64_t sr_frames = 0, sr_mirrored = 0, sr_submitted = 0, sr_pending = 0, bootstrap_worlds = 0;
   sr::HdrEvaluation last_sr;
   FrameKey fg_key{};
   HudPath fg_hud_path = HudPath::none;
@@ -1403,7 +1403,7 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
     c.last_sr.status = "render-sized color rejected";
     return Reconstruction::none;
   }
-  const SrShaderParams params{render.width, render.height, c.output.width, c.output.height, 0, 0, c.paper,
+  SrShaderParams params{render.width, render.height, c.output.width, c.output.height, 0, 0, c.paper,
                               peak_nits(c)};
   ComPtr<ID3D11RenderTargetView> target;
   if (!valid_sr_shader_params(params) || FAILED(c.device->CreateRenderTargetView(physical, nullptr, &target)) ||
@@ -1428,6 +1428,9 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
                                c.last_sr, fg ? &c.fg_motion : nullptr)) {
     return Reconstruction::none;
   }
+  // The guide compares the jittered scene with its grade at the output's (unjittered) positions.
+  params.render_offset_x = c.last_sr.jitter_x;
+  params.render_offset_y = c.last_sr.jitter_y;
   ID3D11ShaderResourceView* guide_inputs[6]{nullptr, c.grade_srv.Get(), c.sr_input.srv.Get()};
   draw_sr_pass(c, c.gain_guide.Get(), c.sr_gain.rtv.Get(), c.output, params, guide_inputs);
   c.fg_chart = 0;
@@ -1453,8 +1456,9 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
     c.fg_hud_path = c.sr_hud_path;
   }
   ++c.sr_frames;
+  c.sr_mirrored += mirror;
   if (c.sr_frames == 1)
-    ACO_LOG("hdr: first SR scene rendered %ux%u -> %ux%u in FP16 (HUD=%s, unit exposure, no jitter, HDR frame %llu)",
+    ACO_LOG("hdr: first SR scene rendered %ux%u -> %ux%u in FP16 (HUD=%s, unit exposure, HDR frame %llu)",
             render.width, render.height, c.output.width, c.output.height, hud_name(c.sr_hud_path),
             static_cast<unsigned long long>(c.number));
   return Reconstruction::sr;
@@ -2343,6 +2347,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     if (can_evaluate(*c.Get())) {
       if (c->split_client.load()) c->sr_hud.Attach(hud::learn_composite(context, input.Get(), c->generation, c->number));
       capture_spatial_hud(*c.Get(), src.Get());
+      sr::hdr_hud_composited(src.Get());
     }
   }
   return false;
@@ -2411,6 +2416,8 @@ HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& in, aco::FgHdrOverlay& o
   in.cam = c->fg_motion.camera;
   in.render_w = kLayoutQuality.width;
   in.render_h = kLayoutQuality.height;
+  in.jitter_x = c->fg_motion.jitter_x;
+  in.jitter_y = c->fg_motion.jitter_y;
   in.depth = c->fg_motion.depth.Get();
   in.mv = c->fg_motion.vectors.Get();
   in.hudless = c->fg_world.texture.Get();
@@ -2767,17 +2774,18 @@ std::string status(DumpRequest dump) {
   }
   if (!c->sr_layout) return reply;
   const auto render = render_extent(*c.Get());
-  char layout[640];
+  char layout[704];
   std::snprintf(layout, sizeof(layout),
                 ",\"sr_layout\":{\"render\":[%u,%u],\"output\":[%u,%u],\"generation\":%llu,\"spatial_only\":%s},"
-                "\"hdr_sr\":{\"armed\":%s,\"composed\":%llu,\"submitted\":%llu,\"status\":\"%s\","
+                "\"hdr_sr\":{\"armed\":%s,\"composed\":%llu,\"mirrored\":%llu,\"submitted\":%llu,\"status\":\"%s\","
                 "\"hud_path\":\"%s\",\"dump_hud_path\":\"%s\","
                 "\"dump_inputs\":%s,\"dump_sr_frame\":%llu,"
                 "\"dump_sr_generation\":%llu,\"dump_sr_reset\":%s}}",
                 render.width, render.height, c->output.width, c->output.height,
                 static_cast<unsigned long long>(c->generation), can_evaluate(*c.Get()) ? "false" : "true",
                 c->sr_eval ? "true" : "false",
-                static_cast<unsigned long long>(c->sr_frames), static_cast<unsigned long long>(c->sr_submitted),
+                static_cast<unsigned long long>(c->sr_frames), static_cast<unsigned long long>(c->sr_mirrored),
+                static_cast<unsigned long long>(c->sr_submitted),
                 c->last_sr.status, hud_name(c->sr_hud_path), hud_name(c->dump_hud_path),
                 c->dump_sr_inputs ? "true" : "false",
                 static_cast<unsigned long long>(c->dump_sr_frame), static_cast<unsigned long long>(c->dump_sr_generation),

@@ -437,11 +437,12 @@ void cpu_limit(const ReflexOptions& options) {
   g_wait_us += uint64_t(now_us() - now);
 }
 
-// With an HDR (scRGB) swapchain under gamescope the NVIDIA driver can hold every frame until 100 ms
-// after the last one, at any load, cap or vsync setting: 10 fps on an idle GPU, 57-76 with the sleep
-// mode off (Unity r129, r131; driver 620.85.02). Not seen in SDR. When the sleep takes most of the
-// frame below 15 fps for two seconds, the sleep mode goes off for a second and a half; if the game
-// then runs at least twice as fast, Reflex stays off for the session (the frame cap still holds).
+// The NVIDIA driver can get stuck holding every frame until 100 ms after the last one, at any load,
+// cap or vsync setting: 10 fps on an idle GPU (driver 620.85.02, SDR and HDR). One queue submit by a
+// Vulkan layer that carries the frame's present ID starts it (docs/ANVIL11_HDR.md, "Reflex stuck at
+// 10 fps"). When the sleep takes most of the frame below 15 fps for two seconds, the sleep mode goes
+// off for a second and a half. If the game then runs at least twice as fast, Reflex stays off for the
+// session (the frame cap still holds): turned on again, the driver holds at once (Syndicate r59, r60).
 void hold_check() {
   if (S.hold == State::Hold::done || S.stalled) return;
   const int64_t now = now_us();

@@ -136,11 +136,15 @@ struct HdrEvaluation {
   uint64_t frame = 0;
   bool reset = false;
   const char* status = "not eligible";
+  float jitter_x = 0, jitter_y = 0;  // render pixels: the camera offset of the evaluated frame
 };
 // Only the tagged mono HDR owner can submit this render-sized FP16 scene and
 // its output-sized FP16 target. The depth/camera come from the submitted game draw.
 bool evaluate_hdr(IDXGISwapChain* chain, uint64_t generation, hdr::RenderLayout window, ID3D11Texture2D* scene,
                   ID3D11Texture2D* output, HdrEvaluation& receipt, hdr::FgMotion* fg = nullptr);
+// The verified native HUD composite of an HDR frame. The next HUD pass on this target gets the
+// unjittered camera (begin_ui_phase).
+void hdr_hud_composited(ID3D11Texture2D* ui);
 void suspend_hdr_evaluation(IDXGISwapChain* chain, uint64_t generation);
 bool stream_hdr_backend_ready(bool split);
 // An HDR split on a desktop monitor ([hdr] desktop): the render size and the size the game is shown

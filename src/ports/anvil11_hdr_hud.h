@@ -15,7 +15,7 @@ ID3D11ShaderResourceView* learn_composite(ID3D11DeviceContext* context, ID3D11Sh
 bool still_ready(ID3D11DeviceContext* context, uint64_t generation, uint64_t frame);
 
 using DrawAgain = void (*)(void* args);
-// The optional immediate callback issues only the original indirect draw. The game draw is separate.
+// The optional immediate callback issues only the original draw. The game draw is separate.
 void before_draw(ID3D11DeviceContext* context, DrawAgain again = nullptr, void* args = nullptr);
 void clear_color(ID3D11DeviceContext* context, ID3D11RenderTargetView* view, const float* color);
 void clear_depth(ID3D11DeviceContext* context, ID3D11DepthStencilView* view, UINT flags, float depth, UINT8 stencil);

@@ -306,20 +306,39 @@ write the mode into the settings object before the swapchain: nothing
 shows that the renderer hasn't already read Fullscreen by then, and a game
 that then goes exclusive on the flip carrier is untested.
 
-**Reflex under a headless HDR output.** With an HDR (scRGB FP16) swapchain
-under the lab's headless gamescope, NVIDIA's driver sleep can hold every
-frame for about 100 ms: 10 fps on an idle GPU (live, NVIDIA 620.85.02:
-Unity r129, r131, r135, r137; Syndicate lab runs since r18, including r28,
-the last check of Gaslight dev.13). It varies from run to run, and the cap,
-limiter, vsync, markers and boost make no difference. It was not seen in SDR
-runs or in a real session on a desktop. A Quiver HDR stream uses the same
-kind of output, so it could happen there (not tested). The cause is not
-known. `hold_check` (`src/reflex/reflex.cpp`, all ports) now looks for it:
-when the sleep takes over 60% of the time below 15 fps for two seconds, the
-sleep mode goes off for 1.5 s, and if the frame rate at least doubles it stays
-off for the session (Unity r135: 10 to 57 fps; r137: 10 to 226 fps; Syndicate
-framework r29: 10 to 192 fps). The frame cap
+**Reflex stuck at 10 fps.** NVIDIA's driver sleep can hold every frame for
+about 100 ms: 10 fps on an idle GPU. HDR is not the cause, as these notes
+said before. Quiver's Sight layer starts it (live, framework, Syndicate,
+NVIDIA 620.85.02, 22 December):
+
+- The layer adds one queue submit before a present when it has something to
+  draw or copy, and tags it with the frame's ID
+  (`VkLatencySubmissionPresentIdNV`). DXVK tags its own submits the same way.
+- One exact capture (`quiver lab shot --hdr`) is one such frame. With the
+  tag, the hold began within seconds in 5 of 5 runs, HDR (r49, r54, r59,
+  r60) and SDR (r50). With a copy of the layer that leaves the tag out,
+  2 of 2 runs stayed normal (r53, r55). Ordinary screenshots never start it
+  (r51 and earlier).
+- Showing and hiding the HUD or opening and closing the panel costs single
+  sleeps of about 100 ms with the tag (r62, r64; once about half a second)
+  and none without it (r61, r63). A HUD that stays on is fine: a real
+  session of 24 minutes had no hold.
+- Turning the sleep mode off and on again does not clear it (r59, r60).
+
+Whether the driver or the layer's use of the tag is at fault is not known:
+no test without the layer was made. `hold_check` (`src/reflex/reflex.cpp`,
+all ports) stays as the safety net: when the sleep takes over 60% of the
+time below 15 fps for two seconds, the sleep mode goes off for 1.5 s, and if
+the frame rate at least doubles it stays off for the session (Unity r135: 10
+to 57 fps; r137: 10 to 226 fps; Syndicate r29: 10 to 192 fps). The frame cap
 still holds.
+
+**62 fps in the background.** Syndicate runs at 60-63 fps while another
+window has the focus. In a real session on a desktop (24 minutes, 5120×1440
+DLAA) the median was 133 fps with the game focused and 62 with the browser
+focused, and the changes follow the focus within seconds. Reflex slept about
+0.1 ms per frame and no cap was set. Not known: whether the game or the
+window system slows it down.
 
 **SDR-only (static).** Frame generation, stereo 3D and FSR. With any of them on at
 startup the carrier is not created and the game runs the ordinary SDR
@@ -328,8 +347,8 @@ because frame generation is on …`). Turning FG on later is ignored while
 HDR runs (logged once); turning stereo on retires HDR to SDR for the
 session. `[display] resolution` and `refresh` are ignored while HDR owns
 the layout (logged); the monitor's mode is used. The DLSS hotkey does
-nothing in HDR. HDR DLSS runs without camera jitter (as in the streams),
-so DLAA in HDR is temporal smoothing without sub-pixel jitter.
+nothing in HDR. HDR DLSS jitters the camera as SDR does since
+Gaslight dev.15 and Lumière dev.12 ("Camera jitter in HDR" below).
 
 **Fallback.** If DXGI reports no HDR output on the game's monitor, the
 log lists each output's colour space, bit depth and peak and says what to
@@ -953,8 +972,8 @@ pre-HUD grade at render size. NGX evaluates that FP16 image once with
 `IsHDR`, render-resolution motion and reverse depth on the verified
 NVIDIA D3D11 device. The prefilter already includes game exposure, so
 the evaluator supplies a 1×1 unit exposure and a pre-exposure of 1.
-This probe uses zero jitter and resets after a generation change,
-an evaluation gap or a camera teleport. The gain guide and mirrored
+It resets after a generation change, an evaluation gap or a camera
+teleport. Until Gaslight dev.14 and Lumière dev.11 it used zero jitter. The gain guide and mirrored
 HUD are applied at output size before scaling to scRGB.
 
 The `hdr` status distinguishes successful HDR SR frames from the spatial
@@ -1026,8 +1045,64 @@ nits of luminance and the adjacent scRGB readback reached 952.49 nits.
 Prefilter, clear-HUD and overlay errors were 0.010, 0.010 and 0.059 nit
 p99. Opaque HUD white was still 202.97 nits.
 
-Both ports qualify HDR Super Resolution with a spatial native HUD.
-Unity also qualifies the output-size HUD mirror, as measured below.
+Both ports qualify HDR Super Resolution with a spatial native HUD, and
+with the output-size HUD mirror (Unity as measured below; Syndicate since
+dev.15, next section).
+
+## Camera jitter in HDR, and the HUD at output size
+
+**Jitter.** Until Gaslight dev.14 and Lumière dev.11, HDR DLSS and DLAA ran
+with a still camera, so every frame sampled the same points and edges kept
+their stair-steps until the camera moved (reported from a real session at
+5120×1440 DLAA). HDR now uses the SDR path's jitter. Each camera record
+keeps the offset it was drawn with; NGX, the motion pass, the HUD gain guide
+and the HDR frame generation inputs use that offset, and the game gets the
+unjittered camera back before it draws the HUD.
+
+- Syndicate (live, framework, 1920×1080 DLAA, r31): about 24,000
+  evaluations, 0 failures. With the camera held still by aiming, rooflines,
+  railings and arches are broken dashes with `[upscaler] jitter=0` and
+  solid lines with `jitter=1` (it switches live). HUD areas vary no more
+  between frames with jitter (mean 0.73 and 0.72 against 1.14 and 1.04).
+  [Jitter off above, on below](img/gaslight-hdr-dlaa-jitter.jpg).
+- Unity (live, rayblaster, 2560×1440 Quality, r145): 4,831 evaluations, 0
+  failures; a door frame, a chandelier and candles are cleaner. The minimap
+  is equally steady (0.121 against 0.122). At 5120×1440 DLAA (r146): 3,752
+  evaluations, 0 failures.
+
+**HUD.** The mirror repeats the game's HUD draws on an output-size 2× MSAA
+target. One refused draw or clear puts the whole frame on `spatial_native`:
+the HUD at render size, scaled up. In Syndicate that was every frame below
+100 % (r32), because its one-slice array colour view was only accepted for
+Unity. That view, shader pairs outside the known list, and plain and
+instanced draws are now mirrored too.
+
+- Syndicate (1280×720 to 1920×1080, r35): 1,685 of 1,745 frames mirrored
+  across play, the map, the zoomed map, pause and inventory. The four screens
+  match a DLAA reference (r36) side by side.
+  [Scaled HUD left, output-size HUD right](img/gaslight-hdr-hud-size.jpg).
+- Unity: 4,678 of 4,823 frames (1707×960 to 2560×1440, r145) and 1,557 of
+  1,565 (3413×960 to 5120×1440, r147).
+
+`hdr` reports the count as `mirrored`. A frame that falls back shows the
+scaled HUD for that frame.
+
+**Still without HDR highlights, DLSS or the output-size HUD:** Syndicate's
+eagle vision and Unity's full map. Their passes don't match the chain that
+marks a world frame, so they get the paper-white picture (older than this
+change; seen live in r34 and r145).
+
+**HDR frame generation** (the 1080p stream path, off by default) was
+launched 15 times with this build. 14 started normally with the mirrored
+HUD and jitter, 0 DLSS failures (r41, r42, r44, r46, r48, r66-r72, r74,
+r76). One froze before the world (r39): `NVSDK_NGX_D3D12_Init` had not
+returned when the game stopped five seconds later. That call takes about
+6.3 s instead of 0.3 s on the first launch in a fresh container, with
+dev.14 too; r39 was the first launch with frame generation that night. Dev.14
+started 7 times out of 7. The cause is open.
+
+**Not checked:** a physical monitor, Syndicate at 5120×1440, a stream, and fast camera
+motion beyond a few frames.
 
 ## Frame generation interoperability
 
@@ -1177,7 +1252,7 @@ and spatial filtering can mix differently colored texels with different
 gains. Guide channels
 are bounded to `[1, peak / paper white]` and near-zero references use 1.
 The software control uses output pixel centers and zero render-pixel
-offset. A live jitter-to-sample-origin conversion still needs proof.
+offset; live frames pass the jitter as that offset.
 
 `composeOutput` takes the finite normalized HDR SR result at t3, the
 output-sized FP16 guide at t4, and the matching output-sized raw UNORM

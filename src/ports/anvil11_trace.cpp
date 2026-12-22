@@ -545,9 +545,16 @@ void watch_hud_draw(ID3D11DeviceContext* context) {
   if (observe_hud(context)) hdr_hud::before_draw(context);
 }
 
+// `draw` issues only the original call: the HUD mirror repeats it on its output-size target.
+template <class Draw>
+void watch_hud_draw(ID3D11DeviceContext* context, Draw draw) {
+  if (observe_hud(context))
+    hdr_hud::before_draw(context, [](void* again) { (*static_cast<Draw*>(again))(); }, &draw);
+}
+
 void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   if (!game_context(ctx)) return CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start);
-  if (hdr_hud::observing() && !internal()) hdr_hud::before_draw(ctx);
+  watch_hud_draw(ctx, [=] { CTX_ORIG(hk_Draw, Context_Draw)(ctx, n, start); });
   RECORD_REPLAY(draw(n, start));
 #ifdef ANVIL11_STEREO_REPLAY
   if (n <= 6) stereo::drawn(ctx);
@@ -560,19 +567,19 @@ void WINAPI hk_Draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
 #endif
 }
 void WINAPI hk_DrawIndexed(ID3D11DeviceContext* ctx, UINT n, UINT start, INT base) {
-  watch_hud_draw(ctx);
+  watch_hud_draw(ctx, [=] { CTX_ORIG(hk_DrawIndexed, Context_DrawIndexed)(ctx, n, start, base); });
   RECORD_REPLAY(draw_indexed(n, start, base));
   if (capturing_context(ctx)) record_draw(ctx, "DrawIndexed", args_of({n, start, base}), false);
   CTX_ORIG(hk_DrawIndexed, Context_DrawIndexed)(ctx, n, start, base);
 }
 void WINAPI hk_DrawInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT sv, UINT si) {
-  watch_hud_draw(ctx);
+  watch_hud_draw(ctx, [=] { CTX_ORIG(hk_DrawInstanced, Context_DrawInstanced)(ctx, n, inst, sv, si); });
   RECORD_REPLAY(draw_instanced(n, inst, sv, si));
   if (capturing_context(ctx)) record_draw(ctx, "DrawInstanced", args_of({n, inst, sv, si}), false);
   CTX_ORIG(hk_DrawInstanced, Context_DrawInstanced)(ctx, n, inst, sv, si);
 }
 void WINAPI hk_DrawIndexedInstanced(ID3D11DeviceContext* ctx, UINT n, UINT inst, UINT si, INT bv, UINT sinst) {
-  watch_hud_draw(ctx);
+  watch_hud_draw(ctx, [=] { CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst); });
   RECORD_REPLAY(draw_indexed_instanced(n, inst, si, bv, sinst));
   if (capturing_context(ctx)) record_draw(ctx, "DrawIndexedInstanced", args_of({n, inst, si, bv, sinst}), false);
   CTX_ORIG(hk_DrawIndexedInstanced, Context_DrawIndexedInstanced)(ctx, n, inst, si, bv, sinst);

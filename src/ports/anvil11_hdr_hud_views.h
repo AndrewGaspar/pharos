@@ -4,7 +4,7 @@
 
 namespace anvil11::hdr::hud {
 
-// Unity r106 clears and draws with this array view of its sole color subresource.
+// Unity r106 and Syndicate r32 clear and draw with this array view of its sole color subresource.
 constexpr bool native_color_array_view(const D3D11_TEXTURE2D_DESC& texture,
                                        const D3D11_RENDER_TARGET_VIEW_DESC& view,
                                        UINT render_width, UINT render_height) {

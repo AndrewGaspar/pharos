@@ -44,6 +44,12 @@ struct Frame {
   ComPtr<ID3D11Texture2D> observed_depth;
 };
 
+struct Declined {
+  uint64_t vs = 0, ps = 0;
+  unsigned reasons = 0;
+  bool operator==(const Declined&) const = default;
+};
+
 struct State {
   uint64_t generation = 0, epoch = 0, last_composite = 0;
   UINT rw = 0, rh = 0, ow = 0, oh = 0;
@@ -61,6 +67,10 @@ struct State {
   unsigned color_descriptions = 0;
   unsigned composite_rejections = 0;
   bool coverage_lost = false;
+  std::array<Declined, 16> declined{};
+  unsigned declined_count = 0;
+  std::array<Declined, 32> unlisted{};
+  unsigned unlisted_count = 0;
   Frame frame;
 };
 
@@ -140,7 +150,7 @@ bool native_color_view(ID3D11RenderTargetView* view, ID3D11Texture2D* texture) {
   D3D11_RENDER_TARGET_VIEW_DESC desc{};
   view->GetDesc(&desc);
   if (desc.Format == kColor && desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS) return true;
-  if (profile().cam.bytes == kUnityCameraBytes && texture) {
+  if (texture) {
     D3D11_TEXTURE2D_DESC resource{};
     texture->GetDesc(&resource);
     if (native_color_array_view(resource, desc, S.rw, S.rh)) {
@@ -227,7 +237,8 @@ bool make_twins(ID3D11Texture2D* color, ID3D11Texture2D* depth) {
   return true;
 }
 
-// Only these archived shader pairs write the verified retail HUD in the title-specific traces.
+// The archived shader pairs of the retail HUD in the title-specific traces. For these it is known
+// whether the pixel shader derives a screen position from the camera's inverse size (b2[32]).
 constexpr std::array kUnityDraws{
     ui_draw::Shaders{0xa73304b265666951ULL, 0xb63846e937204cb3ULL},
     ui_draw::Shaders{0xc417666bcf580cf5ULL, 0xa2f98dcb9cf27074ULL},
@@ -239,7 +250,19 @@ constexpr std::array kUnityDraws{
     ui_draw::Shaders{0xa73304b265666951ULL, 0x5582c8679e5929a4ULL},
 };
 
-bool title_draw(ID3D11DeviceContext* context, bool& resize_camera) {
+void note_unlisted(uint64_t vs, uint64_t ps) {
+  const Declined key{vs, ps, 0};
+  const auto end = S.unlisted.begin() + S.unlisted_count;
+  if (S.unlisted_count == S.unlisted.size() || std::find(S.unlisted.begin(), end, key) != end) return;
+  S.unlisted[S.unlisted_count++] = key;
+  ACO_LOG("hdr: HUD mirror includes an unlisted draw vs=%016llx ps=%016llx frame=%llu", static_cast<unsigned long long>(vs),
+          static_cast<unsigned long long>(ps), static_cast<unsigned long long>(S.frame.id));
+}
+
+enum class HudCamera { keep, resize, resize_if_bound };
+
+// False for a draw with class instances, which no title was seen to use.
+bool hud_draw(ID3D11DeviceContext* context, HudCamera& camera) {
   ComPtr<ID3D11VertexShader> vertex;
   ComPtr<ID3D11PixelShader> pixel;
   UINT count = 0;
@@ -249,14 +272,23 @@ bool title_draw(ID3D11DeviceContext* context, bool& resize_camera) {
   if (count) return false;
   const auto vs = trace::shader_hash(vertex.Get()), ps = trace::shader_hash(pixel.Get());
   const auto matches = [&](auto pair) { return pair.vs == vs && pair.ps == ps; };
+  bool known = false, position = false;
   if (profile().cam.bytes == kUnityCameraBytes) {
-    resize_camera = ps == 0x0465fcf1678e43fdULL;
-    return std::ranges::any_of(kUnityDraws, matches);
+    known = std::ranges::any_of(kUnityDraws, matches);
+    position = ps == 0x0465fcf1678e43fdULL;
+  } else if (profile().cam.bytes == kGaslightCameraBytes) {
+    known = std::ranges::any_of(ui_draw::gaslight, matches);
+    position = ps == 0x3bd13545c5ad9b9cULL || ps == 0x78dddc394cfc22c3ULL ||
+               ps == 0xa6ddc08a0fad4b79ULL || ps == 0x8f54a9fc7a0e7a93ULL;
+  } else {
+    return false;
   }
-  if (profile().cam.bytes != kGaslightCameraBytes) return false;
-  resize_camera = ps == 0x3bd13545c5ad9b9cULL || ps == 0x78dddc394cfc22c3ULL ||
-                  ps == 0xa6ddc08a0fad4b79ULL || ps == 0x8f54a9fc7a0e7a93ULL;
-  return std::ranges::any_of(ui_draw::gaslight, matches);
+  // A pair the traces don't have (maps, menus, prompts) is mirrored too: the output-size camera is
+  // right for a shader that computes a screen position and unused by one that doesn't. Declining it
+  // would put the whole frame on the scaled render-size HUD.
+  camera = !known ? HudCamera::resize_if_bound : position ? HudCamera::resize : HudCamera::keep;
+  if (!known) note_unlisted(vs, ps);
+  return true;
 }
 
 constexpr char kCameraCopy[] = R"(
@@ -369,6 +401,22 @@ bool safe_draw_state(ID3D11DeviceContext* context) {
   context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, slots, uav);
   for (auto* view : uav) if (view) { view->Release(); allowed = false; }
   return allowed;
+}
+
+// Names each new kind of HUD draw that keeps a frame on the scaled render-size HUD.
+void note_declined(ID3D11DeviceContext* context, unsigned reasons) {
+  ComPtr<ID3D11VertexShader> vertex;
+  ComPtr<ID3D11PixelShader> pixel;
+  context->VSGetShader(&vertex, nullptr, nullptr);
+  context->PSGetShader(&pixel, nullptr, nullptr);
+  const Declined key{trace::shader_hash(vertex.Get()), trace::shader_hash(pixel.Get()), reasons};
+  if (S.declined_count == S.declined.size() ||
+      std::find(S.declined.begin(), S.declined.begin() + S.declined_count, key) != S.declined.begin() + S.declined_count)
+    return;
+  S.declined[S.declined_count++] = key;
+  ACO_LOG("hdr: HUD draw %u declined reasons=0x%x vs=%016llx ps=%016llx frame=%llu generation=%llu", S.frame.draws, reasons,
+          static_cast<unsigned long long>(key.vs), static_cast<unsigned long long>(key.ps),
+          static_cast<unsigned long long>(S.frame.id), static_cast<unsigned long long>(S.generation));
 }
 
 struct Raster {
@@ -557,23 +605,33 @@ void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
   }
   if (f.observed_depth && depth_texture != f.observed_depth) f.depth_conflict = true;
   else f.observed_depth = depth_texture;
-  bool resize_camera = false;
+  HudCamera resize = HudCamera::keep;
   Raster raster;
   if (!S.output) {
     f.invalid = true;  // The first identities still need their native composite and complete clears.
     return;
   }
-  if (f.closed || f.invalid || f.depth_conflict || S.coverage_lost || !again || additional || depth_texture != S.native_depth ||
-      !f.color_cleared || f.depth_clear != kClearBoth || !native_color_view(first.Get(), color_texture.Get()) ||
-      !title_draw(context, resize_camera) || !safe_draw_state(context) || !scaled_raster(context, raster)) {
-    if (!f.invalid) reject(Skip::missed_draw, "declined an unqualified native UI draw or missing clear");
+  if (f.invalid) return;
+  const unsigned declined =
+      unsigned(f.closed) << 0 | unsigned(f.depth_conflict) << 1 | unsigned(S.coverage_lost) << 2 | unsigned(!again) << 3 |
+      unsigned(additional) << 4 | unsigned(depth_texture != S.native_depth) << 5 | unsigned(!f.color_cleared) << 6 |
+      unsigned(f.depth_clear != kClearBoth) << 7 |
+      unsigned(!native_color_view(first.Get(), color_texture.Get())) << 8 |
+      unsigned(!hud_draw(context, resize)) << 9 | unsigned(!safe_draw_state(context)) << 10 |
+      unsigned(!scaled_raster(context, raster)) << 11;
+  if (declined) {
+    note_declined(context, declined);
+    reject(Skip::missed_draw, "declined an unqualified native UI draw or missing clear");
     return;
   }
   sr::InternalScope internal;
   ConstantBinding camera;
-  if (resize_camera && !mirror_camera(S.context.Get(), camera)) {
-    reject(Skip::bad_camera, "declined the native UI camera binding");
-    return;
+  if (resize != HudCamera::keep && !mirror_camera(S.context.Get(), camera)) {
+    camera.buffer.Reset();
+    if (resize == HudCamera::resize) {
+      reject(Skip::bad_camera, "declined the native UI camera binding");
+      return;
+    }
   }
   context->OMSetRenderTargets(1, S.color.GetAddressOf(), S.depth.Get());
   context->RSSetViewports(1, &raster.scaled);
