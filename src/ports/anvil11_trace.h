@@ -23,6 +23,8 @@ void install(ID3D11Device* device);
 void on_present();
 // Arms a capture of `frames` frames; `all_cbs` dumps constant buffers for every draw.
 std::string arm(int frames, bool all_cbs);
+// Writes the created shaders of a kind (vs, ps, cs) whose hash starts with `prefix`, used or not.
+std::string shaders(const std::string& kind, const std::string& prefix);
 // Shader hash (the first 8 bytes of the DXBC checksum) of a shader created through the hooks; 0 if unknown.
 uint64_t shader_hash(ID3D11DeviceChild* shader);
 std::string hex64(uint64_t v);

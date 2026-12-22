@@ -12,8 +12,10 @@ struct alignas(16) SrShaderParams {
   uint32_t output_width, output_height;
   float render_offset_x, render_offset_y;
   float paper_white_nits, peak_nits;
+  float hud_scale = 1;  // the HUD's white over paper white
+  float unused[3]{};
 };
-static_assert(sizeof(SrShaderParams) == 32);
+static_assert(sizeof(SrShaderParams) == 48);
 static_assert(offsetof(SrShaderParams, render_offset_x) == 16);
 
 bool valid_sr_shader_params(const SrShaderParams& params);
@@ -24,6 +26,7 @@ bool valid_sr_shader_params(const SrShaderParams& params);
 // composeOutput: t3 finite normalized HDR SR result, t4 matched FP16 RGB gain guide,
 // and t5 raw RGBA8 UNORM 2x MSAA output-sized HUD. All three must fill the same output viewport.
 // composeSpatialHud: same bindings, with the diagnostic HUD at native render extent.
+// encodeForFilter, decodeFiltered: t3 linear scene or filtered code values (anvil11_hdr_filter.h).
 // The caller validates the texture shapes, graph receipts, pixel origin and stable SR output.
 extern const char kSrSceneShaders[];
 

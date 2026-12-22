@@ -984,6 +984,11 @@ void register_lab_verbs() {
     bool all = args.size() > 1 && args[1] == "all";
     return json_str(anvil11::trace::arm(frames, all));
   });
+  lab_verb("shaders", [](const std::vector<std::string>& args, bool& ok) {
+    if (!g_traced) return lab_error(ok, "the frame recorder is off ([trace] enabled)");
+    if (args.empty()) return lab_error(ok, "usage: shaders vs|ps|cs [HASHPREFIX]");
+    return json_str(anvil11::trace::shaders(args[0], args.size() > 1 ? args[1] : ""));
+  });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
   lab_verb("hdr", [](const std::vector<std::string>& args, bool& ok) {
     using anvil11::hdr::DumpRequest;

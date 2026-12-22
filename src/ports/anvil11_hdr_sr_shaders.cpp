@@ -35,6 +35,8 @@ cbuffer Frame : register(b0) {
   float2 RenderPixelOffset;  // Agreed sample origin; zero for the offline oracle.
   float PaperWhiteNits;
   float PeakNits;
+  float HudScale;
+  float3 FrameUnused;
 };
 
 float3 decodeSrgb(float3 code) {
@@ -77,8 +79,8 @@ float4 composeHud(float4 hdr, float3 guide, float4 ui) {
   float3 d = decodeSrgb(retainedCode);
   float3 n = decodeSrgb(saturate(retainedCode + ui.rgb));
   float3 t = lerp((1.0 - ui.a).xxx, min(1.0, d / max(base, 1e-6)), step(1e-6, base));
-  // n = d (the scene through the HUD) + the HUD's own light; only that light follows HUD_SCALE.
-  return float4(n + (hdr.rgb - base) * t + (n - d) * (HUD_SCALE - 1.0), hdr.a);
+  // n = d (the scene through the HUD) + the HUD's own light; only that light follows HudScale.
+  return float4(n + (hdr.rgb - base) * t + (n - d) * (HudScale - 1.0), hdr.a);
 }
 
 float4 outputHudAt(int2 xy) {
@@ -117,6 +119,18 @@ float4 toScRgb(float4 value) { return float4(value.rgb * (PaperWhiteNits / 80.0)
 
 float4 presentOutput(float4 position : SV_Position) : SV_Target { return toScRgb(composeOutput(position)); }
 float4 presentSpatialHud(float4 position : SV_Position) : SV_Target { return toScRgb(composeSpatialHud(position)); }
+
+// A game filter works on display code values. The sRGB curve simply continues above 1, so its mixes,
+// shifts and warps keep the highlights.
+float4 encodeForFilter(float4 position : SV_Position) : SV_Target {
+  float4 scene = OutputFromSr.Load(int3(int2(position.xy), 0));
+  return float4(encodeSrgb(max(scene.rgb, 0)), scene.a);
+}
+
+float4 decodeFiltered(float4 position : SV_Position) : SV_Target {
+  float4 code = OutputFromSr.Load(int3(int2(position.xy), 0));
+  return float4(min(decodeSrgb(max(code.rgb, 0)), PeakNits / PaperWhiteNits), code.a);
+}
 
 float4 worldScRgb(float4 position : SV_Position) : SV_Target {
   return toScRgb(OutputFromSr.Load(int3(int2(position.xy), 0)));

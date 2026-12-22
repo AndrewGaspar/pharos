@@ -479,6 +479,25 @@ Disassemble disassembler() {
   return fn;
 }
 
+// Under g_shaders_mu: <dir>\<hash>.<kind>.dxbc, and .asm where the compiler can disassemble it.
+void write_shader(const std::wstring& dir, uint64_t hash, const Shader& shader) {
+  const std::string base = hex64(hash) + "." + shader.kind;
+  const std::wstring path = dir + L"\\" + std::wstring(base.begin(), base.end());
+  if (FILE* f = _wfopen((path + L".dxbc").c_str(), L"wb")) {
+    fwrite(shader.bytecode.data(), 1, shader.bytecode.size(), f);
+    fclose(f);
+  }
+  ID3DBlob* blob = nullptr;
+  if (auto dis = disassembler();
+      dis && SUCCEEDED(dis(shader.bytecode.data(), shader.bytecode.size(), 0, nullptr, &blob)) && blob) {
+    if (FILE* f = _wfopen((path + L".asm").c_str(), L"wb")) {
+      fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize() ? blob->GetBufferSize() - 1 : 0, f);
+      fclose(f);
+    }
+    blob->Release();
+  }
+}
+
 void finish() {
   std::unique_lock lock(g_mu);
   std::wstring dir = g_dir, sdir = dir + L"\\shaders";
@@ -500,22 +519,7 @@ void finish() {
   for (uint64_t h : used) {
     auto it = g_shaders.find(h);
     if (it == g_shaders.end()) continue;
-    std::string base = hex64(h) + "." + it->second.kind;
-    std::wstring wbase(base.begin(), base.end());
-    if (FILE* f = _wfopen((sdir + L"\\" + wbase + L".dxbc").c_str(), L"wb")) {
-      fwrite(it->second.bytecode.data(), 1, it->second.bytecode.size(), f);
-      fclose(f);
-    }
-    if (auto dis = disassembler()) {
-      ID3DBlob* blob = nullptr;
-      if (SUCCEEDED(dis(it->second.bytecode.data(), it->second.bytecode.size(), 0, nullptr, &blob)) && blob) {
-        if (FILE* f = _wfopen((sdir + L"\\" + wbase + L".asm").c_str(), L"wb")) {
-          fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize() ? blob->GetBufferSize() - 1 : 0, f);
-          fclose(f);
-        }
-        blob->Release();
-      }
-    }
+    write_shader(sdir, h, it->second);
   }
   ACO_LOG("capture %d written: %zu events, %zu shaders", g_index, events, used.size());
 }
@@ -1004,6 +1008,16 @@ uint64_t shader_hash(ID3D11DeviceChild* shader) {
   UINT size = sizeof(h);
   if (!shader || FAILED(shader->GetPrivateData(kHashTag, &size, &h))) return 0;
   return h;
+}
+
+std::string shaders(const std::string& kind, const std::string& prefix) {
+  const std::wstring dir = aco::out_dir() + L"\\shaders";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  std::shared_lock lock(g_shaders_mu);
+  unsigned written = 0;
+  for (const auto& [hash, shader] : g_shaders)
+    if (kind == shader.kind && hex64(hash).starts_with(prefix)) write_shader(dir, hash, shader), ++written;
+  return std::to_string(written) + " of " + std::to_string(g_shaders.size()) + " shaders written to shaders\\ in the run folder";
 }
 
 void configure(bool save_bytecode) { g_save_bytecode = save_bytecode; }

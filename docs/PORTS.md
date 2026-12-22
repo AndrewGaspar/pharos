@@ -4,11 +4,17 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Gaslight 0.1.0-dev.16 and Lumière 0.1.0-dev.13:
+
+- **Eagle vision in HDR** (Gaslight) keeps DLSS, the highlights and the sharp HUD. It used to drop to the plain picture without DLSS.
+- **The full map in HDR** (Lumière) goes through DLSS with a sharp HUD, at paper white like the other menus. So do the fades around it and as the world appears.
+- Lab only so far: Syndicate at 1920x1080, Unity at 2560x1440. See [ANVIL11_HDR.md](ANVIL11_HDR.md#full-screen-filters).
+
 Gaslight 0.1.0-dev.15 and Lumière 0.1.0-dev.12:
 
 - **Smooth edges with DLSS and DLAA in HDR.** HDR ran without the camera jitter DLSS needs, so edges kept their stair-steps until the camera moved. HDR now uses the same jitter as SDR ([before and after](img/gaslight-hdr-dlaa-jitter.jpg)).
 - **The HUD is drawn at the monitor's resolution in HDR** at any DLSS quality, in play and most menus. In Syndicate it was always scaled up from the render resolution below 100 % ([before and after](img/gaslight-hdr-hud-size.jpg)).
-- Not covered: Syndicate's eagle vision and Unity's full map still show the paper-white picture without DLSS. Lab only so far: Syndicate at 1920x1080, Unity at 2560x1440 and 5120x1440. See [ANVIL11_HDR.md](ANVIL11_HDR.md).
+- Not covered in these versions: Syndicate's eagle vision and Unity's full map. Lab only so far: Syndicate at 1920x1080, Unity at 2560x1440 and 5120x1440. See [ANVIL11_HDR.md](ANVIL11_HDR.md).
 
 Lumière 0.1.0-dev.11 and Gaslight 0.1.0-dev.14:
 

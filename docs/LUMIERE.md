@@ -925,8 +925,10 @@ The shared carrier is described in [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desk
 - **Reflex.** The driver's sleep held some runs at 10 fps; see "Reflex stuck at 10 fps" in
   [ANVIL11_HDR.md](ANVIL11_HDR.md).
 - **Jitter and HUD (dev.12, r145).** HDR DLSS now jitters the camera, and the HUD is drawn at output
-  size in play and the pause menu; the full map stays on the paper-white picture without DLSS. See
-  "Camera jitter in HDR, and the HUD at output size" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
+  size in play and the pause menu. See "Camera jitter in HDR, and the HUD at output size" in
+  [ANVIL11_HDR.md](ANVIL11_HDR.md).
+- **Full map (dev.13, r149-r151).** The map goes through DLSS with the output-size HUD, still at paper
+  white. See "Full-screen filters" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
 
 Not verified: a physical monitor, the open garden or Paris by day, the sun in view, alt-tab, monitors
 whose shape Unity has no class for (3:2, 2:1), and a change of quality while HDR runs (it needs a restart).

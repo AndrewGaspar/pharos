@@ -1087,10 +1087,8 @@ instanced draws are now mirrored too.
 `hdr` reports the count as `mirrored`. A frame that falls back shows the
 scaled HUD for that frame.
 
-**Still without HDR highlights, DLSS or the output-size HUD:** Syndicate's
-eagle vision and Unity's full map. Their passes don't match the chain that
-marks a world frame, so they get the paper-white picture (older than this
-change; seen live in r34 and r145).
+Syndicate's eagle vision and Unity's full map were left out until Gaslight
+dev.16 and Lumière dev.13; see the next section.
 
 **HDR frame generation** (the 1080p stream path, off by default) was
 launched 15 times with this build. 14 started normally with the mirrored
@@ -1103,6 +1101,48 @@ started 7 times out of 7. The cause is open.
 
 **Not checked:** a physical monitor, Syndicate at 5120×1440, a stream, and fast camera
 motion beyond a few frames.
+
+### Full-screen filters
+
+In a normal frame the game grades the scene, copies the graded image back to
+the tone-map target with a plain copy (`286fe95a`) and draws the HUD on it.
+Eagle vision, Unity's map and the fades draw a filter shader in place of that
+copy, or several filters back and forth between the two textures. The port
+took such a frame for a menu: paper white, no DLSS, the HUD scaled up.
+
+DLSS now runs on the unfiltered scene, and the game's own pixel shader runs
+again at output size on the result. Its input is in display code values that
+continue above 1, so highlights pass through; the result is decoded to linear
+light and the HUD is drawn on top (`src/ports/anvil11_hdr_filter.cpp`). The
+filter's mask texture and constants are copied at the game's draw. With
+upscaling off, the filter also runs over the exposed-light texture.
+
+| Pixel shader | Filter | Seen |
+| --- | --- | --- |
+| `88136cb38cc19618` | Eagle vision | live, Syndicate |
+| `8d904efddae3b016` | Eagle vision with a vignette | shader dump only |
+| `b0d6961abb1e5f53` | Unity's map | live |
+| `851eff48eb8672cb` | Cross-fade to a stored picture | live, Unity |
+| `e3cb46fac391268b` | Fade to a colour, about 1.8 s as the world appears | live, Unity |
+
+- The map is an interface screen, so it stays at paper white; it only gains
+  DLSS and the output-size HUD.
+- The cross-fade's shader clamps to 1, so the port runs its own copy of that
+  formula without the clamp.
+- A filter that isn't in the table is logged once with its hash. If it stands
+  in for the copy, the frame keeps the paper-white path; after a copy it stays
+  part of the graded image, as before.
+
+Live checks:
+
+- Syndicate, 1280×720 to 1920×1080 (framework). Before (r79): receipt 19, no
+  DLSS, stair-steps. After (r80): receipt 31, DLSS evaluated, output-size HUD.
+  Two stills two seconds apart differ by 1-4 levels once the idle camera's
+  4-pixel sway is aligned, so the picture doesn't shimmer. With upscaling off
+  (r81): receipt 31, highlights kept.
+- Unity, 2560×1440 (rayblaster). Before (r148): the map had receipt 19 and no
+  DLSS. After: receipt 31 at Quality (r149, r150) and at DLAA (r151), 0 DLSS
+  failures, and play returns to normal when the map closes.
 
 ## Frame generation interoperability
 

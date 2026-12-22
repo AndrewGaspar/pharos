@@ -30,6 +30,7 @@
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_hdr_compose.h"
+#include "ports/anvil11_hdr_filter.h"
 #include "ports/anvil11_hdr_gaslight_modes.h"
 #include "ports/anvil11_hdr_hud.h"
 #include "ports/anvil11_hdr_native_eyes.h"
@@ -194,6 +195,13 @@ struct Carrier final : IUnknown, NativeEyeGraph {
   ComPtr<ID3D11PixelShader> prefilter, gain_guide, sr_present, sr_spatial_present;
   ComPtr<ID3D11Buffer> sr_constants;
   SrSurface sr_input, sr_gain, sr_output;
+  // A full-screen filter in place of the grade copy, and its output-size passes (made on first use).
+  FilterChain filters;
+  ComPtr<ID3D11PixelShader> fade;
+  ComPtr<ID3D11VertexShader> filter_vs;
+  ComPtr<ID3D11PixelShader> filter_encode, filter_decode;
+  SrSurface filter_code, filter_result, filter_linear;
+  uint64_t filter_frames = 0;
   ComPtr<ID3D11ShaderResourceView> sr_hud;
   ComPtr<ID3D11Texture2D> native_hud_snapshot;
   ComPtr<ID3D11ShaderResourceView> native_hud_view;
@@ -230,6 +238,8 @@ struct Carrier final : IUnknown, NativeEyeGraph {
 std::mutex g_owner_mutex;
 ComPtr<Carrier> g_owner;
 std::atomic<ID3D11DeviceContext*> g_context{nullptr};
+// Between the grade and the HUD: full-screen draws may be filters.
+std::atomic<bool> g_filters{false};
 
 struct NativeReplay {
   Carrier* owner;
@@ -672,6 +682,14 @@ bool layout_programs(Carrier& c) {
          SUCCEEDED(c.device->CreateBuffer(&size, nullptr, &c.scale_size));
 }
 
+bool filter_programs(Carrier& c) {
+  const auto vertex = compile(kFilterVertex, "filterVS", "vs_5_0");
+  const auto fade = compile(kFadeFilter, "main", "ps_5_0");
+  return vertex && fade &&
+         SUCCEEDED(c.device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &c.filter_vs)) &&
+         SUCCEEDED(c.device->CreatePixelShader(fade->GetBufferPointer(), fade->GetBufferSize(), nullptr, &c.fade));
+}
+
 bool sr_programs(Carrier& c) {
   const auto make = [&](const char* entry, ComPtr<ID3D11PixelShader>& shader) {
     const auto code = compile(kSrSceneShaders, entry, "ps_5_0");
@@ -685,6 +703,7 @@ bool sr_programs(Carrier& c) {
   return make("prefilter", c.prefilter) && make("prepareGainGuide", c.gain_guide) &&
          make("presentOutput", c.sr_present) &&
          (!c.sr_spatial_hud || make("presentSpatialHud", c.sr_spatial_present)) &&
+         make("encodeForFilter", c.filter_encode) && make("decodeFiltered", c.filter_decode) && filter_programs(c) &&
          SUCCEEDED(c.device->CreateBuffer(&constants, nullptr, &c.sr_constants));
 }
 
@@ -717,6 +736,7 @@ void fresh_frame(Carrier& c) {
   c.begin({c.generation, ++c.number}, reinterpret_cast<uintptr_t>(c.game.Get()));
   c.unity_alias_key = {};
   c.movie_source = {};
+  g_filters = false;
   c.movie_probe.count = 0;
   c.movie_probe.armed = c.dump_next == DumpRequest::movie && profile().scene_fit && !c.wide_active;
   c.native_left.Reset();
@@ -1294,7 +1314,7 @@ bool compose_unity_alias(Carrier& c, ID3D11PixelShader* native_shader, ID3D11Ren
 
 void draw_sr_pass(Carrier& c, ID3D11PixelShader* shader, ID3D11RenderTargetView* target, Extent extent,
                   const SrShaderParams& params, ID3D11ShaderResourceView* const (&inputs)[6],
-                  bool spatial_scale = false) {
+                  bool spatial_scale = false, const FilterDraw* filter = nullptr) {
   auto* context = c.context.Get();
   ComPtr<ID3D10Multithread> mt;
   c.device.As(&mt);
@@ -1314,6 +1334,10 @@ void draw_sr_pass(Carrier& c, ID3D11PixelShader* shader, ID3D11RenderTargetView*
   context->PSSetConstantBuffers(0, 1, c.sr_constants.GetAddressOf());
   context->PSSetShaderResources(0, UINT(std::size(inputs)), inputs);
   if (spatial_scale) bind_spatial_scale(c, extent);
+  if (filter) {
+    context->VSSetShader(c.filter_vs.Get(), nullptr, 0);
+    filter->bind(context);
+  }
   orig<Draw>(context, Context_Draw)(context, 3, 0);
   ID3D11ShaderResourceView* none[6]{};
   context->PSSetShaderResources(0, UINT(std::size(none)), none);
@@ -1352,6 +1376,66 @@ bool snapshot_hud(Carrier& c, ID3D11Texture2D* source, ComPtr<ID3D11Texture2D>& 
 
 // An explicit lab-only transport stimulus shared by the real presentation and the FG world export.
 // The original NGX SR output, scene motion/depth, gain guide and UI are left intact.
+// A full-screen draw between the grade and the HUD that isn't a plain copy.
+void record_filter(Carrier& c, ID3D11DeviceContext* context, ID3D11PixelShader* ps, ID3D11RenderTargetView* rt,
+                   ID3D11DepthStencilView* depth, ID3D11Texture2D* source, uint64_t hash, Extent extent,
+                   const DrawReceipt& draw) {
+  auto& chain = c.filters;
+  const auto tone = c.frame.tone.target, grade = c.frame.grade.target;
+  if (chain.key != draw.key || draw.source != chain.head || draw.target != (chain.head == tone ? grade : tone)) return;
+  chain.head = draw.target;
+  const auto* filter = scene_filter(hash);
+  if (filter && !filter->highlights) chain.flat = true;
+  static std::array<uint64_t, 16> logged{};
+  const auto first = [&] {
+    for (auto& seen : logged) {
+      if (seen == hash) return false;
+      if (!seen) return seen = hash, true;
+    }
+    return false;
+  };
+  const auto refuse = [&](const char* why) {
+    chain.unknown = true;
+    if (first())
+      ACO_LOG("hdr: full-screen filter %016llx (%s) %s", static_cast<unsigned long long>(hash),
+              filter ? filter->name : "unknown", why);
+  };
+  if (chain.unknown) return;
+  if (!filter) return refuse("after the grade: it stays at the render size");
+  if (depth || c.wide_active || native_eyes_configured() || unity_phone_alias(c) || chain.count == FilterChain::kMost ||
+      !blend_matches(context, BlendMode::opaque)) return refuse("isn't supported in this mode");
+  const bool evaluate = can_evaluate(c);
+  // Without DLSS an interface scene keeps the paper-white path.
+  if (!evaluate && !filter->highlights) return refuse("is shown at paper white without DLSS");
+  if (!chain.draws[chain.count].capture(c.device.Get(), context, *filter, filter->clamps ? c.fade.Get() : ps, extent))
+    return refuse("has inputs that this version doesn't know");
+  if (!chain.count) {
+    sr::InternalScope internal;
+    if (!copy_texture(c.device.Get(), context, source, chain.grade, chain.grade_srv)) return refuse("could not be copied");
+  }
+  ++chain.count;
+  if (!evaluate && !filter->clamps) {
+    // The world's exposed light goes through the same filter: the highlight gain follows the picture.
+    if (!c.frame.linear_sidecar || !shape(c.linear.Get(), kHdr, extent.width, extent.height) ||
+        !sr_surface(c, c.filter_linear, extent, false)) return refuse("could not filter the exposed light");
+    sr::InternalScope internal;
+    ComPtr<ID3D11ShaderResourceView> scene;
+    context->PSGetShaderResources(0, 1, &scene);
+    context->OMSetRenderTargets(1, c.filter_linear.rtv.GetAddressOf(), nullptr);
+    context->PSSetShaderResources(0, 1, c.linear_srv.GetAddressOf());
+    orig<Draw>(context, Context_Draw)(context, 3, 0);
+    context->PSSetShaderResources(0, 1, scene.GetAddressOf());
+    context->OMSetRenderTargets(1, &rt, depth);
+    std::swap(c.linear, c.filter_linear.texture);
+    std::swap(c.linear_srv, c.filter_linear.srv);
+    std::swap(c.linear_rtv, c.filter_linear.rtv);
+    c.frame.linear_sidecar = reinterpret_cast<uintptr_t>(c.linear.Get());
+  }
+  if (evaluate && first())
+    ACO_LOG("hdr: the game's %s filter runs at %ux%u after DLSS", filter->name, c.output.width, c.output.height);
+  if (draw.target == tone) c.frame.grade_copy = {draw.key, grade, tone};
+}
+
 ID3D11ShaderResourceView* chart_world(Carrier& c, uint64_t request) {
   if (request != c.chart_seen) {
     c.chart_seen = request;
@@ -1381,6 +1465,22 @@ ID3D11ShaderResourceView* chart_world(Carrier& c, uint64_t request) {
 
 enum class Reconstruction { none, sr, spatial };
 
+// The game's filter over the reconstructed scene, at the output's size. Null leaves the caller's scene.
+ID3D11ShaderResourceView* filtered_scene(Carrier& c, const SrShaderParams& params, ID3D11ShaderResourceView* scene) {
+  if (!c.filter_vs || !c.filter_encode || !c.filter_decode || !sr_surface(c, c.filter_code, c.output, false) ||
+      !sr_surface(c, c.filter_result, c.output, false)) return nullptr;
+  ID3D11ShaderResourceView* encode[6]{nullptr, nullptr, nullptr, scene};
+  draw_sr_pass(c, c.filter_encode.Get(), c.filter_code.rtv.Get(), c.output, params, encode);
+  auto *from = &c.filter_code, *to = &c.filter_result;
+  for (UINT i = 0; i < c.filters.count; ++i, std::swap(from, to)) {
+    ID3D11ShaderResourceView* code[6]{from->srv.Get()};
+    draw_sr_pass(c, nullptr, to->rtv.Get(), c.output, params, code, false, &c.filters.draws[i]);
+  }
+  ID3D11ShaderResourceView* decode[6]{nullptr, nullptr, nullptr, from->srv.Get()};
+  draw_sr_pass(c, c.filter_decode.Get(), to->rtv.Get(), c.output, params, decode);
+  return to->srv.Get();
+}
+
 Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* physical) {
   c.last_sr = {};
   if (!can_evaluate(c) || RenderLayout{render_extent(c), c.output} != c.sr_target ||
@@ -1403,8 +1503,11 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
     c.last_sr.status = "render-sized color rejected";
     return Reconstruction::none;
   }
+  static const float hud_white = float(std::atof(hud_scale()));
+  const bool filter = c.filters.active(c.frame.key), flat = c.filters.interface_scene(c.frame.key);
   SrShaderParams params{render.width, render.height, c.output.width, c.output.height, 0, 0, c.paper,
-                              peak_nits(c)};
+                        flat ? c.paper : peak_nits(c)};
+  params.hud_scale = flat ? 1 : hud_white;
   ComPtr<ID3D11RenderTargetView> target;
   if (!valid_sr_shader_params(params) || FAILED(c.device->CreateRenderTargetView(physical, nullptr, &target)) ||
       !sr_surface(c, c.sr_input, render, false) || !sr_surface(c, c.sr_gain, c.output, false) ||
@@ -1412,7 +1515,7 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
     c.last_sr.status = "private HDR surfaces unavailable";
     return Reconstruction::none;
   }
-  ID3D11ShaderResourceView* prefilter_inputs[6]{c.linear_srv.Get(), c.grade_srv.Get()};
+  ID3D11ShaderResourceView* prefilter_inputs[6]{c.linear_srv.Get(), filter ? c.filters.grade_srv.Get() : c.grade_srv.Get()};
   draw_sr_pass(c, c.prefilter.Get(), c.sr_input.rtv.Get(), render, params, prefilter_inputs);
   const bool bootstrap = aco::fg12_bootstrapping() && c.sr_target == kCanonicalSrLayout && fg_configured();
   const bool fg = !bootstrap && c.fg_export && (mirror ? c.fg_composite : c.fg_spatial_composite) && wants_fg(c);
@@ -1432,9 +1535,15 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
   params.render_offset_x = c.last_sr.jitter_x;
   params.render_offset_y = c.last_sr.jitter_y;
   ID3D11ShaderResourceView* guide_inputs[6]{nullptr, c.grade_srv.Get(), c.sr_input.srv.Get()};
-  draw_sr_pass(c, c.gain_guide.Get(), c.sr_gain.rtv.Get(), c.output, params, guide_inputs);
+  SrShaderParams guide = params;
+  if (filter) guide.peak_nits = c.paper;  // no guide through a filter: the HUD's blend base clips at paper white
+  draw_sr_pass(c, c.gain_guide.Get(), c.sr_gain.rtv.Get(), c.output, guide, guide_inputs);
   c.fg_chart = 0;
   auto* world = c.sr_output.srv.Get();
+  if (filter) {
+    if (auto* filtered = filtered_scene(c, params, world)) world = filtered;
+    ++c.filter_frames;
+  }
   const auto chart = fg ? hdr_fg_capture::chart_request.load(std::memory_order_acquire) : 0;
   if (chart && c.fg_motion.frame && c.fg_motion.frame == c.last_sr.frame) world = chart_world(c, chart);
   else if (c.chart_world.texture) c.chart_world = {};
@@ -2257,8 +2366,8 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   UINT classes = 0;
   context->PSGetShader(&ps, nullptr, &classes);
   const auto hash = trace::shader_hash(ps.Get());
-  if (classes || (hash != kUnity && hash != kSyndicate && hash != kGrade && hash != kHud && hash != kCopy && hash != kMovie))
-    return false;
+  const bool known = hash == kUnity || hash == kSyndicate || hash == kGrade || hash == kHud || hash == kCopy || hash == kMovie;
+  if (classes || (!known && (replay || count != 3 || !g_filters.load(std::memory_order_relaxed)))) return false;
   ComPtr<ID3D11VertexShader> vs;
   context->VSGetShader(&vs, nullptr, &classes);
   const auto vertex = trace::shader_hash(vs.Get());
@@ -2321,9 +2430,14 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
   } else if (hash == kGrade && vertex == kNativeVs && count == 3 && source == c->frame.tone.target &&
              typed_input(input.Get(), kSdr, D3D11_SRV_DIMENSION_TEXTURE2D) && shape(src.Get(), kSdr, extent.width, extent.height)) {
     c->frame.grade = draw;
+    c->filters.begin(c->frame.key, target);
+    g_filters = !replay;
+  } else if (!known) {
+    if (vertex == kNativeVs)
+      record_filter(*c.Get(), context, ps.Get(), rt.Get(), depth.Get(), src.Get(), hash, extent, draw);
   } else if (hash == kCopy) {
-    if (source == c->frame.grade.target && target == c->frame.tone.target)
-      c->frame.grade_copy = draw;
+    if (source == c->frame.grade.target && target == c->frame.tone.target) c->frame.grade_copy = draw;
+    if (source == c->filters.head) c->filters.head = target;
     if (target == c->frame.game_buffer && ((vertex == kNativeVs && count == 3) || unity_copy)) {
       c->unity_alias_key = {};
       c->frame.final_copy = draw;
@@ -2344,6 +2458,7 @@ bool before_draw(ID3D11DeviceContext* context, UINT count, UINT start) {
     context->CopyResource(c->grade.Get(), dst.Get());
     c->frame.hud = draw;
     c->hud_srv = input;
+    g_filters = false;
     if (can_evaluate(*c.Get())) {
       if (c->split_client.load()) c->sr_hud.Attach(hud::learn_composite(context, input.Get(), c->generation, c->number));
       capture_spatial_hud(*c.Get(), src.Get());
@@ -2496,7 +2611,8 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     const auto extent = render_extent(*c.Get());
     const bool alias_world = path == FramePath::hdr_world && c->unity_alias_key == f.key &&
                              same_output_buffer(*c.Get(), physical.Get(), c->output, kHdr);
-    const bool world = !c->split_client.load() && path == FramePath::hdr_world && c->hud_srv &&
+    const bool flat = c->filters.interface_scene(f.key);  // stays at paper white
+    const bool world = !c->split_client.load() && path == FramePath::hdr_world && c->hud_srv && !flat &&
                        (alias_world || shape(c->linear.Get(), kHdr, extent.width, extent.height)) &&
                        (mono_carrier(*c.Get()) ? carrier_window(*c.Get(), c->output)
                                                : desktop_window(c->logical.OutputWindow, c->output.width, c->output.height));
@@ -2660,6 +2776,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   c->sr_pending = 0;
   c->game = std::move(game);
   c->game_srv = std::move(srv);
+  c->filter_linear = {};
   c->linear.Reset();
   c->linear_rtv.Reset();
   c->linear_srv.Reset();
@@ -2680,6 +2797,8 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
     c->sr_input = {};
     c->sr_gain = {};
     c->sr_output = {};
+    c->filter_code = {};
+    c->filter_result = {};
     c->chart_world = {};
     c->native_hud_snapshot.Reset();
     c->native_hud_view.Reset();
