@@ -201,7 +201,8 @@ top. Measured:
 `desktop` means the desktop as Gaslight first saw it: once the game is in exclusive fullscreen,
 the output reports the current mode (r89).
 
-**Field of view.** The world view is Hor+:
+**Field of view.** `[camera] fov` and `distance` change it ([LUMIERE.md](LUMIERE.md#camera-distance)). As the game
+has it, the world view is Hor+:
 
 - The vertical field of view is fixed. P11 = 2.43904 (44.6°) at both 16:9 and 16:10, while
   P00 = P11 / aspect (1.37196 and 1.52440; measured from the camera constants).

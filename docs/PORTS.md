@@ -4,6 +4,10 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Lumière 0.1.0-dev.16 and Gaslight 0.1.0-dev.19:
+
+- **Camera distance and field of view** (`[camera] distance`, `fov`, a new Camera page; live). They scale the game's own camera curve, before its collision checks. 100 % is the game's camera. See [LUMIERE.md](LUMIERE.md#camera-distance).
+
 Lumière 0.1.0-dev.15 and Gaslight 0.1.0-dev.18:
 
 - **Frame generation recovers quickly after tabbing out or loading.** The automatic cap on rendered frames climbed back from 30 fps at 1-4 % per second. It now takes about 7 seconds (Unity at 5120x1440, 3x, simulated slump, r163). A hitch of a second or two no longer lowers it.

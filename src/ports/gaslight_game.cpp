@@ -35,6 +35,7 @@
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_stereo_display.h"
+#include "ports/anvil11_camera.h"
 #include "ports/gaslight_cloth.h"
 
 namespace gaslight_game {
@@ -410,6 +411,7 @@ void present_impl(uint64_t frame, bool disable_native_aa) {
 bool init() {
   g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   gaslight_cloth::init(g_base);
+  anvil11_camera::init(g_base, {0x6e782d0, 0x5dcd1eaa0, 0x1a4db30, {0x4c, 0x8b, 0xdc, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x68, 0x80, 0x7a, 0x10, 0x00, 0x4c}});
   g_ok = check_settings();
   if (!g_ok) {
     ACO_LOG("game: ACS.exe's settings code differs from the build Gaslight knows: live render scale and "
@@ -435,6 +437,7 @@ bool request_mode(unsigned w, unsigned h, unsigned refresh) {
 
 void present(uint64_t frame, bool disable_native_aa) {
   gaslight_cloth::present();
+  anvil11_camera::present();
   if (!g_ok) return;
   std::lock_guard lk(g_mu);
   present_impl(frame, disable_native_aa);

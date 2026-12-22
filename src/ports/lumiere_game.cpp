@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "ports/anvil11_camera.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_sr.h"
@@ -423,6 +424,7 @@ void present_impl(uint64_t frame, bool disable_native_aa) {
 // ---- GameHooks ----
 bool init() {
   g_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  anvil11_camera::init(g_base, {0x4ef6160, 0x4dcd1eaa0, 0x1f63d10, {0x4c, 0x8b, 0xdc, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x68, 0x80, 0x7a, 0x10, 0x00, 0x4c}});
   g_ok = check_settings();
   if (!g_ok) {
     ACO_LOG("game: ACU.exe's settings code differs from the build Lumière knows: live render scale and "
@@ -453,6 +455,7 @@ bool request_mode(unsigned w, unsigned h, unsigned refresh) {
 }
 
 void present(uint64_t frame, bool disable_native_aa) {
+  anvil11_camera::present();
   if (!g_ok) return;
   std::lock_guard lk(g_mu);
   static unsigned view_gen = ~0u;

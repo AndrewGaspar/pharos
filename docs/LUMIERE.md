@@ -954,6 +954,32 @@ Unity-specific details (static, before the runs above):
   `[display] view=extend` (the default) is assumed; with `view=game` on 16:10 the scene is smaller
   than the buffer and HDR DLSS is expected to decline (paper white world), not tested.
 
+## Camera distance
+
+`[camera] distance` (50-250 %) and `fov` (60-150 %) move the player camera back and widen its view, live. The
+same code serves Gaslight (`src/ports/anvil11_camera.cpp`).
+
+**The game (static from the r135 dump, live in r164).** The gameplay camera (vtable `0x3051cf0`) places itself at
+`target + spherical(yaw +0x94c, pitch +0x954, distance +0x95c)` (`0x1e9d470`; world position at +0x8b0, vertical
+field of view at +0x8d0). Yaw, pitch and distance come from an evaluator, a curve over pitch: in the Versailles hall
+1.86 m looking up to 2.92 m looking down, with the field of view between 45 and 38 degrees. Collision and blending
+follow. The camera's behaviours reach their functions through tables of {key, function} pairs in the game's
+**writable data**. The evaluator's key is `4:dcd1eaa0` (Unity, entry `0x4ef6160`, function `0x1f63d10`) and
+`5:dcd1eaa0` (Syndicate, entry `0x6e782d0`, function `0x1a4db30`; static, r25 dump); the first 16 bytes of the two
+functions are the same. A second class with the entry blends two curves by calling it for each, so it is left alone.
+
+**The option** replaces that one pointer with a wrapper that scales the returned distance and field of view, after
+checking the key, the function and its first bytes. At 100 % both, the game's pointer is in place. No code is patched.
+The `CameraData` presets (vtable `0x3042470`, 414 of them live; property names are CRC32) hold the turn speeds,
+damping and look-at offsets, not the distance; scaling theirs did nothing here.
+
+**Live.** Unity r165: 125, 150 and 130 % while walking and turning, field of view 120 %, and back to the game's.
+Syndicate r173 (5120x1440 HDR): the same, plus two orbits at 200 % beside a wall; with the wall behind it the camera
+moves in and the character fades, as in the game. Lab verb: `camera` (hook state, the game's own distance and field
+of view). A fight, a death and a respawn at 200 % showed nothing wrong. At 32:9 a wall close to the camera can be
+seen through at the edge of the picture; the game does this at 100 % too. Not tested: aiming, carriages, climbing
+and cutscenes with a scale set.
+
 ## Cloth simulation rate
 
 Unity needs no counterpart of Gaslight's `[cloth] mode`. Its cloth task (`UpdateMotionComponentsSim`,

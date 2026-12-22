@@ -25,6 +25,11 @@ title = "Display"
 options = ["display.resolution", "display.refresh", "display.view", "graphics.window_mode", "graphics.stretching", "hdr.desktop", "hdr.highlights", "hdr.paper_white", "hdr.hud_white", "hdr.peak", "hdr.stream", "hdr.stream_sr", "hdr.startup_window_mode"]
 
 [[page]]
+id = "camera"
+title = "Camera"
+options = ["camera.distance", "camera.fov"]
+
+[[page]]
 id = "graphics"
 title = "Graphics"
 options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao", "graphics.antialiasing", "upscaler.game_aa_off", "graphics.bloom", "graphics.tessellation", "graphics.vsync"]
@@ -43,6 +48,28 @@ options = ["reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers"
 id = "diagnostics"
 title = "Diagnostics"
 options = ["trace.enabled"]
+
+[option."camera.distance"]
+file = "ini"
+type = "int"
+label = "Camera distance"
+help = "How far the camera stays behind your character; walls still push it in. Cutscenes keep their own framing."
+unit = "%"
+min = 50
+max = 250
+step = 5
+apply = "live"
+
+[option."camera.fov"]
+file = "ini"
+type = "int"
+label = "Field of view"
+help = "Widens or narrows the player camera. On an ultrawide screen a wider view stretches the edges: try Camera distance first."
+unit = "%"
+min = 60
+max = 150
+step = 5
+apply = "live"
 
 [option."hdr.desktop"]
 file = "ini"
