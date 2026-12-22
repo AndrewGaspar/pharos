@@ -1,8 +1,8 @@
 id = "lumiere"
 name = "Lumière"
-version = "0.1.0-dev.13"
+version = "0.1.0-dev.14"
 kind = "mod"
-description = "DLSS Super Resolution with a full-resolution HUD in Assassin's Creed Unity. Mono Quiver streams support native HDR, HDR Super Resolution and fixed 2× HDR Frame Generation at 1080p (development build)."
+description = "DLSS Super Resolution with a full-resolution HUD in Assassin's Creed Unity. Native HDR on HDR monitors and in Quiver streams, with DLSS and DLSS Frame Generation (development build)."
 save_compatible = true
 products = [857]
 

@@ -929,6 +929,8 @@ The shared carrier is described in [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desk
   [ANVIL11_HDR.md](ANVIL11_HDR.md).
 - **Full map (dev.13, r149-r151).** The map goes through DLSS with the output-size HUD, still at paper
   white. See "Full-screen filters" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
+- **Frame generation (dev.14, r154, r155).** DLSS Frame Generation runs in HDR with DLSS or DLAA on. See
+  "Frame generation on a desktop HDR monitor" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
 
 Not verified: a physical monitor, the open garden or Paris by day, the sun in view, alt-tab, monitors
 whose shape Unity has no class for (3:2, 2:1), and a change of quality while HDR runs (it needs a restart).

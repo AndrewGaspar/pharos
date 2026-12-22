@@ -4,6 +4,12 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies at the next start: the game picks its display mode only at startup, and nothing at the DXGI/Win32 boundary makes it pick again in fullscreen ([Live render scale](GASLIGHT.md#live-render-scale), live). On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Gaslight 0.1.0-dev.17 and Lumière 0.1.0-dev.14:
+
+- **DLSS Frame Generation in HDR on a desktop monitor** (both), at any size, with DLSS or DLAA on. It switches live. Syndicate at 5120x1440 DLSS Quality: 151 fps without it, 101 rendered + 101 generated with it. With upscaling off or FSR frame generation the game starts in SDR and the log says why.
+- **Higher frame rate in HDR below 100 %** (Syndicate; Unity shares the code). The sharp HUD of dev.15 slowed the game's recording threads: 87 fps at 5120x1440 Quality is now 150 in the same scene.
+- Lab only so far, not seen on a physical monitor. See [ANVIL11_HDR.md](ANVIL11_HDR.md#frame-generation-on-a-desktop-hdr-monitor).
+
 Gaslight 0.1.0-dev.16 and Lumière 0.1.0-dev.13:
 
 - **Eagle vision in HDR** (Gaslight) keeps DLSS, the highlights and the sharp HUD. It used to drop to the plain picture without DLSS.

@@ -69,6 +69,8 @@ struct FgInputs {
   uint64_t frame = 0;                  // upscaler frame counter at execution
   FgCamera cam;
   FgSceneRegion scene_region;
+  // hudless is physical scRGB (1.0 = 80 nits) of the back buffer's size, for a scRGB swapchain.
+  bool hudless_scrgb = false;
 };
 struct FgStereoInputs {
   FgInputs eye[2];  // borrowed; both must be from the current real frame

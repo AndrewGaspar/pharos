@@ -340,12 +340,14 @@ focused, and the changes follow the focus within seconds. Reflex slept about
 0.1 ms per frame and no cap was set. Not known: whether the game or the
 window system slows it down.
 
-**SDR-only (static).** Frame generation, stereo 3D and FSR. With any of them on at
-startup the carrier is not created and the game runs the ordinary SDR
-path, with the reason logged (`hdr: HDR output requested; using SDR
-because frame generation is on …`). Turning FG on later is ignored while
-HDR runs (logged once); turning stereo on retires HDR to SDR for the
-session. `[display] resolution` and `refresh` are ignored while HDR owns
+**SDR-only.** Stereo 3D, FSR upscaling and FSR frame generation. With any of
+them on at startup the carrier is not created and the game runs the ordinary
+SDR path, with the reason logged (`hdr: HDR output requested; using SDR
+because …`; live for FSR frame generation, static for the other two). Turning
+stereo on later retires HDR to SDR for the session. DLSS Frame Generation runs
+in HDR since Gaslight dev.17 and Lumière dev.14 ("Frame generation on a desktop
+HDR monitor" below); it needs DLSS or DLAA on, and with upscaling off at
+startup the game stays in SDR, with that reason logged (live). `[display] resolution` and `refresh` are ignored while HDR owns
 the layout (logged); the monitor's mode is used. The DLSS hotkey does
 nothing in HDR. HDR DLSS jitters the camera as SDR does since
 Gaslight dev.15 and Lumière dev.12 ("Camera jitter in HDR" below).
@@ -431,8 +433,8 @@ curve.
   above 60 Hz (the request carries `EnumDisplaySettings`' rate; the lab
   is 60 Hz), and NVIDIA's Wayland HDR surface. The 5070 Laptop's 8 GB
   ran 5120×1440; the RTX 5090 was not used.
-- FG or stereo with `desktop=1` (static: the startup refusal and the
-  retire rules above).
+- Stereo with `desktop=1` (static: the startup refusal and the retire rules
+  above).
 
 ### Quiver mono HDR streams
 
@@ -1099,8 +1101,8 @@ returned when the game stopped five seconds later. That call takes about
 dev.14 too; r39 was the first launch with frame generation that night. Dev.14
 started 7 times out of 7. The cause is open.
 
-**Not checked:** a physical monitor, Syndicate at 5120×1440, a stream, and fast camera
-motion beyond a few frames.
+**Not checked:** a physical monitor, a stream, and fast camera motion beyond a
+few frames.
 
 ### Full-screen filters
 
@@ -1143,6 +1145,66 @@ Live checks:
 - Unity, 2560×1440 (rayblaster). Before (r148): the map had receipt 19 and no
   DLSS. After: receipt 31 at Quality (r149, r150) and at DLAA (r151), 0 DLSS
   failures, and play returns to normal when the map closes.
+
+## Frame generation on a desktop HDR monitor
+
+Since Gaslight dev.17 and Lumière dev.14, `[fg] enabled=1` works with
+`[hdr] desktop=1` at any size and DLSS quality, and switches live. It shares
+Pharos's present thread (docs/FRAME_GENERATION.md) and not the 1080p stream's
+inline path.
+
+- `prepare_present` draws the finished frame, HUD included, into a proxy texture
+  instead of the swapchain's buffer (`fg12_ensure_proxy`, scRGB FP16).
+- DLSS-G gets that frame, the scene without the HUD, and the depth, motion and
+  camera of the HDR DLSS evaluation. Both images are PQ-encoded first, because
+  DLSS-G doesn't take linear scRGB.
+- The present thread shows the generated frame, waits half an interval, then
+  shows the rendered one. The game's thread doesn't wait for either.
+- A frame without DLSS or without a world image is shown alone. Any Present
+  outside this path waits for the thread first, and a resize drops the proxy.
+- The game's calls on the immediate context wait while the thread uses it
+  (`src/core/ctxgate.h`).
+- `auto_cap_lag` holds the rendered rate a little below the maximum, as in Pharos.
+
+Live, Syndicate at 5120×1440, 240 Hz HDR10 (headless gamescope, RTX 5090),
+standing in a street, `count=2`:
+
+| Upscaling | FG off | FG on (rendered + generated) | Run |
+| --- | --- | --- | --- |
+| DLAA | 147 fps, GPU 88 % | 90 + 90 fps, GPU 78-83 % | r151 |
+| Quality (3413×960) | 151 fps, GPU 80 % | 101 + 101 fps, GPU 77 % | r162 |
+
+- Time between Presents at Quality: median 4.96 ms, p95 5.76, p99 6.68; while
+  turning, p99 7.04.
+- Eagle vision, the map and returning to play keep generating. Quitting while
+  frames were being generated took 2.2 s.
+- Unity at 2560×1440, 120 Hz, Quality (r154, r155): about 59 + 59 fps, no dropped
+  frames. In photos of only the generated frames in motion, the HUD is sharp;
+  thin hair has faint dotted edges.
+- The first DLSS-G start in a fresh container takes 7-8 s (0.4 s later). The
+  picture is scaled without DLSS until then.
+
+**Not checked:** a physical monitor, and how it feels to play.
+
+## Frame rate below 100 % in HDR
+
+From Gaslight dev.15 and Lumière dev.12, the output-size HUD cost a lot of CPU
+time in Syndicate. The HUD mirror must know when a recorded command list touches
+the HUD's textures, and it read the bound targets back at each of about 12,900
+recorded draws per frame, under one lock shared by about nine recording threads.
+Measured in one scene, 5120×1440 HDR, Quality, FG off:
+
+| Build | Rate | GPU |
+| --- | --- | --- |
+| The mirror as in dev.16 (r152) | 87 fps | 50 % |
+| Without the lock (r155) | 116 fps | 62 % |
+| Targets noted when they are bound (r161) | 150 fps | 80-88 % |
+| Mirror off, for comparison (r161) | 154 fps | 76 % |
+| SDR Quality (r154) | 148 fps | 63 % |
+
+The adjusted camera for the HUD is also copied once per upload instead of once
+per draw (1 instead of 40 a frame), which saves GPU work. Unity uses the same
+code; its gain wasn't measured.
 
 ## Frame generation interoperability
 

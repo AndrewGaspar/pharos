@@ -262,12 +262,20 @@ void bind_present_device(IDXGISwapChain* sc) {
 
 thread_local bool g_inside_present = false;
 
+// Before a Present outside frame generation: the present thread finishes its queue, and a frame drawn for
+// it goes into the swapchain's own buffer.
+void flush_presents(IDXGISwapChain* sc) {
+  anvil11::sr::InternalScope internal;
+  fg12_flush_proxy(sc);
+}
+
 template <typename Present>
 HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image, PFN_RealPresent fg_present,
                       const Present& present) {
   // Some DXGI implementations forward one entry point to the other. Only the outer call
   // represents a game tick. Probe windows and TEST calls never start a sequence.
-  if (g_inside_present || (flags & DXGI_PRESENT_TEST) || sc != g_sc.load()) return present();
+  if (g_inside_present || fg12_on_present_thread() || (flags & DXGI_PRESENT_TEST) || sc != g_sc.load())
+    return present();
   g_inside_present = true;
   struct PresentScope {
     bool& entered;
@@ -292,6 +300,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     }
     anvil11::stereo_display::begin(sc, flags, true);
     anvil11::sr::stream_mono_frame(sc, false);
+    flush_presents(sc);
     const auto hdr_ticket = anvil11::hdr_fg_capture::other_present();
     const HRESULT result = present();
     anvil11::hdr_fg_capture::after(hdr_ticket, result);
@@ -380,9 +389,11 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   if (real_clock) reflex_on_present_begin(sc, options);
   HRESULT result;
   const bool hdr_probe = anvil11::hdr::fg_configured();
-  if (hdr_chain != hdr_probe || skip_mono_fg || !real_clock || !fg_present ||
+  const bool fg_route = hdr_chain ? hdr_probe || anvil11::hdr::desktop_requested() : !hdr_probe;
+  if (!fg_route || skip_mono_fg || !real_clock || !fg_present ||
       !anvil11::fg::present(sc, sync, flags, fg_present, &result, n, stereo_image, hdr_chain)) {
     if (skip_mono_fg || !fg_present || (hdr_probe && !hdr_chain)) fg12_break_history();
+    flush_presents(sc);
     const int64_t call = present_now_us();
     const auto hdr_ticket = anvil11::hdr_fg_capture::other_present();
     result = present();

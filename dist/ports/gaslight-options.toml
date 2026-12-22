@@ -48,7 +48,7 @@ options = ["trace.enabled"]
 file = "ini"
 type = "bool"
 label = "HDR on this monitor"
-help = "Native HDR on an HDR monitor of any size, in Borderless at the monitor's resolution, with DLSS at any quality, DLAA or upscaling off (DLSS quality changes apply at the next start). Frame generation, stereo 3D and FSR keep the game in SDR; on Linux the monitor must be in HDR mode and the game needs PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1, or it stays SDR with the reason in the log; if the game was in Fullscreen, set Game window mode at startup to Borderless too, or HDR starts one restart later."
+help = "Native HDR on an HDR monitor of any size, in Borderless at the monitor's resolution, with DLSS at any quality, DLAA or upscaling off (DLSS quality changes apply at the next start). DLSS Frame Generation works with DLSS or DLAA on, while stereo 3D and FSR keep the game in SDR; on Linux the monitor must be in HDR mode and the game needs PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1, or it stays SDR with the reason in the log; if the game was in Fullscreen, set Game window mode at startup to Borderless too, or HDR starts one restart later."
 apply = "restart"
 
 [option."hdr.highlights"]
@@ -228,7 +228,7 @@ apply = "live"
 file = "ini"
 type = "enum"
 label = "Frame generator"
-help = "Automatic uses DLSS Frame Generation on an NVIDIA GPU and AMD FSR 3.1 frame generation (2×, SDR) on any other, or when DLSS-G can't start."
+help = "Automatic uses DLSS Frame Generation on an NVIDIA GPU and AMD FSR 3.1 frame generation (2×, SDR) on any other, or when DLSS-G can't start. HDR needs DLSS Frame Generation."
 values = [{value="auto", label="Automatic"}, {value="dlss", label="DLSS Frame Generation (NVIDIA)"}, {value="fsr", label="FSR 3.1 (2×)"}]
 apply = "restart"
 
@@ -236,7 +236,7 @@ apply = "restart"
 file = "ini"
 type = "bool"
 label = "Frame generation (experimental)"
-help = "For 1080p mono HDR, use HDR Super Resolution, fixed 2× and the pre-HUD scene. Native SDR requires game anti-aliasing off, and fast motion can show artifacts."
+help = "Shows generated frames between the rendered ones; fast motion can show artifacts. HDR on this monitor needs DLSS or DLAA on, 1080p HDR streams need fixed 2×, and without upscaling the game's anti-aliasing must be off."
 apply = "live"
 
 [option."fg.toggle_key"]
@@ -253,7 +253,7 @@ file = "ini"
 type = "enum"
 label = "Display multiplier"
 values = [{value="2", label="2×"}, {value="3", label="3×"}, {value="4", label="4×"}, {value="5", label="5×"}, {value="6", label="6×"}, {value="auto", label="Automatic"}]
-help = "DLSS-G supports 2× on RTX 40, 3×–6× on Multi Frame Generation hardware such as RTX 50, and Automatic within the driver’s limits; mono HDR streams use fixed 2× at 1080p. FSR 3.1 generates 2×."
+help = "DLSS-G supports 2× on RTX 40, 3×–6× on Multi Frame Generation hardware such as RTX 50, and Automatic within the driver’s limits; HDR streams use fixed 2× at 1080p. FSR 3.1 generates 2×."
 apply = "live"
 
 [option."fg.count_min"]

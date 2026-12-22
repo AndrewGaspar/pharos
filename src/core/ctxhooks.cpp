@@ -43,18 +43,6 @@
 
 namespace aco {
 
-void ctx_gate_wait() {
-  LARGE_INTEGER f, c0, c;
-  QueryPerformanceFrequency(&f);
-  QueryPerformanceCounter(&c0);
-  const LONGLONG deadline = f.QuadPart / 50;  // 20 ms: never stall the game for long
-  while (g_ctx_gate.load(std::memory_order_acquire) > 0) {
-    SwitchToThread();
-    QueryPerformanceCounter(&c);
-    if (c.QuadPart - c0.QuadPart > deadline) return;
-  }
-}
-
 namespace {
 
 using namespace vt;

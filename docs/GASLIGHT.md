@@ -14,13 +14,14 @@ at 999.375 nits. HDR uses 203 nits for paper white and is available in
 a dedicated profile with DLSS, frame generation and stereo disabled.
 [Quiver HDR setup](ANVIL11_HDR.md)
 
-Desktop HDR (`[hdr] desktop=1`, Sight **HDR on this monitor**; development, not yet
-released) gives Syndicate native HDR on a local HDR monitor of any size in Borderless, with DLSS
+Desktop HDR (`[hdr] desktop=1`, Sight **HDR on this monitor**; since
+dev.12) gives Syndicate native HDR on a local HDR monitor of any size in Borderless, with DLSS
 at any quality, DLAA or upscaling off. Framework lab runs r18–r24 (RTX 5070 Laptop, headless
 gamescope HDR10, `seq4-evie`) measured it at 2560×1440 (Quality 1707×960, DLAA, off,
 Performance with paper white 250 and peak 600) and 5120×1440 (Quality 3413×960): 0 DLSS
 failures, world highlights to 981 nits, HUD white at 202.97 nits, and a clean SDR fallback with
-the reason in the log on an SDR output. Frame generation, stereo and FSR stay SDR-only.
+the reason in the log on an SDR output. DLSS Frame Generation works in HDR since dev.17; stereo
+and FSR stay SDR-only.
 [Desktop HDR](ANVIL11_HDR.md#hdr-on-a-desktop-monitor)
 
 SDR frame generation and stereo default to off.

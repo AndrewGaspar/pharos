@@ -26,6 +26,7 @@
 #include "core/vtidx.h"
 #include "fg/color.h"
 #include "fg/fg_d3d12.h"
+#include "ports/anvil11_fg.h"
 #include "ports/anvil11_hdr_fg.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
@@ -386,11 +387,14 @@ bool title_options() {
          cfg.resolution == "game" && cfg.refresh == "game" && (mono || (native_wide && !cfg.fg_enabled));
 }
 
-// The desktop route at startup: frame generation, stereo and FSR stay SDR-only, so any of them keeps
-// the whole session on the normal SDR path (with the reason logged). DLSS SR is allowed.
+// The desktop route at startup: stereo, FSR and FSR's frame generation stay SDR-only, so any of them keeps
+// the whole session on the normal SDR path (with the reason logged). DLSS and DLSS-G are allowed.
 const char* desktop_startup_refusal() {
   const auto& cfg = config();
-  if (cfg.fg_enabled) return "frame generation is on (SDR-only: turn it off for HDR)";
+  if (cfg.fg_enabled && !fg::dlss_g())
+    return "the frame generator is FSR 3.1 (SDR-only: use DLSS Frame Generation, or turn frame generation off, for HDR)";
+  if (cfg.fg_enabled && !cfg.sr_enabled)
+    return "frame generation in HDR needs DLSS or DLAA (turn upscaling on, or frame generation off, for HDR)";
   if (ini_read(L"stereo", L"mode", "off") != "off" || aco::display_hint_sbs())
     return "stereo 3D is on (SDR-only: turn it off for HDR)";
   if (cfg.sr_enabled && !sr::upscaler_dlss())
@@ -423,9 +427,26 @@ bool can_evaluate(const Carrier& c) {
          (native ? sr::stream_hdr_backend_ready(false) : (!c.stream_sr || sr::stream_hdr_backend_ready(true)));
 }
 
+// Frame generation on the desktop carrier: DLSS-G on the frames HDR DLSS evaluated, shown by the present thread.
+bool threaded_fg(const Carrier& c) {
+  return c.desktop && !c.retired_hdr && c.desktop_dlss && c.fg_export && fg::switched_on() && fg::dlss_g();
+}
+
+// What the finished frame is drawn into: the present thread's texture while it shows this carrier's frames,
+// else the swapchain's buffer. Also when no frame is generated (menus, movies), so the order stays right.
+ComPtr<ID3D11Texture2D> present_target(IDXGISwapChain* chain, const Carrier& c) {
+  sr::InternalScope internal;
+  ComPtr<ID3D11Texture2D> target;
+  if (threaded_fg(c)) target.Attach(aco::fg12_ensure_proxy(chain));
+  if (target) return target;
+  aco::fg12_drop_proxy(chain);
+  return driver_buffer(chain);
+}
+
 bool wants_fg(const Carrier& c) {
   const auto& cfg = config();
-  if (!cfg.fg_enabled || c.desktop) return false;
+  if (c.desktop) return threaded_fg(c);
+  if (!cfg.fg_enabled) return false;
   if (!c.stream_mono) return cfg.fg_hudless;
   if (c.stream_sr && stream_fg_mode(c.sr_target, cfg.fg_count, cfg.fg_hudless)) return true;
   if (c.stream_sr) {
@@ -696,7 +717,9 @@ bool sr_programs(Carrier& c) {
     return code && SUCCEEDED(c.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
   };
   const D3D11_BUFFER_DESC constants{sizeof(SrShaderParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-  if (c.sr_target == kCanonicalSrLayout && fg_configured() &&
+  if (c.desktop) {
+    if (!make("worldScRgb", c.fg_export)) ACO_LOG("hdr: FG scene shader unavailable; no frame generation in HDR");
+  } else if (c.sr_target == kCanonicalSrLayout && fg_configured() &&
       (!make("worldScRgb", c.fg_export) || !make("generatedScRgb", c.fg_composite) ||
        (c.sr_spatial_hud && !make("generatedSpatialHud", c.fg_spatial_composite))))
     ACO_LOG("hdr: FG composition shaders unavailable; keeping real HDR SR presentation");
@@ -746,6 +769,7 @@ void fresh_frame(Carrier& c) {
 }
 
 HRESULT driver_resize(IDXGISwapChain* chain, const Carrier& c, UINT width, UINT height, DXGI_FORMAT format) {
+  aco::fg12_drop_proxy(chain);
   return orig<Resize>(chain, SwapChain_ResizeBuffers)(chain, 2, width, height, format, c.logical.Flags);
 }
 
@@ -1517,12 +1541,13 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
   }
   ID3D11ShaderResourceView* prefilter_inputs[6]{c.linear_srv.Get(), filter ? c.filters.grade_srv.Get() : c.grade_srv.Get()};
   draw_sr_pass(c, c.prefilter.Get(), c.sr_input.rtv.Get(), render, params, prefilter_inputs);
-  const bool bootstrap = aco::fg12_bootstrapping() && c.sr_target == kCanonicalSrLayout && fg_configured();
-  const bool fg = !bootstrap && c.fg_export && (mirror ? c.fg_composite : c.fg_spatial_composite) && wants_fg(c);
+  const bool bootstrap = aco::fg12_bootstrapping() && (c.desktop || (c.sr_target == kCanonicalSrLayout && fg_configured()));
+  const bool fg = !bootstrap && c.fg_export && (c.desktop || (mirror ? c.fg_composite : c.fg_spatial_composite)) &&
+                  wants_fg(c);
   if (bootstrap) {
     // The D3D12 worker owns the NGX gate. Scale the current FP16 scene
     // spatially so the real frame can still use its normal gain guide and HUD.
-    if (render != kLayoutQuality || c.output != kLayoutOutput || !c.stock_scaled || !c.scale_sampler || !c.scale_size)
+    if (!c.stock_scaled || !c.scale_sampler || !c.scale_size)
       return Reconstruction::none;
     ID3D11ShaderResourceView* inputs[6]{nullptr, nullptr, nullptr, c.sr_input.srv.Get()};
     draw_sr_pass(c, c.stock_scaled.Get(), c.sr_output.rtv.Get(), c.output, params, inputs, true);
@@ -1557,7 +1582,7 @@ Reconstruction compose_sr(IDXGISwapChain* chain, Carrier& c, ID3D11Texture2D* ph
   }
   if (fg && c.fg_motion.frame && c.fg_motion.frame == c.last_sr.frame &&
       sr_surface(c, c.fg_world, c.output, false) &&
-      snapshot_hud(c, texture(overlay).Get(), c.fg_hud, c.fg_hud_srv)) {
+      (c.desktop || snapshot_hud(c, texture(overlay).Get(), c.fg_hud, c.fg_hud_srv))) {
     ID3D11ShaderResourceView* inputs[6]{nullptr, nullptr, nullptr, world};
     draw_sr_pass(c, c.fg_export.Get(), c.fg_world.rtv.Get(), c.output, params, inputs);
     c.fg_params = params;
@@ -2486,7 +2511,7 @@ bool current_fg(const Carrier& c, uint64_t generation, uint64_t render_frame) {
          c.fg_key.frame && c.fg_key == c.last_world && c.fg_key.generation == generation &&
          generation == c.generation && c.sr_pending == c.fg_key.frame && c.number == c.fg_key.frame + 1 &&
          c.fg_motion.frame == render_frame && render_frame == c.last_sr.frame && !c.last_sr.reset &&
-         can_evaluate(c) && render_extent(c) == kLayoutQuality && c.output == kLayoutOutput;
+         can_evaluate(c) && RenderLayout{render_extent(c), c.output} == c.sr_target;
 }
 
 bool compose_fg(IDXGISwapChain* chain, uint64_t generation, uint64_t render_frame,
@@ -2520,17 +2545,19 @@ HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& in, aco::FgHdrOverlay& o
   const auto c = carrier(chain);
   if (!c) return HudPath::none;
   std::lock_guard lock(c->mutex);
+  const auto render = render_extent(*c.Get());
   if (!current_fg(*c.Get(), c->generation, c->last_sr.frame) ||
       !aco::fg_color::needs_pq(aco::fg_color::space(chain, kHdr), kHdr) ||
-      !reusable_output(chain, *c.Get(), kLayoutOutput, kHdr, c->logical.Flags) ||
-      !shape(c->fg_motion.depth.Get(), DXGI_FORMAT_R32_FLOAT, kLayoutQuality.width, kLayoutQuality.height) ||
-      !shape(c->fg_motion.vectors.Get(), DXGI_FORMAT_R16G16_FLOAT, kLayoutQuality.width, kLayoutQuality.height))
+      !reusable_output(chain, *c.Get(), c->output, kHdr, c->logical.Flags) ||
+      !shape(c->fg_motion.depth.Get(), DXGI_FORMAT_R32_FLOAT, render.width, render.height) ||
+      !shape(c->fg_motion.vectors.Get(), DXGI_FORMAT_R16G16_FLOAT, render.width, render.height))
     return HudPath::none;
   in = {};
   in.frame = c->last_sr.frame;
   in.cam = c->fg_motion.camera;
-  in.render_w = kLayoutQuality.width;
-  in.render_h = kLayoutQuality.height;
+  in.render_w = render.width;
+  in.render_h = render.height;
+  in.hudless_scrgb = true;
   in.jitter_x = c->fg_motion.jitter_x;
   in.jitter_y = c->fg_motion.jitter_y;
   in.depth = c->fg_motion.depth.Get();
@@ -2542,9 +2569,9 @@ HudPath fg_inputs(IDXGISwapChain* chain, aco::FgInputs& in, aco::FgHdrOverlay& o
   overlay = {c->generation, &compose_fg, c->fg_chart};
   if (c->fg_hud_path == HudPath::spatial_native) ++c->fg_spatial_sources;
   if (++c->fg_sources == 1)
-    ACO_LOG("hdr: first mono FG source, generation %llu world %llu SR %llu; 1920x1080 scRGB world + %s HUD",
+    ACO_LOG("hdr: first mono FG source, generation %llu world %llu SR %llu; %ux%u scRGB world + %s HUD",
             static_cast<unsigned long long>(c->generation), static_cast<unsigned long long>(c->fg_key.frame),
-            static_cast<unsigned long long>(in.frame), hud_name(c->fg_hud_path));
+            static_cast<unsigned long long>(in.frame), c->output.width, c->output.height, hud_name(c->fg_hud_path));
   return c->fg_hud_path;
 }
 
@@ -2566,14 +2593,8 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     const bool was_retired = c->retired_hdr;
     const auto layout = stereo_display::requested(chain);
     const bool layout_allowed = layout == stereo_display::Layout::mono || (c->wide_probe && layout == stereo_display::Layout::sbs);
-    // The desktop route owns DLSS itself. Frame generation never runs on an HDR carrier; there it
-    // stays off for the session (the startup check keeps an FG launch on SDR).
+    // The desktop route owns DLSS and frame generation itself.
     const bool fg_allowed = c->desktop || !cfg.fg_enabled || (!c->wide_probe && fg_configured());
-    if (c->desktop && cfg.fg_enabled) {
-      static std::atomic<bool> logged{false};
-      if (!logged.exchange(true))
-        ACO_LOG("hdr: frame generation is SDR-only: it stays off while HDR output runs (restart with HDR off for FG)");
-    }
     if (!full_image || (cfg.sr_enabled && !c->desktop) || !fg_allowed || !c->display.monitor ||
         !layout_allowed ||
         !carrier_window(*c.Get(), c->output, startup) ||
@@ -2597,7 +2618,7 @@ HRESULT prepare_present(IDXGISwapChain* chain, bool full_image) {
     fresh_frame(*c.Get());
     return ready ? S_OK : DXGI_ERROR_INVALID_CALL;
   }
-  auto physical = driver_buffer(chain);
+  auto physical = present_target(chain, *c.Get());
   bool ready = false;
   bool composed_world = false;
   bool evaluated = false, bootstrap_world = false;
@@ -2759,6 +2780,7 @@ bool resize(IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FOR
   const Extent actual = stream_wide ? kNativeSbsOutput : layout.output;
   const DXGI_FORMAT physical_format = retain ? kHdr : d.Format;
   const bool reuse = (layout.split() || stream.width) && reusable_output(chain, *c.Get(), actual, physical_format, flags);
+  aco::fg12_drop_proxy(chain);
   result = reuse ? S_OK : orig<Resize>(chain, SwapChain_ResizeBuffers)(
       chain, 2, actual.width, actual.height, physical_format, flags);
   if (FAILED(result)) return true;

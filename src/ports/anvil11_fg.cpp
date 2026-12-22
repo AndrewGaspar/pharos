@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/function_key.h"
 #include "core/hook.h"
+#include "core/lab.h"
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
@@ -92,12 +93,24 @@ bool capture_enabled() {
   return g_capture.load(std::memory_order_relaxed);
 }
 
+bool switched_on() { return g_toggle.enabled && !aco::fg12_bootstrap_failed(); }
+bool dlss_g() {
+  const auto& backend = config().fg_backend;
+  // Before the game's device exists the adapter is unknown: go by the upscaler's choice, which the
+  // desktop HDR carrier needs to be DLSS anyway.
+  if (backend == "fsr") return false;
+  return sr::selected_adapter_vendor() ? sr::nvapi_adapter() : sr::upscaler_dlss();
+}
+
 void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
 void resize() { g_resized = true; }
 
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,
              bool stereo_image, bool hdr_chain) {
   const auto& cfg = config();
+  // The desktop HDR carrier hands over finished frames: the present thread shows them (hdr::prepare_present
+  // chose this for the frame). Everything else presents its generated frames inline.
+  const bool threaded = hdr_chain && aco::fg12_proxy_on(sc);
   const auto decline = [] {
     if (g_capture.exchange(false) || g_hdr_generation) aco::fg12_break_history();
     g_hdr_generation = 0;
@@ -117,16 +130,17 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     return decline();
   }
   // FSR frame generation here is SDR only (as in Pharos): an HDR chain presents normally.
-  if (hdr_chain && (cfg.fg_backend == "fsr" || (cfg.fg_backend == "auto" && !sr::nvapi_adapter()))) {
+  if (hdr_chain && !dlss_g()) {
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true))
       ACO_LOG("fg: FSR 3.1 frame generation runs on SDR swapchains only: the HDR chain presents normally");
     return decline();
   }
   if ((flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT | DXGI_PRESENT_RESTART)) != 0 ||
-      (hdr_chain ? !cfg.fg_hudless || stereo_image : !eligible_chain(sc))) {
+      (hdr_chain ? (!threaded && !cfg.fg_hudless) || stereo_image : !eligible_chain(sc))) {
     return decline();
   }
+  if (hdr_chain && !threaded && hdr::desktop_requested()) return decline();  // starts with the next frame
   if (g_chain != sc) {
     ComPtr<ID3D11Device> device;
     if (FAILED(sc->GetDevice(IID_PPV_ARGS(&device))) || (g_device && g_device != device)) {
@@ -135,8 +149,8 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     g_chain = sc;
     g_device = device;
     aco::fg12_break_history();
-    ACO_LOG("fg: attached to the %s game swapchain %p on D3D11 device %p (inline)", hdr_chain ? "HDR" : "SDR",
-            static_cast<void*>(sc), static_cast<void*>(device.Get()));
+    ACO_LOG("fg: attached to the %s game swapchain %p on D3D11 device %p (%s)", hdr_chain ? "HDR" : "SDR",
+            static_cast<void*>(sc), static_cast<void*>(device.Get()), threaded ? "present thread" : "inline");
   }
   if (g_resized.exchange(false)) aco::fg12_break_history();
   if (!hdr_chain && g_hdr_generation) aco::fg12_break_history();
@@ -144,11 +158,13 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   // HDR snapshots belong to the successful HDR SR evaluation. Keep the SDR capture hooks off.
   g_capture = !hdr_chain;
   auto& backend = backend_settings();
-  if (backend.fg_hudless != cfg.fg_hudless || backend.fg_count != cfg.fg_count ||
+  if (backend.fg_hudless != (threaded || cfg.fg_hudless) || backend.fg_present_thread != int(threaded) ||
+      backend.fg_count != cfg.fg_count ||
       backend.fg_count_min != cfg.fg_count_min || backend.fg_count_max != cfg.fg_count_max ||
       backend.fg_target_hz != float(cfg.fg_target_hz))
     aco::fg12_break_history();
-  backend.fg_hudless = cfg.fg_hudless;
+  backend.fg_hudless = threaded || cfg.fg_hudless;
+  backend.fg_present_thread = threaded;
   backend.fg_count = cfg.fg_count;
   backend.fg_count_min = cfg.fg_count_min;
   backend.fg_count_max = cfg.fg_count_max;
@@ -157,6 +173,11 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   backend.fsr_fp16 = cfg.fsr_fp16;
   backend.fg_trace_presents = cfg.fg_trace_presents;
   backend.fg_trace_shots = cfg.fg_trace_shots;
+  if (static unsigned seen = ~0u; aco::lab_active() && seen != config_generation()) {
+    // Lab: show only the generated or only the rendered frames, to photograph one kind.
+    seen = config_generation();
+    backend.fg_show = ini_read(L"fg", L"show", "both");
+  }
   backend.reflex_fps_limit = cfg.reflex.fps_limit;
 
   if (hdr_chain) {
@@ -167,7 +188,8 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     if (g_hdr_generation != overlay.generation || g_hdr_hud != hud) aco::fg12_break_history();
     g_hdr_hud = hud;
     g_hdr_generation = overlay.generation;
-    const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in, &overlay);
+    sr::InternalScope internal;
+    const bool handled = aco::fg12_present(sc, sync, flags, real, hr, frames, &in, threaded ? nullptr : &overlay);
     release_inputs(in);
     return handled;
   }

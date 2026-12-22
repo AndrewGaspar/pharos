@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/ctxgate.h"
 #include "core/hook.h"
 #include "core/lab.h"
 #include "core/log.h"
@@ -95,7 +96,10 @@ void tag_context(ID3D11DeviceContext* ctx, ID3D11Device* device) {
 bool game_context(ID3D11DeviceContext* ctx) {
   const auto* owner = g_owner_device.load(std::memory_order_acquire);
   if (!owner) return false;
-  if (ctx == g_immediate.load(std::memory_order_relaxed)) return true;
+  if (ctx == g_immediate.load(std::memory_order_relaxed)) {
+    if (!internal()) aco::ctx_gate(ctx);  // our own calls may hold the context's lock
+    return true;
+  }
   // A D3D11 implementation can use the same vtable on every device. The context keeps its
   // originating device alive, so a token on the context survives deferred recording and reuse.
   ID3D11Device* device = nullptr;
@@ -541,18 +545,22 @@ std::string args_of(std::initializer_list<long long> v) {
 
 namespace hdr_hud = anvil11::hdr::hud;
 
+bool observe_hud_draw(ID3D11DeviceContext* context) {
+  return hdr_hud::observing() && !hdr_hud::watched_by_binds(context) && !internal() && game_context(context);
+}
+
 bool observe_hud(ID3D11DeviceContext* context) {
   return hdr_hud::observing() && !internal() && game_context(context);
 }
 
 void watch_hud_draw(ID3D11DeviceContext* context) {
-  if (observe_hud(context)) hdr_hud::before_draw(context);
+  if (observe_hud_draw(context)) hdr_hud::before_draw(context);
 }
 
 // `draw` issues only the original call: the HUD mirror repeats it on its output-size target.
 template <class Draw>
 void watch_hud_draw(ID3D11DeviceContext* context, Draw draw) {
-  if (observe_hud(context))
+  if (observe_hud_draw(context))
     hdr_hud::before_draw(context, [](void* again) { (*static_cast<Draw*>(again))(); }, &draw);
 }
 
@@ -602,7 +610,7 @@ void WINAPI hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* ctx, ID3D11Buff
 #endif
   if (capturing() && !internal()) record_draw(ctx, "DrawIndexedInstancedIndirect", args_of({off}), false);
   auto draw = [&] { CTX_ORIG(hk_DrawIndexedInstancedIndirect, Context_DrawIndexedInstancedIndirect)(ctx, b, off); };
-  if (hdr_hud::observing() && !internal()) {
+  if (observe_hud_draw(ctx)) {
     D3D11_BUFFER_DESC args{};
     if (b) b->GetDesc(&args);
     const bool valid = !(off % 4) && off <= args.ByteWidth && args.ByteWidth - off >= 5 * sizeof(UINT) &&
@@ -672,6 +680,7 @@ void WINAPI hk_ClearUAVu(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* v,
   CTX_ORIG(hk_ClearUAVu, Context_ClearUnorderedAccessViewUint)(ctx, v, c);
 }
 void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
+  hdr_hud::buffer_written(dst);
   if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
   if (!internal() && game_context(ctx)) sr::invalidate_hdr_camera(ctx, dst);
   RECORD_REPLAY(copy_resource(dst, src));
@@ -686,6 +695,7 @@ void WINAPI hk_CopyResource(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D1
 }
 void WINAPI hk_CopySubresourceRegion(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT dsub, UINT x, UINT y, UINT z,
                                      ID3D11Resource* src, UINT ssub, const D3D11_BOX* box) {
+  hdr_hud::buffer_written(dst);
   if (observe_hud(ctx)) hdr_hud::foreign_write(ctx, dst);
   if (!internal() && game_context(ctx)) sr::invalidate_hdr_camera(ctx, dst);
   RECORD_REPLAY(copy_subresource(dst, dsub, x, y, z, src, ssub, box));
@@ -742,6 +752,7 @@ HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D
     stereo::mapped(ctx, r, sub, type, m->pData);
   }
 #endif
+  if (type != D3D11_MAP_READ) hdr_hud::buffer_written(r);
   if (SUCCEEDED(hr) && sub == 0) sr::after_map(ctx, r, type, m);
   if (g_shadow.load(std::memory_order_relaxed) && !internal() && SUCCEEDED(hr) && m && type != D3D11_MAP_READ &&
       is_cb(r)) {
@@ -777,6 +788,7 @@ void WINAPI hk_Unmap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub) {
 void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                  const void* data, UINT pitch, UINT depth) {
   if (!game_context(ctx)) return CTX_ORIG(hk_UpdateSubresource, Context_UpdateSubresource)(ctx, r, sub, box, data, pitch, depth);
+  hdr_hud::buffer_written(r);
   alignas(16) unsigned char scratch[1024];
   float camera_zoom = 0.0f;
   if (sub == 0) data = sr::filter_update(ctx, r, box, data, scratch, sizeof(scratch), camera_zoom);
@@ -801,6 +813,7 @@ void WINAPI hk_UpdateSubresource(ID3D11DeviceContext* ctx, ID3D11Resource* r, UI
 template<class T>
 void watch_extended_write(ID3D11DeviceContext1* ctx, T* target) {
   constexpr bool writes_resource = std::is_base_of_v<ID3D11Resource, T>;
+  if constexpr (writes_resource) hdr_hud::buffer_written(target);
   const bool hud = hdr_hud::observing(), camera = writes_resource && sr::observing_hdr_camera();
   if ((!hud && !camera) || internal()) return;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> base;
@@ -858,6 +871,7 @@ HRESULT WINAPI hk_FinishCommandList(ID3D11DeviceContext* ctx, BOOL restore, ID3D
 }
 void WINAPI hk_ExecuteCommandList(ID3D11DeviceContext* ctx, ID3D11CommandList* cl, BOOL restore) {
   if (ctx != g_immediate.load()) return CTX_ORIG(hk_ExecuteCommandList, Context_ExecuteCommandList)(ctx, cl, restore);
+  hdr_hud::buffer_written(nullptr);
   if (hdr_hud::observing() && !internal()) hdr_hud::execute_deferred(ctx, cl);
   RECORD_REPLAY(execute(cl, restore));
 #ifdef ANVIL11_STEREO_REPLAY
@@ -969,6 +983,19 @@ HRESULT WINAPI hk_CreateShader(ID3D11Device* dev, const void* bytes, SIZE_T size
   return hr;
 }
 
+// Only on a recording context's own vtable: SR owns these slots on the immediate context's.
+void WINAPI hk_BindTargets(ID3D11DeviceContext* ctx, UINT n, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth) {
+  if (observe_hud(ctx)) hdr_hud::bind_targets(ctx, n, views, depth);
+  CTX_ORIG(hk_BindTargets, Context_OMSetRenderTargets)(ctx, n, views, depth);
+}
+void WINAPI hk_BindTargetsAndUavs(ID3D11DeviceContext* ctx, UINT n, ID3D11RenderTargetView* const* views,
+                                  ID3D11DepthStencilView* depth, UINT slot, UINT count,
+                                  ID3D11UnorderedAccessView* const* uavs, const UINT* counters) {
+  if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL && observe_hud(ctx)) hdr_hud::bind_targets(ctx, n, views, depth);
+  CTX_ORIG(hk_BindTargetsAndUavs, Context_OMSetRenderTargetsAndUnorderedAccessViews)
+  (ctx, n, views, depth, slot, count, uavs, counters);
+}
+
 HRESULT WINAPI hk_CreateDeferredContext(ID3D11Device* dev, UINT flags, ID3D11DeviceContext** out) {
   HRESULT hr = orig<decltype(hk_CreateDeferredContext)>(dev, Device_CreateDeferredContext)(dev, flags, out);
   if (SUCCEEDED(hr) && out && *out) {
@@ -978,6 +1005,14 @@ HRESULT WINAPI hk_CreateDeferredContext(ID3D11Device* dev, UINT flags, ID3D11Dev
     aco::rec_install_cb_hooks(*out);
 #endif
     hook_vtable(*out, Context_FinishCommandList, reinterpret_cast<void*>(hk_FinishCommandList));
+    // The game makes these before our own setup has seen the immediate context.
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediate;
+    dev->GetImmediateContext(&immediate);
+    if (immediate && *reinterpret_cast<void**>(immediate.Get()) != *reinterpret_cast<void**>(*out)) {
+      hook_vtable(*out, Context_OMSetRenderTargets, reinterpret_cast<void*>(hk_BindTargets));
+      hook_vtable(*out, Context_OMSetRenderTargetsAndUnorderedAccessViews, reinterpret_cast<void*>(hk_BindTargetsAndUavs));
+      hdr_hud::watch_binds();
+    }
     static std::atomic<int> n{0};
     ACO_LOG("deferred context %d created", ++n);
   }

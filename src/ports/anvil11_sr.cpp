@@ -40,6 +40,7 @@
 #include "ports/anvil11_fg.h"
 #include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_hdr_fg.h"
+#include "ports/anvil11_hdr_hud.h"
 #include "ports/anvil11_profile.h"
 #include "ports/anvil11_scene_placement.h"
 #include "ports/anvil11_stereo.h"
@@ -2326,6 +2327,7 @@ void begin_ui_phase(ID3D11DeviceContext* c) {
   if (SUCCEEDED(orig<std::remove_pointer_t<MapFn>>(c, Context_Map)(c, g_imm_b2, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
     memcpy(m.pData, &g_imm_orig, kCamBytes);
     orig<std::remove_pointer_t<UnmapFn>>(c, Context_Unmap)(c, g_imm_b2, 0);
+    hdr::hud::buffer_written(g_imm_b2);
     g_imm_jittered = false;
     st.ui_unjitter++;
   }

@@ -143,7 +143,8 @@ struct Set {
   // When the game presents scRGB, NGX interpolates RGB10/PQ. All decoded
   // outputs of a set share one FP16 scratch, consumed in present order.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> decoded;
-  Microsoft::WRL::ComPtr<ID3D11CommandList> encode, encode_world, decode[kMaxGen], decode_outreal;
+  Microsoft::WRL::ComPtr<ID3D11CommandList> encode, encode_world, encode_hudless, decode[kMaxGen], decode_outreal;
+  const ID3D11Texture2D* hudless_target = nullptr;  // the texture encode_hudless writes
   Shared color, depth, mv, hudless;
   Shared out[kMaxGen];  // OutputInterpolated of generated index 1..n_gen
   ID3D11Texture2D* real = nullptr;  // D3D11-only copy of the real frame, presented after the generated ones
@@ -695,6 +696,7 @@ bool ensure_textures(const D3D11_TEXTURE2D_DESC& bb, unsigned n_out, bool conver
       s.decoded.Reset();
       s.encode.Reset();
       s.encode_world.Reset();
+      s.encode_hudless.Reset();
       s.decode_outreal.Reset();
       for (auto& pass : s.decode) pass.Reset();
     }
@@ -886,12 +888,29 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
   else S.imm->CopyResource(st.color.t11, bb);
   if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) { gen_fail("inputs"); return false; }
   // The ordinary upscaler supplies SDR. Only an explicit physical scRGB producer can supply
-  // pre-HUD HDR. NGX reads two identically encoded inputs and never interpolates the HUD.
+  // pre-HUD HDR: either as both inputs (hdr_world: NGX never sees the HUD, the caller draws it), or as
+  // the HUD-less image of a finished frame, encoded like that frame (hudless_scrgb).
   bool hdr = &feature == &S.mono && fg_color::is_hdr(S.color_space);
-  bool hudless = !hdr && cfg.fg_hudless && in.hudless;
+  const bool hudless_hdr = hdr && in.hudless_scrgb && st.encode && st.decoded;
+  bool hudless = (!hdr || hudless_hdr) && cfg.fg_hudless && in.hudless;
   if (hdr_world) {
     hudless = hdr && cfg.fg_hudless && copy_in(st.hudless, st.color.t11);
     if (!hudless) return false;
+  } else if (hudless && hudless_hdr) {
+    D3D11_TEXTURE2D_DESC hd;
+    in.hudless->GetDesc(&hd);
+    hudless = hd.Width == width && hd.Height == height && hd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+              make_shared(st.hudless, width, height, format, true);
+    if (hudless && (!st.encode_hudless || st.hudless_target != st.hudless.t11)) {
+      st.encode_hudless.Reset();
+      hudless = S.converter.record(S.dev, st.decoded.Get(), st.hudless.t11, true, &st.encode_hudless);
+      st.hudless_target = st.hudless.t11;
+    }
+    if (hudless) {
+      // The set's FP16 scratch is free here: its generated frames were shown before it was reused.
+      S.imm->CopyResource(st.decoded.Get(), in.hudless);
+      execute_list(S.imm, st.encode_hudless.Get());
+    }
   } else if (hudless) {
     D3D11_TEXTURE2D_DESC hd;
     in.hudless->GetDesc(&hd);
@@ -1395,6 +1414,9 @@ bool job_gen_ready(const Job& j, unsigned k, HANDLE event) {
 void present_loop() {
   g_present_tid = GetCurrentThreadId();
   g_ctx_gate_exempt = 1;
+#ifdef ANVIL11_FG
+  anvil11::sr::InternalScope internal;  // the port's context hooks watch the game's calls only
+#endif
   HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   int64_t lag_us = 0, lag_c = 0;  // pace=arrival / pace=content lags
   for (;;) {
@@ -1996,6 +2018,45 @@ HRESULT fg12_get_buffer(IDXGISwapChain* sc, UINT index, const _GUID& riid, void*
     return real(sc, index, riid, out);
   return proxy->QueryInterface(riid, out);
 }
+
+ID3D11Texture2D* fg12_ensure_proxy(IDXGISwapChain* sc) {
+  ComPtr<ID3D11Texture2D> bb;
+  bb.Attach(real_backbuffer(sc));
+  if (!bb) return nullptr;
+  D3D11_TEXTURE2D_DESC want{}, have{};
+  bb->GetDesc(&want);
+  auto proxy = proxy_backbuffer(sc);
+  if (proxy) {
+    proxy->GetDesc(&have);
+    if (have.Width == want.Width && have.Height == want.Height && have.Format == want.Format) return proxy.Detach();
+    fg12_drop_proxy(sc);
+    proxy.Reset();
+  }
+  want.MiscFlags = want.CPUAccessFlags = 0;
+  want.Usage = D3D11_USAGE_DEFAULT;
+  ComPtr<ID3D11Device> dev;
+  bb->GetDevice(&dev);
+  if (FAILED(dev->CreateTexture2D(&want, nullptr, &proxy)) ||
+      FAILED(sc->SetPrivateDataInterface(kProxyTexture, proxy.Get())))
+    return nullptr;
+  if (!P.ctx) enable_multithread(dev.Get());
+  ACO_LOG("fg12: %ux%u format %d frames go through the present thread", want.Width, want.Height, want.Format);
+  return proxy.Detach();
+}
+
+void fg12_flush_proxy(IDXGISwapChain* sc) {
+  if (!fg12_proxy_on(sc)) return;
+  if (P.ctx) join();
+  fg12_copy_proxy(sc);
+}
+
+void fg12_drop_proxy(IDXGISwapChain* sc) {
+  if (!fg12_proxy_on(sc)) return;
+  if (P.ctx) join();
+  sc->SetPrivateDataInterface(kProxyTexture, nullptr);
+}
+
+bool fg12_on_present_thread() { return g_present_tid && GetCurrentThreadId() == g_present_tid; }
 
 void fg12_before_resize(IDXGISwapChain* sc) {
   if (fg12_proxy_on(sc) && P.ctx) join();

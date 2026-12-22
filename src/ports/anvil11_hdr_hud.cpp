@@ -60,7 +60,7 @@ struct State {
   ComPtr<ID3D11DepthStencilView> depth;
   ComPtr<ID3D11ShaderResourceView> output;
   ComPtr<ID3D11ComputeShader> camera_program;
-  ComPtr<ID3D11Buffer> camera, scales;
+  ComPtr<ID3D11Buffer> camera, scales, camera_source;
   ComPtr<ID3D11UnorderedAccessView> camera_words;
   unsigned reported = 0;
   unsigned depth_descriptions = 0;
@@ -77,6 +77,23 @@ struct State {
 std::mutex g_mutex;
 std::atomic<ID3D11DeviceContext*> g_immediate{nullptr};
 uint64_t g_epoch = 0;
+// What the recording threads need, readable without g_mutex: the game records its draws on about nine
+// deferred contexts at once, and a lock per draw made them wait for each other. 0: not observing.
+std::atomic<uint64_t> g_recording{0};
+// Recording threads report their target bindings instead of every draw (about 13,000 a frame).
+std::atomic<bool> g_binds{false};
+// The game buffer S.camera was copied from, and whether the game may have written it since.
+std::atomic<ID3D11Resource*> g_camera_source{nullptr};
+std::atomic<bool> g_camera_stale{true};
+struct Recording {
+  uint64_t epoch = 0;
+  UINT rw = 0, rh = 0;
+};
+constexpr uint64_t pack(uint64_t epoch, UINT rw, UINT rh) { return epoch << 32 | uint64_t(rw) << 16 | rh; }
+Recording recording() {
+  const uint64_t value = g_recording.load(std::memory_order_acquire);
+  return {value >> 32, UINT(value >> 16 & 0xffff), UINT(value & 0xffff)};
+}
 State S;
 
 enum class Skip { missed_draw, bad_camera, foreign_write, deferred, duplicate, ready, depth_array, color_array };
@@ -107,11 +124,15 @@ ComPtr<ID3D11Texture2D> get_texture(ID3D11View* view) {
   return get_texture(resource.Get());
 }
 
-bool native_extent(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC& desc) {
+bool native_extent(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC& desc, UINT width, UINT height) {
   if (!texture) return false;
   texture->GetDesc(&desc);
-  return desc.Width == S.rw && desc.Height == S.rh && desc.ArraySize == 1 && desc.MipLevels == 1 &&
+  return desc.Width == width && desc.Height == height && desc.ArraySize == 1 && desc.MipLevels == 1 &&
          desc.SampleDesc.Count == 2 && desc.Usage == D3D11_USAGE_DEFAULT;
+}
+
+bool native_extent(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC& desc) {
+  return native_extent(texture, desc, S.rw, S.rh);
 }
 
 constexpr DXGI_FORMAT native_depth_format(DXGI_FORMAT resource) {
@@ -178,34 +199,51 @@ bool same_frame(ID3D11DeviceContext* context, uint64_t generation, uint64_t fram
 }
 
 template<class Object>
-CandidateWrites writes(Object* object) {
+CandidateWrites writes(Object* object, uint64_t epoch) {
   CandidateWrites w{};
   UINT size = sizeof(w);
   if (!object || FAILED(object->GetPrivateData(kDeferredWrites, &size, &w)) || size != sizeof(w) ||
-      w.epoch != S.epoch || w.count > std::size(w.texture))
-    return {S.epoch};
+      w.epoch != epoch || w.count > std::size(w.texture))
+    return {epoch};
   return w;
 }
 
+void lost_coverage(const char* reason) {
+  std::lock_guard lock(g_mutex);
+  S.coverage_lost = true;
+  reject(Skip::deferred, reason);
+}
+
+// On a recording thread, without g_mutex: only the context's own private data changes.
 void wrote_on_deferred(ID3D11DeviceContext* context, ID3D11Texture2D* texture) {
+  const auto now = recording();
   D3D11_TEXTURE2D_DESC desc{};
-  if (!native_extent(texture, desc) || (desc.Format != kColor && native_depth_format(desc.Format) == DXGI_FORMAT_UNKNOWN))
+  if (!now.epoch || !native_extent(texture, desc, now.rw, now.rh) ||
+      (desc.Format != kColor && native_depth_format(desc.Format) == DXGI_FORMAT_UNKNOWN))
     return;
-  auto w = writes(context);
+  auto w = writes(context, now.epoch);
   const auto identity = reinterpret_cast<uintptr_t>(texture);
   if (std::find(w.texture, w.texture + w.count, identity) != w.texture + w.count) return;
   if (w.count == std::size(w.texture)) w.complete = false;
   else w.texture[w.count++] = identity;
-  if (FAILED(context->SetPrivateData(kDeferredWrites, sizeof(w), &w))) {
-    S.coverage_lost = true;
-    reject(Skip::deferred, "lost the native deferred-write witness");
-  }
+  if (FAILED(context->SetPrivateData(kDeferredWrites, sizeof(w), &w)))
+    lost_coverage("lost the native deferred-write witness");
 }
 
-void unknown_write(ID3D11DeviceContext* context, ID3D11Texture2D* texture) {
-  if (!texture) return;
-  if (!same_owner(context)) wrote_on_deferred(context, texture);
-  else if (texture == S.native_color.Get() || texture == S.native_depth.Get())
+void bound_on_deferred(ID3D11DeviceContext* context) {
+  ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+  ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(UINT(std::size(targets)), targets, &depth);
+  for (auto* target : targets) if (target) {
+    wrote_on_deferred(context, get_texture(target).Get());
+    target->Release();
+  }
+  wrote_on_deferred(context, get_texture(depth.Get()).Get());
+}
+
+// Under g_mutex, on the immediate context.
+void unknown_write(ID3D11Texture2D* texture) {
+  if (texture && (texture == S.native_color.Get() || texture == S.native_depth.Get()))
     reject(Skip::foreign_write, "declined a native HUD write outside the mirrored passes");
 }
 
@@ -350,6 +388,11 @@ bool mirror_camera(ID3D11DeviceContext1* context, ConstantBinding& original) {
   D3D11_BUFFER_DESC desc{};
   if (original.buffer) original.buffer->GetDesc(&desc);
   if (desc.ByteWidth != profile().cam.bytes || !original.whole() || !camera_program(desc.ByteWidth)) return false;
+  // One copy serves every draw until the game writes the buffer: a dispatch between draws drains the GPU.
+  if (S.camera_source == original.buffer && !g_camera_stale.load(std::memory_order_acquire)) {
+    context->PSSetConstantBuffers(2, 1, S.camera.GetAddressOf());
+    return true;
+  }
   ComPtr<ID3D11ComputeShader> shader;
   ComPtr<ID3D11UnorderedAccessView> uav;
   ConstantBinding cs[2];
@@ -374,6 +417,9 @@ bool mirror_camera(ID3D11DeviceContext1* context, ConstantBinding& original) {
   ComPtr<ID3D11Resource> raw;
   words->GetResource(&raw);
   context->CopyResource(S.camera.Get(), raw.Get());
+  S.camera_source = original.buffer;
+  g_camera_source.store(original.buffer.Get(), std::memory_order_release);
+  g_camera_stale.store(false, std::memory_order_release);
   context->PSSetConstantBuffers(2, 1, S.camera.GetAddressOf());
   return true;
 }
@@ -490,6 +536,7 @@ void begin_frame(ID3D11DeviceContext* context, uint64_t generation, uint64_t fra
   if (!same_owner(context) || S.generation != generation || S.rw != rw || S.rh != rh ||
       S.ow != ow || S.oh != oh || frame != S.frame.id + 1) {
     g_immediate.store(nullptr);
+    g_recording.store(0);
     S = {};
     if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || FAILED(context->QueryInterface(IID_PPV_ARGS(&S.context))))
       return;
@@ -497,17 +544,20 @@ void begin_frame(ID3D11DeviceContext* context, uint64_t generation, uint64_t fra
     S.generation = generation;
     S.epoch = ++g_epoch;
     S.rw = rw; S.rh = rh; S.ow = ow; S.oh = oh;
+    g_recording.store(pack(S.epoch, rw, rh), std::memory_order_release);
     g_immediate.store(context, std::memory_order_release);
   } else {
     S.frame = {};
   }
   S.frame.id = frame;
+  g_camera_stale.store(true, std::memory_order_release);
 }
 
 void end_owner(ID3D11DeviceContext* context) {
   std::lock_guard lock(g_mutex);
   if (context && !same_owner(context)) return;
   g_immediate.store(nullptr, std::memory_order_release);
+  g_recording.store(0, std::memory_order_release);
   S = {};
 }
 
@@ -560,10 +610,31 @@ bool still_ready(ID3D11DeviceContext* context, uint64_t generation, uint64_t fra
   return same_frame(context, generation, frame) && S.frame.ready && !S.frame.invalid && !S.coverage_lost;
 }
 
+void buffer_written(ID3D11Resource* resource) {
+  if (!resource || resource == g_camera_source.load(std::memory_order_acquire))
+    g_camera_stale.store(true, std::memory_order_release);
+}
+
+void watch_binds() { g_binds.store(true, std::memory_order_relaxed); }
+
+bool watched_by_binds(ID3D11DeviceContext* context) {
+  return g_binds.load(std::memory_order_relaxed) && context != g_immediate.load(std::memory_order_relaxed);
+}
+
+// A binding counts as a write: the game binds its HUD targets to draw on them.
+void bind_targets(ID3D11DeviceContext* context, UINT count, ID3D11RenderTargetView* const* targets,
+                  ID3D11DepthStencilView* depth) {
+  if (!observing() || same_owner(context)) return;
+  for (UINT i = 0; targets && i < std::min<UINT>(count, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT); ++i)
+    if (targets[i]) wrote_on_deferred(context, get_texture(targets[i]).Get());
+  if (depth) wrote_on_deferred(context, get_texture(depth).Get());
+}
+
 void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
   if (!observing()) return;
+  if (!same_owner(context)) return bound_on_deferred(context);
   std::lock_guard lock(g_mutex);
-  if (!observing()) return;
+  if (!same_owner(context)) return;
   ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
   ComPtr<ID3D11DepthStencilView> native_dsv;
   context->OMGetRenderTargets(UINT(std::size(targets)), targets, &native_dsv);
@@ -574,13 +645,13 @@ void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
   bool additional = false;
   for (UINT i = 1; i < std::size(targets); ++i) if (targets[i]) {
     const auto other = get_texture(targets[i]);
-    unknown_write(context, other.Get());
+    unknown_write(other.Get());
     targets[i]->Release();
     additional = true;
   }
-  if (!same_owner(context) || !S.native_color || color_texture != S.native_color) {
-    unknown_write(context, color_texture.Get());
-    unknown_write(context, depth_texture.Get());
+  if (!S.native_color || color_texture != S.native_color) {
+    unknown_write(color_texture.Get());
+    unknown_write(depth_texture.Get());
     return;
   }
   auto& f = S.frame;
@@ -646,10 +717,10 @@ void before_draw(ID3D11DeviceContext* context, DrawAgain again, void* args) {
 
 void clear_color(ID3D11DeviceContext* context, ID3D11RenderTargetView* view, const float* color) {
   if (!observing()) return;
-  std::lock_guard lock(g_mutex);
-  if (!observing()) return;
   const auto texture = get_texture(view);
-  if (!same_owner(context)) return unknown_write(context, texture.Get());
+  if (!same_owner(context)) return wrote_on_deferred(context, texture.Get());
+  std::lock_guard lock(g_mutex);
+  if (!same_owner(context)) return;
   if (!texture || texture != S.native_color) return;
   if (S.frame.closed || S.frame.draws || !native_color_view(view, texture.Get()) || !color ||
       !std::ranges::all_of(std::span(color, 4), [](float x) { return std::isfinite(x); })) {
@@ -664,10 +735,10 @@ void clear_color(ID3D11DeviceContext* context, ID3D11RenderTargetView* view, con
 
 void clear_depth(ID3D11DeviceContext* context, ID3D11DepthStencilView* view, UINT flags, float depth, UINT8 stencil) {
   if (!observing()) return;
-  std::lock_guard lock(g_mutex);
-  if (!observing()) return;
   const auto texture = get_texture(view);
-  if (!same_owner(context)) return unknown_write(context, texture.Get());
+  if (!same_owner(context)) return wrote_on_deferred(context, texture.Get());
+  std::lock_guard lock(g_mutex);
+  if (!same_owner(context)) return;
   if (!texture || texture != S.native_depth) return;
   if (S.frame.closed || !native_depth_view(view, texture.Get()) || !flags || (flags & ~kClearBoth) ||
       ((flags & D3D11_CLEAR_DEPTH) && !std::isfinite(depth))) {
@@ -682,35 +753,38 @@ void clear_depth(ID3D11DeviceContext* context, ID3D11DepthStencilView* view, UIN
 
 void foreign_write(ID3D11DeviceContext* context, ID3D11Resource* resource) {
   if (!observing() || !resource) return;
+  const auto texture = get_texture(resource);
+  if (!same_owner(context)) return wrote_on_deferred(context, texture.Get());
   std::lock_guard lock(g_mutex);
-  if (observing()) unknown_write(context, get_texture(resource).Get());
+  if (same_owner(context)) unknown_write(texture.Get());
 }
 
 void foreign_write(ID3D11DeviceContext* context, ID3D11View* view) {
   if (!observing() || !view) return;
+  const auto texture = get_texture(view);
+  if (!same_owner(context)) return wrote_on_deferred(context, texture.Get());
   std::lock_guard lock(g_mutex);
-  if (observing()) unknown_write(context, get_texture(view).Get());
+  if (same_owner(context)) unknown_write(texture.Get());
 }
 
 void finish_deferred(ID3D11DeviceContext* context, ID3D11CommandList* list) {
-  if (!observing()) return;
-  std::lock_guard lock(g_mutex);
-  if (!observing()) return;
-  const auto prior = writes(context);
+  const auto now = recording();
+  if (!now.epoch) return;
+  const auto prior = writes(context, now.epoch);
   if (list) list->SetPrivateData(kDeferredWrites, sizeof(prior), &prior);
-  CandidateWrites next{S.epoch};
+  CandidateWrites next{now.epoch};
   next.complete = list != nullptr;
-  if (FAILED(context->SetPrivateData(kDeferredWrites, sizeof(next), &next))) {
-    S.coverage_lost = true;
-    reject(Skip::deferred, "lost the native deferred-write boundary");
-  }
+  if (FAILED(context->SetPrivateData(kDeferredWrites, sizeof(next), &next)))
+    lost_coverage("lost the native deferred-write boundary");
+  else if (watched_by_binds(context))
+    bound_on_deferred(context);  // bindings the context keeps (RestoreDeferredContextState)
 }
 
 void execute_deferred(ID3D11DeviceContext* context, ID3D11CommandList* list) {
   if (!same_owner(context)) return;
   std::lock_guard lock(g_mutex);
   if (!same_owner(context) || !S.native_color) return;
-  const auto w = writes(list);
+  const auto w = writes(list, S.epoch);
   const auto color = reinterpret_cast<uintptr_t>(S.native_color.Get());
   const auto depth = reinterpret_cast<uintptr_t>(S.native_depth.Get());
   const auto contains = [&](uintptr_t value) {

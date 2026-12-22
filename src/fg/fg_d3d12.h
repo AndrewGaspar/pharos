@@ -52,6 +52,14 @@ void fg12_copy_proxy(IDXGISwapChain* sc);
 // The proxy back buffer (AddRef'd), or null.
 ID3D11Texture2D* fg12_proxy_texture(IDXGISwapChain* sc);
 HRESULT fg12_get_buffer(IDXGISwapChain* sc, UINT index, const _GUID& riid, void** out, PFN_GetBuffer real, bool eligible);
+// For a producer that composes its own finished frames (the anvil11 ports' HDR carrier): the texture it
+// draws them into instead of the swapchain's buffer (AddRef'd), so the present thread owns the swapchain.
+// flush: waits for the queued presents and copies the frame into the swapchain's buffer, for a normal
+// Present by the caller. drop: waits, then returns to the swapchain's own buffer.
+ID3D11Texture2D* fg12_ensure_proxy(IDXGISwapChain* sc);
+void fg12_flush_proxy(IDXGISwapChain* sc);
+void fg12_drop_proxy(IDXGISwapChain* sc);
+bool fg12_on_present_thread();
 void fg12_before_resize(IDXGISwapChain* sc);
 void fg12_after_resize(IDXGISwapChain* sc);
 // [fg] auto_cap: the real-frame-rate cap Frame Generation currently wants (0 = none); enforced by the
