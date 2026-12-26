@@ -413,6 +413,18 @@ nearest 192 (established in code; the Odyssey port exceeded the limit in Athens,
 compass distance uses the native HUD plane. At 1280×720 in Alexandria, its left-to-right
 displacement matched the compass icon and city name at −4 packed pixels.
 
+With the head window (`[head]`), the scene is drawn from beside the game's camera, but the game
+still lays its icons out on a plane about 2.3 m from its own camera (inferred live from how far they
+slid) and aims from there. `src/head/camera.cpp` publishes each frame's offset and frustum
+(`stereo_note_head_view`); a UI pass finds its frame by the camera position in its PassParams. The
+marker shader then takes an icon back to the game's view, matches its target there and moves it by
+the way that target moved between the two views. Labels follow their icon. The crosshair, its spread
+marks and icons without a known target march along the game's own line of sight through the drawn
+depth to the first surface it meets. If something hides that point from the moved camera, the scene
+last seen beside the obstacle stands in. Screen-edge widgets and the flat HUD stay where the game
+puts them. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
+(offline: 600 checks, icons within 0.001 NDC, the crosshair within 0.006).
+
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
 as an obstruction clears. Stereo replay uses the same history for both eyes. The icon batch
 records its resolved depths during rasterization. Senu's name and distance labels reuse their

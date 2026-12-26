@@ -139,6 +139,8 @@ void before(Address owner) {
   g_moved_camera = camera;
   const StereoGeometry g{w.separation, w.convergence};
   stereo_set_head_geometry(&g);
+  stereo_note_head_view({{g_frame.moved[12], g_frame.moved[13], g_frame.moved[14]},
+                         w.offset.x, w.offset.y, w.offset.z, g_frame.part.w, g_frame.part.h});
   std::lock_guard guard(g_stats_lock);
   if (!g_stats.applied || g_stats.skipped) ACO_LOG("head: on (%s)", c.mode.c_str());
   ++g_stats.applied;

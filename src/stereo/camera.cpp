@@ -174,6 +174,7 @@ bool g_main_valid = false;
 F4 g_scene_z{}, g_scene_w{};
 float g_scene_m00 = 0;
 F4 g_scene_vp[4]{};
+F4 g_scene_proj[2]{};
 MarkerCamera g_scene_camera{};
 MainView g_last_main;    // and the rest of it (effect cameras, any context)
 
@@ -191,6 +192,7 @@ void note_main(const F4* c, const MainView& mv) {
       g_light_source_valid=mv.valid;
     }
     memcpy(g_scene_vp, c + kViewProj, sizeof(g_scene_vp));
+    memcpy(g_scene_proj, c + kProj, sizeof(g_scene_proj));
     memcpy(g_scene_camera.pos, mv.pos, sizeof(mv.pos));
     memcpy(g_scene_camera.look, mv.look, sizeof(mv.look));
     g_scene_camera.m00 = mv.m00;
@@ -385,7 +387,13 @@ struct Shadow {
   bool valid = false;
 };
 
-struct MarkerView { F4 z, w, scale; };
+struct MarkerView {
+  F4 z, w, scale;
+  // The head window (markers.cpp): lens = the drawn projection's scale and centre; part = the drawn
+  // frustum's size in the game's, a crosshair, and 0 off / 1 drawn by the moved camera / 2 flat;
+  // move = the drawn camera's offset (right, up, back).
+  F4 lens{}, part{}, move{};
+};
 struct CamCtx {
   int captured_sight_eye = -1;
   bool marker_view = false;
@@ -396,6 +404,8 @@ struct CamCtx {
   F4 ui_camera[kPassParamsBytes / sizeof(F4)]{};
   MarkerView marker[2]{};
   F4 marker_vp[4]{};
+  F4 marker_proj[2]{};    // the scene projection behind marker_vp
+  float marker_pos[3]{};  // and its camera
   UINT target_offset = UINT(-1);
   ID3D11DeviceContext* ctx = nullptr;
   // The immediate context's maps can come from several game threads: every access to this state
@@ -1222,6 +1232,8 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
           if (cs->marker_screen) memcpy(cs->ui_camera, src, kPassParamsBytes);
           std::lock_guard lock(g_main_mutex);
           memcpy(cs->marker_vp, cs->marker_screen ? g_scene_vp : src+kViewProj, sizeof(cs->marker_vp));
+          memcpy(cs->marker_proj, cs->marker_screen ? g_scene_proj : src + kProj, sizeof(cs->marker_proj));
+          memcpy(cs->marker_pos, cs->marker_screen ? g_scene_camera.pos : &src[kEyePos].x, sizeof(cs->marker_pos));
           cs->target_offset = UINT(-1);
           float scene_m00 = cs->marker_screen ? g_scene_m00 : m00;
           cs->marker_view = scene_m00 != 0;
@@ -1656,13 +1668,36 @@ void cam_bind_panel_plane(ID3D11DeviceContext* ctx, UINT offset) {
 struct MarkerTargets {
   UINT count, padding[3];
   F4 points[kMaxMarkerTargets];  // screen XY, reciprocal view distance, nominal vertical icon lift
+  F4 drawn[kMaxMarkerTargets];   // with the head window, XY is the game's own view and this the drawn one
 };
+
+// The drawn view of a point at reciprocal distance k, in the game's own view. False behind its camera.
+bool game_view(const MarkerView& v, float k, float* x, float* y) {
+  const float d = 1 - v.move.z * k;
+  if (d <= 0.02f) return false;
+  *x = v.part.x * (*x - v.lens.z + v.lens.x * v.move.x * k) / d;
+  *y = v.part.y * (*y - v.lens.w + v.lens.y * v.move.y * k) / d;
+  return true;
+}
+
+// The head window of the pass being drawn; part.w stays 0 without one.
+MarkerView head_marker(const CamCtx* cs) {
+  MarkerView v{};
+  HeadView head;
+  if (!title::origins || !stereo_head_view(cs->marker_pos, &head)) return v;
+  const F4* p = cs->marker_proj;  // clip.w = -view z
+  v.lens = {p[0].x, p[1].y, -p[0].z, -p[1].z};
+  v.part = {head.w, head.h, 0, cs->marker_screen ? 2.f : 1.f};
+  v.move = {head.right, head.up, head.back, 0};
+  return v;
+}
 
 UINT put_targets(CamCtx* cs) {
   static thread_local MarkerTarget positions[kMaxMarkerSamples];
   size_t n = marker_targets_read(positions, kMaxMarkerSamples);
   MarkerTargets block{};
   const F4* vp = cs->marker_vp;
+  const MarkerView head = head_marker(cs);
   float eye[3];
   {
     std::lock_guard lock(g_main_mutex);
@@ -1686,13 +1721,19 @@ UINT put_targets(CamCtx* cs) {
     };
     float w = project(3);
     if (w <= 0.05f) continue;
-    const float x = project(0) / w, y = project(1) / w;
+    float x = project(0) / w, y = project(1) / w;
     // Icons float above their targets: about 2 m in Origins and 2.2 m above
     // Odyssey's tour stations. Odyssey's allowance covers the banner's top edge.
     constexpr float kLift = title::origins ? 2.f : 3.f;
     const float raised_w = w + kLift * vp[3].z;
-    float lift = raised_w > 0.05f ? (project(1) + kLift * vp[1].z) / raised_w - y : 0;
-    block.points[block.count++] = {x, y, 1 / w, lift};
+    float raised_y = raised_w > 0.05f ? (project(1) + kLift * vp[1].z) / raised_w : y;
+    if (head.part.w > 0) {
+      block.drawn[block.count] = {x, y, 0, 0};
+      float raised_x = x;
+      if (!game_view(head, 1 / w, &x, &y)) continue;
+      if (raised_w <= 0.05f || !game_view(head, 1 / raised_w, &raised_x, &raised_y)) raised_y = y;
+    }
+    block.points[block.count++] = {x, y, 1 / w, raised_y - y};
   }
   return put_slot(cs, &block, &block, sizeof(block));
 }
@@ -1734,6 +1775,11 @@ bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, bool* record_log
         eyes[1 - *sight_eye].scale.w = 3;
         if (can_capture_aim) cs->captured_sight_eye = *sight_eye;
       }
+    }
+    const MarkerView head = head_marker(cs);
+    for (auto& eye : eyes) {
+      eye.lens = head.lens, eye.part = head.part, eye.move = head.move;
+      eye.part.z = role == MarkerRole::Reticle;
     }
     offset = put_slot(cs, &eyes[0], &eyes[1], sizeof(MarkerView));
   }
