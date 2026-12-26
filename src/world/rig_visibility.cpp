@@ -1,4 +1,5 @@
 #include "world/rig_visibility.h"
+#include "world/job_tap.h"
 
 #include <windows.h>
 
@@ -22,9 +23,8 @@ namespace aco {
 namespace {
 using Byte = unsigned char;
 using Address = uintptr_t;
-using RunJob = Address (*)(Address);
 const Address image = reinterpret_cast<Address>(GetModuleHandleW(nullptr));
-constexpr Address kJobVtable = 0x35997d0, kRun = 0x8cb720, kMainSetup = 0xa5ea60;
+constexpr Address kMainSetup = 0xa5ea60;
 constexpr Address kSelectedDescriptor = 0x4c23d88, kMainJob = 0x14b8, kMainPlanes = 0x19b0;
 constexpr Address kLeafSlots = 0x1b78;
 constexpr std::array<Address, 3> kNativeLeaf{0x968030, 0x9678d0, 0x969710};
@@ -269,26 +269,8 @@ void expand_for_job(Address job) {
   ++expanded;
 }
 
-Address run_job(Address job) {
+void before_job(Address job) {
   if (rig::expanded_main_visibility()) expand_for_job(job);
-  return reinterpret_cast<RunJob>(image + kRun)(job);
-}
-
-// This slot is in the executable's static vtable data. A job object cannot be
-// destroyed underneath the exchange. A concurrent dispatch sees an intact
-// function pointer; both handlers implement the native dispatcher ABI.
-bool exchange_dispatch(bool enable) {
-  auto* slot = reinterpret_cast<void* volatile*>(image + kJobVtable + 0x48);
-  void* original = reinterpret_cast<void*>(image + kRun);
-  void* replacement = reinterpret_cast<void*>(run_job);
-  void* expected = enable ? original : replacement;
-  void* next = enable ? replacement : original;
-  DWORD previous{};
-  if (!VirtualProtect(const_cast<void**>(slot), sizeof(*slot), PAGE_READWRITE, &previous)) return false;
-  bool swapped = InterlockedCompareExchangePointer(slot, next, expected) == expected;
-  DWORD ignored{};
-  VirtualProtect(const_cast<void**>(slot), sizeof(*slot), previous, &ignored);
-  return swapped;
 }
 }  // namespace
 
@@ -321,10 +303,10 @@ void rig_visibility_on_present() {
   active = requested;
   if (active) {
     static const bool valid = lab_active() && supported();
-    installed = valid && exchange_dispatch(true);
+    installed = valid && job_tap_set(JobUser::RigVisibility, {.job = before_job});
     ACO_LOG("rig visibility: main visual job %s", installed ? "armed" : "skipped (signature, lab or slot mismatch)");
   } else {
-    if (installed && !exchange_dispatch(false))
+    if (installed && !job_tap_clear(JobUser::RigVisibility))
       ACO_LOG("rig visibility: main visual job slot changed before restore");
     installed = false;
     publish(nullptr);

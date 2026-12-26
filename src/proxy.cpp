@@ -40,6 +40,7 @@
 #include "world/npc.h"
 #include "world/npc_units.h"
 #include "world/rig_visibility.h"
+#include "head/camera.h"
 #include "world/rig_water_visibility.h"
 #include "world/rig_streaming.h"
 #include "world/teleport.h"
@@ -254,6 +255,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     memtool_poll();
     tlsext_poll();
     world_on_present();
+    head_camera_on_present();
     rig_visibility_on_present();
     rig_water_visibility_on_present();
     npc_on_present();
@@ -541,6 +543,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
       start_splash_watch(inst);
     lab_init();
     config_register_lab();
+    if constexpr (title::origins) head_camera_init();
     if constexpr (title::origins) {
       teleport_register();
       register_rig_streaming_lab();

@@ -17,6 +17,7 @@
 #include "dlss/kernels.h"
 #include "dlss/upscaler.h"
 #include "stereo/camera.h"
+#include "stereo/geometry.h"
 #include "stereo/system_cursor.h"
 
 namespace aco {
@@ -422,7 +423,6 @@ void cursor_begin_frame(ID3D11DeviceContext* imm, IDXGISwapChain* sc, unsigned w
   S.mono[0] = pos[0];
   S.mono[1] = pos[1];
 
-  const Config& cfg = config();
   ID3D11Device* dev = nullptr;
   imm->GetDevice(&dev);
   read_pending(imm);
@@ -434,8 +434,9 @@ void cursor_begin_frame(ID3D11DeviceContext* imm, IDXGISwapChain* sc, unsigned w
   // pool buffers. The camera system's own last main view is the source instead.)
   float m00 = 0.0f, c2v[4][4];
   bool have_camera = cam_cursor_view(&m00, c2v);
-  float sep = cfg.stereo_separation * 0.001f;
-  float inv_conv = cfg.stereo_convergence > 0.0f ? 1.0f / cfg.stereo_convergence : 0.0f;
+  const StereoGeometry geometry = stereo_geometry();
+  float sep = geometry.separation;
+  float inv_conv = geometry.convergence > 0.0f ? 1.0f / geometry.convergence : 0.0f;
   for (int e = 0; e < 2; ++e) {
     float dv = (e == 0 ? -sep : sep) * (m00 < 0 ? -1.0f : 1.0f);
     float dx = m00 * dv * (inv_conv - S.inv_z) * (float(w) * 0.5f);

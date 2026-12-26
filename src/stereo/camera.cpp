@@ -25,6 +25,7 @@
 #include "core/vtidx.h"
 #include "stereo/record.h"
 #include "stereo/cursor.h"
+#include "stereo/geometry.h"
 #include "stereo/markers.h"
 #include "stereo/stereo.h"
 #include "world/teleport.h"
@@ -1143,6 +1144,7 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
   int n_up = 0;
   unsigned mask = 0;
   const Config& cfg = config();
+  const StereoGeometry geometry = stereo_geometry();
   for (UINT i = 0; i < n; ++i) {
     UINT slot = start + i;
     if (stage == kVS && slot == kPassSlot) {
@@ -1181,15 +1183,15 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
           // Odyssey leaves the flat HUD camera intact. Its scanning ring needs
           // only the new scene disparity, with zero native disparity to undo.
           for (int e = 0; e < 2; ++e) {
-            const float eye = (e ? 1.f : -1.f) * cfg.stereo_separation * .001f;
+            const float eye = (e ? 1.f : -1.f) * geometry.separation;
             cs->marker[e] = {g_scene_z, g_scene_w, {0, std::abs(g_scene_m00) * eye,
-                              cfg.stereo_convergence > 0 ? 1.f / cfg.stereo_convergence : 0.f, 0}};
+                              geometry.convergence > 0 ? 1.f / geometry.convergence : 0.f, 0}};
           }
         }
         continue;
       }
       int bias = aim_bias.load(std::memory_order_relaxed);
-      float sep = cfg.stereo_separation * 0.001f;
+      float sep = geometry.separation;
       auto offset = [&](int eye, float m00) { return sep * ((eye ? 1 : -1) + bias) * (m00 < 0 ? -1 : 1); };
       if (!is_main_view(src)) {
         cs->main.valid = false;
@@ -1203,7 +1205,7 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
         memcpy(tmp, src, size);
         tmp[kProj].x = m00;
         Eye ey[2];
-        for (int e = 0; e < 2; ++e) eye_params(tmp, offset(e, m00), cfg.stereo_convergence, &ey[e]);
+        for (int e = 0; e < 2; ++e) eye_params(tmp, offset(e, m00), geometry.convergence, &ey[e]);
         memcpy(l, src, size);
         memcpy(r, src, size);
         transform_screen_pass(l, ey[0], offset(0, m00));
@@ -1228,11 +1230,11 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
             marker.z = cs->marker_screen ? g_scene_z : src[kClipToView + 2];
             marker.w = cs->marker_screen ? g_scene_w : src[kClipToView + 3];
             marker.scale = {m00 * offset(e, m00), scene_m00 * offset(e, scene_m00),
-                            cfg.stereo_convergence > 0 ? 1.0f / cfg.stereo_convergence : 0.0f, cs->marker_screen ? 0.0f : 1.0f};
+                            geometry.convergence > 0 ? 1.0f / geometry.convergence : 0.0f, cs->marker_screen ? 0.0f : 1.0f};
           }
         }
         if (std::fabs(src[kProj + 1].y) > 4.0f) zoom_seen.store(true, std::memory_order_relaxed);
-        for (int e = 0; e < 2; ++e) eye_params(src, offset(e, m00), cfg.stereo_convergence, &mv.eye[e]);
+        for (int e = 0; e < 2; ++e) eye_params(src, offset(e, m00), geometry.convergence, &mv.eye[e]);
         fill_main(mv, src);
         cs->last_main = mv;
         note_main(src, mv);
@@ -1626,7 +1628,7 @@ bool cam_begin_panel(ID3D11DeviceContext* ctx, bool menu, UINT* caption_offset) 
       *caption_offset = photo_offset;
     } else {
       F4 eyes[2][kPassParamsBytes / sizeof(F4)];
-      const float shift = std::min(0.012f, std::fabs(mono[kProj].x) * config().stereo_separation * 0.001f * 0.15f);
+      const float shift = std::min(0.012f, std::fabs(mono[kProj].x) * stereo_geometry().separation * 0.15f);
       for (int eye = 0; eye < 2; ++eye) {
         memcpy(eyes[eye], mono, kPassParamsBytes);
         F4* vp = eyes[eye] + kVNTP;

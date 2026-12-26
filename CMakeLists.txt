@@ -145,6 +145,9 @@ add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
   src/core/tlsext.cpp
   src/core/memtool.cpp
   src/world/world.cpp
+  src/world/job_tap.cpp
+  src/head/camera.cpp
+  src/head/viewer.cpp
   src/world/rig_visibility.cpp
   src/world/rig_water_visibility.cpp
   src/world/rig_shadow_visibility.cpp

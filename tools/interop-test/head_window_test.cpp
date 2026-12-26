@@ -1,0 +1,68 @@
+// g++ -std=c++20 -Isrc tools/interop-test/head_window_test.cpp -o build/head_window_test && build/head_window_test
+#include "head/window.h"
+
+#include <cstdio>
+using namespace aco::head;
+
+static int bad = 0;
+static void near(const char* what, float a, float b, float tol = 2e-5f) {
+  if (std::fabs(a - b) <= tol) return;
+  std::printf("FAIL %s: %.7f, expected %.7f\n", what, a, b);
+  ++bad;
+}
+static Eyes at(float x, float y, float z, float ipd = .063f) { return {{x - ipd / 2, y, z}, {x + ipd / 2, y, z}, true}; }
+
+// Where a game point lands on the display (metres from its centre), through the camera and one eye's shift.
+static Vec3 lands(const Setup& s, const Window& w, Vec3 p, int eye) {
+  const float cx = w.offset.x + (eye ? eye * w.separation : 0), z = p.z + w.offset.z;  // p.z: metres ahead of the camera
+  const float tx = (p.x - cx) / z + eye * w.separation / w.convergence, ty = (p.y - w.offset.y) / z;
+  return {((tx - w.left) / (w.right - w.left) - .5f) * s.width, ((ty - w.bottom) / (w.top - w.bottom) - .5f) * s.height, 0};
+}
+
+int main() {
+  const Lens lens{.83f, .467f};
+  Setup s;
+  s.reach = 1e6f;  // no easing: exact geometry
+  // Nominal viewer: the game's own camera and frustum.
+  Window w = look_through(s, lens, at(0, 0, s.distance));
+  Part p = part_of(w, lens);
+  near("neutral x", p.x, 0), near("neutral y", p.y, 0), near("neutral w", p.w, 1), near("neutral h", p.h, 1);
+  near("neutral offset", std::fabs(w.offset.x) + std::fabs(w.offset.y) + std::fabs(w.offset.z), 0);
+  // Life size: each eye's ray through a point of the display meets the same game point (a real window).
+  s.life_size = true;
+  for (Vec3 head : {Vec3{0, 0, .6f}, Vec3{.12f, .05f, .5f}, Vec3{-.2f, -.08f, .75f}}) {
+    w = look_through(s, lens, at(head.x, head.y, head.z));
+    near("frustum left", w.left, (-s.width / 2 - head.x) / head.z);  // the runtime's own formula
+    near("frustum right", w.right, (s.width / 2 - head.x) / head.z);
+    near("frustum top", w.top, (s.height / 2 - head.y) / head.z);
+    near("frustum bottom", w.bottom, (-s.height / 2 - head.y) / head.z);
+    for (Vec3 q : {Vec3{.3f, .1f, 3}, Vec3{-1, .4f, 12}, Vec3{.05f, 0, .6f}})
+      for (int eye : {-1, 1}) {
+        const float ex = head.x + eye * .0315f, behind = q.z - s.distance;  // q's depth past the glass
+        const float t = head.z / (head.z + behind);
+        const Vec3 d = lands(s, w, q, eye);
+        near("window x", d.x, ex + (q.x - ex) * t);
+        near("window y", d.y, head.y + (q.y - head.y) * t);
+      }
+  }
+  // Miniature: a point at the glass stays put for every head position and both eyes.
+  s.life_size = false;
+  s.depth = .38f;
+  const Vec3 pinned{.7f, -.3f, s.glass};
+  const Vec3 rest = lands(s, look_through(s, lens, at(0, 0, .6f)), pinned, 0);
+  for (Vec3 head : {Vec3{.15f, 0, .6f}, Vec3{-.1f, .1f, .45f}, Vec3{0, -.12f, .8f}})
+    for (int eye : {-1, 1}) {
+      const Vec3 d = lands(s, look_through(s, lens, at(head.x, head.y, head.z)), pinned, eye);
+      near("pinned x", d.x, rest.x), near("pinned y", d.y, rest.y);
+    }
+  // Far disparity on the display = the used share of the distance between the eyes, on any lens.
+  w = look_through(s, lens, at(0, 0, .6f));
+  near("far disparity", lands(s, w, {0, 0, 1e6f}, 1).x - lands(s, w, {0, 0, 1e6f}, -1).x, .063f * .38f, 1e-4f);
+  // The reach: bounded, never through the glass, and close to 1:1 for small movement.
+  s.reach = .2f;
+  w = look_through(s, lens, at(5, -5, -5));
+  if (!(w.convergence > 0 && w.offset.x <= .2f * s.glass * lens.x / (s.width / 2) + 1e-3f)) ++bad, std::puts("FAIL reach");
+  near("small movement", ease(.01f, .2f), .01f, 1e-4f);
+  std::puts(bad ? "FAILED" : "ok");
+  return bad != 0;
+}

@@ -28,7 +28,18 @@ namespace aco {
 // [reflex]
 // mode=on               ; off | on | boost (on + keep GPU clocks high)
 // fps_limit=0           ; >0: Reflex frame rate cap (e.g. 160 just below a 165 Hz refresh)
+// [head]: the picture as a window for a head-tracked display (docs/HEAD_WINDOW.md). Millimetres.
+struct HeadConfig {
+  std::string mode = "off";      // off | miniature (the game's framing, the glass at [stereo] convergence) | life-size
+  std::string viewer = "fixed";  // fixed (at) | sway (around at)
+  float at[3] = {0, 0, 600}, sway[3] = {100, 40, 60};
+  float period = 6, ipd = 63;
+  float screen_width = 597, distance = 600;  // the picture on the display; the viewer who sees the game's framing
+  float depth = .38f, motion = 1, reach = 200;
+  bool operator==(const HeadConfig&) const = default;
+};
 struct Config {
+  HeadConfig head;
   bool enabled = true;
   std::string backend = "auto";
   std::string quality = "custom";

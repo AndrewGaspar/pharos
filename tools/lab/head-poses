@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# tools/lab/head-poses <instance> <out dir> <mode> [x,y,z ...]: one screenshot per simulated viewer position
+# (mm, [head] at) and a check of the projection the engine built against head/window.h. Leaves [head] off.
+set -euo pipefail
+i=$1 out=$2 mode=$3; shift 3
+poses=("$@"); ((${#poses[@]})) || poses=(0,0,600 150,0,600 -150,0,600 0,100,600 0,-100,600 0,0,450 0,0,750)
+src=${QUIVER_SOURCE:-agent:pharos-lab}
+q() { quiver lab --source "$src" "$@"; }
+mkdir -p "$out"
+trap 'q call "$i" cfg head.mode off >/dev/null' EXIT
+q call "$i" cfg head.viewer fixed >/dev/null
+q call "$i" cfg head.mode off >/dev/null; q shot "$i" "$out/off.png" --settle 1 >/dev/null
+q call "$i" cfg head.mode "$mode" >/dev/null
+for p in "${poses[@]}"; do
+  q call "$i" cfg -- head.at "$p" >/dev/null
+  q shot "$i" "$out/$mode-$p.png" --settle 1 >/dev/null
+  q call "$i" head >"$out/$mode-$p.json"
+  python3 -I - "$p" "$out/$mode-$p.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[2])); r = r.get("result", r)
+P, L, part, o = r["projection"], r["lens"], r["part"], r["offset"]
+# rows of the engine's matrix: [0][0] 1/half width, [2][0] and [2][1] the centre's offset
+want = [1 / (L[0] * part[2]), 1 / (L[1] * part[3]), (2 * part[0] + part[2] - 1) / part[2], -(2 * part[1] + part[3] - 1) / part[3]]
+err = max(abs(a - b) for a, b in zip(want, (P[0], P[5], P[8], P[9])))
+print(f"{sys.argv[1]:>12}: camera {o[0]:+.3f} {o[1]:+.3f} {o[2]:+.3f} m, part {part[0]:+.3f} {part[1]:+.3f} {part[2]:.3f} {part[3]:.3f}, "
+      f"projection error {err:.5f}, glass at {r['convergence']:.2f} m, {r['skipped'] or 'applied'}")
+PY
+done

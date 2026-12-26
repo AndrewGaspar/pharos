@@ -4,6 +4,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdio>
+
 #include <atomic>
 #include <filesystem>
 #include <cstdlib>
@@ -163,6 +166,17 @@ Config load() {
   c.reflex_marker_set = read_str(L"marker_set", "minimal", L"reflex");
   c.toggle_key = read_str(L"toggle_key", "F10");
   c.reflex_optimize = read_float(L"optimize", 0.0f, L"reflex") != 0.0f;
+  c.head.mode = read_str(L"mode", "off", L"head");
+  c.head.viewer = read_str(L"viewer", "fixed", L"head");
+  sscanf(read_str(L"at", "", L"head").c_str(), "%f,%f,%f", &c.head.at[0], &c.head.at[1], &c.head.at[2]);
+  sscanf(read_str(L"sway", "", L"head").c_str(), "%f,%f,%f", &c.head.sway[0], &c.head.sway[1], &c.head.sway[2]);
+  c.head.period = read_float(L"period", 6, L"head");
+  c.head.ipd = std::clamp(read_float(L"ipd", 63, L"head"), 0.f, 100.f);
+  c.head.screen_width = std::clamp(read_float(L"screen_width", 597, L"head"), 50.f, 10000.f);
+  c.head.distance = std::clamp(read_float(L"distance", 600, L"head"), 100.f, 10000.f);
+  c.head.depth = std::clamp(read_float(L"depth", .38f, L"head"), 0.f, 1.f);
+  c.head.motion = std::clamp(read_float(L"motion", 1, L"head"), 0.f, 2.f);
+  c.head.reach = std::clamp(read_float(L"reach", 200, L"head"), 0.f, 1000.f);
   c.stereo_mode = read_str(L"mode", "off", L"stereo");
   c.stereo_output = read_str(L"output", "auto", L"stereo");
   // Stereo presents its own composition; Frame Generation (which presents generated frames from
@@ -252,7 +266,7 @@ Config load() {
 }
 
 bool same(const Config& a, const Config& b) {
-  return a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
+  return a.head == b.head && a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
          a.fsr_sharpness == b.fsr_sharpness && a.fsr_fp16 == b.fsr_fp16 && a.preset == b.preset && a.debug == b.debug &&
          a.jitter_x == b.jitter_x && a.jitter_y == b.jitter_y && a.mv_x == b.mv_x && a.mv_y == b.mv_y &&
          a.render_scale == b.render_scale && a.particle_samples == b.particle_samples &&

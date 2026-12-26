@@ -81,6 +81,15 @@ title = "Debugging"
 options = ["stereo.show", "stereo.diff_gain", "stereo.effects", "stereo.skip"]
 
 [[page]]
+id = "head"
+title = "Window view"
+options = ["head.mode", "head.depth", "head.motion", "head.screen_width", "head.distance", "head.reach"]
+
+[[page.group]]
+title = "Simulated viewer"
+options = ["head.viewer", "head.at", "head.sway", "head.period", "head.ipd"]
+
+[[page]]
 id = "diagnostics"
 title = "Diagnostics"
 options = ["upscaler.latency_log", "reflex.probe", "fg.ngx_log", "fg.trace_cu", "fg.verify",
@@ -1419,5 +1428,127 @@ apply = "live"
 type = "string"
 label = "Replay skip"
 help = "Kinds of recorded calls left out of the right eye's pass (draw, dispatch, copy, clear, upload, execute), for bisecting."
+level = "debug"
+apply = "live"
+
+# ---------------------------------------------------------------- [head]
+
+[option."head.mode"]
+type = "enum"
+label = "Window view"
+help = "Draws the scene from where your eyes are in front of the display, so leaning looks around things (experimental). Only the picture changes, not the game's camera or aim."
+values = [
+  { value = "off", label = "Off" },
+  { value = "miniature", label = "Miniature world", help = "The game's framing; the display is a window at Stereo 3D's screen distance." },
+  { value = "life-size", label = "Life size", help = "The world at its real size behind the display." },
+]
+level = "advanced"
+apply = "live"
+
+[option."head.depth"]
+type = "float"
+label = "Depth strength"
+help = "How much of the real distance between your eyes is used, with Stereo 3D on. Less is easier on the eyes."
+min = 0.0
+max = 1.0
+step = 0.02
+precision = 2
+level = "advanced"
+apply = "live"
+
+[option."head.motion"]
+type = "float"
+label = "Head movement"
+help = "How much of your head's movement the picture follows. 1 matches a real window."
+min = 0.0
+max = 2.0
+step = 0.05
+precision = 2
+unit = "×"
+level = "advanced"
+apply = "live"
+
+[option."head.screen_width"]
+type = "float"
+label = "Picture width"
+help = "The width of the picture on the display."
+min = 50.0
+max = 10000.0
+step = 1.0
+precision = 0
+unit = "mm"
+level = "advanced"
+apply = "live"
+
+[option."head.distance"]
+type = "float"
+label = "Viewing distance"
+help = "From here the picture has the game's own framing."
+min = 100.0
+max = 10000.0
+step = 10.0
+precision = 0
+unit = "mm"
+level = "advanced"
+apply = "live"
+
+[option."head.reach"]
+type = "float"
+label = "Movement limit"
+help = "Head movement beyond this has no further effect."
+min = 0.0
+max = 1000.0
+step = 10.0
+precision = 0
+unit = "mm"
+level = "advanced"
+apply = "live"
+
+[option."head.viewer"]
+type = "enum"
+label = "Viewer"
+help = "Where the eyes come from. Both choices are simulated; no head tracker is read yet."
+values = [
+  { value = "fixed", label = "Fixed" },
+  { value = "sway", label = "Swaying" },
+]
+level = "debug"
+apply = "live"
+
+[option."head.at"]
+type = "string"
+label = "Position"
+help = "The simulated viewer in mm from the display's centre: right, up, towards you."
+level = "debug"
+apply = "live"
+
+[option."head.sway"]
+type = "string"
+label = "Sway"
+help = "How far the swaying viewer moves in mm: right, up, towards you."
+level = "debug"
+apply = "live"
+
+[option."head.period"]
+type = "float"
+label = "Sway time"
+help = "How long one sway takes."
+min = 0.5
+max = 60.0
+step = 0.5
+precision = 1
+unit = "s"
+level = "debug"
+apply = "live"
+
+[option."head.ipd"]
+type = "float"
+label = "Eye distance"
+help = "The simulated viewer's distance between the eyes."
+min = 0.0
+max = 100.0
+step = 0.5
+precision = 1
+unit = "mm"
 level = "debug"
 apply = "live"
