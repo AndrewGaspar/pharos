@@ -20,6 +20,8 @@ struct Around {
   std::atomic<Address> target{0};
   std::atomic<void (*)(Address)> before{};
   std::atomic<void (*)()> after{};
+  std::atomic<Address> last{0};
+  std::atomic<void (*)(Address)> finished{};
 } around[kUsers];
 std::mutex lock;
 unsigned users = 0;
@@ -59,15 +61,28 @@ Address call_around(Address delegate, Address owner) {
   if (before && after) after();
   return result;
 }
+template <int I>
+Address call_last(Address delegate, Address owner) {
+  *reinterpret_cast<Address*>(delegate + 0x20) = image + kBoundCall;
+  const Address result = reinterpret_cast<Address (*)(Address, Address)>(image + kBoundCall)(delegate, owner);
+  if (const auto finished = around[I].finished.load(std::memory_order_acquire)) finished(owner);
+  return result;
+}
 using BoundCall = Address (*)(Address, Address);
 constexpr BoundCall kAround[kUsers]{call_around<0>, call_around<1>};
+constexpr BoundCall kLast[kUsers]{call_last<0>, call_last<1>};
 
 Address run(Address job) {
   for (int i = 0; i < kUsers; ++i) {
     if (auto fn = on_job[i].load(std::memory_order_acquire)) fn(job);
     const Address target = around[i].target.load(std::memory_order_acquire);
-    if (target && field(job + 0x1e0) == image + kBoundCall && field(job + 0x1c8) == image + target)
+    const Address last = around[i].last.load(std::memory_order_acquire);
+    if (!(target || last) || field(job + 0x1e0) != image + kBoundCall) continue;
+    const Address function = field(job + 0x1c8);
+    if (target && function == image + target)
       *reinterpret_cast<Address*>(job + 0x1e0) = reinterpret_cast<Address>(kAround[i]);
+    else if (last && function == image + last)
+      *reinterpret_cast<Address*>(job + 0x1e0) = reinterpret_cast<Address>(kLast[i]);
   }
   return reinterpret_cast<RunJob>(image + kRun)(job);
 }
@@ -98,7 +113,9 @@ bool job_tap_set(JobUser user, const JobTap& tap) {
   on_job[i].store(tap.job, std::memory_order_release);
   around[i].before.store(tap.before, std::memory_order_release);
   around[i].after.store(tap.after, std::memory_order_release);
+  around[i].finished.store(tap.finished, std::memory_order_release);
   around[i].target.store(tap.target, std::memory_order_release);
+  around[i].last.store(tap.last, std::memory_order_release);
   users |= 1u << i;
   return true;
 }
@@ -109,6 +126,7 @@ bool job_tap_clear(JobUser user) {
   // A job already on its way through call_around finds both or neither of its functions.
   on_job[i].store(nullptr, std::memory_order_release);
   around[i].target.store(0, std::memory_order_release);
+  around[i].last.store(0, std::memory_order_release);
   users &= ~(1u << i);
   if (users || !installed) return true;
   if (!exchange(false)) {
