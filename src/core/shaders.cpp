@@ -159,7 +159,8 @@ void shaders_register(ID3D11DeviceChild* shader, ShaderKind kind, const void* by
          info.hash == 0xf5ac1d04b0c879b8ULL))
       info.cls = ShaderClass::UiScreen;
   }
-  if (info.cls == ShaderClass::CamEffect) cam_register_effect(shader, info.hash, bytecode, size);
+  if (info.cls == ShaderClass::CamEffect || (title::origins && info.cls == ShaderClass::Culling))
+    cam_register_effect(shader, info.hash, bytecode, size);
   std::unique_lock lock(g_mutex);
   if (info.cls != ShaderClass::None) {
     // Serialised by g_mutex; readers are lock-free and only see published entries.

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -31,10 +32,13 @@ constexpr Address kBuildCameras = 0xa60390, kLastJob = 0xa6cb40, kBuilder = 0xa8
 constexpr Address kList = 8, kCount = 0x10;  // in the job's owner: camera pointers; count << 17
 // In a camera. World: 4 rows, right / forward / up / position. If kWorldFrom is set the builder replaces
 // World with the matrix it points to. Part: which part of the symmetric frustum to draw (window.h).
-constexpr Address kWorld = 0, kWorldFrom = 0x248, kKind = 0x250, kFov = 0x264, kPart = 0x2f4, kMatrices = 0x310,
+constexpr Address kWorld = 0, kWorldFrom = 0x248, kKind = 0x250, kFov = 0x264, kNear = 0x268, kPart = 0x2f4, kMatrices = 0x310,
                   kProjection = 0x350, kPlanesEnd = 0x5c0, kView = 0x5c0, kGraph = 0x740, kCameraSize = 0x770;
 constexpr Address kViewCamera = 0x5398;                // in a view, besides its first field
 constexpr Address kGraphCamera = 0, kGraphView = 8;    // in a job graph
+
+constexpr float kNormalFov = .785398f;  // 45 degrees, vertically: exploring, at the game's own FOV setting
+constexpr float kMapNear = .5f;  // the map's near plane is 1 m, the world's 0.1 (docs/FSR.md)
 
 template <typename T>
 T& at(Address a) { return *reinterpret_cast<T*>(a); }
@@ -142,6 +146,8 @@ void before(Address owner) {
   g_frame = {camera, view, graph, {}};
   g_building = true;  // from here after() reads the projection the engine built
   if (g_lens.camera != camera || !(g_lens.x > 0)) return skip("first frame");
+  // The world map is a flat interface: the mouse points at it through the game's own view.
+  if (at<float>(camera + kNear) >= kMapNear) return skip("the map");
   if (!head::viewer_eyes(eyes)) return skip("no viewer");
   const HeadConfig& c = config().head;
   // The frustum the engine is about to build: last frame's, corrected for a change of the camera's angle.
@@ -153,6 +159,7 @@ void before(Address owner) {
   s.height = s.width * lens.y / lens.x;
   s.distance = c.distance / 1000;
   s.life_size = c.mode == "life-size";
+  s.zoom = std::min(1.f, lens.y / std::tan(kNormalFov / 2));  // aiming and other close-ups
   s.glass = config().stereo_convergence > 0 ? config().stereo_convergence : 4;
   s.depth = c.depth;
   s.motion = c.motion;

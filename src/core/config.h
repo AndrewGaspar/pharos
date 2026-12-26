@@ -131,7 +131,7 @@ struct Config {
   std::string stereo_show = "sbs";      // [stereo] show: sbs | left | right | diff (debug views)
   float stereo_diff_gain = 16.0f;       // [stereo] diff_gain: show=diff amplification
   bool stereo_swap = false;             // [stereo] swap: exchange the eyes
-  std::string stereo_effects = "ssr,fog,clouds,cloudmarch,shadow,flare";  // [stereo] effects (debugging): effect cameras shifted per eye
+  std::string stereo_effects = "ssr,fog,clouds,cloudmarch,shadow,flare,cull";  // [stereo] effects (debugging): effect cameras shifted per eye
   std::string stereo_skip;              // [stereo] skip (debugging): kinds of recorded calls left out of the replay
   std::string stereo_aim_eye = "left";
   bool stereo_markers = true;

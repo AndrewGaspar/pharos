@@ -56,7 +56,7 @@ struct CtxState {
   std::atomic<ID3D11DeviceContext*> ctx{nullptr};
   std::atomic<ShaderClass> ps{ShaderClass::None};
   std::atomic<ShaderClass> cs{ShaderClass::None};
-  // The bound shader when it is a CamEffect (stereo camera copies), else null.
+  // The bound shader when it is a CamEffect (stereo camera copies) or an Origins culling pass, else null.
   std::atomic<ID3D11DeviceChild*> ps_fx{nullptr};
   std::atomic<ID3D11DeviceChild*> cs_fx{nullptr};
   std::atomic<bool> cs_has_classes{false};
@@ -117,7 +117,8 @@ void STDMETHODCALLTYPE hk_CSSetShader(ID3D11DeviceContext* self, ID3D11ComputeSh
     if (title::origins && rig::local_lights::requested.load(std::memory_order_relaxed))
       s->local_lights.store(n ? rig::local_lights::Pass::None : rig::local_lights::pass(shader_hash(cs)),
                             std::memory_order_relaxed);
-    s->cs_fx.store(c == ShaderClass::CamEffect ? cs : nullptr, std::memory_order_relaxed);
+    const bool camera = c == ShaderClass::CamEffect || (title::origins && c == ShaderClass::Culling);
+    s->cs_fx.store(camera ? cs : nullptr, std::memory_order_relaxed);
   }
   ORIG(decltype(hk_CSSetShader), Context_CSSetShader)(self, cs, ci, n);
 }
@@ -382,7 +383,8 @@ void STDMETHODCALLTYPE hk_Dispatch(ID3D11DeviceContext* self, UINT x, UINT y, UI
   };
   if (title::origins && skinning_cs(self)) skin_count(uint64_t(x) * y * z);
   if (title::origins && culling_cs(self)) {
-    world_on_culling_dispatch(self, issue, y == 1 ? z : 0);
+    auto cull = [&] { world_on_culling_dispatch(self, issue, y == 1 ? z : 0); };
+    if (!cam_effect_call(self, true, cull)) cull();
     return;
   }
   const UINT groups[] = {x, y, z};
@@ -398,7 +400,10 @@ void STDMETHODCALLTYPE hk_DispatchIndirect(ID3D11DeviceContext* self, ID3D11Buff
   trace_dispatch(self, "DispatchIndirect", args);
   if (title::origins && skinning_cs(self)) skin_count(0);
   if (title::origins && culling_cs(self)) {
-    world_on_culling_dispatch(self, [&] { ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off); });
+    auto cull = [&] {
+      world_on_culling_dispatch(self, [&] { ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off); });
+    };
+    if (!cam_effect_call(self, true, cull)) cull();
     return;
   }
   if (cam_effect_call(self, true, [&] { ORIG(decltype(hk_DispatchIndirect), Context_DispatchIndirect)(self, buf, off); }))

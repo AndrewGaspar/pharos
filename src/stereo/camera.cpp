@@ -140,6 +140,8 @@ struct MainView {
   float c0p[3], c1p[3];
   float right[3], look[3];    // unit vectors
   float m00 = 0, m11 = 0;
+  // The frustum's middle, tangents right and up: off-centre with the head window (and by the jitter).
+  float centre_x = 0, centre_y = 0, centre_xp = 0, centre_yp = 0;
   float depth_a = 0, depth_b = 0;
 };
 
@@ -147,6 +149,9 @@ void fill_main(MainView& mv, const F4* c) {
   float m00 = c[kProj].x, m11 = c[kProj + 1].y;
   mv.m00 = m00;
   mv.m11 = m11;
+  mv.centre_x = c[kProj].z / m00;
+  mv.centre_y = c[kProj + 1].z / m11;
+  mv.centre_xp = mv.centre_yp = 0;
   mv.depth_a = c[kProj + 2].z;
   mv.depth_b = c[kProj + 2].w;
   for (int i = 0; i < 3; ++i) {
@@ -160,6 +165,8 @@ void fill_main(MainView& mv, const F4* c) {
     mv.c1p[i] = w.y / m11;
     mv.right[i] = v.x;
     mv.look[i] = -v.z;  // the view looks down -z
+    mv.centre_xp += (&c[kViewProjPrev].x)[i] * w.z / m00;
+    mv.centre_yp += (&c[kViewProjPrev + 1].x)[i] * w.z / m11;
   }
 }
 
@@ -560,10 +567,11 @@ enum FxKind : uint8_t {
   kFxTileLighting,
   kFxRigOcclusion,
   kFxCurrentFrameBlend,
+  kFxCull,       // world - the position after it -> clip (rows): the GPU's occlusion tests
 };
 
-enum FxGroup : uint8_t { kGrSSR, kGrFog, kGrClouds, kGrCloudMarch, kGrShadow, kGrFlare, kGrRigLighting, kGrRigOcclusion };
-const char* const kGroupNames[] = {"ssr", "fog", "clouds", "cloudmarch", "shadow", "flare"};
+enum FxGroup : uint8_t { kGrSSR, kGrFog, kGrClouds, kGrCloudMarch, kGrShadow, kGrFlare, kGrCull, kGrRigLighting, kGrRigOcclusion };
+const char* const kGroupNames[] = {"ssr", "fog", "clouds", "cloudmarch", "shadow", "flare", "cull"};
 
 struct FxFieldName {
   const char* name;
@@ -587,6 +595,7 @@ const FxCbuffer kFxCbuffers[] = {
      {{"PlaneTopLeft", kFxRayTL}, {"PlaneRight", kFxRayR}, {"PlaneUp", kFxRayUp}}},
     {"ShadowMaskStabilization_cbuffer", kGrShadow, {{"LastSSToWS", kFxSS2WSPrev}, {"SSToWS", kFxSS2WS}}},
     {"SunFlareOcclusion_cbuffer", kGrFlare, {{"ViewProj", kFxVP}}},
+    {"HZBConsts_cbuffer", kGrCull, {{"ViewProjectionNoTranslation", kFxCull}, {"ViewTranslation", kFxCull}}},
     {"MSAATransparentConvertToMSAA_cbuffer", kGrRigLighting, {{"loadCoordFactorAndBufferMaxSize", kFxTileLighting}},
      rig::LightingField::FogFlare},
     {"SSBCCommon_cbuffer", kGrRigOcclusion, {{"temporalRotationVector", kFxRigOcclusion}}},
@@ -604,6 +613,7 @@ const FxCbuffer kFxCbuffers[] = {
 bool rig_effect_matches(const FxCbuffer& c, uint64_t hash) {
   if (c.lighting == rig::LightingField::FogFlare) return title::origins && hash == 0x2b66252d3458938cULL;
   if (c.group == kGrRigOcclusion) return title::origins && hash == rig::occlusion_shader_hash;
+  if (c.group == kGrCull) return title::origins;
   if (c.group == kGrRigLighting || c.fields[0].kind == kFxCurrentFrameBlend) return title::origins;
   return true;
 }
@@ -751,7 +761,10 @@ bool parse_fx(const uint8_t* bc, size_t n, FxShader* fx) {
         UINT off;
         if (find_var(r, uint32_t(cd), f.name, &off) && off % 16 == 0) fs.fields.push_back({f.kind, off});
       }
-      if (want.group == kGrRigOcclusion) {
+      if (want.group == kGrCull) {
+        if (fs.fields.size() != 2 || fs.fields[1].offset != fs.fields[0].offset + 64) break;
+        fs.fields.resize(1);  // one block of 80 bytes
+      } else if (want.group == kGrRigOcclusion) {
         // Only this exact native kernel leaves b5[7] unused. Its auxiliary fields share the AO output.
         if (slot != 5 || r.u32(cd + 12) != 128 || fs.fields.size() != 1 || fs.fields[0].offset != 112) break;
       } else if (want.group == kGrRigLighting && want.lighting == rig::LightingField::DeferredTiles) {
@@ -826,6 +839,7 @@ const char* kind_name(FxKind k) {
     case kFxRigOcclusion: return "optical-ao";
     case kFxCurrentFrameBlend: return "current-frame-blend";
     case kFxTileLighting: return "lighting-tiles";
+    case kFxCull: return "cull";
   }
   return "?";
 }
@@ -859,6 +873,7 @@ int move_fields(const FxShader& fs, const FxSlot& slot, const MainView& mv, uint
     UINT need = f.kind == kFxPos || f.kind == kFxRayTL || f.kind == kFxRayR ? 16 : 64;
     if (f.kind == kFxCurrentFrameBlend) need = sizeof(float);
     if (f.kind == kFxRigOcclusion) need = 16;
+    if (f.kind == kFxCull) need = 80;
     if (f.offset + need > bytes) continue;
     const F4* m = reinterpret_cast<const F4*>(l + f.offset);
     bool ok = false;
@@ -900,6 +915,11 @@ int move_fields(const FxShader& fs, const FxSlot& slot, const MainView& mv, uint
         bool use_prev = prev && (f.kind == kFxSS2WSPrev || !cur);
         F4 mm[4];
         memcpy(mm, m, sizeof(mm));
+        if (g_head_geometry.load(std::memory_order_relaxed)) {
+          // The engine builds these for a symmetric frustum: column 2 is the direction of the frustum's middle.
+          const float x = mv.m00 * (use_prev ? mv.centre_xp : mv.centre_x), y = mv.m11 * (use_prev ? mv.centre_yp : mv.centre_y);
+          for (F4& row : mm) row.z += x * row.x + y * row.y;
+        }
         bool affine = std::fabs(mm[3].x) + std::fabs(mm[3].y) + std::fabs(mm[3].z) < 1e-6f && std::fabs(mm[3].w - 1.0f) < 1e-6f;
         if (affine) field(rig::Slot::ScreenToWorld, f.offset);
         for (int e = 0; e < 2; ++e) {
@@ -978,7 +998,7 @@ int move_fields(const FxShader& fs, const FxSlot& slot, const MainView& mv, uint
         // line up with the right vector too.
         float mid[3];
         for (int i = 0; i < 3; ++i) mid[i] = tl[i] + 0.5f * pr[i];
-        if (std::fabs(std::fabs(slope) - 2.0f) > 0.2f || std::fabs(ndc_x(mv, mid)) > 0.2f) break;
+        if (std::fabs(std::fabs(slope) - 2.0f) > 0.2f || std::fabs(ndc_x(mv, mid) - mv.m00 * mv.centre_x) > 0.2f) break;
         field(rig::Slot::RayTopLeft, f.offset);
         field(rig::Slot::RayRight, ray_r);
         if (ray_up >= 0 && UINT(ray_up) + 16 <= bytes) field(rig::Slot::RayUp, ray_up);
@@ -989,6 +1009,29 @@ int move_fields(const FxShader& fs, const FxSlot& slot, const MainView& mv, uint
         }
         static std::atomic<int> once{0};
         if (once.fetch_add(1) < 2) ACO_LOG("stereo: effect ray march: %.4f NDC per unit of u", slope);
+        ok = true;
+        break;
+      }
+      case kFxCull: {
+        // Left alone, each eye's depth is tested where the centre view sees things, and the clusters beside
+        // an edge disappear. These lists are recorded early, when the main view known here can still be the
+        // frame before: the eyes are placed along this matrix's own axes.
+        const float* look = &m[3].x;
+        float right[3], up[3];
+        const float x = dot3f(&m[0].x, look), y = dot3f(&m[1].x, look);
+        for (int i = 0; i < 3; ++i) {
+          right[i] = (&m[0].x)[i] - x * look[i];
+          up[i] = (&m[1].x)[i] - y * look[i];
+        }
+        const float sx = len3(right), sy = len3(up), wx = std::fabs(mv.m00), wy = std::fabs(mv.m11);
+        if (std::fabs(len3(look) - 1) > 0.01f || dot3f(look, mv.look) < 0.9f || std::fabs(sx - wx) > 0.1f * wx ||
+            std::fabs(sy - wy) > 0.1f * wy || !near3(&m[4].x, mv.pos, 3.0f)) break;
+        for (int e = 0; e < 2; ++e) {
+          F4* d = reinterpret_cast<F4*>(out[e] + f.offset);
+          const float along = dot3f(mv.eye[e].d, mv.right) * (dot3f(right, mv.right) < 0 ? -1 : 1) / sx;
+          add_row(d[0], d[3], mv.eye[e].k * sx / wx);
+          for (int i = 0; i < 3; ++i) (&d[4].x)[i] += along * right[i];
+        }
         ok = true;
         break;
       }
@@ -1016,7 +1059,7 @@ int move_fields(const FxShader& fs, const FxSlot& slot, const MainView& mv, uint
     }
     if (ok) {
       moved++;
-      static std::atomic<int> logged_ok[kFxCurrentFrameBlend + 1];
+      static std::atomic<int> logged_ok[kFxCull + 1];
       if (logged_ok[f.kind].fetch_add(1) < 1) log_field("moved", fs.hash, slot.slot, f, m, need / 16, mv);
     } else {
       st_fx_nomatch.fetch_add(1, std::memory_order_relaxed);
@@ -1044,7 +1087,8 @@ void set_cb(ID3D11DeviceContext* ctx, CamStage st, UINT slot, ID3D11Buffer* b, U
 }
 
 bool group_on(FxGroup g) {
-  if (g == kGrRigLighting || g == kGrRigOcclusion) return title::origins && rig::armed();
+  if (g == kGrRigLighting) return title::origins && (rig::armed() || g_head_geometry.load(std::memory_order_relaxed));
+  if (g == kGrRigOcclusion) return title::origins && rig::armed();
   const std::string& s = config().stereo_effects;
   const char* n = kGroupNames[g];
   size_t l = strlen(n);
@@ -1531,6 +1575,17 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
                          {mv.c1[0] * mv.m11, mv.c1[1] * mv.m11, mv.c1[2] * mv.m11},
                          {-mv.look[0], -mv.look[1], -mv.look[2]}},
                         {mv.pos[0], mv.pos[1], mv.pos[2]}, mv.m00, mv.m11};
+        if (!rig::armed()) {
+          bool shifted = true;
+          for (int e = 0; e < 2; ++e) {
+            const Eye& eye = mv.eye[e];
+            const rig::Vec d{eye.d[0], eye.d[1], eye.d[2]};
+            const auto& axis = tiles.camera.axis;
+            shifted &= rig::shift_lighting_tiles((e ? rb : lb)[i].data() + start, tiles.field, mv.centre_x - eye.k / mv.m00,
+                                                 mv.centre_y, {d.dot(axis[0]), d.dot(axis[1]), d.dot(axis[2])});
+          }
+          if (!shifted) continue;
+        }
       } else if (!move_fields(fs, *bd.sl, mv, lb[i].data(), rb[i].data(), bytes, fields[i])) {
         continue;
       }

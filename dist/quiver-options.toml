@@ -1420,7 +1420,7 @@ apply = "live"
 [option."stereo.effects"]
 type = "string"
 label = "Effect cameras"
-help = "Effects whose own copies of the camera are moved to each eye (ssr, fog, clouds, cloudmarch, shadow, flare). Remove one to see it drawn from the left eye's camera in both eyes."
+help = "Effects whose own copies of the camera are moved to each eye (ssr, fog, clouds, cloudmarch, shadow, flare, cull = the GPU's test for hidden objects). Remove one to see it drawn from the left eye's camera in both eyes."
 level = "debug"
 apply = "live"
 

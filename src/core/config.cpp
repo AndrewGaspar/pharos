@@ -192,7 +192,7 @@ Config load() {
   c.stereo_diff_gain = read_float(L"diff_gain", 16.0f, L"stereo");
   c.stereo_swap = read_float(L"swap", 0.0f, L"stereo") != 0.0f;
   c.stereo_skip = read_str(L"skip", "", L"stereo");
-  c.stereo_effects = read_str(L"effects", "ssr,fog,clouds,cloudmarch,shadow,flare", L"stereo");
+  c.stereo_effects = read_str(L"effects", "ssr,fog,clouds,cloudmarch,shadow,flare,cull", L"stereo");
   c.stereo_aim_eye = read_str(L"aim_eye", "left", L"stereo");
   c.stereo_markers = read_float(L"markers", 1, L"stereo") != 0;
   c.display_follow = read_float(L"follow", title::origins ? 0 : 1, L"touch") != 0;

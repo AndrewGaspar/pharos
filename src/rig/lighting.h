@@ -61,6 +61,24 @@ inline void project_fog_flare(float (*c)[4], const LightingCamera& game, const P
   }
 }
 
+// The engine builds the tile rays for a symmetric frustum and the planes for one camera. For an eye beside
+// that camera with an off-centre frustum (the head window): `x`, `y` = the frustum's centre as tangents,
+// right and up; `eye` = the eye's offset in the camera's right, up and back. Returns false when the field
+// doesn't depend on them.
+inline bool shift_lighting_tiles(void* data, LightingField field, float x, float y, const Vec& eye) {
+  auto c = static_cast<float (*)[4]>(data);
+  unsigned planes = 0;
+  if (field == LightingField::DeferredTiles) planes = lighting_plane_count;
+  else if (field == LightingField::IndoorPlanes) planes = indoor_plane_count;
+  else if (field != LightingField::TileRays) return false;
+  for (unsigned i = 0; i < planes; ++i) c[i][3] += Vec{c[i][0], c[i][1], c[i][2]}.dot(eye);
+  if (field == LightingField::IndoorPlanes) return true;
+  auto& ray = c[field == LightingField::TileRays ? 0 : lighting_ray_register];
+  ray[0] += x;
+  ray[1] -= y;  // the tiles count down the screen
+  return true;
+}
+
 inline void project_lighting_tiles(void* data, const LightingCamera& game, const Pose& pose, float sx, float sy,
                                    LightingField field = LightingField::DeferredTiles) {
   auto c = static_cast<float (*)[4]>(data);
