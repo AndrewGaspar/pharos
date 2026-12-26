@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "core/unix_env.h"
+
 namespace aco {
 
 // Hyprland / HypXRland IPC from inside Wine: Wine's winsock bridges AF_UNIX sockets, so the
@@ -39,9 +41,6 @@ bool hypr_native_stereo_window(HWND hwnd);
 // added_tag is true only when a new tag must be undone if painting fails.
 bool hypr_prepare_splash_stereo(HWND hwnd, bool forced, bool* added_tag = nullptr);
 void hypr_clear_splash_stereo(HWND hwnd);
-
-// An environment variable from Windows or, for variables Wine omits, its Unix environment.
-std::string process_env(const char* name);
 
 // Quiver's display hint (its design/MOD-CONFIG.md, "The display hint"): a game started into a
 // side-by-side 3D stream's display gets QUIVER_DISPLAY_STEREO=sbs. The display (the stream's

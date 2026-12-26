@@ -86,7 +86,7 @@ title = "Window view"
 options = ["head.mode", "head.depth", "head.motion", "head.screen_width", "head.distance", "head.reach"]
 
 [[page.group]]
-title = "Simulated viewer"
+title = "Viewer"
 options = ["head.viewer", "head.at", "head.sway", "head.period", "head.ipd"]
 
 [[page]]
@@ -1507,12 +1507,14 @@ apply = "live"
 [option."head.viewer"]
 type = "enum"
 label = "Viewer"
-help = "Where the eyes come from. Both choices are simulated; no head tracker is read yet."
+help = "Where the eyes come from. If the tracking loses you, the view stays where it was."
 values = [
-  { value = "fixed", label = "Fixed" },
-  { value = "sway", label = "Swaying" },
+  { value = "fixed", label = "Simulated, still", help = "At the position below." },
+  { value = "sway", label = "Simulated, swaying", help = "Moving around the position below." },
+  { value = "eyes", label = "The display's eye tracking", help = "From HypXRland, with the game filling the 3D display." },
+  { value = "openxr", label = "OpenXR", help = "An OpenXR runtime for 3D displays shows the picture. Needs Stereo 3D on, Xwayland, and HDR off in the game." },
 ]
-level = "debug"
+level = "advanced"
 apply = "live"
 
 [option."head.at"]

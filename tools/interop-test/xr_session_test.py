@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Runs the stand-in game (xr_session_test.cpp) on DisplayXR. Started by xr_session_test.sh."""
+import json
+import os
+import pathlib
+import sys
+import time
+
+import numpy as np
+from PIL import Image
+
+import nested
+from nested import PANEL_M, PANEL_PX, Nested
+
+REPO = pathlib.Path(__file__).resolve().parent.parent.parent
+WORK = pathlib.Path(os.environ["XT_WORK"])
+PROTON = pathlib.Path(os.environ["PROTON"])
+failed = 0
+
+
+def check(what, ok, detail=""):
+    global failed
+    failed += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'}  {what}" + (f"  ({detail})" if detail else ""), flush=True)
+
+
+class Game:
+    def __init__(self, n, name, ready, runtime=True, exe="build/xt/xr_session_test.exe", **env):
+        self.n, self.log = n, n.logs / f"{name}.jsonl"
+        self.log.unlink(missing_ok=True)
+        prefix, stub = WORK / f"prefix-{PROTON.name}", WORK / "steam-stub"
+        prefix.mkdir(exist_ok=True)
+        stub.mkdir(exist_ok=True)
+        xr = n.xr_env(n.logs / f"{name}.csv") if runtime else {}
+        self.proc = n.spawn(name, ["/usr/bin/python3", PROTON / "proton", "run", REPO / exe], {
+            **xr, "DISPLAY": n.display(), "STEAM_COMPAT_DATA_PATH": str(prefix), "WINEPREFIX": str(prefix),
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH": str(stub), "STEAM_COMPAT_APP_ID": "0", "SteamAppId": "0", "SteamGameId": "0",
+            "ACO_DLSS_OUT": f"Z:{n.logs}", "XT_LOG": f"Z:{self.log}", **{k: str(v) for k, v in env.items()}})
+        n.wait(f"{name}: {ready.__name__}", lambda: (self.lines() and ready(self.last())) or self.proc.poll() is not None, 90)
+        if self.proc.poll() is not None:
+            raise RuntimeError(f"{name} ended (log: {n.logs}/{name}.log)")
+
+    def lines(self):
+        text = self.log.read_text() if self.log.exists() else ""
+        return [json.loads(line) for line in text.splitlines(keepends=True) if line.endswith("\n")]
+
+    def last(self):
+        return self.lines()[-1]
+
+    def since(self, t):
+        return [line for line in self.lines() if line.get("t", 0) > t]
+
+    def fullscreen(self):
+        self.n.lua("hl.dispatch(hl.dsp.window.fullscreen({ window = 'title:^Mod sample' }))")
+        time.sleep(2)
+
+    def close(self):
+        self.n.lua("hl.dispatch(hl.dsp.window.close({ window = 'title:^Mod sample' }))")
+        self.n.wait("the game to end", lambda: self.lines()[-1].get("end"), 20)
+        self.proc.wait(30)
+
+
+def running(line):
+    return line["session"]["session"] == "running" and line["session"]["pictures"] > 10
+
+
+def failed_session(line):
+    return line["session"]["session"] == "failed"
+
+
+def pair(at, ipd=0.063):
+    return [at[0] - ipd / 2, *at[1:], at[0] + ipd / 2, *at[1:]]
+
+
+def off_by(got, want):
+    return max(abs(a - b) for a, b in zip(got, want)) if got else 9
+
+
+def picture(n, name):
+    """The colours of the two halves and where each one's bar is, in the picture's own pixels."""
+    n.ctl("dismissnotify")
+    n.lua("hl.dispatch(hl.dsp.cursor.move({ x = 2100, y = 1300 }))")
+    time.sleep(0.5)
+    image = np.asarray(Image.open(n.grim(n.logs / f"{name}.png")).convert("RGB")).astype(int)
+    half = PANEL_PX[0] // 2
+    found = []
+    for eye in (0, 1):
+        pane = image[:, eye * half : (eye + 1) * half]
+        y, x = np.nonzero(pane[:1700].min(axis=2) > 200)
+        found.append((tuple(int(v) for v in np.median(pane[1200:1600], axis=(0, 1))), (int(x.min()), int(x.max()) + 1, int(y.min()), int(y.max()) + 1) if len(x) else None))
+    return found
+
+
+WANT = [((128, 0, 0), (480, 560, 540, 1080)), ((0, 0, 128), (520, 600, 540, 1080))]
+
+
+def check_picture(n, name):
+    got = picture(n, name)
+    ok = all(g[1] and max(abs(a - b) for a, b in zip(g[0] + g[1], w[0] + w[1])) <= 2 for g, w in zip(got, WANT))
+    check(f"{name}: each eye's picture, its colours and its place", ok, str(got))
+
+
+def test_live():
+    print("live: fullscreen 3840x2160, the picture and the eyes")
+    for name, env in (("rgba", {}), ("bgra", {"XT_FORMAT": 87}), ("rgb10", {"XT_FORMAT": 24})):
+        with Nested(xwayland=True) as n:
+            at = (0.08, 0.12, 0.65)
+            n.eyes("--at", ",".join(map(str, at)))
+            g = Game(n, f"live-{name}", running, **env)
+            g.fullscreen()
+            check_picture(n, name)
+            line = g.last()
+            check("eyes by xrLocateViews", (e := off_by(line["eyes"], pair(at))) < 1e-4 and line["eyes"][6] == 1, f"{e:.1e} m off")
+            check("eyes by the shared page", (e := off_by(line["page"], pair(at))) < 1e-4 and line["page"][6] == 1, f"{e:.1e} m off")
+            check("the picture's width", abs(line["width"] - PANEL_M[0]) < 1e-3, str(line["width"]))
+            print("       ", json.dumps(line))
+            g.close()
+
+
+def test_lost():
+    print("lost: the viewer leaves, comes back elsewhere, and hypxr-eyes stops")
+    with Nested(xwayland=True) as n:
+        eyes = n.eyes("--at", "0.08,0.12,0.65")
+        g = Game(n, "lost", running)
+        g.fullscreen()
+        n.end(eyes)
+        t = g.last()["t"]
+        time.sleep(1.6)
+        held = g.last()
+        for how in ("eyes", "page"):
+            check(f"{how}: held after the eyes stop", off_by(held[how], pair((0.08, 0.12, 0.65))) < 1e-4 and held[how][6] == 0, str(held[how]))
+        time.sleep(4)
+        gone = g.last()
+        check("page: back at the nominal viewer when the source stays away", off_by(gone["page"], pair((0, 0, 0.6))) < 1e-4, str(gone["page"]))
+        print("        eyes by the session then:", gone["eyes"])
+        eyes = n.eyes("--at", "-0.1,0.05,0.7")
+        time.sleep(2)
+        back = g.last()
+        for how in ("eyes", "page"):
+            check(f"{how}: follows a new hypxr-eyes", off_by(back[how], pair((-0.1, 0.05, 0.7))) < 1e-4 and back[how][6] == 1, str(back[how]))
+        check("the game never stalled", max(line["worst_ms"] for line in g.since(t)) < 60, f"worst frame {max(line['worst_ms'] for line in g.since(t))} ms")
+        g.close()
+
+
+def test_hidden():
+    print("hidden: the game's own pace while the session is slow, and stopping and starting the session")
+    for name, env in (("hidden", {}), ("hidden-timeout", {"DXR_VK_ACQUIRE_TIMEOUT_MS": 50})):
+        hidden(name, **env)
+    restart()
+
+
+def hidden(name, **env):
+    with Nested(xwayland=True) as n:
+        n.eyes("--at", "0,0.12,0.65")
+        g = Game(n, name, running, XT_FPS=120, **env)
+        g.fullscreen()
+        shown = g.last()
+        n.lua("hl.dispatch(hl.dsp.focus({ workspace = '9' }))")
+        t = g.last()["t"]
+        time.sleep(4)
+        away = g.since(t + 1)
+        frames = (away[-1]["session"]["frames"] - away[0]["session"]["frames"]) / (away[-1]["t"] - away[0]["t"])
+        fps = min(line["fps"] for line in away)
+        check(f"{name}: the game keeps its rate on a hidden workspace", fps > shown["fps"] * 0.8, f"{shown['fps']} fps shown, at least {fps} hidden; the session {frames:.1f} frames/s, {away[-1]['session']['refused']} refused; hand-over at most {max(line['show_ms'] for line in away)} ms")
+        n.lua(f"hl.dispatch(hl.dsp.focus({{ workspace = 'previous' }}))")
+        time.sleep(1.5)
+        check("the session is still there", running(g.last()), g.last()["session"]["why"])
+        check_picture(n, f"{name}, shown again")
+        g.close()
+
+
+def restart():
+    with Nested(xwayland=True) as n:
+        n.eyes("--at", "0,0.12,0.65")
+        g = Game(n, "restart", running, XT_STOP=8, XT_AGAIN=11)
+        n.wait("the session to be stopped", lambda: g.last()["session"]["session"] == "off", 20)
+        time.sleep(1.5)
+        check("stopped: no eyes, the game goes on", g.last()["eyes"] is None and g.last()["fps"] > 60, json.dumps(g.last()))
+        n.wait("the session to be back", lambda: g.last()["t"] > 13 and running(g.last()), 20)
+        check("started again", g.last()["eyes"] is not None, json.dumps(g.last()["session"]))
+        g.close()
+
+
+def test_none():
+    print("none: no runtime, and Wine's Wayland driver")
+    for name, runtime, env in (("no-runtime", False, {}), ("wayland", True, {"PROTON_ENABLE_WAYLAND": 1})):
+        with Nested(xwayland=True) as n:
+            g = Game(n, name, failed_session, runtime=runtime, **env)
+            t = g.last()["t"]
+            time.sleep(2)
+            line = g.last()
+            check(f"{name}: off, and the game goes on", line["fps"] > 60 and line["eyes"] is None, f"{line['fps']} fps, {line['session']['why']}")
+            g.close()
+
+
+def test_pharos():
+    print("pharos: the same through the built d3d11.dll, by its pharos.ini ([head] mode=miniature viewer=openxr, [stereo] mode=sbs)")
+    with Nested(xwayland=True) as n:
+        n.eyes("--at", "0,0.12,0.65")
+        log = n.logs / "pharos.log"
+        log.unlink(missing_ok=True)
+        g = Game(n, "proxy", lambda line: line["t"] > 5, exe="build/xt/pharos/xr_session_test.exe", XT_PHAROS=1, WINEDLLOVERRIDES="d3d11,d3dcompiler_47=n,b")
+        g.fullscreen()
+        said = [line for line in log.read_text().splitlines() if "openxr" in line]
+        check("Pharos started the session", any("session on" in line for line in said), " | ".join(said[-2:]))
+        # [stereo] has no draw calls to repeat here, so it puts the whole picture in both halves
+        got = picture(n, "pharos")
+        check("both eyes see the game's picture", got[0] == got[1] and abs(got[0][1][0] - 240) <= 2, str(got))
+        check("the game keeps its rate", g.last()["fps"] > 80, f"{g.last()['fps']} fps")
+        g.close()
+
+
+for name in sys.argv[1:] or ("live", "lost", "hidden", "none", "pharos"):
+    globals()[f"test_{name}"]()
+print("FAILED" if failed else "all passed", failed or "")
+sys.exit(failed > 0)
