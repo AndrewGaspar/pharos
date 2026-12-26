@@ -1683,7 +1683,7 @@ bool game_view(const MarkerView& v, float k, float* x, float* y) {
 // The head window of the pass being drawn; part.w stays 0 without one.
 MarkerView head_marker(const CamCtx* cs) {
   MarkerView v{};
-  HeadView head;
+  HeadView head{};
   if (!title::origins || !stereo_head_view(cs->marker_pos, &head)) return v;
   const F4* p = cs->marker_proj;  // clip.w = -view z
   v.lens = {p[0].x, p[1].y, -p[0].z, -p[1].z};
