@@ -45,6 +45,17 @@ int main() {
         near("window y", d.y, head.y + (q.y - head.y) * t);
       }
   }
+  // Zoomed: the same window through a lens `zoom` as wide, on every head position, at the same glass
+  // distance and with the same far disparity on the display.
+  s.zoom = .4f;
+  w = look_through(s, lens, at(0, 0, .6f));
+  near("zoom frustum", w.right, .4f * s.width / 2 / .6f), near("zoom glass", w.convergence, .6f);
+  near("zoom far disparity", lands(s, w, {0, 0, 1e6f}, 1).x - lands(s, w, {0, 0, 1e6f}, -1).x, .063f, 1e-4f);
+  {
+    const Vec3 rest = lands(s, w, {.05f, -.02f, .6f}, 0), lean = lands(s, look_through(s, lens, at(.12f, .05f, .5f)), {.05f, -.02f, .6f}, 0);
+    near("zoom pinned x", lean.x, rest.x), near("zoom pinned y", lean.y, rest.y);
+  }
+  s.zoom = 1;
   // Miniature: a point at the glass stays put for every head position and both eyes.
   s.life_size = false;
   s.depth = .38f;

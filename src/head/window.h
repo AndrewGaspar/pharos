@@ -18,6 +18,7 @@ struct Setup {
   float width = .597f, height = .336f;  // the picture's size on the display
   float distance = .6f;                 // the nominal viewer, who sees the game's own framing
   bool life_size = false;               // one metre of the game is one metre in front of the glass
+  float zoom = 1;                       // life-size: how much narrower than usual the game's own lens is
   float glass = 4;                      // miniature: how far from the camera the glass is, game metres
   float depth = 1;                      // share of the real distance between the eyes that is used
   float motion = 1;                     // share of the head's movement that is used
@@ -43,10 +44,11 @@ inline float ease(float v, float limit) {
 inline Window look_through(const Setup& s, const Lens& lens, const Eyes& eyes) {
   // The glass in the game: how far from the unmoved camera, its half size, and game metres per metre.
   // Miniature keeps the game's framing: the glass is the whole view at its distance. Life-size keeps the
-  // display's true size, so the picture is as wide as the display looks from the nominal place.
+  // display's true size, so the picture is as wide as the display looks from the nominal place; when the
+  // game zooms in, it looks through a proportionally smaller window (and moves and separates less).
   const float glass = s.life_size ? s.distance : s.glass;
-  const float half_x = s.life_size ? s.width / 2 : glass * lens.x;
-  const float half_y = s.life_size ? s.height / 2 : glass * lens.y;
+  const float half_x = s.life_size ? s.zoom * s.width / 2 : glass * lens.x;
+  const float half_y = s.life_size ? s.zoom * s.height / 2 : glass * lens.y;
   const float across = half_x / (s.width / 2), deep = glass / s.distance;
   const Vec3 head{(eyes.left.x + eyes.right.x) / 2, (eyes.left.y + eyes.right.y) / 2,
                   (eyes.left.z + eyes.right.z) / 2};
