@@ -32,8 +32,8 @@ constexpr UINT kFirstMarkerSrv = title::origins ? 124 : 125;
 constexpr UINT kMarkerSrvs = 128 - kFirstMarkerSrv;
 constexpr UINT kAnchorCount = 1536;  // six vertices per icon
 const char source[] = R"(
-cbuffer Targets : register(b12) { uint numTargets; float4 targets[192]; }
-cbuffer Camera : register(b13) { float4 zRow; float4 wRow; float4 scale; }
+cbuffer Targets : register(b12) { uint numTargets; float4 targets[192]; float4 drawn[192]; }
+cbuffer Camera : register(b13) { float4 zRow; float4 wRow; float4 scale; float4 lens; float4 part; float4 move; }
 Texture2D<float> AimDepth : register(t124);
 Texture2D<float4> History : register(t125);
 Buffer<float4> Anchors : register(t126);
@@ -87,6 +87,55 @@ float surfaceInvZ(float2 ndc) {
   float4 clip = float4(ndc,z,1);
   return max(0,-dot(wRow,clip)/dot(zRow,clip));
 }
+#ifdef HEAD
+// With the head window the scene is drawn from beside the game's camera, while the game places its
+// icons and aims from its own. Points keep the game's view (its NDC and reciprocal depth k) until
+// they are drawn. lens, part, move: MarkerView in camera.cpp.
+float2 gameView(float2 ndc, float k) {
+  return part.xy*(ndc-lens.zw+lens.xy*move.xy*k)/max(1-move.z*k,0.02);
+}
+float3 drawnView(float2 game, float k) {
+  float d = max(1+move.z*k,0.02);
+  return float3((game/part.xy-lens.xy*move.xy*k)/d+lens.zw,k/d);
+}
+// How far the drawn surface lies in front of the point k along a ray of the game's view.
+float cover(float2 game, float k, out float3 at) {
+  at = drawnView(game,k);
+  float2 ndc = at.xy;
+  ndc.x += scale.y*(scale.z-at.z);
+  uint2 size;
+  Depth.GetDimensions(size.x,size.y);
+  float2 pixel = clamp((ndc*float2(0.5,-0.5)+0.5)*size,0,float2(size)-1);
+  float4 clip = float4(ndc,Depth.Load(int3(uint2(pixel),0)),1);
+  return max(0,-dot(wRow,clip)/dot(zRow,clip))-at.z;
+}
+// Where the game's own line of sight through `game` meets the drawn scene. The line runs from the
+// near end of the search to infinity; a surface it only passes behind is not a hit. When that surface
+// hides the hit, the scene last seen beside it stands in.
+float3 sight(float2 game) {
+  const uint steps = 64;
+  float3 at;
+  float nearK = 1.0;
+  float before = cover(game,nearK,at), beside = 0;
+  [loop] for (uint i=1; i<=steps; ++i) {
+    float farK = 1.0-float(i)/steps;
+    if (before < 0) beside = before+at.z;
+    float now = cover(game,farK,at);
+    if (before < 0 && now >= 0) {
+      float a = nearK, b = farK, over = now;
+      [loop] for (uint j=0; j<10; ++j) {
+        float m = (a+b)*0.5, c = cover(game,m,at);
+        if (c < 0) a = m; else { b = m; over = c; }
+      }
+      cover(game,b,at);
+      if (over <= 0.05*at.z+0.0005) return at;
+    }
+    nearK = farK;
+    before = now;
+  }
+  return drawnView(game,beside/max(1-move.z*beside,0.02));
+}
+#endif
 [maxvertexcount(3)]
 void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   float2 a = vs[0].p.xy/vs[0].p.w, b = vs[1].p.xy/vs[1].p.w, c = vs[2].p.xy/vs[2].p.w;
@@ -96,9 +145,24 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   // Match its cyclopean bearing to the original world target before testing visibility.
   float2 mono = centre;
   mono.x -= scale.x*(scale.z-nativeInvZ);
+  float2 shift = 0;  // from the game's view to the drawn one
+#ifdef HEAD
+  // Screen-edge widgets (scale.w <= 0) stay where the game puts them.
+  const bool windowed = part.w > 0 && scale.w > 0;
+  if (part.w == 1) mono = gameView(mono,nativeInvZ);
+  bool found = false;
+#else
+  const bool windowed = false;
+#endif
   float targetInvZ=0, bestError=1e20;
   bool otherSightEye = scale.w == 3;
   bool reticle = scale.w >= 2 && scale.w < 4;
+#ifdef HEAD
+  const bool sighting = windowed && part.z > 0;
+  if (sighting) reticle = false;
+#else
+  const bool sighting = false;
+#endif
   // Odyssey's flat HUD: icons (4) and their labels (5) move only when they line
   // up with a visible tracked target. Labels sit beside their icons.
   bool hud = scale.w >= 4;
@@ -121,7 +185,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
       bestError=error; targetInvZ=target.z; matched=true; ray=target.xy;
     }
   }
-  [loop] for (uint t=0; t<numTargets && !reticle && !hud; ++t) {
+  [loop] for (uint t=0; t<numTargets && !reticle && !hud && !sighting; ++t) {
     float4 target=targets[t];
     float2 direction=target.xy;
     if (scale.w <= 0) {
@@ -134,8 +198,27 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     float2 diff=mono-direction;
     diff.y -= clamp(diff.y,min(0,target.w),max(0,target.w));
     float error=dot(diff,diff);
-    if (error<bestError && error<0.045*0.045) { bestError=error; targetInvZ=target.z; }
+    if (error<bestError && error<0.045*0.045) {
+      bestError=error; targetInvZ=target.z;
+#ifdef HEAD
+      shift=drawn[t].xy-target.xy; found=true;
+#endif
+    }
   }
+#ifdef HEAD
+  if (windowed) {
+    ray += shift;
+#ifndef RICH
+    if (!found) {
+      // The crosshair and its spread marks share the game's centre ray.
+      bool centred = sighting && all(abs(mono) < 0.12);
+      float2 from = centred ? float2(0,0) : mono;
+      float3 hit = sighting && !centred ? float3(mono,0) : sight(from);
+      shift = hit.xy-from; ray = mono+shift; targetInvZ = hit.z;
+    }
+#endif
+  }
+#endif
   ray.x += scale.y*(scale.z-targetInvZ);
   float surface = surfaceInvZ(ray);
   if (reticle) {
@@ -168,7 +251,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
       if (abs(scale.y*(blocker-surface))*sceneSize.x > 4) return;
     }
   }
-  float invZ = otherSightEye ? surface : surface > targetInvZ ? surface*1.005 : targetInvZ;
+  float invZ = sighting ? targetInvZ : otherSightEye ? surface : surface > targetInvZ ? surface*1.005 : targetInvZ;
 #ifdef RICH
   if (!hud) {
 #ifndef LEVEL
@@ -184,25 +267,44 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   float best = 1e20;
   float2 label = centre;
   label.x -= scale.x*(scale.z-nativeInvZ);
+#ifdef HEAD
+  if (part.w == 1) label = gameView(label,nativeInvZ);
+  if (windowed) shift = drawnView(label,0).xy-label;
+#endif
   [loop] for (uint j=0;j<count;j+=3) {
     float4 anchor = Anchors[j];
     if (anchor.w <= 0) break;
     float2 delta = label-anchor.xy;
     float wDifference = (nativeInvZ*anchor.w-1);
     float dist = dot(delta,delta) + min(0.0025,wDifference*wDifference*0.0004);
-    if (dist < best) { best=dist; invZ=anchor.z; }
+    if (dist < best) {
+      best=dist; invZ=anchor.z;
+#ifdef HEAD
+      if (windowed) shift = Anchors[j+2].xy;
+#endif
+    }
   }
   }
 #endif
   [unroll] for (uint i=0;i<3;i++) {
     Vertex v=vs[i];
+#ifdef HEAD
+    if (windowed) {
+      float2 ndc = float2(v.p.x+scale.x*(1-v.p.w*scale.z),v.p.y)/v.p.w;
+      if (part.w == 1) ndc = gameView(ndc,1/v.p.w);
+      ndc += shift;
+      if (!sighting || all(abs(mono) < 0.12)) ndc.x += scale.y*(scale.z-invZ);
+      v.p.xy = ndc*v.p.w;
+    } else
+#endif
     if (!compassLabel && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched)) v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
 #ifdef LOGO
     Recorded rec;
     rec.vertex=v;
     // The label reader consumes the first record of each triangle. Keep the
     // actual target and hit in the second record for the lab's depth probe.
-    rec.anchor = i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : float4(mono,invZ,1/nativeInvZ);
+    // The third is the way from the game's view to the drawn one, for the label.
+    rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : float4(mono,invZ,1/nativeInvZ);
     outStream.Append(rec);
 #else
     outStream.Append(v);
@@ -258,7 +360,7 @@ void markers_init(ID3D11Device* dev) {
                            "#define TWO_COLORS\n"};
   for (int i = 0; i < LayoutCount; ++i) {
     if (title::origins && i == TwoColors) continue;
-    std::string hlsl = std::string(defines[i]) + source;
+    std::string hlsl = std::string(title::origins ? "#define HEAD\n" : "") + defines[i] + source;
     ComPtr<ID3DBlob> code;
     code.Attach(kernels::compile_code(hlsl.data(), hlsl.size(), "pharos_marker.hlsl", "gs_5_0"));
     if (!code) continue;
