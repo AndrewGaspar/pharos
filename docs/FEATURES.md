@@ -939,23 +939,23 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 
 | # | Item | Games | Score |
 | --- | --- | --- | --- |
-| 1 | Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) | Shadows | 9 |
-| 2 | Play it unmodified in the lab and fill in its column (14 features on paper, 15 unknown) | Black Flag Resynced | 9 |
-| 3 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 8 |
-| 4 | Add: Skip intro videos | Black Flag Resynced | 5 |
-| 5 | Add: Skip intro videos | Mirage | 5 |
-| 6 | Add: Skip intro videos | Shadows | 5 |
-| 7 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
-| 8 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
-| 9 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
-| 10 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
+| 1 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 8 |
+| 2 | Add: Skip intro videos | Black Flag Resynced | 5 |
+| 3 | Add: Skip intro videos | Mirage | 5 |
+| 4 | Add: Skip intro videos | Shadows | 5 |
+| 5 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
+| 6 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
+| 7 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
+| 8 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
+| 9 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 7 |
+| 10 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 7 |
 
 ### Mirage, Shadows, Black Flag Resynced
 
 | Item | Games | Value | Effort | Score | Needs | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
-| Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) | Shadows | 5 | 1 | 9 | nobody |  |
-| Play it unmodified in the lab and fill in its column (14 features on paper, 15 unknown) | Black Flag Resynced | 5 | 1 | 9 | nobody |  |
+| Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
+| Play it unmodified in the lab and fill in its column (14 features on paper, 15 unknown) *(in progress: the agent on Black Flag)* | Black Flag Resynced | 5 | 1 | 9 | nobody |  |
 | Play it unmodified in the lab and fill in its column (7 features on paper, 25 unknown) *(in progress: the agent on Mirage)* | Mirage | 5 | 1 | 9 | nobody |  |
 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 5 | 2 | 8 | nobody |  |
 | Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |

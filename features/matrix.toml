@@ -68,6 +68,7 @@ name = "Shadows"
 survey = true
 priority = true
 note = "D3D12, the newer engine it shares with Resynced. Not run yet"
+doing = "the agent on Shadows"
 
 [[game]]
 id = "blackflag"
@@ -75,6 +76,7 @@ name = "Black Flag Resynced"
 survey = true
 priority = true
 note = "D3D12, the newer engine it shares with Shadows. Not run yet"
+doing = "the agent on Black Flag"
 
 [[group]]
 id = "picture"
