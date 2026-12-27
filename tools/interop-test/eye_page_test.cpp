@@ -17,6 +17,7 @@ static void publish(xr::EyePage& p, float x, uint32_t flags) {
   __atomic_thread_fence(__ATOMIC_RELEASE);
   p.flags = flags;
   for (int i = 0; i < 3; ++i) p.left[i] = p.right[i] = i == 2 ? 1 + x : x;
+  p.right[0] += .06f;
   __atomic_store_n(&p.sequence, s + 2, __ATOMIC_RELEASE);
 }
 
@@ -37,6 +38,11 @@ int main() {
   page.version = 1;
   publish(page, NAN, 1);
   check("not a number", xr::read_eye_page(&page, got) == xr::EyePageRead::ok && !xr::eyes_of(got, e));
+
+  const float nobody[3] = {0, .1f, .6f};
+  std::memcpy(page.left, nobody, sizeof(nobody));
+  std::memcpy(page.right, nobody, sizeof(nobody));
+  check("both eyes in one place", xr::read_eye_page(&page, got) == xr::EyePageRead::ok && !xr::eyes_of(got, e));
 
   // a writer as fast as it can be: no sample may mix two
   std::atomic<bool> stop{false};
