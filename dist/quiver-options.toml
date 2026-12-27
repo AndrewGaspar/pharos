@@ -87,7 +87,7 @@ options = ["head.mode", "head.depth", "head.motion", "head.screen_width", "head.
 
 [[page.group]]
 title = "Viewer"
-options = ["head.viewer", "head.at", "head.sway", "head.period", "head.ipd"]
+options = ["head.viewer", "head.openxr_on_nvidia", "head.at", "head.sway", "head.period", "head.ipd"]
 
 [[page]]
 id = "diagnostics"
@@ -1512,9 +1512,16 @@ values = [
   { value = "fixed", label = "Simulated, still", help = "At the position below." },
   { value = "sway", label = "Simulated, swaying", help = "Moving around the position below." },
   { value = "eyes", label = "The display's eye tracking", help = "From HypXRland, with the game filling the 3D display." },
-  { value = "openxr", label = "OpenXR", help = "An OpenXR runtime for 3D displays shows the picture. Needs Stereo 3D on, Xwayland, and HDR off in the game." },
+  { value = "openxr", label = "OpenXR", help = "An OpenXR runtime for 3D displays shows the picture. Needs Stereo 3D on, Xwayland, and HDR off in the game. Refused on NVIDIA GPUs, where it can crash the game." },
 ]
 level = "advanced"
+apply = "live"
+
+[option."head.openxr_on_nvidia"]
+type = "bool"
+label = "OpenXR on NVIDIA"
+help = "Try the OpenXR viewer on an NVIDIA GPU. The game can crash when the picture's window opens or closes."
+level = "debug"
 apply = "live"
 
 [option."head.at"]

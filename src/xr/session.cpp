@@ -71,6 +71,7 @@ std::string g_why;
 std::atomic<Phase> g_phase{Phase::off};
 std::atomic<uint32_t> g_run{0};  // the worker of an older number ends
 std::atomic<uint64_t> g_shown{0}, g_frames{0}, g_skipped{0}, g_refused{0};
+std::atomic<float> g_wait_ms{0}, g_end_ms{0};  // of xrWaitFrame and xrEndFrame, about the last 30 frames
 std::atomic<int> g_state{0};
 
 void copy_all(ID3D11DeviceContext* ctx, ID3D11Resource* to, ID3D11Resource* from) {
@@ -112,6 +113,7 @@ std::shared_ptr<Pictures> make_pictures(ID3D11Device* dev, const D3D11_TEXTURE2D
 struct Session {
   const uint32_t run;
   const ComPtr<ID3D11Device> game;
+  char gpu[128] = "";
   Runtime rt;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11Device5> dev5;
@@ -155,6 +157,7 @@ struct Session {
     DXGI_ADAPTER_DESC ad{};
     if (FAILED(game.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetDesc(&ad)))
       return fail("the game's adapter is unknown");
+    WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, gpu, sizeof(gpu) - 1, nullptr, nullptr);
     XrGraphicsRequirementsD3D11KHR needs{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
     if (!ok(rt.GetD3D11GraphicsRequirements(rt.instance, rt.system, &needs), "xrGetD3D11GraphicsRequirementsKHR")) return false;
     if (memcmp(&needs.adapterLuid, &ad.AdapterLuid, sizeof(LUID)))
@@ -326,10 +329,14 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     }
   }
 
+  static void average(std::atomic<float>& ms, double since) { ms = ms + (float((seconds() - since) * 1000) - ms) / 30; }
+
   bool frame() {
     XrFrameState state{XR_TYPE_FRAME_STATE};
+    const double before = seconds();
     if (!ok(rt.WaitFrame(session, nullptr, &state), "xrWaitFrame") || !ok(rt.BeginFrame(session, nullptr), "xrBeginFrame"))
       return false;
+    average(g_wait_ms, before);
     // The picture is a window one unit high at the space's origin: the views are then the eyes from the window's
     // centre in window heights, and the raw result says how high it is and whether a viewer is seen (the view
     // state's flags don't).
@@ -369,7 +376,9 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     const XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime,
                              XR_ENVIRONMENT_BLEND_MODE_OPAQUE, drawn ? 1u : 0u, drawn ? &base : nullptr};
     ++g_frames;
+    const double ending = seconds();
     const XrResult ended = rt.EndFrame(session, &end);
+    average(g_end_ms, ending);
     if (ended == XR_ERROR_RUNTIME_FAILURE) {
       // DisplayXR says this for a frame its window had no image for, as on a hidden workspace with
       // DXR_VK_ACQUIRE_TIMEOUT_MS set. The session lives on. One that never showed anything is given up.
@@ -418,7 +427,7 @@ void worker(uint32_t run, ComPtr<ID3D11Device> game) {
   if (!s->wanted()) return;
   const bool started = s->start();
   if (started && s->wanted()) {
-    ACO_LOG("openxr: session on %s", s->rt.name.c_str());
+    ACO_LOG("openxr: session on %s, %s", s->rt.name.c_str(), s->gpu);
     g_phase = Phase::running;
   }
   const bool good = started && s->loop();
@@ -525,10 +534,10 @@ std::string session_status() {
   char b[600];
   snprintf(b, sizeof(b),
            "{\"session\":\"%s\",\"why\":\"%s\",\"state\":%d,\"frames\":%llu,\"pictures\":%llu,\"left_out\":%llu,\"refused\":%llu,"
-           "\"tracking\":%s,\"eyes_mm\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
+           "\"wait_ms\":%.2f,\"end_ms\":%.2f,\"tracking\":%s,\"eyes_mm\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
            names[int(g_phase.load())], why.c_str(), g_state.load(), (unsigned long long)g_frames.load(),
            (unsigned long long)g_shown.load(), (unsigned long long)g_skipped.load(),
-           (unsigned long long)g_refused.load(), g_eyes.eyes.tracking ? "true" : "false",
+           (unsigned long long)g_refused.load(), g_wait_ms.load(), g_end_ms.load(), g_eyes.eyes.tracking ? "true" : "false",
            g_eyes.eyes.left.x * 1000, g_eyes.eyes.left.y * 1000, g_eyes.eyes.left.z * 1000, g_eyes.eyes.right.x * 1000,
            g_eyes.eyes.right.y * 1000, g_eyes.eyes.right.z * 1000);
   return b;

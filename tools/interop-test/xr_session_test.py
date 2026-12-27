@@ -25,18 +25,24 @@ def check(what, ok, detail=""):
 
 
 class Game:
-    def __init__(self, n, name, ready, runtime=True, exe="build/xt/xr_session_test.exe", **env):
+    def __init__(self, n, name, ready, runtime=True, exe=os.environ.get("XT_EXE") or "build/xt/xr_session_test.exe", timeout=90, **env):
         self.n, self.log = n, n.logs / f"{name}.jsonl"
         self.log.unlink(missing_ok=True)
         prefix, stub = WORK / f"prefix-{PROTON.name}", WORK / "steam-stub"
         prefix.mkdir(exist_ok=True)
         stub.mkdir(exist_ok=True)
         xr = n.xr_env(n.logs / f"{name}.csv") if runtime else {}
-        self.proc = n.spawn(name, ["/usr/bin/python3", PROTON / "proton", "run", REPO / exe], {
+        gpu, start = os.environ["XT_GPU"], []
+        if gpu == "nvidia":
+            xr["VK_LOADER_DRIVERS_SELECT"] = "*nvidia*"
+        elif gpu == "both":
+            start = ["/usr/bin/env", "-u", "VK_LOADER_DRIVERS_SELECT"]
+        xr |= dict(pair.split("=", 1) for pair in os.environ.get("XT_ENV", "").split())  # more of its environment
+        self.proc = n.spawn(name, [*start, "/usr/bin/python3", PROTON / "proton", "run", REPO / exe], {
             **xr, "DISPLAY": n.display(), "STEAM_COMPAT_DATA_PATH": str(prefix), "WINEPREFIX": str(prefix),
             "STEAM_COMPAT_CLIENT_INSTALL_PATH": str(stub), "STEAM_COMPAT_APP_ID": "0", "SteamAppId": "0", "SteamGameId": "0",
-            "ACO_DLSS_OUT": f"Z:{n.logs}", "XT_LOG": f"Z:{self.log}", **{k: str(v) for k, v in env.items()}})
-        n.wait(f"{name}: {ready.__name__}", lambda: (self.lines() and ready(self.last())) or self.proc.poll() is not None, 90)
+            "DXVK_LOG_LEVEL": "warn", "DXVK_LOG_PATH": f"Z:{n.logs}", "ACO_DLSS_OUT": f"Z:{n.logs}", "XT_LOG": f"Z:{self.log}", **{k: str(v) for k, v in env.items()}})
+        n.wait(f"{name}: {ready.__name__}", lambda: (self.lines() and ready(self.last())) or self.proc.poll() is not None, timeout)
         if self.proc.poll() is not None:
             raise RuntimeError(f"{name} ended (log: {n.logs}/{name}.log)")
 
@@ -51,6 +57,8 @@ class Game:
         return [line for line in self.lines() if line.get("t", 0) > t]
 
     def fullscreen(self):
+        if next(c for c in self.n.query("clients") if c["title"] == "Mod sample")["fullscreen"]:
+            return time.sleep(2)  # Wine's Wayland driver has done it
         self.n.lua("hl.dispatch(hl.dsp.window.fullscreen({ window = 'title:^Mod sample' }))")
         time.sleep(2)
 
@@ -114,6 +122,7 @@ def test_live():
             check("eyes by the shared page", (e := off_by(line["page"], pair(at))) < 1e-4 and line["page"][6] == 1, f"{e:.1e} m off")
             check("the picture's width", abs(line["width"] - PANEL_M[0]) < 1e-3, str(line["width"]))
             print("       ", json.dumps(line))
+            print("       ", *[said[14:] for said in (n.logs / "xt.log").read_text().splitlines() if "session on" in said][-1:])
             g.close()
 
 
@@ -193,6 +202,83 @@ def test_none():
             g.close()
 
 
+def test_start():
+    print("start: a new session every second in a running game, uncapped and at 165 fps; the game must never stop")
+    for case in os.environ.get("XT_CASES", "0 165").split():  # frames per second; 'w' = plain second windows instead of sessions
+        fps, plain = int(case.rstrip("w")), case.endswith("w")
+        with Nested(xwayland=True, hz=165) as n:
+            n.eyes("--at", "0,0.12,0.65")
+            (n.logs / "xt.log").unlink(missing_ok=True)
+            g = Game(n, "start", lambda line: True, XT_FPS=fps, XT_CYCLE=1, XT_SESSION=int(not plain), XT_WINDOWS=int(plain), XT_PRESENT=int(os.environ.get("XT_PRESENT", 1)))
+            end = time.monotonic() + float(os.environ.get("XT_SECONDS", 50))
+            while time.monotonic() < end:
+                time.sleep(3)
+                last = g.last()["t"]
+                time.sleep(2)
+                if g.last()["t"] == last or g.last().get("lost"):
+                    break
+            else:
+                last = None
+            said = (n.logs / "xt.log").read_text()
+            check(f"{fps or 'uncapped'}{', plain windows' if plain else ''}: the game never stopped", last is None,
+                  f"{said.count('session on') + said.count('a second window')} times, worst frame {max(line['worst_ms'] for line in g.lines())} ms" + ("" if last is None else f", {'its device was LOST' if g.last().get('lost') else 'STOPPED'} at {last} s"))
+            if last is not None:
+                time.sleep(float(os.environ.get("XT_HOLD", 0)))  # to look at it
+                return  # Wine's processes are still there: nothing more in this prefix
+            g.close()
+
+
+def test_wayland():
+    print("wayland: the plain path (viewer=eyes) on Wine's Wayland driver")
+    with Nested(xwayland=True) as n:
+        g = Game(n, "wayland", lambda line: line["t"] > 2, XT_SESSION=0, PROTON_ENABLE_WAYLAND=1)
+        g.fullscreen()
+        c = next(c for c in n.query("clients") if c["title"] == "Mod sample")
+        print("       ", {k: c.get(k) for k in ("at", "size", "xwayland", "fullscreen", "floating")}, n.panel().get("scale"))
+        check_picture(n, "wayland")
+        g.close()
+
+
+def test_load():
+    print("load: the same frame of a busy GPU, fullscreen 4K at 165 Hz, never presented and presented")
+    for name, env in (("not shown", {"XT_SESSION": 0, "XT_PRESENT": 0}), ("presented", {"XT_SESSION": 0}),
+                      ("Wayland", {"XT_SESSION": 0, "PROTON_ENABLE_WAYLAND": 1}), ("session", {})):
+        cost(165, name, {"XT_LOAD": os.environ.get("XT_LOAD", 900), **env})
+
+
+def test_cost():
+    print("cost: fullscreen 4K, nothing drawn but the bars; 'not shown' = the game never presents, 'Wayland' = presented by Wine's Wayland driver")
+    for hz in (60, 165):
+        for name, env in (("not shown", {"XT_SESSION": 0, "XT_PRESENT": 0}), ("presented", {"XT_SESSION": 0}),
+                          ("presented, 165 fps", {"XT_SESSION": 0, "XT_FPS": 165}),
+                          ("Wayland", {"XT_SESSION": 0, "PROTON_ENABLE_WAYLAND": 1}), ("Wayland, 165 fps", {"XT_SESSION": 0, "PROTON_ENABLE_WAYLAND": 1, "XT_FPS": 165}),
+                          ("session", {}), ("session, 165 fps", {"XT_FPS": 165})):
+            if hz == 60 and "165" not in name:
+                continue
+            cost(hz, name, env)
+
+
+def cost(hz, name, env):
+    with Nested(xwayland=True, hz=hz) as n:
+        n.eyes("--at", "0,0.12,0.65")
+        session = "XT_SESSION" not in env
+        g = Game(n, "cost", running if session else lambda line: line["t"] > 2, **{"XT_FPS": 0, **env})
+        g.fullscreen()
+        time.sleep(4)
+        lines = g.since(g.last()["t"] - 3)
+        a, b = lines[0], lines[-1]
+        rate = lambda key: (b["session"][key] - a["session"][key]) / (b["t"] - a["t"])
+        mean = lambda get: sum(map(get, lines)) / len(lines)
+        fps = mean(lambda line: line["fps"])
+        print(f"      {hz} Hz  {name:19}{fps:7.1f} fps ({1000 / fps:.2f} ms), Present {mean(lambda line: line['present_ms']):.2f} ms, worst frame {max(line['worst_ms'] for line in lines):.1f} ms"
+              + (f"; session {rate('frames'):.1f} frames/s, {rate('pictures'):.1f} new pictures/s, xrWaitFrame {mean(lambda line: line['session']['wait_ms']):.2f} ms, xrEndFrame {mean(lambda line: line['session']['end_ms']):.2f} ms" if session else ""), flush=True)
+        if any(line.get("lost") for line in lines):
+            check(f"{name}: valid", False, "the game's device was LOST")
+        if hz == 165 and name in ("presented", "Wayland", "session"):
+            check_picture(n, f"cost-{name}")
+        g.close()
+
+
 def test_pharos():
     print("pharos: the same through the built d3d11.dll, by its pharos.ini ([head] mode=miniature viewer=openxr, [stereo] mode=sbs)")
     with Nested(xwayland=True) as n:
@@ -202,6 +288,10 @@ def test_pharos():
         g = Game(n, "proxy", lambda line: line["t"] > 5, exe="build/xt/pharos/xr_session_test.exe", XT_PHAROS=1, WINEDLLOVERRIDES="d3d11,d3dcompiler_47=n,b")
         g.fullscreen()
         said = [line for line in log.read_text().splitlines() if "openxr" in line]
+        allowed = "openxr_on_nvidia=1" in (REPO / "build/xt/pharos/pharos.ini").read_text()
+        if os.environ["XT_GPU"] != "amd" and not allowed:
+            check("Pharos refuses it on NVIDIA, and the game goes on", any("off: on NVIDIA" in line for line in said) and not any("session on" in line for line in said) and g.last()["fps"] > 80, " | ".join(said[-2:]))
+            return g.close()
         check("Pharos started the session", any("session on" in line for line in said), " | ".join(said[-2:]))
         # [stereo] has no draw calls to repeat here, so it puts the whole picture in both halves
         got = picture(n, "pharos")

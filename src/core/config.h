@@ -32,6 +32,7 @@ namespace aco {
 struct HeadConfig {
   std::string mode = "off";      // off | miniature (the game's framing, the glass at [stereo] convergence) | life-size
   std::string viewer = "fixed";  // fixed (at) | sway (around at) | eyes | openxr
+  bool openxr_on_nvidia = false;
   float at[3] = {0, 0, 600}, sway[3] = {100, 40, 60};
   float period = 6, ipd = 63;
   float screen_width = 597, distance = 600;  // the picture on the display; the viewer who sees the game's framing

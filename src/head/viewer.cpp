@@ -41,7 +41,7 @@ float viewer_width() {
   return shown > 0 ? shown : c.screen_width / 1000;
 }
 
-void viewer_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer, bool side_by_side) {
+void viewer_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer, bool side_by_side, bool nvidia) {
   const HeadConfig& c = config().head;
   bool on = c.mode != "off" && c.viewer == "openxr";
   const char* why = nullptr;
@@ -49,6 +49,8 @@ void viewer_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer, bool s
   if (on && !side_by_side) why = "[stereo] is off: there is one eye's picture only";
   else if (on && SUCCEEDED(sc->GetDesc(&d)) && fg_color::is_hdr(fg_color::space(sc, d.BufferDesc.Format)))
     why = "the game's HDR is on, and the session is SDR";
+  // A second window with a device of its own in this process can lose the game's device there (docs/OPENXR.md).
+  else if (on && nvidia && !c.openxr_on_nvidia) why = "on NVIDIA it can crash the game ([head] openxr_on_nvidia=1 allows it)";
   static const char* told = nullptr;
   if (why && why != told) ACO_LOG("openxr: off: %s", why);
   told = why;
