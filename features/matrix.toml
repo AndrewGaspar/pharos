@@ -75,7 +75,7 @@ id = "blackflag"
 name = "Black Flag Resynced"
 survey = true
 priority = true
-note = "D3D12, the newer engine it shares with Shadows. Not run yet"
+note = "D3D12, the newer engine it shares with Shadows. Run once, menus only (r1)"
 doing = "the agent on Black Flag"
 
 [[group]]
@@ -126,7 +126,7 @@ syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: ray
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
 mirage = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "310.1.0 / 310.2.1"; main menu only, r1', note = "Its menu offers DLSS, XeSS, FSR and its own TAA under Proton. Not seen in the world." }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Super Resolution | ships, 310.6"' }
+blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Super Resolution | ships, 310.6"; menus only, r1', note = "Its menu offers DLSS, FSR, XeSS and its own TAA under Proton. Not seen in the world." }
 
 [[feature]]
 id = "quality"
@@ -195,7 +195,7 @@ syndicate = { state = "built", evidence = "static: read during play (GASLIGHT.md
 unity = { state = "built", evidence = "static: shared with Syndicate", note = "No run in the docs names a preset change in Unity.", with = "odyssey" }
 mirage = { state = "unknown" }
 shadows = { state = "missing", evidence = 'SHADOWS.md "There is no multiplier for frame generation and no DLSS preset"' }
-blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS model preset choice | unknown"' }
+blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS model preset choice | missing"; menus only, r1' }
 
 [[feature]]
 id = "objects"
@@ -297,7 +297,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 8
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
 mirage = { state = "missing", evidence = 'r1, r3', note = "It ships and loads NVIDIA's library, but its menu under Proton offers only FSR's generator. Proton's switch for hardware GPU scheduling, which the help text asks for, changed nothing in r3; whether the switch reached the game isn't confirmed.", todo = "Find out why Mirage doesn't offer DLSS frame generation under Proton", value = 5, effort = 2, blocked = "" }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships; 4x stored"', note = "One user report of it working under Proton. As Shadows." }
+blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game crashed once, as DLSS generation was switched off in the menu (r1)" }
 
 [[feature]]
 id = "fg-multi"
@@ -315,7 +315,7 @@ syndicate = { state = "lab", evidence = 'PORTS.md "Automatic with a 234 Hz targe
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "steady 78.0 afterwards"; r163' }
 mirage = { state = "unknown" }
 shadows = { state = "missing", evidence = 'SHADOWS.md "There is no multiplier for frame generation"', note = "Players report 4× through a driver override.", effort = 3 }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`frame_generation_interpolation_count`"', note = "Fixed counts only: its settings file has no automatic one.", todo = "Add an automatic frame generation multiplier", value = 3, effort = 3, blocked = "a mod that loads in the game" }
+blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`frame_generation_interpolation_count`"', note = "Its menu offers 2× to 6× for DLSS, fixed counts only (menus only, r1).", todo = "Add an automatic frame generation multiplier", value = 3, effort = 3, blocked = "a mod that loads in the game" }
 
 [[feature]]
 id = "fg-cap"
@@ -333,7 +333,7 @@ syndicate = { state = "lab", evidence = 'PORTS.md "Checked in Syndicate too (r17
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "back at 78 rendered (234 shown) 7 s after"; r163', note = "The fix for a player's tab-out; a real tab-out on a monitor wasn't tried." }
 mirage = { state = "unknown" }
 shadows = { state = "unknown" }
-blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "Automatic multiplier, rate-matched pacing | probably missing"' }
+blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "Rate-matched pacing with frame generation | unknown"' }
 
 [[feature]]
 id = "fg-pacing"
@@ -351,7 +351,7 @@ syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "The present thread show
 unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity at 2560×1440, 120 Hz, Quality (r154, r155)"', note = "In HDR. SDR still waits on the game's thread.", todo = "Move SDR frame generation to the present thread", with = "syndicate" }
 mirage = { state = "unknown" }
 shadows = { state = "unknown" }
-blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "Automatic multiplier, rate-matched pacing | probably missing"' }
+blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "Rate-matched pacing with frame generation | unknown"' }
 
 [[feature]]
 id = "fg-fsr"
@@ -368,7 +368,7 @@ syndicate = { state = "lab", evidence = 'FSR.md "60.1 presents/s: 600 generated 
 unity = { state = "built", evidence = 'LUMIERE.md "FSR 3.1 (built, not run in Unity)"', todo = "Run FSR upscaling and frame generation in Unity (the matrix in FSR.md)" }
 mirage = { state = "paper", evidence = 'main menu only, r1', note = "The only generator its menu offered under Proton." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"' }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "FSR / XeSS Frame Generation | ships"' }
+blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "FSR / XeSS Frame Generation | ships"', note = "Both are in its menu (r1), not applied." }
 
 [[feature]]
 id = "fg-hdr"
@@ -423,7 +423,7 @@ syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "session of 24 minute
 unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity r135: 10"; r157' }
 mirage = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "Streamline (common, dlss, dlss_g, reflex, pcl)"', note = "The library is there, but was not seen in use at the main menu (r1)." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "Streamline, with Reflex and PC latency markers"' }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`slReflexSetOptions`"', note = "Whether the menu offers it is unknown." }
+blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`slReflexSetOptions`"', note = "NVIDIA's library loads; the video menu shows no choice for it (r1)." }
 
 [[feature]]
 id = "cap"

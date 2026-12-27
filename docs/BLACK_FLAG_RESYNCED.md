@@ -1,17 +1,17 @@
 # Assassin's Creed Black Flag Resynced: survey
 
 Ubisoft product 66088, Steam app 3751950, `ACBlackFlag.exe`, Anvil, Direct3D 12. This is a survey for a
-future port. Nothing is built, and **the game has not been run in the lab yet**.
+future port. Nothing is built. **The unmodified game has run once in the lab (r1), in its menus only; it crashed there.**
 
 How each claim is established: **static** (read from the installed files: names, versions, imports, plain
-strings), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),
+strings), **live** (seen in lab run r1 of the instance `resynced`, 2026-12-27, below), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),
 **public** (a dated source, listed at the end; not reproduced by us) or **inferred**. Anything only a
 running game can show is marked **unknown**.
 
 ## Build surveyed (static, 2026-12-27)
 
 - Steam build 26885216, executable linked 2026-11-23. The newest patch notes found are for 1.0.8
-  (2026-10-26), so this build is probably newer. Its version number was not read.
+  (2026-10-26); the System menu shows **1.0.9** (live).
 - About 72 GB, released 2026-07-09.
 - Lab instance `resynced` on rayblaster: `quiver lab create` cloned the prefix and install on the same btrfs
   disk, and free space didn't change (57530 MiB before and after).
@@ -20,6 +20,24 @@ running game can show is marked **unknown**.
   `api-ubiservices.ubi.com` was blocked 143 times. Ubisoft Connect is disabled, Quiver's bridge has no upload
   call, and its save sync reads only the real prefixes. Steam sees no running app, and Steam Cloud calls stay in
   the instance. The copied saves were moved out of the clone before any launch.
+
+## The first run (live, r1, 2026-12-27)
+
+The unmodified game under GE-Proton11-12 in a container on rayblaster (RTX 5090, driver 620.85.02), 1920x1080 SDR, DLSS
+Quality, ray tracing "Standard", nothing injected, no way out of the container's network, about ten and a half minutes.
+
+- **It starts and reaches the main menu, with New Game, without a sign-in, an EULA or an update.** First frame after 8 s. On
+  the way: a warning that the game is on a hard disk, picture and accessibility pages, and one "Online Service Error" ("A
+  problem occurred while trying to communicate with a Ubisoft online service", ANIMUS-6-00003), dismissed with A. It looked
+  up `ubisoft.com` and `public-ubiservices.ubi.com`; both were blocked.
+- **It crashed in the options menu** with an access violation (0xC0000005) in the second in which it saved Frame Generation = Off,
+  after DLSS at 6x had been applied and saved. An earlier change to DLSS went back to Off by itself without a crash. Seen
+  once. No protection message appeared. The run left no crash record, so the faulting module is not known.
+- **Memory:** the game's peak was 4.5 GiB at the first screens and 6.5 GiB at the main menu, with 2.9 GiB of video memory at
+  the first screens. At least 11.9 GiB of 30.5 stayed available. Use in the world is unknown.
+- **Streamline is in use at the menu:** `sl.interposer`, `sl.common`, `sl.dlss`, `sl.dlss_g`, `sl.reflex` and `sl.pcl` were loaded. So
+  was `nvngx_dlssd.dll`, NVIDIA's Ray Reconstruction library: the install has none, the NVIDIA driver brings one.
+- The real saves were unchanged afterwards (names, sizes and times compared).
 
 ## Engine
 
@@ -47,6 +65,12 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 
 ## Settings (config; the meaning of numbers is inferred unless stated)
 
+- **What the menu offers** (live): upscaler DLSS, FSR, XeSS, Automatic or TAA; quality levels, of which Quality was seen and Native and
+  Custom are named in the help; frame generation Off, DLSS, FSR or XeSS; for DLSS, once applied, generated frames **2x to 6x**;
+  FPS limit and target; dynamic resolution; aspect ratio 16:9, 16:10, Custom, 21:9 (the list may go on); field of view in percent;
+  sharpening; ray tracing Off, Standard (diffuse) or Extended (with specular reflections). HDR is greyed out on an SDR display.
+  6x is stored as count 5. A change of frame generation asks for confirmation and goes back after about 10 seconds.
+  Loading Distance says it needs a restart.
 - Upscaling: `upscaler_type`, `upscaler_mode`, `pixel_density`, `sharpness_factor`, `dynamic_resolution_*`.
 - Frame generation: `frame_generation_type`, `frame_generation_interpolation_count`. The copied file has type 1
   and count **3**, so 4x is stored for DLSS. A public report pairs type 1 and count 1 with native 2x DLSS.
@@ -62,19 +86,20 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 
 | Feature | State | Established |
 | --- | --- | --- |
-| DLSS Super Resolution | ships, 310.6 | static, config; not run |
-| DLSS model preset choice | unknown | no setting for it in the ini |
-| Native AA (DLAA or the game's TAA) | ships | public: DLAA (review), TAA (Wccftech) |
+| DLSS Super Resolution | ships, 310.6 | static, config; live: selected in the menu, not seen in the world |
+| DLSS model preset choice | missing | live: not in the video menu; no setting in the ini |
+| Native AA (DLAA or the game's TAA) | ships | public: DLAA (review); live: TAA in the menu, Native named in its help |
 | FSR upscaling | ships, 4.0.3 library | static; which FSR runs on NVIDIA is unknown |
-| XeSS upscaling | ships, 2.0.2 | static |
+| XeSS upscaling | ships, 2.0.2 | static; live: in the menu |
 | Dynamic resolution | ships | config, public |
-| DLSS Frame Generation | ships; 4x stored | static, config; under Proton one user report of it working |
-| FSR / XeSS Frame Generation | ships | static, public |
-| Automatic multiplier, rate-matched pacing | probably missing | no setting for it in the ini |
+| DLSS Frame Generation | ships, to 6x; in the menu under Proton | live: seen in the menu, applied and saved; generated frames not confirmed. One crash as it was switched off. One user report of it working under Proton |
+| FSR / XeSS Frame Generation | ships | static, public; live: in the menu, not applied |
+| Automatic multiplier | missing | live: the menu has fixed counts only; no setting in the ini |
+| Rate-matched pacing with frame generation | unknown | no setting for it in the menu or the ini |
 | Frame generation in cutscenes | off at launch; current build unknown | public, PCGH 2026-07-10 |
 | Cutscene frame rate | 30 fps lock on custom settings fixed in 1.0.4 and 1.0.6; now unknown | public, Ubisoft |
 | Frame generation with HDR | unknown | |
-| Reflex, XeLL | ships | static: `slReflexSetOptions`, `slReflexSleep`, `xellSleep`; menu options unknown |
+| Reflex, XeLL | ships | static: `slReflexSetOptions`, `slReflexSleep`, `xellSleep`; live: library loaded, no Reflex choice in the video menu |
 | Frame rate cap | ships | config |
 | HDR | ships; under Proton unknown | config; public: the toggle reverted on SteamOS (2026-07-13), black screen on Deck fixed in 1.0.7 |
 | HDR black level | reported raised | public, about the PS5 Pro version |
@@ -85,7 +110,7 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 | Tall displays (16:10, phones) | unknown | |
 | Field of view | ships; range reported too narrow | config, public |
 | Camera distance | missing | public: mods add it |
-| Graphics settings live | partly | public; which ones is unknown |
+| Graphics settings live | partly | public; live: frame generation applies in the menu, Loading Distance needs a restart; the rest unknown |
 | **Stereo 3D** | **missing** | no stereo names in the executable, no public mention |
 | Head tracking, eye tracking | ships through Tobii only | static: `PlayerOptions_Win64_Tobii`, `EyeVsHeadTrackingRatio`; Proton unknown |
 | Head window, OpenXR | missing | static |
@@ -120,7 +145,7 @@ Effort is a judgement from our earlier ports, not a measurement.
 1. **Stereo 3D** (large). Nothing exists. **Decided 2026-12-27: stereo is a really rendered second view, as in
    Origins.** The feasibility plan is shared with Shadows; what Resynced adds to it is below.
 2. **Frame generation control** (small to medium): automatic multiplier, pacing to the display, cutscenes.
-   Whether DLSS Frame Generation is offered under Proton has to be seen first: Mirage's menu did not offer it.
+   The game's own menu offers DLSS to 6x under Proton (live), where Mirage's under the same Proton doesn't: first confirm it works.
 3. **Wide displays** (small to medium): cutscene pillarbox, wider field of view, camera distance.
 4. **HDR under Proton** (unknown until run): may need nothing, or only launch settings.
 5. **Settings live in Sight** (medium): the names are plain in the ini; the apply path has to be found.
@@ -162,8 +187,8 @@ Names show that something exists in the executable, not that it runs or how. Sha
 
 ## Not checked
 
-Everything live: whether it starts in the lab without a sign-in, what upscalers and frame generation do under
-Proton, HDR, 32:9 and tall displays, which settings apply live, Tobii, memory use and performance. PCGamingWiki
+The world: picture, memory and performance there, whether frames are really generated, what the upscalers look like. Also HDR,
+32:9 and tall displays, most settings during play, Tobii, and whether the crash comes back. No library of ours has been loaded. PCGamingWiki
 and DSOGaming refused automated reading, and the Nexus pages were not opened.
 
 ## Public sources
