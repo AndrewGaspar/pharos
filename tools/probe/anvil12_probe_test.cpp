@@ -16,7 +16,10 @@
 #include <thread>
 #include <vector>
 
+#include "ports/anvil12_streamline_types.h"
+
 using Microsoft::WRL::ComPtr;
+namespace sl = anvil12::sl;
 namespace {
 #define CHECK(x)                                                       \
   do {                                                                 \
@@ -108,10 +111,60 @@ void camera(float* m, float yaw, float x, float fov) {
   const float proj[16] = {f * H / W, 0, 0, 0, 0, f, 0, 0, .001f, -.002f, 0, 1, 0, 0, .1f, 0};
   memcpy(m, view, 64), memcpy(m + 16, proj, 64);
 }
+// Calls a stand-in for NVIDIA's Streamline the way a game does, with known values, and checks that the
+// calls arrive and return unchanged.
+struct Streamline {
+  HMODULE module = LoadLibraryW(L"sl.interposer.dll");
+  template <class F>
+  F* get(const char* name) {
+    auto* f = module ? reinterpret_cast<F*>(GetProcAddress(module, name)) : nullptr;
+    if (!f) printf("FAILED: no %s in the stand-in\n", name), exit(1);
+    return f;
+  }
+  sl::SetConstants* constants = get<sl::SetConstants>("slSetConstants");
+  sl::SetTag* tag = get<sl::SetTag>("slSetTag");
+  sl::SetTagForFrame* tag_frame = get<sl::SetTagForFrame>("slSetTagForFrame");
+  sl::Evaluate* evaluate = get<sl::Evaluate>("slEvaluateFeature");
+  unsigned (*calls)(const void**) = get<unsigned(const void**)>("standin_calls");
+  unsigned expected{};
+  void arrived(const char* what, int result, int wanted, std::vector<const void*> arguments) {
+    const void* seen[5]{};
+    const bool counted = calls(seen) == ++expected;
+    arguments.resize(5);
+    if (!counted || result != wanted || memcmp(seen, arguments.data(), sizeof(seen)))
+      printf("FAILED: %s was not passed on unchanged\n", what), exit(1);
+  }
+  static const void* number(size_t n) { return reinterpret_cast<const void*>(n); }
+  void frame(ID3D12Resource* color, ID3D12GraphicsCommandList* list, UINT index) {
+    int frames[2]{};
+    auto* token = reinterpret_cast<const sl::Token*>(&frames[index % 2]);
+    for (uint32_t eye = 0; eye < 2; ++eye) {
+      sl::Viewport view{{nullptr, sl::Viewport::id, 1}, eye + 7};
+      sl::Constants c{};
+      c.type = sl::Constants::id, c.version = 2;
+      for (int i = 0; i < 16; ++i) c.view_to_clip[i] = float(i) + eye * 100;
+      c.jitter[0] = .25f, c.jitter[1] = -.125f, c.position[0] = eye ? .5f : -.5f, c.fov = .9f, c.depth_inverted = 1;
+      arrived("slSetConstants", constants(&c, token, &view), 101, {&c, token, &view});
+      sl::Resource r{};
+      r.type = sl::Resource::id, r.version = 1, r.native = color, r.state = 4;
+      const sl::Tag tags[2] = {{{nullptr, sl::Tag::id, 1}, &r, 3, 0, {0, 0, W, H}},
+                               {{nullptr, sl::Tag::id, 1}, nullptr, 2, 1, {}}};
+      arrived("slSetTagForFrame", tag_frame(token, &view, tags, 2, list), 0, {token, &view, tags, number(2), list});
+      const sl::Base odd{nullptr, {0xabcdef01}, 9};
+      const sl::Base* inputs[] = {&view, &tags[0], &odd};
+      arrived("slEvaluateFeature", evaluate(0, token, inputs, 3, list), 0, {number(0), token, inputs, number(3), list});
+    }
+    // The older call, no list, and a structure the probe doesn't know.
+    sl::Viewport view{{nullptr, sl::Viewport::id, 1}, 7};
+    const sl::Tag strange{{nullptr, {0x12345678}, 3}, nullptr, 0, 0, {}};
+    arrived("slSetTag", tag(&view, &strange, 1, nullptr), 102, {&view, &strange, number(1), nullptr});
+    arrived("slSetConstants", constants(nullptr, token, &view), 101, {nullptr, token, &view});
+  }
+};
 }  // namespace
 
 int main(int argc, char** argv) {
-  LoadLibraryW(L"sl.interposer.dll");  // the runner puts a stand-in there: the probe has to notice it
+  Streamline streamline;  // the runner puts a stand-in there: the probe has to notice it
   ComPtr<ID3D12Device> dev;
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
   ComPtr<ID3D12CommandQueue> queue, async;
@@ -445,6 +498,7 @@ int main(int argc, char** argv) {
     D3D12_TEXTURE_COPY_LOCATION to{readback.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{color.Get()};
     to.PlacedFootprint = print;
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    streamline.frame(color.Get(), list.Get(), frame);
     list->EndEvent();
     CHECK(list->Close());
     ID3D12CommandList* l[] = {list.Get()};
@@ -482,6 +536,8 @@ int main(int argc, char** argv) {
   if (image_file) fclose(image_file);
   printf("picture %016llx drawn %u and %u of %u, %u frames in %.1f ms\n", hash, drawn[0], drawn[1], W * H / 2, frames,
          double(t1.QuadPart - t0.QuadPart) * 1000 / double(hz.QuadPart));
+  fflush(stdout);
+  printf("streamline %u calls\n", streamline.expected);
   fflush(stdout);
   // Both views show something, and neither is all quad: a wrong matrix or an empty frame fails here.
   for (auto n : drawn)
