@@ -178,6 +178,15 @@ Config load() {
   c.head.depth = std::clamp(read_float(L"depth", .38f, L"head"), 0.f, 1.f);
   c.head.motion = std::clamp(read_float(L"motion", 1, L"head"), 0.f, 2.f);
   c.head.reach = std::clamp(read_float(L"reach", 200, L"head"), 0.f, 1000.f);
+  c.openxr.display = read_str(L"display", "auto", L"openxr");
+  c.openxr.width = std::clamp(read_float(L"width", 0, L"openxr"), 0.f, 20.f);
+  c.openxr.distance = std::clamp(read_float(L"distance", 2, L"openxr"), .5f, 8.f);
+  c.openxr.height = std::clamp(read_float(L"height", 0, L"openxr"), -2.f, 2.f);
+  c.openxr.depth = std::clamp(read_float(L"depth", 1, L"openxr"), 0.f, 1.f);
+  c.openxr.reach = std::clamp(read_float(L"reach", .5f, L"openxr"), 0.f, 2.f);
+  c.openxr.predict = std::clamp(read_float(L"predict", 1, L"openxr"), 0.f, 1.f);
+  c.openxr.layer = read_str(L"layer", "quad", L"openxr");
+  c.openxr.recenter_key = read_str(L"recenter_key", "F8", L"openxr");
   c.stereo_mode = read_str(L"mode", "off", L"stereo");
   c.stereo_output = read_str(L"output", "auto", L"stereo");
   // Stereo presents its own composition; Frame Generation (which presents generated frames from
@@ -267,7 +276,7 @@ Config load() {
 }
 
 bool same(const Config& a, const Config& b) {
-  return a.head == b.head && a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
+  return a.head == b.head && a.openxr == b.openxr && a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
          a.fsr_sharpness == b.fsr_sharpness && a.fsr_fp16 == b.fsr_fp16 && a.preset == b.preset && a.debug == b.debug &&
          a.jitter_x == b.jitter_x && a.jitter_y == b.jitter_y && a.mv_x == b.mv_x && a.mv_y == b.mv_y &&
          a.render_scale == b.render_scale && a.particle_samples == b.particle_samples &&

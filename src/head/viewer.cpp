@@ -17,7 +17,9 @@ bool viewer_eyes(Eyes& out) {
   const float half = c.ipd / 2000;
   float at[3] = {c.at[0], c.at[1], c.at[2]};
   if (c.viewer == "eyes" || c.viewer == "openxr") {
-    const float away = c.distance / 1000;
+    Setup s;
+    viewer_setup(s);
+    const float away = s.distance;
     const Eyes rest{{-half, 0, away}, {half, 0, away}, false};
     return c.viewer == "eyes" ? xr::page_eyes(rest, out) : xr::session_eyes(rest, out);
   }
@@ -35,33 +37,47 @@ bool viewer_eyes(Eyes& out) {
   return true;
 }
 
-float viewer_width() {
+void viewer_setup(Setup& s) {
   const HeadConfig& c = config().head;
-  const float shown = c.viewer == "openxr" ? xr::session_width() : 0;
-  return shown > 0 ? shown : c.screen_width / 1000;
+  s.width = c.screen_width / 1000;
+  s.distance = c.distance / 1000;
+  s.depth = c.depth;
+  s.motion = c.motion;
+  s.reach = c.reach / 1000;
+  const xr::Screen shown = c.viewer == "openxr" ? xr::session_screen() : xr::Screen{};
+  if (!(shown.width > 0)) return;
+  s.width = shown.width;
+  if (shown.headset) s.depth = config().openxr.depth, s.reach = config().openxr.reach;
+  else s.reach *= shown.distance / s.distance;
+  s.distance = shown.distance;
 }
 
-void viewer_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer, bool side_by_side, bool nvidia) {
+void viewer_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer, bool side_by_side, bool wide) {
   const HeadConfig& c = config().head;
-  bool on = c.mode != "off" && c.viewer == "openxr";
-  const char* why = nullptr;
+  if (c.viewer != "openxr") return xr::session_stop();
+  const OpenxrConfig& x = config().openxr;
+  xr::session_options({x.display == "headset" ? xr::Options::headset : x.display == "panel" ? xr::Options::panel : xr::Options::automatic,
+                       c.openxr_on_nvidia, c.screen_width / 1000, c.distance / 1000, x.width, x.distance, x.height, x.predict,
+                       x.layer == "projection"});
+  static bool was_down = false;
+  const int key = config_key_vk(x.recenter_key);
+  const bool down = key && (GetAsyncKeyState(key) & 0x8000);
+  if (down && !was_down) xr::session_recentre();
+  was_down = down;
+
   DXGI_SWAP_CHAIN_DESC d{};
-  if (on && !side_by_side) why = "[stereo] is off: there is one eye's picture only";
-  else if (on && SUCCEEDED(sc->GetDesc(&d)) && fg_color::is_hdr(fg_color::space(sc, d.BufferDesc.Format)))
-    why = "the game's HDR is on, and the session is SDR";
-  // A second window with a device of its own in this process can lose the game's device there (docs/OPENXR.md).
-  else if (on && nvidia && !c.openxr_on_nvidia) why = "on NVIDIA it can crash the game ([head] openxr_on_nvidia=1 allows it)";
-  static const char* told = nullptr;
-  if (why && why != told) ACO_LOG("openxr: off: %s", why);
-  told = why;
-  on &= !why;
-  if (!on) return xr::session_stop();
+  const bool hdr = SUCCEEDED(sc->GetDesc(&d)) && fg_color::is_hdr(fg_color::space(sc, d.BufferDesc.Format));
+  static bool told = false;
+  if (hdr && !told) ACO_LOG("openxr: nothing to show: the game's HDR is on, and the session is SDR");
+  told = hdr;
+  if (hdr) return xr::session_blank();
   ComPtr<ID3D11Texture2D> picture;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> imm;
   if (FAILED(real_get_buffer(sc, 0, IID_PPV_ARGS(&picture)))) return;
   picture->GetDevice(&dev);
   dev->GetImmediateContext(&imm);
-  xr::session_show(dev.Get(), imm.Get(), picture.Get());
+  xr::session_show(dev.Get(), imm.Get(), picture.Get(),
+                   wide ? xr::Layout::full : side_by_side ? xr::Layout::squeezed : xr::Layout::flat);
 }
 }  // namespace aco::head

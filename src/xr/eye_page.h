@@ -48,10 +48,13 @@ inline bool eye_at(const float* e, head::Vec3& out) {
   return true;
 }
 // Nor eyes in one place: LeiaSR reports both at (0, 0.1, 0.6), as tracked, while the display's USB is unplugged.
+inline bool both_eyes(const float* left, const float* right, head::Eyes& out) {
+  return eye_at(left, out.left) && eye_at(right, out.right) &&
+         std::hypot(out.right.x - out.left.x, out.right.y - out.left.y, out.right.z - out.left.z) > .02f;
+}
 inline bool eyes_of(const EyePage& page, head::Eyes& out) {
   out.tracking = page.flags & kEyePageTracking;
-  return eye_at(page.left, out.left) && eye_at(page.right, out.right) &&
-         std::hypot(out.right.x - out.left.x, out.right.y - out.left.y, out.right.z - out.left.z) > .02f;
+  return both_eyes(page.left, page.right, out);
 }
 
 // What the picture is drawn for while tracking comes and goes. Lost: the last position is held. Found again:

@@ -54,7 +54,8 @@ bool Runtime::open(std::string& why) {
   const XrNegotiateLoaderInfo loader{XR_LOADER_INTERFACE_STRUCT_LOADER_INFO, XR_LOADER_INFO_STRUCT_VERSION, sizeof(loader), 1,
                                      XR_CURRENT_LOADER_RUNTIME_VERSION, XR_MAKE_VERSION(1, 0, 0), XR_MAKE_VERSION(1, 0x3ff, 0xfff)};
   XrNegotiateRuntimeRequest runtime{XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST, XR_RUNTIME_INFO_STRUCT_VERSION, sizeof(runtime), 0, 0, nullptr};
-  if (XR_FAILED(negotiate(&loader, &runtime)) || !runtime.getInstanceProcAddr) return why = "the OpenXR runtime refused", false;
+  if (XR_FAILED(negotiate(&loader, &runtime)) || !runtime.getInstanceProcAddr)  // Proton's bridge looks once, at launch
+    return why = "no OpenXR service or headset answered when the game was launched: start it first, then the game", false;
   const auto get = runtime.getInstanceProcAddr;
 
   PFN_xrEnumerateInstanceExtensionProperties extensions = nullptr;
@@ -65,18 +66,20 @@ bool Runtime::open(std::string& why) {
   if (!extensions || !create || XR_FAILED(extensions(nullptr, 0, &n, nullptr))) return why = "no OpenXR runtime answers", false;
   std::vector<XrExtensionProperties> offered(n, {XR_TYPE_EXTENSION_PROPERTIES, nullptr, {}, 0});
   extensions(nullptr, n, &n, offered.data());
+  const auto has = [&](const char* w) {
+    return std::any_of(offered.begin(), offered.end(), [&](const auto& e) { return !strcmp(e.extensionName, w); });
+  };
+  if (!has(XR_KHR_D3D11_ENABLE_EXTENSION_NAME)) return why = "the runtime can't take Direct3D 11 pictures", false;
+  rig = has(kViewRig);
   const char* const wanted[] = {XR_KHR_D3D11_ENABLE_EXTENSION_NAME, kViewRig};
-  for (const char* w : wanted)
-    if (std::none_of(offered.begin(), offered.end(), [&](const auto& e) { return !strcmp(e.extensionName, w); }))
-      return why = w == kViewRig ? "this runtime has no window view (XR_DXR_view_rig); headsets are not supported yet"
-                                 : std::string("the runtime has no ") + w, false;
   XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
   strcpy(info.applicationInfo.applicationName, "Pharos");
   info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-  info.enabledExtensionCount = 2;
+  info.enabledExtensionCount = rig ? 2 : 1;
   info.enabledExtensionNames = wanted;
   if (const XrResult r = create(&info, &instance); XR_FAILED(r)) {
     instance = XR_NULL_HANDLE;
+    later = r == XR_ERROR_RUNTIME_UNAVAILABLE || r == XR_ERROR_RUNTIME_FAILURE;
     return why = "xrCreateInstance failed (" + std::to_string(r) + ")", false;
   }
   bool all = true;
@@ -88,9 +91,15 @@ bool Runtime::open(std::string& why) {
   if (!all) return why = "the OpenXR runtime lacks a function", false;
   XrInstanceProperties p{XR_TYPE_INSTANCE_PROPERTIES};
   if (XR_SUCCEEDED(GetInstanceProperties(instance, &p))) name = p.runtimeName;
-  const XrSystemGetInfo display{XR_TYPE_SYSTEM_GET_INFO, nullptr, XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
-  if (const XrResult r = GetSystem(instance, &display, &system); XR_FAILED(r))
-    return why = "no OpenXR display (" + std::to_string(r) + ")", false;
+  in_process = name.find("DisplayXR") != std::string::npos;
+  const XrSystemGetInfo any{XR_TYPE_SYSTEM_GET_INFO, nullptr, XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
+  if (const XrResult r = GetSystem(instance, &any, &system); XR_FAILED(r)) {
+    later = r == XR_ERROR_FORM_FACTOR_UNAVAILABLE || r == XR_ERROR_RUNTIME_FAILURE;
+    return why = later ? "no headset is connected" : "no OpenXR display (" + std::to_string(r) + ")", false;
+  }
+  XrSystemProperties about{XR_TYPE_SYSTEM_PROPERTIES};
+  if (XR_SUCCEEDED(GetSystemProperties(instance, system, &about))) display = about.systemName;
+  panel = rig || display == "HypXRland 3D Display";
   return true;
 }
 

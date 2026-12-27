@@ -25,13 +25,13 @@ def check(what, ok, detail=""):
 
 
 class Game:
-    def __init__(self, n, name, ready, runtime=True, exe=os.environ.get("XT_EXE") or "build/xt/xr_session_test.exe", timeout=90, **env):
+    def __init__(self, n, name, ready, runtime: bool | dict = True, exe=os.environ.get("XT_EXE") or "build/xt/xr_session_test.exe", timeout=90, **env):
         self.n, self.log = n, n.logs / f"{name}.jsonl"
         self.log.unlink(missing_ok=True)
         prefix, stub = WORK / f"prefix-{PROTON.name}", WORK / "steam-stub"
         prefix.mkdir(exist_ok=True)
         stub.mkdir(exist_ok=True)
-        xr = n.xr_env(n.logs / f"{name}.csv") if runtime else {}
+        xr = runtime if isinstance(runtime, dict) else n.xr_env(n.logs / f"{name}.csv") if runtime else {}
         gpu, start = os.environ["XT_GPU"], []
         if gpu == "nvidia":
             xr["VK_LOADER_DRIVERS_SELECT"] = "*nvidia*"
@@ -300,7 +300,12 @@ def test_pharos():
         g.close()
 
 
-for name in sys.argv[1:] or ("live", "lost", "hidden", "none", "pharos"):
-    globals()[f"test_{name}"]()
-print("FAILED" if failed else "all passed", failed or "")
-sys.exit(failed > 0)
+def main(tests, default):
+    for name in sys.argv[1:] or default:
+        tests[f"test_{name}"]()
+    print("FAILED" if failed else "all passed", failed or "")
+    sys.exit(failed > 0)
+
+
+if __name__ == "__main__":
+    main(globals(), ("live", "lost", "hidden", "none", "pharos"))

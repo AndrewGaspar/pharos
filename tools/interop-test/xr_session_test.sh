@@ -7,6 +7,8 @@
 #   xr_session_test.sh [live] [lost] [hidden] [none] [pharos] [cost] [load] [start] [wayland]
 # pharos needs build/xt/pharos: the test program, build/d3d11.dll, Microsoft's d3dcompiler_47.dll
 # (third_party/winsdk-*) and a pharos.ini with [head] mode=miniature viewer=openxr and [stereo] mode=sbs.
+# With XT_MONADO = a directory with a build of WiVRn's Monado in build/ (remote driver on), it runs xr_monado_test.py instead:
+# a headset, and a panel, simulated by Monado as a service of its own in the container. DXR_IMAGE needs its libraries.
 # HYPXR_TOOLS = HypXRland's tools/displayxr, PROTON = a Proton directory, XT_WORK = where the prefix and logs go.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,6 +25,8 @@ options=()  # read by the .py
 for name in XT_CASES XT_ENV XT_EXE XT_HOLD XT_LOAD XT_PRESENT XT_SECONDS; do
   [[ -n ${!name:-} ]] && options+=(-e "$name=${!name}")
 done
+script=xr_session_test.py
+[[ -n ${XT_MONADO:-} ]] && options+=(-v "$XT_MONADO:/w:ro") && script=xr_monado_test.py
 gpu=()
 if [[ ${XT_GPU:-amd} != amd ]]; then
   # waking the NVIDIA GPU can reset XREAL glasses that someone is wearing
@@ -35,4 +39,4 @@ exec podman run --rm --init --name "pharos-xr-$$" --network none --userns=keep-i
   -v "$repo:$repo:ro" -v "$tree:$tree:ro" -v "$cache:$cache:ro" -v "$work:$work" -v "$proton:$proton:O" -w "$repo" \
   -e HOME="$HOME" -e PYTHONDONTWRITEBYTECODE=1 -e DXR_RENDER_NODE="$node" -e DXR_LOGS="$work/logs" -e PROTON="$proton" \
   -e XT_WORK="$work" -e PYTHONPATH="$tools" -e OUT="$cache/proton/hypxr" -e VK_LOADER_DRIVERS_SELECT='*radeon*' \
-  "${DXR_IMAGE:-localhost/hypxrland-ctr:session-dxr}" /usr/bin/python3 tools/interop-test/xr_session_test.py "$@"
+  "${DXR_IMAGE:-localhost/hypxrland-ctr:session-dxr}" /usr/bin/python3 "tools/interop-test/$script" "$@"

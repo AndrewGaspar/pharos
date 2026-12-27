@@ -270,7 +270,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   screen_on_present();
   lab_on_present();
   if constexpr (title::origins)
-    head::viewer_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer), stereo_active() || stereo_wide(self), info.vendor == kNvidia);
+    head::viewer_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer), stereo_active(), stereo_wide(self));
   LARGE_INTEGER a, b, f;
   QueryPerformanceCounter(&a);
   HRESULT hr = S_OK;
