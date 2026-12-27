@@ -40,6 +40,7 @@ values are the writer's, to the last digit printed, and a second `hypxr-eyes` is
 **When the viewer is lost** (`EyeHold`, both sources): the last position is held; when tracking is back the picture
 eases over in 0.4 s; when the source itself is silent for 3 s it eases back to the nominal viewer. Tested for the page and
 the session. DisplayXR keeps answering with the last eyes after `hypxr-eyes` stops, so there the view stays held.
+The page's distance between the eyes is then replaced by a steady one ([HEAD_WINDOW.md](HEAD_WINDOW.md)); the session's is not.
 
 ## The session (`src/xr/session.cpp`, `runtime.cpp`)
 

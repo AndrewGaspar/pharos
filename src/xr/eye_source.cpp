@@ -60,6 +60,7 @@ bool page_eyes(const head::Eyes& rest, head::Eyes& out) {
   static bool seen = false, told = false;
   static int state = -1;
   static EyeHold hold;
+  static EyeDistance distance;
   std::lock_guard guard(lock);
   const double now = seconds();
   if (!page && now >= next_try) {
@@ -81,7 +82,8 @@ bool page_eyes(const head::Eyes& rest, head::Eyes& out) {
   const bool have = read == EyePageRead::ok && now - written < .5 && eyes_of(sample, live);
   seen |= have;
   if (!seen) return false;
-  out = hold.step(have ? &live : nullptr, rest, now);
+  const head::Eyes* const given = have ? &live : nullptr;
+  out = distance.step(hold.step(given, rest, now), given, rest, now);
   if (const int is = have ? live.tracking : 2; is != state && read != EyePageRead::busy) {
     state = is;
     if (is == 2) ACO_LOG("eyes: hypxr-eyes stopped");

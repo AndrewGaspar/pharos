@@ -734,6 +734,7 @@ bool session_eyes(const head::Eyes& rest, head::Eyes& out) {
   const bool have = last.at >= 0 && now - last.at < .5;
   seen |= have;
   if (!seen || g_phase.load() != Phase::running) return seen = false, hold = {}, false;
+  // No EyeDistance: a headset's is exact, and a panel's eyes go back to the runtime with the picture.
   out = hold.step(have ? &last.eyes : nullptr, rest, now);
   std::lock_guard shared(g_lock);
   g_drawn = {out, now, have ? last.shown_at : 0};

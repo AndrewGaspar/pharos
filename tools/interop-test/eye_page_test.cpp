@@ -1,4 +1,4 @@
-// Offline check of the eye page reader and the hold: g++ -std=c++20 -O2 -Wall -Isrc
+// Offline check of the eye page reader, the hold and the steady eye distance: g++ -std=c++20 -O2 -Wall -Isrc
 // tools/interop-test/eye_page_test.cpp -o build/eye_page_test -pthread && build/eye_page_test
 #include "xr/eye_page.h"
 
@@ -83,6 +83,43 @@ int main() {
   check("source silent: held at first", run(3, 5.5, nullptr).left.x == -.23f);
   check("source gone: back to the nominal viewer", run(5.5, 7, nullptr).left.x == -.03f);
   check("no jump", step < .02f);
+
+  // A made-up tracker as page_eyes sees it: the head sways and turns, the distance wanders around 67 mm, falls to
+  // 28 mm for 10 s while still tracked, and tracking is gone for the 7 s after that (the page repeats its last eyes).
+  const head::Eyes nominal{{-.0315f, 0, .6f}, {.0315f, 0, .6f}, false};
+  auto middle = [](const head::Eyes& s) { return head::Vec3{(s.left.x + s.right.x) / 2, (s.left.y + s.right.y) / 2, (s.left.z + s.right.z) / 2}; };
+  xr::EyeHold eased;
+  xr::EyeDistance steady;
+  head::Eyes seen;
+  float off = 0, change = 0, least = 1, most = 0, before = .063f, learned = 0, after_fall = 0;
+  for (int i = 0; i < 120 * 90; ++i) {
+    const double t = i / 120.;
+    const bool fallen = t >= 60 && t < 70, gone = t >= 70 && t < 77;
+    if (!gone) {
+      const float apart = fallen ? .028f : .067f + .004f * float(std::sin(t * 9)) + .002f * float(std::sin(t * 47));
+      const float turn = .6f * float(std::sin(t * .7)), x = .15f * float(std::sin(t * 2)), z = .6f + .05f * float(std::sin(t));
+      const float hx = apart / 2 * std::cos(turn), hz = apart / 2 * std::sin(turn);
+      seen = {{x - hx, .1f, z - hz}, {x + hx, .1f, z + hz}, true};
+    }
+    seen.tracking = !gone;
+    const head::Eyes in = eased.step(&seen, nominal, t), s = steady.step(in, &seen, nominal, t);
+    const float d = xr::apart(s.left, s.right);
+    off = std::max(off, xr::apart(middle(in), middle(s)));
+    change = std::max(change, std::fabs(d - before));
+    least = std::min(least, d), most = std::max(most, d), before = d;
+    if (t < 60) learned = d;
+    if (t < 77) after_fall = d;
+  }
+  check("steady: the point between the eyes passes through", off < 1e-6f);
+  check("steady: starts at the nominal distance and moves to the viewer's", least > .0629f && learned > .065f && most < .068f);
+  check("steady: a fallen distance teaches nothing", std::fabs(after_fall - learned) < 1e-6f);
+  check("steady: no visible change of distance", change < 5e-6f);
+  xr::EyeDistance wide;
+  const head::Eyes far{{-.05f, 0, .6f}, {.05f, 0, .6f}, true}, together{{.1f, 0, .6f}, {.1f, 0, .6f}, true};
+  head::Eyes s = wide.step(far, &far, far, 0);
+  check("steady: a human distance", std::fabs(xr::apart(s.left, s.right) - .074f) < 1e-6f);
+  s = wide.step(together, nullptr, nominal, 1);
+  check("steady: eyes that meet while easing", std::fabs(s.right.x - .137f) < 1e-6f && std::fabs(s.left.x - .063f) < 1e-6f);
   printf("%s (%d samples while written, largest step in 10 ms %.1f mm)\n", failed ? "FAILED" : "ok", good, step * 1000);
   return failed;
 }

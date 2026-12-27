@@ -53,6 +53,19 @@ hits ([STEREO.md](STEREO.md)).
 **The eye page:** when tracking is lost, the last position is held until it returns. If the writer stops, is killed
 or writes an unknown version, the view eases back to the middle after about three seconds.
 
+**A steady eye distance** (`EyeDistance`, `viewer=eyes` only). A camera tracker's distance between the eyes
+wandered by several mm and fell to 20 to 30 mm for many seconds while still marked as tracked, which changed the
+stereo depth. When it fell or came back within 50 ms, the pair closed in on the point midway between the eyes
+and that point stayed: no eye was the better one to keep (*measured*, from one recording of the page with no
+true positions to compare; why the distance falls is unknown). So the midway point is used exactly as it comes,
+with no lag, and only the distance is replaced: it starts at `ipd` and follows the plausible readings (54 to 74
+mm) by at most 0.1 mm a second. The window uses only that point and the distance, so the noisy direction from
+eye to eye needs no smoothing (*static*). On the recording a Python copy of the filter kept the distance within
+3 mm, where the page's ran from 20 to over 100 mm, and moved the midway point by less than 0.001 mm.
+`eye_page_test.cpp` has a made-up tracker with the same faults; it has not been compiled or run yet, nor has
+this been seen in the game. `viewer=openxr` keeps the runtime's distance: a headset's is exact, and a panel's
+eyes go back to the runtime with the picture.
+
 ## Checked live
 
 Commits: A is before the OpenXR merge (`c84573b`), B after it (`0b2eebb` to `a8a8976`).
