@@ -535,6 +535,26 @@ showed one mono frame at startup and one after each of two switches back to 3D. 
 known gap: the first time the presenting thread itself leaves a buffer open isn't caught, only the
 following ones.
 
+**What it costs without Frame Generation** (measured on an RTX 5090, 2026-12-27): 1.4 % at equal crowds,
+which is within the noise. Each run was a fresh start of the same save, spot and view, with 3D on, no cap,
+VSync off and no other game running; three stretches of 30 s from 4 min after loading, once the crowd had settled.
+
+| | v40 (r62) | cached copy (r63) | v40 again (r64) |
+|---|---|---|---|
+| fps, each stretch | 70.7, 69.6, 70.2 | 67.9, 69.2, 66.4 | 68.5, 69.5, 68.4 |
+| fps, mean | 70.2 | 67.8 | 68.8 |
+| frame time, median / p99 (ms) | 13.9 / 27.4 | 14.4 / 27.6 | 14.2 / 27.1 |
+| GPU time per frame (ms, from GPU use) | 11.6 | 11.7 | 11.7 |
+| CPU time per frame, all threads (ms) | 128 | 132 | 130 |
+| extra units / people | 5910 / 1051 | 5790 / 1140 | 5730 / 1124 |
+
+r64 is the fair comparison; r62 had fewer people. The two v40 runs are 2 % apart, so a cost of 1 to 2 % can't be
+ruled out. An earlier pair of readings, 72 fps on v40 (r60) and 60 on the merged build (r61), came from
+runs of different length with a third more extra units in r61, and did not come back here. By the code
+there is no further copy: v40 already passed every recorded map through one, and only the time of the
+real Map has moved. While the save loaded, v40 showed 3 held pairs and 36 mono frames in both runs, the
+new build one held pair.
+
 For a map that is still open (a texture, say), Pharos skips the unsafe replay. For up to three
 consecutive missed presents it displays the last complete stereo pair. A longer interruption shows the
 live scene in both halves until replay resumes. The frame statistics record held pairs and mono
