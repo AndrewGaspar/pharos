@@ -14,7 +14,12 @@ running game can show is marked **unknown**.
   (2026-10-26), so this build is probably newer. Its version number was not read.
 - About 72 GB, released 2026-07-09.
 - Lab instance `resynced` on rayblaster: `quiver lab create` cloned the prefix and install on the same btrfs
-  disk, and free space didn't change (57530 MiB before and after). `net=quiver-only`.
+  disk, and free space didn't change (57530 MiB before and after).
+- **Saves can't leave a lab run** (static and from Quiver's source at the build rayblaster runs; the closed network
+  is checked again before each launch). `net=quiver-only` gives the container no route outside; in Unity's runs
+  `api-ubiservices.ubi.com` was blocked 143 times. Ubisoft Connect is disabled, Quiver's bridge has no upload
+  call, and its save sync reads only the real prefixes. Steam sees no running app, and Steam Cloud calls stay in
+  the instance. The copied saves were moved out of the clone before any launch.
 
 ## Engine
 
@@ -99,7 +104,8 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 - **Streamline is the best seam.** The game calls `slSetConstants`, `slSetTagForFrame` and `slEvaluateFeature`
   and has a `HUDLessColor` name (static). Those are documented NVIDIA interfaces through which a game hands over
   its camera, jitter, depth, motion vectors and HUD-less picture. They could be read there without touching game
-  code. What the game really passes, and when, is unknown until it runs.
+  code, and give a reference for finding the camera in the game's own buffers. DLSS takes a viewport number, so
+  each eye can have its own history. What the game really passes, and when, is unknown until it runs.
 - **Online parts.** `helix.core` exports JSON and MessagePack serialisers; `helix.online_capture` exports
   commands, tasks, capabilities and an engine interface, and was built from a project called `VCAM`. By name it
   is a remotely commanded capture tool (inferred). Neither imports a network library directly, and the
@@ -111,27 +117,47 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 
 Effort is a judgement from our earlier ports, not a measurement.
 
-1. **Stereo 3D** (large). Nothing exists. Two routes:
-   - *Depth-based*: build two eyes from the finished picture and its depth, taken from Streamline. Medium
-     effort, little engine knowledge, shareable by all three new games. Edges beside near objects are guessed,
-     and transparent effects sit at the wrong depth.
-   - *Second eye rendered by replay*, as in Bifrost: right, but large and uncertain here, because GPU-driven
-     culling and ray-traced GI are not a plain list of draws.
+1. **Stereo 3D** (large). Nothing exists. **Decided 2026-12-27: stereo is a really rendered second view, as in
+   Origins.** The feasibility plan is shared with Shadows; what Resynced adds to it is below.
 2. **Frame generation control** (small to medium): automatic multiplier, pacing to the display, cutscenes.
+   Whether DLSS Frame Generation is offered under Proton has to be seen first: Mirage's menu did not offer it.
 3. **Wide displays** (small to medium): cutscene pillarbox, wider field of view, camera distance.
 4. **HDR under Proton** (unknown until run): may need nothing, or only launch settings.
 5. **Settings live in Sight** (medium): the names are plain in the ini; the apply path has to be found.
 6. **Skip intros** (small): a file fix like our others. Cloth rate (small to medium).
 7. **Head window** (medium, after stereo). Tobii's own support might be fed instead; not examined.
 
-**First feature to build: a Streamline reader shared by Mirage, Shadows and Resynced, then depth-based
-side-by-side 3D on it.** The reader is worth having whichever stereo route wins. Skip intros can ship beside it.
+**First to build:** the D3D12 base shared with Shadows, aimed at the second view: loading, the shader bank
+reader, and reading the camera. Skip intros can ship beside it, since it needs no code in the game.
+
+## What a second view has to deal with here (static: names compared with ACShadows.exe)
+
+Names show that something exists in the executable, not that it runs or how. Shared with Shadows unless marked.
+
+- **Geometry is chosen on the GPU.** 102 of 105 `MPH...` (micropolygon) names are shared: tables of visible and
+  occluded instances and clusters, a visibility buffer, and the previous frame's depth pyramid
+  (`MPHPrevFrameHZBTexture`). A second view needs its own culling, and its own previous pyramid.
+  *Resynced only:* `MPHProgrammableRaster` with its visibility buffers. *Shadows only:* the software raster
+  output tables and `...ShadowOnly...` tables.
+- **Ray-traced GI keeps history.** Shared: temporal and spatial reservoirs, NRD, A-trous and MSD denoiser
+  histories. *Resynced only:* `RTGIDiffUpscaleHistory0-2`, `RTGISpecUpscaleHistory0-2`,
+  `RTGISpecularPrevLighting` and probe radiance caches (`RTGIProbeRadianceCache`). Histories made from the
+  screen need one copy per eye; whether the probe caches can be shared is unknown.
+- **Other histories.** Shared: TAA, ambient occlusion, screen-space reflections, depth of field. *Resynced only:*
+  `AerialPerspectiveCloudViewHistory`, `AerialPerspectiveViewDepthHistory`, `ShadowVisibilityHZBPrevFrame`,
+  `TAAPrevLumaBlur` and `TemporalAAMetaDataAccumulation`.
+- **Passes** *Resynced only:* aerial perspective sky, far fog shadow, combined cloud shadow, screen-space shadow,
+  TAA anti-flicker, water particles.
+- **Camera.** Reading or moving it is new work: 85 of 106 `...Handler` names are not in Shadows.
+- **A simpler case to start from:** `raytracing_gi=0` / `gi_mode` should remove the ray-traced histories
+  (inferred from the setting names).
 
 ## Shared and different
 
-- Shared by all three: Streamline with DLSS, Frame Generation and Reflex, so the reader, the side-by-side
-  presenter and the options. Shadows and Resynced should share most renderer knowledge.
-- Different: Streamline 2.11 here against 2.7 (check the structure versions), the camera system, every address,
+- Shared: the side-by-side presenter and the options with all three; one renderer base with Shadows, whose
+  shader bank has the same layout and 235 source names in common (Shadows survey). Streamline is named in Shadows
+  too; in Mirage it was not seen in use.
+- Different: Streamline 2.11 with `slSetTagForFrame` here, 2.7 with `slSetTag` in Shadows; the camera system, every address,
   and the older renderer in Mirage.
 
 ## Not checked
