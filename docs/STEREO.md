@@ -436,15 +436,29 @@ drawn just before the number (captures r36 and r38). Through v38 Pharos also ask
 texture in the slot after the badge's own, but the plain shader never samples that slot (read in its
 disassembly), so it holds whatever the previous UI draw left: under plain draws in captures r36 to r42,
 five kinds of texture or none. With another leftover the badge moved and its number stayed on the game's
-icon plane (read in the code; which texture was left in the player's case wasn't captured). In a
+icon plane. Live on v38 (lab instance pharos-head, run r37; full side by side, 32.5 mm, 4 m) the number
+sat on the badge's edge, inwards in both eyes, while sneaking and in open combat. In the combat capture
+the slot held a 64×64 BC3 texture, already bound for the screen-edge arrow drawn before the badge. It was
+empty in combat with markers off (pharos-head r33) and above an unaware guard with the fix (pharos-head
+r38). In a
 player's side-by-side screenshot of v35 (32.5 mm, 4 m) the number sat 9.5 px of 1920 off centre in each
 eye, in opposite directions: about 2.6 m away, in a badge at about 6.5 m (computed from the measured
 positions, assuming the projection scale 1.35 the offline test uses). The badge is now recognised by its own texture alone.
 `tools/interop-test/head_markers_test.sh` checks this rule against those leftovers, and that badge and
 number stay within 0.0005 NDC of each other in both eyes, with enemies at 3 to 80 m, behind a wall, and
-with the head window (offline: 705 checks in all). The fix hasn't been seen in the game yet, nor has a
-badge above a health bar been captured. Aegis keeps the old rule: no Odyssey capture at hand draws this
-shader.
+with the head window (offline: 707 checks in all). Live with the fix (pharos-head r38, same scene and settings,
+read from screenshots): the number is centred in both eyes above unaware guards, in open combat while
+standing and moving, for a guard behind a wall, and from Senu at 69 and 80 m. In combat the badge, number
+and health bar line up, also with a door edge behind part of the bar. Only one-digit levels were seen in
+the world; two digits are checked offline.
+
+Two smaller separations in that group remain, in v38 and with the fix (live, pharos-head r37 and r38). Above a guard
+who can be assassinated the health bar sits 1 to 2 px of 960 off the badge's centre, in opposite
+directions in the two eyes. The letters of the "Assassinate" prompt spread apart where they cross a
+depth edge: ordinary UI text (vertex shader b1bcca4d) takes its depth per triangle, not per word.
+Both would need the group to share the badge's depth.
+
+Aegis keeps the old rule: no Odyssey capture at hand draws this shader.
 
 The Discovery Tour photo viewer draws its image at zero disparity, with the title, credit and
 body text on a nearer plane. The animated panel on the tour introduction also covers the

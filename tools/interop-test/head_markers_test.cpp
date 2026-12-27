@@ -301,7 +301,8 @@ int main(int argc, char** argv) {
       }
     }
   // Origins binds an enemy's level badge with whatever texture the previous UI draw left in the next
-  // slot. These are what UI draws bound there in captures r36 to r42.
+  // slot. These are what UI draws bound there in captures r36 to r42; 64x64 BC3 is what an edge arrow
+  // left under a badge in combat (instance pharos-head, r37).
   auto texture_desc = [](UINT w, UINT h, DXGI_FORMAT fmt) {
     D3D11_TEXTURE2D_DESC d{};
     d.Width = w, d.Height = h, d.Format = fmt;
@@ -313,7 +314,8 @@ int main(int argc, char** argv) {
   rule("badge", level_badge && !aco::marker_badge(false, art) && !aco::marker_badge(true, texture_desc(64, 64, DXGI_FORMAT_BC3_UNORM)));
   for (const auto& left : {none, texture_desc(16, 16, DXGI_FORMAT_BC1_UNORM), texture_desc(128, 128, DXGI_FORMAT_BC1_UNORM),
                            texture_desc(512, 512, DXGI_FORMAT_BC1_UNORM), texture_desc(4, 256, DXGI_FORMAT_BC3_UNORM),
-                           texture_desc(64, 8, DXGI_FORMAT_BC4_UNORM), texture_desc(512, 512, DXGI_FORMAT_BC4_UNORM)}) {
+                           texture_desc(64, 8, DXGI_FORMAT_BC4_UNORM), texture_desc(64, 64, DXGI_FORMAT_BC3_UNORM),
+                           texture_desc(512, 512, DXGI_FORMAT_BC4_UNORM)}) {
     char what[64];
     std::snprintf(what, sizeof(what), "badge over a leftover %ux%u", left.Width, left.Height);
     rule(what, aco::marker_leads_text(level_badge, false, left));
