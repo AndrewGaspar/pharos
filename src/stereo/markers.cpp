@@ -178,6 +178,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   // Keep that label on its authored HUD plane along with the compass ticks.
   // Odyssey's compass, its top-left tour panel and the bottom control hints
   // stay on the HUD plane as well.
+  // In Origins the font also draws a completed quest's name: only text beside an arrow leaves the HUD.
   bool compassLabel = (scale.w == -1 || hud) && abs(mono.x) < (hud ? 0.36 : 0.24) && mono.y > (hud ? 0.76 : 0.77) &&
                       mono.y < (hud ? 1.0 : 0.90);
   compassLabel = compassLabel || (hud && (mono.y < -0.86 || (mono.x < -0.6 && mono.y > 0.78)));
@@ -225,6 +226,11 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
 #endif
   }
 #endif
+#ifdef HEAD
+  bool onHud = scale.w == -1;
+#else
+  const bool onHud = false;
+#endif
   ray.x += scale.y*(scale.z-targetInvZ);
   float surface = surfaceInvZ(ray);
   if (reticle) {
@@ -269,12 +275,12 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     if (anchor.w <= 0) break;
     float2 apart = mono-anchor.xy;
 #ifdef TEXT
-    bool beside = apart.x > -0.02 && abs(apart.y) < 0.03;
+    bool beside = scale.w > 0 ? apart.x > -0.02 && abs(apart.y) < 0.03 : all(abs(apart) < 0.2);
 #else
     bool beside = abs(apart.x) < 0.07 && abs(apart.y) < 0.1;
 #endif
     if (beside && abs(nativeInvZ*anchor.w-1) < 0.02 && dot(apart,apart) < nearest) {
-      nearest = dot(apart,apart); invZ = anchor.z;
+      nearest = dot(apart,apart); invZ = anchor.z; onHud = false;
       if (windowed) shift = Anchors[k+2].xy;
     }
   }
@@ -324,14 +330,14 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
       v.p.xy = ndc*v.p.w;
     } else
 #endif
-    if (!compassLabel && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched)) v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
+    if (!compassLabel && !onHud && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched)) v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
 #ifdef LOGO
     Recorded rec;
     rec.vertex=v;
     // The label reader consumes the first record of each triangle. Keep the
     // actual target and hit in the second record for the lab's depth probe.
     // The third is the way from the game's view to the drawn one, for the label.
-    rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : float4(mono,invZ,1/nativeInvZ);
+    rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : onHud ? 0 : float4(mono,invZ,1/nativeInvZ);
     outStream.Append(rec);
 #else
     outStream.Append(v);
@@ -559,9 +565,10 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   const bool logo = marker_leads_text(badge, label_background, mask) && shaders[plain ? PlainLogo : Logo] && can_record;
   MarkerGroup::Step group{};
   MarkerRole role = MarkerRole::Ordinary;
-  if (title::origins && can_record && icon_anchor_view && shaders[Icon] && shaders[PlainIcon] && shaders[Text])
+  const bool leads = title::origins && can_record && icon_anchor_view && shaders[Icon] && shaders[PlainIcon] && shaders[Text];
+  if (leads)
     role = plain || sprite ? MarkerRole::Icon : MarkerRole::Text;
-  if (edge) role = hash == 0xd8d8858e469845bcULL ? MarkerRole::EdgeText : MarkerRole::Edge;
+  if (edge) role = hash == 0xd8d8858e469845bcULL ? MarkerRole::EdgeText : marker_arrow(atlas) ? MarkerRole::Edge : MarkerRole::Ordinary;
   if (bracket) role = MarkerRole::Bracket;
   if (logo) role = title::origins && badge ? MarkerRole::Badge : MarkerRole::Logo;
   if (rich) role = MarkerRole::Label;
@@ -587,6 +594,7 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   }
   int sight_eye = -1;
   if (!cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye)) return MarkerDraw::Game;
+  if (edge && !leads) group = {};
   ID3D11ShaderResourceView* target = nullptr;
   if (sight_eye >= 0 && aim_source) {
     ctx->CopySubresourceRegion(aim_pixel.Get(), 0, 0, 0, 0, aim_source.Get(), 0, &center);

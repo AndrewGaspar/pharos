@@ -405,7 +405,6 @@ struct CamCtx {
   int captured_sight_eye = -1;
   bool marker_view = false;
   bool marker_screen = false;
-  bool edge_group = false;
   bool panel = false;
   MarkerGroup group;
   // Original VS camera of the currently bound flat UI pass, before stereo translation.
@@ -1425,7 +1424,7 @@ void cam_finish_command_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   std::lock_guard lock(cs->mutex);
   cs->main.valid = false;
   cs->marker_view = false;
-  cs->edge_group = cs->panel = false;
+  cs->panel = false;
   cs->group = {};
   cs->last_main.valid = false;
   if (cs->chunks.empty()) return;
@@ -1839,18 +1838,9 @@ bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, MarkerGroup::Ste
     // distance labels. Only geometry that lines up with a visible tracked target
     // moves (marker shader, mode 4 for icons and 5 for text).
     const bool hud_tracked = !title::origins && cs->marker_screen && role != MarkerRole::Reticle;
-    if (hud_tracked) {
-      cs->edge_group = false;
-    } else if (cs->marker_screen) {
-      const bool follow = cs->edge_group && (role == MarkerRole::Bracket || role == MarkerRole::Logo);
-      cs->edge_group = role == MarkerRole::Edge || role == MarkerRole::EdgeText;
-      if (!cs->edge_group && !follow && role != MarkerRole::Reticle) return false;
-    } else {
-      cs->edge_group = false;
-    }
     const bool label = role == MarkerRole::Label;
-    // On the flat HUD nothing leads a label, and no other draw reads an anchor.
-    if (cs->marker_screen) *group = {{}, label ? MarkerGroup::Anchor::Label : MarkerGroup::Anchor::None, label && !hud_tracked};
+    if (hud_tracked) *group = {{}, label ? MarkerGroup::Anchor::Label : MarkerGroup::Anchor::None, false};
+    else if (cs->marker_screen) *group = cs->group.next_hud(role);
     else *group = cs->group.next(title::origins && role == MarkerRole::Bracket ? MarkerRole::Icon : role);
     if (group->skip) return false;
     if (cs->target_offset == UINT(-1)) cs->target_offset = put_targets(cs);

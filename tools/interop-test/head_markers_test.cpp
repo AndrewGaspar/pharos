@@ -274,7 +274,8 @@ UiPipe ui_pipe(const BadgePipe& b) {
   }
   return p;
 }
-void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, const Targets& t, const Camera& c, ID3D11ShaderResourceView* depth) {
+void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, const Targets& t, const Camera& c,
+            ID3D11ShaderResourceView* depth, const Camera* hud_text = nullptr) {
   using Role = aco::MarkerRole;
   using Anchor = aco::MarkerGroup::Anchor;
   ComPtr<ID3D11Buffer> cb[2] = {buffer(&t, sizeof(t), D3D11_BIND_CONSTANT_BUFFER), buffer(&c, sizeof(c), D3D11_BIND_CONSTANT_BUFFER)};
@@ -286,10 +287,15 @@ void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, con
   ctx->GSSetConstantBuffers(12, 2, cbs);
   aco::MarkerGroup group;
   for (auto& d : draws) {
-    const auto step = group.next(d.role);
+    const auto step = hud_text ? group.next_hud(d.role) : group.next(d.role);
+    if (hud_text) {
+      const Camera& own = d.role == Role::EdgeText ? *hud_text : c;
+      cb[1] = buffer(&own, sizeof(own), D3D11_BIND_CONSTANT_BUFFER);
+      ctx->GSSetConstantBuffers(13, 1, cb[1].GetAddressOf());
+    }
     d.out = d.in;
     if (step.skip) continue;
-    const auto& s = d.role == Role::Badge ? p.badge : d.role == Role::Label ? p.number : d.role == Role::Text ? p.text
+    const auto& s = d.role == Role::Badge ? p.badge : d.role == Role::Label ? p.number : d.role == Role::Text || d.role == Role::EdgeText || d.role == Role::Bracket ? p.text
                     : d.sprite ? p.icon : p.plain_icon;
     ++checks;
     if (s.records != (step.record != Anchor::None)) ++bad, std::puts("FAIL ui draw records");
@@ -301,7 +307,7 @@ void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, con
     ID3D11ShaderResourceView* views[4] = {nullptr, nullptr, step.read == Anchor::None ? nullptr : p.views[step.read == Anchor::Icon].Get(), depth};
     ID3D11Buffer* so[2] = {s.records ? p.anchors[to].Get() : out.Get(), s.records ? out.Get() : nullptr};
     ctx->IASetVertexBuffers(0, 1, vb.GetAddressOf(), &stride, zero);
-    ctx->VSSetShader(d.role == Role::Label ? p.rich_vs.Get() : d.role == Role::Text || d.sprite ? p.sprite_vs.Get() : p.plain_vs.Get(), nullptr, 0);
+    ctx->VSSetShader(d.role == Role::Label ? p.rich_vs.Get() : d.role == Role::Text || d.role == Role::EdgeText || d.sprite ? p.sprite_vs.Get() : p.plain_vs.Get(), nullptr, 0);
     ctx->GSSetShader(s.gs.Get(), nullptr, 0);
     ctx->SOSetTargets(2, so, zero);
     ctx->GSSetShaderResources(124, 4, views);
@@ -313,6 +319,12 @@ void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, con
     ID3D11ShaderResourceView* none[4]{};
     ctx->GSSetShaderResources(124, 4, none);
   }
+}
+
+void run_hud(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, const Targets& t, const Camera& widget,
+             const Camera& text, ID3D11ShaderResourceView* depth) {
+  ctx->UpdateSubresource(p.anchors[1].Get(), 0, nullptr, std::vector<Vert>(1536).data(), 0, 0);
+  run_ui(p, b, draws, t, widget, depth, &text);
 }
 
 // A square icon the game placed 2.27 m ahead on its own line to `q`, as one triangle whose box is it.
@@ -392,6 +404,9 @@ int main(int argc, char** argv) {
   const auto art = texture_desc(128, 128, DXGI_FORMAT_BC3_UNORM), none = D3D11_TEXTURE2D_DESC{};
   const bool level_badge = aco::marker_badge(true, art);
   rule("badge", level_badge && !aco::marker_badge(false, art) && !aco::marker_badge(true, texture_desc(64, 64, DXGI_FORMAT_BC3_UNORM)));
+  // The arrow's texture against the gauge bars and glows drawn with the same shader (live dumps).
+  rule("edge arrow", aco::marker_arrow(art) && !aco::marker_arrow(texture_desc(128, 128, DXGI_FORMAT_BC4_UNORM)) &&
+                         !aco::marker_arrow(texture_desc(256, 16, DXGI_FORMAT_BC4_UNORM)));
   for (const auto& left : {none, texture_desc(16, 16, DXGI_FORMAT_BC1_UNORM), texture_desc(128, 128, DXGI_FORMAT_BC1_UNORM),
                            texture_desc(512, 512, DXGI_FORMAT_BC1_UNORM), texture_desc(4, 256, DXGI_FORMAT_BC3_UNORM),
                            texture_desc(64, 8, DXGI_FORMAT_BC4_UNORM), texture_desc(64, 64, DXGI_FORMAT_BC3_UNORM),
@@ -566,10 +581,61 @@ int main(int argc, char** argv) {
     for (int k = 0; k < 3; ++k) in.push_back({{(at.x + rnd(-.05f, .05f)) * w, (at.y + rnd(-.05f, .05f)) * w, 0, w}});
     auto a1 = run(head_pipe, in, t, c, depth.Get()), b1 = run(plain_pipe, in, t, c, depth.Get());
     float worst = 0;
+    // Text in the edge font without an arrow beside it stays where the game put it.
+    const auto& want = c.scale.w == -1 ? in : b1;
     for (size_t k = 0; k < a1.size(); ++k)
-      worst = std::fmax(worst, std::fmax(std::fabs(a1[k].p.x - b1[k].p.x), std::fabs(a1[k].p.y - b1[k].p.y)) / w);
+      worst = std::fmax(worst, std::fmax(std::fabs(a1[k].p.x - want[k].p.x), std::fabs(a1[k].p.y - want[k].p.y)) / w);
     ++checks;
     if (worst > 1e-6f) ++bad, std::printf("FAIL off differs (%d) by %g\n", i, worst);
+  }
+  // HUD text in the edge font: a banner across a depth edge stays rigid on the HUD, an edge arrow's
+  // distance moves with its arrow.
+  for (int eye : {-1, 1}) {
+    const float p0 = 1 / lens.x, dv = eye * kEye;
+    std::vector<float> edge(W * H, kNear / 200);
+    for (int i = 0; i < W * H; ++i)
+      if (i % W > W / 2) edge[i] = kNear / 3;
+    auto split = texture(edge);
+    const Camera arrow{{0, 0, 0, -1}, {0, 0, 1 / kNear, 0}, {0, p0 * dv, 1 / kConvergence, 0}, {}, {}, {}};
+    Camera label = arrow;
+    label.scale.w = -1;
+    Targets t{};
+    t.count = 1, t.points[0] = {-3, .3f, 1 / 40.f, 0};  // off the screen to the left
+    auto hud = [](Role role, float x, float y, float half, int glyphs) {
+      UiDraw d{role, true, {}, {}};
+      for (int g = 0; g < glyphs; ++g)
+        for (int k : {0, 1, 2, 2, 1, 3})
+          d.in.push_back({{(x + g * .03f + (k & 1 ? half : -half)) * 2.5f, (y + (k & 2 ? half : -half)) * 2.5f, 0, 2.5f}});
+      return d;
+    };
+    float lo, hi;
+    std::vector<UiDraw> banner{hud(Role::EdgeText, -.2f, .4f, .012f, 14)};
+    run_hud(ui, badges, banner, t, arrow, label, split.Get());
+    moved(banner[0], &lo, &hi);
+    expect("banner stays on the HUD", {lo, hi, 0, 0}, {}, 1e-6f);
+    // The game drew the ring before the distance in one capture and after it in another.
+    for (bool ring_last : {false, true}) {
+      const int ring = ring_last ? 2 : 1;
+      std::vector<UiDraw> pointer{hud(Role::Edge, -.9f, .09f, .03f, 1), hud(Role::EdgeText, -.93f, .0f, .012f, 4)};
+      pointer.insert(pointer.begin() + ring, hud(Role::Bracket, -.89f, .09f, .02f, 1));
+      run_hud(ui, badges, pointer, t, arrow, label, split.Get());
+      const float shift = together("edge arrow, ring and distance", pointer, 0, 3);
+      expect("at the target's depth", {shift, 0, 0, 0}, {p0 * dv * (1 / kConvergence - 1 / 40.f), 0, 0, 0}, .0005f);
+    }
+    // No known target: the arrow takes the scene behind it. What the game draws later stays on the HUD: a
+    // banner, a bar that is no arrow, and an icon after either.
+    t.count = 0;
+    std::vector<UiDraw> lost{hud(Role::Edge, .85f, .6f, .03f, 1),       hud(Role::Bracket, .86f, .6f, .02f, 1),
+                             hud(Role::EdgeText, .7f, .6f, .012f, 4),   hud(Role::EdgeText, -.2f, .52f, .012f, 14),
+                             hud(Role::Bracket, 0, .5f, .02f, 1),       hud(Role::Ordinary, 0, -.87f, .02f, 3),
+                             hud(Role::Bracket, 0, -.86f, .02f, 1)};
+    run_hud(ui, badges, lost, t, arrow, label, split.Get());
+    const float near_shift = together("arrow without a target", lost, 0, 3);
+    expect("at the scene's depth", {near_shift, 0, 0, 0}, {p0 * dv * (1 / kConvergence - 1.005f / 3), 0, 0, 0}, .0005f);
+    for (size_t k = 3; k < lost.size(); ++k) {
+      moved(lost[k], &lo, &hi);
+      expect("HUD after an arrow", {lo, hi, 0, 0}, {}, 1e-6f);
+    }
   }
   std::printf("%s: %d of %d checks failed\n", bad ? "FAILED" : "ok", bad, checks);
   return bad != 0;

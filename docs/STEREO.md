@@ -424,8 +424,7 @@ marker shader then takes an icon back to the game's view, matches its target the
 the way that target moved between the two views. Labels follow their icon. The crosshair, its spread
 marks and icons without a known target march along the game's own line of sight through the drawn
 depth to the first surface it meets. If something hides that point from the moved camera, the scene
-last seen beside the obstacle stands in. Screen-edge widgets and the flat HUD stay where the game
-puts them. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
+last seen beside the obstacle stands in. The head window doesn't move screen-edge widgets or the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
 (offline: icons within 0.001 NDC, the crosshair within 0.006).
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
@@ -469,12 +468,34 @@ depth per letter.
 An icon is two triangles and 62 empty ones at its corner (live dump, r43). They draw nothing, but used to
 record the depth behind the corner, which a label could pick up. Origins' marker shader now drops them.
 
-`tools/interop-test/head_markers_test.sh` runs a whole group through the shader (offline, 1097 checks in
+`tools/interop-test/head_markers_test.sh` runs a whole group through the shader (offline, 1142 checks in
 all): it moves as one in both eyes, also in the head window, with depth edges through the lettering and
 beside the badge; two enemies side by side keep their own depths; an unrelated icon moves as it does alone.
 Live with the fix (pharos-head r45, read from side-by-side screenshots): badge, number, bar, key plate and
 "Assassinate" line up in both eyes in three views with depth edges behind the text, and badge, number and
 bar in open combat with a pillar's edge behind them.
+
+Prompts without a badge use the same rule: "Interact" over a ferryman stayed whole in both eyes with the
+sky and a head behind its letters (live, pharos-head r54).
+
+On Origins' flat HUD only a screen-edge arrow, its ring and its distance leave the HUD plane. The arrow and
+the distance have shaders of their own (8495d24f and d8d8858e), but the game also draws other HUD parts with
+them, and those used to follow the scene behind them too (live dumps and screenshots, r53 and r54):
+- The name of a completed quest took a depth per letter: "Lost and Found" read "Los tand Found" in the left
+  eye. The title above it, the lines beside it and the XP below use other shaders and stayed flat, as did
+  "NEW QUEST", the XP pop-up and "TOUR COMPLETED" with the tour's name.
+- The adrenaline bar slid off its frame in combat, the opposite way in each eye.
+
+The arrow is a 128×128 BC3 texture, where the bars and glows are BC4 masks (every edge draw in the dumps), so
+a mask stays on the HUD. Text in the edge font takes the depth of an arrow within 0.2 of it, and otherwise
+stays on the HUD. The arrow keeps its own rule: its target's depth, limited by the scene it covers. The
+offline test checks a banner across a depth edge, alone and after an arrow, and an arrow with its ring and
+distance, with and without a known target. The game drew the ring before the distance in r54 and after it in
+an older capture, so the test does both.
+Live with the fix and Frame Generation on (r57, read from screenshots of both eyes): the quest's name is whole
+and centred in a generated and a rendered frame, the bar sits on its frame, and arrow, ring and distance shift
+alike in four views. "Assassinate" with its badge, number and bar lines up in three generated frames, and so
+do badge, number and bar in combat. Senu's "Resting" and "Talking" with their distance are whole at 160 m.
 
 Aegis keeps the old rules: no Odyssey capture at hand draws this shader.
 
