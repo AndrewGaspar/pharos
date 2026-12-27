@@ -40,7 +40,7 @@ What Shadows' renderer has that Bifrost has never handled, from shader and resou
 | Library | Version (static) |
 |---|---|
 | DLSS Super Resolution / Frame Generation | 310.2.0 / 310.2.1 |
-| Streamline, with Reflex and PC latency markers | 2.7.15 |
+| Streamline, with Reflex and PC latency markers (`NVStreamline/production`) | 2.7.15 |
 | FidelityFX (upscaling and frame generation) | 1.0.1, December 2024 (the FSR 3.1 generation) |
 | XeSS / XeSS Frame Generation / XeLL | 2.0.2 / 1.2.0 / 1.2.0 |
 | Tobii Game Integration | 6.2.0 |
@@ -106,20 +106,52 @@ Size is relative: S is a setting or a small fix, M one self-contained feature, L
 
 Upscaling itself, FSR for other GPUs, Reflex, native HDR and dynamic resolution are **not** gaps on paper.
 
-### Stereo: two ways
+### Stereo: three ways, on paper
 
-1. **Render the second eye**, as Bifrost does by replaying the command lists. GPU culling would run again for the
-   second eye, which is right for its geometry, but the depth pyramid, visibility history, geometry streaming,
-   probe caches and denoisers all carry state between frames and each needs its own copy or must run once.
-   Ray tracing makes the repeated part expensive. Best picture, very large job, and the frame cost is unmeasured.
-2. **Build the second eye from depth.** The game hands Streamline its depth, motion, jitter and camera, and with
-   frame generation on, the picture without the HUD. A mod can take them there without touching game code, shift
-   the picture by depth and fill what was hidden. The cost doesn't depend on ray tracing or geometry. The picture
-   is worse around near edges and through glass, water and hair. That the inputs can be taken is a reading of the
-   Streamline interface, not tested here.
+All of this is static: names of shaders, passes and buffers. Nothing was timed.
 
-The second way can be judged early and shared with Resynced and probably Mirage, which also ship Streamline. Start
-there, and measure the first way's cost before committing to it.
+**What a second eye would share or repeat, if the frame were rendered for both eyes:**
+
+| Part of the frame | For a second eye |
+|---|---|
+| Sun shadow maps (8 cascades, far shadows), static shadow copies | Shared |
+| Ray-tracing structures, world-space light probes and their cache, GI volumes | Shared, if updated once per frame |
+| Water simulation, particles, wind, hair simulation, skinning, terrain deformation | Shared; must not run twice |
+| Cloud caches, sky and aerial tables | Mostly shared; the clouds' own rendering repeats |
+| Virtual geometry culling, software and hardware rasterising, materials, decals | Repeats, with its own depth pyramid |
+| Light evaluation, sun shadow mask, ambient occlusion, reflections | Repeats |
+| Screen-space GI rays, their hit lighting, denoising and upscaling; ray-traced reflections | Repeats: the expensive part |
+| Fog volume, water surface, transparents, hair, depth of field, upscaler | Repeats |
+
+**What remembers the last frame**, so each eye needs its own copy: `MPHPrevFrameHZBTexture`, the TAA history (or the
+upscaler's), three sets of denoiser history (`NRD*`, `ATrous*`, `MSD*`), the ReSTIR reservoirs, ambient occlusion,
+reflections (`SSSLR_*`), clouds, fog and depth of field. Sharing one copy between two eyes would drag one eye's
+picture into the other. The shadow cascades' previous depth pyramids and the probe caches are not per eye.
+
+1. **Render both eyes by replaying the command lists**, as Bifrost does. GPU culling runs on the GPU from the camera,
+   so a replay with a moved camera culls correctly for that eye. The work is separating the "shared" rows, which must
+   not run twice, from the rest, and duplicating every history above. The best picture. The cost is the whole
+   per-pixel part of the frame again, and it grows with ray tracing. The live slot measures that part first.
+2. **Build the second eye from depth.** The executable names `slSetConstants`, `slSetTag`, `slEvaluateFeature` and
+   `HUDLessColor`: Streamline gets the camera, depth, motion and the picture without the HUD, and a mod could take
+   them there without touching game code. The cost is a few full-screen passes whatever the ray tracing setting.
+   What was hidden behind near edges must be guessed, and glass, water, smoke and hair take the depth of what is
+   behind them. What the game really passes, and whether it does so with frame generation off, is not tested.
+3. **Have the engine draw a second view itself.** No sign that it can draw a second full view:
+   - The passes named are one opaque view, its depth and forward passes, the shadow views, and `DCM`, the dynamic
+     cube map. No shader permutation or string mentions stereo, multi-view or view instancing.
+   - The cube map is a real second camera in the same frame: virtual geometry has its own visibility buffer and
+     G-buffer for it (`MPHDCMVisBuffer`, `MPHDCMGBuffer`). But it is lit by separate, simpler shaders
+     (`DeferredLightCubeMap`), with no temporal pass, reflections or screen GI named for it.
+   - Portrait capture (`PortraitCapture`) and photo mode (`PhotomodeUpscale`, `PhotomodePassthrough`) are
+     full-screen passes over the finished picture, not a new view.
+   - So the engine can rasterise its geometry for another camera, which helps way 1, but its lighting for that
+     camera would not match the main eye. Calling the main view's code twice can't be ruled out from names; it would
+     mean studying the executable's code.
+
+**Recommendation:** way 2 first. It is the only one whose cost is known not to grow with ray tracing, and the reader it
+needs also serves frame generation and DLSS presets in all three new games. Keep way 1 as the quality goal and decide
+it on the measured per-pixel cost. Way 3 is not worth pursuing on this evidence.
 
 ## Shared with other ports
 
@@ -132,6 +164,8 @@ there, and measure the first way's cost before committing to it.
 
 Instance `shadows` on rayblaster, 1920x1080@60, one pad, `net=quiver-only`, licensed through Quiver's bridge and
 Steam barrier. Its copies are reflinks (free space on `/home` did not change at the resolution `df` shows).
+The saves the tool copied in were moved aside inside the clone on 2026-12-27 (`drive_c/survey-aside`), after checking
+that the path and the files' inodes are the clone's. A reflink snapshot is in the instance's `survey-snapshot`.
 
 ## Not checked
 
