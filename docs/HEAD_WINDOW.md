@@ -61,10 +61,10 @@ true positions to compare; why the distance falls is unknown). So the midway poi
 with no lag, and only the distance is replaced: it starts at `ipd` and follows the plausible readings (54 to 74
 mm) by at most 0.1 mm a second. The window uses only that point and the distance, so the noisy direction from
 eye to eye needs no smoothing (*static*). On the recording a Python copy of the filter kept the distance within
-3 mm, where the page's ran from 20 to over 100 mm, and moved the midway point by less than 0.001 mm.
-`eye_page_test.cpp` has a made-up tracker with the same faults; it has not been compiled or run yet, nor has
-this been seen in the game. `viewer=openxr` keeps the runtime's distance: a headset's is exact, and a panel's
-eyes go back to the runtime with the picture.
+3 mm, where the page's ran from 20 to over 100 mm, and moved the midway point by less than 0.001 mm. A tracked
+pair closer than 20 mm counts too, down to 1 mm, where the two are one placeholder position. A made-up tracker
+with the same faults passes `eye_page_test.cpp` (*test*). Not yet seen in the game. `viewer=openxr` keeps the
+runtime's distance: a headset's is exact, and a panel's eyes go back to the runtime with the picture.
 
 ## Checked live
 
