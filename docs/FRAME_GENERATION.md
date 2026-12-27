@@ -725,6 +725,12 @@ index 1 of 1 = index 2 of 3 at t = 0.5).
   release (r163), full rate about 10 s after loading in, and steady 78.0 afterwards where the old cap
   swung between 72 and 80 (r159). Not tested: a real tab-out on a physical monitor, and a scene whose
   GPU load alone is too high for 3x.
+- *One hitch is not a held-back display* (2026-12-27). In a v40 session at 90 Hz one hitch (38.7 fps, then
+  the game waiting for the present thread at 44.5) set that 2.5 % margin, and nothing ever took it back:
+  43.9 rendered fps instead of 45 for the rest of the session (the user's log). Now, with the GPU done
+  early, the cap stays for the first two such windows; the margin needs a third in a row at the full rate
+  with `Present` taking over 0.5 ms on average, and is tried again after 30 s (then 60 s, up to 8 min).
+  Checked by running the old and new rule over made-up series of windows; not live yet.
 - *count=auto* (dynamic): every second, in `[count_min, count_max]` (default 2..4): one step up when
   the headroom cap stays more than 10 % below target / multiplier for 2 s (within 10 % the lower
   multiplier at the headroom cap is the better trade); one step down when the frame's own work

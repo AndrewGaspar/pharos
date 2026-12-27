@@ -513,8 +513,14 @@ The map continues to use terrain depth.
 
 ## Interrupted right-eye replay
 
-Senu's flight can leave a mapped resource open across Present while the game streams scenery.
-Pharos skips the unsafe replay. For up to three consecutive missed presents it displays the last
+Senu's flight, and moving through a crowd, can leave a mapped resource open across Present while the
+game streams scenery. In a v40 session that cost 1458 of 47400 frames (the user's log). Since then
+(not run live yet) a dynamic buffer mapped by another thread than the presenting one is written in a
+cached copy, as in rig capture, and committed at the game's Unmap: nothing is physically mapped at
+Present, and the replay sees the contents this frame drew with. A commit that would fall into the
+second eye's replay waits for its end. Present waits up to 4 ms for uploads that are just being
+committed. `pharos.log` names each kind of map found open once (`stereo: Map open at Present`) and
+counts them every 300 frames. For a map that is still open (a texture, say), Pharos skips the unsafe replay. For up to three consecutive missed presents it displays the last
 complete stereo pair. A longer interruption shows the live scene in both halves until replay
 resumes. The frame statistics record held pairs and mono fallbacks separately. During one
 300-present flight interval in r31, 287 replays completed and 13 presents held a stereo pair.
