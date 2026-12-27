@@ -74,7 +74,11 @@ bool page_eyes(const head::Eyes& rest, head::Eyes& out) {
   EyePage sample;
   head::Eyes live;
   const EyePageRead read = page ? read_eye_page(page, sample) : EyePageRead::no_page;
-  const bool have = read == EyePageRead::ok && eyes_of(sample, live);
+  // A writer that was killed leaves its last page behind, still saying it sees a viewer.
+  static uint32_t sequence = 0;
+  static double written = -1e9;
+  if (read == EyePageRead::ok && sample.sequence != sequence) sequence = sample.sequence, written = now;
+  const bool have = read == EyePageRead::ok && now - written < .5 && eyes_of(sample, live);
   seen |= have;
   if (!seen) return false;
   out = hold.step(have ? &live : nullptr, rest, now);
