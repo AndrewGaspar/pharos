@@ -143,7 +143,7 @@ them. The design (from the code; what was seen live is under "Measured" below):
 
 The ports (Odyssey, Unity, Syndicate) keep their own paths.
 
-**Measured** (commit 35c2321, 2026-12-27; lab instance on an RTX 5090, real clock, headless gamescope
+**Measured** (the build just before the rebase onto v39, 2026-12-27; lab instance on an RTX 5090, real clock, headless gamescope
 3840x1080 at 90 Hz with the stream hint, 1920x1080 per eye, DLAA, Ultra High, `count=2`, Discovery Tour
 in Alexandria with a crowd; run r39, about 4.5 minutes, ended from outside). Two present traces of 1200
 presents each (`tools/fg-pacing.py --sbs`):
