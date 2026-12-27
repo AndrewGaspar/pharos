@@ -168,6 +168,7 @@ Config load() {
   c.reflex_optimize = read_float(L"optimize", 0.0f, L"reflex") != 0.0f;
   c.head.mode = read_str(L"mode", "off", L"head");
   c.head.viewer = read_str(L"viewer", "fixed", L"head");
+  c.head.openxr_on_nvidia = read_float(L"openxr_on_nvidia", 0, L"head") != 0;
   sscanf(read_str(L"at", "", L"head").c_str(), "%f,%f,%f", &c.head.at[0], &c.head.at[1], &c.head.at[2]);
   sscanf(read_str(L"sway", "", L"head").c_str(), "%f,%f,%f", &c.head.sway[0], &c.head.sway[1], &c.head.sway[2]);
   c.head.period = read_float(L"period", 6, L"head");

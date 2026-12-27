@@ -17,6 +17,12 @@ VKH=1.4.329
 if [[ ! -d Vulkan-Headers-$VKH ]]; then
   curl -L https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v$VKH.tar.gz | tar xz
 fi
+# Khronos OpenXR headers (Apache-2.0/MIT) for the window view's OpenXR session (src/xr/). Headers only: no loader.
+XRH=1.1.49
+if [[ ! -d OpenXR-SDK-$XRH ]]; then
+  curl -L https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-$XRH.tar.gz |
+    tar xz --transform "s/^OpenXR-SDK-release-$XRH/OpenXR-SDK-$XRH/"
+fi
 # AMD FidelityFX SDK v1.1.4 (MIT): the host code and HLSL of FSR 3.1.4's upscaler, frame interpolation
 # and optical flow, for Pharos's D3D11 FSR backend (src/fsr/). Only the files that backend builds from
 # (sparse checkout, a few MB of 450). Re-fetched when an older checkout lacks a component.

@@ -33,44 +33,8 @@ struct SockaddrUn {
   char sun_path[108];
 };
 
-// GE-Proton omits some Unix variables, including XDG_RUNTIME_DIR, from the Windows environment.
-std::string unix_env(const char* name) {
-  // GE-Proton exposes the game's own Unix environment, including explicit removals
-  // by the launcher. /proc/self may instead resolve to a shared wineserver.
-  using GetUnixEnv = LONG(WINAPI*)(const char*, char*, unsigned int);
-  static auto get_unix_env = reinterpret_cast<GetUnixEnv>(
-      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "__wine_get_unix_env"));
-  if (get_unix_env) {
-    char value[1024];
-    return get_unix_env(name, value, sizeof value) == 0 ? value : "";
-  }
-  HANDLE f = CreateFileA("Z:\\proc\\self\\environ", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                         OPEN_EXISTING, 0, nullptr);
-  if (f == INVALID_HANDLE_VALUE) return {};
-  std::string all;
-  char buf[4096];
-  DWORD n = 0;
-  while (ReadFile(f, buf, sizeof buf, &n, nullptr) && n > 0) all.append(buf, n);
-  CloseHandle(f);
-  std::string key = std::string(name) + "=";
-  for (size_t p = 0; p < all.size();) {
-    size_t e = all.find('\0', p);
-    if (e == std::string::npos) e = all.size();
-    if (all.compare(p, key.size(), key) == 0) return all.substr(p + key.size(), e - p - key.size());
-    p = e + 1;
-  }
-  return {};
-}
-
-std::string env(const char* name) {
-  char buf[512];
-  DWORD n = GetEnvironmentVariableA(name, buf, sizeof buf);
-  if (n && n < sizeof buf) return std::string(buf, n);
-  return unix_env(name);
-}
-
 std::string instance_root() {
-  std::string xdg = env("XDG_RUNTIME_DIR");
+  std::string xdg = process_env("XDG_RUNTIME_DIR");
   if (xdg.empty()) return {};
   std::string p = "Z:" + xdg + "/hypr/";
   for (auto& c : p)
@@ -99,7 +63,7 @@ SOCKET connect_compositor() {
   static std::string working;
   std::lock_guard lock(mu);
   const std::string root = instance_root();
-  const std::string sig = env("HYPRLAND_INSTANCE_SIGNATURE");
+  const std::string sig = process_env("HYPRLAND_INSTANCE_SIGNATURE");
   if (root.empty() || sig.empty()) return INVALID_SOCKET;
   const std::string preferred = root + sig;
   if (!working.empty()) {
@@ -114,9 +78,9 @@ SOCKET connect_compositor() {
     }
   }
   working.clear();
-  std::string display = env("WAYLAND_DISPLAY");
+  std::string display = process_env("WAYLAND_DISPLAY");
   if (display.empty()) return INVALID_SOCKET;
-  const std::string runtime = env("XDG_RUNTIME_DIR") + "/";
+  const std::string runtime = process_env("XDG_RUNTIME_DIR") + "/";
   if (display.compare(0, runtime.size(), runtime) == 0) display.erase(0, runtime.size());
   WIN32_FIND_DATAA entry{};
   HANDLE it = FindFirstFileA((root + "*").c_str(), &entry);
@@ -406,11 +370,11 @@ void thread_main() {
 
 }  // namespace
 
-bool hypr_available() { return !env("HYPRLAND_INSTANCE_SIGNATURE").empty() && !instance_root().empty(); }
+bool hypr_available() { return !process_env("HYPRLAND_INSTANCE_SIGNATURE").empty() && !instance_root().empty(); }
 
 bool display_hint_sbs() {
   static const bool sbs = [] {
-    const std::string v = env("QUIVER_DISPLAY_STEREO");
+    const std::string v = process_env("QUIVER_DISPLAY_STEREO");
     if (!v.empty() && v != "sbs")
       ACO_LOG("stereo: display hint QUIVER_DISPLAY_STEREO=%s not understood; deciding as on the desktop", v.c_str());
     return v == "sbs";
@@ -496,8 +460,6 @@ void hypr_set_window_tag(const std::string& tag) {
 }
 
 int hypr_display_stereo() { return display_hint_sbs() ? 1 : g_display_stereo.load(); }
-
-std::string process_env(const char* name) { return env(name); }
 
 bool hypr_native_stereo_window(HWND hwnd) {
   if (!hwnd || !hypr_available() || display_hint_sbs()) return false;
