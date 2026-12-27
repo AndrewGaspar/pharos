@@ -1436,7 +1436,7 @@ apply = "live"
 [option."head.mode"]
 type = "enum"
 label = "Window view"
-help = "Draws the scene from where your eyes are in front of the display, so leaning looks around things (experimental). Only the picture changes, not the game's camera or aim. Made for Stereo 3D: in 2D, clouds, light and icons go wrong when you lean."
+help = "Draws the scene from where your eyes are, so leaning looks around things; the game's camera and aim don't change (experimental). Needs Stereo 3D: in 2D, clouds, light and icons go wrong."
 values = [
   { value = "off", label = "Off" },
   { value = "miniature", label = "Miniature world", help = "The game's framing; the display is a window at Stereo 3D's screen distance." },
