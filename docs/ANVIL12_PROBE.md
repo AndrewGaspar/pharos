@@ -66,7 +66,7 @@ vkd3d and DXVK of GE-Proton11-12, the Proton the Shadows instance uses. Built by
   their exact values, indirect draw, compute queue, render pass, enhanced barrier, acceleration structure build,
   placed and reserved resources. The check fails on a capture with one draw removed.
 - All 124 hooked methods declared in MinGW's header have the slot its C declarations give (a separate one-off check).
-  Five newer list methods and one device method were compared with Microsoft's header by reading.
+  Five newer list methods and one device method match the slots in Microsoft's own header.
 
 gamescope itself crashed once in about 14 runs, in its own exit handler after the test had passed. The runner then
 returns 139 although it printed PASSED; run it again.
