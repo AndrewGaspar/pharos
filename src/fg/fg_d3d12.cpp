@@ -3159,8 +3159,12 @@ bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresen
     return true;
   }
 
-  // The rendered pair alone, after the queued ones.
+  // The rendered pair alone, after the queued ones. That wait is ours, not a sign of overload: it must
+  // lower neither the automatic cap nor the measured frame rate.
+  const uint32_t cap_waits = P.cap_join_n;
+  const int64_t join_before = g_join_us;
   join(0);
+  P.cap_join_n = cap_waits;
   int ti = -1;
   if (ID3D11Texture2D* swap_bb = real_backbuffer(sc)) {
     P.ctx->CopyResource(swap_bb, frame.Get());
@@ -3175,7 +3179,7 @@ bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresen
   // cadence; without this the cap would go for the two seconds pacing_update takes to settle.
   constexpr unsigned kShortGap = 30;
   if (want && P.init_state == 2 && (warming_up || Pairs.gap++ < kShortGap)) {
-    S.last_real_present = arrive;
+    S.last_real_present = arrive + (g_join_us - join_before);
   } else {
     S.last_real_present = 0;
     pacing_update(false);
