@@ -6,6 +6,7 @@ Steps, in the order of a whole run:
   host      start Monado                      up       the instance, set up for it
   launch    Origins into the Discovery Tour, with pictures of the title, the menu and the loading screen on the way
   window    3D from several head positions    screens  map, pause menu, stereo off and on
+  icon      a tour icon from several places
   recentre  by F8 and by the runtime          load     frame rates, with the session and without
   lifesize  one look                          lost     the runtime ends and comes back
   quit      the game, with the session on     noruntime  a launch without a runtime
@@ -288,7 +289,6 @@ def step_window():
     look("lean-in", (0, 1.6, -0.3))
     h = head_state()
     check("no frame built with an old or a changed camera", h["late"] == 0 and h["touched"] == 0, f"late {h['late']}, touched {h['touched']}, skipped {h['skipped']}")
-    (OUT / "marker.json").write_text(lab("call", NAME, "marker", must=False))
 
 
 def step_screens():
@@ -321,6 +321,31 @@ def step_screens():
     same("stereo-on", False)
     s = session()
     check("one session through all of it", len(log("openxr: session on")) == 1 and s["session"] == "running" and s["frames"] > frames, json.dumps(s))
+
+
+def step_icon():
+    """A tour icon and the light beam at its place: the icon has to be on it from everywhere, unless something hides the place."""
+    guard()
+    lab("teleport", NAME, "giza-sphinx")
+    lab("wait", NAME, "in-world", "--stable", "4", "--timeout", "60", must=False)
+    crops = Image.new("RGB", (5 * 370, 2 * 340))
+    for n, (name, head) in enumerate((("seat", SEAT), ("left", (-0.15, 1.6, 0)), ("right", (0.15, 1.6, 0)), ("up", (0, 1.7, 0)), ("in", (0.1, 1.55, -0.3)))):
+        look(f"icon-{name}", head, settle=1.5)
+        both = Image.open(OUT / f"icon-{name}-eyes.png")
+        for i in (0, 1):
+            p = np.asarray(both).astype(int)[100:260, i * 960 + 380:i * 960 + 700]
+            y, x = np.nonzero((p[..., 2] > p[..., 0] + 40) & (p[..., 2] > 90))
+            if not len(x):
+                check(f"{name}, eye {i}: the icon is there", False)
+                continue
+            x, y = int(np.median(x)), int(np.median(y))
+            beam = ((p[..., 0] > 215) & (p[..., 1] > 165) & (p[..., 2] < 190))[: max(0, y - 10), max(0, x - 40):x + 40]
+            at = np.nonzero(beam)[1]
+            off = x - max(0, x - 40) - float(np.median(at)) if len(at) else None
+            check(f"{name}, eye {i}: the icon is on its beam", off is not None and abs(off) <= 4, f"{off} px off; see icon-crops.png whether something hides the place")
+            c = i * 960 + 380 + x, 100 + y
+            crops.paste(both.crop((c[0] - 60, c[1] - 70, c[0] + 60, c[1] + 40)).resize((360, 330), Image.Resampling.BICUBIC), (n * 370, i * 340))
+    crops.save(OUT / "icon-crops.png")
 
 
 def step_recentre():
@@ -392,7 +417,13 @@ def step_lost():
 def step_quit():
     guard()
     check("the session still runs", session()["session"] == "running")
-    lab("exec", NAME, "--", "bash", "-c", "w=$(xdotool search --onlyvisible --name Origins | tail -1); xdotool windowquit $w", must=False)
+    # as a player does: the pause menu, Quit to Desktop, yes
+    lab("key", NAME, "Escape")
+    lab("wait", NAME, "frame", "--stable", "--timeout", "15", must=False)
+    lab("click", NAME, "0.135", "0.507", "--expect-change")
+    time.sleep(2)
+    lab("shot", NAME, OUT / "quit-desktop.png")
+    lab("key", NAME, "space")
     out = lab("wait", NAME, "exited", "--timeout", "40", must=False)
     lost = [line for p in sorted(LAB.glob("runs/r*"), key=lambda p: p.stat().st_mtime)[-1:] for f in p.glob("*.log") for line in f.read_text(errors="replace").splitlines() if re.search("DEVICE_LOST|device lost|Unhandled exception", line)]
     check("the game ended without a hang or a lost device", "exited" in out and not lost, f"{out[-200:]} {lost[:2]}")
@@ -400,6 +431,7 @@ def step_quit():
 
 
 def step_noruntime():
+    guard(everywhere=True)
     headset("stop")
     launch(*SETTINGS)
     a = head_state()

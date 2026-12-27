@@ -8,7 +8,8 @@ of `tools/interop-test/xr_session_test.*` under Proton (GE-Proton11-12-x86_64) i
 - on **DisplayXR** v2.79.0-5-g9c0d5bd5a, in the game's process.
 
 The compositor and the runtime ran on an AMD GPU (Radeon 890M), the game on the same one or on an RTX 5070 Laptop (driver 620.85.02).
-**Not tested yet: Origins itself, a real headset, WiVRn's own server, the Odyssey panel.**
+Origins itself ran on that Monado in the lab ("Origins in the lab" below).
+**Not tested yet: a real headset, WiVRn's own server, the Odyssey panel.**
 
 ## The ways
 
@@ -170,12 +171,30 @@ display got 23. The likely reason is that the runtime's work queues behind the g
 HypXRland's image: on DisplayXR, or with `XT_MONADO=<directory with a build of WiVRn's Monado>` the tests of `xr_monado_test.py` on a scripted
 headset. `XT_GPU=nvidia|both` puts the game on the NVIDIA GPU. The files say how they are built.
 
-**Origins in the lab** (`tools/lab/openxr`, not run with the game yet): Monado runs in the test container on the AMD GPU, and its socket and client library go
-into the lab instance's own `lab/` folder, so Quiver, the real prefix and the active runtime stay as they are. Tested with the stand-in in the
-lab's image on the RTX 5070: session, picture and frame within 1 pixel, runtime recentring, the service ending and coming back.
-`head` (`quiver lab call origins head`) includes the session's numbers.
+## Origins in the lab
+
+Lab run r106 (2026-12-26): Discovery Tour, 1280x720 for each eye, `mode=miniature`, `stereo mode=sbs output=sbs`, the game on the RTX 5070, Monado on the AMD GPU,
+stock GE-Proton11-12, real clock. One launch of ten minutes.
+
+| Check | Result (*live*, measured in Monado's picture and looked at) |
+|---|---|
+| Each eye's picture, start-up to world | Right. What is far lies 23 pixels of 960 further right for the right eye, what is nearer than the glass the other way |
+| Leaning 150 mm | The frame stays within 1 pixel of its place in the room; the background shifts 55 pixels with the head, the player character a little against it |
+| Title, main menu, loading screen, map, pause menu, stereo off and on | The same screen and one session. The fog needs a moment after stereo is switched, without the headset too |
+| A tour icon on its light beam (Sphinx) | Within 3 pixels from five places in both eyes, except where the character's head hid the place from one eye: there the icon stood 12 pixels aside. `viewer=fixed` with the same eyes gives the same camera and also moves the hidden icon (STEREO.md, `stereo.markers`) |
+| Frame rate, uncapped | 76.5 fps with the session, 81.2 with `viewer=fixed`; the headset kept 90.0 at 76, 60, 45 and 30 fps, no picture left out |
+| Prediction (`ahead_ms`) | 24 ms at 76 fps, 23 at 60, 28 at 45, 33 at 30; the eyes in the picture were then for the moment it was shown, within 0.5 ms |
+| F8, and the headset's own recentring | The screen is straight ahead again; F8 did nothing else |
+| `life-size` | Runs, 67.5 % of the game's view |
+| Monado ended | The game went on (30 fps cap); about 5 s after Monado was started again the session was back |
+| Quit to Desktop with the session running | Ended in 3 s, no lost device, no Xid |
+
+Not run in Origins: a launch without a runtime (tested with the same DLL and the stand-in in the lab's image), the bow's crosshair, the story, a higher resolution.
+
+`tools/lab/openxr` does it: Monado runs in the test container, and its socket and client library go into the instance's own `lab/` folder, so Quiver, the real
+prefix and the active runtime stay as they are. `head` (`quiver lab call origins head`) includes the session's numbers.
 
     XT_MONADO=... HYPXR_TOOLS=... DXR_IMAGE=... quiver lab gpu --for origins -- \
-      tools/lab/openxr host up launch window screens recentre load lifesize lost quit noruntime down
+      tools/lab/openxr host up launch window screens icon load recentre lifesize lost quit noruntime down
 
 F8 is free in Origins' default keys (read in the lab copy's ControlMappings.xml: of the F keys only F1 and F3 are bound).

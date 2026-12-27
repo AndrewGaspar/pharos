@@ -602,6 +602,10 @@ void worker(uint32_t run, ComPtr<ID3D11Device> game) {
     if (started && s->wanted()) {
       ACO_LOG("openxr: session on %s, %s, %s (%s)", s->rt.name.c_str(), s->gpu, s->panel ? "a 3D panel" : "a headset", s->rt.display.c_str());
       told.clear();
+      {
+        std::lock_guard guard(g_lock);
+        g_why.clear();
+      }
       g_phase = Phase::running;
     }
     const bool good = started && s->loop(), later = s->later && !s->rt.in_process;
