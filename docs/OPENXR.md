@@ -174,7 +174,7 @@ headset. `XT_GPU=nvidia|both` puts the game on the NVIDIA GPU. The files say how
 ## Origins in the lab
 
 Lab run r106 (2026-12-26): Discovery Tour, 1280x720 for each eye, `mode=miniature`, `stereo mode=sbs output=sbs`, the game on the RTX 5070, Monado on the AMD GPU,
-stock GE-Proton11-12, real clock. One launch of ten minutes.
+stock GE-Proton11-12, real clock. One launch of ten minutes, and a second one without the service.
 
 | Check | Result (*live*, measured in Monado's picture and looked at) |
 |---|---|
@@ -188,8 +188,9 @@ stock GE-Proton11-12, real clock. One launch of ten minutes.
 | `life-size` | Runs, 67.5 % of the game's view |
 | Monado ended | The game went on (30 fps cap); about 5 s after Monado was started again the session was back |
 | Quit to Desktop with the session running | Ended in 3 s, no lost device, no Xid |
+| Launched without the service (r107) | The game runs at its cap, one log line says to start the service first. The desktop shows what `[stereo]` asks for: with `output=sbs` two squeezed pictures side by side, two equal ones after `mode=off` |
 
-Not run in Origins: a launch without a runtime (tested with the same DLL and the stand-in in the lab's image), the bow's crosshair, the story, a higher resolution.
+Not run in Origins: the bow's crosshair, the story, a higher resolution.
 
 `tools/lab/openxr` does it: Monado runs in the test container, and its socket and client library go into the instance's own `lab/` folder, so Quiver, the real
 prefix and the active runtime stay as they are. `head` (`quiver lab call origins head`) includes the session's numbers.

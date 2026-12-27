@@ -432,13 +432,17 @@ def step_quit():
 
 def step_noruntime():
     guard(everywhere=True)
-    headset("stop")
+    try:
+        headset("stop", timeout=10)
+    except TimeoutError:
+        print("        no headset was up")
     launch(*SETTINGS)
     a = head_state()
     time.sleep(5)
     b = head_state()
     check("without a runtime the game runs, and the log says why", b["builds"] > a["builds"] + 60 and log("openxr: off"), f"{(b['builds'] - a['builds']) / 5:.0f} fps, {log('openxr:')}")
-    lab("shot", NAME, OUT / "noruntime-desktop.png")
+    cfg("stereo.mode", "off")
+    lab("shot", NAME, OUT / "noruntime-desktop.png", "--settle", "2")
     lab("kill", NAME, must=False)
 
 
