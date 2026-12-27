@@ -284,6 +284,26 @@ if(NOT EXISTS "${FFX_API_DX12}/ffx-api/include/ffx_api/ffx_api.h")
 endif()
 target_include_directories(bifrost SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
 port_version(bifrost bifrost)
+# A passive Direct3D 12 probe for Shadows, Black Flag Resynced and Mirage (docs/ANVIL12_PROBE.md): forwards
+# everything, logs one frame on request, lab only. Not a mod and not packaged. anvil12-probe-test is the
+# Direct3D 12 program that checks it without a game (tools/lab/probe-test).
+add_library(anvil12-probe SHARED EXCLUDE_FROM_ALL src/ports/anvil12_probe.cpp src/ports/anvil12_state.cpp
+  src/ports/anvil12_device.cpp src/ports/anvil12_lists.cpp src/ports/anvil12_streamline.cpp src/core/log.cpp
+  src/core/hook.cpp src/ports/anvil12_probe.def)
+set_target_properties(anvil12-probe PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe"
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe/lib")
+add_executable(anvil12-probe-test EXCLUDE_FROM_ALL tools/probe/anvil12_probe_test.cpp)
+set_target_properties(anvil12-probe-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
+target_link_libraries(anvil12-probe-test PRIVATE d3d12 dxgi)
+foreach(target anvil12-probe anvil12-probe-test)
+  target_include_directories(${target} PRIVATE src)
+  target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+  target_compile_options(${target} PRIVATE -Wall -Wno-unknown-pragmas)
+  target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+  target_link_libraries(${target} PRIVATE dxguid uuid)
+endforeach()
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and
 # camera layout, src/ports/anvil11_profile.h). The log and
