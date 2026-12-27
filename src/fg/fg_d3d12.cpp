@@ -1464,6 +1464,8 @@ struct Presenter {
   std::atomic<int64_t> gpu_lag_sum{0};  // game Present -> DLSS-G GPU end (auto cap with [fg] auto_cap_lag_from=gpu)
   std::atomic<uint32_t> gpu_lag_n{0};
   uint32_t cap_join_n = 0;
+  std::atomic<int64_t> cap_present_us{0};  // time in the Present calls, for the cap
+  std::atomic<uint32_t> cap_present_n{0};
 } P;
 
 // A probe may ask for its own identically sized back buffer before the first
@@ -1692,6 +1694,8 @@ void present_loop() {
     P.seg_us[3] += between;
     P.seg_us[4] += t4 - t_real;
     P.seg_us[5] += t5 - t4;
+    P.cap_present_us += pres_g + (t5 - t4);
+    P.cap_present_n += shown + 1;
     P.delay_gen_us += t_gen_ret - j.arrive_us;
     P.delay_real_us += t_real - j.arrive_us;
     ++P.delay_n;
@@ -1805,6 +1809,8 @@ void pacing_update(bool fg_active) {
     P.gpu_lag_sum = 0;
     P.gpu_lag_n = 0;
     P.cap_join_n = 0;
+    P.cap_present_us = 0;
+    P.cap_present_n = 0;
     return;
   }
   if (now - PC.last < 1000000) return;
@@ -1817,6 +1823,8 @@ void pacing_update(bool fg_active) {
   // [fg] auto_cap_lag_from: ready = when the present thread had the first generated frame (includes
   // waiting for the previous job and the fence wake-up), gpu = when DLSS-G finished on the GPU.
   double lag = cfg.fg_auto_cap_lag_from == "gpu" && gn ? lag_gpu : lag_ready;
+  uint32_t pn = P.cap_present_n.exchange(0);
+  double blocked = pn ? double(P.cap_present_us.exchange(0)) / pn : 0;
   uint32_t waits = P.cap_join_n;
   P.cap_join_n = 0;
   uint64_t w = reflex_wait_us();
@@ -1836,7 +1844,7 @@ void pacing_update(bool fg_active) {
     float cur_cap = g_auto_cap.load();
     float r = refresh_cap(PC.mult);
     float& head = PC.headroom.head;
-    const AutoCapWindow window{now, fps, interval, slack, lag, lag_gpu, waits, cur_cap, r, cfg.fg_auto_cap_lag};
+    const AutoCapWindow window{now, fps, interval, slack, lag, lag_gpu, waits, blocked, cur_cap, r, cfg.fg_auto_cap_lag};
     PC.headroom.update(window);
     // (30 fps as before, lower only where the refresh target at the highest multiplier needs it)
     float flo = cfg.fg_auto_cap_min > 0 ? cfg.fg_auto_cap_min : std::min(30.0f, target > 0 ? target / float(hi) * 0.75f : 30.0f);
@@ -1889,10 +1897,11 @@ void pacing_update(bool fg_active) {
   g_mult = PC.mult;
   static float logged = 0;
   static int logged_mult = 0;
-  if (std::fabs(cap - logged) > 3.0f || PC.mult != logged_mult) {
+  if (std::fabs(cap - logged) > 1.0f || PC.mult != logged_mult) {
     ACO_LOG("fg12: auto cap %.1f fps, %dx (real %.1f fps, DLSS-G done %.1f ms = %.2f frames after the game's Present, game "
-            "waited %u times, limiter/Reflex sleep %.1f ms/frame, headroom cap %.1f, target %.0f Hz; lag ready %.1f / GPU end %.1f ms)",
-            cap, PC.mult, fps, lag / 1000.0, ratio, waits, slack / 1000.0, PC.headroom.head, target, lag_ready / 1000.0, lag_gpu / 1000.0);
+            "waited %u times, limiter/Reflex sleep %.1f ms/frame, headroom cap %.1f, target %.0f Hz; lag ready %.1f / GPU end %.1f ms, Present %.2f ms%s)",
+            cap, PC.mult, fps, lag / 1000.0, ratio, waits, slack / 1000.0, PC.headroom.head, target, lag_ready / 1000.0, lag_gpu / 1000.0,
+            blocked / 1000.0, PC.headroom.display_bound ? ", held back by the display" : "");
     logged = cap;
     logged_mult = PC.mult;
   }
