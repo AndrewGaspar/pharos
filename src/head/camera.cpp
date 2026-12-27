@@ -17,6 +17,7 @@
 #include "head/window.h"
 #include "stereo/geometry.h"
 #include "world/job_tap.h"
+#include "xr/session.h"
 
 namespace aco {
 namespace {
@@ -269,7 +270,7 @@ void head_camera_init() {
     for (int i = 0; i < 16; ++i) add("%s%.5f", i ? "," : "", s.moved[i]);
     o += "],\"projection\":[";
     for (int i = 0; i < 16; ++i) add("%s%.5f", i ? "," : "", s.projection[i]);
-    return o + "]}";
+    return o + "],\"openxr\":" + xr::session_status() + "}";
   });
 }
 }  // namespace aco

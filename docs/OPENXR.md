@@ -169,3 +169,13 @@ display got 23. The likely reason is that the runtime's work queues behind the g
 `screen_test.cpp` and `eye_page_test.cpp` (tools/interop-test) run natively. `xr_session_test.sh` runs the stand-in in a container of
 HypXRland's image: on DisplayXR, or with `XT_MONADO=<directory with a build of WiVRn's Monado>` the tests of `xr_monado_test.py` on a scripted
 headset. `XT_GPU=nvidia|both` puts the game on the NVIDIA GPU. The files say how they are built.
+
+**Origins in the lab** (`tools/lab/openxr`, not run with the game yet): Monado runs in the test container on the AMD GPU, and its socket and client library go
+into the lab instance's own `lab/` folder, so Quiver, the real prefix and the active runtime stay as they are. Tested with the stand-in in the
+lab's image on the RTX 5070: session, picture and frame within 1 pixel, runtime recentring, the service ending and coming back.
+`head` (`quiver lab call origins head`) includes the session's numbers.
+
+    XT_MONADO=... HYPXR_TOOLS=... DXR_IMAGE=... quiver lab gpu --for origins -- \
+      tools/lab/openxr host up launch window screens recentre load lifesize lost quit noruntime down
+
+F8 is free in Origins' default keys (read in the lab copy's ControlMappings.xml: of the F keys only F1 and F3 are bound).

@@ -9,6 +9,7 @@
 # (third_party/winsdk-*) and a pharos.ini with [head] mode=miniature viewer=openxr and [stereo] mode=sbs.
 # With XT_MONADO = a directory with a build of WiVRn's Monado in build/ (remote driver on), it runs xr_monado_test.py instead:
 # a headset, and a panel, simulated by Monado as a service of its own in the container. DXR_IMAGE needs its libraries.
+# With XT_LAB = a Quiver lab instance's lab/ folder too, it runs xr_lab_host.py: that Monado, for the game in the instance (tools/lab/openxr).
 # HYPXR_TOOLS = HypXRland's tools/displayxr, PROTON = a Proton directory, XT_WORK = where the prefix and logs go.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -27,6 +28,7 @@ for name in XT_CASES XT_ENV XT_EXE XT_HOLD XT_LOAD XT_MONADO_CLIENT_GPU XT_MONAD
 done
 script=xr_session_test.py
 [[ -n ${XT_MONADO:-} ]] && options+=(-v "$XT_MONADO:/w:ro") && script=xr_monado_test.py
+[[ -n ${XT_LAB:-} ]] && options+=(-v "$XT_LAB/xr:/xr") && script=xr_lab_host.py
 gpu=()
 if [[ ${XT_GPU:-amd} != amd ]]; then
   # waking the NVIDIA GPU can reset XREAL glasses that someone is wearing

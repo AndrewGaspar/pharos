@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""tools/lab/openxr <step ...>: Origins in the lab on a simulated headset. The game runs in the lab instance on the NVIDIA GPU, Monado
+in a container of its own on the AMD one, the two joined by a socket in the instance's lab/ folder.
+
+Steps, in the order of a whole run:
+  host      start Monado                      up       the instance, set up for it
+  launch    Origins into the Discovery Tour, with pictures of the title, the menu and the loading screen on the way
+  window    3D from several head positions    screens  map, pause menu, stereo off and on
+  recentre  by F8 and by the runtime          load     frame rates, with the session and without
+  lifesize  one look                          lost     the runtime ends and comes back
+  quit      the game, with the session on     noruntime  a launch without a runtime
+  down      everything away, the instance's settings as they were
+
+Every launch first asks this machine, rayblaster and the Deck whether something plays; a machine that doesn't answer stops it. Every step
+asks this machine again and looks at the display and the glasses: if someone sits down, everything is taken down at once.
+Environment: XT_MONADO, HYPXR_TOOLS, DXR_IMAGE as for tools/interop-test/xr_session_test.sh; LAB_INSTANCE; XR_DISPLAY (DP-4).
+Pictures and answers go to build/openxr-lab/.
+"""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+import numpy as np
+from PIL import Image
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+NAME = os.environ.get("LAB_INSTANCE", "origins")
+LAB = pathlib.Path.home() / "Games/quiver-lab/instances" / NAME / "lab"
+XR, OUT = LAB / "xr", REPO / "build/openxr-lab"
+SOURCE = os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-openxr")
+DISPLAY = os.environ.get("XR_DISPLAY", "DP-4")
+PANE, TAN, IPD = (960, 1080), (0.91633, 0.98682), 0.063  # Monado's picture for an eye, half of what it sees
+SEAT = (0, 1.6, 0)
+failed = []
+
+
+def run(*argv, timeout=60, **kw):
+    r = subprocess.run([str(a) for a in argv], capture_output=True, text=True, timeout=timeout, **kw)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def lab(*argv, timeout=120, must=True):
+    code, out = run("quiver", "lab", "--source", SOURCE, *argv, timeout=timeout)
+    if must and code:
+        raise RuntimeError(f"quiver lab {' '.join(map(str, argv))}: {out[-600:]}")
+    return out
+
+
+def call(*argv):
+    r = json.loads(lab("call", NAME, *argv))
+    return r.get("result", r)
+
+
+def cfg(key, value):
+    call("cfg", "--", key, value)
+
+
+def check(what, ok, detail=""):
+    print(f"  {'ok   ' if ok else 'FAIL '} {what}  ({detail})", flush=True)
+    if not ok:
+        failed.append(what)
+
+
+# -- who else is here -------------------------------------------------------------------------------------------------
+
+def someone(everywhere):
+    """Why nothing may run now, or None."""
+    asked = {"framework": ["quiver", "playing"]}
+    if everywhere:
+        asked |= {"rayblaster": ["ssh", "-o", "ConnectTimeout=8", "rayblaster", "~/.local/bin/quiver playing"], "the Deck": ["quiver", "--machine", "deck", "playing"]}
+    for machine, argv in asked.items():
+        code, out = run(*argv, timeout=30)
+        if code or out.split("\n")[0] != "nothing playing":
+            return f"{machine}: {out.splitlines()[0] if out else 'no answer'}"
+    monitors = json.loads(run("hyprctl", "monitors", "-j")[1])
+    if any(m["name"] == DISPLAY and m["dpmsStatus"] for m in monitors):
+        return f"the display {DISPLAY} is on"
+    if any(p.read_text().strip() == "3318" for p in pathlib.Path("/sys/bus/usb/devices").glob("*/idVendor")):
+        return "XREAL glasses are plugged in"
+
+
+def guard(everywhere=False):
+    if why := someone(everywhere):
+        print(f"STOPPED: {why}", flush=True)
+        step_down()
+        sys.exit(4)
+
+
+def xids():
+    return run("journalctl", "-k", "--since", STARTED, "--no-pager")[1].lower().count("xid")
+
+
+# -- the headset ------------------------------------------------------------------------------------------------------
+
+def headset(*words, timeout=60):
+    (XR / "answer").unlink(missing_ok=True)
+    (XR / "cmd.new").write_text(" ".join(map(str, words)))
+    (XR / "cmd.new").rename(XR / "cmd")
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if (XR / "answer").exists():
+            out = (XR / "answer").read_text().strip()
+            if out.startswith("FAILED"):
+                raise RuntimeError(out)
+            return out
+        time.sleep(0.05)
+    raise TimeoutError(f"the headset didn't answer {words}")
+
+
+def screen_at(head, eye, width=2.0, distance=2.0, height=9 / 16, centre=SEAT):
+    """Where an eye sees the screen in its pane, in pixels: left, top, right, bottom. Both look straight ahead."""
+    ex, ey, ez = head[0] + (-IPD / 2, IPD / 2)[eye] - centre[0], head[1] - centre[1], distance + head[2] - centre[2]
+    x = lambda v: PANE[0] / 2 * (1 + (v - ex) / ez / TAN[0])
+    y = lambda v: PANE[1] / 2 * (1 - (v - ey) / ez / TAN[1])
+    return x(-width / 2), y(width * height / 2), x(width / 2), y(-width * height / 2)
+
+
+def look(name, head=SEAT, yaw=0, settle=0.8, **where):
+    """Both eyes' panes, and what each shows on the screen, straightened to 960x540. Saved as NAME.png and NAME-eyes.png."""
+    headset("at", *head, yaw)
+    time.sleep(settle)
+    path = headset("shot", name)
+    whole = Image.open(path)
+    whole.save(OUT / f"{name}.png")
+    eyes = [whole.crop((i * PANE[0], 0, (i + 1) * PANE[0], PANE[1])) for i in (0, 1)]
+    if yaw:
+        return eyes, None
+    flat = [e.transform((960, 540), Image.Transform.EXTENT, screen_at(head, i, **where), Image.Resampling.BICUBIC) for i, e in enumerate(eyes)]
+    both = Image.new("RGB", (1920, 540))
+    for i, f in enumerate(flat):
+        both.paste(f, (i * 960, 0))
+    both.save(OUT / f"{name}-eyes.png")
+    return eyes, [np.asarray(f.convert("L")).astype(float) for f in flat]
+
+
+def edges(eye):
+    """The lit rectangle in a pane."""
+    # by whole columns and rows, so that a dark corner of the scene doesn't matter
+    a = np.asarray(eye).max(axis=2) > 24
+    cols, rows = np.nonzero(a.mean(axis=0) > 0.03)[0], np.nonzero(a.mean(axis=1) > 0.05)[0]
+    return (cols[0], rows[0], cols[-1] + 1, rows[-1] + 1) if len(cols) and len(rows) else None
+
+
+def shifts(a, b, tile=120, reach=60):
+    """How far (pixels, right is positive) each tile of picture a is found again in b, by its best match in the same rows; None if unclear."""
+    out = []
+    for y in range(0, 540 - tile + 1, tile // 2):
+        row = []
+        for x in range(reach, 960 - tile - reach + 1, tile // 2):
+            t = a[y:y + tile, x:x + tile]
+            if t.std() < 6:
+                row.append(None)
+                continue
+            t = (t - t.mean()) / t.std()
+            score = []
+            for d in range(-reach, reach + 1):
+                w = b[y:y + tile, x + d:x + d + tile]
+                score.append(float((t * (w - w.mean())).mean() / (w.std() + 1e-3)))
+            best = int(np.argmax(score))
+            row.append(best - reach if score[best] > 0.75 and 0 < best < 2 * reach else None)
+        out.append(row)
+    return out
+
+
+def rows_of(s):
+    return " / ".join(" ".join("  ." if v is None else f"{v:3d}" for v in row) for row in s)
+
+
+def median(s, rows=slice(None)):
+    v = [d for row in s[rows] for d in row if d is not None]
+    return (float(np.median(v)), len(v)) if v else (0.0, 0)
+
+
+# -- the steps --------------------------------------------------------------------------------------------------------
+
+def head_state():
+    return call("head")
+
+
+def session():
+    return head_state()["openxr"]
+
+
+def log(text):
+    path = next(iter(sorted(LAB.glob("runs/r*/pharos.log"), key=lambda p: p.stat().st_mtime, reverse=True)), None)
+    return [line for line in path.read_text(errors="replace").splitlines() if text in line] if path else []
+
+
+def rates(seconds=10):
+    a, t = head_state(), time.monotonic()
+    time.sleep(seconds)
+    b, dt = head_state(), time.monotonic() - t
+    x, y = a["openxr"], b["openxr"]
+    return {"game": round((b["builds"] - a["builds"]) / dt, 1), "headset": round((y["frames"] - x["frames"]) / dt, 1), "new": round((y["pictures"] - x["pictures"]) / dt, 1),
+            **{k: y[k] - x[k] for k in ("left_out", "refused")}, **{k: y[k] for k in ("age_ms", "ahead_ms", "wait_ms", "end_ms")}}
+
+
+def step_host():
+    guard()
+    XR.mkdir(exist_ok=True)
+    for f in ("ready", "cmd", "answer", "monado_comp_ipc"):
+        (XR / f).unlink(missing_ok=True)
+    build = pathlib.Path(os.environ["XT_MONADO"]) / "build/src/xrt/targets/openxr/libopenxr_monado.so"
+    (XR / build.name).write_bytes(build.read_bytes())
+    run("podman", "run", "--rm", "--entrypoint", "", "--userns=keep-id", "-v", f"{XR}:/x", os.environ["DXR_IMAGE"], "cp", "-L", "/usr/lib/libcjson.so.1", "/x/")
+    (XR / "monado.json").write_text(json.dumps({"file_format_version": "1.0.0", "runtime": {"name": "Monado", "library_path": f"/lab/xr/{build.name}"}}))
+    logs = pathlib.Path.home() / ".cache/ac-dlss-scratch/lab-xr"
+    logs.mkdir(parents=True, exist_ok=True)
+    with open(logs / "host.log", "wb") as f:
+        subprocess.Popen(["timeout", "-k", "5", "5400", REPO / "tools/interop-test/xr_session_test.sh"], env={**os.environ, "XT_LAB": str(LAB), "XT_GPU": "both", "XT_WORK": str(logs)},
+                         stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+    for _ in range(120):
+        if (XR / "ready").exists():
+            return print("  Monado is up")
+        time.sleep(0.5)
+    raise RuntimeError(f"Monado didn't start: {logs}/host.log")
+
+
+def step_up():
+    guard()
+    others = [c for c in run("podman", "ps", "--format", "{{.Names}}")[1].split() if not c.startswith("pharos-xr")]
+    if others:
+        raise RuntimeError(f"other containers run: {others}")
+    lab("edit", NAME, "env.XR_RUNTIME_JSON=/lab/xr/monado.json", "env.LD_LIBRARY_PATH=/lab/xr")
+    lab("up", NAME)
+    join()
+
+
+def join():
+    # Monado's client looks for the service in the container's own runtime folder
+    lab("exec", NAME, "--", "ln", "-sfn", "/lab/xr/monado_comp_ipc", "/tmp/xdg/monado_comp_ipc")
+
+
+SETTINGS = ["head.mode=miniature", "head.viewer=openxr", "stereo.mode=sbs", "stereo.output=sbs", "fg.mode=off", "fg.enabled=0"]
+
+
+def launch(*settings, watch=False):
+    guard(everywhere=True)
+    print("  launching", flush=True)
+    tool = subprocess.Popen([REPO / "tools/lab/launch", "--instance", NAME, "--mod", REPO / "build/mod", "--clock", "real", "--dt", *settings], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    n, end = 0, time.monotonic() + 420
+    while tool.poll() is None:
+        if time.monotonic() > end:
+            tool.terminate()
+            raise RuntimeError("the game didn't get into the world in 7 minutes")
+        time.sleep(6)
+        guard()
+        if watch and log("the screen is placed"):
+            look(f"start-{n:02d}", settle=0)
+            n += 1
+    out = tool.stdout.read()
+    print("  " + "\n  ".join(out.strip().splitlines()[-4:]))
+    if tool.returncode:
+        raise RuntimeError("tools/lab/launch failed")
+
+
+def step_launch():
+    launch(*SETTINGS, watch=True)
+    s = session()
+    check("the session runs in Origins, for a headset", s["session"] == "running" and s["headset"], json.dumps(s))
+    check("eyes side by side at full size", any("2560x720 pictures" in line for line in log("pictures, format")), " | ".join(line[14:] for line in log("openxr:")))
+
+
+def step_window():
+    guard()
+    _, still = look("seat")
+    _, again = look("seat-2")
+    noise, _ = median(shifts(still[0], again[0]))
+    check("standing still, the picture stands still", noise == 0, f"{noise} px")
+    s = shifts(still[0], still[1])
+    d, n = median(s, slice(0, 4))
+    print(f"        right eye against left, by tiles: {rows_of(s)}")
+    check("the eyes aren't swapped: what is far lies further right for the right eye", d > 0 and n > 4, f"{d} px in the upper half, {n} tiles")
+    for name, head, sign in (("right", (0.15, 1.6, 0), 1), ("left", (-0.15, 1.6, 0), -1)):
+        eyes, flat = look(f"lean-{name}", head)
+        s = shifts(still[0], flat[0])
+        d, n = median(s, slice(0, 4))
+        print(f"        leaning {name}, by tiles: {rows_of(s)}")
+        check(f"leaning {name} shifts what is far to the {name} inside the frame", d * sign > 0 and n > 4, f"{d} px in the upper half, {n} tiles")
+        for i in (0, 1):
+            got, want = edges(eyes[i]), screen_at(head, i)
+            check(f"leaning {name}, eye {i}: the frame stands still in the room", got and max(abs(g - w) for g, w in zip(got, want)) < 4, f"{got}, should be {[round(w) for w in want]}")
+    look("lean-up", (0, 1.7, 0))
+    look("lean-in", (0, 1.6, -0.3))
+    h = head_state()
+    check("no frame built with an old or a changed camera", h["late"] == 0 and h["touched"] == 0, f"late {h['late']}, touched {h['touched']}, skipped {h['skipped']}")
+    (OUT / "marker.json").write_text(lab("call", NAME, "marker", must=False))
+
+
+def step_screens():
+    def same(name, flat_picture):
+        eyes, flat = look(name)
+        got = [edges(e) for e in eyes]
+        inside = all(g and all(a - 4 <= v <= b + 4 for v, (a, b) in zip(g, ((w[0], w[2]), (w[1], w[3])) * 2)) for g, w in zip(got, (screen_at(SEAT, 0), screen_at(SEAT, 1))))
+        diff = float(np.abs(flat[0] - flat[1]).mean())
+        lit = min(f.mean() for f in flat)
+        # the halves of a picture shown doubled look alike
+        halves = float(np.corrcoef(flat[0][:, :480].ravel(), flat[0][:, 480:].ravel())[0, 1])
+        check(f"{name}: on the same screen, not black, not doubled", inside and lit > 3 and halves < 0.9, f"{got}, mean {lit:.0f}, halves alike {halves:.2f}, eyes differ by {diff:.1f}")
+        if flat_picture:
+            check(f"{name}: one picture for both eyes", diff < 3, f"{diff:.1f}")
+
+    frames = session()["frames"]
+    for name, keys in (("map", ("m",)), ("pause", ("Escape",))):
+        guard()
+        lab("key", NAME, *keys)
+        lab("wait", NAME, "frame", "--stable", "--timeout", "15", must=False)
+        same(name, False)
+        lab("shot", NAME, OUT / f"{name}-desktop.png")
+        lab("key", NAME, "Escape")
+        lab("wait", NAME, "frame", "--stable", "4", "--timeout", "10", must=False)
+        same(f"after-{name}", False)
+    guard()
+    cfg("stereo.mode", "off")
+    same("stereo-off", True)
+    cfg("stereo.mode", "sbs")
+    same("stereo-on", False)
+    s = session()
+    check("one session through all of it", len(log("openxr: session on")) == 1 and s["session"] == "running" and s["frames"] > frames, json.dumps(s))
+
+
+def step_recentre():
+    guard()
+    centre = (0.4, 1.5, 0.2)
+    headset("at", *centre)
+    time.sleep(0.5)
+    lab("key", NAME, "F8", "--hold", "120")
+    time.sleep(1)
+    eyes, _ = look("recentre-key", centre, centre=centre)
+    got, want = edges(eyes[0]), screen_at(centre, 0, centre=centre)
+    check("F8 puts the screen in front of the player", got and max(abs(g - w) for g, w in zip(got, want)) < 4 and len(log("is placed again")) == 1, f"{got}, should be {[round(w) for w in want]}")
+    lab("shot", NAME, OUT / "after-f8-desktop.png")
+    headset("at", *SEAT)
+    time.sleep(0.5)
+    print("       ", headset("recenter")[-120:])
+    time.sleep(1.5)
+    eyes, _ = look("recentre-runtime")
+    got, want = edges(eyes[0]), screen_at(SEAT, 0)
+    check("so does the headset's own recentring", got and max(abs(g - w) for g, w in zip(got, want)) < 4 and log("the runtime recentred"), f"{got}, should be {[round(w) for w in want]}")
+
+
+def step_load():
+    out = {}
+    lab("set", NAME, "pharos:[reflex]fps_limit=0", "--wait")
+    for name, viewer, limit in (("session", "openxr", 0), ("no session", "fixed", 0), ("session again", "openxr", 0), ("session, 60 fps", "openxr", 60), ("session, 45 fps", "openxr", 45)):
+        guard()
+        cfg("head.viewer", viewer)
+        cfg("reflex.fps_limit", str(limit))
+        time.sleep(8 if viewer == "openxr" else 3)
+        out[name] = rates()
+        print(f"        {name:16} {json.dumps(out[name])}", flush=True)
+    (OUT / "load.json").write_text(json.dumps(out, indent=1))
+    cfg("head.viewer", "openxr")
+    cfg("reflex.fps_limit", "30")
+    time.sleep(8)
+    out = rates()
+    print(f"        {'session, 30 fps':16} {json.dumps(out)}")
+    check("the headset keeps its rate", out["headset"] > 85, str(out["headset"]))
+    print("        host:", lab("host").splitlines()[0])
+
+
+def step_lifesize():
+    guard()
+    cfg("head.mode", "life-size")
+    look("lifesize")
+    look("lifesize-right", (0.15, 1.6, 0))
+    h = head_state()
+    check("life-size runs", h["late"] == 0 and not h["skipped"], f"part {h['part']}, offset {h['offset']}")
+    cfg("head.mode", "miniature")
+
+
+def step_lost():
+    guard()
+    before = head_state()["builds"]
+    headset("stop")
+    time.sleep(8)
+    h = head_state()
+    check("the runtime ended: the game goes on", h["builds"] > before + 100, f"{(h['builds'] - before) / 8:.0f} fps, {h['openxr']['session']}: {h['openxr']['why']}")
+    headset("start")
+    end = time.monotonic() + 20
+    while session()["session"] != "running" and time.monotonic() < end:
+        time.sleep(0.5)
+    time.sleep(2)
+    check("the runtime is back: so is the session", session()["session"] == "running", json.dumps(session()))
+    look("back")
+
+
+def step_quit():
+    guard()
+    check("the session still runs", session()["session"] == "running")
+    lab("exec", NAME, "--", "bash", "-c", "w=$(xdotool search --onlyvisible --name Origins | tail -1); xdotool windowquit $w", must=False)
+    out = lab("wait", NAME, "exited", "--timeout", "40", must=False)
+    lost = [line for p in sorted(LAB.glob("runs/r*"), key=lambda p: p.stat().st_mtime)[-1:] for f in p.glob("*.log") for line in f.read_text(errors="replace").splitlines() if re.search("DEVICE_LOST|device lost|Unhandled exception", line)]
+    check("the game ended without a hang or a lost device", "exited" in out and not lost, f"{out[-200:]} {lost[:2]}")
+    lab("kill", NAME, must=False)
+
+
+def step_noruntime():
+    headset("stop")
+    launch(*SETTINGS)
+    a = head_state()
+    time.sleep(5)
+    b = head_state()
+    check("without a runtime the game runs, and the log says why", b["builds"] > a["builds"] + 60 and log("openxr: off"), f"{(b['builds'] - a['builds']) / 5:.0f} fps, {log('openxr:')}")
+    lab("shot", NAME, OUT / "noruntime-desktop.png")
+    lab("kill", NAME, must=False)
+
+
+def step_down():
+    for argv in (("kill", NAME), ("down", NAME), ("edit", NAME, "env.XR_RUNTIME_JSON=", "env.LD_LIBRARY_PATH=")):
+        print("       ", (lab(*argv, must=False).splitlines() or [""])[-1])
+    try:
+        headset("quit", timeout=10)
+    except (OSError, TimeoutError) as e:
+        print("        the headset:", e)
+    left = run("podman", "ps", "--format", "{{.Names}}")[1]
+    print("        containers left:", left or "none")
+
+
+STARTED = time.strftime("%F %T")
+OUT.mkdir(parents=True, exist_ok=True)
+if __name__ == "__main__":
+    for name in sys.argv[1:] or sys.exit(__doc__):
+        print(f"{name}:", flush=True)
+        try:
+            globals()[f"step_{name}"]()
+        except (RuntimeError, TimeoutError, subprocess.TimeoutExpired, KeyError, ValueError) as e:
+            failed.append(name)
+            print(f"  FAIL  {name}: {e}", flush=True)
+        if n := xids():
+            print(f"STOPPED: {n} new Xid lines in the kernel log", flush=True)
+            step_down()
+            sys.exit(5)
+    print("FAILED" if failed else "all passed", failed or "")
+    sys.exit(bool(failed))
