@@ -143,31 +143,45 @@ them. The design (from the code; what was seen live is under "Measured" below):
 
 The ports (Odyssey, Unity, Syndicate) keep their own paths.
 
-**Measured** (the build just before the rebase onto v39, 2026-12-27; lab instance on an RTX 5090, real clock, headless gamescope
-3840x1080 at 90 Hz with the stream hint, 1920x1080 per eye, DLAA, Ultra High, `count=2`, Discovery Tour
-in Alexandria with a crowd; run r39, about 4.5 minutes, ended from outside). Two present traces of 1200
-presents each (`tools/fg-pacing.py --sbs`):
+**Measured** (2026-12-27; lab instance on an RTX 5090, real clock, headless gamescope 3840x1080 at 90 Hz
+with the stream hint, 1920x1080 per eye, DLAA, Ultra High, `count=2`, a story save in Alexandria). r47 is
+the branch rebased on v39, r48 the same with the cap fix below; r49 (branch) and r50 (v39) are mono at
+1920x1080 and 90 Hz. Present traces of 1200 presents during a slow pan (`tools/fg-pacing.py`):
 
-| | Camera still | Fast pan, seconds after a quality switch |
-|---|---|---|
-| Presents per second | 90.1 (45.1 rendered) | 82.4 (41.2 rendered) |
-| Interval, mean / p1 / p99 / max | 11.1 / 8.2 / 15.8 / 26.9 ms | 12.1 / 7.3 / 35.8 / 77.1 ms |
-| Generated to rendered, mean / sd | 11.12 / 0.10 ms | 11.82 / 1.51 ms |
-| Presents out of order | 0 | 0 |
-| Patches whose generated disparity fits the rendered pairs around it | 872 of 876 | 439 of 455 |
-| Generated frame's place between them, median left / right eye | no motion | 0.500 / 0.500 |
+| | 3D, r47 | 3D, r48 | Mono, r49 | Mono v39, r50 |
+|---|---|---|---|---|
+| Presents per second | 90.1 | 90.2 | 87.9 | 87.9 |
+| Interval, mean / sd | 11.11 / 1.10 ms | 11.10 / 1.11 ms | 11.38 / 1.32 ms | 11.38 / 1.33 ms |
+| Interval, p1 / p99 / max | 7.6 / 14.3 / 22.1 ms | 7.7 / 14.8 / 22.3 ms | 7.3 / 16.2 / 24.4 ms | 6.8 / 15.2 / 24.6 ms |
+| Presents out of order | 0 | 0 | 0 | 0 |
+| Patches whose generated disparity fits the rendered pairs around it | 827 of 832 | 807 of 821 | | |
+| Generated frame's place between them, mean left / right eye | 0.486 / 0.528 | 0.508 / 0.500 | 0.503 | 0.502 |
 
-- The disparity check would fail for swapped or flat eyes. The pan (about 3700 px/s) was too fast for
-  the shift measurement in part of the samples, and the game itself hitched while streaming (game frame
-  up to 157 ms), so its outliers say nothing about the generator yet.
-- **Automatic cap:** 45.0 fps for the 90 Hz display, reached in the world without help. After the switch
-  to DLAA it fell to 31.4 fps for a few seconds and was back at 45 within about 10 s.
-- **Generation:** 0.84 ms GPU per eye, 0.7 ms CPU per frame for both evaluations on the game's thread
-  (`eval CPU`; the input copies aren't in it). The game never waited for the present thread in the
-  steady seconds logged, and no generated frame was dropped in them.
+- **Swapped or flat eyes** would fail the disparity check. None of the pictures looked at had them.
+- **Five minutes of walking and turning** (r47 and r48 each): no crash, no failed evaluation, no dropped
+  generated frame. In r47 the rendered rate averaged 42.1 fps, because each repeated pair made the game
+  wait for the present thread and the automatic cap took that for overload and cut itself, at worst to 33.7 fps.
+  `fg12_present_pair` no longer counts that wait. In r48 the cap stayed at 45.0; the average was 43.8 fps.
+- **Repeated pairs:** while moving, a few frames in 300 aren't replayed for the second eye (the one reason
+  logged in the world is `Map still open at Present`), so the previous pair is shown again and one
+  generated pair is missing. It isn't caused by Frame Generation: r48 logged 1-3 for most of the walk (up
+  to 19 early on), v39 without Frame Generation 0-21 on the same walk (r52).
+- **Pictures** (`[fg] verify=1`, previous / generated / current at full resolution): HUD text, bow slots,
+  crosshair, a "!" marker, the compass icon and walking people are intact in both eyes. Limits: a faint
+  double edge on a horse's fast leg, and the thin compass line and its letters smear where bright detail
+  moves behind them. Mono does the same on the branch (r49) and on v39 (r50).
+- **Menus and switches** (r47): pause, map, photo mode, a teleport to Giza, four rounds of 3D off/on and FG
+  off/on, 1600x900 and back, and quitting (2.3 s) all worked, and the still taken after each step was right.
+  After FG comes back on the rate overshoots (about 68 rendered fps) and settles within about 5 s. Stills
+  can't rule out a single wrong frame during a switch.
+- **Cost** (r47, no cap, three rounds): 79-81 rendered fps in 3D without FG, 69 with it, about 2 ms per
+  frame; 38-39 with `present_thread=2`. Generation takes 0.82 ms GPU per eye, and 0.65 ms CPU per frame
+  on the game's thread for both evaluations. At the cap the game never waited for the present thread.
+  In mono, FG's cost was within the noise on both builds. Uncapped rates differ too much between launches
+  (plain 3D: 67-71 fps on v39 in r52) to compare builds to a few per cent.
 
-Not measured yet: the generated pictures themselves (HUD, markers, crosshair), menus and live switches,
-the whole cost on the game's thread, mono and plain stereo against v38, and a longer run.
+Not checked: enemy level badges with Frame Generation (none came into view), half side by side, more than
+2x in 3D, and the picture in the glasses themselves.
 
 ### Captured Syndicate stereo pair and Automatic frame generation
 
