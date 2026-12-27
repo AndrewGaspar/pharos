@@ -442,7 +442,7 @@ void update_fg(IDXGISwapChain* sc, bool wide, bool stereo) {
   static constexpr FgNote on = "on", mono = "3D is off";
   static constexpr FgNote head{"off: turn Window view off", "off: it doesn't run in 3D with the head-tracked window"};
   static constexpr FgNote openxr{"off: set Viewer to something other than OpenXR", "off: it doesn't run in 3D with OpenXR"};
-  static constexpr FgNote view{"off: set the debug option View to Both eyes", "off: an eye or difference view is shown"};
+  static constexpr FgNote view{"off: set Eyes shown to Both eyes", "off: an eye or difference view is shown"};
   static constexpr FgNote restart{"off: restart the game to turn it on", "off: it starts the next time the game does"};
   static constexpr FgNote buffer = "off: its back buffer couldn't be created";
   S.fg = {};
