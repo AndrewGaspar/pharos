@@ -55,9 +55,15 @@ float read_float(const wchar_t* key, float def, const wchar_t* section = L"upsca
   return s.empty() ? def : static_cast<float>(atof(s.c_str()));
 }
 
+// A switch: 1/0, on/off or true/false. Only switches take words: fps_limit=on isn't one frame a second.
+bool read_switch(const wchar_t* key, bool def, const wchar_t* section = L"upscaler") {
+  const std::string s = read_str(key, "", section);
+  return s.empty() ? def : !_stricmp(s.c_str(), "on") || !_stricmp(s.c_str(), "true") || atof(s.c_str()) != 0;
+}
+
 Config load() {
   Config c;
-  c.enabled = read_float(L"enabled", 1.0f) != 0.0f;
+  c.enabled = read_switch(L"enabled", true);
   // auto: DLSS where NGX runs (NVIDIA), FSR elsewhere (Origins and Odyssey: docs/FSR.md).
   c.backend = read_str(L"backend", "auto");
   c.quality = read_str(L"quality", "custom");
@@ -70,21 +76,21 @@ Config load() {
   c.mv_x = read_float(L"mv_x", 1.0f);
   c.mv_y = read_float(L"mv_y", 1.0f);
   c.render_scale = read_float(L"render_scale", 0.0f);
-  c.particle_samples = read_float(L"particle_samples", 1.0f) != 0;
+  c.particle_samples = read_switch(L"particle_samples", true);
   c.mip_bias = read_str(L"mip_bias", "auto");
   c.mip_bias_offset = read_float(L"mip_bias_offset", 0.0f);
-  c.latency_log = read_float(L"latency_log", 0.0f) != 0.0f;
+  c.latency_log = read_switch(L"latency_log", false);
   c.fg_mode = read_str(L"mode", "off", L"fg");
   c.fg_backend = read_str(L"backend", "auto", L"fg");
   c.fg_mv_scale = read_float(L"mv_scale", 1.0f, L"fg");
-  c.fg_pacing = read_float(L"pacing", 1.0f, L"fg") != 0.0f;
+  c.fg_pacing = read_switch(L"pacing", true, L"fg");
   c.fg_show = read_str(L"show", "both", L"fg");
-  c.fg_debug_fill = read_float(L"debug_fill", 0.0f, L"fg") != 0.0f;
+  c.fg_debug_fill = read_switch(L"debug_fill", false, L"fg");
   c.fg_ngx_log = static_cast<int>(read_float(L"ngx_log", 0.0f, L"fg"));
-  c.fg_bb_format_dxgi = read_float(L"bb_format_dxgi", 0.0f, L"fg") != 0.0f;
+  c.fg_bb_format_dxgi = read_switch(L"bb_format_dxgi", false, L"fg");
   c.fg_input = read_str(L"input", "swapchain", L"fg");
-  c.fg_swap_outputs = read_float(L"swap_outputs", 0.0f, L"fg") != 0.0f;
-  c.fg_hudless = read_float(L"hudless", 1.0f, L"fg") != 0.0f;
+  c.fg_swap_outputs = read_switch(L"swap_outputs", false, L"fg");
+  c.fg_hudless = read_switch(L"hudless", true, L"fg");
   c.fg_refresh_hz = read_float(L"refresh_hz", 0.0f, L"fg");
   c.fg_target_hz = read_float(L"target_hz", 0.0f, L"fg");
   {
@@ -97,22 +103,22 @@ Config load() {
   c.fg_count_min = static_cast<int>(read_float(L"count_min", 2.0f, L"fg"));
   c.fg_count_max = static_cast<int>(read_float(L"count_max", 4.0f, L"fg"));
   c.fg_show_index = static_cast<int>(read_float(L"show_index", 1.0f, L"fg"));
-  c.fg_raw_output = read_float(L"raw_output", 0.0f, L"fg") != 0.0f;
-  c.fg_trace_cu = read_float(L"trace_cu", 0.0f, L"fg") != 0.0f;
-  c.fg_hide_handle64 = read_float(L"hide_handle64", 0.0f, L"fg") != 0.0f;
+  c.fg_raw_output = read_switch(L"raw_output", false, L"fg");
+  c.fg_trace_cu = read_switch(L"trace_cu", false, L"fg");
+  c.fg_hide_handle64 = read_switch(L"hide_handle64", false, L"fg");
   c.fg_present_thread = static_cast<int>(read_float(L"present_thread", 1.0f, L"fg"));
   c.fg_skip = read_str(L"skip", "", L"fg");
-  c.fg_enabled = read_float(L"enabled", 1.0f, L"fg") != 0.0f;
+  c.fg_enabled = read_switch(L"enabled", true, L"fg");
   c.fg_toggle_key = read_str(L"toggle_key", "F9", L"fg");
   c.fg_frame_latency = static_cast<int>(read_float(L"frame_latency", 0.0f, L"fg"));
   c.fg_buffers = static_cast<int>(read_float(L"buffers", 0.0f, L"fg"));
   c.fg_sync = read_str(L"sync", "cpu", L"fg");
-  c.fg_present_gate = read_float(L"present_gate", 1.0f, L"fg") != 0.0f;
-  c.fg_verify = read_float(L"verify", 0.0f, L"fg") != 0.0f;
+  c.fg_present_gate = read_switch(L"present_gate", true, L"fg");
+  c.fg_verify = read_switch(L"verify", false, L"fg");
   c.fg_camera = read_str(L"camera", "engine", L"fg");
-  c.fg_camera_unjitter = read_float(L"camera_unjitter", 1.0f, L"fg") != 0.0f;
+  c.fg_camera_unjitter = read_switch(L"camera_unjitter", true, L"fg");
   c.fg_mv_units = read_str(L"mv_units", "px", L"fg");
-  c.fg_auto_cap = read_float(L"auto_cap", 1.0f, L"fg") != 0.0f;
+  c.fg_auto_cap = read_switch(L"auto_cap", true, L"fg");
   c.fg_auto_cap_lag = read_float(L"auto_cap_lag", 0.7f, L"fg");
   c.fg_auto_cap_lag_from = read_str(L"auto_cap_lag_from", "ready", L"fg");
   c.fg_auto_cap_min = read_float(L"auto_cap_min", 0.0f, L"fg");
@@ -121,10 +127,10 @@ Config load() {
   c.fg_pace = read_str(L"pace", "smooth", L"fg");
   c.fg_pace_relax = read_float(L"pace_relax", 0.5f, L"fg");
   c.fg_done_fence = read_str(L"done_fence", "shared", L"fg");
-  c.fg_ts_guard = read_float(L"ts_guard", 1.0f, L"fg") != 0.0f;
+  c.fg_ts_guard = read_switch(L"ts_guard", true, L"fg");
   c.fg_trace_presents = static_cast<int>(read_float(L"trace_presents", 1200.0f, L"fg"));
   c.fg_trace_shots = static_cast<int>(read_float(L"trace_shots", 120.0f, L"fg"));
-  c.fg12_descriptor_heap = read_float(L"descriptor_heap", 1.0f, L"fg") != 0.0f;
+  c.fg12_descriptor_heap = read_switch(L"descriptor_heap", true, L"fg");
   {
     auto parse = [](const std::string& extra, std::vector<std::pair<std::string, unsigned int>>& out) {
       size_t pos = 0;
@@ -143,7 +149,7 @@ Config load() {
   }
   c.reflex = read_str(L"mode", "on", L"reflex");
   c.reflex_fps_limit = read_float(L"fps_limit", 0.0f, L"reflex");
-  c.reflex_probe = read_float(L"probe", 0.0f, L"reflex") != 0.0f;
+  c.reflex_probe = read_switch(L"probe", false, L"reflex");
   c.reflex_limiter = read_str(L"limiter", "auto", L"reflex");
   c.world_lod_distance = read_float(L"lod_distance", 1.0f, L"world");
   c.world_lod_skip = read_str(L"lod_skip", "", L"world");
@@ -162,13 +168,13 @@ Config load() {
   c.world_npc_units_max = read_float(L"npc_units_max", 0.0f, L"world");
   c.world_npc_units_rate = read_float(L"npc_units_rate", 0.0f, L"world");
   c.world_tls_extend = read_float(L"tls_extend", 1.0f, L"world");
-  c.reflex_markers = read_float(L"markers", 1.0f, L"reflex") != 0.0f;
+  c.reflex_markers = read_switch(L"markers", true, L"reflex");
   c.reflex_marker_set = read_str(L"marker_set", "minimal", L"reflex");
   c.toggle_key = read_str(L"toggle_key", "F10");
-  c.reflex_optimize = read_float(L"optimize", 0.0f, L"reflex") != 0.0f;
+  c.reflex_optimize = read_switch(L"optimize", false, L"reflex");
   c.head.mode = read_str(L"mode", "off", L"head");
   c.head.viewer = read_str(L"viewer", "fixed", L"head");
-  c.head.openxr_on_nvidia = read_float(L"openxr_on_nvidia", 0, L"head") != 0;
+  c.head.openxr_on_nvidia = read_switch(L"openxr_on_nvidia", false, L"head");
   sscanf(read_str(L"at", "", L"head").c_str(), "%f,%f,%f", &c.head.at[0], &c.head.at[1], &c.head.at[2]);
   sscanf(read_str(L"sway", "", L"head").c_str(), "%f,%f,%f", &c.head.sway[0], &c.head.sway[1], &c.head.sway[2]);
   c.head.period = read_float(L"period", 6, L"head");
@@ -198,12 +204,12 @@ Config load() {
   c.stereo_convergence = read_float(L"convergence", 4.0f, L"stereo");
   c.stereo_show = read_str(L"show", "sbs", L"stereo");
   c.stereo_diff_gain = read_float(L"diff_gain", 16.0f, L"stereo");
-  c.stereo_swap = read_float(L"swap", 0.0f, L"stereo") != 0.0f;
+  c.stereo_swap = read_switch(L"swap", false, L"stereo");
   c.stereo_skip = read_str(L"skip", "", L"stereo");
   c.stereo_effects = read_str(L"effects", "ssr,fog,clouds,cloudmarch,shadow,flare,cull", L"stereo");
   c.stereo_aim_eye = read_str(L"aim_eye", "left", L"stereo");
-  c.stereo_markers = read_float(L"markers", 1, L"stereo") != 0;
-  c.display_follow = read_float(L"follow", title::origins ? 0 : 1, L"touch") != 0;
+  c.stereo_markers = read_switch(L"markers", true, L"stereo");
+  c.display_follow = read_switch(L"follow", !title::origins, L"touch");
   c.display_portrait = read_str(L"portrait", "box", L"touch");  // tested on Odyssey only
   c.display_dialog = read_str(L"dialog_portrait", "pan", L"touch");
   c.display_cinematic_bars = read_str(L"cinematic_bars", "game", L"display");
