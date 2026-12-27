@@ -124,7 +124,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Run r10 saw eight jitter positi
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differences on Eivor"; r18, r74' }
 syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
-mirage = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "310.1.0 / 310.2.1"; main menu only, r1', note = "Its menu offers DLSS, XeSS, FSR and its own TAA under Proton. Not seen in the world." }
+mirage = { state = "paper", evidence = 'menu, r1; its input pass ran in r4', note = "Version 310.1.0, with Native for DLAA. Played with DLSS selected in r4, but the picture wasn't compared." }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
 blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
@@ -141,7 +141,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "gave renders of 854×480, 1280�
 valhalla = { state = "lab", evidence = 'PORTS.md "Render scale"; r74, r75, r78' }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Live render scale"; r88 to r91', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", value = 3, effort = 3 }
 unity = { state = "lab", evidence = 'LUMIERE.md "a live DLSS"; r44, r45, r54', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", with = "syndicate", value = 3, effort = 3 }
-mirage = { state = "unknown", note = "Whether a change applies during play." }
+mirage = { state = "paper", evidence = 'menu, r1', note = "Native, Quality, Balanced, Performance and Ultra Performance. The resolution scale is greyed out with DLSS on. Whether a change applies during play is open." }
 shadows = { state = "unknown", evidence = 'SHADOWS.md "Which keys apply without a restart is unknown"', note = "The settings file has the modes." }
 blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "many need a restart or a checkpoint reload"', note = "The settings file has the modes and an exact scale." }
 
@@ -159,7 +159,7 @@ odyssey = { state = "person", evidence = 'FSR.md "reported that Odyssey no longe
 valhalla = { state = "lab", evidence = 'FSR.md "The AMD path was simulated with a DXVK vendor"; r83 to r86', note = "AMD's signed library, so no 16-bit switch. No real AMD card has run it." }
 syndicate = { state = "lab", evidence = 'FSR.md "Verification (Gaslight, framework RTX 5070 Laptop, lab, 2026-12-12)"; r11, r13, r15', note = "SDR only. On a simulated AMD card the game's own picture was corrupt (r12)." }
 unity = { state = "built", evidence = 'LUMIERE.md "FSR 3.1 (built, not run in Unity)"', note = "The runs to do are listed in FSR.md.", todo = "Run FSR upscaling and frame generation in Unity (the matrix in FSR.md)" }
-mirage = { state = "paper", evidence = 'main menu only, r1', note = "Its menu offers FSR 3." }
+mirage = { state = "paper", evidence = 'menu, r1', note = "Its menu offers FSR 3." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "FidelityFX (upscaling and frame generation)"', note = "FSR 3.1 generation." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "ships, 4.0.3 library"', note = "Which FSR runs on an NVIDIA card is unknown." }
 
@@ -176,7 +176,7 @@ odyssey = { state = "lab", evidence = "FSR.md, Aegis verification; r32" }
 valhalla = { state = "lab", evidence = "FSR.md, Bifrost verification; r84" }
 syndicate = { state = "built", evidence = 'FSR.md "not compared visually"', note = "Listed as not verified by eye." }
 unity = { state = "built", evidence = "static: shared with Syndicate", with = "syndicate" }
-mirage = { state = "unknown" }
+mirage = { state = "paper", evidence = 'menu, r1; static: the sharpening keys in ACMirage.ini', note = "One strength slider. Whether it acts with every upscaler is open." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "`sharpness_factor`"', note = "A key in its settings file; whether it is for FSR only is unknown." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`sharpness_factor`"', note = "As Shadows." }
 
@@ -295,7 +295,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "2× FG sustained about 30 rende
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r16 loaded the Grantebridgescire save"; r42, r62 to r64', note = "A player's 165 Hz laptop log led to the evenly paced version, which wasn't tried on a real 165 Hz panel.", problem = "The game sometimes exits while checking add-ons or loading a save, in frame generation and 3D runs. Cause open.", todo = "Find why Valhalla sometimes exits at the add-on check or a load", value = 4, effort = 4 }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 800 generated"', note = "Off by default, called experimental.", problem = "In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected.", todo = "Fix SDR frame generation dropping to about 24 rendered fps", value = 5, effort = 3 }
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
-mirage = { state = "missing", evidence = 'r1, r3', note = "It ships and loads NVIDIA's library, but its menu under Proton offers only FSR's generator. Proton's switch for hardware GPU scheduling, which the help text asks for, changed nothing in r3; whether the switch reached the game isn't confirmed.", todo = "Find out why Mirage doesn't offer DLSS frame generation under Proton", value = 5, effort = 2, blocked = "" }
+mirage = { state = "missing", evidence = 'menu, r1, r3', note = "It ships NVIDIA's library (310.2.1) and loads it (r3), but its menu under Proton offers only FSR's generator. GPU scheduling isn't the cause: this Proton reports it as enabled on an NVIDIA card (small test program on the laptop). Nor is the Windows build, 19045, or the driver, which the game reads correctly (r3).", todo = "Find out why Mirage doesn't offer DLSS frame generation under Proton", value = 5, effort = 2, blocked = "" }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
 
@@ -366,7 +366,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "FSR FG at 30 + 30 with midpoint
 valhalla = { state = "lab", evidence = 'PORTS.md "FSR stills and 60/s FSR FG pacing"; r83 to r85' }
 syndicate = { state = "lab", evidence = 'FSR.md "60.1 presents/s: 600 generated and 600 real"; r11' }
 unity = { state = "built", evidence = 'LUMIERE.md "FSR 3.1 (built, not run in Unity)"', todo = "Run FSR upscaling and frame generation in Unity (the matrix in FSR.md)" }
-mirage = { state = "paper", evidence = 'main menu only, r1', note = "The only generator its menu offered under Proton." }
+mirage = { state = "paper", evidence = 'menu, r1, r3', note = "The only generator its menu offers under Proton. Not switched on yet." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"' }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "FSR / XeSS Frame Generation | ships"', note = "Both are in its menu (r1), not applied." }
 
@@ -421,7 +421,7 @@ odyssey = { state = "lab", evidence = 'STEREO.md "Reflex sleep 0.2–0.3 ms"', n
 valhalla = { state = "missing", evidence = '''PORTS.md "Valhalla doesn't use Reflex"''' }
 syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "session of 24 minutes had no hold"' }
 unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity r135: 10"; r157' }
-mirage = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "Streamline (common, dlss, dlss_g, reflex, pcl)"', note = "The library is there, but was not seen in use at the main menu (r1)." }
+mirage = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "Streamline (common, dlss, dlss_g, reflex, pcl)"; menu, r1', note = "The menu only says that low latency comes on with frame generation. Streamline's files weren't loaded in the world (r3)." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "Streamline, with Reflex and PC latency markers"' }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`slReflexSetOptions`"', note = "NVIDIA's library loads; the video menu shows no choice for it (r1)." }
 
@@ -438,7 +438,7 @@ odyssey = { state = "lab", evidence = 'FSR.md "Backend, quality, sharpness and f
 valhalla = { state = "missing", evidence = "static: dist/ports/bifrost-options.toml", note = "Only the cap that comes with frame generation." }
 syndicate = { state = "lab", evidence = 'FRAME_GENERATION.md "Reflex and frame telemetry in Gaslight and Lumière"; r105' }
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "Reflex and frame telemetry in Gaslight and Lumière"; r135' }
-mirage = { state = "paper", evidence = 'static: the frame limit keys in ACMirage.ini' }
+mirage = { state = "paper", evidence = 'menu, r1', note = "A slider that starts at 30 fps. Its upper end wasn't noted." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "`framerate_target`"' }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "Frame rate cap | ships"' }
 
@@ -457,7 +457,7 @@ odyssey = { state = "native", evidence = 'PORTS.md "supplies HDR10 input to DLSS
 valhalla = { state = "unknown", note = "The docs only say frame generation ran in SDR. Whether the upscaler works in the game's HDR mode isn't recorded.", todo = "Find out whether Valhalla outputs HDR and whether the upscaler survives it" }
 syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "their stair-steps until the camera moved (reported from a real session at"; r18 to r26', note = "Played in HDR on the person's own desktop monitor. HDR frame generation hasn't been seen on one." }
 unity = { state = "lab", evidence = 'LUMIERE.md "HDR on a desktop monitor"; r134 to r151', todo = "Look at Unity's HDR on a real HDR monitor", who = "eyes", effort = 1 }
-mirage = { state = "paper", evidence = 'static: the HDR key in ACMirage.ini' }
+mirage = { state = "paper", evidence = 'menu, r1', note = "Its calibration page has HDR settings, greyed out on the lab's SDR screen." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**HDR** is an option"', note = "Unknown under Proton." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "HDR | ships; under Proton unknown"', note = "Players reported the switch turning itself back off on SteamOS in July." }
 
@@ -529,7 +529,7 @@ odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Lapto
 valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Shares the occasional exit while loading, listed under frame generation." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
-mirage = { state = "built", evidence = 'MIRAGE.md "The disparity follows distance"; r7', note = "Both eyes are rendered, with the game's own TAA only. Seen in one street by day.", problem = "Coloured patches in the left eye after a fast turn (r7). Doesn't work with DLSS yet.", todo = "Make 3D work with DLSS in Mirage, each eye with its own history", value = 5, effort = 3 }
+mirage = { state = "built", evidence = 'MIRAGE.md "The disparity follows distance"; r7', note = "Both eyes are rendered. It has run with the game's own TAA only, in one street by day. DLSS for each eye is built but hasn't run in the game.", problem = "Coloured patches in the left eye after a fast turn (r7).", todo = "Make 3D work with DLSS in Mirage, each eye with its own history", value = 5, effort = 2 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"', value = 5, effort = 5, with = "shadows" }
 
@@ -654,7 +654,7 @@ odyssey = { state = "missing", blocked = "the real-display check in Origins" }
 valhalla = { state = "missing", blocked = "the real-display check in Origins", effort = 5 }
 syndicate = { state = "missing", blocked = "the real-display check in Origins" }
 unity = { state = "missing", blocked = "the real-display check in Origins", with = "syndicate" }
-mirage = { state = "missing", note = "It ships Tobii's library, which wasn't loaded at the main menu (r1)." }
+mirage = { state = "missing", note = "It ships Tobii's library, which wasn't loaded at the menu (r1) or in the world (r3). No menu entry was seen." }
 shadows = { state = "missing", evidence = 'SHADOWS.md "Nothing known ships beyond Tobii camera control"' }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "ships through Tobii only"', note = "Tobii moves the camera; it isn't a window." }
 
@@ -709,7 +709,7 @@ odyssey = { state = "native", evidence = 'PORTS.md "Odyssey is Hor+ at both shap
 valhalla = { state = "unknown", note = "The docs say nothing about it.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
 syndicate = { state = "native", evidence = 'GASLIGHT.md "Wide and tall displays"', note = "The mod adds the 32:9 mode the menu can't offer, and keeps odd shapes from quitting at startup." }
 unity = { state = "lab", evidence = 'PORTS.md "in-world with DLSS and 0 failures at 1920×1080, 2560×1600, 2868×1320, 5120×1440"; r52 to r60, r125 to r128' }
-mirage = { state = "unknown" }
+mirage = { state = "paper", evidence = 'menu, r1; static: the aspect keys in ACMirage.ini', note = "It has an aspect ratio setting. Ultrawide and tall screens weren't tried." }
 shadows = { state = "unknown", evidence = 'SHADOWS.md "`KeepStandardAspect`"', note = "Its settings file has keys for wide screens; no shape has been seen." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "Ultrawide gameplay | ships; 5120x1440 stored"', note = "16:10 and phone shapes are unknown." }
 
@@ -743,7 +743,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "0 lays the compass, the tour pa
 valhalla = { state = "unknown", note = "Not looked at.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
 syndicate = { state = "native", evidence = 'FSR.md "HUD in the 16:9 core"; r13', note = "The game keeps its HUD there." }
 unity = { state = "missing", evidence = 'LUMIERE.md "HUD in the centred 16:9 area"', note = "The plan is written." }
-mirage = { state = "unknown" }
+mirage = { state = "paper", evidence = 'menu, r1; static: the wide HUD key in ACMirage.ini', note = "It has an interface area page and a HUD mode for wide screens. Not tried." }
 shadows = { state = "unknown", evidence = 'SHADOWS.md "A stretched-HUD option exists; its behaviour is unknown"' }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "HUD kept to 16:9 on wide displays | probably ships"' }
 
@@ -794,7 +794,7 @@ odyssey = { state = "missing", evidence = '''TOUCH.md "The Options page's Field 
 valhalla = { state = "missing", evidence = "static: no such option" }
 syndicate = { state = "lab", evidence = 'LUMIERE.md "Syndicate r173 (5120x1440 HDR): the same"' }
 unity = { state = "lab", evidence = 'LUMIERE.md "field of view 120 %"; r165' }
-mirage = { state = "unknown" }
+mirage = { state = "paper", evidence = 'menu, r1', note = "A slider in percent, at 100 by default. Its range wasn't noted." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Field of view** 85 to 115 %"' }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "Field of view | ships; range reported too narrow"' }
 
@@ -864,7 +864,7 @@ odyssey = { state = "missing", evidence = "static: src/world/npc.cpp isn't built
 valhalla = { state = "missing", evidence = "static: no such option" }
 syndicate = { state = "missing", evidence = "static: no such option" }
 unity = { state = "missing", evidence = "static: no such option", note = "The game is known for its crowds already.", value = 2 }
-mirage = { state = "unknown" }
+mirage = { state = "unknown", note = "ACMirage.ini has a crowd density key, but the graphics menu showed no such setting (r1)." }
 shadows = { state = "missing", evidence = 'SHADOWS.md "Crowd density, draw distance"' }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "draw distance has a setting; no crowd setting"' }
 
@@ -1163,7 +1163,7 @@ odyssey = { state = "person", evidence = 'FSR.md "On 2026-12-18 the user played"
 valhalla = { state = "lab", evidence = 'PORTS.md "a simulated-AMD run, where `auto` picked FSR"; r85' }
 syndicate = { state = "built", evidence = '''FSR.md "The game's own rendering was corrupt"; r12''', note = "The choice of FSR was right; the picture couldn't be judged with a faked card.", todo = "Run Syndicate and Unity on a real AMD card", blocked = "neither game is installed on the Deck", value = 3 }
 unity = { state = "built", evidence = "FSR.md, Gaslight and Lumière", todo = "Run Syndicate and Unity on a real AMD card", with = "syndicate" }
-mirage = { state = "paper", evidence = 'main menu only, r1', note = "Its menu offers FSR and XeSS." }
+mirage = { state = "paper", evidence = 'menu, r1', note = "Its menu offers FSR and XeSS." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "Upscaling itself, FSR for other GPUs, Reflex, native HDR"' }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "FSR upscaling | ships, 4.0.3 library"' }
 

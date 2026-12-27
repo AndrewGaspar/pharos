@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""eyecheck [--mark DIR] shot.png ...   (side-by-side 3D screenshots, in the order they were taken)
+
+For each block of one eye, finds the best match in the other eye over a range of sideways shifts, and reports
+what is left over. Something drawn in one eye only (a coloured patch, a trail, old tiles) has no match anywhere.
+Edges of near objects have none either, so read the numbers against a run that is known to be good.
+  left/right   blocks without a match, seen from each eye; 'colour' counts those that differ in hue as well
+  moved        mean change since the shot before, per eye. One eye near 0 while the other moves = a stale eye
+--mark writes each shot with the unmatched blocks framed (red: brightness, magenta: hue)."""
+import sys, numpy as np
+from pathlib import Path
+from PIL import Image, ImageDraw
+N, REACH, LUMA, HUE = 16, 16, 28, 22
+def planes(a):
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    return np.stack([.3 * r + .6 * g + .1 * b, r - g, b - g], -1)
+def blocks(d):
+    h, w = d.shape[0] // N, d.shape[1] // N
+    return d[:h * N, :w * N].reshape(h, N, w, N, -1).mean((1, 3))
+def unmatched(a, b):
+    best = None
+    for s in range(-REACH, REACH + 1):
+        d = np.abs(a - np.roll(b, s, 1))
+        if s > 0: d[:, :s] = 999
+        if s < 0: d[:, s:] = 999
+        c = blocks(d); c = np.stack([c[..., 0], c[..., 1:].max(-1)], -1)
+        score = c.sum(-1)
+        if best is None: best, low = c, score
+        else:
+            m = score < low; best = np.where(m[..., None], c, best); low = np.minimum(low, score)
+    best[:, :1] = best[:, -1:] = 0  # the picture's sides show different things
+    return best
+args = sys.argv[1:]; mark = None
+if args[0] == '--mark': mark = Path(args[1]); mark.mkdir(parents=True, exist_ok=True); args = args[2:]
+last = None
+for f in args:
+    im = Image.open(f).convert('RGB'); a = np.asarray(im, float); w = a.shape[1] // 2
+    e = [planes(a[:, :w]), planes(a[:, w:2 * w])]
+    r = [unmatched(e[0], e[1]), unmatched(e[1], e[0])]
+    luma = [x[..., 0] > LUMA for x in r]; hue = [x[..., 1] > HUE for x in r]
+    any_ = [int((l | h).sum()) for l, h in zip(luma, hue)]
+    moved = '' if last is None else f"  moved L {np.abs(e[0]-last[0]).mean():5.1f} R {np.abs(e[1]-last[1]).mean():5.1f}"
+    print(f"{Path(f).name:28} left {any_[0]:4} (colour {int(hue[0].sum()):3})  right {any_[1]:4} (colour {int(hue[1].sum()):3})  of {luma[0].size}{moved}")
+    if mark:
+        d = ImageDraw.Draw(im)
+        for i in (0, 1):
+            for y, x in zip(*np.nonzero(luma[i] | hue[i])):
+                X, Y = i * w + x * N, y * N
+                d.rectangle([X, Y, X + N - 1, Y + N - 1], outline=(255, 0, 255) if hue[i][y, x] else (255, 0, 0))
+        im.save(mark / Path(f).name)
+    last = e

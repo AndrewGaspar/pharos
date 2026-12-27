@@ -62,6 +62,15 @@ asks about frame generation.
 
 The probe (docs/ANVIL12_PROBE.md) will show which of these Mirage uses.
 
+### Checking the two eyes against each other
+
+`tools/lab/eyecheck shot.png ...` takes side-by-side 3D screenshots and counts the 16 px blocks of each eye that have
+no match in the other eye at any shift up to 16 px. On the pictures from r7 it marks both coloured patches after the
+fast turn (8 blocks in the left eye) and finds nothing in two other pictures taken while moving. Edges of objects
+right beside the camera are counted too (50 blocks in the left eye, 57 in the right, in a picture without a fault),
+so compare a count with the same view in a good run. It also shows how much each eye changed since the last picture,
+which gives away an eye that has stopped updating.
+
 Limits and faults:
 
 - It has only run with the game's own TAA (`UpsampleType=0`).
