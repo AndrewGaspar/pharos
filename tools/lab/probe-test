@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the Direct3D 12 probe (docs/ANVIL12_PROBE.md) without a game: draws the same frames with no probe, with
-# the probe switched off, and with it capturing, headless under Wine with Proton's vkd3d and DXVK.
-# The three pictures must be identical and the capture must hold what the test program did.
+# the probe switched off, with it capturing, and with it outside the lab, headless under Wine with Proton's vkd3d and DXVK.
+# The four pictures must be identical and the capture must hold what the test program did.
 #   tools/lab/probe-test [build dir]        PROTON=<Proton folder>  WINE=<wine>
 set -euo pipefail
 if [[ -z ${PROBE_TEST_INNER:-} ]]; then

@@ -68,5 +68,8 @@ vkd3d and DXVK of GE-Proton11-12, the Proton the Shadows instance uses. Built by
 - All 124 hooked methods declared in MinGW's header have the slot its C declarations give (a separate one-off check).
   Five newer list methods and one device method were compared with Microsoft's header by reading.
 
+gamescope itself crashed once in about 14 runs, in its own exit handler after the test had passed. The runner then
+returns 139 although it printed PASSED; run it again.
+
 Not covered: DXIL shaders, mesh shaders, bundles, tile mappings, pipeline libraries, several devices, HDR, frame generation,
 Streamline's wrapped objects, and system Wine differs from Proton's own Wine.
