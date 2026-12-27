@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""The matrix of games and features (features/matrix.toml) and its page (docs/FEATURES.md).
+
+  scripts/features           check the matrix, then write docs/FEATURES.md
+  scripts/features --check   check the matrix and that the page is current; writes nothing
+  scripts/features --next [N]  the top N backlog items that need nobody (default 1)
+
+The check fails when the page is stale, when an option key belongs to no feature, when a feature
+names a key no game has, when an options file isn't listed under a game, when a cell contradicts the
+options a game ships, or when the evidence quotes something its document doesn't say.
+scripts/package and scripts/package-port run it first."""
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE, PAGE = ROOT / "features/matrix.toml", ROOT / "docs/FEATURES.md"
+# state: (word in the table, meaning)
+STATES = {
+    "person": ("**yes**", "shipped, and used by the person who plays on their own hardware. Faults they reported were fixed, not always looked at again"),
+    "lab": ("lab", "shipped and checked live in the lab; nobody has confirmed it on a real setup"),
+    "built": ("built", "in the code, but not checked live, or known to be an experiment"),
+    "native": ("game", "the game does this itself"),
+    "missing": ("no", "not there"),
+    "na": ("n/a", "doesn't apply to this game; the reason is in the notes"),
+    "unknown": ("?", "nobody has established it"),
+}
+WHO = {"unattended": "nobody", "eyes": "the person's eyes", "decision": "a decision"}
+VERB = {"missing": "Add", "built": "Check live", "unknown": "Find out"}
+errors = []
+
+
+def fail(message):
+    errors.append(message)
+
+
+def keys_of(path):
+    options = tomllib.loads(path.read_text())  # `has`: the options a port takes from dist/options/catalogue.toml
+    return set(options.get("option", {})) | set(options.get("has", []))
+
+
+def flat(text):
+    return re.sub(r"\s+", " ", text)
+
+
+def md(text):
+    return flat(str(text)).replace("|", "\\|").strip()
+
+
+def linked(evidence):
+    return re.sub(r"(?<!\w)([A-Z0-9_]+\.md)", lambda m: f"[{m[1]}]({'../' if m[1] == 'README.md' else ''}{m[1]})", md(evidence))
+
+
+def load():
+    data = tomllib.loads(SOURCE.read_text())
+    games, features = data["game"], data["feature"]
+    # Options: which keys each game has, from the files themselves.
+    listed = set()
+    for g in games:
+        listed |= set(g.get("options", []))
+        files = [ROOT / name for name in g.get("options", []) if (ROOT / name).is_file()]
+        if g.get("options") and not files:
+            fail(f"game {g['id']}: none of its options files exists")
+        g["keys"] = set().union(*map(keys_of, files))
+    found = {*(ROOT / "dist").rglob("*options*.toml*"), *(ROOT / "dist/options").glob("*.toml")}
+    for path in sorted(found - {ROOT / "dist/options/catalogue.toml"}):
+        if (name := str(path.relative_to(ROOT))) not in listed:
+            fail(f"{name}: no [[game]] in features/matrix.toml lists this options file")
+    every = set().union(*(g["keys"] for g in games))
+    # Features: each key belongs to one. A trailing * takes the keys nobody names in full or with a longer start.
+    ids, owner = {}, {}
+    groups = {g["id"] for g in data["group"]}
+    claims = [k for f in features for k in f.get("keys", [])]
+    def best(option):
+        starts = [k for k in claims if k.endswith("*") and option.startswith(k[:-1])]
+        return option if option in claims else max(starts, key=len, default=None)
+    for f in features:
+        if f["id"] in ids:
+            fail(f"feature {f['id']} is defined twice")
+        ids[f["id"]] = f
+        if f["group"] not in groups:
+            fail(f"feature {f['id']}: no group {f['group']}")
+        f["found"] = set()
+        for k in f.get("keys", []):
+            hits = {e for e in every if best(e) == k}
+            if not hits:
+                fail(f"feature {f['id']} names option {k}, which no game has")
+            for h in hits:
+                if h in owner:
+                    fail(f"option {h} belongs to both {owner[h]} and {f['id']}")
+                owner[h] = f["id"]
+            f["found"] |= hits
+    for k in sorted(every - set(owner)):
+        where = ", ".join(g["id"] for g in games if k in g["keys"])
+        fail(f"option {k} ({where}) belongs to no feature: add it to a feature's keys")
+    game_ids = {g["id"] for g in games}
+    docs = {p.name: flat(p.read_text()) for p in (ROOT / "docs").glob("*.md") if p != PAGE}
+    docs["README.md"] = flat((ROOT / "README.md").read_text())
+    known = {"id", "group", "name", "what", "keys", "uses", "needs", "value", "effort", "who", "blocked", "found"} | game_ids
+    for f in features:
+        for odd in set(f) - known:
+            fail(f"feature {f['id']}: unknown field {odd}")
+        for other in [*f.get("uses", []), *([f["needs"]] if "needs" in f else [])]:
+            if other not in ids:
+                fail(f"feature {f['id']}: no feature {other}")
+        check_plan(f"feature {f['id']}", f)
+        for g in games:
+            where = f"{f['id']}.{g['id']}"
+            if g["id"] not in f:
+                if not g.get("survey"):
+                    fail(f"{where}: no state (a game with a port needs one for every feature)")
+                f[g["id"]] = {"state": "unknown", "unsurveyed": True}
+            check_cell(where, f[g["id"]], f, g, game_ids, docs)
+    for t in data.get("task", []):
+        check_plan(f"task {t['name']}", t)
+        for g in t.get("games", []):
+            if g not in game_ids:
+                fail(f"task {t['name']}: no game {g}")
+    for d in data.get("disagreement", []):
+        check_evidence("disagreement", d["evidence"], docs)
+    return data
+
+
+def check_plan(where, item):
+    for field in ("value", "effort"):
+        if item.get(field, 1) not in range(1, 6):
+            fail(f"{where}: {field} must be 1 to 5")
+    if item.get("who", "unattended") not in WHO:
+        fail(f"{where}: who must be one of {', '.join(WHO)}")
+
+
+def check_cell(where, c, f, g, game_ids, docs):
+    for odd in set(c) - {"state", "note", "evidence", "problem", "todo", "value", "effort", "who", "blocked", "with", "doing", "unsurveyed"}:
+        fail(f"{where}: unknown field {odd}")
+    if c["state"] not in STATES:
+        fail(f"{where}: no state {c['state']}")
+        c["state"] = "unknown"
+    check_plan(where, c)
+    if c["state"] in ("person", "lab") and not c.get("evidence"):
+        fail(f"{where}: {c['state']} needs evidence")
+    if c["state"] == "na" and not c.get("note"):
+        fail(f"{where}: na needs the reason in note")
+    if c.get("with", g["id"]) not in game_ids:
+        fail(f"{where}: with = {c['with']} is not a game")
+    has = f["found"] & g["keys"]
+    if has and c["state"] in ("missing", "na", "unknown", "native"):
+        fail(f"{where} is {c['state']}, but the game's options have {', '.join(sorted(has))}")
+    check_evidence(where, c.get("evidence", ""), docs)
+
+
+def check_evidence(where, evidence, docs):
+    for doc, quote in re.findall(r'([A-Z0-9_]+\.md)(?: "([^"]+)")?', evidence):
+        if doc not in docs:
+            fail(f"{where}: evidence names {doc}, which isn't in docs/")
+        elif quote and flat(quote) not in docs[doc]:
+            fail(f"{where}: {doc} doesn't say \"{quote}\"")
+
+
+def backlog(data):
+    names = {g["id"]: g["name"] for g in data["game"]}
+    ids = {f["id"]: f for f in data["feature"]}
+    items, later = {}, 0
+    for f in data["feature"]:
+        for g in data["game"]:
+            c = f[g["id"]]
+            if c.get("unsurveyed") or (c["state"] not in VERB and not c.get("todo")):
+                continue
+            if c["state"] == "missing" and "needs" in f and ids[f["needs"]][g["id"]]["state"] in ("missing", "unknown"):
+                later += 1
+                continue
+            building = c["state"] == "missing"
+            # One item for the same words, or for a cell that points at another game's.
+            slot = c.get("todo") or (f["id"], g["id"])
+            other = slot if "todo" in c else (f["id"], c.get("with"))
+            if other in items:
+                if names[g["id"]] not in items[other]["games"]:
+                    items[other]["games"].append(names[g["id"]])
+                continue
+            items[slot] = {
+                "fault": "problem" in c,
+                "games": [names[g["id"]]],
+                "what": c.get("todo") or f"{VERB[c['state']]}: {f['name']}",
+                "value": c.get("value", f["value"]),
+                "effort": c.get("effort", f["effort"] if building else 1),
+                "who": c.get("who", f.get("who", "unattended") if building else "unattended"),
+                "blocked": c.get("blocked", f.get("blocked", "") if building else ""),
+                "doing": c.get("doing", ""),
+            }
+    for n, t in enumerate(data.get("task", [])):
+        items["task", n] = {
+            "fault": False,
+            "games": [names[g] for g in t.get("games", [])], "what": t["name"], "value": t["value"], "effort": t["effort"],
+            "who": t.get("who", "unattended"), "blocked": t.get("blocked", ""), "doing": t.get("doing", ""),
+        }
+    out = list(items.values())
+    for i in out:
+        i["score"] = 2 * i["value"] - i["effort"]
+    out.sort(key=lambda i: (-i["score"], -i["value"], not i["fault"], i["what"], i["games"]))
+    return out, later
+
+
+def free(items):
+    return [i for i in items if i["who"] == "unattended" and not i["blocked"] and not i["doing"]]
+
+
+def page(data):
+    games, features = data["game"], data["feature"]
+    items, later = backlog(data)
+    o = [
+        "# Games and features", "",
+        "<!-- Generated by scripts/features from features/matrix.toml. Don't edit this page. -->", "",
+        "What each mod gives the player in each game, what is missing, and what to do next. The goal is the same",
+        "table in every game, with about the same experience. This page is written by `scripts/features` from",
+        "[features/matrix.toml](../features/matrix.toml); change it there.", "",
+        "| Word | Meaning |", "| --- | --- |",
+        *(f"| {word} | {meaning} |" for word, meaning in STATES.values()),
+        "", "`!` marks a known problem, described under the game.", "",
+        "| Game | Mod | |", "| --- | --- | --- |",
+        *(f"| {g['name']} | {g.get('mod', 'none yet')} | {md(g.get('note', ''))} |" for g in games),
+        "", "## The table", "",
+    ]
+    for group in data["group"]:
+        rows = [f for f in features if f["group"] == group["id"]]
+        o += [f"### {group['name']}", "", "| Feature | " + " | ".join(g["name"] for g in games) + " |",
+              "| --- |" + " --- |" * len(games)]
+        for f in rows:
+            cells = [STATES[f[g["id"]]["state"]][0] + (" !" if f[g["id"]].get("problem") else "") for g in games]
+            o.append(f"| {md(f['name'])} | " + " | ".join(cells) + " |")
+        o.append("")
+        for f in rows:
+            keys = f.get("keys", [])
+            text = f"- **{md(f['name'])}:** {md(f['what'])}"
+            if keys:
+                text += " Options: " + ", ".join(f"`{k}`" for k in keys) + "."
+            if f.get("uses"):
+                text += " Uses the options of: " + ", ".join(next(x["name"] for x in features if x["id"] == u) for u in f["uses"]) + "."
+            o.append(text)
+        o.append("")
+    o += ["## By game", ""]
+    for g in games:
+        o += [f"### {g['name']}" + (f" ({g['mod']})" if g.get("mod") else ""), ""]
+        cells = [(f, f[g["id"]]) for f in features]
+        if all(c.get("unsurveyed") for _, c in cells):
+            o += ["Not surveyed yet: every feature is unknown.", ""]
+            continue
+        count = {s: sum(c["state"] == s for _, c in cells) for s in STATES}
+        o += [", ".join(f"{n} {STATES[s][0]}" for s, n in count.items() if n) + ".", ""]
+        for title, pick in (("Missing", "missing"), ("Built, not checked", "built"), ("Unknown", "unknown"),
+                            ("Seen only in the lab", "lab")):
+            if names := [md(f["name"]) for f, c in cells if c["state"] == pick]:
+                o += [f"**{title}:** " + "; ".join(names) + ".", ""]
+        if bad := [f"- **{md(f['name'])}:** {md(c['problem'])}" for f, c in cells if c.get("problem")]:
+            o += ["**Known problems:**", "", *bad, ""]
+        o += ["<details><summary>Notes and evidence</summary>", "", "| Feature | State | Notes | Evidence |", "| --- | --- | --- | --- |"]
+        for f, c in cells:
+            o.append(f"| {md(f['name'])} | {STATES[c['state']][0]} | {md(c.get('note', ''))} | {linked(c.get('evidence', ''))} |")
+        o += ["", "</details>", ""]
+    if data.get("disagreement"):
+        o += ["## Where the docs disagree", "", "With each other or with the code. The quoted words are the ones to correct.", "",
+              *(f"- {md(d['text'])} ({linked(d['evidence'])})" for d in data["disagreement"]), ""]
+    o += [
+        "## Backlog", "",
+        "Made from the gaps above. Value and effort run from 1 to 5 and are estimates. Score = 2 × value − effort.",
+        "Value: 5 changes how everyone plays the game, 1 is for developers. Effort: 1 a lab run or a small edit,",
+        "2 known code moved to another game, 3 new hooks with a known method, 4 reverse engineering first,",
+        "5 a project of its own.", "",
+        "### Take next (needs nobody)", "", "| # | Item | Games | Score |", "| --- | --- | --- | --- |",
+        *(f"| {n} | {md(i['what'])} | {', '.join(i['games'])} | {i['score']} |" for n, i in enumerate(free(items)[:10], 1)),
+        "", "### Everything", "",
+        "| Item | Games | Value | Effort | Score | Needs | Blocked by |", "| --- | --- | --- | --- | --- | --- | --- |",
+        *(f"| {md(i['what'])}{' *(in progress: ' + md(i['doing']) + ')*' if i['doing'] else ''} | {', '.join(i['games'])} | {i['value']} | "
+          f"{i['effort']} | {i['score']} | {WHO[i['who']]} | {md(i['blocked'])} |" for i in items),
+        "", f"{later} more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first).", "",
+    ]
+    return "\n".join(o)
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] not in ("--check", "--next"):
+        sys.exit(__doc__)
+    data = load()
+    if not errors:
+        text = page(data)
+        if args[:1] == ["--next"]:
+            for i in free(backlog(data)[0])[: int(args[1]) if len(args) > 1 else 1]:
+                print(f"{i['score']:>3}  {i['what']}  [{', '.join(i['games'])}]")
+        elif args:
+            if not PAGE.is_file() or PAGE.read_text() != text:
+                fail("docs/FEATURES.md is stale: run scripts/features")
+        else:
+            PAGE.write_text(text)
+    if errors:
+        sys.exit("features: " + "\nfeatures: ".join(errors))
+
+
+main()

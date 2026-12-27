@@ -1,0 +1,1126 @@
+# The matrix of games and features. scripts/features checks it and writes docs/FEATURES.md from it.
+#
+# [[game]]     options = its option files, of which those that exist are read for the keys (dist/options/ is the
+#              layout with one catalogue; drop the older paths once it is on master). survey = true: no port yet, and a
+#              feature without a cell counts as unknown. A game with a port needs a cell for every feature.
+# [[feature]]  keys = the options behind it. Each key stands in this file ONCE, so renaming an option is one
+#              edit here. "touch.*" takes every key with that start that no feature names in full.
+#              value, effort (1 to 5), who (unattended | eyes | decision) and blocked plan the work of adding it
+#              to a game. needs = a feature that must exist in the game first. uses = shares its options.
+# a cell       <game> = { state, note, evidence, problem, todo, value, effort, who, blocked, with, doing }
+#              state: person | lab | built | native | missing | na | unknown (their meanings: scripts/features).
+#              evidence: DOC.md "words that stand in it" (the check looks for them), a lab run, or "static" with a path.
+#              problem = a known fault. todo = the next step, when adding or checking it isn't the whole story.
+#              with = <game>: the same piece of work as that game's cell. doing = the branch or agent on it now.
+# [[task]]     work that isn't a cell.
+# Don't write option keys into notes or quote them as evidence: they would go stale at a rename.
+
+[[game]]
+id = "origins"
+name = "Origins"
+mod = "Pharos"
+options = ["dist/options/pharos.toml", "dist/quiver-options.toml"]
+note = "D3D11"
+
+[[game]]
+id = "odyssey"
+name = "Odyssey"
+mod = "Aegis"
+options = ["dist/options/aegis.toml", "dist/ports/options.toml.in", "dist/ports/aegis-options.toml"]
+note = "D3D11, on Pharos's renderer"
+
+[[game]]
+id = "valhalla"
+name = "Valhalla"
+mod = "Bifrost"
+options = ["dist/options/bifrost.toml", "dist/ports/options.toml.in", "dist/ports/bifrost-options.toml"]
+note = "D3D12"
+
+[[game]]
+id = "syndicate"
+name = "Syndicate"
+mod = "Gaslight"
+options = ["dist/options/gaslight.toml", "dist/ports/gaslight-options.toml"]
+note = "D3D11, engine code shared with Unity (anvil11)"
+
+[[game]]
+id = "unity"
+name = "Unity"
+mod = "Lumière"
+options = ["dist/options/lumiere.toml", "dist/ports/lumiere-options.toml"]
+note = "D3D11, engine code shared with Syndicate (anvil11)"
+
+[[game]]
+id = "mirage"
+name = "Mirage"
+survey = true
+
+[[game]]
+id = "shadows"
+name = "Shadows"
+survey = true
+
+[[game]]
+id = "blackflag"
+name = "Black Flag Resynced"
+survey = true
+
+[[group]]
+id = "picture"
+name = "Upscaling and image quality"
+[[group]]
+id = "fg"
+name = "Frame generation"
+[[group]]
+id = "latency"
+name = "Latency and frame rate"
+[[group]]
+id = "hdr"
+name = "HDR"
+[[group]]
+id = "threed"
+name = "3D and headsets"
+[[group]]
+id = "display"
+name = "Screen shapes and camera"
+[[group]]
+id = "world"
+name = "The world"
+[[group]]
+id = "phone"
+name = "Playing on a phone"
+[[group]]
+id = "comfort"
+name = "Setup and comfort"
+[[group]]
+id = "dev"
+name = "Lab and diagnostics"
+
+# ---- Upscaling and image quality -----------------------------------------------------------------------
+
+[[feature]]
+id = "sr"
+group = "picture"
+name = "DLSS Super Resolution and DLAA"
+what = "NVIDIA's upscaler, or its anti-aliasing at full resolution, in place of the game's own."
+keys = ["upscaler.enabled", "upscaler.backend"]
+value = 5
+effort = 5
+origins = { state = "person", evidence = '''ENGINE_NOTES.md "Pharos with the user's settings: DLSS preset M"; README.md "Pharos results"''' }
+odyssey = { state = "lab", evidence = 'PORTS.md "Run r10 saw eight jitter positions"; r105', note = "The person's phone sessions ran it too, but the docs quote no verdict on it." }
+valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differences on Eivor"; r18, r74' }
+syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
+unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
+
+[[feature]]
+id = "quality"
+group = "picture"
+name = "Quality modes and render scale during play"
+what = "Quality, Balanced, Performance or an exact scale, applied while the game runs."
+keys = ["upscaler.quality", "upscaler.render_scale", "upscaler.scale"]
+value = 4
+effort = 3
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "Render scale (PixelDensity) while the game runs"' }
+odyssey = { state = "lab", evidence = 'PORTS.md "gave renders of 854×480, 1280×720, 742×418 and 640×360"; r105' }
+valhalla = { state = "lab", evidence = 'PORTS.md "Render scale"; r74, r75, r78' }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Live render scale"; r88 to r91', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", value = 3, effort = 3 }
+unity = { state = "lab", evidence = 'LUMIERE.md "a live DLSS"; r44, r45, r54', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", with = "syndicate", value = 3, effort = 3 }
+
+[[feature]]
+id = "fsr"
+group = "picture"
+name = "FSR 3.1 upscaling"
+what = "AMD's upscaler and native anti-aliasing, for cards without DLSS, chosen by itself."
+keys = ["upscaler.fsr_fp16"]
+uses = ["sr"]
+value = 4
+effort = 3
+origins = { state = "person", evidence = '''FSR.md "that Origins' world map is clean while panning and zooming"; r94''' }
+odyssey = { state = "person", evidence = 'FSR.md "reported that Odyssey no longer boils"; r32' }
+valhalla = { state = "lab", evidence = 'FSR.md "The AMD path was simulated with a DXVK vendor"; r83 to r86', note = "AMD's signed library, so no 16-bit switch. No real AMD card has run it." }
+syndicate = { state = "lab", evidence = 'FSR.md "Verification (Gaslight, framework RTX 5070 Laptop, lab, 2026-12-12)"; r11, r13, r15', note = "SDR only. On a simulated AMD card the game's own picture was corrupt (r12)." }
+unity = { state = "built", evidence = 'LUMIERE.md "FSR 3.1 (built, not run in Unity)"', note = "The runs to do are listed in FSR.md.", todo = "Run FSR upscaling and frame generation in Unity (the matrix in FSR.md)" }
+
+[[feature]]
+id = "sharpen"
+group = "picture"
+name = "Sharpening with FSR"
+what = "A slider for FSR's sharpening pass. DLSS has no sharpening option in any mod."
+keys = ["upscaler.fsr_sharpness"]
+value = 2
+effort = 2
+origins = { state = "lab", evidence = '''FSR.md "FSR's RCAS pass"''' }
+odyssey = { state = "lab", evidence = "FSR.md, Aegis verification; r32" }
+valhalla = { state = "lab", evidence = "FSR.md, Bifrost verification; r84" }
+syndicate = { state = "built", evidence = 'FSR.md "not compared visually"', note = "Listed as not verified by eye." }
+unity = { state = "built", evidence = "static: shared with Syndicate", with = "syndicate" }
+
+[[feature]]
+id = "preset"
+group = "picture"
+name = "DLSS model choice"
+what = "Pick the DLSS model (preset) during play."
+keys = ["upscaler.preset"]
+value = 2
+effort = 2
+origins = { state = "lab", evidence = 'README.md "DLSS, preset M (DLSS 4.5)"' }
+odyssey = { state = "built", evidence = "static: shared with Origins", note = "No run in the docs names a preset change in Odyssey." }
+valhalla = { state = "lab", evidence = 'PORTS.md "The DLSS preset can also change during play"; r43' }
+syndicate = { state = "built", evidence = "static: read during play (GASLIGHT.md, options)", note = "No run in the docs names a preset change in Syndicate.", with = "odyssey" }
+unity = { state = "built", evidence = "static: shared with Syndicate", note = "No run in the docs names a preset change in Unity.", with = "odyssey" }
+
+[[feature]]
+id = "objects"
+group = "picture"
+name = "Clean moving people and vehicles"
+what = "The upscaler and frame generation know how each object moves, so walkers and carriages don't smear."
+value = 4
+effort = 5
+origins = { state = "lab", evidence = '''README.md "decodes the engine's packed"''', note = "The game's own motion vectors." }
+odyssey = { state = "lab", evidence = "PORTS.md, Aegis; static: the Origins renderer", note = "The game's own motion vectors." }
+valhalla = { state = "lab", evidence = 'PORTS.md "decodes packed motion to previous-minus-current UV coordinates"' }
+syndicate = { state = "missing", evidence = 'GASLIGHT.md "artefacts (soft detail, occasional short trails"', note = "Motion comes from the camera and depth only." }
+unity = { state = "missing", evidence = 'LUMIERE.md "Motion inputs"', note = "Motion comes from the camera and depth only.", with = "syndicate" }
+
+[[feature]]
+id = "hud-native"
+group = "picture"
+name = "HUD at full resolution"
+what = "Text and icons stay sharp whatever the render scale."
+value = 4
+effort = 3
+origins = { state = "lab", evidence = 'README.md "when the UI draw executes, Pharos uses the display-resolution scene only"', note = "The game draws its HUD at display size over the upscaled scene." }
+odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r10", note = "As Origins." }
+valhalla = { state = "lab", evidence = 'PORTS.md "The following UI draw combines the original overlay with that result"' }
+syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "1,685 of 1,745 frames mirrored"; r35' }
+unity = { state = "lab", evidence = 'ANVIL11_HDR.md "4,678 of 4,823 frames"; r145, r147' }
+
+[[feature]]
+id = "game-aa"
+group = "picture"
+name = "The game's own anti-aliasing steps aside"
+what = "The mod turns off MSAA and the like while it upscales, and gives the setting back afterwards."
+keys = ["upscaler.game_aa_off"]
+value = 2
+effort = 2
+origins = { state = "na", note = "The mod replaces the game's TAA pass itself." }
+odyssey = { state = "na", note = "The mod replaces the game's TAA pass itself." }
+valhalla = { state = "na", note = "The mod replaces the game's TAA pass itself." }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "live; off while DLSS runs"; r88, r90' }
+unity = { state = "lab", evidence = 'LUMIERE.md "`antialiasing 1 -> 0 (DLSS)`"' }
+
+[[feature]]
+id = "mip-bias"
+group = "picture"
+name = "Sharp textures at low render scales"
+what = "Textures are picked for the display's resolution, not the render's."
+keys = ["upscaler.mip_bias", "upscaler.mip_bias_offset"]
+value = 4
+effort = 2
+origins = { state = "lab", evidence = 'README.md "material samplers get `log2(render/display)` bias"' }
+odyssey = { state = "lab", evidence = 'PORTS.md "the texture LOD bias follow the new size"; r32', note = "Automatic; no option." }
+valhalla = { state = "unknown", evidence = 'PORTS.md "Bifrost sets no mip bias; the game chooses its own"', note = "Whether the game's own bias suits DLSS was never measured.", todo = "Measure the texture bias Valhalla uses below 100 %, and correct it if it's short", value = 3 }
+syndicate = { state = "missing", evidence = "static: nothing in src/ports/anvil11* touches the game's samplers" }
+unity = { state = "missing", evidence = "static: as Syndicate", with = "syndicate" }
+
+[[feature]]
+id = "particles"
+group = "picture"
+name = "Fire and smoke at full detail"
+what = "Fire and other particles don't turn blocky when the game renders below the display's size."
+keys = ["upscaler.particle_samples"]
+value = 3
+effort = 3
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "How the transparent particle pass stores scene colour"' }
+odyssey = { state = "lab", evidence = 'PORTS.md "Fire and transparent particles"; r54 to r56' }
+valhalla = { state = "unknown", note = "Whether its particle pass has the same fault was never looked at." }
+syndicate = { state = "unknown", note = "Never looked at.", with = "valhalla" }
+unity = { state = "unknown", note = "Never looked at.", with = "valhalla" }
+
+# ---- Frame generation ----------------------------------------------------------------------------------
+
+[[feature]]
+id = "fg"
+group = "fg"
+name = "DLSS Frame Generation"
+what = "Generated frames between the rendered ones."
+keys = ["fg.enabled", "fg.mode", "fg.backend", "fg.hudless"]
+value = 5
+effort = 4
+origins = { state = "person", evidence = '''FRAME_GENERATION.md "On the user's machine a session that started under GPU contention showed stale generated frames"''' }
+odyssey = { state = "lab", evidence = 'PORTS.md "2× FG sustained about 30 rendered plus 30 generated frames per second"; r10, r35' }
+valhalla = { state = "lab", evidence = 'PORTS.md "Run r16 loaded the Grantebridgescire save"; r42, r62 to r64', note = "A player's 165 Hz laptop log led to the evenly paced version, which wasn't tried on a real 165 Hz panel.", problem = "The game sometimes exits while checking add-ons or loading a save, in frame generation and 3D runs. Cause open.", todo = "Find why Valhalla sometimes exits at the add-on check or a load", value = 4, effort = 4 }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 800 generated"', note = "Off by default, called experimental.", problem = "In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected.", todo = "Fix SDR frame generation dropping to about 24 rendered fps", value = 5, effort = 3 }
+unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
+
+[[feature]]
+id = "fg-multi"
+group = "fg"
+name = "2× to 6× and an automatic multiplier"
+what = "More generated frames per rendered one, fixed or following the display's refresh rate."
+keys = ["fg.count", "fg.count_min", "fg.count_max", "fg.target_hz"]
+needs = "fg"
+value = 3
+effort = 2
+origins = { state = "lab", evidence = 'FRAME_GENERATION.md "Multi Frame Generation (2026-11-17)"' }
+odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r13, r23" }
+valhalla = { state = "lab", evidence = 'PORTS.md "In r62 and r64, auto settled at 3×"' }
+syndicate = { state = "lab", evidence = 'PORTS.md "Automatic with a 234 Hz target holds 78 rendered + 156 generated"; r105, r172' }
+unity = { state = "lab", evidence = 'FRAME_GENERATION.md "steady 78.0 afterwards"; r163' }
+
+[[feature]]
+id = "fg-cap"
+group = "fg"
+name = "Automatic frame-rate cap with frame generation"
+what = "Holds the game to a rate frame generation can double evenly, and lets go when it isn't needed."
+keys = ["fg.auto_cap", "fg.auto_cap_*", "fg.limit"]
+needs = "fg"
+value = 3
+effort = 2
+origins = { state = "person", evidence = '''FRAME_GENERATION.md "the user's 16:11 session held the cap throughout"''' }
+odyssey = { state = "lab", evidence = 'FSR.md "the auto cap gives 30 real + 30"', note = "Automatic; no option." }
+valhalla = { state = "lab", evidence = 'PORTS.md "the game is held to the target rate divided by the"; r63, r64', note = "A simpler rule: the target divided by the multiplier." }
+syndicate = { state = "lab", evidence = 'PORTS.md "Checked in Syndicate too (r172"' }
+unity = { state = "lab", evidence = 'FRAME_GENERATION.md "back at 78 rendered (234 shown) 7 s after"; r163', note = "The fix for a player's tab-out; a real tab-out on a monitor wasn't tried." }
+
+[[feature]]
+id = "fg-pacing"
+group = "fg"
+name = "Evenly spaced generated frames"
+what = "A thread of its own shows the frames at equal distances, without holding the game up."
+keys = ["fg.present_thread", "fg.present_gate", "fg.pacing", "fg.pace", "fg.pace_relax", "fg.refresh_hz", "fg.sync", "fg.frame_latency", "fg.buffers", "fg.sets"]
+needs = "fg"
+value = 4
+effort = 3
+origins = { state = "lab", evidence = 'FRAME_GENERATION.md "Frame pacing and generated-frame timing (2026-11-17)"' }
+odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r35", note = "Origins' code, without its options." }
+valhalla = { state = "lab", evidence = 'PORTS.md "The coefficient of variation was 0.09–0.17"; r63, r64' }
+syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "The present thread shows the generated frame, waits half an interval"; r151, r162', note = "In HDR. SDR still shows its frames from the game's thread (static: src/ports/anvil11_fg.cpp).", todo = "Move SDR frame generation to the present thread", value = 4, effort = 3 }
+unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity at 2560×1440, 120 Hz, Quality (r154, r155)"', note = "In HDR. SDR still waits on the game's thread.", todo = "Move SDR frame generation to the present thread", with = "syndicate" }
+
+[[feature]]
+id = "fg-fsr"
+group = "fg"
+name = "FSR frame generation"
+what = "AMD's frame generation at 2× in SDR, for cards without DLSS."
+uses = ["fg"]
+value = 3
+effort = 3
+origins = { state = "lab", evidence = 'FSR.md "Measured on the Deck (lab, 2026-12-12)"; r88', note = "Also run on the Deck, in the lab." }
+odyssey = { state = "lab", evidence = 'PORTS.md "FSR FG at 30 + 30 with midpoint pacing"; r32 to r37' }
+valhalla = { state = "lab", evidence = 'PORTS.md "FSR stills and 60/s FSR FG pacing"; r83 to r85' }
+syndicate = { state = "lab", evidence = 'FSR.md "60.1 presents/s: 600 generated and 600 real"; r11' }
+unity = { state = "built", evidence = 'LUMIERE.md "FSR 3.1 (built, not run in Unity)"', todo = "Run FSR upscaling and frame generation in Unity (the matrix in FSR.md)" }
+
+[[feature]]
+id = "fg-hdr"
+group = "fg"
+name = "Frame generation in HDR"
+what = "Generated frames keep the highlights of the rendered ones."
+uses = ["fg"]
+needs = "fg"
+value = 4
+effort = 3
+origins = { state = "lab", evidence = 'README.md "Pharos and Aegis preserve HDR highlights in generated frames"; Pharos v24' }
+odyssey = { state = "lab", evidence = 'PORTS.md "Some fine moving edges still double on dev.6"', note = "Some fine moving edges double." }
+valhalla = { state = "missing", evidence = 'README.md "Native D3D12 Frame Generation in SDR"', note = "How the game outputs HDR has to be found first." }
+syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "Frame generation on a desktop HDR monitor"; r151, r162', todo = "Look at HDR frame generation on a real HDR monitor", who = "eyes", with = "unity", effort = 1 }
+unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity at 2560×1440, 120 Hz, Quality (r154, r155)"', todo = "Look at HDR frame generation on a real HDR monitor", who = "eyes", with = "syndicate", effort = 1 }
+
+[[feature]]
+id = "fg-3d"
+group = "fg"
+name = "Frame generation in 3D"
+what = "Both eyes get generated frames, shown in pairs."
+uses = ["fg", "stereo"]
+needs = "stereo"
+value = 4
+effort = 3
+origins = { state = "lab", evidence = 'FRAME_GENERATION.md "Side-by-side 3D in Origins"; r47 to r50', note = "DLSS only; off in HDR, with the head-tracked window and with a headset.", todo = "Look at frame generation in 3D through the glasses", who = "eyes", effort = 1 }
+odyssey = { state = "missing", evidence = "static: src/core/config.cpp turns frame generation off for a 3D session" }
+valhalla = { state = "missing", evidence = "static: src/ports/bifrost_present.cpp shows a 3D pair without generating", note = "PORTS.md says every frame generation evaluation succeeded in a 3D run (r75); the code makes none there." }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Full-width stereo on Rayblaster"; r126, r127' }
+unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93' }
+
+# ---- Latency and frame rate ----------------------------------------------------------------------------
+
+[[feature]]
+id = "reflex"
+group = "latency"
+name = "NVIDIA Reflex"
+what = "Less delay between the mouse and the picture."
+keys = ["reflex.mode", "reflex.markers", "reflex.marker_set", "reflex.optimize"]
+value = 4
+effort = 3
+origins = { state = "lab", evidence = 'README.md "| DLSS Performance | 48.6 ms | **36.5 ms**"' }
+odyssey = { state = "lab", evidence = 'STEREO.md "Reflex sleep 0.2–0.3 ms"', note = "Origins' code. The delay itself was not measured." }
+valhalla = { state = "missing", evidence = '''PORTS.md "Valhalla doesn't use Reflex"''' }
+syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "session of 24 minutes had no hold"' }
+unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity r135: 10"; r157' }
+
+[[feature]]
+id = "cap"
+group = "latency"
+name = "Frame-rate cap"
+what = "A cap that holds without the game's help, with or without an NVIDIA card."
+keys = ["reflex.fps_limit", "reflex.limiter"]
+value = 3
+effort = 2
+origins = { state = "lab", evidence = '''FRAME_GENERATION.md "the cap doesn't depend on the driver/DXVK marker path"; r88''' }
+odyssey = { state = "lab", evidence = 'FSR.md "Backend, quality, sharpness and frame cap apply live"' }
+valhalla = { state = "missing", evidence = "static: dist/ports/bifrost-options.toml", note = "Only the cap that comes with frame generation." }
+syndicate = { state = "lab", evidence = 'FRAME_GENERATION.md "Reflex and frame telemetry in Gaslight and Lumière"; r105' }
+unity = { state = "lab", evidence = 'FRAME_GENERATION.md "Reflex and frame telemetry in Gaslight and Lumière"; r135' }
+
+# ---- HDR -----------------------------------------------------------------------------------------------
+
+[[feature]]
+id = "hdr"
+group = "hdr"
+name = "HDR on the monitor"
+what = "Real highlights on an HDR display, with the upscaler on."
+keys = ["hdr.desktop", "hdr.startup_window_mode"]
+value = 4
+effort = 5
+origins = { state = "native", evidence = "FRAME_GENERATION.md, HDR capture; Pharos v24", note = "The game's own HDR; the mod keeps it." }
+odyssey = { state = "native", evidence = 'PORTS.md "supplies HDR10 input to DLSS Frame Generation when Odyssey outputs HDR"', note = "The game's own HDR; the mod keeps it." }
+valhalla = { state = "unknown", note = "The docs only say frame generation ran in SDR. Whether the upscaler works in the game's HDR mode isn't recorded.", todo = "Find out whether Valhalla outputs HDR and whether the upscaler survives it" }
+syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "their stair-steps until the camera moved (reported from a real session at"; r18 to r26', note = "Other pages still say no physical monitor was checked." }
+unity = { state = "lab", evidence = 'LUMIERE.md "HDR on a desktop monitor"; r134 to r151', todo = "Look at Unity's HDR on a real HDR monitor", who = "eyes", effort = 1 }
+
+[[feature]]
+id = "hdr-tune"
+group = "hdr"
+name = "Highlights, paper white and HUD brightness"
+what = "Sliders for how bright the picture, its highlights and the HUD are."
+keys = ["hdr.highlights", "hdr.paper_white", "hdr.hud_white", "hdr.peak"]
+needs = "hdr"
+value = 3
+effort = 4
+origins = { state = "unknown", note = "Whether the game has sliders of its own isn't recorded.", todo = "Record which HDR sliders the games have themselves" }
+odyssey = { state = "unknown", note = "As Origins.", with = "origins" }
+valhalla = { state = "unknown", note = "Its HDR itself is unknown.", with = "origins" }
+syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "The highlight curve"; dev.13, dev.14' }
+unity = { state = "lab", evidence = "LUMIERE.md, HDR on a desktop monitor; r134 to r139" }
+
+[[feature]]
+id = "hdr-stream"
+group = "hdr"
+name = "HDR in a Quiver stream"
+what = "HDR on the phone or another machine the game is streamed to."
+keys = ["hdr.stream", "hdr.stream_sr"]
+value = 3
+effort = 4
+origins = { state = "unknown", note = "The game has HDR of its own; nobody has streamed it.", todo = "Try the games' own HDR in a Quiver HDR stream" }
+odyssey = { state = "unknown", note = "As Origins.", with = "origins" }
+valhalla = { state = "unknown", note = "Its HDR itself is unknown.", with = "origins" }
+syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "Its raw Whitechapel image peaked at 854.85 nits"; r138, r149', todo = "Look at an HDR stream on the phone", who = "eyes", effort = 1, value = 3 }
+unity = { state = "lab", evidence = 'LUMIERE.md "capture peaked at 999.375 nits"; r115', todo = "Look at an HDR stream on the phone", who = "eyes", with = "syndicate" }
+
+[[feature]]
+id = "hdr-3d"
+group = "hdr"
+name = "HDR in 3D"
+what = "Real highlights in both eyes."
+uses = ["hdr", "stereo"]
+needs = "stereo"
+value = 2
+effort = 4
+origins = { state = "unknown", note = "The docs name HDR and 3D together only to say frame generation is off there.", todo = "Try the games' own HDR together with 3D" }
+odyssey = { state = "unknown", note = "Not recorded.", with = "origins" }
+valhalla = { state = "unknown", note = "Not recorded.", with = "origins" }
+syndicate = { state = "missing", evidence = 'ANVIL11_HDR.md "Live HDR SBS results"; r137', note = "Shown to work in a lab-only build path; the shipped mod goes to SDR in 3D.", effort = 3 }
+unity = { state = "missing", evidence = 'ANVIL11_HDR.md "Live HDR SBS results"; r104', note = "As Syndicate.", with = "syndicate" }
+
+# ---- 3D and headsets -----------------------------------------------------------------------------------
+
+[[feature]]
+id = "stereo"
+group = "threed"
+name = "Stereo 3D"
+what = "The game drawn for each eye, with depth and pop-out settings."
+keys = ["stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show", "stereo.effects"]
+value = 4
+effort = 5
+origins = { state = "lab", evidence = 'STEREO.md "Performance (measured, t1, Discovery Tour courtyard, GPU to itself)"; r73, r74', note = "Experimental. A player's side-by-side screenshot of v35 is quoted in STEREO.md; no report through the glasses.", problem = "A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known.", todo = "Look at Origins in 3D through the glasses", who = "eyes", effort = 1 }
+odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24''', note = "That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch." }
+valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Shares the occasional exit while loading, listed under frame generation." }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
+unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
+
+[[feature]]
+id = "stereo-pack"
+group = "threed"
+name = "Full or half width, and 3D streams"
+what = "Full resolution for each eye where the display takes it, chosen by itself in a 3D stream."
+keys = ["stereo.output"]
+needs = "stereo"
+value = 3
+effort = 2
+origins = { state = "lab", evidence = '''STEREO.md "A side-by-side stream: Quiver's display hint"; r73, r74''' }
+odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a stream"', note = "Origins' code. Full width itself ran in r24.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla" }
+valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
+unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84' }
+
+[[feature]]
+id = "stereo-fsr"
+group = "threed"
+name = "3D with FSR"
+what = "3D on cards without DLSS."
+uses = ["stereo", "fsr"]
+needs = "stereo"
+value = 2
+effort = 2
+origins = { state = "lab", evidence = '''FSR.md "Pharos's per-eye FSR is verified on Origins"''' }
+odyssey = { state = "built", evidence = 'FSR.md "Not run live with FSR on Odyssey"' }
+valhalla = { state = "built", evidence = 'FSR.md "FSR with stereo, and on the legacy"', with = "odyssey" }
+syndicate = { state = "built", evidence = '''FSR.md "Stereo SR uses FSR's two eye contexts but is unverified"''', with = "odyssey" }
+unity = { state = "built", evidence = "FSR.md, Gaslight and Lumière", with = "odyssey" }
+
+[[feature]]
+id = "markers"
+group = "threed"
+name = "Markers and crosshair at their target's depth"
+what = "In 3D, icons and the crosshair sit where the thing they point at is."
+keys = ["stereo.markers"]
+needs = "stereo"
+value = 4
+effort = 4
+origins = { state = "lab", evidence = 'STEREO.md "Predator Bow and tracked markers"' }
+odyssey = { state = "lab", evidence = 'PORTS.md "Discovery Tour icons, the aimed marker and its label"; r8, r9' }
+valhalla = { state = "lab", evidence = 'PORTS.md "In r40 Synin’s scanning ring moved"; r40, r43' }
+syndicate = { state = "missing", evidence = 'GASLIGHT.md "Whether world markers are 3D-placed, for stereo"', note = "The whole HUD lies flat." }
+unity = { state = "missing", evidence = "static: src/ports/anvil11_stereo.cpp", note = "The whole HUD lies flat.", with = "syndicate" }
+
+[[feature]]
+id = "badges"
+group = "threed"
+name = "Enemy level numbers stay in their badges"
+what = "In 3D, the number over an enemy sits at its badge's depth."
+uses = ["markers"]
+needs = "markers"
+value = 2
+effort = 2
+origins = { state = "lab", evidence = 'STEREO.md "Live with the fix (pharos-head r38"', note = "The health bar over a guard can sit a pixel or two off." }
+odyssey = { state = "unknown", evidence = 'STEREO.md "Aegis keeps the old rule: no Odyssey capture at hand draws this shader"', todo = "Capture an enemy's level badge in 3D in Odyssey and check its number" }
+valhalla = { state = "unknown", note = "Never looked at.", todo = "Capture an enemy's level badge in 3D in Valhalla and check its number" }
+syndicate = { state = "missing", note = "No marker depth yet." }
+unity = { state = "missing", note = "No marker depth yet." }
+
+[[feature]]
+id = "cursor"
+group = "threed"
+name = "Mouse cursor at depth"
+what = "In 3D, the pointer sits on the menu entry or map spot under it."
+keys = ["stereo.cursor"]
+needs = "stereo"
+value = 2
+effort = 3
+origins = { state = "lab", evidence = 'STEREO.md "their mouse or left-stick cursor share the screen plane"' }
+odyssey = { state = "lab", evidence = 'STEREO.md "at every indirect draw (CPU, the largest)"', note = "Its cost was fixed in dev.7." }
+valhalla = { state = "lab", evidence = 'PORTS.md "In r40 the mouse was at x=426.25"; r40, r43' }
+syndicate = { state = "missing", evidence = "static: no such option or code in src/ports/anvil11*" }
+unity = { state = "missing", evidence = "static: as Syndicate", with = "syndicate" }
+
+[[feature]]
+id = "aim"
+group = "threed"
+name = "First-person bow aims with one eye"
+what = "In 3D, the bow's sight lines up with the left or right eye."
+keys = ["stereo.aim_eye"]
+value = 2
+effort = 3
+origins = { state = "lab", evidence = 'STEREO.md "Predator Bow and tracked markers"; r29' }
+odyssey = { state = "unknown", note = "Nobody recorded whether any of its bows aims in first person." }
+valhalla = { state = "lab", evidence = 'PORTS.md "In r44 the two sight rings at centred aim"' }
+syndicate = { state = "na", note = "No bow." }
+unity = { state = "na", note = "No bow." }
+
+[[feature]]
+id = "head"
+group = "threed"
+name = "Head-tracked window"
+what = "The screen becomes a window you look through: the view follows your head."
+keys = ["head.*"]
+needs = "stereo"
+value = 3
+effort = 4
+origins = { state = "lab", evidence = 'HEAD_WINDOW.md "Checked live"', note = "Off by default; simulated eyes only.", problem = "Glaring white patches in dark interiors when leaning.", todo = "Try the head-tracked window on the real 3D display", who = "eyes", value = 4, effort = 1 }
+odyssey = { state = "missing", blocked = "the real-display check in Origins" }
+valhalla = { state = "missing", blocked = "the real-display check in Origins", effort = 5 }
+syndicate = { state = "missing", blocked = "the real-display check in Origins" }
+unity = { state = "missing", blocked = "the real-display check in Origins", with = "syndicate" }
+
+[[feature]]
+id = "openxr"
+group = "threed"
+name = "OpenXR headsets"
+what = "The game on a big screen standing in the room, with depth."
+keys = ["openxr.*"]
+needs = "stereo"
+value = 3
+effort = 4
+origins = { state = "lab", evidence = 'OPENXR.md "Origins in the lab"; r106 to r109', note = "A simulated headset; refused on 3D panels on NVIDIA.", todo = "Try Origins on a real headset", who = "eyes", value = 4, effort = 1 }
+odyssey = { state = "missing", blocked = "the real-headset check in Origins", effort = 3 }
+valhalla = { state = "missing", blocked = "the real-headset check in Origins", effort = 5 }
+syndicate = { state = "missing", blocked = "the real-headset check in Origins" }
+unity = { state = "missing", blocked = "the real-headset check in Origins", with = "syndicate" }
+
+[[feature]]
+id = "splash"
+group = "threed"
+name = "3D startup artwork"
+what = "The game's splash picture in 3D, like the game after it."
+uses = ["stereo"]
+needs = "stereo"
+value = 1
+effort = 2
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "Four fresh v26 game processes"' }
+odyssey = { state = "lab", evidence = 'PORTS.md "both eye orders matched the expected Odyssey pixels in the native window"' }
+valhalla = { state = "lab", evidence = 'PORTS.md "In the retail Valhalla launch, both the packed and original splash matched"' }
+syndicate = { state = "missing", evidence = "static: CMakeLists.txt gives only the other three a splash", who = "eyes", note = "Needs a layered picture drawn from the game's own, and an eye for it." }
+unity = { state = "missing", evidence = "static: as Syndicate", who = "eyes", with = "syndicate" }
+
+# ---- Screen shapes and camera --------------------------------------------------------------------------
+
+[[feature]]
+id = "wide"
+group = "display"
+name = "The picture fills any screen"
+what = "Ultrawide, 16:10 and phone shapes without bars, stretching or holes at the edges."
+keys = ["display.view"]
+value = 4
+effort = 4
+origins = { state = "unknown", note = "The docs say nothing about shapes other than 16:9 and 16:10.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
+odyssey = { state = "native", evidence = 'PORTS.md "Odyssey is Hor+ at both shapes and keeps the vertical field of view"', note = "Conversations have bars: next row." }
+valhalla = { state = "unknown", note = "The docs say nothing about it.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
+syndicate = { state = "native", evidence = 'GASLIGHT.md "Wide and tall displays"', note = "The mod adds the 32:9 mode the menu can't offer, and keeps odd shapes from quitting at startup." }
+unity = { state = "lab", evidence = 'PORTS.md "in-world with DLSS and 0 failures at 1920×1080, 2560×1600, 2868×1320, 5120×1440"; r52 to r60, r125 to r128' }
+
+[[feature]]
+id = "bars"
+group = "display"
+name = "Cinematics without black bars"
+what = "Conversations and cutscenes fill a wide or tall screen."
+keys = ["display.cinematic_bars"]
+value = 3
+effort = 4
+origins = { state = "unknown", note = "Not looked at; part of the 32:9 check.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
+odyssey = { state = "lab", evidence = 'PORTS.md "Cinematics and the HUD on a wide or tall screen"; r90 to r92', note = "Off by default.", todo = "Look at Odyssey's filled cinematics and centred HUD on the ultrawide, and decide the defaults", who = "eyes", effort = 1 }
+valhalla = { state = "unknown", note = "Not looked at.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
+syndicate = { state = "unknown", todo = "Record whether Syndicate's and Unity's cutscenes have bars at 32:9 and 16:10", evidence = 'GASLIGHT.md "Cutscenes: the framing at 32:9, cinematic bars and whether they can be filled"' }
+unity = { state = "unknown", evidence = 'LUMIERE.md "cutscenes and the pause/map screens at 5:4 and 16:10"', todo = "Record whether Syndicate's and Unity's cutscenes have bars at 32:9 and 16:10" }
+
+[[feature]]
+id = "ui-area"
+group = "display"
+name = "HUD in the middle 16:9"
+what = "On an ultrawide screen the HUD stays in the middle, where you can see it."
+keys = ["display.ui_area"]
+value = 4
+effort = 4
+origins = { state = "unknown", note = "Not looked at; part of the 32:9 check.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
+odyssey = { state = "lab", evidence = 'PORTS.md "0 lays the compass, the tour panel, the region panel"; r87 to r91', note = "Off by default." }
+valhalla = { state = "unknown", note = "Not looked at.", todo = "Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges" }
+syndicate = { state = "native", evidence = 'FSR.md "HUD in the 16:9 core"; r13', note = "The game keeps its HUD there." }
+unity = { state = "missing", evidence = 'LUMIERE.md "HUD in the centred 16:9 area"', note = "The plan is written." }
+
+[[feature]]
+id = "mode"
+group = "display"
+name = "Any resolution and refresh rate"
+what = "Pick a mode the game's own menu can't show, during play."
+keys = ["display.resolution", "display.refresh"]
+value = 2
+effort = 4
+origins = { state = "unknown", note = "Whether the game's menu lacks any mode isn't recorded." }
+odyssey = { state = "native", evidence = 'PORTS.md "a filter for the resolution list: 16:9, 16:10, 21:9, All"' }
+valhalla = { state = "unknown", note = "As Origins.", with = "origins" }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Selecting 32:9 anyway"; r89, r90' }
+unity = { state = "lab", evidence = 'LUMIERE.md "Live display options (live r54)"' }
+
+[[feature]]
+id = "camera-distance"
+group = "display"
+name = "Camera distance"
+what = "Move the camera back from the character."
+keys = ["camera.distance"]
+value = 3
+effort = 4
+origins = { state = "missing", evidence = "static: no such option" }
+odyssey = { state = "missing", evidence = "static: no such option" }
+valhalla = { state = "missing", evidence = "static: no such option" }
+syndicate = { state = "lab", evidence = 'LUMIERE.md "Syndicate r173 (5120x1440 HDR): the same"' }
+unity = { state = "lab", evidence = 'LUMIERE.md "Unity r165: 125, 150 and 130 % while walking and turning"' }
+
+[[feature]]
+id = "camera-fov"
+group = "display"
+name = "Field of view"
+what = "Widen the view."
+keys = ["camera.fov"]
+value = 4
+effort = 3
+origins = { state = "missing", evidence = 'HEAD_WINDOW.md "a field-of-view setting other than 100 %"', note = "The game has a setting of its own; how far it goes isn't recorded." }
+odyssey = { state = "missing", evidence = '''TOUCH.md "The Options page's Field of View row"''', note = "The game's own row goes from 85 to 115 %; the phone's pinch already writes the value.", effort = 2 }
+valhalla = { state = "missing", evidence = "static: no such option" }
+syndicate = { state = "lab", evidence = 'LUMIERE.md "Syndicate r173 (5120x1440 HDR): the same"' }
+unity = { state = "lab", evidence = 'LUMIERE.md "field of view 120 %"; r165' }
+
+# ---- The world -----------------------------------------------------------------------------------------
+
+[[feature]]
+id = "graphics"
+group = "world"
+name = "The game's graphics settings in the Quiver panel"
+what = "Shadows, textures, fog and the rest, changed during play without the game's menu."
+keys = ["graphics.*"]
+value = 5
+effort = 4
+origins = { state = "missing", evidence = 'ENGINE_NOTES.md "The ACO.ini quality keys are a 24-entry settings table"', note = "The table and its setter are already found.", effort = 3 }
+odyssey = { state = "missing", evidence = "static: only the render scale is written, through the game's own apply path", note = "The apply path for one value is already in the mod.", effort = 3 }
+valhalla = { state = "missing", evidence = 'PORTS.md "RequestApply posts a job"', note = "The option records and the apply call are already found.", effort = 3 }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Graphics options"; r88 to r90', note = "Textures and the highest environment level need a restart." }
+unity = { state = "lab", evidence = 'LUMIERE.md "Graphics options"; r42 to r45' }
+
+[[feature]]
+id = "cloth"
+group = "world"
+name = "Cloth moves at the frame rate"
+what = "Cloaks and skirts move on every frame, not 30 or 60 times a second."
+keys = ["cloth.*"]
+value = 3
+effort = 3
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "Cloth simulation rate"', note = "On in the Quiver package, off in the plain settings file." }
+odyssey = { state = "unknown", note = "No measurement. Odyssey sits between two games that needed the fix." }
+valhalla = { state = "unknown", note = "No measurement." }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Cloth simulation rate"; r26' }
+unity = { state = "native", evidence = '''LUMIERE.md "Unity needs no counterpart of Gaslight's"; r140''' }
+
+[[feature]]
+id = "lod"
+group = "world"
+name = "Longer draw distance"
+what = "Buildings and rocks keep their detail further away."
+keys = ["world.lod_distance", "world.lod_mode"]
+value = 4
+effort = 4
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "LOD ranges and the lod_distance gap (planters missing near the camera)"' }
+odyssey = { state = "missing", evidence = "static: src/world/world.cpp isn't built into Aegis", note = "The next version of the engine; the same culling shaders are likely but not checked.", effort = 3 }
+valhalla = { state = "missing", evidence = "static: no such option" }
+syndicate = { state = "missing", evidence = "static: only the game's environment setting" }
+unity = { state = "missing", evidence = "static: only the game's environment setting", with = "syndicate" }
+
+[[feature]]
+id = "crowds"
+group = "world"
+name = "Bigger crowds"
+what = "More people, further away, with guards against running out of memory or threads' storage."
+keys = ["world.npc_*", "world.tls_extend"]
+value = 3
+effort = 5
+origins = { state = "person", evidence = '''ENGINE_NOTES.md "The user's report (v12, 2560x1600"''', problem = "A hitch near the eagle that the person reported was never reproduced." }
+odyssey = { state = "missing", evidence = "static: src/world/npc.cpp isn't built into Aegis", effort = 4 }
+valhalla = { state = "missing", evidence = "static: no such option" }
+syndicate = { state = "missing", evidence = "static: no such option" }
+unity = { state = "missing", evidence = "static: no such option", note = "The game is known for its crowds already.", value = 2 }
+
+# ---- Playing on a phone --------------------------------------------------------------------------------
+
+[[feature]]
+id = "touch"
+group = "phone"
+name = "Touch controls that follow the game"
+what = "The phone shows the right buttons for walking, the eagle, photo mode, conversations, the map and menus."
+value = 3
+effort = 5
+who = "decision"
+origins = { state = "missing", evidence = "static: no touch layout in dist/touch", note = "Has a Discovery Tour like Odyssey's." }
+odyssey = { state = "person", evidence = '''TOUCH.md "Three misreads were reported live from the person's phone on 2026-11-25"''' }
+valhalla = { state = "missing", evidence = "static: as Origins" }
+syndicate = { state = "missing", evidence = "static: as Origins" }
+unity = { state = "missing", evidence = "static: as Origins", with = "syndicate" }
+
+[[feature]]
+id = "touch-shape"
+group = "phone"
+name = "The game takes the phone's shape"
+what = "Full screen in portrait and landscape, turning with the phone, and back to normal afterwards."
+keys = ["touch.follow", "touch.window_mode", "touch.portrait", "touch.portrait_shadows"]
+needs = "touch"
+value = 3
+effort = 4
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = '''PORTS.md "Windowed on the person's phone, 2026-11-28"''', note = "The full portrait mode is experimental, and turning by resizing (layout 28) wasn't confirmed on the phone." }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-walk"
+group = "phone"
+name = "Tap to walk"
+what = "Tap a spot and the character finds the way there."
+keys = ["touch.walk_to"]
+needs = "touch"
+value = 3
+effort = 5
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = '''PORTS.md "A tap was accepted during a conversation with Aspasia on the person's phone in portrait"''' }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-climb"
+group = "phone"
+name = "Running and climbing by touch"
+what = "Push the stick hard to free-run, use buttons on a wall, or tap to walk over walls."
+keys = ["touch.walk_parkour", "touch.stick_run"]
+needs = "touch"
+value = 2
+effort = 4
+origins = { state = "missing" }
+odyssey = { state = "lab", evidence = 'TOUCH.md "Climbing (context `climb`, layout revision 29)"; r55, r56', note = "Walking over walls by tap is experimental and off.", todo = "Try pushing the stick hard on a real phone", who = "eyes", effort = 1 }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-map"
+group = "phone"
+name = "The map under your fingers"
+what = "Drag, pinch and tap the world map as on a phone."
+keys = ["touch.map", "touch.map_zoom_out"]
+needs = "touch"
+value = 3
+effort = 4
+origins = { state = "missing" }
+odyssey = { state = "lab", evidence = 'TOUCH.md "The map (dev.18, aegis-perf r27–r32)"' }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-fov"
+group = "phone"
+name = "Pinch to widen the view"
+what = "Two fingers change the field of view while walking."
+keys = ["touch.fov"]
+needs = "touch"
+value = 2
+effort = 3
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = 'TOUCH.md "The person, pinching out on the phone in portrait"' }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-dialogue"
+group = "phone"
+name = "Conversations drawn for the phone"
+what = "Choices and subtitles as cards, with the shot filling a portrait screen."
+keys = ["touch.dialog_cards", "touch.dialog_portrait", "touch.dialog_pan_scale"]
+needs = "touch"
+value = 3
+effort = 5
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = '''DIALOGUE.md "selection on the person's phone (2026-11-26)"''' }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-reader"
+group = "phone"
+name = "Learn More pages drawn for the phone"
+what = "The Discovery Tour's texts and photographs as a page you scroll."
+keys = ["touch.learn_more_cards"]
+needs = "touch"
+value = 2
+effort = 5
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = '''TOUCH.md "In the person's dev.33 report"''' }
+valhalla = { state = "missing" }
+syndicate = { state = "na", note = "No Discovery Tour." }
+unity = { state = "na", note = "No Discovery Tour." }
+
+[[feature]]
+id = "touch-menus"
+group = "phone"
+name = "Menus drawn for the phone"
+what = "Title, pause, tours, characters, timeline and quick settings as large rows."
+keys = ["touch.menu_cards"]
+needs = "touch"
+value = 3
+effort = 5
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = 'MENUS.md "Reported by the person on the phone (dev.28)"', note = "Some labels are English in every language.", todo = "Find the game's own words for the phone menus' English labels", effort = 2, value = 2 }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-loading"
+group = "phone"
+name = "Startup and loading screens for the phone"
+what = "The first screen and loading hints fit a portrait phone."
+keys = ["touch.loading_cards", "touch.loading_hint_cards"]
+needs = "touch"
+value = 1
+effort = 4
+origins = { state = "missing" }
+odyssey = { state = "person", evidence = '''TOUCH.md "The person's phone showed the page with a"''' }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+[[feature]]
+id = "touch-hud"
+group = "phone"
+name = "HUD drawn for the phone"
+what = "Compass, tour card and tools sized for a phone, without keyboard prompts."
+keys = ["touch.hud", "touch.key_prompts"]
+needs = "touch"
+value = 2
+effort = 4
+origins = { state = "missing" }
+odyssey = { state = "lab", evidence = 'TOUCH.md "Live checks (touch-dt r71–r73"' }
+valhalla = { state = "missing" }
+syndicate = { state = "missing" }
+unity = { state = "missing" }
+
+# ---- Setup and comfort ---------------------------------------------------------------------------------
+
+[[feature]]
+id = "toggles"
+group = "comfort"
+name = "Keys to switch it on and off"
+what = "F9 for frame generation and F10 for the upscaler, during play."
+keys = ["upscaler.toggle_key", "fg.toggle_key"]
+value = 2
+effort = 1
+origins = { state = "lab", evidence = 'FRAME_GENERATION.md "Live toggle (F9"' }
+odyssey = { state = "built", evidence = "static: shared with Origins", note = "No run in the docs presses them in Odyssey." }
+valhalla = { state = "lab", evidence = 'PORTS.md "F9 toggles FG and F10 toggles SR during play"; r30' }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "After an F9 off/on interval"; r127', note = "The upscaler's key does nothing in HDR." }
+unity = { state = "lab", evidence = 'LUMIERE.md "After an F9 off/on interval"; r93', note = "The upscaler's key does nothing in HDR." }
+
+[[feature]]
+id = "panel"
+group = "comfort"
+name = "Settings in the Quiver panel"
+what = "Every option with a plain name and help, most of them applied during play."
+value = 4
+effort = 2
+origins = { state = "lab", evidence = 'FRAME_GENERATION.md "**Menus and switches** (r47)"' }
+odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r105" }
+valhalla = { state = "lab", evidence = "PORTS.md, Render scale; r74" }
+syndicate = { state = "lab", evidence = "GASLIGHT.md, Graphics options; r88" }
+unity = { state = "lab", evidence = "LUMIERE.md, Graphics options; r42" }
+
+[[feature]]
+id = "metrics"
+group = "comfort"
+name = "Base frame rate and multiplier in Quiver's HUD"
+what = "The HUD shows \"79 → 158\" instead of only the doubled number."
+value = 2
+effort = 2
+origins = { state = "built", evidence = '''FRAME_GENERATION.md "Base rate and multiplier in Quiver's HUD (2026-12-07)"''', todo = "Check the base rate and multiplier in Quiver's HUD in a lab run" }
+odyssey = { state = "built", evidence = "FRAME_GENERATION.md, as Origins", with = "origins" }
+valhalla = { state = "lab", evidence = 'PORTS.md "2x read 30 + 30 fps, 2.00x"; r66, r68', note = "The per-frame records were not checked." }
+syndicate = { state = "built", evidence = 'FRAME_GENERATION.md "This routing is established from the implementation"', with = "origins" }
+unity = { state = "built", evidence = "FRAME_GENERATION.md, as Syndicate", with = "origins" }
+
+[[feature]]
+id = "intros"
+group = "comfort"
+name = "Skip intro videos"
+what = "Straight to the title screen. A separate fix for each game."
+value = 3
+effort = 1
+origins = { state = "native", evidence = 'README.md "Quiver provides the Origins"', note = "Comes with Quiver, not with this repo." }
+odyssey = { state = "lab", evidence = 'PORTS.md "Odyssey reached the first visible “Press any key” prompt in 58 seconds"; r27, r28' }
+valhalla = { state = "lab", evidence = 'PORTS.md "Valhalla reached its prompt in 59 and 18 seconds respectively"; r47, r48' }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Skip intro videos (`dist/ports/syndicate-skip-intros`)"; r6 to r8' }
+unity = { state = "lab", evidence = 'LUMIERE.md "a Quiver fix that hides the startup movies (live, r24)"' }
+
+[[feature]]
+id = "load"
+group = "comfort"
+name = "Faster title screen"
+what = "Shorter waits while the game checks its add-ons."
+value = 2
+effort = 4
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "Launch-screen content check"' }
+odyssey = { state = "unknown", note = "Whether its add-on check waits on frames too was never looked at." }
+valhalla = { state = "unknown", note = "Never looked at; it also checks add-ons at the start.", with = "odyssey" }
+syndicate = { state = "unknown", note = "Never looked at. The game keeps loading behind the title (r7, r8).", with = "odyssey" }
+unity = { state = "unknown", note = "Never looked at.", with = "odyssey" }
+
+[[feature]]
+id = "no-nvidia"
+group = "comfort"
+name = "Works without an NVIDIA card"
+what = "The mod finds out by itself, uses FSR and leaves the NVIDIA parts alone."
+uses = ["sr", "fg"]
+value = 4
+effort = 2
+origins = { state = "person", evidence = 'FSR.md "On 2026-12-18 the user played"; r89' }
+odyssey = { state = "person", evidence = 'FSR.md "On 2026-12-18 the user played"' }
+valhalla = { state = "lab", evidence = 'PORTS.md "a simulated-AMD run, where `auto` picked FSR"; r85' }
+syndicate = { state = "built", evidence = '''FSR.md "The game's own rendering was corrupt"; r12''', note = "The choice of FSR was right; the picture couldn't be judged with a faked card.", todo = "Run Syndicate and Unity on a real AMD card", blocked = "neither game is installed on the Deck", value = 3 }
+unity = { state = "built", evidence = "FSR.md, Gaslight and Lumière", todo = "Run Syndicate and Unity on a real AMD card", with = "syndicate" }
+
+[[feature]]
+id = "deck"
+group = "comfort"
+name = "Steam Deck presets"
+what = "One choice that sets the mod up for the Deck."
+uses = ["fsr", "fg-fsr", "cap"]
+value = 3
+effort = 2
+origins = { state = "lab", evidence = 'FSR.md "Measured on the Deck (lab, 2026-12-12)"', note = "Measured on the Deck itself." }
+odyssey = { state = "missing", evidence = 'FSR.md "Steam Deck: no presets yet"', blocked = "time on the Deck while nobody plays on it" }
+valhalla = { state = "missing", evidence = "static: no presets in its options", blocked = "the game on the Deck" }
+syndicate = { state = "missing", evidence = 'FSR.md "Syndicate is owned but not installed on the Deck"', blocked = "the game on the Deck" }
+unity = { state = "missing", evidence = "static: no presets in its options", blocked = "the game on the Deck", with = "syndicate" }
+
+[[feature]]
+id = "pipelines"
+group = "comfort"
+name = "Works with the game's saved shaders"
+what = "The mod still finds the game's passes on the second launch, when they come from its cache."
+value = 4
+effort = 3
+origins = { state = "na", note = "D3D11 has no such cache." }
+odyssey = { state = "na", note = "D3D11 has no such cache." }
+valhalla = { state = "lab", evidence = '''PORTS.md "lab r54 with a copy of a player's library files"; r55''' }
+syndicate = { state = "na", note = "D3D11 has no such cache." }
+unity = { state = "na", note = "D3D11 has no such cache." }
+
+# ---- Lab and diagnostics -------------------------------------------------------------------------------
+
+[[feature]]
+id = "lab-state"
+group = "dev"
+name = "The lab knows when the game is in the world"
+what = "`quiver lab wait <game> in-world` works, so runs need no watching."
+value = 3
+effort = 2
+origins = { state = "lab", evidence = "static: src/world/teleport.cpp; used by every Origins run" }
+odyssey = { state = "lab", evidence = 'TOUCH.md "The lab state follows: `in-world` for"' }
+valhalla = { state = "missing", evidence = "static: src/core/lab.cpp isn't built into Bifrost", note = "No lab commands at all, only trigger files.", effort = 3 }
+syndicate = { state = "missing", evidence = "static: the state stays at boot" }
+unity = { state = "missing", evidence = "static: the state stays at boot", with = "syndicate" }
+
+[[feature]]
+id = "lab-teleport"
+group = "dev"
+name = "Teleport in the lab"
+what = "Move the player to a named place, for the same picture every time."
+value = 2
+effort = 4
+origins = { state = "lab", evidence = 'ENGINE_NOTES.md "Player entity, camera and teleport"' }
+odyssey = { state = "missing", evidence = "static: src/world/teleport.cpp isn't built into Aegis", note = "It can walk to a place and say where it is." }
+valhalla = { state = "missing", evidence = "static: no lab commands" }
+syndicate = { state = "missing", evidence = "static: no such command" }
+unity = { state = "missing", evidence = "static: it can only say where the player is", with = "syndicate" }
+
+[[feature]]
+id = "recorder"
+group = "dev"
+name = "Frame recorder"
+what = "Saves everything one frame draws, for reverse engineering."
+keys = ["trace.enabled"]
+value = 1
+effort = 3
+origins = { state = "lab", evidence = "ENGINE_NOTES.md, Origins r33 frame trace", note = "A trigger file in the lab; no option." }
+odyssey = { state = "lab", evidence = '''PORTS.md "The lab's frame capture accepts `fire X Y`"''', note = "A trigger file in the lab; no option." }
+valhalla = { state = "lab", evidence = 'PORTS.md "create `capture-stereo` in the run directory"', note = "A list of commands, not the full frame." }
+syndicate = { state = "lab", evidence = 'GASLIGHT.md "Frame recorder"' }
+unity = { state = "lab", evidence = "LUMIERE.md, The frame; r13" }
+
+[[feature]]
+id = "debug"
+group = "dev"
+name = "Diagnostic views and switches"
+what = "Before and after side by side, motion and depth views, sign flips and logs. For developers."
+keys = ["upscaler.debug", "upscaler.compare", "upscaler.jitter_*", "upscaler.mv_*", "upscaler.latency_log", "reflex.probe", "stereo.diff_gain", "stereo.skip", "fg.*"]
+value = 1
+effort = 2
+origins = { state = "lab", evidence = 'FRAME_GENERATION.md "Debugging aids"' }
+odyssey = { state = "built", evidence = "static: shared with Origins, without options" }
+valhalla = { state = "lab", evidence = 'PORTS.md "the left quarter shows native"; r19', note = "Only in the settings file." }
+syndicate = { state = "lab", evidence = "GASLIGHT.md, options" }
+unity = { state = "lab", evidence = "LUMIERE.md, SR results" }
+
+[[feature]]
+id = "rig"
+group = "dev"
+name = "Sensor rig"
+what = "Extra cameras fixed to the character, for research recordings."
+value = 1
+effort = 5
+who = "decision"
+origins = { state = "lab", evidence = 'SENSOR_RIG.md "Pharos v31 candidate"; r45, r48', note = "Lab only." }
+odyssey = { state = "na", note = "A research tool; Origins is enough until somebody asks." }
+valhalla = { state = "na", note = "As Odyssey." }
+syndicate = { state = "na", note = "As Odyssey." }
+unity = { state = "na", note = "As Odyssey." }
+
+# ---- Where the docs disagree with each other or with the code. The check fails once the quoted words are gone:
+# then take the entry out.
+
+[[disagreement]]
+text = "The Deck runs it and the person played Origins and Odyssey there on 2026-12-18, so a real AMD card has run FSR."
+evidence = 'FSR.md "a run on a real AMD GPU. The Deck was unavailable"; PORTS.md "Not yet run on a real AMD GPU"; FSR.md "A real AMD GPU, the Steam Deck, and Intel"'
+
+[[disagreement]]
+text = "Origins switches 3D during play and generates frames in 3D, and so do Syndicate and Unity. The 3D option's help for Odyssey and Valhalla says the same as the README; there it is true."
+evidence = 'README.md "Stereo uses a separate presentation mode selected at launch"'
+
+[[disagreement]]
+text = "Both mods ship HDR on the monitor, with frame generation."
+evidence = 'FRAME_GENERATION.md "Gaslight and Lumière FG release scope is therefore SDR"; FRAME_GENERATION.md "show no native scRGB or HDR10 presentation path"'
+
+[[disagreement]]
+text = "The README's table names neither frame generation, 3D, HDR on the monitor, the camera nor Reflex for Unity and Syndicate, nor Syndicate's cloth."
+evidence = 'README.md "A full-resolution HUD, live render scale and display controls, and selected live graphics options"'
+
+[[disagreement]]
+text = "Syndicate's render scale has applied during play since dev.5."
+evidence = 'PORTS.md "The render scale applies at the next start: the game picks its display mode only at startup"'
+
+[[disagreement]]
+text = "The code makes no generated frames in 3D in Valhalla, so there was nothing to succeed in r75."
+evidence = 'PORTS.md "Every logged SR and FG evaluation in r74, r75"'
+
+[[disagreement]]
+text = "A long real session on a 5120×1440 desktop is quoted elsewhere on the same page, but no page says plainly that it was in HDR on a real monitor."
+evidence = 'ANVIL11_HDR.md "**Not checked:** a physical monitor"; ANVIL11_HDR.md "In a real session on a desktop (24 minutes, 5120×1440"'
+
+# Not in a page the check reads: dist/quiver-options.toml's conflict text says Pharos generates exactly one frame per
+# game frame, though it makes up to five.
+
+# ---- Work that isn't a cell ----------------------------------------------------------------------------
+
+[[task]]
+name = "Check that the mouse aims and clicks where it points at a reduced render scale"
+games = ["syndicate", "unity"]
+value = 4
+effort = 1
+
+[[task]]
+name = "Correct the places listed under \"Where the docs disagree\""
+games = ["origins", "odyssey", "valhalla", "syndicate", "unity"]
+value = 2
+effort = 1
+
+[[task]]
+name = "3D switched on and off during play, as in Origins"
+games = ["odyssey", "valhalla"]
+value = 3
+effort = 3
