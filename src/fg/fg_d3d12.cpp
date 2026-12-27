@@ -2964,10 +2964,19 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
 }
 
 #ifdef PHAROS_FG_PAIRS
-const char* fg12_pairs_blocked(IDXGISwapChain* sc) {
+const FgNote* fg12_pairs_blocked(IDXGISwapChain* sc) {
+  static constexpr FgNote off = "switched off";
+  static constexpr FgNote gpu{"off: it needs an NVIDIA GPU", "off: in 3D it needs DLSS Frame Generation, so an NVIDIA GPU"};
+  static constexpr FgNote fsr{"off: set Frame generator to DLSS or Automatic",
+                              "off: FSR 3.1 doesn't generate frames in 3D; set the frame generator to DLSS or Automatic"};
+  static constexpr FgNote failed{"off: DLSS Frame Generation couldn't start",
+                                 "off: DLSS Frame Generation couldn't start, and FSR 3.1 doesn't work in 3D"};
+  static constexpr FgNote thread{"off: turn Present thread on, restart the game",
+                                 "off: in 3D it needs the present thread ([fg] present_thread)"};
+  static constexpr FgNote hdr{"off: turn the game's HDR off", "off: in 3D it needs the game's HDR off"};
   const Config& cfg = fg_settings();
   update_toggle();
-  if (cfg.fg_mode != "d3d12" || !g_fg_on) return kFgSwitchedOff;
+  if (cfg.fg_mode != "d3d12" || !g_fg_on) return &off;
   static UINT vendor = [&] {
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
@@ -2975,14 +2984,14 @@ const char* fg12_pairs_blocked(IDXGISwapChain* sc) {
     if (SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter))) adapter->GetDesc(&d);
     return d.VendorId;
   }();
-  if (vendor != 0x10de) return "in 3D it needs DLSS Frame Generation, so an NVIDIA GPU";
-  if (cfg.fg_backend == "fsr") return "FSR 3.1 doesn't generate frames in 3D; set the frame generator to DLSS or Automatic";
-  if (P.init_state == 3 || S.fsr) return "DLSS Frame Generation couldn't start, and FSR 3.1 doesn't work in 3D";
-  if (cfg.fg_present_thread == 0) return "in 3D it needs the present thread";
+  if (vendor != 0x10de) return &gpu;
+  if (cfg.fg_backend == "fsr") return &fsr;
+  if (P.init_state == 3 || S.fsr) return &failed;
+  if (cfg.fg_present_thread == 0) return &thread;
   DXGI_SWAP_CHAIN_DESC d{};
   if (FAILED(sc->GetDesc(&d)) || fg_color::space(sc, d.BufferDesc.Format) != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
       (storage_format(d.BufferDesc.Format) != DXGI_FORMAT_R8G8B8A8_UNORM && storage_format(d.BufferDesc.Format) != DXGI_FORMAT_B8G8R8A8_UNORM))
-    return "in 3D it needs the game's HDR off";
+    return &hdr;
   return nullptr;
 }
 

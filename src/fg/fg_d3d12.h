@@ -48,10 +48,21 @@ struct FgPair {
 };
 bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                        const FgPair& pair);
-// Why pairs aren't generated, for the player; null = they are (or will be once DLSS-G is up). Also
-// applies the hotkey and [fg] enabled. kFgSwitchedOff: because the player has them off.
-inline constexpr char kFgSwitchedOff[] = "switched off";
-const char* fg12_pairs_blocked(IDXGISwapChain* sc);
+// What the player is told about Frame Generation in 3D: `shown` in Quiver, which cuts texts at 48 bytes
+// (quiver_mod.h; a longer one doesn't compile), and `log`, the whole reason, in pharos.log.
+struct FgNote {
+  const char* shown;
+  const char* log;
+  template <size_t N, size_t M>
+  consteval FgNote(const char (&s)[N], const char (&l)[M]) : shown(s), log(l) {
+    static_assert(N - 1 <= 48, "Quiver cuts texts at 48 bytes");
+  }
+  template <size_t N>
+  consteval FgNote(const char (&s)[N]) : FgNote(s, s) {}
+};
+// Why pairs aren't generated; null = they are (or will be once DLSS-G is up). Also applies the hotkey
+// and [fg] enabled.
+const FgNote* fg12_pairs_blocked(IDXGISwapChain* sc);
 #endif
 void fg12_break_history();
 #ifdef ANVIL11_FG

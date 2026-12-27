@@ -125,7 +125,7 @@ struct State {
 
   // Frame Generation of the frame being presented (Origins; stereo_present_fg).
   FgPair fg;
-  const char* fg_status = nullptr;  // told to Quiver
+  const FgNote* fg_status = nullptr;  // told to Quiver
 
   bool active = false;
   unsigned hold_frames = 0;  // remaining presents for which the last stereo pair is fresh
@@ -429,38 +429,43 @@ void compose_wide(IDXGISwapChain* sc, ID3D11Texture2D* left, ID3D11Texture2D* ri
 }
 
 // The line Quiver shows for the options page's "Frame Generation in 3D".
-void fg_status(const char* why, bool blocked) {
-  if (S.fg_status && !strcmp(S.fg_status, why)) return;
-  S.fg_status = why;
-  ACO_LOG("stereo: Frame Generation in 3D: %s", why);
-  quiver_readout(quiver_sdk(), "fg.stereo", blocked ? (std::string("off: ") + why).c_str() : why);
+void fg_status(const FgNote& note) {
+  if (S.fg_status == &note) return;
+  S.fg_status = &note;
+  ACO_LOG("stereo: Frame Generation in 3D: %s", note.log);
+  quiver_readout(quiver_sdk(), "fg.stereo", note.shown);
 }
 
 // Whether this frame's pairs may be generated, before anything is composed. On a 2x-wide swapchain the
 // pairs go through Frame Generation's own back buffer only while they may be: it costs nothing when off.
 void update_fg(IDXGISwapChain* sc, bool wide, bool stereo) {
+  static constexpr FgNote on = "on", mono = "3D is off";
+  static constexpr FgNote head{"off: turn Window view off", "off: it doesn't run in 3D with the head-tracked window"};
+  static constexpr FgNote openxr{"off: set Viewer to something other than OpenXR", "off: it doesn't run in 3D with OpenXR"};
+  static constexpr FgNote view{"off: set the debug option View to Both eyes", "off: an eye or difference view is shown"};
+  static constexpr FgNote restart{"off: restart the game to turn it on", "off: it starts the next time the game does"};
+  static constexpr FgNote buffer = "off: its back buffer couldn't be created";
   S.fg = {};
   S.fg.wide = wide;
   if (!wide && !stereo) {
-    if (S.fg_status) fg_status("3D is off", false);
+    if (S.fg_status) fg_status(mono);
     return;
   }
   const Config& cfg = config();
-  const char* why = fg12_pairs_blocked(sc);
-  if (!why && (cfg.head.mode != "off" || cfg.head.viewer == "openxr"))
-    why = "it doesn't run in 3D with the head-tracked window or OpenXR";
-  if (!why && (cfg.stereo_show != "sbs" || rig::armed())) why = "an eye or difference view is shown";
-  if (!why && !wide && !fg12_proxy_on(sc)) why = "it starts the next time the game does";  // fg.mode was off at start
+  const FgNote* why = fg12_pairs_blocked(sc);
+  if (!why && cfg.head.viewer == "openxr") why = &openxr;
+  if (!why && cfg.head.mode != "off") why = &head;
+  if (!why && (cfg.stereo_show != "sbs" || rig::armed())) why = &view;
+  if (!why && !wide && !fg12_proxy_on(sc)) why = &restart;  // fg.mode was off at start
   S.fg.wanted = !why;
   if (wide && S.fg.wanted) {
     if (ID3D11Texture2D* target = fg12_ensure_proxy(sc)) target->Release();
-    else S.fg.wanted = false, why = "its back buffer couldn't be created";
+    else S.fg.wanted = false, why = &buffer;
   } else if (wide && fg12_proxy_on(sc)) {
     fg12_drop_proxy(sc);
     fg12_break_history();
   }
-  if (!stereo) fg_status("3D is off", false);
-  else fg_status(why ? why : "on", why && why != kFgSwitchedOff);
+  fg_status(!stereo ? mono : why ? *why : on);
 }
 
 }  // namespace
