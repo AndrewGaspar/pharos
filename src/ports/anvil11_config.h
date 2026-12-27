@@ -24,8 +24,9 @@ struct Config {
   std::string fsr_fp16 = "auto";
   // preset: default (the driver's choice) | K | L | M ... (live)
   std::string preset = "default";
-  // quality: dlaa | quality | balanced | performance | ultra_performance, or scale (0.33..1) for a
-  // custom render scale, at the backend's own ratios (render_scale). Live through the game's mode path.
+  // quality: native (dlaa: its old name) | quality | balanced | performance | ultra_performance, or
+  // scale (0.33..1) for a custom render scale, at the backend's own ratios (render_scale). Live
+  // through the game's mode path.
   std::string quality = "quality";
   float scale = 0;  // 0 = from quality
   // compare: the left half shows the game's frame at the render size, scaled up without DLSS.
@@ -61,7 +62,7 @@ struct Config {
   aco::ReflexOptions reflex;
 
   // The render scale of `quality` (or `scale`) at the backend's ratios: DLSS 0.667 / 0.58 / 0.5 / 0.333,
-  // FSR 1/1.5, 1/1.7, 1/2, 1/3 (AMD's FfxFsr3UpscalerQualityMode table); dlaa = 1 (FSR native AA).
+  // FSR 1/1.5, 1/1.7, 1/2, 1/3 (AMD's FfxFsr3UpscalerQualityMode table); native = 1 (FSR native AA).
   float render_scale(bool fsr_ratios = false) const;
 };
 const Config& config();

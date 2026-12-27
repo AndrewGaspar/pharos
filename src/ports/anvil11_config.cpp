@@ -62,7 +62,7 @@ int fg_number(const std::string& text, int low, int high, int fallback) {
 
 float Config::render_scale(bool fsr_ratios) const {
   if (scale > 0) return scale < 0.33f ? 0.33f : scale > 1 ? 1.0f : scale;
-  if (quality == "dlaa") return 1.0f;
+  if (quality == "native") return 1.0f;
   if (quality == "balanced") return fsr_ratios ? 1.0f / 1.7f : 0.58f;
   if (quality == "performance") return 0.5f;
   if (quality == "ultra_performance") return 1.0f / 3.0f;
@@ -107,6 +107,7 @@ void reload_config() {
   const auto fp16 = read(ini, L"upscaler", L"fsr_fp16", "auto");
   c.fsr_fp16 = fp16 == "on" || fp16 == "off" ? fp16 : "auto";
   c.quality = read(ini, L"upscaler", L"quality", "quality");
+  if (c.quality == "dlaa") c.quality = "native";  // the name up to dev.19 / dev.16; saved values still have it
   c.scale = float(atof(read(ini, L"upscaler", L"scale", "0").c_str()));
   c.compare = truthy(read(ini, L"upscaler", L"compare", "0"));
   c.jitter = truthy(read(ini, L"upscaler", L"jitter", "1"));
