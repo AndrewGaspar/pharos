@@ -84,8 +84,9 @@ Limits and faults:
 
 *Main menu, r1:* TAA, DLSS, XeSS and FSR 3 with five quality levels; frame generation with only AMD FSR 3 and
 Disabled in the list; field of view; a frame limit; HDR. *Static:* DLSS 310.1.0, DLSS frame generation 310.2.1, XeSS 2.0.1,
-FidelityFX, and Tobii's game library, which wasn't loaded at the menu (r1). `WINE_ENABLE_HARDWARE_SCHEDULING=1`
-didn't add DLSS frame generation to the list (r3); whether the variable took effect isn't checked.
+FidelityFX, and Tobii's game library, which wasn't loaded at the menu (r1). Why DLSS frame
+generation isn't in the list is open. It isn't GPU scheduling: GE-Proton11-12 reports that as enabled on an NVIDIA card
+without any setting (live, a small test program on another machine with an RTX 5070).
 
 ## Lab
 
