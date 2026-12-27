@@ -63,12 +63,15 @@ mm) by at most 0.1 mm a second. The window uses only that point and the distance
 eye to eye needs no smoothing (*static*). On the recording a Python copy of the filter kept the distance within
 3 mm, where the page's ran from 20 to over 100 mm, and moved the midway point by less than 0.001 mm. A tracked
 pair closer than 20 mm counts too, down to 1 mm, where the two are one placeholder position. A made-up tracker
-with the same faults passes `eye_page_test.cpp` (*test*). Not yet seen in the game. `viewer=openxr` keeps the
+with the same faults passes `eye_page_test.cpp` (*test*). In the game a pair 25 mm apart left the 3D picture as
+it was, where v38 lost over half its depth, and a pair 5 mm apart left the view in place, where v38 took the
+viewer for gone and went back to the middle after three seconds (*live*, table below). `viewer=openxr` keeps the
 runtime's distance: a headset's is exact, and a panel's eyes go back to the runtime with the picture.
 
 ## Checked live
 
-Commits: A is before the OpenXR merge (`c84573b`), B after it (`0b2eebb` to `a8a8976`).
+Commits: A is before the OpenXR merge (`c84573b`), B after it (`0b2eebb` to `a8a8976`),
+C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
 
 | Check | On | Result |
 |---|---|---|
@@ -82,6 +85,9 @@ Commits: A is before the OpenXR merge (`c84573b`), B after it (`0b2eebb` to `a8a
 | Start-up, menus and loading a story save, leaning 150 mm throughout | B | Passed, `late` and `touched` 0 |
 | `viewer=eyes` from a scripted page | B | Same offsets and window as `fixed` at three positions |
 | Tracking lost, writer stopped or killed, page missing, unknown version | B | As described above |
+| `viewer=eyes`, a scripted pair 25 mm apart, v38 / with `EyeDistance` | C | Drawn for 25 / 64 mm. Distant rocks: 107 to 39 / 99 to 99 pixels between the eyes |
+| The same, 5 mm apart for 7 s | C | View back to the middle after 3 s / unmoved. Tracking lost for 5 s: held in both |
+| The same, head swaying 90 mm twice a second | C | Follows alike in both; the polling can't show differences under some 10 ms |
 | Frame rate, off / centred / leaning 150 mm (miniature) | B | 90 to 93 / 88 to 91 / 92 to 93 fps |
 | Frame rate, `fixed` / `eyes` | B | 89.8 to 91.0 / 90.2 to 90.4 fps |
 
