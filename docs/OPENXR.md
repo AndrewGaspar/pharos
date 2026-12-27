@@ -73,7 +73,7 @@ older than the moment it is seen, so both were tried with a game that stopped dr
 | moved from where it should be | frame and things on the glass | 1 m behind | 20 m behind |
 |---|---|---|---|
 | quad | **0** | 4.5 px | 11.9 px |
-| projection layer | about 13 px, with the head | 9.0 px | 1.3 px |
+| projection layer | 13 px: they move with the head | 9.0 px | 1.3 px |
 
 With quads the frame, the HUD and the crosshair stand still, and only the depth behind the glass follows late. With a projection layer
 the whole screen swims with every movement, and Monado also showed each eye a strip of the other's picture beside the screen. Turning the head
@@ -114,13 +114,28 @@ WiVRn draws quads on the computer and sends the finished eye pictures; the Quest
 
 The session runs at the headset's rate and shows the newest picture again when there is no new one; the game never waits for it.
 A 60 fps game on a 90 Hz headset: the screen itself stands still at 90, what is on it changes 60 times a second, every picture seen for one or two
-refreshes, so moving things judder a little. @PACE@
+refreshes, so moving things judder a little. Measured on Monado, game and runtime on the AMD GPU (the game on the
+5070 is the same within 1 fps):
+
+| game | headset frames/s | new pictures/s | game's worst frame |
+|---|---|---|---|
+| 61.5 fps | 90 | 61.5 | 16.6 ms |
+| 45.5 fps | 90 | 45.5 | 22.3 ms |
+| uncapped, light | 90 | 90 | 5.9 ms |
+| 61.8 fps, GPU half loaded | 90 | 61.4 | 16.6 ms |
+| **uncapped, GPU full, everything on AMD** | **32** | 32 | 25.5 ms |
+| uncapped, GPU full, game on the 5070 | 90 | 90 | 7.6 ms |
+
+The session only takes pictures the game's GPU has finished; before that, a full 5070 pulled the headset down to 35. When the game and the
+runtime share one full GPU, the runtime itself doesn't get its turn: cap the game's frame rate there. With the GPU full, the session took
+about 12 % of the game's frame rate (196 to 172 fps on the 5070, 67 to 58 on AMD; one run each).
 
 ## NVIDIA
 
 **A headset runtime in its own process works** with the game on the 5070 and the runtime on the AMD GPU, if the runtime is set up for it: it
 has to name the game's GPU to clients and share images across GPUs, as HypXRland's WiVRn does (`client-gpu`). An unpatched
-runtime names its own GPU, and Pharos stays off. Tested on Monado with both GPUs visible: right pixels, @LAUNCH@.
+runtime names its own GPU, and Pharos stays off. Tested on Monado with both GPUs visible: right pixels, 100 launches
+with one session each and 51 sessions in one launch, no lost device, no hang, no Xid (100 clean launches rule out a fault in more than about 3 %).
 
 **DisplayXR is refused there** unless `[head] openxr_on_nvidia=1`: it opens a window with a second device in the game's process, and
 the game's own D3D11 device can then be lost (`VK_ERROR_DEVICE_LOST`, no Xid) or its Present never returns.

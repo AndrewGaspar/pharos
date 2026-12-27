@@ -223,7 +223,8 @@ def test_late():
             n.head.move((0.1, 1.6, 0))
             time.sleep(0.5)
             e = errors(n, f"late-{how}-1", screen)
-            print(f"        {how}, from where they should be: {show(e)}")
+            print(f"        {how}, from where they should be: {show(e)}"
+                  + (" (on the glass: wrong, the other eye's strip counts too; the picture has it 13 px off)" if how == "projection" else ""))
             if how == "quad":
                 e = errors(n, f"late-{how}-1", screen, drawn_for=old)
                 check("quad: the glass stays in the room, with the old picture on it", max(e.values()) < 1.5, show(e))
@@ -385,6 +386,7 @@ def test_pharos():
         n.lua("hl.dispatch(hl.dsp.focus({ window = 'title:^Mod sample' }))")
         time.sleep(1)
         keys = n.keyboard()
+        time.sleep(1)
         for down in (1, 0):  # F8, held like a finger does
             keys._send(6, 1, struct.pack("<III", keys._ms(), 66, down))
             time.sleep(0.1)

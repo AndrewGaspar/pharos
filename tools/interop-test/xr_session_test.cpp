@@ -31,6 +31,7 @@ HMODULE d3d11_system_module() { return GetModuleHandleA("d3d11.dll"); }
 }
 static bool g_quit = false;
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
+  if (m == WM_KEYDOWN) logf("key %x", unsigned(a));
   if (m == WM_CLOSE) return g_quit = true, 0;
   return DefWindowProcA(w, m, a, b);
 }
@@ -177,6 +178,9 @@ int main() {
   double last = t0, second = t0, worst = 0, worst_show = 0, presenting = 0;
   int frames = 0;
   const bool drawing = env("XT_SCENE", 0);
+  xr::Options allowed;
+  allowed.in_process_on_nvidia = true;
+  xr::session_options(allowed);
   float recentred = 0;
   if (env("XT_WINDOWS", 0)) std::thread(windows).detach();
   while (!g_quit && last - t0 < end) {

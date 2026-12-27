@@ -126,6 +126,28 @@ def test_live():
             g.close()
 
 
+def test_flat():
+    print("flat: one picture for both eyes must not end the session, nor make the window 2D")
+    with Nested(xwayland=True) as n:
+        n.eyes("--at", "0,0.12,0.65")
+        control = n.logs / "control.txt"
+        control.write_text("flat")
+        (n.logs / "xt.log").unlink(missing_ok=True)
+        g = Game(n, "flat", running, XT_CONTROL=f"Z:{control}")
+        g.fullscreen()
+        time.sleep(2)
+        # the whole picture, red left and blue right, in each half
+        image = np.asarray(Image.open(n.grim(n.logs / "flat.png")).convert("RGB")).astype(int)
+        at = [tuple(int(v) for v in image[1900, x]) for x in (480, 1440, 2400, 3360)]
+        ok = all(max(abs(a - b) for a, b in zip(got, want)) <= 2 for got, want in zip(at, ((128, 0, 0), (0, 0, 128)) * 2))
+        check("each eye sees the whole picture, after 2 s too", ok, str(at))
+        control.write_text("squeezed")
+        time.sleep(1)
+        check_picture(n, "3D again")
+        check("one session", (n.logs / "xt.log").read_text().count("session on") == 1)
+        g.close()
+
+
 def test_lost():
     print("lost: the viewer leaves, comes back elsewhere, and hypxr-eyes stops")
     with Nested(xwayland=True) as n:
@@ -290,7 +312,7 @@ def test_pharos():
         said = [line for line in log.read_text().splitlines() if "openxr" in line]
         allowed = "openxr_on_nvidia=1" in (REPO / "build/xt/pharos/pharos.ini").read_text()
         if os.environ["XT_GPU"] != "amd" and not allowed:
-            check("Pharos refuses it on NVIDIA, and the game goes on", any("off: on NVIDIA" in line for line in said) and not any("session on" in line for line in said) and g.last()["fps"] > 80, " | ".join(said[-2:]))
+            check("Pharos refuses it on NVIDIA, and the game goes on", any("crash the game on NVIDIA" in line for line in said) and not any("session on" in line for line in said) and g.last()["fps"] > 80, " | ".join(said[-2:]))
             return g.close()
         check("Pharos started the session", any("session on" in line for line in said), " | ".join(said[-2:]))
         # [stereo] has no draw calls to repeat here, so it puts the whole picture in both halves
