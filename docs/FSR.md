@@ -749,7 +749,7 @@ A Deck test needs:
 ### The presets
 
 Measured on a Steam Deck OLED at its 15 W limit (below): frame generation can't hold a 45 fps
-base there. Two Quiver presets (dist/quiver-options.toml) cover the Deck:
+base there. Two Quiver presets (dist/options/pharos.toml) cover the Deck:
 
 | preset | upscaler | frame generation | base cap (`reflex.fps_limit`) | output | panel |
 | --- | --- | --- | --- | --- | --- |
@@ -903,7 +903,7 @@ output uneven. `pace=content` was worse on the Deck, so `pace=smooth` stays.
     clock would move power from the CPU to the GPU. The lab doesn't change the Deck's power
     settings.
 
-**Recommendation** (the presets in dist/quiver-options.toml):
+**Recommendation** (the presets in dist/options/pharos.toml):
 
 1. **`steam-deck-45` (the default for the Deck):**
    - FSR 3.1 Quality, frame generation off, `fps_limit=45` on the 90 Hz panel, High.
@@ -1103,8 +1103,8 @@ other format it logs one line and presents plain frames.
 
 ### Options
 
-These are in dist/bifrost.ini and on the Quiver page "Upscaler and frame generator"
-(dist/ports/bifrost-options.toml). All are live (the options poll runs once a second; verified
+These are in dist/bifrost.ini and on Quiver's Upscaling and Frame Generation pages
+(dist/options/). All are live (the options poll runs once a second; verified
 in r83–r86).
 
 | key | values | notes |
@@ -1259,10 +1259,10 @@ Aegis, the Odyssey port, builds the same D3D11 renderer, so it gets both FSR bac
 fallbacks and the selection logic described above unchanged. Only its configuration and options
 are its own. The defaults are the same as Pharos v33: `[upscaler] backend=auto`, `quality=custom`,
 `fsr_sharpness=0.5`, `fsr_fp16=auto`, `[fg] backend=auto` and `[reflex] fps_limit=0`
-(dist/aegis.ini). They appear in Options on the page "DLSS or FSR" (dist/ports/aegis-options.toml).
+(dist/aegis.ini). They appear on Quiver's Upscaling and Frame Generation pages (dist/options/).
 Backend, quality, sharpness and frame cap apply live. `fsr_fp16` and `[fg] backend` apply at the
-next start. `render_scale` shows only with quality Custom. The shared Upscaler and Frame
-Generation labels in dist/ports/options.toml.in no longer say DLSS.
+next start. `render_scale` shows only with quality Custom. The shared labels are in
+dist/options/catalogue.toml.
 
 ### Odyssey specifics (static, then live where noted)
 
@@ -1370,5 +1370,5 @@ is a heavier game and hasn't been run there: it isn't installed on the Deck. A D
    `perf:` lines (base rate held? `fsr-fg gpu`, `upscale gpu`) and take a present trace for
    tools/fg-pacing.py with `--hz=90` / 72.
 3. Presets only for the settings that hold their rate over a few minutes, in
-   dist/ports/aegis-options.toml and aegis.ini together (the "Deck lab recipe" above applies,
+   dist/options/aegis.toml and aegis.ini together (the "Deck lab recipe" above applies,
    including its fixes).

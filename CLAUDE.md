@@ -2,7 +2,7 @@
 
 DLSS 4.5 / Reflex / DLSS Frame Generation / stereo / crowd mod for **Assassin's Creed Origins**
 (Ubisoft, `ubisoft:3539`, `ACOrigins.exe`, AnvilNext, **Direct3D 11** under DXVK), packaged as a
-Quiver mod with an options surface (`dist/quiver-options.toml`, surface `aco-dlss`).
+Quiver mod with an options surface (`dist/options/`, surface `aco-dlss`).
 
 ## Layout
 
@@ -12,8 +12,8 @@ Quiver mod with an options surface (`dist/quiver-options.toml`, surface `aco-dls
   folder `QUIVER_LAB_RUN_DIR`, else the game folder), config (`pharos.ini`, re-read every 64
   presents), lab channel (`lab.cpp`: `lab_state`, `lab_verb`, `on_present`), hooks, Quiver SDK.
 - `src/dlss/`, `src/fsr/` (AMD FSR 3.1 upscaler + frame interpolation on D3D11), `src/fg/`, `src/reflex/`, `src/stereo/`, `src/head/` (head-tracked window), `src/xr/` (viewer positions: eye page, OpenXR), `src/world/` (NPCs, LOD, teleport), `src/cloth/`.
-- `dist/`: `pharos.ini` (shipped defaults) and `quiver-options.toml`. **Change them together** and
-  lint: `quiver mods origins options lint build/mod`.
+- `dist/`: `pharos.ini` (shipped defaults) and `options/`, from which `scripts/options PORT` makes each
+  port's `quiver-options.toml`. **Change them together** and lint: `quiver mods origins options lint build/mod`.
 - `docs/`: ENGINE_NOTES.md (engine RE and the Tools section), STEREO.md, FRAME_GENERATION.md, FSR.md
   (FSR backends, Steam Deck preset and lab recipe), HEAD_WINDOW.md (head tracking), OPENXR.md.
 - `tools/lab/`: the lab harness (setup, launch, dt, screen, teleport, profiles).
@@ -60,3 +60,6 @@ re-applies the instance config. Story saves are lab fixtures (`quiver lab fixtur
   before using them and disables the feature on a mismatch.
 - Every claim in `docs/` says how it was established (static, live, measured).
 - Features are inert when their config is off; lab code is inert outside the lab.
+- A Quiver option that two ports have is described once, in `dist/options/catalogue.toml` (key, name, help,
+  range, page, level); a port's file lists it in `has` and may differ only with a `why`. Run
+  `scripts/options --check`. Never rename a key or value people saved without `renamed_from` or an alias.

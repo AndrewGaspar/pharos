@@ -38,7 +38,7 @@ mod listings and vanilla plans.
 - `dist/ports/unity-skip-intros`: a Quiver fix that hides the startup movies (live, r24).
 - DLSS Super Resolution with the HUD at display size: working in-world at 16:9, 32:9 and 16:10
   (stretched or letterboxed, as the game places its 16:9 picture; below). `dist/ports/lumiere.toml`,
-  `dist/ports/lumiere-options.toml`, `dist/lumiere.ini` (`scripts/package-port unity -`).
+  `dist/options/lumiere.toml`, `dist/lumiere.ini` (`scripts/package-port unity -`).
 - Any display shape and size, natively: shapes Unity refuses start (a phone's 2868x1320), the
   picture fills the display (Hor+ wider than 16:9, Vert+ narrower), and `[display] resolution` /
   `refresh` / `view` are live options ([Display shapes](#display-shapes), r49-r58).
