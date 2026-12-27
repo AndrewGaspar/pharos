@@ -165,7 +165,10 @@ the branch rebased on v39, r48 the same with the cap fix below; r49 (branch) and
 - **Repeated pairs:** while moving, a few frames in 300 aren't replayed for the second eye (the one reason
   logged in the world is `Map still open at Present`), so the previous pair is shown again and one
   generated pair is missing. It isn't caused by Frame Generation: r48 logged 1-3 for most of the walk (up
-  to 19 early on), v39 without Frame Generation 0-21 on the same walk (r52).
+  to 19 early on), v39 without Frame Generation 0-21 on the same walk (r52). Fixed after v40: none on
+  the route where v40 repeated 142 of 2700 frames (r58, r60; STEREO.md, "Interrupted right-eye replay").
+  The rendered rate on that Senu flight averaged 44.9 fps, v40's 39.4; Mirage's lab run shared the GPU for
+  all of r58 and part of r60, so take the two rates as a rough comparison.
 - **Pictures** (`[fg] verify=1`, previous / generated / current at full resolution): HUD text, bow slots,
   crosshair, a "!" marker, the compass icon and walking people are intact in both eyes. Limits: a faint
   double edge on a horse's fast leg, and the thin compass line and its letters smear where bright detail
@@ -184,10 +187,14 @@ the branch rebased on v39, r48 the same with the cap fix below; r49 (branch) and
 rayblaster to glasses on the Steam Deck. The rate was about 86 of 90 presents a second, with repeated
 pictures (their session, not a lab run). The mod's log of 24 minutes, menus and loading included, has a median
 of 87.7 presents a second, a tenth of the readings under 72.5, and no failed evaluation. It counts what the
-mod presented, not what the glasses showed. A fix for the repeats is being tested.
+mod presented, not what the glasses showed. The repeats are fixed since (above); nobody has played with the
+fix yet.
 
-Not checked: enemy level badges with Frame Generation (none came into view), half side by side, and more than
-2x in 3D.
+**After the merge** (r61, 2026-12-27): generated frames of a busy street, and of a guard with "Assassinate",
+level badge, number and health bar, are right in both eyes. The rate was back at 45 within a few seconds of
+opening the map and of two teleports across the map.
+
+Not checked: half side by side, and more than 2x in 3D.
 
 ### Captured Syndicate stereo pair and Automatic frame generation
 
@@ -730,7 +737,9 @@ index 1 of 1 = index 2 of 3 at t = 0.5).
   43.9 rendered fps instead of 45 for the rest of the session (the user's log). Now, with the GPU done
   early, the cap stays for the first two such windows; the margin needs a third in a row at the full rate
   with `Present` taking over 0.5 ms on average, and is tried again after 30 s (then 60 s, up to 8 min).
-  Checked by running the old and new rule over made-up series of windows; not live yet.
+  Checked by running the old and new rule over made-up series of windows. The lasting 43.9 fps was not
+  reproduced live: v40's cap returned to 45 in r60 too. What the lab did show is that the new rule goes back
+  to 45 after a 0.33 s hitch (r58) and after the map and long teleports (r61).
 - *count=auto* (dynamic): every second, in `[count_min, count_max]` (default 2..4): one step up when
   the headroom cap stays more than 10 % below target / multiplier for 2 s (within 10 % the lower
   multiplier at the headroom cap is the better trade); one step down when the frame's own work

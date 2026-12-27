@@ -242,7 +242,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **Frame generation in 3D:** Repeated pictures while playing in 3D, at about 86 of 90 presents a second.
+- **Frame generation in 3D:** v40 stayed at 43.9 rendered fps instead of 45 after a hitch. The rule behind it is changed, but the lab never reproduced the fault, so the fix isn't proven.
 - **Stereo 3D:** A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known.
 - **Head-tracked window:** Glaring white patches in dark interiors when leaning.
 - **Bigger crowds:** A hitch near the eagle that the person reported was never reproduced.
@@ -267,7 +267,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "Frame pacing and generated-frame timing (2026-11-17)" |
 | FSR frame generation | lab | Also run on the Deck, in the lab. | [FSR.md](FSR.md) "Measured on the Deck (lab, 2026-12-12)"; r88 |
 | Frame generation in HDR | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "The matched Pharos v24 capture retained 99.8% median" |
-| Frame generation in 3D | **yes** | v40, streamed to glasses on the Deck. DLSS only; off in HDR, with the head-tracked window and with a headset. | [FRAME_GENERATION.md](FRAME_GENERATION.md) "The rate was about 86 of 90 presents a second, with repeated"; r47 to r50 |
+| Frame generation in 3D | **yes** | v40, streamed to glasses on the Deck. DLSS only; off in HDR, with the head-tracked window and with a headset. The repeated pictures of that session are fixed since: none in the lab where v40 repeated 142 of 2700 frames. | [FRAME_GENERATION.md](FRAME_GENERATION.md) "The rate was about 86 of 90 presents a second, with repeated"; r47 to r50, r58, r60, r61 |
 | NVIDIA Reflex | lab |  | [README.md](../README.md) "\| DLSS Performance \| 48.6 ms \| **36.5 ms**" |
 | Frame-rate cap | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "the cap doesn't depend on the driver/DXVK marker path"; r88 |
 | HDR on the monitor | game | The game's own HDR; the mod keeps it. | [FRAME_GENERATION.md](FRAME_GENERATION.md), HDR capture; Pharos v24 |
@@ -1045,8 +1045,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 
 | Item | Games | Value | Effort | Score | Needs | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
+| Play in 3D with frame generation: are the repeats gone, and does the rate return to 45 after a hitch? | Origins | 5 | 1 | 9 | the person's eyes |  |
 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 5 | 3 | 7 | nobody |  |
-| Fix the repeated pictures with frame generation in 3D *(in progress: a fix is being tested)* | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Odyssey | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |

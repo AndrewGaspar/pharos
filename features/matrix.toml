@@ -397,7 +397,7 @@ uses = ["fg", "stereo"]
 needs = "stereo"
 value = 4
 effort = 3
-origins = { state = "person", evidence = 'FRAME_GENERATION.md "The rate was about 86 of 90 presents a second, with repeated"; r47 to r50', note = "v40, streamed to glasses on the Deck. DLSS only; off in HDR, with the head-tracked window and with a headset.", problem = "Repeated pictures while playing in 3D, at about 86 of 90 presents a second.", todo = "Fix the repeated pictures with frame generation in 3D", value = 5, effort = 3, doing = "a fix is being tested" }
+origins = { state = "person", evidence = 'FRAME_GENERATION.md "The rate was about 86 of 90 presents a second, with repeated"; r47 to r50, r58, r60, r61', note = "v40, streamed to glasses on the Deck. DLSS only; off in HDR, with the head-tracked window and with a headset. The repeated pictures of that session are fixed since: none in the lab where v40 repeated 142 of 2700 frames.", problem = "v40 stayed at 43.9 rendered fps instead of 45 after a hitch. The rule behind it is changed, but the lab never reproduced the fault, so the fix isn't proven.", todo = "Play in 3D with frame generation: are the repeats gone, and does the rate return to 45 after a hitch?", who = "eyes", value = 5, effort = 1 }
 odyssey = { state = "missing", evidence = "static: src/core/config.cpp turns frame generation off for a 3D session" }
 valhalla = { state = "missing", evidence = "static: src/ports/bifrost_present.cpp shows a 3D pair without generating" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Full-width stereo on Rayblaster"; r126, r127' }
