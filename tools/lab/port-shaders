@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a shader lookup table for Aegis or Bifrost from an installed game's shader bank."""
+"""Build a shader lookup table for Aegis, Bifrost or the Mirage port from an installed game's shader bank."""
 import argparse
 import struct
 from pathlib import Path
@@ -134,13 +134,14 @@ def valhalla(data):
         if source.lower() in sources:
             entry = permutation.rsplit(", ", 1)[-1]
             yield blob[4:20], f"{stage}/{source}/{entry}", " ".join([permutation, *register_ranges(blob)])
-    if pos != len(data):
+    # Mirage's bank ends with a short block (120 bytes) after its last record; Valhalla's doesn't.
+    if len(data) - pos >= 256:
         raise ValueError("unexpected trailing SBIN records")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("game", choices=["odyssey", "valhalla"])
+    parser.add_argument("game", choices=["odyssey", "valhalla", "mirage"])
     parser.add_argument("install", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
