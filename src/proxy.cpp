@@ -41,6 +41,7 @@
 #include "world/npc_units.h"
 #include "world/rig_visibility.h"
 #include "head/camera.h"
+#include "head/viewer.h"
 #include "world/rig_water_visibility.h"
 #include "world/rig_streaming.h"
 #include "world/teleport.h"
@@ -268,6 +269,8 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   mapstats_on_present();
   screen_on_present();
   lab_on_present();
+  if constexpr (title::origins)
+    head::viewer_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer), stereo_active() || stereo_wide(self), info.vendor == kNvidia);
   LARGE_INTEGER a, b, f;
   QueryPerformanceCounter(&a);
   HRESULT hr = S_OK;

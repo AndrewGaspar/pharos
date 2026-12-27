@@ -120,6 +120,7 @@ set(D3D11_RENDER_SOURCES
   src/stereo/cursor.cpp
   src/stereo/temporal.cpp
   src/core/hyprland.cpp
+  src/core/unix_env.cpp
   src/core/quiver.cpp
   src/core/frame_metrics.cpp
   src/core/screen.cpp
@@ -148,6 +149,9 @@ add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
   src/world/job_tap.cpp
   src/head/camera.cpp
   src/head/viewer.cpp
+  src/xr/eye_source.cpp
+  src/xr/runtime.cpp
+  src/xr/session.cpp
   src/world/rig_visibility.cpp
   src/world/rig_water_visibility.cpp
   src/world/rig_shadow_visibility.cpp
@@ -177,6 +181,8 @@ function(configure_d3d11_renderer target)
   target_link_libraries(${target} PRIVATE dxguid uuid ole32 shell32 advapi32 ws2_32)
 endfunction()
 configure_d3d11_renderer(aco_d3d11)
+set(OPENXR_SDK ${CMAKE_SOURCE_DIR}/third_party/OpenXR-SDK-1.1.49 CACHE PATH "Khronos OpenXR-SDK root (headers)")
+target_include_directories(aco_d3d11 PRIVATE ${OPENXR_SDK}/include)
 
 # A port's version comes from its Quiver manifest, dist/ports/<manifest>.toml (the first
 # `version = "..."` line), as PORT_VERSION: the log banner can't fall behind a release. Editing the
@@ -240,6 +246,7 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/core/quiver.cpp
   src/core/frame_metrics.cpp
   src/core/hyprland.cpp
+  src/core/unix_env.cpp
   src/ports/bifrost_wide.cpp
   src/fg/camera.cpp
   src/core/vtidx.cpp
@@ -283,7 +290,7 @@ port_version(bifrost bifrost)
 # options files are <name>.log and <name>.ini.
 function(add_anvil11_port name executable title game)
   add_anvil_port(${name} ${executable} d3d11 src/ports/anvil11.cpp src/ports/anvil11_config.cpp src/ports/anvil11_coordinates.cpp
-    src/ports/anvil11_stereo_display.cpp src/ports/anvil11_stereo.cpp src/stereo/record.cpp src/core/hyprland.cpp
+    src/ports/anvil11_stereo_display.cpp src/ports/anvil11_stereo.cpp src/stereo/record.cpp src/core/hyprland.cpp src/core/unix_env.cpp
     src/ports/anvil11_trace.cpp src/ports/anvil11_sr.cpp src/ports/anvil11_fg.cpp src/core/d3d11_forward.cpp
     src/ports/anvil11_hdr_runtime.cpp src/ports/anvil11_hdr_output.cpp src/ports/anvil11_hdr_filter.cpp src/ports/anvil11_hdr_scene.cpp
     src/ports/anvil11_hdr_sr_shaders.cpp src/ports/anvil11_hdr_hud.cpp src/ports/anvil11_camera.cpp

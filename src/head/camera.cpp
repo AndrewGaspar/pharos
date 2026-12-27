@@ -149,7 +149,7 @@ void before(Address owner) {
   const float zoom = g_lens.fov > 0 && fov > 0 && fov < 3 ? std::tan(fov / 2) / std::tan(g_lens.fov / 2) : 1;
   const head::Lens lens{g_lens.x * zoom, g_lens.y * zoom};
   head::Setup s;
-  s.width = c.screen_width / 1000;
+  s.width = head::viewer_width();
   s.height = s.width * lens.y / lens.x;
   s.distance = c.distance / 1000;
   s.life_size = c.mode == "life-size";
