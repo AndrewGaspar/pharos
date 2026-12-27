@@ -1832,7 +1832,7 @@ bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, bool* record_log
     }
     const bool label = role == MarkerRole::Label;
     if (label && !hud_tracked && !cs->logo_batch) return false;
-    *record_logo = role == MarkerRole::Logo && !cs->marker_screen;
+    *record_logo = (role == MarkerRole::Logo || role == MarkerRole::Badge) && !cs->marker_screen;
     if (!label) cs->logo_batch = *record_logo;
     if (cs->target_offset == UINT(-1)) cs->target_offset = put_targets(cs);
     target_offset = cs->target_offset;

@@ -1,5 +1,5 @@
 // The marker geometry shader (src/stereo/markers.cpp) under the head window, against exact projections
-// of a made-up scene. Build and run: tools/interop-test/head_markers_test.sh
+// of a made-up scene, and the level badge with its number with and without it. Build and run: tools/interop-test/head_markers_test.sh
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <windows.h>
@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "head/window.h"
+#include "stereo/marker_label.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace aco::head;
@@ -163,6 +164,77 @@ void expect(const char* what, F4 got, F4 want, float tolerance) {
   if (!(e < tolerance)) ++bad, std::printf("FAIL %s: %.4f %.4f, want %.4f %.4f\n", what, got.x, got.y, want.x, want.y);
 }
 
+// The badge and its number as the mod draws them: the badge's quad records its depth, the number reads it.
+struct BadgePipe {
+  ComPtr<ID3D11GeometryShader> badge, number;
+  ComPtr<ID3D11VertexShader> plain, rich;
+  ComPtr<ID3D11InputLayout> il;
+  ComPtr<ID3D11Buffer> anchors;
+  ComPtr<ID3D11ShaderResourceView> view;
+};
+BadgePipe badge_pipe() {
+  BadgePipe p;
+  const D3D11_SO_DECLARATION_ENTRY both[] = {{0, "TEXCOORD", 6, 0, 4, 0}, {0, "SV_Position", 0, 0, 4, 1}};
+  const UINT strides[] = {16, 16};
+  auto g = compile("#define HEAD\n#define LOGO\n#define PLAIN\n" + source, "gs_5_0");
+  dev->CreateGeometryShaderWithStreamOutput(g->GetBufferPointer(), g->GetBufferSize(), both, 2, strides, 2,
+                                            D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &p.badge);
+  const D3D11_SO_DECLARATION_ENTRY position{0, "SV_Position", 0, 0, 4, 0};
+  g = compile("#define HEAD\n#define RICH\n#define LEVEL\n" + source, "gs_5_0");
+  dev->CreateGeometryShaderWithStreamOutput(g->GetBufferPointer(), g->GetBufferSize(), &position, 1, strides, 1,
+                                            D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &p.number);
+  auto v = compile(R"(struct V{float4 p:SV_Position;float4 uv:TEXCOORD0;float4 a:TEXCOORD1;float4 b:TEXCOORD2;
+    float4 c:TEXCOORD3;float4 d:TEXCOORD4;uint i:InstanceID;};
+    V main(float4 p:POSITION){V v=(V)0;v.p=p;return v;})", "vs_5_0");
+  dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &p.plain);
+  v = compile(R"(struct V{float4 p:SV_Position;float4 uv:TEXCOORD0;float4 local:TEXCOORD1;float4 color:COLOR0;
+    float4 a:TEXCOORD2;float4 b:TEXCOORD3;float4 c:TEXCOORD4;float4 d:TEXCOORD5;uint i:InstanceID;};
+    V main(float4 p:POSITION){V v=(V)0;v.p=p;return v;})", "vs_5_0");
+  dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &p.rich);
+  const D3D11_INPUT_ELEMENT_DESC d{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+  dev->CreateInputLayout(&d, 1, v->GetBufferPointer(), v->GetBufferSize(), &p.il);
+  const std::vector<Vert> zeros(1536);
+  p.anchors = buffer(zeros.data(), 1536 * 16, D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE);
+  D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+  sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, sv.Buffer.NumElements = 1536;
+  dev->CreateShaderResourceView(p.anchors.Get(), &sv, &p.view);
+  if (!p.badge || !p.number || !p.plain || !p.rich || !p.il || !p.view) std::puts("badge pipeline"), std::exit(1);
+  return p;
+}
+void run_badge(const BadgePipe& p, const std::vector<Vert>& badge, const std::vector<Vert>& number, const Targets& t,
+               const Camera& c, ID3D11ShaderResourceView* depth, std::vector<Vert>* badge_out, std::vector<Vert>* number_out) {
+  ComPtr<ID3D11Buffer> cb[2] = {buffer(&t, sizeof(t), D3D11_BIND_CONSTANT_BUFFER), buffer(&c, sizeof(c), D3D11_BIND_CONSTANT_BUFFER)};
+  ID3D11Buffer* cbs[2] = {cb[0].Get(), cb[1].Get()};
+  const std::vector<Vert> zeros(1536);
+  ctx->UpdateSubresource(p.anchors.Get(), 0, nullptr, zeros.data(), 0, 0);
+  const UINT stride = 16, zero[2]{};
+  ctx->IASetInputLayout(p.il.Get());
+  ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->GSSetConstantBuffers(12, 2, cbs);
+  for (const bool text : {false, true}) {
+    const auto& in = text ? number : badge;
+    const UINT n = UINT(in.size()), bytes = n * 16;
+    auto vb = buffer(in.data(), bytes, D3D11_BIND_VERTEX_BUFFER), out = buffer<Vert>(nullptr, bytes, D3D11_BIND_STREAM_OUTPUT);
+    auto read = buffer<Vert>(nullptr, bytes, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+    ID3D11ShaderResourceView* views[4] = {nullptr, nullptr, text ? p.view.Get() : nullptr, depth};
+    ID3D11Buffer* so[2] = {text ? out.Get() : p.anchors.Get(), text ? nullptr : out.Get()};
+    ctx->IASetVertexBuffers(0, 1, vb.GetAddressOf(), &stride, zero);
+    ctx->VSSetShader(text ? p.rich.Get() : p.plain.Get(), nullptr, 0);
+    ctx->GSSetShader(text ? p.number.Get() : p.badge.Get(), nullptr, 0);
+    ctx->SOSetTargets(2, so, zero);
+    ctx->GSSetShaderResources(124, 4, views);
+    ctx->Draw(n, 0);
+    ctx->SOSetTargets(0, nullptr, nullptr);
+    ctx->CopyResource(read.Get(), out.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    auto& r = text ? *number_out : *badge_out;
+    r.assign(n, {});
+    if (SUCCEEDED(ctx->Map(read.Get(), 0, D3D11_MAP_READ, 0, &m))) std::memcpy(r.data(), m.pData, bytes), ctx->Unmap(read.Get(), 0);
+    ID3D11ShaderResourceView* none[4]{};
+    ctx->GSSetShaderResources(124, 4, none);
+  }
+}
+
 // A square icon the game placed 2.27 m ahead on its own line to `q`, as one triangle whose box is it.
 std::vector<Vec3> icon(Vec3 q, float half) {
   const float t = 2.27f / q.z;
@@ -227,6 +299,80 @@ int main(int argc, char** argv) {
                  centre(run(head_pipe, cross, t, v.camera(eye, 2, true), d.Get())), ndc(v.clip(aim, eye)), .006f);
         }
       }
+    }
+  // Origins binds an enemy's level badge with whatever texture the previous UI draw left in the next
+  // slot. These are what UI draws bound there in captures r36 to r42.
+  auto texture_desc = [](UINT w, UINT h, DXGI_FORMAT fmt) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = w, d.Height = h, d.Format = fmt;
+    return d;
+  };
+  auto rule = [](const char* what, bool ok) { ++checks; if (!ok) ++bad, std::printf("FAIL %s\n", what); };
+  const auto art = texture_desc(128, 128, DXGI_FORMAT_BC3_UNORM), none = D3D11_TEXTURE2D_DESC{};
+  const bool level_badge = aco::marker_badge(true, art);
+  rule("badge", level_badge && !aco::marker_badge(false, art) && !aco::marker_badge(true, texture_desc(64, 64, DXGI_FORMAT_BC3_UNORM)));
+  for (const auto& left : {none, texture_desc(16, 16, DXGI_FORMAT_BC1_UNORM), texture_desc(128, 128, DXGI_FORMAT_BC1_UNORM),
+                           texture_desc(512, 512, DXGI_FORMAT_BC1_UNORM), texture_desc(4, 256, DXGI_FORMAT_BC3_UNORM),
+                           texture_desc(64, 8, DXGI_FORMAT_BC4_UNORM), texture_desc(512, 512, DXGI_FORMAT_BC4_UNORM)}) {
+    char what[64];
+    std::snprintf(what, sizeof(what), "badge over a leftover %ux%u", left.Width, left.Height);
+    rule(what, aco::marker_leads_text(level_badge, false, left));
+    // Sprites do sample it: only the logo's own mask makes one a label's background.
+    rule("sprite mask", aco::marker_leads_text(false, true, left) == (left.Width == 128) && !aco::marker_leads_text(false, false, left));
+  }
+  // The badge and its number (one or two digits), drawn on the game's icon plane towards an enemy that
+  // is near, far or behind a wall: they move as one in both eyes.
+  const BadgePipe badges = badge_pipe();
+  constexpr float kBadgePlane = 2.63f;  // where the number skipped by the mod sat in the player's screenshot
+  auto quad = [&](std::vector<Vert>& out, auto clip, Vec3 c, float x, float half) {
+    const Vec3 q[4] = {{c.x + x - half, c.y - half, c.z}, {c.x + x + half, c.y - half, c.z},
+                       {c.x + x - half, c.y + half, c.z}, {c.x + x + half, c.y + half, c.z}};
+    for (int k : {0, 1, 2, 2, 1, 3}) out.push_back({clip(q[k])});
+  };
+  auto check_badge = [&](const char* what, auto clip, Vec3 q, const Targets& t, const Camera& c, ID3D11ShaderResourceView* d) {
+    const float s = kBadgePlane / q.z;
+    const Vec3 at{q.x * s, q.y * s, kBadgePlane};
+    std::vector<Vert> badge, one, two, out, text;
+    for (int layer = 0; layer < 2; ++layer) quad(badge, clip, at, 0, .04f);
+    quad(one, clip, at, 0, .012f);
+    quad(two, clip, at, -.012f, .012f), quad(two, clip, at, .012f, .012f);
+    for (const auto* number : {&one, &two}) {
+      run_badge(badges, badge, *number, t, c, d, &out, &text);
+      expect(what, centre(text), centre(out), .0005f);
+    }
+    return F4{centre(out).x, centre(one).x, 0, 0};  // the badge, and its number left where the game drew it
+  };
+  constexpr float kEye = .0325f, kConvergence = 4;
+  for (const Vec3 q : {Vec3{0, 1.2f, 3}, Vec3{-.6f, 1, 5}, Vec3{0, 3.3f, 14}, Vec3{4, 2, 25}, Vec3{-20, 5, 80}})
+    for (const float wall : {6.5f, 200.f}) {
+      F4 seen[2];
+      for (int eye : {-1, 1}) {
+        const float dv = eye * kEye, p0 = 1 / lens.x, p5 = 1 / lens.y;
+        auto clip = [&](Vec3 v) { return F4{p0 * (v.x - dv) + p0 * dv / kConvergence * v.z, p5 * v.y, kNear, v.z}; };
+        const std::vector<float> flat(W * H, kNear / wall);
+        Targets t{};
+        t.count = 1, t.points[0] = {q.x / q.z * p0, q.y / q.z * p5, 1 / q.z, 0};
+        const Camera c{{0, 0, 0, -1}, {0, 0, 1 / kNear, 0}, {p0 * dv, p0 * dv, 1 / kConvergence, 1}, {}, {}, {}};
+        char what[96];
+        std::snprintf(what, sizeof(what), "number in badge, enemy %.0f m, wall %.1f m, eye %d", q.z, wall, eye);
+        seen[eye > 0] = check_badge(what, clip, q, t, c, texture(flat).Get());
+      }
+      // The player's screenshot: an enemy behind a wall. Skipped, the number was 9.5 px (of 1920) off, inwards.
+      if (q.x == 0 && q.z == 14 && wall < 10)
+        for (int e = 0; e < 2; ++e)
+          expect("skipped number as reported", {(seen[e].y - seen[e].x) * 960, 0, 0, 0}, {e ? -9.45f : 9.45f, 0, 0, 0}, 1.5f);
+    }
+  for (const Setup& s : {mini, life})
+    for (Vec3 head : {Vec3{0, 0, .6f}, Vec3{.12f, .03f, .6f}, Vec3{-.15f, 0, .6f}}) {
+      const View v(s, head);
+      for (int eye : {-1, 1})
+        for (const Vec3 q : {Vec3{.8f, 0, 14}, Vec3{-1.5f, .5f, 9}}) {
+          Targets t{};
+          const F4 c = v.clip(q, 0);
+          t.count = 1, t.points[0] = {q.x / q.z / lens.x, q.y / q.z / lens.y, 1 / c.w, 0}, t.drawn[0] = ndc(c);
+          check_badge("number in badge, head window", [&](Vec3 p) { return v.clip(p, eye); }, q, t, v.camera(eye, 1, false),
+                      texture(v.depth({}, eye)).Get());
+        }
     }
   // Without the head window nothing changes but the last bit of rounding.
   std::srand(1);

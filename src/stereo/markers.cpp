@@ -12,6 +12,7 @@
 #include "dlss/kernels.h"
 #include "stereo/camera.h"
 #include "stereo/marker_history.h"
+#include "stereo/marker_label.h"
 
 namespace aco {
 namespace {
@@ -325,9 +326,6 @@ D3D11_TEXTURE2D_DESC texture_at(ID3D11DeviceContext* ctx, UINT slot) {
   return desc;
 }
 
-bool page(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h, DXGI_FORMAT fmt) {
-  return d.Width == w && d.Height == h && d.Format == fmt;
-}
 bool stream_available(ID3D11DeviceContext* ctx) {
   ID3D11Buffer* bound[4]{};
   ctx->SOGetTargets(4, bound);
@@ -520,24 +518,19 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   const bool reticle = odyssey_reticle || (plain && (page(atlas, 32, 32, DXGI_FORMAT_BC3_UNORM) ||
                                  page(atlas, 32, 16, DXGI_FORMAT_BC3_UNORM) ||
                                  page(atlas, 128, 128, DXGI_FORMAT_BC4_UNORM)));
-  // Level numerals (f4b81a7a) follow a plain 128x128 shield batch.
-  const bool shield = plain && page(atlas, 128, 128, DXGI_FORMAT_BC3_UNORM);
-  const bool label_background = shield || bracket || (sprite && page(atlas, 16, 16, DXGI_FORMAT_BC3_UNORM_SRGB));
-  // After the first guard, the level font leaves its 512px atlas mask bound
-  // through the next shield. Both bindings occur in the same command list.
-  const auto mask = label_background ? texture_at(ctx, first_atlas + 1) : D3D11_TEXTURE2D_DESC{};
-  const bool logo_mask = page(mask, 128, 128, DXGI_FORMAT_BC1_UNORM) ||
-                         (shield && page(mask, 512, 512, DXGI_FORMAT_BC1_UNORM));
+  const bool badge = marker_badge(plain, atlas);
+  const bool label_background = bracket || (sprite && page(atlas, 16, 16, DXGI_FORMAT_BC3_UNORM_SRGB));
+  const auto mask = badge || label_background ? texture_at(ctx, first_atlas + 1) : D3D11_TEXTURE2D_DESC{};
   // Odyssey draws world icons both with the scene camera and on its flat HUD
   // camera, where the same materials also draw the compass and the panels.
   // The camera decides which role applies (cam_bind_marker).
-  const bool logo = label_background && logo_mask && shaders[plain ? PlainLogo : Logo] && empty_anchors &&
-                    anchor_view && stream_available(ctx);
+  const bool logo = marker_leads_text(badge, label_background, mask) && shaders[plain ? PlainLogo : Logo] &&
+                    empty_anchors && anchor_view && stream_available(ctx);
   bool record = false;
   MarkerRole role = MarkerRole::Ordinary;
   if (edge) role = hash == 0xd8d8858e469845bcULL ? MarkerRole::EdgeText : MarkerRole::Edge;
   if (bracket) role = MarkerRole::Bracket;
-  if (logo) role = MarkerRole::Logo;
+  if (logo) role = title::origins && badge ? MarkerRole::Badge : MarkerRole::Logo;
   if (rich) role = MarkerRole::Label;
   if (reticle) role = MarkerRole::Reticle;
   ComPtr<ID3D11Texture2D> aim_source;

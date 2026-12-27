@@ -424,12 +424,27 @@ marks and icons without a known target march along the game's own line of sight 
 depth to the first surface it meets. If something hides that point from the moved camera, the scene
 last seen beside the obstacle stands in. Screen-edge widgets and the flat HUD stay where the game
 puts them. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
-(offline: 600 checks, icons within 0.001 NDC, the crosshair within 0.006).
+(offline: icons within 0.001 NDC, the crosshair within 0.006).
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
 as an obstruction clears. Stereo replay uses the same history for both eyes. The icon batch
 records its resolved depths during rasterization. Senu's name and distance labels reuse their
-icon's depth. Level numerals use the corresponding shield sprite batch.
+icon's depth.
+
+The number in an enemy's level badge reuses the badge's depth. The badge is two plain 128×128 layers
+drawn just before the number (captures r36 and r38). Through v38 Pharos also asked for a particular
+texture in the slot after the badge's own, but the plain shader never samples that slot (read in its
+disassembly), so it holds whatever the previous UI draw left: under plain draws in captures r36 to r42,
+five kinds of texture or none. With another leftover the badge moved and its number stayed on the game's
+icon plane (read in the code; which texture was left in the player's case wasn't captured). In a
+player's side-by-side screenshot of v35 (32.5 mm, 4 m) the number sat 9.5 px of 1920 off centre in each
+eye, in opposite directions: about 2.6 m away, in a badge at about 6.5 m (computed from the measured
+positions, assuming the projection scale 1.35 the offline test uses). The badge is now recognised by its own texture alone.
+`tools/interop-test/head_markers_test.sh` checks this rule against those leftovers, and that badge and
+number stay within 0.0005 NDC of each other in both eyes, with enemies at 3 to 80 m, behind a wall, and
+with the head window (offline: 705 checks in all). The fix hasn't been seen in the game yet, nor has a
+badge above a health bar been captured. Aegis keeps the old rule: no Odyssey capture at hand draws this
+shader.
 
 The Discovery Tour photo viewer draws its image at zero disparity, with the title, credit and
 body text on a nearer plane. The animated panel on the tour introduction also covers the

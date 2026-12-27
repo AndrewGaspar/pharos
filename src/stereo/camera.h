@@ -63,8 +63,9 @@ void cam_before_execute(ID3D11DeviceContext* imm, ID3D11CommandList* cl, int eye
 bool cam_begin_panel(ID3D11DeviceContext* ctx, bool menu, UINT* caption_offset);
 void cam_bind_panel_plane(ID3D11DeviceContext* ctx, UINT offset);
 
-// Bind per-eye geometry shader constants for a matching UI pass.
-enum class MarkerRole { Ordinary, Edge, EdgeText, Bracket, Logo, Label, Reticle };
+// Bind per-eye geometry shader constants for a matching UI pass. On the flat HUD a Badge stays with its
+// number, where a Bracket or Logo follows the screen-edge arrow drawn before it.
+enum class MarkerRole { Ordinary, Edge, EdgeText, Bracket, Logo, Badge, Label, Reticle };
 bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, bool* record_logo, bool can_capture_aim, int* sight_eye);
 bool cam_right_aim();
 struct MarkerCamera { float pos[3], look[3], m00; };
