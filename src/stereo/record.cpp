@@ -9,7 +9,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -639,8 +641,27 @@ struct OpenMap {
   UINT rp, dp;
   size_t size;
   DWORD thread;
+  double since;
 };
 std::condition_variable g_uploaded;
+std::condition_variable g_replayed;
+std::atomic<bool> g_handed_over{false};  // between rec_stop and rec_free: the second eye may be replaying
+std::atomic<DWORD> g_present_thread{0};  // records and replays
+std::set<ID3D11Resource*> g_spanning;    // buffers the presenting thread itself left mapped at a Present
+std::atomic<bool> g_any_spanning{false};
+RecOpenMaps g_open_stats;
+std::atomic<unsigned> g_unrecorded{0};
+
+double open_now_ms() {
+  static const double scale = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return 1000.0 / double(f.QuadPart);
+  }();
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return double(t.QuadPart) * scale;
+}
 unsigned g_finishing_maps = 0;
 std::atomic<unsigned> g_detached{0};
 std::map<std::pair<ID3D11Resource*, UINT>, OpenMap> g_open;
@@ -728,8 +749,9 @@ bool rec_map(ID3D11Resource* res, UINT sub, D3D11_MAP type, UINT flags, D3D11_MA
     sh.m_is_s = false;
   }
   sh.last_frame = g_frame_no;
-  g_open[{res, sub}] =
-      OpenMap{type, flags, detached ? nullptr : m->pData, m->RowPitch, m->DepthPitch, size, GetCurrentThreadId()};
+  if (auto it = g_open.find({res, sub}); it != g_open.end() && !it->second.real) --g_detached;  // mapped twice
+  g_open[{res, sub}] = OpenMap{type,          flags, detached ? nullptr : m->pData, m->RowPitch, m->DepthPitch, size,
+                               GetCurrentThreadId(), open_now_ms()};
   if (detached) {
     ++g_detached;
     // The initial NO_OVERWRITE mapping stays physical until the hook releases
@@ -740,12 +762,26 @@ bool rec_map(ID3D11Resource* res, UINT sub, D3D11_MAP type, UINT flags, D3D11_MA
   return true;
 }
 
+bool rec_may_span(ID3D11Resource* res) {
+  if (GetCurrentThreadId() != g_present_thread.load(std::memory_order_relaxed)) return true;
+  if (!g_any_spanning.load(std::memory_order_relaxed)) return false;
+  std::lock_guard lock(g_mutex);
+  return g_spanning.count(res) != 0;
+}
+
 D3D11_MAP rec_detached_type(ID3D11Resource* res, UINT sub, bool begin_commit) {
   if (!g_detached.load(std::memory_order_relaxed)) return D3D11_MAP(0);
-  std::lock_guard lock(g_mutex);
+  std::unique_lock lock(g_mutex);
   auto it = g_open.find({res, sub});
   if (it == g_open.end() || it->second.real) return D3D11_MAP(0);
-  if (begin_commit) ++g_finishing_maps;
+  if (begin_commit) {
+    if (g_handed_over && GetCurrentThreadId() != g_present_thread.load(std::memory_order_relaxed)) {
+      g_replayed.wait_for(lock, std::chrono::milliseconds(100), [] { return !g_handed_over; });
+      it = g_open.find({res, sub});
+      if (it == g_open.end() || it->second.real) return D3D11_MAP(0);
+    }
+    ++g_finishing_maps;
+  }
   return it->second.type;
 }
 
@@ -1261,6 +1297,7 @@ void rec_start() {
   for (auto& a : g_arenas) a.used = 0;
   for (auto& t : g_texsnaps) t.used = false;
   ++g_frame_no;
+  g_present_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   g_cur->serial=g_frame_no;
   gi_recording_serial.store(g_frame_no,std::memory_order_release);
   // Drop shadows of buffers not mapped for a while (releases the resources).
@@ -1270,29 +1307,76 @@ void rec_start() {
   g_rec_on.store(true, std::memory_order_release);
 }
 
-RecFrame* rec_stop(bool wait_for_uploads) {
+namespace {
+
+// Each kind of map found open at a Present, once: what it is, who holds it and for how long.
+void log_open_map(ID3D11Resource* res, UINT sub, const OpenMap& o) {
+  static std::set<std::tuple<size_t, int, bool, bool>> seen;
+  const bool own = o.thread == GetCurrentThreadId();
+  if (seen.size() >= 32 || !seen.insert({o.size, int(o.type), own, !o.real}).second) return;
+  D3D11_RESOURCE_DIMENSION dim;
+  res->GetType(&dim);
+  UINT bind = 0;
+  if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+    D3D11_BUFFER_DESC d;
+    static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
+    bind = d.BindFlags;
+  }
+  ACO_LOG("stereo: Map open at Present: %s %p.%u, %zu bytes, bind %#x, %s, mapped %.2f ms ago by thread %lu%s; %s",
+          dim == D3D11_RESOURCE_DIMENSION_BUFFER ? "buffer" : "texture", static_cast<void*>(res), sub, o.size, bind,
+          o.type == D3D11_MAP_WRITE_DISCARD ? "discard" : "no-overwrite", open_now_ms() - o.since, o.thread,
+          own ? " (the presenting one)" : "", o.real ? "physically mapped" : "kept apart");
+}
+
+}  // namespace
+
+RecOpenMaps rec_take_open_maps() {
+  std::lock_guard lock(g_mutex);
+  RecOpenMaps s = std::exchange(g_open_stats, {});
+  s.unrecorded = g_unrecorded.exchange(0);
+  return s;
+}
+
+void rec_note_unrecorded() {
+  if (g_handed_over.load(std::memory_order_relaxed) &&
+      GetCurrentThreadId() != g_present_thread.load(std::memory_order_relaxed))
+    ++g_unrecorded;
+}
+
+RecFrame* rec_stop(unsigned wait_ms) {
   std::unique_lock lock(g_mutex);
   // A streaming worker may still be copying a dynamic resource at Present.
   // Complete that upload before replaying this tick. A map held by the presenting
   // thread itself cannot finish while it is waiting here.
   auto ready = [] { return !g_finishing_maps && g_open.size() == g_detached.load(std::memory_order_relaxed); };
-  if (wait_for_uploads && !ready() && std::none_of(g_open.begin(), g_open.end(), [](const auto& entry) {
-        return entry.second.real && entry.second.thread == GetCurrentThreadId();
-      })) {
-    g_uploaded.wait_for(lock, std::chrono::milliseconds(250), ready);
+  bool own = false;
+  if (g_cur) {
+    for (const auto& [key, o] : g_open) {
+      log_open_map(key.first, key.second, o);
+      if (!o.real || o.thread != GetCurrentThreadId()) continue;
+      own = true;
+      if (g_spanning.size() < 64) g_spanning.insert(key.first);  // detached from now on
+      g_any_spanning = true;
+    }
+    if (g_detached) ++g_open_stats.detached;
+  }
+  if (g_cur && wait_ms && !ready() && !own) {
+    const double t0 = open_now_ms();
+    g_uploaded.wait_for(lock, std::chrono::milliseconds(wait_ms), ready);
+    const double t = open_now_ms() - t0;
+    ++g_open_stats.waited;
+    g_open_stats.wait_ms += t;
+    g_open_stats.wait_max = std::max(g_open_stats.wait_max, t);
   }
   gi_recording_serial.store(0,std::memory_order_release);
   g_rec_on.store(false, std::memory_order_release);
   RecFrame* f = g_cur;
   g_cur = nullptr;
+  g_handed_over = f != nullptr;
   if (f) g_stopped_at = g_frame_no;
   if (f && !ready() && !f->bad) {
     f->bad = "Map still open at Present";
-    if (wait_for_uploads)
-      for (const auto& [key, o] : g_open)
-        if (o.real)
-          ACO_LOG("rig: physical map held at Present: %zu bytes, map %u, thread %lu (Present %lu)", o.size,
-                  unsigned(o.type), o.thread, GetCurrentThreadId());
+    ++g_open_stats.failed;
   }
   return f;
 }
@@ -1322,7 +1406,14 @@ void rec_replay(const RecFrame* f, ID3D11DeviceContext* ctx, unsigned skip_mask)
   gi_replay_serial=previous_gi_serial;
 }
 
-void rec_free(RecFrame* f) { delete f; }
+void rec_free(RecFrame* f) {
+  {
+    std::lock_guard lock(g_mutex);
+    g_handed_over = false;
+  }
+  g_replayed.notify_all();
+  delete f;
+}
 
 void rec_log_uploads(const RecFrame* f) {
   if (!f) return;

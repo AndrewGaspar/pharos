@@ -495,7 +495,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   bool want = ((rig::armed() && (!proxy || wide)) || stereo_display) && S.dev && S.imm1 && !S.failed &&
               (title::origins || !proxy);
   if constexpr (title::origins) update_fg(sc, wide, want);
-  RecFrame* f = rec_stop(rig::armed());
+  RecFrame* f = rec_stop(rig::armed() ? 250 : title::origins ? 4 : 0);
   TemporalPresentScope compositor;
   cam_on_present(want);
   if (!want) {
@@ -672,6 +672,10 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     ACO_LOG("stereo: %llu/300 frames replayed (%u held pairs, %u mono), %.0f calls and %.2f MB uploads per frame, replay %.2f ms CPU",
             (unsigned long long)S.replays, S.held, S.mono, double(S.cmds_sum) / replays, double(S.bytes_sum) / replays / 1048576.0,
             S.replay_ms / replays);
+    if (const RecOpenMaps o = rec_take_open_maps(); o.detached || o.waited || o.failed || o.unrecorded)
+      ACO_LOG("stereo: maps open at Present: %u kept apart, %u waited for (%.2f ms avg, %.2f max), %u still open; "
+              "%u maps by other threads during a replay",
+              o.detached, o.waited, o.waited ? o.wait_ms / o.waited : 0.0, o.wait_max, o.failed, o.unrecorded);
     S.held = S.mono = 0;
     S.replays = 0;
     S.cmds_sum = S.bytes_sum = 0;

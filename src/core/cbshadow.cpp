@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/d3d11_title.h"
 #include "core/hook.h"
 #include "stereo/camera.h"
 #include "stereo/record.h"
@@ -100,75 +101,40 @@ uint32_t shadow_size(ID3D11Resource* res) {
   return d.ByteWidth;
 }
 
-// A streaming upload can span Presents. Map a separate discard buffer before
-// handing the game's caller its cached shadow. Commit to the real resource on
-// the game's Unmap, keeping earlier GPU commands replayable during the upload.
-ID3D11Buffer* discard_scratch(ID3D11DeviceContext* ctx, UINT bytes) {
-  using Microsoft::WRL::ComPtr;
-  thread_local ComPtr<ID3D11Buffer> scratch;
-  thread_local ID3D11DeviceContext* owner = nullptr;
-  thread_local UINT capacity = 0;
-  if (owner != ctx || capacity < bytes || !scratch) {
-    ComPtr<ID3D11Device> device;
-    ctx->GetDevice(&device);
-    D3D11_BUFFER_DESC d{};
-    d.ByteWidth = std::max(bytes, 65536u);
-    d.Usage = D3D11_USAGE_DYNAMIC;
-    d.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    ComPtr<ID3D11Buffer> buffer;
-    if (FAILED(device->CreateBuffer(&d, nullptr, &buffer))) return nullptr;
-    scratch = std::move(buffer);
-    owner = ctx;
-    capacity = d.ByteWidth;
-  }
-  return scratch.Get();
-}
-
 void STDMETHODCALLTYPE hk_Unmap(ID3D11DeviceContext*, ID3D11Resource*, UINT);
 HRESULT STDMETHODCALLTYPE hk_Map(ID3D11DeviceContext* self, ID3D11Resource* res, UINT sub, D3D11_MAP type, UINT flags,
                                  D3D11_MAPPED_SUBRESOURCE* out) {
   auto map = orig<decltype(hk_Map)>(self, Context_Map);
   auto unmap = orig<decltype(hk_Unmap)>(self, Context_Unmap);
   if (g_rec_replaying && self == g_rec_imm && rec_detached_type(res, sub)) return map(self, res, sub, type, flags, out);
-  bool record = ACO_REC_WANT(self);
+  const bool record = ACO_REC_WANT(self);
+  const bool write = type == D3D11_MAP_WRITE_DISCARD || type == D3D11_MAP_WRITE_NO_OVERWRITE;
+  // A streaming upload can span Presents. The game then writes into a cached shadow, and hk_Unmap
+  // commits it: until then the resource keeps its contents and the frame stays replayable.
   bool detached = false;
   UINT width = 0;
-  ID3D11Resource* target = res;
-  if (record && rig::armed() && out && res && sub == 0 && !flags &&
-      (type == D3D11_MAP_WRITE_DISCARD || type == D3D11_MAP_WRITE_NO_OVERWRITE)) {
+  if (record && write && out && res && sub == 0 && !flags && (rig::armed() || (title::origins && rec_may_span(res)))) {
     D3D11_RESOURCE_DIMENSION dim;
     res->GetType(&dim);
     if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
       D3D11_BUFFER_DESC d;
       static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
-      if (d.Usage == D3D11_USAGE_DYNAMIC && (d.CPUAccessFlags & D3D11_CPU_ACCESS_WRITE)) {
-        width = d.ByteWidth;
-        // NO_OVERWRITE can seed a fresh shadow from the original mapping.
-        // Closing it immediately preserves the original contents.
-        if (type == D3D11_MAP_WRITE_DISCARD) {
-          if (auto* scratch = discard_scratch(self, width)) target = scratch;
-          detached = target != res;
-        } else
-          detached = true;
-      }
+      width = d.ByteWidth;
+      detached = d.Usage == D3D11_USAGE_DYNAMIC && (d.CPUAccessFlags & D3D11_CPU_ACCESS_WRITE);
     }
   }
-  HRESULT hr = map(self, target, sub, type, flags, out);
-  if (FAILED(hr) && target != res) {
-    target = res;
-    detached = false;
+  if (title::origins && write && !record && self == g_rec_imm && !g_rec_replaying) rec_note_unrecorded();
+  HRESULT hr = S_OK;
+  if (detached && type == D3D11_MAP_WRITE_DISCARD) {
+    *out = {out, width, width};  // any pointer: rec_map puts the shadow's there
+    detached = rec_map(res, sub, type, flags, out, true);
+    if (!detached) hr = map(self, res, sub, type, flags, out);  // recording has just ended
+  } else {
     hr = map(self, res, sub, type, flags, out);
-  }
-  if (SUCCEEDED(hr) && out && record) {
-    bool copied = rec_map(res, sub, type, flags, out, detached);
-    if (detached && copied) {
-      unmap(self, target, sub);
-      if (type == D3D11_MAP_WRITE_NO_OVERWRITE) rec_unmapped();
+    if (SUCCEEDED(hr) && out && record && rec_map(res, sub, type, flags, out, detached) && detached) {
+      unmap(self, res, sub);  // the shadow has the contents
+      rec_unmapped();
       out->RowPitch = out->DepthPitch = width;
-    } else if (target != res) {
-      unmap(self, target, sub);
-      hr = map(self, res, sub, type, flags, out);
     }
   }
   if (SUCCEEDED(hr) && out) cam_map(self, res, type, out);
@@ -207,9 +173,9 @@ void STDMETHODCALLTYPE hk_Unmap(ID3D11DeviceContext* self, ID3D11Resource* res, 
   D3D11_MAPPED_SUBRESOURCE dst{};
   if (pending) {
     auto map = orig<decltype(hk_Map)>(self, Context_Map);
-    if (FAILED(map(self, res, sub, pending, 0, &dst))) ACO_LOG("rig: could not commit dynamic buffer upload");
+    if (FAILED(map(self, res, sub, pending, 0, &dst))) ACO_LOG("stereo: could not commit dynamic buffer upload");
   }
-  const bool notify = self == g_rec_imm && rec_unmap(res, sub, rig::armed(), dst.pData);
+  const bool notify = self == g_rec_imm && rec_unmap(res, sub, title::origins || rig::armed(), dst.pData);
   if (shadow_size(res)) {
     std::lock_guard lock(g_mutex);
     auto it = g_shadows.find({self, res});
