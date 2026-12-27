@@ -17,10 +17,10 @@
 namespace aco {
 namespace {
 using Microsoft::WRL::ComPtr;
-enum Layout { Sprite, Plain, Rich, Level, Logo, PlainLogo, TwoColors, LayoutCount };
+enum Layout { Sprite, Plain, Rich, Level, Logo, PlainLogo, Icon, PlainIcon, Text, TwoColors, LayoutCount };
 ComPtr<ID3D11GeometryShader> shaders[LayoutCount];
-ComPtr<ID3D11Buffer> anchors, empty_anchors;
-ComPtr<ID3D11ShaderResourceView> anchor_view;
+ComPtr<ID3D11Buffer> anchors, icon_anchors, empty_anchors;
+ComPtr<ID3D11ShaderResourceView> anchor_view, icon_anchor_view;
 // Sample while the HUD actually has scene depth bound. The game's scratch image can
 // be reused before Present. The other eye reads only the sight eye's copy.
 ComPtr<ID3D11Texture2D> aim_pixel, aim_reference;
@@ -140,6 +140,11 @@ float3 sight(float2 game) {
 [maxvertexcount(3)]
 void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   float2 a = vs[0].p.xy/vs[0].p.w, b = vs[1].p.xy/vs[1].p.w, c = vs[2].p.xy/vs[2].p.w;
+#ifdef HEAD
+  // An icon is two triangles and 62 empty ones at its corner. They draw nothing, and what lies behind
+  // the corner must not lead the text.
+  if (abs((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)) < 1e-9) return;
+#endif
   float2 centre = (min(a,min(b,c)) + max(a,max(b,c)))*0.5;
   float nativeInvZ = 3.0/(vs[0].p.w+vs[1].p.w+vs[2].p.w);
   // The engine compresses even a distant billboard into a roughly 10 m HUD rig.
@@ -253,6 +258,27 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     }
   }
   float invZ = sighting ? targetInvZ : otherSightEye ? surface : surface > targetInvZ ? surface*1.005 : targetInvZ;
+#if defined(ICON) || defined(TEXT)
+  // An icon, bar or key plate that belongs to the enemy's badge drawn before it takes the badge's
+  // depth, and text takes that of the icon beside it: one depth for all its letters.
+  uint anchorCount;
+  Anchors.GetDimensions(anchorCount);
+  float nearest = 1e20;
+  [loop] for (uint k=0;k<anchorCount;k+=3) {
+    float4 anchor = Anchors[k];
+    if (anchor.w <= 0) break;
+    float2 apart = mono-anchor.xy;
+#ifdef TEXT
+    bool beside = apart.x > -0.02 && abs(apart.y) < 0.03;
+#else
+    bool beside = abs(apart.x) < 0.07 && abs(apart.y) < 0.1;
+#endif
+    if (beside && abs(nativeInvZ*anchor.w-1) < 0.02 && dot(apart,apart) < nearest) {
+      nearest = dot(apart,apart); invZ = anchor.z;
+      if (windowed) shift = Anchors[k+2].xy;
+    }
+  }
+#endif
 #ifdef RICH
   if (!hud) {
 #ifndef LEVEL
@@ -355,14 +381,17 @@ void markers_init(ID3D11Device* dev) {
                            "#define RICH\n#define LEVEL\n",
                            "#define LOGO\n",
                            "#define LOGO\n#define PLAIN\n",
+                           "#define LOGO\n#define ICON\n",
+                           "#define LOGO\n#define ICON\n#define PLAIN\n",
+                           "#define TEXT\n",
                            "#define TWO_COLORS\n"};
   for (int i = 0; i < LayoutCount; ++i) {
-    if (title::origins && i == TwoColors) continue;
+    if (title::origins ? i == TwoColors : i == Icon || i == PlainIcon || i == Text) continue;
     std::string hlsl = std::string(title::origins ? "#define HEAD\n" : "") + defines[i] + source;
     ComPtr<ID3DBlob> code;
     code.Attach(kernels::compile_code(hlsl.data(), hlsl.size(), "pharos_marker.hlsl", "gs_5_0"));
     if (!code) continue;
-    if (i == Logo || i == PlainLogo) {
+    if (i == Logo || i == PlainLogo || i == Icon || i == PlainIcon) {
       const D3D11_SO_DECLARATION_ENTRY entry{0, "TEXCOORD", 6, 0, 4, 0};
       const UINT stride = 16;
       dev->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), &entry, 1, &stride, 1,
@@ -380,6 +409,8 @@ void markers_init(ID3D11Device* dev) {
     view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     view.Buffer.NumElements = kAnchorCount;
     dev->CreateShaderResourceView(anchors.Get(), &view, &anchor_view);
+    if (title::origins && SUCCEEDED(dev->CreateBuffer(&d, nullptr, &icon_anchors)))
+      dev->CreateShaderResourceView(icon_anchors.Get(), &view, &icon_anchor_view);
     const float zeros[kAnchorCount * 4]{};
     D3D11_SUBRESOURCE_DATA data{zeros, 0, 0};
     d.BindFlags = 0;
@@ -524,10 +555,12 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   // Odyssey draws world icons both with the scene camera and on its flat HUD
   // camera, where the same materials also draw the compass and the panels.
   // The camera decides which role applies (cam_bind_marker).
-  const bool logo = marker_leads_text(badge, label_background, mask) && shaders[plain ? PlainLogo : Logo] &&
-                    empty_anchors && anchor_view && stream_available(ctx);
-  bool record = false;
+  const bool can_record = empty_anchors && anchor_view && stream_available(ctx);
+  const bool logo = marker_leads_text(badge, label_background, mask) && shaders[plain ? PlainLogo : Logo] && can_record;
+  MarkerGroup::Step group{};
   MarkerRole role = MarkerRole::Ordinary;
+  if (title::origins && can_record && icon_anchor_view && shaders[Icon] && shaders[PlainIcon] && shaders[Text])
+    role = plain || sprite ? MarkerRole::Icon : MarkerRole::Text;
   if (edge) role = hash == 0xd8d8858e469845bcULL ? MarkerRole::EdgeText : MarkerRole::Edge;
   if (bracket) role = MarkerRole::Bracket;
   if (logo) role = title::origins && badge ? MarkerRole::Badge : MarkerRole::Logo;
@@ -553,7 +586,7 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     }
   }
   int sight_eye = -1;
-  if (!cam_bind_marker(ctx, role, &record, aim_source.Get() != nullptr, &sight_eye)) return MarkerDraw::Game;
+  if (!cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye)) return MarkerDraw::Game;
   ID3D11ShaderResourceView* target = nullptr;
   if (sight_eye >= 0 && aim_source) {
     ctx->CopySubresourceRegion(aim_pixel.Get(), 0, 0, 0, 0, aim_source.Get(), 0, &center);
@@ -562,18 +595,25 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     if (sight_eye == 0 || previous_aim_eye.load(std::memory_order_relaxed) == sight_eye)
       target = aim_view.Get();
   }
-  if (record) {
-    layout = plain ? PlainLogo : Logo;
-    ctx->CopyResource(anchors.Get(), empty_anchors.Get());
+  if (group.record != MarkerGroup::Anchor::None) {
+    const bool icon = group.record == MarkerGroup::Anchor::Icon;
+    layout = icon ? (plain ? PlainIcon : Icon) : plain ? PlainLogo : Logo;
+    const auto& records = icon ? icon_anchors : anchors;
+    ctx->CopyResource(records.Get(), empty_anchors.Get());
     UINT start = 0;
-    ctx->SOSetTargets(1, anchors.GetAddressOf(), &start);
+    ctx->SOSetTargets(1, records.GetAddressOf(), &start);
+  } else if (group.read == MarkerGroup::Anchor::Icon) {
+    layout = Text;
   }
   if (rich && probe_requested.exchange(false)) ctx->CopyResource(probe_buffer.Get(), anchors.Get());
   auto history = marker_history_sample(depth.Get());
-  ID3D11ShaderResourceView* views[] = {target, history.Get(), rich ? anchor_view.Get() : nullptr, depth.Get()};
+  ID3D11ShaderResourceView* led = group.read == MarkerGroup::Anchor::Icon    ? icon_anchor_view.Get()
+                                  : group.read == MarkerGroup::Anchor::Label ? anchor_view.Get()
+                                                                             : nullptr;
+  ID3D11ShaderResourceView* views[] = {target, history.Get(), led, depth.Get()};
   ctx->GSSetShader(shaders[layout].Get(), nullptr, 0);
   ctx->GSSetShaderResources(kFirstMarkerSrv, kMarkerSrvs, views + (kFirstMarkerSrv - 124));
-  return record ? MarkerDraw::RecordLogo : MarkerDraw::Shift;
+  return group.record != MarkerGroup::Anchor::None ? MarkerDraw::RecordLogo : MarkerDraw::Shift;
 }
 
 void markers_note_aim_draw(int eye) {

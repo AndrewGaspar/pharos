@@ -406,7 +406,8 @@ struct CamCtx {
   bool marker_view = false;
   bool marker_screen = false;
   bool edge_group = false;
-  bool panel = false, logo_batch = false;
+  bool panel = false;
+  MarkerGroup group;
   // Original VS camera of the currently bound flat UI pass, before stereo translation.
   F4 ui_camera[kPassParamsBytes / sizeof(F4)]{};
   MarkerView marker[2]{};
@@ -1217,7 +1218,8 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
   for (UINT i = 0; i < n; ++i) {
     UINT slot = start + i;
     if (stage == kVS && slot == kPassSlot) {
-      cs->marker_screen = cs->marker_view = cs->panel = cs->logo_batch = false;
+      cs->marker_screen = cs->marker_view = cs->panel = false;
+      cs->group = {};
     }
     if (slot != kPassSlot && slot != kInstanceSlot) continue;
     ID3D11Buffer* b = bufs[i];
@@ -1423,7 +1425,8 @@ void cam_finish_command_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   std::lock_guard lock(cs->mutex);
   cs->main.valid = false;
   cs->marker_view = false;
-  cs->edge_group = cs->panel = cs->logo_batch = false;
+  cs->edge_group = cs->panel = false;
+  cs->group = {};
   cs->last_main.valid = false;
   if (cs->chunks.empty()) return;
   auto* h = new ClChunks;
@@ -1824,7 +1827,7 @@ UINT put_targets(CamCtx* cs) {
   return put_slot(cs, &block, &block, sizeof(block));
 }
 
-bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, bool* record_logo, bool can_capture_aim, int* sight_eye) {
+bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, MarkerGroup::Step* group, bool can_capture_aim, int* sight_eye) {
   if (ctx == g_imm) return false;
   CamCtx* cs = ctx_state(ctx);
   if (!cs) return false;
@@ -1846,9 +1849,10 @@ bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, bool* record_log
       cs->edge_group = false;
     }
     const bool label = role == MarkerRole::Label;
-    if (label && !hud_tracked && !cs->logo_batch) return false;
-    *record_logo = (role == MarkerRole::Logo || role == MarkerRole::Badge) && !cs->marker_screen;
-    if (!label) cs->logo_batch = *record_logo;
+    // On the flat HUD nothing leads a label, and no other draw reads an anchor.
+    if (cs->marker_screen) *group = {{}, label ? MarkerGroup::Anchor::Label : MarkerGroup::Anchor::None, label && !hud_tracked};
+    else *group = cs->group.next(title::origins && role == MarkerRole::Bracket ? MarkerRole::Icon : role);
+    if (group->skip) return false;
     if (cs->target_offset == UINT(-1)) cs->target_offset = put_targets(cs);
     target_offset = cs->target_offset;
     MarkerView eyes[] = {cs->marker[0], cs->marker[1]};
