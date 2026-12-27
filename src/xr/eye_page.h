@@ -49,12 +49,13 @@ inline bool eye_at(const float* e, head::Vec3& out) {
 }
 inline float apart(const head::Vec3& a, const head::Vec3& b) { return std::hypot(b.x - a.x, b.y - a.y, b.z - a.z); }
 // Nor eyes in one place: LeiaSR reports both at (0, 0.1, 0.6), as tracked, without the display's camera (the display is asleep).
-inline bool both_eyes(const float* left, const float* right, head::Eyes& out) {
-  return eye_at(left, out.left) && eye_at(right, out.right) && apart(out.left, out.right) > .02f;
+inline bool both_eyes(const float* left, const float* right, head::Eyes& out, float least = .02f) {
+  return eye_at(left, out.left) && eye_at(right, out.right) && apart(out.left, out.right) > least;
 }
+// Eyes much too close together still have a good midpoint, and EyeDistance gives them their distance back.
 inline bool eyes_of(const EyePage& page, head::Eyes& out) {
   out.tracking = page.flags & kEyePageTracking;
-  return both_eyes(page.left, page.right, out);
+  return both_eyes(page.left, page.right, out, .001f);
 }
 
 // What the picture is drawn for while tracking comes and goes. Lost: the last position is held. Found again:
@@ -99,7 +100,7 @@ class EyeHold {
 };
 
 // The viewer's own distance between the eyes, for a camera tracker. Its distance wanders by several mm and falls to
-// 20-30 mm for seconds, still marked as tracked; it does so around the point midway between the eyes, which stays
+// 30 mm and less for seconds, still marked as tracked; it does so around the point midway between the eyes, which stays
 // good (docs/HEAD_WINDOW.md). So that point passes through as it is, without lag, and only the distance is replaced:
 // by a slow median of the plausible ones, from the nominal viewer's on.
 class EyeDistance {
@@ -115,7 +116,7 @@ class EyeDistance {
       if (const float seen = apart(live->left, live->right); seen > kLeast && seen < kMost)
         distance_ += std::clamp(seen - distance_, -pace, pace);
     const head::Vec3 l = shown.left, r = shown.right, mid{(l.x + r.x) / 2, (l.y + r.y) / 2, (l.z + r.z) / 2};
-    // Easing between two directions can bring the eyes together.
+    // Eyes this close have no direction worth keeping, and only their distance is drawn (head/window.h).
     const float was = apart(l, r), k = distance_ / 2 / was;
     const head::Vec3 half = was > .001f ? head::Vec3{(r.x - l.x) * k, (r.y - l.y) * k, (r.z - l.z) * k} : head::Vec3{distance_ / 2, 0, 0};
     shown.left = {mid.x - half.x, mid.y - half.y, mid.z - half.z};

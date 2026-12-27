@@ -44,6 +44,13 @@ int main() {
   std::memcpy(page.right, nobody, sizeof(nobody));
   check("both eyes in one place", xr::read_eye_page(&page, got) == xr::EyePageRead::ok && !xr::eyes_of(got, e));
 
+  auto pair = [&](float apart) {
+    page.left[0] = -apart / 2, page.right[0] = apart / 2;
+    return xr::read_eye_page(&page, got) == xr::EyePageRead::ok && xr::eyes_of(got, e);
+  };
+  check("a collapsed pair still has its midpoint", pair(.005f) && !pair(.0005f));
+  check("OpenXR's eyes: not below 20 mm", pair(.019f) && !xr::both_eyes(page.left, page.right, e) && pair(.021f) && xr::both_eyes(page.left, page.right, e));
+
   // a writer as fast as it can be: no sample may mix two
   std::atomic<bool> stop{false};
   publish(page, 0, 1);
@@ -85,7 +92,8 @@ int main() {
   check("no jump", step < .02f);
 
   // A made-up tracker as page_eyes sees it: the head sways and turns, the distance wanders around 67 mm, falls to
-  // 28 mm for 10 s while still tracked, and tracking is gone for the 7 s after that (the page repeats its last eyes).
+  // 28 and then 1.5 mm for 10 s while still tracked, in any direction, and tracking is gone for the 7 s after that
+  // (the page repeats its last eyes).
   const head::Eyes nominal{{-.0315f, 0, .6f}, {.0315f, 0, .6f}, false};
   auto middle = [](const head::Eyes& s) { return head::Vec3{(s.left.x + s.right.x) / 2, (s.left.y + s.right.y) / 2, (s.left.z + s.right.z) / 2}; };
   xr::EyeHold eased;
@@ -96,8 +104,8 @@ int main() {
     const double t = i / 120.;
     const bool fallen = t >= 60 && t < 70, gone = t >= 70 && t < 77;
     if (!gone) {
-      const float apart = fallen ? .028f : .067f + .004f * float(std::sin(t * 9)) + .002f * float(std::sin(t * 47));
-      const float turn = .6f * float(std::sin(t * .7)), x = .15f * float(std::sin(t * 2)), z = .6f + .05f * float(std::sin(t));
+      const float apart = fallen ? t < 65 ? .028f : .0015f : .067f + .004f * float(std::sin(t * 9)) + .002f * float(std::sin(t * 47));
+      const float turn = fallen ? float(i * 2) : .6f * float(std::sin(t * .7)), x = .15f * float(std::sin(t * 2)), z = .6f + .05f * float(std::sin(t));
       const float hx = apart / 2 * std::cos(turn), hz = apart / 2 * std::sin(turn);
       seen = {{x - hx, .1f, z - hz}, {x + hx, .1f, z + hz}, true};
     }
