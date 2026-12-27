@@ -193,6 +193,10 @@ stock GE-Proton11-12, real clock. One launch of ten minutes, and a second one wi
 | Quit to Desktop with the session running | Ended in 3 s, no lost device, no Xid |
 | Launched without the service (r107) | The game runs at its cap, one log line says to start the service first. The desktop shows what `[stereo]` asks for: with `output=sbs` two squeezed pictures side by side, two equal ones after `mode=off` |
 
+Runs r108 and r109 (2026-12-27, the same setup, with the wait before a swapchain is destroyed): 14 new picture sizes in one session (the game's window
+resized live to 1024x576, 960x540 and back), the runtime ended and restarted twice, `viewer` switched away and back six times, and two quits with the
+session running, exit code 0, 3.3 and 3.5 s after the last key: no session left behind, no lost device, no Xid. Uncapped 72 fps with the session, 78 with `viewer=fixed`.
+
 Not run in Origins: the bow's crosshair, the story, a higher resolution.
 
 `tools/lab/openxr` does it: Monado runs in the test container, and its socket and client library go into the instance's own `lab/` folder, so Quiver, the real
