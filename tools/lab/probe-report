@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Summarise a frame captured by the Direct3D 12 probe (docs/ANVIL12_PROBE.md).
+
+  tools/lab/probe-report frame-1.txt [--names shaders.tsv] [--passes]
+Names come from `tools/lab/port-shaders <game> --all <install> shaders.tsv`; keep both out of the repository."""
+import argparse
+import re
+import sys
+from collections import Counter, OrderedDict, defaultdict
+from pathlib import Path
+
+WORK = ("draw ", "dispatch ", "dispatch-mesh ", "dispatch-rays ", "dispatch-graph", "indirect ")
+LIGHT = re.compile(r"restir|rtgi|reblur|relax|nrd|atrous|msd_|raytrac|specular.*trace|probe", re.I)
+KINDS = {"l": "command list", "d": "device", "q": "queue", "s": "swapchain"}
+
+
+def bifrost_calls():
+    slots = Path(__file__).resolve().parents[2] / "src/ports/bifrost_slots.cpp"
+    found = re.findall(r"ID3D12GraphicsCommandListVtbl, (\w+)\)", slots.read_text()) if slots.exists() else []
+    return set(found) - {"EndQuery", "ResolveQueryData"}  # these it only counts
+
+
+class Frame:
+    def __init__(self, path, names):
+        self.counts, self.res, self.roots, self.pso = {}, {}, {}, {}
+        self.csig, self.heaps, self.memory, self.notes = {}, {}, "", []
+        self.cameras, self.work, self.accel = {}, [], []
+        self.sequence, self.unrecorded = [], []
+        self.header, self.complete, self.truncated = "", False, False
+        self.barriers = Counter()
+        self.other = Counter()
+        queue = None
+        for raw in open(path, encoding="utf-8", errors="replace"):
+            line = raw.rstrip("\n")
+            if line.startswith("  "):
+                self.recorded(line[2:], queue)
+                continue
+            word, _, rest = line.strip().partition(" ")
+            if word == "ANVIL12":
+                self.header = rest
+            elif word == "COUNT":
+                kind, name, n = rest.split()
+                self.counts[kind, name] = int(n)
+            elif word == "RES":
+                self.res[rest.split()[0]] = rest
+            elif word == "ROOT":
+                self.roots[rest.split()[0]] = rest
+            elif word == "CSIG":
+                self.csig[rest.split()[0]] = rest
+            elif word == "DESC":
+                self.heaps[rest.split()[0]] = rest
+            elif word == "PSO":
+                key, _, text = rest.partition(" ")
+                self.pso[key] = self.named(text, names)
+            elif word == "WRITABLE":
+                self.memory = rest
+            elif word == "CAMERA":
+                self.camera(rest)
+            elif word == "LIST":
+                self.state = {"g": {}, "c": {}, "pso": "P0", "targets": "", "view": {"g": None, "c": None}}
+                if "NOT RECORDED" in rest:
+                    self.unrecorded.append(rest)
+            elif word == "SUBMIT":
+                queue = " ".join(rest.split()[:2])
+                self.sequence.append(line)
+            elif word in ("SIGNAL", "WAIT", "PRESENT", "TILES"):
+                self.sequence.append(line)
+            elif word == "NOTE":
+                self.notes.append(rest)
+            elif word == "END":
+                self.complete = True
+
+    @staticmethod
+    def named(text, names):
+        found = []
+        for stage, digest in re.findall(r"\b(vs|ps|ds|hs|gs|cs|as|ms)=([0-9a-f]{32})", text):
+            found.append(names.get(digest, f"{stage}:{digest[:8]}"))
+        return " + ".join(found) or text[:60]
+
+    def camera(self, rest):
+        block, slot, *matrices = rest.split()
+        address = block.split("/")[0]
+        self.cameras[address] = (slot, [m.split("=", 1) for m in matrices])
+
+    def recorded(self, text, queue):
+        s = self.state
+        word = text.split(" ", 1)[0]
+        if text == "TRUNCATED":
+            self.truncated = True
+        elif word == "pso":
+            s["pso"] = text.split()[1]
+        elif word == "clear-state":
+            s.update(g={}, c={}, pso=text.split()[1], view={"g": None, "c": None})
+        elif word in ("targets", "render-pass"):
+            s["targets"] = " ".join(re.findall(r"[rd]:R\d+[^ (]*", text))
+        elif word in ("view", "table"):
+            which = text.split()[1]
+            s[which][text.split()[2]] = text
+            for address in re.findall(r"\bb0/1=\[?(?:b:)?(R\d+\+0x[0-9a-f]+)", text):
+                s["view"][which] = address
+        elif word == "root":
+            s[text.split()[1]] = {}
+            s["view"][text.split()[1]] = None
+        elif word.startswith("barrier"):
+            self.barriers[word if word == "barrier2" else "barrier alias" if " alias " in text else
+                          "barrier split" if text.endswith((" begin", " end")) else "barrier"] += 1
+        elif word == "accel":
+            self.accel.append(text)
+        if (text + " ").startswith(WORK):
+            which = "g" if word in ("draw", "dispatch-mesh") else "c"
+            if word == "indirect":
+                kinds = self.csig.get(text.split()[1], "")
+                which = "c" if "dispatch" in kinds and "dispatch-mesh" not in kinds else "g"
+            outputs = re.findall(r"u:(R\d+)", " ".join(s[which].values()))
+            outputs += re.findall(r"u\d+/\d+=(R\d+)", " ".join(s[which].values()))
+            self.work.append(dict(queue=queue, what=text, stage=which, pso=s["pso"], targets=s["targets"],
+                                  view=s["view"][which], outputs=list(OrderedDict.fromkeys(outputs)),
+                                  inputs=re.findall(r"t:(R\d+)", " ".join(s[which].values()))))
+        elif word not in ("pso", "root", "table", "view", "const", "heaps", "targets", "viewport", "barrier", "barrier2"):
+            self.other[word] += 1
+
+    def size(self, resource):
+        found = re.search(r"dim(\d) (\d+)x(\d+)x(\d+) mips\d+ f(\d+)", self.res.get(resource, ""))
+        if not found:
+            return resource
+        dim, w, h, d, f = found.groups()
+        return f"{resource}(buffer {w})" if dim == "1" else f"{resource}({w}x{h}{'x' + d if d != '1' else ''} f{f})"
+
+    def matrices(self, address):
+        """The block's own projection and view. A root constant buffer has no size, so what is read can run
+        on into the next one: only the first of each counts."""
+        slot, found = self.cameras[address]
+        first = {}
+        for key, value in found:
+            first.setdefault(key.split("@")[0], (key, tuple(float(v) for v in value.split(","))))
+        return first
+
+    def views(self):
+        groups = defaultdict(lambda: Counter())
+        for w in self.work:
+            if w["view"] in self.cameras:
+                m = self.matrices(w["view"])
+                proj = m.get("proj", ("", ()))[1]
+                view = m.get("view", ("", ()))[1]
+                key = (tuple(round(v, 4) for v in proj), tuple(round(v, 3) for v in view))
+                groups[key][w["what"].split()[0]] += 1
+                for r in re.findall(r"R\d+", w["targets"]):
+                    groups[key][self.size(r)] += 1
+        return groups
+
+
+def report(f, passes):
+    out = print
+    out(f"capture: {f.header}{'' if f.complete else '  INCOMPLETE FILE'}{'  TRUNCATED' if f.truncated else ''}")
+    if f.unrecorded:
+        out(f"  {len(f.unrecorded)} submitted lists were recorded before the capture: this frame is not complete")
+    named = sum(1 for p in f.pso.values() if "/" in p)
+    out(f"pipelines: {len(f.pso)}, {named} named; root signatures {len(f.roots)}; descriptor heaps {len(f.heaps)}")
+    out("\ncalls this frame (* = Bifrost's second eye doesn't handle it)")
+    mirrored = bifrost_calls()
+    for kind in "lqds":
+        items = sorted(((n, name) for (k, name), n in f.counts.items() if k == kind), reverse=True)
+        text = ", ".join(f"{name}{'*' if kind == 'l' and name not in mirrored and name != 'Reset' else ''} {n}"
+                         for n, name in items if n)
+        unused = ", ".join(sorted(name for n, name in items if not n))
+        out(f"  {KINDS[kind]}: {text or 'none'}" + (f"\n    used earlier, not in this frame: {unused}" if unused else ""))
+    out("\nqueues, in order")
+    for line, n in Counter(re.sub(r" (thread|fence)\S*.*| lists=\d+", "", s) for s in f.sequence).items():
+        out(f"  {n:5} {line}")
+    out("\nviews (projection and camera found in the constants at b0/space1)")
+    for (proj, view), n in sorted(f.views().items(), key=lambda x: -sum(x[1].values())):
+        out(f"  x {proj[0]:g} y {proj[5]:g}, camera {'found' if view else 'not found'}: "
+            + ", ".join(f"{k} {v}" for k, v in n.most_common(8)))
+    if not f.views():
+        out("  none: either the camera is elsewhere or the CPU can't read those buffers")
+    out("\nindirect work")
+    for text, n in Counter(re.sub(r"\+0x[0-9a-f]+", "", w["what"]) for w in f.work if w["what"].startswith("indirect")).most_common(30):
+        out(f"  {n:5} {text}  [{f.csig.get(text.split()[1], '')}]")
+    addresses = [s for s in f.csig.values() if "ADDRESSES" in s]
+    out(f"  signatures whose arguments hold buffer addresses: {len(addresses)} of {len(f.csig)}")
+    out(f"\nacceleration structures: {len(f.accel)} builds, "
+        f"{sum(a.startswith('accel top') for a in f.accel)} top level, {sum(' update ' in a for a in f.accel)} updates")
+    out(f"barriers: {dict(f.barriers)}")
+    out(f"second copies of what the GPU writes (bytes): {f.memory}")
+    out("\nray tracing, probes and denoisers, in order")
+    seen = 0
+    for w in f.work:
+        name = f.pso.get(w["pso"], w["pso"])
+        if LIGHT.search(name):
+            seen += 1
+            out(f"  {w['queue']}  {w['what'][:60]}  {name[:110]}  > {', '.join(map(f.size, w['outputs'][:6]))}")
+    if not seen:
+        out("  none by name" + ("" if named else " (give --names to name the pipelines)"))
+    if passes:
+        out("\npasses, in order")
+        last, count = None, 0
+        for w in f.work + [None]:
+            key = w and (w["queue"], w["stage"], w["targets"] if w["stage"] == "g" else f.pso.get(w["pso"], w["pso"])[:110])
+            if key != last:
+                if last:
+                    queue, stage, what = last
+                    what = " ".join(f.size(r) for r in re.findall(r"R\d+", what)) if stage == "g" else what
+                    out(f"  {count:5} {queue:12} {'draws to' if stage == 'g' else 'compute'} {what}")
+                last, count = key, 0
+            count += 1
+    if f.notes:
+        out("\nnotes")
+        for n in f.notes[:200]:
+            out(f"  {n}")
+
+
+def check(f, output):
+    """What anvil12-probe-test is known to do in one frame."""
+    has = dict(re.findall(r"(raytracing|enhanced-barriers|render-pass) (\d)", Path(output).read_text()))
+    expected = {("l", "DrawInstanced"): 1, ("l", "ExecuteIndirect"): 1, ("l", "Dispatch"): 1, ("l", "ResourceBarrier"): 8, ("l", "DrawIndexedInstanced"): 4000, ("l", "SetGraphicsRootDescriptorTable"): 4001,
+                ("l", "SetGraphicsRoot32BitConstant"): 4000, ("d", "CopyDescriptors"): 4000, ("l", "EndQuery"): 8,
+                ("l", "WriteBufferImmediate"): 1, ("l", "CopyBufferRegion"): 1, ("l", "ResolveQueryData"): 1,
+                ("l", "CopyResource"): 1, ("l", "CopyTextureRegion"): 1, ("l", "SetGraphicsRootConstantBufferView"): 10,
+                ("q", "ExecuteCommandLists"): 3, ("q", "Wait"): 1, ("q", "Signal"): 2, ("d", "CopyDescriptorsSimple"): 1,
+                ("l", "BuildRaytracingAccelerationStructure"): int(has["raytracing"]),
+                ("l", "Barrier"): int(has["enhanced-barriers"]), ("l", "BeginRenderPass"): int(has["render-pass"])}
+    bad = [f"{k[1]}: {f.counts.get(k, 0)}, expected {n}" for k, n in expected.items() if f.counts.get(k, 0) != n]
+    def want(ok, text):
+        if not ok:
+            bad.append(text)
+    want(f.complete and not f.truncated and not f.unrecorded, "the capture is incomplete")
+    order = [w["what"].split()[0] for w in f.work]
+    want(order == ["dispatch", "draw", "indirect"] + ["draw"] * 4000, f"work in the order {order[:5]}...")
+    tables = Counter(t for w in f.work[3:] for t in w["inputs"])
+    want(tables == {"R1": 4000, "R4": 4000}, f"the threads' tables {dict(tables)}")
+    want([s.split()[0] for s in f.sequence] == ["SIGNAL", "SUBMIT", "SIGNAL", "WAIT", "SUBMIT", "SUBMIT", "PRESENT"],
+         f"queues in the order {f.sequence}")
+    views = f.views()
+    want(len(views) == 2, f"{len(views)} views, expected 2")
+    # The matrices the test program wrote: field of view .9 and 1.1, cameras half a unit either way.
+    found = sorted((round(p[5], 4), v[12]) for p, v in views if p and v)
+    want(found == [(1.631, .5), (2.0702, -.5)], f"cameras {found}")
+    table = [w for w in f.work if w["what"].startswith("dispatch")]
+    want(table and table[0]["outputs"] == ["R1"] and f.size("R1") == "R1(64x64 f28)", "the compute pass's output")
+    want(len(f.accel) == int(has["raytracing"]), "acceleration structure builds")
+    want("reserved" in f.memory and any(" r heap" in r for r in f.res.values()), "the reserved resource")
+    want(any(p.startswith("cs:") for p in f.pso.values()), "the stream pipeline's shader")
+    for b in bad:
+        print(f"FAILED: {b}")
+    return not bad
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("capture")
+    parser.add_argument("--names")
+    parser.add_argument("--passes", action="store_true", help="list every pass in order")
+    parser.add_argument("--check", metavar="OUTPUT", help="compare with the test program's output instead")
+    args = parser.parse_args()
+    names = {}
+    if args.names:
+        # Several permutations can compile to the same shader: the first name, and how many more there are.
+        same = defaultdict(list)
+        for line in open(args.names, encoding="utf-8"):
+            key, role, detail = line.rstrip("\n").split("\t", 2)
+            same[key].append(f"{role.rsplit('/', 1)[0]}/{detail.split(' ', 1)[0].rstrip(',')}")
+        names = {k: v[0] + (f" (or {len(v) - 1} more)" if len(v) > 1 else "") for k, v in same.items()}
+    frame = Frame(args.capture, names)
+    if args.check:
+        sys.exit(0 if check(frame, args.check) else 1)
+    report(frame, args.passes)
+
+
+if __name__ == "__main__":
+    main()
