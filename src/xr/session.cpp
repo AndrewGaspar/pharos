@@ -39,7 +39,7 @@ using Microsoft::WRL::ComPtr;
 
 // ---- the picture, from the game's thread to ours ---------------------------------------------------
 
-constexpr int kSlots = 3;
+constexpr int kSlots = 4;  // the newest finished picture, one being read, and what a busy GPU has queued
 struct Pictures {
   D3D11_TEXTURE2D_DESC desc{};
   struct Slot {
@@ -54,7 +54,16 @@ struct Pictures {
   ComPtr<ID3D11Fence> drawn, drawn_ours, taken;
   HANDLE drawn_handle = nullptr;
   uint64_t frames = 0;
-  int latest = -1, reading = -1;  // under g_lock
+  int reading = -1;  // under g_lock
+  // The newest one the game's GPU has finished, or -1. A newer one may be queued behind a frame's work; the session
+  // would wait for all of it, and the display with it. Under g_lock.
+  int newest() const {
+    const uint64_t done = drawn->GetCompletedValue();
+    int found = -1;
+    for (int i = 0; i < kSlots; ++i)
+      if (slot[i].ready && slot[i].ready <= done && (found < 0 || slot[i].ready > slot[found].ready)) found = i;
+    return found;
+  }
   ~Pictures() {
     for (auto& s : slot)
       if (s.handle) CloseHandle(s.handle);
@@ -327,7 +336,7 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     uint64_t ready;
     {
       std::lock_guard guard(g_lock);
-      i = pictures->latest;
+      i = pictures->newest();
       if (i < 0 || pictures->slot[i].ready == shown) return true;
       ready = pictures->slot[i].ready;
       pictures->reading = i;
@@ -481,7 +490,10 @@ float4 ps(float4 p : SV_Position) : SV_Target {
       if (placed) on_panel(rt.rig ? &raw : nullptr, flags, o, when);
     } else {
       Layout next = layout;
-      if (std::lock_guard guard(g_lock); pictures->latest >= 0) next = pictures->slot[pictures->latest].layout;
+      {
+        std::lock_guard guard(g_lock);
+        if (const int i = pictures->newest(); i >= 0) next = pictures->slot[i].layout;
+      }
       stand = in_room(placed, o, aspect_of(next), when, screen);
     }
 
@@ -650,13 +662,15 @@ void session_show(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* 
     g_phase = Phase::starting;
     std::thread(worker, ++g_run, ComPtr<ID3D11Device>(dev)).detach();
   }
-  // A slot nobody reads and that isn't the one to show next. None = the display is slower: leave this picture out.
+  // A slot nobody reads, not the one to show next and not one still being drawn. None = leave this picture out.
   int free = -1;
   {
     std::lock_guard guard(g_lock);
     const uint64_t done = p->taken ? p->taken->GetCompletedValue() : 0;
+    const uint64_t drawn = p->drawn->GetCompletedValue();
+    const int next = p->newest();
     for (int i = 0; i < kSlots && free < 0; ++i)
-      if (i != p->latest && i != p->reading && p->slot[i].read <= done) free = i;
+      if (i != next && i != p->reading && p->slot[i].read <= done && p->slot[i].ready <= drawn) free = i;
   }
   ComPtr<ID3D11DeviceContext4> ctx4;
   if (free < 0 || FAILED(imm->QueryInterface(IID_PPV_ARGS(&ctx4)))) {
@@ -671,7 +685,6 @@ void session_show(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* 
   auto& slot = p->slot[free];
   slot.ready = ready, slot.layout = layout;
   slot.eyes = g_drawn.eyes, slot.eyes_at = seconds() - g_drawn.at < .5 ? g_drawn.shown_at : 0;
-  p->latest = free;
 }
 
 void session_stop() {

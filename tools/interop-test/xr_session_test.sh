@@ -22,7 +22,7 @@ for d in /sys/class/drm/renderD*; do
   [[ $(basename "$(realpath "$d/device/driver")") == amdgpu ]] && node=/dev/dri/$(basename "$d") && break
 done
 options=()  # read by the .py
-for name in XT_CASES XT_ENV XT_EXE XT_HOLD XT_LOAD XT_PRESENT XT_SECONDS; do
+for name in XT_CASES XT_ENV XT_EXE XT_HOLD XT_LOAD XT_MONADO_CLIENT_GPU XT_MONADO_GPU XT_PRESENT XT_SECONDS; do
   [[ -n ${!name:-} ]] && options+=(-e "$name=${!name}")
 done
 script=xr_session_test.py

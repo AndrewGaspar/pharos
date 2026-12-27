@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pathlib
+import shutil
 import socket
 import struct
 import subprocess
@@ -69,9 +70,12 @@ class Room(Nested):
 
     def service(self):
         (self.rt / "monado_comp_ipc").unlink(missing_ok=True)
+        # Both GPUs visible: the service stays on the display's and tells games to use the other, as WiVRn is set up.
+        split = {"VK_LOADER_DRIVERS_SELECT": "*radeon*,*nvidia*", "NODEVICE_SELECT": "1", "DISPLAY": self.display(), "XRT_COMPOSITOR_FORCE_GPU_INDEX": os.environ.get("XT_MONADO_GPU", "1"),
+                 "XRT_COMPOSITOR_FORCE_CLIENT_GPU_INDEX": os.environ.get("XT_MONADO_CLIENT_GPU", "0")} if os.environ["XT_GPU"] == "both" else {}
         self.monado = self.spawn("monado", [BUILD / "src/xrt/targets/service/monado-service"], {
             "P_OVERRIDE_ACTIVE_CONFIG": "remote", "XRT_COMPOSITOR_FORCE_WAYLAND": "1", "XRT_NO_STDIN": "1",
-            "XRT_COMPOSITOR_DEFAULT_FRAMERATE": str(self.rate), "XRT_COMPOSITOR_LOG": "info", **self.monado_env})
+            "XRT_COMPOSITOR_DEFAULT_FRAMERATE": str(self.rate), "XRT_COMPOSITOR_LOG": "info", **split, **self.monado_env})
 
         def up():
             try:
@@ -316,6 +320,7 @@ def test_pace():
     print("pace: the headset at 90 Hz, the game at its own rate, idle and with a busy GPU")
     for name, env in (("60 fps", {}), ("60 fps, no prediction", {"words": "full predict=0"}), ("45 fps", {"XT_FPS": 45}), ("uncapped", {"XT_FPS": 0}),
                       ("busy GPU, uncapped", {"XT_FPS": 0, "XT_LOAD": os.environ.get("XT_LOAD", 900)}),
+                      ("half busy GPU, 60 fps", {"XT_LOAD": int(os.environ.get("XT_LOAD", 900)) // 2}),
                       ("busy GPU, no session", {"XT_FPS": 0, "XT_LOAD": os.environ.get("XT_LOAD", 900), "XT_SESSION": 0})):
         with Room() as n:
             n.say(env.pop("words", "full"))
@@ -341,6 +346,66 @@ def test_cycle():
             time.sleep(2)
         check("the game's device survived", not g.last().get("lost"), f"{said(n, 'session on')} sessions, worst frame {max(line['worst_ms'] for line in g.lines())} ms")
         g.close()
+
+
+def test_pharos():
+    print("pharos: the built d3d11.dll by its pharos.ini, which changes while the game runs")
+    place = xr_session_test.WORK / "pharos"
+    shutil.copytree(xr_session_test.REPO / "build/xt/pharos", place, dirs_exist_ok=True)
+
+    def ini(stereo="sbs", output="sbs", more=""):
+        (place / "pharos.ini").write_text(f"[head]\nmode=miniature\nviewer=openxr\n[stereo]\nmode={stereo}\noutput={output}\n[openxr]\n{more}\n")
+        time.sleep(2.5)
+
+    with Room() as n:
+        log = n.logs / "pharos.log"
+        log.unlink(missing_ok=True)
+        ini()
+        said = lambda text: [line for line in log.read_text(errors="replace").splitlines() if text in line]
+        g = n.game("pharos", lambda line: line["t"] > 5, exe=place / "xr_session_test.exe", XT_SCENE=0, XT_W=1920, XT_H=1080, XT_PHAROS=1,
+                   WINEDLLOVERRIDES="d3d11,d3dcompiler_47=n,b")
+        check("Pharos started the session, the eyes side by side at full size", len(said("session on")) == 1 and any("3840x1080" in line for line in said("pictures, format")),
+              " | ".join(line[14:] for line in said("openxr:")))
+
+        def frame(pane):  # the lit part: width and height, and the middle
+            y, x = np.nonzero(pane.max(axis=2) > 60)
+            return (x.max() - x.min() + 1, y.max() - y.min() + 1, (x.max() + x.min() + 1) / 2) if len(x) else None
+        want = (2 / 2 / (2 * TAN[0]) * PANE[0], 2 * 9 / 16 / 2 / (2 * TAN[1]) * PANE[1])
+        fits = lambda f, w=want: f and abs(f[0] - w[0]) < 3 and abs(f[1] - w[1]) < 3
+        f = [frame(p) for p in n.shot("pharos-3d")]
+        check("the screen has the picture's shape", all(map(fits, f)), str(f))
+        ini(stereo="off")
+        f = [frame(p) for p in n.shot("pharos-flat")]
+        check("[stereo] mode=off: flat, the same screen", all(map(fits, f)), str(f))
+        ini(more="width=1\ndistance=2")
+        f = [frame(p) for p in n.shot("pharos-small")]
+        check("[openxr] width=1", all(fits(e, (want[0] / 2, want[1] / 2)) for e in f), str(f))
+        n.head.move((0.5, 1.6, 0), 40)
+        n.lua(f"hl.dispatch(hl.dsp.window.fullscreen({{ window = 'address:{n.window()['address']}' }}))")  # not any more
+        n.lua("hl.dispatch(hl.dsp.focus({ window = 'title:^Mod sample' }))")
+        time.sleep(1)
+        keys = n.keyboard()
+        for down in (1, 0):  # F8, held like a finger does
+            keys._send(6, 1, struct.pack("<III", keys._ms(), 66, down))
+            time.sleep(0.1)
+        time.sleep(1.5)
+        check("F8 puts the screen in front of the player", len(said("is placed again")) == 1, " | ".join(line[14:] for line in said("placed")))
+        check("one session through all of it, and the game kept its rate", len(said("session on")) == 1 and g.last()["fps"] > 55, f"{g.last()['fps']} fps")
+        g.close()
+
+
+def test_launch():
+    count = int(os.environ.get("XT_CASES", 20))
+    print(f"launch: {count} launches, each with one session to its end; nothing may be lost or hang")
+    with Room() as n:
+        lost = shown = 0
+        for i in range(count):
+            g = n.game("launch", XT_FPS=0)
+            time.sleep(1.5)
+            lost += bool(g.last()["lost"])
+            shown += running(g.last())
+            g.close()
+        check("every one ran and ended", lost == 0 and shown == count, f"{count} launches, {shown} with pictures at the end, {lost} lost devices")
 
 
 if __name__ == "__main__":

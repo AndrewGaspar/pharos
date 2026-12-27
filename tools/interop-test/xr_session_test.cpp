@@ -131,14 +131,21 @@ int main() {
   ComPtr<IDXGISwapChain> sc;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> imm;
-  if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d,
-                                           &sc, &dev, nullptr, &imm)))
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &imm)))
     return fprintf(out, "no device\n"), 1;
   const bool pharos = env("XT_PHAROS", 0), session = env("XT_SESSION", 1), present = env("XT_PRESENT", 1);
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<IDXGIAdapter> adapter;
   DXGI_ADAPTER_DESC ad{};
   if (SUCCEEDED(dev.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter))) adapter->GetDesc(&ad);
+  if (pharos) {  // the mark by which Pharos knows the game's own device (core/ctxhooks.cpp)
+    const GUID engine = {0x7df65a03, 0x5113, 0x49f5, {0x84, 0x40, 0x31, 0xb4, 0x25, 0x34, 0x58, 0xd6}};
+    const BOOL yes = TRUE;
+    dev->SetPrivateData(engine, sizeof(yes), &yes);
+  }
+  ComPtr<IDXGIFactory> factory;
+  if (!adapter || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))) || FAILED(factory->CreateSwapChain(dev.Get(), &d, &sc)))
+    return fprintf(out, "no swapchain\n"), 1;
   ComPtr<ID3D11Query> done[2];  // without Present nothing else keeps the GPU at most two frames behind
   const D3D11_QUERY_DESC event{D3D11_QUERY_EVENT, 0};
   for (auto& q : done) dev->CreateQuery(&event, &q);
@@ -162,11 +169,6 @@ int main() {
     const CD3D11_TEXTURE2D_DESC sd(DXGI_FORMAT_R16G16B16A16_FLOAT, w / 2, h, 1, 1, D3D11_BIND_RENDER_TARGET);
     dev->CreateTexture2D(&sd, nullptr, &scene);
     dev->CreateRenderTargetView(scene.Get(), nullptr, &scene_rtv);
-  }
-  if (pharos) {  // the mark by which Pharos knows the game's own device (core/ctxhooks.cpp)
-    const GUID engine = {0x7df65a03, 0x5113, 0x49f5, {0x84, 0x40, 0x31, 0xb4, 0x25, 0x34, 0x58, 0xd6}};
-    const BOOL yes = TRUE;
-    dev->SetPrivateData(engine, sizeof(yes), &yes);
   }
   ComPtr<ID3D11DeviceContext1> ctx;
   imm.As(&ctx);

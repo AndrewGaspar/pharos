@@ -1,29 +1,28 @@
 # The viewer's eyes and OpenXR
 
-What feeds the window view (`[head]`, src/head) with a real viewer, and how the picture gets to a 3D display.
-Target: Samsung's Odyssey 3D (3840x2160, half side by side) under HypXRland. "Tested" below means the
-stand-in game of `tools/interop-test/xr_session_test.*`: DisplayXR v2.79.0-5-g9c0d5bd5a under Proton
-(GE-Proton11-12-x86_64; on AMD also -hypxr) in an isolated compositor on an AMD GPU, simulated eyes, the game on the same AMD
-GPU or on an RTX 5070 Laptop (driver 620.85.02). **Not tested yet: Origins itself, the panel.**
+What feeds the window view (`[head]`, src/head) with a real viewer, and how the picture gets to a headset or a 3D
+display. Targets: Quest (WiVRn), XREAL glasses (Monado) and Samsung's Odyssey 3D under HypXRland. "Tested" below means the stand-in game
+of `tools/interop-test/xr_session_test.*` under Proton (GE-Proton11-12-x86_64) in an isolated compositor, with simulated eyes:
 
-**On NVIDIA `openxr` can crash the game**, so Pharos refuses it there unless `[head] openxr_on_nvidia=1` (see NVIDIA below).
+- on **Monado** as a service of its own (WiVRn's version, 25.1.0-513 with the cross-GPU patches), a scripted headset at 90 Hz;
+- on **DisplayXR** v2.79.0-5-g9c0d5bd5a, in the game's process.
 
-## Two ways
+The compositor and the runtime ran on an AMD GPU (Radeon 890M), the game on the same one or on an RTX 5070 Laptop (driver 620.85.02).
+**Not tested yet: Origins itself, a real headset, WiVRn's own server, the Odyssey panel.**
 
-| | `[head] viewer=eyes` | `[head] viewer=openxr` |
-|---|---|---|
-| Eyes | HypXRland's shared page | xrLocateViews |
-| Picture | Pharos's own half side by side window, woven by HypXRland | two views submitted to the runtime |
-| Needs | `hypxr-eyes` running; the game filling the panel | an OpenXR runtime with `XR_DXR_view_rig`; Xwayland; `[stereo] mode=sbs` |
-| HDR | yes, by design (nothing in the way of the present path) | no: refused with a log line (static) |
-| Pacing | the game's own Present and Reflex | the runtime's window paces itself; the game's Present goes on unseen below it |
-| Extra work | none | one copy on the game's device, one on the session's |
+## The ways
 
-Frame Generation is off in both, because it is with `[stereo]`. Both need the window rule `depth = 0` in HypXRland (else
-the compositor shifts the eyes again), with `stereo = 'hsbs always'` for `eyes` and `'sbs always'` for DisplayXR's window.
+| | `[head] viewer=eyes` | `viewer=openxr`, headset | `viewer=openxr`, 3D panel |
+|---|---|---|---|
+| Eyes | HypXRland's shared page | xrLocateViews | xrLocateViews |
+| Picture | Pharos's own half side by side window, woven by HypXRland | a screen standing in the room | the panel's own picture |
+| Needs | `hypxr-eyes`; the game filling the panel | WiVRn or Monado, running and connected before the game | a runtime for the panel |
+| HDR | yes, by design (static) | no: nothing is shown while it is on, with a log line | no |
+| Extra work | none | one copy on the game's device, one on the session's | the same |
 
-`eyes` is the simpler one for the desk display. `openxr` is the start for headsets, which v1 refuses: they need a pose and
-a frustum per eye and per frame instead of a window.
+With `openxr`, `[stereo] mode=sbs` gives both eyes; `output=sbs` gives each its full resolution (`auto` means half on the desktop). Without
+stereo the picture is flat, on the same screen. Frame Generation is off with `[stereo]`. `[head] mode` makes the screen a window to lean
+around in; with `off` it is a plain 3D screen.
 
 ## The page (`src/xr/eye_page.h`, `eye_source.cpp`)
 
@@ -43,49 +42,101 @@ the session. DisplayXR keeps answering with the last eyes after `hypxr-eyes` sto
 
 ## The session (`src/xr/session.cpp`, `runtime.cpp`)
 
-- **Own thread, own D3D11 device.** Proton's bridge holds DXVK's submission queue during the whole of xrEndFrame
-  (its source), and DisplayXR waits for the display there: 12-14 ms a frame, about 1 s on a hidden workspace. On the
-  game's device that would stop its GPU work from any thread. Here the game copies its picture into one of three shared
-  textures and goes on; the session takes the newest. Tested: 124 fps shown and 124 fps on a hidden workspace while the
-  session did 0.8 frames/s; the hand-over took at most 0.16 ms of the game's thread.
-- **Eyes.** Plain xrLocateViews is not a window on this runtime: it answers for a camera rig of its own (HypXRland's
-  measurements). With `XR_DXR_view_rig` a display rig one unit high at the origin gives each eye from the window's
-  centre in window heights, and the raw result adds the window's size and `isTracking`. The view state's flags don't
-  change when the viewer is lost. Tested at 3840x2160 and in a tile: exact to the last digit printed (0.01 mm).
+**Core OpenXR**, with `XR_KHR_D3D11_enable`. It starts with the first picture and lives until the game ends or the viewer is
+changed: 3D, flat, nothing to show, another picture size and lost tracking don't end it (tested).
+
+- **Own thread, own D3D11 device.** Proton's bridge holds DXVK's submission queue during the whole of xrEndFrame (its source). On the
+  game's device a slow runtime would stop its GPU work from any thread. Here the game copies its picture into one of three
+  shared textures and goes on; the session takes the newest. The hand-over took at most 0.3 ms of the game's thread (tested).
+- **Which kind.** A panel is a runtime with `XR_DXR_view_rig`, or a system named "HypXRland 3D Display" (proposed for a runtime of
+  HypXRland's own, not decided). Everything else is a headset. `[openxr] display` overrides it.
 - **Colour.** RGBA8 and BGRA8 pictures are copied as they are into an sRGB image; others (RGB10A2) are drawn into it.
   Tested: 128 comes out as 128 in all three.
-- **2D.** The session only runs while the picture is side by side. When both views show the same image, DisplayXR goes
-  2D after 0.5 s and fills the window with it, which `sbs always` then cuts in half (seen in a test).
-- **Failures.** No runtime, a refused session, Wine's Wayland driver (-6): one log line, the game goes on (tested). Proton's bridge
-  waits for ever when it found no runtime at launch; Pharos checks its registry value first. A single xrEndFrame
-  failure (-2, a frame without an image) is not the end (tested with `DXR_VK_ACQUIRE_TIMEOUT_MS=50`).
-- The runtime has to be on the game's GPU; otherwise the session is refused (static).
-- DisplayXR draws into a child of the game's X11 window. Overlays on the game's own swapchain are below it.
+- One swapchain with one layer, both eyes side by side in it: images shared across GPUs can't have layers.
+- No loader ships: Pharos asks the active runtime's library directly, so OpenXR API layers don't apply.
 
-## NVIDIA (tested on the stand-in, 2026-12-26)
+## A headset: a screen in the room (`src/xr/screen.h`)
 
-The game, the session's device and DisplayXR on the 5070, the compositor on the AMD GPU, as on a laptop whose display
-hangs on the AMD side. While a session lasts it works as on AMD: both eyes' pixels (127 for 128), the eyes, a lost viewer,
-a hidden workspace (game 122 fps, session 1 frame/s; `DXR_VK_ACQUIRE_TIMEOUT_MS=50` changes nothing here, on AMD it does),
-and with `VK_LOADER_DRIVERS_SELECT` unset. No modifier, linear-buffer or dmabuf errors in the logs.
+The screen is placed on the first frame that is visible with a known head position: upright, straight ahead of where the player
+looks (yaw only), 2 m away, its middle at eye level. `recenter_key` (F8) and the runtime's own recentring place it again.
+Its width by default is 80 % of what both eyes see, at most 53 degrees: 2.0 m at 2 m in a headset with a wide view, about 1.2 m in
+glasses with 42 degrees (calculated). Width, distance and height change live. A raised screen shows the seat's view, not one from below.
 
-**The game's device can be lost when the runtime's window comes or goes.** With a new session every second the game's
-own D3D11 device was lost (`VK_ERROR_DEVICE_LOST` from a queue submission, DXGI_ERROR_DEVICE_RESET; no Xid in the
-kernel log), or its Present never returned, mostly after 1 to 22 sessions. In 5 of 5 logged cases the loss came during or
-just after xrDestroySession.
+The eyes go to the window view relative to that screen. Tested on Monado: the stand-in draws points on the glass, 0.3 m in front of it and 1 and
+20 m behind it; from the seat, leaning 40 cm and with the head turned 20 degrees, each eye saw every one within 0.6 pixels
+(0.1 degrees) of where it is in the room; the same after each kind of recentring, and with the game on the 5070.
 
-- It needs no OpenXR: `XT_CASES=165w` opens and closes a plain second window, with its own D3D11 device and swapchain,
-  in the same process. The game's device was lost after 10 windows in one run and survived 98 in another. So the fault is
-  below Pharos and DisplayXR: the driver, DXVK or Xwayland; which one is not known.
-- On AMD neither happens: 112 sessions and 84 plain windows, no loss.
-- No help: ending the game's presents before the session starts, holding DXVK's submission queue while the session is
-  made and destroyed, `__NV_DISABLE_EXPLICIT_SYNC=1`, a top-level window instead of a child
-  (`DXR_XCB_ADOPT_OWN_WINDOW=0`). Vulkan validation reported nothing.
-- A game that never presents was not hit (51 sessions), nor was one with a second device but no window (66).
+**Quads, not a projection layer.** Each eye gets its half of the picture on a quad that stands in the room. The picture is always
+older than the moment it is seen, so both were tried with a game that stopped drawing, the head moving 10 cm to the right
+(1 pixel = 0.2 degrees):
+
+| moved from where it should be | frame and things on the glass | 1 m behind | 20 m behind |
+|---|---|---|---|
+| quad | **0** | 4.5 px | 11.9 px |
+| projection layer | about 13 px, with the head | 9.0 px | 1.3 px |
+
+With quads the frame, the HUD and the crosshair stand still, and only the depth behind the glass follows late. With a projection layer
+the whole screen swims with every movement, and Monado also showed each eye a strip of the other's picture beside the screen. Turning the head
+doesn't matter for either. At a calm lean (20 cm/s) and 50 ms the far background would be 1 cm late, 0.3 degrees (calculated).
+
+**Prediction.** The session measures how long after reading the eyes a picture is on the display, and locates the eyes that far ahead.
+In the tests the eyes in the picture were then for the moment it was shown, within 0.5 ms on average. How well that fits a real head is up to the
+runtime's own prediction (the scripted head has none).
+
+WiVRn draws quads on the computer and sends the finished eye pictures; the Quest then corrects head movement for the whole picture
+(HypXRland's reading of its source). So its delay adds to head turning and moving for the screen as for everything else in WiVRn.
+
+## A 3D panel
+
+- **DisplayXR.** Plain xrLocateViews answers for a camera rig of its own. With `XR_DXR_view_rig` a display rig one unit high at the origin
+  gives each eye from the window's centre in window heights, and the raw result adds the window's size and `isTracking`.
+  Tested at 3840x2160 and in a tile: exact to the last digit printed (0.01 mm). The runtime needs Xwayland, draws into
+  a child of the game's window, and waits for the display in xrEndFrame (about 1 s on a hidden workspace; the game keeps its rate).
+  Its views carry the same image when the picture is flat; the two rectangles then differ by a pixel, because equal ones make it
+  switch to 2D, which HypXRland's `sbs always` cuts in half.
+- **Any other panel runtime.** Core OpenXR gives each eye's place and four angles. The glass is where the edges of both views meet, which gives
+  its size and the eyes in front of it, also when the runtime presents a larger window further away; the nominal viewer (`[head] distance`)
+  moves with its size. The views go back with the picture exactly as they came. Tested: eyes and glass exact to 0.01 mm on Monado with a panel's angles
+  (`display=panel`); the picture on a real panel runtime is not tested.
+- Two eyes in one place mean no viewer (LeiaSR, or the display asleep): the view and the session stay (tested).
+
+## When things go wrong
+
+| | |
+|---|---|
+| no runtime, or its service or headset not there when the game starts | off, one log line; the game goes on (tested). Proton's bridge looks once, at launch: start the service first |
+| the service ends under the game | the game goes on; a new session as soon as it is back, tried every 5 s (tested by ending Monado) |
+| the headset goes to sleep or is taken off | the session waits, the view eases back to the nominal viewer (static) |
+| closed from the headset's menu | off until the viewer setting changes or the game is restarted (static) |
+| the runtime wants another GPU than the game's | off, one log line (tested) |
+
+## Pacing
+
+The session runs at the headset's rate and shows the newest picture again when there is no new one; the game never waits for it.
+A 60 fps game on a 90 Hz headset: the screen itself stands still at 90, what is on it changes 60 times a second, every picture seen for one or two
+refreshes, so moving things judder a little. @PACE@
+
+## NVIDIA
+
+**A headset runtime in its own process works** with the game on the 5070 and the runtime on the AMD GPU, if the runtime is set up for it: it
+has to name the game's GPU to clients and share images across GPUs, as HypXRland's WiVRn does (`client-gpu`). An unpatched
+runtime names its own GPU, and Pharos stays off. Tested on Monado with both GPUs visible: right pixels, @LAUNCH@.
+
+**DisplayXR is refused there** unless `[head] openxr_on_nvidia=1`: it opens a window with a second device in the game's process, and
+the game's own D3D11 device can then be lost (`VK_ERROR_DEVICE_LOST`, no Xid) or its Present never returns.
+
+- With a new session every second it happened mostly after 1 to 22 sessions; 112 sessions on AMD had none.
+- One session for the life of the game isn't safe either: HypXRland's tests lost the device in **8 of 150 launches**, always between the
+  runtime's window and its swapchain. A second device without a window: 0 of 5 launches with 100 openings; a second window on the
+  game's own device: 0 of 5 with 142; a session on the game's own device hung at quitting in 3 of 38, two of them with an Xid 13
+  (all theirs: docs/openxr/15-displayxr.md, section 6.5, on branch displayxr-exp).
+- It needs no OpenXR: a plain second window with its own device does it too (`XT_CASES=165w`: after 10 windows in one run, not in 98 in
+  another). So the fault is below Pharos and DisplayXR. Two DXVK devices that both present seem to be what it takes.
+- No help: pausing the game's presents, holding DXVK's submission queue, `__NV_DISABLE_EXPLICIT_SYNC=1`, a top-level window.
 
 `viewer=eyes` opens no second window or device.
 
-**Costs**, fullscreen 3840x2160 at 165 Hz, the 5070's picture shown by the AMD GPU (3 s means, one run each):
+**What DisplayXR costs there**, fullscreen 3840x2160 at 165 Hz, the 5070's picture shown by the AMD GPU (3 s means, one run each):
 
 | | nothing to draw, uncapped | capped at 165 fps | 9.7 ms of GPU load |
 |---|---|---|---|
@@ -98,10 +149,8 @@ At 60 Hz xrEndFrame takes 16.5 ms. The copy to the AMD side is about 2.5 ms of a
 0.3 ms on Xwayland when the GPU is busy. **A game that fills the GPU starves the session**: it made 96 frames/s and the
 display got 23. The likely reason is that the runtime's work queues behind the game's (not established).
 
-No loader ships: Pharos asks the active runtime's library directly, so OpenXR API layers don't apply.
-
 ## Running the tests
 
-`tools/interop-test/eye_page_test.cpp` runs natively. `xr_session_test.sh` runs in a container of HypXRland's
-image, the game on the AMD GPU or with `XT_GPU=nvidia` on the NVIDIA one; both files say how they are built. `start` opens a
-session every second and watches the game's device; `cost` and `load` measure.
+`screen_test.cpp` and `eye_page_test.cpp` (tools/interop-test) run natively. `xr_session_test.sh` runs the stand-in in a container of
+HypXRland's image: on DisplayXR, or with `XT_MONADO=<directory with a build of WiVRn's Monado>` the tests of `xr_monado_test.py` on a scripted
+headset. `XT_GPU=nvidia|both` puts the game on the NVIDIA GPU. The files say how they are built.
