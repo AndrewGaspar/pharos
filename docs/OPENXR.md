@@ -22,7 +22,7 @@ Origins itself ran on that Monado in the lab ("Origins in the lab" below).
 | Extra work | none | one copy on the game's device, one on the session's | the same |
 
 With `openxr`, `[stereo] mode=sbs` gives both eyes; `output=sbs` gives each its full resolution (`auto` means half on the desktop). Without
-stereo the picture is flat, on the same screen. Frame Generation is off with `[stereo]`. `[head] mode` makes the screen a window to lean
+stereo the picture is flat, on the same screen. Frame Generation is off with `[stereo]` and this viewer. `[head] mode` makes the screen a window to lean
 around in; with `off` it is a plain 3D screen.
 
 ## The page (`src/xr/eye_page.h`, `eye_source.cpp`)

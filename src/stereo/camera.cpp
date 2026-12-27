@@ -1677,6 +1677,21 @@ bool cam_owns_immediate_occlusion(ID3D11DeviceContext* ctx, ID3D11Buffer* main, 
   return false;
 }
 
+bool cam_read_eyes(ID3D11DeviceContext* ctx, ID3D11Buffer* buf, UINT offset, UINT bytes, void* left, void* right) {
+  if (!buf || buf != g_pool) return false;
+  CamCtx* cs = ctx_state(ctx);
+  if (!cs) return false;
+  std::lock_guard lock(cs->mutex);
+  for (auto it = cs->chunks.rbegin(); it != cs->chunks.rend(); ++it) {
+    const Chunk& ch = **it;
+    if (offset < ch.base || offset + bytes > ch.base + ch.used) continue;
+    memcpy(left, ch.eye[0].data() + (offset - ch.base), bytes);
+    memcpy(right, ch.eye[1].data() + (offset - ch.base), bytes);
+    return true;
+  }
+  return false;
+}
+
 void cam_before_execute(ID3D11DeviceContext* imm, ID3D11CommandList* cl, int eye) {
   if (!cl) return;
   IUnknown* u = nullptr;

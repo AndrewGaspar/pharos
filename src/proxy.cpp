@@ -269,14 +269,18 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   mapstats_on_present();
   screen_on_present();
   lab_on_present();
-  if constexpr (title::origins)
+  // OpenXR shows the swapchain's own buffer: with Frame Generation's proxy, give it this frame first.
+  if constexpr (title::origins) {
+    if (stereo_active() && config().head.viewer == "openxr") fg12_flush_proxy(self);
     head::viewer_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer), stereo_active(), stereo_wide(self));
+  }
   LARGE_INTEGER a, b, f;
   QueryPerformanceCounter(&a);
   HRESULT hr = S_OK;
-  const bool plain =
-      !(info.vendor == kNvidia || fg12_supported(info.vendor)) || stereo_active() || stereo_wide(self) ||
-      !fg_present(self, sync, flags, real_present, &hr);
+  const bool plain = stereo_active() || stereo_wide(self)
+                         ? !stereo_present_fg(self, sync, flags, real_present, &hr)
+                         : !(info.vendor == kNvidia || fg12_supported(info.vendor)) ||
+                               !fg_present(self, sync, flags, real_present, &hr);
   LARGE_INTEGER call;
   QueryPerformanceCounter(&call);
   if (plain) hr = real_present(self, sync, flags);

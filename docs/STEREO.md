@@ -243,11 +243,13 @@ If Quiver stays open across a compositor restart, a new game can inherit the ret
 `HYPRLAND_INSTANCE_SIGNATURE`. Pharos first tries that instance. If the connection fails,
 it checks the instance locks in `$XDG_RUNTIME_DIR/hypr` for the game's `WAYLAND_DISPLAY`
 and connects there before choosing a swapchain. A successful fallback writes
-`hyprland: recovered compositor` in `pharos.log`. If a previous launch already selected the
-frame-generation back buffer, a fresh game launch is required to switch to stereo.
+`hyprland: recovered compositor` in `pharos.log`. In Odyssey, if a previous launch already selected
+the frame-generation back buffer, a fresh game launch is required to switch to stereo.
 
-Frame generation uses its own back buffer. An explicit `[stereo] mode=sbs`, or auto mode that
-detects a stereo output at swapchain creation, disables frame generation for the session.
+**Frame Generation.** In Origins, DLSS Frame Generation runs in 3D and `mode` can change during play
+in both directions (FRAME_GENERATION.md, "Side-by-side 3D in Origins"). In Odyssey an explicit
+`[stereo] mode=sbs`, or auto mode that detects a stereo output at swapchain creation, still disables
+frame generation for the session.
 
 ### A side-by-side stream: Quiver's display hint
 
@@ -260,8 +262,8 @@ ACO.ini's size keys to one eye. Pharos reads the variable once (`display_hint_sb
 With `sbs`:
 
 - `mode = auto` counts the display as stereo: the swapchain-creation check, the per-present check and
-  the startup splash answer stereo without asking Hyprland, so Frame Generation is off for the
-  session as for a detected HypXRland output. `mode = off` stays off; `sbs` is unchanged.
+  the startup splash answer stereo without asking Hyprland. `mode = off` stays off; `sbs` is
+  unchanged. (Until v38 this also turned Frame Generation off for the session.)
 - `output = auto` is full side by side (a 2x-wide swapchain, each eye 1:1). The stream's window is
   the display's width, so DXVK's buffer is the whole 3840x1080 and nothing is scaled. On the desktop
   `auto` stays `hsbs`. An explicit `hsbs` or `sbs` is kept.
@@ -291,7 +293,7 @@ Verified live in the lab, `origins` instance (GE-Proton11-12, gamescope headless
 - **Hint-less baseline** (r66, `mode=sbs output=sbs`, what Quiver's session values give an older
   Pharos): the resize chain above, `game sees 3840x1080`.
 - **With the hint** (r73, r74): `ResizeBuffers 1920x1080`, `full side-by-side swapchain`, DXVK
-  `Buffer size: 3840x1080`, `Frame Generation off for this session (stereo)`, no `hyprland:` line,
+  `Buffer size: 3840x1080`, `Frame Generation off for this session (stereo)` (v38 and older), no `hyprland:` line,
   `quiver SDK: stereo layout sbs`. Screenshots show two 1920-wide eyes side by side at the title and
   in Discovery Tour, with DLSS on.
 - **With the hint, in the world** (r74): Discovery Tour at Giza, DLSS 1114x626 -> 1920x1080 per

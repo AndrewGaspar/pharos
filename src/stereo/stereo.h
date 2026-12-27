@@ -18,7 +18,11 @@ void stereo_init(ID3D11Device* dev, ID3D11DeviceContext* imm);
 using PFN_GetBuffer = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, REFIID, void**);
 // Before anything else touches the back buffer; real_get_buffer = the swapchain's own GetBuffer.
 void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer);
-bool stereo_active();                 // side by side is running (Frame Generation stays off)
+bool stereo_active();                 // side by side is running
+// The Present of a frame stereo composed (Origins): generated and rendered eye pairs, in place of the
+// caller's Present. False = nothing was presented (no Frame Generation, or Odyssey).
+bool stereo_present_fg(IDXGISwapChain* sc, UINT sync, UINT flags, HRESULT(STDMETHODCALLTYPE* real)(IDXGISwapChain*, UINT, UINT),
+                       HRESULT* hr);
 bool stereo_wide(IDXGISwapChain* sc);  // sc is a 2x-wide (output = sbs) swapchain
 int stereo_eye();                     // 0 while the game's own submission runs, 1 during the replay
 

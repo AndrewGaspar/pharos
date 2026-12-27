@@ -56,6 +56,13 @@
 #define PHAROS_FSR_FG 1
 #include "fsr/fsr.h"
 
+#ifndef ANVIL11_FG
+// Stereo pairs through the present thread (fg12_present_pair).
+#define PHAROS_FG_PAIRS 1
+#include "dlss/kernels.h"
+#include "stereo/temporal.h"
+#endif
+
 #ifdef ANVIL11_FG
 #include "ports/anvil11_hdr_fg_capture.h"
 #include "ports/anvil11_sr.h"
@@ -68,6 +75,7 @@ int bootstrap_delay_ms();
 namespace aco {
 
 namespace {
+using Microsoft::WRL::ComPtr;
 
 #ifdef ANVIL11_FG
 std::mutex g_ngx_bootstrap_gate;
@@ -90,9 +98,14 @@ void execute_list(ID3D11DeviceContext* ctx, ID3D11CommandList* list) {
 constexpr unsigned long long kAppId = 0x41434f444c5353ull;  // "ACODLSS", as for DLSS-SR
 // Multi Frame Generation: up to 5 generated frames per real frame (6x; DLSSG.MultiFrameCountMax is 5
 // on an RTX 50 with nvngx_dlssg 310.9.16). Each generated index is its own submission (own fence
-// value and timestamps), so the ring holds two frames' worth plus feature creation.
+// value and timestamps), so the ring holds two frames' worth plus feature creation (stereo pairs: two
+// submissions per index).
 constexpr int kMaxGen = 5;
+#ifdef PHAROS_FG_PAIRS
+constexpr int kRing = 4 * kMaxGen + 4;
+#else
 constexpr int kRing = 2 * kMaxGen + 4;
+#endif
 const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
 int64_t now_us() {
@@ -168,6 +181,7 @@ struct Feature {
   uint32_t w = 0, h = 0, rw = 0, rh = 0;
   DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
   unsigned count = 0;
+  int64_t camera_logged = 0;
 };
 
 struct State {
@@ -236,6 +250,8 @@ struct State {
   // [fg] verify=1: periodically read back (previous real, generated, current real) and log how the
   // generated frame differs from its neighbours; also written to out/fgverify/*.ppm.
   ID3D11Texture2D* verify_prev = nullptr;
+  uint32_t verify_w = 0, verify_h = 0;
+  DXGI_FORMAT verify_fmt = DXGI_FORMAT_UNKNOWN;
   ID3D11Texture2D* stage[3] = {};
   int64_t verify_last = 0;
   int verify_pending = -1;  // presents until the staged copies are read
@@ -868,63 +884,16 @@ bool fsr_wait(ID3D11Query* q, DWORD timeout_ms) {
 }
 #endif
 
-bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature, const Interpolation& interpolation,
-              bool& reset, bool scene_local = false, bool hdr_world = false,
+// The evaluation half: DLSS-G on the set's copies of the inputs, already recorded on the immediate
+// context. after_d3d11: the queue first waits for that context's work so far (false when an earlier
+// submission of the same frame already did).
+bool evaluate(const FgInputs& in, Set& st, Feature& feature, const Interpolation& interpolation, bool& reset,
+              bool hudless, bool hdr, bool after_d3d11 = true, [[maybe_unused]] bool hdr_world = false,
               [[maybe_unused]] uint64_t serial = 0, [[maybe_unused]] uint64_t chart = 0) {
   const Config& cfg = fg_settings();
   const unsigned n_gen = interpolation.count;
   const UINT width = st.color.w, height = st.color.h;
   const DXGI_FORMAT format = st.color.fmt;
-  st.n_gen = 0;
-  if (hdr_world) {
-    // st.real is the immutable, post-HUD scRGB restore image. Use the isolated FP16 scratch
-    // before NGX and reuse it for decoding after the completion fence.
-    if (!st.decoded || !in.hudless) return false;
-    if (!st.encode_world && !S.converter.record(S.dev, st.decoded.Get(), st.color.t11, true, &st.encode_world))
-      return false;
-    S.imm->CopyResource(st.decoded.Get(), in.hudless);
-    execute_list(S.imm, st.encode_world.Get());
-  } else if (st.encode) execute_list(S.imm, st.encode.Get()); // st.real already holds bb
-  else if (!scene_local && st.region != FgSceneRegion{}) copy_scene_region(S.imm, st.color.t11, bb, st.region);
-  else S.imm->CopyResource(st.color.t11, bb);
-  if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) { gen_fail("inputs"); return false; }
-  // The ordinary upscaler supplies SDR. Only an explicit physical scRGB producer can supply
-  // pre-HUD HDR: either as both inputs (hdr_world: NGX never sees the HUD, the caller draws it), or as
-  // the HUD-less image of a finished frame, encoded like that frame (hudless_scrgb).
-  bool hdr = &feature == &S.mono && fg_color::is_hdr(S.color_space);
-  const bool hudless_hdr = hdr && in.hudless_scrgb && st.encode && st.decoded;
-  bool hudless = (!hdr || hudless_hdr) && cfg.fg_hudless && in.hudless;
-  if (hdr_world) {
-    hudless = hdr && cfg.fg_hudless && copy_in(st.hudless, st.color.t11);
-    if (!hudless) return false;
-  } else if (hudless && hudless_hdr) {
-    D3D11_TEXTURE2D_DESC hd;
-    in.hudless->GetDesc(&hd);
-    hudless = hd.Width == width && hd.Height == height && hd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
-              make_shared(st.hudless, width, height, format, true);
-    if (hudless && (!st.encode_hudless || st.hudless_target != st.hudless.t11)) {
-      st.encode_hudless.Reset();
-      hudless = S.converter.record(S.dev, st.decoded.Get(), st.hudless.t11, true, &st.encode_hudless);
-      st.hudless_target = st.hudless.t11;
-    }
-    if (hudless) {
-      // The set's FP16 scratch is free here: its generated frames were shown before it was reused.
-      S.imm->CopyResource(st.decoded.Get(), in.hudless);
-      execute_list(S.imm, st.encode_hudless.Get());
-    }
-  } else if (hudless) {
-    D3D11_TEXTURE2D_DESC hd;
-    in.hudless->GetDesc(&hd);
-    // Only a HUD-less image that matches the backbuffer (size and format) is meaningful to DLSS-G.
-    hudless = hd.Width == width && hd.Height == height && storage_format(hd.Format) == format &&
-              copy_in(st.hudless, in.hudless);
-  }
-#ifdef ANVIL11_FG
-  if (cfg.fg_hudless && !hudless) { gen_fail("HUD-less input"); return false; }
-#endif
-#ifdef PHAROS_FSR_FG
-  if (S.fsr) return generate_fsr(in, st, interpolation, reset, hudless);
-#endif
   if (!ensure_feature(feature, width, height, in.render_w, in.render_h, format, interpolation.capacity, reset)) { gen_fail("feature"); return false; }
 
   ngx::Params& p = feature.eval_params;
@@ -964,9 +933,8 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
     cam.near_z = 0.1f, cam.far_z = 100000.0f, cam.fov = 1.0f, cam.aspect = float(width) / float(height);
   }
   {
-    static int64_t last = 0;
-    if (cfg.fg_camera == "engine" && now_us() - last > 10000000) {
-      last = now_us();
+    if (cfg.fg_camera == "engine" && now_us() - feature.camera_logged > 10000000) {
+      feature.camera_logged = now_us();
       ACO_LOG("fg12: camera %s: pos %.2f %.2f %.2f fwd %.3f %.3f %.3f near %.3f far %.0f fov %.1f deg aspect %.3f; "
               "projection jitter %.3f,%.3f px vs engine jitter %.3f,%.3f px; clip->prev diag %.4f %.4f t %.5f %.5f",
               cam.ok ? "engine" : (in.cam.valid ? "INVALID" : "not read yet"), cam.pos[0], cam.pos[1], cam.pos[2],
@@ -1039,7 +1007,7 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
         return false;
       }
       return true;
-    }, false, i == 1);
+    }, false, after_d3d11 && i == 1);
     st.gen_v[i - 1] = S.last_v;
     st.gen_slot[i - 1] = S.eval_slot;
     st.gen_ts_old[i - 1] = S.eval_ts_old;
@@ -1055,6 +1023,65 @@ bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature
   }
   reset = false;
   return ok;
+}
+
+bool generate(const FgInputs& in, ID3D11Texture2D* bb, Set& st, Feature& feature, const Interpolation& interpolation,
+              bool& reset, bool scene_local = false, bool hdr_world = false,
+              [[maybe_unused]] uint64_t serial = 0, [[maybe_unused]] uint64_t chart = 0) {
+  const Config& cfg = fg_settings();
+  const UINT width = st.color.w, height = st.color.h;
+  const DXGI_FORMAT format = st.color.fmt;
+  st.n_gen = 0;
+  if (hdr_world) {
+    // st.real is the immutable, post-HUD scRGB restore image. Use the isolated FP16 scratch
+    // before NGX and reuse it for decoding after the completion fence.
+    if (!st.decoded || !in.hudless) return false;
+    if (!st.encode_world && !S.converter.record(S.dev, st.decoded.Get(), st.color.t11, true, &st.encode_world))
+      return false;
+    S.imm->CopyResource(st.decoded.Get(), in.hudless);
+    execute_list(S.imm, st.encode_world.Get());
+  } else if (st.encode) execute_list(S.imm, st.encode.Get()); // st.real already holds bb
+  else if (!scene_local && st.region != FgSceneRegion{}) copy_scene_region(S.imm, st.color.t11, bb, st.region);
+  else S.imm->CopyResource(st.color.t11, bb);
+  if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) { gen_fail("inputs"); return false; }
+  // The ordinary upscaler supplies SDR. Only an explicit physical scRGB producer can supply
+  // pre-HUD HDR: either as both inputs (hdr_world: NGX never sees the HUD, the caller draws it), or as
+  // the HUD-less image of a finished frame, encoded like that frame (hudless_scrgb).
+  bool hdr = &feature == &S.mono && fg_color::is_hdr(S.color_space);
+  const bool hudless_hdr = hdr && in.hudless_scrgb && st.encode && st.decoded;
+  bool hudless = (!hdr || hudless_hdr) && cfg.fg_hudless && in.hudless;
+  if (hdr_world) {
+    hudless = hdr && cfg.fg_hudless && copy_in(st.hudless, st.color.t11);
+    if (!hudless) return false;
+  } else if (hudless && hudless_hdr) {
+    D3D11_TEXTURE2D_DESC hd;
+    in.hudless->GetDesc(&hd);
+    hudless = hd.Width == width && hd.Height == height && hd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+              make_shared(st.hudless, width, height, format, true);
+    if (hudless && (!st.encode_hudless || st.hudless_target != st.hudless.t11)) {
+      st.encode_hudless.Reset();
+      hudless = S.converter.record(S.dev, st.decoded.Get(), st.hudless.t11, true, &st.encode_hudless);
+      st.hudless_target = st.hudless.t11;
+    }
+    if (hudless) {
+      // The set's FP16 scratch is free here: its generated frames were shown before it was reused.
+      S.imm->CopyResource(st.decoded.Get(), in.hudless);
+      execute_list(S.imm, st.encode_hudless.Get());
+    }
+  } else if (hudless) {
+    D3D11_TEXTURE2D_DESC hd;
+    in.hudless->GetDesc(&hd);
+    // Only a HUD-less image that matches the backbuffer (size and format) is meaningful to DLSS-G.
+    hudless = hd.Width == width && hd.Height == height && storage_format(hd.Format) == format &&
+              copy_in(st.hudless, in.hudless);
+  }
+#ifdef ANVIL11_FG
+  if (cfg.fg_hudless && !hudless) { gen_fail("HUD-less input"); return false; }
+#endif
+#ifdef PHAROS_FSR_FG
+  if (S.fsr) return generate_fsr(in, st, interpolation, reset, hudless);
+#endif
+  return evaluate(in, st, feature, interpolation, reset, hudless, hdr, true, hdr_world, serial, chart);
 }
 
 void perf_report() {
@@ -1116,10 +1143,18 @@ void wait_until(int64_t t_us) {
   }
 }
 
-bool verify_textures() {
-  if (S.verify_prev && S.stage[0]) return true;
+bool verify_textures(ID3D11Texture2D* real) {
   D3D11_TEXTURE2D_DESC d{};
-  S.cur->real->GetDesc(&d);
+  real->GetDesc(&d);
+  if (d.Width != S.verify_w || d.Height != S.verify_h || storage_format(d.Format) != S.verify_fmt) {
+    safe_release(S.verify_prev);
+    for (auto*& stage : S.stage) safe_release(stage);
+    S.verify_pending = -1;
+    S.verify_w = d.Width;
+    S.verify_h = d.Height;
+    S.verify_fmt = storage_format(d.Format);
+  }
+  if (S.verify_prev && S.stage[0]) return true;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   if (!S.verify_prev && FAILED(S.dev->CreateTexture2D(&d, nullptr, &S.verify_prev))) return false;
   d.Usage = D3D11_USAGE_STAGING;
@@ -1138,9 +1173,9 @@ void verify_read() {
     for (int i = 0; i < 3; ++i) {
       D3D11_MAPPED_SUBRESOURCE m{};
       if (FAILED(S.imm->Map(S.stage[i], 0, D3D11_MAP_READ, 0, &m))) return;
-      for (UINT y = 0; y < S.tex_h; ++y) {
+      for (UINT y = 0; y < S.verify_h; ++y) {
         const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const BYTE*>(m.pData) + size_t(y) * m.RowPitch);
-        for (UINT x = 0; x < S.tex_w; ++x) {
+        for (UINT x = 0; x < S.verify_w; ++x) {
           const auto* pixel = row + x * 4;
           auto half = [](uint16_t value) {
             int exp = (value >> 10) & 31, fraction = value & 1023;
@@ -1153,24 +1188,24 @@ void verify_read() {
         }
       }
       S.imm->Unmap(S.stage[i], 0);
-      average[i] /= double(S.tex_w) * S.tex_h;
+      average[i] /= double(S.verify_w) * S.verify_h;
     }
     ACO_LOG("fg12 verify scRGB nits (previous/generated/current): peak %.1f/%.1f/%.1f average %.2f/%.2f/%.2f",
             peak[0], peak[1], peak[2], average[0], average[1], average[2]);
     return;
   }
   // The legacy PPM and MAD diagnostic reads only byte-packed SDR.
-  if (S.tex_fmt != DXGI_FORMAT_B8G8R8A8_UNORM && S.tex_fmt != DXGI_FORMAT_R8G8B8A8_UNORM) return;
+  if (S.verify_fmt != DXGI_FORMAT_B8G8R8A8_UNORM && S.verify_fmt != DXGI_FORMAT_R8G8B8A8_UNORM) return;
   std::vector<std::vector<uint8_t>> img(3);
   for (int i = 0; i < 3; ++i) {
     D3D11_MAPPED_SUBRESOURCE m{};
     if (FAILED(S.imm->Map(S.stage[i], 0, D3D11_MAP_READ, 0, &m))) return;
-    img[i].resize(size_t(S.tex_w) * S.tex_h * 3);
-    for (uint32_t y = 0; y < S.tex_h; ++y) {
+    img[i].resize(size_t(S.verify_w) * S.verify_h * 3);
+    for (uint32_t y = 0; y < S.verify_h; ++y) {
       const uint8_t* row = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
-      for (uint32_t x = 0; x < S.tex_w; ++x) {
-        uint8_t* o = &img[i][(size_t(y) * S.tex_w + x) * 3];
-        bool bgra = S.tex_fmt == DXGI_FORMAT_B8G8R8A8_UNORM;
+      for (uint32_t x = 0; x < S.verify_w; ++x) {
+        uint8_t* o = &img[i][(size_t(y) * S.verify_w + x) * 3];
+        bool bgra = S.verify_fmt == DXGI_FORMAT_B8G8R8A8_UNORM;
         o[0] = row[x * 4 + (bgra ? 2 : 0)];
         o[1] = row[x * 4 + 1];
         o[2] = row[x * 4 + (bgra ? 0 : 2)];
@@ -1203,7 +1238,7 @@ void verify_read() {
     wchar_t path[MAX_PATH];
     swprintf(path, MAX_PATH, L"%ls\\%02d_%hs.ppm", dir.c_str(), S.verify_n % 10, names[i]);
     if (FILE* f = _wfopen(path, L"wb")) {
-      fprintf(f, "P6\n%u %u\n255\n", S.tex_w, S.tex_h);
+      fprintf(f, "P6\n%u %u\n255\n", S.verify_w, S.verify_h);
       fwrite(img[i].data(), 1, img[i].size(), f);
       fclose(f);
     }
@@ -1234,6 +1269,95 @@ void fill(ID3D11Texture2D* dst, bool generated_slot, const std::string& show, co
   }
   S.imm->CopyResource(dst, use_output ? display_output(st, k, show == "outreal") : st.real);
 }
+
+// ---- Stereo pairs ---------------------------------------------------------------------------------
+// Side-by-side 3D (stereo/stereo.cpp): both eyes of one frame, interpolated separately (own motion,
+// depth, camera, HUD-less image and history each) and shown as one packed frame, so an eye pair always
+// comes from the same rendered frame or the same interpolation index.
+struct PairSet {
+  Set eye[2];  // [left, right]; `real` is unused, the packed frame is below
+  ComPtr<ID3D11Texture2D> real;
+  bool wide = true, swap = false;
+  unsigned eyes = 2;
+  // Half side by side: squeezes eye pair k into the shared `packed` texture (recorded for one swap
+  // setting; the present thread must not touch the context's own bindings, a command list doesn't).
+  ComPtr<ID3D11CommandList> pack[kMaxGen];
+  bool pack_swap = false;
+};
+
+#ifdef PHAROS_FG_PAIRS
+struct PairState {
+  PairSet sets[3];
+  unsigned cur = 0;
+  Feature feature[2];
+  ComPtr<ID3D11Texture2D> packed;
+  ComPtr<ID3D11ComputeShader> squeeze;
+  ComPtr<ID3D11DeviceContext> recording;
+  // What the sets were made for.
+  D3D11_TEXTURE2D_DESC frame{}, image{};
+  unsigned count = 0;
+  bool wide = true, ready = false;
+  int64_t retry_at = 0;
+
+  bool active = false;  // the last present was a pair's
+  bool reset = true;
+  unsigned eyes = 2;
+  uint64_t last_input_frame = 0;
+  unsigned gap = 0;  // presents since the last generated pair
+} Pairs;
+
+// The squeeze of stereo.cpp's compositor: two neighbouring pixels averaged into one.
+constexpr char kSqueezeHlsl[] = R"(
+Texture2D<float4> L : register(t0);
+Texture2D<float4> R : register(t1);
+RWTexture2D<float4> O : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint2 id : SV_DispatchThreadID) {
+    uint w, h;
+    O.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    uint half_w = w / 2;
+    bool right = id.x >= half_w;
+    uint x = (right ? id.x - half_w : id.x) * 2;
+    int3 a = int3(x, id.y, 0), b = int3(min(x + 1, w - 1), id.y, 0);
+    O[id] = (right ? R.Load(a) + R.Load(b) : L.Load(a) + L.Load(b)) * 0.5;
+}
+)";
+
+bool record_squeeze(ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11CommandList** list) {
+  if (!Pairs.squeeze) Pairs.squeeze.Attach(kernels::compile(S.dev, kSqueezeHlsl, sizeof(kSqueezeHlsl) - 1, "fg_pair_squeeze"));
+  if (!Pairs.squeeze || (!Pairs.recording && FAILED(S.dev->CreateDeferredContext(0, &Pairs.recording)))) return false;
+  ComPtr<ID3D11ShaderResourceView> in[2];
+  ComPtr<ID3D11UnorderedAccessView> out;
+  if (FAILED(S.dev->CreateShaderResourceView(left, nullptr, &in[0])) || FAILED(S.dev->CreateShaderResourceView(right, nullptr, &in[1])) ||
+      FAILED(S.dev->CreateUnorderedAccessView(Pairs.packed.Get(), nullptr, &out)))
+    return false;
+  auto* ctx = Pairs.recording.Get();
+  ID3D11ShaderResourceView* views[] = {in[0].Get(), in[1].Get()};
+  ctx->CSSetShader(Pairs.squeeze.Get(), nullptr, 0);
+  ctx->CSSetShaderResources(0, 2, views);
+  ctx->CSSetUnorderedAccessViews(0, 1, out.GetAddressOf(), nullptr);
+  ctx->Dispatch((Pairs.frame.Width + 7) / 8, (Pairs.frame.Height + 7) / 8, 1);
+  using Finish = HRESULT STDMETHODCALLTYPE(ID3D11DeviceContext*, BOOL, ID3D11CommandList**);
+  return SUCCEEDED(orig<Finish>(ctx, vt::Context_FinishCommandList)(ctx, FALSE, list));
+}
+
+void fill_pair(ID3D11Texture2D* dst, bool generated_slot, const std::string& show, const PairSet& pair, unsigned k) {
+  if (generated_slot ? show == "real" : show != "generated") {
+    S.imm->CopyResource(dst, pair.real.Get());
+    return;
+  }
+  if (!pair.wide) {
+    execute_list(S.imm, pair.pack[k].Get());
+    S.imm->CopyResource(dst, Pairs.packed.Get());
+    return;
+  }
+  const Set& left = pair.eye[pair.eyes == 2 && pair.swap ? 1 : 0];
+  const Set& right = pair.eye[pair.eyes == 2 && !pair.swap ? 1 : 0];
+  S.imm->CopySubresourceRegion(dst, 0, 0, 0, 0, left.out[k].t11, 0, nullptr);
+  S.imm->CopySubresourceRegion(dst, 0, left.out[k].w, 0, 0, right.out[k].t11, 0, nullptr);
+}
+#endif
 
 // ---- Present trace (`touch <out>/fgtrace-start`) -------------------------------------------------------
 // For frame-pacing analysis: the next [fg] trace_presents presents get timestamps (game Present
@@ -1346,7 +1470,6 @@ struct Presenter {
 // Present. DXGI owns each proxy through private interface data on that chain.
 constexpr GUID kProxyTexture = {0x8416721a, 0x803e, 0x4787, {0x82,0x58,0xa5,0x02,0xc6,0xae,0x0f,0x58}};
 constexpr GUID kProxyMode = {0x104b1d67, 0xf3a0, 0x4812, {0xb5,0xc6,0x0b,0x15,0x59,0x91,0x3e,0xd6}};
-using Microsoft::WRL::ComPtr;
 ComPtr<ID3D11Texture2D> proxy_backbuffer(IDXGISwapChain* sc) {
   ComPtr<ID3D11Texture2D> bb;
   UINT size = sizeof(ID3D11Texture2D*);
@@ -1376,6 +1499,7 @@ struct Job {
   UINT64 wait_value[kMaxGen] = {};
   ID3D11Query* fsr_done[kMaxGen] = {};  // [fg] backend=fsr: the evaluation's event query (the set owns it)
   const Set* set = nullptr;
+  const PairSet* pair = nullptr;  // both eyes' images, shown packed; set = the eye evaluated last
   int ts_slot[kMaxGen] = {};
   UINT64 ts_old[kMaxGen] = {};
   std::string show;
@@ -1412,9 +1536,19 @@ bool job_gen_ready(const Job& j, unsigned k, HANDLE event) {
   return true;
 }
 
+void fill_job(ID3D11Texture2D* dst, bool generated_slot, const Job& j, unsigned k) {
+#ifdef PHAROS_FG_PAIRS
+  if (j.pair) return fill_pair(dst, generated_slot, j.show, *j.pair, k);
+#endif
+  fill(dst, generated_slot, j.show, *j.set, k);
+}
+
 void present_loop() {
   g_present_tid = GetCurrentThreadId();
   g_ctx_gate_exempt = 1;
+#ifdef PHAROS_FG_PAIRS
+  TemporalPresentScope compositor;  // our copies aren't the game's histories (stereo/temporal.h)
+#endif
 #ifdef ANVIL11_FG
   anvil11::sr::InternalScope internal;  // the port's context hooks watch the game's calls only
 #endif
@@ -1497,7 +1631,7 @@ void present_loop() {
       if (!bb) break;
       int64_t c0 = now_us();
       if (j.gate) g_ctx_gate.fetch_add(1);
-      fill(bb, true, j.show, *j.set, k);
+      fill_job(bb, true, j, k);
       int ti = trace_begin('G', j.frame, j.arrive_us, step, bb, S.imm, int(k) + 1, int(mult));
       bb->Release();
       int64_t c1 = now_us();
@@ -1528,7 +1662,7 @@ void present_loop() {
       // bisecting: no real present
     } else if (ID3D11Texture2D* bb = real_backbuffer(j.sc)) {
       if (j.gate) g_ctx_gate.fetch_add(1);
-      fill(bb, false, j.show, *j.set, 0);
+      fill_job(bb, false, j, 0);
       int ti = trace_begin('R', j.frame, j.arrive_us, step, bb, S.imm, 0, int(mult));
       bb->Release();
       t4 = now_us();
@@ -1765,10 +1899,10 @@ void pacing_update(bool fg_active) {
   g_auto_cap = cap;
 }
 
+// st: this frame's set; with a pair, the set of the eye evaluated last (its fence values cover both).
 void enqueue(IDXGISwapChain* sc, PFN_RealPresent present, UINT sync, UINT flags, int64_t step, const std::string& show,
-             int64_t arrive) {
+             int64_t arrive, const Set& st, const PairSet* pair = nullptr) {
   static std::thread thread(present_loop);
-  const Set& st = *S.cur;
   Job j;
   j.sc = sc;
   j.present = present;
@@ -1784,6 +1918,7 @@ void enqueue(IDXGISwapChain* sc, PFN_RealPresent present, UINT sync, UINT flags,
     j.ts_old[k] = st.gen_ts_old[k];
   }
   j.set = &st;
+  j.pair = pair;
   j.show = fg_settings().fg_skip == "present2" ? std::string("skip_present2") : show;
   j.gate = fg_settings().fg_present_gate;
   j.frame = S.backbuffer_id;
@@ -2089,6 +2224,9 @@ void fg12_note_bootstrap_present() {
 void fg12_break_history() {
   S.reset = true;
   Stereo.reset = true;
+#ifdef PHAROS_FG_PAIRS
+  Pairs.reset = true;
+#endif
   S.last_real_present = 0;
   S.frame_interval_us = 0;
   pacing_update(false);
@@ -2316,6 +2454,12 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     Stereo.active = false;
     fg12_break_history();
   }
+#ifdef PHAROS_FG_PAIRS
+  if (Pairs.active) {  // 3D was switched off on a swapchain of the game's own width
+    Pairs.active = false;
+    fg12_break_history();
+  }
+#endif
   if (external && P.init_state == 1) return false;  // pass the real frame through while the worker runs
   update_frame_latency(sc);
   auto proxy_bb = proxy_backbuffer(sc);
@@ -2402,7 +2546,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     if (!fit_supported || !hdr_supported) S.reset = true;
     if (fit_supported && hdr_supported && prepare_output(sc, bd, in.scene_region, feat_gen, proxy, arrive)) {
       bool reusable = true;
-      bool verify = cfg.fg_verify && !fitted && verify_textures();
+      bool verify = cfg.fg_verify && !fitted && verify_textures(S.cur->real);
       if (verify && S.verify_pending > 0 && --S.verify_pending == 0) verify_read();
       if (cfg.fg_sync != "gpu") {
         // Frames alternate between two texture sets; the one we're about to overwrite was last read
@@ -2449,7 +2593,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
           shown = 0;
         } else if (proxy && fg_settings().fg_present_thread == 1) {
           // All presents (generated now, then one step apart, real last) on the present thread.
-          enqueue(sc, real, sync, flags, step, cfg.fg_show, arrive);
+          enqueue(sc, real, sync, flags, step, cfg.fg_show, arrive, st);
           *hr = P.hr;
         } else {
           if (proxy) join(0);
@@ -2809,5 +2953,235 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
   }
   return true;
 }
+
+#ifdef PHAROS_FG_PAIRS
+const char* fg12_pairs_blocked(IDXGISwapChain* sc) {
+  const Config& cfg = fg_settings();
+  update_toggle();
+  if (cfg.fg_mode != "d3d12" || !g_fg_on) return kFgSwitchedOff;
+  static UINT vendor = [&] {
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC d{};
+    if (SUCCEEDED(sc->GetDevice(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter))) adapter->GetDesc(&d);
+    return d.VendorId;
+  }();
+  if (vendor != 0x10de) return "in 3D it needs DLSS Frame Generation, so an NVIDIA GPU";
+  if (cfg.fg_backend == "fsr") return "FSR 3.1 doesn't generate frames in 3D; set the frame generator to DLSS or Automatic";
+  if (P.init_state == 3 || S.fsr) return "DLSS Frame Generation couldn't start, and FSR 3.1 doesn't work in 3D";
+  if (cfg.fg_present_thread == 0) return "in 3D it needs the present thread";
+  DXGI_SWAP_CHAIN_DESC d{};
+  if (FAILED(sc->GetDesc(&d)) || fg_color::space(sc, d.BufferDesc.Format) != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
+      (storage_format(d.BufferDesc.Format) != DXGI_FORMAT_R8G8B8A8_UNORM && storage_format(d.BufferDesc.Format) != DXGI_FORMAT_B8G8R8A8_UNORM))
+    return "in 3D it needs the game's HDR off";
+  return nullptr;
+}
+
+namespace {
+// Textures of every pair set for this frame layout. The queued presents and evaluations end first.
+bool prepare_pairs(const D3D11_TEXTURE2D_DESC& frame, const D3D11_TEXTURE2D_DESC& image, unsigned count, bool wide, int64_t now) {
+  auto same = [](const D3D11_TEXTURE2D_DESC& a, const D3D11_TEXTURE2D_DESC& b) {
+    return a.Width == b.Width && a.Height == b.Height && a.Format == b.Format;
+  };
+  if (!same(frame, Pairs.frame) || !same(image, Pairs.image) || count != Pairs.count || wide != Pairs.wide) {
+    Pairs.frame = frame;
+    Pairs.image = image;
+    Pairs.count = count;
+    Pairs.wide = wide;
+    Pairs.ready = false;
+    Pairs.retry_at = 0;
+  }
+  if (Pairs.ready) return true;
+  if (now < Pairs.retry_at) return false;
+  Pairs.reset = true;
+  if (!join(0)) return false;
+  wait_d3d12(S.done_value);
+  if (wait_fence()->GetCompletedValue() < S.done_value) return false;
+  Pairs.retry_at = now + 2000000;
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = frame.Width;
+  d.Height = frame.Height;
+  d.MipLevels = d.ArraySize = 1;
+  d.Format = frame.Format;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_DEFAULT;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  const DXGI_FORMAT f = storage_format(image.Format);
+  for (PairSet& set : Pairs.sets) {
+    if (FAILED(S.dev->CreateTexture2D(&d, nullptr, set.real.ReleaseAndGetAddressOf()))) return false;
+    for (Set& eye : set.eye) {
+      if (!make_shared(eye.color, image.Width, image.Height, f, false)) return false;
+      for (unsigned k = 0; k < unsigned(kMaxGen); ++k) {
+        if (k >= count) eye.out[k].release();
+        else if (!make_shared(eye.out[k], image.Width, image.Height, f, true)) return false;
+      }
+    }
+    for (auto& pack : set.pack) pack.Reset();
+  }
+  Pairs.packed.Reset();
+  if (!wide) {
+    d.Format = storage_format(frame.Format);
+    d.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    if (FAILED(S.dev->CreateTexture2D(&d, nullptr, &Pairs.packed))) return false;
+  }
+  Pairs.ready = true;
+  ACO_LOG("fg12: stereo pairs: eyes %ux%u in a %ux%u frame (%s), %u generated per set", image.Width, image.Height, frame.Width,
+          frame.Height, wide ? "full side by side" : "half side by side", count);
+  return true;
+}
+
+// Copies one frame's inputs into the next set and evaluates each eye. Null: nothing usable was made.
+PairSet* generate_pair(const FgPair& pair, ID3D11Texture2D* frame, unsigned n_gen, unsigned feat_gen) {
+  const Config& cfg = fg_settings();
+  Pairs.cur = (Pairs.cur + 1) % (cfg.fg_sets >= 3 ? 3 : 2);
+  PairSet& set = Pairs.sets[Pairs.cur];
+  const UINT64 busy = std::max(set.eye[0].eval_v, set.eye[1].eval_v);
+  if (wait_fence()->GetCompletedValue() < busy) {
+    ++S.perf_cpu_waits;
+    if (!wait_eval(busy, S.game_event, 200)) return nullptr;
+  }
+  set.wide = pair.wide;
+  set.swap = pair.swap;
+  set.eyes = pair.eyes;
+  // Every copy first, then the evaluations: one hand-over from D3D11 to D3D12 for both eyes.
+  S.imm->CopyResource(set.real.Get(), frame);
+  bool hudless[2] = {};
+  for (unsigned e = 0; e < pair.eyes; ++e) {
+    const FgInputs& in = pair.eye[e];
+    Set& st = set.eye[e];
+    st.n_gen = 0;
+    S.imm->CopyResource(st.color.t11, pair.color[e]);
+    if (!copy_in(st.depth, in.depth) || !copy_in(st.mv, in.mv)) return gen_fail("inputs"), nullptr;
+    if (cfg.fg_hudless && in.hudless) {
+      D3D11_TEXTURE2D_DESC d;
+      in.hudless->GetDesc(&d);
+      hudless[e] = d.Width == st.color.w && d.Height == st.color.h && storage_format(d.Format) == st.color.fmt &&
+                   copy_in(st.hudless, in.hudless);
+    }
+  }
+  // Both features exist before either is evaluated: a new one resets both histories together.
+  for (unsigned e = 0; e < pair.eyes; ++e)
+    if (!ensure_feature(Pairs.feature[e], set.eye[e].color.w, set.eye[e].color.h, pair.eye[e].render_w, pair.eye[e].render_h,
+                        set.eye[e].color.fmt, feat_gen, Pairs.reset))
+      return gen_fail("feature"), nullptr;
+  const Interpolation interpolation{n_gen, feat_gen, ++S.backbuffer_id};
+  for (unsigned e = 0; e < pair.eyes; ++e) {
+    bool reset = Pairs.reset;
+    if (!evaluate(pair.eye[e], set.eye[e], Pairs.feature[e], interpolation, reset, hudless[e], false, e == 0)) return nullptr;
+  }
+  if (!set.wide && (!set.pack[0] || set.pack_swap != set.swap || !set.pack[n_gen - 1])) {
+    set.pack_swap = set.swap;
+    for (unsigned k = 0; k < unsigned(kMaxGen); ++k) {
+      set.pack[k].Reset();
+      if (k < feat_gen && !record_squeeze(set.eye[set.swap ? 1 : 0].out[k].t11, set.eye[set.swap ? 0 : 1].out[k].t11, &set.pack[k]))
+        return nullptr;
+    }
+  }
+  return &set;
+}
+}  // namespace
+
+bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+                       const FgPair& pair) {
+  auto frame = proxy_backbuffer(sc);
+  if (!frame) return false;
+  const Config& cfg = fg_settings();
+  TemporalPresentScope compositor;
+  update_frame_latency(sc);
+  if (!P.ctx) {
+    ComPtr<ID3D11Device> dev;
+    frame->GetDevice(&dev);
+    enable_multithread(dev.Get());
+  }
+  if (!Pairs.active) {
+    Pairs.active = true;
+    fg12_break_history();
+  }
+  const int64_t arrive = now_us(), join_at_arrive = g_join_us;
+  join(cfg.fg_sets >= 3 ? 2 : 1);  // earlier pairs still being shown use the other sets
+
+  const bool want = pair.wanted && frames >= 300 && cfg.fg_skip.empty();
+  if (want) start_fg_device(sc);
+  trace_poll(frame.Get());
+  bool warming_up = false;
+  PairSet* set = nullptr;
+  if (want && P.init_state == 2 && !S.fsr && pair.matched) {
+    detect_refresh(sc);
+    const uint64_t input = pair.eye[0].frame;
+    if (input != Pairs.last_input_frame + 1 || pair.eyes != Pairs.eyes) Pairs.reset = true;
+    Pairs.last_input_frame = input;
+    Pairs.eyes = pair.eyes;
+    D3D11_TEXTURE2D_DESC fd, id;
+    frame->GetDesc(&fd);
+    pair.color[0]->GetDesc(&id);
+    int lo, hi;
+    mult_range(lo, hi);
+    const unsigned n_gen = unsigned(std::clamp(g_mult.load(), lo, hi) - 1);
+    if (prepare_pairs(fd, id, unsigned(hi - 1), pair.wide, arrive)) {
+      ID3D11Texture2D* before = Pairs.sets[Pairs.cur].real.Get();  // the previous real pair
+      const bool verify = cfg.fg_verify && verify_textures(before);
+      if (verify && S.verify_pending > 0 && --S.verify_pending == 0) verify_read();
+      set = generate_pair(pair, frame.Get(), n_gen, unsigned(hi - 1));
+      if (!set) ++S.perf_fail;
+      // The first pair after a gap only seeds the two histories.
+      warming_up = set && Pairs.reset;
+      Pairs.reset = !set;
+      if (set && !warming_up && verify && S.verify_pending <= 0 && now_us() - S.verify_last > 2000000) {
+        S.verify_last = now_us();
+        S.imm->CopyResource(S.stage[0], before);
+        wait_eval(set->eye[pair.eyes - 1].eval_v, S.game_event, 200);
+        fill_pair(S.stage[1], true, "both", *set, n_gen / 2);
+        S.imm->CopyResource(S.stage[2], set->real.Get());
+        S.verify_pending = 4;
+      }
+    }
+  } else {
+    Pairs.reset = true;
+  }
+
+  if (set && !warming_up) {
+    const Set& last = set->eye[pair.eyes - 1];
+    if (S.frame_interval_us <= 0 && S.last_real_present)
+      S.frame_interval_us = std::clamp(double(arrive - S.last_real_present), 1000.0, 50000.0);
+    const int64_t step = cfg.fg_pacing && S.frame_interval_us > 0
+                             ? int64_t(std::min(S.frame_interval_us, 50000.0) / double(last.n_gen + 1))
+                             : 0;
+    enqueue(sc, real, sync, flags, step, cfg.fg_show, arrive, last, set);
+    if (cfg.fg_present_thread == 2) join(0);  // comparison: the game waits for its presents
+    *hr = P.hr;
+    Pairs.gap = 0;
+    S.perf_generated += last.n_gen;
+    static bool logged = false;
+    if (!logged) ACO_LOG("fg12: presenting generated stereo pairs");
+    logged = true;
+    record_cadence(arrive, g_join_us - join_at_arrive);
+    perf_join_report();
+    return true;
+  }
+
+  // The rendered pair alone, after the queued ones.
+  join(0);
+  int ti = -1;
+  if (ID3D11Texture2D* swap_bb = real_backbuffer(sc)) {
+    P.ctx->CopyResource(swap_bb, frame.Get());
+    ti = trace_begin('N', frames, arrive, 0, swap_bb, P.ctx);
+    swap_bb->Release();
+  }
+  const int64_t call = now_us();
+  *hr = real(sc, sync, flags);
+  trace_end(ti);
+  frame_metrics_present(FrameKind::alone, arrive, call, now_us());
+  // A frame or two that couldn't be drawn for both eyes (streaming) keeps the frame-rate cap and the
+  // cadence; without this the cap would go for the two seconds pacing_update takes to settle.
+  constexpr unsigned kShortGap = 30;
+  if (want && P.init_state == 2 && (warming_up || Pairs.gap++ < kShortGap)) {
+    S.last_real_present = arrive;
+  } else {
+    S.last_real_present = 0;
+    pacing_update(false);
+  }
+  return true;
+}
+#endif
 
 } // namespace aco

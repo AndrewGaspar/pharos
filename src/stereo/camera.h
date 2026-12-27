@@ -74,6 +74,10 @@ MarkerCamera cam_marker_view();
 // Latest main view's projection m00 and ClipXYZToViewPos (mono), for the stereo cursor's depth.
 bool cam_cursor_view(float* m00, float clip_to_view[4][4]);
 
+// Both eyes' versions of constants bound from our pool on a deferred context that is still recording:
+// `bytes` at byte `offset` of buf. False if buf isn't the pool, or another context wrote that slot.
+bool cam_read_eyes(ID3D11DeviceContext* ctx, ID3D11Buffer* buf, UINT offset, UINT bytes, void* left, void* right);
+
 void cam_init(ID3D11Device* dev, ID3D11DeviceContext* imm);
 void cam_on_present(bool stereo_on);  // per-frame: eye parameters, statistics
 

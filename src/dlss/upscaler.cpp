@@ -1,6 +1,7 @@
 #include "core/d3d11_title.h"
 #include "dlss/upscaler.h"
 #include "stereo/stereo.h"
+#include "stereo/camera.h"
 #include "stereo/cursor.h"
 #include "core/ctxgate.h"
 
@@ -83,6 +84,7 @@ struct Job {
   uint64_t frame = 0;
   uint64_t resize_generation = 0;
   FgCamera cam;
+  FgCamera eye_cam[2];  // stereo: each eye's own (the command list this job is in runs once per eye)
   ~Job() {
     safe_release(color);
     safe_release(depth);
@@ -242,6 +244,12 @@ struct State {
   FgCamera fg_cam;
   FgCamera pick_cam;  // the camera of fg_depth's job (touch walk_to's ground pick)
   ComPtr<ID3D11Texture2D> fg_mv;
+  // Stereo: copies of the left eye's inputs (upscaler_fg_keep_left), and that eye's frame.
+  struct LeftEye {
+    ComPtr<ID3D11Texture2D> mv, depth, hudless;
+    FgInputs in;  // without the pointers
+    bool valid = false;
+  } fg_left;
   ComPtr<ID3D11Resource> valid_scene;
   bool output_composited = false;
   int valid_eye = 0;
@@ -703,7 +711,7 @@ void run_job(const Job& job) {
     S.fg_mv = job.mv;
     S.fg_jx = job.jitter_x * cfg.jitter_x;
     S.fg_jy = job.jitter_y * cfg.jitter_y;
-    S.fg_cam = job.cam;
+    S.fg_cam = job.eye_cam[S.valid_eye].valid ? job.eye_cam[S.valid_eye] : job.cam;
     if (bloom_probe_wants(frame))
       bloom_probe_sample(S.dev, S.imm, frame, S.valid_eye, srv_for(job.color), S.out_srv);
   } else if (kind == Kind::fsr) {
@@ -851,9 +859,21 @@ bool on_taa(ID3D11DeviceContext* ctx) {
   bool have_tc = cb[title::temporal_slot] && cbshadow_read(ctx, cb[title::temporal_slot], first[title::temporal_slot] * 16, sizeof(tc), &tc);
   // Camera for Frame Generation ([fg] camera=engine): PassParams (cb1) and InstanceParams (cb3) are
   // pooled too; shadow them by size as well (until the first write after this, no camera).
-  FgCamera cam;
+  FgCamera cam, eye_cam[2];
+  // Stereo: these buffers are our pool, with a version per eye (stereo/camera.h).
+  if constexpr (title::origins) {
+    if (cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine") {
+      const UINT pass = first[title::pass_slot] * 16, instance = first[title::instance_slot] * 16;
+      FgCamera &l = eye_cam[0], &r = eye_cam[1];
+      l.valid = r.valid =
+          cam_read_eyes(ctx, cb[title::pass_slot], pass + title::view_to_world * 16, sizeof(l.view_to_world), l.view_to_world, r.view_to_world) &&
+          cam_read_eyes(ctx, cb[title::pass_slot], pass + title::clip_to_view * 16, sizeof(l.clip_to_view), l.clip_to_view, r.clip_to_view) &&
+          cam_read_eyes(ctx, cb[title::instance_slot], instance + 12 * 16, sizeof(l.prev_view_proj), l.prev_view_proj, r.prev_view_proj);
+      l.off_axis = r.off_axis = true;
+    }
+  }
   // FSR too: its disocclusion test needs the near plane and the vertical FOV.
-  if (((cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine") || cfg.touch_walk_to ||
+  if (!eye_cam[0].valid && ((cfg.fg_mode == "d3d12" && cfg.fg_camera == "engine") || cfg.touch_walk_to ||
        (upscale && S.kind.load() == int(Kind::fsr))) &&
       cb[title::pass_slot] && cb[title::instance_slot]) {
     D3D11_BUFFER_DESC b1{}, b3{};
@@ -968,6 +988,8 @@ bool on_taa(ID3D11DeviceContext* ctx) {
   job->frame = S.frame.load();
   job->resize_generation = generation;
   job->cam = cam;
+  job->eye_cam[0] = eye_cam[0];
+  job->eye_cam[1] = eye_cam[1];
   if (job->mv) S.n_taa++;
   lin->Release();
   cleanup();
@@ -1210,6 +1232,7 @@ void upscaler_on_present(IDXGISwapChain* sc) {
     S.last_swap_frame = UINT64_MAX;
     safe_release(S.fg_depth);
     S.fg_mv.Reset();
+    S.fg_left = {};
     for (auto& feature : S.feat) {
       feature.reset_next = true;
       if (!feature.handle) feature.rw = 0;  // a fresh swapchain may permit feature creation
@@ -1364,6 +1387,51 @@ bool upscaler_fg_inputs(FgInputs* o) {
   o->jitter_y = S.fg_jy;
   o->frame = S.fg_frame;
   o->cam = S.fg_cam;
+  return true;
+}
+
+// A copy of a game texture that the right eye's pass is about to overwrite.
+static bool keep_copy(ComPtr<ID3D11Texture2D>& dst, ID3D11Resource* src) {
+  ComPtr<ID3D11Texture2D> t;
+  if (!src || FAILED(src->QueryInterface(IID_PPV_ARGS(&t)))) return false;
+  D3D11_TEXTURE2D_DESC want, have{};
+  t->GetDesc(&want);
+  if (dst) dst->GetDesc(&have);
+  if (have.Width != want.Width || have.Height != want.Height || have.Format != want.Format) {
+    want.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    want.MiscFlags = want.CPUAccessFlags = 0;
+    want.Usage = D3D11_USAGE_DEFAULT;
+    if (FAILED(S.dev->CreateTexture2D(&want, nullptr, dst.ReleaseAndGetAddressOf()))) return false;
+  }
+  S.imm->CopyResource(dst.Get(), src);
+  return true;
+}
+
+void upscaler_fg_keep_left() {
+  auto& left = S.fg_left;
+  left.valid = false;
+  if (S.resized.load() || !S.output_composited || !S.valid_scene || !S.fg_depth || !S.fg_mv || S.valid_eye != 0 ||
+      S.fg_frame != S.frame.load())
+    return;
+  if (!keep_copy(left.mv, S.fg_mv.Get()) || !keep_copy(left.depth, S.fg_depth) || !keep_copy(left.hudless, S.out)) return;
+  left.in.render_w = S.fg_rw;
+  left.in.render_h = S.fg_rh;
+  left.in.jitter_x = S.fg_jx;
+  left.in.jitter_y = S.fg_jy;
+  left.in.frame = S.fg_frame;
+  left.in.cam = S.fg_cam;
+  left.valid = true;
+}
+
+bool upscaler_fg_stereo_inputs(FgInputs out[2]) {
+  const auto& left = S.fg_left;
+  if (!left.valid || S.valid_eye != 1 || left.in.frame != S.fg_frame || left.in.render_w != S.fg_rw ||
+      left.in.render_h != S.fg_rh || !upscaler_fg_inputs(&out[1]))
+    return false;
+  out[0] = left.in;
+  (out[0].mv = left.mv.Get())->AddRef();
+  (out[0].depth = left.depth.Get())->AddRef();
+  (out[0].hudless = left.hudless.Get())->AddRef();
   return true;
 }
 

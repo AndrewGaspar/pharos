@@ -58,6 +58,9 @@ struct FgCamera {
   float view_to_world[3][4];
   float clip_to_view[4][4];
   float prev_view_proj[4][4];
+  // A stereo eye's camera: the projection's x offset is the convergence shift, not TAA jitter, and
+  // stays in ([fg] camera_unjitter would strip it).
+  bool off_axis = false;
 };
 
 struct FgInputs {
@@ -85,6 +88,12 @@ struct FgStereoInputs {
                        ID3D11Texture2D** composite) = nullptr;
 };
 bool upscaler_fg_inputs(FgInputs* out);
+// Stereo draws both eyes into the same textures: keep_left copies the left eye's inputs before the
+// frame is submitted again for the right one (immediate-context thread, before upscaler_on_present).
+// stereo_inputs: [left, right] of the frame about to be presented, pointers AddRef'd; false unless both
+// eyes' upscaler output of this frame reached the picture.
+void upscaler_fg_keep_left();
+bool upscaler_fg_stereo_inputs(FgInputs out[2]);
 // Engine depth (AddRef'd) before Present advances the frame, including native TAA.
 ID3D11Texture2D* upscaler_cursor_depth(uint32_t& render_w, uint32_t& render_h);
 

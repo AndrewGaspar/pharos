@@ -2,6 +2,7 @@
 #include "rig/capture.h"
 
 #include <windows.h>
+#include <d3d10.h>
 #include <d3d11_1.h>
 #include <dxgi.h>
 
@@ -10,8 +11,11 @@
 #include <string>
 
 #include "core/config.h"
+#include "core/ctxgate.h"
+#include "core/d3d11_title.h"
 #include "core/hyprland.h"
 #include "core/quiver.h"
+#include "core/quiver_mod.h"
 #include "fg/fg_d3d12.h"
 #include "core/log.h"
 #include "dlss/kernels.h"
@@ -119,6 +123,10 @@ struct State {
   std::string tag;  // Hyprland window tag applied
   PFN_GetBuffer real_get_buffer = nullptr;
 
+  // Frame Generation of the frame being presented (Origins; stereo_present_fg).
+  FgPair fg;
+  const char* fg_status = nullptr;  // told to Quiver
+
   bool active = false;
   unsigned hold_frames = 0;  // remaining presents for which the last stereo pair is fresh
   uint64_t frames = 0, replays = 0;
@@ -127,6 +135,24 @@ struct State {
   double replay_ms = 0;
   const char* last_bad = nullptr;
 } S;
+
+// DXVK's SwapDeviceContextState doesn't take the context's multithread lock (other methods do), and
+// Frame Generation's present thread copies on this context: held from one swap to the swap back. A
+// no-op until that thread is used.
+struct ContextLock {
+  ID3D10Multithread* mt = nullptr;
+  ContextLock() {
+    if (FAILED(S.imm->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(&mt)))) mt = nullptr;
+    if (mt) mt->Enter();
+    ++g_ctx_gate_exempt;  // holds the lock: must not wait at the present gate
+  }
+  ~ContextLock() {
+    --g_ctx_gate_exempt;
+    if (mt) mt->Leave(), mt->Release();
+  }
+  ContextLock(const ContextLock&) = delete;
+  ContextLock& operator=(const ContextLock&) = delete;
+};
 
 std::atomic<int> g_eye{0};
 std::atomic<StereoOverlayFn> g_overlays[4] = {};  // drawn in registration order
@@ -245,6 +271,7 @@ void compose(ID3D11Texture2D* bb, bool stats) {
   p.gain = cfg.stereo_diff_gain;
   p.swap = cfg.stereo_swap ? 1 : 0;
 
+  ContextLock lock;
   ID3DDeviceContextState* prev = nullptr;
   S.imm1->SwapDeviceContextState(S.own_state, &prev);
   D3D11_MAPPED_SUBRESOURCE m{};
@@ -392,15 +419,69 @@ void set_tag(const char* tag) {
 
 // output = sbs: each eye into its half of the real back buffer (or the game's image into both).
 void compose_wide(IDXGISwapChain* sc, ID3D11Texture2D* left, ID3D11Texture2D* right) {
-  ID3D11Texture2D* bb = nullptr;
-  if (FAILED(S.real_get_buffer(sc, 0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb)))) return;
+  // With Frame Generation the present thread alone writes the swapchain's own back buffer.
+  ID3D11Texture2D* bb = fg12_proxy_texture(sc);
+  if (!bb && FAILED(S.real_get_buffer(sc, 0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb)))) return;
   D3D11_BOX box{0, 0, 0, S.game_w, S.game_h, 1};
   S.imm->CopySubresourceRegion(bb, 0, 0, 0, 0, left, 0, &box);
   S.imm->CopySubresourceRegion(bb, 0, S.game_w, 0, 0, right, 0, &box);
   bb->Release();
 }
 
+// The line Quiver shows for the options page's "Frame Generation in 3D".
+void fg_status(const char* why, bool blocked) {
+  if (S.fg_status && !strcmp(S.fg_status, why)) return;
+  S.fg_status = why;
+  ACO_LOG("stereo: Frame Generation in 3D: %s", why);
+  quiver_readout(quiver_sdk(), "fg.stereo", blocked ? (std::string("off: ") + why).c_str() : why);
+}
+
+// Whether this frame's pairs may be generated, before anything is composed. On a 2x-wide swapchain the
+// pairs go through Frame Generation's own back buffer only while they may be: it costs nothing when off.
+void update_fg(IDXGISwapChain* sc, bool wide, bool stereo) {
+  S.fg = {};
+  S.fg.wide = wide;
+  if (!wide && !stereo) {
+    if (S.fg_status) fg_status("3D is off", false);
+    return;
+  }
+  const Config& cfg = config();
+  const char* why = fg12_pairs_blocked(sc);
+  if (!why && (cfg.head.mode != "off" || cfg.head.viewer == "openxr"))
+    why = "it doesn't run in 3D with the head-tracked window or OpenXR";
+  if (!why && (cfg.stereo_show != "sbs" || rig::armed())) why = "an eye or difference view is shown";
+  if (!why && !wide && !fg12_proxy_on(sc)) why = "it starts the next time the game does";  // fg.mode was off at start
+  S.fg.wanted = !why;
+  if (wide && S.fg.wanted) {
+    if (ID3D11Texture2D* target = fg12_ensure_proxy(sc)) target->Release();
+    else S.fg.wanted = false, why = "its back buffer couldn't be created";
+  } else if (wide && fg12_proxy_on(sc)) {
+    fg12_drop_proxy(sc);
+    fg12_break_history();
+  }
+  if (!stereo) fg_status("3D is off", false);
+  else fg_status(why ? why : "on", why && why != kFgSwitchedOff);
+}
+
 }  // namespace
+
+bool stereo_present_fg(IDXGISwapChain* sc, UINT sync, UINT flags, HRESULT(STDMETHODCALLTYPE* real)(IDXGISwapChain*, UINT, UINT),
+                       HRESULT* hr) {
+  if (!title::origins || !fg12_proxy_on(sc)) return false;
+  FgPair& pair = S.fg;
+  if (pair.wanted && pair.color[0])
+    pair.matched = pair.eyes == 2 ? upscaler_fg_stereo_inputs(pair.eye) : upscaler_fg_inputs(&pair.eye[0]);
+  for (unsigned e = 0; e < pair.eyes; ++e)  // the camera isn't there yet on the first frames
+    if (config().fg_camera == "engine" && !pair.eye[e].cam.valid) pair.matched = false;
+  const bool done = fg_present_pair(sc, sync, flags, real, hr, pair);
+  for (FgInputs& in : pair.eye) {
+    release(in.mv);
+    release(in.depth);
+    release(in.hudless);
+  }
+  pair = {};
+  return done;
+}
 
 void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   const Config& cfg = config();
@@ -409,8 +490,11 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   if (cfg.stereo_mode != "off") hypr_start();
   bool display_stereo = hypr_display_stereo() == 1;
   bool stereo_display = cfg.stereo_mode == "sbs" || (cfg.stereo_mode == "auto" && display_stereo);
-  bool want = (rig::armed() || stereo_display) && S.dev && S.imm1 && !S.failed && !fg12_proxy_on(sc);
   bool wide = sc == S.wide_sc;
+  const bool proxy = fg12_proxy_on(sc);
+  bool want = ((rig::armed() && (!proxy || wide)) || stereo_display) && S.dev && S.imm1 && !S.failed &&
+              (title::origins || !proxy);
+  if constexpr (title::origins) update_fg(sc, wide, want);
   RecFrame* f = rec_stop(rig::armed());
   TemporalPresentScope compositor;
   cam_on_present(want);
@@ -424,7 +508,11 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     if (S.active) ACO_LOG("stereo: off");
     S.active = false;
     S.hold_frames = 0;
-    if (wide && S.proxy) compose_wide(sc, S.proxy, S.proxy);  // 2D: the same image in both halves
+    if (wide && S.proxy) {  // 2D: the same image in both halves
+      compose_wide(sc, S.proxy, S.proxy);
+      S.fg.eyes = 1;
+      S.fg.color[0] = S.proxy;
+    }
     set_tag(wide ? "stereo-sbs" : "");
     return;
   }
@@ -486,7 +574,11 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     S.imm->CopyResource(S.eye[0], bb);
     const bool right_reference = cam_right_aim();
     markers_save_aim_depth(S.imm, 0);
-    if (!right_reference) marker_history_filter(S.imm1, S.own_state);
+    if (!right_reference) {
+      ContextLock lock;
+      marker_history_filter(S.imm1, S.own_state);
+    }
+    if (S.fg.wanted) upscaler_fg_keep_left();
     cursor_save_left(S.imm);
     tmp_before_right(S.imm);
     double t_copy = now_ms();
@@ -503,12 +595,16 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     g_eye.store(0, std::memory_order_relaxed);
     S.imm->CopyResource(S.eye[1], bb);
     markers_save_aim_depth(S.imm, 1);
-    if (right_reference) marker_history_filter(S.imm1, S.own_state);
+    if (right_reference) {
+      ContextLock lock;
+      marker_history_filter(S.imm1, S.own_state);
+    }
     tmp_after_right(S.imm);
     marker_history_publish(S.imm);
     if (cfg.stereo_cursor == "depth") {
       cursor_begin_frame(S.imm, sc, S.w, S.h);
       if (cursor_visible()) {
+        ContextLock lock;
         ID3DDeviceContextState* prev = nullptr;
         S.imm1->SwapDeviceContextState(S.own_state, &prev);
         cursor_draw(S.dev, S.imm, S.eye_uav, S.w, S.h);
@@ -524,6 +620,9 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     } else {
       compose(bb, S.frames % 30 == 0);
     }
+    S.fg.color[0] = S.eye[0];
+    S.fg.color[1] = S.eye[1];
+    S.fg.swap = cfg.stereo_swap;
     S.replay_ms += now_ms() - t0;
     if (S.frames <= 3 || S.frames % 300 == 0)
       ACO_LOG("stereo: frame %llu: copy %.2f ms, replay %.2f ms, compose %.2f ms (%zu calls)", (unsigned long long)S.frames,
@@ -557,6 +656,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   }
   const uint64_t frame = upscaler_frame();
   if (ready && bloom_probe_wants(frame)) {
+    ContextLock lock;
     ID3DDeviceContextState* prev = nullptr;
     S.imm1->SwapDeviceContextState(S.own_state, &prev);
     bloom_probe_sample(S.dev, S.imm, frame, kBloomFinishedEyes, S.eye_srv[0], S.eye_srv[1]);

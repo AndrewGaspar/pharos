@@ -1009,6 +1009,10 @@ void fg_preinit() {
 
 void fg_on_present(IDXGISwapChain*) { ++S.frames; }
 
+bool fg_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, const FgPair& pair) {
+  return fg12_present_pair(sc, sync, flags, real, hr, S.frames, pair);
+}
+
 bool fg_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr) {
   const Config& cfg = config();
   if (cfg.fg_mode == "d3d12" || fg12_proxy_on(sc)) return fg12_present(sc, sync, flags, real, hr, S.frames);

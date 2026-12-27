@@ -114,6 +114,35 @@ creation, returned the same 3× phases immediately after switching down from 6×
 driver did not report `DLSSG.DynamicMaxFrameCount`. Our Automatic setting picks a
 multiplier within the driver's limit and passes that count to the same feature.
 
+### Side-by-side 3D in Origins (`fg12_present_pair`, code; not yet run in the game)
+
+With `[stereo]` on, each rendered frame is an eye pair (STEREO.md), and DLSS-G generates pairs between
+them. What follows is the design as written; nothing here has been checked live yet.
+
+- **Per eye:** its own NGX feature and history, and its own depth, motion, HUD-less image, finished
+  picture and camera. The left eye's inputs are copied before the right eye is replayed
+  (`upscaler_fg_keep_left`). Both eyes' camera constants come from the camera pool (`cam_read_eyes`):
+  in stereo the TAA pass binds the pool, not the game's buffer (lab logs r84, r109).
+- **One hand-over:** both eyes' copies are recorded first, then left and right are evaluated on the
+  D3D12 queue. A pair is shown only when both evaluations are done, so its eyes always have the same
+  rendered frame or the same interpolation index.
+- **Presenting:** stereo packs the rendered pair into the proxy back buffer. The present thread packs
+  the generated pairs the same way (`output=sbs`: two copies; `hsbs`: a compute squeeze recorded once
+  per set) and paces them as in mono. The game's thread copies the inputs and submits; it doesn't wait
+  for the generation. `present_thread=2` makes it wait, for comparison.
+- **Fallback:** a frame that wasn't drawn for both eyes (menus, map, loading, an interrupted replay)
+  shows the rendered pair alone and restarts both histories; the next pair only seeds them. For up to
+  30 such frames the automatic frame-rate cap stays, so one repeated pair doesn't disturb the cadence.
+- **Live switches:** 3D off on a 2x-wide swapchain generates from the one picture and shows it in both
+  halves. The 2x-wide swapchain itself is still chosen when the game creates it (`[stereo] output`).
+- **Not in 3D:** the FSR generator, HDR, `[head]` mode, `viewer=openxr`, `present_thread=0`, and the
+  `[stereo] show` comparison views. The rendered pairs are shown, `pharos.log` says
+  `stereo: Frame Generation in 3D: <why>`, and Quiver shows it as "Frame Generation in 3D".
+- **Context lock:** stereo's `SwapDeviceContextState` blocks now hold the D3D11 multithread lock, for
+  the reason in point 5 above.
+
+The ports (Odyssey, Unity, Syndicate) keep their own paths.
+
 ### Captured Syndicate stereo pair and Automatic frame generation
 
 An isolated NVIDIA SDK replay used a captured r102 gameplay pair with a controlled

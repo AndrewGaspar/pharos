@@ -2,13 +2,13 @@
 #include <cstdint>
 #include <mutex>
 
+#include "dlss/upscaler.h"
 #include "fg/fg.h"
 
 struct _GUID;
 struct ID3D11Texture2D;
 
 namespace aco {
-struct FgInputs;
 struct FgStereoInputs;
 
 // Only for an inline mono scRGB producer. Its HUD-less texture contains physical scRGB
@@ -32,6 +32,27 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
 // from the same evaluation index. Returns false if the caller should present the rendered pair.
 bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                          const FgStereoInputs& inputs);
+#ifndef ANVIL11_FG
+// Stereo pairs through the present thread: the caller (stereo/stereo.cpp) has packed both eyes into the
+// texture of fg12_ensure_proxy (or the proxy the game draws into) and passes each eye's own inputs. The
+// generated pairs are packed the same way on the present thread. Presents the packed frame alone when
+// there is nothing to generate; false only without such a proxy.
+struct FgPair {
+  bool wanted = false;           // generate when possible (fg12_pairs_blocked said nothing)
+  bool matched = false;          // eye[] belongs to this frame, for every eye
+  unsigned eyes = 2;             // 1: eye[0]'s picture in both halves (3D off on a 2x-wide swapchain)
+  FgInputs eye[2];               // [left, right], borrowed
+  ID3D11Texture2D* color[2]{};   // [left, right] finished pictures with the HUD, borrowed
+  bool wide = true;              // each eye 1:1 in its half; false: squeezed to half width
+  bool swap = false;             // left eye in the right half
+};
+bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
+                       const FgPair& pair);
+// Why pairs aren't generated, for the player; null = they are (or will be once DLSS-G is up). Also
+// applies the hotkey and [fg] enabled. kFgSwitchedOff: because the player has them off.
+inline constexpr char kFgSwitchedOff[] = "switched off";
+const char* fg12_pairs_blocked(IDXGISwapChain* sc);
+#endif
 void fg12_break_history();
 #ifdef ANVIL11_FG
 // AnvilNext's SR acquires this with try_lock so the game can continue presenting while

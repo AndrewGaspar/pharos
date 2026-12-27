@@ -184,7 +184,7 @@ struct Config {
 const Config& config();
 // Re-reads the file; returns true if anything changed.
 bool config_reload();
-// Stereo may run this session: Frame Generation stays off until the game restarts.
+// Stereo may run this session: Frame Generation stays off until the game restarts (Aegis; no-op in Origins).
 void config_block_fg();
 // Lab channel verb `cfg section.key [value]` (core/lab.h); inert outside the lab.
 void config_register_lab();

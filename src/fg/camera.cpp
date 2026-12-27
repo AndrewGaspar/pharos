@@ -72,7 +72,7 @@ CamOut camera_from(const FgCamera& c, bool unjitter) {
   M4 proj_u = proj, c2v_u = c2v, jcur = M4::id();
   o.jit_ndc[0] = -proj.m[0][2];
   o.jit_ndc[1] = -proj.m[1][2];
-  if (unjitter) {
+  if (unjitter && !c.off_axis) {
     proj_u.m[0][2] = proj_u.m[1][2] = 0;
     if (!inverse(proj_u, c2v_u)) return o;
     // jittered clip = J * unjittered clip (x_j = x_u + jit * w)

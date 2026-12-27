@@ -380,7 +380,7 @@ apply = "live"
 [option."fg.mode"]
 type = "enum"
 label = "Frame Generation"
-help = "On runs DLSS-G (on a vkd3d-proton device sharing textures with DXVK) or FSR 3.1 frame generation, as the generator below says."
+help = "On runs DLSS-G (on a vkd3d-proton device sharing textures with DXVK) or FSR 3.1 frame generation, as the generator below says. In Stereo 3D only DLSS-G runs, with the game's HDR and the head-tracked window off; the Frame Generation in 3D line says why when it can't."
 values = [
   { value = "off", label = "Off" },
   { value = "d3d12", label = "On" },
@@ -1179,6 +1179,13 @@ group = "Frame generation"
 display = "badge"
 level = "basic"
 
+[metric."fg.stereo"]
+kind = "text"
+label = "Frame Generation in 3D"
+help = "Whether frames are generated in Stereo 3D, and if not, why."
+group = "Frame generation"
+level = "basic"
+
 [metric."fg.dropped"]
 kind = "counter"
 label = "Generated frames dropped"
@@ -1310,7 +1317,7 @@ reason = "Frame Generation presents two frames per game frame; a present-time ca
 [option."stereo.mode"]
 type = "enum"
 label = "Stereo 3D"
-help = "Both eyes drawn from the same game frame and shown side by side (experimental). The frame is drawn twice, so expect a bit over half the frame rate; Frame Generation stays off for the session."
+help = "Both eyes drawn from the same game frame and shown side by side (experimental). The frame is drawn twice, so expect a bit over half the frame rate; DLSS Frame Generation works in 3D too, on both eyes."
 values = [
   { value = "off", label = "Off" },
   { value = "auto", label = "On stereo displays", help = "When the game's display is a HypXRland side-by-side stereo output (XREAL glasses in 3D mode), or a side-by-side 3D stream to one." },
