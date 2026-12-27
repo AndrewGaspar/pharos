@@ -58,10 +58,9 @@ note = "D3D11, engine code shared with Syndicate (anvil11)"
 [[game]]
 id = "mirage"
 name = "Mirage"
-survey = true
+options = ["dist/options/mirage.toml"]
+note = "D3D12, on Bifrost's renderer. Everything in the mod is off by default so far"
 priority = true
-note = "D3D12, close to Valhalla. Its options were looked at in the lab (r1) and it reached Baghdad (r3); no feature checked in play yet"
-doing = "the agent on Mirage"
 
 [[game]]
 id = "shadows"
@@ -530,7 +529,7 @@ odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Lapto
 valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Shares the occasional exit while loading, listed under frame generation." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
-mirage = { state = "missing", note = "Bifrost's second eye is the first thing to try: the engine is close to Valhalla's.", value = 5, effort = 4 }
+mirage = { state = "built", evidence = 'MIRAGE.md "The disparity follows distance"; r7', note = "Both eyes are rendered, with the game's own TAA only. Seen in one street by day.", problem = "Coloured patches in the left eye after a fast turn (r7). Doesn't work with DLSS yet.", todo = "Make 3D work with DLSS in Mirage, each eye with its own history", value = 5, effort = 3 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"', value = 5, effort = 5, with = "shadows" }
 
@@ -548,7 +547,7 @@ odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84' }
-mirage = { state = "missing" }
+mirage = { state = "built", evidence = 'MIRAGE.md "at 640 px per eye"; r7', note = "Half width ran in r7. Full width per eye wasn't tried." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
@@ -584,7 +583,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Discovery Tour icons, the aimed
 valhalla = { state = "lab", evidence = 'PORTS.md "In r40 Synin’s scanning ring moved"; r40, r43' }
 syndicate = { state = "missing", evidence = 'GASLIGHT.md "Whether world markers are 3D-placed, for stereo"', note = "The whole HUD lies flat." }
 unity = { state = "missing", evidence = "static: src/ports/anvil11_stereo.cpp", note = "The whole HUD lies flat.", with = "syndicate" }
-mirage = { state = "missing" }
+mirage = { state = "missing", evidence = 'MIRAGE.md "The interaction marker on the door"; r7', note = "The marker shows at the character's depth, not at its target's." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
@@ -884,7 +883,7 @@ odyssey = { state = "person", evidence = '''TOUCH.md "Three misreads were report
 valhalla = { state = "missing", evidence = "static: as Origins" }
 syndicate = { state = "missing", evidence = "static: as Origins" }
 unity = { state = "missing", evidence = "static: as Origins", with = "syndicate" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "Touch controls, readable text on phones | missing"' }
 
@@ -902,7 +901,7 @@ odyssey = { state = "person", evidence = '''PORTS.md "Windowed on the person's p
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -920,7 +919,7 @@ odyssey = { state = "person", evidence = '''PORTS.md "A tap was accepted during 
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -938,7 +937,7 @@ odyssey = { state = "lab", evidence = 'TOUCH.md "Climbing (context `climb`, layo
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -956,7 +955,7 @@ odyssey = { state = "lab", evidence = 'TOUCH.md "The map (dev.18, aegis-perf r27
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -974,7 +973,7 @@ odyssey = { state = "person", evidence = 'TOUCH.md "The person, pinching out on 
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -992,7 +991,7 @@ odyssey = { state = "person", evidence = '''DIALOGUE.md "selection on the person
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1028,7 +1027,7 @@ odyssey = { state = "person", evidence = 'MENUS.md "Reported by the person on th
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1046,7 +1045,7 @@ odyssey = { state = "person", evidence = '''TOUCH.md "The person's phone showed 
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1064,7 +1063,7 @@ odyssey = { state = "lab", evidence = 'TOUCH.md "Live checks (touch-dt r71–r73
 valhalla = { state = "missing" }
 syndicate = { state = "missing" }
 unity = { state = "missing" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1083,7 +1082,7 @@ odyssey = { state = "built", evidence = "static: shared with Origins", note = "N
 valhalla = { state = "lab", evidence = 'PORTS.md "F9 toggles FG and F10 toggles SR during play"; r30' }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "After an F9 off/on interval"; r127', note = "The upscaler's key does nothing in HDR." }
 unity = { state = "lab", evidence = 'LUMIERE.md "After an F9 off/on interval"; r93', note = "The upscaler's key does nothing in HDR." }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1099,7 +1098,7 @@ odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r105" }
 valhalla = { state = "lab", evidence = "PORTS.md, Render scale; r74" }
 syndicate = { state = "lab", evidence = "GASLIGHT.md, Graphics options; r88" }
 unity = { state = "lab", evidence = "LUMIERE.md, Graphics options; r42" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1115,7 +1114,7 @@ odyssey = { state = "built", evidence = "FRAME_GENERATION.md, as Origins", with 
 valhalla = { state = "lab", evidence = 'PORTS.md "2x read 30 + 30 fps, 2.00x"; r66, r68', note = "The per-frame records were not checked." }
 syndicate = { state = "built", evidence = 'FRAME_GENERATION.md "This routing is established from the implementation"', with = "origins" }
 unity = { state = "built", evidence = "FRAME_GENERATION.md, as Syndicate", with = "origins" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "lab", evidence = "r4", note = "The base frame rate reached Quiver. No generated frames to count yet." }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1181,7 +1180,7 @@ odyssey = { state = "missing", evidence = 'FSR.md "Steam Deck: no presets yet"',
 valhalla = { state = "missing", evidence = "static: no presets in its options", blocked = "the game on the Deck" }
 syndicate = { state = "missing", evidence = 'FSR.md "Syndicate is owned but not installed on the Deck"', blocked = "the game on the Deck" }
 unity = { state = "missing", evidence = "static: no presets in its options", blocked = "the game on the Deck", with = "syndicate" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1197,7 +1196,7 @@ odyssey = { state = "na", note = "D3D11 has no such cache." }
 valhalla = { state = "lab", evidence = '''PORTS.md "lab r54 with a copy of a player's library files"; r55''' }
 syndicate = { state = "na", note = "D3D11 has no such cache." }
 unity = { state = "na", note = "D3D11 has no such cache." }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "built", evidence = "static: src/ports/bifrost.cpp", note = "Bifrost's code for this. Not looked at in Mirage's log." }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1215,7 +1214,7 @@ odyssey = { state = "lab", evidence = 'TOUCH.md "The lab state follows: `in-worl
 valhalla = { state = "missing", evidence = "static: src/core/lab.cpp isn't built into Bifrost", note = "No lab commands at all, only trigger files.", effort = 3 }
 syndicate = { state = "missing", evidence = "static: the state stays at boot" }
 unity = { state = "missing", evidence = "static: the state stays at boot", with = "syndicate" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1231,7 +1230,7 @@ odyssey = { state = "missing", evidence = "static: src/world/teleport.cpp isn't 
 valhalla = { state = "missing", evidence = "static: no lab commands" }
 syndicate = { state = "missing", evidence = "static: no such command" }
 unity = { state = "missing", evidence = "static: it can only say where the player is", with = "syndicate" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "missing" }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1248,7 +1247,7 @@ odyssey = { state = "lab", evidence = '''PORTS.md "The lab's frame capture accep
 valhalla = { state = "lab", evidence = 'PORTS.md "create `capture-stereo` in the run directory"', note = "A list of commands, not the full frame." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Frame recorder"' }
 unity = { state = "lab", evidence = "LUMIERE.md, The frame; r13" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "built", evidence = "static: src/ports/bifrost_trace.cpp", note = "Bifrost's code for this. Not tried in Mirage." }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 
@@ -1265,7 +1264,7 @@ odyssey = { state = "built", evidence = "static: shared with Origins, without op
 valhalla = { state = "lab", evidence = 'PORTS.md "the left quarter shows native"; r19', note = "Only in the settings file." }
 syndicate = { state = "lab", evidence = "GASLIGHT.md, options" }
 unity = { state = "lab", evidence = "LUMIERE.md, SR results" }
-mirage = { state = "missing", note = "Only a mod can add this, and there is none yet." }
+mirage = { state = "built", evidence = 'MIRAGE.md "dumped from the TAA pass"; r5', note = "The camera dump ran in r5. The other views weren't tried." }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 

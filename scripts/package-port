@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Assemble a lab overlay and its installable Quiver package.
 set -euo pipefail
-if [[ $# != 2 ]]; then echo "usage: $0 odyssey|odyssey-probe|valhalla|syndicate|unity GAME_INSTALL" >&2; exit 2; fi
+if [[ $# != 2 ]]; then echo "usage: $0 odyssey|odyssey-probe|valhalla|syndicate|unity|mirage GAME_INSTALL" >&2; exit 2; fi
 case $1 in
   odyssey) target=aegis; proxy=d3d11;;
   odyssey-probe) target=aegis-probe; proxy=d3d11;;
   valhalla) target=bifrost; proxy=d3d12;;
   syndicate) target=gaslight; proxy=d3d11;;
   unity) target=lumiere; proxy=d3d11;;
-  *) echo "expected odyssey, odyssey-probe, valhalla, syndicate or unity" >&2; exit 2;;
+  mirage) target=mirage; proxy=d3d12;;
+  *) echo "expected odyssey, odyssey-probe, valhalla, syndicate, unity or mirage" >&2; exit 2;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 "$root/scripts/features" --check
@@ -34,6 +35,19 @@ if [[ $target == gaslight || $target == lumiere ]]; then
   exit 0
 fi
 "$root/tools/lab/port-shaders" "${1%-probe}" "$2" "$out/shaders.tsv"
+if [[ $target == mirage ]]; then
+  # No NVIDIA or AMD libraries: Mirage ships its own under the same names, and the mod adds no upscaler yet.
+  cp "$root/dist/$target.ini" "$out/"
+  pkg=$build/ports/$target/package
+  rm -rf "$pkg"
+  mkdir -p "$pkg/files"
+  cp "$out/$proxy.dll" "$out/$target.ini" "$out/shaders.tsv" "$pkg/files/"
+  cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
+  "$root/scripts/options" "$target" > "$pkg/quiver-options.toml"
+  echo "$pkg"
+  echo "$out"
+  exit 0
+fi
 sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
 cp "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$out/"
 if [[ $target == aegis || $target == bifrost ]]; then

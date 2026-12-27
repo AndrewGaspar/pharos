@@ -26,7 +26,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Valhalla | Bifrost | D3D12 |
 | Syndicate | Gaslight | D3D11, engine code shared with Unity (anvil11) |
 | Unity | Lumière | D3D11, engine code shared with Syndicate (anvil11) |
-| Mirage | none yet | D3D12, close to Valhalla. Its options were looked at in the lab (r1) and it reached Baghdad (r3); no feature checked in play yet |
+| Mirage | none yet | D3D12, on Bifrost's renderer. Everything in the mod is off by default so far |
 | Shadows | none yet | D3D12, the newer engine it shares with Resynced. Not run yet |
 | Black Flag Resynced | none yet | D3D12, the newer engine it shares with Shadows. Not run yet |
 
@@ -106,8 +106,8 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | no | no | no |
-| Full or half width, and 3D streams | **yes** | built | built | lab | lab | no | no | no |
+| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built ! | no | no |
+| Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
 | Enemy labels stay together, and HUD text stays flat | lab | ? | ? | no | no | no | no | no |
@@ -194,12 +194,12 @@ table in every game, with about the same experience. This page is written by `sc
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Keys to switch it on and off | lab | built | lab | lab | lab | no | no | no |
 | Settings in the Quiver panel | lab | lab | lab | lab | lab | no | no | no |
-| Base frame rate and multiplier in Quiver's HUD | built | built | lab | built | built | no | no | no |
+| Base frame rate and multiplier in Quiver's HUD | built | built | lab | built | built | lab | no | no |
 | Skip intro videos | game | lab | lab | lab | lab | built | built | built |
 | Faster title screen | lab | ? | ? | ? | ? | ? | ? | ? |
 | Works without an NVIDIA card | **yes** | **yes** | lab | built | built | on paper | on paper | on paper |
 | Steam Deck presets | lab | no | no | no | no | no | no | no |
-| Works with the game's saved shaders | n/a | n/a | lab | n/a | n/a | no | no | no |
+| Works with the game's saved shaders | n/a | n/a | lab | n/a | n/a | built | no | no |
 
 - **Keys to switch it on and off:** F9 for frame generation and F10 for the upscaler, during play. Options: `upscaler.toggle_key`, `fg.toggle_key`.
 - **Settings in the Quiver panel:** Every option with a plain name and help, most of them applied during play.
@@ -216,8 +216,8 @@ table in every game, with about the same experience. This page is written by `sc
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | The lab knows when the game is in the world | lab | lab | no | no | no | no | no | no |
 | Teleport in the lab | lab | no | no | no | no | no | no | no |
-| Frame recorder | lab | lab | lab | lab | lab | no | no | no |
-| Diagnostic views and switches | lab | built | lab | lab | lab | no | no | no |
+| Frame recorder | lab | lab | lab | lab | lab | built | no | no |
+| Diagnostic views and switches | lab | built | lab | lab | lab | built | no | no |
 | Sensor rig | lab | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
 
 - **The lab knows when the game is in the world:** `quiver lab wait <game> in-world` works, so runs need no watching.
@@ -676,15 +676,21 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Mirage
 
-1 built, 7 on paper, 32 no, 2 n/a, 25 ?.
+1 lab, 6 built, 7 on paper, 26 no, 2 n/a, 25 ?.
 
-**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
-**Built, not checked:** Skip intro videos.
+**Built, not checked:** Stereo 3D; Full or half width, and 3D streams; Skip intro videos; Works with the game's saved shaders; Frame recorder; Diagnostic views and switches.
 
 **Unknown:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Field of view; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Learn More pages drawn for the phone; Faster title screen.
 
 **On paper, not seen working:** DLSS Super Resolution and DLAA; FSR 3.1 upscaling; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Works without an NVIDIA card.
+
+**Seen only in the lab:** Base frame rate and multiplier in Quiver's HUD.
+
+**Known problems:**
+
+- **Stereo 3D:** Coloured patches in the left eye after a fast turn (r7). Doesn't work with DLSS yet.
 
 <details><summary>Notes and evidence</summary>
 
@@ -713,10 +719,10 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no | Bifrost's second eye is the first thing to try: the engine is close to Valhalla's. |  |
-| Full or half width, and 3D streams | no |  |  |
+| Stereo 3D | built | Both eyes are rendered, with the game's own TAA only. Seen in one street by day. | [MIRAGE.md](MIRAGE.md) "The disparity follows distance"; r7 |
+| Full or half width, and 3D streams | built | Half width ran in r7. Full width per eye wasn't tried. | [MIRAGE.md](MIRAGE.md) "at 640 px per eye"; r7 |
 | 3D with FSR | no |  |  |
-| Markers and crosshair at their target's depth | no |  |  |
+| Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. | [MIRAGE.md](MIRAGE.md) "The interaction marker on the door"; r7 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
@@ -733,29 +739,29 @@ table in every game, with about the same experience. This page is written by `sc
 | Cloth moves at the frame rate | ? |  |  |
 | Longer draw distance | ? |  |  |
 | Bigger crowds | ? |  |  |
-| Touch controls that follow the game | no | Only a mod can add this, and there is none yet. |  |
-| The game takes the phone's shape | no | Only a mod can add this, and there is none yet. |  |
-| Tap to walk | no | Only a mod can add this, and there is none yet. |  |
-| Running and climbing by touch | no | Only a mod can add this, and there is none yet. |  |
-| The map under your fingers | no | Only a mod can add this, and there is none yet. |  |
-| Pinch to widen the view | no | Only a mod can add this, and there is none yet. |  |
-| Conversations drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Touch controls that follow the game | no |  |  |
+| The game takes the phone's shape | no |  |  |
+| Tap to walk | no |  |  |
+| Running and climbing by touch | no |  |  |
+| The map under your fingers | no |  |  |
+| Pinch to widen the view | no |  |  |
+| Conversations drawn for the phone | no |  |  |
 | Learn More pages drawn for the phone | ? | Whether it has a Discovery Tour isn't recorded. |  |
-| Menus drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
-| Startup and loading screens for the phone | no | Only a mod can add this, and there is none yet. |  |
-| HUD drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
-| Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
-| Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
-| Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
+| Menus drawn for the phone | no |  |  |
+| Startup and loading screens for the phone | no |  |  |
+| HUD drawn for the phone | no |  |  |
+| Keys to switch it on and off | no |  |  |
+| Settings in the Quiver panel | no |  |  |
+| Base frame rate and multiplier in Quiver's HUD | lab | The base frame rate reached Quiver. No generated frames to count yet. | r4 |
 | Skip intro videos | built | Four logos and three notices in 14 languages. The intro videos were seen running in r1. | [PORTS.md](PORTS.md) "None of the three has been launched" |
 | Faster title screen | ? |  |  |
 | Works without an NVIDIA card | on paper | Its menu offers FSR and XeSS. | main menu only, r1 |
-| Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
-| Works with the game's saved shaders | no | Only a mod can add this, and there is none yet. |  |
-| The lab knows when the game is in the world | no | Only a mod can add this, and there is none yet. |  |
-| Teleport in the lab | no | Only a mod can add this, and there is none yet. |  |
-| Frame recorder | no | Only a mod can add this, and there is none yet. |  |
-| Diagnostic views and switches | no | Only a mod can add this, and there is none yet. |  |
+| Steam Deck presets | no |  |  |
+| Works with the game's saved shaders | built | Bifrost's code for this. Not looked at in Mirage's log. | static: src/ports/bifrost.cpp |
+| The lab knows when the game is in the world | no |  |  |
+| Teleport in the lab | no |  |  |
+| Frame recorder | built | Bifrost's code for this. Not tried in Mirage. | static: src/ports/bifrost_trace.cpp |
+| Diagnostic views and switches | built | The camera dump ran in r5. The other views weren't tried. | [MIRAGE.md](MIRAGE.md) "dumped from the TAA pass"; r5 |
 | Sensor rig | n/a | As Odyssey. |  |
 
 </details>
@@ -946,15 +952,15 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | # | Item | Games | Score |
 | --- | --- | --- | --- |
 | 1 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 8 |
-| 2 | Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 5 |
-| 3 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
-| 4 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
-| 5 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
-| 6 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
-| 7 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 7 |
-| 8 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 7 |
-| 9 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 7 |
-| 10 | Run FSR upscaling and frame generation in Unity (the matrix in FSR.md) | Unity | 7 |
+| 2 | Make 3D work with DLSS in Mirage, each eye with its own history | Mirage | 7 |
+| 3 | Check live: Works with the game's saved shaders | Mirage | 7 |
+| 4 | Find out: Clean moving people and vehicles | Mirage | 7 |
+| 5 | Find out: Evenly spaced generated frames | Mirage | 7 |
+| 6 | Find out: Field of view | Mirage | 7 |
+| 7 | Find out: Frame generation in HDR | Mirage | 7 |
+| 8 | Find out: HUD at full resolution | Mirage | 7 |
+| 9 | Find out: HUD in the middle 16:9 | Mirage | 7 |
+| 10 | Find out: Longer draw distance | Mirage | 7 |
 
 ### Mirage, Shadows, Black Flag Resynced
 
@@ -962,45 +968,77 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | --- | --- | --- | --- | --- | --- | --- |
 | Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
 | Play it unmodified in the lab and fill in its column (14 features on paper, 15 unknown) *(in progress: the agent on Black Flag)* | Black Flag Resynced | 5 | 1 | 9 | nobody |  |
-| Play it unmodified in the lab and fill in its column (7 features on paper, 25 unknown) *(in progress: the agent on Mirage)* | Mirage | 5 | 1 | 9 | nobody |  |
 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 5 | 2 | 8 | nobody |  |
 | Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |
+| Make 3D work with DLSS in Mirage, each eye with its own history | Mirage | 5 | 3 | 7 | nobody |  |
 | Bring Bifrost's base up: load in the game, find its shaders, read its camera *(in progress: worktree-agent-aff5a547099b69fab)* | Mirage | 5 | 3 | 7 | nobody |  |
-| Add: Stereo 3D | Mirage | 5 | 4 | 6 | nobody | a mod that loads in the game |
-| Add: The game's graphics settings in the Quiver panel | Mirage | 5 | 4 | 6 | nobody | a mod that loads in the game |
+| Check live: Works with the game's saved shaders | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Clean moving people and vehicles | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Evenly spaced generated frames | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Field of view | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Frame generation in HDR | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: HUD at full resolution | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: HUD in the middle 16:9 | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Quality modes and render scale during play | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: Sharp textures at low render scales | Mirage | 4 | 1 | 7 | nobody |  |
+| Find out: The picture fills any screen | Mirage | 4 | 1 | 7 | nobody |  |
+| Add: The game's graphics settings in the Quiver panel | Mirage | 5 | 4 | 6 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
-| Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody | a mod that loads in the game |
+| Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Add: Stereo 3D | Shadows, Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
-| Add: Works with the game's saved shaders | Mirage | 4 | 3 | 5 | nobody | a mod that loads in the game |
+| Add: Frame generation in 3D | Mirage | 4 | 3 | 5 | nobody |  |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
+| Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
 | Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 3 | 1 | 5 | nobody |  |
+| Find out: 2× to 6× and an automatic multiplier | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Bigger crowds | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Camera distance | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Cinematics without black bars | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Cloth moves at the frame rate | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Fire and smoke at full detail | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: HDR in a Quiver stream | Mirage | 3 | 1 | 5 | nobody |  |
+| Find out: Highlights, paper white and HUD brightness | Mirage | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
-| Add: Steam Deck presets | Mirage | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Add: Markers and crosshair at their target's depth | Mirage | 4 | 4 | 4 | nobody |  |
+| Add: Steam Deck presets | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: Steam Deck presets | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
-| Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Add an automatic frame generation multiplier | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
-| Add: Keys to switch it on and off | Mirage | 2 | 1 | 3 | nobody | a mod that loads in the game |
+| Add: Keys to switch it on and off | Mirage | 2 | 1 | 3 | nobody |  |
 | Add: Keys to switch it on and off | Shadows, Black Flag Resynced | 2 | 1 | 3 | nobody | a mod that loads in the game |
+| Find out: Any resolution and refresh rate | Mirage | 2 | 1 | 3 | nobody |  |
+| Find out: DLSS model choice | Mirage | 2 | 1 | 3 | nobody |  |
+| Find out: Faster title screen | Mirage | 2 | 1 | 3 | nobody |  |
+| Find out: First-person bow aims with one eye | Mirage | 2 | 1 | 3 | nobody |  |
+| Find out: Learn More pages drawn for the phone | Mirage | 2 | 1 | 3 | nobody |  |
+| Find out: Sharpening with FSR | Mirage | 2 | 1 | 3 | nobody |  |
 | Add: Camera distance | Black Flag Resynced | 3 | 4 | 2 | nobody | a mod that loads in the game |
 | Add: Cinematics without black bars | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
-| Add: Base frame rate and multiplier in Quiver's HUD | Mirage | 2 | 2 | 2 | nobody | a mod that loads in the game |
+| Add: Head-tracked window | Mirage | 3 | 4 | 2 | nobody |  |
+| Add: OpenXR headsets | Mirage | 3 | 4 | 2 | nobody |  |
+| Add: 3D with FSR | Mirage | 2 | 2 | 2 | nobody |  |
 | Add: Base frame rate and multiplier in Quiver's HUD | Shadows, Black Flag Resynced | 2 | 2 | 2 | nobody | a mod that loads in the game |
 | Add: DLSS model choice | Shadows | 2 | 2 | 2 | nobody | a mod that loads in the game |
 | Add: Bigger crowds | Black Flag Resynced | 3 | 5 | 1 | nobody | a mod that loads in the game |
 | Add: Bigger crowds | Shadows | 3 | 5 | 1 | nobody | a mod that loads in the game |
 | Add: Touch controls that follow the game | Black Flag Resynced | 3 | 5 | 1 | a decision | a mod that loads in the game |
-| Add: Touch controls that follow the game | Mirage | 3 | 5 | 1 | a decision | a mod that loads in the game |
+| Add: Touch controls that follow the game | Mirage | 3 | 5 | 1 | a decision |  |
 | Add: Touch controls that follow the game | Shadows | 3 | 5 | 1 | a decision | a mod that loads in the game |
-| Add: Teleport in the lab | Mirage | 2 | 4 | 0 | nobody | a mod that loads in the game |
+| Add: Mouse cursor at depth | Mirage | 2 | 3 | 1 | nobody |  |
+| Check live: Diagnostic views and switches | Mirage | 1 | 1 | 1 | nobody |  |
+| Check live: Frame recorder | Mirage | 1 | 1 | 1 | nobody |  |
+| Add: HDR in 3D | Mirage | 2 | 4 | 0 | nobody |  |
+| Add: Teleport in the lab | Mirage | 2 | 4 | 0 | nobody |  |
 | Add: Teleport in the lab | Shadows, Black Flag Resynced | 2 | 4 | 0 | nobody | a mod that loads in the game |
-| Add: Diagnostic views and switches | Mirage | 1 | 2 | 0 | nobody | a mod that loads in the game |
+| Add: 3D startup artwork | Mirage | 1 | 2 | 0 | nobody |  |
 | Add: Diagnostic views and switches | Shadows, Black Flag Resynced | 1 | 2 | 0 | nobody | a mod that loads in the game |
-| Add: Frame recorder | Mirage | 1 | 3 | -1 | nobody | a mod that loads in the game |
 | Add: Frame recorder | Shadows, Black Flag Resynced | 1 | 3 | -1 | nobody | a mod that loads in the game |
 
 ### The other games
@@ -1101,4 +1139,4 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: 3D startup artwork | Syndicate, Unity | 1 | 2 | 0 | the person's eyes |  |
 | Add: Bigger crowds | Unity | 2 | 5 | -1 | nobody |  |
 
-97 more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first, and most 3D details need 3D).
+88 more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first, and most 3D details need 3D).

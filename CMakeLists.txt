@@ -239,7 +239,9 @@ set_target_properties(aegis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/aegis/lib")
 add_anvil_port(aegis-probe ACOdyssey d3d11 src/ports/aegis.cpp src/ports/aegis_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/d3d11.def)
 port_version(aegis-probe aegis)
-add_anvil_port(bifrost ACValhalla d3d12
+# The D3D12 AnvilNext ports: Bifrost (Valhalla) and the Mirage port share these. Each adds what is tied
+# to its executable (bifrost_scale.cpp: Valhalla's option records; mirage.cpp).
+set(ANVIL12_SOURCES
   src/stereo/system_cursor.cpp
   src/world/marker_targets.cpp
   src/ports/bifrost_markers.cpp
@@ -252,7 +254,6 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/core/vtidx.cpp
   src/ports/bifrost_camera.cpp
   src/ports/bifrost_rate.cpp
-  src/ports/bifrost_scale.cpp
   src/ports/bifrost_lists.cpp
   src/ports/bifrost_dual.cpp
   src/ports/bifrost_eye.cpp
@@ -273,9 +274,10 @@ add_anvil_port(bifrost ACValhalla d3d12
   src/ports/bifrost_pacer.cpp
   src/ports/bifrost_trace.cpp
   src/ports/bifrost.def)
+add_anvil_port(bifrost ACValhalla d3d12 ${ANVIL12_SOURCES} src/ports/bifrost_scale.cpp)
 target_link_libraries(bifrost PRIVATE ws2_32 shell32 ole32)
 add_stereo_splash(bifrost src/ports/art/valhalla_splash_stereo.bmp)
-target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA)
+target_compile_definitions(bifrost PRIVATE BIFROST_VALHALLA PORT_WNAME=L"bifrost")
 # FSR 3.1 through the FidelityFX API (its C headers; AMD's signed amd_fidelityfx_dx12.dll is loaded at
 # runtime and copied into the package by scripts/package-port). scripts/fetch-deps fetches both.
 set(FFX_API_DX12 ${CMAKE_SOURCE_DIR}/third_party/FidelityFX-SDK-1.1.4-dx12 CACHE PATH "FidelityFX API (headers, signed DX12 DLL)")
@@ -310,6 +312,12 @@ foreach(target anvil12-probe anvil12-probe-test anvil12-streamline-standin)
   target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
+# Assassin's Creed Mirage (ACMirage.exe, D3D12): Valhalla's engine branch with DXIL shaders.
+add_anvil_port(mirage ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/mirage.cpp)
+target_link_libraries(mirage PRIVATE ws2_32 shell32 ole32)
+target_compile_definitions(mirage PRIVATE PORT_MIRAGE PORT_WNAME=L"mirage")
+target_include_directories(mirage SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
+port_version(mirage mirage)
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and
 # camera layout, src/ports/anvil11_profile.h). The log and

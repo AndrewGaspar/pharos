@@ -436,10 +436,12 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
     // Device creation comes after the splash has already been shown on some launches.
     auto mode = bifrost::option_text(L"stereo", L"mode", L"off");
     if (mode == L"auto" || mode == L"sbs") {
-      log_init(L"bifrost.log");
+      log_init(PORT_WNAME L".log");
       const auto output = bifrost::option_text(L"stereo", L"output", L"auto");
       aco::display_hint_log(mode == L"auto" ? "auto" : "sbs", output == L"auto" ? "auto" : output == L"sbs" ? "sbs" : "hsbs");
+#if !defined(PORT_MIRAGE)  // no stereo artwork for Mirage's splash yet
       start_stereo_splash(module, mode == L"sbs", bifrost::option(L"stereo", L"swap", 0) != 0);
+#endif
     }
   }
   return TRUE;
@@ -452,7 +454,7 @@ extern "C" HRESULT WINAPI bifrost_create(IUnknown* adapter, D3D_FEATURE_LEVEL le
   if (port::active() && SUCCEEDED(hr) && out && *out) {
     ComPtr<ID3D12Device> dev;
     if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&dev)))) {
-      log_init(L"bifrost.log");
+      log_init(PORT_WNAME L".log");
       bifrost::observe_factory(adapter);
       bifrost::observe_descriptors(dev.Get());
       if (bifrost::dual::enabled()) hook_vtable(dev.Get(), port::create_queue, reinterpret_cast<void*>(create_queue));

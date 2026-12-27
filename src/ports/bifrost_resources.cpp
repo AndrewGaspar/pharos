@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 #include <unordered_set>
 
 #include "core/hook.h"
@@ -429,6 +430,13 @@ void WINAPI scissors(ID3D12GraphicsCommandList* list, UINT n, const D3D12_RECT* 
   save(list, st);
   if (auto* r = dual::list(list)) scissors(r, n, v);
 }
+// The permutation that resolves the scene (not its sky or dither tiles). Mirage's also sharpens.
+bool scene_taa(std::string_view detail) {
+  for (std::string_view prefix : {"TemporalAATilesColorBoxYCoCgClampNoUpsample", "TemporalAATilesColorBoxYCoCgClamp"})
+    for (std::string_view end : {",", "WithSharpen,"})
+      if (detail.starts_with(prefix) && detail.substr(prefix.size()).starts_with(end)) return true;
+  return false;
+}
 bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw) {
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   replay::draw(list);
@@ -503,9 +511,7 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
   }
   if (!e) return false;
   std::unique_lock guard(lock);
-  if (e->role == "PS/temporalaa.hlsl/PS_TemporalAA" &&
-      (e->detail.starts_with("TemporalAATilesColorBoxYCoCgClampNoUpsample,") ||
-       e->detail.starts_with("TemporalAATilesColorBoxYCoCgClamp,"))) {
+  if (e->role == "PS/temporalaa.hlsl/PS_TemporalAA" && scene_taa(e->detail)) {
     auto read = [&](Slot slot) {
       auto i = descriptors.find(address(st, slot, 0));
       return i != descriptors.end() && i->second.kind == 'b' ? read_constants(i->second.id, UINT(i->second.width))

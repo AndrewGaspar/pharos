@@ -67,7 +67,7 @@ const std::wstring& ini_file() {
     wchar_t file[MAX_PATH]{};
     GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), file, MAX_PATH);
     std::wstring path(file);
-    return path.substr(0, path.find_last_of(L"\\/") + 1) + L"bifrost.ini";
+    return path.substr(0, path.find_last_of(L"\\/") + 1) + PORT_WNAME L".ini";
   }();
   return ini;
 }
@@ -97,7 +97,12 @@ struct Toggle {
   bool value{}, configured{}, down{};
   int key{};
   void read(const wchar_t* section, const wchar_t* default_key, bool initial) {
-    bool next = option(section, L"enabled", 1) != 0;
+#if defined(PORT_MIRAGE)
+    constexpr UINT missing = 0;  // without an ini nothing is on
+#else
+    constexpr UINT missing = 1;
+#endif
+    bool next = option(section, L"enabled", missing) != 0;
     if (initial || configured != next) value = next;
     configured = next;
     auto name = option_text(section, L"toggle_key", default_key);
@@ -980,7 +985,14 @@ void WINAPI execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const*
     if (paired && which[i] && pair.right_scene) {
       Composite ui{};
       UINT n = sizeof(ui);
-      if (SUCCEEDED(lists[i]->GetPrivateData(composite_tag, &n, &ui)) && ui.scene == pair.right_scene)
+#if defined(PORT_MIRAGE)
+      // Mirage sharpens (or upscales) between TAA and the UI, so the UI doesn't read TAA's own output.
+      // The right list repeats the left one, so its UI pass after its TAA draw is the matching one.
+      const auto matches = [] { return true; };
+#else
+      const auto matches = [&] { return ui.scene == pair.right_scene; };
+#endif
+      if (SUCCEEDED(lists[i]->GetPrivateData(composite_tag, &n, &ui)) && matches())
         pair.right_target = ui.target;
     }
     Extent size{};
