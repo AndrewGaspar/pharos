@@ -567,6 +567,7 @@ enum FxKind : uint8_t {
   kFxTileLighting,
   kFxRigOcclusion,
   kFxCurrentFrameBlend,
+  kFxSSToLast,   // screen to the last frame's screen: wrong only for an off-centre frustum
   kFxCull,       // world - the position after it -> clip (rows): the GPU's occlusion tests
 };
 
@@ -586,10 +587,10 @@ struct FxCbuffer {
 const FxCbuffer kFxCbuffers[] = {
     {"NewSSLRShared_cbuffer", kGrSSR, {{"worldToProj", kFxVP}, {"prevWorldToProj", kFxVPPrev}}},
     {"VolumetricFogAllParamsCustomLayout_cbuffer", kGrFog, {{"SSToWS", kFxSS2WS}, {"EyePositionWS", kFxPos}}},
-    {"VolumetricFogSunSkyLighting_cbuffer", kGrFog, {{"ExponentialBlend", kFxCurrentFrameBlend}}},
-    {"VolumetricFogLightingUpscale_cbuffer", kGrFog, {{"ExponentialBlend", kFxCurrentFrameBlend}}},
+    {"VolumetricFogSunSkyLighting_cbuffer", kGrFog, {{"ExponentialBlend", kFxCurrentFrameBlend}, {"SSToLastFrameSS", kFxSSToLast}}},
+    {"VolumetricFogLightingUpscale_cbuffer", kGrFog, {{"ExponentialBlend", kFxCurrentFrameBlend}, {"SSToLastFrameSS", kFxSSToLast}}},
     {"CloudsCompositeViewCache_cbuffer", kGrClouds, {{"Proj2World", kFxP2W}}},
-    {"CombineCloudsTexture_cbuffer", kGrClouds, {{"ExponentialBlend", kFxCurrentFrameBlend}}},
+    {"CombineCloudsTexture_cbuffer", kGrClouds, {{"ExponentialBlend", kFxCurrentFrameBlend}, {"SSToLastFrameSS", kFxSSToLast}}},
     {"CloudsRayMarch_cbuffer",
      kGrCloudMarch,
      {{"PlaneTopLeft", kFxRayTL}, {"PlaneRight", kFxRayR}, {"PlaneUp", kFxRayUp}}},
@@ -838,6 +839,7 @@ const char* kind_name(FxKind k) {
       return "ray-up";
     case kFxRigOcclusion: return "optical-ao";
     case kFxCurrentFrameBlend: return "current-frame-blend";
+    case kFxSSToLast: return "ss-to-last";
     case kFxTileLighting: return "lighting-tiles";
     case kFxCull: return "cull";
   }
@@ -1053,6 +1055,19 @@ int move_fields(const FxShader& fs, const FxSlot& slot, const MainView& mv, uint
         // The replay uses current optical lighting. Its gameplay copy keeps the game's blend.
         if (!rig::armed()) continue;
         field(rig::Slot::CurrentFrameBlend, f.offset);
+        ok = true;
+        break;
+      }
+      case kFxSSToLast: {
+        // The last frame's projection times the engine's screen-to-world of a symmetric frustum (as kFxSS2WS):
+        // uncorrected, a head window that stands still moves the clouds' and the fog's history by its own shift
+        // every frame. Both eyes' screens move alike, so they share it.
+        if (rig::armed() || !g_head_geometry.load(std::memory_order_relaxed)) continue;
+        const float x = mv.m00 * mv.centre_x, y = mv.m11 * mv.centre_y;
+        for (uint8_t* copy : out) {
+          F4* d = reinterpret_cast<F4*>(copy + f.offset);
+          for (int i = 0; i < 4; ++i) d[i].z += x * d[i].x + y * d[i].y;
+        }
         ok = true;
         break;
       }
@@ -1499,7 +1514,8 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
   int nb = 0;
   for (const FxSlot& sl : fs.slots) {
     if (nb >= CamFx::kMax) break;
-    if (sl.fields.front().kind == kFxCurrentFrameBlend && !rig::armed()) continue;
+    if (sl.fields.front().kind == kFxCurrentFrameBlend && !rig::armed() && !g_head_geometry.load(std::memory_order_relaxed))
+      continue;
     if (!group_on(sl.group)) continue;
     ID3D11Buffer* b = nullptr;
     UINT first = 0, num = 0;
