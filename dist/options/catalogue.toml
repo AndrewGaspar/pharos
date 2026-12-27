@@ -1,0 +1,847 @@
+# Every Quiver option that two or more ports have: one key, name, help text, type, range, page and
+# level for all of them. scripts/options makes each port's quiver-options.toml from this file and
+# dist/options/PORT.toml; scripts/options --check compares the ports.
+#
+# A port's file has:
+#   has      the options below that the port has. Leave out what the game can't do.
+#   [words]  the words in braces in the texts here, such as {game}
+#   tweaks   the [provides] entries below that the port takes part in
+#   [option."KEY"] of an option below: what differs in that game. `why` is required. Any field
+#            replaces the one here; `note` is added to the help text; `unset` removes fields;
+#            `drop_values` and `add_values` change an enum; `shipped` is another default in the ini.
+#   [option."KEY"] of any other option: one that only this port has, with all its fields. When a
+#            second port gets it, move it here.
+#   [[page]] id, and where the port's own options go: `first`, `options`, [[page.group]]
+#   [release] defaults a release has instead of the ini's
+#   and Quiver's own tables: file, preset, metric, action, provides, conflicts.
+#
+# `shipped` is the default in every port's ini. A `when` on an option a port lacks is left out there.
+#
+# Renaming a key: keep `renamed_from = ["old.key"]` (and `section`/`key` if the ini keeps the old
+# name), or the values people saved are lost. An enum value that goes away stays as an "older
+# setting" at level = "debug", which Quiver only shows to those who have it selected.
+#
+# Names are for players: short, plain words. Options for developers are level = "debug"; what most
+# people never need is "advanced".
+
+# ---------------------------------------------------------------- pages, in order
+
+[[page]]
+id = "upscaling"
+title = "Upscaling"
+options = ["upscaler.enabled", "upscaler.backend", "upscaler.quality", "upscaler.render_scale", "upscaler.preset",
+           "upscaler.fsr_sharpness", "upscaler.toggle_key", "upscaler.particle_samples", "upscaler.fsr_fp16",
+           "upscaler.game_aa_off", "upscaler.compare"]
+
+[[page.group]]
+title = "Debugging"
+debug = true
+options = []
+
+[[page]]
+id = "framegen"
+title = "Frame Generation"
+options = ["fg.enabled", "fg.backend", "fg.count", "fg.toggle_key", "fg.auto_cap", "fg.target_hz",
+           "fg.count_min", "fg.count_max", "fg.hudless", "fg.present_thread"]
+
+[[page.group]]
+title = "Pacing and presentation"
+options = []
+
+[[page.group]]
+title = "DLSS-G inputs"
+debug = true
+options = []
+
+[[page.group]]
+title = "Debugging"
+debug = true
+options = []
+
+[[page]]
+id = "latency"
+title = "Latency (Reflex)"
+options = ["reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers"]
+
+[[page.group]]
+title = "Experiments"
+debug = true
+options = []
+
+[[page]]
+id = "stereo"
+title = "Stereo 3D"
+options = ["stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap",
+           "stereo.cursor", "stereo.aim_eye", "stereo.markers"]
+
+[[page.group]]
+title = "Debugging"
+debug = true
+options = ["stereo.show"]
+
+[[page]]
+id = "head"
+title = "Window view"
+
+[[page]]
+id = "display"
+title = "Display"
+options = ["display.resolution", "display.refresh", "graphics.window_mode"]
+
+[[page.group]]
+title = "HDR"
+options = ["hdr.desktop", "hdr.highlights", "hdr.hud_white", "hdr.paper_white", "hdr.peak", "hdr.stream",
+           "hdr.stream_sr", "hdr.startup_window_mode"]
+
+[[page]]
+id = "graphics"
+title = "Graphics"
+options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao",
+           "graphics.antialiasing", "graphics.bloom", "graphics.vsync"]
+
+[[page]]
+id = "camera"
+title = "Camera"
+options = ["camera.distance", "camera.fov"]
+
+[[page]]
+id = "world"
+title = "World"
+
+[[page]]
+id = "cloth"
+title = "Cloth"
+options = ["cloth.mode"]
+
+[[page]]
+id = "touch"
+title = "Phone"
+
+[[page]]
+id = "diagnostics"
+title = "Diagnostics"
+options = ["trace.enabled"]
+
+# ---------------------------------------------------------------- [upscaler]
+
+[option."upscaler.enabled"]
+type = "bool"
+label = "Upscaling"
+help = "Renders the game below your display's resolution and rebuilds the picture with DLSS or FSR. Off uses the game's own anti-aliasing."
+apply = "live"
+shipped = "1"
+
+[option."upscaler.backend"]
+type = "enum"
+label = "Upscaler"
+help = "Automatic uses DLSS on NVIDIA graphics cards and AMD FSR 3.1 on all others (Radeon, Intel, Steam Deck)."
+values = [
+  { value = "auto", label = "Automatic" },
+  { value = "dlss", label = "DLSS (NVIDIA)" },
+  { value = "fsr", label = "FSR 3.1" },
+  { value = "bilinear", label = "Bilinear (no anti-aliasing)", level = "debug" },
+]
+apply = "live"
+shipped = "auto"
+
+[option."upscaler.quality"]
+type = "enum"
+label = "Quality mode"
+help = "How much of your display's resolution the game renders before the upscaler rebuilds the rest (FSR's Balanced is 59%)."
+values = [
+  { value = "custom", label = "Custom (render scale)", help = "Uses the render scale below." },
+  { value = "native", label = "Native (DLAA, 100%)", help = "Anti-aliasing only: DLAA, or FSR at full resolution." },
+  { value = "quality", label = "Quality (67%)" },
+  { value = "balanced", label = "Balanced (58%)" },
+  { value = "performance", label = "Performance (50%)" },
+  { value = "ultra_performance", label = "Ultra performance (33%)" },
+]
+apply = "live"
+shipped = "custom"
+
+[option."upscaler.render_scale"]
+type = "float"
+label = "Render scale"
+help = "The share of your display's resolution the game renders. It changes while you play and is saved in {settings} for the next start."
+min = 0.33
+max = 1
+step = 0.01
+precision = 3
+special = [{ value = 0, label = "Use the game's Resolution Scale" }]
+marks = [
+  { value = 0.5, label = "Performance" },
+  { value = 0.58, label = "Balanced" },
+  { value = 0.667, label = "Quality" },
+  { value = 1, label = "Native" },
+]
+when = { "upscaler.quality" = "custom" }
+apply = "live"
+shipped = "0"
+
+[option."upscaler.preset"]
+type = "enum"
+label = "DLSS model"
+help = "The DLSS model that rebuilds the picture."
+values = [
+  { value = "default", label = "Driver default" },
+  { value = "M", label = "M: DLSS 4.5, performance" },
+  { value = "L", label = "L: DLSS 4.5, ultra performance" },
+  { value = "K", label = "K: DLSS 4 transformer" },
+]
+open = true                # other preset letters (J, ...) are accepted too
+apply = "live"
+shipped = "M"
+
+[option."upscaler.fsr_sharpness"]
+type = "float"
+label = "FSR sharpening"
+help = "Sharpens the picture after FSR."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = 0, label = "Off" }]
+apply = "live"
+shipped = "0.5"
+
+[option."upscaler.toggle_key"]
+type = "key"
+format = "vk-name"
+allowed = "F1-F24"
+none = "none"
+label = "Upscaling key"
+help = "Turns upscaling on and off while you play."
+apply = "live"
+shipped = "F10"
+
+[option."upscaler.particle_samples"]
+type = "bool"
+label = "High-resolution particles"
+help = "Draws fire and particle effects at your display's resolution. Dense effects can cost more GPU time."
+apply = "live"
+shipped = "1"
+
+[option."upscaler.fsr_fp16"]
+type = "enum"
+label = "FSR 16-bit shaders"
+help = "FSR's half-precision shaders, for upscaling and Frame Generation. Automatic uses them on graphics cards that support them (the Steam Deck does)."
+values = [
+  { value = "auto", label = "Automatic" },
+  { value = "on", label = "On" },
+  { value = "off", label = "Off" },
+]
+level = "advanced"
+apply = "restart"
+shipped = "auto"
+
+[option."upscaler.game_aa_off"]
+type = "bool"
+label = "Turn off game anti-aliasing when needed"
+help = "Upscaling, Frame Generation and Stereo 3D need the game's own anti-aliasing off. On turns it off while one of them runs and restores your setting when none does."
+level = "advanced"
+apply = "live"
+shipped = "1"
+
+[option."upscaler.compare"]
+type = "bool"
+label = "Compare with plain scaling"
+help = "The left half of the screen shows the frame scaled up without the upscaler."
+level = "advanced"
+apply = "live"
+shipped = "0"
+
+# ---------------------------------------------------------------- [fg]
+
+[option."fg.enabled"]
+type = "bool"
+label = "Frame Generation"
+help = "Shows generated frames between the rendered ones, for smoother motion."
+when = { "fg.mode" = "d3d12" }
+apply = "live"
+shipped = "1"
+
+[option."fg.backend"]
+type = "enum"
+label = "Frame generator"
+help = "Automatic uses DLSS on NVIDIA graphics cards and AMD FSR 3.1 (2× only) on all others, or when DLSS can't start."
+values = [
+  { value = "auto", label = "Automatic" },
+  { value = "dlss", label = "DLSS Frame Generation (NVIDIA)" },
+  { value = "fsr", label = "FSR 3.1 (2×)" },
+]
+when = { "fg.mode" = "d3d12" }
+apply = "restart"
+shipped = "auto"
+
+[option."fg.count"]
+type = "enum"
+label = "Frame Generation multiplier"
+help = "Frames shown for each rendered frame. 3× to 6× need DLSS on an RTX 50 graphics card. Automatic picks a multiplier that reaches the target frame rate."
+values = [
+  { value = "2", label = "2×" },
+  { value = "3", label = "3×" },
+  { value = "4", label = "4×" },
+  { value = "5", label = "5×" },
+  { value = "6", label = "6×" },
+  { value = "auto", label = "Automatic" },
+]
+when = { "fg.mode" = ["d3d12", "on"] }
+apply = "live"
+shipped = "2"
+
+[option."fg.toggle_key"]
+type = "key"
+format = "vk-name"
+allowed = "F1-F24"
+none = "none"
+label = "Frame Generation key"
+help = "Turns Frame Generation on and off while you play."
+when = { "fg.mode" = "d3d12" }
+apply = "live"
+shipped = "F9"
+
+[option."fg.auto_cap"]
+type = "bool"
+label = "Automatic frame rate cap"
+tweak_page = "frames"
+help = "With Frame Generation, holds the rendered frame rate so that rendered and generated frames together fit the target frame rate and stay evenly spaced."
+when = { "fg.mode" = "d3d12" }
+apply = "live"
+shipped = "1"
+
+[option."fg.target_hz"]
+type = "int"
+label = "Target frame rate"
+help = "Rendered and generated frames per second to aim for with Frame Generation."
+unit = "Hz"
+min = 30
+max = 1000
+special = [{ value = 0, label = "Display refresh rate" }]
+when = { "fg.mode" = ["d3d12", "on"] }
+level = "advanced"
+apply = "live"
+shipped = "0"
+
+[option."fg.count_min"]
+type = "int"
+label = "Automatic multiplier: lowest"
+min = 2
+max = 6
+step = 1
+when = { "fg.mode" = ["d3d12", "on"], "fg.count" = "auto" }
+level = "advanced"
+apply = "live"
+shipped = "2"
+
+[option."fg.count_max"]
+type = "int"
+label = "Automatic multiplier: highest"
+min = 2
+max = 6
+step = 1
+when = { "fg.mode" = ["d3d12", "on"], "fg.count" = "auto" }
+level = "advanced"
+apply = "live"
+shipped = "4"
+
+[option."fg.hudless"]
+type = "bool"
+label = "Keep the HUD steady"
+help = "Generates frames from the picture without the HUD where the game provides one, so the HUD doesn't warp."
+when = { "fg.mode" = ["d3d12", "on"] }
+level = "advanced"
+apply = "live"
+shipped = "1"
+
+[option."fg.present_thread"]
+type = "enum"
+label = "Present thread"
+help = "Shows frames from a thread of their own, evenly spaced, so the game doesn't wait for them."
+values = [
+  { value = "1", label = "On" },
+  { value = "0", label = "Off (the game waits)" },
+  { value = "2", label = "Own backbuffer, inline presents", level = "debug" },
+]
+when = { "fg.mode" = "d3d12" }
+level = "advanced"
+apply = "restart"
+shipped = "1"
+
+# ---------------------------------------------------------------- [reflex]
+
+[option."reflex.mode"]
+type = "enum"
+label = "NVIDIA Reflex"
+help = "Shortens the delay between your input and the picture. NVIDIA graphics cards only."
+values = [
+  { value = "off", label = "Off" },
+  { value = "on", label = "On" },
+  { value = "boost", label = "On + Boost", help = "Keeps GPU clocks high." },
+]
+apply = "live"
+shipped = "on"
+
+[option."reflex.fps_limit"]
+type = "float"
+label = "Frame rate cap"
+help = "The most frames per second the game renders. Generated frames come on top: 36 with 2× shows 72."
+unit = "fps"
+min = 20
+max = 360
+step = 1
+special = [{ value = 0, label = "No cap" }]
+apply = "live"
+shipped = "0"
+
+[option."reflex.limiter"]
+type = "enum"
+label = "How the cap is enforced"
+values = [
+  { value = "auto", label = "Automatic", help = "The mod's wait while Frame Generation runs, else Reflex's." },
+  { value = "driver", label = "Reflex (driver)", help = "Reflex's own cap, while Reflex is on." },
+  { value = "cpu", label = "Mod (CPU wait)", help = "The mod waits after each frame. Works without Reflex too." },
+]
+level = "advanced"
+apply = "live"
+shipped = "auto"
+
+[option."reflex.markers"]
+type = "bool"
+label = "Latency markers"
+help = "Tells the NVIDIA driver where each frame starts and ends. Without them Reflex can cost frame rate."
+level = "advanced"
+apply = "live"
+shipped = "1"
+
+# ---------------------------------------------------------------- [stereo]
+
+[option."stereo.mode"]
+type = "enum"
+label = "Stereo 3D"
+help = "Draws a picture for each eye, side by side, for 3D glasses and displays, at about half the frame rate."
+values = [
+  { value = "off", label = "Off" },
+  { value = "auto", label = "On stereo displays", help = "When the game is on a side-by-side 3D display, such as XREAL glasses in 3D mode, or streamed to one." },
+  { value = "sbs", label = "Always" },
+]
+stereo = { auto = "auto", sbs = "sbs", off = "off" }
+apply = "live"
+shipped = "off"
+
+[option."stereo.output"]
+type = "enum"
+label = "Side-by-side format"
+values = [
+  { value = "auto", label = "Automatic", help = "Half side by side on the desktop, full side by side in a 3D stream." },
+  { value = "hsbs", label = "Half side by side", help = "Each eye is squeezed into half the picture and the display stretches it back." },
+  { value = "sbs", label = "Full side by side", help = "Each eye at full resolution, in a picture twice as wide." },
+]
+stereo = { auto = "auto", sbs = "sbs" }
+apply = "restart"
+shipped = "auto"
+
+[option."stereo.separation"]
+type = "float"
+label = "Eye separation"
+help = "Each eye's offset from the centre (32.5 mm = 65 mm between the eyes). Larger makes depth stronger."
+unit = "mm"
+min = 0
+max = 100
+step = 0.5
+precision = 1
+marks = [{ value = 32.5, label = "Typical" }]
+apply = "live"
+shipped = "32.5"
+
+[option."stereo.convergence"]
+type = "float"
+label = "Screen distance"
+help = "What sits this far away appears at screen depth; closer comes out of the screen. 0 = parallel eyes."
+unit = "m"
+min = 0
+max = 50
+step = 0.25
+precision = 2
+apply = "live"
+shipped = "4"
+
+[option."stereo.swap"]
+type = "bool"
+label = "Swap eyes"
+help = "Left eye on the right (cross-eyed viewing)."
+level = "advanced"
+apply = "live"
+shipped = "0"
+
+[option."stereo.cursor"]
+type = "enum"
+label = "Map and menu cursor"
+help = "At scene depth puts the pointer on the map or button under it, so both eyes see it in the same place."
+values = [
+  { value = "game", label = "Game's cursor" },
+  { value = "depth", label = "At scene depth" },
+]
+level = "advanced"
+apply = "live"
+shipped = "depth"
+
+[option."stereo.aim_eye"]
+type = "enum"
+label = "Predator Bow aiming eye"
+help = "The eye that lines up with the bow's first-person sight."
+values = [
+  { value = "left", label = "Left eye" },
+  { value = "right", label = "Right eye" },
+  { value = "center", label = "Between the eyes" },
+]
+level = "advanced"
+apply = "live"
+shipped = "left"
+
+[option."stereo.markers"]
+type = "bool"
+label = "World marker depth"
+help = "Puts tracked icons, bow sights and the scanning reticle at the depth of what they point at, or of what is in front of it."
+level = "advanced"
+apply = "live"
+shipped = "1"
+
+[option."stereo.show"]
+type = "enum"
+label = "Eyes shown"
+help = "Shows one eye, or the difference between them."
+values = [
+  { value = "sbs", label = "Both eyes" },
+  { value = "left", label = "Left eye" },
+  { value = "right", label = "Right eye" },
+  { value = "diff", label = "Difference" },
+]
+level = "debug"
+apply = "live"
+shipped = "sbs"
+
+# ---------------------------------------------------------------- [display]
+
+[option."display.resolution"]
+type = "string"
+pattern = '^(game|desktop|[0-9]+x[0-9]+)$'
+label = "Resolution"
+help = "game: as on the game's Display page; desktop: your display's own size; or a size your display has, such as 5120x1440, even if the game doesn't list it."
+apply = "live"
+shipped = "game"
+
+[option."display.refresh"]
+type = "string"
+pattern = '^(game|max|[0-9]+)$'
+label = "Refresh rate"
+help = "game: the game's choice. max: the highest the mode has. A number in Hz: the highest rate at or below it."
+apply = "live"
+shipped = "game"
+
+[option."graphics.window_mode"]
+type = "enum"
+label = "Window mode"
+help = "HDR on this monitor needs the game to start in Borderless, so restart once more after changing it here."
+values = [
+  { value = "game", label = "Use the game's setting" },
+  { value = "0", label = "Windowed" },
+  { value = "1", label = "Borderless" },
+  { value = "2", label = "Fullscreen" },
+]
+apply = "live"
+shipped = "game"
+
+# ---------------------------------------------------------------- [hdr]
+
+[option."hdr.desktop"]
+type = "bool"
+label = "HDR on this monitor"
+help = "Real HDR on an HDR monitor, in Borderless; Stereo 3D and FSR stay in SDR. On Linux it needs the monitor in HDR mode, PROTON_ENABLE_WAYLAND=1 and PROTON_ENABLE_HDR=1; if the game was in Fullscreen, set Game window mode at startup to Borderless too."
+apply = "restart"
+shipped = "0"
+
+[option."hdr.highlights"]
+type = "enum"
+label = "HDR highlights"
+help = "How bright clouds, sky and sunlit surfaces get. Shadows and the HUD don't change."
+values = [
+  { value = "soft", label = "Soft" },
+  { value = "standard", label = "Standard" },
+  { value = "strong", label = "Strong" },
+]
+when_any = [{ "hdr.desktop" = true }, { "hdr.stream" = true }]
+apply = "restart"
+shipped = "standard"
+
+[option."hdr.hud_white"]
+type = "enum"
+label = "HDR HUD brightness"
+help = "Brightness of the HUD during play, separate from the picture's. Full-screen menus follow HDR paper white."
+values = [
+  { value = "0", label = "Same as paper white" },
+  { value = "80", label = "80 nits" },
+  { value = "100", label = "100 nits" },
+  { value = "120", label = "120 nits" },
+  { value = "150", label = "150 nits" },
+  { value = "203", label = "203 nits" },
+  { value = "250", label = "250 nits" },
+  { value = "300", label = "300 nits" },
+]
+when = { "hdr.desktop" = true }
+apply = "restart"
+shipped = "0"
+
+[option."hdr.paper_white"]
+type = "int"
+label = "HDR paper white (nits)"
+help = "Brightness of the game's white in HDR. 203 is the HDR reference level."
+min = 80
+max = 500
+when = { "hdr.desktop" = true }
+level = "advanced"
+apply = "restart"
+shipped = "203"
+
+[option."hdr.peak"]
+type = "int"
+label = "HDR peak brightness (nits)"
+help = "Ceiling for HDR highlights. 0 uses the monitor's reported peak, at most 1000; set your monitor's real peak if it reports none or a wrong one."
+min = 0
+max = 10000
+when = { "hdr.desktop" = true }
+level = "advanced"
+apply = "restart"
+shipped = "0"
+
+[option."hdr.stream"]
+type = "bool"
+label = "HDR in Quiver streams"
+help = "Use Borderless with the game's resolution and refresh rate, and turn off upscaling, both mod keys and Stereo 3D. Frame Generation also needs Upscaling in HDR streams."
+apply = "restart"
+shipped = "0"
+
+[option."hdr.stream_sr"]
+type = "bool"
+label = "Upscaling in HDR streams"
+help = "DLSS in a 1920×1080 HDR stream at 60 or 120 Hz on NVIDIA graphics cards, with the game's anti-aliasing and the ordinary Upscaling off."
+when = { "hdr.stream" = true }
+apply = "restart"
+shipped = "0"
+
+[option."hdr.startup_window_mode"]
+file = "startup"
+section = "Graphics"
+key = "WindowMode"
+type = "enum"
+label = "Game window mode at startup"
+help = "Set Borderless for HDR: it is written to the game's settings before launch, so HDR works from the first start. For Quiver streams use a separate Quiver profile with its own game settings."
+values = [
+  { value = "0", label = "Windowed" },
+  { value = "1", label = "Borderless" },
+  { value = "2", label = "Fullscreen" },
+]
+when_any = [{ "hdr.stream" = true }, { "hdr.desktop" = true }]
+level = "advanced"
+apply = "restart"
+
+# ---------------------------------------------------------------- [graphics]: the game's own settings, live
+
+[option."graphics.environment"]
+type = "enum"
+label = "Environment quality"
+help = "The game's Environment Quality ({settings} EnvironmentQuality)."
+values = [
+  { value = "game", label = "Use the game's setting" },
+  { value = "0", label = "Low" },
+  { value = "1", label = "Medium" },
+  { value = "2", label = "High" },
+  { value = "3", label = "Very High" },
+  { value = "4", label = "Ultra High" },
+]
+apply = "live"
+shipped = "game"
+
+[option."graphics.texture"]
+type = "enum"
+label = "Texture quality"
+help = "The game's Texture Quality ({settings} TextureQuality)."
+values = [{ value = "game", label = "Use the game's setting" }]
+apply = "live"
+shipped = "game"
+
+[option."graphics.shadow"]
+type = "enum"
+label = "Shadow quality"
+help = "The game's Shadow Quality ({settings} ShadowQuality)."
+values = [{ value = "game", label = "Use the game's setting" }]
+apply = "live"
+shipped = "game"
+
+[option."graphics.ssao"]
+type = "enum"
+label = "Ambient occlusion"
+help = "The game's Ambient Occlusion ({settings} SSAO)."
+values = [
+  { value = "game", label = "Use the game's setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "SSAO" },
+  { value = "2", label = "HBAO+" },
+]
+apply = "live"
+shipped = "game"
+
+[option."graphics.antialiasing"]
+type = "enum"
+label = "Anti-aliasing"
+help = "The game's Anti-Aliasing ({settings} AntiAliasingMode). Upscaling, Frame Generation and Stereo 3D can turn it off while they run."
+values = [
+  { value = "game", label = "Use the game's setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "FXAA" },
+]
+apply = "live"
+shipped = "game"
+
+[option."graphics.bloom"]
+type = "enum"
+label = "Bloom"
+help = "Glow around bright light ({settings} Bloom)."
+values = [
+  { value = "game", label = "Use the game's setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "On" },
+]
+apply = "live"
+shipped = "game"
+
+[option."graphics.vsync"]
+type = "enum"
+label = "VSync"
+help = "The game's VSync ({settings} VSync)."
+values = [
+  { value = "game", label = "Use the game's setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "On" },
+]
+apply = "live"
+shipped = "game"
+
+# ---------------------------------------------------------------- [camera]
+
+[option."camera.distance"]
+type = "int"
+label = "Camera distance"
+help = "How far the camera stays behind your character; walls still push it in. Cutscenes keep their own framing."
+unit = "%"
+min = 50
+max = 250
+step = 5
+apply = "live"
+shipped = "100"
+
+[option."camera.fov"]
+type = "int"
+label = "Field of view"
+help = "Widens or narrows the player camera. On an ultrawide screen a wider view stretches the edges: try Camera distance first."
+unit = "%"
+min = 60
+max = 150
+step = 5
+apply = "live"
+shipped = "100"
+
+# ---------------------------------------------------------------- [cloth]
+
+[option."cloth.mode"]
+type = "enum"
+label = "Cloth simulation"
+help = "The game moves cloth less often than it draws frames, and less often still further away, which looks choppy at high frame rates."
+values = [
+  { value = "game", label = "Game default" },
+  { value = "render", label = "Every frame", help = "Smooth near the camera. Costs CPU in crowds." },
+  { value = "scale", label = "Scaled (diagnostics)", level = "debug" },
+]
+apply = "live"
+shipped = "game"
+
+# ---------------------------------------------------------------- [trace]
+
+[option."trace.enabled"]
+type = "enum"
+label = "Frame recorder"
+help = "Records frames on request for rendering research. Lab only runs it in Quiver lab instances; it costs nothing until a capture is requested."
+values = [
+  { value = "auto", label = "Lab only" },
+  { value = "on", label = "On" },
+  { value = "off", label = "Off" },
+]
+level = "debug"
+apply = "restart"
+shipped = "auto"
+
+# ---------------------------------------------------------------- metrics (Quiver SIGHT-HUD 3.18)
+# Every present the mod makes, so Quiver's HUD shows the base frame rate and the frame-generation
+# multiplier without Reflex (src/core/frame_metrics.cpp declares the same descriptors; keep them
+# together). `frame` carries the ring records (real, generated, real alone); the gauges stand in
+# for a Quiver without a ring.
+
+[metric.frame]
+kind = "frame"
+label = "Presents"
+help = "One record per Present the mod makes: generated, real after generated, or real alone."
+clock = "qpc"
+key = "present_seq"
+fields = ["game_present", "present_call", "present_return"]
+sample = "per-frame"
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.real"]
+kind = "gauge"
+label = "Rendered FPS"
+short = "BASE"
+help = "Frames the game rendered per second."
+unit = "fps"
+format = { precision = 0 }
+better = "higher"
+sample = 2
+roles = ["fps.base"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fps.generated"]
+kind = "gauge"
+label = "Generated FPS"
+short = "GEN"
+help = "Generated frames presented per second."
+unit = "fps"
+format = { precision = 0 }
+sample = 2
+roles = ["fps.generated"]
+group = "Frame generation"
+level = "advanced"
+
+[metric."fg.multiplier"]
+kind = "gauge"
+label = "FG multiplier"
+help = "Presents per rendered frame; 1 while no frames are generated."
+unit = "x"
+format = { precision = 1 }
+sample = 2
+roles = ["fg.ratio"]
+group = "Frame generation"
+level = "advanced"
+
+# ---------------------------------------------------------------- Quiver Tweaks (design/TWEAKS.md 7)
+# What a port implements itself: Quiver's own mechanism for these tweaks stands down (unless the
+# person prefers Quiver's, where `off` exists), and a tweak's value flows into the option as a
+# default under the profile's own value.
+
+[provides."fps.cap"]
+option = "reflex.fps_limit"
+off = 0
+
+[provides."latency.mode"]
+option = "reflex.mode"
+map = { off = "off", on = "on", app = "@keep" }
+off = "off"
