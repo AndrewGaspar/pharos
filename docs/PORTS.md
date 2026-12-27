@@ -153,6 +153,20 @@ Syndicate's fix is `dist/ports/syndicate-skip-intros` (`quiver mods 1875 install
 
 In English-language lab launches, Odyssey reached the first visible “Press any key” prompt in 58 seconds with the five startup movies and 22 seconds with them hidden (r27–28). Valhalla reached its prompt in 59 and 18 seconds respectively (r47–48, six movies). Both recipes cover the 17 installed localizations.
 
+Mirage, Shadows and Black Flag Resynced have the same kind of fix. None of the three has been launched with its fix yet. Every listed file was checked against the installs on rayblaster on 2026-12-27 (static), and no other movie sits in a language folder.
+
+| Game | Package | Logos hidden | Files | Playing time hidden, in English |
+|---|---|---|---|---|
+| Mirage (6100) | `dist/ports/mirage-skip-intros` | Ubisoft, Anvil, Intel, series' 15th anniversary | 46, 14 languages | 76 s |
+| Shadows (1081) | `dist/ports/shadows-skip-intros` | Ubisoft, Anvil, Intel | 42, 13 languages | 34 s |
+| Black Flag Resynced (66088) | `dist/ports/blackflag-skip-intros` | Ubisoft, Anvil | 41, 13 languages | 30 s |
+
+- The time is the sum of the movies' lengths (static, ffprobe), not a measured saving: the games may load behind them, as Syndicate does, and may not play all of them.
+- Like the older fixes, these hide the epilepsy warning, the autosave notice and the disclaimer as well as the logos.
+- **Kept:** `videos/HUB_*` in Shadows and Resynced (an 11 s Animus Hub opening in two sizes, a 23 s series film and a 91 s film). They are neither logos nor notices, and when they play is not known. A [public guide](https://www.magicgameworld.com/?p=147529) for Resynced renames them too.
+- Public guides name the same logos and notices for [Mirage](https://magicgameworld.com/?p=83817) and Resynced. The Anvil logo in Shadows is listed from its file and its name in the executable. The Intel logo's name was not found in Shadows' executable.
+- The product numbers are those of our copies. The Ubisoft Connect copies of Shadows and Resynced have other numbers and were not looked at.
+
 ## Aegis • Odyssey
 
 Aegis 0.1.0-dev.6 supplies HDR10 input to DLSS Frame Generation when Odyssey outputs HDR. When Odyssey switches to a linear FP16 scRGB backbuffer, Aegis converts the scene to PQ before interpolation and converts each generated frame back to scRGB for presentation. The game’s real frames retain their original color. In an RTX 5090 lab capture of Odyssey’s main menu at 1280×720, the same highlights peaked at 399 nits in the real frame on both builds. The generated peak was 80 nits on dev.5 and 398 nits on dev.6. Among pixels above 100 nits in the real image, median generated brightness rose from 47% to 99.7% of the corresponding real pixel.

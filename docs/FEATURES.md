@@ -195,7 +195,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Keys to switch it on and off | lab | built | lab | lab | lab | no | no | no |
 | Settings in the Quiver panel | lab | lab | lab | lab | lab | no | no | no |
 | Base frame rate and multiplier in Quiver's HUD | built | built | lab | built | built | no | no | no |
-| Skip intro videos | game | lab | lab | lab | lab | no | no | no |
+| Skip intro videos | game | lab | lab | lab | lab | built | built | built |
 | Faster title screen | lab | ? | ? | ? | ? | ? | ? | ? |
 | Works without an NVIDIA card | **yes** | **yes** | lab | built | built | on paper | on paper | on paper |
 | Steam Deck presets | lab | no | no | no | no | no | no | no |
@@ -676,9 +676,11 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Mirage
 
-7 on paper, 33 no, 2 n/a, 25 ?.
+1 built, 7 on paper, 32 no, 2 n/a, 25 ?.
 
-**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+
+**Built, not checked:** Skip intro videos.
 
 **Unknown:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Field of view; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Learn More pages drawn for the phone; Faster title screen.
 
@@ -745,7 +747,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
 | Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
 | Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
-| Skip intro videos | no | The intro videos were seen running. | main menu only, r1 |
+| Skip intro videos | built | Four logos and three notices in 14 languages. The intro videos were seen running in r1. | [PORTS.md](PORTS.md) "None of the three has been launched" |
 | Faster title screen | ? |  |  |
 | Works without an NVIDIA card | on paper | Its menu offers FSR and XeSS. | main menu only, r1 |
 | Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
@@ -760,9 +762,11 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Shadows
 
-10 on paper, 38 no, 2 n/a, 17 ?.
+1 built, 10 on paper, 37 no, 2 n/a, 17 ?.
 
-**Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+
+**Built, not checked:** Skip intro videos.
 
 **Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Learn More pages drawn for the phone; Faster title screen.
 
@@ -829,7 +833,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
 | Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
 | Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
-| Skip intro videos | no |  | [SHADOWS.md](SHADOWS.md) "Files only: `UbisoftLogo`, `ANVIL_Logo`, `INTEL_Logo`" |
+| Skip intro videos | built | Three logos and three notices in 13 languages. The Animus Hub's films still play. | [PORTS.md](PORTS.md) "None of the three has been launched" |
 | Faster title screen | ? |  |  |
 | Works without an NVIDIA card | on paper |  | [SHADOWS.md](SHADOWS.md) "Upscaling itself, FSR for other GPUs, Reflex, native HDR" |
 | Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
@@ -844,9 +848,11 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Black Flag Resynced
 
-15 on paper, 35 no, 2 n/a, 15 ?.
+1 built, 15 on paper, 34 no, 2 n/a, 15 ?.
 
-**Missing:** Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+
+**Built, not checked:** Skip intro videos.
 
 **Unknown:** Quality modes and render scale during play; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Learn More pages drawn for the phone; Faster title screen.
 
@@ -913,7 +919,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
 | Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
 | Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
-| Skip intro videos | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "static: startup movies in `videos/`" |
+| Skip intro videos | built | Two logos and three notices in 13 languages. The Animus Hub's films still play. | [PORTS.md](PORTS.md) "None of the three has been launched" |
 | Faster title screen | ? |  |  |
 | Works without an NVIDIA card | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR upscaling \| ships, 4.0.3 library" |
 | Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
@@ -940,15 +946,15 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | # | Item | Games | Score |
 | --- | --- | --- | --- |
 | 1 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 8 |
-| 2 | Add: Skip intro videos | Black Flag Resynced | 5 |
-| 3 | Add: Skip intro videos | Mirage | 5 |
-| 4 | Add: Skip intro videos | Shadows | 5 |
-| 5 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
-| 6 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
-| 7 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
-| 8 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
-| 9 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 7 |
-| 10 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 7 |
+| 2 | Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 5 |
+| 3 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
+| 4 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
+| 5 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
+| 6 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
+| 7 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 7 |
+| 8 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 7 |
+| 9 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 7 |
+| 10 | Run FSR upscaling and frame generation in Unity (the matrix in FSR.md) | Unity | 7 |
 
 ### Mirage, Shadows, Black Flag Resynced
 
@@ -968,9 +974,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Stereo 3D | Shadows, Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
 | Add: Works with the game's saved shaders | Mirage | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
-| Add: Skip intro videos | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
-| Add: Skip intro videos | Mirage | 3 | 1 | 5 | nobody |  |
-| Add: Skip intro videos | Shadows | 3 | 1 | 5 | nobody |  |
+| Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
 | Add: Steam Deck presets | Mirage | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Add: Steam Deck presets | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |

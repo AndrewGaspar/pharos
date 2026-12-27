@@ -100,7 +100,7 @@ Size is relative: S is a setting or a small fix, M one self-contained feature, L
 | 6 | HUD held to a 16:9 centre on 32:9 | M | A stretched-HUD option exists; its behaviour is unknown |
 | 7 | Every graphics setting live in Sight | M | The settings are the game's own; the apply path must be found |
 | 8 | Cloth at the frame rate | S | Same method as the other ports |
-| 9 | Skip intro videos | S | Files only: `UbisoftLogo`, `ANVIL_Logo`, `INTEL_Logo` and three notices per language |
+| 9 | Skip intro videos | S | Built, not checked live: `dist/ports/shadows-skip-intros` ([PORTS.md](PORTS.md#skip-intro-videos)) |
 | 10 | Crowd density, draw distance | L | New game-code work; the game already scales geometry far |
 
 Upscaling itself, FSR for other GPUs, Reflex, native HDR and dynamic resolution are **not** gaps on paper.
@@ -111,7 +111,7 @@ Stereo is a really rendered second view, as in Origins (decided 2026-12-27). The
 [STEREO_PLAN.md](STEREO_PLAN.md): record each command list once per eye, as Bifrost does, starting with ray tracing
 limited to the Hideout and zero separation. It replaces this survey's first suggestion of a second eye built from depth.
 
-**First feature to build:** the passive Direct3D 12 probe that plan starts with. Skip intros can ship beside it.
+**First feature to build:** the passive Direct3D 12 probe that plan starts with. The skip-intros fix is built and waits for a live check.
 
 ## Shared with other ports
 

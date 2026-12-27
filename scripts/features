@@ -133,13 +133,15 @@ def check_plan(where, item):
 
 
 def check_cell(where, c, f, g, game_ids, docs):
-    for odd in set(c) - {"state", "note", "evidence", "problem", "todo", "value", "effort", "who", "blocked", "with", "doing", "unsurveyed"}:
+    for odd in set(c) - {"state", "note", "evidence", "problem", "todo", "value", "effort", "who", "blocked", "with", "doing", "fix", "unsurveyed"}:
         fail(f"{where}: unknown field {odd}")
     if c["state"] not in STATES:
         fail(f"{where}: no state {c['state']}")
         c["state"] = "unknown"
     check_plan(where, c)
-    if g.get("survey") and c["state"] in ("person", "lab", "built"):
+    if "fix" in c and not (ROOT / c["fix"] / "quiver-mod.toml").is_file():
+        fail(f"{where}: fix = {c['fix']} has no quiver-mod.toml")
+    if g.get("survey") and c["state"] in ("person", "lab", "built") and "fix" not in c:
         fail(f"{where}: {c['state']} is for a mod, and {g['id']} has none (survey = true)")
     if g.get("survey") and c["state"] == "native" and not re.search(r"\br\d+", c.get("evidence", "")):
         fail(f"{where}: native needs the lab run that showed it; paper is for what files and public sources say")

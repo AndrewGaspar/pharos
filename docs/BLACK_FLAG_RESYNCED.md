@@ -91,7 +91,7 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 | Head window, OpenXR | missing | static |
 | Crowd density, draw distance | draw distance has a setting; no crowd setting | config |
 | Cloth at full rate | 30 fps cloth reported | public, July; mods change it |
-| Skip intro videos | missing | static: startup movies in `videos/`; mods do it |
+| Skip intro videos | built, not checked live | `dist/ports/blackflag-skip-intros` ([PORTS.md](PORTS.md#skip-intro-videos)) |
 | Touch controls, readable text on phones | missing | nothing found |
 
 ## Loading a mod, and what argues against it
@@ -124,11 +124,11 @@ Effort is a judgement from our earlier ports, not a measurement.
 3. **Wide displays** (small to medium): cutscene pillarbox, wider field of view, camera distance.
 4. **HDR under Proton** (unknown until run): may need nothing, or only launch settings.
 5. **Settings live in Sight** (medium): the names are plain in the ini; the apply path has to be found.
-6. **Skip intros** (small): a file fix like our others. Cloth rate (small to medium).
+6. **Skip intros:** built, to be checked live. Cloth rate (small to medium).
 7. **Head window** (medium, after stereo). Tobii's own support might be fed instead; not examined.
 
 **First to build:** the D3D12 base shared with Shadows, aimed at the second view: loading, the shader bank
-reader, and reading the camera. Skip intros can ship beside it, since it needs no code in the game.
+reader, and reading the camera. The skip-intros fix needs no code in the game and is built already.
 
 ## What a second view has to deal with here (static: names compared with ACShadows.exe)
 

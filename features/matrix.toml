@@ -2,7 +2,7 @@
 #
 # [[game]]     options = its option files, of which those that exist are read for the keys (dist/options/ is the
 #              layout with one catalogue; drop the older paths once it is on master). survey = true: no port yet, so a
-#              cell can only be paper, native, missing, na or unknown, and one left out counts as unknown. Its paper and
+#              cell can only be paper, native, missing, na or unknown (or have a fix), and one left out counts as unknown. Its paper and
 #              unknown cells make one backlog item, an unmodified run (doing = who is on that run), and what is
 #              missing waits for a mod that loads, unless the cell says blocked = "" or names something else. Take
 #              survey away when the mod loads. priority = true: its work comes before the other games'.
@@ -11,11 +11,12 @@
 #              edit here. "touch.*" takes every key with that start that no feature names in full.
 #              value, effort (1 to 5), who (unattended | eyes | decision) and blocked plan the work of adding it
 #              to a game. needs = a feature that must exist in the game first. uses = shares its options.
-# a cell       <game> = { state, note, evidence, problem, todo, value, effort, who, blocked, with, doing }
+# a cell       <game> = { state, note, evidence, problem, todo, value, effort, who, blocked, with, doing, fix }
 #              state: person | lab | built | native | paper | missing | na | unknown (their meanings: scripts/features).
 #              evidence: DOC.md "words that stand in it" (the check looks for them), a lab run, or "static" with a path.
 #              problem = a known fault. todo = the next step, when adding or checking it isn't the whole story.
 #              with = <game>: the same piece of work as that game's cell. doing = the branch or agent on it now.
+#              fix = the folder of a Quiver package that does this alone, without a mod in the game.
 # [[task]]     work that isn't a cell.
 # Don't write option keys into notes or quote them as evidence: they would go stale at a rename.
 
@@ -1130,9 +1131,9 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Odyssey reached the first visib
 valhalla = { state = "lab", evidence = 'PORTS.md "Valhalla reached its prompt in 59 and 18 seconds respectively"; r47, r48' }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Skip intro videos (`dist/ports/syndicate-skip-intros`)"; r6 to r8' }
 unity = { state = "lab", evidence = 'LUMIERE.md "a Quiver fix that hides the startup movies (live, r24)"' }
-mirage = { state = "missing", evidence = 'main menu only, r1', note = "The intro videos were seen running.", blocked = "" }
-shadows = { state = "missing", evidence = 'SHADOWS.md "Files only: `UbisoftLogo`, `ANVIL_Logo`, `INTEL_Logo`"', blocked = "" }
-blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "static: startup movies in `videos/`"', blocked = "" }
+mirage = { state = "built", fix = "dist/ports/mirage-skip-intros", evidence = 'PORTS.md "None of the three has been launched"', note = "Four logos and three notices in 14 languages. The intro videos were seen running in r1.", todo = "Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced", effort = 1 }
+shadows = { state = "built", fix = "dist/ports/shadows-skip-intros", evidence = 'PORTS.md "None of the three has been launched"', note = "Three logos and three notices in 13 languages. The Animus Hub's films still play.", todo = "Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced", effort = 1 }
+blackflag = { state = "built", fix = "dist/ports/blackflag-skip-intros", evidence = 'PORTS.md "None of the three has been launched"', note = "Two logos and three notices in 13 languages. The Animus Hub's films still play.", todo = "Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced", effort = 1 }
 
 [[feature]]
 id = "load"

@@ -39,7 +39,9 @@ profile. The mod’s Options page exposes the available rendering controls. **Sk
 separate fix for each game. It skips startup logos and localized notices. Quiver provides the Origins
 fix. The repository includes packages for [Odyssey](dist/ports/odyssey-skip-intros),
 [Valhalla](dist/ports/valhalla-skip-intros), [Unity](dist/ports/unity-skip-intros) and
-[Syndicate](dist/ports/syndicate-skip-intros). [Build and install from source](#build-from-source).
+[Syndicate](dist/ports/syndicate-skip-intros). Those for [Mirage](dist/ports/mirage-skip-intros),
+[Shadows](dist/ports/shadows-skip-intros) and [Black Flag Resynced](dist/ports/blackflag-skip-intros)
+are built but not yet checked in the game. [Build and install from source](#build-from-source).
 
 ## Pharos results (RTX 5070 Laptop, 2560x1600, Discovery Tour / Siwa village, uncapped)
 
