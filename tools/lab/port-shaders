@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Build a shader lookup table for Aegis, Bifrost or the Mirage port from an installed game's shader bank."""
+"""Build a shader lookup table for Aegis, Bifrost or the Mirage port from an installed game's shader bank.
+
+shadows and resynced, and --all for every shader of a D3D12 bank, are for tools/lab/probe-report. Keep
+those tables out of the repository."""
 import argparse
 import struct
 from pathlib import Path
@@ -83,6 +86,24 @@ def odyssey(data):
         pos += size
 
 
+def dxil_ranges(blob):
+    # Pipeline validation data: register type, space, first and last slot of every binding. It has no
+    # constant buffer sizes.
+    kind = {1: "s", 2: "b", 3: "t", 4: "t", 5: "t", 6: "u", 7: "u", 8: "u", 9: "u"}
+    for tag, body in chunks(blob):
+        if tag != b"PSV0":
+            continue
+        info, = unpack(body, 0)
+        count, = unpack(body, 4 + info)
+        if not count:
+            return
+        step, = unpack(body, 8 + info)
+        for i in range(count):
+            what, space, first, last = unpack(body, 12 + info + i * step, 4)
+            slot = str(first) if first == last else f"{first}-{'all' if last == 0xffffffff else last}"
+            yield f"{kind.get(what, '?')}{slot}/space{space}"
+
+
 def register_ranges(blob):
     # SM5.1 declarations carry the register-space number even with RDEF stripped.
     # The immediate indices of each range operand are its ID, first and last slot.
@@ -114,26 +135,32 @@ def register_ranges(blob):
             offset += count
 
 
-def valhalla(data):
+def anvil12(data, everything=False):
     if data[:4] != b"SBIN":
-        raise ValueError("expected a Valhalla SBIN file")
+        raise ValueError("expected an SBIN file")
     pos, count = unpack(data, 4, 2)
     sources = {"temporalaa.hlsl", "convertlinearz.hlsl", "uicompositing.hlsl",
                "fsr.hlsl", "motionvectordebug.hlsl", "upscaleutils.hlsl"}
     for _ in range(count):
         header, size = unpack(data, pos, 2)
-        length, = unpack(data, pos + 24)
-        if header != length + 28 or size < 32 or pos + header + size > len(data):
+        # Name length and name: at +24 and +28 in Valhalla and Mirage, +32 and +37 in Shadows and Resynced.
+        for at, start in ((24, 28), (32, 37)):
+            length, = unpack(data, pos + at)
+            if header == length + start:
+                break
+        else:
+            raise ValueError(f"unknown SBIN record header at {pos}")
+        if size < 32 or pos + header + size > len(data):
             raise ValueError(f"invalid SBIN record at {pos}")
-        name = bytes(b ^ b"SBIN"[i % 4] for i, b in enumerate(data[pos + 28:pos + header]))
+        name = bytes(b ^ b"SBIN"[i % 4] for i, b in enumerate(data[pos + start:pos + header]))
         stage, source, permutation = name.rstrip(b"\0").decode("ascii").split(":", 2)
         blob = data[pos + header:pos + header + size]
         if blob[:4] != b"DXBC" or unpack(blob, 24)[0] != size:
             raise ValueError(f"invalid shader at {pos}")
         pos += header + size
-        if source.lower() in sources:
+        if everything or source.lower() in sources:
             entry = permutation.rsplit(", ", 1)[-1]
-            yield blob[4:20], f"{stage}/{source}/{entry}", " ".join([permutation, *register_ranges(blob)])
+            yield blob[4:20], f"{stage}/{source}/{entry}", " ".join([permutation, *register_ranges(blob), *dxil_ranges(blob)])
     # Mirage's bank ends with a short block (120 bytes) after its last record; Valhalla's doesn't.
     if len(data) - pos >= 256:
         raise ValueError("unexpected trailing SBIN records")
@@ -141,12 +168,16 @@ def valhalla(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("game", choices=["odyssey", "valhalla", "mirage"])
+    parser.add_argument("game", choices=["odyssey", "valhalla", "mirage", "shadows", "resynced"])
+    parser.add_argument("--all", action="store_true", help="every shader, not only those the ports hook (D3D12 banks)")
     parser.add_argument("install", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    bank, scan = ("ShaderDataDX11.bin", odyssey) if args.game == "odyssey" else ("ShaderDataDX12.bin", valhalla)
-    rows = sorted(set(scan((args.install / bank).read_bytes())))
+    if args.game == "odyssey":
+        bank, found = "ShaderDataDX11.bin", odyssey((args.install / "ShaderDataDX11.bin").read_bytes())
+    else:
+        bank, found = "ShaderDataDX12.bin", anvil12((args.install / "ShaderDataDX12.bin").read_bytes(), args.all)
+    rows = sorted(set(found))
     if not rows:
         parser.exit(1, f"No matching shaders in {bank}\n")
     args.output.write_text("".join(f"{key.hex()}\t{role}\t{detail}\n" for key, role, detail in rows))

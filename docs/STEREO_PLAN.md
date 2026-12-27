@@ -123,7 +123,7 @@ the camera's movement twice.
 
 **Both games have such a pass (static: shader names and bindings).** `restir.hlsl` has the same 20 variants in Shadows and
 Resynced, among them `TemporalReservoirUpdate`, `SpatialReservoirUpdate` and a validation pass. The temporal update has
-the same slots in both: 9 inputs, 3 outputs and one constant buffer. Both executables name
+the same slots in both: 10 inputs, 3 outputs and two constant buffers. Both executables name
 `SpatialReservoir...Previous` and `...Current` sets. Here they serve indirect light (`RTGI ReSTIR`); the
 thesis tested direct light only. Which variants run, and which slot is which history, is for the probe.
 
