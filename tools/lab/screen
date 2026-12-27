@@ -11,15 +11,20 @@
 # Half side-by-side stereo ([stereo] mode=sbs, output=hsbs) squeezes each eye into half the width:
 # if the whole frame matches nothing, the left eye stretched back to full width is tried (the game's
 # input is still in full-frame coordinates, which that matches, so the centre stays clickable).
+# Full side by side (a frame twice as wide as one eye): the left eye is the left half as it is.
 set -euo pipefail
 shot=${1:?shot.png}
 ref=$(cd "$(dirname "$0")/.." && pwd)/ref
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 read -r W H < <(magick identify -format '%w %h\n' "$shot")
+F=$W  # what cx is a fraction of
 best_state=unknown best=1 bx=0 by=0
 for view in full left-eye; do
 if [[ $view == full ]]; then
   magick "$shot" -colorspace gray "$tmp/g.png"
+elif ((W > 3 * H)); then
+  magick "$shot" -crop "$((W / 2))x${H}+0+0" +repage -colorspace gray "$tmp/g.png"
+  F=$W W=$((W / 2))
 else
   magick "$shot" -crop "$((W / 2))x${H}+0+0" +repage -resize "${W}x${H}!" -colorspace gray "$tmp/g.png"
 fi
@@ -44,7 +49,7 @@ for row in "title|title.png|400 60 1080 1412|center" "menu|menu.png|600 110 205 
   [[ -n $score && -n $mx ]] || continue
   if awk -v s="$score" -v b="$best" 'BEGIN { exit !(s < b) }'; then
     best=$score best_state=$st
-    bx=$(awk -v x="$x" -v m="$mx" -v w="$sw" -v W="$W" 'BEGIN { printf "%.4f", (x + m + w / 2) / W }')
+    bx=$(awk -v x="$x" -v m="$mx" -v w="$sw" -v W="$F" 'BEGIN { printf "%.4f", (x + m + w / 2) / W }')
     by=$(awk -v y="$y" -v m="$my" -v h="$sh" -v H="$H" 'BEGIN { printf "%.4f", (y + m + h / 2) / H }')
   fi
 done
