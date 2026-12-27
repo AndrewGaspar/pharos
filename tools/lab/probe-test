@@ -35,7 +35,7 @@ run() {  # name, probe: none|off|on, "outside" for a run without the lab's folde
     cp "$build/ports/anvil12-probe/d3d12.dll" "$dir/game/"
     printf '[probe]\r\nenabled=%d\r\ncapture_at=20\r\n' "$([[ $2 == on ]] && echo 1 || echo 0)" > "$dir/game/anvil12-probe.ini"
   fi
-  cp "$lib/dxvk/x86_64-windows/d3d9.dll" "$dir/game/sl.interposer.dll"
+  cp "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
   local lab="Z:${dir//\//\\}\\out"; [[ ${3:-} != outside ]] || lab=
   (cd "$dir/game" && env ${lab:+"QUIVER_LAB_RUN_DIR=$lab"} timeout 120 "$wine" anvil12-probe-test.exe picture.ppm) \
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "$1: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
@@ -49,6 +49,7 @@ fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ $(picture plain) == "$(picture outside)" ]] || bad "the picture differs outside the lab"
 [[ $(ls "$work/outside/game" | wc -l) == 5 && -z $(ls "$work/outside/out") ]] || bad "outside the lab, it wrote something"
 grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Streamline's library loaded unnoticed"
+[[ $(grep -c 'streamline: sl[A-Za-z]* wrapped' "$work/on/out/anvil12-probe.log") == 4 ]] || bad "Streamline's four functions are not wrapped"
 [[ $(wc -l < "$work/off/out/anvil12-probe.log") == 1 ]] || bad "switched off, the log should be one line"
 [[ ! -e $work/off/out/probe ]] || bad "switched off, it wrote a capture"
 [[ ! -e $work/on/out/probe/frame-2.txt ]] || bad "more captures than asked"

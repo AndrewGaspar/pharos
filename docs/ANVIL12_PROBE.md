@@ -55,6 +55,25 @@ denoiser passes with their output sizes.
 - Lists recorded more than 3 frames before the captured one are named but have no contents.
 - Don't measure performance with it on.
 
+## Streamline
+
+`src/ports/anvil12_streamline.cpp` wraps four exports of `sl.interposer.dll` (`slSetConstants`, `slSetTag`, `slSetTagForFrame`,
+`slEvaluateFeature`) by changing the module's export table in memory while it loads. Arguments and results pass through unchanged,
+and the probe calls nothing else in Streamline. The log says for each function whether it was wrapped or isn't exported.
+
+- *Logged:* the camera (projection, clip to previous clip, lens matrix, jitter, position, axes, planes, field of view, flags) per
+  viewport; each tagged buffer's purpose, lifetime, area, size, format and state; each evaluation and its result; errors.
+  The two inverse matrices are left out. Structures of an unknown type are named by type only.
+- *Where:* calls with a command list appear between the passes recorded on it. Constants have no list, so they appear when they
+  are set. The latest constants per viewport are repeated at the start of the capture, since they may have been set before it.
+- *Outside a capture:* only the first call of each kind, in `anvil12-probe.log`.
+- *Not logged:* options set through `slGetFeatureFunction` (DLSS mode, frame generation count, Reflex), and frame numbers: the token
+  is NVIDIA's object, so only its address is shown. The same address may be reused in a later frame.
+- A game that looks a function up before the module's load notification, or by its own means, is not seen.
+
+The structure layouts were compiled against NVIDIA's public headers v2.7.30, v2.8.0 and v2.11.1 (a one-off check). Shadows ships
+2.7.15, which has no public tag, so there they rest on the type check.
+
 ## The offline test
 
 `tools/lab/probe-test` draws known frames with a small Direct3D 12 program, headless in gamescope, under Wine with the
@@ -65,6 +84,8 @@ vkd3d and DXVK of GE-Proton11-12, the Proton the Shadows instance uses. Built by
 - The capture holds what the program did: 4,000 draws recorded on 8 threads with their descriptors, two cameras with
   their exact values, indirect draw, compute queue, render pass, enhanced barrier, acceleration structure build,
   placed and reserved resources. The check fails on a capture with one draw removed.
+- Streamline is played by a stand-in DLL with the same four functions. All 320 calls arrive and return unchanged, with the probe and
+  without, and the capture holds their values in order. The check fails with any of three notes removed. NVIDIA's own DLL was not used.
 - All 124 hooked methods declared in MinGW's header have the slot its C declarations give (a separate one-off check).
   Five newer list methods and one device method match the slots in Microsoft's own header.
 

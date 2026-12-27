@@ -106,6 +106,8 @@ class Frame:
                           "barrier split" if text.endswith((" begin", " end")) else "barrier"] += 1
         elif word == "accel":
             self.accel.append(text)
+        elif word == "NOTE":
+            self.notes.append(text[5:])
         if (text + " ").startswith(WORK):
             which = "g" if word in ("draw", "dispatch-mesh") else "c"
             if word == "indirect":
@@ -116,7 +118,7 @@ class Frame:
             self.work.append(dict(queue=queue, what=text, stage=which, pso=s["pso"], targets=s["targets"],
                                   view=s["view"][which], outputs=list(OrderedDict.fromkeys(outputs)),
                                   inputs=re.findall(r"t:(R\d+)", " ".join(s[which].values()))))
-        elif word not in ("pso", "root", "table", "view", "const", "heaps", "targets", "viewport", "barrier", "barrier2"):
+        elif word not in ("pso", "root", "table", "view", "const", "heaps", "targets", "viewport", "barrier", "barrier2", "NOTE"):
             self.other[word] += 1
 
     def size(self, resource):
@@ -240,6 +242,22 @@ def check(f, output):
     want(len(f.accel) == int(has["raytracing"]), "acceleration structure builds")
     want("reserved" in f.memory and any(" r heap" in r for r in f.res.values()), "the reserved resource")
     want(any(p.startswith("cs:") for p in f.pso.values()), "the stream pipeline's shader")
+    # Streamline, as the test program calls it for viewports 7 and 8.
+    notes = [re.sub(r"(token|list)=[0-9A-Fa-fx]+ ?", "", n) for n in f.notes]
+    def noted(count, start, *parts):
+        n = sum(n.startswith(start) and all(p in n for p in parts) for n in notes)
+        want(n == count, f"{n} Streamline notes '{start}' {parts}, expected {count}")
+    for viewport, first, x in (7, "0,1,2,3,", "-0.5"), (8, "100,101,102,103,", "0.5"):
+        noted(1, f"slSetConstants viewport={viewport} ", f"view_to_clip={first}", "jitter=0.25,-0.125", f"position={x},0,0", "fov=0.899999976", "depth_inverted=1")
+        noted(1, f"streamline constants before this frame viewport={viewport} ", f"view_to_clip={first}")
+        noted(1, f"slSetTagForFrame viewport={viewport} buffer=3:ScalingInputColor lifetime=only-now extent=0,0,640x360 640x360x1 f28", " state0x4 R")
+        noted(1, f"slSetTagForFrame viewport={viewport} buffer=2:HUDLessColor lifetime=until-present", "resource=none")
+        noted(1, "slEvaluateFeature 0:DLSS ", f"[viewport={viewport}] [buffer=3:ScalingInputColor", "[type=abcdef01 version=9]")
+    noted(2, "slEvaluateFeature 0:DLSS done result=0")
+    noted(1, "slSetTag viewport=7 type=12345678 version=3")
+    noted(1, "slSetConstants viewport=7 none")
+    noted(3, "slSetConstants result=101")
+    noted(1, "slSetTag result=102")
     for b in bad:
         print(f"FAILED: {b}")
     return not bad
