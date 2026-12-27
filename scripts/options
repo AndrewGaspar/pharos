@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Quiver options for every port, generated from one catalogue.
+
+  scripts/options PORT                  print PORT's quiver-options.toml (runs the check first)
+  scripts/options PORT --release FILE   write the overlay's [release] defaults into the ini FILE
+  scripts/options --check               compare the ports (exit 1 and the reasons on a difference
+                                        that no overlay explains)
+  scripts/options --keys                each option and the ports that have it (for the matrix)
+
+dist/options/catalogue.toml describes every option that two or more ports have. dist/options/PORT.toml
+names the ones PORT has (`has`), says what differs there and why, and describes the options only
+PORT has. The format is in the catalogue's header.
+"""
+import json, re, sys, tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIR = ROOT / "dist/options"
+OURS = {"why", "note", "unset", "drop_values", "add_values", "shipped"}  # not Quiver's fields
+
+
+def load(name):
+    return tomllib.loads((DIR / f"{name}.toml").read_text())
+
+
+def ports():
+    return sorted((p.stem for p in DIR.glob("*.toml") if p.stem != "catalogue"), key=lambda p: (p != "pharos", p))
+
+
+def words(v, w):
+    """{game} and the other words of the overlay's [words], in every text."""
+    if isinstance(v, str):
+        return re.sub(r"\{(\w+)\}", lambda m: w.get(m[1], m[0]), v)
+    if isinstance(v, list):
+        return [words(x, w) for x in v]
+    if isinstance(v, dict):
+        return {k: words(x, w) for k, x in v.items()}
+    return v
+
+
+def option(base, over, w):
+    d = {**base, **{k: v for k, v in over.items() if k not in OURS}}
+    for f in over.get("unset", []):
+        d.pop(f, None)
+    if "values" in d:
+        d["values"] = [v for v in d["values"] if v["value"] not in over.get("drop_values", [])] + over.get("add_values", [])
+    if "note" in over:
+        d["help"] = f"{d['help']} {over['note']}" if "help" in d else over["note"]
+    d.pop("shipped", None)
+    return words(d, w)
+
+
+def known(when, options):
+    """`when` without the options this port doesn't have."""
+    return {k: v for k, v in when.items() if k in options}
+
+
+def surface(cat, o):
+    """The whole quiver-options.toml of one port, as a dict."""
+    w, over = o["words"], o.get("option", {})
+    opts = {k: option(cat["option"][k], over.get(k, {}), w) for k in cat["option"] if k in o["has"]}
+    opts |= {k: d for k, d in over.items() if k not in cat["option"]}
+    for d in opts.values():
+        if "when" in d and not known(d["when"], opts):
+            del d["when"]
+        elif "when" in d:
+            d["when"] = known(d["when"], opts)
+        if len(o["file"]) > 1:
+            d.setdefault("file", "ini")
+    out = {"format": 1, **{k: o[k] for k in ("surface", "title", "help", "audited") if k in o}, "file": o["file"]}
+    own = {p["id"]: p for p in o.get("page", [])}
+    out["page"] = []
+    for p in cat["page"]:
+        mine = own.pop(p["id"], {})
+        ids = mine.get("first", []) + [k for k in p.get("options", []) if k in opts] + mine.get("options", [])
+        groups = {g["title"]: [k for k in g["options"] if k in opts] for g in p.get("group", [])}
+        for g in mine.get("group", []):
+            groups.setdefault(g["title"], []).extend(g["options"])
+        groups = [{"title": t, "options": i} for t, i in groups.items() if i]
+        if ids or groups:
+            out["page"].append({"id": p["id"], "title": p["title"], "options": ids, **({"group": groups} if groups else {})})
+    if own:
+        sys.exit(f"{o['name']}: pages {', '.join(own)} aren't in the catalogue's page list")
+    out["option"] = opts
+    out["metric"] = cat["metric"] | o.get("metric", {})
+    out["provides"] = {k: cat["provides"][k] for k in o.get("tweaks", [])} | o.get("provides", {})
+    for k in ("preset", "action", "conflicts"):
+        if k in o:
+            out[k] = o[k]
+    return out
+
+
+def shipped(o):
+    """The defaults a release of the port has: its ini, with [release] over it."""
+    values, sec = {}, ""
+    for line in (ROOT / "dist" / o["file"]["ini"]["path"]).read_text().splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            sec = line[1:line.index("]")]
+        elif "=" in line and not line.startswith(";"):
+            k, v = line.split("=", 1)
+            values[f"{sec}.{k.strip()}"] = v.split(" ;")[0].strip()
+    return values | {k: str(v) for k, v in o.get("release", {}).items()}
+
+
+def check(cat, overlays):
+    bad, shared, labels, owner = [], cat["option"], {}, {}
+    for name, o in overlays.items():
+        over = o.get("option", {})
+        for k in o["has"]:
+            if k not in shared:
+                bad.append(f"{name}: has {k}, which isn't in the catalogue")
+        for k, d in over.items():
+            if k not in shared:
+                if k in owner:
+                    bad.append(f"{k}: described by both {owner[k]} and {name}: move it to the catalogue")
+                owner.setdefault(k, name)
+                continue
+            if k not in o["has"]:
+                bad.append(f"{name}: changes {k} without having it")
+            if not d.get("why", "").strip():
+                bad.append(f"{name}: {k} differs from the catalogue without a `why`")
+            for f, v in d.items():
+                if f not in OURS - {"shipped"} and shared[k].get(f) == v:
+                    bad.append(f"{name}: {k}: `{f}` is what the catalogue says already")
+        s, ini = surface(cat, o), shipped(o)
+        text = json.dumps(s, ensure_ascii=False)
+        for left in set(re.findall(r"\{(\w+)\}", " ".join(re.findall(r'"(?:help|label)": "([^"]*)"', text)))):
+            bad.append(f"{name}: no [words] entry for {{{left}}}")
+        seen, placed = {}, set()
+        for p in s["page"]:
+            debug = [g["title"] for g in next(c for c in cat["page"] if c["id"] == p["id"]).get("group", []) if g.get("debug")]
+            for title, ids in [(None, p["options"])] + [(g["title"], g["options"]) for g in p.get("group", [])]:
+                for k in ids:
+                    placed.add(k)
+                    if k not in s["option"]:
+                        bad.append(f"{name}: page {p['id']} lists {k}, which it doesn't have")
+                    elif (title in debug or p["id"] == "diagnostics") and s["option"][k].get("level") != "debug":
+                        bad.append(f"{name}: {k} is for diagnosis ({title or p['title']}) but not level = \"debug\"")
+        for k, d in s["option"].items():
+            if k not in placed:
+                bad.append(f"{name}: {k} is on no page")
+            label = d.get("label", "")
+            if seen.setdefault(label, k) != k:
+                bad.append(f"{name}: {seen[label]} and {k} are both called \"{label}\"")
+            if labels.setdefault(label, k) != k:
+                bad.append(f"\"{label}\" is {labels[label]} in one port and {k} in {name}: one option, one key")
+            if k in shared and d.get("file", "ini") == "ini":
+                key = f"{d.get('section', k.split('.')[0])}.{d.get('key', k.split('.', 1)[1])}"
+                want = over.get(k, {}).get("shipped", shared[k].get("shipped"))
+                if ini.get(key) != want:
+                    bad.append(f"{name}: {key} ships as {ini.get(key)}, not {want}: say so with `shipped` and `why`")
+    for k in shared:
+        if not any(k in o["has"] for o in overlays.values()):
+            bad.append(f"{k}: in the catalogue, but no port has it")
+    return bad
+
+
+def key(k):
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
+
+
+def value(v):
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{key(k)} = {value(x)}" for k, x in v.items()) + " }"
+    if isinstance(v, list):
+        if v and isinstance(v[0], dict):
+            return "[\n" + "".join(f"  {value(x)},\n" for x in v) + "]"
+        return "[" + ", ".join(value(x) for x in v) + "]"
+    return json.dumps(v, ensure_ascii=False)
+
+
+def emit(s, name):
+    print(f"# Generated by scripts/options from dist/options/catalogue.toml and {name}.toml. Change those.")
+    for k, v in s.items():
+        if not isinstance(v, (dict, list)):
+            print(f"{k} = {value(v)}")
+    for table in ("file", "option", "metric", "action", "provides"):
+        for k, d in s.get(table, {}).items():
+            print(f"\n[{table}.{key(k)}]")
+            for f, v in d.items():
+                print(f"{key(f)} = {value(v)}")
+        if table != "file":
+            continue
+        for array in ("page", "preset", "conflicts"):
+            for d in s.get(array, []):
+                print(f"\n[[{array}]]")
+                for f, v in d.items():
+                    if f != "group":
+                        print(f"{key(f)} = {value(v)}")
+                for g in d.get("group", []):
+                    print(f"\n[[{array}.group]]\ntitle = {value(g['title'])}\noptions = {value(g['options'])}")
+
+
+def release(o, path):
+    want, sec, out = dict(o.get("release", {})), "", []
+    for line in Path(path).read_text().splitlines(keepends=True):
+        if line.startswith("["):
+            sec = line[1:line.index("]")]
+        k = f"{sec}.{line.split('=')[0]}"
+        out.append(f"{line.split('=')[0]}={want.pop(k)}\n" if k in want else line)
+    if want:
+        sys.exit(f"{path}: no {', '.join(want)}")
+    Path(path).write_text("".join(out))
+
+
+def main(args):
+    cat, overlays = load("catalogue"), {p: load(p) | {"name": p} for p in ports()}
+    if args == ["--keys"]:
+        for k in dict.fromkeys([*cat["option"], *(k for o in overlays.values() for k in o.get("option", {}))]):
+            print(k, *(p for p, o in overlays.items() if k in o["has"] or (k in o.get("option", {}) and k not in cat["option"])))
+        return
+    if not args or args[0] not in ("--check", *overlays) or len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--release"):
+        sys.exit(__doc__)
+    if len(args) == 3:
+        return release(overlays[args[0]], args[2])
+    if bad := check(cat, overlays):
+        sys.exit("Quiver options (dist/options):\n  " + "\n  ".join(bad))
+    if args[0] != "--check":
+        emit(surface(cat, overlays[args[0]]), args[0])
+
+
+main(sys.argv[1:])

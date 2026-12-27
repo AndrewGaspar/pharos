@@ -308,7 +308,7 @@ Verified live in the lab, `origins` instance (GE-Proton11-12, gamescope headless
   window held at 3840, so both eyes were squeezed into the left half (r67-r72). The first hint build,
   without the one-eye window, hung once before its first Present (r65), and didn't recur.
 - Not yet seen: a real stream to the glasses (the person's check, REMOTE.md §16). The ports
-  declare the hint too (`dist/ports/options.toml.in`). Aegis shares this code. Bifrost (D3D12) reads it for
+  declare the hint too (`dist/options/catalogue.toml`). Aegis shares this code. Bifrost (D3D12) reads it for
   mode, output and the tag, but it has no one-eye window. Neither port is checked in a stream.
 
 ## Performance (measured, t1, Discovery Tour courtyard, GPU to itself)

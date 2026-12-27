@@ -9,7 +9,7 @@ namespace aco {
 // Declares `<surface>.frame` (one ring record per present: REAL, GENERATED, or REAL|NOFG) and,
 // for a Quiver without a ring, the gauges `fps.real`, `fps.generated` and `fg.multiplier`
 // claiming the stand-in roles fps.base, fps.generated and fg.ratio (sent twice a second).
-// The descriptors match dist/quiver-options.toml and dist/ports/*-options.toml ([metric.*]).
+// The descriptors match dist/options/catalogue.toml ([metric.*]).
 // Inert when Quiver isn't there (the SDK's no-op handle).
 
 enum class FrameKind : uint8_t {

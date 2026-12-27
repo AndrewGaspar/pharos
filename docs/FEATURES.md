@@ -47,7 +47,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Fire and smoke at full detail | lab | lab | ? | ? | ? | ? | ? | ? |
 
 - **DLSS Super Resolution and DLAA:** NVIDIA's upscaler, or its anti-aliasing at full resolution, in place of the game's own. Options: `upscaler.enabled`, `upscaler.backend`.
-- **Quality modes and render scale during play:** Quality, Balanced, Performance or an exact scale, applied while the game runs. Options: `upscaler.quality`, `upscaler.render_scale`, `upscaler.scale`.
+- **Quality modes and render scale during play:** Quality, Balanced, Performance or an exact scale, applied while the game runs. Options: `upscaler.quality`, `upscaler.render_scale`.
 - **FSR 3.1 upscaling:** AMD's upscaler and native anti-aliasing, for cards without DLSS, chosen by itself. Options: `upscaler.fsr_fp16`. Uses the options of: DLSS Super Resolution and DLAA.
 - **Sharpening with FSR:** A slider for FSR's sharpening pass. DLSS has no sharpening option in any mod. Options: `upscaler.fsr_sharpness`.
 - **DLSS model choice:** Pick the DLSS model (preset) during play. Options: `upscaler.preset`.
@@ -71,7 +71,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
-- **Automatic frame-rate cap with frame generation:** Holds the game to a rate frame generation can double evenly, and lets go when it isn't needed. Options: `fg.auto_cap`, `fg.auto_cap_*`, `fg.limit`.
+- **Automatic frame-rate cap with frame generation:** Holds the game to a rate frame generation can double evenly, and lets go when it isn't needed. Options: `fg.auto_cap`, `fg.auto_cap_*`.
 - **Evenly spaced generated frames:** A thread of its own shows the frames at equal distances, without holding the game up. Options: `fg.present_thread`, `fg.present_gate`, `fg.pacing`, `fg.pace`, `fg.pace_relax`, `fg.refresh_hz`, `fg.sync`, `fg.frame_latency`, `fg.buffers`, `fg.sets`.
 - **FSR frame generation:** AMD's frame generation at 2× in SDR, for cards without DLSS. Uses the options of: DLSS Frame Generation.
 - **Frame generation in HDR:** Generated frames keep the highlights of the rendered ones. Uses the options of: DLSS Frame Generation.

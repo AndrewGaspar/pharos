@@ -117,7 +117,7 @@ id = "quality"
 group = "picture"
 name = "Quality modes and render scale during play"
 what = "Quality, Balanced, Performance or an exact scale, applied while the game runs."
-keys = ["upscaler.quality", "upscaler.render_scale", "upscaler.scale"]
+keys = ["upscaler.quality", "upscaler.render_scale"]
 value = 4
 effort = 3
 origins = { state = "lab", evidence = 'ENGINE_NOTES.md "Render scale (PixelDensity) while the game runs"' }
@@ -273,7 +273,7 @@ id = "fg-cap"
 group = "fg"
 name = "Automatic frame-rate cap with frame generation"
 what = "Holds the game to a rate frame generation can double evenly, and lets go when it isn't needed."
-keys = ["fg.auto_cap", "fg.auto_cap_*", "fg.limit"]
+keys = ["fg.auto_cap", "fg.auto_cap_*"]
 needs = "fg"
 value = 3
 effort = 2

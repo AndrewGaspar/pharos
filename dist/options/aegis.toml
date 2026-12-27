@@ -1,63 +1,54 @@
-[[page]]
-id = "odyssey"
-title = "Odyssey"
-options = ["display.cinematic_bars", "display.ui_area", "stereo.cursor", "stereo.markers", "upscaler.particle_samples", "upscaler.render_scale", "upscaler.preset", "reflex.mode"]
+# Aegis (Odyssey). The options it shares with other ports are in catalogue.toml, whose header explains this
+# file. The [option] tables first say what differs in Odyssey and why; the rest are only in Odyssey.
+
+surface = "aegis"
+title = "Aegis"
+has = [
+  "upscaler.enabled", "upscaler.backend", "upscaler.quality", "upscaler.render_scale", "upscaler.preset",
+  "upscaler.fsr_sharpness", "upscaler.toggle_key", "upscaler.particle_samples", "upscaler.fsr_fp16",
+  "fg.enabled", "fg.backend", "fg.count", "fg.toggle_key", "fg.target_hz", "fg.count_min", "fg.count_max",
+  "fg.hudless",
+  "reflex.mode", "reflex.fps_limit",
+  "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.cursor",
+  "stereo.markers", "stereo.show",
+]
+
+[words]
+game = "Odyssey"
+settings = "ACOdyssey.ini"
+
+[file.ini]
+path = "aegis.ini"
+format = "ini"
+owner = "quiver"
+reload = "poll"
 
 [[page]]
-id = "backends"
-title = "DLSS or FSR"
-options = ["upscaler.backend", "upscaler.quality", "upscaler.fsr_sharpness", "upscaler.fsr_fp16", "fg.backend", "reflex.fps_limit"]
+id = "display"
+options = ["display.cinematic_bars", "display.ui_area"]
 
-[option."upscaler.backend"]
-type = "enum"
-label = "Upscaler"
-help = "Automatic uses DLSS on an NVIDIA GPU and AMD FSR 3.1 on any other (Steam Deck, Radeon, Intel). Bilinear (no anti-aliasing) is for debugging."
-values = [{value="auto", label="Automatic"}, {value="dlss", label="DLSS (NVIDIA)"}, {value="fsr", label="FSR 3.1"}, {value="bilinear", label="Bilinear (no AA, debugging)"}]
-apply = "live"
+[[page]]
+id = "touch"
+options = ["touch.walk_to", "touch.stick_run", "touch.walk_parkour", "touch.map", "touch.map_zoom_out", "touch.fov",
+           "touch.portrait_shadows", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards",
+           "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode",
+           "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
 
-[option."upscaler.quality"]
-type = "enum"
-label = "Quality mode"
-help = "Sets Odyssey's resolution scale at the upscaler's own ratio: DLSS 0.667 / 0.58 / 0.5 / 0.333, FSR 1/1.5, 1/1.7, 1/2, 1/3. Custom uses Render scale."
-values = [{value="custom", label="Custom (Render scale)"}, {value="native", label="Native (DLAA / FSR native AA)"}, {value="quality", label="Quality"}, {value="balanced", label="Balanced"}, {value="performance", label="Performance"}, {value="ultra_performance", label="Ultra performance"}]
-apply = "live"
+# ---------------------------------------------------------------- what differs in Odyssey
 
-[option."upscaler.fsr_sharpness"]
-type = "float"
-label = "FSR sharpening"
-help = "FSR's RCAS sharpening pass after upscaling; 0 skips it."
-min = 0
-max = 1
-step = 0.05
-precision = 2
-special = [{value=0, label="Off"}]
-apply = "live"
-
-[option."upscaler.fsr_fp16"]
-type = "enum"
-label = "FSR 16-bit shaders"
-help = "FSR's half-precision shader variants (upscaler and frame generation). Automatic uses them where the GPU reports 16-bit shader precision (the Steam Deck does)."
-values = [{value="auto", label="Automatic"}, {value="on", label="On"}, {value="off", label="Off"}]
-level = "advanced"
-apply = "restart"
+[option."fg.enabled"]
+why = "Odyssey turns it off for the session when it starts in Stereo 3D (docs/STEREO.md)"
+note = "It doesn't run in Stereo 3D."
 
 [option."fg.backend"]
-type = "enum"
-label = "Frame generator"
-help = "Automatic uses DLSS Frame Generation on an NVIDIA GPU and AMD FSR 3.1 frame generation (2×) on any other, or when DLSS-G can't start. FSR frame generation runs on SDR output only, and stereo keeps DLSS-G."
-values = [{value="auto", label="Automatic"}, {value="dlss", label="DLSS Frame Generation (NVIDIA)"}, {value="fsr", label="FSR 3.1 (2×)"}]
+why = "FSR's frame generation is SDR only here (docs/FSR.md)"
+note = "FSR needs the game's HDR off."
+
+[option."stereo.mode"]
+why = "Odyssey picks its Stereo 3D or Frame Generation path when it starts"
 apply = "restart"
 
-[option."reflex.fps_limit"]
-type = "float"
-label = "Frame rate cap"
-help = "Caps the rendered frame rate, through Reflex on NVIDIA and on the CPU elsewhere. With frame generation it is the base rate (e.g. 36 for 72 presents per second)."
-unit = "fps"
-min = 20
-max = 360
-step = 1
-special = [{value=0, label="No cap"}]
-apply = "live"
+# ---------------------------------------------------------------- [display], this game only
 
 [option."display.cinematic_bars"]
 type = "enum"
@@ -72,6 +63,8 @@ label = "HUD on an ultrawide screen"
 values = [{value="game", label="Odyssey's setting"}, {value="16:9", label="Centre 16:9 area"}, {value="full", label="Whole screen"}]
 help = "On a screen wider than 16:9, Centre 16:9 area keeps the compass, panels and prompts in the middle 16:9 of the screen, and Whole screen spreads them to its edges. Aegis sets Odyssey's own WideAspectStretchedHUDMode in its ini, so the change shows from the next start."
 apply = "restart"
+
+# ---------------------------------------------------------------- [touch], this game only
 
 [option."touch.walk_to"]
 type = "enum"
@@ -110,56 +103,6 @@ step = 100
 precision = 0
 marks = [{value=9200, label="Odyssey's"}, {value=20000, label="All of Greece"}]
 help = "How far a pinch can zoom the map out: the map camera's highest height. 20000 shows the whole map."
-apply = "live"
-
-[[page]]
-id = "touch"
-title = "Phone"
-options = ["touch.walk_to", "touch.stick_run", "touch.walk_parkour", "touch.map", "touch.map_zoom_out", "touch.fov", "touch.portrait_shadows", "touch.hud", "touch.dialog_cards", "touch.learn_more_cards", "touch.loading_cards", "touch.loading_hint_cards", "touch.menu_cards", "touch.key_prompts", "touch.follow", "touch.window_mode", "touch.dialog_portrait", "touch.dialog_pan_scale", "touch.portrait"]
-
-[option."stereo.cursor"]
-type = "enum"
-label = "Map and menu cursor"
-values = [{value="game", label="Game cursor"}, {value="depth", label="Follow the surface"}]
-help = "Applies to the mouse pointer and the left-stick ring."
-apply = "live"
-
-[option."stereo.markers"]
-type = "bool"
-label = "World marker and reticle depth"
-help = "Places tracked icons, tour stations, set markers and their distance labels at the target or the first obstruction. The scanning ring and the bow sight follow the surface under the sight."
-apply = "live"
-
-[option."upscaler.particle_samples"]
-type = "bool"
-label = "High-resolution particles"
-help = "Shade each scene pixel covered by supported fire and particle effects. Dense effects can cost more GPU time."
-apply = "live"
-
-[option."upscaler.render_scale"]
-type = "float"
-label = "Render scale"
-help = "Odyssey's resolution scale (PixelDensity), changed while the game runs and saved in ACOdyssey.ini for the next start. Used when Quality mode is Custom."
-min = 0.33
-max = 1
-step = 0.01
-precision = 3
-special = [{value=0, label="Use Odyssey’s resolution scale"}]
-marks = [{value=0.5, label="Performance"}, {value=0.58, label="Balanced"}, {value=0.667, label="Quality"}, {value=1.0, label="Native"}]
-when = { "upscaler.quality" = "custom" }
-apply = "live"
-
-[option."upscaler.preset"]
-type = "enum"
-label = "DLSS model preset"
-values = [{value="default", label="Driver default"}, {value="K", label="K"}, {value="L", label="L"}, {value="M", label="M"}]
-apply = "live"
-
-[option."reflex.mode"]
-type = "enum"
-label = "NVIDIA Reflex"
-help = "NVIDIA GPUs only; on other GPUs it stays off and Frame rate cap still holds."
-values = [{value="off", label="Off"}, {value="on", label="On"}, {value="boost", label="On with boost"}]
 apply = "live"
 
 [option."touch.fov"]

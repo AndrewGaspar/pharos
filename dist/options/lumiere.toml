@@ -1,0 +1,140 @@
+# Lumière (Unity). The options it shares with other ports are in catalogue.toml, whose header explains this
+# file. The [option] tables first say what differs in Unity and why; the rest are only in Unity.
+
+surface = "lumiere"
+title = "Lumière"
+has = [
+  "upscaler.enabled", "upscaler.backend", "upscaler.quality", "upscaler.render_scale", "upscaler.preset",
+  "upscaler.fsr_sharpness", "upscaler.toggle_key", "upscaler.fsr_fp16", "upscaler.game_aa_off",
+  "upscaler.compare",
+  "fg.enabled", "fg.backend", "fg.count", "fg.toggle_key", "fg.target_hz", "fg.count_min", "fg.count_max",
+  "fg.hudless",
+  "reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers",
+  "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap",
+  "display.resolution", "display.refresh",
+  "graphics.window_mode", "graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao",
+  "graphics.antialiasing", "graphics.bloom", "graphics.vsync",
+  "hdr.desktop", "hdr.highlights", "hdr.hud_white", "hdr.paper_white", "hdr.peak", "hdr.stream",
+  "hdr.stream_sr", "hdr.startup_window_mode",
+  "camera.distance", "camera.fov",
+  "trace.enabled",
+]
+tweaks = ["fps.cap", "latency.mode"]
+
+[words]
+game = "Unity"
+settings = "ACU.ini"
+
+[file.ini]
+path = "lumiere.ini"
+format = "ini"
+owner = "quiver"
+reload = "poll"
+
+[file.startup]
+path = "Assassin's Creed Unity/ACU.ini"
+root = "docs"
+format = "ini"
+owner = "program"
+
+[[page]]
+id = "display"
+options = ["display.view", "graphics.stretching"]
+
+[[page]]
+id = "graphics"
+options = ["graphics.tessellation"]
+
+# ---------------------------------------------------------------- what differs in Unity
+
+[option."upscaler.enabled"]
+why = "Unity only changes its render size through a mode change, so the switch leaves it"
+help = "Renders the game below your display's resolution and rebuilds the picture with DLSS or FSR. Turning it off while you play keeps the lower resolution and only stretches it."
+
+[option."upscaler.backend"]
+why = "No bilinear path; the HDR path is DLSS only"
+drop_values = ["bilinear"]
+note = "HDR upscaling is always DLSS."
+
+[option."upscaler.quality"]
+why = "Unity has no Resolution Scale of its own for Custom to follow, and the port starts at Quality. dlaa is what versions before the shared catalogue saved for native. Mode changes have the limits in the note"
+drop_values = ["custom"]
+add_values = [{ value = "dlaa", label = "Native (older setting)", help = "What older versions wrote for Native.", level = "debug" }]
+note = "Changes apply live in Fullscreen; with HDR on this monitor they need a restart."
+shipped = "quality"
+
+[option."upscaler.render_scale"]
+why = "Unity has no Resolution Scale of its own: 0 leaves the choice to the quality mode, and a saved scale wins over any quality mode, so it stays in view. The ini calls it `scale`; upscaler.scale was its name in Quiver"
+key = "scale"
+renamed_from = ["upscaler.scale"]
+help = "The share of your display's resolution the game renders, instead of the quality mode's. Changes apply live in Fullscreen."
+special = [{ value = 0, label = "Use the quality mode" }]
+unset = ["when"]
+
+[option."upscaler.preset"]
+why = "This port leaves the model to the driver"
+shipped = "default"
+
+[option."fg.enabled"]
+why = "A development build: off until chosen, with limits in HDR"
+note = "HDR on this monitor needs Upscaling on, 1080p HDR streams need 2×, and without Upscaling the game's anti-aliasing must be off."
+experimental = true
+shipped = "0"
+
+[option."fg.backend"]
+why = "FSR's frame generation is SDR only here (docs/FSR.md)"
+note = "HDR needs DLSS."
+
+[option."stereo.mode"]
+why = "The game's MSAA and TXAA can't be drawn per eye"
+note = "The game's anti-aliasing must be off."
+
+[option."stereo.output"]
+why = "The port asks the compositor for the wide picture itself"
+note = "Full side by side on the desktop needs a HypXRland stereo display and a native Wayland window."
+
+[option."display.resolution"]
+why = "Unity's other window modes follow the desktop"
+note = "Fullscreen only."
+
+[option."graphics.texture"]
+why = "Unity's own levels"
+add_values = [{ value = "0", label = "Low" }, { value = "1", label = "High" }, { value = "2", label = "Ultra High" }]
+
+[option."graphics.shadow"]
+why = "Unity's own levels"
+add_values = [{ value = "0", label = "Low" }, { value = "1", label = "High" }, { value = "2", label = "Soft Shadows" }]
+
+[option."graphics.antialiasing"]
+why = "Unity's own modes"
+add_values = [
+  { value = "2", label = "MSAA 2x" },
+  { value = "3", label = "MSAA 4x" },
+  { value = "4", label = "MSAA 8x" },
+  { value = "5", label = "TXAA" },
+]
+
+# ---------------------------------------------------------------- [graphics], this game only
+
+[option."graphics.stretching"]
+type = "enum"
+label = "Stretching"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off (letterboxed)"}, {value="1", label="On (fills the screen)"}]
+help = "With View set to the game's 16:9 picture, on a display narrower than 16:9 (16:10): stretched to fill the screen, or letterboxed with black bars above and below (ACU.ini Stretching)."
+apply = "live"
+
+[option."graphics.tessellation"]
+type = "enum"
+label = "Tessellation"
+values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
+help = "ACU.ini Tessellation; not on the game's menu."
+apply = "live"
+
+# ---------------------------------------------------------------- [display], this game only
+
+[option."display.view"]
+type = "enum"
+label = "View"
+values = [{value="extend", label="Fill the display"}, {value="game", label="The game's 16:9 picture"}]
+help = "Fill the display: the picture has the display's shape, with no bars and no stretching; wider than 16:9 shows more to the sides, narrower (16:10, 4:3) more above and below, keeping 16:9's width. The game's 16:9 picture: the game's own framing (pillarboxed on shapes between 16:9 and 21:9; on 16:10 see Stretching)."
+apply = "live"

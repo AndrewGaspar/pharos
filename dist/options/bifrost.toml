@@ -1,0 +1,52 @@
+# Bifrost (Valhalla). The options it shares with other ports are in catalogue.toml, whose header explains this
+# file. The [option] tables first say what differs in Valhalla and why; the rest are only in Valhalla.
+
+surface = "bifrost"
+title = "Bifrost"
+has = [
+  "upscaler.enabled", "upscaler.backend", "upscaler.quality", "upscaler.render_scale", "upscaler.preset",
+  "upscaler.fsr_sharpness", "upscaler.toggle_key",
+  "fg.enabled", "fg.backend", "fg.count", "fg.toggle_key", "fg.auto_cap", "fg.target_hz", "fg.count_min",
+  "fg.count_max", "fg.hudless", "fg.present_thread",
+  "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.cursor",
+  "stereo.aim_eye", "stereo.markers", "stereo.show",
+]
+
+[words]
+game = "Valhalla"
+settings = "ACValhalla.ini"
+
+[file.ini]
+path = "bifrost.ini"
+format = "ini"
+owner = "quiver"
+reload = "poll"
+
+# ---------------------------------------------------------------- what differs in Valhalla
+
+[option."upscaler.backend"]
+why = "There is no bilinear path on D3D12, and DLSS chosen by name has no fallback"
+drop_values = ["bilinear"]
+note = "DLSS on another card keeps Valhalla's own anti-aliasing."
+
+[option."fg.enabled"]
+why = "Stereo 3D has no Frame Generation in Valhalla yet"
+note = "It doesn't run in Stereo 3D."
+
+[option."fg.backend"]
+why = "The D3D12 port can change generators while the game runs"
+apply = "live"
+
+[option."fg.auto_cap"]
+why = "bifrost.ini calls it `limit`; fg.limit was its name in Quiver up to dev.9"
+key = "limit"
+renamed_from = ["fg.limit"]
+
+[option."fg.present_thread"]
+why = "Valhalla has two ways to present, not three, and people's saved values are on/off"
+type = "bool"
+unset = ["values"]
+
+[option."stereo.mode"]
+why = "Valhalla sets up its second eye when it starts"
+apply = "restart"
