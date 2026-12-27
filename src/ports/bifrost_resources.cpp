@@ -74,7 +74,8 @@ struct Bindings {
   UINT64 roots[16]{};
   ID3D12RootSignature* signature{};
   Slot graphics_camera, compute_camera;
-  UINT64 graphics_eye_address{};
+  UINT64 graphics_eye_address{}, compute_view{};
+  UINT compute_view_bytes{};
   UINT graphics_eye{UINT_MAX}, compute_eye{UINT_MAX};
   DrawState draw;
 };
@@ -330,6 +331,7 @@ void note_camera(ID3D12GraphicsCommandList* list, Bindings& st, bool compute, UI
     auto v = descriptors.find(st.heap.cpu + offset);
     if (v != descriptors.end() && v->second.kind == 'b') view = v->second;
   }
+  if (compute) st.compute_view = view.id, st.compute_view_bytes = UINT(view.width);
   if (view.id && replay::tracking()) replay::camera(list, view.id, UINT(view.width));
   UINT parameter = compute ? st.compute_eye : st.graphics_eye;
   if (parameter != UINT_MAX) {
@@ -346,6 +348,7 @@ void WINAPI compute_table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DES
   orig<decltype(compute_table)>(list, port::set_ctable)(list, i, h);
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   note_camera(list, st, true, i, h);
+  if (st.compute_camera.count && i == st.compute_camera.root) save(list, st);
   if (auto* r = dual::list(list)) compute_table(r, i, dual::other(h));
 }
 void WINAPI compute_root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* sig) {
@@ -437,6 +440,8 @@ bool scene_taa(std::string_view detail) {
       if (detail.starts_with(prefix) && detail.substr(prefix.size()).starts_with(end)) return true;
   return false;
 }
+// Mirage: DLSS, XeSS and FSR all follow this pass, which reads the scene's camera.
+constexpr std::string_view upscale_inputs = "CS/upscaleutils.hlsl/CS_GeneralUpscalePreprocess";
 bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw) {
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   replay::draw(list);
@@ -621,6 +626,33 @@ void WINAPI clear(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso) {
   if (auto* r = dual::list(list)) clear(r, pso);
 }
 }  // namespace
+void inspect_dispatch(ID3D12GraphicsCommandList* list) {
+  if (!dual::enabled()) return;
+  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
+  const auto camera = read_constants(st.compute_view, st.compute_view_bytes);
+  static std::atomic<unsigned> missed{};
+  if (camera.size() < 82 * 4) {
+    if (++missed <= 3) ACO_LOG("Bifrost: no camera at the upscaler's inputs (%zu floats)", camera.size());
+    return;
+  }
+  FrameInfo info{};
+  info.width = UINT(camera[52 * 4 + 2]);
+  info.height = UINT(camera[52 * 4 + 3]);
+  if (!info.width || !info.height || info.width > 16384 || info.height > 16384) return;
+  info.jitter[0] = camera[4];
+  info.jitter[1] = camera[5];
+  memcpy(info.camera.view_to_world, camera.data() + 6 * 4, sizeof(info.camera.view_to_world));
+  memcpy(info.camera.clip_to_view, camera.data() + 69 * 4, sizeof(info.camera.clip_to_view));
+  memcpy(info.camera.prev_view_proj, camera.data() + 38 * 4, sizeof(info.camera.prev_view_proj));
+  memcpy(info.world_to_clip, camera.data() + 30 * 4, sizeof(info.world_to_clip));
+  info.camera.valid = true;
+  record_frame_size(list, info.width, info.height);
+  record_camera(list, info, st.compute_view);
+  static std::atomic<bool> logged{};
+  if (!logged.exchange(true))
+    ACO_LOG("Bifrost: scene camera from the upscaler's inputs, %ux%u", info.width, info.height);
+}
 void tag_hud(ID3D12Device* dev, ID3D12PipelineState* pso, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) {
   if (dual::enabled()) {
     auto kind = prepare_marker_pipeline(dev, d, pso);
@@ -689,7 +721,9 @@ void read_layout(ID3D12RootSignature* root, const D3D12_VERSIONED_ROOT_SIGNATURE
 }
 void tag_inputs(ID3D12PipelineState* pso, ID3D12RootSignature* root, port::Entry& e) {
   bool taa = e.role == "PS/temporalaa.hlsl/PS_TemporalAA";
-  if (!taa && !e.role.starts_with("PS/convertlinearz.") && !e.role.starts_with("PS/uicompositing.")) return;
+  if (!taa && !e.role.starts_with("PS/convertlinearz.") && !e.role.starts_with("PS/uicompositing.") &&
+      e.role != upscale_inputs)
+    return;
   auto l = get<ID3D12RootSignature, Layout>(root, layout_tag);
   Pass pass{l.pass, taa ? l.temporal : l.composite, &e};
   pso->SetPrivateData(pass_tag, sizeof(pass), &pass);

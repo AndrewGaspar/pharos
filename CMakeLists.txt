@@ -326,7 +326,7 @@ foreach(target anvil12-probe anvil12-view anvil12-probe-test anvil12-view-test a
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
 # Assassin's Creed Mirage (ACMirage.exe, D3D12): Valhalla's engine branch with DXIL shaders.
-add_anvil_port(mirage ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/mirage.cpp)
+add_anvil_port(mirage ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/mirage.cpp src/ports/bifrost_game_ngx.cpp)
 target_link_libraries(mirage PRIVATE ws2_32 shell32 ole32)
 target_compile_definitions(mirage PRIVATE PORT_MIRAGE PORT_WNAME=L"mirage")
 target_include_directories(mirage SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)

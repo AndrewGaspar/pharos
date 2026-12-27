@@ -169,6 +169,15 @@ void WINAPI bundle(ID3D12GraphicsCommandList* cl, ID3D12GraphicsCommandList* sec
   if (auto* r = list(cl))
     if (auto* b = list(secondary)) fn(r, b);
 }
+void WINAPI dispatch(ID3D12GraphicsCommandList* cl, UINT x, UINT y, UINT z) {
+  auto fn = aco::orig<decltype(dispatch)>(cl, port::dispatch);
+  inspect_dispatch(cl);
+  fn(cl, x, y, z);
+  if (auto* r = list(cl)) {
+    inspect_dispatch(r);
+    fn(r, x, y, z);
+  }
+}
 void WINAPI barriers(ID3D12GraphicsCommandList* cl, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   aco::orig<decltype(barriers)>(cl, port::barrier)(cl, n, b);
   resource_barriers(cl, n, b);
@@ -273,7 +282,7 @@ void install(ID3D12GraphicsCommandList* cl) {
   H(graphics_uav, root_va<port::graphics_uav>);
   if (!replay::tracking()) {
     H(barrier, barriers);
-    H(dispatch, same<port::dispatch, UINT, UINT, UINT>);
+    H(dispatch, dispatch);
   }
 #undef H
 }

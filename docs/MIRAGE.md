@@ -33,9 +33,38 @@ default separation and convergence.
 In r6 the two halves were the same picture, to the pixel, and looked fine. Look for `packed synchronized stereo
 frame` in `mirage.log`, and measure the halves.
 
+### DLSS for each eye (built, not run in the game)
+
+Mirage calls NVIDIA's NGX library itself. Bifrost's pairing can't repeat that call, because DLSS's own work
+doesn't go through the command list functions it hooks. `src/ports/bifrost_game_ngx.cpp` redirects three
+exports of `_nvngx.dll` (create, evaluate, release). Each DLSS feature of the game gets a second one for the right
+eye, evaluated on the right command list with that eye's textures, so each eye has its own history. The game's
+DLSS version, preset and quality stay in use. The scene camera is read in `CS_GeneralUpscalePreprocess`,
+which comes before DLSS, XeSS and FSR alike.
+
+Checked without the game: a stand-in for NGX under Wine showed the redirect, the second feature, the right
+textures and the game's parameters unchanged afterwards. In the lab, `mirage.log` also says what NGX answers when the game
+asks about frame generation.
+
+### What each eye keeps from frame to frame
+
+*Static, from `bifrost_dual.cpp` and `bifrost_lists.cpp`; not checked against the game's calls.*
+
+- Its own: every texture and buffer the GPU can write (render target, depth or unordered access) that is made
+  with `CreateCommittedResource` or `CreatePlacedResource`. That should cover TAA's colour history, its R8 masks,
+  the tile lists and their indirect arguments.
+- Shared: upload and readback memory, textures the GPU only reads, GPU queries, and everything made through a call that
+  isn't hooked: `CreateCommittedResource1` to `3`, `CreatePlacedResource1` and `2`, `CreateReservedResource`.
+  A shared resource is written once for the left eye and possibly again for the right, unless it's a copy target,
+  which only the left eye writes.
+- Missing for the right eye: commands from newer command list interfaces that aren't hooked, such as render
+  passes, `Barrier`, `DispatchMesh` and `WriteBufferImmediate`.
+
+The probe (docs/ANVIL12_PROBE.md) will show which of these Mirage uses.
+
 Limits and faults:
 
-- It needs the game's own TAA (`UpsampleType=0`). It doesn't work with DLSS yet.
+- It has only run with the game's own TAA (`UpsampleType=0`).
 - After a fast turn, r7 showed blocky coloured patches at the edge of the sky, in the left eye only. Cause
   unknown; whether the game does this without the mod isn't checked.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.

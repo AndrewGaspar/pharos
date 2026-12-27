@@ -33,6 +33,7 @@ class Params {
   bool get(const char* name, unsigned int* v) const;
   bool get(const char* name, float* v) const;
   bool get(const char* name, void** v) const;
+  bool get(const char* name, ID3D12Resource** v) const;
   void reset();
 
  private:

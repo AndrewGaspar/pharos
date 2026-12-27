@@ -128,6 +128,10 @@ bool Params::get(const char* n, void** v) const {
   return slot<NVSDK_NGX_Result(NVSDK_NGX_Parameter*, const char*, void**)>(p_, kGetVoidPtr)(p_, n, v) ==
          NVSDK_NGX_Result_Success;
 }
+bool Params::get(const char* n, ID3D12Resource** v) const {
+  return slot<NVSDK_NGX_Result(NVSDK_NGX_Parameter*, const char*, ID3D12Resource**)>(p_, kGetD3D12Res)(p_, n, v) ==
+         NVSDK_NGX_Result_Success;
+}
 void Params::reset() { slot<void(NVSDK_NGX_Parameter*)>(p_, kReset)(p_); }
 
 const char* result_str(NVSDK_NGX_Result r) {

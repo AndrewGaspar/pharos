@@ -21,6 +21,9 @@
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_lists.h"
 #include "ports/bifrost_scale.h"
+#if defined(PORT_MIRAGE)
+#include "ports/bifrost_game_ngx.h"
+#endif
 #include "ports/common.h"
 
 using namespace aco;
@@ -42,6 +45,9 @@ Fn real(const char* name) {
 }
 
 void check_features(ID3D12Device* dev) {
+#if defined(PORT_MIRAGE)
+  return;  // the game starts NGX itself, and the mod has no upscaler of its own here yet
+#endif
   bifrost::dual::Internal internal;
   // On another vendor NGX is never loaded (bifrost_backend.cpp logged why); FSR serves both.
   const unsigned vendor = bifrost::adapter_vendor();
@@ -460,6 +466,9 @@ extern "C" HRESULT WINAPI bifrost_create(IUnknown* adapter, D3D_FEATURE_LEVEL le
       if (bifrost::dual::enabled()) hook_vtable(dev.Get(), port::create_queue, reinterpret_cast<void*>(create_queue));
       ACO_LOG("Bifrost %s: D3D12 device, requested feature level 0x%x", PORT_VERSION, level);
       bifrost::observe_adapter(dev.Get());
+#if defined(PORT_MIRAGE)
+      bifrost::observe_game_ngx();
+#endif
       hook_vtable(dev.Get(), port::create_root, reinterpret_cast<void*>(root_signature));
       hook_vtable(dev.Get(), port::graphics_pso, reinterpret_cast<void*>(graphics));
       hook_vtable(dev.Get(), port::compute_pso, reinterpret_cast<void*>(compute));

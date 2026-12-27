@@ -188,6 +188,15 @@ void clear_scene(ID3D12GraphicsCommandList* list) {
   for (const auto& tag : {color_tag, motion_tag, depth_tag, output_key}) list->SetPrivateData(tag, 0, nullptr);
   list->SetPrivateData(info_tag, 0, nullptr);
 }
+namespace {
+std::atomic<UINT64> sequence{};
+}
+void record_camera(ID3D12GraphicsCommandList* list, const FrameInfo& info, UINT64 source) {
+  Scene s{info};
+  s.info.serial = ++sequence;
+  s.info.native = source;
+  forward_scene(list, s);
+}
 bool record_scene(ID3D12GraphicsCommandList* list, const DrawState& state, const FrameInfo& info,
                   ID3D12Resource* native) {
   const bool right_eye = !dual::list(list);
@@ -197,7 +206,6 @@ bool record_scene(ID3D12GraphicsCommandList* list, const DrawState& state, const
   ComPtr<ID3D12Device> dev;
   if (FAILED(list->GetDevice(IID_PPV_ARGS(&dev)))) return false;
   const auto pso = pipeline(dev.Get(), state.signature, state.pso);
-  static std::atomic<UINT64> sequence{};
   Scene s{info};
   s.info.serial = ++sequence;
   s.info.native = reinterpret_cast<UINT64>(native);
