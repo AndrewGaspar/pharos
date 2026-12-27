@@ -21,9 +21,8 @@ Every record of the four games' shader banks (`ShaderDataDX12.bin`) was parsed f
 | Forge version byte | 0x1d | 0x1d | 0x2a | 0x32 |
 | `main.psodb` | yes | yes | no | no |
 
-Mirage is close to Valhalla. Shadows is close to Resynced: both also ship D3D12 Agility 1.606,
-DirectStorage, `aegir_f.dll` and Streamline in `NVStreamline/production`. The names match; that the
-shaders' inputs match was not checked.
+Mirage is close to Valhalla. Shadows is close to Resynced: both also ship their own D3D12 Agility runtime,
+DirectStorage, `aegir_f.dll` and Streamline in `NVStreamline/production`.
 
 What Shadows' renderer has that Bifrost has never handled, from shader and resource names:
 
@@ -93,7 +92,7 @@ Size is relative: S is a setting or a small fix, M one self-contained feature, L
 
 | # | Gap | Size | Why |
 |---|---|---|---|
-| 1 | **Stereo 3D** | L | Nothing ships. The main reason to port at all |
+| 1 | **Stereo 3D, both eyes rendered** | L | Nothing ships. The main reason to port at all |
 | 2 | Head-tracked window | M after 1 | Nothing known ships beyond Tobii camera control; needs stereo's camera work |
 | 3 | Frame generation 3x and up, automatic multiplier, even pacing | M | No key for it in the settings file |
 | 4 | Frame generation and full width in cutscenes | S to M | Known third-party patches; needs code patches |
@@ -106,59 +105,23 @@ Size is relative: S is a setting or a small fix, M one self-contained feature, L
 
 Upscaling itself, FSR for other GPUs, Reflex, native HDR and dynamic resolution are **not** gaps on paper.
 
-### Stereo: three ways, on paper
+### Stereo
 
-All of this is static: names of shaders, passes and buffers. Nothing was timed.
+Stereo is a really rendered second view, as in Origins (decided 2026-12-27). The plan for Shadows and Resynced is in
+[STEREO_PLAN.md](STEREO_PLAN.md): record each command list once per eye, as Bifrost does, starting with ray tracing
+limited to the Hideout and zero separation. It replaces this survey's first suggestion of a second eye built from depth.
 
-**What a second eye would share or repeat, if the frame were rendered for both eyes:**
-
-| Part of the frame | For a second eye |
-|---|---|
-| Sun shadow maps (8 cascades, far shadows), static shadow copies | Shared |
-| Ray-tracing structures, world-space light probes and their cache, GI volumes | Shared, if updated once per frame |
-| Water simulation, particles, wind, hair simulation, skinning, terrain deformation | Shared; must not run twice |
-| Cloud caches, sky and aerial tables | Mostly shared; the clouds' own rendering repeats |
-| Virtual geometry culling, software and hardware rasterising, materials, decals | Repeats, with its own depth pyramid |
-| Light evaluation, sun shadow mask, ambient occlusion, reflections | Repeats |
-| Screen-space GI rays, their hit lighting, denoising and upscaling; ray-traced reflections | Repeats: the expensive part |
-| Fog volume, water surface, transparents, hair, depth of field, upscaler | Repeats |
-
-**What remembers the last frame**, so each eye needs its own copy: `MPHPrevFrameHZBTexture`, the TAA history (or the
-upscaler's), three sets of denoiser history (`NRD*`, `ATrous*`, `MSD*`), the ReSTIR reservoirs, ambient occlusion,
-reflections (`SSSLR_*`), clouds, fog and depth of field. Sharing one copy between two eyes would drag one eye's
-picture into the other. The shadow cascades' previous depth pyramids and the probe caches are not per eye.
-
-1. **Render both eyes by replaying the command lists**, as Bifrost does. GPU culling runs on the GPU from the camera,
-   so a replay with a moved camera culls correctly for that eye. The work is separating the "shared" rows, which must
-   not run twice, from the rest, and duplicating every history above. The best picture. The cost is the whole
-   per-pixel part of the frame again, and it grows with ray tracing. The live slot measures that part first.
-2. **Build the second eye from depth.** The executable names `slSetConstants`, `slSetTag`, `slEvaluateFeature` and
-   `HUDLessColor`: Streamline gets the camera, depth, motion and the picture without the HUD, and a mod could take
-   them there without touching game code. The cost is a few full-screen passes whatever the ray tracing setting.
-   What was hidden behind near edges must be guessed, and glass, water, smoke and hair take the depth of what is
-   behind them. What the game really passes, and whether it does so with frame generation off, is not tested.
-3. **Have the engine draw a second view itself.** No sign that it can draw a second full view:
-   - The passes named are one opaque view, its depth and forward passes, the shadow views, and `DCM`, the dynamic
-     cube map. No shader permutation or string mentions stereo, multi-view or view instancing.
-   - The cube map is a real second camera in the same frame: virtual geometry has its own visibility buffer and
-     G-buffer for it (`MPHDCMVisBuffer`, `MPHDCMGBuffer`). But it is lit by separate, simpler shaders
-     (`DeferredLightCubeMap`), with no temporal pass, reflections or screen GI named for it.
-   - Portrait capture (`PortraitCapture`) and photo mode (`PhotomodeUpscale`, `PhotomodePassthrough`) are
-     full-screen passes over the finished picture, not a new view.
-   - So the engine can rasterise its geometry for another camera, which helps way 1, but its lighting for that
-     camera would not match the main eye. Calling the main view's code twice can't be ruled out from names; it would
-     mean studying the executable's code.
-
-**Recommendation:** way 2 first. It is the only one whose cost is known not to grow with ray tracing, and the reader it
-needs also serves frame generation and DLSS presets in all three new games. Keep way 1 as the quality goal and decide
-it on the measured per-pixel cost. Way 3 is not worth pursuing on this evidence.
+**First feature to build:** the passive Direct3D 12 probe that plan starts with. Skip intros can ship beside it.
 
 ## Shared with other ports
 
-- **With Resynced:** one mod base for both, with the same bank reader and very likely the same passes.
-- **With Mirage:** the Streamline layer (stereo from depth, frame generation control, DLSS presets) and the DXIL
-  bank reader. Mirage's shader roles come from Bifrost; Shadows' mostly don't.
-- **Not shared:** Bifrost's register decoder (SM5.1 only), its replay, and its camera constant offsets.
+- **With Resynced:** one mod base for both. Of the 5,801 shaders with the same full name in both games, 4,809 use the
+  same constant buffer slots and 2,781 all the same slots (static), so the tables stay per game.
+- **With Valhalla and Mirage:** Bifrost's second-eye design: a second command list, second descriptor heaps and a
+  copy of each resource the GPU writes. Mirage's shader roles come from Bifrost too; Shadows' mostly don't.
+- **Not shared:** Bifrost's camera layout and its shader table. It also lacks the newer Direct3D 12 calls this
+  renderer probably uses.
+- Streamline is named by Shadows and Resynced. Mirage had not loaded it at its main menu (its port's notes).
 
 ## Lab
 
