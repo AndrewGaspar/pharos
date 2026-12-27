@@ -65,6 +65,7 @@ re-applies the instance config. Story saves are lab fixtures (`quiver lab fixtur
 - A change that adds, ships or breaks a feature, or renames an option, updates `features/matrix.toml` in the
   same merge (then run `scripts/features`). Idle time takes the top item of `scripts/features --next`: the
   backlog's best item that needs nobody. The coordinator marks it `doing` on master when handing it out.
+  For a game without a mod, what files or public sources say is `paper`; `native` needs the lab run that showed it.
 - A Quiver option that two ports have is described once, in `dist/options/catalogue.toml` (key, name, help,
   range, page, level); a port's file lists it in `has` and may differ only with a `why`. Run
   `scripts/options --check`. Never rename a key or value people saved without `renamed_from` or an alias.

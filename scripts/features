@@ -21,13 +21,15 @@ STATES = {
     "person": ("**yes**", "shipped, and used by the person who plays on their own hardware. Faults they reported were fixed, not always looked at again"),
     "lab": ("lab", "shipped and checked live in the lab; nobody has confirmed it on a real setup"),
     "built": ("built", "in the code, but not checked live, or known to be an experiment"),
-    "native": ("game", "the game does this itself"),
+    "native": ("game", "the game does this itself. For a game without a mod: seen working in our lab"),
+    "paper": ("on paper", "the game's files, settings or menu, or public sources, say it has this; not seen working in our lab"),
     "missing": ("no", "not there"),
     "na": ("n/a", "doesn't apply to this game; the reason is in the notes"),
     "unknown": ("?", "nobody has established it"),
 }
 WHO = {"unattended": "nobody", "eyes": "the person's eyes", "decision": "a decision"}
 VERB = {"missing": "Add", "built": "Check live", "unknown": "Find out"}
+LOADS = "a mod that loads in the game"
 errors = []
 
 
@@ -137,14 +139,18 @@ def check_cell(where, c, f, g, game_ids, docs):
         fail(f"{where}: no state {c['state']}")
         c["state"] = "unknown"
     check_plan(where, c)
-    if c["state"] in ("person", "lab") and not c.get("evidence"):
+    if g.get("survey") and c["state"] in ("person", "lab", "built"):
+        fail(f"{where}: {c['state']} is for a mod, and {g['id']} has none (survey = true)")
+    if g.get("survey") and c["state"] == "native" and not re.search(r"\br\d+", c.get("evidence", "")):
+        fail(f"{where}: native needs the lab run that showed it; paper is for what files and public sources say")
+    if c["state"] in ("person", "lab", "paper") and not c.get("evidence"):
         fail(f"{where}: {c['state']} needs evidence")
     if c["state"] == "na" and not c.get("note"):
         fail(f"{where}: na needs the reason in note")
     if c.get("with", g["id"]) not in game_ids:
         fail(f"{where}: with = {c['with']} is not a game")
     has = f["found"] & g["keys"]
-    if has and c["state"] in ("missing", "na", "unknown", "native"):
+    if has and c["state"] in ("missing", "na", "unknown", "native", "paper"):
         fail(f"{where} is {c['state']}, but the game's options have {', '.join(sorted(has))}")
     check_evidence(where, c.get("evidence", ""), docs)
 
@@ -161,10 +167,19 @@ def backlog(data):
     names = {g["id"]: g["name"] for g in data["game"]}
     ids = {f["id"]: f for f in data["feature"]}
     items, later = {}, 0
+    urgent = {g["name"] for g in data["game"] if g.get("priority")}
+    for g in data["game"]:
+        states = [f[g["id"]]["state"] for f in data["feature"] if "todo" not in f[g["id"]]]
+        if g.get("survey") and (paper := states.count("paper")) + (open_ := states.count("unknown")):
+            items["run", g["id"]] = {
+                "fault": False, "games": [g["name"]], "value": 5, "effort": 1, "who": "unattended", "blocked": "",
+                "what": f"Play it unmodified in the lab and fill in its column ({paper} features on paper, {open_} unknown)",
+                "doing": g.get("doing", ""),
+            }
     for f in data["feature"]:
         for g in data["game"]:
             c = f[g["id"]]
-            if c.get("unsurveyed") or (c["state"] not in VERB and not c.get("todo")):
+            if not c.get("todo") and (c["state"] not in VERB or g.get("survey") and c["state"] == "unknown"):
                 continue
             if c["state"] == "missing" and "needs" in f and ids[f["needs"]][g["id"]]["state"] in ("missing", "unknown"):
                 later += 1
@@ -184,7 +199,7 @@ def backlog(data):
                 "value": c.get("value", f["value"]),
                 "effort": c.get("effort", f["effort"] if building else 1),
                 "who": c.get("who", f.get("who", "unattended") if building else "unattended"),
-                "blocked": c.get("blocked", f.get("blocked", "") if building else ""),
+                "blocked": c.get("blocked", LOADS if building and g.get("survey") else f.get("blocked", "") if building else ""),
                 "doing": c.get("doing", ""),
             }
     for n, t in enumerate(data.get("task", [])):
@@ -196,7 +211,8 @@ def backlog(data):
     out = list(items.values())
     for i in out:
         i["score"] = 2 * i["value"] - i["effort"]
-    out.sort(key=lambda i: (-i["score"], -i["value"], not i["fault"], i["what"], i["games"]))
+        i["urgent"] = bool(urgent & set(i["games"]))
+    out.sort(key=lambda i: (not i["urgent"], -i["score"], -i["value"], not i["fault"], i["what"], i["games"]))
     return out, later
 
 
@@ -207,6 +223,13 @@ def free(items):
 def page(data):
     games, features = data["game"], data["feature"]
     items, later = backlog(data)
+    first = ", ".join(g["name"] for g in games if g.get("priority"))
+
+    def row(i):
+        doing = f" *(in progress: {md(i['doing'])})*" if i["doing"] else ""
+        return (f"| {md(i['what'])}{doing} | {', '.join(i['games'])} | {i['value']} | {i['effort']} | {i['score']} | "
+                f"{WHO[i['who']]} | {md(i['blocked'])} |")
+
     o = [
         "# Games and features", "",
         "<!-- Generated by scripts/features from features/matrix.toml. Don't edit this page. -->", "",
@@ -247,7 +270,7 @@ def page(data):
         count = {s: sum(c["state"] == s for _, c in cells) for s in STATES}
         o += [", ".join(f"{n} {STATES[s][0]}" for s, n in count.items() if n) + ".", ""]
         for title, pick in (("Missing", "missing"), ("Built, not checked", "built"), ("Unknown", "unknown"),
-                            ("Seen only in the lab", "lab")):
+                            ("On paper, not seen working", "paper"), ("Seen only in the lab", "lab")):
             if names := [md(f["name"]) for f, c in cells if c["state"] == pick]:
                 o += [f"**{title}:** " + "; ".join(names) + ".", ""]
         if bad := [f"- **{md(f['name'])}:** {md(c['problem'])}" for f, c in cells if c.get("problem")]:
@@ -265,13 +288,14 @@ def page(data):
         "Value: 5 changes how everyone plays the game, 1 is for developers. Effort: 1 a lab run or a small edit,",
         "2 known code moved to another game, 3 new hooks with a known method, 4 reverse engineering first,",
         "5 a project of its own.", "",
+        *([f"{first} come before the other games, whatever the score: they are where the work goes now.", ""] if first else []),
         "### Take next (needs nobody)", "", "| # | Item | Games | Score |", "| --- | --- | --- | --- |",
         *(f"| {n} | {md(i['what'])} | {', '.join(i['games'])} | {i['score']} |" for n, i in enumerate(free(items)[:10], 1)),
-        "", "### Everything", "",
-        "| Item | Games | Value | Effort | Score | Needs | Blocked by |", "| --- | --- | --- | --- | --- | --- | --- |",
-        *(f"| {md(i['what'])}{' *(in progress: ' + md(i['doing']) + ')*' if i['doing'] else ''} | {', '.join(i['games'])} | {i['value']} | "
-          f"{i['effort']} | {i['score']} | {WHO[i['who']]} | {md(i['blocked'])} |" for i in items),
-        "", f"{later} more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first).", "",
+        *(line for title, picked in ((f"### {first}", [i for i in items if i["urgent"]]),
+                                     ("### The other games", [i for i in items if not i["urgent"]])) if picked
+          for line in ["", title, "", "| Item | Games | Value | Effort | Score | Needs | Blocked by |",
+                       "| --- | --- | --- | --- | --- | --- | --- |", *map(row, picked)]),
+        "", f"{later} more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first, and most 3D details need 3D).", "",
     ]
     return "\n".join(o)
 

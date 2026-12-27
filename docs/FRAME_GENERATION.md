@@ -180,8 +180,14 @@ the branch rebased on v39, r48 the same with the cap fix below; r49 (branch) and
   In mono, FG's cost was within the noise on both builds. Uncapped rates differ too much between launches
   (plain 3D: 67-71 fps on v39 in r52) to compare builds to a few per cent.
 
-Not checked: enemy level badges with Frame Generation (none came into view), half side by side, more than
-2x in 3D, and the picture in the glasses themselves.
+**Played through glasses** (2026-12-27, v40): the person played Origins in 3D with 2x, streamed from
+rayblaster to glasses on the Steam Deck. The rate was about 86 of 90 presents a second, with repeated
+pictures (their session, not a lab run). The mod's log of 24 minutes, menus and loading included, has a median
+of 87.7 presents a second, a tenth of the readings under 72.5, and no failed evaluation. It counts what the
+mod presented, not what the glasses showed. A fix for the repeats is being tested.
+
+Not checked: enemy level badges with Frame Generation (none came into view), half side by side, and more than
+2x in 3D.
 
 ### Captured Syndicate stereo pair and Automatic frame generation
 
@@ -286,10 +292,14 @@ Unity r79 and Syndicate r104 also logged successful attachment to SDR Frame
 Generation. At `5c30038` that admission requires an RGBA8 or BGRA8 swapchain
 with `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709` (0), as inferred from the
 last successful `SetColorSpace1` or DXGI's default. The AnvilNext stereo
-carrier and paired FG backend also require 8-bit colour. The verified
-Gaslight and Lumière FG release scope is therefore SDR. An HDR compositor
-or stream can carry SDR game output in an HDR signal. The archived game
-runs show no native scRGB or HDR10 presentation path.
+carrier and paired FG backend also require 8-bit colour, so frame
+generation in 3D is SDR there.
+
+The games themselves have no scRGB or HDR10 output in any of these runs.
+The mods add it: with HDR on the monitor turned on, Gaslight dev.17 and
+Lumière dev.14 generate frames in HDR through a path of their own (live in
+the lab, r151, r154, r155 and r162; not seen on a physical monitor).
+[Frame generation on a desktop HDR monitor](ANVIL11_HDR.md#frame-generation-on-a-desktop-hdr-monitor).
 
 By comparison, Origins `pharos-stream-resize` r5 logged a real switch from
 format 28 / colour space 0 to format 10 / colour space 1. Pharos then used
@@ -999,7 +1009,11 @@ DLSS-G's GPU work then executes.
    swapchain as now. Everything else built here (inputs, present takeover, pacing, Reflex
    handling, debug knobs) carries over.
 
-## Open issues (from the first prototype)
+## Open issues of the first prototype (Vulkan route, historical)
+
+These are `mode=on`'s, which was never made to work. The D3D12 route above replaced it and has none of them:
+it writes its frames, runs with Reflex, shows them from its own thread, and gets the engine's camera and the
+picture without the HUD.
 
 1. **Generated image never written** (current blocker, see root-cause analysis). DLSS-G writes the output (verified with a
    magenta-initialised output texture → black) and reports interpolation enabled. Next checks:

@@ -1,6 +1,10 @@
 # Stereoscopic 3D (`[stereo]`, experimental)
 
-Both eyes are drawn from the same simulated frame and shown side by side. The aim is XREAL glasses in
+Both eyes are drawn from the same simulated frame and shown side by side. **This is the standard for 3D in every
+game: a second view that is really rendered**, decided by the person on 2026-12-27. A second eye guessed from the
+first one's depth is not a goal in any port. The plan for the newest games is in [STEREO_PLAN.md](STEREO_PLAN.md).
+
+The aim is XREAL glasses in
 3D mode under HypXRland, at 1080p60 per eye with DLSS Performance. Code: `src/stereo/`. The idea
 comes from torchbearer (Alan Wake Remastered), which renders twice by calling the engine's frame
 function again. Origins can't be done that way. Its engine has separate simulation and render threads
@@ -307,7 +311,9 @@ Verified live in the lab, `origins` instance (GE-Proton11-12, gamescope headless
   hooks) made it put its window at 1920x1080. DXVK's surface then stayed 1920 wide even with the
   window held at 3840, so both eyes were squeezed into the left half (r67-r72). The first hint build,
   without the one-eye window, hung once before its first Present (r65), and didn't recur.
-- Not yet seen: a real stream to the glasses (the person's check, REMOTE.md §16). The ports
+- A real stream to glasses: the person played Origins v40 in 3D this way on 2026-12-27, with the Deck as the
+  client. The log shows the hint, `full side by side` and 1920x1080 per eye. Repeated pictures were seen with
+  frame generation ([FRAME_GENERATION.md](FRAME_GENERATION.md)). Not measured: the picture itself. The ports
   declare the hint too (`dist/options/catalogue.toml`). Aegis shares this code. Bifrost (D3D12) reads it for
   mode, output and the tag, but it has no one-eye window. Neither port is checked in a stream.
 

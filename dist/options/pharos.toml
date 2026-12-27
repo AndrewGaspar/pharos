@@ -1255,7 +1255,7 @@ mode = "own"
 [[conflicts]]
 tweak = "dlss.fg.frames"
 when = { "fg.mode" = "d3d12" }
-reason = "Pharos generates exactly one frame per game frame; a multi-frame override breaks its present thread."
+reason = "Pharos chooses how many frames to generate itself; an override would disagree with the count its present thread shows."
 
 [[conflicts]]
 tweak = "dlss.fg.model"
@@ -1270,9 +1270,9 @@ reason = "Pharos already generates frames; Smooth Motion would interpolate them 
 [[conflicts]]
 mech = "dxvk:dxgi.maxFrameRate"
 when = { "fg.mode" = "d3d12" }
-reason = "Frame Generation presents two frames per game frame; DXVK's limiter would cap generated frames and halve the game's rate."
+reason = "Frame Generation presents several frames per game frame; DXVK's limiter would cap generated frames and halve the game's rate."
 
 [[conflicts]]
 mech = "layer:limiter"
 when = { "fg.mode" = "d3d12" }
-reason = "Frame Generation presents two frames per game frame; a present-time cap would cap generated frames."
+reason = "Frame Generation presents several frames per game frame; a present-time cap would cap generated frames."

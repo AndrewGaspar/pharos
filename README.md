@@ -9,23 +9,24 @@ v1.62, is named after the Lighthouse of Alexandria.
 | Origins | Pharos (D3D11) | Reflex, Frame Generation, experimental stereo 3D, denser crowds, longer draw distances and smoother cloth animation |
 | Odyssey | [Aegis](docs/PORTS.md#aegis--odyssey) (D3D11) | Reflex, Frame Generation, experimental stereo 3D and Discovery Tour controls for phone streams |
 | Valhalla | [Bifrost](docs/PORTS.md#bifrost--valhalla) (D3D12) | Native D3D12 Frame Generation in SDR, experimental stereo 3D and live render-scale controls |
-| Unity | [Lumière](docs/LUMIERE.md) (D3D11) | A full-resolution HUD, full-frame rendering on wide and tall displays, and live display and graphics options |
-| Syndicate | [Gaslight](docs/GASLIGHT.md) (D3D11) | A full-resolution HUD, live render scale and display controls, and selected live graphics options |
+| Unity | [Lumière](docs/LUMIERE.md) (D3D11) | Reflex, Frame Generation, experimental stereo 3D, HDR on the monitor, a full-resolution HUD, full-frame rendering on wide and tall displays, camera distance and field of view, and live display and graphics options |
+| Syndicate | [Gaslight](docs/GASLIGHT.md) (D3D11) | Reflex, Frame Generation, experimental stereo 3D, HDR on the monitor, a full-resolution HUD, live render scale and display controls, camera distance and field of view, smoother cloth animation, and selected live graphics options |
 
 [Every feature in every game](docs/FEATURES.md), with what is missing and what comes next.
 
-Pharos, Aegis and Bifrost offer fixed 2× through 6× frame generation where the GPU and driver support it,
-plus an automatic multiplier. Stereo uses a separate presentation mode selected at launch and renders
-both eyes from the same simulation step. It supports half-width and full-width side-by-side output
-and layered startup artwork.
-Pharos and Aegis preserve HDR highlights in generated frames when the game outputs HDR.
+The mods offer fixed 2× through 6× frame generation where the GPU and driver support it,
+plus an automatic multiplier. Stereo renders both eyes from the same simulation step, with half-width
+and full-width side-by-side output. In Origins, Unity and Syndicate it switches during play and works
+with frame generation. In Odyssey and Valhalla it is chosen at launch, without frame generation.
+Generated frames keep HDR highlights in every game but Valhalla, where frame generation is SDR only.
 [Frame generation](docs/FRAME_GENERATION.md) and [stereo setup](docs/STEREO.md).
 
 Aegis adapts Discovery Tour to portrait and landscape phone streams with tap-to-walk, touch camera
 controls, maps, menus and tour information. Tap-to-walk follows the game’s navigation mesh where
 it can find a route. [Touch controls](docs/TOUCH.md) and [Odyssey port notes](docs/PORTS.md#aegis--odyssey).
 
-Lumière and Gaslight offer native HDR in mono Quiver streams. At 1920×1080 and 60 or 120 Hz,
+Lumière and Gaslight offer native HDR on an HDR monitor and in mono Quiver streams.
+In a stream at 1920×1080 and 60 or 120 Hz,
 HDR Super Resolution renders at 1280×720. Both ports can generate an intermediate
 frame at fixed 2× while compositing the current HUD at 1080p. Gaslight also has an opt-in prototype
 for 2868×1320 at 120 Hz, rendering at 1912×880.

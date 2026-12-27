@@ -932,7 +932,7 @@ The shared carrier is described in [ANVIL11_HDR.md](ANVIL11_HDR.md#hdr-on-a-desk
 - **Frame generation (dev.14, r154, r155).** DLSS Frame Generation runs in HDR with DLSS or DLAA on. See
   "Frame generation on a desktop HDR monitor" in [ANVIL11_HDR.md](ANVIL11_HDR.md).
 
-Not verified: a physical monitor, the open garden or Paris by day, the sun in view, alt-tab, monitors
+Not verified: Unity on a physical monitor (only Syndicate's HDR has been played on one), the open garden or Paris by day, the sun in view, alt-tab, monitors
 whose shape Unity has no class for (3:2, 2:1), and a change of quality while HDR runs (it needs a restart).
 
 Unity-specific details (static, before the runs above):

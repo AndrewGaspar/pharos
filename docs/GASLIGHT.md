@@ -615,9 +615,8 @@ mod), [16:10 world](img/gaslight-sr-16x10-world.jpg) (full-width HUD, as without
    everything at R (all its 1920×1080 targets became 1280×720; measured, run r12). Only calls
    from ACS.exe are scaled: DXVK calls the same output methods inside `SetFullscreenState`, and
    scaling those made exclusive fullscreen fail with `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` (run
-   r12, fixed in r13). The render scale takes effect when the game picks its mode, at startup
-   ([Live render scale](#live-render-scale) explains why a change mid-session cannot reach the
-   game); `quality` and `scale` say `apply = "restart"`.
+   r12, fixed in r13). The render scale takes effect when the game picks its mode: at startup, and since dev.5
+   also during play, when Gaslight asks for it ([Live render scale](#live-render-scale)).
 2. **Jitter** (measured, live). Every upload of the main camera's 656-byte b2 (recognised by
    rows 13, 32 and 33 and its render-size viewport row) gets a Halton(2,3) offset in P02/P12 and
    the derived rows (VP, camera-relative VP, the inverses), on the immediate context through

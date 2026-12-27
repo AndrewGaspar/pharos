@@ -226,7 +226,7 @@ the CPU reference with a median error of 0.2–0.9%. In r139 sky seen through
 windows measured 841 nits median (434–907 for 5–95%) with a treetop still
 distinct in it. Runs and sizes: [LUMIERE.md](LUMIERE.md#hdr-on-a-desktop-monitor).
 
-**Not verified.** A real monitor, DLSS-G, a stream, and a scene with
+**Not verified here.** Unity on a real monitor, a stream, and a scene with
 the sun in view (the brightest light in the captured sky is L = 5).
 
 The transport helper checks the actual containing output
@@ -435,7 +435,10 @@ curve.
   the monitor's native mode as the phone stream does, so its scene targets
   match the buffer). `scripts/package-port unity -` builds and the options
   lint.
-- A real monitor under Hyprland with `PROTON_ENABLE_WAYLAND=1`, refresh
+- Unity on a real monitor. The person has played Syndicate in HDR on their
+  own desktop monitor and reported faults there ("Camera jitter in HDR"
+  and "62 fps in the background"); that was play, not a measurement.
+- `PROTON_ENABLE_WAYLAND=1` under Hyprland in the lab, refresh
   above 60 Hz (the request carries `EnumDisplaySettings`' rate; the lab
   is 60 Hz), and NVIDIA's Wayland HDR surface. The 5070 Laptop's 8 GB
   ran 5120×1440; the RTX 5090 was not used.
@@ -1107,8 +1110,8 @@ returned when the game stopped five seconds later. That call takes about
 dev.14 too; r39 was the first launch with frame generation that night. Dev.14
 started 7 times out of 7. The cause is open.
 
-**Not checked:** a physical monitor, a stream, and fast camera motion beyond a
-few frames.
+**Not checked:** these fixes on a physical monitor (the fault was reported from
+one, in Syndicate), a stream, and fast camera motion beyond a few frames.
 
 ### Full-screen filters
 
@@ -1190,7 +1193,8 @@ standing in a street, `count=2`:
 - The first DLSS-G start in a fresh container takes 7-8 s (0.4 s later). The
   picture is scaled without DLSS until then.
 
-**Not checked:** a physical monitor, and how it feels to play.
+**Not checked:** HDR frame generation on a physical monitor, in either game, and how
+it feels to play.
 
 ## Frame rate below 100 % in HDR
 

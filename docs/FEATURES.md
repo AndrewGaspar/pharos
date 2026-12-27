@@ -11,7 +11,8 @@ table in every game, with about the same experience. This page is written by `sc
 | **yes** | shipped, and used by the person who plays on their own hardware. Faults they reported were fixed, not always looked at again |
 | lab | shipped and checked live in the lab; nobody has confirmed it on a real setup |
 | built | in the code, but not checked live, or known to be an experiment |
-| game | the game does this itself |
+| game | the game does this itself. For a game without a mod: seen working in our lab |
+| on paper | the game's files, settings or menu, or public sources, say it has this; not seen working in our lab |
 | no | not there |
 | n/a | doesn't apply to this game; the reason is in the notes |
 | ? | nobody has established it |
@@ -25,9 +26,9 @@ table in every game, with about the same experience. This page is written by `sc
 | Valhalla | Bifrost | D3D12 |
 | Syndicate | Gaslight | D3D11, engine code shared with Unity (anvil11) |
 | Unity | Lumière | D3D11, engine code shared with Syndicate (anvil11) |
-| Mirage | none yet |  |
-| Shadows | none yet |  |
-| Black Flag Resynced | none yet |  |
+| Mirage | none yet | D3D12, close to Valhalla. Its options were looked at in the lab (r1) and it reached Baghdad (r3); no feature checked in play yet |
+| Shadows | none yet | D3D12, the newer engine it shares with Resynced. Not run yet |
+| Black Flag Resynced | none yet | D3D12, the newer engine it shares with Shadows. Not run yet |
 
 ## The table
 
@@ -35,14 +36,14 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | ? | ? | ? |
+| DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | on paper | on paper | on paper |
 | Quality modes and render scale during play | lab | lab | lab | lab | lab | ? | ? | ? |
-| FSR 3.1 upscaling | **yes** | **yes** | lab | lab | built | ? | ? | ? |
-| Sharpening with FSR | lab | lab | lab | built | built | ? | ? | ? |
-| DLSS model choice | lab | built | lab | built | built | ? | ? | ? |
+| FSR 3.1 upscaling | **yes** | **yes** | lab | lab | built | on paper | on paper | on paper |
+| Sharpening with FSR | lab | lab | lab | built | built | ? | on paper | on paper |
+| DLSS model choice | lab | built | lab | built | built | ? | no | ? |
 | Clean moving people and vehicles | lab | lab | lab | no | no | ? | ? | ? |
 | HUD at full resolution | lab | lab | lab | lab | lab | ? | ? | ? |
-| The game's own anti-aliasing steps aside | n/a | n/a | n/a | lab | lab | ? | ? | ? |
+| The game's own anti-aliasing steps aside | n/a | n/a | n/a | lab | lab | n/a | n/a | n/a |
 | Sharp textures at low render scales | lab | lab | ? | no | no | ? | ? | ? |
 | Fire and smoke at full detail | lab | lab | ? | ? | ? | ? | ? | ? |
 
@@ -61,13 +62,13 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DLSS Frame Generation | **yes** | lab | lab ! | lab ! | **yes** | ? | ? | ? |
-| 2× to 6× and an automatic multiplier | lab | lab | lab | lab | lab | ? | ? | ? |
+| DLSS Frame Generation | **yes** | lab | lab ! | lab ! | **yes** | no | on paper | on paper |
+| 2× to 6× and an automatic multiplier | lab | lab | lab | lab | lab | ? | no | on paper |
 | Automatic frame-rate cap with frame generation | **yes** | lab | lab | lab | lab | ? | ? | ? |
 | Evenly spaced generated frames | lab | lab | lab | lab | lab | ? | ? | ? |
-| FSR frame generation | lab | lab | lab | lab | built | ? | ? | ? |
+| FSR frame generation | lab | lab | lab | lab | built | on paper | on paper | on paper |
 | Frame generation in HDR | lab | lab | no | lab | lab | ? | ? | ? |
-| Frame generation in 3D | lab | no | no | lab | lab | ? | ? | ? |
+| Frame generation in 3D | **yes** ! | no | no | lab | lab | no | no | no |
 
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
@@ -81,8 +82,8 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| NVIDIA Reflex | lab | lab | no | **yes** | lab | ? | ? | ? |
-| Frame-rate cap | lab | lab | no | lab | lab | ? | ? | ? |
+| NVIDIA Reflex | lab | lab | no | **yes** | lab | on paper | on paper | on paper |
+| Frame-rate cap | lab | lab | no | lab | lab | on paper | on paper | on paper |
 
 - **NVIDIA Reflex:** Less delay between the mouse and the picture. Options: `reflex.mode`, `reflex.markers`, `reflex.marker_set`, `reflex.optimize`.
 - **Frame-rate cap:** A cap that holds without the game's help, with or without an NVIDIA card. Options: `reflex.fps_limit`, `reflex.limiter`.
@@ -91,10 +92,10 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| HDR on the monitor | game | game | ? | **yes** | lab | ? | ? | ? |
-| Highlights, paper white and HUD brightness | ? | ? | ? | lab | lab | ? | ? | ? |
+| HDR on the monitor | game | game | ? | **yes** | lab | on paper | on paper | on paper |
+| Highlights, paper white and HUD brightness | ? | ? | ? | lab | lab | ? | ? | on paper |
 | HDR in a Quiver stream | ? | ? | ? | lab | lab | ? | ? | ? |
-| HDR in 3D | ? | ? | ? | no | no | ? | ? | ? |
+| HDR in 3D | ? | ? | ? | no | no | no | no | no |
 
 - **HDR on the monitor:** Real highlights on an HDR display, with the upscaler on. Options: `hdr.desktop`, `hdr.startup_window_mode`.
 - **Highlights, paper white and HUD brightness:** Sliders for how bright the picture, its highlights and the HUD are. Options: `hdr.highlights`, `hdr.paper_white`, `hdr.hud_white`, `hdr.peak`.
@@ -105,18 +106,18 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stereo 3D | lab ! | **yes** | lab ! | lab | lab | ? | ? | ? |
-| Full or half width, and 3D streams | lab | built | built | lab | lab | ? | ? | ? |
-| 3D with FSR | lab | built | built | built | built | ? | ? | ? |
-| Markers and crosshair at their target's depth | lab | lab | lab | no | no | ? | ? | ? |
-| Enemy level numbers stay in their badges | lab | ? | ? | no | no | ? | ? | ? |
-| Mouse cursor at depth | lab | lab | lab | no | no | ? | ? | ? |
+| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | no | no | no |
+| Full or half width, and 3D streams | **yes** | built | built | lab | lab | no | no | no |
+| 3D with FSR | lab | built | built | built | built | no | no | no |
+| Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
+| Enemy level numbers stay in their badges | lab | ? | ? | no | no | no | no | no |
+| Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
-| Head-tracked window | lab ! | no | no | no | no | ? | ? | ? |
-| OpenXR headsets | lab | no | no | no | no | ? | ? | ? |
-| 3D startup artwork | lab | lab | lab | no | no | ? | ? | ? |
+| Head-tracked window | lab ! | no | no | no | no | no | no | no |
+| OpenXR headsets | lab | no | no | no | no | no | no | no |
+| 3D startup artwork | lab | lab | lab | no | no | no | no | no |
 
-- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.swap`, `stereo.show`, `stereo.effects`.
+- **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.swap`, `stereo.show`, `stereo.effects`.
 - **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`.
 - **3D with FSR:** 3D on cards without DLSS. Uses the options of: Stereo 3D, FSR 3.1 upscaling.
 - **Markers and crosshair at their target's depth:** In 3D, icons and the crosshair sit where the thing they point at is. Options: `stereo.markers`.
@@ -131,12 +132,12 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| The picture fills any screen | ? | game | ? | game | lab | ? | ? | ? |
-| Cinematics without black bars | ? | lab | ? | ? | ? | ? | ? | ? |
-| HUD in the middle 16:9 | ? | lab | ? | game | no | ? | ? | ? |
+| The picture fills any screen | ? | game | ? | game | lab | ? | ? | on paper |
+| Cinematics without black bars | ? | lab | ? | ? | ? | ? | no | ? |
+| HUD in the middle 16:9 | ? | lab | ? | game | no | ? | ? | on paper |
 | Any resolution and refresh rate | ? | game | ? | lab | lab | ? | ? | ? |
-| Camera distance | no | no | no | lab | lab | ? | ? | ? |
-| Field of view | no | no | no | lab | lab | ? | ? | ? |
+| Camera distance | no | no | no | lab | lab | ? | ? | no |
+| Field of view | no | no | no | lab | lab | ? | on paper | on paper |
 
 - **The picture fills any screen:** Ultrawide, 16:10 and phone shapes without bars, stretching or holes at the edges. Options: `display.view`.
 - **Cinematics without black bars:** Conversations and cutscenes fill a wide or tall screen. Options: `display.cinematic_bars`.
@@ -149,10 +150,10 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| The game's graphics settings in the Quiver panel | no | no | no | lab | lab | ? | ? | ? |
-| Cloth moves at the frame rate | lab | ? | ? | lab | game | ? | ? | ? |
-| Longer draw distance | lab | no | no | no | no | ? | ? | ? |
-| Bigger crowds | **yes** ! | no | no | no | no | ? | ? | ? |
+| The game's graphics settings in the Quiver panel | no | no | no | lab | lab | no | no | no |
+| Cloth moves at the frame rate | lab | ? | ? | lab | game | ? | no | no |
+| Longer draw distance | lab | no | no | no | no | ? | no | on paper |
+| Bigger crowds | **yes** ! | no | no | no | no | ? | no | no |
 
 - **The game's graphics settings in the Quiver panel:** Shadows, textures, fog and the rest, changed during play without the game's menu. Options: `graphics.*`.
 - **Cloth moves at the frame rate:** Cloaks and skirts move on every frame, not 30 or 60 times a second. Options: `cloth.*`.
@@ -163,17 +164,17 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Touch controls that follow the game | no | **yes** | no | no | no | ? | ? | ? |
-| The game takes the phone's shape | no | **yes** | no | no | no | ? | ? | ? |
-| Tap to walk | no | **yes** | no | no | no | ? | ? | ? |
-| Running and climbing by touch | no | lab | no | no | no | ? | ? | ? |
-| The map under your fingers | no | lab | no | no | no | ? | ? | ? |
-| Pinch to widen the view | no | **yes** | no | no | no | ? | ? | ? |
-| Conversations drawn for the phone | no | **yes** | no | no | no | ? | ? | ? |
+| Touch controls that follow the game | no | **yes** | no | no | no | no | no | no |
+| The game takes the phone's shape | no | **yes** | no | no | no | no | no | no |
+| Tap to walk | no | **yes** | no | no | no | no | no | no |
+| Running and climbing by touch | no | lab | no | no | no | no | no | no |
+| The map under your fingers | no | lab | no | no | no | no | no | no |
+| Pinch to widen the view | no | **yes** | no | no | no | no | no | no |
+| Conversations drawn for the phone | no | **yes** | no | no | no | no | no | no |
 | Learn More pages drawn for the phone | no | **yes** | no | n/a | n/a | ? | ? | ? |
-| Menus drawn for the phone | no | **yes** | no | no | no | ? | ? | ? |
-| Startup and loading screens for the phone | no | **yes** | no | no | no | ? | ? | ? |
-| HUD drawn for the phone | no | lab | no | no | no | ? | ? | ? |
+| Menus drawn for the phone | no | **yes** | no | no | no | no | no | no |
+| Startup and loading screens for the phone | no | **yes** | no | no | no | no | no | no |
+| HUD drawn for the phone | no | lab | no | no | no | no | no | no |
 
 - **Touch controls that follow the game:** The phone shows the right buttons for walking, the eagle, photo mode, conversations, the map and menus.
 - **The game takes the phone's shape:** Full screen in portrait and landscape, turning with the phone, and back to normal afterwards. Options: `touch.follow`, `touch.window_mode`, `touch.portrait`, `touch.portrait_shadows`.
@@ -191,14 +192,14 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Keys to switch it on and off | lab | built | lab | lab | lab | ? | ? | ? |
-| Settings in the Quiver panel | lab | lab | lab | lab | lab | ? | ? | ? |
-| Base frame rate and multiplier in Quiver's HUD | built | built | lab | built | built | ? | ? | ? |
-| Skip intro videos | game | lab | lab | lab | lab | ? | ? | ? |
+| Keys to switch it on and off | lab | built | lab | lab | lab | no | no | no |
+| Settings in the Quiver panel | lab | lab | lab | lab | lab | no | no | no |
+| Base frame rate and multiplier in Quiver's HUD | built | built | lab | built | built | no | no | no |
+| Skip intro videos | game | lab | lab | lab | lab | no | no | no |
 | Faster title screen | lab | ? | ? | ? | ? | ? | ? | ? |
-| Works without an NVIDIA card | **yes** | **yes** | lab | built | built | ? | ? | ? |
-| Steam Deck presets | lab | no | no | no | no | ? | ? | ? |
-| Works with the game's saved shaders | n/a | n/a | lab | n/a | n/a | ? | ? | ? |
+| Works without an NVIDIA card | **yes** | **yes** | lab | built | built | on paper | on paper | on paper |
+| Steam Deck presets | lab | no | no | no | no | no | no | no |
+| Works with the game's saved shaders | n/a | n/a | lab | n/a | n/a | no | no | no |
 
 - **Keys to switch it on and off:** F9 for frame generation and F10 for the upscaler, during play. Options: `upscaler.toggle_key`, `fg.toggle_key`.
 - **Settings in the Quiver panel:** Every option with a plain name and help, most of them applied during play.
@@ -213,11 +214,11 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| The lab knows when the game is in the world | lab | lab | no | no | no | ? | ? | ? |
-| Teleport in the lab | lab | no | no | no | no | ? | ? | ? |
-| Frame recorder | lab | lab | lab | lab | lab | ? | ? | ? |
-| Diagnostic views and switches | lab | built | lab | lab | lab | ? | ? | ? |
-| Sensor rig | lab | n/a | n/a | n/a | n/a | ? | ? | ? |
+| The lab knows when the game is in the world | lab | lab | no | no | no | no | no | no |
+| Teleport in the lab | lab | no | no | no | no | no | no | no |
+| Frame recorder | lab | lab | lab | lab | lab | no | no | no |
+| Diagnostic views and switches | lab | built | lab | lab | lab | no | no | no |
+| Sensor rig | lab | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
 
 - **The lab knows when the game is in the world:** `quiver lab wait <game> in-world` works, so runs need no watching.
 - **Teleport in the lab:** Move the player to a named place, for the same picture every time.
@@ -229,7 +230,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Origins (Pharos)
 
-6 **yes**, 35 lab, 1 built, 2 game, 14 no, 2 n/a, 7 ?.
+9 **yes**, 32 lab, 1 built, 2 game, 14 no, 2 n/a, 7 ?.
 
 **Missing:** Camera distance; Field of view; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Learn More pages drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone.
 
@@ -237,10 +238,11 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate.
 
-**Seen only in the lab:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; Frame generation in 3D; NVIDIA Reflex; Frame-rate cap; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; First-person bow aims with one eye; Head-tracked window; OpenXR headsets; 3D startup artwork; Cloth moves at the frame rate; Longer draw distance; Keys to switch it on and off; Settings in the Quiver panel; Faster title screen; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches; Sensor rig.
+**Seen only in the lab:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; First-person bow aims with one eye; Head-tracked window; OpenXR headsets; 3D startup artwork; Cloth moves at the frame rate; Longer draw distance; Keys to switch it on and off; Settings in the Quiver panel; Faster title screen; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches; Sensor rig.
 
 **Known problems:**
 
+- **Frame generation in 3D:** Repeated pictures while playing in 3D, at about 86 of 90 presents a second.
 - **Stereo 3D:** A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known.
 - **Head-tracked window:** Glaring white patches in dark interiors when leaning.
 - **Bigger crowds:** A hitch near the eagle that the person reported was never reproduced.
@@ -264,16 +266,16 @@ table in every game, with about the same experience. This page is written by `sc
 | Automatic frame-rate cap with frame generation | **yes** |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "the user's 16:11 session held the cap throughout" |
 | Evenly spaced generated frames | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "Frame pacing and generated-frame timing (2026-11-17)" |
 | FSR frame generation | lab | Also run on the Deck, in the lab. | [FSR.md](FSR.md) "Measured on the Deck (lab, 2026-12-12)"; r88 |
-| Frame generation in HDR | lab |  | [README.md](../README.md) "Pharos and Aegis preserve HDR highlights in generated frames"; Pharos v24 |
-| Frame generation in 3D | lab | DLSS only; off in HDR, with the head-tracked window and with a headset. | [FRAME_GENERATION.md](FRAME_GENERATION.md) "Side-by-side 3D in Origins"; r47 to r50 |
+| Frame generation in HDR | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "The matched Pharos v24 capture retained 99.8% median" |
+| Frame generation in 3D | **yes** | v40, streamed to glasses on the Deck. DLSS only; off in HDR, with the head-tracked window and with a headset. | [FRAME_GENERATION.md](FRAME_GENERATION.md) "The rate was about 86 of 90 presents a second, with repeated"; r47 to r50 |
 | NVIDIA Reflex | lab |  | [README.md](../README.md) "\| DLSS Performance \| 48.6 ms \| **36.5 ms**" |
 | Frame-rate cap | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "the cap doesn't depend on the driver/DXVK marker path"; r88 |
 | HDR on the monitor | game | The game's own HDR; the mod keeps it. | [FRAME_GENERATION.md](FRAME_GENERATION.md), HDR capture; Pharos v24 |
 | Highlights, paper white and HUD brightness | ? | Whether the game has sliders of its own isn't recorded. |  |
 | HDR in a Quiver stream | ? | The game has HDR of its own; nobody has streamed it. |  |
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
-| Stereo 3D | lab | Experimental. A player's side-by-side screenshot of v35 is quoted in STEREO.md; no report through the glasses. | [STEREO.md](STEREO.md) "Performance (measured, t1, Discovery Tour courtyard, GPU to itself)"; r73, r74 |
-| Full or half width, and 3D streams | lab |  | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; r73, r74 |
+| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
+| Full or half width, and 3D streams | **yes** | The stream chose full width by itself. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
 | Enemy level numbers stay in their badges | lab | The health bar over a guard can sit a pixel or two off. | [STEREO.md](STEREO.md) "Live with the fix (pharos-head r38" |
@@ -442,7 +444,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | lab |  | [PORTS.md](PORTS.md) "The coefficient of variation was 0.09–0.17"; r63, r64 |
 | FSR frame generation | lab |  | [PORTS.md](PORTS.md) "FSR stills and 60/s FSR FG pacing"; r83 to r85 |
 | Frame generation in HDR | no | How the game outputs HDR has to be found first. | [README.md](../README.md) "Native D3D12 Frame Generation in SDR" |
-| Frame generation in 3D | no | PORTS.md says every frame generation evaluation succeeded in a 3D run (r75); the code makes none there. | static: src/ports/bifrost_present.cpp shows a 3D pair without generating |
+| Frame generation in 3D | no |  | static: src/ports/bifrost_present.cpp shows a 3D pair without generating |
 | NVIDIA Reflex | no |  | [PORTS.md](PORTS.md) "Valhalla doesn't use Reflex" |
 | Frame-rate cap | no | Only the cap that comes with frame generation. | static: dist/ports/bifrost-options.toml |
 | HDR on the monitor | ? | The docs only say frame generation ran in SDR. Whether the upscaler works in the game's HDR mode isn't recorded. |  |
@@ -535,7 +537,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Frame generation in 3D | lab |  | [GASLIGHT.md](GASLIGHT.md) "Full-width stereo on Rayblaster"; r126, r127 |
 | NVIDIA Reflex | **yes** |  | [ANVIL11_HDR.md](ANVIL11_HDR.md) "session of 24 minutes had no hold" |
 | Frame-rate cap | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "Reflex and frame telemetry in Gaslight and Lumière"; r105 |
-| HDR on the monitor | **yes** | Other pages still say no physical monitor was checked. | [ANVIL11_HDR.md](ANVIL11_HDR.md) "their stair-steps until the camera moved (reported from a real session at"; r18 to r26 |
+| HDR on the monitor | **yes** | Played in HDR on the person's own desktop monitor. HDR frame generation hasn't been seen on one. | [ANVIL11_HDR.md](ANVIL11_HDR.md) "their stair-steps until the camera moved (reported from a real session at"; r18 to r26 |
 | Highlights, paper white and HUD brightness | lab |  | [ANVIL11_HDR.md](ANVIL11_HDR.md) "The highlight curve"; dev.13, dev.14 |
 | HDR in a Quiver stream | lab |  | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Its raw Whitechapel image peaked at 854.85 nits"; r138, r149 |
 | HDR in 3D | no | Shown to work in a lab-only build path; the shipped mod goes to SDR in 3D. | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Live HDR SBS results"; r137 |
@@ -674,27 +676,255 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Mirage
 
-Not surveyed yet: every feature is unknown.
+7 on paper, 33 no, 2 n/a, 25 ?.
+
+**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+
+**Unknown:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Field of view; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Learn More pages drawn for the phone; Faster title screen.
+
+**On paper, not seen working:** DLSS Super Resolution and DLAA; FSR 3.1 upscaling; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Works without an NVIDIA card.
+
+<details><summary>Notes and evidence</summary>
+
+| Feature | State | Notes | Evidence |
+| --- | --- | --- | --- |
+| DLSS Super Resolution and DLAA | on paper | Its menu offers DLSS, XeSS, FSR and its own TAA under Proton. Not seen in the world. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "310.1.0 / 310.2.1"; main menu only, r1 |
+| Quality modes and render scale during play | ? | Whether a change applies during play. |  |
+| FSR 3.1 upscaling | on paper | Its menu offers FSR 3. | main menu only, r1 |
+| Sharpening with FSR | ? |  |  |
+| DLSS model choice | ? |  |  |
+| Clean moving people and vehicles | ? |  |  |
+| HUD at full resolution | ? | Its shaders have variants for a picture without the HUD. |  |
+| The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
+| Sharp textures at low render scales | ? |  |  |
+| Fire and smoke at full detail | ? |  |  |
+| DLSS Frame Generation | no | It ships and loads NVIDIA's library, but its menu under Proton offers only FSR's generator. Proton's switch for hardware GPU scheduling, which the help text asks for, changed nothing in r3; whether the switch reached the game isn't confirmed. | r1, r3 |
+| 2× to 6× and an automatic multiplier | ? |  |  |
+| Automatic frame-rate cap with frame generation | ? |  |  |
+| Evenly spaced generated frames | ? |  |  |
+| FSR frame generation | on paper | The only generator its menu offered under Proton. | main menu only, r1 |
+| Frame generation in HDR | ? |  |  |
+| Frame generation in 3D | no |  |  |
+| NVIDIA Reflex | on paper | The library is there, but was not seen in use at the main menu (r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Streamline (common, dlss, dlss_g, reflex, pcl)" |
+| Frame-rate cap | on paper |  | static: the frame limit keys in ACMirage.ini |
+| HDR on the monitor | on paper |  | static: the HDR key in ACMirage.ini |
+| Highlights, paper white and HUD brightness | ? |  |  |
+| HDR in a Quiver stream | ? |  |  |
+| HDR in 3D | no |  |  |
+| Stereo 3D | no | Bifrost's second eye is the first thing to try: the engine is close to Valhalla's. |  |
+| Full or half width, and 3D streams | no |  |  |
+| 3D with FSR | no |  |  |
+| Markers and crosshair at their target's depth | no |  |  |
+| Enemy level numbers stay in their badges | no |  |  |
+| Mouse cursor at depth | no |  |  |
+| First-person bow aims with one eye | ? |  |  |
+| Head-tracked window | no | It ships Tobii's library, which wasn't loaded at the main menu (r1). |  |
+| OpenXR headsets | no |  |  |
+| 3D startup artwork | no |  |  |
+| The picture fills any screen | ? |  |  |
+| Cinematics without black bars | ? |  |  |
+| HUD in the middle 16:9 | ? |  |  |
+| Any resolution and refresh rate | ? |  |  |
+| Camera distance | ? |  |  |
+| Field of view | ? |  |  |
+| The game's graphics settings in the Quiver panel | no |  |  |
+| Cloth moves at the frame rate | ? |  |  |
+| Longer draw distance | ? |  |  |
+| Bigger crowds | ? |  |  |
+| Touch controls that follow the game | no | Only a mod can add this, and there is none yet. |  |
+| The game takes the phone's shape | no | Only a mod can add this, and there is none yet. |  |
+| Tap to walk | no | Only a mod can add this, and there is none yet. |  |
+| Running and climbing by touch | no | Only a mod can add this, and there is none yet. |  |
+| The map under your fingers | no | Only a mod can add this, and there is none yet. |  |
+| Pinch to widen the view | no | Only a mod can add this, and there is none yet. |  |
+| Conversations drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Learn More pages drawn for the phone | ? | Whether it has a Discovery Tour isn't recorded. |  |
+| Menus drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Startup and loading screens for the phone | no | Only a mod can add this, and there is none yet. |  |
+| HUD drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
+| Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
+| Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
+| Skip intro videos | no | The intro videos were seen running. | main menu only, r1 |
+| Faster title screen | ? |  |  |
+| Works without an NVIDIA card | on paper | Its menu offers FSR and XeSS. | main menu only, r1 |
+| Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
+| Works with the game's saved shaders | no | Only a mod can add this, and there is none yet. |  |
+| The lab knows when the game is in the world | no | Only a mod can add this, and there is none yet. |  |
+| Teleport in the lab | no | Only a mod can add this, and there is none yet. |  |
+| Frame recorder | no | Only a mod can add this, and there is none yet. |  |
+| Diagnostic views and switches | no | Only a mod can add this, and there is none yet. |  |
+| Sensor rig | n/a | As Odyssey. |  |
+
+</details>
 
 ### Shadows
 
-Not surveyed yet: every feature is unknown.
+10 on paper, 38 no, 2 n/a, 17 ?.
+
+**Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+
+**Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Learn More pages drawn for the phone; Faster title screen.
+
+**On paper, not seen working:** DLSS Super Resolution and DLAA; FSR 3.1 upscaling; Sharpening with FSR; DLSS Frame Generation; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Field of view; Works without an NVIDIA card.
+
+<details><summary>Notes and evidence</summary>
+
+| Feature | State | Notes | Evidence |
+| --- | --- | --- | --- |
+| DLSS Super Resolution and DLAA | on paper |  | [SHADOWS.md](SHADOWS.md) "DLSS, FSR, XeSS and the game's own TAA" |
+| Quality modes and render scale during play | ? | The settings file has the modes. | [SHADOWS.md](SHADOWS.md) "Which keys apply without a restart is unknown" |
+| FSR 3.1 upscaling | on paper | FSR 3.1 generation. | [SHADOWS.md](SHADOWS.md) "FidelityFX (upscaling and frame generation)" |
+| Sharpening with FSR | on paper | A key in its settings file; whether it is for FSR only is unknown. | [SHADOWS.md](SHADOWS.md) "`sharpness_factor`" |
+| DLSS model choice | no |  | [SHADOWS.md](SHADOWS.md) "There is no multiplier for frame generation and no DLSS preset" |
+| Clean moving people and vehicles | ? |  |  |
+| HUD at full resolution | ? |  |  |
+| The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
+| Sharp textures at low render scales | ? |  |  |
+| Fire and smoke at full detail | ? |  |  |
+| DLSS Frame Generation | on paper | Mirage's menu didn't offer DLSS's under Proton, so look at this first. | [SHADOWS.md](SHADOWS.md) "**Frame generation.** DLSS, FSR and XeSS" |
+| 2× to 6× and an automatic multiplier | no | Players report 4× through a driver override. | [SHADOWS.md](SHADOWS.md) "There is no multiplier for frame generation" |
+| Automatic frame-rate cap with frame generation | ? |  |  |
+| Evenly spaced generated frames | ? |  |  |
+| FSR frame generation | on paper |  | [SHADOWS.md](SHADOWS.md) "**Frame generation.** DLSS, FSR and XeSS" |
+| Frame generation in HDR | ? |  |  |
+| Frame generation in 3D | no |  |  |
+| NVIDIA Reflex | on paper |  | [SHADOWS.md](SHADOWS.md) "Streamline, with Reflex and PC latency markers" |
+| Frame-rate cap | on paper |  | [SHADOWS.md](SHADOWS.md) "`framerate_target`" |
+| HDR on the monitor | on paper | Unknown under Proton. | [SHADOWS.md](SHADOWS.md) "**HDR** is an option" |
+| Highlights, paper white and HUD brightness | ? |  |  |
+| HDR in a Quiver stream | ? |  |  |
+| HDR in 3D | no |  |  |
+| Stereo 3D | no | The plan is STEREO_PLAN.md: each command list recorded once per eye. | [SHADOWS.md](SHADOWS.md) "**Stereo 3D, both eyes rendered**" |
+| Full or half width, and 3D streams | no |  |  |
+| 3D with FSR | no |  |  |
+| Markers and crosshair at their target's depth | no |  |  |
+| Enemy level numbers stay in their badges | no |  |  |
+| Mouse cursor at depth | no |  |  |
+| First-person bow aims with one eye | ? |  |  |
+| Head-tracked window | no |  | [SHADOWS.md](SHADOWS.md) "Nothing known ships beyond Tobii camera control" |
+| OpenXR headsets | no |  |  |
+| 3D startup artwork | no |  |  |
+| The picture fills any screen | ? | Its settings file has keys for wide screens; no shape has been seen. | [SHADOWS.md](SHADOWS.md) "`KeepStandardAspect`" |
+| Cinematics without black bars | no | Players use a third-party patch. | [SHADOWS.md](SHADOWS.md) "as did removing cutscene bars" |
+| HUD in the middle 16:9 | ? |  | [SHADOWS.md](SHADOWS.md) "A stretched-HUD option exists; its behaviour is unknown" |
+| Any resolution and refresh rate | ? |  |  |
+| Camera distance | ? |  |  |
+| Field of view | on paper |  | [SHADOWS.md](SHADOWS.md) "**Field of view** 85 to 115 %" |
+| The game's graphics settings in the Quiver panel | no |  | [SHADOWS.md](SHADOWS.md) "Every graphics setting live in Sight" |
+| Cloth moves at the frame rate | no |  | [SHADOWS.md](SHADOWS.md) "steps at 60 Hz in play and 30 Hz in cutscenes" |
+| Longer draw distance | no | It has geometry settings of its own; how far they reach hasn't been seen. | [SHADOWS.md](SHADOWS.md) "the game already scales geometry far" |
+| Bigger crowds | no |  | [SHADOWS.md](SHADOWS.md) "Crowd density, draw distance" |
+| Touch controls that follow the game | no | Only a mod can add this, and there is none yet. |  |
+| The game takes the phone's shape | no | Only a mod can add this, and there is none yet. |  |
+| Tap to walk | no | Only a mod can add this, and there is none yet. |  |
+| Running and climbing by touch | no | Only a mod can add this, and there is none yet. |  |
+| The map under your fingers | no | Only a mod can add this, and there is none yet. |  |
+| Pinch to widen the view | no | Only a mod can add this, and there is none yet. |  |
+| Conversations drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Learn More pages drawn for the phone | ? | Whether it has a Discovery Tour isn't recorded. |  |
+| Menus drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Startup and loading screens for the phone | no | Only a mod can add this, and there is none yet. |  |
+| HUD drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
+| Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
+| Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
+| Skip intro videos | no |  | [SHADOWS.md](SHADOWS.md) "Files only: `UbisoftLogo`, `ANVIL_Logo`, `INTEL_Logo`" |
+| Faster title screen | ? |  |  |
+| Works without an NVIDIA card | on paper |  | [SHADOWS.md](SHADOWS.md) "Upscaling itself, FSR for other GPUs, Reflex, native HDR" |
+| Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
+| Works with the game's saved shaders | no | Only a mod can add this, and there is none yet. |  |
+| The lab knows when the game is in the world | no | Only a mod can add this, and there is none yet. |  |
+| Teleport in the lab | no | Only a mod can add this, and there is none yet. |  |
+| Frame recorder | no | Only a mod can add this, and there is none yet. |  |
+| Diagnostic views and switches | no | Only a mod can add this, and there is none yet. |  |
+| Sensor rig | n/a | As Odyssey. |  |
+
+</details>
 
 ### Black Flag Resynced
 
-Not surveyed yet: every feature is unknown.
+15 on paper, 35 no, 2 n/a, 15 ?.
 
-## Where the docs disagree
+**Missing:** Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
-With each other or with the code. The quoted words are the ones to correct.
+**Unknown:** Quality modes and render scale during play; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Learn More pages drawn for the phone; Faster title screen.
 
-- The Deck runs it and the person played Origins and Odyssey there on 2026-12-18, so a real AMD card has run FSR. ([FSR.md](FSR.md) "a run on a real AMD GPU. The Deck was unavailable"; [PORTS.md](PORTS.md) "Not yet run on a real AMD GPU"; [FSR.md](FSR.md) "A real AMD GPU, the Steam Deck, and Intel")
-- Origins switches 3D during play and generates frames in 3D, and so do Syndicate and Unity. The 3D option's help for Odyssey and Valhalla says the same as the README; there it is true. ([README.md](../README.md) "Stereo uses a separate presentation mode selected at launch")
-- Both mods ship HDR on the monitor, with frame generation. ([FRAME_GENERATION.md](FRAME_GENERATION.md) "Gaslight and Lumière FG release scope is therefore SDR"; [FRAME_GENERATION.md](FRAME_GENERATION.md) "show no native scRGB or HDR10 presentation path")
-- The README's table names neither frame generation, 3D, HDR on the monitor, the camera nor Reflex for Unity and Syndicate, nor Syndicate's cloth. ([README.md](../README.md) "A full-resolution HUD, live render scale and display controls, and selected live graphics options")
-- Syndicate's render scale has applied during play since dev.5. ([PORTS.md](PORTS.md) "The render scale applies at the next start: the game picks its display mode only at startup")
-- The code makes no generated frames in 3D in Valhalla, so there was nothing to succeed in r75. ([PORTS.md](PORTS.md) "Every logged SR and FG evaluation in r74, r75")
-- A long real session on a 5120×1440 desktop is quoted elsewhere on the same page, but no page says plainly that it was in HDR on a real monitor. ([ANVIL11_HDR.md](ANVIL11_HDR.md) "**Not checked:** a physical monitor"; [ANVIL11_HDR.md](ANVIL11_HDR.md) "In a real session on a desktop (24 minutes, 5120×1440")
+**On paper, not seen working:** DLSS Super Resolution and DLAA; FSR 3.1 upscaling; Sharpening with FSR; DLSS Frame Generation; 2× to 6× and an automatic multiplier; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Highlights, paper white and HUD brightness; The picture fills any screen; HUD in the middle 16:9; Field of view; Longer draw distance; Works without an NVIDIA card.
+
+<details><summary>Notes and evidence</summary>
+
+| Feature | State | Notes | Evidence |
+| --- | --- | --- | --- |
+| DLSS Super Resolution and DLAA | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "DLSS Super Resolution \| ships, 310.6" |
+| Quality modes and render scale during play | ? | The settings file has the modes and an exact scale. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "many need a restart or a checkpoint reload" |
+| FSR 3.1 upscaling | on paper | Which FSR runs on an NVIDIA card is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "ships, 4.0.3 library" |
+| Sharpening with FSR | on paper | As Shadows. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`sharpness_factor`" |
+| DLSS model choice | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "DLSS model preset choice \| unknown" |
+| Clean moving people and vehicles | ? |  |  |
+| HUD at full resolution | ? | It names a picture without the HUD; how sharp the HUD is hasn't been seen. |  |
+| The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
+| Sharp textures at low render scales | ? |  |  |
+| Fire and smoke at full detail | ? |  |  |
+| DLSS Frame Generation | on paper | One user report of it working under Proton. As Shadows. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "DLSS Frame Generation \| ships; 4x stored" |
+| 2× to 6× and an automatic multiplier | on paper | Fixed counts only: its settings file has no automatic one. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`frame_generation_interpolation_count`" |
+| Automatic frame-rate cap with frame generation | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Automatic multiplier, rate-matched pacing \| probably missing" |
+| Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Automatic multiplier, rate-matched pacing \| probably missing" |
+| FSR frame generation | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
+| Frame generation in HDR | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame generation with HDR \| unknown" |
+| Frame generation in 3D | no |  |  |
+| NVIDIA Reflex | on paper | Whether the menu offers it is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`slReflexSetOptions`" |
+| Frame-rate cap | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame rate cap \| ships" |
+| HDR on the monitor | on paper | Players reported the switch turning itself back off on SteamOS in July. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HDR \| ships; under Proton unknown" |
+| Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
+| HDR in a Quiver stream | ? |  |  |
+| HDR in 3D | no |  |  |
+| Stereo 3D | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "no stereo names in the executable, no public mention" |
+| Full or half width, and 3D streams | no |  |  |
+| 3D with FSR | no |  |  |
+| Markers and crosshair at their target's depth | no |  |  |
+| Enemy level numbers stay in their badges | no |  |  |
+| Mouse cursor at depth | no |  |  |
+| First-person bow aims with one eye | ? |  |  |
+| Head-tracked window | no | Tobii moves the camera; it isn't a window. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "ships through Tobii only" |
+| OpenXR headsets | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Head window, OpenXR \| missing" |
+| 3D startup artwork | no |  |  |
+| The picture fills any screen | on paper | 16:10 and phone shapes are unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Ultrawide gameplay \| ships; 5120x1440 stored" |
+| Cinematics without black bars | ? | The current build is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "pillarboxed at 32:9 in July" |
+| HUD in the middle 16:9 | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HUD kept to 16:9 on wide displays \| probably ships" |
+| Any resolution and refresh rate | ? |  |  |
+| Camera distance | no | Other people's mods add it. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Camera distance \| missing" |
+| Field of view | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Field of view \| ships; range reported too narrow" |
+| The game's graphics settings in the Quiver panel | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "**Settings live in Sight** (medium)" |
+| Cloth moves at the frame rate | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "30 fps cloth reported" |
+| Longer draw distance | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "draw distance has a setting; no crowd setting" |
+| Bigger crowds | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "draw distance has a setting; no crowd setting" |
+| Touch controls that follow the game | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Touch controls, readable text on phones \| missing" |
+| The game takes the phone's shape | no | Only a mod can add this, and there is none yet. |  |
+| Tap to walk | no | Only a mod can add this, and there is none yet. |  |
+| Running and climbing by touch | no | Only a mod can add this, and there is none yet. |  |
+| The map under your fingers | no | Only a mod can add this, and there is none yet. |  |
+| Pinch to widen the view | no | Only a mod can add this, and there is none yet. |  |
+| Conversations drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Learn More pages drawn for the phone | ? | Whether it has a Discovery Tour isn't recorded. |  |
+| Menus drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Startup and loading screens for the phone | no | Only a mod can add this, and there is none yet. |  |
+| HUD drawn for the phone | no | Only a mod can add this, and there is none yet. |  |
+| Keys to switch it on and off | no | Only a mod can add this, and there is none yet. |  |
+| Settings in the Quiver panel | no | Only a mod can add this, and there is none yet. |  |
+| Base frame rate and multiplier in Quiver's HUD | no | Only a mod can add this, and there is none yet. |  |
+| Skip intro videos | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "static: startup movies in `videos/`" |
+| Faster title screen | ? |  |  |
+| Works without an NVIDIA card | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR upscaling \| ships, 4.0.3 library" |
+| Steam Deck presets | no | Only a mod can add this, and there is none yet. |  |
+| Works with the game's saved shaders | no | Only a mod can add this, and there is none yet. |  |
+| The lab knows when the game is in the world | no | Only a mod can add this, and there is none yet. |  |
+| Teleport in the lab | no | Only a mod can add this, and there is none yet. |  |
+| Frame recorder | no | Only a mod can add this, and there is none yet. |  |
+| Diagnostic views and switches | no | Only a mod can add this, and there is none yet. |  |
+| Sensor rig | n/a | As Odyssey. |  |
+
+</details>
 
 ## Backlog
 
@@ -703,37 +933,87 @@ Value: 5 changes how everyone plays the game, 1 is for developers. Effort: 1 a l
 2 known code moved to another game, 3 new hooks with a known method, 4 reverse engineering first,
 5 a project of its own.
 
+Mirage, Shadows, Black Flag Resynced come before the other games, whatever the score: they are where the work goes now.
+
 ### Take next (needs nobody)
 
 | # | Item | Games | Score |
 | --- | --- | --- | --- |
-| 1 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
-| 2 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
-| 3 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
-| 4 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
-| 5 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 7 |
-| 6 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 7 |
-| 7 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 7 |
-| 8 | Run FSR upscaling and frame generation in Unity (the matrix in FSR.md) | Unity | 7 |
-| 9 | Add: Field of view | Odyssey | 6 |
-| 10 | Add: Sharp textures at low render scales | Syndicate, Unity | 6 |
+| 1 | Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) | Shadows | 9 |
+| 2 | Play it unmodified in the lab and fill in its column (14 features on paper, 15 unknown) | Black Flag Resynced | 9 |
+| 3 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 8 |
+| 4 | Add: Skip intro videos | Black Flag Resynced | 5 |
+| 5 | Add: Skip intro videos | Mirage | 5 |
+| 6 | Add: Skip intro videos | Shadows | 5 |
+| 7 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 7 |
+| 8 | Add: The game's graphics settings in the Quiver panel | Odyssey | 7 |
+| 9 | Add: The game's graphics settings in the Quiver panel | Origins | 7 |
+| 10 | Add: The game's graphics settings in the Quiver panel | Valhalla | 7 |
 
-### Everything
+### Mirage, Shadows, Black Flag Resynced
+
+| Item | Games | Value | Effort | Score | Needs | Blocked by |
+| --- | --- | --- | --- | --- | --- | --- |
+| Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) | Shadows | 5 | 1 | 9 | nobody |  |
+| Play it unmodified in the lab and fill in its column (14 features on paper, 15 unknown) | Black Flag Resynced | 5 | 1 | 9 | nobody |  |
+| Play it unmodified in the lab and fill in its column (7 features on paper, 25 unknown) *(in progress: the agent on Mirage)* | Mirage | 5 | 1 | 9 | nobody |  |
+| Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 5 | 2 | 8 | nobody |  |
+| Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |
+| Bring Bifrost's base up: load in the game, find its shaders, read its camera *(in progress: worktree-agent-aff5a547099b69fab)* | Mirage | 5 | 3 | 7 | nobody |  |
+| Add: Stereo 3D | Mirage | 5 | 4 | 6 | nobody | a mod that loads in the game |
+| Add: The game's graphics settings in the Quiver panel | Mirage | 5 | 4 | 6 | nobody | a mod that loads in the game |
+| Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
+| Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody | a mod that loads in the game |
+| Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
+| Add: Stereo 3D | Shadows, Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
+| Add: Works with the game's saved shaders | Mirage | 4 | 3 | 5 | nobody | a mod that loads in the game |
+| Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
+| Add: Skip intro videos | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
+| Add: Skip intro videos | Mirage | 3 | 1 | 5 | nobody |  |
+| Add: Skip intro videos | Shadows | 3 | 1 | 5 | nobody |  |
+| Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
+| Add: Steam Deck presets | Mirage | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Add: Steam Deck presets | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Add an automatic frame generation multiplier | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
+| Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
+| Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
+| Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
+| Add: Keys to switch it on and off | Mirage | 2 | 1 | 3 | nobody | a mod that loads in the game |
+| Add: Keys to switch it on and off | Shadows, Black Flag Resynced | 2 | 1 | 3 | nobody | a mod that loads in the game |
+| Add: Camera distance | Black Flag Resynced | 3 | 4 | 2 | nobody | a mod that loads in the game |
+| Add: Cinematics without black bars | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
+| Add: Base frame rate and multiplier in Quiver's HUD | Mirage | 2 | 2 | 2 | nobody | a mod that loads in the game |
+| Add: Base frame rate and multiplier in Quiver's HUD | Shadows, Black Flag Resynced | 2 | 2 | 2 | nobody | a mod that loads in the game |
+| Add: DLSS model choice | Shadows | 2 | 2 | 2 | nobody | a mod that loads in the game |
+| Add: Bigger crowds | Black Flag Resynced | 3 | 5 | 1 | nobody | a mod that loads in the game |
+| Add: Bigger crowds | Shadows | 3 | 5 | 1 | nobody | a mod that loads in the game |
+| Add: Touch controls that follow the game | Black Flag Resynced | 3 | 5 | 1 | a decision | a mod that loads in the game |
+| Add: Touch controls that follow the game | Mirage | 3 | 5 | 1 | a decision | a mod that loads in the game |
+| Add: Touch controls that follow the game | Shadows | 3 | 5 | 1 | a decision | a mod that loads in the game |
+| Add: Teleport in the lab | Mirage | 2 | 4 | 0 | nobody | a mod that loads in the game |
+| Add: Teleport in the lab | Shadows, Black Flag Resynced | 2 | 4 | 0 | nobody | a mod that loads in the game |
+| Add: Diagnostic views and switches | Mirage | 1 | 2 | 0 | nobody | a mod that loads in the game |
+| Add: Diagnostic views and switches | Shadows, Black Flag Resynced | 1 | 2 | 0 | nobody | a mod that loads in the game |
+| Add: Frame recorder | Mirage | 1 | 3 | -1 | nobody | a mod that loads in the game |
+| Add: Frame recorder | Shadows, Black Flag Resynced | 1 | 3 | -1 | nobody | a mod that loads in the game |
+
+### The other games
 
 | Item | Games | Value | Effort | Score | Needs | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
 | Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 5 | 3 | 7 | nobody |  |
+| Fix the repeated pictures with frame generation in 3D *(in progress: a fix is being tested)* | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Odyssey | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |
-| Look at Origins in 3D through the glasses | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 4 | 1 | 7 | nobody |  |
 | Look at HDR frame generation on a real HDR monitor | Syndicate, Unity | 4 | 1 | 7 | the person's eyes |  |
 | Look at Unity's HDR on a real HDR monitor | Unity | 4 | 1 | 7 | the person's eyes |  |
-| Look at frame generation in 3D through the glasses | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Run FSR upscaling and frame generation in Unity (the matrix in FSR.md) | Unity | 4 | 1 | 7 | nobody |  |
 | Try Origins on a real headset | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Add: Field of view | Odyssey | 4 | 2 | 6 | nobody |  |
@@ -786,7 +1066,6 @@ Value: 5 changes how everyone plays the game, 1 is for developers. Effort: 1 a l
 | Check live: Keys to switch it on and off | Odyssey | 2 | 1 | 3 | nobody |  |
 | Check live: Sharpening with FSR | Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check the base rate and multiplier in Quiver's HUD in a lab run | Origins | 2 | 1 | 3 | nobody |  |
-| Correct the places listed under "Where the docs disagree" | Origins, Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Find out: Any resolution and refresh rate | Origins, Valhalla | 2 | 1 | 3 | nobody |  |
 | Find out: Faster title screen | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Find out: First-person bow aims with one eye | Odyssey | 2 | 1 | 3 | nobody |  |
@@ -818,4 +1097,4 @@ Value: 5 changes how everyone plays the game, 1 is for developers. Effort: 1 a l
 | Add: 3D startup artwork | Syndicate, Unity | 1 | 2 | 0 | the person's eyes |  |
 | Add: Bigger crowds | Unity | 2 | 5 | -1 | nobody |  |
 
-40 more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first).
+97 more gaps wait for a feature they build on (for example, every phone screen needs the phone controls first, and most 3D details need 3D).

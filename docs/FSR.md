@@ -586,7 +586,7 @@ Bifrost, which runs AMD's MSVC-built DLL.
 - FSR at 0.5 with the fixed LUT keeps about half the detail of Quality (26.8 against 47.9 above),
   as expected for a quarter of the pixels.
 
-**Not verified:** a run on a real AMD GPU. The Deck was unavailable (the user was travelling).
+**Not verified:** a desktop AMD card, and a measured before and after on the Deck itself.
 
 ## Gaslight and Lumière (anvil11)
 
@@ -1350,7 +1350,9 @@ FSR, because it reads DLSS-G's output-real texture. Use `compare_gen`.
 - The simulated-AMD run (vendor 1002 with NVAPI off, as Pharos's r89) and stereo with FSR: not run.
   The lab had to stop while the person played on the Deck. `auto` resolves the backend in the same
   shared code as for Origins, where r89 verified it, but on Odyssey that is static only.
-- A real AMD GPU, the Steam Deck, and Intel.
+- A measured run on a real AMD GPU or Intel. The person played dev.50 with FSR on their Steam Deck on 2026-12-18
+  and reported that Odyssey no longer boils with a still camera ("On the Deck" under the LUT fix). No lab run
+  was made there.
 - FSR FG motion quality beyond the pacing numbers: no artefact survey (fine edges, HUD, cuts).
 - `[fg] backend` switching (restart only, by design), HDR with FSR FG (refused by design, not run),
   and phone streams and portrait with FSR.
@@ -1359,9 +1361,10 @@ FSR, because it reads DLSS-G's output-real texture. Use `compare_gen`.
 
 Aegis has no `steam-deck-*` presets. Pharos's (`steam-deck-45`: FSR Quality, FG off, 45 fps;
 `steam-deck-fg-72`: FSR Quality + FG 2x at 36/72) come from Origins measured on the Deck. Odyssey
-is a heavier game and hasn't been run there: it isn't installed on the Deck. A Deck test would need:
+is a heavier game and hasn't been measured there. The person has played it on the Deck (2026-12-18), but no
+frame rates were recorded. A Deck test would need:
 
-1. Odyssey installed on the Deck and an `aegis` lab instance there, display 1280x800@90 with the
+1. An `aegis` lab instance on the Deck, display 1280x800@90 with the
    real clock, the Deck graphics profile (High, as `deck` for Origins) and a story save in
    the open world (these runs used the Heir of Memories cliff).
 2. Aegis built with `scripts/package-port odyssey` and launched with `upscaler.backend=fsr
