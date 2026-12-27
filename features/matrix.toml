@@ -590,14 +590,14 @@ blackflag = { state = "missing" }
 [[feature]]
 id = "badges"
 group = "threed"
-name = "Enemy level numbers stay in their badges"
-what = "In 3D, the number over an enemy sits at its badge's depth."
+name = "Enemy labels stay together, and HUD text stays flat"
+what = "In 3D, an enemy's level, health bar and prompt share one depth, and quest names keep their letters in line."
 uses = ["markers"]
 needs = "markers"
 value = 2
 effort = 2
-origins = { state = "lab", evidence = 'STEREO.md "Live with the fix (pharos-head r38"', note = "The health bar over a guard can sit a pixel or two off." }
-odyssey = { state = "unknown", evidence = 'STEREO.md "Aegis keeps the old rule: no Odyssey capture at hand draws this shader"', todo = "Capture an enemy's level badge in 3D in Odyssey and check its number" }
+origins = { state = "lab", evidence = 'STEREO.md "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57', note = "Two enemies close together on the ground and the Loot prompt were not seen on the final build." }
+odyssey = { state = "unknown", evidence = 'STEREO.md "Aegis keeps the old rules: no Odyssey capture at hand draws this shader"', todo = "Capture an enemy's level badge in 3D in Odyssey and check its number" }
 valhalla = { state = "unknown", note = "Never looked at.", todo = "Capture an enemy's level badge in 3D in Valhalla and check its number" }
 syndicate = { state = "missing", note = "No marker depth yet." }
 unity = { state = "missing", note = "No marker depth yet." }

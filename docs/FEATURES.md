@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | no | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy level numbers stay in their badges | lab | ? | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | ? | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -121,7 +121,7 @@ table in every game, with about the same experience. This page is written by `sc
 - **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`.
 - **3D with FSR:** 3D on cards without DLSS. Uses the options of: Stereo 3D, FSR 3.1 upscaling.
 - **Markers and crosshair at their target's depth:** In 3D, icons and the crosshair sit where the thing they point at is. Options: `stereo.markers`.
-- **Enemy level numbers stay in their badges:** In 3D, the number over an enemy sits at its badge's depth. Uses the options of: Markers and crosshair at their target's depth.
+- **Enemy labels stay together, and HUD text stays flat:** In 3D, an enemy's level, health bar and prompt share one depth, and quest names keep their letters in line. Uses the options of: Markers and crosshair at their target's depth.
 - **Mouse cursor at depth:** In 3D, the pointer sits on the menu entry or map spot under it. Options: `stereo.cursor`.
 - **First-person bow aims with one eye:** In 3D, the bow's sight lines up with the left or right eye. Options: `stereo.aim_eye`.
 - **Head-tracked window:** The screen becomes a window you look through: the view follows your head. Options: `head.*`.
@@ -238,7 +238,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate.
 
-**Seen only in the lab:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; First-person bow aims with one eye; Head-tracked window; OpenXR headsets; 3D startup artwork; Cloth moves at the frame rate; Longer draw distance; Keys to switch it on and off; Settings in the Quiver panel; Faster title screen; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches; Sensor rig.
+**Seen only in the lab:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; First-person bow aims with one eye; Head-tracked window; OpenXR headsets; 3D startup artwork; Cloth moves at the frame rate; Longer draw distance; Keys to switch it on and off; Settings in the Quiver panel; Faster title screen; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches; Sensor rig.
 
 **Known problems:**
 
@@ -278,7 +278,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | The stream chose full width by itself. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
-| Enemy level numbers stay in their badges | lab | The health bar over a guard can sit a pixel or two off. | [STEREO.md](STEREO.md) "Live with the fix (pharos-head r38" |
+| Enemy labels stay together, and HUD text stays flat | lab | Two enemies close together on the ground and the Loot prompt were not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57 |
 | Mouse cursor at depth | lab |  | [STEREO.md](STEREO.md) "their mouse or left-stick cursor share the screen plane" |
 | First-person bow aims with one eye | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers"; r29 |
 | Head-tracked window | lab | Off by default; simulated eyes only. | [HEAD_WINDOW.md](HEAD_WINDOW.md) "Checked live" |
@@ -329,7 +329,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Built, not checked:** DLSS model choice; Full or half width, and 3D streams; 3D with FSR; Keys to switch it on and off; Base frame rate and multiplier in Quiver's HUD; Diagnostic views and switches.
 
-**Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; Enemy level numbers stay in their badges; First-person bow aims with one eye; Cloth moves at the frame rate; Faster title screen.
+**Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; Enemy labels stay together, and HUD text stays flat; First-person bow aims with one eye; Cloth moves at the frame rate; Faster title screen.
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
 
@@ -364,7 +364,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy level numbers stay in their badges | ? |  | [STEREO.md](STEREO.md) "Aegis keeps the old rule: no Odyssey capture at hand draws this shader" |
+| Enemy labels stay together, and HUD text stays flat | ? |  | [STEREO.md](STEREO.md) "Aegis keeps the old rules: no Odyssey capture at hand draws this shader" |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -415,7 +415,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Built, not checked:** Full or half width, and 3D streams; 3D with FSR.
 
-**Unknown:** Sharp textures at low render scales; Fire and smoke at full detail; HDR on the monitor; Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; Enemy level numbers stay in their badges; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate; Cloth moves at the frame rate; Faster title screen.
+**Unknown:** Sharp textures at low render scales; Fire and smoke at full detail; HDR on the monitor; Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; Enemy labels stay together, and HUD text stays flat; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate; Cloth moves at the frame rate; Faster title screen.
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; FSR 3.1 upscaling; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Stereo 3D; Markers and crosshair at their target's depth; Mouse cursor at depth; First-person bow aims with one eye; 3D startup artwork; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Works without an NVIDIA card; Works with the game's saved shaders; Frame recorder; Diagnostic views and switches.
 
@@ -455,7 +455,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Full width itself ran in r34. | [STEREO.md](STEREO.md) "but it has no one-eye window" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "FSR with stereo, and on the legacy" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "In r40 Synin’s scanning ring moved"; r40, r43 |
-| Enemy level numbers stay in their badges | ? | Never looked at. |  |
+| Enemy labels stay together, and HUD text stays flat | ? | Never looked at. |  |
 | Mouse cursor at depth | lab |  | [PORTS.md](PORTS.md) "In r40 the mouse was at x=426.25"; r40, r43 |
 | First-person bow aims with one eye | lab |  | [PORTS.md](PORTS.md) "In r44 the two sight rings at centred aim" |
 | Head-tracked window | no |  |  |
@@ -502,7 +502,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 3 **yes**, 26 lab, 5 built, 2 game, 24 no, 4 n/a, 3 ?.
 
-**Missing:** Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
+**Missing:** Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
 **Built, not checked:** Sharpening with FSR; DLSS model choice; 3D with FSR; Base frame rate and multiplier in Quiver's HUD; Works without an NVIDIA card.
 
@@ -545,7 +545,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | lab |  | [GASLIGHT.md](GASLIGHT.md) "Rayblaster r121 on" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Stereo SR uses FSR's two eye contexts but is unverified" |
 | Markers and crosshair at their target's depth | no | The whole HUD lies flat. | [GASLIGHT.md](GASLIGHT.md) "Whether world markers are 3D-placed, for stereo" |
-| Enemy level numbers stay in their badges | no | No marker depth yet. |  |
+| Enemy labels stay together, and HUD text stays flat | no | No marker depth yet. |  |
 | Mouse cursor at depth | no |  | static: no such option or code in src/ports/anvil11* |
 | First-person bow aims with one eye | n/a | No bow. |  |
 | Head-tracked window | no |  |  |
@@ -592,7 +592,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 1 **yes**, 26 lab, 7 built, 1 game, 25 no, 4 n/a, 3 ?.
 
-**Missing:** Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; HUD in the middle 16:9; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
+**Missing:** Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; HUD in the middle 16:9; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
 **Built, not checked:** FSR 3.1 upscaling; Sharpening with FSR; DLSS model choice; FSR frame generation; 3D with FSR; Base frame rate and multiplier in Quiver's HUD; Works without an NVIDIA card.
 
@@ -631,7 +631,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | lab |  | [LUMIERE.md](LUMIERE.md) "Full-width Rayblaster gameplay"; r84 |
 | 3D with FSR | built |  | [FSR.md](FSR.md), Gaslight and Lumière |
 | Markers and crosshair at their target's depth | no | The whole HUD lies flat. | static: src/ports/anvil11_stereo.cpp |
-| Enemy level numbers stay in their badges | no | No marker depth yet. |  |
+| Enemy labels stay together, and HUD text stays flat | no | No marker depth yet. |  |
 | Mouse cursor at depth | no |  | static: as Syndicate |
 | First-person bow aims with one eye | n/a | No bow. |  |
 | Head-tracked window | no |  |  |
@@ -678,7 +678,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 7 on paper, 33 no, 2 n/a, 25 ?.
 
-**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
 **Unknown:** Quality modes and render scale during play; Sharpening with FSR; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; Cinematics without black bars; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Field of view; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Learn More pages drawn for the phone; Faster title screen.
 
@@ -715,7 +715,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
-| Enemy level numbers stay in their badges | no |  |  |
+| Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
 | Head-tracked window | no | It ships Tobii's library, which wasn't loaded at the main menu (r1). |  |
@@ -762,7 +762,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 10 on paper, 38 no, 2 n/a, 17 ?.
 
-**Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
 **Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Learn More pages drawn for the phone; Faster title screen.
 
@@ -799,7 +799,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
-| Enemy level numbers stay in their badges | no |  |  |
+| Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
 | Head-tracked window | no |  | [SHADOWS.md](SHADOWS.md) "Nothing known ships beyond Tobii camera control" |
@@ -846,7 +846,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 15 on paper, 35 no, 2 n/a, 15 ?.
 
-**Missing:** Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy level numbers stay in their badges; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Skip intro videos; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
 **Unknown:** Quality modes and render scale during play; DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Learn More pages drawn for the phone; Faster title screen.
 
@@ -883,7 +883,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
-| Enemy level numbers stay in their badges | no |  |  |
+| Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
 | Head-tracked window | no | Tobii moves the camera; it isn't a window. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "ships through Tobii only" |
