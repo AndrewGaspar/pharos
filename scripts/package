@@ -2,6 +2,7 @@
 # Build and assemble the mod into build/mod (contents go next to ACOrigins.exe).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+"$root/scripts/features" --check
 sdk=$root/third_party/DLSS-310.9.16
 [[ -d $sdk ]] || { echo "DLSS SDK missing: run scripts/fetch-deps" >&2; exit 1; }
 [[ -f $root/build/build.ninja ]] || cmake -S "$root" -B "$root/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$root/cmake/mingw-w64.cmake" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

@@ -14,6 +14,8 @@ Quiver mod with an options surface (`dist/quiver-options.toml`, surface `aco-dls
 - `src/dlss/`, `src/fsr/` (AMD FSR 3.1 upscaler + frame interpolation on D3D11), `src/fg/`, `src/reflex/`, `src/stereo/`, `src/head/` (head-tracked window), `src/xr/` (viewer positions: eye page, OpenXR), `src/world/` (NPCs, LOD, teleport), `src/cloth/`.
 - `dist/`: `pharos.ini` (shipped defaults) and `quiver-options.toml`. **Change them together** and
   lint: `quiver mods origins options lint build/mod`.
+- `features/matrix.toml`: which feature works in which game, and the inputs of the backlog. `scripts/features`
+  checks it and writes docs/FEATURES.md; `scripts/package` and `scripts/package-port` run `--check` first.
 - `docs/`: ENGINE_NOTES.md (engine RE and the Tools section), STEREO.md, FRAME_GENERATION.md, FSR.md
   (FSR backends, Steam Deck preset and lab recipe), HEAD_WINDOW.md (head tracking), OPENXR.md.
 - `tools/lab/`: the lab harness (setup, launch, dt, screen, teleport, profiles).
@@ -60,3 +62,6 @@ re-applies the instance config. Story saves are lab fixtures (`quiver lab fixtur
   before using them and disables the feature on a mismatch.
 - Every claim in `docs/` says how it was established (static, live, measured).
 - Features are inert when their config is off; lab code is inert outside the lab.
+- A change that adds, ships or breaks a feature, or renames an option, updates `features/matrix.toml` in the
+  same merge (then run `scripts/features`). Idle time takes the top item of `scripts/features --next`: the
+  backlog's best item that needs nobody. The coordinator marks it `doing` on master when handing it out.

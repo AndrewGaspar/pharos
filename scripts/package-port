@@ -11,6 +11,7 @@ case $1 in
   *) echo "expected odyssey, odyssey-probe, valhalla, syndicate or unity" >&2; exit 2;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
+"$root/scripts/features" --check
 build=$root/build
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$root/cmake/mingw-w64.cmake"
 cmake --build "$build" --target "$target"

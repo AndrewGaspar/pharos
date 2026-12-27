@@ -12,6 +12,8 @@ v1.62, is named after the Lighthouse of Alexandria.
 | Unity | [Lumière](docs/LUMIERE.md) (D3D11) | A full-resolution HUD, full-frame rendering on wide and tall displays, and live display and graphics options |
 | Syndicate | [Gaslight](docs/GASLIGHT.md) (D3D11) | A full-resolution HUD, live render scale and display controls, and selected live graphics options |
 
+[Every feature in every game](docs/FEATURES.md), with what is missing and what comes next.
+
 Pharos, Aegis and Bifrost offer fixed 2× through 6× frame generation where the GPU and driver support it,
 plus an automatic multiplier. Stereo uses a separate presentation mode selected at launch and renders
 both eyes from the same simulation step. It supports half-width and full-width side-by-side output
