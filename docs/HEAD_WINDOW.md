@@ -1,0 +1,92 @@
+# The head window
+
+With head tracking, the display is a window: the picture is drawn from where the viewer's head is, through the
+display's frame. Head movement changes the view only. The game's own camera, aim, stealth and enemies never see it.
+
+Everything below names how it was established: *test* (offline), *static* (read from the executable or a shader),
+*live* (seen or read in the lab) or *measured*. Live results are from Origins 1.62 on rayblaster (RTX 5090),
+1920x1080 window, 1280x720 render, stereo side by side unless a line says 2D.
+
+## Settings (`[head]`)
+
+- `mode`: `off`, `miniature`, `life-size`.
+  - **Miniature** keeps the game's framing: the glass is the whole view, `glass` metres in front of the camera
+    (4 by default). The scene looks like a model behind the display. Head movement is scaled up with it: 150 mm
+    sideways moves the camera 1.45 m, 60 mm up moves it 0.59 m (*live*).
+  - **Life-size** draws one metre of the game as one metre behind the display. The picture shows as much as a
+    real window that size would (67.6 % of the game's view at 600 mm), and 150 mm moves the camera 0.146 m (*live*).
+- `viewer`: `fixed` (the position in `at`), `eyes` (HypXRland's eye page, `src/xr/eye_page.h`) or `openxr`
+  ([OPENXR.md](OPENXR.md)).
+- `motion`, `reach`, `depth`: the share of the movement used, its limit, and the share of the eye distance used.
+
+## How it works
+
+`src/head/window.h` has the geometry (*test*: `tools/interop-test/head_window_test.cpp`). `src/head/camera.cpp`
+gives the renderer a copy of the camera from the job that builds the frame (0xa60390) to the frame graph's last job
+(0xa6cb40), with a moved position and an off-centre frustum. The game's camera object is never written (*live*: the
+`touched` counter of the `head` lab verb stayed 0 in every check).
+
+The engine handles an off-centre frustum itself in the camera's matrices and planes, reflections, the sun's flare
+and the cloud composite (*live*, constants compared). Where it assumes a symmetric one, `src/stereo/camera.cpp`
+corrects its constants, in the per-eye copies stereo makes anyway:
+
+| Constant | Uncorrected, leaning | Fix |
+|---|---|---|
+| Light tiles' rays | Blocky shadow and light edges | The window's middle and each eye's offset |
+| `SSToWS`, `LastSSToWS` (fog, shadow history) | Shifted fog and shadows | Third column takes the window's middle |
+| `SSToLastFrameSS` (cloud and fog history) | Clouds repeated across the sky in bands, wrong haze | The same |
+
+The last one was read live: the third column was 0.4898 with a still camera, where the projection's off-centre
+term is 0.48982 and the right value is 0. With the fix the sky is whole at 150 mm either way and at 60 mm up,
+420 mm away, in both modes, and the haze on the mountains matches the window switched off (*live*).
+
+The `cull` group of `[stereo] effects` fixes holes beside near edges, which stereo had without the window too (*live*, A/B).
+
+**Icons, labels and the crosshair** are placed by the game in its own view. The marker shader moves each one to
+where the drawn picture shows the same point; the crosshair follows the game's own line of sight to the surface it
+hits ([STEREO.md](STEREO.md)).
+
+**Zoom:** life-size narrows its window by the game's lens over the normal one (45° vertical), so aiming still zooms.
+
+**The map** is drawn without the window (`"skipped":"the map"`).
+
+**The eye page:** when tracking is lost, the last position is held until it returns. If the writer stops, is killed
+or writes an unknown version, the view eases back to the middle after about three seconds.
+
+## Checked live
+
+Commits: A is before the OpenXR merge (`c84573b`), B after it (`0b2eebb` to `a8a8976`).
+
+| Check | On | Result |
+|---|---|---|
+| World icon on its light beam, tour, 10 views | A | Passed |
+| Loot markers, Senu's reticle, compass, HUD | A | Passed. No enemy markers appeared, so those are unchecked |
+| Fire arrows: crosshair on one spot and arrow at it, head centred, ±150 mm, up and near | A, B | Passed, story bow. Predator Bow not run |
+| Life-size at full draw (lens .41 to .344) shows .6756 of the game's view | A, B | Passed |
+| Photo mode, 2D, head off against centred miniature | B | 0.38 % mean difference; two shots with it off differ by 0.31 % |
+| Map, pause menu, photo mode, Senu | A, B | Passed, `late` and `touched` 0 |
+| Tour fast travel; story death and respawn | A | Passed |
+| Start-up, menus and loading a story save, leaning 150 mm throughout | B | Passed, `late` and `touched` 0 |
+| `viewer=eyes` from a scripted page | B | Same offsets and window as `fixed` at three positions |
+| Tracking lost, writer stopped or killed, page missing, unknown version | B | As described above |
+| Frame rate, off / centred / leaning 150 mm (miniature) | B | 90 to 93 / 88 to 91 / 92 to 93 fps |
+| Frame rate, `fixed` / `eyes` | B | 89.8 to 91.0 / 90.2 to 90.4 fps |
+
+## Known limits
+
+- **White glare in dark interiors.** Leaning in the buried hall near Siwa showed glaring white patches at the
+  revealed edge in 7 of 16 views, in both modes (*live*). The engine lights indirect light from five nested boxes of
+  probes, pushed forward to fit a symmetric view. From the live constants, a window reaching past a slope of about
+  .85 leaves gaps between the boxes from about 14.5 m away (the normal edge is at .74; 150 mm sideways reaches
+  1.10), and there the shader uses the open sky's light. The gaps are computed; that they cause the patches is
+  inferred, since no fix has been tried. The code that places the boxes wasn't found.
+- **2D is not corrected.** The constants above and the icons are only corrected in stereo. In 2D, leaning shows the
+  repeated clouds and blocky light, and icons slide.
+- **Some labels tear.** Text that isn't attached to an icon (such as "Assist Rebels") is placed letter by letter on
+  the surface behind it, so it splits where it crosses an edge. Stereo does this slightly without the window.
+- **Walls.** Nothing stops the camera from entering geometry. In 96 leaning views at six places, one direction at one
+  place showed it: with Bayek pressed against a rock, the centred view was already partly inside it and leaning left
+  in miniature went right in (*live*). Most of the places were not narrow, so this undercounts tight rooms.
+- **Not run:** a cutscene, the Predator Bow, enemy markers, and the sensor rig with these changes.
+- An untracked icon floating above something takes the depth behind it, and icons pinned to the screen's edge stay there.
+- The zoom's 45° reference is fixed: a field-of-view setting other than 100 % changes life-size's scale.

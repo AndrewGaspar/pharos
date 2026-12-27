@@ -109,6 +109,7 @@ from the shaders' reflection data and CB dumps:
 | Cloud composite (`clouds`) | `CloudsCompositeViewCache` (CS cb6, 16 KB) | `Proj2World` | (cs.x, cs.y, 1) → sky direction |
 | Shadow mask stabilisation (`shadow`) | `ShadowMaskStabilization` (CS cb6, 256 B) | `SSToWS`, `LastSSToWS` | as above |
 | Sun flare occlusion (`flare`) | `SunFlareOcclusion` (CS cb6) | `ViewProj` | viewProj |
+| GPU occlusion tests (`cull`), Origins | `HZBConsts` (CS cb7) | `ViewProjectionNoTranslation`, `ViewTranslation` | world minus position → clip |
 
 The clouds are drawn in three steps (cap-001): the near clouds are ray-marched into a 742x464
 texture in screen space (`CloudsRayMarch`), blended with the previous frame's (`CombineCloudsTexture`),
@@ -177,8 +178,8 @@ Only patches at 0 px with all effects off (the volumetric clouds) are counted:
 Not moved (deliberately): the temporal reprojection matrices (`SSToLastFrameSS` of the fog and of
 `CombineCloudsTexture`). They map an eye's screen to its own previous screen. That's the same
 matrix for both eyes when the camera is still, and only second-order different while it moves.
-Also not moved: the fog's light-culling view matrices (`VolumetricFogLightCullMask`), the culling
-cbuffers (HZB), GI and the water's particle projection (VS stage).
+Under the head window they do need its off-centre term, for both eyes alike ([HEAD_WINDOW.md](HEAD_WINDOW.md)).
+Also not moved: the fog's light-culling view matrices (`VolumetricFogLightCullMask`), GI and the water's particle projection (VS stage).
 
 ### 3. Per-eye temporal state (`temporal.cpp`, DLSS in `upscaler.cpp`)
 
@@ -482,9 +483,8 @@ resumes. The frame statistics record held pairs and mono fallbacks separately. D
   cover visible in both game inputs. At that frame DLSS changed each eye's mean RGB
   by less than one level per channel. The original flash did not recur.
 - **Full resolution needs DXVK to honour the larger-swapchain switch** (above).
-- **Occlusion and frustum culling use the left eye's camera.** HZB culling and the per-instance
-  culling constants aren't redirected, so objects at the right edge of the right eye could be culled
-  early. Not seen yet.
+- **Per-instance culling constants aren't redirected**, so objects at the right edge of the right eye could be
+  culled early. Not seen yet. The HZB tests are (`cull`): left alone they opened holes beside near edges (live, A/B).
 - **General HUD and menu layout** retains the game's stereo UI projection. The cursor and tracked markers have their own depth controls.
 - **Map/menu cursor at screen depth: fixed by `[stereo] cursor=depth`** (`stereo/cursor.cpp`;
   measured live in the lab, runs r9-r24). The game's white arrow is drawn into the backbuffer
