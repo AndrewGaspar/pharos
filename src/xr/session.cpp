@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -26,6 +27,7 @@
 #include "xr/eye_page.h"
 #include "xr/eye_source.h"
 #include "xr/runtime.h"
+#include "xr/screen.h"
 
 namespace aco {
 HMODULE d3d11_system_module();
@@ -37,7 +39,7 @@ using Microsoft::WRL::ComPtr;
 
 // ---- the picture, from the game's thread to ours ---------------------------------------------------
 
-constexpr int kSlots = 3;
+constexpr int kSlots = 4;  // the newest finished picture, one being read, and what a busy GPU has queued
 struct Pictures {
   D3D11_TEXTURE2D_DESC desc{};
   struct Slot {
@@ -45,11 +47,23 @@ struct Pictures {
     HANDLE handle = nullptr;
     uint64_t ready = 0;  // `drawn` value of the game's copy
     uint64_t read = 0;   // `taken` value of our last copy from it
+    Layout layout{};
+    head::Eyes eyes;     // it was drawn for these, where they would be at `eyes_at`; 0 = no eyes
+    XrTime eyes_at = 0;
   } slot[kSlots];
   ComPtr<ID3D11Fence> drawn, drawn_ours, taken;
   HANDLE drawn_handle = nullptr;
   uint64_t frames = 0;
-  int latest = -1, reading = -1;  // under g_lock
+  int reading = -1;  // under g_lock
+  // The newest one the game's GPU has finished, or -1. A newer one may be queued behind a frame's work; the session
+  // would wait for all of it, and the display with it. Under g_lock.
+  int newest() const {
+    const uint64_t done = drawn->GetCompletedValue();
+    int found = -1;
+    for (int i = 0; i < kSlots; ++i)
+      if (slot[i].ready && slot[i].ready <= done && (found < 0 || slot[i].ready > slot[found].ready)) found = i;
+    return found;
+  }
   ~Pictures() {
     for (auto& s : slot)
       if (s.handle) CloseHandle(s.handle);
@@ -59,20 +73,36 @@ struct Pictures {
 
 struct Located {
   head::Eyes eyes;
-  float width = 0;  // of the picture on the display, metres
   double at = -1;
+  XrTime shown_at = 0;  // when the eyes are there
 };
 
-enum class Phase { off, starting, running, failed };
+enum class Phase { off, starting, waiting, running, failed };
 std::mutex g_lock;
 std::shared_ptr<Pictures> g_pictures;  // the newest set; the worker opens a new one when it changes
-Located g_eyes;
+Located g_eyes, g_drawn;               // where the eyes are, and what the game last drew for
+Screen g_screen;
+Options g_options;
 std::string g_why;
 std::atomic<Phase> g_phase{Phase::off};
 std::atomic<uint32_t> g_run{0};  // the worker of an older number ends
 std::atomic<uint64_t> g_shown{0}, g_frames{0}, g_skipped{0}, g_refused{0};
 std::atomic<float> g_wait_ms{0}, g_end_ms{0};  // of xrWaitFrame and xrEndFrame, about the last 30 frames
 std::atomic<int> g_state{0};
+std::atomic<bool> g_blank{false};
+std::atomic<uint32_t> g_recentre{0};
+std::atomic<float> g_age_ms{0}, g_ahead_ms{0};  // of a picture on the display: how old its eyes are; how far they were predicted
+
+Options options() {
+  std::lock_guard guard(g_lock);
+  return g_options;
+}
+Vec3 vec(const XrVector3f& v) { return {v.x, v.y, v.z}; }
+XrPosef pose(const Pose& p) { return {{p.turn.x, p.turn.y, p.turn.z, p.turn.w}, {p.at.x, p.at.y, p.at.z}}; }
+View view_of(const XrView& v) {
+  const auto& q = v.pose.orientation;
+  return {{{q.x, q.y, q.z, q.w}, vec(v.pose.position)}, {v.fov.angleLeft, v.fov.angleRight, v.fov.angleUp, v.fov.angleDown}};
+}
 
 void copy_all(ID3D11DeviceContext* ctx, ID3D11Resource* to, ID3D11Resource* from) {
   // Past our own hooks: the stereo recorder would repeat the copy for the right eye.
@@ -125,6 +155,21 @@ struct Session {
   std::vector<XrSwapchainImageD3D11KHR> images;
   DXGI_FORMAT format{};
   bool convert = false, begun = false, over = false, has_picture = false, shown_once = false;
+  bool later = false;  // it failed, but another try may work
+  bool panel = false;
+  XrEnvironmentBlendMode blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  Layout layout{};  // of the swapchain's newest image, and the eyes it was drawn for
+  head::Eyes eyes;
+  XrTime eyes_at = 0;
+  XrView view[2];           // the last valid ones
+  bool have_views = false;  // a panel keeps its picture while it sees nobody
+  // The screen in a headset.
+  bool seated = false;
+  Seat seat;
+  uint32_t recentred = 0;
+  XrTime reseat_at = 0;       // the runtime recentres then
+  float automatic_width = 0;  // for each metre of distance
+  float delay = 0;            // from reading the eyes to the picture on the display, seconds
   double bad_since = -1;  // xrEndFrame has failed since
   std::shared_ptr<Pictures> pictures;
   uint64_t shown = 0, taken = 0;
@@ -146,12 +191,16 @@ struct Session {
   }
   bool ok(XrResult r, const char* what) {
     if (XR_SUCCEEDED(r)) return true;
+    later |= r == XR_ERROR_INSTANCE_LOST || r == XR_ERROR_SESSION_LOST || r == XR_ERROR_RUNTIME_UNAVAILABLE;
     why = std::string(what) + " failed (" + std::to_string(r) + ")";
     return false;
   }
 
   bool start() {
-    if (!rt.open(why)) return false;
+    if (!rt.open(why)) return later = rt.later, false;
+    const Options o = options();
+    panel = o.display == Options::automatic ? rt.panel : o.display == Options::panel;
+    rt.rig &= panel;
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC ad{};
@@ -160,8 +209,16 @@ struct Session {
     WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, gpu, sizeof(gpu) - 1, nullptr, nullptr);
     XrGraphicsRequirementsD3D11KHR needs{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
     if (!ok(rt.GetD3D11GraphicsRequirements(rt.instance, rt.system, &needs), "xrGetD3D11GraphicsRequirementsKHR")) return false;
+    // A second window with a device of its own in the game's process can lose the game's device there.
+    if (rt.in_process && ad.VendorId == 0x10de && !o.in_process_on_nvidia)
+      return fail("DisplayXR can crash the game on NVIDIA ([head] openxr_on_nvidia=1 allows it)");
     if (memcmp(&needs.adapterLuid, &ad.AdapterLuid, sizeof(LUID)))
-      return fail("the OpenXR runtime runs on another GPU than the game");
+      return fail(std::string("the OpenXR runtime wants pictures from another GPU than the game's (") + gpu + ")");
+    constexpr auto kStereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    uint32_t n = 0;
+    rt.EnumerateEnvironmentBlendModes(rt.instance, rt.system, kStereo, 0, &n, nullptr);
+    std::vector<XrEnvironmentBlendMode> modes(n);
+    if (n && XR_SUCCEEDED(rt.EnumerateEnvironmentBlendModes(rt.instance, rt.system, kStereo, n, &n, modes.data()))) blend = modes[0];
     // The system's d3d11 (DXVK), not our proxy: the bridge asks the device for DXVK's interop interface.
     auto create = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(
         reinterpret_cast<void*>(GetProcAddress(d3d11_system_module(), "D3D11CreateDevice")));
@@ -177,7 +234,7 @@ struct Session {
       session = XR_NULL_HANDLE;
       ok(made, "xrCreateSession");
       // DisplayXR puts its picture into the game's X11 window.
-      if (made == XR_ERROR_RUNTIME_FAILURE || made == XR_ERROR_INITIALIZATION_FAILED)
+      if (rt.in_process && (made == XR_ERROR_RUNTIME_FAILURE || made == XR_ERROR_INITIALIZATION_FAILED))
         why += ": with DisplayXR the game has to run on Xwayland (PROTON_ENABLE_WAYLAND=0)";
       return false;
     }
@@ -248,6 +305,8 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     {
       std::lock_guard guard(g_lock);
       p->taken = done;
+      p->reading = -1;
+      for (auto& s : p->slot) s.read = 0;  // of a session before this one
     }
     pictures = p;
     shown = 0;
@@ -277,7 +336,7 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     uint64_t ready;
     {
       std::lock_guard guard(g_lock);
-      i = pictures->latest;
+      i = pictures->newest();
       if (i < 0 || pictures->slot[i].ready == shown) return true;
       ready = pictures->slot[i].ready;
       pictures->reading = i;
@@ -298,6 +357,7 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     }
     std::lock_guard guard(g_lock);
     slot.read = taken;
+    layout = slot.layout, eyes = slot.eyes, eyes_at = slot.eyes_at;
     pictures->reading = -1;
     if (!good) return false;
     shown = ready;
@@ -309,7 +369,11 @@ float4 ps(float4 p : SV_Position) : SV_Target {
   void events() {
     XrEventDataBuffer e{XR_TYPE_EVENT_DATA_BUFFER};
     while (rt.PollEvent(rt.instance, &e) == XR_SUCCESS) {
-      if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) over = true, why = "the runtime went away";
+      if (e.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) over = later = true, why = "the runtime went away";
+      if (e.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+        const auto& change = *reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&e);
+        if (change.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) reseat_at = std::max<XrTime>(change.changeTime, 1);
+      }
       if (e.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
         const auto state = reinterpret_cast<const XrEventDataSessionStateChanged*>(&e)->state;
         g_state = state;
@@ -322,7 +386,9 @@ float4 ps(float4 p : SV_Position) : SV_Target {
           begun = false;
         } else if (state == XR_SESSION_STATE_EXITING || state == XR_SESSION_STATE_LOSS_PENDING) {
           over = true;
-          if (wanted()) why = "the runtime ended the session";
+          const bool lost = state == XR_SESSION_STATE_LOSS_PENDING;
+          later |= lost;
+          if (wanted()) why = lost ? "the headset went away" : "closed in the headset or by the runtime";
         }
       }
       e = {XR_TYPE_EVENT_DATA_BUFFER};
@@ -331,55 +397,161 @@ float4 ps(float4 p : SV_Position) : SV_Target {
 
   static void average(std::atomic<float>& ms, double since) { ms = ms + (float((seconds() - since) * 1000) - ms) / 30; }
 
+  // The views into `view`, if the runtime has any; true if it knows where the eyes are.
+  bool locate(XrTime when, XrViewStateFlags& flags, XrViewDisplayRawDXR* raw) {
+    // The rig's window is one unit high at the space's origin: the views are then the eyes from the window's
+    // centre in window heights, and the raw result says how high it is and whether a viewer is seen (the view
+    // state's flags don't).
+    const XrDisplayRigDXR rig{XR_TYPE_DISPLAY_RIG_DXR, nullptr, {{0, 0, 0, 1}, {0, 0, 0}}, 1, 1, 1, 1};
+    const XrViewLocateInfo where{XR_TYPE_VIEW_LOCATE_INFO, raw ? &rig : nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, when, space};
+    XrViewState state{XR_TYPE_VIEW_STATE, raw, 0};
+    XrView now[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    uint32_t count = 0;
+    const bool good = XR_SUCCEEDED(rt.LocateViews(session, &where, &state, 2, &count, now)) && count == 2 &&
+                      (state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
+    flags = good ? state.viewStateFlags : 0;
+    if (good) view[0] = now[0], view[1] = now[1], have_views = true;
+    return good && (flags & XR_VIEW_STATE_POSITION_VALID_BIT);
+  }
+
+  // The eyes in front of a panel. Without the rig its glass follows from the views: in the runtime's metres, which
+  // may describe a larger window further away, so the nominal viewer moves with its size.
+  void on_panel(const XrViewDisplayRawDXR* raw, XrViewStateFlags flags, const Options& o, XrTime when) {
+    Located found{{}, seconds(), when};
+    Vec3 l, r;
+    Screen screen{0, o.panel_distance, false};
+    if (raw) {
+      const float h = raw->canvasSizeMeters.height;
+      l = vec(view[0].pose.position) * h, r = vec(view[1].pose.position) * h;
+      screen.width = raw->canvasSizeMeters.width;
+      found.eyes.tracking = raw->isTracking;
+    } else {
+      Glass g;
+      if (!glass_of(view_of(view[0]), view_of(view[1]), g)) return;  // the last one stays
+      l = g.left, r = g.right;
+      screen.width = g.width;
+      screen.distance *= g.width / o.panel_width;
+      found.eyes.tracking = flags & XR_VIEW_STATE_POSITION_TRACKED_BIT;
+    }
+    const float left[3] = {l.x, l.y, l.z}, right[3] = {r.x, r.y, r.z};
+    if (!both_eyes(left, right, found.eyes)) return;
+    std::lock_guard guard(g_lock);
+    g_eyes = found;
+    g_screen = screen;
+  }
+
+  // The eyes in a headset, and the screen that stands in front of them.
+  Pose in_room(bool placed, const Options& o, float aspect, XrTime when, Screen& screen) {
+    const View left = view_of(view[0]), right = view_of(view[1]);
+    // Lying on the table it isn't a viewer, and nowhere to put a screen in front of.
+    placed &= g_state.load() == XR_SESSION_STATE_VISIBLE || g_state.load() == XR_SESSION_STATE_FOCUSED;
+    if (placed) {
+      const uint32_t asked = g_recentre.load();
+      const bool runtime = reseat_at && when >= reseat_at;
+      if (!seated || asked != recentred || runtime) {
+        seat = seat_of(left.pose, (left.pose.at + right.pose.at) * .5f);
+        automatic_width = comfortable_width(left.fov, right.fov, 1, aspect);
+        ACO_LOG("openxr: the screen is placed%s: %.2f m wide, %.2f m away", runtime ? " (the runtime recentred)" : seated ? " again" : "",
+                o.width > 0 ? o.width : automatic_width * o.distance, o.distance);
+        seated = true, recentred = asked;
+        if (runtime) reseat_at = 0;
+      }
+    }
+    screen = {o.width > 0 ? o.width : automatic_width * o.distance, o.distance, true};
+    const Pose stand = place(seat, o.distance, o.height);
+    // A raised screen shows the same view, not one from below: the player's seat is the nominal viewer.
+    const Vec3 up{0, o.height, 0};
+    const Located found{{in_front_of(stand, left.pose.at) + up, in_front_of(stand, right.pose.at) + up, true}, seconds(), when};
+    std::lock_guard guard(g_lock);
+    if (seated) g_screen = screen;
+    if (placed) g_eyes = found;
+    return stand;
+  }
+
   bool frame() {
     XrFrameState state{XR_TYPE_FRAME_STATE};
     const double before = seconds();
     if (!ok(rt.WaitFrame(session, nullptr, &state), "xrWaitFrame") || !ok(rt.BeginFrame(session, nullptr), "xrBeginFrame"))
       return false;
     average(g_wait_ms, before);
-    // The picture is a window one unit high at the space's origin: the views are then the eyes from the window's
-    // centre in window heights, and the raw result says how high it is and whether a viewer is seen (the view
-    // state's flags don't).
-    const XrDisplayRigDXR rig{XR_TYPE_DISPLAY_RIG_DXR, nullptr, {{0, 0, 0, 1}, {0, 0, 0}}, 1, 1, 1, 1};
-    const XrViewLocateInfo where{XR_TYPE_VIEW_LOCATE_INFO, &rig, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
-                                 state.predictedDisplayTime, space};
+    const Options o = options();
+    // The game draws for the eyes it reads now, and that picture is on the display some frames later.
+    const float ahead = panel ? 0 : delay * o.predict;
+    const XrTime when = state.predictedDisplayTime + XrDuration(ahead * 1e9);
     XrViewDisplayRawDXR raw{};
     raw.type = XR_TYPE_VIEW_DISPLAY_RAW_DXR;
-    XrViewState flags{XR_TYPE_VIEW_STATE, &raw, 0};
-    XrView view[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
-    uint32_t count = 0;
-    const bool located = XR_SUCCEEDED(rt.LocateViews(session, &where, &flags, 2, &count, view)) && count == 2 &&
-                         (flags.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
-    if (located && (flags.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT)) {
-      Located found{{}, raw.canvasSizeMeters.width, seconds()};
-      found.eyes.tracking = raw.isTracking;
-      const float h = raw.canvasSizeMeters.height;
-      const float l[3] = {view[0].pose.position.x * h, view[0].pose.position.y * h, view[0].pose.position.z * h};
-      const float r[3] = {view[1].pose.position.x * h, view[1].pose.position.y * h, view[1].pose.position.z * h};
-      if (eye_at(l, found.eyes.left) && eye_at(r, found.eyes.right)) {
+    XrViewStateFlags flags = 0;
+    const bool placed = locate(when, flags, rt.rig ? &raw : nullptr);
+    const int32_t all = int32_t(pictures->desc.Width), half = all / 2, high = int32_t(pictures->desc.Height);
+    const auto aspect_of = [&](Layout l) { return float(l == Layout::full ? half : all) / float(high); };
+    Pose stand;
+    Screen screen;
+    if (panel) {
+      if (placed) on_panel(rt.rig ? &raw : nullptr, flags, o, when);
+    } else {
+      Layout next = layout;
+      {
         std::lock_guard guard(g_lock);
-        g_eyes = found;
+        if (const int i = pictures->newest(); i >= 0) next = pictures->slot[i].layout;
       }
+      stand = in_room(placed, o, aspect_of(next), when, screen);
     }
-    const bool show = state.shouldRender && located;
+
+    // In a headset the screen stays where it is while the head is lost.
+    const bool show = state.shouldRender && (panel ? have_views : seated) && !g_blank;
     const bool taken_over = !show || take_picture();
     const bool drawn = show && taken_over && has_picture;
-    XrCompositionLayerProjectionView shows[2];
-    const int32_t half = int32_t(pictures->desc.Width / 2);
-    for (int eye = 0; eye < 2; ++eye) {
-      shows[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, view[eye].pose, view[eye].fov, {}};
-      shows[eye].subImage.swapchain = chain;
-      shows[eye].subImage.imageRect = {{eye * half, 0}, {half, int32_t(pictures->desc.Height)}};
+    if (drawn && eyes_at) {
+      const float age = float(state.predictedDisplayTime - eyes_at) * 1e-9f;
+      if (std::fabs(age) < .3f) {
+        g_age_ms = g_age_ms + (age * 1000 - g_age_ms) / 30;
+        delay = std::clamp(delay + (age + ahead - delay) / 30, 0.f, .08f);
+      }
+      g_ahead_ms = ahead * 1000;
     }
-    const XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, space, 2, shows};
-    const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
-    const XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime,
-                             XR_ENVIRONMENT_BLEND_MODE_OPAQUE, drawn ? 1u : 0u, drawn ? &base : nullptr};
+
+    const auto part = [&](int eye) {
+      XrSwapchainSubImage image{chain, {{0, 0}, {all, high}}, 0};
+      if (layout != Layout::flat) image.imageRect = {{eye * half, 0}, {half, high}};
+      // Two identical rectangles are DisplayXR's sign for 2D, and then its window isn't side by side any more, which
+      // HypXRland's rule for it expects.
+      else if (panel) image.imageRect = {{eye, 0}, {all - 1, high}};
+      return image;
+    };
+    XrCompositionLayerProjectionView shows[2];
+    const XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, space, 2, shows};
+    XrCompositionLayerQuad quad[2];
+    const XrCompositionLayerBaseHeader* layers[2] = {};
+    uint32_t count = 0;
+    const float tall = screen.width / aspect_of(layout);
+    if (drawn && (panel || o.projection)) {
+      for (int eye = 0; eye < 2; ++eye) {
+        // A panel's views go back as they came. They are this frame's, not the picture's: the glass must not move.
+        shows[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, view[eye].pose, view[eye].fov, part(eye)};
+        if (panel) continue;
+        // Through the screen's frame, from where the picture's eye was.
+        const Vec3 at = (eyes_at ? eye ? eyes.right : eyes.left : Vec3{eye ? .0315f : -.0315f, 0, o.distance}) - Vec3{0, o.height, 0};
+        const Angles a = through(at, screen.width, tall);
+        shows[eye].pose = pose(Pose{stand.turn, stand.at + rotate(stand.turn, at)});
+        shows[eye].fov = {a.left, a.right, a.up, a.down};
+      }
+      layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+    } else if (drawn) {
+      // The runtime keeps it still in the room at the display's own rate, however old the picture is.
+      const int quads = layout == Layout::flat ? 1 : 2;
+      for (int eye = 0; eye < quads; ++eye) {
+        quad[eye] = {XR_TYPE_COMPOSITION_LAYER_QUAD, nullptr, 0, space,
+                     quads == 1 ? XR_EYE_VISIBILITY_BOTH : eye ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_LEFT,
+                     part(eye), pose(stand), {screen.width, tall}};
+        layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad[eye]);
+      }
+    }
+    const XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime, blend, count, count ? layers : nullptr};
     ++g_frames;
     const double ending = seconds();
     const XrResult ended = rt.EndFrame(session, &end);
     average(g_end_ms, ending);
-    if (ended == XR_ERROR_RUNTIME_FAILURE) {
+    if (rt.in_process && ended == XR_ERROR_RUNTIME_FAILURE) {
       // DisplayXR says this for a frame its window had no image for, as on a hidden workspace with
       // DXR_VK_ACQUIRE_TIMEOUT_MS set. The session lives on. One that never showed anything is given up.
       ++g_refused;
@@ -423,34 +595,52 @@ float4 ps(float4 p : SV_Position) : SV_Target {
 void worker(uint32_t run, ComPtr<ID3D11Device> game) {
   static std::mutex one;  // a session that is still ending goes first
   std::lock_guard only(one);
-  auto s = std::make_unique<Session>(run, std::move(game));
-  if (!s->wanted()) return;
-  const bool started = s->start();
-  if (started && s->wanted()) {
-    ACO_LOG("openxr: session on %s, %s", s->rt.name.c_str(), s->gpu);
-    g_phase = Phase::running;
-  }
-  const bool good = started && s->loop();
-  const std::string why = s->why;
-  s.reset();
-  std::lock_guard guard(g_lock);
-  g_eyes = {};
-  if (g_run.load() != run) {
-    if (started) ACO_LOG("openxr: session ended");
-    return;
-  }
-  if (!good) {
-    ACO_LOG("openxr: off: %s", why.c_str());
-    g_why = why;
-    g_pictures.reset();
-    g_phase = Phase::failed;
+  std::string told;
+  while (g_run.load() == run) {
+    auto s = std::make_unique<Session>(run, game);
+    const bool started = s->start();
+    if (started && s->wanted()) {
+      ACO_LOG("openxr: session on %s, %s, %s (%s)", s->rt.name.c_str(), s->gpu, s->panel ? "a 3D panel" : "a headset", s->rt.display.c_str());
+      told.clear();
+      g_phase = Phase::running;
+    }
+    const bool good = started && s->loop(), later = s->later && !s->rt.in_process;
+    const std::string why = s->why;
+    s.reset();
+    {
+      std::lock_guard guard(g_lock);
+      g_eyes = g_drawn = {};
+      g_screen = {};
+      g_state = 0;
+      if (g_run.load() != run || good) {
+        if (started) ACO_LOG("openxr: session ended");
+        return;
+      }
+      if (why != told) ACO_LOG("openxr: off: %s%s", why.c_str(), later ? "; trying again every few seconds" : "");
+      told = g_why = why;
+      if (!later) {
+        g_pictures.reset();
+        g_phase = Phase::failed;
+        return;
+      }
+      g_phase = Phase::waiting;
+    }
+    for (int i = 0; i < 50 && g_run.load() == run; ++i) Sleep(100);
   }
 }
 }  // namespace
 
-void session_show(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* picture) {
+void session_options(const Options& o) {
+  std::lock_guard guard(g_lock);
+  g_options = o;
+}
+void session_blank() { g_blank = true; }
+void session_recentre() { ++g_recentre; }
+
+void session_show(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* picture, Layout layout) {
+  g_blank = false;
   const Phase phase = g_phase.load(std::memory_order_acquire);
-  if (phase == Phase::failed) return;
+  if (phase == Phase::failed || phase == Phase::waiting) return;
   D3D11_TEXTURE2D_DESC d;
   picture->GetDesc(&d);
   std::shared_ptr<Pictures> p;
@@ -472,13 +662,15 @@ void session_show(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* 
     g_phase = Phase::starting;
     std::thread(worker, ++g_run, ComPtr<ID3D11Device>(dev)).detach();
   }
-  // A slot nobody reads and that isn't the one to show next. None = the display is slower: leave this picture out.
+  // A slot nobody reads, not the one to show next and not one still being drawn. None = leave this picture out.
   int free = -1;
   {
     std::lock_guard guard(g_lock);
     const uint64_t done = p->taken ? p->taken->GetCompletedValue() : 0;
+    const uint64_t drawn = p->drawn->GetCompletedValue();
+    const int next = p->newest();
     for (int i = 0; i < kSlots && free < 0; ++i)
-      if (i != p->latest && i != p->reading && p->slot[i].read <= done) free = i;
+      if (i != next && i != p->reading && p->slot[i].read <= done && p->slot[i].ready <= drawn) free = i;
   }
   ComPtr<ID3D11DeviceContext4> ctx4;
   if (free < 0 || FAILED(imm->QueryInterface(IID_PPV_ARGS(&ctx4)))) {
@@ -490,8 +682,9 @@ void session_show(ID3D11Device* dev, ID3D11DeviceContext* imm, ID3D11Texture2D* 
   ctx4->Signal(p->drawn.Get(), ready);
   imm->Flush();
   std::lock_guard guard(g_lock);
-  p->slot[free].ready = ready;
-  p->latest = free;
+  auto& slot = p->slot[free];
+  slot.ready = ready, slot.layout = layout;
+  slot.eyes = g_drawn.eyes, slot.eyes_at = seconds() - g_drawn.at < .5 ? g_drawn.shown_at : 0;
 }
 
 void session_stop() {
@@ -500,6 +693,7 @@ void session_stop() {
   std::lock_guard guard(g_lock);
   g_pictures.reset();
   g_why.clear();
+  g_screen = {};
 }
 
 bool session_eyes(const head::Eyes& rest, head::Eyes& out) {
@@ -517,27 +711,30 @@ bool session_eyes(const head::Eyes& rest, head::Eyes& out) {
   seen |= have;
   if (!seen || g_phase.load() != Phase::running) return seen = false, hold = {}, false;
   out = hold.step(have ? &last.eyes : nullptr, rest, now);
+  std::lock_guard shared(g_lock);
+  g_drawn = {out, now, have ? last.shown_at : 0};
   return true;
 }
 
-float session_width() {
+Screen session_screen() {
   std::lock_guard guard(g_lock);
-  return g_eyes.width;
+  return g_screen;
 }
 
 std::string session_status() {
-  static const char* const names[] = {"off", "starting", "running", "failed"};
+  static const char* const names[] = {"off", "starting", "waiting", "running", "failed"};
   std::lock_guard guard(g_lock);
   std::string why;
   for (char c : g_why)
     if (c != '"' && c != '\\' && c >= ' ') why += c;
-  char b[600];
+  char b[800];
   snprintf(b, sizeof(b),
            "{\"session\":\"%s\",\"why\":\"%s\",\"state\":%d,\"frames\":%llu,\"pictures\":%llu,\"left_out\":%llu,\"refused\":%llu,"
-           "\"wait_ms\":%.2f,\"end_ms\":%.2f,\"tracking\":%s,\"eyes_mm\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
+           "\"wait_ms\":%.2f,\"end_ms\":%.2f,\"age_ms\":%.1f,\"ahead_ms\":%.1f,\"headset\":%s,\"screen\":[%.3f,%.2f],\"tracking\":%s,\"eyes_mm\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
            names[int(g_phase.load())], why.c_str(), g_state.load(), (unsigned long long)g_frames.load(),
            (unsigned long long)g_shown.load(), (unsigned long long)g_skipped.load(),
-           (unsigned long long)g_refused.load(), g_wait_ms.load(), g_end_ms.load(), g_eyes.eyes.tracking ? "true" : "false",
+           (unsigned long long)g_refused.load(), g_wait_ms.load(), g_end_ms.load(), g_age_ms.load(), g_ahead_ms.load(),
+           g_screen.headset ? "true" : "false", g_screen.width, g_screen.distance, g_eyes.eyes.tracking ? "true" : "false",
            g_eyes.eyes.left.x * 1000, g_eyes.eyes.left.y * 1000, g_eyes.eyes.left.z * 1000, g_eyes.eyes.right.x * 1000,
            g_eyes.eyes.right.y * 1000, g_eyes.eyes.right.z * 1000);
   return b;

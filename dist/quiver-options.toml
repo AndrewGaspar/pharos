@@ -86,6 +86,11 @@ title = "Window view"
 options = ["head.mode", "head.depth", "head.motion", "head.screen_width", "head.distance", "head.reach"]
 
 [[page.group]]
+title = "Headset screen"
+options = ["openxr.width", "openxr.distance", "openxr.height", "openxr.recenter_key", "openxr.depth", "openxr.reach",
+           "openxr.display", "openxr.predict", "openxr.layer"]
+
+[[page.group]]
 title = "Viewer"
 options = ["head.viewer", "head.openxr_on_nvidia", "head.at", "head.sway", "head.period", "head.ipd"]
 
@@ -1512,15 +1517,117 @@ values = [
   { value = "fixed", label = "Simulated, still", help = "At the position below." },
   { value = "sway", label = "Simulated, swaying", help = "Moving around the position below." },
   { value = "eyes", label = "The display's eye tracking", help = "From HypXRland, with the game filling the 3D display." },
-  { value = "openxr", label = "OpenXR", help = "An OpenXR runtime for 3D displays shows the picture. Needs Stereo 3D on, Xwayland, and HDR off in the game. Refused on NVIDIA GPUs, where it can crash the game." },
+  { value = "openxr", label = "OpenXR", help = "A headset or 3D display shows the picture. Start its service and connect the headset before the game. Needs Stereo 3D for depth, and HDR off in the game." },
 ]
 level = "advanced"
 apply = "live"
 
 [option."head.openxr_on_nvidia"]
 type = "bool"
-label = "OpenXR on NVIDIA"
-help = "Try the OpenXR viewer on an NVIDIA GPU. The game can crash when the picture's window opens or closes."
+label = "DisplayXR on NVIDIA"
+help = "Tries DisplayXR on an NVIDIA GPU, where its window can crash the game. Headsets don't need this."
+level = "debug"
+apply = "live"
+
+# ---------------------------------------------------------------- [openxr]
+
+[option."openxr.display"]
+type = "enum"
+label = "Kind of display"
+help = "What the OpenXR runtime drives. Read when the session starts."
+values = [
+  { value = "auto", label = "Automatic", help = "By what the runtime says." },
+  { value = "headset", label = "Headset", help = "The picture on a screen in the room." },
+  { value = "panel", label = "3D display", help = "The picture is the display's own." },
+]
+level = "debug"
+apply = "live"
+
+[option."openxr.width"]
+type = "float"
+label = "Screen width"
+help = "How wide the screen in the headset is. 0 fits it to what the headset lets you see."
+min = 0.0
+max = 10.0
+step = 0.1
+precision = 1
+unit = "m"
+level = "basic"
+apply = "live"
+
+[option."openxr.distance"]
+type = "float"
+label = "Screen distance"
+help = "How far in front of you the screen stands."
+min = 0.5
+max = 8.0
+step = 0.1
+precision = 1
+unit = "m"
+level = "basic"
+apply = "live"
+
+[option."openxr.height"]
+type = "float"
+label = "Screen height"
+help = "Moves the screen up or down from your eye level. The view on it stays the same."
+min = -2.0
+max = 2.0
+step = 0.05
+precision = 2
+unit = "m"
+level = "basic"
+apply = "live"
+
+[option."openxr.recenter_key"]
+type = "string"
+label = "Recenter key"
+help = "F1 to F24: puts the screen in front of you again, where you look now."
+level = "basic"
+apply = "live"
+
+[option."openxr.depth"]
+type = "float"
+label = "Depth strength in the headset"
+help = "How much of the real distance between your eyes is used. Less is easier on the eyes."
+min = 0.0
+max = 1.0
+step = 0.02
+precision = 2
+level = "advanced"
+apply = "live"
+
+[option."openxr.reach"]
+type = "float"
+label = "Head reach in the headset"
+help = "How far your head can move before the view stops following."
+min = 0.0
+max = 2.0
+step = 0.05
+precision = 2
+unit = "m"
+level = "advanced"
+apply = "live"
+
+[option."openxr.predict"]
+type = "float"
+label = "Head prediction"
+help = "Draws for where your eyes will be when the picture is seen. 0 uses where they are now."
+min = 0.0
+max = 1.0
+step = 0.1
+precision = 1
+level = "debug"
+apply = "live"
+
+[option."openxr.layer"]
+type = "enum"
+label = "Screen layer"
+help = "How the screen is handed to the runtime."
+values = [
+  { value = "quad", label = "Fixed in the room", help = "Stays still however late a picture is." },
+  { value = "projection", label = "Projection", help = "To compare: the whole screen swims when you move." },
+]
 level = "debug"
 apply = "live"
 

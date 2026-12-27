@@ -41,7 +41,7 @@ struct XrViewDisplayRawDXR {
   X(DestroyInstance) X(GetInstanceProperties) X(GetSystem) X(PollEvent) X(CreateSession) X(DestroySession)          \
   X(BeginSession) X(EndSession) X(RequestExitSession) X(CreateReferenceSpace) X(DestroySpace) X(LocateViews)        \
   X(WaitFrame) X(BeginFrame) X(EndFrame) X(EnumerateSwapchainFormats) X(CreateSwapchain) X(DestroySwapchain)        \
-  X(EnumerateSwapchainImages) X(AcquireSwapchainImage) X(WaitSwapchainImage) X(ReleaseSwapchainImage)
+  X(EnumerateEnvironmentBlendModes) X(GetSystemProperties) X(EnumerateSwapchainImages) X(AcquireSwapchainImage) X(WaitSwapchainImage) X(ReleaseSwapchainImage)
 
 struct Runtime {
 #define X(f) PFN_xr##f f = nullptr;
@@ -50,9 +50,13 @@ struct Runtime {
   PFN_xrGetD3D11GraphicsRequirementsKHR GetD3D11GraphicsRequirements = nullptr;
   XrInstance instance = XR_NULL_HANDLE;
   XrSystemId system = XR_NULL_SYSTEM_ID;
-  std::string name;
+  std::string name, display;
+  bool rig = false;         // it has XR_DXR_view_rig
+  bool panel = false;       // a 3D display on a desk, not something worn
+  bool in_process = false;  // DisplayXR: it opens a window in the game's process
+  bool later = false;       // open() failed, but may work later: no headset connected yet, or the service is away
 
-  // An instance with D3D11 and the view rig on the active runtime, and its display. `why` says what is missing.
+  // An instance with D3D11 on the active runtime, and its display. `why` says what is missing.
   bool open(std::string& why);
   void close();
 };

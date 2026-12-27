@@ -39,8 +39,17 @@ struct HeadConfig {
   float depth = .38f, motion = 1, reach = 200;
   bool operator==(const HeadConfig&) const = default;
 };
+struct OpenxrConfig {
+  std::string display = "auto";  // auto | headset | panel
+  float width = 0, distance = 2, height = 0;  // the screen in a headset, metres; width 0 = what its view allows
+  float depth = 1, reach = .5f, predict = 1;
+  std::string layer = "quad";  // quad | projection
+  std::string recenter_key = "F8";
+  bool operator==(const OpenxrConfig&) const = default;
+};
 struct Config {
   HeadConfig head;
+  OpenxrConfig openxr;
   bool enabled = true;
   std::string backend = "auto";
   std::string quality = "custom";

@@ -1,6 +1,7 @@
 // A stand-in game for src/xr/session.cpp and src/xr/eye_source.cpp: a D3D11 window whose picture is side by side
 // (left eye red, right eye blue, a white bar per eye), handed to session_show before each Present as Pharos does.
 // XT_PHAROS=1: the Pharos DLL next to this program does the handing over, by its pharos.ini.
+// XT_SCENE=1: points in the space around the screen instead, drawn for the viewer's eyes (xr_monado_test.py).
 // Run by xr_session_test.py on DisplayXR with simulated eyes. Also right without any runtime: it just plays on.
 // x86_64-w64-mingw32-g++ -std=c++20 -O2 -Isrc -Ithird_party/OpenXR-SDK-1.1.49/include -DNOMINMAX -DWIN32_LEAN_AND_MEAN
 //   -D__USE_MINGW_ANSI_STDIO=1 tools/interop-test/xr_session_test.cpp src/xr/{session,runtime,eye_source}.cpp
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 
@@ -29,6 +31,7 @@ HMODULE d3d11_system_module() { return GetModuleHandleA("d3d11.dll"); }
 }
 static bool g_quit = false;
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
+  if (m == WM_KEYDOWN) logf("key %x", unsigned(a));
   if (m == WM_CLOSE) return g_quit = true, 0;
   return DefWindowProcA(w, m, a, b);
 }
@@ -64,6 +67,45 @@ static void windows() {
   }
 }
 
+// XT_CONTROL: a file whose words can change while the game runs.
+static std::string control() {
+  static const char* const path = getenv("XT_CONTROL");
+  char b[200] = "";
+  if (FILE* f = path ? fopen(path, "r") : nullptr) {
+    if (!fgets(b, sizeof(b), f)) b[0] = 0;
+    fclose(f);
+  }
+  return b;
+}
+static float number(const std::string& in, const char* name, float fallback) {
+  const size_t at = in.find(name);
+  return at == std::string::npos ? fallback : float(atof(in.c_str() + at + strlen(name)));
+}
+
+// Points around the screen, metres from its centre, each a square of its own colour where the line from the eye
+// to it crosses the glass. A green frame is on the glass itself.
+static const struct { head::Vec3 at; float color[4]; } kPoints[] = {
+    {{-.2f, .1f, 0}, {1, 1, 0, 1}}, {{0, -.1f, -1}, {0, 1, 1, 1}}, {{2, 1.5f, -20}, {1, 0, 1, 1}}, {{.1f, .15f, .3f}, {1, 1, 1, 1}}};
+static void draw_scene(ID3D11DeviceContext1* ctx, ID3D11RenderTargetView* rtv, UINT w, UINT h, xr::Layout layout, const head::Eyes& eyes, float width) {
+  const int panes = layout == xr::Layout::flat ? 1 : 2;
+  const float pane = float(w) / panes, high = width * h / (layout == xr::Layout::full ? pane : float(w));
+  const float dark[4] = {.1f, .1f, .1f, 1}, green[4] = {0, 1, 0, 1};
+  for (int i = 0; i < panes; ++i) {
+    const head::Vec3 mid{(eyes.left.x + eyes.right.x) / 2, (eyes.left.y + eyes.right.y) / 2, (eyes.left.z + eyes.right.z) / 2};
+    const head::Vec3 e = panes == 1 ? mid : i ? eyes.right : eyes.left;
+    const LONG x0 = LONG(i * pane), x1 = LONG((i + 1) * pane);
+    const D3D11_RECT all{x0, 0, x1, LONG(h)}, in{x0 + LONG(pane / 50), LONG(h / 50), x1 - LONG(pane / 50), LONG(h - h / 50)};
+    ctx->ClearView(rtv, green, &all, 1);
+    ctx->ClearView(rtv, dark, &in, 1);
+    for (const auto& p : kPoints) {
+      const float t = e.z / (e.z - p.at.z), x = e.x + (p.at.x - e.x) * t, y = e.y + (p.at.y - e.y) * t;
+      const float px = x0 + (x / width + .5f) * pane, py = (.5f - y / high) * h, rx = pane / 80, ry = h / 45.f;
+      const D3D11_RECT dot{std::max(LONG(px - rx), x0), LONG(py - ry), std::min(LONG(px + rx), x1), LONG(py + ry)};
+      if (dot.left < dot.right) ctx->ClearView(rtv, p.color, &dot, 1);
+    }
+  }
+}
+
 int main() {
   const UINT w = env("XT_W", 3840), h = env("XT_H", 2160);
   const auto format = DXGI_FORMAT(env("XT_FORMAT", DXGI_FORMAT_R8G8B8A8_UNORM));
@@ -90,14 +132,21 @@ int main() {
   ComPtr<IDXGISwapChain> sc;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> imm;
-  if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d,
-                                           &sc, &dev, nullptr, &imm)))
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &imm)))
     return fprintf(out, "no device\n"), 1;
   const bool pharos = env("XT_PHAROS", 0), session = env("XT_SESSION", 1), present = env("XT_PRESENT", 1);
   ComPtr<IDXGIDevice> dxgi;
   ComPtr<IDXGIAdapter> adapter;
   DXGI_ADAPTER_DESC ad{};
   if (SUCCEEDED(dev.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter))) adapter->GetDesc(&ad);
+  if (pharos) {  // the mark by which Pharos knows the game's own device (core/ctxhooks.cpp)
+    const GUID engine = {0x7df65a03, 0x5113, 0x49f5, {0x84, 0x40, 0x31, 0xb4, 0x25, 0x34, 0x58, 0xd6}};
+    const BOOL yes = TRUE;
+    dev->SetPrivateData(engine, sizeof(yes), &yes);
+  }
+  ComPtr<IDXGIFactory> factory;
+  if (!adapter || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))) || FAILED(factory->CreateSwapChain(dev.Get(), &d, &sc)))
+    return fprintf(out, "no swapchain\n"), 1;
   ComPtr<ID3D11Query> done[2];  // without Present nothing else keeps the GPU at most two frames behind
   const D3D11_QUERY_DESC event{D3D11_QUERY_EVENT, 0};
   for (auto& q : done) dev->CreateQuery(&event, &q);
@@ -122,17 +171,17 @@ int main() {
     dev->CreateTexture2D(&sd, nullptr, &scene);
     dev->CreateRenderTargetView(scene.Get(), nullptr, &scene_rtv);
   }
-  if (pharos) {  // the mark by which Pharos knows the game's own device (core/ctxhooks.cpp)
-    const GUID engine = {0x7df65a03, 0x5113, 0x49f5, {0x84, 0x40, 0x31, 0xb4, 0x25, 0x34, 0x58, 0xd6}};
-    const BOOL yes = TRUE;
-    dev->SetPrivateData(engine, sizeof(yes), &yes);
-  }
   ComPtr<ID3D11DeviceContext1> ctx;
   imm.As(&ctx);
   const head::Eyes rest{{-.0315f, 0, .6f}, {.0315f, 0, .6f}, false};
   const double t0 = xr::seconds();
   double last = t0, second = t0, worst = 0, worst_show = 0, presenting = 0;
   int frames = 0;
+  const bool drawing = env("XT_SCENE", 0);
+  xr::Options allowed;
+  allowed.in_process_on_nvidia = true;
+  xr::session_options(allowed);
+  float recentred = 0;
   if (env("XT_WINDOWS", 0)) std::thread(windows).detach();
   while (!g_quit && last - t0 < end) {
     for (MSG m; PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE);) DispatchMessageA(&m);
@@ -150,6 +199,18 @@ int main() {
       imm->Draw(3, 0);
       imm->OMSetRenderTargets(0, nullptr, nullptr);
     }
+    const std::string said = control();
+    const auto layout = said.find("flat") != said.npos ? xr::Layout::flat : said.find("full") != said.npos ? xr::Layout::full : xr::Layout::squeezed;
+    const bool frozen = said.find("freeze") != said.npos;
+    if (getenv("XT_CONTROL")) {
+      xr::Options o;
+      o.display = decltype(o.display)(number(said, "display=", 0));
+      o.width = number(said, "width=", 0), o.distance = number(said, "distance=", 2), o.height = number(said, "height=", 0);
+      o.predict = number(said, "predict=", 1), o.projection = said.find("projection") != said.npos;
+      o.in_process_on_nvidia = true;
+      xr::session_options(o);
+      if (const float n = number(said, "recentre=", 0); n != recentred) recentred = n, xr::session_recentre();
+    }
     const LONG half = w / 2, bar = half / 4;
     const float eye[2][4] = {{.5f, 0, 0, 1}, {0, 0, .5f, 1}}, white[4] = {1, 1, 1, 1};
     for (LONG i = 0; i < 2; ++i) {
@@ -159,10 +220,17 @@ int main() {
       ctx->ClearView(rtv.Get(), eye[i], &all, 1);
       ctx->ClearView(rtv.Get(), white, &mark, 1);
     }
+    if (drawing && !frozen) {
+      head::Eyes eyes = rest;
+      const xr::Screen screen = xr::session_screen();
+      xr::session_eyes({{-.0315f, 0, screen.distance}, {.0315f, 0, screen.distance}, false}, eyes);
+      draw_scene(ctx.Get(), rtv.Get(), w, h, layout, eyes, screen.width > 0 ? screen.width : 1);
+    }
     const double a = xr::seconds();
     const bool off = cycle ? std::fmod(a - t0, 1.) > .7 : stop_at && a - t0 > stop_at && !(again && a - t0 > again);
     if (off) xr::session_stop();
-    else if (!pharos && session) xr::session_show(dev.Get(), imm.Get(), back.Get());
+    else if (said.find("blank") != said.npos) xr::session_blank();
+    else if (!pharos && session && !frozen) xr::session_show(dev.Get(), imm.Get(), back.Get(), layout);
     worst_show = std::max(worst_show, xr::seconds() - a);
     const double p0 = xr::seconds();
     if (present) sc->Present(0, 0);
@@ -190,7 +258,7 @@ int main() {
       };
       fprintf(out, "{\"t\":%.2f,\"fps\":%.1f,\"worst_ms\":%.1f,\"show_ms\":%.2f,\"eyes\":%s,\"page\":%s,\"present_ms\":%.3f,\"gpu\":\"%ls\",\"lost\":%s,\"width\":%.4f,\"session\":%s}\n",
               now - t0, frames / (now - second), worst * 1000, worst_show * 1000, json(by_session, s).c_str(),
-              json(by_page, p).c_str(), presenting / frames * 1000, ad.Description, FAILED(dev->GetDeviceRemovedReason()) ? "true" : "false", xr::session_width(), xr::session_status().c_str());
+              json(by_page, p).c_str(), presenting / frames * 1000, ad.Description, FAILED(dev->GetDeviceRemovedReason()) ? "true" : "false", xr::session_screen().width, xr::session_status().c_str());
       fflush(out);
       second = now;
       frames = 0;
