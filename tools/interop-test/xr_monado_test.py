@@ -232,7 +232,7 @@ def test_late():
 
 
 def test_switch():
-    print("switch: 3D, flat, nothing, another size: one session, and the game never waits")
+    print("switch: 3D, flat, nothing: one session, and the game never waits")
     with Room() as n:
         g = n.game("switch")
         screen = Screen(((0, 1.6, 0), 0))
@@ -254,6 +254,27 @@ def test_switch():
         check("one session", said(n, "session on") == 1)
         waits(g, t)
         g.close()
+
+
+def test_resize():
+    print("resize: the game changes its resolution again and again, idle and with a busy GPU: a new swapchain each time")
+    for load in (0, int(os.environ.get("XT_LOAD", 900))):
+        with Room() as n:
+            g = n.game(f"resize-{load}", XT_LOAD=load, XT_FPS=0 if load else 60)
+            t, screen, worst = g.last()["t"], Screen(((0, 1.6, 0), 0)), 0
+            for i in range(12):
+                n.say(f"full size={(0.5, 0.75, 1)[i % 3]}")
+                n.wait("the new swapchain", lambda: said(n, "pictures, format") == i + 2, 10)
+                if i > 8:
+                    time.sleep(0.5)
+                    worst = max(worst, *errors(n, f"resize-{load}-{i}", screen).values())
+            line = g.last()
+            check("right at every size, in one session", worst < 1.5 and said(n, "session on") == 1 and running(line) and not line["lost"],
+                  f"load {load}: {said(n, 'pictures, format')} swapchains, {worst:.1f} px off")
+            # not waits(): the game's thread makes the new shared pictures, a few ms
+            most = max(line["show_ms"] for line in g.since(t))
+            check("the game never waited for the session", most < 16, f"hand-over at most {most} ms")
+            g.close()
 
 
 def test_gone():
@@ -411,4 +432,4 @@ def test_launch():
 
 
 if __name__ == "__main__":
-    xr_session_test.main(globals(), ("window", "place", "late", "switch", "gone", "panel", "pace"))
+    xr_session_test.main(globals(), ("window", "place", "late", "switch", "resize", "gone", "panel", "pace"))

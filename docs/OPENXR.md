@@ -54,6 +54,9 @@ changed: 3D, flat, nothing to show, another picture size and lost tracking don't
 - **Colour.** RGBA8 and BGRA8 pictures are copied as they are into an sRGB image; others (RGB10A2) are drawn into it.
   Tested: 128 comes out as 128 in all three.
 - One swapchain with one layer, both eyes side by side in it: images shared across GPUs can't have layers.
+- Before a swapchain is destroyed (the session's end, another picture size) the session's thread waits for its own GPU work: 2 ms at the end, at most
+  33 ms at a new size under a full 5070 (measured on Monado, 94 sessions and 36 new sizes; no Xid, but none without the wait either). After one
+  second it gives up and leaves the session undestroyed; there is none again until the game is restarted (tested on AMD with a queue that never finishes).
 - No loader ships: Pharos asks the active runtime's library directly, so OpenXR API layers don't apply.
 
 ## A headset: a screen in the room (`src/xr/screen.h`)

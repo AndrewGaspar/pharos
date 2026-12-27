@@ -179,6 +179,13 @@ struct Session {
 
   Session(uint32_t r, ComPtr<ID3D11Device> g) : run(r), game(std::move(g)) {}
   ~Session() {
+    if (chain && !gpu_done()) {
+      // Destroying the images under it can lose the device, and releasing the last reference to the device waits without
+      // a limit (DXVK). So all of it stays until the process ends.
+      ACO_LOG("openxr: the GPU didn't finish the session's last picture; the session is left behind");
+      dev.Detach();
+      return;
+    }
     if (chain) rt.DestroySwapchain(chain);
     if (space) rt.DestroySpace(space);
     if (session) rt.DestroySession(session);
@@ -193,6 +200,18 @@ struct Session {
     if (XR_SUCCEEDED(r)) return true;
     later |= r == XR_ERROR_INSTANCE_LOST || r == XR_ERROR_SESSION_LOST || r == XR_ERROR_RUNTIME_UNAVAILABLE;
     why = std::string(what) + " failed (" + std::to_string(r) + ")";
+    return false;
+  }
+
+  // Before a swapchain is destroyed the GPU has to be through with its images; OpenXR leaves that to the application.
+  // The fence comes after everything on this device's queue, the bridge's and the runtime's own work included. A lost
+  // device is through as well. False after a second: a hung GPU must hold up neither quitting nor the next session.
+  bool gpu_done() {
+    if (!ctx4) return true;  // start() didn't get that far
+    ComPtr<ID3D11Fence> fence;
+    const bool asked = SUCCEEDED(dev5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) && SUCCEEDED(ctx4->Signal(fence.Get(), 1));
+    for (const double end = seconds() + 1; seconds() < end; Sleep(1))
+      if (FAILED(dev->GetDeviceRemovedReason()) || (asked && fence->GetCompletedValue() >= 1)) return true;
     return false;
   }
 
@@ -246,6 +265,7 @@ struct Session {
   // The runtime's swapchain for this size and format of picture.
   bool make_chain(const D3D11_TEXTURE2D_DESC& d) {
     if (chain) {
+      if (!gpu_done()) return fail("the GPU doesn't finish the last picture");
       rt.DestroySwapchain(chain);
       chain = XR_NULL_HANDLE;
     }
@@ -348,7 +368,7 @@ float4 ps(float4 p : SV_Position) : SV_Target {
     if (good) {
       good = ok(rt.WaitSwapchainImage(chain, &wait), "xrWaitSwapchainImage");
       if (good) {
-        ctx4->Wait(pictures->drawn_ours.Get(), ready);
+        ctx4->Wait(pictures->drawn_ours.Get(), ready);  // reached already (newest()), so a game that stops can't hold it up
         if (convert) draw(slot.ours.Get(), images[image].texture, pictures->desc);
         else copy_all(ctx.Get(), images[image].texture, slot.ours.Get());
         ctx4->Signal(pictures->taken.Get(), ++taken);

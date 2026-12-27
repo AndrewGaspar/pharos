@@ -107,7 +107,8 @@ static void draw_scene(ID3D11DeviceContext1* ctx, ID3D11RenderTargetView* rtv, U
 }
 
 int main() {
-  const UINT w = env("XT_W", 3840), h = env("XT_H", 2160);
+  UINT w = env("XT_W", 3840), h = env("XT_H", 2160);
+  const UINT whole_w = w, whole_h = h;
   const auto format = DXGI_FORMAT(env("XT_FORMAT", DXGI_FORMAT_R8G8B8A8_UNORM));
   const double end = env("XT_SECONDS", 600), cap = env("XT_FPS", 90) ? env("XT_FPS", 90) : 1e9, stop_at = env("XT_STOP", 0), again = env("XT_AGAIN", 0);
   const bool cycle = env("XT_CYCLE", 0);  // a new session every second
@@ -185,6 +186,12 @@ int main() {
   if (env("XT_WINDOWS", 0)) std::thread(windows).detach();
   while (!g_quit && last - t0 < end) {
     for (MSG m; PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE);) DispatchMessageA(&m);
+    const std::string said = control();
+    if (const float part = number(said, "size=", 1); UINT(whole_w * part) != w) {  // the game changes its resolution
+      w = UINT(whole_w * part), h = UINT(whole_h * part);
+      imm->ClearState();
+      if (FAILED(sc->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) logf("the picture's size can't be changed");
+    }
     ComPtr<ID3D11Texture2D> back;
     ComPtr<ID3D11RenderTargetView> rtv;
     sc->GetBuffer(0, IID_PPV_ARGS(&back));
@@ -199,7 +206,6 @@ int main() {
       imm->Draw(3, 0);
       imm->OMSetRenderTargets(0, nullptr, nullptr);
     }
-    const std::string said = control();
     const auto layout = said.find("flat") != said.npos ? xr::Layout::flat : said.find("full") != said.npos ? xr::Layout::full : xr::Layout::squeezed;
     const bool frozen = said.find("freeze") != said.npos;
     if (getenv("XT_CONTROL")) {
