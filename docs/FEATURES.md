@@ -36,7 +36,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | on paper | on paper | game |
+| DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | game | on paper | game |
 | Quality modes and render scale during play | lab | lab | lab | lab | lab | on paper | ? | ? |
 | FSR 3.1 upscaling | **yes** | **yes** | lab | lab | built | on paper | on paper | on paper |
 | Sharpening with FSR | lab | lab | lab | built | built | on paper | on paper | on paper |
@@ -676,7 +676,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Mirage
 
-1 lab, 6 built, 12 on paper, 26 no, 2 n/a, 20 ?.
+1 lab, 6 built, 1 game, 11 on paper, 26 no, 2 n/a, 20 ?.
 
 **Missing:** DLSS Frame Generation; Frame generation in 3D; HDR in 3D; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
@@ -684,19 +684,19 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Unknown:** DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Camera distance; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Learn More pages drawn for the phone; Faster title screen.
 
-**On paper, not seen working:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; FSR 3.1 upscaling; Sharpening with FSR; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; The picture fills any screen; HUD in the middle 16:9; Field of view; Works without an NVIDIA card.
+**On paper, not seen working:** Quality modes and render scale during play; FSR 3.1 upscaling; Sharpening with FSR; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; The picture fills any screen; HUD in the middle 16:9; Field of view; Works without an NVIDIA card.
 
 **Seen only in the lab:** Base frame rate and multiplier in Quiver's HUD.
 
 **Known problems:**
 
-- **Stereo 3D:** Coloured patches in the left eye after a fast turn (r7).
+- **Stereo 3D:** Far more than twice as slow as 2D (r13, r16; not measured properly). Something waits.
 
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
 | --- | --- | --- | --- |
-| DLSS Super Resolution and DLAA | on paper | Version 310.1.0, with Native for DLAA. Played with DLSS selected in r4, but the picture wasn't compared. | menu, r1; its input pass ran in r4 |
+| DLSS Super Resolution and DLAA | game | Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Other qualities weren't tried. | r12, r13 |
 | Quality modes and render scale during play | on paper | Native, Quality, Balanced, Performance and Ultra Performance. The resolution scale is greyed out with DLSS on. Whether a change applies during play is open. | menu, r1 |
 | FSR 3.1 upscaling | on paper | Its menu offers FSR 3. | menu, r1 |
 | Sharpening with FSR | on paper | One strength slider. Whether it acts with every upscaler is open. | menu, r1; static: the sharpening keys in ACMirage.ini |
@@ -706,7 +706,7 @@ table in every game, with about the same experience. This page is written by `sc
 | The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
-| DLSS Frame Generation | no | It ships NVIDIA's library (310.2.1) and loads it (r3), but its menu under Proton offers only FSR's generator. GPU scheduling isn't the cause: this Proton reports it as enabled on an NVIDIA card (small test program on the laptop). Nor is the Windows build, 19045, or the driver, which the game reads correctly (r3). | menu, r1, r3 |
+| DLSS Frame Generation | no | NVIDIA's library tells the game that it is available (r8), but the menu offers only FSR's generator and Streamline is never loaded. So the game leaves it out itself. | r8; menu, r1, r3 |
 | 2× to 6× and an automatic multiplier | ? |  |  |
 | Automatic frame-rate cap with frame generation | ? |  |  |
 | Evenly spaced generated frames | ? |  |  |
@@ -719,7 +719,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Both eyes are rendered. It has run with the game's own TAA only, in one street by day. DLSS for each eye is built but hasn't run in the game. | [MIRAGE.md](MIRAGE.md) "The disparity follows distance"; r7 |
+| Stereo 3D | built | Both eyes are rendered, with DLSS at Native or the game's TAA. Seen in a few streets by day: standing, turning, walking a little. | [MIRAGE.md](MIRAGE.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r16 |
 | Full or half width, and 3D streams | built | Half width ran in r7. Full width per eye wasn't tried. | [MIRAGE.md](MIRAGE.md) "at 640 px per eye"; r7 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. | [MIRAGE.md](MIRAGE.md) "The interaction marker on the door"; r7 |
@@ -955,8 +955,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 
 | # | Item | Games | Score |
 | --- | --- | --- | --- |
-| 1 | Make 3D work with DLSS in Mirage, each eye with its own history | Mirage | 8 |
-| 2 | Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 8 |
+| 1 | Find what makes Mirage's 3D wait, then measure it at full width | Mirage | 7 |
+| 2 | Bring Bifrost's DLSS frame generation to Mirage | Mirage | 7 |
 | 3 | Check live: Works with the game's saved shaders | Mirage | 7 |
 | 4 | Find out: Clean moving people and vehicles | Mirage | 7 |
 | 5 | Find out: Evenly spaced generated frames | Mirage | 7 |
@@ -972,9 +972,9 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | --- | --- | --- | --- | --- | --- | --- |
 | Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
 | Play it unmodified in the lab and fill in its column (13 features on paper, 13 unknown) *(in progress: the agent on Black Flag)* | Black Flag Resynced | 5 | 1 | 9 | nobody |  |
-| Make 3D work with DLSS in Mirage, each eye with its own history | Mirage | 5 | 2 | 8 | nobody |  |
-| Find out why Mirage doesn't offer DLSS frame generation under Proton | Mirage | 5 | 2 | 8 | nobody |  |
 | Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |
+| Find what makes Mirage's 3D wait, then measure it at full width | Mirage | 5 | 3 | 7 | nobody |  |
+| Bring Bifrost's DLSS frame generation to Mirage | Mirage | 5 | 3 | 7 | nobody |  |
 | Bring Bifrost's base up: load in the game, find its shaders, read its camera *(in progress: worktree-agent-aff5a547099b69fab)* | Mirage | 5 | 3 | 7 | nobody |  |
 | Check live: Works with the game's saved shaders | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Clean moving people and vehicles | Mirage | 4 | 1 | 7 | nobody |  |

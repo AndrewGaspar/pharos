@@ -124,7 +124,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Run r10 saw eight jitter positi
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differences on Eivor"; r18, r74' }
 syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
-mirage = { state = "paper", evidence = 'menu, r1; its input pass ran in r4', note = "Version 310.1.0, with Native for DLAA. Played with DLSS selected in r4, but the picture wasn't compared." }
+mirage = { state = "native", evidence = 'r12, r13', note = "Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Other qualities weren't tried." }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
 blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
@@ -295,7 +295,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "2× FG sustained about 30 rende
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r16 loaded the Grantebridgescire save"; r42, r62 to r64', note = "A player's 165 Hz laptop log led to the evenly paced version, which wasn't tried on a real 165 Hz panel.", problem = "The game sometimes exits while checking add-ons or loading a save, in frame generation and 3D runs. Cause open.", todo = "Find why Valhalla sometimes exits at the add-on check or a load", value = 4, effort = 4 }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 800 generated"', note = "Off by default, called experimental.", problem = "In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected.", todo = "Fix SDR frame generation dropping to about 24 rendered fps", value = 5, effort = 3 }
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
-mirage = { state = "missing", evidence = 'menu, r1, r3', note = "It ships NVIDIA's library (310.2.1) and loads it (r3), but its menu under Proton offers only FSR's generator. GPU scheduling isn't the cause: this Proton reports it as enabled on an NVIDIA card (small test program on the laptop). Nor is the Windows build, 19045, or the driver, which the game reads correctly (r3).", todo = "Find out why Mirage doesn't offer DLSS frame generation under Proton", value = 5, effort = 2, blocked = "" }
+mirage = { state = "missing", evidence = 'r8; menu, r1, r3', note = "NVIDIA's library tells the game that it is available (r8), but the menu offers only FSR's generator and Streamline is never loaded. So the game leaves it out itself.", todo = "Bring Bifrost's DLSS frame generation to Mirage", value = 5, effort = 3, blocked = "" }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
 
@@ -529,7 +529,7 @@ odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Lapto
 valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Shares the occasional exit while loading, listed under frame generation." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
-mirage = { state = "built", evidence = 'MIRAGE.md "The disparity follows distance"; r7', note = "Both eyes are rendered. It has run with the game's own TAA only, in one street by day. DLSS for each eye is built but hasn't run in the game.", problem = "Coloured patches in the left eye after a fast turn (r7).", todo = "Make 3D work with DLSS in Mirage, each eye with its own history", value = 5, effort = 2 }
+mirage = { state = "built", evidence = 'MIRAGE.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r16', note = "Both eyes are rendered, with DLSS at Native or the game's TAA. Seen in a few streets by day: standing, turning, walking a little.", problem = "Far more than twice as slow as 2D (r13, r16; not measured properly). Something waits.", todo = "Find what makes Mirage's 3D wait, then measure it at full width", value = 5, effort = 3 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"', value = 5, effort = 5, with = "shadows" }
 

@@ -33,34 +33,45 @@ default separation and convergence.
 In r6 the two halves were the same picture, to the pixel, and looked fine. Look for `packed synchronized stereo
 frame` in `mirage.log`, and measure the halves.
 
-### DLSS for each eye (built, not run in the game)
+### DLSS for each eye
+
+*Live, r12:* with DLSS at Native (DLAA) both eyes are rendered and upscaled, each by its own DLSS. Standing still, at
+640 px per eye: −3.5 px on the character, +1.5 on the ground, +3.5 on the door, +4.25 to +5.25 on far walls, 0 on the HUD.
+
+![DLSS in both eyes, r12](img/mirage-dlss-3d-r12.jpg)
 
 Mirage calls NVIDIA's NGX library itself. Bifrost's pairing can't repeat that call, because DLSS's own work
 doesn't go through the command list functions it hooks. `src/ports/bifrost_game_ngx.cpp` redirects three
 exports of `_nvngx.dll` (create, evaluate, release). Each DLSS feature of the game gets a second one for the right
-eye, evaluated on the right command list with that eye's textures, so each eye has its own history. The game's
-DLSS version, preset and quality stay in use. The scene camera is read in `CS_GeneralUpscalePreprocess`,
-which comes before DLSS, XeSS and FSR alike.
+eye, evaluated on the right command list with that eye's textures (5 of its own, none shared: log of r12), so each
+eye has its own history. The game's DLSS version, preset and quality stay in use.
 
-Checked without the game: a stand-in for NGX under Wine showed the redirect, the second feature, the right
-textures and the game's parameters unchanged afterwards. In the lab, `mirage.log` also says what NGX answers when the game
-asks about frame generation.
+The scene camera comes from `CS_GeneralUpscalePreprocess`, which by its place in the shader table comes before XeSS and FSR
+as well; neither has been tried in 3D. *Live, r9 to r12:* the game fills that camera block only after it has recorded the pass, so the
+mod reads it when the list is submitted. The block leaves the picture size at 0 there, so the size comes from the
+number of 16×16 groups. In r8, before this was fixed, DLSS ran for both eyes and the halves were the same picture.
 
-### What each eye keeps from frame to frame
+### What the eyes must not share
 
-*Static, from `bifrost_dual.cpp` and `bifrost_lists.cpp`; not checked against the game's calls.*
+*Live, r14 to r16:* bright square tiles flickered in the left eye, most visibly after fast turns (first seen in r7).
+Mirage keeps 11 GPU-written buffers in reserved resources (720 MB of address space, r18), and Bifrost made no copy of
+those for the right eye. Each now has a full copy, as an ordinary buffer, so 3D needs up to that much more
+video memory. Ten fast turns at zero separation, where both eyes must be equal, five pictures each:
 
-- Its own: every texture and buffer the GPU can write (render target, depth or unordered access) that is made
-  with `CreateCommittedResource` or `CreatePlacedResource`. That should cover TAA's colour history, its R8 masks,
-  the tile lists and their indirect arguments.
-- Shared: upload and readback memory, textures the GPU only reads, GPU queries, and everything made through a call that
-  isn't hooked: `CreateCommittedResource1` to `3`, `CreatePlacedResource1` and `2`, `CreateReservedResource`.
-  A shared resource is written once for the left eye and possibly again for the right, unless it's a copy target,
-  which only the left eye writes.
-- Missing for the right eye: commands from newer command list interfaces that aren't hooked, such as render
-  passes, `Barrier`, `DispatchMesh` and `WriteBufferImmediate`.
+| | pictures where the eyes differ |
+|---|---|
+| shared (r14) | 15 of 50, always brighter in the left eye |
+| own copies (r16) | 0 of 50 |
 
-The probe (docs/ANVIL12_PROBE.md) will show which of these Mirage uses.
+![Left eye, right eye and difference before the fix, r14](img/mirage-shared-buffers-r14.jpg)
+
+The likely mechanism is that the right eye's commands clear a buffer while the left eye still reads it; that order wasn't
+observed directly. The copies are made for Mirage only (`PORT_MIRAGE`): Valhalla isn't checked. In the lab the log names everything the
+GPU writes that both eyes share (`both eyes write one ...`); in r16 there was nothing left.
+
+*Live, r18:* the probe captured one frame in the world: one graphics queue, one submission, no ray tracing. The only
+commands in it that the second eye doesn't repeat are GPU queries (10 `BeginQuery`, 16 `EndQuery`, 11
+`ResolveQueryData`). What they are for isn't traced. If they test visibility, the right eye uses the left eye's answers.
 
 ### Checking the two eyes against each other
 
@@ -73,20 +84,20 @@ which gives away an eye that has stopped updating.
 
 Limits and faults:
 
-- It has only run with the game's own TAA (`UpsampleType=0`).
-- After a fast turn, r7 showed blocky coloured patches at the edge of the sky, in the left eye only. Cause
-  unknown; whether the game does this without the mod isn't checked.
+- **Slow.** About 15 to 19 fps in 3D at 1280×720 (r16, virtual clock) against 75 to 150 in 2D (r13, real clock), both beside
+  another game: not a measurement, but far more than twice the cost. No thread was busier than about 50 % and the GPU was at
+  26 %, so something waits. Cause unknown.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.
-- Only a street by day was seen. Not checked: night, water, interiors, menus and map, cutscenes, frame rate,
-  full width per eye, HDR.
+- Seen: a few streets of one quarter by day; standing, turning fast and walking a little. Not checked: running, climbing,
+  night, water, interiors, map, cutscenes, full width per eye, HDR, other DLSS qualities than Native.
 
 ## What the game ships
 
 *Main menu, r1:* TAA, DLSS, XeSS and FSR 3 with five quality levels; frame generation with only AMD FSR 3 and
 Disabled in the list; field of view; a frame limit; HDR. *Static:* DLSS 310.1.0, DLSS frame generation 310.2.1, XeSS 2.0.1,
-FidelityFX, and Tobii's game library, which wasn't loaded at the menu (r1). Why DLSS frame
-generation isn't in the list is open. It isn't GPU scheduling: GE-Proton11-12 reports that as enabled on an NVIDIA card
-without any setting (live, a small test program on another machine with an RTX 5070).
+FidelityFX, and Tobii's game library, which wasn't loaded at the menu (r1). DLSS frame
+generation isn't in the list although NGX tells the game that it is available (live, r8: 1, "Success"), and Streamline's
+files, which the game ships, weren't loaded at the start, the title or in the world (r8). So the game leaves it out itself.
 
 ## Lab
 
