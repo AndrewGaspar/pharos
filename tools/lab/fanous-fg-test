@@ -7,6 +7,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd); build=$root/build
 proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
 name=$1 frames=$2 keep=$3 mode=$4; shift 4
+hdr=0 hdr_flags=(); [[ $mode == hdr* ]] && { hdr=1; hdr_flags=(--hdr-enabled --hdr-debug-force-support); }
 work=$build/fanous-fg-test; dir=$work/$name; [[ -n ${KEEP:-} ]] || rm -rf "$dir"; rm -f "$dir/result.txt" "$dir/fanous.log"; mkdir -p "$dir" "$work/data" "$work/steam"
 sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
 cp "$build/ports/fanous-fg-test/ACMirage.exe" "$build/ports/fanous/d3d12.dll" "$root/dist/fanous.ini" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$dir/"
@@ -21,7 +22,8 @@ cd "$dir"
 env -u WAYLAND_DISPLAY -u DISPLAY STEAM_COMPAT_DATA_PATH="$work/data" STEAM_COMPAT_CLIENT_INSTALL_PATH="$work/steam" \
   WINEDLLOVERRIDES='d3d12=n,b;mscoree,mshtml,winemenubuilder.exe=' PROTON_ENABLE_NVAPI=1 PROTON_LOG=0 \
   DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA VKD3D_CONFIG="${VKD3D_CONFIG:-descriptor_heap}" DXVK_LOG_PATH=none \
-  nice -n 10 gamescope --backend headless -W "${WIDTH:-1280}" -H 720 -r "${HZ:-120}" -- \
+  ENABLE_GAMESCOPE_WSI="$hdr" DXVK_HDR="$hdr" \
+  nice -n 10 gamescope --backend headless ${hdr_flags[@]+"${hdr_flags[@]}"} -W "${WIDTH:-1280}" -H 720 -r "${HZ:-120}" -- \
   "$proton/proton" run "$dir/ACMirage.exe" "$frames" "$keep" "$mode" > output.txt 2> errors.txt &
 display=$!
 finish() {  # this prefix's Wine and this display with its helper, nothing else

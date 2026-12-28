@@ -676,7 +676,11 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
       }
     }
   }
-  if (e->role == "PS/uicompositing.hlsl/PS_ShadePixel" && e->detail.starts_with("CompositeTextureInvSrcAlpha,")) {
+  // The interface pass has one shader for SDR and others for HDR and its calibration page.
+  if (e->role == "PS/uicompositing.hlsl/PS_ShadePixel" && e->detail.starts_with("CompositeTextureInvSrcAlpha")) {
+    const bool sdr = e->detail.starts_with("CompositeTextureInvSrcAlpha,"),
+               hdr10 = e->detail.starts_with("CompositeTextureInvSrcAlphaHDR,") ||
+                       e->detail.starts_with("CompositeTextureInvSrcAlphaHDRGameDVR,");
     auto scene = view_at(address(st, st.pass.resources.srv, 1)),
          out = view_at(st.draw.targets[0].ptr);
     if (scene && out) {
@@ -684,10 +688,10 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
       if (scene->kind == 't') {
         auto* native = reinterpret_cast<ID3D12Resource*>(scene->id);
         guard.unlock();
-        if (guides::wanted() && out->kind == 'r')
+        if (guides::wanted() && out->kind == 'r' && (sdr || hdr10))
           guides::picture(list, st.draw, UINT(scene->width), scene->height, UINT(out->width), out->height, out->format,
-                          dual::enabled() && !dual::list(list) ? 1 : 0);
-        if (composite(list, native, st.draw.pso, st.signature, st.roots, st.graphics_eye, st.graphics_eye_address,
+                          dual::enabled() && !dual::list(list) ? 1 : 0, hdr10);
+        if (sdr && composite(list, native, st.draw.pso, st.signature, st.roots, st.graphics_eye, st.graphics_eye_address,
                       draw))
           return true;
         guard.lock();

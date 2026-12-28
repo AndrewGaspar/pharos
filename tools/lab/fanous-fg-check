@@ -37,6 +37,11 @@ def centre(image, scale, channel):
 pictures = sorted(folder.glob('p*.ppm'), key=lambda p: int(p.stem[1:]))
 images = [eyes(load(p)) for p in pictures]
 print(len(pictures), 'pictures', images[0][0][0].shape if images else '')
+for i in range(len(images[0])):  # generated and rendered pictures have to be equally bright, highlights too
+    for what, part in (('mean', lambda a: a.mean()), ('green boards', lambda a: np.sort(a[120:, :, 1] * (a[120:, :, 1] > 2.2 * a[120:, :, 0]), axis=None)[-3000:].mean())):
+        levels = [part(e[i][0]) for e in images]
+        steps = [abs(b - a) for a, b in zip(levels, levels[1:])]
+        print(f"eye {i}: brightness, {what}: {statistics.mean(levels):.1f}, from one picture to the next at most {max(steps):.2f}")
 interface = [[image[60:100] for image, _ in e] for e in images]
 yellow = lambda a: (a[:, :, 0] > 200) & (a[:, :, 1] > 200) & (a[:, :, 2] < 80)
 for i in range(len(images[0])):

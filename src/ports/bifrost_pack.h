@@ -11,11 +11,11 @@ class EyePack {
  public:
   struct Display {  // the shader's constants
     UINT show, swap;
-    float gain, radius, x, y;
+    float gain, radius, x, y, white;  // white: of the pointer, as the target encodes it
   };
   bool open(ID3D12Device* dev, DXGI_FORMAT format);
   // What to show, from the options (read once a second) and the pointer. On the thread the game presents from.
-  Display display(IDXGISwapChain* chain, UINT height);
+  Display display(IDXGISwapChain* chain, UINT height, bool hdr10);
   // `eyes`: two consecutive SRVs in `heap`, left then right, readable by a pixel shader. The target is a render target.
   void draw(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* heap, D3D12_GPU_DESCRIPTOR_HANDLE eyes,
             D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT height, const Display& display) const;

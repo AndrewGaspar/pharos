@@ -22,7 +22,7 @@ constexpr char hlsl[] = R"(
 Texture2D<float4> leftEye:register(t0);
 Texture2D<float4> rightEye:register(t1);
 SamplerState linearClamp:register(s0);
-cbuffer Display:register(b0) { uint show; uint swap; float differenceGain; float cursorRadius; float2 pointer; }
+cbuffer Display:register(b0) { uint show; uint swap; float differenceGain; float cursorRadius; float2 pointer; float white; }
 struct Coord {float4 position:SV_Position; float2 uv:TEXCOORD0; nointerpolation float shift:TEXCOORD1;};
 // The finished eye images include the menu controls and popups in front of
 // the terrain. Measure disparity at the mouse hotspot on those same images.
@@ -70,7 +70,7 @@ float4 ps(Coord v):SV_Target{
    float edge=(1-smoothstep(cursorRadius+1,cursorRadius+2.5,d))*smoothstep(cursorRadius-3.5,cursorRadius-2,d);
    float ring=(1-smoothstep(cursorRadius-.5,cursorRadius+.5,d))*smoothstep(cursorRadius-2.2,cursorRadius-1.2,d);
    color.rgb=lerp(color.rgb,0,.92*max(edge,1-smoothstep(2.4,3.4,d)));
-   color.rgb=lerp(color.rgb,1,max(ring,1-smoothstep(1.2,2.2,d)));
+   color.rgb=lerp(color.rgb,white,max(ring,1-smoothstep(1.2,2.2,d)));
  }
  return color;
 }
@@ -97,7 +97,7 @@ bool EyePack::open(ID3D12Device* dev, DXGI_FORMAT format) {
     params[0].DescriptorTable = {1, &range};
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants = {0, 0, 6};
+    params[1].Constants = {0, 0, 7};
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -136,7 +136,7 @@ bool EyePack::open(ID3D12Device* dev, DXGI_FORMAT format) {
   target_format = format;
   return true;
 }
-EyePack::Display EyePack::display(IDXGISwapChain* chain, UINT height) {
+EyePack::Display EyePack::display(IDXGISwapChain* chain, UINT height, bool hdr10) {
   auto now = GetTickCount64();
   if (now >= next_settings) {
     auto mode = option_text(L"stereo", L"show", L"sbs");
@@ -149,7 +149,7 @@ EyePack::Display EyePack::display(IDXGISwapChain* chain, UINT height) {
     difference_gain = end != gain.c_str() && !*end && std::isfinite(value) && value >= 0 ? value : 16;
     next_settings = now + 1000;
   }
-  Display display{show, swap, difference_gain, 0, 0, 0};
+  Display display{show, swap, difference_gain, 0, 0, 0, hdr10 ? .58f : 1.f};  // PQ .58: 200 nits
   DXGI_SWAP_CHAIN_DESC window{};
   RECT client{};
   POINT p{};
@@ -170,7 +170,7 @@ void EyePack::draw(ID3D12GraphicsCommandList* cl, ID3D12DescriptorHeap* heap, D3
   cl->SetGraphicsRootSignature(root.Get());
   cl->SetDescriptorHeaps(1, &heap);
   cl->SetGraphicsRootDescriptorTable(0, eyes);
-  cl->SetGraphicsRoot32BitConstants(1, 6, &display, 0);
+  cl->SetGraphicsRoot32BitConstants(1, 7, &display, 0);
   cl->OMSetRenderTargets(1, &target, FALSE, nullptr);
   D3D12_VIEWPORT vp{0, 0, float(width), float(height), 0, 1};
   D3D12_RECT rect{0, 0, LONG(width), LONG(height)};

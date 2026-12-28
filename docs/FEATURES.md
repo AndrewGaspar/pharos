@@ -708,10 +708,10 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | built | In a stand-in program, not in Mirage. | [FANOUS.md](FANOUS.md) "90.2 pictures a second from 45.2 rendered pairs" |
 | FSR frame generation | on paper | The only generator its menu offers under Proton. Not switched on yet. | menu, r1, r3 |
 | Frame generation in HDR | ? |  |  |
-| Frame generation in 3D | built | One generator per eye, measured in a stand-in program. DLSS only; not in HDR. | [FANOUS.md](FANOUS.md) "In 3D each eye has a generator and a history of its own" |
+| Frame generation in 3D | built | One generator per eye, measured in a stand-in program. DLSS only; HDR10 works in the stand-in too. | [FANOUS.md](FANOUS.md) "In 3D each eye has a generator and a history of its own" |
 | NVIDIA Reflex | on paper | The menu only says that low latency comes on with frame generation. Streamline's files weren't loaded in the world (r3). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Streamline (common, dlss, dlss_g, reflex, pcl)"; menu, r1 |
 | Frame-rate cap | on paper | A slider that starts at 30 fps. Its upper end wasn't noted. | menu, r1 |
-| HDR on the monitor | on paper | Its calibration page has HDR settings, greyed out on the lab's SDR screen. | menu, r1 |
+| HDR on the monitor | on paper | The game's own HDR10, offered only on a display in HDR (static). Fanous's 3D and frame generation take it in a stand-in program. | [FANOUS.md](FANOUS.md) "HDR10, not scRGB" |
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
@@ -1003,6 +1003,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Steam Deck presets | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
+| Start Mirage on a lab display in HDR, in 2D first | Mirage | 3 | 2 | 4 | nobody | rayblaster free |
 | Add an automatic frame generation multiplier | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |

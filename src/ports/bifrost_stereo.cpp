@@ -6,6 +6,7 @@
 #include "ports/bifrost_scene.h"
 #include "core/hook.h"
 #include "core/log.h"
+#include "fg/color_space.h"
 #include "stereo/system_cursor.h"
 
 namespace port {
@@ -113,7 +114,7 @@ bool StereoOutput::present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, int
   transition(cl, target.Get(), full_width ? D3D12_RESOURCE_STATE_PRESENT : D3D12_RESOURCE_STATE_COPY_SOURCE,
              D3D12_RESOURCE_STATE_RENDER_TARGET);
   pack.draw(cl, srv.Get(), srv->GetGPUDescriptorHandleForHeapStart(), handle, packed_width, height,
-            pack.display(chain, height));
+            pack.display(chain, height, aco::fg_color::space(chain, bb->GetDesc().Format) == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
   transition(cl, target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
   s.marker_capture.record(cl, queue);
   if (FAILED(cl->Close())) return false;

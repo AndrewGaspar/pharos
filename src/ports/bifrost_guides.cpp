@@ -212,19 +212,34 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
   if (all(adjustment.xy > .1) && all(adjustment.xy < 10))
     c.rgb = pow(abs((c.rgb - .5) * adjustment.y + .5), adjustment.x);
   return c;
+}
+// In HDR10 the scene is in PQ, and the interface pass rolls it off from 90 % of the maximum luminance in nits.
+static const float m1 = 2610. / 16384., m2 = 2523. / 32., c1 = 3424. / 4096., c2 = 2413. / 128., c3 = 2392. / 128.;
+float4 hdr10(float4 pos : SV_Position) : SV_Target {
+  float4 c = scenePicture.Load(int3(int2(pos.xy), 0));
+  float most = adjustment.w;
+  if (!(most >= 50 && most <= 10000)) return c;
+  float3 e = pow(saturate(c.rgb), 1 / m2), nits = pow(saturate(max(e - c1, 0) / (c2 - c3 * e)), 1 / m1) * 10000;
+  float knee = .9 * most, rest = .1 * most;
+  nits = nits < knee ? nits : most - rest * exp((knee - nits) / rest);
+  float3 n = pow(saturate(nits / 10000), m1);
+  return float4(pow((c1 + c2 * n) / (1 + c3 * n), m2), c.a);
 })";
 struct PicturePipeline {
   ComPtr<ID3D12RootSignature> root;  // the game's own, kept so that its address stays its own
   DXGI_FORMAT format{};
+  bool hdr10{};
   ComPtr<ID3D12PipelineState> pso;  // null: it couldn't be made
 };
 std::vector<PicturePipeline> picture_pipelines;
-ID3D12PipelineState* picture_pipeline(ID3D12Device* dev, ID3D12RootSignature* root, DXGI_FORMAT format) {
+ID3D12PipelineState* picture_pipeline(ID3D12Device* dev, ID3D12RootSignature* root, DXGI_FORMAT format, bool hdr10) {
   for (const auto& p : picture_pipelines)
-    if (p.root.Get() == root && p.format == format) return p.pso.Get();
+    if (p.root.Get() == root && p.format == format && p.hdr10 == hdr10) return p.pso.Get();
   static const auto vs = compile(picture_hlsl, sizeof(picture_hlsl) - 1, "vs", "vs_5_1"),
-                    ps = compile(picture_hlsl, sizeof(picture_hlsl) - 1, "ps", "ps_5_1");
-  PicturePipeline made{root, format, {}};
+                    sdr_ps = compile(picture_hlsl, sizeof(picture_hlsl) - 1, "ps", "ps_5_1"),
+                    hdr10_ps = compile(picture_hlsl, sizeof(picture_hlsl) - 1, "hdr10", "ps_5_1");
+  const auto& ps = hdr10 ? hdr10_ps : sdr_ps;
+  PicturePipeline made{root, format, hdr10, {}};
   if (vs && ps) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
     d.pRootSignature = root;
@@ -366,7 +381,7 @@ void inputs(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Parameter* params, 
 }
 
 void picture(ID3D12GraphicsCommandList* list, const DrawState& state, UINT scene_width, UINT scene_height, UINT width,
-             UINT height, DXGI_FORMAT format, int which) {
+             UINT height, DXGI_FORMAT format, int which, bool hdr10) {
   if (!wanted() || !running.load(std::memory_order_relaxed)) return;
   static std::atomic<bool> odd{};
   if (scene_width != width || scene_height != height) {
@@ -381,7 +396,7 @@ void picture(ID3D12GraphicsCommandList* list, const DrawState& state, UINT scene
   if (FAILED(list->GetDevice(IID_PPV_ARGS(&dev)))) return;
   std::lock_guard guard(making);
   auto& mine = own[which];
-  auto* pso = picture_pipeline(dev.Get(), state.signature, format);
+  auto* pso = picture_pipeline(dev.Get(), state.signature, format, hdr10);
   if (!pso || !ready_picture(dev.Get(), mine, width, height, format)) return;
   // As record_scene does: the game's root signature, tables and heaps stay bound, the rest is put back.
   auto bind_pso = aco::orig<void WINAPI(ID3D12GraphicsCommandList*, ID3D12PipelineState*)>(list, port::set_pso);
@@ -411,8 +426,8 @@ void picture(ID3D12GraphicsCommandList* list, const DrawState& state, UINT scene
   if (auto* record = record_for(list, which)) record->eye.picture = mine.picture;
   static std::atomic<bool> logged{};
   if (!logged.exchange(true))
-    ACO_LOG("Bifrost: the picture without the interface is copied for frame generation, %ux%u format %d", width, height,
-            int(format));
+    ACO_LOG("Bifrost: the picture without the interface is copied for frame generation, %ux%u format %d%s", width, height,
+            int(format), hdr10 ? " in HDR10" : "");
 }
 
 void submitted(ID3D12CommandList* list) {

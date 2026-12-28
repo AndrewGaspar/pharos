@@ -27,6 +27,7 @@
 #include "core/vtidx.h"
 #include "dlss/ngx.h"
 #include "fg/camera.h"
+#include "fg/color_space.h"
 #include "ports/bifrost_scene.h"
 #include "ports/bifrost_backend.h"
 #include "ports/bifrost_fsr.h"
@@ -83,6 +84,7 @@ struct FeatureDesc {
   UINT width{}, height{}, render_width{}, render_height{};
   DXGI_FORMAT format{};
   unsigned eyes = 1;
+  bool hdr10 = false;
   bool operator==(const FeatureDesc&) const = default;
 };
 using CreateFeature = NVSDK_NGX_Result (*)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*,
@@ -231,7 +233,7 @@ class Session final : public IUnknown {
       bool fresh = dual::healthy() && pair.left_serial && pair.left_serial == scene.info.serial && scene.info.serial != seen;
       if (!stereo.present(chain, queue.Get(), -1, fresh ? pair.right_target : 0)) stereo_system_cursor(nullptr);
       seen = scene.info.serial;
-      note_pairs({});
+      note_pairs(chain, {});
       return flip();
     }
     if (eye::alternating()) {
@@ -364,7 +366,7 @@ class Session final : public IUnknown {
       own_wait = {};
     }
     pacer->advance(chain);
-    if (dual::enabled()) note_pairs(frame);
+    if (dual::enabled()) note_pairs(chain, frame);
     return hr;
   }
   // The frame to present: the finished pictures, and per eye what the generator needs.
@@ -396,7 +398,7 @@ class Session final : public IUnknown {
       f.pair = dual::healthy() && fresh && pair.left_serial == scene.info.serial && right != f.image[0] &&
                reinterpret_cast<UINT64>(right) == pair.right_target;
       if (f.pair) f.image[1] = right;
-      f.display = pack.display(chain, f.image[0]->GetDesc().Height);
+      f.display = pack.display(chain, f.image[0]->GetDesc().Height, colour_of(chain, f.image[0]->GetDesc().Format) == Colour::hdr10);
     }
     if (!guides::supported) {
       f.inputs = fresh && scene.motion && scene.depth;
@@ -447,10 +449,13 @@ class Session final : public IUnknown {
     const Scene& scene = frame.eyes[0];
     const unsigned eyes = frame.pair ? 2 : 1;
     const auto bd = proxy->GetDesc();
-    FeatureDesc wanted{UINT(bd.Width), bd.Height, scene.info.width, scene.info.height, bd.Format, eyes};
+    const Colour colour = colour_of(chain, bd.Format);
+    FeatureDesc wanted{UINT(bd.Width), bd.Height, scene.info.width, scene.info.height, bd.Format, eyes, colour == Colour::hdr10};
     // [fg] backend, resolved per frame (bifrost_backend.cpp): a change recreates the feature.
     const Backend kind = fg_backend();
-    if (kind == Backend::none || (eyes == 2 && (kind != Backend::dlss || !sdr(bd.Format)))) {
+    if (kind == Backend::none || colour == Colour::other || (kind != Backend::dlss && (eyes == 2 || wanted.hdr10))) {
+      if (kind != Backend::none && colour != Colour::sdr && !std::exchange(format_refused, true))
+        ACO_LOG("Bifrost: frame generation is off in HDR: %s", colour == Colour::other ? "scRGB" : "only DLSS runs there");
       reset_history = true;
       return false;
     }
@@ -570,13 +575,17 @@ class Session final : public IUnknown {
     hold_to_cap(target);
     return true;
   }
-  static bool sdr(DXGI_FORMAT f) {
-    return f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_UNORM ||
-           f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  // What the generator is given: SDR, or HDR10 as it is. DLSS-G takes HDR only in PQ, so scRGB would have to be converted;
+  // Mirage writes that only with a frame generator of its own.
+  enum class Colour { sdr, hdr10, other };
+  static Colour colour_of(IDXGISwapChain* chain, DXGI_FORMAT format) {
+    const auto space = aco::fg_color::space(chain, format);
+    if (!aco::fg_color::is_hdr(space)) return Colour::sdr;
+    return aco::fg_color::supported(space, format) && !aco::fg_color::needs_pq(space, format) ? Colour::hdr10 : Colour::other;
   }
   // The line Quiver shows for "Frame Generation in 3D", as Origins has it (stereo.cpp): on, or why not. At most 48
   // bytes for Quiver; the log can say more. Valhalla has no frame generation in 3D and says nothing.
-  void note_pairs(const Frame& frame) {
+  void note_pairs(IDXGISwapChain* chain, const Frame& frame) {
     if (!guides::supported) return;
     const char *shown = "on", *logged = "on";
     if (!pacer || !guides::wanted()) {
@@ -590,8 +599,9 @@ class Session final : public IUnknown {
       logged = "off: the FSR generator doesn't run in 3D";
     } else if (fg_backend() == Backend::none) {
       shown = logged = "off: DLSS Frame Generation isn't available";
-    } else if (frame.image[0] && !sdr(frame.image[0]->GetDesc().Format)) {
-      shown = logged = "off: it doesn't run in 3D with HDR";
+    } else if (frame.image[0] && colour_of(chain, frame.image[0]->GetDesc().Format) == Colour::other) {
+      shown = "off: not with this kind of HDR";
+      logged = "off: the game's HDR picture is in scRGB, not HDR10";
     } else if (starved >= 60) {
       shown = "off: set the game's upscaler to DLSS";
       logged = "off: it needs the motion and depth of the game's own DLSS, and the game isn't using that";
@@ -702,7 +712,7 @@ class Session final : public IUnknown {
     p.set(NVSDK_NGX_DLSSG_Parameter_LinearizedDepth_Scale, 1.0f);
     p.set(NVSDK_NGX_DLSSG_Parameter_LinearizedDepth_NearFarPartition, 600.0f);
     p.set(NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, frame_id);
-    p.set(NVSDK_NGX_DLSSG_Parameter_ColorBuffersHDR, 0u);
+    p.set(NVSDK_NGX_DLSSG_Parameter_ColorBuffersHDR, unsigned(wanted.hdr10));
     p.set(NVSDK_NGX_DLSSG_Parameter_DepthInverted, unsigned(scene.info.depth_inverted));
     p.set(NVSDK_NGX_DLSSG_Parameter_CameraMotionIncluded, 1u);
     p.set(NVSDK_NGX_DLSSG_Parameter_Reset, unsigned(reset_history));
@@ -833,10 +843,10 @@ class Session final : public IUnknown {
       signal();
     }
     ACO_LOG(
-        "Bifrost: native FG create %ux%u -> %ux%u format %u on the "
+        "Bifrost: native FG create %ux%u -> %ux%u format %u%s on the "
         "presenting graphics queue%s: %s, list 0x%08lx",
         wanted.render_width, wanted.render_height, wanted.width, wanted.height, UINT(wanted.format),
-        wanted.eyes == 2 ? ", one per eye" : "", ngx::result_str(result), closed);
+        wanted.hdr10 ? " (HDR10)" : "", wanted.eyes == 2 ? ", one per eye" : "", ngx::result_str(result), closed);
   }
   NVSDK_NGX_Result create_fg(const FeatureDesc& wanted, unsigned eye) {
     ngx::Params p(raw_params[eye]);
@@ -1238,6 +1248,7 @@ void attach(IUnknown* creator, IDXGISwapChain* chain, std::unique_ptr<Pacer> pac
   hook_vtable(queue.Get(), port::execute, reinterpret_cast<void*>(execute));
   hook_vtable(chain, vt::SwapChain_Present, reinterpret_cast<void*>(present));
   hook_vtable(chain, vt::SwapChain_ResizeBuffers, reinterpret_cast<void*>(resize));
+  aco::fg_color::watch(chain);
   ComPtr<IDXGISwapChain3> sc3;
   if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&sc3)))) {
     hook_vtable(sc3.Get(), vt::SwapChain_ResizeBuffers, reinterpret_cast<void*>(resize));

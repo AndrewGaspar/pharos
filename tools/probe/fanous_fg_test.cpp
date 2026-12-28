@@ -2,7 +2,9 @@
 // passes sideways, upscaled by real DLSS calls and finished by an interface pass, as Mirage does it. The mod recognises
 // its two passes by the signatures this program writes into shaders.tsv. Everything the swapchain is given is kept, so
 // that a script can measure where the boards are in rendered and generated pictures.
-//   ACMirage.exe FRAMES KEEP [flat|walk|switch|resize|upscale]   KEEP: how many of the last presents are written as p<number>.ppm, 0: only timed
+//   ACMirage.exe FRAMES KEEP [flat|walk|switch|resize|upscale|hdr|hdrswitch|hdrwrong]   KEEP: how many of the last presents are written as p<number>.ppm, 0: only timed
+//   hdr: an HDR10 swapchain, the scene in PQ as Mirage has it. hdrswitch: between SDR and HDR every 90 frames. hdrwrong: hdr with a
+//   maximum luminance that the interface pass doesn't use, to see that the checker notices a wrong copy without the interface.
 //   upscale: 960x540 with a jittered camera to 1280x720, as a game with DLSS Quality.
 //   resize: the swapchain is resized every 60 frames and released at the end.  flat: every 40th frame is drawn without DLSS's scene, like a menu. switch: frame generation goes off and on by its ini
 #include <d3d12.h>
@@ -11,8 +13,10 @@
 #include <nvsdk_ngx_defs.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -66,10 +70,47 @@ struct Reader {
   ComPtr<ID3D12Fence> fence;
   UINT64 value{};
 } reader;
+// Every queue of the device, the mod's too: a picture is read when all they were given is done.
+using CreateQueue = HRESULT(WINAPI*)(ID3D12Device*, const D3D12_COMMAND_QUEUE_DESC*, REFIID, void**);
+CreateQueue real_create_queue;
+std::mutex queue_lock;
+std::vector<ComPtr<ID3D12CommandQueue>> queues;
+HRESULT WINAPI create_queue(ID3D12Device* d, const D3D12_COMMAND_QUEUE_DESC* desc, REFIID iid, void** out) {
+  const auto hr = real_create_queue(d, desc, iid, out);
+  ComPtr<ID3D12CommandQueue> q;
+  if (SUCCEEDED(hr) && out && *out && SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&q)))) {
+    std::lock_guard guard(queue_lock);
+    queues.push_back(q);
+  }
+  return hr;
+}
+void finish_queues() {
+  std::lock_guard guard(queue_lock);
+  for (auto& q : queues) {
+    ComPtr<ID3D12Device> d;
+    ComPtr<ID3D12Fence> f;
+    CHECK(q->GetDevice(IID_PPV_ARGS(&d)));
+    CHECK(d->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f)));
+    CHECK(q->Signal(f.Get(), 1));
+    CHECK(f->SetEventOnCompletion(1, nullptr));
+  }
+}
+// HDR10 as the SDR picture it was made from: 400 nits are white.
+BYTE sdr_of(UINT ten) {
+  static const std::vector<BYTE> table = [] {
+    std::vector<BYTE> t(1024);
+    for (int i = 0; i < 1024; ++i) {
+      const double e = pow(i / 1023., 32. / 2523), n = pow(std::max(e - 3424. / 4096, 0.) / (2413. / 128 - 2392. / 128 * e), 16384. / 2610);
+      t[i] = BYTE(std::min(255., 255 * pow(n * 10000 / 400, 1 / 2.2) + .5));
+    }
+    return t;
+  }();
+  return table[ten & 1023];
+}
 HRESULT WINAPI spy(IDXGISwapChain* sc, UINT interval, UINT flags) {
   Shown s{now_ms(), {}, 0, 0};
   if (int(shown.size()) >= keep_from) {
-    Sleep(25);  // the queue that drew it is the mod's: let it finish
+    finish_queues();
     ComPtr<IDXGISwapChain3> sc3;
     ComPtr<ID3D12Resource> bb;
     CHECK(sc->QueryInterface(IID_PPV_ARGS(&sc3)));
@@ -101,7 +142,14 @@ HRESULT WINAPI spy(IDXGISwapChain* sc, UINT interval, UINT flags) {
     s.w = UINT(d.Width), s.h = d.Height;
     s.pixels.resize(size_t(s.w) * s.h * 3);
     for (UINT y = 0; y < s.h; ++y)
-      for (UINT x = 0; x < s.w; ++x) memcpy(&s.pixels[3 * (size_t(y) * s.w + x)], p + size_t(y) * pitch + 4 * x, 3);
+      for (UINT x = 0; x < s.w; ++x) {
+        auto* to = &s.pixels[3 * (size_t(y) * s.w + x)];
+        memcpy(to, p + size_t(y) * pitch + 4 * x, 3);
+        if (d.Format != DXGI_FORMAT_R10G10B10A2_UNORM) continue;
+        UINT v;
+        memcpy(&v, p + size_t(y) * pitch + 4 * x, 4);
+        for (int c = 0; c < 3; ++c) to[c] = sdr_of(v >> (10 * c));
+      }
     r.back->Unmap(0, nullptr);
   }
   shown.push_back(std::move(s));
@@ -117,9 +165,9 @@ HWND window(const wchar_t* title) {
   return CreateWindowW(L"fanous-fg-test", title, WS_POPUP | WS_VISIBLE, 0, 0, W, H, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 }
 template <class Device>
-ComPtr<IDXGISwapChain3> swapchain(IDXGIFactory2* factory, Device* q, HWND hwnd) {
+ComPtr<IDXGISwapChain3> swapchain(IDXGIFactory2* factory, Device* q, HWND hwnd, DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM) {
   DXGI_SWAP_CHAIN_DESC1 d{};
-  d.Width = W, d.Height = H, d.Format = DXGI_FORMAT_R8G8B8A8_UNORM, d.SampleDesc.Count = 1;
+  d.Width = W, d.Height = H, d.Format = format, d.SampleDesc.Count = 1;
   d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, d.BufferCount = 3, d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   ComPtr<IDXGISwapChain1> one;
   CHECK(factory->CreateSwapChainForHwnd(q, hwnd, &d, nullptr, nullptr, &one));
@@ -145,6 +193,14 @@ void watch_swapchain() {
   CHECK(reader.l->Close());
   CHECK(reader.dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&reader.fence)));
   const HWND hwnd = window(L"first");
+  {
+    void** table = *reinterpret_cast<void***>(reader.dev.Get());
+    real_create_queue = reinterpret_cast<CreateQueue>(table[8]);
+    DWORD old;
+    VirtualProtect(&table[8], 8, PAGE_READWRITE, &old);
+    table[8] = reinterpret_cast<void*>(&create_queue);
+    VirtualProtect(&table[8], 8, old, &old);
+  }
   {
     auto sc = swapchain(factory.Get(), reader.q.Get(), hwnd);
     void** table = *reinterpret_cast<void***>(sc.Get());
@@ -176,6 +232,9 @@ float noise(float2 p) {
                              dot(i + float2(0, 1), float2(127.1, 311.7)), dot(i + 1, float2(127.1, 311.7)))) * 43758.5);
   return lerp(lerp(h.x, h.y, f.x), lerp(h.z, h.w, f.x), f.y);
 }
+static const float m1 = 2610. / 16384., m2 = 2523. / 32., c1 = 3424. / 4096., c2 = 2413. / 128., c3 = 2392. / 128.;
+float3 pq(float3 nits) { float3 n = pow(saturate(nits / 10000), m1); return pow((c1 + c2 * n) / (1 + c3 * n), m2); }
+float3 light(float3 v) { float3 e = pow(saturate(v), 1 / m2); return pow(max(e - c1, 0) / (c2 - c3 * e), 1 / m1) * 10000; }
 struct Outputs { float4 color : SV_Target0; float2 motion : SV_Target1; float depth : SV_Target2; };
 Outputs scene(Coord v) {
   float4 clip = float4(v.uv * float2(2, -2) + float2(-1, 1), .01, 1);
@@ -214,7 +273,7 @@ Outputs scene(Coord v) {
   float4 h = float4(before, 1);
   float3 prev = float3(dot(h, camera[38]), dot(h, camera[39]), dot(h, camera[41]));
   Outputs o;
-  o.color = float4(color, 1);
+  o.color = float4(adjustment.z ? pq(400 * pow(color, 2.2)) : color, 1);
   o.motion = (prev.xy / prev.z * float2(.5, -.5) + .5 - v.uv) * moving.zw;
   h = float4(hit, 1);
   o.depth = dot(h, camera[32]) / dot(h, camera[33]);
@@ -229,6 +288,15 @@ float4 compose(Coord v) : SV_Target {
   if (p.y >= 60 && p.y < 100 && p.x >= 440 && p.x < 840 && (p.x / 10) % 2 == 0) color = float4(1, 1, 0, 1);
   color.rgb = pow(abs((color.rgb - .5) * adjustment.y + .5), adjustment.x);
   return color;
+}
+// Mirage's in HDR: the scene is rolled off from 90 % of the maximum luminance, the interface isn't.
+float4 compose_hdr(Coord v) : SV_Target {
+  float most = min(adjustment.w, 200);
+  float3 nits = light(scenePicture.SampleLevel(linearClamp, v.uv, 0).rgb);
+  nits = nits < .9 * most ? nits : most - .1 * most * exp((.9 * most - nits) / (.1 * most));
+  int2 p = int2(v.position.xy);
+  if (p.y >= 60 && p.y < 100 && p.x >= 440 && p.x < 840 && (p.x / 10) % 2 == 0) nits = float3(400, 400, 0);
+  return float4(pq(nits), 1);
 })";
 ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
   ComPtr<ID3DBlob> out, errors;
@@ -294,13 +362,16 @@ int main(int argc, char** argv) {
   const int frames = argc > 1 ? atoi(argv[1]) : 200, keep = argc > 2 ? atoi(argv[2]) : 0;
   const std::string mode = argc > 3 ? argv[3] : "walk";
   if (mode == "upscale") RW = 960, RH = 540;
+  const bool hdr_mode = mode.starts_with("hdr");
+  bool hdr = hdr_mode;
   freopen("result.txt", "w", stdout);  // Proton doesn't pass the output on
   setvbuf(stdout, nullptr, _IONBF, 0);
-  const auto vs = compile("vs", "vs_5_1"), scene_ps = compile("scene", "ps_5_1"), cs = compile("inputs", "cs_5_1"), ui = compile("compose", "ps_5_1");
+  const auto vs = compile("vs", "vs_5_1"), scene_ps = compile("scene", "ps_5_1"), cs = compile("inputs", "cs_5_1"), ui = compile("compose", "ps_5_1"), ui_hdr = compile("compose_hdr", "ps_5_1");
   {
     std::ofstream list("shaders.tsv", std::ios::binary);
     list << signature_of(cs.Get()) << "\tCS/upscaleutils.hlsl/CS_GeneralUpscalePreprocess\tGeneralUpscalePreprocessMotion, CS_GeneralUpscalePreprocess\n"
-         << signature_of(ui.Get()) << "\tPS/uicompositing.hlsl/PS_ShadePixel\tCompositeTextureInvSrcAlpha, PS_ShadePixel\n";
+         << signature_of(ui.Get()) << "\tPS/uicompositing.hlsl/PS_ShadePixel\tCompositeTextureInvSrcAlpha, PS_ShadePixel\n"
+         << signature_of(ui_hdr.Get()) << "\tPS/uicompositing.hlsl/PS_ShadePixel\tCompositeTextureInvSrcAlphaHDR, PS_ShadePixel\n";
   }
   watch_swapchain();
   wchar_t own[MAX_PATH]{};
@@ -346,25 +417,29 @@ int main(int argc, char** argv) {
   CHECK(encode(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, nullptr));
   ComPtr<ID3D12RootSignature> root;
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
-  ComPtr<ID3D12PipelineState> draw_scene, prepare, compose;
+  ComPtr<ID3D12PipelineState> draw_scene, prepare, compose, compose_hdr;
   D3D12_GRAPHICS_PIPELINE_STATE_DESC gd{};
   gd.pRootSignature = root.Get(), gd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()}, gd.PS = {scene_ps->GetBufferPointer(), scene_ps->GetBufferSize()};
   gd.SampleDesc.Count = 1, gd.SampleMask = ~0u, gd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID, gd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
   for (auto& t : gd.BlendState.RenderTarget) t.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
   gd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, gd.NumRenderTargets = 3;
-  gd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM, gd.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT, gd.RTVFormats[2] = DXGI_FORMAT_R32_FLOAT;
+  constexpr auto sdr_format = DXGI_FORMAT_R8G8B8A8_UNORM, hdr_format = DXGI_FORMAT_R10G10B10A2_UNORM;
+  gd.RTVFormats[0] = hdr_mode ? hdr_format : sdr_format, gd.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT, gd.RTVFormats[2] = DXGI_FORMAT_R32_FLOAT;
   CHECK(dev->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&draw_scene)));
   gd.PS = {ui->GetBufferPointer(), ui->GetBufferSize()}, gd.NumRenderTargets = 1, gd.RTVFormats[1] = gd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+  gd.RTVFormats[0] = sdr_format;
   CHECK(dev->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&compose)));
+  gd.PS = {ui_hdr->GetBufferPointer(), ui_hdr->GetBufferSize()}, gd.RTVFormats[0] = hdr_format;
+  CHECK(dev->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&compose_hdr)));
   D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
   cd.pRootSignature = root.Get(), cd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
   CHECK(dev->CreateComputePipelineState(&cd, IID_PPV_ARGS(&prepare)));
 
   constexpr auto readable = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-  auto color = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable, RW, RH);
+  auto color = texture(hdr_mode ? hdr_format : sdr_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable, RW, RH);
   auto motion = texture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable, RW, RH);
   auto depth = texture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable, RW, RH);
-  auto upscaled = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, W, H);
+  auto upscaled = texture(hdr_mode ? hdr_format : sdr_format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, W, H);
   auto sink = bytes(D3D12_HEAP_TYPE_DEFAULT, 256, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, td{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 16};
   ComPtr<ID3D12DescriptorHeap> heap, targets;
@@ -379,7 +454,14 @@ int main(int argc, char** argv) {
   dev->CreateRenderTargetView(depth.Get(), nullptr, target(2));
 
   const HWND hwnd = window(L"scene");
-  chain = swapchain(factory.Get(), queue.Get(), hwnd);
+  chain = swapchain(factory.Get(), queue.Get(), hwnd, hdr ? hdr_format : sdr_format);
+  const auto announce = [&] {
+    const auto space = hdr ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    UINT can{};
+    CHECK(chain->CheckColorSpaceSupport(space, &can));
+    printf("colour space %d: support %u, set 0x%08lx\n", int(space), can, chain->SetColorSpace1(space));
+  };
+  if (hdr) announce();
   ComPtr<ID3D12Resource> buffers[3];
   const auto open_buffers = [&] {
     for (UINT i = 0; i < 3; ++i) {
@@ -437,6 +519,14 @@ int main(int argc, char** argv) {
       CHECK(chain->ResizeBuffers(3, W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0));
       open_buffers();
     }
+    if (mode == "hdrswitch" && n % 90 == 89) {  // as the game when HDR is switched in its menu
+      CHECK(fence->SetEventOnCompletion(value, nullptr));
+      for (auto& b : buffers) b.Reset();
+      hdr = !hdr;
+      CHECK(chain->ResizeBuffers(3, W, H, hdr ? hdr_format : sdr_format, 0));
+      announce();
+      open_buffers();
+    }
     if (mode == "switch") Sleep(12);  // a game of its own speed, so that the ini is read again in between
     const bool flat = mode == "flat" && n % 40 == 39;
     auto& s = slots[n % in_flight];
@@ -450,7 +540,7 @@ int main(int argc, char** argv) {
     fill(reinterpret_cast<float (*)[4]>(s.mapped), now, before, 2 * jitter[0] / RW, -2 * jitter[1] / RH);
     // The blue one is set back into view now and then.
     if (blue - x < -2) blue = last_blue = x + 2;
-    const float shown_values[8]{1, 1, 0, 0, float(blue), float(blue - last_blue), float(RW), float(RH)};
+    const float shown_values[8]{1, 1, hdr ? 1.f : 0.f, mode == "hdrwrong" ? 10000.f : 200.f, float(blue), float(blue - last_blue), float(RW), float(RH)};
     memcpy(s.mapped + 2560, shown_values, sizeof(shown_values));
     truth << n << '\t' << x << '\t' << blue << '\n';
     for (int k = 0; k < 2; ++k) {
@@ -513,7 +603,7 @@ int main(int argc, char** argv) {
     bind(W, H);
     const auto out = target(3 + index);
     l->OMSetRenderTargets(1, &out, FALSE, nullptr);
-    l->SetPipelineState(compose.Get());
+    l->SetPipelineState(hdr ? compose_hdr.Get() : compose.Get());
     l->DrawInstanced(3, 1, 0, 0);
     change(l, buffers[index].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     change(l, color.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, readable);
@@ -542,6 +632,7 @@ int main(int argc, char** argv) {
     const ULONG left = chain.Reset();
     printf("swapchain released, %lu references left\n", left);
   }
+  printf("queues %zu\n", queues.size());
   printf("frames %d presents %zu\nDONE\n", frames, count);
   fflush(stdout);
   _exit(0);

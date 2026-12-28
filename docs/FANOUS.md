@@ -176,7 +176,7 @@ How it works (*static*, `src/ports/bifrost_guides.cpp`, `bifrost_present.cpp`, `
   45 pairs for 90 Hz.
 - Quiver's readout `fg.stereo` ("Frame Generation in 3D") and the log say "on", or why it is off.
 
-Limits: DLSS only; not in 3D with HDR or with `present_thread=0`. If the interface pass scales the scene, frames are generated with
+Limits: DLSS only; in HDR only HDR10 (see HDR below); not in 3D with `present_thread=0`. If the interface pass scales the scene, frames are generated with
 the interface in them.
 
 *Measured in the stand-in* (`tools/lab/fanous-fg-test` and `fanous-fg-check`, RTX 5070 Laptop, GE-Proton11-12, 27 December 2026):
@@ -243,9 +243,10 @@ field of view are kept: the next step to changing those live.
 Missing against the other ports: Reflex, a frame rate cap, camera distance, field of view (`FOVScale` in the ini), HDR, and DLSS's
 model.
 
-## HDR: the plan
+## HDR
 
-Written before any code. What Mirage does by itself (*static*: the interface and upscaler shaders in `ShaderDataDX12.bin`, and the
+**Frame generation and 3D in HDR10 are built and checked in the stand-in program, not run in Mirage.** The plan came first; its second
+table says what each part needed. What Mirage does by itself (*static*: the interface and upscaler shaders in `ShaderDataDX12.bin`, and the
 swapchain code of ACMirage.exe 1.1.1; nothing here has been seen running, the lab's screen is SDR):
 
 - **HDR10, not scRGB.** With `HDREnabled` the swapchain is `R10G10B10A2_UNORM` with the colour space `RGB_FULL_G2084_NONE_P2020`; in
@@ -260,7 +261,7 @@ swapchain code of ACMirage.exe 1.1.1; nothing here has been seen running, the la
 
 What that means for Fanous:
 
-| Part | In HDR today | What it needs | Checked by |
+| Part | In HDR before | What it needs | Checked by |
 |---|---|---|---|
 | Finding the interface pass | looks for the SDR shader's name only, so no 3D pair would count as finished | accept the pass's other forms | stand-in |
 | Putting the eyes side by side | copies values as they are, right for PQ; half width mixes neighbours in PQ, as games' own scalers do | the mod's pointer ring is 1.0, which is 10,000 nits: draw it at 200 | stand-in; the pointer in Valhalla |
@@ -270,6 +271,20 @@ What that means for Fanous:
 | scRGB | would be passed on as SDR | say why it is off. Mirage reaches it only with its own generator on | reading |
 | FSR frame generation | takes 10-bit as SDR | off in HDR | reading |
 | The options | `HDREnabled` isn't offered | an option for the next start, once the game has shown that it takes it. Its place in the live record is known (+0x14a) | the game |
+
+All rows but the last are done. *Measured in the stand-in* (28 December 2026, `fanous-fg-test … hdr`, an HDR10 swapchain in a headless
+gamescope with HDR forced on, pictures read back in PQ):
+
+- 2×, in 2D and in 3D at half and full width: the boards are halfway in the generated pictures (−4.34 px per picture for −8.69
+  rendered), the distance between the eyes is the rendered one (−4.73 px; by the camera −4.71), no interface pixel moves, and
+  generated and rendered pictures are equally bright, highlights that the roll-off touches too (0.5 of 255 at most).
+- Switching between SDR and HDR10 every 90 frames, in 2D and 3D: a new generator each time, nothing lost or hung.
+- Generating takes as long as in SDR: 3.1 ms for both eyes at 1280×720 each.
+- SDR in 3D gives the same numbers as before the change.
+- *Not shown:* that the roll-off in the copy without the interface matters. With a wrong maximum luminance for the copy alone
+  (`hdrwrong`) the pictures stayed the same, so this check can't tell whether the copy is right.
+- Some runs first showed pictures out of order. The test program had read them before the graphics card was done; it now waits for
+  every queue, and twelve runs in a row were in order (nine in HDR, three in SDR, 3D).
 
 Only the game can show: that it starts in HDR under Proton at all (Quiver's lab has HDR displays through its own compositor), that DLSS
 runs before the roll-off as in SDR, and how it looks. The lab run, in this order: HDR in 2D without frame generation, the log's

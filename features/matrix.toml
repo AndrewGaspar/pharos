@@ -405,7 +405,7 @@ odyssey = { state = "missing", evidence = "static: src/core/config.cpp turns fra
 valhalla = { state = "missing", evidence = "static: src/ports/bifrost_present.cpp shows a 3D pair without generating" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Full-width stereo on Rayblaster"; r126, r127' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93' }
-mirage = { state = "built", evidence = 'FANOUS.md "In 3D each eye has a generator and a history of its own"', note = "One generator per eye, measured in a stand-in program. DLSS only; not in HDR.", todo = "Run frame generation in 3D in Mirage at 90 Hz, side by side", value = 5, effort = 1, blocked = "rayblaster free" }
+mirage = { state = "built", evidence = 'FANOUS.md "In 3D each eye has a generator and a history of its own"', note = "One generator per eye, measured in a stand-in program. DLSS only; HDR10 works in the stand-in too.", todo = "Run frame generation in 3D in Mirage at 90 Hz, side by side", value = 5, effort = 1, blocked = "rayblaster free" }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
@@ -460,7 +460,7 @@ odyssey = { state = "native", evidence = 'PORTS.md "supplies HDR10 input to DLSS
 valhalla = { state = "unknown", note = "The docs only say frame generation ran in SDR. Whether the upscaler works in the game's HDR mode isn't recorded.", todo = "Find out whether Valhalla outputs HDR and whether the upscaler survives it" }
 syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "their stair-steps until the camera moved (reported from a real session at"; r18 to r26', note = "Played in HDR on the person's own desktop monitor. HDR frame generation hasn't been seen on one." }
 unity = { state = "lab", evidence = 'LUMIERE.md "HDR on a desktop monitor"; r134 to r151', todo = "Look at Unity's HDR on a real HDR monitor", who = "eyes", effort = 1 }
-mirage = { state = "paper", evidence = 'menu, r1', note = "Its calibration page has HDR settings, greyed out on the lab's SDR screen." }
+mirage = { state = "paper", evidence = 'FANOUS.md "HDR10, not scRGB"', note = "The game's own HDR10, offered only on a display in HDR (static). Fanous's 3D and frame generation take it in a stand-in program.", todo = "Start Mirage on a lab display in HDR, in 2D first", value = 3, effort = 2, blocked = "rayblaster free" }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**HDR** is an option"', note = "Unknown under Proton." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "HDR | ships; under Proton unknown"', note = "Players reported the switch turning itself back off on SteamOS in July." }
 

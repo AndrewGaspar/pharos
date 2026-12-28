@@ -34,7 +34,7 @@ UINT64 next_call();
 void inputs(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Parameter* params, int flags, int eye, UINT64 call);
 // Right before the interface pass draws: copies the scene that pass reads. The sizes are the scene's and the target's.
 void picture(ID3D12GraphicsCommandList* list, const DrawState& state, UINT scene_width, UINT scene_height,
-             UINT width, UINT height, DXGI_FORMAT format, int eye);
+             UINT width, UINT height, DXGI_FORMAT format, int eye, bool hdr10);
 void submitted(ID3D12CommandList* list);
 void clear(ID3D12GraphicsCommandList* list);
 // What was submitted since the last call.
