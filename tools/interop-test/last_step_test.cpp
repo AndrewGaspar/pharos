@@ -10,16 +10,12 @@
 #include <cstring>
 #include <string>
 
-#include "core/config.h"
 #include "core/last_step.h"
 #include "core/log.h"
 
-namespace aco {
-Config g_config;
-const Config& config() { return g_config; }
-}  // namespace aco
 using namespace aco;
 
+static bool g_gpu_steps = true;
 static ID3D11Device* dev;
 static ID3D11DeviceContext* imm;
 static ID3D11ComputeShader* work;
@@ -44,7 +40,7 @@ enum class Fault { none, busy_gpu, pause, long_pause, die };
 static void frame(Fault fault = Fault::none, unsigned rounds = 0) {
   for (unsigned i = 64; i <= 640; i += 64) last_step(Step::left_calls, i, imm);
   last_step(Step::upscale, 0, imm), burn(1), last_step(Step::upscaled, 0, imm);
-  last_step_present_begin(imm);
+  last_step_present_begin(imm, true, g_gpu_steps);
   last_step(Step::eyes_begin, 651, imm), last_step(Step::left_kept, 0, imm), last_step(Step::replay, 651, imm);
   for (unsigned i = 64; i < 651; i += 64) {
     last_step(Step::replay_calls, i, imm);
@@ -64,7 +60,6 @@ static void frame(Fault fault = Fault::none, unsigned rounds = 0) {
 int main(int argc, char** argv) {
   const std::string what = argc > 1 ? argv[1] : "run";
   log_init(L"last-step-test.log");
-  g_config.debug_gpu_steps = true;
   const D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &imm)))
     return puts("no device"), 1;
@@ -109,12 +104,12 @@ int main(int argc, char** argv) {
   frame(), wait_gpu();
   frame(Fault::busy_gpu, rounds);
   Sleep(600);  // the render thread waits for the GPU in some driver call, then goes on: the steps are read there
-  last_step_present_begin(imm);
+  last_step_present_begin(imm, true, g_gpu_steps);
   wait_gpu();
   last_step_present_end();
   frame(Fault::pause), frame(Fault::long_pause), wait_gpu();
   for (bool gpu : {false, true}) {
-    g_config.debug_gpu_steps = gpu;
+    g_gpu_steps = gpu;
     frame();
     const double t = ms();
     for (int i = 0; i < 30000; ++i) last_step(Step::replay_calls, i, imm);

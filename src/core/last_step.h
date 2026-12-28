@@ -50,7 +50,7 @@ constexpr uint32_t kStepCalls = 64;  // one step per this many recorded calls
 void last_step(Step step, uint32_t detail = 0, ID3D11DeviceContext* ctx = nullptr);
 void last_step_head(const HeadNote& note);  // the frame's window; also logged every 2 s
 // Around a Present of the game's swapchain. `begin` opens the file and starts the watcher the first time.
-void last_step_present_begin(ID3D11DeviceContext* imm);
+void last_step_present_begin(ID3D11DeviceContext* imm, bool on, bool gpu_steps);  // [debug] last_step, gpu_steps
 void last_step_present_end();
 void last_step_shutdown();  // the process ends by itself: nothing to report at the next start
 

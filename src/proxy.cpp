@@ -225,7 +225,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   }
   ComPtr<ID3D11DeviceContext> imm;
   info.dev->GetImmediateContext(&imm);
-  last_step_present_begin(imm.Get());
+  last_step_present_begin(imm.Get(), config().debug_last_step, config().debug_gpu_steps);
   display_on_present(self);
 #ifdef AEGIS_ODYSSEY
   dialog_pan_on_present(self);  // the dialogue slice into the presented frame, before overlays draw
@@ -561,6 +561,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
       start_splash_watch(inst);
     lab_init();
     config_register_lab();
+    shaders_register_lab();
     if constexpr (title::origins) head_camera_init();
     if constexpr (title::origins) {
       teleport_register();

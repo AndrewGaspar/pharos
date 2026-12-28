@@ -10,7 +10,6 @@
 #include <mutex>
 #include <string>
 
-#include "core/config.h"
 #include "core/log.h"
 
 namespace aco {
@@ -229,18 +228,17 @@ void last_step_head(const HeadNote& note) {
   }
 }
 
-void last_step_present_begin(ID3D11DeviceContext* imm) {
-  const Config& c = config();
-  g_gpu = c.debug_gpu_steps;
-  if (c.debug_last_step != g_on.load()) {
-    if (c.debug_last_step && !g_opened) {
+void last_step_present_begin(ID3D11DeviceContext* imm, bool on, bool gpu_steps) {
+  g_gpu = gpu_steps;
+  if (on != g_on.load()) {
+    if (on && !g_opened) {
       g_opened = true;
       open_file();
       g_beat = 0;
       if (HANDLE t = CreateThread(nullptr, 0, watch, nullptr, 0, nullptr)) CloseHandle(t);
     }
-    g_beat = c.debug_last_step ? now() : 0;
-    g_on = c.debug_last_step;
+    g_beat = on ? now() : 0;
+    g_on = on;
   }
   if (!g_on) return;
   g_imm = imm;

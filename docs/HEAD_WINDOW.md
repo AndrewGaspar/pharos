@@ -101,7 +101,7 @@ known.
   In the shaders read, a plane that is wrong, infinite or not a number can't lengthen a list past its buffer or keep a loop
   going: the loops count to numbers the window leaves alone, and the one that follows a linked list only goes to earlier
   entries. Two shaders the window's constants also reach, `4115c807ecfd5f5a` and `9b4d7a7e8f20ba58`, were in no capture and
-  aren't read. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
+  aren't read; `hang-runs` writes them out at the end of a launch. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
   would not end at an infinite depth. No way to such a depth was found, and the window doesn't touch it.
 - Since then the constants stay the game's own when the window's values aren't finite (*test*, `head_window_test.cpp`), and
   `[debug] light_tiles=0` leaves these corrections out altogether.
