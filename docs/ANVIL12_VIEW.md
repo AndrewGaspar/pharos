@@ -57,7 +57,7 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 
 | Group | What | |
 |---|---|---|
-| `main` | the main camera's block, for every pipeline | the first step |
+| `main` | the main camera's block, for every pipeline, and the water tree's matrix that belongs to it | the first step |
 | `mph` | micropolygon culling, both blocks | must move together |
 | `cull`, `light`, `hair` | other culling, lights and fog, hair | confirmed by the shaders |
 | `water`, `splash` | keep state from frame to frame. `splash`: rows 251 and 288 of the main block | last, one at a time |
@@ -175,12 +175,21 @@ In the arrays only the views that stand at the main eye move: 0 and 10 in r8. In
 - **Not listed yet for Shadows:** shaders that Resynced doesn't have, and blocks where the search never saw a value. `b0/space3` of 1,260 bytes (deferred lights) and `b0/space4` of 2,400 (water) have
   rows used as points and need values first.
 
-**What in the shaders could hang (static, none proven):**
+**Could a moved camera overflow a list or make a loop run long? (static, 2026-12-28)** Nothing was found that would. Every shader of the bank was searched for counters that become a write position and for
+loops without a fixed limit; read by hand were the passes named here. 747 of the 940 shaders that ran in r5 and r11 are covered; the other 193, vertex and pixel shaders, aren't in the bank.
 
-- No loop limit or dispatch size was found that reads a moved float directly. The check for indirect dependence missed the shader model 6.6 shaders, so it is incomplete.
-- *The software rasterizer* (`MPHRasterize_SW*`) loops over each triangle's box on screen, limited only by the scissor. Culling takes the eye from `b0/space4`, the rasterizer from `b0/space1`. A
-  sideways move keeps depth, so a disagreement should shift triangles, not enlarge them.
-- *The water tree* (`Cbt*`) and *the splashes* keep state from frame to frame. In r5 all passes of the tree bind the same main block, so splitting and merging agree on the eye.
+- *Micropolygon culling* writes through `min(size - n, index)`, and its indirect arguments are held to the size. Too many clusters give no draw at all: missing geometry, not a hang.
+- *Light, decal and cull loops* clear one bit a round, at most 32, over a number of words that a constant block gives.
+- *The software rasterizer* holds each triangle's box to the view before it loops. A step along the camera's right axis, as here, keeps every depth, also with the camera pitched or rolled.
+- *The water tree* (`CbtSplit`) walks to neighbours without a fixed limit. It goes on only at a node it is the first to mark, or while a shared budget lasts, so with a sound tree it ends. A tree that is already
+  damaged could make it long. Whether the marks are cleared every frame wasn't checked.
+- **The water tree reads two blocks.** It splits by a view-projection in its own block (`b0/space3`, 552 bytes, row 0) and merges by the distance to row 0 of the main block. So the group `main` moves both; before, the
+  first step would have moved them apart.
+- *Splashes* (`SplashAllocateAndClassify`) wait for another thread group, up to 10,000 rounds. Row 0 of the main block decides the size class of a splash, so **`main` reaches this pass too**, not only the group `splash`.
+- *Lists written without a comparison:* tile lists, `IndexedInstanceCulling`, `HashCulledPassBatches`, `WriteInstanceInfos`, rain, hair and the decals' cluster list. Most add at most one entry per tile or object, so
+  a move changes which, not how many. Not compared with the buffers' sizes; decals and hair can add several.
+- *Not checked:* tile, slice and cascade numbers one by one, ray queries, and every pair of passes that see different eyes while only some groups are moved.
+- Origins hung the same card with the same Xid 109 and runs none of these shaders. If both have one cause, it lies in the driver, the translation layer or the machine (inferred).
 
 ## Every place the camera reaches
 
