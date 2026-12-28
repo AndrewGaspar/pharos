@@ -26,7 +26,10 @@ At the end of a launch, or in the hang, the light-tile shaders that no capture h
   --tag NAME                 another build: its rounds and logs go to OUT/<RUN>-NAME, its files to mod-NAME; OUT/HANG counts for all
   --free CMD                 (~/.cache/ac-dlss-scratch/free-to-launch)       --dry   check everything, launch nothing
   --on HOST                  run it on HOST's lab (ssh): the tools and the mod are copied to HOST's ~/.cache/pharos-hang, --free is
-                             asked here every minute, and the run ends there within seconds when it says no or this end is gone
+                             asked here every minute, and the run ends there within seconds when it says no or this end is gone. It
+                             holds that lab's GPU lock all the while
+  --hold FILE                on the lab's machine: before each launch this file must be there (it keeps another job off the card), and
+                             nothing from its folder and no container may be on the card
 Exit: 0 all rounds done, 1 trouble, 3 somebody plays, 5 a hang."""
 import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, threading, time
 from pathlib import Path
@@ -39,7 +42,7 @@ runs = {"A": {}, "B": {"head.mode": "off"}, "C": {"debug.light_tiles": "0"}, "D"
 unread = ["4115c807ecfd5f5a", "9b4d7a7e8f20ba58"]
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "origins"), ("mod", here / "build/mod"), ("out", here / "build/hang-runs"), ("rounds", 30), ("per-launch", 10),
-                      ("launches", 99), ("options", ""), ("on", ""), ("tag", ""), ("free-every", 120), ("free", "~/.cache/ac-dlss-scratch/free-to-launch")):
+                      ("launches", 99), ("options", ""), ("hold", ""), ("on", ""), ("tag", ""), ("free-every", 120), ("free", "~/.cache/ac-dlss-scratch/free-to-launch")):
     p.add_argument("--" + name, default=default, type=type(default) if isinstance(default, int) else str)
 p.add_argument("--dry", action="store_true"); p.add_argument("run", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
@@ -72,9 +75,10 @@ def there():  # the same run on another machine, as long as this one finds that 
     if not ask(): print(f"not free: {a.free}"); return 3
     threading.Thread(target=guard, daemon=True).start()
     args = ["--instance", a.instance, "--mod", tagged("mod"), "--out", "out", "--rounds", a.rounds, "--per-launch", a.per_launch, "--launches", a.launches,
-            "--free-every", 5, "--free", "tools/lab/hang-free", *(["--options", a.options] if a.options else []), *(["--tag", a.tag] if a.tag else []), *(["--dry"] if a.dry else []), *a.run, *a.set]
+            "--free-every", 5, "--free", "tools/lab/hang-free", *(["--options", a.options] if a.options else []), *(["--tag", a.tag] if a.tag else []), *(["--hold", a.hold] if a.hold else []), *(["--dry"] if a.dry else []), *a.run, *a.set]
+    lock = "" if a.dry else f"quiver lab gpu --for {shlex.quote(a.instance)} -- "
     try:
-        return subprocess.run([*ssh, f"cd {base} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec tools/lab/hang-runs "
+        return subprocess.run([*ssh, f"cd {base} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {lock}tools/lab/hang-runs "
                                + shlex.join(map(str, args))]).returncode
     except KeyboardInterrupt:
         sh(*ssh, f"rm -f {base}/free"); print(f"stopping on {a.on}: check `quiver --machine {a.on} lab list`"); return 1
@@ -89,6 +93,15 @@ def xids(since):
     code, text = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}")
     if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
     return [l for l in text.splitlines() if "Xid" in l]
+def card(text):  # the programs on the card, from nvidia-smi's table; raises if the other job is one of them
+    pids = [m[1] for l in text.splitlines() if (m := re.search(r"N/A\s+N/A\s+(\d+)\s", l))]
+    names = []
+    for pid in pids:
+        try: args, group = (Path("/proc", pid, f).read_bytes().replace(b"\0", b" ").decode(errors="replace").strip() for f in ("cmdline", "cgroup"))
+        except OSError: names.append(pid + " ?"); continue
+        names.append(Path(args.split(" ")[0]).name or pid)
+        if a.hold and ("libpod" in group or "pulse" in group or str(Path(a.hold).parent) in args): raise Stop(1, f"not alone on the card: {pid} {args[:100]} ({group[-80:]})")
+    return names
 def memory(): return int(re.search(r"MemAvailable: +(\d+)", Path("/proc/meminfo").read_text())[1]) / 2**20
 def run_dir():
     dirs = [d for d in (root / "runs").glob("r*") if d.name[1:].isdigit()]  # none before the instance's first launch
@@ -167,6 +180,7 @@ def launches_of(run):
     done = int(done_file.read_text()) if done_file.exists() else 0
     build = "no mod" if plain else "d3d11.dll " + hashlib.sha256((mod / "d3d11.dll").read_bytes()).hexdigest()[:12]
     say(f"run {tagged(run)} on {I}, {build}: {done} of {a.rounds} rounds done; " + " ".join(f"{k}={v}" for k, v in wanted.items()))
+    say(sh("quiver", "daemon", "status")[1].split(", commit")[0] + ", machine up since " + sh("uptime", "-s")[1].strip())
     if a.dry: return 0
     out.mkdir(parents=True, exist_ok=True)
     result, launches = 0, 0
@@ -175,6 +189,9 @@ def launches_of(run):
         cache = sum(f.stat().st_size for f in (root / "cache/nv").rglob("*") if f.is_file()) >> 20  # MB; the driver's shader cache
         try:
             free()
+            if a.hold and not Path(a.hold).exists(): raise Stop(1, f"{a.hold} isn't there: another job may use the card")
+            programs = "before the launch\n" + sh("nvidia-smi")[1]
+            say(f"{memory():.1f} GB available; on the card: " + ", ".join(card(programs)))
             if (gb := memory()) < 14: raise Stop(1, f"only {gb:.1f} GB of memory free, a launch needs 14; nothing was closed to make room")
             edited = True
             code, text = lab("edit", I, *(f"{k}={v}" for k, v in env.items()))
@@ -185,7 +202,6 @@ def launches_of(run):
             page = root / "hypxr-eyes"
             if wanted.get("head.mode", "off") != "off": helpers["eyes-writer"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", page])
             if run == "H": helpers["gpu-jobs"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/gpu-jobs"], stdout=open(out / "gpu-jobs.log", "a"))
-            programs = "before the launch\n" + sh("nvidia-smi")[1]
             code, text = lab("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=1", "RefreshRate=165", "WindowMode=3", "FullscreenWidth=1920", "FullscreenHeight=1080", "MaxFPS=0")))
             if code: raise Stop(1, "ACO.ini: " + text.strip()[-300:])
             before = run_dir()

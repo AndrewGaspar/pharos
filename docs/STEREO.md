@@ -89,7 +89,7 @@ So while stereo runs:
 The data comes from the same kind of cached shadow (`Map(WRITE_DISCARD)` of those buffer sizes, any
 context).
 
-**Which write a bind reads** (`written.h`, `writes.h`; *test* `written_test.cpp`, `writes_test.cpp`; no game run with it yet). A context's own write counts
+**Which write a bind reads** (`written.h`, `writes.h`; *test* `written_test.cpp`, `writes_test.cpp`; *live* in the menus only, not yet in the world). A context's own write counts
 within its command list; otherwise the newest write of any context does. Until 2026-12-28 the context's own last write was
 used however old it was. A new buffer at a released one's address starts with nothing known, or its first contents.
 
@@ -104,6 +104,8 @@ used however old it was. A new buffer at a released one's address starts with no
 - **The log counts it**: "the context's own write not the newest", "with other contents", "only written on another context" for the
   camera binds, and "constants written outside the command list that reads them", with how many of those were "read before its
   writer ran" or had "another write ran after it", judged when the list runs. The last two should be 0.
+  In eight launches (main menu and Options, 3D and head window on, *live*, build 4a817716) both were 0.00 in every line, with up to 132 such
+  reads a frame. `PassParams` and `InstanceParams` were never older than the newest there; the effect cameras' own copies were, up to twice a frame around Options.
 - **Creating a buffer takes no context's lock** (*static*, and *test* `writes_test.cpp` under ThreadSanitizer). Buffers are created with other
   locks held, D3D's own among them (`marker_history_filter`), so `created` only notes the time under a lock that nothing else is
   taken under; a context's older write then doesn't count. What `read` returns is a copy or the context's own entry, which only

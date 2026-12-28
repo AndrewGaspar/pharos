@@ -96,8 +96,8 @@ C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
 ## The hang of 2026-12-28
 
 On the first evening with the window on the Odyssey 3D G9 (RTX 5090, driver 620.85.02, half side by side, 165 fps with VSync, `viewer=eyes`),
-the GPU stopped with Xid 109 as Options was opened from the main menu, 11 s after that appeared (*live*, once). The cause is not
-known.
+the GPU stopped with Xid 109 as Options was opened from the main menu, 11 s after that appeared (*live*, once). The
+likely cause is a fault of ours that is now fixed, the first one below; that isn't proven.
 
 **It happens in the lab too** (*live*, `hang-runs A` on the same card and driver, build 587f3a73, 1920x1080 at 165 fps, later that night):
 the first launch did 10 rounds without it, the second hung with Xid 109 on its first click on Options. Both hangs known in Origins came with
@@ -107,10 +107,17 @@ to Options. The renderer had gone on for two more frames and waited in Present. 
 program is at fault. Calls 512 to 576 are about the last 64 before the upscaler; matched by order with an older capture of the
 main menu (*static*, approximate: no capture of the change to Options exists), they hold roughly the second half of the
 frame: cloud rays, the shadow cascades and their culling, indoor light, deferred lighting, sky and transparency. The window, the display and the swapchain were all 1920x1080, so a mismatch of sizes isn't needed. The
-eye tracker's program was on the GPU here as well. A0 and H haven't run.
+eye tracker's program was on the GPU here as well. A0, H, P, V and L haven't run.
 
-- **A fault of ours that can do this: the light tiles' constants could be another shader's** (*static*, and *test* `written_test.cpp`
-  for the choice itself; not yet seen in a hang). For the window's corrections `camera.cpp` copies the whole constant buffer of the light shaders,
+**With the fix it ran clean** (*live*, `hang-runs A` with build 4a817716 the next morning, same card, driver, DXVK build and size):
+eight launches with three rounds each, no Xid. In six of the eight the log names the old fault: at the first change from the main menu
+to Options the context's own copy for the light tiles (`ab47b9209d4c0b68`, `2a06afd367972f4a`) was another shader's block, and
+the old way would have given them loops of 131 thousand to 151 million turns. That is the moment of last night's hang. The descriptor heaps were on in all
+eight, so they alone don't bring the hang at this rate. What this leaves open: the old build wasn't run again that morning, and the setup had
+changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hung in only one of two launches; and only the menus were run, not the world.
+
+- **A fault of ours that can do this: the light tiles' constants could be another shader's** (*static*; *test* `written_test.cpp`
+  for the choice itself; *live* that it was wrong in six of eight launches, above; no hang has been tied to it directly). For the window's corrections `camera.cpp` copies the whole constant buffer of the light shaders,
   loop counts included. It took what the same context had last written into that buffer, even if another context had
   filled it since. The engine shares its 8192-byte buffers between shaders: in two captures of the main menu the light tiles and the
   ambient occlusion's capsules swap theirs from one frame to the next (*live*, `r25`). The capsules' block begins with a float, whose bits as a
@@ -120,12 +127,12 @@ eye tracker's program was on the GPU here as well. A0 and H haven't run.
   newest write counts, a light block with an impossible count is left alone, and the log says how often the old way would have
   been wrong ("there an older one of its own") and names the first cases. "Newest" is by the order of recording; what that can
   get wrong, and the log line that counts it, is in STEREO.md, "Which write a bind reads".
-- **The other candidate is a known fault of the driver with DXVK's descriptor heaps on RTX 50 cards** (*public reports*, not tested
-  here). [DXVK #6067](https://github.com/doitsujin/dxvk/issues/6067) has D3D11 games hanging with Xid 109, mostly with an Xid 31
+- **The other candidate is a known fault of the driver with DXVK's descriptor heaps on RTX 50 cards** (*public reports*; run P, with
+  them off, hasn't run). [DXVK #6067](https://github.com/doitsujin/dxvk/issues/6067) has D3D11 games hanging with Xid 109, mostly with an Xid 31
   as well, on RTX 50 cards with drivers 615 to 620.85.02; `dxvk.enableDescriptorHeap = False` stopped it for the people there. DXVK 3.2.1 turns the
   heaps off on these cards ([#6099](https://github.com/doitsujin/dxvk/pull/6099)). The lab ran GE-Proton11-12, whose DXVK (v3.1.1-174) turns them
   on for NVIDIA drivers from 595.84 (*static*, its source); the neighbouring build v3.1.1-177 logged `descriptorHeap : 1` on an RTX 5070
-  Laptop with 620.85.02, and 0 with that setting (*test*). Our hang had no Xid 31 line, and the lab's DXVK log was off. GE-Proton11-19 has DXVK 3.2.1-8.
+  Laptop with 620.85.02, and 0 with that setting (*test*). Our hang had no Xid 31 line, and the lab's DXVK log was off; in the clean runs DXVK logged them as on. GE-Proton11-19 has DXVK 3.2.1-8.
 - **The moved planes themselves are harmless** (*static*, from captured shaders). The window moves the planes that sort lights into tiles.
   In the shaders read, a plane that is wrong, infinite or not a number can't lengthen a list past its buffer or keep a loop
   going: the loops count to numbers the window doesn't change (but see the first point), and the one that follows a linked list only goes to earlier
