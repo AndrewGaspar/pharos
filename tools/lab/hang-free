@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# For tools/lab/hang-runs --on: exit 0 if the machine that started the run has said within 4 minutes that nobody plays.
+[[ -n $(find "$(dirname "$0")/../../free" -mmin -4 2>/dev/null) ]] || { echo "the other machine says somebody plays, or is gone"; exit 1; }
