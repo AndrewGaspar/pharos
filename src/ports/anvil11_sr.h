@@ -26,6 +26,8 @@ namespace aco { struct FgInputs; struct FgSceneRegion; }
 //    of its 2x MSAA target with scaled viewports, so the HUD is drawn sharp at D.
 namespace anvil11::hdr { struct FgMotion; struct RenderLayout; }
 namespace anvil11::sr {
+// The size of the back buffer the game has now, without HDR (false: none yet, or HDR owns it).
+bool game_buffer_size(unsigned* width, unsigned* height);
 #ifdef ANVIL11_STEREO_REPLAY
 bool stereo_native_frame();
 float stereo_projection_zoom();
