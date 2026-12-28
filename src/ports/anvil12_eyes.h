@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "ports/anvil12_camera.h"
+#include "ports/anvil12_rows.h"
 
 // The shared base for a rendered second eye in Shadows and Black Flag Resynced (docs/STEREO_PLAN.md, "Design of the
 // second eye in the shared base"). A build of its own, anvil12-eyes. So far only its test program runs it.
@@ -76,13 +76,14 @@ struct Constants {
   UINT64 va{};
   UINT size{};
 };
+constexpr UINT nothing_there = 1;  // as a size: no block has it
 struct Descriptors {
   D3D12_DESCRIPTOR_HEAP_DESC desc{};
   ID3D12DescriptorHeap* left{};
   ComPtr<ID3D12DescriptorHeap> right;  // none for samplers: both eyes use the game's
   UINT64 cpu{}, gpu{}, right_cpu{}, right_gpu{}, bytes{};
   UINT step{};
-  std::vector<Constants> constants;  // per descriptor, of the constant views
+  std::vector<Constants> constants;  // per descriptor: a constant view's block, or that a target's view is empty for the right eye
   std::atomic<bool> live{true};
 };
 struct ConstantRange {
@@ -96,12 +97,7 @@ struct Root {
   };
   std::vector<Param> params;
 };
-// A row that a shader reads as a camera: the only thing that may move.
-struct Rule {
-  std::string shader;  // start of its digest, or *
-  UINT base{}, space{}, size{};
-  std::vector<UINT> rows;
-};
+using Rule = rows::Rule;  // rows that a shader reads as a camera: the only ones that may move
 struct Pipeline {
   std::vector<const Rule*> rules;
 };
@@ -132,6 +128,7 @@ Descriptors* heap_at(UINT64 cpu);
 Descriptors* heap_at_gpu(UINT64 gpu);
 Descriptors* descriptors_of(ID3D12DescriptorHeap* heap);
 D3D12_CPU_DESCRIPTOR_HANDLE right_of(D3D12_CPU_DESCRIPTOR_HANDLE handle);
+bool right_has(D3D12_CPU_DESCRIPTOR_HANDLE target);  // false: the right eye's view of this target is empty, and can't be cleared
 Root* root_of(ID3D12RootSignature* root);
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline);
 Queries* queries_of(ID3D12QueryHeap* heap);

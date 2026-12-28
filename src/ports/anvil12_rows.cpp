@@ -1,5 +1,6 @@
 #include "ports/anvil12_rows.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -34,18 +35,15 @@ bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-19
   }
   return !out.empty();
 }
-std::vector<const Rule*> find(const Pipeline& p) {
-  auto found = g_any;
-  bool named = false;
+std::vector<std::string> digests_in(const Pipeline& p) {
+  std::vector<std::string> digests;
   // " vs=<32 digits>": as anvil12_device.cpp writes them.
   for (size_t at = 0; (at = p.text.find("s=", at)) != std::string::npos; at += 2) {
     const auto digest = p.text.substr(at + 2, 32);
     if (digest.size() != 32 || digest.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
-    named |= g_known.contains(digest);
-    if (auto i = g_by_digest.find(digest); i != g_by_digest.end()) found.insert(found.end(), i->second.begin(), i->second.end());
+    digests.push_back(digest);
   }
-  if (!named) found.insert(found.end(), g_unnamed.begin(), g_unnamed.end());
-  return found;
+  return digests;
 }
 void read() {
   const auto path = aco::module_dir() + L"\\anvil12-rows.txt";
@@ -92,14 +90,34 @@ bool Rule::ranges_over(UINT row, UINT count) const {
     if (s.step == 1 && s.to > s.from && row <= s.to && row + count > s.from) return true;
   return false;
 }
+std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests) {
+  load();
+  auto found = g_any;
+  bool named = false;
+  for (const auto& digest : digests) {
+    named |= g_known.contains(digest);
+    if (auto i = g_by_digest.find(digest); i != g_by_digest.end()) found.insert(found.end(), i->second.begin(), i->second.end());
+  }
+  if (!named) found.insert(found.end(), g_unnamed.begin(), g_unnamed.end());
+  return found;
+}
+void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) {
+  const UINT row = field.at / 4;
+  const bool each = field.kind == camera::Kind::rows &&
+                    std::any_of(rules.begin(), rules.end(), [&](const auto* r) { return r->ranges_over(row, field.vectors); });
+  for (UINT i = 0; i < (each ? field.vectors : 1u); ++i) {
+    auto one = field;
+    if (each) one.at += i * 4, one.vectors = 1;
+    (std::any_of(rules.begin(), rules.end(), [&](const auto* r) { return r->allows(row + i); }) ? move : stay).push_back(one);
+  }
+}
 const std::vector<const Rule*>& of(const Pipeline* pipeline) {
   static const std::vector<const Rule*> none;
   if (!pipeline) return none;
   using Rules = std::vector<const Rule*>;
   if (auto* known = pipeline->rules.load(std::memory_order_acquire)) return *static_cast<const Rules*>(known);
-  load();
   const void* first{};
-  auto* found = new Rules(find(*pipeline));
+  auto* found = new Rules(of_shaders(digests_in(*pipeline)));
   if (pipeline->rules.compare_exchange_strong(first, found, std::memory_order_acq_rel)) return *found;
   delete found;  // another thread was quicker
   return *static_cast<const Rules*>(first);

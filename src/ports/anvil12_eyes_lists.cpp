@@ -134,7 +134,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE right_table(D3D12_GPU_DESCRIPTOR_HANDLE handle) {
 // A root constant view gives no size. It is the right eye's own only if a rule names its place, which has one.
 const Rule* rule_at(const Pipeline* p, UINT base, UINT space) {
   for (auto* r : p ? p->rules : std::vector<const Rule*>{})
-    if (r->base == base && r->space == space) return r;
+    if (!base && r->space == space) return r;
   return nullptr;
 }
 UINT64 right_root_constants(List& l, bool compute, UINT index, UINT64 va) {
@@ -361,7 +361,7 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
     b.main |= base == camera::layout.base && u.space == camera::layout.space;
     if (u.pipeline)
       for (auto* r : u.pipeline->rules)
-        if (r->base == base && r->space == u.space && (r->size + 255) / 256 * 256 == (size + 255) / 256 * 256 &&
+        if (!base && r->space == u.space && r->fits(size) &&
             std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end())
           b.rules.push_back(r);
   };
@@ -400,13 +400,10 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
       const bool other = b.main && camera::read(data, b.size / 4, own) == camera::View::other;
       if (!other) {
         // Listed and there: a row that doesn't hold the camera, or isn't read as one, stays.
-        auto fields = camera::find(data, b.size / 4, g_camera);
-        std::erase_if(fields, [&](const camera::Field& f) {
-          for (auto* r : b.rules)
-            if (std::find(r->rows.begin(), r->rows.end(), f.at / 4) != r->rows.end()) return false;
+        std::vector<camera::Field> fields, stay;
+        for (const auto& f : camera::find(data, b.size / 4, g_camera)) rows::sort(b.rules, f, fields, stay);
+        for (const auto& f : g_set.check ? stay : std::vector<camera::Field>{})
           EYES_NOTE("row %u of a block of %u bytes holds the camera, and no rule lists it", f.at / 4, b.size);
-          return true;
-        });
         camera::move(data, fields, g_camera, g_set.distance);
       }
     }
@@ -543,12 +540,11 @@ void hook_list(L* list) {
     if (ds) depth = right_of(*ds);
     real<&L::OMSetRenderTargets>(l.right.Get(), n, rt ? own : nullptr, single, ds ? &depth : nullptr);
   });
-  // The view of a resource without a copy is empty in the right heap, so these clear nothing then.
   ON(L, ClearDepthStencilView, [](List& l, D3D12_CPU_DESCRIPTOR_HANDLE h, D3D12_CLEAR_FLAGS f, FLOAT z, UINT8 s, UINT n, const D3D12_RECT* r) {
-    real<&L::ClearDepthStencilView>(l.right.Get(), right_of(h), f, z, s, n, r);
+    if (right_has(h)) real<&L::ClearDepthStencilView>(l.right.Get(), right_of(h), f, z, s, n, r);
   });
   ON(L, ClearRenderTargetView, [](List& l, D3D12_CPU_DESCRIPTOR_HANDLE h, const FLOAT* c, UINT n, const D3D12_RECT* r) {
-    real<&L::ClearRenderTargetView>(l.right.Get(), right_of(h), c, n, r);
+    if (right_has(h)) real<&L::ClearRenderTargetView>(l.right.Get(), right_of(h), c, n, r);
   });
   ON(L, ClearUnorderedAccessViewUint, [](List& l, D3D12_GPU_DESCRIPTOR_HANDLE g, D3D12_CPU_DESCRIPTOR_HANDLE c, ID3D12Resource* x, const UINT* v, UINT n, const D3D12_RECT* r) {
     if (auto* own = twin_of(x)) real<&L::ClearUnorderedAccessViewUint>(l.right.Get(), right_table(g), right_of(c), own, v, n, r);
@@ -589,6 +585,11 @@ void hook_list(L* list) {
       D3D12_RENDER_PASS_DEPTH_STENCIL_DESC depth;
       for (UINT i = 0; i < n && i < 8; ++i) {
         own[i] = rt[i], own[i].cpuDescriptor = right_of(rt[i].cpuDescriptor);
+        if (!right_has(rt[i].cpuDescriptor)) {
+          own[i].BeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS;
+          own[i].EndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS;
+          continue;
+        }
         if (rt[i].EndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE) {
           auto& r = own[i].EndingAccess.Resolve;
           r.pSrcResource = source(r.pSrcResource);
@@ -597,6 +598,10 @@ void hook_list(L* list) {
         }
       }
       if (ds) depth = *ds, depth.cpuDescriptor = right_of(ds->cpuDescriptor);
+      if (ds && !right_has(ds->cpuDescriptor)) {
+        depth.DepthBeginningAccess.Type = depth.StencilBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS;
+        depth.DepthEndingAccess.Type = depth.StencilEndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS;
+      }
       real<&L4::BeginRenderPass>(right<L4>(l), n, own, ds ? &depth : nullptr, f);
     });
     SAME(L4, EndRenderPass);

@@ -31,7 +31,7 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   }
   args_out.Store4(0, uint4(4, n, 0, 0));
   // Changes from frame to frame with the view, and between the eyes.
-  float4 c = view_clip(objects[5].at);
+  float4 c = view_clip(objects[63].at);
   predicate_out.Store2(0, uint2(frac(c.x / c.w * 20) > .5 ? 1 : 0, 0));
   for (uint k = 0; k < 4; ++k) {
     float3 at = objects[k + 8].at - scene[57].xyz;
@@ -59,7 +59,7 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   float fog = 0;
   for (uint i = 0; i < steps; ++i) fog += sin(i * .37 + ndc.x * 9) * .02;
   c.r += frac(fog);
-  c.g += length(objects[3].at - own[5].xyz) * .02;
+  c.g += frac(length(objects[3].at - own[5].xyz) * 3) * .5;
   c.b += history[id.x].x * .1;
   image_out[id.xy] = float4(c, 1);
 }

@@ -191,20 +191,10 @@ struct Block {
   std::vector<float> now, original;  // as it lies there, and as the game wrote it
   camera::View view{};
   camera::Main camera;  // of a main view's own block
-  bool may(const Settings& s, UINT row) const {
-    return std::any_of(rules.begin(), rules.end(), [&](const auto* r) { return s.on(*r) && r->allows(row); });
-  }
-  // A matrix goes by the row it starts at. Planes are found in groups that can run on into rows that aren't listed.
   void sort(const Settings& s, const camera::Field& f, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) const {
-    const UINT row = f.at / 4;
-    const bool each = f.kind == camera::Kind::rows && std::any_of(rules.begin(), rules.end(), [&](const auto* r) {
-      return s.on(*r) && r->ranges_over(row, f.vectors);
-    });
-    for (UINT i = 0; i < (each ? f.vectors : 1u); ++i) {
-      auto one = f;
-      if (each) one.at += i * 4, one.vectors = 1;
-      (may(s, row + i) ? move : stay).push_back(one);
-    }
+    std::vector<const rows::Rule*> on;
+    std::copy_if(rules.begin(), rules.end(), std::back_inserter(on), [&](const auto* r) { return s.on(*r); });
+    rows::sort(on, f, move, stay);
   }
 };
 using camera::apart;

@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 
+#include "ports/anvil12_camera.h"
 #include "ports/anvil12_state.h"
 
 // Which rows of which constant blocks the sideways move may change (docs/ANVIL12_VIEW.md). A camera found by value
@@ -22,5 +23,9 @@ struct Rule {
 };
 // The rules for what a pipeline reads. Never freed. The list is read at the first call.
 const std::vector<const Rule*>& of(const Pipeline* pipeline);
+std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests);
+// Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
+// found in groups that can run on into rows that aren't listed.
+void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std::vector<camera::Field>& move, std::vector<camera::Field>& stay);
 bool has_group(const std::string& name);
 }  // namespace anvil12::rows

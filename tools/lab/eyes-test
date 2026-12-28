@@ -5,7 +5,7 @@
 set -euo pipefail
 if [[ -z ${EYES_TEST_INNER:-} ]]; then
   EYES_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; }
+    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; }
   exit "${PIPESTATUS[0]}"
 fi
 what=all; case ${1:-} in picture|load) what=$1; shift;; esac
@@ -20,7 +20,7 @@ for x in cull:cs shade:cs pattern:cs remember:cs many:vs one:vs plain:ps mesh:ms
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
-export VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
+export VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
 unset WAYLAND_DISPLAY
 trap '"${wine}server" -k 2>/dev/null || true' EXIT
 if [[ ! -e $work/prefix/.eyes-test ]]; then
@@ -32,27 +32,29 @@ sys=$WINEPREFIX/drive_c/windows/system32
 rm -f "$sys"/{d3d12,d3d12core,dxgi}.dll
 cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys/"
 
-main='* b0/1 5376 0,1,4,16,32,44,52,57,59,65,83'
-eye='* b0/5 512 5'
+# As tools/lab/view-rows writes them: the shader's digest, a group, b0/space, declared bytes, rows, a name.
+shade=$(od -An -v -tx1 -j4 -N16 "$work/shaders/shade.dxil" | tr -d ' \n')
+main='* main 1 5376 4,8,16,32,36,44,57-60,64 *'
+eye="$shade own 5 512 5 shade"
 rules=("$main" "$eye")
 broken=  # a run that is meant to be wrong may also crash
 run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
-  local name=$1 dir=$work/$1 set=$2 i=0 r; shift 2
+  local name=$1 dir=$work/$1 set=$2 ; shift 2
   rm -rf "$dir"; mkdir -p "$dir"
   cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$dir/"
   if [[ $set != none ]]; then
     cp "$build/ports/anvil12-eyes/d3d12.dll" "$dir/"
-    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '[rows]\r\n'
-      for r in "${rules[@]}"; do printf '%d=%s\r\n' $((++i)) "$r"; done; } > "$dir/anvil12-eyes.ini"
+    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; } > "$dir/anvil12-eyes.ini"
+    printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
-  if ! (cd "$dir" && timeout 180 "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
+  if ! (cd "$dir" && timeout -k 5 60 "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
     echo "$name: did not finish"; [[ -n $broken ]] || { echo "FAILED: $name"; sed 's/^/  /' "$dir/output.txt"; tail -20 "$dir/errors.txt" | sed 's/^/  /'; exit 1; }
   fi
   echo "$name: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 left() { sed -n 's/^left \([0-9a-f]*\).*/\1/p' "$work/$1/output.txt"; }
-same() { [[ -s $work/$1/eye && -s $work/$2/eye ]] && cmp -s "$work/$1/eye" "$work/$2/eye"; }
+same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye"; }  # as good as: rounding may turn single pixels
 equal() { grep -q 'eyes equal in 200 of 200 frames' "$work/$1/output.txt"; }
 
 if [[ $what != load ]]; then
@@ -73,7 +75,7 @@ if [[ $what != load ]]; then
   done
   rules=("$main"); run no-rule 'stereo=1 distance=0.1' picture 200 0 eye
   same no-rule beside && bad "nobody notices a missing row"
-  rules=("$main" '* b0/5 512 3,5'); run leftover 'stereo=1 distance=0.1' picture 200 0 eye
+  rules=("$main" "$shade own 5 512 3,5 shade"); run leftover 'stereo=1 distance=0.1' picture 200 0 eye
   same leftover beside && bad "nobody notices that a row was moved that no shader reads as a camera"
   rules=("$main" "$eye"); broken=
 fi

@@ -278,7 +278,7 @@ int picture(UINT frames, double stand, const char* file) {
   }
   // 60 hides 61 from the eye at the middle; a step to the right shows 61's edge. 62 is drawn while 61 is seen.
   objects[60] = {{10 - 1, 15, 3}, 2}, objects[61] = {{10 - .27f, 10, 3}, .5f}, objects[62] = {{10 + 1.5f, 17, 4}, .5f};
-  objects[5] = {{10 + .4f, 16, 2}, .5f};
+  objects[63] = {{10 + 1.2f, 16, 2.7f}, .5f};
   memcpy(mapped + 524288, objects.data(), objects.size() * sizeof(Object));
   const float triangle[9] = {-.5f, 0, -.5f, .5f, 0, -.5f, 0, 0, .5f};
   memcpy(mapped + 600000 / 256 * 256, triangle, sizeof(triangle));
@@ -471,7 +471,7 @@ int picture(UINT frames, double stand, const char* file) {
     l->EndQuery(visibility.Get(), D3D12_QUERY_TYPE_OCCLUSION, slot * 2 + 1);
     l->ResolveQueryData(visibility.Get(), D3D12_QUERY_TYPE_OCCLUSION, slot * 2, 2, counts.Get(), slot * 16);
     l->SetPredication(predicate.Get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    l->SetGraphicsRoot32BitConstant(1, 5, 0);
+    l->SetGraphicsRoot32BitConstant(1, 63, 0);
     l->DrawInstanced(4, 1, 0, 0);
     l->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
     l->SetPipelineState(mesh.Get());
@@ -502,7 +502,8 @@ int picture(UINT frames, double stand, const char* file) {
     change(l, seen.Get(), read, uav), change(l, args.Get(), argument, to), change(l, predicate.Get(), argument, to);
     l->CopyBufferRegion(args.Get(), 0, upload.Get(), zeros, 16);
     l->CopyBufferRegion(predicate.Get(), 0, upload.Get(), zeros + 64 + (frame & 1) * 8, 8);
-    change(l, args.Get(), to, uav), change(l, predicate.Get(), to, uav);
+    // Through the state that they are read in, so that an eye that wrongly reads the other's is sure to see this.
+    for (auto* r : {args.Get(), predicate.Get()}) change(l, r, to, argument), change(l, r, argument, uav);
     auto away = top;
     away.Inputs.NumDescs = 0;
     l->BuildRaytracingAccelerationStructure(&away, 0, nullptr);

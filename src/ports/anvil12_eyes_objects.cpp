@@ -23,7 +23,6 @@ Map<Root, 1 << 14> g_roots;
 Map<Pipeline, 1 << 17> g_pipelines;
 Map<Queries, 1 << 10> g_queries;
 Map<const char, 1 << 12> g_signatures;  // only those whose arguments carry addresses
-std::vector<Rule> g_rules;
 
 // ---------------------------------------------------------------- the end of an object
 const GUID watch_key = {0x61b0a7c2, 0x3f6e, 0x4d0b, {0x8e, 0x11, 0x5a, 0x92, 0x0c, 0x77, 0xd4, 0x3e}};
@@ -149,13 +148,10 @@ std::string digest(const D3D12_SHADER_BYTECODE& code) {
 }
 void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shaders) {
   auto* p = new Pipeline;
-  for (const auto& s : shaders) {
-    const auto name = digest(s);
-    for (const auto& rule : g_rules)
-      if (!name.empty() && (rule.shader == "*" || name.starts_with(rule.shader)) &&
-          std::find(p->rules.begin(), p->rules.end(), &rule) == p->rules.end())
-        p->rules.push_back(&rule);
-  }
+  std::vector<std::string> digests;
+  for (const auto& s : shaders)
+    if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
+  p->rules = rows::of_shaders(digests);
   if (!g_pipelines.set(object, p)) EYES_NOTE("too many pipelines");
 }
 std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_DESC& d) {
@@ -250,7 +246,7 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
       h->right_cpu = h->right->GetCPUDescriptorHandleForHeapStart().ptr;
       if (visible) h->right_gpu = h->right->GetGPUDescriptorHandleForHeapStart().ptr;
     }
-    if (desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) h->constants.resize(desc.NumDescriptors);
+    h->constants.resize(desc.NumDescriptors);
   }
   g_descriptors.set(heap, h);
   static std::mutex lock;
@@ -296,14 +292,6 @@ ID3D12Resource* written_by_right(ID3D12Resource* r) {
 }
 
 // ---------------------------------------------------------------- settings
-Rule parse_rule(const std::string& text) {  // SHADER bB/SPACE SIZE ROW,ROW...
-  Rule r;
-  char shader[40]{}, rows[400]{};
-  if (sscanf(text.c_str(), "%39s b%u/%u %u %399s", shader, &r.base, &r.space, &r.size, rows) != 5) return {};
-  r.shader = shader;
-  for (char* t = strtok(rows, ","); t; t = strtok(nullptr, ",")) r.rows.push_back(UINT(atoi(t)));
-  return r;
-}
 }  // namespace
 
 void watch(ID3D12Object* object, void (*gone)(void*), void* record) {
@@ -330,14 +318,8 @@ void begin_settings() {
   for (auto [name, bit] : kinds)
     if (off.find(name) != off.npos) g_set.off |= bit;
   g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : Settings::none;
-  for (int i = 1; i < 1000; ++i) {
-    const auto line = text(std::to_wstring(i).c_str(), L"rows");
-    if (line.empty()) break;
-    if (auto r = parse_rule(line); r.rows.empty()) ACO_LOG("eyes: [rows] %d can't be read: %s", i, line.c_str());
-    else g_rules.push_back(std::move(r));
-  }
-  ACO_LOG("eyes: %s, stereo %d, distance %.4f, %zu rules, off 0x%x, fault %d", g_set.on ? "on" : "off", g_set.stereo, g_set.distance,
-          g_rules.size(), g_set.off, int(g_set.fault));
+  ACO_LOG("eyes: %s, stereo %d, distance %.4f, off 0x%x, fault %d", g_set.on ? "on" : "off", g_set.stereo, g_set.distance,
+          g_set.off, int(g_set.fault));
 }
 void note(std::atomic<unsigned>& count, const char* fmt, ...) {
   if (count++) return;
@@ -412,6 +394,11 @@ Descriptors* descriptors_of(ID3D12DescriptorHeap* heap) { return g_descriptors.f
 D3D12_CPU_DESCRIPTOR_HANDLE right_of(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
   auto* h = heap_at(handle.ptr);
   return h && h->right_cpu ? D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(h->right_cpu + (handle.ptr - h->cpu))} : handle;
+}
+bool right_has(D3D12_CPU_DESCRIPTOR_HANDLE target) {
+  UINT left;
+  auto* c = constants_at(target, left);
+  return !c || c->size != nothing_there;
 }
 Root* root_of(ID3D12RootSignature* root) { return g_roots.find(root); }
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline) { return g_pipelines.find(pipeline); }
@@ -535,6 +522,7 @@ void hook_device(D* device) {
       if (const auto at = right_of(to); at.ptr != to.ptr) {
         const D3D12_RENDER_TARGET_VIEW_DESC empty{DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RTV_DIMENSION_TEXTURE2D};
         auto* own = written_by_right(r);
+        set_constants(to, {0, own ? 0u : nothing_there});
         real<&D::CreateRenderTargetView>(d, own, v ? v : own ? nullptr : &empty, at);
       }
     });
@@ -542,12 +530,13 @@ void hook_device(D* device) {
       if (const auto at = right_of(to); at.ptr != to.ptr) {
         const D3D12_DEPTH_STENCIL_VIEW_DESC empty{DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
         auto* own = written_by_right(r);
+        set_constants(to, {0, own ? 0u : nothing_there});
         real<&D::CreateDepthStencilView>(d, own, v ? v : own ? nullptr : &empty, at);
       }
     });
     ON(CopyDescriptorsSimple, [](D* d, UINT n, D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type) {
       if (const auto at = right_of(to); at.ptr != to.ptr) real<&D::CopyDescriptorsSimple>(d, n, at, right_of(from), type);
-      if (type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) copy_constants(to, from, n);
+      if (type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) copy_constants(to, from, n);
     });
     ON(CopyDescriptors, [](D* d, UINT nt, const D3D12_CPU_DESCRIPTOR_HANDLE* to, const UINT* tn, UINT nf, const D3D12_CPU_DESCRIPTOR_HANDLE* from,
                            const UINT* fn, D3D12_DESCRIPTOR_HEAP_TYPE type) {
@@ -557,7 +546,6 @@ void hook_device(D* device) {
       for (auto& h : a) h = right_of(h);
       for (auto& h : b) h = right_of(h);
       real<&D::CopyDescriptors>(d, nt, a.data(), tn, nf, b.data(), fn, type);
-      if (type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) return;
       const UINT step = g_device->GetDescriptorHandleIncrementSize(type);
       for (UINT i = 0, k = 0, x = 0, y = 0; i < nt && k < nf;) {  // the ranges need not match
         const UINT p = tn ? tn[i] : 1, q = fn ? fn[k] : 1, n = std::min(p - x, q - y);
