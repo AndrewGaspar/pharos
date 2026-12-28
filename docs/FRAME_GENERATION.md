@@ -515,6 +515,35 @@ The NVRM kernel messages seen during this work (Xid 31 MMU faults in ACOrigins a
 16:45:15 local time) all happened while four game instances shared the 8 GB GPU (7.3–7.7 GB in
 use); they faulted the offending process' GPU context only.
 
+### Presents that block for minutes: the queue at exactly the display's rate (2026-12-28)
+
+A streamed 3D session (v42, 45 rendered + 45 generated a second, VSync, a 90 Hz gamescope) alternated
+between stretches in which each Present returned at once and stretches, minutes long, in which each took
+3 to 5 ms. The stream's capture got about 89 frames a second in the first kind and 79 in the second.
+
+- **The log's times were misleading (source).** "generated presented +a" was the *return* of that Present,
+  "real +b" the start of the real frame's step, so b - a shrank by whatever Present blocked. The calls
+  themselves stayed one step (11.1 ms) apart. Both numbers are now the calls, and a new line gives the
+  shortest, median and longest gap between calls and between returns. DXVK calls `vkQueuePresentKHR` later,
+  on its own thread, so neither is the moment the capture measures.
+- **Cause: one more present in the queue (reproduced offline).** Presents at exactly the display's rate
+  leave the queue as long as it is. A pause changes its length, and it then stays that way; with the longer
+  queue every Present waits for the display. `tools/interop-test/present_queue_test.cpp` (laptop, GE-Proton
+  11-12, headless gamescope at 90 Hz, no game) shows it: 0.01 ms per Present, then after a 100 ms pause and three
+  presents at once a constant 3.1 to 3.4 ms, or 11 ms, second after second (3 of 3 runs; in one it cleared by
+  itself after 7 s). In the session, most changes came at the pauses of the stereo learner (STEREO.md,
+  "Cost of a round").
+- **Not the cause (session log):** the rendered rate stayed at 45.00 to 45.01 in the blocked stretches, and
+  they had 10 to 1000 people around.
+- **Not proven:** that the longer queue is also what brings presents closer than 5.5 ms together at
+  `vkQueuePresentKHR`. The capture's losses followed the generated frame's GPU time (0.9 against 1.4 ms) more
+  closely than Present's. In DXVK's source the submission thread holds its queue lock while it acquires the
+  next image, so a full queue would hold up the game's work too; that fits, but was not measured.
+
+`[fg] drain_queue=1` (`src/fg/queue_drain.h`, **off by default**) leaves out one generated frame once every
+Present has blocked for a second; the real frame keeps its place. If that doesn't help, the waits between
+attempts double, up to 8 minutes. In the same test one left-out present cleared the block in 3 of 3 runs.
+
 ### Stale generated frames after GPU contention: the event latch (2026-11-17)
 
 On the user's machine a session that started under GPU contention showed stale generated frames

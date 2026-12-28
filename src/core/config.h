@@ -100,6 +100,7 @@ struct Config {
   int fg_sets = 2;  // [fg] sets: texture sets in flight (2 | 3: the present thread may lag two frames)
   std::string fg_pace = "smooth";  // [fg] pace: ready | smooth | arrival (when the generated frame is presented)
   float fg_pace_relax = 0.5f;     // [fg] pace_relax (pace=smooth)
+  bool fg_drain_queue = false;    // [fg] drain_queue (fg/queue_drain.h)
   std::string fg_done_fence = "shared";  // [fg] done_fence: shared | private (fence the CPU waits use)
   bool fg_ts_guard = true;  // [fg] ts_guard: also wait for DLSS-G's end-of-work timestamp before presenting
   int fg_trace_presents = 1200;  // [fg] trace_presents: presents timed per `touch <out>/fgtrace-start`
