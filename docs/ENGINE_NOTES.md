@@ -1181,11 +1181,13 @@ In the log:
 
 `[debug] gpu_steps=1` adds a GPU timestamp to each step, and the log says which steps the GPU had passed. They are read on the
 render thread, the only one that may, so they are logged only if the game goes on, not after a hang it never leaves.
+`gpu_steps=2`, in 3D, also marks each pass of the game's own drawing (a command list, or a draw or dispatch on the immediate
+context, numbered from 0 in the frame) and every 8th call from 384 to 703. What a command list does inside has no marks. Not yet run in the game.
 
 Checked with `tools/interop-test/last_step_test.sh DXVK_DIR`, without the game, on DXVK 3.1.1 and an RTX 5070 Laptop (*test*,
 2026-12-28): a dispatch of about a second was named by the GPU steps on both sides of it, a stopped CPU by the step it was in,
 and the last step was in the file after the process ended itself in the middle of a right eye. 30 steps, about a frame's,
-cost 4.3 us, with GPU timestamps 7.1 us of CPU time. Not yet run in the game.
+cost 4.3 us, with GPU timestamps 7.1 us of CPU time. In the game: `hang-runs`, HEAD_WINDOW.md, "The hang of 2026-12-28".
 
 ### Tools
 
