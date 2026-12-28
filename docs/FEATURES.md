@@ -364,7 +364,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | ? |  | [STEREO.md](STEREO.md) "Aegis keeps the old rules: no Odyssey capture at hand draws this shader" |
+| Enemy labels stay together, and HUD text stays flat | ? |  | [STEREO.md](STEREO.md) "no Odyssey capture at hand draws these two shaders" |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
