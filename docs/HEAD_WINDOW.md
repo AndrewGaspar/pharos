@@ -97,11 +97,19 @@ On the first evening with the window on the Odyssey 3D G9 (RTX 5090, driver 620.
 the GPU stopped with Xid 109 as Options was opened from the main menu, 11 s after that appeared (*live*, once). The cause is not
 known.
 
+**It happens in the lab too** (*live*, `hang-runs A` on the same card and driver, build 587f3a73, 1920x1080 at 165 fps, later that night):
+the first launch did 10 rounds without it, the second hung with Xid 109 on its first click on Options. Both hangs known in Origins came with
+the first Options of a launch. By the timestamps, read after the stall of 4.9 s, the GPU had passed call 512 of the game's
+own drawing in frame 14949 and not call 576: before that frame's upscaler and before the right eye, while the menu was changing
+to Options. The renderer had gone on for two more frames and waited in Present. Timestamps say how far the GPU got, not which call or
+program is at fault. The window, the display and the swapchain were all 1920x1080, so a mismatch of sizes isn't needed. The
+eye tracker's program was on the GPU here as well. A0 and H haven't run.
+
 - **The light tiles are unlikely** (*static*, from captured shaders). The window moves the planes that sort lights into tiles.
   In the shaders read, a plane that is wrong, infinite or not a number can't lengthen a list past its buffer or keep a loop
   going: the loops count to numbers the window leaves alone, and the one that follows a linked list only goes to earlier
-  entries. Two shaders the window's constants also reach, `4115c807ecfd5f5a` and `9b4d7a7e8f20ba58`, were in no capture and
-  aren't read; `hang-runs` writes them out at the end of a launch. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
+  entries. Two shaders the window's constants also reach, `4115c807ecfd5f5a` and `9b4d7a7e8f20ba58`, were in no capture;
+  `hang-runs` has written them out since, and they aren't read yet. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
   would not end at an infinite depth. No way to such a depth was found, and the window doesn't touch it.
 - Since then the constants stay the game's own when the window's values aren't finite (*test*, `head_window_test.cpp`), and
   `[debug] light_tiles=0` leaves these corrections out altogether.
@@ -112,8 +120,7 @@ known.
   at a steady 60 a second before and after the hang, and Xid 109 is a timeout while switching between programs. But Resynced
   hung with the same Xid on the same card at 19:01 on 2026-12-27, in the lab with moved cameras, four hours before the
   tracker was installed, so the tracker isn't needed for this kind of hang. Run H puts such jobs beside the game.
-- `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). Tried with a stand-in
-  for the lab only; no run in the game yet. What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
+- `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
 - **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
   session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
   was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
