@@ -775,7 +775,23 @@ and a marker's distance are still unseen with dev.54.
 have no area, and then each letter decided for itself again (r3; the vertex shaders 09703824 and d0a1f529 scale the atlas by the local x and z).
 On the flat HUD that doesn't show, in the world it can tear a distance. The build after r3 takes the letter's own plane, whichever it is; the offline
 test now has the texts in x and z, and the build of r3 fails 922 of its checks. Not yet run in the game. Whether Origins' names (6d0fb2ea) lie
-in x and z too isn't known: `uidump` there tells.
+in x and z too isn't known. If they do, Origins' shader finds no origin either, and a name's letters each decide for themselves. One `uidump 1` answers it, at
+the story save right after loading (`tools/lab/marker-look markers` or `alert` write one there anyway): the tracked quest's text at the top left is drawn by that
+shader in every recorded frame of six Origins runs (`build/marker-look`, 58 triangles, w 2.5). The dump must say which plane the letters lie in; `origin` alone
+no longer tells, as it is found in any plane. For that the build needs the field `plane` (branch uidump-plane, not in Aegis dev.54).
+
+**The black strip at the map's edge is the game's** (measured in recordings; nothing was launched for it). In 3D the map ended 73 of 1920 pixels before the right
+edge in the left eye and 54 to 55 in the right one, the same in dev.53 (r2) and dev.54 (r3), with the centre at x 4287. Two things add up:
+
+- The map ends there. Its square reaches to x = 8192, and the game's own centre and zoom show ground past it. Worked out from 15 icons whose world positions
+  the dump has, x = 8192 stands 50 to 58 pixels from the edge at the icons' height, a little more at the ground's, which lies lower. Flat pictures of November
+  (1280x720, no 3D, aegis-perf r27 and r28, before Aegis steered the map) show the same black strip at the same east edge, 48 and 75 of 1280 pixels wide, that is 72
+  and 112 of 1920, depending on where the map was scrolled; flat ones from the west edge have it at the left (43 of 1280, aegis-touch2 r13, with the touch map loaded).
+- The 19 pixels between the eyes are the shift that everything on the map has (above). Without 3D the strip would be about 64 wide at this place. That is
+  inferred: there is no flat picture with the same centre.
+
+The view was 16:9 (measured: 1.778), so 21:9 has no part in it; how wide the strip gets there wasn't looked at. A mod could hold the centre so that the edge stays off the
+screen, as Aegis does for a finger's gestures (`map_touch.cpp`, `clamp_c`), but that would change how the game's map scrolls with a mouse or a controller.
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
