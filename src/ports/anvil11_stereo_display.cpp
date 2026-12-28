@@ -20,6 +20,7 @@ IDXGISwapChain* owner = nullptr;  // Identity only. Never keeps a back buffer or
 HWND window = nullptr;
 uint64_t revision = 0;
 Layout last = Layout::mono;
+const char* last_why = nullptr;
 bool announced = false;
 struct Frame {
   IDXGISwapChain* chain = nullptr;
@@ -35,9 +36,13 @@ Layout desired() {
 }
 
 void announce(Layout layout) {
-  if (announced && layout == last) return;
+  // Why it's flat (quiver_set_stereo_layout_reason): switched off, or no pair was presented yet. Auto on a flat
+  // display asked for nothing.
+  const char* why = layout != Layout::mono ? nullptr : mode == Mode::off ? "off" : desired() != Layout::mono ? "not-ready" : nullptr;
+  if (announced && layout == last && why == last_why) return;
   const char* name = layout == Layout::sbs ? "sbs" : layout == Layout::hsbs ? "hsbs" : "mono";
-  aco::quiver_stereo_layout(name);
+  aco::quiver_stereo_layout(name, why);
+  last_why = why;
   if (layout != Layout::mono || last != Layout::mono)
     aco::hypr_set_window_tag(layout == Layout::sbs ? "stereo-sbs" : layout == Layout::hsbs ? "stereo-hsbs" : "");
   last = layout;

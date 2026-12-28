@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -40,7 +41,10 @@ const EyePage* map_page(const std::string& path) {
   CloseHandle(file);
   return page;
 }
+std::atomic<const char*> g_from{nullptr};
 }  // namespace
+
+const char* page_status() { return g_from; }
 
 double seconds() {
   static const double tick = [] {
@@ -68,7 +72,7 @@ bool page_eyes(const head::Eyes& rest, head::Eyes& out) {
     static const std::string path = page_path();
     if (!path.empty()) page = map_page(path);
     if (page) ACO_LOG("eyes: %s", path.c_str());
-    else if (!told) ACO_LOG("eyes: waiting for hypxr-eyes (%s)", path.empty() ? "XDG_RUNTIME_DIR is not set" : path.c_str());
+    else if (!told) ACO_LOG("eyes: no hypxr-eyes (%s), a fixed viewer until it comes", path.empty() ? "XDG_RUNTIME_DIR is not set" : path.c_str());
     told = true;
   }
   // The writer reuses its file, so the mapping stays good when it stops and starts again.
@@ -81,10 +85,13 @@ bool page_eyes(const head::Eyes& rest, head::Eyes& out) {
   if (read == EyePageRead::ok && sample.sequence != sequence) sequence = sample.sequence, written = now;
   const bool have = read == EyePageRead::ok && now - written < .5 && eyes_of(sample, live);
   seen |= have;
-  if (!seen) return false;
+  // No tracker (not started, or not yet): the nominal viewer, and the picture eases to the real one when it's found.
+  if (read != EyePageRead::busy)
+    g_from = have ? live.tracking ? "tracked by the display" : "nobody seen, the last position is held"
+             : page ? "a fixed viewer: hypxr-eyes stopped" : "a fixed viewer: hypxr-eyes isn't running";
   const head::Eyes* const given = have ? &live : nullptr;
   out = distance.step(hold.step(given, rest, now), given, rest, now);
-  if (const int is = have ? live.tracking : 2; is != state && read != EyePageRead::busy) {
+  if (const int is = have ? live.tracking : 2; is != state && seen && read != EyePageRead::busy) {
     state = is;
     if (is == 2) ACO_LOG("eyes: hypxr-eyes stopped");
     else ACO_LOG("eyes: %s (%.63s)", is ? "a viewer is seen" : "no viewer, the last position is held", sample.source);

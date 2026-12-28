@@ -35,7 +35,7 @@ int main() {
   if (!splash_xid) return 5;
   std::ofstream("splash_xid") << splash_xid;
   const struct { const char* stage; bool forced, expected; } splash_cases[] = {
-      {"splash_unmapped", false, false}, {"splash_mono", false, false}, {"splash_mono", true, true},
+      {"splash_unmapped", false, false}, {"splash_mono", false, false}, {"splash_mono", true, false}, {"splash_plain", true, true},
       {"splash_no_rule", false, false}, {"splash_existing_tag", false, false},
       {"splash_existing_rule", false, true}, {"splash_stereo", false, true}};
   for (const auto& test : splash_cases) {
