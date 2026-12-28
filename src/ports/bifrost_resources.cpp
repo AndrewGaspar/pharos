@@ -6,6 +6,7 @@
 #include <array>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -33,6 +34,7 @@ extern const size_t create_heap, make_srv, make_uav, make_cbv, make_rtv, copy_ra
 namespace bifrost {
 namespace {
 const GUID layout_tag{0xab064932, 0x44f0, 0x4321, {0xb2, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x90}};
+const GUID camera_source_tag{0x5f0f3c1a, 0x2f0b, 0x4c55, {0x9b, 0x1e, 0x6a, 0x2d, 0x77, 0x10, 0x4e, 0x31}};
 const GUID list_tag{0xb71ab932, 0x7635, 0x4a01, {0xb1, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x91}};
 const GUID pass_tag{0xb4102301, 0x98f0, 0x4391, {0xb2, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x92}};
 const GUID hud_tag{0xb4102301, 0x98f0, 0x4391, {0xb2, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x93}};
@@ -626,20 +628,38 @@ void WINAPI clear(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso) {
   if (auto* r = dual::list(list)) clear(r, pso);
 }
 }  // namespace
-void inspect_dispatch(ID3D12GraphicsCommandList* list) {
+struct CameraSource {
+  UINT64 view{};
+  UINT bytes{}, width{}, height{};
+};
+void inspect_dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y) {
   if (!dual::enabled()) return;
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
-  const auto camera = read_constants(st.compute_view, st.compute_view_bytes);
-  static std::atomic<unsigned> missed{};
-  if (camera.size() < 82 * 4) {
-    if (++missed <= 3) ACO_LOG("Bifrost: no camera at the upscaler's inputs (%zu floats)", camera.size());
+  // The game fills the block after recording this, so read_dispatch_camera reads it at submission. The block
+  // leaves the picture size at 0 here (row 52), so it comes from the 8x8 groups: rounded up to a multiple of 8.
+  CameraSource source{st.compute_view, st.compute_view_bytes, 8 * x, 8 * y};
+  list->SetPrivateData(camera_source_tag, sizeof(source), &source);
+}
+void forget_dispatch_camera(ID3D12Object* list) { list->SetPrivateData(camera_source_tag, 0, nullptr); }
+void read_dispatch_camera(ID3D12Object* list) {
+  CameraSource source{};
+  UINT n = sizeof(source);
+  if (FAILED(list->GetPrivateData(camera_source_tag, &n, &source)) || n != sizeof(source)) return;
+  forget_dispatch_camera(list);
+  const auto camera = read_constants(source.view, source.bytes);
+  const auto finite = [](float v) { return std::isfinite(v); };
+  // Row 69 starts the inverse projection.
+  if (camera.size() < 82 * 4 || camera[69 * 4] == 0 || !std::all_of(&camera[24], &camera[42 * 4], finite)) {
+    static std::atomic<unsigned> missed{};
+    if (++missed <= 3 || missed % 1800 == 0)
+      ACO_LOG("Bifrost: no camera at the upscaler's inputs (view %llx of %u bytes, %zu floats)", source.view, source.bytes,
+              camera.size());
     return;
   }
   FrameInfo info{};
-  info.width = UINT(camera[52 * 4 + 2]);
-  info.height = UINT(camera[52 * 4 + 3]);
-  if (!info.width || !info.height || info.width > 16384 || info.height > 16384) return;
+  info.width = source.width;
+  info.height = source.height;
   info.jitter[0] = camera[4];
   info.jitter[1] = camera[5];
   memcpy(info.camera.view_to_world, camera.data() + 6 * 4, sizeof(info.camera.view_to_world));
@@ -647,8 +667,10 @@ void inspect_dispatch(ID3D12GraphicsCommandList* list) {
   memcpy(info.camera.prev_view_proj, camera.data() + 38 * 4, sizeof(info.camera.prev_view_proj));
   memcpy(info.world_to_clip, camera.data() + 30 * 4, sizeof(info.world_to_clip));
   info.camera.valid = true;
-  record_frame_size(list, info.width, info.height);
-  record_camera(list, info, st.compute_view);
+  ComPtr<ID3D12GraphicsCommandList> commands;
+  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&commands)))) return;
+  record_frame_size(commands.Get(), info.width, info.height);
+  record_camera(commands.Get(), info, source.view);
   static std::atomic<bool> logged{};
   if (!logged.exchange(true))
     ACO_LOG("Bifrost: scene camera from the upscaler's inputs, %ux%u", info.width, info.height);

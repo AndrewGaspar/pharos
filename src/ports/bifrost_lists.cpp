@@ -171,10 +171,10 @@ void WINAPI bundle(ID3D12GraphicsCommandList* cl, ID3D12GraphicsCommandList* sec
 }
 void WINAPI dispatch(ID3D12GraphicsCommandList* cl, UINT x, UINT y, UINT z) {
   auto fn = aco::orig<decltype(dispatch)>(cl, port::dispatch);
-  inspect_dispatch(cl);
+  inspect_dispatch(cl, x, y);
   fn(cl, x, y, z);
   if (auto* r = list(cl)) {
-    inspect_dispatch(r);
+    inspect_dispatch(r, x, y);
     fn(r, x, y, z);
   }
 }

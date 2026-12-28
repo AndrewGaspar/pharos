@@ -951,6 +951,7 @@ void WINAPI execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const*
   if (eye::enabled()) {
     UINT length = sizeof(eye_index);
     if (!dual::enabled()) q->GetPrivateData(eye_tag, &length, &eye_index);
+    for (auto* list : combined) read_dispatch_camera(list);
     Scene camera;
     for (UINT i = 0; i < count && !camera.info.serial; ++i) camera = recorded_scene(lists[i]);
     auto* view = camera.info.camera.valid ? &camera.info : nullptr;

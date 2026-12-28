@@ -403,6 +403,7 @@ HRESULT WINAPI reset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* al
     bifrost::eye::allocator(list, allocator);
     bifrost::replay::reset(list);
     bifrost::clear_frame_size(list);
+    bifrost::forget_dispatch_camera(list);
     bifrost::reset_inputs(list, pso);
     observe(pso);
   }
