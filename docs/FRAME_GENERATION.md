@@ -660,6 +660,7 @@ once that is longer than the frame-rate cap allows. That is why runs at 60 and 1
   predicts 13.2.
 - *Simulated*, a program without a GPU on the lab's GE-Proton11-12: work 11.1 ms and wait 3.6 ms give 34.0 fps and
   13.1 ms asleep inline, and 44.9 fps (the cap) with a present thread.
+- *Measured* with the real DLSS-G, without a game (the table under "The fix").
 - *Not measured:* 3D and Frame Generation switched off one at a time in the game.
 - The flat SDR drop to about 24 fps (r169, 5120x1440, 3x, 240 Hz) fits the same rule: 3 x 14 ms. It wasn't sampled.
 
@@ -667,7 +668,8 @@ once that is longer than the frame-rate cap allows. That is why runs at 60 and 1
 |---|---|---|
 | Origins, Odyssey, flat and 3D | present thread | no |
 | Syndicate, Unity: desktop HDR | present thread | no |
-| Syndicate, Unity: SDR flat, SDR 3D, HDR stream | the game's thread | **yes** |
+| Syndicate, Unity: SDR flat and 3D, from Gaslight dev.22 and Lumière dev.18 | present thread | no |
+| Syndicate, Unity: SDR before those versions, or with `present_thread=0`; HDR stream | the game's thread | **yes** |
 | Valhalla flat | present thread | no |
 | Mirage (`present_thread=0`, off by default) | the game's thread, one display refresh apart | no, at most one refresh per shown frame |
 
@@ -692,10 +694,31 @@ used.
 each wait above, the right eye, the upscaler, and the rest as "the game itself", with how long the thread really ran.
 The parts add up to the frame time (checked in a small program with known waits; not yet run in a game).
 
-**The fix, off by default.** `[fg] present_thread=1` in `gaslight.ini` or `lumiere.ini`, read at start, draws SDR
-frames into the present thread's texture, flat and 3D. 3D pairs then take `fg12_present_pair`, as in Origins. HDR is
-unchanged. A scene that fills only part of an eye still goes inline in 3D. **It has been built, not run in a game.**
-`tools/interop-test/fg_pacing_test.sh` compares inline and present thread with the real DLSS-G, without a game.
+**The fix, on by default** from Gaslight dev.22 and Lumière dev.18. `[fg] present_thread=1` ("Present thread" in the
+options, read at start) draws SDR frames into the present thread's texture, flat and 3D. 3D pairs then take
+`fg12_present_pair`, as in Origins. `present_thread=0` brings the old way back, and a chain whose texture can't be
+made takes it by itself. HDR is unchanged. In 3D, a scene that fills only part of an eye still goes inline.
+
+*Measured* with `tools/interop-test/fg_pacing_test.sh`: our frame generation code and the real DLSS-G, with 11.0 ms of
+CPU work standing in for the game, 1920x1080 per eye, on an RTX 5070 Laptop (GE-Proton11-12, 2026-12-28). Rendered fps:
+
+| | Cap | Inline | Present thread |
+|---|---|---|---|
+| Flat, 2x, 90 Hz | 45 | 35.0 | 45.0 |
+| 3D, 2x, 90 Hz | 45 | 30 to 31 | 45.0 |
+| Flat, 3x, 240 Hz | 80 | 17 to 20 | 80.0 |
+| 3D, 3x, 240 Hz | 80 | 19 | 75 |
+
+- Inline fits the rule: flat 2x is 2 x (11.0 + 0.5 + 2.8) = 28.6 ms, and 28.6 was measured.
+- 3D at 3x misses the cap because the work and our own share take 13.3 ms, not because of a wait.
+- In 60 shown pictures each of 3D at 2x and 3x, every generated one was in its place in both eyes (at most 0.3 px
+  off) and in order. The gaps between presents were 9.2 to 11.7 ms at 2x (ideal 11.1) and 3.9 to 5.0 ms at 3x
+  (5 % to 95 %).
+- Other programs were compiling on the laptop meanwhile, and another agent's game-free test may have used the GPU.
+  With the test under `nice`, 3D at 2x with the present thread fell to 35 fps in one such run, inline to 20 to 22.
+
+**Not run in a game yet**, and not checked at all: window and resolution changes, FSR's generator, and Frame
+Generation switched on and off with the present thread in these two ports.
 
 ### A start that doesn't end (2026-12-27)
 
