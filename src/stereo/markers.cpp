@@ -17,7 +17,8 @@
 namespace aco {
 namespace {
 using Microsoft::WRL::ComPtr;
-enum Layout { Sprite, Plain, Rich, Level, Logo, PlainLogo, Icon, PlainIcon, Text, TwoColors, LayoutCount };
+// Odyssey's (CHAIN) all follow a leader if one is bound; its Logo, RichLogo and TwoColorsLogo also lead.
+enum Layout { Sprite, Plain, Rich, Level, Logo, PlainLogo, Icon, PlainIcon, Text, TwoColors, RichLogo, TwoColorsLogo, LayoutCount };
 ComPtr<ID3D11GeometryShader> shaders[LayoutCount];
 ComPtr<ID3D11Buffer> anchors, icon_anchors, empty_anchors;
 ComPtr<ID3D11ShaderResourceView> anchor_view, icon_anchor_view;
@@ -138,16 +139,29 @@ float3 sight(float2 game) {
   return drawnView(game,beside/max(1-move.z*beside,0.02));
 }
 #endif
+#if defined(CHAIN) && defined(RICH)
+// Where the origin of the whole text stands on the screen, from any one of its letters.
+float2 textOrigin(Vertex vs[3], float2 a, float2 b, float2 c, float2 centre) {
+  float2 u = vs[1].local.xy-vs[0].local.xy, v = vs[2].local.xy-vs[0].local.xy;
+  float2 q = -vs[0].local.xy;
+  float det = u.x*v.y-u.y*v.x;
+  if (abs(det)>1e-10) centre = a+((q.x*v.y-q.y*v.x)*(b-a)+(u.x*q.y-u.y*q.x)*(c-a))/det;
+  return centre;
+}
+#endif
 [maxvertexcount(3)]
 void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   float2 a = vs[0].p.xy/vs[0].p.w, b = vs[1].p.xy/vs[1].p.w, c = vs[2].p.xy/vs[2].p.w;
-#ifdef HEAD
+#if defined(HEAD) || defined(CHAIN)
   // An icon is two triangles and 62 empty ones at its corner. They draw nothing, and what lies behind
   // the corner must not lead the text.
   if (abs((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)) < 1e-9) return;
 #endif
   float2 centre = (min(a,min(b,c)) + max(a,max(b,c)))*0.5;
   float nativeInvZ = 3.0/(vs[0].p.w+vs[1].p.w+vs[2].p.w);
+#if defined(CHAIN) && defined(RICH)
+  if (scale.w == 5 || scale.w == 7) centre = textOrigin(vs,a,b,c,centre);  // all letters decide as one
+#endif
   // The engine compresses even a distant billboard into a roughly 10 m HUD rig.
   // Match its cyclopean bearing to the original world target before testing visibility.
   float2 mono = centre;
@@ -169,10 +183,15 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
 #else
   const bool sighting = false;
 #endif
-  // Odyssey's flat HUD: icons (4) and their labels (5) move only when they line
-  // up with a visible tracked target. Labels sit beside their icons.
+#ifdef CHAIN
+  // Odyssey's flat HUD: an icon (4) moves only when it lines up with a visible tracked target, a text (5) only with
+  // the icon it belongs to. In the world (6, 7) a part without a leader finds its own depth.
+  bool hud = scale.w == 4 || scale.w == 5;
+  float hudRadius = scale.w == 5 ? 0 : 0.06;
+#else
   bool hud = scale.w >= 4;
   float hudRadius = scale.w == 5 ? 0.15 : 0.06;
+#endif
   bool matched = false;
   // Odyssey's compass, its top-left tour panel and the bottom control hints stay on the HUD plane.
   bool fixedHud = hud && ((abs(mono.x) < 0.36 && mono.y > 0.76 && mono.y < 1.0) || mono.y < -0.86 ||
@@ -187,7 +206,22 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
       bestError=error; targetInvZ=target.z; matched=true; ray=target.xy;
     }
   }
+#if defined(CHAIN) && defined(RICH)
+  // A marker's distance is drawn before its icon and stands under it. The map's texts lie thousands of metres away.
+  [loop] for (uint n=0; n<numTargets && scale.w == 7 && nativeInvZ > 0.1; ++n) {
+    float4 target=targets[n];
+    float2 diff=mono-target.xy;
+    diff.y -= clamp(diff.y,min(0,target.w),max(0,target.w));
+    float error=dot(diff,diff);
+    if (error<bestError && abs(diff.x)*nativeInvZ<0.03 && diff.y<0.02 && diff.y*nativeInvZ>-0.05) {
+      bestError=error; targetInvZ=target.z; matched=true; ray=target.xy;
+    }
+  }
+  bool alone = scale.w == 1;
+  [loop] for (uint t=0; t<numTargets && alone; ++t) {
+#else
   [loop] for (uint t=0; t<numTargets && !reticle && !hud && !sighting; ++t) {
+#endif
     float4 target=targets[t];
     float2 diff=mono-target.xy;
     diff.y -= clamp(diff.y,min(0,target.w),max(0,target.w));
@@ -267,15 +301,41 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     }
   }
 #endif
+#ifdef CHAIN
+  // A part takes the depth of the one drawn before it if the two belong together: the game puts all parts of a group at
+  // the same distance on its icon plane. On the HUD everything is at the same distance, and a part that stays leads too.
+  bool stays = (hud && (!matched || fixedHud)) || (scale.w == 7 && !matched);
+  if (stays && hud) invZ = scale.z;
+  uint parts;
+  Anchors.GetDimensions(parts);
+  float closest = 1e20, size = hud ? 1 : 2*nativeInvZ;
+  [loop] for (uint m=0;m<parts && scale.w >= 4;m+=3) {
+    float4 anchor = Anchors[m];
+    if (anchor.w <= 0) break;
+    float2 apart = abs(mono-anchor.xy);
+    bool beside = all(apart < float2(0.07,0.1)*size) || (scale.w == 5 && all(apart < float2(0.15,0.06)));
+    if (beside && abs(nativeInvZ*anchor.w-1) < 0.005 && dot(apart,apart) < closest) {
+      closest = dot(apart,apart); invZ = anchor.z; stays = false;
+    }
+  }
+#endif
 #ifdef RICH
+#ifdef CHAIN
+  if (alone) {
+#else
   if (!hud) {
+#endif
 #ifndef LEVEL
   // Use the projected local origin of the whole text mesh so every glyph chooses
   // the same preceding icon, even where the lettering crosses a depth edge.
+#ifdef CHAIN
+  centre = textOrigin(vs,a,b,c,centre);
+#else
   float2 u = vs[1].local.xy-vs[0].local.xy, v = vs[2].local.xy-vs[0].local.xy;
   float2 q = -vs[0].local.xy;
   float det = u.x*v.y-u.y*v.x;
   if (abs(det)>1e-10) centre = a+((q.x*v.y-q.y*v.x)*(b-a)+(u.x*q.y-u.y*q.x)*(c-a))/det;
+#endif
 #endif
   uint count;
   Anchors.GetDimensions(count);
@@ -312,14 +372,24 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
       v.p.xy = ndc*v.p.w;
     } else
 #endif
-    if (!fixedHud && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched)) v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
+#ifdef CHAIN
+    if (!stays && (!reticle || all(abs(mono) < 0.12)))
+#else
+    if (!fixedHud && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched))
+#endif
+      v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
 #ifdef LOGO
     Recorded rec;
     rec.vertex=v;
     // The label reader consumes the first record of each triangle. Keep the
     // actual target and hit in the second record for the lab's depth probe.
     // The third is the way from the game's view to the drawn one, for the label.
+#ifdef CHAIN
+    float reach = stays && !hud ? 0 : 1/nativeInvZ;  // a text that found nothing leads nothing
+    rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : float4(mono,invZ,reach);
+#else
     rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : float4(mono,invZ,1/nativeInvZ);
+#endif
     outStream.Append(rec);
 #else
     outStream.Append(v);
@@ -372,14 +442,16 @@ void markers_init(ID3D11Device* dev) {
                            "#define LOGO\n#define ICON\n",
                            "#define LOGO\n#define ICON\n#define PLAIN\n",
                            "#define TEXT\n",
-                           "#define TWO_COLORS\n"};
+                           "#define TWO_COLORS\n",
+                           "#define LOGO\n#define RICH\n",
+                           "#define LOGO\n#define TWO_COLORS\n"};
   for (int i = 0; i < LayoutCount; ++i) {
-    if (title::origins ? i == TwoColors : i == Icon || i == PlainIcon || i == Text) continue;
-    std::string hlsl = std::string(title::origins ? "#define HEAD\n" : "") + defines[i] + source;
+    if (title::origins ? i >= TwoColors : i == Icon || i == PlainIcon || i == Text || i == Level) continue;
+    std::string hlsl = std::string(title::origins ? "#define HEAD\n" : "#define CHAIN\n") + defines[i] + source;
     ComPtr<ID3DBlob> code;
     code.Attach(kernels::compile_code(hlsl.data(), hlsl.size(), "pharos_marker.hlsl", "gs_5_0"));
     if (!code) continue;
-    if (i == Logo || i == PlainLogo || i == Icon || i == PlainIcon) {
+    if (i == Logo || i == PlainLogo || i == Icon || i == PlainIcon || i == RichLogo || i == TwoColorsLogo) {
       const D3D11_SO_DECLARATION_ENTRY entry{0, "TEXCOORD", 6, 0, 4, 0};
       const UINT stride = 16;
       dev->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), &entry, 1, &stride, 1,
@@ -397,7 +469,7 @@ void markers_init(ID3D11Device* dev) {
     view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     view.Buffer.NumElements = kAnchorCount;
     dev->CreateShaderResourceView(anchors.Get(), &view, &anchor_view);
-    if (title::origins && SUCCEEDED(dev->CreateBuffer(&d, nullptr, &icon_anchors)))
+    if (SUCCEEDED(dev->CreateBuffer(&d, nullptr, &icon_anchors)))
       dev->CreateShaderResourceView(icon_anchors.Get(), &view, &icon_anchor_view);
     const float zeros[kAnchorCount * 4]{};
     D3D11_SUBRESOURCE_DATA data{zeros, 0, 0};
@@ -530,23 +602,13 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   if (occupied) return MarkerDraw::Game;
   constexpr UINT first_atlas = title::origins ? 70 : 69;
   const auto atlas = texture_at(ctx, first_atlas);
-  const bool bracket = sprite && page(atlas, 64, 64, title::origins ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC7_UNORM);
-  // The ordinary bow draws its left and right spread bars as separate 32x16 sprites.
-  bool odyssey_reticle = false;
-  if (two_colors && page(atlas, 4, 4, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) {
-    auto mask = texture_at(ctx, 70);
-    odyssey_reticle = page(mask, 128, 128, DXGI_FORMAT_BC7_UNORM) ||
-                      page(mask, 32, 16, DXGI_FORMAT_BC3_UNORM) || page(mask, 32, 32, DXGI_FORMAT_BC7_UNORM);
-  }
-  const bool reticle = odyssey_reticle || (plain && (page(atlas, 32, 32, DXGI_FORMAT_BC3_UNORM) ||
-                                 page(atlas, 32, 16, DXGI_FORMAT_BC3_UNORM) ||
-                                 page(atlas, 128, 128, DXGI_FORMAT_BC4_UNORM)));
+  const bool bracket = sprite && page(atlas, 64, 64, DXGI_FORMAT_BC3_UNORM);
+  const bool reticle = title::origins && plain && (page(atlas, 32, 32, DXGI_FORMAT_BC3_UNORM) ||
+                                                    page(atlas, 32, 16, DXGI_FORMAT_BC3_UNORM) ||
+                                                    page(atlas, 128, 128, DXGI_FORMAT_BC4_UNORM));
   const bool badge = marker_badge(plain, atlas);
   const bool label_background = bracket || (sprite && page(atlas, 16, 16, DXGI_FORMAT_BC3_UNORM_SRGB));
   const auto mask = badge || label_background ? texture_at(ctx, first_atlas + 1) : D3D11_TEXTURE2D_DESC{};
-  // Odyssey draws world icons both with the scene camera and on its flat HUD
-  // camera, where the same materials also draw the compass and the panels.
-  // The camera decides which role applies (cam_bind_marker).
   const bool can_record = empty_anchors && anchor_view && stream_available(ctx);
   const bool logo = marker_leads_text(badge, label_background, mask) && shaders[plain ? PlainLogo : Logo] && can_record;
   MarkerGroup::Step group{};
@@ -558,6 +620,10 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   if (logo) role = title::origins && badge ? MarkerRole::Badge : MarkerRole::Logo;
   if (rich) role = layout == Level ? MarkerRole::Level : MarkerRole::Label;
   if (reticle) role = MarkerRole::Reticle;
+  // Odyssey draws world icons both with the scene camera and on its flat HUD
+  // camera, where the same materials also draw the compass and the panels.
+  // The camera decides which role applies (cam_bind_marker).
+  if (!title::origins && !rich && !plain) role = odyssey_art(two_colors, atlas, texture_at(ctx, first_atlas + 1));
   ComPtr<ID3D11Texture2D> aim_source;
   D3D11_BOX center{};
   if (reticle && aim_pixel && aim_view) {
@@ -578,6 +644,8 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     }
   }
   int sight_eye = -1;
+  const bool chain = !title::origins && can_record && icon_anchor_view && shaders[Logo] && shaders[RichLogo] && shaders[TwoColorsLogo];
+  if (!title::origins && (!chain || plain)) return MarkerDraw::Game;  // Odyssey draws no marker with the plain shader
   const bool bound = cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye);
   last = {int(role), group};
   if (!bound) return MarkerDraw::Game;
@@ -591,15 +659,18 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   }
   if (group.record != MarkerGroup::Anchor::None) {
     const bool icon = group.record == MarkerGroup::Anchor::Icon;
-    layout = icon ? (plain ? PlainIcon : Icon) : plain ? PlainLogo : Logo;
+    layout = !title::origins ? (rich ? RichLogo : two_colors ? TwoColorsLogo : Logo)
+             : icon          ? (plain ? PlainIcon : Icon)
+             : plain         ? PlainLogo
+                             : Logo;
     const auto& records = icon ? icon_anchors : anchors;
     ctx->CopyResource(records.Get(), empty_anchors.Get());
     UINT start = 0;
     ctx->SOSetTargets(1, records.GetAddressOf(), &start);
-  } else if (group.read == MarkerGroup::Anchor::Icon) {
+  } else if (title::origins && group.read == MarkerGroup::Anchor::Icon) {
     layout = Text;
   }
-  if (rich && probe_requested.exchange(false)) ctx->CopyResource(probe_buffer.Get(), anchors.Get());
+  if (title::origins && rich && probe_requested.exchange(false)) ctx->CopyResource(probe_buffer.Get(), anchors.Get());
   auto history = marker_history_sample(depth.Get());
   ID3D11ShaderResourceView* led = group.read == MarkerGroup::Anchor::Icon    ? icon_anchor_view.Get()
                                   : group.read == MarkerGroup::Anchor::Label ? anchor_view.Get()
@@ -630,7 +701,9 @@ void markers_end(ID3D11DeviceContext* ctx, MarkerDraw draw) {
   if (draw == MarkerDraw::Game) return;
   if (draw == MarkerDraw::RecordLogo) {
     ctx->SOSetTargets(0, nullptr, nullptr);
-    if (!title::origins && probe_requested.exchange(false)) ctx->CopyResource(probe_buffer.Get(), anchors.Get());
+    // Odyssey's parts record in turns into the two.
+    if (!title::origins && probe_requested.exchange(false))
+      ctx->CopyResource(probe_buffer.Get(), last.step.record == MarkerGroup::Anchor::Icon ? icon_anchors.Get() : anchors.Get());
   }
   ID3D11ShaderResourceView* views[4]{};
   ID3D11Buffer* cb[2]{};

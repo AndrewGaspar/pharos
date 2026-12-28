@@ -744,8 +744,26 @@ number and the health bar follow three rules:
 **Odyssey's flat texts can lose letters sideways.** In the same run the map read "GAMEP LAY ICONS", "Leader ship" and "15000" with a zero out of
 line, and the death screen "D esynchronized", with the letters moved the opposite way in the right eye. A label on the flat HUD moves where it
 lines up with a tracked target, and each letter asks for itself (mode 5 of the marker shader; read in the code), so letters near a
-target's place on the screen leave their word. That cause isn't tested yet. Both rules date from November (6a93f37, e241dc3), so dev.53
-didn't bring them.
+target's place on the screen leave their word. Both rules date from November (6a93f37, e241dc3), so dev.53 didn't bring them.
+
+**Aegis dev.54 gives each label and each word one depth** (built and tested offline only; not yet seen in the game). Odyssey draws an enemy's
+health bar first, then the shield, then the number, and a marker's distance before its icon: the other way round from Origins. So the first
+part of a group finds its depth, and each later part takes it from the part before (`OdysseyGroup`, marker_label.h; `CHAIN` in the shader).
+It does so only when the two are at the same distance on the game's icon plane, within 0.5 %, and close together on the screen.
+
+- In the world the shield is no longer taken for the bow's dot. The dot and its spread bars are on the flat HUD camera, so nothing in the
+  world can be the sight. Level shields on the map stay with their numbers.
+- A text decides once, by the origin of the whole text. In the world it follows the part before it, or the tracked target it stands under,
+  or stays on the game's plane, as damage numbers do.
+- On the flat HUD only the two sprite shaders of tracked things and pointers can move, and a text only with such an icon drawn right before it.
+  Art of the shield's shader there (health, abilities, quests, menus) now always stays flat.
+- An icon or "!" drawn after a shield follows the shield, as in Origins. That is a guess at Odyssey's draws: no recording has a "!".
+
+`tools/interop-test/odyssey_markers_test.sh DXVK_DIR [FRAMES]` runs the real shader and the group rules on made-up labels across depth edges, and
+on the triangles recorded in r2, with made-up depth and targets. On lavapipe and on an AMD GPU none of 19237 checks failed: parts of a group stay
+within 0.02 of 1920 pixels of each other in all 104 frames with the enemy. A stand-in for the old rule, each part by itself and the number
+left alone, tears all of them. The recording doesn't say where a text's origin lies in it, so the test tries left, middle and right; `uidump`
+now writes it. Origins' nine marker shaders compile to the same bytes as before.
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
