@@ -6,7 +6,7 @@ struct quiver_mod;
 
 namespace aco {
 
-// Quiver mod SDK (core/quiver_mod.h 3.5). Pharos still takes its options from
+// Quiver mod SDK (core/quiver_mod.h 3.7). Pharos still takes its options from
 // pharos.ini; the SDK channel tells Quiver how the presented frames are packed (stereo), so its
 // HUD and Sight panel are drawn once per eye, and carries the phone's touch controls. Inert when
 // not running under Quiver.

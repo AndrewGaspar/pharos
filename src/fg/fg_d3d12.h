@@ -48,14 +48,14 @@ struct FgPair {
 };
 bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                        const FgPair& pair);
-// What the player is told about Frame Generation in 3D: `shown` in Quiver, which cuts texts at 48 bytes
-// (quiver_mod.h; a longer one doesn't compile), and `log`, the whole reason, in pharos.log.
+// What the player is told about Frame Generation in 3D: `shown` in Quiver, whose HUD shows 48 bytes
+// and which cut texts there before 3.6 (quiver_mod.h; a longer one doesn't compile), and `log`, the whole reason, in pharos.log.
 struct FgNote {
   const char* shown;
   const char* log;
   template <size_t N, size_t M>
   consteval FgNote(const char (&s)[N], const char (&l)[M]) : shown(s), log(l) {
-    static_assert(N - 1 <= 48, "Quiver cuts texts at 48 bytes");
+    static_assert(N - 1 <= 48, "Quiver's HUD shows 48 bytes of a text");
   }
   template <size_t N>
   consteval FgNote(const char (&s)[N]) : FgNote(s, s) {}
