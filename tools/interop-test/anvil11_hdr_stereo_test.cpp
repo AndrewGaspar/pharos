@@ -63,6 +63,19 @@ void check_gaslight_modes() {
   adjusted[3].Width = 3440;
   require(!fit_gaslight_headless_modes(adjusted, kNativeSbsOutput) && adjusted[2].Width == 2560,
           "require the true full-width carrier in the mode list");
+  // Without HDR: any refresh rate, and only the widths between one eye and the whole display.
+  std::array stream{mode(1920, 800, 90, 1), mode(1920, 1080, 90, 1), mode(2560, 1080, 90, 1),
+                    mode(2560, 1080, 60, 1), mode(2560, 1440, 90, 1), mode(3840, 1080, 90, 1)};
+  const auto stream_before = stream;
+  require(fit_gaslight_stream_modes(std::span<DXGI_MODE_DESC>(stream), kNativeSbsOutput) == 2 &&
+          stream[2].Width == 1920 && stream[2].RefreshRate.Numerator == 90 && stream[3].Width == 1920,
+          "ultrawide modes of the eye's height become the eye, with their own refresh rate");
+  for (size_t i : {0u, 1u, 4u, 5u})
+    require(!std::memcmp(&stream[i], &stream_before[i], sizeof(DXGI_MODE_DESC)), "other stream modes unchanged");
+  stream = stream_before;
+  stream[1].Width = 1680;
+  require(!fit_gaslight_stream_modes(std::span<DXGI_MODE_DESC>(stream), kNativeSbsOutput) && stream[2].Width == 2560,
+          "no eye mode in the list: leave it alone");
   std::puts("Gaslight mode-fit exact, physical modes preserved, wrong output/timing rejected");
 }
 

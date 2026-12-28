@@ -57,4 +57,22 @@ inline bool fit_gaslight_headless_modes(std::span<DXGI_MODE_DESC> modes, Extent 
   return true;
 }
 
+// The same choice without HDR, at any refresh rate: on a side-by-side display (3840x1080, two 1920x1080
+// eyes) Syndicate takes the widest mode of the display's height that it has an aspect class for, 2560x1080,
+// and renders that while the port expects one eye (rayblaster r174-r176: flat, no DLSS). Show such modes
+// as the eye. The list keeps its order, length and refresh rates. Returns how many modes changed.
+template <class Mode>
+inline unsigned fit_gaslight_stream_modes(std::span<Mode> modes, Extent carrier) {
+  const Extent eye{carrier.width / 2, carrier.height};
+  if (!eye.width || !eye.height) return 0;
+  if (std::ranges::none_of(modes, [&](const Mode& m) { return m.Width == eye.width && m.Height == eye.height; })) return 0;
+  unsigned changed = 0;
+  for (auto& mode : modes) {
+    if (mode.Height != eye.height || mode.Width <= eye.width || mode.Width >= carrier.width) continue;
+    mode.Width = eye.width;
+    ++changed;
+  }
+  return changed;
+}
+
 }  // namespace anvil11::hdr
