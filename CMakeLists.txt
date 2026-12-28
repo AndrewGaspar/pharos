@@ -98,6 +98,8 @@ set(D3D11_RENDER_SOURCES
   src/fg/color.cpp
   src/fg/fg.cpp
   src/fg/fg_d3d12.cpp
+  src/fg/startup_watch.cpp
+  src/fg/device_gate.cpp
   src/fg/vk_device_ext.cpp
   src/core/ctxhooks.cpp
   src/rig/occlusion.cpp
@@ -343,7 +345,7 @@ function(add_anvil11_port name executable title game)
     src/ports/anvil11_hdr_sr_shaders.cpp src/ports/anvil11_hdr_hud.cpp src/ports/anvil11_camera.cpp
     src/ports/anvil11_hdr_compose.cpp src/ports/anvil11_hdr_stereo.cpp src/ports/anvil11_hdr_fg_capture.cpp src/world/lodpatch.cpp
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/reflex/reflex.cpp
-    src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/d3d11.def
+    src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/fg/startup_watch.cpp src/fg/device_gate.cpp src/d3d11.def
     # AMD FSR 3.1 upscaling and frame generation (docs/FSR.md, "Gaslight and Lumiere").
     src/fsr/fsr.cpp src/fsr/shaders.cpp src/fsr/hlsl.cpp ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
     $<TARGET_OBJECTS:fsr_dxbc> ${FFX_HOST_SOURCES}

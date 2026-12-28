@@ -10,9 +10,13 @@
 #include "core/hook.h"
 #include "core/lab.h"
 #include "core/log.h"
+#include "core/quiver.h"
+#include "core/quiver_mod.h"
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
 #include "fg/color.h"
+#include "fg/fg_d3d12.h"
+#include "fg/startup_watch.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_sr.h"
@@ -87,6 +91,8 @@ const aco::Config& settings() {
   return backend_settings();
 }
 
+std::atomic<bool> g_lab_start{false};
+void lab_start() { g_lab_start = true; }
 int bootstrap_delay_ms() { return config().fg_bootstrap_delay_ms; }
 
 bool capture_enabled() {
@@ -105,6 +111,20 @@ bool dlss_g() {
 void watch(IDXGISwapChain* sc) { aco::fg_color::watch(sc); }
 void resize() { g_resized = true; }
 
+// "Frame Generation start" on the options page.
+void show_start() {
+  const char* text = !g_toggle.enabled                ? "off"
+                     : aco::fg12_bootstrap_failed()   ? "not available: see the mod's log"
+                     : aco::startup_overdue()         ? "didn't start: restart the game"
+                     : aco::fg12_bootstrapping()      ? "starting"
+                     : aco::fg12_started()            ? "ready"
+                                                      : "waits for the game's 3D scene";
+  static const char* shown = nullptr;
+  if (shown == text) return;
+  shown = text;
+  quiver_readout(aco::quiver_sdk(), "fg.start", text);
+}
+
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,
              bool stereo_image, bool hdr_chain) {
   const auto& cfg = config();
@@ -117,6 +137,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     return false;
   };
   g_toggle.update(cfg);
+  show_start();
   // [fg] backend=dlss needs an NVIDIA adapter; auto and fsr run FSR 3.1 frame interpolation on any
   // vendor (fg_d3d12.cpp decides once, at its start: docs/FSR.md, "Gaslight and Lumiere").
   const bool dlss_only = cfg.fg_backend == "dlss";
@@ -152,6 +173,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     ACO_LOG("fg: attached to the %s game swapchain %p on D3D11 device %p (%s)", hdr_chain ? "HDR" : "SDR",
             static_cast<void*>(sc), static_cast<void*>(device.Get()), threaded ? "present thread" : "inline");
   }
+  if (g_lab_start.exchange(false)) aco::fg12_start(sc);
   if (g_resized.exchange(false)) aco::fg12_break_history();
   if (!hdr_chain && g_hdr_generation) aco::fg12_break_history();
   if (!hdr_chain) g_hdr_generation = 0;

@@ -29,6 +29,7 @@
 #include "core/log.h"
 #include "core/quiver.h"
 #include "core/vtidx.h"
+#include "fg/device_gate.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
@@ -1015,6 +1016,10 @@ void register_lab_verbs() {
     return json_str(anvil11::trace::shaders(args[0], args.size() > 1 ? args[1] : ""));
   });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
+  lab_verb("fg-start", [](const std::vector<std::string>&, bool&) {  // start Frame Generation's D3D12 and NGX now
+    anvil11::fg::lab_start();
+    return json_str("starting with the next frame");
+  });
   lab_verb("hdr", [](const std::vector<std::string>& args, bool& ok) {
     using anvil11::hdr::DumpRequest;
     if (args.empty()) return anvil11::hdr::status();
@@ -1059,7 +1064,11 @@ void configure_process() {
 
 namespace aco {
 HMODULE d3d11_system_module() {
-  static HMODULE mod = port::system_library(L"d3d11.dll");
+  static HMODULE mod = [] {
+    const HMODULE m = port::system_library(L"d3d11.dll");
+    if (port::active()) device_gate_hook(m), device_gate_hook(GetModuleHandleW(L"dxgi.dll"));
+    return m;
+  }();
   return mod;
 }
 
@@ -1085,3 +1094,9 @@ void d3d11_swapchain_created(IDXGISwapChain* sc) {
   observe_swapchain(sc);
 }
 }  // namespace aco
+
+// The game imports dxgi.dll, so it is mapped by now, and nothing has called it yet.
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_ATTACH && port::active()) aco::device_gate_hook(GetModuleHandleW(L"dxgi.dll"));
+  return TRUE;
+}
