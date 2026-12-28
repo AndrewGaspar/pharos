@@ -24,6 +24,7 @@
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_lists.h"
 #include "ports/bifrost_markers.h"
+#include "ports/bifrost_ranges.h"
 #include "ports/bifrost_timing.h"
 
 using aco::orig;
@@ -37,6 +38,7 @@ namespace bifrost {
 namespace {
 const GUID layout_tag{0xab064932, 0x44f0, 0x4321, {0xb2, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x90}};
 const GUID camera_source_tag{0x5f0f3c1a, 0x2f0b, 0x4c55, {0x9b, 0x1e, 0x6a, 0x2d, 0x77, 0x10, 0x4e, 0x31}};
+const GUID heap_tag{0x2d0e7a55, 0x61c3, 0x4b0f, {0x8e, 0x31, 0x5c, 0x90, 0x7e, 0x24, 0xd1, 0x68}};
 const GUID list_tag{0xb71ab932, 0x7635, 0x4a01, {0xb1, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x91}};
 const GUID pass_tag{0xb4102301, 0x98f0, 0x4391, {0xb2, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x92}};
 const GUID hud_tag{0xb4102301, 0x98f0, 0x4391, {0xb2, 0x88, 0x11, 0x54, 0x26, 0xd8, 0x78, 0x93}};
@@ -91,7 +93,52 @@ struct View {
   DXGI_FORMAT format{};
   char kind{};
 };
-std::map<UINT64, View> descriptors;
+// What each descriptor shows, one array per heap. The game may not read or copy a descriptor while another thread
+// writes it, so the arrays need no lock either.
+struct Views {
+  View* first;
+  UINT stride;
+  bool operator==(const Views&) const = default;
+};
+Ranges<Views> heaps;
+struct HeapViews final : IUnknown {
+  std::atomic<ULONG> refs{1};
+  const UINT64 start;
+  const UINT stride;
+  View* const first;
+  HeapViews(UINT64 at, UINT count, UINT step)
+      : start(at), stride(step), first(static_cast<View*>(VirtualAlloc(nullptr, SIZE_T(count) * sizeof(View), MEM_COMMIT | MEM_RESERVE,
+                                                         PAGE_READWRITE))) {}
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    if (iid != __uuidof(IUnknown)) return E_NOINTERFACE;
+    *out = static_cast<IUnknown*>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const auto n = --refs;
+    if (!n) {
+      heaps.remove(start, {first, stride});
+      if (first) VirtualFree(first, 0, MEM_RELEASE);
+      delete this;
+    }
+    return n;
+  }
+};
+View* slot_at(UINT64 cpu, UINT64* left = nullptr) {
+  const auto* heap = cpu ? heaps.find(cpu) : nullptr;
+  if (!heap) return nullptr;
+  const auto index = (cpu - heap->start) / heap->value.stride;
+  if (left) *left = heap->bytes / heap->value.stride - index;
+  return heap->value.first + index;
+}
+const View* view_at(UINT64 cpu) {
+  const auto* view = slot_at(cpu);
+  return view && view->kind ? view : nullptr;
+}
 timing::Mutex lock{timing::Lock::descriptors};
 std::unordered_set<port::Entry*> sampled;
 
@@ -173,11 +220,7 @@ View describe(ID3D12Resource* res, DXGI_FORMAT format, char kind) {
   return {reinterpret_cast<UINT64>(res), d.Width, d.Height, format == DXGI_FORMAT_UNKNOWN ? d.Format : format, kind};
 }
 void write_descriptor(D3D12_CPU_DESCRIPTOR_HANDLE dest, const View& v) {
-  std::lock_guard guard(lock);
-  if (v.kind)
-    descriptors[dest.ptr] = v;
-  else
-    descriptors.erase(dest.ptr);
+  if (auto* view = slot_at(dest.ptr)) *view = v;
 }
 void WINAPI srv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
                 D3D12_CPU_DESCRIPTOR_HANDLE dest) {
@@ -275,34 +318,40 @@ HRESULT WINAPI create_heap(ID3D12Device* dev, const D3D12_DESCRIPTOR_HEAP_DESC* 
     if (!tracked(desc->Type)) return hr;
     auto start = heap->GetCPUDescriptorHandleForHeapStart().ptr;
     auto bytes = UINT64(desc->NumDescriptors) * dev->GetDescriptorHandleIncrementSize(desc->Type);
-    std::lock_guard guard(lock);
-    descriptors.erase(descriptors.lower_bound(start), descriptors.lower_bound(start + bytes));
+    auto* views = new HeapViews(start, desc->NumDescriptors, dev->GetDescriptorHandleIncrementSize(desc->Type));
+    if (views->first && SUCCEEDED(heap->SetPrivateDataInterface(heap_tag, views)))
+      heaps.add(start, bytes, {views->first, views->stride});
+    views->Release();
   }
   return hr;
 }
 void copy(ID3D12Device* dev, UINT nd, const D3D12_CPU_DESCRIPTOR_HANDLE* dst, const UINT* dl, UINT ns,
           const D3D12_CPU_DESCRIPTOR_HANDLE* src, const UINT* sl, D3D12_DESCRIPTOR_HEAP_TYPE type) {
   if (!tracked(type)) return;
-  UINT stride = dev->GetDescriptorHandleIncrementSize(type);
-  std::lock_guard guard(lock);
-  UINT d = 0, s = 0, di = 0, si = 0;
+  const UINT stride = dev->GetDescriptorHandleIncrementSize(type);
+  UINT64 d = 0, s = 0, di = 0, si = 0;
   while (d < nd && s < ns) {
-    if (di == (dl ? dl[d] : 1)) {
-      ++d;
-      di = 0;
+    const UINT64 dn = dl ? dl[d] : 1, sn = sl ? sl[s] : 1;
+    if (di >= dn) {
+      ++d, di = 0;
       continue;
     }
-    if (si == (sl ? sl[s] : 1)) {
-      ++s;
-      si = 0;
+    if (si >= sn) {
+      ++s, si = 0;
       continue;
     }
-    auto dest = dst[d].ptr + UINT64(di++) * stride;
-    auto it = descriptors.find(src[s].ptr + UINT64(si++) * stride);
-    if (it != descriptors.end())
-      descriptors[dest] = it->second;
-    else
-      descriptors.erase(dest);
+    // As many as both ranges and both heaps still hold.
+    UINT64 n = std::min(dn - di, sn - si), left = n;
+    auto* to = slot_at(dst[d].ptr + di * stride, &left);
+    n = std::min(n, left);
+    left = n;
+    const auto* from = slot_at(src[s].ptr + si * stride, &left);
+    n = std::min(n, left);
+    if (to && from)
+      memmove(to, from, n * sizeof(View));
+    else if (to)
+      std::fill_n(to, n, View{});
+    di += n, si += n;
   }
 }
 void WINAPI copy_ranges(ID3D12Device* dev, UINT nd, const D3D12_CPU_DESCRIPTOR_HANDLE* dst, const UINT* dl, UINT ns,
@@ -389,11 +438,7 @@ void note_camera(ID3D12GraphicsCommandList* list, Bindings& st, bool compute, UI
   auto offset = h.ptr - st.heap.gpu + UINT64(slot.offset) * st.heap.stride;
   if (offset >= st.heap.length) return;
   View view{};
-  {
-    std::lock_guard guard(lock);
-    auto v = descriptors.find(st.heap.cpu + offset);
-    if (v != descriptors.end() && v->second.kind == 'b') view = v->second;
-  }
+  if (const auto* v = view_at(st.heap.cpu + offset); v && v->kind == 'b') view = *v;
   if (compute) st.compute_view = view.id, st.compute_view_bytes = UINT(view.width);
   if (view.id && replay::tracking()) replay::camera(list, view.id, UINT(view.width));
   UINT parameter = compute ? st.compute_eye : st.graphics_eye;
@@ -509,28 +554,28 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
       if (!page) return true;
       auto layout = get<ID3D12RootSignature, Layout>(st.draw.signature, layout_tag);
       std::lock_guard guard(lock);
-      auto it = descriptors.find(address(st, layout.material.srv, 0));
-      if (it != descriptors.end() &&
-          page == ((it->second.width << 32) | (UINT64(it->second.height) << 16) | UINT(it->second.format)))
+      auto it = view_at(address(st, layout.material.srv, 0));
+      if (it &&
+          page == ((it->width << 32) | (UINT64(it->height) << 16) | UINT(it->format)))
         return true;
     }
     if (sh.ps && capture_hud.load() && st.draw.num_targets == 1) {
       auto layout = get<ID3D12RootSignature, Layout>(st.draw.signature, layout_tag);
       std::lock_guard guard(lock);
-      auto rt = descriptors.find(st.draw.targets[0].ptr);
-      if (rt != descriptors.end() && rt->second.width >= 640 && rt->second.height >= 320) {
+      auto rt = view_at(st.draw.targets[0].ptr);
+      if (rt && rt->width >= 640 && rt->height >= 320) {
         std::ostringstream assets;
         for (auto [space, table] : {std::pair{1, layout.pass}, std::pair{2, layout.temporal},
                                     std::pair{3, layout.material}, std::pair{4, layout.composite}}) {
           for (UINT i = 0; i < std::min(table.srv.count, 16u); ++i) {
-            auto t = descriptors.find(address(st, table.srv, i));
-            if (t != descriptors.end() && t->second.kind == 't' && t->second.height > 1)
-              assets << " " << space << "/" << i << "=" << t->second.width << "x" << t->second.height << "/"
-                     << int(t->second.format);
+            auto t = view_at(address(st, table.srv, i));
+            if (t && t->kind == 't' && t->height > 1)
+              assets << " " << space << "/" << i << "=" << t->width << "x" << t->height << "/"
+                     << int(t->format);
           }
         }
-        ACO_LOG("Bifrost HUD: vs %016llx ps %016llx rt %llx %llux%u%s", sh.vs, sh.ps, rt->second.id, rt->second.width,
-                rt->second.height, assets.str().c_str());
+        ACO_LOG("Bifrost HUD: vs %016llx ps %016llx rt %llx %llux%u%s", sh.vs, sh.ps, rt->id, rt->width,
+                rt->height, assets.str().c_str());
       }
     }
   }
@@ -540,11 +585,11 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
     auto kind = st.pass.marker;
     {
       std::lock_guard guard(lock);
-      auto page = descriptors.find(address(st, st.pass.material, 0));
-      if (page == descriptors.end() || page->second.kind != 't')
+      auto page = view_at(address(st, st.pass.material, 0));
+      if (!page || page->kind != 't')
         kind = MarkerKind::None;
       else {
-        auto& p = page->second;
+        auto& p = *page;
         kind = MarkerKind::None;
         if (st.pass.marker == MarkerKind::Reticle && p.width == 1920 && p.height == 1080 &&
             p.format == DXGI_FORMAT_BC4_UNORM)
@@ -575,18 +620,18 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
   std::unique_lock guard(lock);
   if (e->role == "PS/temporalaa.hlsl/PS_TemporalAA" && scene_taa(e->detail)) {
     auto read = [&](Slot slot) {
-      auto i = descriptors.find(address(st, slot, 0));
-      return i != descriptors.end() && i->second.kind == 'b' ? read_constants(i->second.id, UINT(i->second.width))
+      auto i = view_at(address(st, slot, 0));
+      return i && i->kind == 'b' ? read_constants(i->id, UINT(i->width))
                                                              : std::vector<float>{};
     };
     auto camera = read(st.pass.camera.cbv), temporal = read(st.pass.resources.cbv);
-    const auto scene = descriptors.find(address(st, st.pass.resources.srv, 0));
-    if (scene != descriptors.end() && scene->second.kind == 't' && camera.size() >= 82 * 4 &&
+    const auto scene = view_at(address(st, st.pass.resources.srv, 0));
+    if (scene && scene->kind == 't' && camera.size() >= 82 * 4 &&
         temporal.size() >= 7 * 4) {
       FrameInfo info{};
       info.width = UINT(temporal[8]);
       info.height = UINT(temporal[9]);
-      if (info.width && info.width <= scene->second.width && info.height && info.height <= scene->second.height) {
+      if (info.width && info.width <= scene->width && info.height && info.height <= scene->height) {
         info.jitter[0] = temporal[12];
         info.jitter[1] = temporal[13];
         memcpy(info.camera.view_to_world, camera.data() + 6 * 4, sizeof(info.camera.view_to_world));
@@ -594,9 +639,9 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
         memcpy(info.camera.prev_view_proj, camera.data() + 38 * 4, sizeof(info.camera.prev_view_proj));
         memcpy(info.world_to_clip, camera.data() + 30 * 4, sizeof(info.world_to_clip));
         info.camera.valid = true;
-        const auto out = descriptors.find(st.draw.targets[0].ptr);
-        auto* native = out != descriptors.end() && out->second.kind == 'r'
-                           ? reinterpret_cast<ID3D12Resource*>(out->second.id)
+        const auto out = view_at(st.draw.targets[0].ptr);
+        auto* native = out && out->kind == 'r'
+                           ? reinterpret_cast<ID3D12Resource*>(out->id)
                            : nullptr;
         guard.unlock();
         record_frame_size(list, info.width, info.height);
@@ -631,12 +676,12 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
     }
   }
   if (e->role == "PS/uicompositing.hlsl/PS_ShadePixel" && e->detail.starts_with("CompositeTextureInvSrcAlpha,")) {
-    auto scene = descriptors.find(address(st, st.pass.resources.srv, 1)),
-         out = descriptors.find(st.draw.targets[0].ptr);
-    if (scene != descriptors.end() && out != descriptors.end()) {
-      record_composite(list, scene->second.id, out->second.id);
-      if (scene->second.kind == 't') {
-        auto* native = reinterpret_cast<ID3D12Resource*>(scene->second.id);
+    auto scene = view_at(address(st, st.pass.resources.srv, 1)),
+         out = view_at(st.draw.targets[0].ptr);
+    if (scene && out) {
+      record_composite(list, scene->id, out->id);
+      if (scene->kind == 't') {
+        auto* native = reinterpret_cast<ID3D12Resource*>(scene->id);
         guard.unlock();
         if (composite(list, native, st.draw.pso, st.signature, st.roots, st.graphics_eye, st.graphics_eye_address,
                       draw))
@@ -648,9 +693,9 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
   if (sampled.count(e)) return false;
   std::ostringstream s;
   auto append = [&](UINT64 addr, const char* name, UINT slot, char kind) {
-    auto it = descriptors.find(addr);
-    if (it == descriptors.end() || it->second.kind != kind) return false;
-    auto& v = it->second;
+    auto it = view_at(addr);
+    if (!it || it->kind != kind) return false;
+    auto& v = *it;
     s << " " << name << slot << "=" << v.width << "x" << v.height << "/fmt" << int(v.format) << "#" << std::hex << v.id
       << std::dec;
     return true;

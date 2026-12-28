@@ -10,6 +10,7 @@
 #include "core/hyprland.h"
 #include "ports/bifrost_present.h"
 #include "ports/common.h"
+#include "ports/bifrost_ranges.h"
 #include "ports/bifrost_timing.h"
 
 namespace bifrost::dual {
@@ -33,15 +34,14 @@ T* twin(T* p) {
 struct Span {
   UINT64 bytes, base;
 };
-using Map = std::map<UINT64, Span>;
-Map cpu, gpu;
+Ranges<UINT64> cpu, gpu;  // descriptor heaps: the start of the right eye's
 using Aliases = std::multimap<UINT64, Span>;
 Aliases virtual_addresses;
 UINT64 largest_buffer{};
 timing::Mutex addresses{timing::Lock::addresses};
 struct Lifetime final : IUnknown {
   std::atomic<ULONG> refs{1};
-  UINT64 cpu{}, gpu{};
+  UINT64 cpu{}, gpu{}, right_cpu{}, right_gpu{};
   Aliases::iterator buffer = virtual_addresses.end();
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
     if (!out) return E_POINTER;
@@ -55,23 +55,18 @@ struct Lifetime final : IUnknown {
   ULONG STDMETHODCALLTYPE Release() override {
     auto n = --refs;
     if (!n) {
+      if (cpu) dual::cpu.remove(cpu, right_cpu);
+      if (gpu) dual::gpu.remove(gpu, right_gpu);
       std::lock_guard guard(addresses);
-      if (cpu) dual::cpu.erase(cpu);
-      if (gpu) dual::gpu.erase(gpu);
       if (buffer != virtual_addresses.end()) virtual_addresses.erase(buffer);
       delete this;
     }
     return n;
   }
 };
-UINT64 translated(Map& map, UINT64 a) {
-  if (!a) return a;
-  std::lock_guard guard(addresses);
-  auto i = map.upper_bound(a);
-  if (i == map.begin()) return a;
-  --i;
-  auto delta = a - i->first;
-  return delta < i->second.bytes ? i->second.base + delta : a;
+UINT64 translated(const Ranges<UINT64>& map, UINT64 a) {
+  const auto* range = a ? map.find(a) : nullptr;
+  return range ? range->value + (a - range->start) : a;
 }
 void record(ID3D12Resource* resource, ID3D12Resource* right) {
   if (FAILED(resource->SetPrivateDataInterface(twin_tag, right))) return;
@@ -206,12 +201,13 @@ void descriptors(ID3D12Device* dev, ID3D12DescriptorHeap* heap, const D3D12_DESC
   auto* token = new Lifetime;
   if (SUCCEEDED(heap->SetPrivateDataInterface(addresses_tag, token))) {
     auto size = UINT64(d.NumDescriptors) * dev->GetDescriptorHandleIncrementSize(d.Type);
-    std::lock_guard guard(addresses);
     token->cpu = heap->GetCPUDescriptorHandleForHeapStart().ptr;
-    cpu[token->cpu] = {size, right->GetCPUDescriptorHandleForHeapStart().ptr};
+    token->right_cpu = right->GetCPUDescriptorHandleForHeapStart().ptr;
+    cpu.add(token->cpu, size, token->right_cpu);
     if (d.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
       token->gpu = heap->GetGPUDescriptorHandleForHeapStart().ptr;
-      gpu[token->gpu] = {size, right->GetGPUDescriptorHandleForHeapStart().ptr};
+      token->right_gpu = right->GetGPUDescriptorHandleForHeapStart().ptr;
+      gpu.add(token->gpu, size, token->right_gpu);
     }
   }
   token->Release();
