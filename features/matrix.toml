@@ -586,7 +586,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Discovery Tour icons, the aimed
 valhalla = { state = "lab", evidence = 'PORTS.md "In r40 Synin’s scanning ring moved"; r40, r43' }
 syndicate = { state = "missing", evidence = 'GASLIGHT.md "Whether world markers are 3D-placed, for stereo"', note = "The whole HUD lies flat." }
 unity = { state = "missing", evidence = "static: src/ports/anvil11_stereo.cpp", note = "The whole HUD lies flat.", with = "syndicate" }
-mirage = { state = "missing", evidence = 'FANOUS.md "The interaction marker on the door"; r7', note = "The marker shows at the character's depth, not at its target's." }
+mirage = { state = "missing", evidence = 'FANOUS.md "The interaction marker on the door"; r7', note = "The marker shows at the character's depth, not at its target's. A plan with its first experiment is written; nothing is built." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 

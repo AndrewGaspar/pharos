@@ -113,8 +113,7 @@ Limits and faults:
   4,020 blocks without a match, no colour fault. Explained as a fading object right at the camera, by the control below;
   that same view wasn't found again.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.
-  Bifrost recognises a marker by its own draw. Mirage draws many icons with one indirect draw (r18) and its interface
-  shaders have no names in the bank, so that can't work here. Idea: set the depth per icon in the draw's instance data.
+  See "Markers at their target's depth" for the plan.
 - Seen: one quarter by day and at dusk; standing, turning fast, walking, running, climbing, swinging; the map; DLSS
   Native and Quality, and TAA. Not checked: water, interiors, cutscenes, Eagle Vision, HDR.
 
@@ -242,6 +241,61 @@ field of view are kept: the next step to changing those live.
 
 Missing against the other ports: Reflex, a frame rate cap, camera distance, field of view (`FOVScale` in the ini), HDR, and DLSS's
 model.
+
+## Markers at their target's depth: the plan
+
+**Nothing of this is built.** It rests on one recorded frame (r18), the game's shader bank and the executable, all read without the game.
+
+**Correction:** this file said that Mirage draws many icons with one indirect draw, so that no draw could be told apart. That was a
+misreading of the same frame. The interface has 15 indirect draws there, and the compute pass that writes their arguments
+(`FillBatchInstanceBufferClusteredIndexedNoCulling`) always writes an instance count of 1. So each is one object, and depth can be
+set per draw. Whether the door's marker was on screen in that frame isn't known, nor whether one object can hold several icons.
+
+What the frame shows (*static*):
+
+- Two of the 15 draws use the scene's camera block, 13 the interface's own. Three more draws are direct, with vertex buffers of their own.
+- Every object has a record in the game's large instance buffer (`t0/space2`). Its place is the pass's `b0/space2` [19].y + 2 × the
+  object's number. The first row's .w leads to the object's bounds: centre, radius, half size. The culling pass compares that centre
+  with the camera's position, so it is in the space of that camera. If the marker's centre is in the world, that is its target.
+- That buffer, the constants and the lists of batches are all in upload memory: the mod can read them on the CPU, without a readback.
+- The interface's vertex shaders aren't in the bank, and their outputs are unknown.
+
+**How to move one icon: shift the viewport for its draw,** in each eye by half the disparity of the target's distance, and set it
+back afterwards. An icon has a single depth, so a sideways shift is all it needs. This needs no shader, descriptor or copy of
+the instance buffer. Bifrost's way in Valhalla, a geometry shader, would need the outputs of each vertex shader, and Mirage's
+shaders are DXIL while Bifrost compiles DXBC. Giving the right eye its own instance records would mean a second buffer of 407 MB,
+because records are found by their row in it.
+
+What can go wrong:
+
+- The game may fill the instance buffer after it has recorded the draw. Then the mod would use the last frame's distance for that object.
+- Valhalla's shader also reads the scene's depth, so that an icon shown through a wall sits at the wall. A viewport can't do that.
+  The first version would put such an icon behind the wall, which is uncomfortable to look at; it needs an answer before shipping.
+- An icon near the screen's edge is cut a few pixels earlier in one eye.
+
+**The cheapest experiment: one start of the game, 3D, at the door from r7.** It needs two switches, only in the lab and read live:
+
+1. `[debug] icons=1` logs each interface draw once a second: its shaders, camera block, the object's bounds, and whether the
+   record was the same when the draw was recorded and when it was submitted.
+2. `[debug] icon_draw=N` shifts draw N by 20 px in the right eye. Step through the draws with a picture each: the one that moves
+   the marker is the marker's.
+3. From three places, compare the marker's place on screen with its centre through the scene camera.
+
+| Result | Then |
+|---|---|
+| The marker moves alone, and its centre lands on it within 2 px from all three places | build it as above |
+| It moves alone, but the centre isn't in the world | take the position from the game's icon controllers, below |
+| Other icons move with it | one object holds several: back to a shader |
+| No draw moves it | it is one of the direct draws, or in another list |
+
+**Second source for positions** (*static*): Bifrost takes marker positions from Valhalla's icon controllers, four tables of functions
+with the position in slot 28. Mirage has six tables of the same shape, 0x118 apart from 0x4954890, and the functions next to that slot
+match Valhalla's in order. Two of the six position functions are ordinary code (0x202da20 and 0x202db80, the first an entity's place).
+The other four jump into the protected part of the executable. Those weren't followed. Bifrost only swaps the pointer in the table, but
+whether the protection watches these tables isn't known, so this comes second and starts with the two ordinary ones.
+
+Before the experiment, the stand-in program can check the shift itself: one icon drawn the same way, its distance between the eyes
+measured against its distance in the scene.
 
 ## HDR
 
