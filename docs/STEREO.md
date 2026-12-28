@@ -268,7 +268,7 @@ all the way from the splash on):
 |---|---|
 | 3840x2160, the 3D monitor is X's main one | Every capture right; tag to split to first pair 7 ms; `on, 1920x2160 for each eye` |
 | 1920x1080 | The same, `on, 960x1080 for each eye; 1920x2160 if the game is set to 3840x2160` |
-| The other monitor is X's main one | Flat: `the game thinks it's on another monitor`, or `the window's shape isn't the picture's` |
+| The other monitor is X's main one, also with two 3840x2160 monitors | Never tagged. `the window's shape isn't the picture's` while the window is a strip, then `the game thinks it's on another monitor` |
 | On the 2D monitor | Flat: `this isn't a 3D display` |
 | No window rule for the tag | Flat after 3 s, tag taken off once: `the display doesn't split this window` |
 | `mode = auto` on `"sr"` | Flat |
@@ -283,20 +283,45 @@ as two squeezed halves for 7 s (the trial's log, 00:24:05.3 to 12.3).
 
 **Which monitor.** Under XWayland a game's place, size, mode list and pointer all come from X's main monitor
 (`xrandr --primary`; without one, the first). Origins changes *that* monitor's mode and puts its window at 0,0, also when
-the compositor shows the window on another one. The stand-in does the same and gives the trial's numbers: Hyprland's
-`pos=-5973,0` and `pos=-1707,0`, and a pointer stuck at x = 1919 while y still moves. Measured there, with the window
-opening on the 3840x2160 monitor:
+the compositor shows the window on another one. Measured with the stand-in, the window opening on the 3840x2160 monitor:
 
 | X's main monitor | Game size | Window | Pointer |
 |---|---|---|---|
-| 5120x1440 | 1920x1080 | a part of the monitor, 1280x2160 pixels | 1919 at every x once the game clips it to its window |
+| 5120x1440 | 1920x1080 | one of the three below | 1919 at every x once the game clips it to its window |
 | 5120x1440 | 3840x2160 | the mode is refused (-2), and the window is outside every monitor | doesn't move |
 | 3840x2160 | 1920x1080 or 3840x2160 | fills it | right, at five places |
 | 3840x2160, taken back while it runs | 3840x2160 | small again, 1272x686 | stuck at the edge |
 
-With `force_zero_scaling` X offers the scaled monitor's real 3840x2160 at 165 Hz; the other monitor's list doesn't have
-it. The trial's 2561x2160 is the main monitor's 1920x1080 as Wine shows it on 5120x1440 (2560 wide) with the other
-monitor's height. Size and monitor for a launch are Quiver's to set (its DISPLAY-PROFILES.md); Pharos only notices.
+The second row's window depends on what happens to it next, in pixels of the 3840x2160 monitor:
+
+| | Surface | The game's picture in it |
+|---|---|---|
+| Left alone | 1281x2160 at 1280,0 | stretched to fill it |
+| Hyprland holds it fullscreen | 3840x2160 | 2560x1440 at 1280,0: Wine enlarges 1920x1080 for the 5120x1440 monitor and centres it there |
+| Then the game goes to the desktop's mode and back, as Origins does 1.2 s after its first picture | 3840x2160 | 1920x1080 at 0,0, not enlarged: the top half of the left half |
+
+**The trial of 2026-12-28 was most likely the last one.** With the tag on, the left eye then gets both eyes' pictures next to
+each other over the whole width, in the top half, and the right eye gets none of them (stand-in: the left eye captured, the
+right eye's half of the surface black). The person saw a menu that was doubled, not around the middle, different for each eye
+and only in the top half. The trial's logs have the same numbers: the game's window 1920x1080, its surface 3840x2160 from
+00:24:12.629 on, no request for another place after 12.511 (Hyprland logs none from a window it holds fullscreen), and the
+round trip at 13.82. They don't say where in the surface the picture was, and the weave logs no rectangle, so this rests on
+the stand-in and the person's words. What held the window fullscreen isn't logged either; the stand-in is told to be.
+
+The picture stays small because Wine picks the enlargement when it makes a swapchain, and this one is made between the two
+modes (its trace: `Enabled fullscreen hack ... scaling from (1920,1080) -> (1920,1080)`). It lasted to the end of every run,
+8 to 10 s. The mod can't correct that, in 2D either: the picture is flat, but still small. Size and monitor for a launch are
+Quiver's to set (its DISPLAY-PROFILES.md).
+
+`window_fault()` compares, at least every 0.25 s and at once when the compositor says something new:
+
+- which monitor from the left Wine has the window on, and which one the compositor shows it on; then their sizes. The order
+  is what tells two monitors of one size apart: there the surface fills the monitor and every size agrees.
+- the window's surface with the monitor. A game that covers its monitor has to fill the shown one; a smaller window is fine,
+  as the compositor splits the window and not the monitor, unless more than a tenth of it is outside.
+- the window's shape with the picture's, and the game's size with the monitor's shape: bars at the sides move the middle.
+
+With `force_zero_scaling` X offers the scaled monitor's real 3840x2160 at 165 Hz; the other monitor's list doesn't have it.
 
 If Quiver stays open across a compositor restart, a new game can inherit the retired
 `HYPRLAND_INSTANCE_SIGNATURE`. Pharos first tries that instance. If the connection fails,
