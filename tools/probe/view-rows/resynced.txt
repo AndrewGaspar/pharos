@@ -1,0 +1,37 @@
+# Black Flag Resynced: the rows of constant blocks that the sideways move may change (docs/ANVIL12_VIEW.md).
+# A shader that reads the block takes these rows for the camera (static, judged from the shader bank, 2026-12-27).
+#   group  space  declared bytes  rows  shaders
+# rows: the first row of a field; 2-7 any of them; 23+45 every 45th from 23. shaders: name patterns as probe-report prints them last,
+# * for every pipeline that binds the slot (space 1 only: the main camera's block is recognised by content too), or
+# "unnamed" for pipelines whose shaders aren't in the bank.
+main       1  5156   0,1,4,16,32,44,52,57,59,65,83                        *
+mph        4  23700  7,166-197,230-261,294-325,424-615                    MPHCullInstances*
+mph        4  23684  6,165-196,229-260,293-324,423-614                    MPHCullClusters*
+mph        5  23108  193-224,257-288                                      MPHCullBVH*
+cull       2  15032  899                                                  CullInstancesBinary*
+cull       4  1080   12-27                                                CullPassBatches*Frustum*
+cull       5  1456   0,2-7,69,77                                          ClusteredInstanceCulling*
+light      2  3312   3,22                                                 LocalSkylightUpdateHQ*
+light      3  2360   1                                                    DeferredLightingTilingClassifier*
+light      3  6480   5,6                                                  VolumetricFog_*
+light      5  6316   1                                                    VolumetricFog_LightCullmask*
+light      5  304    1                                                    VolumetricFog_SunSkyLighting*
+light      7  112    0                                                    SunSkyModelClouds
+hair       3  17384  1-6                                                  HairStrandsCulling
+hair       3  17384  23+45                                                HairStrandsProcessGuide*,HairStrandsWriteGuides*WriteDensityData*
+# The state of these lives on from frame to frame: last, and one at a time.
+water      3  888    2                                                    CbtComputeVertexPositions*
+water      3  552    0                                                    CbtClassifyWorldSpaceTriangleArea
+water      3  136    0,4                                                  WaterParticlesSoundProbeUpdate
+water      4  1056   6                                                    GpuCompositing_WaterCombineWaves_Detailed*
+water      5  280    1                                                    SimulateRainDrops*
+splash     1  5156   251,288                                              *
+# Read like a camera, but so are other things: only after a value has confirmed them.
+unsure     2  256    1                                                    CullPointCloudLeafNodes
+unsure     3  17384  27+45                                                HairStrandsProcessDensityUseHZB*
+unsure     4  256    0                                                    SunFlareOcclusion*,TAAClassificationCullTiles*
+unsure     5  256    0                                                    ClusteredDecalsCullHighCluster*
+# Can't be judged: a camera's place stands there, and the shaders aren't in the bank.
+materials  2  512    9,13                                                 unnamed
+materials  4  512    9,13                                                 unnamed
+materials  5  512    4,12                                                 unnamed

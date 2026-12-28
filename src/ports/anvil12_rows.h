@@ -1,0 +1,26 @@
+#pragma once
+#include <string>
+#include <vector>
+
+#include "ports/anvil12_state.h"
+
+// Which rows of which constant blocks the sideways move may change (docs/ANVIL12_VIEW.md). A camera found by value
+// can be leftover memory, so a row moves only if a shader of the pipeline that reads the block takes it for the camera.
+// The list is anvil12-rows.txt beside the DLL, made by tools/lab/view-rows. Without it nothing moves.
+namespace anvil12::rows {
+struct Rule {
+  std::string group, name;  // name: the shader's, or *, or unnamed
+  UINT space{}, size{};     // b0/space, the size in bytes that the shader declares
+  struct Span {
+    UINT from, to, step;
+  };
+  std::vector<Span> spans;
+  bool allows(UINT row) const;                // a field that starts there
+  bool ranges_over(UINT row, UINT count) const;  // any of these rows is in a range: each is then judged by itself
+  // A block is bound with its size rounded up; 0 is a root constant buffer, which has none. Anything else is another layout.
+  bool fits(UINT bound) const { return !bound || bound == (size + 255) / 256 * 256; }
+};
+// The rules for what a pipeline reads. Never freed. The list is read at the first call.
+const std::vector<const Rule*>& of(const Pipeline* pipeline);
+bool has_group(const std::string& name);
+}  // namespace anvil12::rows

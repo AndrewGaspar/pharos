@@ -99,6 +99,7 @@ void created_list(HRESULT hr, void** out, bool open, ID3D12PipelineState* pipeli
   hook_list(list.Get());
   if (open && g_follower) g_follower->begin(list.Get());
 #ifdef ANVIL12_VIEW
+  if (open && g_follower) g_follower->pipeline(list.Get(), pipeline_of(pipeline));
   if (open && times::g_on) times::begin(list.Get(), pipeline);
 #endif
   if (!open || !recording()) return;

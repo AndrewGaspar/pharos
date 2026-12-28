@@ -1,8 +1,10 @@
 // Checks the sideways move (src/ports/anvil12_shift.cpp) without a game: writes constant blocks shaped like
 // Resynced's, lets the GPU copy out what it reads, and compares that with blocks made for a camera that really
 // stands there.
-//   anvil12-view-test DISTANCE [SECOND [MOTION [near]]]    the distance the DLL was set to; SECOND is set live, without b0/4
-//   MOTION: walk (and turn), spot (turn fast without moving), or millimetres a frame. near: close to the world's origin.
+//   anvil12-view-test DISTANCE [SECOND [MOTION [near]]]    the distance the DLL was set to; SECOND is set live, without
+//                                                          the group cull and with the group unnamed
+//   MOTION: walk (and turn), spot (turn fast without moving), slow (stand still, then present slowly: the move must end by
+//   itself), or millimetres a frame. near: close to the world's origin.
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
@@ -13,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,7 +28,7 @@ namespace {
     const HRESULT hr_ = (x);                                                                           \
     if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
   } while (0)
-constexpr UINT frames = 200, turn_ends = 40, live_at = 96, live_by = 140;
+constexpr UINT frames = 200, turn_ends = 40, live_at = 96, live_by = 140, slow_from = 170;
 constexpr UINT unbound_from = 60, unbound_to = 150;  // the still block isn't used in between
 constexpr UINT scene_size = 5376, cull_size = 1280, still_size = 512;  // bytes
 const char shader[] = R"(
@@ -34,9 +37,13 @@ cbuffer Cull : register(b0, space4) { float4 cull[80]; };
 cbuffer Still : register(b0, space5) { float4 still[32]; };
 cbuffer What : register(b1) { uint what, first; };
 RWStructuredBuffer<float4> output : register(u0);
+#ifdef STRAY  // reads the slot of the culling constants, but isn't in the list
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { output[first + id.x] = cull[id.x]; }
+#else
 [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
   output[first + id.x] = what == 0 ? scene[id.x] : what == 1 ? cull[id.x] : still[id.x];
 }
+#endif
 )";
 
 // ---------------------------------------------------------------- what the engine derives from a camera
@@ -115,6 +122,8 @@ Out scene(const Frame& f, double s) {
   // Things that must stay: a direction, a snapped grid's origin, sizes.
   const double sun[3] = {.36, .48, .8}, grid[3] = {-6272, 2312, 0}, size[3] = {1920, 1080, 1. / 1920};
   o.put(1200, sun, 1, 0), o.put(1216, grid, 1, 8), o.put(1232, size, 1, 1. / 1080);
+  // Leftover memory: the camera's true place in rows that no shader reads as one.
+  o.put(4800, f.now.eye, 1, 1), o.put(4864, f.now.to_view());
   return o;
 }
 Camera light(const Frame& f) { return {.7, -.9, {f.now.eye[0] - 80, f.now.eye[1] + 40, 120}}; }
@@ -165,6 +174,13 @@ Out still(const Frame& f, double s) {
   return o;
 }
 // The largest difference, in units of what 32 bits can hold at the size of the numbers involved.
+// What the list lets move: all but row 10, the third of four planes in a row.
+std::vector<float> cull_moved(const Frame& f, double s) {
+  auto v = cull(f, s).v;
+  const auto still = cull(f, 0).v;
+  std::copy_n(still.begin() + 40, 4, v.begin() + 40);
+  return v;
+}
 bool equal(const char* what, UINT frame, const float* got, const std::vector<float>& want, bool exact) {
   for (size_t i = 0; i < want.size(); ++i) {
     const double allowed = exact ? 0 : 2e-3 + 4e-7 * std::abs(want[i]);
@@ -210,12 +226,31 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12RootSignature> root;
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   auto compile = reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
-  if (FAILED(compile(shader, sizeof(shader) - 1, "test", nullptr, nullptr, "main", "cs_5_1", 0, 0, &code, &errors)))
-    return printf("FAILED shader: %s\n", errors ? static_cast<char*>(errors->GetBufferPointer()) : "?"), 1;
-  D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-  pd.pRootSignature = root.Get(), pd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
-  ComPtr<ID3D12PipelineState> pipeline;
-  CHECK(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline)));
+  ComPtr<ID3D12PipelineState> pipeline, stray;
+  std::string digest;
+  for (ComPtr<ID3D12PipelineState>* made : {std::addressof(stray), std::addressof(pipeline)}) {
+    const D3D_SHADER_MACRO macros[] = {{"STRAY", "1"}, {}};
+    if (FAILED(compile(shader, sizeof(shader) - 1, "test", made == std::addressof(stray) ? macros : nullptr, nullptr, "main", "cs_5_1", 0, 0,
+                       &code, &errors)))
+      return printf("FAILED shader: %s\n", errors ? static_cast<char*>(errors->GetBufferPointer()) : "?"), 1;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = root.Get(), pd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+    CHECK(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(made->GetAddressOf())));
+    digest.clear();
+    for (int i = 0; i < 16; ++i) {
+      char two[3];
+      sprintf(two, "%02x", static_cast<const unsigned char*>(code->GetBufferPointer())[4 + i]);
+      digest += two;
+    }
+  }
+
+  {  // what tools/lab/view-rows would write for this program
+    FILE* list = fopen("anvil12-rows.txt", "wb");
+    if (!list) return printf("FAILED: can't write the list\n"), 1;
+    fprintf(list, "* main 1 5376 4,8,16,32,36,44,57-60,64 *\n%s cull 4 1280 0-9,11-79 main\n%s still 5 512 0+8 main\n"
+            "unnamed unnamed 4 1280 0-9,11-79 unnamed\n", digest.c_str(), digest.c_str());
+    fclose(list);
+  }
 
   auto buffer = [&](D3D12_HEAP_TYPE type, UINT64 size, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
     D3D12_HEAP_PROPERTIES hp{type};
@@ -236,7 +271,7 @@ int main(int argc, char** argv) {
   CHECK(readback->Map(0, nullptr, reinterpret_cast<void**>(&result)));
   const auto va = upload->GetGPUVirtualAddress();
 
-  D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 24, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> visible;
   CHECK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&visible)));
   const UINT step = dev->GetDescriptorHandleIncrementSize(hd.Type);
@@ -287,10 +322,11 @@ int main(int argc, char** argv) {
     memcpy(mapped + at, a.v.data(), scene_size);
     memcpy(mapped + at + 5632, b.v.data(), scene_size);
     memcpy(mapped + at + 11264, c.v.data(), cull_size);
+    memcpy(mapped + at + 12544, c.v.data(), cull_size);  // the same for the pipeline that isn't listed
     if (frame <= turn_ends) memcpy(mapped + still_at, still(f, 0).v.data(), still_size);
-    const auto cpu = visible->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(slot) * 4 * step;
-    const UINT64 where[4] = {va + at, va + at + 11264, va + at + 5632, va + at + 11264};
-    for (UINT i = 0; i < 4; ++i) {
+    const auto cpu = visible->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(slot) * 6 * step;
+    const UINT64 where[6] = {va + at, va + at + 11264, va + at + 5632, va + at + 11264, va + at, va + at + 12544};
+    for (UINT i = 0; i < 6; ++i) {
       const D3D12_CONSTANT_BUFFER_VIEW_DESC view{where[i], i & 1 ? cull_size : scene_size};
       dev->CreateConstantBufferView(&view, {cpu + SIZE_T(i) * step});
     }
@@ -306,7 +342,7 @@ int main(int argc, char** argv) {
       if (with_still && l == list.Get()) l->SetComputeRootConstantBufferView(1, va + still_at);
       l->SetComputeRootUnorderedAccessView(3, output->GetGPUVirtualAddress());
     }
-    const auto gpu = visible->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(slot) * 4 * step;
+    const auto gpu = visible->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(slot) * 6 * step;
     auto copy = [&](ID3D12GraphicsCommandList* l, UINT table, UINT what, UINT to, UINT bytes) {
       l->SetComputeRootDescriptorTable(0, {gpu + UINT64(table) * step});
       const UINT values[2] = {what, to / 16};
@@ -317,6 +353,9 @@ int main(int argc, char** argv) {
     copy(early.Get(), 2, 0, 5632, scene_size), copy(early.Get(), 2, 1, 11264, cull_size);
     CHECK(early->Close());
     copy(list.Get(), 0, 0, 0, scene_size);
+    list->SetPipelineState(stray.Get());
+    copy(list.Get(), 4, 1, 13312, cull_size);
+    list->SetPipelineState(pipeline.Get());
     if (with_still) copy(list.Get(), 0, 2, 12544, still_size);
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Transition = {output.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
@@ -336,16 +375,19 @@ int main(int argc, char** argv) {
       const std::string path = std::string(getenv("QUIVER_LAB_RUN_DIR")) + "\\anvil12-shift.ini";
       FILE* ini = fopen(path.c_str(), "wb");
       if (!ini) return printf("FAILED: no %s\n", path.c_str()), 1;
-      fprintf(ini, "[shift]\r\ndistance=%g\r\nskip=b0/3, b0/4/1280\r\n", second);
+      fprintf(ini, "[shift]\r\ndistance=%g\r\ngroups=main, still, unnamed\r\n", second);
       fclose(ini);
     }
-    if (!changed || frame < live_at || frame > live_by) {
+    const bool slow = motion == "slow" && frame >= slow_from;
+    if (slow && frame < slow_from + 5) Sleep(200);
+    if (slow ? frame > slow_from + 5 : !changed || frame < live_at || frame > live_by) {
       const bool late = changed && frame > live_by;
-      const double s = late ? second : first, culled = late ? 0 : s;
+      const double s = slow ? 0 : late ? second : first, culled = late ? 0 : s, strayed = late ? s : 0;
       const auto* got = reinterpret_cast<const float*>(result);
       if (!equal("main view", frame, got, scene(f, s).v, !s) || !equal("shadow view", frame, got + 1408, b.v, true) ||
           // Nothing can know the camera before the very first frame has shown it.
-          (frame && !equal("culling", frame, got + 2816, cull(f, culled).v, !culled)) ||
+          (frame && !equal("culling", frame, got + 2816, cull_moved(f, culled), !culled)) ||
+          !equal("another pipeline's block", frame, got + 3328, cull_moved(f, strayed), !strayed) ||
           (with_still && !equal("still block", frame, got + 3136, still(f, s).v, !s)))
         return 1;
       ++checked;

@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Joins the rows that the sideways move may change with a game's shaders (docs/ANVIL12_VIEW.md).
+
+  tools/lab/view-rows tools/probe/view-rows/resynced.txt shaders.tsv anvil12-rows.txt [--capture frame-1.txt ...]
+shaders.tsv comes from `tools/lab/port-shaders <game> --all <install> shaders.tsv`. The result goes beside the
+anvil12-view build's d3d12.dll; keep both out of the repository. Every rule must name shaders that declare its slot. With
+captures, also compares the size each pipeline had bound with the declared one."""
+import argparse
+import fnmatch
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def rules(path):
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        fields = line.split("#")[0].split()
+        if not fields:
+            continue
+        if len(fields) != 5 or not re.fullmatch(r"\d+([-+]\d+)?(,\d+([-+]\d+)?)*", fields[3]):
+            sys.exit(f"{path}:{number}: not a rule: {line}")
+        group, space, size, rows, shaders = fields
+        if shaders == "*" and space != "1":
+            sys.exit(f"{path}:{number}: only the main camera's block may be moved for every pipeline")
+        yield group, int(space), int(size), rows, shaders
+
+
+def shaders_of(path):
+    """digest -> {name}, and the constant slots it declares"""
+    names, slots = defaultdict(set), defaultdict(set)
+    for line in open(path, encoding="utf-8"):
+        digest, _, rest = line.rstrip("\n").split("\t", 2)
+        name, _, bindings = rest.partition(",")
+        names[digest].add(name.strip())
+        slots[digest].update(int(s) for s in re.findall(r"\bb0/space(\d+)", bindings))
+    return names, slots
+
+
+def bound(path):
+    """digest, space -> sizes seen at a draw or dispatch"""
+    pipelines, kinds, sizes = {}, {}, defaultdict(set)
+    current, key, stage = (), "", {"g": {}, "c": {}}
+    for raw in open(path, encoding="utf-8", errors="replace"):
+        line = raw.strip()
+        if line.startswith("PSO "):
+            _, key, text = line.split(" ", 2)
+            pipelines[key] = re.findall(r"\b[a-z]s=([0-9a-f]{32})", text)
+            kinds[key] = "compute" if " cs=" in text else "graphics"
+    for raw in open(path, encoding="utf-8", errors="replace"):
+        line = raw.strip()
+        word = line.split(" ", 1)[0]
+        if word == "LIST":
+            current, stage = (), {"g": {}, "c": {}}
+        elif word in ("pso", "clear-state"):
+            key = line.split()[1]
+            current = pipelines.get(key, ())
+        elif word == "root":
+            stage[line.split()[1]] = {}
+        elif word in ("table", "view"):
+            _, which, index, text = (line + " ").split(" ", 3)
+            stage[which][index] = [(int(s), int(n)) for s, n in re.findall(r"\bb0/(\d+)=\[?b:R\d+\+0x[0-9a-f]+/(\d+)", text)]
+        elif word in ("draw", "dispatch", "dispatch-mesh", "indirect"):
+            for table in stage["c" if "compute" in kinds.get(key, "") else "g"].values():
+                for space, size in table:
+                    for digest in current:
+                        sizes[digest, space].add(size)
+    return sizes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("rules")
+    parser.add_argument("shaders")
+    parser.add_argument("output")
+    parser.add_argument("--capture", nargs="*", default=[])
+    args = parser.parse_args()
+    names, slots = shaders_of(args.shaders)
+    seen = defaultdict(set)
+    for path in args.capture:
+        for key, found in bound(path).items():
+            seen[key] |= found
+    lines, bad = [], 0
+    unnamed = set()
+    for group, space, size, rows, patterns in rules(args.rules):
+        if patterns in ("*", "unnamed"):
+            lines.append(f"{patterns} {group} {space} {size} {rows} {patterns}")
+            if patterns == "unnamed":
+                unnamed.add(space)
+            continue
+        found, ran, wrong = 0, 0, set()
+        for digest, own in sorted(names.items()):
+            name = next((n for n in sorted(own) if any(fnmatch.fnmatchcase(n, p) for p in patterns.split(","))), None)
+            if not name or space not in slots[digest]:
+                continue
+            sizes = seen.get((digest, space), set())
+            ran += bool(sizes)
+            if sizes - {(size + 255) // 256 * 256}:
+                wrong.add((name, *sorted(sizes)))
+                continue  # another layout under the same name
+            found += 1
+            lines.append(f"{digest} {group} {space} {size} {rows} {name}")
+        if not found:
+            bad += 1
+        print(f"{group:<10}b0/space{space} {size:>6} {patterns}: {found} shaders, {ran} seen bound" + ("" if found else "  <- NONE"))
+        for name, *sizes in sorted(wrong):
+            print(f"{'':<10}left out, bound with {sizes}: {name}")
+    # What has a name isn't "unnamed", whatever slots it declares: a slot can stay bound for a pipeline that doesn't read it.
+    known = sorted(names) if unnamed else []
+    lines += [f"known {d}" for d in known]
+    Path(args.output).write_text("\n".join(lines) + "\n")
+    print(f"{len(lines) - len(known)} rules and {len(known)} known shaders written to {args.output}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

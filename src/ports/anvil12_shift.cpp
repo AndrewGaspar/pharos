@@ -1,6 +1,7 @@
-// Every constant block a submitted command list reads is looked at just before the list goes to the GPU. The main
-// camera is read from b0/space1; whatever is tied to its position in any block, whatever the slot, is moved along
-// its right axis, in the game's own upload memory. Nothing in the game's executable is touched.
+// Each draw's and dispatch's pipeline says which rows of which constant blocks its shaders take for the camera
+// (anvil12_rows.h). Just before a list goes to the GPU, the main camera is read from b0/space1, and what is tied to its
+// position in those rows is moved along its right axis, in the game's own upload memory. Nothing in the game's
+// executable is touched.
 #include "ports/anvil12_shift.h"
 
 #include <smmintrin.h>
@@ -19,20 +20,32 @@
 #include "core/log.h"
 #include "ports/anvil12_camera.h"
 #include "ports/anvil12_out.h"
+#include "ports/anvil12_rows.h"
 #include "ports/anvil12_state.h"
 #include "ports/anvil12_streamline.h"
 
 namespace anvil12::shift {
 namespace {
-// ---------------------------------------------------------------- what a list binds
+// ---------------------------------------------------------------- what a list's draws and dispatches read
 struct Use {
   const Param* param;  // of a root signature's record, which is never freed
   UINT64 value;        // a table's GPU handle or a root constant buffer's address
+  const rows::Rule* rule;
   bool operator==(const Use&) const = default;
 };
+struct Hash {
+  size_t operator()(const Use& u) const {
+    return size_t((u.value ^ reinterpret_cast<uintptr_t>(u.param)) * 0x9e3779b97f4a7c15ull ^ reinterpret_cast<uintptr_t>(u.rule));
+  }
+};
 struct List {
-  Root* root[2]{};  // graphics, compute
-  std::vector<Use> uses;
+  struct Stage {
+    Root* root{};
+    std::vector<UINT64> values;  // by root parameter
+  } stage[2];                    // graphics, compute: each keeps its own bindings
+  const std::vector<const rows::Rule*>* rules{};  // of the pipeline that is set
+  bool compute{}, changed{};
+  std::unordered_set<Use, Hash> uses;
 };
 std::shared_mutex g_lists_lock;
 std::unordered_map<ID3D12CommandList*, std::unique_ptr<List>> g_lists;  // kept: an address is reused with a new Reset
@@ -57,35 +70,56 @@ List& list_of(ID3D12CommandList* list) {
 }
 void begin(ID3D12CommandList* list) {
   auto& l = list_of(list);
-  l.root[0] = l.root[1] = nullptr;
+  for (auto& s : l.stage) s.root = nullptr, s.values.clear();
+  l.rules = nullptr;
   l.uses.clear();
 }
-void root(ID3D12CommandList* list, bool compute, Root* r) { list_of(list).root[compute] = r; }
+void pipeline(ID3D12CommandList* list, Pipeline* p) {
+  auto& l = list_of(list);
+  l.rules = &rows::of(p);
+  l.compute = p && p->text.find(" cs=") != std::string::npos;
+  l.changed = true;
+}
+void root(ID3D12CommandList* list, bool compute, Root* r) {
+  auto& s = list_of(list).stage[compute];
+  if (r == s.root) return;  // setting the same one again keeps the bindings
+  s.root = r;
+  s.values.assign(r ? r->params.size() : 0, 0);
+}
 void bind(ID3D12CommandList* list, bool compute, UINT index, UINT64 value) {
   auto& l = list_of(list);
-  const auto* r = l.root[compute];
-  if (!r || index >= r->params.size()) return;
-  const auto& p = r->params[index];
-  const bool constants =
-      p.type == D3D12_ROOT_PARAMETER_TYPE_CBV ||
-      (p.type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE &&
-       std::any_of(p.ranges.begin(), p.ranges.end(), [](const Range& x) { return x.type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV; }));
-  if (constants && (l.uses.empty() || l.uses.back() != Use{&p, value})) l.uses.push_back({&p, value});
+  auto& values = l.stage[compute].values;
+  if (index >= values.size() || values[index] == value) return;
+  values[index] = value;
+  l.changed = true;
+}
+bool holds(const Param& p, UINT space) {  // register b0 of this space
+  if (p.type == D3D12_ROOT_PARAMETER_TYPE_CBV) return !p.base && p.space == space;
+  return p.type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE && std::any_of(p.ranges.begin(), p.ranges.end(), [&](const Range& r) {
+    return r.type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV && !r.base && r.space == space && r.count && r.offset != UINT_MAX;
+  });
+}
+void work(ID3D12CommandList* list) {
+  auto& l = list_of(list);
+  if (!l.changed) return;
+  l.changed = false;
+  const auto& s = l.stage[l.compute];
+  if (!l.rules || !s.root) return;
+  for (const auto* rule : *l.rules)
+    for (size_t i = 0; i < s.values.size(); ++i)
+      if (s.values[i] && holds(s.root->params[i], rule->space)) l.uses.insert({&s.root->params[i], s.values[i], rule});
 }
 
 // ---------------------------------------------------------------- settings
-struct Slot {
-  UINT base, space, size;  // size 0: any
-};
 struct Settings {
   double distance{};  // metres to the camera's right
-  std::vector<Slot> only, skip;
-  bool operator==(const Settings& o) const {
-    auto same = [](const auto& a, const auto& b) {
-      return std::equal(a.begin(), a.end(), b.begin(), b.end(),
-                        [](const Slot& x, const Slot& y) { return x.base == y.base && x.space == y.space && x.size == y.size; });
-    };
-    return distance == o.distance && same(only, o.only) && same(skip, o.skip);
+  std::vector<std::string> groups;  // of rules
+  bool operator==(const Settings&) const = default;
+  bool on(const rows::Rule& r) const { return std::find(groups.begin(), groups.end(), r.group) != groups.end(); }
+  std::string names() const {
+    std::string text;
+    for (const auto& g : groups) text += (text.empty() ? "" : ",") + g;
+    return text;
   }
 };
 // The run folder's anvil12-shift.ini, which can be written from outside while the game runs, before the game folder's.
@@ -96,27 +130,20 @@ std::wstring text(const wchar_t* key) {
     if (GetPrivateProfileStringW(L"shift", key, L"", value, 256, f.c_str())) return value;
   return {};
 }
-std::vector<Slot> slots(const std::wstring& list) {  // b0/4, b0/3/768
-  std::vector<Slot> out;
-  for (size_t at = 0; at < list.size();) {
-    const auto end = std::min(list.find(L',', at), list.size());
-    Slot s{};
-    if (swscanf(list.substr(at, end - at).c_str(), L" b%u/%u/%u", &s.base, &s.space, &s.size) >= 2) out.push_back(s);
-    at = end + 1;
-  }
-  return out;
-}
 Settings settings() {
   Settings s;
   s.distance = wcstod(text(L"distance").c_str(), nullptr);
   if (!(std::abs(s.distance) <= 10)) s.distance = 0;
-  s.only = slots(text(L"only")), s.skip = slots(text(L"skip"));
+  auto names = text(L"groups");
+  if (names.empty()) names = L"main";
+  std::string name;
+  for (const wchar_t c : names + L",") {
+    if (c > L' ' && c < 127 && c != L',') name += char(c);
+    if (c != L',' || name.empty()) continue;
+    s.groups.push_back(name);
+    name.clear();
+  }
   return s;
-}
-bool listed(const std::vector<Slot>& list, const Constants& c) {
-  return std::any_of(list.begin(), list.end(), [&](const Slot& s) {
-    return s.base == c.base && s.space == c.space && (!s.size || s.size == c.size);
-  });
 }
 
 // ---------------------------------------------------------------- moving
@@ -132,7 +159,7 @@ struct Moved {
 constexpr UINT64 longest = 65536;  // no constant block is larger
 struct Tally {
   unsigned blocks{}, moved{};
-  std::string fields;  // of the latest block that had some
+  std::string fields, left;  // of the latest block that had some: moved, and found in rows that aren't listed
 };
 std::mutex g_lock;  // everything below
 Settings g_settings;
@@ -143,7 +170,7 @@ std::map<UINT64, Moved> g_moved;  // by address
 unsigned long long g_frame{};
 std::map<std::string, Tally> g_tally;  // by slot, since the last report
 struct {
-  unsigned unreadable, early, blind, others, strays, frames;
+  unsigned unreadable, early, blind, others, strays, layouts, frames;
   UINT64 bytes, ticks;
 } g_total{};
 unsigned g_report_in{};
@@ -158,11 +185,27 @@ __attribute__((target("sse4.1"))) void fetch(float* to, const char* from, size_t
   memcpy(reinterpret_cast<char*>(to) + i, from + i, bytes - i);
 }
 struct Block {
-  Constants at;
+  Constants at;  // size: how much of it is read here
+  std::vector<const rows::Rule*> rules;
   char* memory{};
   std::vector<float> now, original;  // as it lies there, and as the game wrote it
   camera::View view{};
   camera::Main camera;  // of a main view's own block
+  bool may(const Settings& s, UINT row) const {
+    return std::any_of(rules.begin(), rules.end(), [&](const auto* r) { return s.on(*r) && r->allows(row); });
+  }
+  // A matrix goes by the row it starts at. Planes are found in groups that can run on into rows that aren't listed.
+  void sort(const Settings& s, const camera::Field& f, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) const {
+    const UINT row = f.at / 4;
+    const bool each = f.kind == camera::Kind::rows && std::any_of(rules.begin(), rules.end(), [&](const auto* r) {
+      return s.on(*r) && r->ranges_over(row, f.vectors);
+    });
+    for (UINT i = 0; i < (each ? f.vectors : 1u); ++i) {
+      auto one = f;
+      if (each) one.at += i * 4, one.vectors = 1;
+      (may(s, row + i) ? move : stay).push_back(one);
+    }
+  }
 };
 using camera::apart;
 // The search's own tolerance: a camera it can tell apart from the last one has to be looked for.
@@ -189,21 +232,21 @@ struct Mapping {  // for the length of one submission
       if (data) r->object->Unmap(0, nullptr);
   }
 };
-void collect(const Use& use, std::unordered_set<UINT64>& done, std::vector<Constants>& out) {
-  auto add = [&](UINT64 va, UINT size, UINT base, UINT space) {
-    if (va && done.insert(va).second) out.push_back({va, size, base, space});
-  };
-  if (use.param->type == D3D12_ROOT_PARAMETER_TYPE_CBV) return add(use.value, 0, use.param->base, use.param->space);
+// Where the block lies that this parameter gives for the rule's slot; size 0 if it is a root constant buffer.
+Constants block_of(const Use& use) {
+  const UINT space = use.rule->space;
+  if (use.param->type == D3D12_ROOT_PARAMETER_TYPE_CBV) return {use.value, 0, 0, space};
   UINT base{};
-  auto* heap = heap_at({use.value}, base);
-  if (!heap) return;
-  for (const auto& range : use.param->ranges) {
-    if (range.type != D3D12_DESCRIPTOR_RANGE_TYPE_CBV || range.offset == UINT_MAX) continue;
-    for (UINT i = 0; i < std::min(range.count, 64u) && UINT64(base) + range.offset + i < heap->desc.NumDescriptors; ++i)
-      if (const auto& v = heap->views[base + range.offset + i]; v.kind == 'b') add(v.va, v.size, range.base + i, range.space);
-  }
+  if (auto* heap = heap_at({use.value}, base))
+    for (const auto& r : use.param->ranges)
+      if (r.type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV && !r.base && r.space == space && r.offset != UINT_MAX &&
+          UINT64(base) + r.offset < heap->desc.NumDescriptors)
+        if (const auto& v = heap->views[base + r.offset]; v.kind == 'b') return {v.va, v.size, 0, space};
+  return {};
 }
-std::string slot_name(const Constants& c) { return format("b%u/%u/%u", c.base, c.space, c.size); }
+std::string slot_name(const rows::Rule& r) {
+  return r.group + format(" b0/%u/%u ", r.space, r.size) + r.name;
+}
 
 void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
   std::lock_guard guard(g_lock);
@@ -212,30 +255,44 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
   LARGE_INTEGER t0, t1;
   QueryPerformanceCounter(&t0);
   // Each block once per submission. Seeing one again later changes nothing, and its memory may have been reused.
-  std::vector<Constants> wanted;
-  std::unordered_set<UINT64> done;
+  std::vector<Block> wanted;
+  std::unordered_map<UINT64, size_t> known;
   {
-    struct Hash {
-      size_t operator()(const Use& u) const { return size_t(u.value * 0x9e3779b97f4a7c15ull ^ reinterpret_cast<uintptr_t>(u.param)); }
-    };
     std::unordered_set<Use, Hash> seen;
     for (UINT i = 0; i < count; ++i) {
       std::shared_lock hold(g_lists_lock);
       auto l = g_lists.find(lists[i]);
       if (l == g_lists.end()) continue;
-      for (const auto& use : l->second->uses)
-        if (seen.insert(use).second) collect(use, done, wanted);
+      for (const auto& use : l->second->uses) {
+        if (!seen.insert(use).second) continue;
+        auto c = block_of(use);
+        if (!c.va) continue;
+        if (!use.rule->fits(c.size)) {
+          ++g_total.layouts;
+          continue;
+        }
+        // No further than the shader's own rows: what follows them can be anything.
+        c.size = use.rule->size & ~15u;
+        auto [at, fresh] = known.try_emplace(c.va, wanted.size());
+        if (fresh) wanted.push_back({c});
+        auto& block = wanted[at->second];
+        block.at.size = std::max(block.at.size, c.size);
+        if (std::find(block.rules.begin(), block.rules.end(), use.rule) == block.rules.end()) block.rules.push_back(use.rule);
+      }
     }
   }
   Mapping mapping;
   std::vector<Block> blocks;
   blocks.reserve(wanted.size());
-  for (const auto& c : wanted) {
+  for (auto& b : wanted) {
+    const auto& c = b.at;
     UINT64 left{};
-    Block b{c};
+    auto moved = g_moved.lower_bound(c.va > longest ? c.va - longest : 0);
+    if (c.space != camera::layout.space && std::none_of(b.rules.begin(), b.rules.end(), [](const auto* r) { return g_settings.on(*r); }) &&
+        (moved == g_moved.end() || moved->first >= c.va + c.size))
+      continue;  // nothing to move here, nor to put back
     b.memory = mapping.of(c.va, left);
-    // A root constant buffer has no size: 4 KB, cut at the end of its buffer.
-    const size_t bytes = size_t(std::min<UINT64>({c.size ? c.size : 4096u, 65536u, left})) & ~size_t(15);
+    const size_t bytes = size_t(std::min<UINT64>(c.size, left)) & ~size_t(15);
     if (!b.memory || bytes < 16) {
       ++g_total.unreadable;
       continue;
@@ -244,8 +301,7 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
     fetch(b.now.data(), b.memory, bytes);
     g_total.bytes += bytes;
     b.original = b.now;
-    // Rows the game hasn't written since they were moved: start again from what the game wrote. Blocks can overlap,
-    // since a root constant buffer's length isn't known.
+    // Rows the game hasn't written since they were moved: start again from what the game wrote. Blocks can overlap.
     for (auto m = g_moved.lower_bound(c.va > longest ? c.va - longest : 0); m != g_moved.end() && m->first < c.va + bytes; ++m)
       for (const auto& row : m->second.rows) {
         const UINT64 at = m->first + row.at * 4;
@@ -283,15 +339,20 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
     auto next = b.original;
     std::vector<camera::Field> fields;
     // A shadow map is the same for every eye, and so is all the data in its own camera's block.
-    if (g_settings.distance && b.view != camera::View::other && !listed(g_settings.skip, b.at) &&
-        (g_settings.only.empty() || listed(g_settings.only, b.at)))
-      fields = camera::find(next.data(), next.size(), b.view == camera::View::main ? b.camera : main);
+    std::vector<camera::Field> stay;
+    if (g_settings.distance && b.view != camera::View::other &&
+        std::any_of(b.rules.begin(), b.rules.end(), [](const auto* r) { return g_settings.on(*r); }))
+      for (const auto& f : camera::find(next.data(), next.size(), b.view == camera::View::main ? b.camera : main))
+        b.sort(g_settings, f, fields, stay);
     camera::move(next.data(), fields, b.view == camera::View::main ? b.camera : main, g_settings.distance);
-    if (g_report_in || g_settings.distance) {
-      auto& t = g_tally[slot_name(b.at)];
-      ++t.blocks;
-      if (!fields.empty()) ++t.moved, t.fields = camera::describe(fields);
-    }
+    if (g_report_in)
+      for (const auto* rule : b.rules) {
+        if (!g_settings.on(*rule)) continue;
+        auto& t = g_tally[slot_name(*rule)];
+        ++t.blocks;
+        if (!fields.empty()) ++t.moved, t.fields = camera::describe(fields);
+        if (!stay.empty()) t.left = camera::describe(stay);
+      }
     Moved moved{{}, g_frame};
     for (size_t i = 0; i + 4 <= next.size(); i += 4) {
       // Memory the game leaves alone changes here while an earlier frame may still read it: once per new distance.
@@ -319,19 +380,19 @@ void report() {
   QueryPerformanceFrequency(&hz);
   const double n = std::max(g_total.frames, 1u);
   out::line("shift: distance %.4f, %u frames, per frame %.0f KB read, %.2f ms, %.1f blocks not readable, %.1f before the "
-            "camera (%.1f of them with last frame's), %.1f of other views, %.1f of a second main view",
+            "camera (%.1f of them with last frame's), %.1f of other views, %.1f of a second main view, %.1f of another layout",
             g_settings.distance, g_total.frames, double(g_total.bytes) / 1024 / n,
             double(g_total.ticks) * 1000 / double(hz.QuadPart) / n, g_total.unreadable / n, g_total.early / n, g_total.blind / n,
-            g_total.others / n, g_total.strays / n);
+            g_total.others / n, g_total.strays / n, g_total.layouts / n);
   out::line("shift: camera at %.4f %.4f %.4f, right %.5f %.5f %.5f%s", g_main.eye[0], g_main.eye[1], g_main.eye[2],
             g_main.right[0], g_main.right[1], g_main.right[2], g_main.known ? "" : " (never seen)");
-  for (const auto& [slot, t] : g_tally)
-    if (t.moved)
-      out::line("shift: %s moved %.1f of %.1f blocks: %s", slot.c_str(), t.moved / n, t.blocks / n, t.fields.c_str());
-  std::string rest;
-  for (const auto& [slot, t] : g_tally)
-    if (!t.moved) rest += " " + slot + format("x%.0f", t.blocks / n);
-  if (!rest.empty()) out::line("shift: nothing of the camera in%s", rest.c_str());
+  for (const auto& [slot, t] : g_tally) {
+    if (t.moved || !t.left.empty())
+      out::line("shift: %s: moved %.1f of %.1f blocks: %s%s%s", slot.c_str(), t.moved / n, t.blocks / n, t.fields.c_str(),
+                t.left.empty() ? "" : ", not listed and left: ", t.left.c_str());
+    else
+      out::line("shift: %s: nothing of the camera in %.1f blocks", slot.c_str(), t.blocks / n);
+  }
   g_tally.clear();
   g_total = {};
 }
@@ -355,26 +416,59 @@ void retire() {
     m = g_moved.erase(m);
   }
 }
+// The time between presents after a change, straight to disk: the last line before a hang says how far it got. If the game gets
+// much slower than it was, the move is taken back.
+struct {
+  LONGLONG last{};
+  double usual{};  // ms, a running average while nothing changes
+  unsigned since{1000}, slow{};
+} g_pace;
+void pace() {
+  LARGE_INTEGER now, hz;
+  QueryPerformanceCounter(&now), QueryPerformanceFrequency(&hz);
+  const double ms = g_pace.last ? double(now.QuadPart - g_pace.last) * 1000 / double(hz.QuadPart) : 0;
+  g_pace.last = now.QuadPart;
+  if (!ms) return;
+  if (++g_pace.since > 600) {
+    g_pace.usual = g_pace.usual ? g_pace.usual * .98 + ms * .02 : ms;
+    return;
+  }
+  const auto n = g_pace.since;
+  if (n <= 10 || n == 20 || n == 40 || n == 80 || n == 160 || n == 320 || n == 600) ACO_LOG("shift: present %u after the change, %.1f ms", n, ms);
+  g_pace.slow = g_pace.usual && ms > std::max(100., 3 * g_pace.usual) ? g_pace.slow + 1 : 0;
+  if (g_pace.slow < 3 || !g_settings.distance) return;
+  ACO_LOG("shift: three presents in a row over 100 ms and three times the usual %.1f ms: back to 0", g_pace.usual);
+  g_settings.distance = 0, g_pace.since = 0, g_pace.slow = 0;
+}
+void announce(const Settings& s) {
+  for (const auto& g : s.groups)
+    if (!rows::has_group(g)) ACO_LOG("shift: no rule has the group %s", g.c_str());
+}
 void present() {
   std::lock_guard guard(g_lock);
-  ++g_frame;
+  if (!g_frame++) announce(g_settings);
+  pace();
   if (g_settings.distance) ++g_total.frames;
   if (g_report_in && !--g_report_in) report();
   g_main_fresh = false;
   if (g_frame % 8 == 0) retire();
   if (g_frame % 30 == 0) {
-    if (auto s = settings(); !(s == g_settings)) {
+    static Settings asked = g_settings;
+    // After a stop, only another setting starts it again.
+    if (auto s = settings(); !(s == asked)) {
+      asked = s;
       if (g_total.frames) report();
+      ACO_LOG("shift: distance is now %.4f m, groups %s (usually %.1f ms a present)", s.distance, s.names().c_str(), g_pace.usual);
+      announce(s);
       g_settings = std::move(s);
       g_tally.clear();
       g_total = {};
       if (g_settings.distance) g_report_in = 60;
-      out::line("shift: distance is now %.4f m, only %zu slots, skipping %zu", g_settings.distance, g_settings.only.size(),
-                g_settings.skip.size());
+      g_pace.since = g_pace.slow = 0;
     }
   }
 }
-constexpr Follower follower{begin, root, bind, submit, present};
+constexpr Follower follower{begin, root, bind, submit, present, pipeline, work};
 }  // namespace
 
 void attach() {
@@ -383,7 +477,7 @@ void attach() {
   if (!on) return;
   g_settings = settings();
   if (g_settings.distance) g_report_in = 60;
-  out::line("shift: distance %.4f m", g_settings.distance);
+  out::line("shift: distance %.4f m, groups %s", g_settings.distance, g_settings.names().c_str());
   g_follower = &follower;
 }
 }  // namespace anvil12::shift

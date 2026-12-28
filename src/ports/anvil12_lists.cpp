@@ -15,6 +15,19 @@ FOLLOW(SetGraphicsRootDescriptorTable, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) { 
 FOLLOW(SetComputeRootDescriptorTable, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) { f.bind(list, true, i, h.ptr); };
 FOLLOW(SetGraphicsRootConstantBufferView, UINT i, UINT64 va) { f.bind(list, false, i, va); };
 FOLLOW(SetComputeRootConstantBufferView, UINT i, UINT64 va) { f.bind(list, true, i, va); };
+#ifdef ANVIL12_VIEW
+FOLLOW(SetPipelineState, ID3D12PipelineState* p) { f.pipeline(list, pipeline_of(p)); };
+FOLLOW(ClearState, ID3D12PipelineState* p) { f.begin(list), f.pipeline(list, pipeline_of(p)); };
+#define WORK(I, m) \
+  template <>      \
+  constexpr auto followed<&I::m> = [](const Follower& f, I* list, auto&&...) { f.work(list); }
+WORK(L, Dispatch);
+WORK(L, DrawInstanced);
+WORK(L, DrawIndexedInstanced);
+WORK(L, ExecuteIndirect);
+WORK(ID3D12GraphicsCommandList6, DispatchMesh);
+#undef WORK
+#endif
 #undef FOLLOW
 #ifdef ANVIL12_VIEW
 #define TIMED(I, m, ...) \
@@ -199,6 +212,7 @@ HRESULT WINAPI reset(L* self, ID3D12CommandAllocator* allocator, ID3D12PipelineS
   auto hr = aco::orig<decltype(reset)>(self, slot_of<&L::Reset>())(self, allocator, pipeline);
   if (SUCCEEDED(hr) && !t_inside && g_follower) g_follower->begin(self);
 #ifdef ANVIL12_VIEW
+  if (SUCCEEDED(hr) && !t_inside && g_follower) g_follower->pipeline(self, pipeline_of(pipeline));
   if (SUCCEEDED(hr) && !t_inside && times::g_on) times::begin(self, pipeline);
 #endif
   if (SUCCEEDED(hr) && !t_inside && recording()) {

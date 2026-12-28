@@ -6,9 +6,12 @@
 set -euo pipefail
 if [[ -z ${PROBE_TEST_INNER:-} ]]; then
   # A display of its own: nothing may appear on the desktop, so there is no way on without gamescope.
+  # gamescope doesn't pass on the exit code: only the last line of a complete run counts.
+  shown=$(mktemp); trap 'rm -f "$shown"' EXIT
   PROBE_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep -E '^(plain|off|on|outside|followed|(view|times)-[a-z0-9.-]+):|FAILED|PASSED|^  ' || true; }
-  exit "${PIPESTATUS[0]}"
+    { grep --line-buffered -E '^(plain|off|on|outside|followed|(view|times)-[a-z0-9.-]+):|FAILED|PASSED|Error|^  ' || true; } | tee "$shown" || true
+  grep -qx PASSED "$shown" || { echo "FAILED: the run didn't pass"; exit 1; }
+  exit 0
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
@@ -49,14 +52,14 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
   rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
   cp "$build/ports/anvil12-probe-test/anvil12-view-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
     "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
-  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\n' "$enabled" "$distance" > "$dir/game/anvil12-probe.ini"
+  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\ngroups=main,cull,still\r\n' "$enabled" "$distance" > "$dir/game/anvil12-probe.ini"
   echo 4 > "$dir/out/probe-capture"  # a capture of four presents
   (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-view-test.exe "$@") \
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "${dir##*/}: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
   echo "${dir##*/}: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
 view view-off 0 0.1 0; view view-still 1 0 0; view view-moved 1 0.1 0.1 -0.25; view view-back 1 0.1 0.1 0
-view view-spot 1 0.1 0.1 -0.25 spot
+view view-spot 1 0.1 0.1 -0.25 spot; view view-slow 1 0.1 0.1 -0.25 slow
 for mm in 0.5 2 5 20; do view "view-$mm-mm" 1 0.1 0.1 -0.25 $mm; view "view-$mm-mm-near" 1 0.1 0.1 -0.25 $mm near; done
 # Time stamps in the game's lists ([times]): 200 frames without and with them, and with ten times the work in the compute pass.
 times() {  # name, [times] enabled, how often the compute pass is repeated
@@ -79,6 +82,8 @@ fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ $(ls "$work/outside/game" | wc -l) == 5 && -z $(ls "$work/outside/out") ]] || bad "outside the lab, it wrote something"
 [[ $(grep -c '^PRESENT' "$work/view-moved/out/probe/frame-1.txt") == 4 ]] || bad "a capture of four presents doesn't hold four"
 grep -q 'probe: [0-9]* presents and [1-9][0-9]* Streamline frames' "$work/view-moved/out/anvil12-probe.log" || bad "no line with the present rate"
+grep -q 'back to 0' "$work/view-slow/out/anvil12-probe.log" || bad "slow presents didn't end the move"
+grep -q 'not listed and left: .*point@4800' "$work/view-moved/out/anvil12-probe.log" || bad "the camera in rows that aren't listed isn't reported"
 grep -q 'shift: built in, off' "$work/view-off/out/anvil12-probe.log" || bad "the move is not off by default"
 grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Streamline's library loaded unnoticed"
 [[ $(grep -c 'streamline: sl[A-Za-z]* wrapped' "$work/on/out/anvil12-probe.log") == 4 ]] || bad "Streamline's four functions are not wrapped"

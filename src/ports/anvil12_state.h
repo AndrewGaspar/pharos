@@ -161,6 +161,8 @@ struct Follower {
   void (*bind)(ID3D12CommandList*, bool compute, UINT index, UINT64 value);  // a table's handle or a buffer's address
   void (*submit)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);     // before it is forwarded
   void (*present)();
+  void (*pipeline)(ID3D12CommandList*, Pipeline*);  // set, or given at begin; nullptr if unknown
+  void (*work)(ID3D12CommandList*);                 // a draw or dispatch, direct or indirect, before it is recorded
 };
 extern const Follower* g_follower;
 

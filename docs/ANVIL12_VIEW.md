@@ -4,7 +4,8 @@ The smallest experiment that decides the stereo route: move the game's view side
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
 **State, 2026-12-27:** built, passes its offline test. **Loaded in Resynced once (r8): four minutes at distance 0 without trouble; at 0.5 m with every find moved, the GPU hung
-within seconds** (Xid 109, live). The cause isn't known. See "The hang, and which rows may move". What else is said about a game here comes from
+within seconds** (Xid 109, live). The cause isn't known; the unmodified game passed the same steps (r9). Since then the build moves only listed rows; that version hasn't been in a game yet.
+See "The hang, and which rows may move". What else is said about a game here comes from
 Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from the shader files (static).
 
 ## How it works
@@ -12,9 +13,11 @@ Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from 
 - `src/ports/anvil12_camera.cpp` is plain arithmetic. It reads the main camera from `b0/space1` and finds, in any constant block, what is
   tied to the camera's position, by content (which also finds leftovers, see "The hang"): view and view-projection matrices, side planes, their inverses, the position itself,
   for this frame and the previous one, in either storage order. Rotations, projections and camera-relative values don't change and are left alone.
-- `src/ports/anvil12_shift.cpp` follows which constant blocks each command list binds. Just before the list is submitted it moves
-  those fields along the camera's right axis, in the game's own upload memory. Every block is searched, **whatever its slot**, because Shadows'
-  virtual geometry culling reads `b0/space4` only.
+- `src/ports/anvil12_shift.cpp` notes, at each draw and dispatch, the pipeline and the constant blocks bound for it. Just before the list is submitted it moves
+  those fields along the camera's right axis, in the game's own upload memory.
+- `src/ports/anvil12_rows.cpp` holds the list of what may move: shader, slot, declared size and rows. Blocks that no listed shader reads aren't even looked at. A block bound with another
+  size than the declared one, rounded up, is another layout and is left. **Without a list nothing moves.**
+- A matrix or position is allowed by the row it starts at. Planes lie side by side with other data, so in a listed range each row is judged by itself.
 - Blocks of other views (shadow maps) are recognised and left alone: their own projection differs from the main one beside it.
 - What was moved is remembered row by row. Rows the game doesn't write again aren't moved twice, and are put back at distance 0 or
   when no list has read them for 64 frames.
@@ -33,21 +36,42 @@ enabled=1
 enabled=1
 ; metres to the camera's right, up to 10 either way
 distance=0
-; optional: move only these slots, or all but these: b0/4, b0/3/768 (register/space/bytes)
-only=
-skip=
+; which groups of the list may move; main if empty
+groups=main
 ```
 
-`distance`, `only` and `skip` are live: they are read every 30 presents, from `anvil12-shift.ini` in the run folder if it is there (same
-`[shift]` section), else from the file above. 60 presents after a change, the log says what was found in each slot, how many blocks couldn't be
-read, and how long the search took.
+`distance` and `groups` are live: they are read every 30 presents, from `anvil12-shift.ini` in the run folder if it is there (same
+`[shift]` section), else from the file above. A change is written to the log before it takes effect, then the time of single presents after it. **After three presents in a row over 100 ms
+and over three times the usual, the distance goes back to 0** and stays there until the setting changes. That can't help once the GPU hangs. 60 presents after a change, the log says what moved for each rule, what
+was found in rows that aren't listed and left, how many blocks couldn't be read, and how long the search took.
+
+**The list.** `tools/probe/view-rows/resynced.txt` holds the rules by shader name; Shadows has none yet. Join them with the game's shaders and put the result beside the DLL (keep it and the
+shader names out of the repository):
+
+```sh
+tools/lab/port-shaders <game> --all <install> shaders.tsv
+tools/lab/view-rows tools/probe/view-rows/resynced.txt shaders.tsv anvil12-rows.txt --capture frame-1.txt
+```
+
+It fails if a rule finds no shader that declares its slot. With captures it also leaves out shaders that had a block of another size there, and says so.
+
+| Group | What | |
+|---|---|---|
+| `main` | the main camera's block, for every pipeline | the first step |
+| `mph` | micropolygon culling, both blocks | must move together |
+| `cull`, `light`, `hair` | other culling, lights and fog, hair | confirmed by the shaders |
+| `water`, `splash` | keep state from frame to frame. `splash`: rows 251 and 288 of the main block | last, one at a time |
+| `unsure` | read like a camera, no value yet | only after a value confirms them |
+| `materials` | rows that can't be judged, for pipelines whose shaders aren't in the bank | off; its own switch |
 
 **Offline checks** (`tools/lab/probe-test`):
 
 - The GPU copies out the blocks it reads, and they are compared with blocks made for a camera that really stands there: while
-  the camera walks and turns, creeps by 0.5 to 20 mm a frame, or turns where it stands, at rest, after a live change, with a slot skipped, and back at 0. Culling is submitted before the camera block, two
+  the camera walks and turns, creeps by 0.5 to 20 mm a frame, or turns where it stands, at rest, after a live change of distance and groups, and back at 0. Culling is submitted before the camera block, two
   frames before two presents, one block goes unused for a while, and one is shaped like micropolygon culling with several views. A shadow view's block must come through unchanged to the bit,
   and at distance 0 so must everything. An error of 4 mm fails the test.
+- Must stay unchanged to the bit: the camera's true position in rows that aren't listed, a plane that isn't listed between listed ones, and the block of a pipeline that isn't listed. The last one moves once
+  its group is switched on. Presents of 200 ms must end the move.
 - With eight threads recording, a picture without a known camera stays identical.
 - The search takes 2.8 ms for as many bytes as Resynced binds in a frame (measured on the laptop, one thread, made-up data). Reading the game's
   memory comes on top; the log gives the total. Enough for this experiment, too slow for a second eye: there, remember which slots hold what.
@@ -100,7 +124,7 @@ expected to be the same in both, and the code uses one layout. The values were s
 ## The hang, and which rows may move
 
 **Finding a camera by value is a search tool, not a permission to move it.** Constant blocks are bound with their size rounded up to 256 bytes, and rows a pass doesn't use can hold old
-memory with a real camera position in it. A row may be moved only if a shader of that pass reads it as a camera. The build doesn't enforce this yet.
+memory with a real camera position in it. A row may be moved only if a shader of that pass reads it as a camera. The build enforces this (offline test; not yet in a game).
 
 **Slot and size don't name a layout.** 104 of the shaders that ran in r5 read a block at `b0/space5` of 256 bytes, with many layouts. The list has to be kept by
 pipeline (or shader digest), slot, *declared* size and row.
@@ -116,9 +140,10 @@ aren't cameras. Shadows has never run here, so its rows have no values behind th
 | `b0/space2`, `LocalSkylightUpdateHQ*` | 3,312: 3, 22 | 3,984: 3; the second one unclear | local skylight |
 | `b0/space3`, `VolumetricFog_*` | 6,480: 5, 6 | 6,528: 5, 6 | fog volume |
 | `b0/space3`, light tiling; `CbtComputeVertexPositions*`; `CbtClassify*` | 2,360: 1; 888: 2; 552: 0 | none of these shaders | lights, water |
-| `b0/space3`, hair simulation | 17,384: 2, 23, 68 (45 rows a group) | other layout, not resolved | hair |
+| `b0/space3`, hair | 17,384: planes 1 to 6 (`HairStrandsCulling`); 23 of each group of 45 (`HairStrandsProcessGuide*`, `HairStrandsWriteGuides*WriteDensityData*`); 27 of each group (`HairStrandsProcessDensityUseHZB`) may be the depth pyramid's camera. The simulation itself reads none of them | other layout, not resolved | hair |
 | `b0/space4`, `MPHCullInstances*` | 23,700: 7; arrays of 32 views from 166 (eye, high part), 230 (eye), 294 (depth plane), 424 (six planes a view) | 24,132: 7; arrays from 194, 258, 322, 451 | micropolygon culling |
 | `b0/space4`, `MPHCullClusters*` | 23,684: one row earlier: 6; 165, 229, 293, 423 | 24,116: 6; 193, 257, 321, 450 | micropolygon culling |
+| `b0/space4`, `CullPassBatches*Frustum*` | 1,080: planes 12 to 27. Not 28, 45, 62: how many planes there are. The view matrix in row 0 is there (r5) but no shader reads it | not compared | pass batch culling |
 | `b0/space5`, `MPHCullBVH*` | 23,108: arrays from 193 (eye), 257 (depth plane) | 23,092: the same | micropolygon culling |
 | `b0/space5`, `ClusteredInstanceCulling*` | 1,456: 0, planes from 2, 69, 77 | 928: 0, planes from 2, 36, 44 | instance culling |
 | `b0/space5`, `VolumetricFog_LightCullmask*` | 6,316: 1 | 6,316: 1 | fog volume |
@@ -142,15 +167,15 @@ In the arrays only the views that stand at the main eye move: 0 and 10 in r8. In
 
 ## Every place the camera reaches
 
-1,416 draws and dispatches. *Shift*: the camera was seen there. *Leave*: must not or need not move. *Unknown*: the first probe couldn't tell; the
-code moves whatever it finds there, and its log will say what that was.
+1,416 draws and dispatches. *Shift*: the camera was seen there. *Leave*: must not or need not move. *Unknown*: the first probe couldn't tell. The
+code moves only what the list above allows, whatever this table says.
 
 | Where | Passes | Verdict |
 |---|---|---|
 | `b0/space1`, main view: 1,021 items in 488 passes | everything drawn, lit or composed for the picture | **shift** |
 | `b0/space1`, 37 blocks of other views: 326 items in 32 passes | shadow maps: 29 blocks with a flat (sun) projection, 8 of point lights | **leave**: the same for both eyes |
-| `b0/space4`, 1,280 bytes | pass and instance culling (`cullpassinstances`): 35 items with the main view, 28 with others | **shift** the main ones, leave the others |
-| `b0/space5`, 512 bytes | one drawing pass: view and previous view | **shift** |
+| `b0/space4`, 1,280 bytes | pass and instance culling (`cullpassinstances`): 35 items with the main view, 28 with others | **shift** the main view's planes; its matrices aren't read |
+| `b0/space5`, 512 bytes | one drawing pass: view and previous view | **unknown**: its shaders aren't in the bank |
 | `b0/space3`, 512 bytes | part of the depth reprojection for culling (7 items) | **unknown**: only a projection was seen |
 | `b0/space3`, 768 bytes | the GI denoiser (MSD) and its upscale | **leave**: rotations, projections and the step since the last frame. That step is the same for a moved camera, except while turning |
 | `b0/space4`, 23.7 KB, and `b0/space1` | micropolygon culling (`mphculling`), 30 items. In Shadows `b0/space4` only | **shift** the eye's position, one per view (static). It is stored in a high and a low part; only the high part moves. The matrices beside it are relative to the camera and stay |
