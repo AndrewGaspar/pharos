@@ -16,6 +16,7 @@
 
 #include "core/lab.h"
 #include "core/log.h"
+#include "world/marker_targets.h"
 
 namespace aco {
 std::atomic<bool> g_ui_dump{false};
@@ -48,6 +49,8 @@ std::vector<Draw> g_draws;
 std::set<const void*> g_contexts;  // that have drawn UI in this frame
 std::set<uint64_t> g_ui_vs;
 UINT g_at = 0;
+MarkerTarget g_targets[kMaxMarkerSamples];
+size_t g_target_count = 0;
 int g_index = 0;
 std::atomic<int> g_want{0}, g_every{kMinEvery};
 std::atomic<int> g_age{-1};  // presents since the frame began, -1 between frames
@@ -134,7 +137,10 @@ void write_json(const std::wstring& path, const float* vertices) {
     }
     fputs("]}", f);
   }
-  fputs("\n]}\n", f);
+  fputs("\n],\"targets\":[", f);
+  for (size_t i = 0; i < g_target_count; ++i)
+    fprintf(f, "%s[%.2f,%.2f,%.2f]", i ? "," : "", g_targets[i].x, g_targets[i].y, g_targets[i].z);
+  fputs("]}\n", f);
   fclose(f);
 }
 
@@ -293,6 +299,7 @@ void ui_dump_on_present(IDXGISwapChain* sc) {
   if (g_age++ == 0) {
     g_ui_dump = false;
     keep_picture(ctx.Get(), sc);
+    g_target_count = marker_targets_read(g_targets, kMaxMarkerSamples);
   }
   if (g_age < kSettle) return;
   ctx->CopyResource(g_read.Get(), g_out.Get());
