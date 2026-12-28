@@ -160,6 +160,46 @@ per frame, behind one lock. That took 34 ms of each submission and held up the r
 about 5 µs with the waiting (r19). List state in private data and the lock around the descriptor record cost less here than in the
 test program (docs/PORTS.md, `[debug] timing`).
 
+## Frame generation
+
+**Built and checked in a stand-in program, not run in Mirage yet.** NVIDIA's DLSS Frame Generation, 2× to 4×, in 2D and in 3D. It
+is off by default and starts only if `[fg] enabled=1` is set when the game starts; after that it can be switched live.
+
+How it works (*static*, `src/ports/bifrost_guides.cpp`, `bifrost_present.cpp`, `bifrost_pacer.cpp`):
+
+- Motion, depth and jitter come from the game's own DLSS call, once per eye, so **the game's upscaler must be DLSS** (DLAA too).
+  The camera comes from the upscaler's constants, moved to each eye and without its jitter.
+- The picture without the interface is drawn a second time from the interface pass's own scene input, so the interface stands still.
+- In 3D each eye has a generator and a history of its own. A generated pair is shown only when both eyes have one. A frame drawn for
+  one eye (menus, loading) is shown alone to both, and both histories start again after it.
+- Bifrost's present thread shows the pairs at equal distances, and the game is held to the target rate divided by the multiplier:
+  45 pairs for 90 Hz.
+- Quiver's readout `fg.stereo` ("Frame Generation in 3D") and the log say "on", or why it is off.
+
+Limits: DLSS only; not in 3D with HDR or with `present_thread=0`. If the interface pass scales the scene, frames are generated with
+the interface in them.
+
+*Measured in the stand-in* (`tools/lab/fanous-fg-test` and `fanous-fg-check`, RTX 5070 Laptop, GE-Proton11-12, 27 December 2026):
+a scene of boards at 6, 9 and 14 m that the camera passes sideways, with real DLSS calls. Every picture that reached the swapchain is
+measured.
+
+| | result |
+|---|---|
+| place of the boards, 2×, each eye | halfway between the rendered ones: −4.35 px per picture for −8.69 rendered; the board that moves by itself too |
+| 4× | a quarter each: −2.17 px |
+| distance between the eyes, generated and rendered pictures together | −4.73, −7.89, −10.08 px; by the camera −4.71, −7.85, −10.09 |
+| 960×540 with jitter to 1280×720 per eye | halfway as well; distance between the eyes within 0.3 px |
+| the interface | no pixel moves in any of 24 pictures |
+| pace, full width (2×1280×720) at 90 Hz | 90.2 pictures a second from 45.2 rendered pairs, 11.1 ms apart (sd 0.9 to 1.4) |
+| cost of generating | 1.5 ms in 2D, 3.1 ms for both eyes |
+| 3D without frame generation, half and full width | every picture rendered, distance between the eyes as above |
+| menu frames in between, off and on again, resize, closing the swapchain | nothing lost or hung; generation comes back |
+
+What only the game can show: whether it submits its DLSS list on the queue that presents, the formats and states of its DLSS inputs,
+whether its interface pass uses Valhalla's gamma and contrast numbers, cuts, menus and the map, and whether it still starts:
+Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem). The rate at 3840×1080 isn't known: rendering takes
+about 11.2 ms there on the RTX 5090, and 45 pairs leave 22 ms for that and the generator.
+
 ## What the game ships
 
 *Main menu, r1:* TAA, DLSS, XeSS and FSR 3 with five quality levels; frame generation with only AMD FSR 3 and

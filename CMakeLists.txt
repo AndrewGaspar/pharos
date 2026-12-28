@@ -352,6 +352,14 @@ target_link_libraries(fanous PRIVATE ws2_32 shell32 ole32)
 target_compile_definitions(fanous PRIVATE PORT_MIRAGE PORT_WNAME=L"fanous")
 target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
 port_version(fanous fanous)
+# A stand-in for the game that checks Fanous's frame generation (tools/lab/fanous-fg-test); never packaged.
+add_executable(fanous-fg-test EXCLUDE_FROM_ALL tools/probe/fanous_fg_test.cpp src/dlss/ngx.cpp src/core/log.cpp)
+set_target_properties(fanous-fg-test PROPERTIES OUTPUT_NAME ACMirage RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-fg-test")
+target_include_directories(fanous-fg-test PRIVATE src ${DLSS_SDK}/include)
+target_compile_definitions(fanous-fg-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(fanous-fg-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(fanous-fg-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(fanous-fg-test PRIVATE dxguid uuid advapi32 d3dcompiler_47)
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and
 # camera layout, src/ports/anvil11_profile.h). The log and

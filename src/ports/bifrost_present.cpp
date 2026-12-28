@@ -418,7 +418,7 @@ class Session final : public IUnknown {
         if (given[i].reset) reset_history = true;  // the game says so: a cut, a teleport
       }
     }
-    if (f.inputs || !guides::supported) starved = 0;
+    if (f.inputs || !guides::supported || !fg_switch.value) starved = 0;  // nothing is captured while it is off
     else if (fresh) ++starved;
     if (f.inputs || dual::enabled()) seen = scene.info.serial;
     return f;

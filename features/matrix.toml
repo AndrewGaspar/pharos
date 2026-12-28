@@ -127,7 +127,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Run r10 saw eight jitter positi
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differences on Eivor"; r18, r74' }
 syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
-mirage = { state = "native", evidence = 'r12, r13', note = "Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26)." }
+mirage = { state = "built", evidence = 'FANOUS.md "Built and checked in a stand-in program, not run in Mirage yet"', note = "The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS.", todo = "Run DLSS frame generation in Mirage, 2D first", value = 5, effort = 1, blocked = "rayblaster free" }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
 blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
@@ -316,7 +316,7 @@ odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r13, r23" }
 valhalla = { state = "lab", evidence = 'PORTS.md "In r62 and r64, auto settled at 3×"' }
 syndicate = { state = "lab", evidence = 'PORTS.md "Automatic with a 234 Hz target holds 78 rendered + 156 generated"; r105, r172' }
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "steady 78.0 afterwards"; r163' }
-mirage = { state = "unknown" }
+mirage = { state = "built", evidence = 'FANOUS.md "a quarter each"', note = "2× and 4× measured in a stand-in program, not in Mirage.", todo = "Measure 3× and 4× in Mirage", value = 2, effort = 1, blocked = "frame generation seen in Mirage" }
 shadows = { state = "missing", evidence = 'SHADOWS.md "There is no multiplier for frame generation"', note = "Players report 4× through a driver override.", effort = 3 }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`frame_generation_interpolation_count`"', note = "Its menu offers 2× to 6× for DLSS, fixed counts only (menus only, r1).", todo = "Add an automatic frame generation multiplier", value = 3, effort = 3, blocked = "a mod that loads in the game" }
 
@@ -334,7 +334,7 @@ odyssey = { state = "lab", evidence = 'FSR.md "the auto cap gives 30 real + 30"'
 valhalla = { state = "lab", evidence = 'PORTS.md "the game is held to the target rate divided by the"; r63, r64', note = "A simpler rule: the target divided by the multiplier." }
 syndicate = { state = "lab", evidence = 'PORTS.md "Checked in Syndicate too (r172"' }
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "back at 78 rendered (234 shown) 7 s after"; r163', note = "The fix for a player's tab-out; a real tab-out on a monitor wasn't tried." }
-mirage = { state = "unknown" }
+mirage = { state = "built", evidence = 'FANOUS.md "90.2 pictures a second from 45.2 rendered pairs"', note = "Bifrost's simpler rule. In a stand-in program, not in Mirage." }
 shadows = { state = "unknown" }
 blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "Rate-matched pacing with frame generation | unknown"' }
 
@@ -352,7 +352,7 @@ odyssey = { state = "lab", evidence = "PORTS.md, Aegis; r35", note = "Origins' c
 valhalla = { state = "lab", evidence = 'PORTS.md "The coefficient of variation was 0.09–0.17"; r63, r64' }
 syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "The present thread shows the generated frame, waits half an interval"; r151, r162', note = "In HDR. SDR still shows its frames from the game's thread (static: src/ports/anvil11_fg.cpp).", todo = "Move SDR frame generation to the present thread", value = 4, effort = 3 }
 unity = { state = "lab", evidence = 'ANVIL11_HDR.md "Unity at 2560×1440, 120 Hz, Quality (r154, r155)"', note = "In HDR. SDR still waits on the game's thread.", todo = "Move SDR frame generation to the present thread", with = "syndicate" }
-mirage = { state = "unknown" }
+mirage = { state = "built", evidence = 'FANOUS.md "90.2 pictures a second from 45.2 rendered pairs"', note = "In a stand-in program, not in Mirage." }
 shadows = { state = "unknown" }
 blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "Rate-matched pacing with frame generation | unknown"' }
 
@@ -405,7 +405,7 @@ odyssey = { state = "missing", evidence = "static: src/core/config.cpp turns fra
 valhalla = { state = "missing", evidence = "static: src/ports/bifrost_present.cpp shows a 3D pair without generating" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Full-width stereo on Rayblaster"; r126, r127' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93' }
-mirage = { state = "missing" }
+mirage = { state = "built", evidence = 'FANOUS.md "In 3D each eye has a generator and a history of its own"', note = "One generator per eye, measured in a stand-in program. DLSS only; not in HDR.", todo = "Run frame generation in 3D in Mirage at 90 Hz, side by side", value = 5, effort = 1, blocked = "rayblaster free" }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 

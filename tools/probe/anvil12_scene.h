@@ -68,7 +68,7 @@ struct Frame {
   bool spot{};
 };
 constexpr double fx = 1.357995, fy = 2.414214;
-Out scene(const Frame& f, double s) {
+[[maybe_unused]] Out scene(const Frame& f, double s) {
   const Camera c = f.now.beside(s), p = f.before.beside(s);
   const M proj = lens(fx, fy, f.jx, f.jy);
   Out o(scene_size);
