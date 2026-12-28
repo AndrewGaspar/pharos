@@ -19,5 +19,6 @@ fi
 export STEAM_COMPAT_DATA_PATH=$out/prefix STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam SteamGameId=0
 export PROTON_ENABLE_NVAPI=1 DXVK_LOG_LEVEL=none WINEDEBUG=-all
 unset WAYLAND_DISPLAY
-exec nice gamescope --backend headless -W 3840 -H 1080 -w 3840 -h 1080 -r 240 -- \
+# Not under nice: other builds would then set the numbers.
+exec gamescope --backend headless -W 3840 -H 1080 -w 3840 -h 1080 -r 240 -- \
   "$PROTON/proton" run "$out/fg_pacing_test.exe" "$@"

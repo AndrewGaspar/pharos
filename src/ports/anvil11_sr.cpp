@@ -3724,8 +3724,8 @@ bool packed_stream_client(UINT w, UINT h) { return w && h && stream_carrier() ==
 
 bool present_threaded() {
   static const bool on = [] {
-    const bool wanted = ini_read(L"fg", L"present_thread", "0") == "1" && !hdr::configured();
-    if (wanted) ACO_LOG("fg: SDR frames go through the present thread ([fg] present_thread=1)");
+    const bool wanted = ini_read(L"fg", L"present_thread", "1") != "0" && !hdr::configured();
+    if (wanted) ACO_LOG("fg: SDR frames go through the present thread ([fg] present_thread)");
     return wanted;
   }();
   return on;
