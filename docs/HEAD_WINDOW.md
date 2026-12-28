@@ -166,16 +166,24 @@ what the shaders do with a negative one wasn't looked up). So the old build coul
   in the run. In the trial's log no resize followed 13.826, and Present took 0.6 to 2.2 ms until the stall 31 s later. So a
   constantly changing swapchain is unlikely to be the cause. DXVK's own log from the trial doesn't exist, so this isn't ruled
   out there.
-- **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
-  session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
-  was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
-  a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
-  that mismatch. **The lab couldn't make one that stays** (*live*, v43, build a088577a, Quiver r2734): with the window resized from
-  outside to 1280x2160 on a 3840x2160 display, the game took another size at once and rebuilt its swapchain to match. So
-  `hang-runs S` now resizes the window two seconds before each opening of Options and again while they are open. Three launches with
-  three rounds each ran without an Xid (*live*, same build). 15 of the 18 resizes took, each with window and swapchain apart for
-  0.14 to 0.16 s; the other three changed nothing, so 7 of the 9 openings came after a resize. The sizes agreed again at every
-  opening. This covers a swapchain rebuilt shortly before Options, not Options opened during a mismatch: that case is still untested.
+- **A window of another size than its swapchain: seen only for 0.13 s, and not in the hang** (*live* logs of the person's two sessions).
+  In the session after the hang the game was told a window of 1280x2160 while its swapchain was 1920x1080. That was in the middle of a change of size:
+  0.13 s later the swapchain was rebuilt at 3840x2160, and ten rounds of Options there, with the head window off, didn't hang. (These notes used to
+  read as if that state had lasted.) In the session that hung, the last size the game was told is 1920x1080, its swapchain's, half a minute before the Xid.
+  - `hang-runs S` has the same short mismatch (*live*, v43, build a088577a, Quiver r2734): it resizes the window two seconds before each opening
+    of Options and again while they are open. Three launches with three rounds each ran without an Xid. 15 of the 18 resizes took, each with
+    window and swapchain apart for 0.14 to 0.16 s; the other three changed nothing, so 7 of the 9 openings came after a resize.
+    The sizes agreed again at every click, so Options opened during a mismatch is untested.
+  - **A mismatch that lasts can be made with HypXRland and a stand-in** (*live*, 2026-12-28, its isolated compositor in a container, AMD 890M, GE-Proton11-12;
+    a small D3D11 program without Pharos that never resizes its 1920x1080 swapchain): made fullscreen or tiled by the compositor, its window stayed at
+    3840x2160 or 3786x2106 for as long as it was left there, and the picture filled the panel. DXVK's log shows why: it makes its Vulkan
+    swapchain the window's size and stretches the game's buffer into it. So there the mismatch touches the last copy to the screen and none of the game's own passes.
+  - The light tiles were not part of that test. Neither they nor the head window read the window's size (*static*; only the
+    check that may turn 3D off and the drawn mouse pointer do). A stand-in for them would need the game's shaders, its deferred contexts and the
+    camera blocks Pharos knows its frame by, and on an AMD GPU it could say nothing about an Xid.
+  - The way to test it in the game itself, not tried in Origins: lab verb `display virt 1920 1080` first, which hides the window's
+    real size from the game, then the resize from outside to 1280x2160. `display` must go on saying client 1280x2160 and buffer 1920x1080, and DXVK's
+    log "Buffer size: 1280x2160". The game may still follow the display's own change of mode.
 - `tools/lab/world-look` checks the same rule in the world: one launch on a story save, with menus, a ride and an indoor hall, and the
   counters, frame rate and pictures of each step.
 
