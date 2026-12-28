@@ -457,6 +457,14 @@ Tested offline on 2026-12-28 in the nested HypXRland described above, with the s
 | nothing | auto | Flat on `"sr"`, 3D on `"sbs"`, as before |
 | `sbs` (a stream) | auto | As with v43's DLL |
 
+The profile of the trial (`sbs`, `hsbs`, head window and Frame Generation off) from an *Automatic* launch, so without
+variables, was run on the AMD GPU of the laptop with v43's DLL and this one: the other monitor is X's main one, the
+window opens beside every screen without the focus and is focused and made fullscreen 10 s later, as at 01:18. Both go
+to 1920x2160 for each eye 2 to 4 s after the focus and stay there to the end (49 s in the longest run), and Quiver gets
+no notice. With Quiver's preload answering for the main monitor and a window that may go fullscreen, both are in 3D 2 to
+3 s after the first frame. In one of these runs a capture of the changeover showed the flat picture split for a moment:
+the game's first pair comes a few frames after the display splits the window.
+
 Not tested: Quiver itself on the other end (its own tests cover the call), either game, and the lens. The variables and
 the five seconds: `tools/interop-test/show_gate_test.cpp`.
 
