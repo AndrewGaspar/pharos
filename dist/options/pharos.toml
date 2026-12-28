@@ -127,6 +127,10 @@ note = "A Frame rate cap you set wins."
 why = "The other ports with this option have no automatic cap"
 help = "Applies to the frame rate cap and to Frame Generation's automatic cap."
 
+[option."stereo.mode"]
+why = "Only Origins and Odyssey check whether the display shows the window in 3D"
+note = "Where the desktop says the display can't show it, the picture stays flat; \"3D on this display\" says why."
+
 [option."stereo.output"]
 why = "Stock DXVK can't make a picture larger than the window; the Syndicate and Unity ports need a Wayland window instead"
 note = "Full side by side needs a Proton whose DXVK allows a picture twice the window's width; otherwise it is scaled down to half."
@@ -1161,6 +1165,20 @@ kind = "text"
 label = "Frame Generation in 3D"
 help = "Whether frames are generated in Stereo 3D, and if not, why."
 group = "Frame generation"
+level = "basic"
+
+[metric."stereo.shown"]
+kind = "text"
+label = "3D on this display"
+help = "The resolution for each eye, or why the picture is flat."
+group = "Stereo 3D"
+level = "basic"
+
+[metric."head.eyes"]
+kind = "text"
+label = "Window view follows"
+help = "With the display's eye tracking as the viewer: whether it sees you, or a fixed viewer is used."
+group = "Stereo 3D"
 level = "basic"
 
 [metric."fg.dropped"]

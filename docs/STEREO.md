@@ -252,6 +252,90 @@ ported from torchbearer. `mode = auto` turns stereo on while HypXRland reports t
 mapped client reports that marker. It uses that client's monitor, including when another output
 has focus. A headless game with no matching desktop window selects mono and can use frame generation.
 
+An eye-tracked monitor (`"stereo": "sr"`, Odyssey 3D) doesn't count for `auto`: it's as often meant for 2D, and
+nothing tells the game which it is this time. `mode = sbs` works there.
+
+**3D starts when the display can show it** (`stereo/show_gate.h`, `core/shown_display.*`; Origins and Odyssey, `hsbs`). A half
+side-by-side picture is right only while the compositor splits the window. Until then, and whenever it doesn't, the
+window has no tag and shows the game's own flat picture at full resolution:
+
+- until 15 complete frames in a row, with everything a pair needs made before the tag is asked for. (v42 tagged first.
+  In the person's trial on the Odyssey 3D, 2026-12-28, the tag was on at 00:24:12.675 and the eye textures were made
+  at 13.723, so for a second the flat picture was split.)
+- on a flat monitor, in a window that isn't split within 3 s of the tag, or in one the game has misplaced (below).
+
+`stereo.shown` in Quiver's options ("3D on this display") and `pharos.log` say why, or what each eye gets and what it
+would get at the monitor's own size. Once on, 3D stays through loading screens (the same picture for both eyes); a
+fault must last a second to end it, and it comes back after 3 s without one, twice as long each further time.
+Where no compositor splits windows (gamescope, another desktop, a stream) `sbs` still means always.
+
+Tested offline (2026-12-28; HypXRland 5b400c468 nested headless with a 5120x1440 and a 3840x2160@165 scale 1.5
+`stereo = "sr"` output, GE-Proton11-12, a stand-in for the game that shows red left and green right, the monitor captured
+all the way from the splash on):
+
+| | Seen |
+|---|---|
+| 3840x2160, the 3D monitor is X's main one | Every capture right; tag to split to first pair 7 ms; `on, 1920x2160 for each eye` |
+| 1920x1080 | The same, `on, 960x1080 for each eye; 1920x2160 if the game is set to 3840x2160` |
+| The other monitor is X's main one, also with two 3840x2160 monitors | Never tagged. `the window's shape isn't the picture's` while the window is a strip, then `the game thinks it's on another monitor` |
+| On the 2D monitor | Flat: `this isn't a 3D display` |
+| No window rule for the tag | Flat after 3 s, tag taken off once: `the display doesn't split this window` |
+| `mode = auto` on `"sr"` | Flat |
+| `mode = auto` on an `"sbs"` output | Stereo splash, then 3D, as before |
+
+Setting or removing the tag sent the window no size, move or display-mode message (12 switches). Not tested: the lens,
+Origins itself, and anything in Odyssey. The rules alone: `tools/interop-test/show_gate_test.cpp`.
+
+**The splash** is packed for two eyes only where the compositor confirms it splits that window, which needs an `"sbs"`
+output, or where there is no such compositor. Up to v42 `mode = sbs` packed it anyway: on the Odyssey 3D it stood there
+as two squeezed halves for 7 s (the trial's log, 00:24:05.3 to 12.3).
+
+**Which monitor.** Under XWayland a game's place, size, mode list and pointer come from X's main monitor
+(`xrandr --primary`; without one, the first), until Wine learns that its window is on another one. Origins switches through
+DXGI: SetFullscreenState on the output it chose, ResizeTarget, ResizeBuffers, with its window at 0,0 (static, 0xba8a30 and
+0xba9ee0). `game4.cpp`, a stand-in outside the repo, makes the same calls. Measured with it (GE-Proton11-12, HypXRland
+nested), the window opening on the 3840x2160 monitor while X's main one is the 5120x1440 one:
+
+| | The game ends up with | In the 3840x2160 surface |
+|---|---|---|
+| In front from the start, as in the trial at 00:24 | 1920x1080, on the main monitor | the picture is 2560x1440 at 1280,0: Wine enlarges it for the 5120x1440 monitor and centres it there |
+| Given the focus some seconds later, as at 01:19:50 | 3840x2160, on the 3D monitor | the picture fills it |
+| The 3D monitor is the main one | 3840x2160 | the picture fills it |
+
+**The first row is the trial of 2026-12-28, 00:24**, by its log: the same modes and window sizes in the same order. Hyprland
+makes the window fullscreen because the game asks. With the tag on, the left eye would get two thirds black and then half of
+the left eye's picture, and the right eye the other half and the whole of the right eye's; nothing in the lowest third. The
+person saw a menu that was doubled, not around the middle, different for each eye and only in the top half. That the picture
+lay there in the trial is inferred: its log has no rectangle for it.
+
+**The second row is the trial at 01:18.** The game had started off every screen at 1920x1080, without the focus. Focusing it
+at 01:19:50 made 3D work, with the main monitor still the wrong one. The stand-in goes through the same window sizes and
+modes and ends the same way, also if the window had the focus before. So the focus isn't what counts: Hyprland tells the
+window its real place again (WM_SIZE 1280x2160), Wine then has it on the 3D monitor, and the game goes fullscreen *there*,
+where 3840x2160 is in the mode list. At 00:24 it switched again while Wine still had the window on the main monitor. That
+Origins switches because of that message is inferred from the 0.1 s between them; the stand-in is told to.
+
+The mod can't move a picture that is in the wrong place, in 2D either. The monitor and size for a launch are Quiver's to set
+(its DISPLAY-PROFILES.md).
+
+An older stand-in changed the main monitor's mode itself, which Origins doesn't do. Its pictures sat unscaled at 0,0, or up
+to 8,60 pixels off with the right main monitor. `game4` shows the first for a moment only, and the second not at all.
+
+`window_fault()` compares, at least every 0.25 s and at once when the compositor says something new:
+
+- which monitor from the left Wine has the window on, and which one the compositor shows it on; then their sizes. With two
+  monitors of one size only the order differs. That is no fault if the picture has the monitor's own size and fills it: it
+  is whole in the stand-in. An enlarged one stays flat, because Wine can choose the wrong size there: right with `game4`,
+  too small with the older stand-in.
+- the window's surface with the monitor. A game that covers its monitor has to fill the shown one; a smaller window is fine,
+  as the compositor splits the window and not the monitor, unless more than a tenth of it is outside.
+- the window's shape with the picture's, and the game's size with the monitor's shape: bars at the sides move the middle.
+
+With the mod in `game4` 3D stays off in the first row of the table. In the second it stays off for as long as the window is off the
+monitors or laid out for the other one, comes on 1.3 to 2.0 s after the focus, and stays on to the end of the run (20 s).
+
+With `force_zero_scaling` X offers the scaled monitor's real 3840x2160 at 165 Hz; the other monitor's list doesn't have it.
+
 If Quiver stays open across a compositor restart, a new game can inherit the retired
 `HYPRLAND_INSTANCE_SIGNATURE`. Pharos first tries that instance. If the connection fails,
 it checks the instance locks in `$XDG_RUNTIME_DIR/hypr` for the game's `WAYLAND_DISPLAY`

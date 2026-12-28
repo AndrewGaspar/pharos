@@ -47,6 +47,7 @@ note = "FSR needs the game's HDR off."
 [option."stereo.mode"]
 why = "Odyssey picks its Stereo 3D or Frame Generation path when it starts"
 apply = "restart"
+note = "Where the desktop says the display can't show it, the picture stays flat."
 
 # ---------------------------------------------------------------- [display], this game only
 

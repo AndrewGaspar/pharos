@@ -115,6 +115,7 @@ set(D3D11_RENDER_SOURCES
   src/rig/projection.cpp
   src/stereo/record.cpp
   src/stereo/stereo.cpp
+  src/core/shown_display.cpp
   src/stereo/camera.cpp
   src/stereo/marker_history.cpp
   src/stereo/markers.cpp
