@@ -8,6 +8,9 @@ ENGINE_NOTES.md). A LAUNCH is one start of the game and can be repeated alone:
   window   the same with the head window on, its viewer swaying (tools/lab/eyes-writer)                                         about 6
   hand     as alert, but with nobody at the controls: drive it with quiver lab (key, turn, teleport, call uidump). It ends when the file
            OUT/end appears, or after 15 minutes; the first line of OUT/step names what comes next
+  entry-3d   a start for the 3D entry of a 3D monitor ("Play on"): the instance gets what Quiver tells the game (QUIVER_DISPLAY_*), the ini says
+             auto. The mod's log and the picture must be in 3D by themselves, flat with 3D off, and in 3D again                  about 3
+  entry-2d   the same for the monitor's 2D entry: flat, 3D when it's switched on, flat again on auto                             about 3
 Each also keeps the start-up pictures, up to the title screen (never the main menu: it shows the account's name). Of a frame it keeps
 the draws and, from both eyes, what is around the markers, whoever draws them; of `alert` also every whole picture, half as high.
 Then it writes report.txt: which draws an enemy's group or a pointer had and since when, and how far each part stands apart between
@@ -19,6 +22,9 @@ hang's fix, where --gate has the eight clean launches of hang-runs A with that f
 the profile the hang was found with. A new NVIDIA Xid
 or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
 yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 and the save story-alexandria-port while this runs.
+  --game odyssey   hand and entry-* in Odyssey (Aegis; --mod its package's files). Nothing here knows Odyssey's menus: when the log says "yours: into
+                the world", get there and create OUT/world. entry-3d then goes on as hand, for an alerted enemy. Its instance needs the save
+                odyssey-atlantis-bow, file.aegis=install:aegis.ini and log_file=run:aegis.log. The hang's record isn't asked: it was Origins' head window
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
   --instance NAME (pharos-hang)   --out DIR (build/marker-look)
   --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
@@ -29,23 +35,31 @@ yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 a
   --size WxH (3840x2160)   the window, both eyes side by side; smaller for a card with 8 GB. "of 1920" in the report is then of W/2
   --report DIR  only the report, of what is in DIR (OUT/HOST or OUT)
 Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 4 refused by hang_record.py, 5 a hang."""
-import argparse, collections, json, math, os, re, shlex, shutil, signal, subprocess, sys, threading, time
+import argparse, collections, json, math, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 import hang_record
 here = Path(__file__).resolve().parents[2]
-save, post = "story-alexandria-port", (-831, 3654, 238.5)  # the roof of the guard post near the save (pharos-head, r37 to r47)
+post = (-831, 3654, 238.5)  # the roof of the guard post near the save (pharos-head, r37 to r47)
 base = hang_record.person | {"stereo.eye_size": "window", "stereo.separation": "32.5",
         "stereo.convergence": "4", "stereo.markers": "1", "reflex.fps_limit": "60"}
-starts = {"alert": {}, "hand": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"}}
+starts = {"alert": {}, "hand": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"},
+          "entry-3d": {"stereo.mode": "auto", "stereo.output": "auto"}, "entry-2d": {"stereo.mode": "auto", "stereo.output": "auto"}}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/marker-look"), ("gate", "~/.cache/pharos-hang/out"),
-                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("size", "3840x2160"), ("build", hang_record.build)):
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("size", "3840x2160"), ("game", "origins"), ("build", hang_record.build)):
     p.add_argument("--" + name, default=str(default))
 p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
 a = p.parse_args()
 if not a.report and (not a.launch or not set(a.launch) <= set(starts)): sys.exit(__doc__)
 W, H = map(int, a.size.split("x"))
+if a.game not in ("origins", "odyssey"): sys.exit(__doc__)
+origins = a.game == "origins"
+ref, port, save = ("ubisoft:3539", "pharos", "story-alexandria-port") if origins else ("ubisoft:5059", "aegis", "odyssey-atlantis-bow")
+if not origins and not set(a.launch) <= {"hand", "entry-3d", "entry-2d"}: sys.exit("in Odyssey only hand, entry-3d and entry-2d")
+# What quiverd's playon.rs (`tell`) sets for the two entries; QUIVER_DISPLAY_TRACKING comes with xr alone.
+told = {e: {"MODE": e[-2:], "STEREO": layout, "SIZE": f"{W}x{H}", "EYE": eye, "HZ": "165"}
+        for e, layout, eye in (("entry-3d", "hsbs", f"{W // 2}x{H}"), ("entry-2d", "mono", f"{W}x{H}"))}
 I, out, gate = a.instance, Path(a.out), Path(a.gate).expanduser()
 os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
 root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
@@ -223,7 +237,7 @@ def there():  # the same on another machine, for as long as this one finds that 
     subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{far}/mod/"], check=True)
     if not ask() and not a.dry: print(f"not free: {a.free}"); return 3
     threading.Thread(target=guard, daemon=True).start()
-    command = shlex.join(["tools/lab/marker-look", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free", "--build", a.build, "--size", a.size,
+    command = shlex.join(["tools/lab/marker-look", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free", "--build", a.build, "--size", a.size, "--game", a.game,
                           *(["--dry"] if a.dry else []), *a.launch])
     if not a.dry: command = f"quiver lab gpu --for {shlex.quote(I)} -- {command}"
     try:
@@ -256,7 +270,8 @@ def field(manifest, key): return (re.search(rf'^{key} = "?([^"\n]*)', manifest, 
 code, state = lab("show", I)
 if code: sys.exit(state)
 manifest = state.split("# state:")[0]
-if field(manifest, "game") != "ubisoft:3539": sys.exit(f"{I} isn't Origins")
+if field(manifest, "game") != ref: sys.exit(f"{I} isn't {ref}")
+if "QUIVER_DISPLAY_" in manifest: sys.exit(f"{I} has QUIVER_DISPLAY_* set already: quiver lab edit {I} env.NAME=")
 if field(manifest, "net") != "quiver-only": sys.exit(f"{I} has an open network: quiver lab edit {I} net=quiver-only")
 if field(manifest, "graphics"): sys.exit(f"{I} has a graphics profile, which would replace settings: quiver lab edit {I} graphics=")
 if '"container_up": true' in state: sys.exit(f"{I} is up: whose is it? (quiver lab list)")
@@ -267,15 +282,16 @@ if save not in lab("fixture", "list", I)[1]: sys.exit(f"{I} has no save {save}: 
 try: import numpy, PIL  # noqa: E401
 except ImportError as e: sys.exit(f"{e}: the pictures are cut here")
 xids(time.time())  # the kernel's log can be read
-why = hang_record.refuses(gate, mod, a.build, out)
-say(f"build {hang_record.digest(mod)} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; {hang_record.machine()}; {why or 'the hang runs with the fix are clean'}")
+why = hang_record.refuses(gate, mod, a.build, out) if origins else "" if hang_record.digest(mod) == a.build else f"{mod} is build {hang_record.digest(mod)}, not {a.build} (--build)"
+say(f"build {hang_record.digest(mod)} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; {hang_record.machine()}; {why or ('the hang runs with the fix are clean' if origins else 'the build that was meant')}")
 if a.dry: say(f"would run: {' '.join(a.launch)} at {W}x{H}; {free() or 'nobody plays'}"); sys.exit(4 if why else 0)
 if why: say("STOP: " + why); sys.exit(4)
 
 # ---- One launch --------------------------------------------------------------------------------------------------
 class Launch:
     def __init__(self, name):
-        self.name, self.dir, self.set, self.notes = name, out / name, base | starts[name], []
+        self.name, self.dir, self.notes = name, out / name, []
+        self.set = base | starts[name] | ({"fg.mode": "d3d12"} if name in told and not origins else {})  # Odyssey as shipped: its 3D launch has to leave it out
         if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
         self.dir.mkdir(parents=True)
         self.began, self.folder, self.over, self.ended, self.quiet = time.time(), None, None, threading.Event(), None
@@ -291,7 +307,7 @@ class Launch:
                 end_running()
                 if self.over.code == 3: lab("down", I, timeout=60)  # the person comes first
                 return
-    def log(self): return (self.folder / "pharos.log").read_text(errors="replace") if self.folder and (self.folder / "pharos.log").exists() else ""
+    def log(self): return (self.folder / f"{port}.log").read_text(errors="replace") if self.folder and (self.folder / f"{port}.log").exists() else ""
     def check(self):
         if self.over: raise self.over
         if self.quiet is not None and "last step: still no Present" in self.log()[self.quiet:]: raise Stop(5, "no Present for 3 s")
@@ -312,7 +328,7 @@ class Launch:
         while True:
             last = self.ended.is_set()
             for f in sorted(source.glob("*.json")) if source.exists() else []:
-                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step, self.name in ("alert", "hand"))
+                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step, self.name not in ("markers", "window"))
                 except Exception as e: say(f"frame {f.stem}: {type(e).__name__}: {e}"); found, j = [], {"targets": []}
                 f.unlink()
                 with self.lock: self.frames += 1; self.found = found; self.targets = j["targets"]
@@ -338,28 +354,48 @@ class Launch:
             time.sleep(2)
         if shutil.disk_usage(root).free < 20e9 or shutil.disk_usage(out).free < 20e9: raise Stop(1, "less than 20 GB of disk free")
         threading.Thread(target=self.guard, daemon=True).start()
+        if self.name in told: self.do("edit", I, *(f"env.QUIVER_DISPLAY_{k}={v}" for k, v in told[self.name].items()))
         self.do("up", I, timeout=300)
         self.do("fixture", "install", I, save)
         self.do("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=0", "RefreshRate=165", "WindowMode=3", f"FullscreenWidth={W}", f"FullscreenHeight={H}", "MaxFPS=0")))
         if self.set["head.mode"] != "off": self.writer = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", root / "hypxr-eyes"])
         runs = lambda: {d.name for d in (root / "runs").glob("r*") if d.name[1:].isdigit()}
         before, seen_title = runs(), threading.Event()
-        pictures = threading.Thread(target=self.start_pictures, args=(seen_title,), daemon=True); pictures.start()
-        code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.set.items()), timeout=420)
+        pictures = threading.Thread(target=self.start_pictures, args=(seen_title,), daemon=True); origins and pictures.start()
+        if origins: code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.set.items()), timeout=420)
+        else:
+            with tempfile.TemporaryDirectory() as d: code, text = lab("launch", I, "--mod", self.package(Path(d) / "mod"), "--clock", "real", "--wait", "frame", timeout=420)
         new = runs() - before
         self.folder = root / "runs" / max(new, key=lambda n: int(n[1:])) if new else None
         self.check()
         if code or not new: raise Stop(1, "not launched: " + text.strip()[-400:])
-        pictures.join(150); seen_title.set()
-        code, text = sh(here / "tools/lab/dt", "--instance", I, "--story", timeout=330)
-        self.check()
-        if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
+        if origins:
+            pictures.join(150); seen_title.set()
+            code, text = sh(here / "tools/lab/dt", "--instance", I, "--story", timeout=330)
+            self.check()
+            if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
+        else: self.yours("into the world", "world", 600)
         self.quiet = len(self.log())
         self.pause(3)
         self.worker = threading.Thread(target=self.cutter); self.worker.start()
         self.note(f"{self.folder.name}: in the world after {time.time() - self.began:.0f} s")
         shown = [l for l in self.log().splitlines() if "stereo: " in l]
         self.note("log: " + (shown[-1][-160:] if shown else "no line about 3D"))
+
+    def package(self, to):  # a copy with this launch's settings, of those the port has
+        shutil.copytree(mod, to); lines, section = (to / f"{port}.ini").read_text().split("\n"), ""
+        for i, l in enumerate(lines):
+            if l.startswith("["): section = l.strip()[1:-1]
+            elif (key := f"{section}.{l.split('=')[0]}") in self.set and "=" in l: lines[i] = f"{key.split('.')[1]}={self.set[key]}"
+        (to / f"{port}.ini").write_text("\n".join(lines))
+        return to
+    def yours(self, what, until, seconds):
+        for f in (until, "step"): (out / f).unlink(missing_ok=True)
+        self.note(f"yours: {what}, until {out / until} is there"); end = time.time() + seconds
+        while not (out / until).exists():
+            if time.time() > end: return self.note(f"!! nobody created {until}")
+            if (out / "step").exists(): self.step = (out / "step").read_text().strip() or self.step
+            self.pause(.5)
 
     def dump(self, frames=1, every=4, wait=True):
         with self.lock: want = self.frames + frames
@@ -442,11 +478,48 @@ class Launch:
         try: self.pause(2); self.dump(3, 10)
         finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
     def hand_(self):
-        for f in ("end", "step"): (out / f).unlink(missing_ok=True)
-        self.full_hud(); self.note("yours"); end = time.time() + 900
-        while time.time() < end and not (out / "end").exists():
-            if (out / "step").exists(): self.step = (out / "step").read_text().strip() or self.step
+        if origins: self.full_hud()
+        self.yours("the rest", "end", 900 if origins else 1500)
+
+    def expect(self, what, line, since=0):
+        """The mod says so in its log, within 15 s. A note either way: the rest of the launch is worth having."""
+        end = time.time() + 15
+        while not (m := re.search(line + ".*", self.log()[since:])):
+            if time.time() > end: return self.note(f"!! {what}: no line like \"{line}\"")
             self.pause(.5)
+        self.note(f"ok {what}: {m[0]}")
+    def looks(self, what, pair):
+        """Two eyes side by side are nearly the same picture; the halves of a flat one aren't."""
+        import numpy as np
+        from PIL import Image
+        f = self.dir / f"{what}.png"; self.do("shot", I, f, "--settle", 0)
+        with Image.open(f) as shot: small = shot.convert("L").resize((240, 135), Image.BOX); shot.convert("RGB").resize((1920, 1920 * shot.height // shot.width)).save(f)
+        left, right = np.split(np.asarray(small, float), 2, axis=1); alike = -1.
+        for x in range(-4, 5):  # near things stand apart; without each row's mean, which sky over ground has in any halves
+            l, r = left[:, max(0, x):120 + min(0, x)], right[:, max(0, -x):120 + min(0, -x)]
+            l, r = l - l.mean(1, keepdims=True), r - r.mean(1, keepdims=True)
+            alike = max(alike, float((l * r).sum() / (np.sqrt((l ** 2).sum() * (r ** 2).sum()) + 1e-6)))
+        self.note(f"{'ok' if (alike > .55) == pair else '!!'} {what}: the halves are {alike:.2f} alike, {'two eyes' if pair else 'one picture'} expected")
+    def switch(self, mode, *lines, pair):
+        since = len(self.log())
+        self.do("set", I, f"{port}:[stereo]mode={mode}", "--wait"); self.pause(3)
+        for line in lines: self.expect(f"mode={mode}", line, since)
+        self.looks(f"mode-{mode}", pair)
+    def entry_3d_(self):
+        self.expect("what Quiver says", rf"Quiver started this for a display in 3d \(hsbs\), {W}x{H}, {W // 2}x{H} for each eye, 165 Hz")
+        self.expect("3D by itself", rf"3D on this display: on, {W // 2}x{H} for each eye"); self.expect("Quiver is told", "stereo layout hsbs")
+        self.looks("start", True); self.dump()
+        self.switch("off", r"stereo layout mono \(off\)", pair=False)
+        self.switch("auto", "3D on this display: on", "stereo layout hsbs", pair=True)
+        if not origins: self.hand_()
+    def entry_2d_(self):
+        flat_ = r"3D on this display: flat: Stereo 3D is Auto, and Quiver started the game in 2D"
+        self.expect("what Quiver says", rf"Quiver started this for a display in 2d \(mono\), {W}x{H}, {W}x{H} for each eye, 165 Hz")
+        self.expect("flat by itself", flat_); self.expect("Quiver is told", "stereo layout mono")
+        self.note("!! it was in 3D before" if "3D on this display: on" in self.log() else "ok never in 3D so far"); self.looks("start", False)
+        # Odyssey starts with Frame Generation loaded, which 3D there can't be combined with in one run: it says so.
+        self.switch("sbs", *(("3D on this display: on", "stereo layout hsbs") if origins else (r"stereo layout mono \(restart",)), pair=origins)
+        self.switch("auto", flat_, "stereo layout mono", pair=False)
     def set_marker(self):
         """A marker about 60 m away, a little above the map's middle, where the player is: the left button sets it (the map says so)."""
         import numpy as np
@@ -479,7 +552,7 @@ class Launch:
     window_ = markers_
 
     def keep(self):
-        for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):
+        for f in (f"{port}.log", "last-step.bin", "game.log", "gamescope.log"):
             for d in (self.folder, root):
                 if d and (d / f).exists(): shutil.copy2(d / f, self.dir / f); break
         kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
@@ -488,7 +561,7 @@ class Launch:
         (self.dir / "steps.json").write_text(json.dumps(self.notes, indent=1))
     def run(self):
         result = 0
-        try: self.begin(); getattr(self, self.name + "_")()
+        try: self.begin(); getattr(self, self.name.replace("-", "_") + "_")()
         except Stop as s: result = (self.over or s).code; self.notes.append(f"STOP: {self.over or s}"); say(self.notes[-1])
         except KeyboardInterrupt: result = 1; self.notes.append("STOP: interrupted"); say(self.notes[-1])
         except Exception as e: result = 1; self.notes.append(f"STOP: {type(e).__name__}: {e}"); say(self.notes[-1])
@@ -505,6 +578,9 @@ class Launch:
                 time.sleep(8)  # the kernel's lines
             try: self.keep()
             except Exception as e: say(f"not everything was kept: {e}")
+            if self.name in told:
+                e, t = lab("edit", I, *(f"env.QUIVER_DISPLAY_{k}=" for k in told[self.name]))
+                if e: say(f"UNSET {I}'s env.QUIVER_DISPLAY_* YOURSELF: {t.strip()[-200:]}")
             lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
             if code and '"container_up": true' in lab("show", I)[1]: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
             if self.writer:
