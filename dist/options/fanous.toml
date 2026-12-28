@@ -1,8 +1,8 @@
 # Fanous, for Mirage. The options it shares with other ports are in catalogue.toml, whose header explains this
 # file.
 #
-# NOT OFFERED YET: nobody has seen these work in Mirage from Quiver. docs/FANOUS.md, "Options", says for each one
-# what is known and what a lab run has to show first.
+# NOT OFFERED YET: nobody has changed these on Quiver's page in Mirage. docs/FANOUS.md, "Options", says for each one
+# what lab runs have shown.
 
 surface = "fanous"
 title = "Fanous"
@@ -51,9 +51,9 @@ apply = "restart"
 shipped = "game"
 
 [option."upscaler.quality"]
-why = "It sets Mirage's own Upsample Quality, which has these five levels and which the game takes at its start"
+why = "It sets Mirage's own Upsample Quality, which the game takes at its start. Its three lower levels are left out until it is known which value is which"
 section = "game"
-drop_values = ["custom"]
+drop_values = ["custom", "balanced", "performance", "ultra_performance"]
 add_values = [{ value = "game", label = "Use the game's setting" }]
 apply = "restart"
 shipped = "game"
@@ -139,7 +139,7 @@ apply = "restart"
 [option."graphics.clouds"]
 type = "enum"
 label = "Volumetric clouds"
-values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }, { value = "3", label = "Ultra High" }]
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Medium" }, { value = "1", label = "High" }, { value = "2", label = "Very High" }, { value = "3", label = "Ultra High" }]
 help = "Volumetric Clouds in the game's menu (ACMirage.ini Cloud)."
 apply = "live"
 
