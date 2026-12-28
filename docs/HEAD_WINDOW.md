@@ -114,6 +114,11 @@ known.
   tracker was installed, so the tracker isn't needed for this kind of hang. Run H puts such jobs beside the game.
 - `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). Tried with a stand-in
   for the lab only; no run in the game yet. What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
+- **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
+  session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
+  was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
+  a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
+  that mismatch. No run makes it on purpose yet.
 
 ## Known limits
 
