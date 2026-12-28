@@ -23,13 +23,14 @@
 #include <vector>
 
 #include "anvil12_scene.h"
+#include "give_up.h"
 
 using Microsoft::WRL::ComPtr;
 namespace {
 #define CHECK(x)                                                                                         \
   do {                                                                                                   \
     const HRESULT hr_ = (x);                                                                             \
-    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
+    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), give_up();               \
   } while (0)
 constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables = 8192, object_count = 64;
 using L = ID3D12GraphicsCommandList;
@@ -96,14 +97,14 @@ struct Fence {
     if (fence->GetCompletedValue() >= value) return;
     HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CHECK(fence->SetEventOnCompletion(value, e));
-    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), fflush(stdout), exit(1);
+    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), give_up();
     CloseHandle(e);
   }
 };
 std::string code(const char* name) {
   std::ifstream f(std::string(name) + ".dxil", std::ios::binary);
   std::string s{std::istreambuf_iterator<char>(f), {}};
-  if (s.empty()) printf("FAILED: no %s.dxil\n", name), exit(1);
+  if (s.empty()) printf("FAILED: no %s.dxil\n", name), give_up();
   return s;
 }
 ComPtr<ID3D12PipelineState> compute(const char* name) {
@@ -185,13 +186,18 @@ ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n
   CHECK(dev->CreateDescriptorHeap(&d, IID_PPV_ARGS(&h)));
   return h;
 }
+bool has_mesh{};
 void start() {
-  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
+  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
   D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
   dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof(o5));
   dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof(o7));
-  if (o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || !o7.MeshShaderTier) printf("FAILED: no ray queries or mesh shaders on this card\n"), exit(1);
+  D3D12_FEATURE_DATA_D3D12_OPTIONS o{};
+  dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof(o));
+  if (o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || !o.TiledResourcesTier) printf("FAILED: no ray queries or tiles on this card\n"), give_up();
+  has_mesh = o7.MeshShaderTier != 0;  // vkd3d-proton hides them on the software driver
+  if (!has_mesh) printf("no mesh shaders here: ordinary draws instead. ");
   const D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));
   const D3D12_COMMAND_QUEUE_DESC qd2{D3D12_COMMAND_LIST_TYPE_COMPUTE};
@@ -274,7 +280,7 @@ void script(UINT frame) {
 int picture(UINT frames, double stand, const char* file) {
   auto cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
   auto many = graphics("many", "plain", true), one = graphics("one", "plain", true), show = graphics("full", "show", false);
-  auto mesh = meshes();
+  auto mesh = has_mesh ? meshes() : nullptr;
 
   // Two pictures in the same memory, the list of visible objects in a third place of the same heaps.
   const auto small = texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -409,6 +415,20 @@ int picture(UINT frames, double stand, const char* file) {
   for (auto& w : worker) w.make();
   Fence done[in_flight];
   for (auto& f : done) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f.fence)));
+  // `done` is the first queue's alone. The other queue's list of a frame can still be waiting then, with its allocator, its tables
+  // and what it writes: nothing of a frame may be reset or released before this too (Xid 109 at the end of a run, 28 December 2026).
+  UINT waited = 0;
+  const auto settled = [&](UINT frame) {
+    done[frame % in_flight].wait();
+    Fence theirs{turns, UINT64(frame) * 2 + 2};
+    waited += turns->GetCompletedValue() < theirs.value;
+    theirs.wait();
+  };
+  // EYES_LATE=MS holds the other queue back that long after each frame, so that a missing wait shows in every run.
+  const int late = getenv("EYES_LATE") ? atoi(getenv("EYES_LATE")) : 0;
+  ComPtr<ID3D12Fence> gate;
+  CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+  std::thread opener;
 
   using Right = ID3D12Resource*(WINAPI*)(ID3D12Resource*);
   auto* module = own_dll();
@@ -436,7 +456,7 @@ int picture(UINT frames, double stand, const char* file) {
 
   for (UINT frame = 0; frame < frames; ++frame) {
     const UINT slot = frame % in_flight;
-    done[slot].wait();
+    if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
     script(frame);
     right = on && on() ? right_of(colour.Get()) : nullptr;
@@ -541,9 +561,10 @@ int picture(UINT frames, double stand, const char* file) {
     l->SetGraphicsRoot32BitConstant(1, 63, 0);
     l->DrawInstanced(4, 1, 0, 0);
     l->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    l->SetPipelineState(mesh.Get());
+    if (mesh) l->SetPipelineState(mesh.Get());
     l->SetGraphicsRoot32BitConstant(1, 12, 0);
-    l->DispatchMesh(3, 1, 1);
+    if (mesh) l->DispatchMesh(3, 1, 1);
+    else l->DrawInstanced(4, 3, 0, 0);
     // The two pictures that share memory, each shown before the next one is made.
     alias(l, image[1].Get(), image[0].Get());
     l->DiscardResource(image[0].Get(), nullptr);
@@ -614,16 +635,23 @@ int picture(UINT frames, double stand, const char* file) {
     queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
     CHECK(other_queue->Wait(turns.Get(), frame * 2 + 1));
+    if (late) {
+      CHECK(other_queue->Wait(gate.Get(), frame + 1));
+      if (opener.joinable()) opener.join();
+      opener = std::thread([&, frame] { Sleep(late), gate->Signal(frame + 1); });
+    }
     ID3D12CommandList* theirs[] = {c};
     other_queue->ExecuteCommandLists(1, theirs);
     CHECK(other_queue->Signal(turns.Get(), frame * 2 + 2));
     CHECK(chain->Present(0, 0));
     CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
   }
-  for (UINT i = 0; i < in_flight; ++i) done[(frames + i) % in_flight].wait(), look(frames - in_flight + i);
+  for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
+  if (opener.joinable()) opener.join();
   CHECK(dev->GetDeviceRemovedReason());
   fclose(saved);
   printf("left %016llx, %u frames, thing behind the wall seen in %u of them, at most %u pixels counted for the flare\n", hash, frames, flares, most);
+  if (late) printf("the other queue was still busy %u times when the first was done\n", waited);
   if (compared) printf("eyes equal in %u of %u frames, at most %u pixels differ\n", same, compared, worst);
   else printf("no right eye\n");
   return 0;

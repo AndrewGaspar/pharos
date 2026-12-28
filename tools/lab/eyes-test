@@ -1,16 +1,19 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   tools/lab/eyes-test [picture|load] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   GPU=software|amd|nvidia tools/lab/eyes-test [picture|load] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+# software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
+# each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
 if [[ -z ${EYES_TEST_INNER:-} ]]; then
   # gamescope doesn't pass on the exit code: only the last line of a complete run counts.
   shown=$(mktemp); trap 'rm -f "$shown"' EXIT
-  EYES_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
+  EYES_TEST_INNER=1 "$(dirname "$0")/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
     { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; } | tee "$shown" || true
-  grep -qx PASSED "$shown" || { echo "FAILED: the run didn't pass"; exit 1; }
+  grep -qx PASSED "$shown" && grep -q '^gpu-guard: .*no fault' "$shown" || { echo "FAILED: the run didn't pass"; exit 1; }
   exit 0
 fi
+source "$(dirname "$0")/gpu-guard"; gpu_choose
 what=all; case ${1:-} in picture|load) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
@@ -40,9 +43,13 @@ shade=$(od -An -v -tx1 -j4 -N16 "$work/shaders/shade.dxil" | tr -d ' \n')
 main='* main 1 5376 4,8,16,32,36,44,57-60,64 *'
 eye="$shade own 5 512 5 shade"
 rules=("$main" "$eye")
-broken=  # a run that is meant to be wrong may also crash
+broken=  # a run that is meant to be wrong may also crash: never on a card
+programs=("$build"/ports/anvil12-eyes{/d3d12.dll,-test/anvil12-eyes-test.exe} "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
+fail=0; bad() { echo "FAILED: $*"; fail=1; }
 run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
-  local name=$1 dir=$work/$1 set=$2 ; shift 2
+  local name=$1 dir=$work/$1 set=$2 from faults; shift 2
+  [[ -z $broken || $GPU == software ]] || return 0
+  from=$(date '+%Y-%m-%d %H:%M:%S')
   rm -rf "$dir"; mkdir -p "$dir"
   cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$dir/"
   if [[ $set != none ]]; then
@@ -50,13 +57,17 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
-  if ! (cd "$dir" && timeout -k 5 60 "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
-    echo "$name: did not finish"; [[ -n $broken ]] || { echo "FAILED: $name"; sed 's/^/  /' "$dir/output.txt"; tail -20 "$dir/errors.txt" | sed 's/^/  /'; exit 1; }
+  if ! (cd "$dir" && timeout -k 5 $([[ $GPU == software ]] && echo 400 || echo 60) "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
+    echo "$name: did not finish"
+    mv "$dir" "$dir.unfinished-$(date +%H%M%S)"; dir=$(ls -d "$dir".unfinished-* | tail -1); echo "  look at it before you repeat it: $dir"
+    [[ -n $broken ]] || { echo "FAILED: $name"; sed 's/^/  /' "$dir/output.txt"; tail -20 "$dir/errors.txt" | sed 's/^/  /'; exit 1; }
   fi
+  if faults=$(gpu_faults "$from"); then echo "FAILED: $name: a fault of the graphics card, nothing more is run"; sed 's/^/  /' <<< "$faults"; exit 1; fi
   echo "$name: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
+  # vkd3d-proton says it when an allocator is reset or released while a queue still runs its lists.
+  if grep -a 'pending command list' "$dir/errors.txt" | head -3 | sed 's/^/  /' | grep .; then bad "$name: something was reset or released while the GPU used it"; fi
 }
-fail=0; bad() { echo "FAILED: $*"; fail=1; }
-left() { sed -n 's/^left \([0-9a-f]*\).*/\1/p' "$work/$1/output.txt"; }
+left() { sed -n 's/.*left \([0-9a-f]\{16\}\).*/\1/p' "$work/$1/output.txt"; }
 same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye" "${@:3}"; }  # as good as: rounding may turn single pixels
 most() { sed -n 's/^eyes equal in \([0-9]*\) of \([0-9]*\) frames.*/\1 \2/p' "$work/$1/output.txt"; }
 all_equal() { read -r n of <<< "$(most "$1")"; [[ -n ${of:-} && $n == "$of" && $of -ge $2 ]]; }  # in at least so many frames with 3D on
@@ -67,6 +78,12 @@ if [[ $what != load ]]; then
   run plain none picture 200 0 eye
   run beside none picture 200 0.1 eye
   same plain beside && bad "a step to the side changes nothing, so this test sees nothing"
+  # The second queue is held back after every frame, as on a busy card: this program must not reset or release what it still uses.
+  EYES_LATE=15 run late none picture 200 0 eye
+  [[ $(left late) == "$(left plain)" ]] || bad "a second queue that runs late changes the picture"
+  grep -Eq 'still busy [1-9][0-9]* times' "$work/late/output.txt" || bad "the second queue wasn't late, so the run before shows nothing"
+  EYES_LATE=15 run late-both 'stereo=1 from_start=1 distance=0' picture 200 0 eye
+  [[ $(left late-both) == "$(left plain)" ]] && all_equal late-both 190 || bad "a second queue that runs late changes the eyes"
   run mono 'stereo=0' picture 200 0 eye
   [[ $(left mono) == "$(left plain)" ]] || bad "stereo off: the picture isn't the one without the base"
   run still 'stereo=1 from_start=1 distance=0 check=1' picture 200 0 eye
@@ -75,6 +92,7 @@ if [[ $what != load ]]; then
   run moved 'stereo=1 from_start=1 distance=0.1 check=1' picture 200 0 eye
   same moved beside 3 || bad "the right eye isn't what a camera beside the left one sees"
   grep -q 'only at listed rows' "$work"/{still,moved}/anvil12-eyes.log && bad "looking only at listed rows finds something else than the whole block"
+  if [[ $GPU == software ]]; then
   broken=1
   for part in reserved placed committed constants predication queries indirect structures fed; do
     run "without-$part" "stereo=1 from_start=1 distance=0.1 off=$part" picture 200 0 eye
@@ -87,6 +105,7 @@ if [[ $what != load ]]; then
   rules=("$main" "$shade own 5 512 3,5 shade"); run leftover 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
   same leftover beside 3 && bad "nobody notices that a row was moved that no shader reads as a camera"
   rules=("$main" "$eye"); broken=
+  fi
 
   # 3D switched on while it runs. The base looks at its settings every 16 frames.
   said() { grep -q "$2" "$work/$1/anvil12-eyes.log"; }
@@ -111,7 +130,7 @@ if [[ $what != load ]]; then
     [[ $(left "short-of-$what_is_short") == "$(left plain)" ]] && grep -q 'no right eye' "$work/short-of-$what_is_short/output.txt" || bad "a refusal leaves something behind"
   done
   broken=1; run switched-empty 'stereo=1 after=40 distance=0 off=contents' picture 200 0 eye; broken=
-  all_equal switched-empty 100 && bad "nobody notices that the left eye's contents weren't copied"
+  [[ $GPU == software ]] && all_equal switched-empty 100 && bad "nobody notices that the left eye's contents weren't copied"
 fi
 if [[ $what != picture ]]; then
   for round in a b; do for t in 1 8; do  # twice, taking turns: something else may be using the machine
@@ -125,4 +144,5 @@ if [[ $what != picture ]]; then
   done; done
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
 fi
-[[ $fail == 0 ]] && echo PASSED || exit 1
+[[ $fail == 0 ]] || exit 1
+gpu_passed "${programs[@]}"; echo PASSED

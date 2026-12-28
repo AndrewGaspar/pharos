@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "give_up.h"
 #include "ports/anvil12_streamline_types.h"
 
 using Microsoft::WRL::ComPtr;
@@ -28,7 +29,7 @@ namespace {
     if (FAILED(hr_)) {                                                 \
       printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x);       \
       fflush(stdout);                                                  \
-      exit(1);                                                         \
+      give_up();                                                       \
     }                                                                  \
   } while (0)
 constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, draws = 500, main_views = 128;
@@ -59,7 +60,7 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* target) {
       fn(shaders, sizeof(shaders) - 1, "test", nullptr, nullptr, entry, target, 0, 0, &code, &errors);
   if (FAILED(hr)) {
     printf("FAILED shader %s: %s\n", entry, errors ? static_cast<char*>(errors->GetBufferPointer()) : "?");
-    exit(1);
+    give_up();
   }
   return code;
 }
@@ -101,7 +102,7 @@ struct Fence {
     if (fence->GetCompletedValue() >= value) return;
     HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CHECK(fence->SetEventOnCompletion(value, e));
-    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), exit(1);
+    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), give_up();
     CloseHandle(e);
   }
 };
@@ -150,7 +151,7 @@ struct Streamline {
   template <class F>
   F* get(const char* name) {
     auto* f = module ? reinterpret_cast<F*>(GetProcAddress(module, name)) : nullptr;
-    if (!f) printf("FAILED: no %s in the stand-in\n", name), exit(1);
+    if (!f) printf("FAILED: no %s in the stand-in\n", name), give_up();
     return f;
   }
   sl::SetConstants* constants = get<sl::SetConstants>("slSetConstants");
@@ -164,7 +165,7 @@ struct Streamline {
     const bool counted = calls(seen) == ++expected;
     arguments.resize(5);
     if (!counted || result != wanted || memcmp(seen, arguments.data(), sizeof(seen)))
-      printf("FAILED: %s was not passed on unchanged\n", what), exit(1);
+      printf("FAILED: %s was not passed on unchanged\n", what), give_up();
   }
   static const void* number(size_t n) { return reinterpret_cast<const void*>(n); }
   void frame(ID3D12Resource* color, ID3D12GraphicsCommandList* list, UINT index) {

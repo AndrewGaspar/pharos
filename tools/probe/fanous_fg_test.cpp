@@ -29,12 +29,13 @@
 
 #include "anvil12_scene.h"
 #include "dlss/ngx.h"
+#include "give_up.h"
 
 using Microsoft::WRL::ComPtr;
 #define CHECK(x)                                                                                             \
   do {                                                                                                       \
     const HRESULT hr_ = (x);                                                                                 \
-    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), _exit(1);    \
+    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), give_up();    \
   } while (0)
 namespace {
 constexpr UINT W = 1280, H = 720, in_flight = 2;
@@ -329,7 +330,7 @@ float4 compose_hdr(Coord v) : SV_Target {
 ComPtr<ID3DBlob> compile(const char* entry, const char* profile) {
   ComPtr<ID3DBlob> out, errors;
   if (FAILED(D3DCompile(hlsl, sizeof(hlsl) - 1, "scene", nullptr, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &errors)))
-    printf("FAILED: %s: %s\n", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?"), fflush(stdout), _exit(1);
+    printf("FAILED: %s: %s\n", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?"), fflush(stdout), give_up();
   return out;
 }
 std::string signature_of(ID3DBlob* code) {
@@ -376,7 +377,7 @@ void fill(float (*c)[4], const Camera& now, const Camera& before, double jx, dou
 template <class Fn>
 Fn ngx_export(const char* name) {
   const auto fn = reinterpret_cast<Fn>(GetProcAddress(aco::ngx::core_module(), name));
-  if (!fn) printf("FAILED: no %s\n", name), fflush(stdout), _exit(1);
+  if (!fn) printf("FAILED: no %s\n", name), fflush(stdout), give_up();
   return fn;
 }
 void ini(const char* section, const char* key, const char* value) {
@@ -411,7 +412,7 @@ int main(int argc, char** argv) {
   GetFullPathNameW(L"d3d12.dll", MAX_PATH, own, nullptr);
   const auto mod = LoadLibraryW(own);
   const auto make = mod ? reinterpret_cast<decltype(&D3D12CreateDevice)>(GetProcAddress(mod, "D3D12CreateDevice")) : nullptr;
-  if (!make) printf("FAILED: no mod\n"), exit(1);
+  if (!make) printf("FAILED: no mod\n"), give_up();
   const auto factory_fn = reinterpret_cast<decltype(&CreateDXGIFactory1)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "CreateDXGIFactory1"));
   ComPtr<IDXGIFactory2> factory;
   ComPtr<IDXGIAdapter> adapter;
@@ -431,7 +432,7 @@ int main(int argc, char** argv) {
   printf("ngx %s\n", aco::ngx::result_str(r));
   NVSDK_NGX_Parameter* raw{};
   r = ngx_export<Caps>("NVSDK_NGX_D3D12_GetCapabilityParameters")(&raw);
-  if (NVSDK_NGX_FAILED(r) || !raw) printf("FAILED: capabilities %s\n", aco::ngx::result_str(r)), fflush(stdout), _exit(1);
+  if (NVSDK_NGX_FAILED(r) || !raw) printf("FAILED: capabilities %s\n", aco::ngx::result_str(r)), fflush(stdout), give_up();
 
   // As the game: every descriptor through the device's own calls, one table per space.
   D3D12_DESCRIPTOR_RANGE camera_range{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 1, 0};
@@ -500,7 +501,7 @@ int main(int argc, char** argv) {
     for (UINT i = 0; i < 3; ++i) {
       CHECK(chain->GetBuffer(i, IID_PPV_ARGS(&buffers[i])));
       const auto d = buffers[i]->GetDesc();
-      if (d.Width != W || d.Height != H) printf("FAILED: the game's buffer is %llux%u\n", d.Width, d.Height), _exit(1);
+      if (d.Width != W || d.Height != H) printf("FAILED: the game's buffer is %llux%u\n", d.Width, d.Height), give_up();
       dev->CreateRenderTargetView(buffers[i].Get(), nullptr, target(3 + i));
     }
   };
@@ -680,7 +681,7 @@ int main(int argc, char** argv) {
         p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, int(NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted));
         r = ngx_export<CreateFeature>("NVSDK_NGX_D3D12_CreateFeature")(l, NVSDK_NGX_Feature_SuperSampling, raw, &dlss);
         printf("dlss %s\n", aco::ngx::result_str(r));
-        if (NVSDK_NGX_FAILED(r)) printf("FAILED: no DLSS\n"), fflush(stdout), _exit(1);
+        if (NVSDK_NGX_FAILED(r)) printf("FAILED: no DLSS\n"), fflush(stdout), give_up();
       }
       p.set(NVSDK_NGX_Parameter_Color, color.Get()), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
       p.set(NVSDK_NGX_Parameter_Depth, depth.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, motion.Get());
@@ -689,7 +690,7 @@ int main(int argc, char** argv) {
       p.set(NVSDK_NGX_Parameter_Reset, n == 0 ? 1 : 0);
       p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, RW), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, RH);
       r = evaluate(l, dlss, raw, nullptr);
-      if (NVSDK_NGX_FAILED(r)) printf("FAILED: evaluate %s\n", aco::ngx::result_str(r)), fflush(stdout), _exit(1);
+      if (NVSDK_NGX_FAILED(r)) printf("FAILED: evaluate %s\n", aco::ngx::result_str(r)), fflush(stdout), give_up();
     }
     CHECK(l->Close());
     l = s.list[1].Get();
