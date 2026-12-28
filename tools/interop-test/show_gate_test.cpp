@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <string>
 
 using namespace aco;
 using State = ShowGate::State;
@@ -106,6 +107,32 @@ int main() {
     check("then as told", d.run(1) == State::pair);
     Run h = on(Panel::flat, false);
     check("a compositor without stereo windows: as told", h.step() == State::pair);
+  }
+  {
+    // {the game's monitor, its mode, the client area, covers}, the picture, {the surface on the 3840x2160 monitor}
+    const auto says = [](GameWindow g, int w, int h, int x, int y, int sw, int sh) {
+      Shown at = on(Panel::switching).at;
+      at.place = 1, at.places = 2;
+      at.surface_x = x, at.surface_y = y, at.surface_w = sw, at.surface_h = sh;
+      const char* f = place_fault(g, w, h, at);
+      return std::string(f ? f : "");
+    };
+    const GameWindow wide{5120, 1440, 0, 2, 1920, 1080, 1920, 1080, true}, own{3840, 2160, 1, 2, 1920, 1080, 1920, 1080, true};
+    const GameWindow twin{3840, 2160, 0, 2, 1920, 1080, 1920, 1080, true}, window{3840, 2160, 1, 2, 3840, 2160, 1920, 1080, false};
+    check("fills it", says(own, 1920, 1080, 0, 0, 3840, 2160).empty());
+    check("one logical pixel off", says(own, 1920, 1080, 0, 0, 3839, 2162).empty());
+    check("the trial: the surface fills it, the picture is laid out for the other monitor", says(wide, 1920, 1080, 0, 0, 3840, 2160).find("another monitor") != std::string::npos);
+    check("the same with monitors of one size", says(twin, 1920, 1080, 0, 0, 3840, 2160).find("another monitor") != std::string::npos);
+    check("the monitors don't count the same: not compared", says({3840, 2160, 0, 1, 1920, 1080, 1920, 1080, true}, 1920, 1080, 0, 0, 3840, 2160).empty());
+    check("monitors of one size, the surface a strip", says({3840, 2160, 1, 2, 1920, 1080, 1281, 2160, false}, 1920, 1080, 1280, 0, 1281, 2160).find("shape") != std::string::npos);
+    check("monitors of one size, the surface not enlarged", says(own, 1920, 1080, 0, 0, 1920, 1080).find("fill") != std::string::npos);
+    check("monitors of one size, the surface elsewhere", says(own, 1920, 1080, -5120, 0, 3840, 2160).find("outside") != std::string::npos);
+    check("a window on purpose", says(window, 1920, 1080, 600, 300, 1920, 1080).empty());
+    check("partly off the monitor", says(window, 1920, 1080, 3000, 300, 1920, 1080).find("outside") != std::string::npos);
+    check("eight pixels off", says(own, 1920, 1080, 8, 60, 3840, 2160).empty());
+    check("4:3 has bars at the sides", says({3840, 2160, 1, 2, 1600, 1200, 1600, 1200, true}, 1600, 1200, 0, 0, 3840, 2160).find("narrower") != std::string::npos);
+    check("21:9 has them above and below", says({3840, 2160, 1, 2, 2560, 1080, 2560, 1080, true}, 2560, 1080, 0, 0, 3840, 2160).empty());
+    check("place not told", says(own, 1920, 1080, 0, 0, 0, 0).empty());
   }
   puts(failed ? "FAILED" : "all passed");
   return failed != 0;

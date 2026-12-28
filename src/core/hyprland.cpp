@@ -120,7 +120,7 @@ size_t field(const std::string& j, const char* key, size_t from, size_t end) {
 
 struct Client {
   std::string address, title, stereo;
-  int w = 0, h = 0, monitor = -1, pid = 0;
+  int x = 0, y = 0, w = 0, h = 0, monitor = -1, pid = 0;
   bool mapped = false, native_wayland = false, has_hsbs_tag = false, has_sbs_tag = false;
 };
 
@@ -167,6 +167,8 @@ std::vector<Client> clients(const std::string& j) {
     if (mo != std::string::npos) c.monitor = atoi(j.c_str() + mo);
     size_t z = field(j, "size", pos, end);
     if (z != std::string::npos && j[z] == '[') sscanf(j.c_str() + z, "[%d ,%d", &c.w, &c.h);
+    z = field(j, "at", pos, end);
+    if (z != std::string::npos && j[z] == '[') sscanf(j.c_str() + z, "[%d ,%d", &c.x, &c.y);
     if (!c.address.empty()) out.push_back(c);
     pos = end;
   }
@@ -253,7 +255,8 @@ Client owned_client(HWND hwnd, const std::vector<Client>& all, bool startup) {
 // and turns 3D on while a window with a stereo layout is visible. Only the first counts as a stereo display for
 // mode=auto: an eye-tracked monitor is just as often meant for 2D, and nothing here says which it is this time.
 struct Monitor {
-  int id = -1, width = 0, height = 0;
+  int id = -1, x = 0, y = 0, width = 0, height = 0;
+  int place = -1, places = 0;  // Hyprland gives X the monitors in this order, from left to right
   double hz = 0, scale = 1;
   std::string name, layout;
   bool stereo() const { return layout == "sbs"; }
@@ -283,10 +286,14 @@ std::vector<Monitor> monitors(const std::string& j) {
     if (v != std::string::npos) m.id = atoi(j.c_str() + v);
     m.name = text(j, "name", pos, end);
     m.layout = text(j, "stereo", pos, end);
+    m.x = int(number(j, "x", pos, end));
+    m.y = int(number(j, "y", pos, end));
     m.width = int(number(j, "width", pos, end));
     m.height = int(number(j, "height", pos, end));
     m.hz = number(j, "refreshRate", pos, end);
     if (const double scale = number(j, "scale", pos, end); scale > 0) m.scale = scale;
+    m.place = int(out.size());
+    m.places = int(starts.size());
     out.push_back(m);
   }
   return out;
@@ -330,9 +337,11 @@ void note_view(HWND hwnd, const Client& c, const Monitor& m) {
   std::lock_guard lk(g_mu);
   if (g_pinned && hwnd != g_swapchain_window.load()) return;
   if (c.address.empty() || m.id < 0) g_view.reset();
-  else
-    g_view = HyprView{m.name, m.layout, m.width, m.height, m.hz, m.scale, !c.stereo.empty(), c.stereo,
-                      int(std::lround(c.w * m.scale)), int(std::lround(c.h * m.scale))};
+  else {
+    const auto pixels = [&](int logical) { return int(std::lround(logical * m.scale)); };
+    g_view = HyprView{m.name, m.layout, m.width, m.height, m.hz, m.scale, m.place, m.places, !c.stereo.empty(), c.stereo,
+                      pixels(c.x - m.x), pixels(c.y - m.y), pixels(c.w), pixels(c.h)};
+  }
 }
 
 std::string tag_request(const std::string& sign_tag, const std::string& address) {

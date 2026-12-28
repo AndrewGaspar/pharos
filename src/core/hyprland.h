@@ -41,9 +41,10 @@ struct HyprView {
   std::string monitor, layout;  // the monitor's name, and its "stereo": "" or "off", "sbs", "sr"
   int width = 0, height = 0;    // its pixels (one eye's on an sbs output)
   double hz = 0, scale = 1;
+  int place = -1, places = 0;   // which monitor from the left in X's layout, of how many
   bool splits = false;          // HypXRland: windows have a stereo layout
   std::string client_layout;    // this window's: "off", "hsbs", ...
-  int client_w = 0, client_h = 0;  // this window in the monitor's pixels
+  int client_x = 0, client_y = 0, client_w = 0, client_h = 0;  // this window in the monitor's pixels, from its corner
 };
 bool hypr_view(HyprView& out);
 

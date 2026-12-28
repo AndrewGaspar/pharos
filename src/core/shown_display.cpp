@@ -2,9 +2,7 @@
 
 #include <windows.h>
 
-#include <cmath>
 #include <cstdio>
-#include <cstdlib>
 
 #include "core/hyprland.h"
 #include "core/log.h"
@@ -26,35 +24,63 @@ Shown shown_display() {
   s.width = v.width;
   s.height = v.height;
   s.hz = v.hz;
+  s.place = v.place;
+  s.places = v.places;
   snprintf(s.name, sizeof s.name, "%s", v.monitor.c_str());
+  s.surface_x = v.client_x;
+  s.surface_y = v.client_y;
+  s.surface_w = v.client_w;
+  s.surface_h = v.client_h;
   return s;
 }
 
+namespace {
+// The monitor's own mode and place, whatever mode the game asked for.
+bool own_mode(const wchar_t* device, DEVMODEW& own) {
+  own = {};
+  own.dmSize = sizeof own;
+  return EnumDisplaySettingsW(device, ENUM_REGISTRY_SETTINGS, &own);
+}
+}  // namespace
+
 // X calls one monitor the main one, and a game that changes the display mode or puts its window at 0,0 means that one.
 // When the compositor shows the window on another monitor, Wine's idea of the window (its place, its size, where the
-// pointer is) belongs to the wrong monitor: the picture is stretched and the pointer sticks to an edge
-// (docs/STEREO.md, "Which monitor"). The registry's mode is the monitor's own, whatever mode the game asked for.
+// pointer is) belongs to the wrong monitor: the picture is stretched, cut or in one part of the surface, and the
+// pointer sticks to an edge (docs/STEREO.md, "Which monitor").
 const char* window_fault(HWND hwnd, unsigned width, unsigned height, const Shown& at) {
   if (!at.tags || !at.width || !IsWindow(hwnd)) return nullptr;
+  GameWindow g;
   MONITORINFOEXW mi{};
   mi.cbSize = sizeof mi;
-  DEVMODEW own{};
-  own.dmSize = sizeof own;
-  RECT c{};
-  if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
-      EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &own) && own.dmPelsWidth && own.dmPelsHeight &&
-      (std::abs(int(own.dmPelsWidth) - at.width) > 2 || std::abs(int(own.dmPelsHeight) - at.height) > 2)) {
-    static bool told = false;
-    if (!told)
-      ACO_LOG("display: Wine has the window on a %lux%lu monitor, it's shown on %s (%dx%d)", own.dmPelsWidth,
-              own.dmPelsHeight, at.name, at.width, at.height);
-    told = true;
-    return "the game thinks it's on another monitor";
+  RECT c{}, w{};
+  if (GetClientRect(hwnd, &c)) g.client_w = c.right, g.client_h = c.bottom;
+  if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+    const RECT& m = mi.rcMonitor;
+    g.mode_w = m.right - m.left, g.mode_h = m.bottom - m.top;
+    g.covers = GetWindowRect(hwnd, &w) && w.left <= m.left && w.top <= m.top && w.right >= m.right && w.bottom >= m.bottom;
+    if (DEVMODEW own; own_mode(mi.szDevice, own)) {
+      g.own_w = own.dmPelsWidth, g.own_h = own.dmPelsHeight;
+      struct Rank { LONG x; int left = 0, all = 0; } rank{own.dmPosition.x};
+      EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, RECT*, LPARAM p) -> BOOL {
+        auto& r = *reinterpret_cast<Rank*>(p);
+        MONITORINFOEXW i{};
+        i.cbSize = sizeof i;
+        DEVMODEW o;
+        if (GetMonitorInfoW(m, &i) && own_mode(i.szDevice, o)) ++r.all, r.left += o.dmPosition.x < r.x;
+        return TRUE;
+      }, reinterpret_cast<LPARAM>(&rank));
+      g.place = rank.left, g.places = rank.all;
+    }
   }
-  if (width && height && GetClientRect(hwnd, &c) && c.right > 0 && c.bottom > 0 &&
-      std::fabs(double(c.right) * height / (double(c.bottom) * width) - 1) > .03)
-    return "the window's shape isn't the picture's";
-  return nullptr;
+  const char* fault = place_fault(g, width, height, at);
+  static const char* told = nullptr;
+  if (fault && fault != told)
+    ACO_LOG("display: %s: Wine has the window at %ld,%ld %ldx%ld on monitor %d of %d (%dx%d) in %dx%d, picture %ux%u; it's shown on "
+            "%s, %d of %d (%dx%d), surface %dx%d at %d,%d", fault, w.left, w.top, w.right - w.left, w.bottom - w.top, g.place + 1, g.places, g.own_w, g.own_h,
+            g.mode_w, g.mode_h, width, height, at.name, at.place + 1, at.places, at.width, at.height, at.surface_w, at.surface_h, at.surface_x,
+            at.surface_y);
+  if (fault) told = fault;
+  return fault;
 }
 
 }  // namespace aco

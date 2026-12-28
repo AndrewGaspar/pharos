@@ -132,6 +132,7 @@ struct State {
   ShowGate gate;
   double looked_at = 0;
   UINT shown_w = 0, shown_h = 0;
+  Shown looked_for;              // what the fault was found for
   const char* fault = nullptr;
   std::string show_status;       // told to Quiver
 
@@ -439,8 +440,10 @@ bool prepared(IDXGISwapChain* sc) {
 bool show_pair(IDXGISwapChain* sc, bool whole) {
   const double now = now_ms() / 1000;
   const Shown at = shown_display();
-  if (!S.looked_at || now - S.looked_at > .25) {
+  // At once when the compositor has said something new: its first answer mustn't start 3D before it's compared.
+  if (!S.looked_at || now - S.looked_at > .25 || !at.same_place(S.looked_for)) {
     S.looked_at = now;
+    S.looked_for = at;
     DXGI_SWAP_CHAIN_DESC d{};
     if (SUCCEEDED(sc->GetDesc(&d))) {
       S.shown_w = d.BufferDesc.Width;
