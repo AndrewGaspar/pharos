@@ -9,7 +9,7 @@
 #include "core/hook.h"
 #include "ports/bifrost_dual.h"
 namespace port {
-extern const size_t committed, placed;
+extern const size_t committed, placed, reserved;
 }
 namespace bifrost {
 namespace {
@@ -81,10 +81,19 @@ HRESULT WINAPI placed(ID3D12Device* dev, ID3D12Heap* heap, UINT64 offset, const 
     remember(desc, heap->GetDesc().Properties, *out);
   return hr;
 }
+HRESULT WINAPI reserved(ID3D12Device* dev, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state,
+                        const D3D12_CLEAR_VALUE* clear, REFIID iid, void** out) {
+  auto hr = aco::orig<decltype(reserved)>(dev, port::reserved)(dev, desc, state, clear, iid, out);
+  if (SUCCEEDED(hr) && out && desc) dual::reserved(dev, *desc, *out);
+  return hr;
+}
 }  // namespace
 void observe_uploads(ID3D12Device* dev) {
   aco::hook_vtable(dev, port::committed, reinterpret_cast<void*>(committed));
   aco::hook_vtable(dev, port::placed, reinterpret_cast<void*>(placed));
+#if defined(PORT_MIRAGE)  // Valhalla: not checked whether it needs this
+  if (dual::enabled()) aco::hook_vtable(dev, port::reserved, reinterpret_cast<void*>(reserved));
+#endif
 }
 std::vector<float> read_constants(D3D12_GPU_VIRTUAL_ADDRESS address, UINT bytes) {
   if (!address || !bytes || bytes > 65536 || bytes % sizeof(float)) return {};

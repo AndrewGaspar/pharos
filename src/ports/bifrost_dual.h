@@ -20,6 +20,7 @@ void committed(ID3D12Device* dev, const D3D12_HEAP_PROPERTIES& hp, D3D12_HEAP_FL
                void* original);
 void placed(ID3D12Device* dev, ID3D12Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC& desc,
             D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, void* original);
+void reserved(ID3D12Device* dev, const D3D12_RESOURCE_DESC& d, void* object);
 void backbuffers(IDXGISwapChain* chain, ID3D12CommandQueue* queue);
 void descriptors(ID3D12Device* dev, ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DESC& desc);
 ID3D12Resource* other(ID3D12Resource* resource);

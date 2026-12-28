@@ -57,6 +57,7 @@ extern const size_t execute = offsetof(ID3D12CommandQueueVtbl, ExecuteCommandLis
 extern const size_t current_index = offsetof(IDXGISwapChain3Vtbl, GetCurrentBackBufferIndex) / sizeof(void*);
 extern const size_t committed = offsetof(ID3D12DeviceVtbl, CreateCommittedResource) / sizeof(void*);
 extern const size_t placed = offsetof(ID3D12DeviceVtbl, CreatePlacedResource) / sizeof(void*);
+extern const size_t reserved = offsetof(ID3D12DeviceVtbl, CreateReservedResource) / sizeof(void*);
 extern const size_t create_root = offsetof(ID3D12DeviceVtbl, CreateRootSignature) / sizeof(void*);
 extern const size_t graphics_pso = offsetof(ID3D12DeviceVtbl, CreateGraphicsPipelineState) / sizeof(void*);
 extern const size_t compute_pso = offsetof(ID3D12DeviceVtbl, CreateComputePipelineState) / sizeof(void*);

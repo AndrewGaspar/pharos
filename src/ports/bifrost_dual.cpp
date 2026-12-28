@@ -170,6 +170,27 @@ void placed(ID3D12Device* dev, ID3D12Heap* heap, UINT64 off, const D3D12_RESOURC
   else
     fail("placed resource", hr);
 }
+// Mirage keeps its GPU working buffers in reserved resources. With one copy for both eyes, the right eye's
+// commands clear and refill a buffer while the left eye may still be reading it: bright tiles in the left eye.
+// The second copy is an ordinary buffer of the full size, so the game's tile mappings don't have to be repeated.
+void reserved(ID3D12Device* dev, const D3D12_RESOURCE_DESC& d, void* object) {
+  if (!game_call() || !object || !writable(d)) return;
+  if (d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
+    ACO_LOG("Bifrost: a reserved texture stays shared by both eyes: %llux%u format %d", d.Width, d.Height, int(d.Format));
+    return;
+  }
+  ComPtr<ID3D12Resource> original, right;
+  if (FAILED(static_cast<IUnknown*>(object)->QueryInterface(IID_PPV_ARGS(&original)))) return;
+  D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+  hp.CreationNodeMask = hp.VisibleNodeMask = 1;
+  Internal scope;
+  auto hr = dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                         IID_PPV_ARGS(&right));
+  if (SUCCEEDED(hr))
+    record(original.Get(), right.Get());
+  else
+    fail("reserved buffer", hr);
+}
 void descriptors(ID3D12Device* dev, ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DESC& d) {
   if (!game_call() || d.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) return;
   Internal scope;

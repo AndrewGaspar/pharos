@@ -9,6 +9,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <unordered_set>
@@ -155,9 +156,27 @@ void WINAPI srv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_SHADER_RESOU
     }
   }
 }
+// Lab: names what the GPU writes that both eyes share.
+void report_shared(ID3D12Resource* res, const char* view) {
+  static const bool lab = GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) != 0;
+  if (!lab || !dual::enabled() || !res || dual::other(res) != res) return;
+  static std::mutex guard;
+  static std::set<ID3D12Resource*> seen;
+  {
+    std::lock_guard lock(guard);
+    if (seen.size() >= 200 || !seen.insert(res).second) return;
+  }
+  auto d = res->GetDesc();
+  D3D12_HEAP_PROPERTIES hp{};
+  D3D12_HEAP_FLAGS flags{};
+  const auto hr = res->GetHeapProperties(&hp, &flags);
+  ACO_LOG("Bifrost: both eyes write one %s: %llux%ux%u format %d flags 0x%x dimension %d heap %d (0x%lx) #%p", view,
+          d.Width, d.Height, d.DepthOrArraySize, int(d.Format), UINT(d.Flags), int(d.Dimension), int(hp.Type), hr, res);
+}
 void WINAPI rtv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_RENDER_TARGET_VIEW_DESC* desc,
                 D3D12_CPU_DESCRIPTOR_HANDLE dest) {
   orig<decltype(rtv)>(dev, port::make_rtv)(dev, res, desc, dest);
+  if (dual::game_call()) report_shared(res, "render target");
   write_descriptor(dest, describe(res, desc ? desc->Format : DXGI_FORMAT_UNKNOWN, 'r'));
   if (dual::game_call()) {
     auto h = dual::other(dest);
@@ -184,6 +203,7 @@ void WINAPI cbv(ID3D12Device* dev, const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, 
 void WINAPI uav(ID3D12Device* dev, ID3D12Resource* res, ID3D12Resource* counter,
                 const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
   orig<decltype(uav)>(dev, port::make_uav)(dev, res, counter, desc, dest);
+  if (dual::game_call()) report_shared(res, "UAV");
   write_descriptor(dest, describe(res, desc ? desc->Format : DXGI_FORMAT_UNKNOWN, 'u'));
   if (dual::game_call()) {
     auto h = dual::other(dest);
@@ -198,6 +218,7 @@ void WINAPI dsv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_DEPTH_STENCI
                 D3D12_CPU_DESCRIPTOR_HANDLE dest) {
   auto fn = orig<decltype(dsv)>(dev, port::make_dsv);
   fn(dev, res, desc, dest);
+  if (dual::game_call()) report_shared(res, "depth buffer");
   if (dual::game_call()) {
     auto h = dual::other(dest);
     if (h.ptr != dest.ptr) fn(dev, dual::other(res), desc, h);
@@ -637,8 +658,8 @@ void inspect_dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y) {
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
   // The game fills the block after recording this, so read_dispatch_camera reads it at submission. The block
-  // leaves the picture size at 0 here (row 52), so it comes from the 8x8 groups: rounded up to a multiple of 8.
-  CameraSource source{st.compute_view, st.compute_view_bytes, 8 * x, 8 * y};
+  // leaves the picture size at 0 here (row 52), so it comes from the 16x16 groups: rounded up to a multiple of 16.
+  CameraSource source{st.compute_view, st.compute_view_bytes, 16 * x, 16 * y};
   list->SetPrivateData(camera_source_tag, sizeof(source), &source);
 }
 void forget_dispatch_camera(ID3D12Object* list) { list->SetPrivateData(camera_source_tag, 0, nullptr); }
