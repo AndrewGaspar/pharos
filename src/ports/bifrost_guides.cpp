@@ -131,7 +131,8 @@ struct Convert {
   ComPtr<ID3D12PipelineState> pso;
   ComPtr<ID3D12DescriptorHeap> heap;
   UINT stride{}, next{};
-  bool failed{};
+  Moment used[uses];  // when the GPU is done with each use's views
+  bool failed{}, waited{};
 };
 auto& convert = aco::kept<Convert>();
 
@@ -337,7 +338,21 @@ void inputs(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Parameter* params, 
       !ready(dev.Get(), mine.motion, width, height, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
       !ready(dev.Get(), mine.depth, width, height, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
     return;
-  // 32 uses are 16 frames of both eyes, more than can be in flight.
+  // 32 uses are 16 frames of both eyes. Should all of them still be in flight, this frame has no guides and isn't generated.
+  auto& used = convert.used[convert.next % uses];
+  if (used.value && !used.passed() && used.elsewhere()) {  // other views; the old ones stay for the queue the game has left
+    ComPtr<ID3D12DescriptorHeap> heap;
+    const auto desc = convert.heap->GetDesc();
+    if (FAILED(dev->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return;
+    convert.heap.Detach();
+    convert.heap = heap;
+    for (auto& u : convert.used) u = {};
+  }
+  if (used.value && !used.passed()) {
+    if (!std::exchange(convert.waited, true)) ACO_LOG("Bifrost: %u conversions for frame generation are still in flight: a frame is left out", uses);
+    return;
+  }
+  used = in_use_now();
   const UINT first = views_per_use * (convert.next++ % uses);
   auto cpu = convert.heap->GetCPUDescriptorHandleForHeapStart();
   auto gpu = convert.heap->GetGPUDescriptorHandleForHeapStart();

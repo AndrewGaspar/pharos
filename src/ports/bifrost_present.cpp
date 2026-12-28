@@ -156,9 +156,25 @@ class Session final : public IUnknown {
   template <class Resize>
   HRESULT resize(IDXGISwapChain* chain, Resize&& resize_buffers) {
     std::lock_guard guard(lock);
-    // Our lists on the game's queue read the pacer's buffers, so they come first.
-    if (!drain() || !stereo.drain() || (pacer && !pacer->release_buffers())) return DXGI_ERROR_DEVICE_RESET;
+    const int64_t start = now_us();
+    ComPtr<ID3D12Device> owner;
+    queue->GetDevice(IID_PPV_ARGS(&owner));
+    const auto removed = [&] { return owner ? owner->GetDeviceRemovedReason() : S_OK; };
+    // Our lists on the game's queue read the pacer's buffers, so they come first. A game may take a failure here for a lost card
+    // and quit, so this waits long, and fails only when nothing can be released safely.
+    if (!drain(true) || !stereo.drain() || (pacer && !pacer->release_buffers())) {
+      ACO_LOG("Bifrost: RESIZE REFUSED after %lld ms: the GPU isn't done with the old buffers. The game gets DXGI_ERROR_DEVICE_RESET "
+              "(the device says 0x%08lx)", (now_us() - start) / 1000, removed());
+      return DXGI_ERROR_DEVICE_RESET;
+    }
+    const int64_t waited = now_us() - start;
     HRESULT hr = resize_buffers();
+    {
+      DXGI_SWAP_CHAIN_DESC d{};
+      chain->GetDesc(&d);
+      ACO_LOG("Bifrost: swapchain resized to %ux%u, format %d: 0x%08lx, %lld ms after waiting %lld ms%s", d.BufferDesc.Width, d.BufferDesc.Height,
+              int(d.BufferDesc.Format), hr, (now_us() - start - waited) / 1000, waited / 1000, FAILED(removed()) ? "; the device is lost" : "");
+    }
     if (SUCCEEDED(hr)) {
       DXGI_SWAP_CHAIN_DESC d{};
       ComPtr<ID3D12Device> dev;
@@ -189,6 +205,7 @@ class Session final : public IUnknown {
   HRESULT present(IDXGISwapChain* chain, UINT interval, UINT flags, Flip&& show) {
     std::lock_guard guard(lock);
     if (flags & DXGI_PRESENT_TEST) return show();
+    clock_present(queue.Get());
     timing::frame();
     timing::Scope timed(timing::Site::present);
     const int64_t arrive = now_us();
@@ -971,7 +988,16 @@ class Session final : public IUnknown {
     auto done = fence->GetCompletedValue();
     return done != UINT64_MAX && (done >= value || SUCCEEDED(fence->SetEventOnCompletion(value, nullptr)));
   }
-  bool drain() { return wait_for(submitted); }
+  // Without a limit, as before: a card that hangs is taken away in the end, and its fences then stand at the maximum.
+  bool drain(bool tell = false) {
+    if (tell && fence && fence->GetCompletedValue() < submitted) {
+      if (const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr); event && SUCCEEDED(fence->SetEventOnCompletion(submitted, event))) {
+        if (WaitForSingleObject(event, 2000) == WAIT_OBJECT_0) CloseHandle(event);
+        else ACO_LOG("Bifrost: a resize has waited 2 s for the game's queue, and goes on waiting");
+      }
+    }
+    return wait_for(submitted);
+  }
   bool signal() {
     if (FAILED(queue->Signal(fence.Get(), submitted + 1))) {
       ACO_LOG("Bifrost: failed to signal the presentation queue fence");

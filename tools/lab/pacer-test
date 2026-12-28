@@ -27,5 +27,5 @@ if [[ ! -e $work/prefix/.pacer-test ]]; then
 fi
 cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$WINEPREFIX/drive_c/windows/system32/"
 cp "$program" "$dir/"; cd "$dir"
-timeout -k 5 60 "$wine" pacer-test.exe > output.txt 2> errors.txt
+timeout -k 5 100 "$wine" pacer-test.exe > output.txt 2> errors.txt
 gpu_passed "$program"

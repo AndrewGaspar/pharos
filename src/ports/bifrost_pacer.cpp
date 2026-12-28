@@ -147,10 +147,10 @@ bool Pacer::settle() {
   std::lock_guard guard(record);
   return reached(present_fence.Get(), present_value);
 }
-bool Pacer::reached(ID3D12Fence* fence, UINT64 value) {
+bool Pacer::reached(ID3D12Fence* fence, UINT64 value, int ms) {
   if (fence->GetCompletedValue() >= value) return true;
   HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  const bool done = event && wait_fence(fence, value, event, 2000);
+  const bool done = event && wait_fence(fence, value, event, DWORD(ms));
   if (done) CloseHandle(event);  // after a timeout the fence still holds it
   return done;
 }
@@ -162,8 +162,38 @@ bool Pacer::game_done() {
   }
   return reached(frame_fence.Get(), value);
 }
-bool Pacer::release_buffers() {
-  if (!settle() || !game_done()) return false;
+bool Pacer::release_buffers(int ms) {
+  UINT64 game{};
+  {
+    std::lock_guard guard(record);
+    if (!frame_fence || FAILED(game_queue->Signal(frame_fence.Get(), game = ++frame_value))) return false;
+  }
+  const int64_t start = now_us();
+  const auto spent = [&] { return int((now_us() - start) / 1000); };
+  const auto slice = [&] { return std::clamp(ms - spent(), 0, 2000); };
+  for (bool told = false;; told = true) {
+    const char* busy = nullptr;
+    if (!join(0, slice())) {
+      busy = "a present call hasn't returned";
+    } else {
+      UINT64 value;
+      {
+        std::lock_guard guard(record);
+        value = present_value;
+      }
+      if (!reached(present_fence.Get(), value, slice())) busy = "the present queue is still at work";
+      else if (!reached(frame_fence.Get(), game, slice())) busy = "the game's queue is still at work";
+    }
+    if (!busy) {
+      if (told) ACO_LOG("Bifrost: the resize goes on after %d ms", spent());
+      break;
+    }
+    if (spent() >= ms) {
+      ACO_LOG("Bifrost: a resize has waited %d ms: %s. Its buffers stay", spent(), busy);
+      return false;
+    }
+    if (!told) ACO_LOG("Bifrost: a resize has waited %d ms: %s. Waiting up to %d ms", spent(), busy, ms);
+  }
   std::lock_guard guard(record);
   swap_buffers.clear();
   proxies.clear();

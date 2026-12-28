@@ -64,8 +64,9 @@ class Pacer {
   // Before anything the presents read is released or made anew: true once no job is left and the present queue has done
   // all it was given. False after 2 s: then nothing may be released.
   bool settle();
-  // Before ResizeBuffers: every present done, no swapchain buffer held. False: nothing was released.
-  bool release_buffers();
+  // Before ResizeBuffers: every present done, no swapchain buffer held. False after `ms`: nothing was released. Long, because a
+  // slow resize is better than a game that takes the failure for a lost card and quits.
+  bool release_buffers(int ms = 10000);
   // Presents the game's frame now on the game thread (no generation this frame). In 3D with `display` set, and the
   // right eye's picture, or null to show the game's one picture to both eyes.
   HRESULT present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive, ID3D12Resource* right = nullptr,
@@ -104,9 +105,9 @@ class Pacer {
   UINT64 submit();
   ID3D12Resource* swap_buffer(IDXGISwapChain* chain);
   bool wait_fence(ID3D12Fence* fence, UINT64 value, HANDLE event, DWORD ms);
-  bool reached(ID3D12Fence* fence, UINT64 value);  // waits at most 2 s
+  bool reached(ID3D12Fence* fence, UINT64 value, int ms = 2000);
   bool behind();
-  bool game_done();  // the game queue has done all it was given so far
+  bool game_done();  // the game queue has done all it was given so far; waits at most 2 s
   bool gpu_us(UINT64 ticks, int64_t* out);
   void report(int64_t now);
 

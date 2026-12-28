@@ -15,6 +15,7 @@
 #include "give_up.h"
 
 #include "core/log.h"
+#include "ports/bifrost_clock.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_eye.h"
 #include "ports/bifrost_guides.h"
@@ -126,6 +127,7 @@ void expect(bool ok, const char* what) {
 
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
+  aco::log_init(L"pacer-test.log");
   ComPtr<IDXGIFactory4> factory;
   ComPtr<IDXGIAdapter1> adapter;
   CHECK(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)));
@@ -201,10 +203,44 @@ int main() {
     blocked = 3000;
     job();
     expect(!pacer->settle(), "a present call that hangs: settle() says so after 2 s");
-    expect(!pacer->release_buffers() && pacer->game_buffer(), "and release_buffers() keeps the buffers");
+    expect(pacer->release_buffers() && !pacer->game_buffer(), "but a resize waits until it is over");
+  }
+  CHECK(pacer->get_buffer(chain.Get(), 0, IID_PPV_ARGS(&buffer)));
+  buffer.Reset();
+  {
+    blocked = 6000;
+    job();
+    const auto from = now_us();
+    const bool released = pacer->release_buffers();
+    const auto took = (now_us() - from) / 1000;
+    expect(!released && pacer->game_buffer() && took >= 9900 && took < 11000, "two calls that hang for 6 s each: refused after 10 s, and the buffers stay");
     blocked = 0;
     while (!pacer->join(0)) {}
     expect(pacer->settle(), "afterwards all is well");
+  }
+  {
+    // What lists of the game use: kept until the GPU has done the third present from then.
+    const auto holders = [](ID3D12Resource* r) { return r->AddRef(), r->Release(); };
+    const auto early = texture(), old = texture();
+    auto a = early, b = old;
+    bifrost::retire(a);
+    const auto before = bifrost::in_use_now();
+    expect(!a && !bifrost::in_use_now().passed() && holders(early.Get()) == 2, "a texture given up before the first present stays");
+    for (int i = 0; i < 3; ++i) bifrost::clock_present(game.Get());
+    frame.after(game.Get()), frame.wait();
+    bifrost::clock_present(game.Get());
+    expect(holders(early.Get()) == 1 && before.passed() && !before.elsewhere(), "it goes after three");
+    frame.after(game.Get()), frame.wait();
+    bifrost::retire(b);
+    const auto moment = bifrost::in_use_now();
+    {
+      Held held(game.Get(), 600);
+      for (int i = 0; i < 6; ++i) bifrost::clock_present(game.Get());
+      expect(!held.open() && !moment.passed() && holders(old.Get()) == 2, "six presents that the GPU hasn't done: it stays, however long that takes");
+    }
+    frame.after(game.Get()), frame.wait();
+    bifrost::clock_present(game.Get());
+    expect(moment.passed() && holders(old.Get()) == 1, "it goes when the GPU has done them");
   }
   {
     Held held(game.Get(), 600);
