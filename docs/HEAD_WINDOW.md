@@ -93,7 +93,7 @@ C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
 
 ## The hang of 2026-12-28
 
-On the first evening with the window on the Odyssey 3D G9 (RTX 5090, driver 620.85.02, half side by side, uncapped, `viewer=eyes`),
+On the first evening with the window on the Odyssey 3D G9 (RTX 5090, driver 620.85.02, half side by side, 165 fps with VSync, `viewer=eyes`),
 the GPU stopped with Xid 109 as Options was opened from the main menu, 11 s after that appeared (*live*, once). The cause is not
 known.
 

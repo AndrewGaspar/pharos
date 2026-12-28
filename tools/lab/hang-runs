@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """tools/lab/hang-runs [options] RUN... [section.key=value ...]   Looks for the hang of 2026-12-28 (docs/HEAD_WINDOW.md): main menu,
 Options, 5 seconds, back, 30 times. RUN:
-  A  the trial: half side by side, uncapped, the head window on a swaying viewer, DLSS Quality, Frame Generation off
+  A  the trial: half side by side, VSync at 165 Hz (it ran at 164.9 fps), the head window on a swaying viewer, DLSS Quality, Frame Generation off
   A0 A without GPU timestamps, which could change the timing
   B  A without the head window          C  A without the window's light tile corrections
   D  A at 60 fps                       E  A as full side by side
-  F  B with Frame Generation on (it waits while the head window is on)          G  2D, uncapped
+  F  B with Frame Generation on (it waits while the head window is on)          G  2D
   H  A next to a second program on the GPU: 80 CUDA jobs a second of 1 ms (tools/lab/gpu-jobs), as an eye tracker's
 Several RUNs go one after the other until one doesn't end well: A A0 H is the order to begin with. B to G compare with a hang, so
 they are refused until A or A0 has hung in OUT. The 30 rounds are 3 launches of 10: the trial hung 11 s after its first menu, so a fresh start counts for more than a longer
@@ -13,7 +13,7 @@ run. Rounds are counted in OUT/<RUN>/rounds, so an interrupted RUN goes on where
 Before each launch and every 2 minutes: nobody may play (--free CMD, exit 0 = free). After each round: a new NVIDIA Xid or
 no Present for 3 s ends the RUN, with the logs, last-step.bin, the kernel's lines and the GPU's programs kept, and no RUN starts in OUT again
 until OUT/HANG is removed. Only the instance is stopped then: the driver and the desktop are left as they are.
-At the end of a launch, or in the hang, the light-tile shaders that no capture has are written out (lab verb `shaders`). The instance must be down, yours, 1920x1080@165 and net=quiver-only; it is down again afterwards.
+At the end of a launch, or in the hang, the light-tile shaders that no capture has are written out (lab verb `shaders`). The instance must be down, yours, 1920x1080@165, net=quiver-only and without a graphics profile (graphics=); it is down again afterwards.
   --instance NAME (origins)  --mod DIR (build/mod)  --out DIR (build/hang-runs)  --rounds N (30)  --per-launch N (10)
   --options X,Y              where Options is in the main menu, as fractions of the picture (else from where Discovery Tour is seen)
   --free CMD                 (~/.cache/ac-dlss-scratch/free-to-launch)       --dry   check everything, launch nothing
@@ -131,6 +131,7 @@ if code: sys.exit(manifest)
 values = dict(re.findall(r"^(\w+) = \"?([^\"\n]*)", manifest.split("# state:")[0], re.M))
 wrong = [f"{k}={v}" for k, v in (("net", "quiver-only"), ("width", "1920"), ("height", "1080"), ("refresh", "165")) if values.get(k) != v]
 if wrong: sys.exit(f"{I} must have {' '.join(wrong)}: quiver lab edit {I} net=quiver-only display=1920x1080@165, while it is down")
+if values.get("graphics"): sys.exit(f"{I} has the graphics profile {values['graphics']}, which turns VSync off: quiver lab edit {I} graphics=")
 if '"container_up": true' in manifest: sys.exit(f"{I} is up: whose is it? (quiver lab list)")
 mod = Path(a.mod)
 if not (mod / "pharos.ini").exists() or "[debug]" not in (mod / "pharos.ini").read_text(): sys.exit(f"{mod} isn't a build with [debug] last_step")
@@ -156,6 +157,8 @@ def launches_of(run):
             if wanted["head.mode"] != "off": helpers["eyes-writer"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", page])
             if run == "H": helpers["gpu-jobs"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/gpu-jobs"], stdout=open(out / "gpu-jobs.log", "a"))
             programs = "before the launch\n" + sh("nvidia-smi")[1]
+            code, text = lab("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=1", "RefreshRate=165", "WindowMode=3", "FullscreenWidth=1920", "FullscreenHeight=1080", "MaxFPS=0")))
+            if code: raise Stop(1, "ACO.ini: " + text.strip()[-300:])
             before = run_dir()
             code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in wanted.items()), timeout=420)
             folder = run_dir() if run_dir() != before else None
@@ -176,6 +179,7 @@ def launches_of(run):
                 done += 1; done_file.write_text(f"{done}\n")
                 say(f"round {done} of {a.rounds}")
             ask_shaders()
+            say(next((l for l in reversed((folder / "pharos.log").read_text(errors="replace").splitlines()) if " fps (" in l), "no frame rate in the log"))
         except Stop as s:
             result = s.code; say(f"STOP: {s}")
             if result == 5: time.sleep(8)  # the log's GPU line and the kernel's
