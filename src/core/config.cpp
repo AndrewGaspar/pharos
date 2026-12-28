@@ -195,6 +195,7 @@ Config load() {
   c.openxr.recenter_key = read_str(L"recenter_key", "F8", L"openxr");
   c.stereo_mode = read_str(L"mode", "off", L"stereo");
   c.stereo_output = read_str(L"output", "auto", L"stereo");
+  c.stereo_eye_size = read_str(L"eye_size", "window", L"stereo");
   // Origins generates frames for both eyes (fg12_present_pair). Odyssey's stereo presents its own
   // composition without Frame Generation, for the whole session: mode=auto blocks it only when the
   // display is a stereo one when the game creates its swapchain (config_block_fg, from stereo).
@@ -289,7 +290,7 @@ bool same(const Config& a, const Config& b) {
          a.reflex_probe == b.reflex_probe && a.reflex_markers == b.reflex_markers &&
          a.reflex_marker_set == b.reflex_marker_set && a.reflex_optimize == b.reflex_optimize &&
          a.toggle_key == b.toggle_key && a.cloth_mode == b.cloth_mode && a.cloth_scale == b.cloth_scale &&
-         a.stereo_mode == b.stereo_mode && a.stereo_output == b.stereo_output && a.stereo_separation == b.stereo_separation &&
+         a.stereo_mode == b.stereo_mode && a.stereo_output == b.stereo_output && a.stereo_eye_size == b.stereo_eye_size && a.stereo_separation == b.stereo_separation &&
          a.stereo_convergence == b.stereo_convergence && a.stereo_show == b.stereo_show &&
          a.stereo_diff_gain == b.stereo_diff_gain && a.stereo_swap == b.stereo_swap && a.stereo_skip == b.stereo_skip && a.stereo_effects == b.stereo_effects && a.stereo_cursor == b.stereo_cursor &&
          a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_portrait == b.display_portrait && a.display_dialog == b.display_dialog && a.display_cinematic_bars == b.display_cinematic_bars && a.display_ui_area == b.display_ui_area && a.display_window_mode == b.display_window_mode &&

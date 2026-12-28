@@ -8,6 +8,7 @@ struct Kernels {
   ID3D11ComputeShader* motion = nullptr;  // engine motion buffer + camera reprojection -> DLSS MVs
   ID3D11ComputeShader* blit = nullptr;    // bilinear upscale / debug visualisation
   ID3D11SamplerState* linear_clamp = nullptr;
+  ID3D11SamplerState* point_clamp = nullptr;
   ID3D11Buffer* blit_cb = nullptr;        // BlitParams, dynamic
 };
 

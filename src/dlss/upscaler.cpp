@@ -3,6 +3,7 @@
 #include "stereo/stereo.h"
 #include "stereo/camera.h"
 #include "stereo/cursor.h"
+#include "stereo/temporal.h"
 #include "core/ctxgate.h"
 
 #include <windows.h>
@@ -206,6 +207,10 @@ struct State {
   ID3D11UnorderedAccessView* out_uav = nullptr;
   ID3D11ShaderResourceView* out_srv = nullptr;
   uint32_t out_w = 0, out_h = 0;
+  // `out` stretched to the window's size, for Frame Generation, while `out` is smaller ([stereo] eye_size=half).
+  ComPtr<ID3D11Texture2D> stretched;
+  ComPtr<ID3D11UnorderedAccessView> stretched_uav;
+  bool stretched_valid = false;  // of the last job
   // The upscaler's own output when the render is larger than the output on one axis (see evaluate_dlss).
   ID3D11Texture2D* mid = nullptr;
   ID3D11ShaderResourceView* mid_srv = nullptr;
@@ -432,13 +437,15 @@ ID3D11ShaderResourceView* srv_for(ID3D11Resource* r, DXGI_FORMAT fmt = DXGI_FORM
   return v;
 }
 
-bool blit(ID3D11ShaderResourceView* src, uint32_t src_w, uint32_t src_h, kernels::BlitMode mode, float scale) {
+bool blit(ID3D11ShaderResourceView* src, uint32_t src_w, uint32_t src_h, kernels::BlitMode mode, float scale,
+          ID3D11SamplerState* sampler = S.k.linear_clamp, ID3D11UnorderedAccessView* dst = S.out_uav, uint32_t dst_w = S.out_w,
+          uint32_t dst_h = S.out_h) {
   ID3D11DeviceContext* c = S.imm;
   D3D11_MAPPED_SUBRESOURCE m;
   if (!src || FAILED(c->Map(S.k.blit_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
   kernels::BlitParams p = {};
-  p.dst_size_inv[0] = 1.0f / S.out_w;
-  p.dst_size_inv[1] = 1.0f / S.out_h;
+  p.dst_size_inv[0] = 1.0f / dst_w;
+  p.dst_size_inv[1] = 1.0f / dst_h;
   p.src_size[0] = static_cast<float>(src_w);
   p.src_size[1] = static_cast<float>(src_h);
   p.mode = mode;
@@ -448,15 +455,44 @@ bool blit(ID3D11ShaderResourceView* src, uint32_t src_w, uint32_t src_h, kernels
   c->CSSetShader(S.k.blit, nullptr, 0);
   c->CSSetConstantBuffers(0, 1, &S.k.blit_cb);
   c->CSSetShaderResources(0, 1, &src);
-  c->CSSetSamplers(0, 1, &S.k.linear_clamp);
-  c->CSSetUnorderedAccessViews(0, 1, &S.out_uav, nullptr);
-  c->Dispatch((S.out_w + 7) / 8, (S.out_h + 7) / 8, 1);
+  c->CSSetSamplers(0, 1, &sampler);
+  c->CSSetUnorderedAccessViews(0, 1, &dst, nullptr);
+  c->Dispatch((dst_w + 7) / 8, (dst_h + 7) / 8, 1);
   ID3D11ShaderResourceView* null_srv = nullptr;
   ID3D11UnorderedAccessView* null_uav = nullptr;
   c->CSSetShaderResources(0, 1, &null_srv);
   c->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
   return true;
 }
+
+// The size the scene is upscaled to, from the window's: half of it per axis with [stereo] eye_size=half.
+void output_size(uint32_t& w, uint32_t& h) {
+  if (!stereo_half_eye()) return;
+  w = (w + 1) / 2;
+  h = (h + 1) / 2;
+}
+
+// Frame Generation needs the scene without the UI at the size of the finished picture. Point-sampled, as the
+// composite does (on_composite). Render thread, inside the job's own context state.
+bool stretch_output(uint32_t w, uint32_t h) {
+  D3D11_TEXTURE2D_DESC d{};
+  if (S.stretched) S.stretched->GetDesc(&d);
+  if (!S.stretched_uav || d.Width != w || d.Height != h) {
+    S.out->GetDesc(&d);
+    d.Width = w;
+    d.Height = h;
+    S.stretched_uav.Reset();
+    if (FAILED(S.dev->CreateTexture2D(&d, nullptr, S.stretched.ReleaseAndGetAddressOf())) ||
+        FAILED(S.dev->CreateUnorderedAccessView(S.stretched.Get(), nullptr, S.stretched_uav.GetAddressOf()))) {
+      S.stretched.Reset();
+      return false;
+    }
+  }
+  return blit(S.out_srv, S.out_w, S.out_h, kernels::kBlitColor, 1.0f, S.k.point_clamp, S.stretched_uav.Get(), w, h);
+}
+
+// The last job's scene without the UI, at the window's size.
+ID3D11Texture2D* window_scene() { return S.stretched_valid ? S.stretched.Get() : S.out; }
 
 bool ensure_feature(int eye, uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh) {
   const Config& cfg = config();
@@ -648,6 +684,7 @@ void run_job(const Job& job) {
   S.valid_scene = nullptr;
   S.output_backend = nullptr;
   S.output_composited = false;
+  S.stretched_valid = false;
   if (S.resized.load() || job.resize_generation != S.resize_generation.load()) return;
   uint64_t frame = S.frame.load();
   // The cursor uses engine depth even if NGX fails after the TAA was recorded.
@@ -670,6 +707,8 @@ void run_job(const Job& job) {
     note_fallback("swapchain size unavailable");
     return;
   }
+  const uint32_t window_w = dw, window_h = dh;
+  output_size(dw, dh);
   if (!ensure_output(dw, dh)) return;
   // DXVK's SwapDeviceContextState doesn't take the context's multithread lock (other methods do), and
   // with Frame Generation's present thread ([fg] present_thread=1) another thread uses the immediate
@@ -706,6 +745,7 @@ void run_job(const Job& job) {
     S.jitters.emplace(job.jitter_x, job.jitter_y);
   }
   if (S.output_backend) {
+    if ((dw != window_w || dh != window_h) && cfg.fg_mode != "off") S.stretched_valid = stretch_output(window_w, window_h);
     S.valid_scene = job.taa_output;
     S.valid_eye = stereo_eye();
     S.fg_mv = job.mv;
@@ -785,6 +825,18 @@ bool on_linear_z(ID3D11DeviceContext* ctx) {
   return false;  // the engine still needs its linear Z
 }
 
+// The render scale the sampler LOD bias uses: render width / output width.
+void note_render_scale(uint32_t rw) {
+  const uint64_t display = S.display_size.load();
+  uint32_t dw = static_cast<uint32_t>(display >> 32), dh = static_cast<uint32_t>(display);
+  output_size(dw, dh);
+  // The size is the scale rounded to pixels: keep the ini's value while they agree to within that.
+  if (dw) {
+    const float scale = std::min(1.0f, float(rw) / float(dw));
+    if (std::fabs(scale - S.render_scale_hint.load()) > 2.0f / float(dw)) S.render_scale_hint = scale;
+  }
+}
+
 // The render size changes with the game's Resolution Scale (PixelDensity), which [upscaler]
 // render_scale and the game's own menu can change while the game runs. Once a new size has held for
 // a few TAA passes: retire the textures cached for the old one (as after a swapchain resize; DLSS
@@ -808,18 +860,12 @@ void note_render_size(uint32_t rw, uint32_t rh) {
     S.render_size = key;
     S.size_seen = 0;
   }
-  const uint64_t display = S.display_size.load();
-  const uint32_t dw = static_cast<uint32_t>(display >> 32);
-  // The size is the scale rounded to pixels: keep the ini's value while they agree to within that.
-  if (dw) {
-    const float scale = std::min(1.0f, float(rw) / float(dw));
-    if (std::fabs(scale - S.render_scale_hint.load()) > 2.0f / float(dw)) S.render_scale_hint = scale;
-  }
+  note_render_scale(rw);
   if (prev) {
     S.resized.store(true);
     S.resize_generation.fetch_add(1);
-    ACO_LOG("upscaler: render size %ux%u -> %ux%u (render scale %.3f of %u)", uint32_t(prev >> 32), uint32_t(prev), rw, rh,
-            S.render_scale_hint.load(), dw);
+    ACO_LOG("upscaler: render size %ux%u -> %ux%u (render scale %.3f of the output)", uint32_t(prev >> 32), uint32_t(prev),
+            rw, rh, S.render_scale_hint.load());
   }
 }
 
@@ -1028,24 +1074,34 @@ bool on_composite(ID3D11DeviceContext* ctx, const std::function<void()>& draw) {
   ctx->PSGetShaderResources(slot, 1, native.GetAddressOf());
   if (!native) return false;
   Part part;
+  bool half = false;
   native->GetResource(part.scene.GetAddressOf());
   {
     std::lock_guard lock(S.mutex);
     if (!S.out_srv || !S.taa_outputs.count(part.scene.Get())) return false;
     part.upscaled = S.out_srv;
+    half = uint64_t(S.out_w) * 2 == S.display_size.load() >> 32;
   }
+  // An output of half the window's size is stretched by repeating pixels: squeezing the eye (stereo.cpp) then
+  // gives them back unchanged, where the composite's linear sampler would blur them. The UI layer is read 1:1.
+  constexpr UINT sampler_slot = 2;
+  ComPtr<ID3D11SamplerState> linear;
+  if (half) ctx->PSGetSamplers(sampler_slot, 1, linear.GetAddressOf());
+  auto draw_upscaled = [&] {
+    ctx->PSSetShaderResources(slot, 1, part.upscaled.GetAddressOf());
+    if (half) ctx->PSSetSamplers(sampler_slot, 1, &S.k.point_clamp);
+    draw();
+    if (half) ctx->PSSetSamplers(sampler_slot, 1, linear.GetAddressOf());
+    ctx->PSSetShaderResources(slot, 1, native.GetAddressOf());
+  };
   if (ctx == S.imm) {
     if (!use_upscaled_draw(part.scene.Get(), part.upscaled.Get())) return false;
-    ctx->PSSetShaderResources(slot, 1, part.upscaled.GetAddressOf());
-    draw();
-    ctx->PSSetShaderResources(slot, 1, native.GetAddressOf());
+    draw_upscaled();
     return true;
   }
 
   if (!split_here(ctx)) return false;  // unconditional commands before the draw
-  ctx->PSSetShaderResources(slot, 1, part.upscaled.GetAddressOf());
-  draw();
-  ctx->PSSetShaderResources(slot, 1, native.GetAddressOf());
+  draw_upscaled();
   part.upscale_draw = finish_part(ctx);
   if (!part.upscale_draw) return false;
   draw();
@@ -1243,6 +1299,7 @@ void upscaler_on_present(IDXGISwapChain* sc) {
       safe_release(view);
     }
     S.srv_cache.clear();
+    if (stereo_active()) tmp_relearn();  // the eyes' own histories are kept per texture
     std::lock_guard lock(S.mutex);
     for (auto& [lin, raw] : S.lin_to_raw) {
       lin->Release();
@@ -1295,6 +1352,12 @@ void upscaler_on_present(IDXGISwapChain* sc) {
     config_reload();
   }
   render_scale_on_present();  // a changed [upscaler] render_scale, into the running game
+  // The LOD bias is for the output's size, which can change without the render's.
+  if (static bool half = false; half != stereo_half_eye()) {
+    half = !half;
+    std::lock_guard lock(S.size_mutex);
+    if (S.render_size) note_render_scale(uint32_t(S.render_size >> 32));
+  }
   refresh_bias();             // the sampler LOD bias for the render scale (and [upscaler] mip_bias)
 }
 
@@ -1379,7 +1442,7 @@ bool upscaler_fg_inputs(FgInputs* o) {
   o->mv->AddRef();
   o->depth = S.fg_depth;
   o->depth->AddRef();
-  o->hudless = S.out;
+  o->hudless = window_scene();
   o->hudless->AddRef();
   o->render_w = S.fg_rw;
   o->render_h = S.fg_rh;
@@ -1413,7 +1476,9 @@ void upscaler_fg_keep_left() {
   if (S.resized.load() || !S.output_composited || !S.valid_scene || !S.fg_depth || !S.fg_mv || S.valid_eye != 0 ||
       S.fg_frame != S.frame.load())
     return;
-  if (!keep_copy(left.mv, S.fg_mv.Get()) || !keep_copy(left.depth, S.fg_depth) || !keep_copy(left.hudless, S.out)) return;
+  if (!keep_copy(left.mv, S.fg_mv.Get()) || !keep_copy(left.depth, S.fg_depth) ||
+      !keep_copy(left.hudless, window_scene()))
+    return;
   left.in.render_w = S.fg_rw;
   left.in.render_h = S.fg_rh;
   left.in.jitter_x = S.fg_jx;

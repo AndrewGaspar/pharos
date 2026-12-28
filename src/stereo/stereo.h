@@ -24,6 +24,10 @@ bool stereo_active();                 // side by side is running
 bool stereo_present_fg(IDXGISwapChain* sc, UINT sync, UINT flags, HRESULT(STDMETHODCALLTYPE* real)(IDXGISwapChain*, UINT, UINT),
                        HRESULT* hr);
 bool stereo_wide(IDXGISwapChain* sc);  // sc is a 2x-wide (output = sbs) swapchain
+// [stereo] eye_size=half while 3D is packed into the window (hsbs): the scene is drawn and upscaled to half
+// the window's width and height, and stretched over it under the UI, which stays at the window's size.
+// Changes at Present only; any thread may ask.
+bool stereo_half_eye();
 int stereo_eye();                     // 0 while the game's own submission runs, 1 during the replay
 
 // UI the mod draws over the finished frame (Aegis's touch cards): called at Present for each eye's

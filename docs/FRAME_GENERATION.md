@@ -194,7 +194,8 @@ fix yet.
 level badge, number and health bar, are right in both eyes. The rate was back at 45 within a few seconds of
 opening the map and of two teleports across the map.
 
-Not checked: half side by side, and more than 2x in 3D.
+Not checked: half side by side (also with `[stereo] eye_size=half`, where the scene without the UI is a stretched
+copy), and more than 2x in 3D.
 
 ### Captured Syndicate stereo pair and Automatic frame generation
 

@@ -75,6 +75,7 @@ options = ["reflex.marker_set", "reflex.optimize"]
 
 [[page]]
 id = "stereo"
+options = ["stereo.eye_size"]
 
 [[page.group]]
 title = "Debugging"
@@ -856,6 +857,17 @@ level = "advanced"
 apply = "live"
 
 # ---------------------------------------------------------------- [stereo], this game only
+
+[option."stereo.eye_size"]
+type = "enum"
+label = "Picture size per eye"
+help = "How large the game is drawn for each eye with half side by side; the upscaling quality is relative to it. The HUD and menus stay at full size."
+values = [
+  { value = "window", label = "Full", help = "As large as the window." },
+  { value = "half", label = "Half", help = "Half the window's width and height, 1920×1080 on a 4K display. Faster; for displays that show each eye no more than that." },
+]
+level = "advanced"
+apply = "live"
 
 [option."stereo.diff_gain"]
 type = "float"
