@@ -766,7 +766,7 @@ left alone, tears all of them. The recording doesn't say where a text's origin l
 now writes it. Origins' nine marker shaders compile to the same bytes as before.
 
 **The map with dev.54** (live, build 77fc42804ce1, aegis-entry r3 on rayblaster, 3840x2160, 2 frames, measured in both eyes). All 23 measured texts of
-the flat HUD are whole and stand at the same place in both eyes; with dev.53 three of the same 23 were torn, by up to 35 of 1920 pixels
+the flat HUD are whole and stand at the same place in both eyes; with dev.53 three of the same 23 were torn, with letters 19 of 1920 pixels off
 ("GAMEP LAY ICONS", "150000"). On the map itself the ground, 8 level numbers, 4 shields, 45 parts of place names and 39 icons are all
 19 pixels apart between the eyes, so none has a depth of its own. The start ended there through an error of the lab script. The enemy, the "!"
 and a marker's distance are still unseen with dev.54.
