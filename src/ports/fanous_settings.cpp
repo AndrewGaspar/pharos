@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "ports/bifrost_present.h"
 #include "ports/bifrost_scale.h"
+#include "ports/fanous_hdr.h"
 #include "ports/fanous_records.h"
 
 namespace bifrost {
@@ -197,6 +198,15 @@ void scale_preinit() {
   }
 }
 
+// Where the saved record keeps HDREnabled (docs/FANOUS.md, "HDR").
+constexpr unsigned hdr_at = 0x14a;
+void hdr_poll() {
+  if (!option(L"debug", L"settings", 0)) return;
+  const auto text = read(game_ini(), L"Graphics", L"HDREnabled");
+  const int live = S.records.saved ? reinterpret_cast<Get>(const_cast<uint8_t*>(S.records.saved))()[hdr_at] : -1;
+  fanous::log_hdr(text.empty() ? -1 : _wtoi(text.c_str()), live);
+}
+
 void scale_poll() {
   if (!S.resolved) {
     S.resolved = true;
@@ -213,6 +223,7 @@ void scale_poll() {
       }
     }
   }
+  hdr_poll();
   static const std::wstring own = beside(L"fanous.ini");
   WIN32_FILE_ATTRIBUTE_DATA file{};
   if (!GetFileAttributesExW(own.c_str(), GetFileExInfoStandard, &file) || !CompareFileTime(&file.ftLastWriteTime, &S.seen))

@@ -550,7 +550,7 @@ odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84' }
-mirage = { state = "built", evidence = 'FANOUS.md "3840×1080, 3D, DLSS Native"; r25, r26', note = "Half width and full width per eye (3840x1080) both run." }
+mirage = { state = "built", evidence = '''FANOUS.md "Full width hasn't reached a display yet"; r25, r26''', note = "Half width runs. Full width is drawn per eye, but was squeezed to 1920x1080 on its way out." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
