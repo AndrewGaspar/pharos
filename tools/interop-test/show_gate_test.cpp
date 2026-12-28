@@ -130,6 +130,10 @@ int main() {
     check("a window on purpose", says(window, 1920, 1080, 600, 300, 1920, 1080).empty());
     check("partly off the monitor", says(window, 1920, 1080, 3000, 300, 1920, 1080).find("outside") != std::string::npos);
     check("eight pixels off", says(own, 1920, 1080, 8, 60, 3840, 2160).empty());
+    GameWindow full = twin;
+    full.mode_w = full.client_w = 3840, full.mode_h = full.client_h = 2160;
+    check("the other monitor of the same size, picture pixel for pixel", says(full, 3840, 2160, 0, 0, 3840, 2160).empty());
+    check("the same beside its place", !says(full, 3840, 2160, 1280, 0, 3840, 2160).empty());
     check("4:3 has bars at the sides", says({3840, 2160, 1, 2, 1600, 1200, 1600, 1200, true}, 1600, 1200, 0, 0, 3840, 2160).find("narrower") != std::string::npos);
     check("21:9 has them above and below", says({3840, 2160, 1, 2, 2560, 1080, 2560, 1080, true}, 2560, 1080, 0, 0, 3840, 2160).empty());
     check("place not told", says(own, 1920, 1080, 0, 0, 0, 0).empty());

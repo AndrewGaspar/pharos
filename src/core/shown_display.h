@@ -47,8 +47,9 @@ struct GameWindow {
 inline const char* place_fault(const GameWindow& g, int width, int height, const Shown& at) {
   if (!at.tags || !at.width || !at.height) return nullptr;
   const auto apart = [](int a, int b, int by) { return a - b > by || b - a > by; };
-  // Two monitors of one size differ only in this.
-  if (g.place >= 0 && at.place >= 0 && g.places == at.places && g.place != at.place) return "the game thinks it's on another monitor";
+  // Two monitors of one size differ only in this. It does no harm to a picture that needs no enlarging and fills the monitor.
+  const bool whole = width == at.width && height == at.height && at.surface_x == 0 && at.surface_y == 0 && at.surface_w == width && at.surface_h == height;
+  if (g.place >= 0 && at.place >= 0 && g.places == at.places && g.place != at.place && !whole) return "the game thinks it's on another monitor";
   if (g.own_w && g.own_h && (apart(g.own_w, at.width, 2) || apart(g.own_h, at.height, 2)))
     return "the game thinks it's on another monitor";
   if (at.surface_w && at.surface_h) {
