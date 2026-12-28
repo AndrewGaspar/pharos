@@ -40,6 +40,7 @@
 #include "stereo/temporal.h"
 #include "stereo/stereo.h"
 #include "trace/trace.h"
+#include "trace/ui_dump.h"
 
 namespace aco {
 
@@ -236,6 +237,7 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
   if (c == ShaderClass::PackedParticle && draw_sampled_particle(self, issue)) return;
   if (c == ShaderClass::LinearZ) screen_note_scene();
   if (c == ShaderClass::SceneTonemap && rig::armed()) rig::scene_color(self);
+  const int dumped = ui_dumping() ? ui_dump_draw(self, op, args, c, issue) : -1;
   if (c == ShaderClass::UiSprite || c == ShaderClass::UiPlain || c == ShaderClass::UiRichText || c == ShaderClass::UiTourIntro) {
 #ifdef AEGIS_ODYSSEY
     cinefill_note_ui(self);  // the game's 16:9 cinematic box (world/cinefill.h)
@@ -247,6 +249,7 @@ inline void draw_common(ID3D11DeviceContext* self, const char* op, const char* a
       return;
     }
     MarkerDraw shifted = markers_begin(self, c);
+    if (dumped >= 0) ui_dump_marker(dumped, shifted, markers_last());
     issue();
     markers_end(self, shifted);
     return;
@@ -287,7 +290,7 @@ void STDMETHODCALLTYPE hk_Draw(ID3D11DeviceContext* self, UINT a, UINT b) {
   if (ACO_REC_WANT(self)) rec_draw(a, b);
   if constexpr (title::origins) geo_count(a, false);
   char args[64] = "";
-  if (trace_capturing()) snprintf(args, sizeof(args), "%u,%u", a, b);
+  if (trace_capturing() || ui_dumping()) snprintf(args, sizeof(args), "%u,%u", a, b);
   draw_common(self, "Draw", args, [&] { ORIG(decltype(hk_Draw), Context_Draw)(self, a, b); });
 }
 void STDMETHODCALLTYPE hk_DrawIndexed(ID3D11DeviceContext* self, UINT a, UINT b, INT c) {
@@ -295,7 +298,7 @@ void STDMETHODCALLTYPE hk_DrawIndexed(ID3D11DeviceContext* self, UINT a, UINT b,
   if (ACO_REC_WANT(self)) rec_draw_indexed(a, b, c);
   if constexpr (title::origins) geo_count(a, false);
   char args[64] = "";
-  if (trace_capturing()) snprintf(args, sizeof(args), "%u,%u,%d", a, b, c);
+  if (trace_capturing() || ui_dumping()) snprintf(args, sizeof(args), "%u,%u,%d", a, b, c);
   draw_common(self, "DrawIndexed", args, [&] { ORIG(decltype(hk_DrawIndexed), Context_DrawIndexed)(self, a, b, c); });
 }
 void STDMETHODCALLTYPE hk_DrawInstanced(ID3D11DeviceContext* self, UINT a, UINT b, UINT c, UINT d) {
@@ -303,7 +306,7 @@ void STDMETHODCALLTYPE hk_DrawInstanced(ID3D11DeviceContext* self, UINT a, UINT 
   if (ACO_REC_WANT(self)) rec_draw_instanced(a, b, c, d);
   if constexpr (title::origins) geo_count(uint64_t(a) * b, false);
   char args[64] = "";
-  if (trace_capturing()) snprintf(args, sizeof(args), "%u,%u,%u,%u", a, b, c, d);
+  if (trace_capturing() || ui_dumping()) snprintf(args, sizeof(args), "%u,%u,%u,%u", a, b, c, d);
   draw_common(self, "DrawInstanced", args,
               [&] { ORIG(decltype(hk_DrawInstanced), Context_DrawInstanced)(self, a, b, c, d); });
 }
@@ -312,7 +315,7 @@ void STDMETHODCALLTYPE hk_DrawIndexedInstanced(ID3D11DeviceContext* self, UINT a
   if (ACO_REC_WANT(self)) rec_draw_indexed_instanced(a, b, c, d, e);
   if constexpr (title::origins) geo_count(uint64_t(a) * b, false);
   char args[80] = "";
-  if (trace_capturing()) snprintf(args, sizeof(args), "%u,%u,%u,%d,%u", a, b, c, d, e);
+  if (trace_capturing() || ui_dumping()) snprintf(args, sizeof(args), "%u,%u,%u,%d,%u", a, b, c, d, e);
   draw_common(self, "DrawIndexedInstanced", args,
               [&] { ORIG(decltype(hk_DrawIndexedInstanced), Context_DrawIndexedInstanced)(self, a, b, c, d, e); });
 }
@@ -329,7 +332,7 @@ void STDMETHODCALLTYPE hk_DrawIndexedInstancedIndirect(ID3D11DeviceContext* self
   if (ACO_REC_WANT(self)) rec_draw_indexed_instanced_indirect(buf, off);
   if constexpr (title::origins) geo_count(0, true);
   char args[64] = "";
-  if (trace_capturing()) snprintf(args, sizeof(args), "\"%p\",%u", static_cast<void*>(buf), off);
+  if (trace_capturing() || ui_dumping()) snprintf(args, sizeof(args), "\"%p\",%u", static_cast<void*>(buf), off);
   draw_common(self, "DrawIndexedInstancedIndirect", args, [&] {
     ORIG(decltype(hk_DrawIndexedInstancedIndirect), Context_DrawIndexedInstancedIndirect)(self, buf, off);
   });
@@ -339,7 +342,7 @@ void STDMETHODCALLTYPE hk_DrawInstancedIndirect(ID3D11DeviceContext* self, ID3D1
   if (skip_this_draw(self, off)) return;
   if (ACO_REC_WANT(self)) rec_draw_instanced_indirect(buf, off);
   char args[64] = "";
-  if (trace_capturing()) snprintf(args, sizeof(args), "\"%p\",%u", static_cast<void*>(buf), off);
+  if (trace_capturing() || ui_dumping()) snprintf(args, sizeof(args), "\"%p\",%u", static_cast<void*>(buf), off);
   draw_common(self, "DrawInstancedIndirect", args,
               [&] {
                 if (gi_pages::enabled()) {
@@ -494,6 +497,15 @@ void STDMETHODCALLTYPE hk_ExecuteCommandList(ID3D11DeviceContext* self, ID3D11Co
 
 // ---- device hooks ----------------------------------------------------------------------------
 
+HRESULT STDMETHODCALLTYPE hk_CreateBuffer(ID3D11Device* self, const D3D11_BUFFER_DESC* desc,
+                                          const D3D11_SUBRESOURCE_DATA* data, ID3D11Buffer** out) {
+  HRESULT hr = ORIG(decltype(hk_CreateBuffer), Device_CreateBuffer)(self, desc, data, out);
+  if (SUCCEEDED(hr) && desc && out && *out && (desc->BindFlags & D3D11_BIND_CONSTANT_BUFFER)) {
+    cbshadow_created(*out);
+    cam_created(*out, data ? data->pSysMem : nullptr);
+  }
+  return hr;
+}
 HRESULT STDMETHODCALLTYPE hk_CreateVertexShader(ID3D11Device* self, const void* bc, SIZE_T n, ID3D11ClassLinkage* l,
                                                 ID3D11VertexShader** out) {
   HRESULT hr = ORIG(decltype(hk_CreateVertexShader), Device_CreateVertexShader)(self, bc, n, l, out);
@@ -583,6 +595,7 @@ void ctxhooks_install_context(ID3D11DeviceContext* ctx) {
 }
 
 void ctxhooks_install_device(ID3D11Device* dev) {
+  hook_vtable(dev, Device_CreateBuffer, reinterpret_cast<void*>(hk_CreateBuffer));
   hook_vtable(dev, Device_CreateVertexShader, reinterpret_cast<void*>(hk_CreateVertexShader));
   hook_vtable(dev, Device_CreatePixelShader, reinterpret_cast<void*>(hk_CreatePixelShader));
   hook_vtable(dev, Device_CreateComputeShader, reinterpret_cast<void*>(hk_CreateComputeShader));

@@ -309,6 +309,19 @@ Discovery Tour, ini PixelDensity 0.5).** The signatures in `.reloc` matched at r
 DLSS and FG features recreated (FG 11–18 ms), every window 60/60 frames upscaled, generated frames
 presented, no failures. ACOdyssey.ini read PixelDensity=0.50000 afterwards.
 
+**`[stereo] eye_size=half`** halves the value written into the running game while 3D is packed into the window, and
+leaves the ini at the whole one (STEREO.md, "Output"; not run yet). The lowest value run live is 0.5; the camera
+builder (a8eec0) takes the number as it is, `(int(out * PD) + 1) & ~1` per axis (static).
+
+**The render size is per axis inside the engine** (static, 1.62), although PixelDensity is one number. The camera
+builder a8eec0 writes the render rect at camera +0x2b4 (width +0x2bc, height +0x2c0) and the output rect at
++0x2c4; the projection's aspect (+0x304) comes from the output rect. Each frame 16a36d0, reached through the
+static table slot 36aa5f0, copies width and height into the record that the render targets, froxel fog and light
+tiles are sized from. An eye of half width (1280x1440 -> 1920x2160) could therefore be had by changing +0x2bc in a
+wrapper on that slot, with the projection and culling left right. One pass takes its aspect from the render size:
+the fog's light masks (170a1d0, from 16f37a0 in slot 36b0430). Not built: `eye_size=half` covers the display it
+was meant for.
+
 **Not checked:** a change from the game's own options menu with these builds (the downstream path is
 the same code, static); Odyssey in stereo; a size change while a frame-generation multiplier above
 2x runs; another game version (the signature checks should log and fall back, not tried).
@@ -1168,6 +1181,27 @@ the walker (229-353 spawned, cap 600), no hang.
 - `FakeCrowd*` (the distant fake crowd: `FakeCrowdHerder` holds `FakeCrowdDensityModifiers` at
   +0x60, four 1.0 multipliers) has no live instances in Discovery Tour (Siwa, Alexandria).
 
+### The last step: when a frame never ends
+
+`src/core/last_step.cpp` (`[debug] last_step=1`, the default) writes each step of the render thread into a mapped file,
+`last-step.bin` beside pharos.log: every 64th recorded and replayed call, both eyes, the upscaler, Reflex's sleep, the real
+Present, and the head window with the eyes' positions. The file outlives a killed game. `tools/lab/last-step FILE` prints it.
+In the log:
+
+- every 2 s, the head window (`head: frame ...`), while it is on;
+- no Present for 0.5 s: the last step and the head window; for 3 s: the newest 80 steps; then how long it took to go on;
+- at the next start, the steps of a run that ended while no Present came.
+
+`[debug] gpu_steps=1` adds a GPU timestamp to each step, and the log says which steps the GPU had passed. They are read on the
+render thread, the only one that may, so they are logged only if the game goes on, not after a hang it never leaves.
+`gpu_steps=2`, in 3D, also marks each pass of the game's own drawing (a command list, or a draw or dispatch on the immediate
+context, numbered from 0 in the frame) and every 8th call from 384 to 703. What a command list does inside has no marks. Not yet run in the game.
+
+Checked with `tools/interop-test/last_step_test.sh DXVK_DIR`, without the game, on DXVK 3.1.1 and an RTX 5070 Laptop (*test*,
+2026-12-28): a dispatch of about a second was named by the GPU steps on both sides of it, a stopped CPU by the step it was in,
+and the last step was in the file after the process ended itself in the middle of a right eye. 30 steps, about a frame's,
+cost 4.3 us, with GPU timestamps 7.1 us of CPU time. In the game: `hang-runs`, HEAD_WINDOW.md, "The hang of 2026-12-28".
+
 ### Tools
 
 **Test harness: the Quiver lab** (`quiver lab`, design/LAB.md in the Quiver repo; replaces the
@@ -1271,6 +1305,12 @@ quiver lab kill origins && quiver lab down origins
   `core/cbshadow` shadows constant buffers up to 64 KB (Odyssey's FrameParams is 16 KB). With a
   portrait window held (`display target W H`), two captures at one pose compare a constant between
   shapes.
+- `quiver lab call <i> uidump FRAMES [EVERY]` (`src/trace/ui_dump.cpp`, lab only, only while the 3D renderer is set up): FRAMES
+  frames, EVERY presents apart (4 or more), as `uidump/NNNN.json` and `NNNN.ppm` in the run folder. The JSON has every UI
+  draw in order: shaders, the textures in slots 69 to 73 (`WxH:DXGI format@object`), the triangles where the game put them,
+  before a marker's shift, and what the markers made of it (`marker`: role, depth recorded and read, `skip` = left on the
+  game's plane), and `targets`, the world positions of the game's markers. Draws by shaders the mod doesn't know are in it from a context's first UI draw on. The PPM is the picture
+  shown at the end of that frame. Checked offline against DXVK (`tools/interop-test/ui_dump_test.sh`), not yet in the game.
 - Odyssey 1.5.6 without a running game (docs/PORTS.md, "Parkour for tap to walk"): the installed
   ACOdyssey.exe maps file offset to RVA section by section (`.data1` 0x1000, `.idata`, `.sbss`,
   `.pdata`, `.reloc` 0x65fe000), and the TypeInfo records in `.sbss` already hold their name, size and

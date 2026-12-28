@@ -13,6 +13,7 @@
 #include <string>
 
 #include "core/iat.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "reflex/nvapi_min.h"
 
@@ -499,7 +500,9 @@ void reflex_on_present_end(const ReflexOptions& options, bool presented) {
   // Generous: a legitimate sleep is at most about one frame (or one fps_limit interval).
   float limit = effective_limit(options);
   DWORD timeout = 500 + (limit > 0 ? static_cast<DWORD>(2000.0f / limit) : 0);
+  last_step(Step::sleep, uint32_t(S.frame_id));
   SleepResult r = sleep_with_watchdog(timeout);
+  last_step(Step::slept, uint32_t(r));
   if (r != SleepResult::ok) {
     if (r == SleepResult::unavailable) {
       S.stalled = true;

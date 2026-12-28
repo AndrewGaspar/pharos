@@ -89,6 +89,34 @@ So while stereo runs:
 The data comes from the same kind of cached shadow (`Map(WRITE_DISCARD)` of those buffer sizes, any
 context).
 
+**Which write a bind reads** (`written.h`, `writes.h`; *test* `written_test.cpp`, `writes_test.cpp`; *live* in the menus and on a story save). A context's own write counts
+within its command list; otherwise the newest write of any context does. Until 2026-12-28 the context's own last write was
+used however old it was. A new buffer at a released one's address starts with nothing known, or its first contents.
+
+- **"Newest" is by the order of recording**, which is all a bind on a deferred context can know. The GPU gets the writes in the
+  order the lists run. The two differ when a list is recorded early and runs late, or when the newest write is in a list that
+  runs after the reader: then the choice is wrong. The immediate context knows more: it keeps its own write until a newer
+  one's list has run.
+- **What the engine does is known in part.** In 38 captured frames (menu and world) each of the 22,230 camera buffers bound at cb1 and
+  cb3 was bound in one command list only, or only on the immediate context, never in two lists (*live* captures, up to
+  December 2026). That fits lists that write what they bind, where the rule is exact, but the captures don't show who
+  wrote, nor the order of recording. Nine buffers in ten come back in the next frame.
+- **The log counts it**: "the context's own write not the newest", "with other contents", "only written on another context" for the
+  camera binds, and "constants written outside the command list that reads them", with how many of those were "read before its
+  writer ran" or had "another write ran after it", judged when the list runs. The last two should be 0.
+  In eight launches (main menu and Options, 3D and head window on, *live*, build 4a817716) both were 0.00 in every line, with up to 132 such
+  reads a frame. `PassParams` and `InstanceParams` were never older than the newest there; the effect cameras' own copies were, up to twice a frame around Options.
+  In the world too (*live*, `tools/lab/world-look`, build bc8f8d0c, 3840x2160, head window on and off, 18 minutes: Alexandria, Giza, the
+  buried hall near Siwa, map, inventory, pause menu with Options, teleports) both were 0.00 in every line, with up to 645 such reads and 6,900
+  `InstanceParams` binds a frame, and neither those nor `PassParams` were ever stale. Not run: a ride, a cutscene, the night.
+- **What it costs** (*measured*, once each, the same view from a fresh start, 3840x2160 half side by side, head window off): 16.25 ms a frame
+  over 20 s with this rule, 16.41 ms with the build before it; the spread within a run is 0.1 to 0.2 ms, so no cost shows. Offline, threads that do nothing else but
+  4,300 writes and reads a frame need up to 0.5 ms each.
+- **Creating a buffer takes no context's lock** (*static*, and *test* `writes_test.cpp` under ThreadSanitizer). Buffers are created with other
+  locks held, D3D's own among them (`marker_history_filter`), so `created` only notes the time under a lock that nothing else is
+  taken under; a context's older write then doesn't count. What `read` returns is a copy or the context's own entry, which only
+  that context's lock holder changes and nobody removes.
+
 Measured in the world: per frame, ~480 main-view `PassParams` and ~3,800 `InstanceParams` binds are
 redirected, and ~5 MB of slots are uploaded per eye.
 
@@ -212,7 +240,16 @@ Live, in the world: 39 such resources. Each gets a handling:
 frame.
 
 **Relearning:** at start, and again when the size of the frame changes by more than 25% for 90
-frames (title → world, other areas). A learning round costs one ~300 ms hitch.
+frames (title → world, other areas), and when the render or window size changes (static, not run).
+
+**Cost of a round.** Up to v42 each of its four frames took 45 to 127 ms in the world, one after the other.
+A 13-minute session (2026-12-27, v42, its log) had 18 rounds, and 8 of its 11 worst pauses were these. The
+learner kept every access in a list, 1 to 3 million a frame because each draw reports all bound views, and
+hashed them all on the render thread at the end of the frame. Now it keeps one entry per resource
+(`src/stereo/access_set.h`) and skips a view its slot already reported. Offline
+(`tools/interop-test/access_set_test.cpp`): the same result as the list in 200 random frames, and 1.1 ms
+instead of 78 ms for the end of a frame with 2.6 million accesses. Not yet run in the game; reading the
+bound views on every draw still costs something. The log's `stereo: learning frame` lines say how much.
 
 Measured at zero separation in the world: the L/R difference went from 0.2/255 mean (DLSS shared)
 and visible lighting patches that differed between the eyes, to 0.5/255 of uniform noise with no
@@ -236,12 +273,135 @@ Under DXVK, `sbs` can't reach full resolution in a 1920 window yet:
 - So under D3D11, `sbs` is scaled down to the window. It's a filtered half side by side until DXVK
   gets the same change, which is why `auto` = `hsbs`.
 
+**`eye_size=half` (Origins, `hsbs` only, off by default; run in the lab, r28 and r29).** With `hsbs` on a
+3840x2160 display each eye was drawn at 2562x1440 and upscaled to 3840x2160, then squeezed to 1920x2160. A
+display that shows each eye 1920x1080 (HypXRland averages the rows down when its weave has `view_scale` 0.5)
+throws three quarters of those pixels away. With `half`:
+
+- `render_scale.cpp` halves the game's PixelDensity, so Quality draws 1280x720 and Native 1920x1080. Pixels stay
+  square, so the camera, culling and the screen-space effects need nothing. The ini keeps the unhalved value.
+  With the game's own Resolution Scale (`quality=custom`, `render_scale=0`) nothing is halved in the game, because
+  the game would save it; the upscaler then filters a larger render down to its output.
+- `upscaler.cpp` upscales to half the window's width and height. The composite stretches that over the window
+  under the UI texture, which stays at the window's size: 1920x2160 per eye after the squeeze, as before.
+  The composite's sampler (s2) is a point one for that draw, so each scene pixel becomes 2x2 equal ones and
+  squeezing gives it back unchanged; the linear sampler would blur it by 1/8, 3/4, 1/8 on each axis. The UI is
+  read 1:1 either way.
+- Frame Generation needs the scene without the UI at the finished picture's size, so it gets a stretched copy.
+- The texture LOD bias follows render size / upscaler output.
+- It switches while the game runs. The eyes' own histories (section 3) are then learned again, as now after any
+  change of the render or window size in 3D: they are kept per texture, and the game makes new ones.
+- `tools/lab/half-check` compares it with `window` at 3840x2160, as rendered and averaged to 1920x1080 per eye, and
+  switches it, quality and 3D during play (`--help`; `--mod` names the package).
+
+Measured (r28, RTX 5090, 3840x2160 `hsbs`, one standing view in Discovery Tour with crowd density 40, no caps; GPU time = use x frame time):
+
+| each eye | GPU ms | fps |
+|---|---|---|
+| window Quality, 2562x1440 to 3840x2160 | 12.9 | 71 |
+| window Performance, 1920x1080 to 3840x2160 | 10.7 | 84 |
+| half Native, 1920x1080 | 10.2 | 88 |
+| half Quality, 1280x720 to 1920x1080 | 8.7 | 101 |
+
+So half Native costs 21 % less GPU time than window Quality, and half Quality 33 % less; window Quality measured again at the
+end was within 1 %. A tour's panel was open over the half Native step. The time of day moved between the steps, so the
+pictures don't tell which looks sharper. Every size came within 2 s, also with 3D off and on again during play, both eyes stayed complete
+and the log had no fault (r29). In `half` 99.9 % of the scene's rows were equal pairs, as the point sampler should give; the
+pause menu was the same as in `window`. Not run: `half` with Frame Generation or with FSR, and on a real display.
+
+Full side by side and OpenXR never use it.
+
 **The window is tagged for HypXRland.** The tag is `stereo-hsbs` or `stereo-sbs` (the user's
 `hyprland-xr.lua` maps `stereo-<layout>`). It's set over Hyprland's IPC socket from inside Wine,
 ported from torchbearer. `mode = auto` turns stereo on while HypXRland reports the game's monitor as
 `"stereo": "sbs"`. At swapchain creation Pharos briefly marks its window title and checks which
 mapped client reports that marker. It uses that client's monitor, including when another output
 has focus. A headless game with no matching desktop window selects mono and can use frame generation.
+
+An eye-tracked monitor (`"stereo": "sr"`, Odyssey 3D) counts for `auto` only when Quiver started the game for its 3D
+display (below, "The display Quiver started the game for"): it's as often meant for 2D, and the monitor doesn't say
+which it is this time. `mode = sbs` works there without Quiver.
+
+**3D starts when the display can show it** (`stereo/show_gate.h`, `core/shown_display.*`; Origins and Odyssey, `hsbs`). A half
+side-by-side picture is right only while the compositor splits the window. Until then, and whenever it doesn't, the
+window has no tag and shows the game's own flat picture at full resolution:
+
+- until 15 complete frames in a row, with everything a pair needs made before the tag is asked for. (v42 tagged first.
+  In the person's trial on the Odyssey 3D, 2026-12-28, the tag was on at 00:24:12.675 and the eye textures were made
+  at 13.723, so for a second the flat picture was split.)
+- on a flat monitor, in a window that isn't split within 3 s of the tag, or in one the game has misplaced (below).
+
+`stereo.shown` in Quiver's options ("3D on this display") and `pharos.log` say why, or what each eye gets and what it
+would get at the monitor's own size. Once on, 3D stays through loading screens (the same picture for both eyes); a
+fault must last a second to end it, and it comes back after 3 s without one, twice as long each further time.
+Where no compositor splits windows (gamescope, another desktop, a stream) `sbs` still means always.
+
+Tested offline (2026-12-28; HypXRland 5b400c468 nested headless with a 5120x1440 and a 3840x2160@165 scale 1.5
+`stereo = "sr"` output, GE-Proton11-12, a stand-in for the game that shows red left and green right, the monitor captured
+all the way from the splash on):
+
+| | Seen |
+|---|---|
+| 3840x2160, the 3D monitor is X's main one | Every capture right; tag to split to first pair 7 ms; `on, 1920x2160 for each eye` |
+| 1920x1080 | The same, `on, 960x1080 for each eye; 1920x2160 if the game is set to 3840x2160` |
+| The other monitor is X's main one, also with two 3840x2160 monitors | Never tagged. `the window's shape isn't the picture's` while the window is a strip, then `the game thinks it's on another monitor` |
+| On the 2D monitor | Flat: `this isn't a 3D display` |
+| No window rule for the tag | Flat after 3 s, tag taken off once: `the display doesn't split this window` |
+| `mode = auto` on `"sr"` | Flat (when Quiver hasn't said otherwise, below) |
+| `mode = auto` on an `"sbs"` output | Stereo splash, then 3D, as before |
+
+Setting or removing the tag sent the window no size, move or display-mode message (12 switches). Not tested: the lens,
+Origins itself, and anything in Odyssey. The rules alone: `tools/interop-test/show_gate_test.cpp`.
+
+**The splash** is packed for two eyes only where the compositor confirms it splits that window, which needs an `"sbs"`
+output, or where there is no such compositor. Up to v42 `mode = sbs` packed it anyway: on the Odyssey 3D it stood there
+as two squeezed halves for 7 s (the trial's log, 00:24:05.3 to 12.3).
+
+**Which monitor.** Under XWayland a game's place, size, mode list and pointer come from X's main monitor
+(`xrandr --primary`; without one, the first), until Wine learns that its window is on another one. Origins switches through
+DXGI: SetFullscreenState on the output it chose, ResizeTarget, ResizeBuffers, with its window at 0,0 (static, 0xba8a30 and
+0xba9ee0). `game4.cpp`, a stand-in outside the repo, makes the same calls. Measured with it (GE-Proton11-12, HypXRland
+nested), the window opening on the 3840x2160 monitor while X's main one is the 5120x1440 one:
+
+| | The game ends up with | In the 3840x2160 surface |
+|---|---|---|
+| In front from the start, as in the trial at 00:24 | 1920x1080, on the main monitor | the picture is 2560x1440 at 1280,0: Wine enlarges it for the 5120x1440 monitor and centres it there |
+| Given the focus some seconds later, as at 01:19:50 | 3840x2160, on the 3D monitor | the picture fills it |
+| The 3D monitor is the main one | 3840x2160 | the picture fills it |
+
+**The first row is the trial of 2026-12-28, 00:24**, by its log: the same modes and window sizes in the same order. Hyprland
+makes the window fullscreen because the game asks. With the tag on, the left eye would get two thirds black and then half of
+the left eye's picture, and the right eye the other half and the whole of the right eye's; nothing in the lowest third. The
+person saw a menu that was doubled, not around the middle, different for each eye and only in the top half. That the picture
+lay there in the trial is inferred: its log has no rectangle for it.
+
+**The second row is the trial at 01:18.** The game had started off every screen at 1920x1080, without the focus. Focusing it
+at 01:19:50 made 3D work, with the main monitor still the wrong one. The stand-in goes through the same window sizes and
+modes and ends the same way, also if the window had the focus before. So the focus isn't what counts: Hyprland tells the
+window its real place again (WM_SIZE 1280x2160), Wine then has it on the 3D monitor, and the game goes fullscreen *there*,
+where 3840x2160 is in the mode list. At 00:24 it switched again while Wine still had the window on the main monitor. That
+Origins switches because of that message is inferred from the 0.1 s between them; the stand-in is told to.
+
+The mod can't move a picture that is in the wrong place, in 2D either. The monitor and size for a launch are Quiver's to set
+(its DISPLAY-PROFILES.md).
+
+An older stand-in changed the main monitor's mode itself, which Origins doesn't do. Its pictures sat unscaled at 0,0, or up
+to 8,60 pixels off with the right main monitor. `game4` shows the first for a moment only, and the second not at all.
+
+`window_fault()` compares, at least every 0.25 s and at once when the compositor says something new:
+
+- which monitor from the left Wine has the window on, and which one the compositor shows it on; then their sizes. With two
+  monitors of one size only the order differs. That is no fault if the picture has the monitor's own size and fills it: it
+  is whole in the stand-in. An enlarged one stays flat, because Wine can choose the wrong size there: right with `game4`,
+  too small with the older stand-in.
+- the window's surface with the monitor. A game that covers its monitor has to fill the shown one; a smaller window is fine,
+  as the compositor splits the window and not the monitor, unless more than a tenth of it is outside.
+- the window's shape with the picture's, and the game's size with the monitor's shape: bars at the sides move the middle.
+
+With the mod in `game4` 3D stays off in the first row of the table. In the second it stays off for as long as the window is off the
+monitors or laid out for the other one, comes on 1.3 to 2.0 s after the focus, and stays on to the end of the run (20 s).
+
+With `force_zero_scaling` X offers the scaled monitor's real 3840x2160 at 165 Hz; the other monitor's list doesn't have it.
 
 If Quiver stays open across a compositor restart, a new game can inherit the retired
 `HYPRLAND_INSTANCE_SIGNATURE`. Pharos first tries that instance. If the connection fails,
@@ -255,6 +415,73 @@ in both directions (FRAME_GENERATION.md, "Side-by-side 3D in Origins"). In Odyss
 `[stereo] mode=sbs`, or auto mode that detects a stereo output at swapchain creation, still disables
 frame generation for the session.
 
+### The display Quiver started the game for
+
+With "Play on", Quiver names the display in the game's environment (its design/DISPLAY-PROFILES.md, "The contract with
+the mod"). `core/launch_display.h` reads it once; Origins and Odyssey use it, Valhalla and Mirage only log it:
+
+| Variable | Used for |
+|---|---|
+| `QUIVER_DISPLAY_STEREO` | `hsbs`: `mode = auto` is 3D, half side by side, with the window tag; also on an `"sr"` monitor. `mono`: `auto` stays 2D, whatever the monitor. `sbs`: a stream, below |
+| `QUIVER_DISPLAY_MODE` | `2d` or `3d`/`xr` stand for `mono` and `hsbs` where `_STEREO` is missing |
+| `QUIVER_DISPLAY_SIZE`, `_HZ` | the monitor, until HypXRland has said where the window is; a game of another size is logged and drawn at its own |
+| `QUIVER_DISPLAY_EYE`, `_TRACKING` | the log line `display: Quiver started this for …` |
+
+- `mode = sbs` and `off` win over all of them, and so does a variable the person set: Quiver leaves those alone.
+- `hsbs` doesn't make the window right. Where it really is, HypXRland says, and the rules above hold: the picture is
+  flat on another monitor.
+- Unset, everything is as before: *Automatic* in Quiver, an older Quiver, or none. `auto` is then flat on `"sr"`.
+
+**What Quiver is told while the picture is flat** (`quiver_set_stereo_layout_reason`, SDK 3.7; the layout is `mono`):
+
+| Code | When | Quiver |
+|---|---|---|
+| `wrong-monitor` | the game thinks it's on another monitor; the window is on a display without 3D | a notice |
+| `not-filling` | part of the window is outside, it doesn't fill the display, or its shape or the game's is off | a notice |
+| `not-split` | HypXRland doesn't split the tagged window | a notice |
+| `failed`, `restart` | the pictures for two eyes couldn't be made; Odyssey was started with Frame Generation on | a notice |
+| `not-ready` | starting, logos, changing over | nothing |
+| `off` | 3D was switched off during the game, or the launch was for 3D and `mode = off` | nothing |
+
+Quiver shows a notice at once, and a game's window goes through wrong sizes while it starts, so a reason with a notice
+is told only after it has lasted five seconds; until then it's `not-ready`. No code when `auto` finds a flat display:
+nobody asked for 3D there. `wrong-monitor` is told only when the launch was for 3D or XR, or when 3D has been on screen in
+this session; otherwise (`mode = sbs` left on, played on a 2D monitor) it's `not-ready`. Up to v43 a switch to `off` during the game left Quiver at `hsbs`. Unity and Syndicate send
+`off` and `not-ready` only.
+
+Tested offline on 2026-12-28 in the nested HypXRland described above, with the stand-in for the game:
+
+| Launch | `[stereo] mode` | Seen |
+|---|---|---|
+| `3d`, `hsbs`, the `"sr"` monitor is X's main one | auto | 3D, 1920x2160 for each eye; also with Odyssey's build |
+| the same | off | Flat, `mono (off)` |
+| the same | sbs, then off and sbs again during play | 3D, flat with `off` and the tag gone, 3D again |
+| the same, the other monitor is X's main one | auto | Flat, `wrong-monitor` 5 s after the first look |
+| the same, no window rule for the tag | auto | Flat, `not-split` 5 s after the tag is taken off |
+| `2d`, `mono` | auto | Flat, not tagged, no code; also on an `"sbs"` output, and with Odyssey's build |
+| `2d`, `mono` | sbs | 3D |
+| nothing | auto | Flat on `"sr"`, 3D on `"sbs"`, as before |
+| `sbs` (a stream) | auto | As with v43's DLL |
+
+The profile of the trial (`sbs`, `hsbs`, head window and Frame Generation off) from an *Automatic* launch, so without
+variables, was run on the AMD GPU of the laptop with v43's DLL and this one: the other monitor is X's main one, the
+window opens beside every screen without the focus and is focused and made fullscreen 10 s later, as at 01:18. Both go
+to 1920x2160 for each eye 2 to 4 s after the focus and stay there to the end (37 s in the longest run), and Quiver gets
+no notice. With Quiver's preload answering for the main monitor and a window that may go fullscreen, both are in 3D 2 to
+3 s after the first frame. In one of these runs a capture of the changeover showed the flat picture split for a moment:
+the game's first pair comes a few frames after the display splits the window.
+
+**Both games, live in the lab** (2026-12-28, rayblaster, RTX 5090, 3840x2160 at 165 Hz, `tools/lab/marker-look entry-3d entry-2d`). The lab
+sets the variables as Quiver does; its compositor is gamescope, which can't say whether it splits a window, so 3D starts at once there.
+
+| Launch | Origins v44 (a9430f98c6ad) | Odyssey, Aegis dev.53 (4a29a2462cbf) |
+|---|---|---|
+| `3d`, `hsbs` | 3D by itself, 1920x2160 for each eye, Quiver told `hsbs`; `off` gives one flat picture and `mono (off)`; `auto` gives 3D again | the same; Frame Generation, on in the ini, stays out by itself |
+| `2d`, `mono` | flat, never in 3D before, `mono`; `sbs` gives 3D, `auto` flat again | flat with Frame Generation on; `sbs` stays flat and tells `mono (restart: …)`; `auto` tells `mono` again |
+
+Not tested: Quiver's own "Play on" with either game, HypXRland with either game (the tag, the split, the notices), and the lens. The variables and
+the five seconds: `tools/interop-test/show_gate_test.cpp`.
+
 ### A side-by-side stream: Quiver's display hint
 
 A game streamed from another machine to XREAL glasses runs in the host's headless gamescope, where
@@ -262,7 +489,8 @@ there is no Hyprland to ask. Quiver tells the game instead (its design/MOD-CONFI
 hint", and design/REMOTE.md §16): a launch into a side-by-side stream gets
 `QUIVER_DISPLAY_STEREO=sbs`, its display is both eyes (3840x1080 for 1920x1080 eyes), and Quiver sets
 ACO.ini's size keys to one eye. Pharos reads the variable once (`display_hint_sbs`,
-`core/hyprland.cpp`). Unset, or any other value, changes nothing (another value is logged and ignored).
+`core/hyprland.cpp`). `hsbs` and `mono` are launches on this desktop (above); a value it doesn't know is logged and
+ignored.
 With `sbs`:
 
 - `mode = auto` counts the display as stereo: the swapchain-creation check, the per-present check and
@@ -414,8 +642,8 @@ preserving the spread the game displays as the bow is drawn.
 marker and dynamic location icon controllers on Origins 1.62. Sprite positions are compressed
 by the UI. At the Sphinx a 53 m tour label had a native billboard depth of 9.27 m. The marker
 shader associates the sprite with a projected world target and limits its depth to the first
-visible obstruction. It places an obstructed marker just in front of that surface. Screen-edge
-arrows sample the clamped screen position. An unrecognised target uses the visible surface.
+visible obstruction. It places an obstructed marker just in front of that surface. A marker
+for a target off the screen stays on the HUD plane (below). An unrecognised target uses the visible surface.
 Transparent objects without depth writes cannot be identified from this buffer.
 If the controllers report more than the shader's 192 positions, each marker pass keeps the
 nearest 192 (established in code; the Odyssey port exceeded the limit in Athens, see PORTS.md). The centered
@@ -430,7 +658,7 @@ marker shader then takes an icon back to the game's view, matches its target the
 the way that target moved between the two views. Labels follow their icon. The crosshair, its spread
 marks and icons without a known target march along the game's own line of sight through the drawn
 depth to the first surface it meets. If something hides that point from the moved camera, the scene
-last seen beside the obstacle stands in. The head window doesn't move screen-edge widgets or the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
+last seen beside the obstacle stands in. The head window doesn't move the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
 (offline: icons within 0.001 NDC, the crosshair within 0.006).
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
@@ -468,8 +696,10 @@ r44), and the bar and prompt come after the badge (capture r38, r43). So the own
 a part, and only if the part lies close to it on screen (0.07 by 0.1 NDC) at the same distance on the
 game's icon plane. Another icon keeps its own depth, and a neighbour's badge can't be taken before it is
 drawn. Text takes the depth of the icon drawn before it, if that lies to its left on the same line. That
-also covers prompts without a badge, which have a key plate. World text without such an icon still takes a
-depth per letter.
+also covers prompts without a badge, which have a key plate. A marker's distance stands 0.05 to 0.08 below its icon, so
+it was left out: over a bush its "64 m" read "6 4m" in one eye (live, pharos-hang r21, the head window on). Now an icon
+right above leads the text too: "64 m" stays whole and under its icon in both eyes over bushes, posts and Bayek's head (live,
+pharos-hang r23, and r25 with the head window on). World text without an icon still takes a depth per letter.
 
 An icon is two triangles and 62 empty ones at its corner (live dump, r43). They draw nothing, but used to
 record the depth behind the corner, which a label could pick up. Origins' marker shader now drops them.
@@ -481,29 +711,74 @@ Live with the fix (pharos-head r45, read from side-by-side screenshots): badge, 
 "Assassinate" line up in both eyes in three views with depth edges behind the text, and badge, number and
 bar in open combat with a pillar's edge behind them.
 
+**Known: a prompt near the edge of the screen.** Close to an enemy at the bottom left, "Assassinate" and its key plate stood together,
+but about 5 pixels of 1920 off their shield between the eyes (r26). The game puts the prompt 6 % nearer than the badge there, and a
+part only takes the badge's depth within 2 %. Nearer the middle of the screen the two line up.
+
 Prompts without a badge use the same rule: "Interact" over a ferryman stayed whole in both eyes with the
 sky and a head behind its letters (live, pharos-head r54).
 
-On Origins' flat HUD only a screen-edge arrow, its ring and its distance leave the HUD plane. The arrow and
-the distance have shaders of their own (8495d24f and d8d8858e), but the game also draws other HUD parts with
-them, and those used to follow the scene behind them too (live dumps and screenshots, r53 and r54):
-- The name of a completed quest took a depth per letter: "Lost and Found" read "Los tand Found" in the left
-  eye. The title above it, the lines beside it and the XP below use other shaders and stayed flat, as did
-  "NEW QUEST", the XP pop-up and "TOUR COMPLETED" with the tour's name.
-- The adrenaline bar slid off its frame in combat, the opposite way in each eye.
+**The "!" of an alerted enemy** takes the badge's depth too. On v42 in 3D a player saw the red "!" beside its shield instead of
+in it. Two guards alerted by an arrow (live, pharos-hang r20, `uidump`) show why: an alerted enemy's group is badge, number,
+icon, and then the "!", a second text of the number's shader, which flashes white, then red, in turn with the rest. A label
+was moved only straight after a badge, so the icon between them left the "!" on the game's icon plane, right of the shield's
+middle in the left eye and left of it in the right. Now a text of that shader (f4b81a7a) takes the depth of the last badge drawn,
+as the bar and the icon do; without one it stays. Names and distances (6d0fb2ea) keep the old rule. The offline test has two
+alerted enemies close together; the old rule fails it. Live with the fix (r26, three alerts at the same post, 3840×2160): all 72
+texts after an icon were moved, and in the enlarged pictures the "!" stands in the middle of its shield in both eyes, for a guard
+beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not seen.**
+A walk through Athens on 2026-12-28 (below) met one enemy, already fighting, and none that showed a "!". Its label shaders are others, so this change doesn't touch it.
 
-The arrow is a 128×128 BC3 texture, where the bars and glows are BC4 masks (every edge draw in the dumps), so
-a mask stays on the HUD. Text in the edge font takes the depth of an arrow within 0.2 of it, and otherwise
-stays on the HUD. The arrow keeps its own rule: its target's depth, limited by the scene it covers. The
-offline test checks a banner across a depth edge, alone and after an arrow, and an arrow with its ring and
-distance, with and without a known target. The game drew the ring before the distance in r54 and after it in
-an older capture, so the test does both.
+**Odyssey's enemy label doesn't stay together** (live, Aegis dev.53, lab instance aegis-entry r2 on rayblaster, 1920x2160 per eye,
+32.5 mm, 4 m; 104 recorded frames of one level 52 enemy in a fight on the Akropolis, with `tools/lab/marker-look`). The shield, the
+number and the health bar follow three rules:
+
+- The shield is two 128x128 layers of the shader that also draws the bow's dot, and the mod takes it for the dot. So it moves only within
+  0.12 NDC of the screen's middle, to the depth in the middle of the screen, and stays on the game's icon plane elsewhere.
+- The number (d0a1f529) was never moved. Outside the middle it stands right in its shield (94 frames; 77 of the 104 could be measured,
+  within 1 pixel). In the 10 frames with the shield near the middle it is about 10 pixels of 1920 off centre,
+  right in the left eye and left in the right (5 frames measured).
+- The health bar (8040438b) always takes a depth of its own. Against its shield it is on average 11 pixels of 1920 to the left in the left
+  eye and 10 to the right in the right one (measured in 77 frames).
+
+**Odyssey's flat texts can lose letters sideways.** In the same run the map read "GAMEP LAY ICONS", "Leader ship" and "15000" with a zero out of
+line, and the death screen "D esynchronized", with the letters moved the opposite way in the right eye. A label on the flat HUD moves where it
+lines up with a tracked target, and each letter asks for itself (mode 5 of the marker shader; read in the code), so letters near a
+target's place on the screen leave their word. That cause isn't tested yet. Both rules date from November (6a93f37, e241dc3), so dev.53
+didn't bring them.
+
+**A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
+crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
+and the distance. Through v42 the mod moved some of them. The arrow (vertex shader 8495d24f) and the distance (d8d8858e)
+took the depth of the scene behind the arrow, a 64×64 sprite after the arrow that of the scene behind itself, and the
+rest stayed. A player saw the brackets in another place relative to the marker in each eye. Their screenshot (v42, one
+eye, 32.5 mm, 4 m) has the brackets beside the icon instead of around it. The old rule with such parts moves arrow,
+brackets and distance by 19 and 21 of 3840 pixels in the two eyes and the icon by none (offline). A set marker is
+drawn as arrow, icon (a 64×64 sprite), distance, brackets (another 64×64 sprite; dump r23 on pharos-hang). Live, 34 looks all
+round with the marker off the screen at every edge, over depth edges: no part moved, and all stand together in both eyes
+(r23; r21 with the head window on).
+
+The target's depth isn't used, because it isn't sure for any part. In a live dump of a marker 4810 m away (r53) no part
+found its target, so arrow and icon took the scene at 8 to 9 m, and the icon jumped between two depths from one eye and
+frame to the next. Odyssey's pointers stay flat for the same reason (PORTS.md). When the target comes into view its marker
+should jump to the target's depth as a whole, by at most 21 of 3840 pixels in each eye at these settings (computed): icons
+in view are drawn with the scene's camera and take the target's depth (same dump). That moment hasn't been watched yet.
+
+This also covers two older faults, from the same two shaders drawing other HUD parts: a completed quest's name took a
+depth per letter ("Lost and Found" read "Los tand Found" in the left eye), and the adrenaline bar slid off its frame in
+combat (live, r53 and r54).
 Live with the fix and Frame Generation on (r57, read from screenshots of both eyes): the quest's name is whole
-and centred in a generated and a rendered frame, the bar sits on its frame, and arrow, ring and distance shift
-alike in four views. "Assassinate" with its badge, number and bar lines up in three generated frames, and so
+and centred in a generated and a rendered frame, and the bar sits on its frame. That was v42's rule, under which these
+already stayed on the HUD. "Assassinate" with its badge, number and bar lines up in three generated frames, and so
 do badge, number and bar in combat. Senu's "Resting" and "Talking" with their distance are whole at 160 m.
 
-Aegis keeps the old rules: no Odyssey capture at hand draws this shader.
+`tools/interop-test/head_markers_test.sh` checks (offline, 1180 checks in all) that the parts of both markers in the
+screenshot stay where the game put them over a depth edge, in several orders, with two markers drawn mixed, and next to
+the compass, a quest's name, the bar and the level badge. Everything else the shader does is unchanged: 6000 random
+triangles, half with the head window compiled in, came out the same to the last bit before and after. Not yet seen in the game.
+
+For Aegis nothing changes: no Odyssey capture at hand draws these two shaders, and on Odyssey's flat HUD only what lines up
+with a tracked target moves (PORTS.md).
 
 The Discovery Tour photo viewer draws its image at zero disparity, with the title, credit and
 body text on a nearer plane. The animated panel on the tour introduction also covers the

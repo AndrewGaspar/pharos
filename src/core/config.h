@@ -57,6 +57,9 @@ struct Config {
   std::string fsr_fp16 = "auto";
   std::string preset = "M";
   std::string debug = "none";
+  bool debug_last_step = true;     // [debug] last_step: core/last_step.h
+  int debug_gpu_steps = 0;         // [debug] gpu_steps: a GPU timestamp with each step; 2 = and with each pass of the game's
+  bool debug_light_tiles = true;   // [debug] light_tiles: the head window's corrections of the light tiles
   float jitter_x = 1.0f, jitter_y = 1.0f;
   float mv_x = 1.0f, mv_y = 1.0f;
   float render_scale = 0.0f;
@@ -100,6 +103,7 @@ struct Config {
   int fg_sets = 2;  // [fg] sets: texture sets in flight (2 | 3: the present thread may lag two frames)
   std::string fg_pace = "smooth";  // [fg] pace: ready | smooth | arrival (when the generated frame is presented)
   float fg_pace_relax = 0.5f;     // [fg] pace_relax (pace=smooth)
+  bool fg_drain_queue = false;    // [fg] drain_queue (fg/queue_drain.h)
   std::string fg_done_fence = "shared";  // [fg] done_fence: shared | private (fence the CPU waits use)
   bool fg_ts_guard = true;  // [fg] ts_guard: also wait for DLSS-G's end-of-work timestamp before presenting
   int fg_trace_presents = 1200;  // [fg] trace_presents: presents timed per `touch <out>/fgtrace-start`
@@ -135,6 +139,7 @@ struct Config {
   std::string world_lod_mode = "far";      // [world] lod_mode: far (patched culling shaders, LOD range max only) | all (old: scale every range)
   std::string world_lod_skip;             // [world] lod_skip (diagnostics): culling shader hash prefixes left unpatched
   std::string stereo_mode = "off";      // [stereo] mode: off | sbs (both eyes, side by side) | auto (sbs on a HypXRland stereo display)
+  std::string stereo_eye_size = "window";  // [stereo] eye_size: window | half (Origins: each eye's scene at half the window's width and height; stereo_half_eye)
   std::string stereo_output = "auto";   // [stereo] output (at swapchain creation): auto | hsbs (eyes squeezed into the window) | sbs (2x wide swapchain, each eye 1:1)
   float stereo_separation = 32.5f;      // [stereo] separation: eye offset from the centre, mm (each eye)
   float stereo_convergence = 4.0f;      // [stereo] convergence: distance of zero disparity, m (0 = parallel)

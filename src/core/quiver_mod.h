@@ -3,9 +3,10 @@
  * Protocol 3 (design: Quiver's design/MOD-CONFIG.md section 5, design/SIGHT-HUD.md
  * sections 3.6 and 3.14, design/SIGHT.md section 15 for the stereo layout, design/TOUCH-SDK.md
  * for touch controls on a phone, 3.2, the game's UI regions, 3.3, tappable items among
- * them, 3.4, and scroll groups and sliders, 3.5). Single header,
- * C89/C99/C++, Windows only (MinGW and MSVC), kernel32 only: no CRT calls, no allocation
- * on the hot path, no locks on the hot path.
+ * them, 3.4, and scroll groups and sliders, 3.5; whole sentences as text values, 3.6;
+ * why a mod draws in 2D, 3.7).
+ * Single header, C89/C99/C++, Windows only (MinGW and MSVC), kernel32 only: no CRT calls, no
+ * allocation on the hot path, no locks on the hot path.
  *
  * Use it in exactly one .c/.cpp file of your DLL:
  *
@@ -25,7 +26,8 @@
  *    pipe: they write into fixed slots and queues the thread drains. When those are full,
  *    or the pipe is slow, data is dropped (and counted), never waited for.
  *  - Never returns NULL; every function accepts NULL and the no-op handle.
- *  - All strings are UTF-8. Invalid UTF-8 is replaced, text values are cut at 48 bytes.
+ *  - All strings are UTF-8. Invalid UTF-8 is replaced, text values are cut at 160 bytes
+ *    (48 before 3.6, and by a Quiver from before it).
  *
  * Threads: quiver_gauge/count/state/text/mark/frame_submit/sample may be called from any
  * thread at any rate; quiver_touch_layout/quiver_touch_context/quiver_touch_ui from any thread.
@@ -48,7 +50,7 @@ extern "C" {
 #endif
 
 #define QUIVER_MOD_PROTOCOL 3
-#define QUIVER_MOD_SDK "quiver_mod.h 3.5"
+#define QUIVER_MOD_SDK "quiver_mod.h 3.7"
 
 typedef struct quiver_mod quiver_mod; /* opaque */
 
@@ -128,6 +130,16 @@ void quiver_close(quiver_mod *m);
  * changes). Under a Quiver older than protocol 3 it is kept but never sent. */
 int quiver_set_stereo_layout(quiver_mod *m, const char *layout);
 
+/* The same, with why (3.7): for a mod that was to draw in 3D and says "mono". Quiver tells the
+ * player, once for each `text`. `code` is one of these, NULL, or one of your own:
+ *   "wrong-monitor"  the game takes another monitor for its own
+ *   "not-filling"    the window doesn't cover the monitor, or has another shape
+ *   "not-ready"      starting, or changing over: Quiver shows nothing
+ *   "off"            3D is switched off: Quiver shows nothing
+ * `text` is one plain sentence for the player, at most 200 characters, or NULL. The plain call
+ * takes the reason back. A Quiver from before 3.7 gets the layout and ignores the rest. */
+int quiver_set_stereo_layout_reason(quiver_mod *m, const char *layout, const char *code, const char *text);
+
 /* ---- Touch controls (3.2; Quiver's design/TOUCH-SDK.md) ---------------------------- */
 
 /* When the game streams to a phone, the phone draws your touch layout (JSON data, never
@@ -205,8 +217,10 @@ int quiver_touch_ui(quiver_mod *m, const char *json);
 
 typedef enum quiver_touch_phase { QUIVER_TOUCH_PRESS = 1, QUIVER_TOUCH_RELEASE = 2, QUIVER_TOUCH_VALUE = 3 } quiver_touch_phase;
 /* A widget or gesture bound to { "action": id } (TOUCH-SDK section 5), or a tap on one of
- * your items (3.4, the item's action). `value` in -1..1 (a stick or scroll strip, an item's
- * value / 32767), x, y in 0..1 of the video, < 0 = no point. */
+ * your items (3.4, the item's action). `value` in -1..1 (a scroll strip, an item's
+ * value / 32767), x, y in 0..1 of the video, < 0 = no point. A stick on an action (TOUCH-SDK
+ * section 5): PRESS as the thumb lands, a VALUE per move, RELEASE as it lifts; `value` its
+ * magnitude 0..1, and the stick is 2*x - 1, 2*y - 1 (right and down positive: up < 0). */
 typedef void (*quiver_on_touch_action)(void *user, const char *action_id, quiver_touch_phase phase,
                                        float value, float x, float y);
 void quiver_on_touch_action_cb(quiver_mod *m, quiver_on_touch_action cb, void *user);
@@ -242,7 +256,7 @@ int quiver_metric_status(const quiver_mod *m, quiver_metric h);
 void quiver_gauge(quiver_mod *m, quiver_metric h, double value);
 void quiver_count(quiver_mod *m, quiver_metric h, uint64_t delta);
 void quiver_state(quiver_mod *m, quiver_metric h, const char *value); /* a declared value */
-void quiver_text(quiver_mod *m, quiver_metric h, const char *utf8);   /* <= 48 bytes, copied */
+void quiver_text(quiver_mod *m, quiver_metric h, const char *utf8);   /* <= 160 bytes, copied; the HUD shows 48 */
 /* A mark on an event metric (FG reset, teleport, benchmark begin). Times are QPC ticks
  * (quiver_now()); dur_qpc 0 = none. `label` may be NULL (<= 48 bytes). */
 void quiver_mark(quiver_mod *m, quiver_metric h, int64_t t_qpc, int64_t dur_qpc, const char *label);
@@ -319,8 +333,11 @@ extern "C" {
 #define QV_MAX_METRICS 64
 #define QV_MAX_OPTIONS 128
 #define QV_MAX_VALUES 256
+#define QV_STEREO_CODE 32
+#define QV_STEREO_TEXT 800  /* 200 characters */
 #define QV_ID 64           /* option ids and metric names */
-#define QV_TEXT 48         /* text/state values, mark labels */
+#define QV_TEXT 160        /* text values */
+#define QV_WORD 48         /* state values, mark labels */
 #define QV_MAX_FRAME 65536 /* what we send */
 #define QV_MAX_RX 262144   /* what we accept */
 #define QV_OUTQ 65536      /* queued control messages (changed, log, ack) */
@@ -353,7 +370,7 @@ typedef struct qv_mark {
     LONG slot;
     int64_t at, dur;
     int has_label;
-    char label[QV_TEXT + 1];
+    char label[QV_WORD + 1];
 } qv_mark;
 
 typedef struct qv_kv {
@@ -392,7 +409,8 @@ struct quiver_mod {
     int caps_metrics, caps_options;
     int proto; /* the protocol Quiver's welcome agreed on */
     /* quiver_set_stereo_layout: -1 never said, 0 withdrawn, else 1 + QV_STEREO_* index */
-    volatile LONG stereo, stereo_dirty;
+    volatile LONG stereo, stereo_dirty, stereo_why; /* stereo_why: there is a reason */
+    char stereo_code[QV_STEREO_CODE + 1], stereo_text[QV_STEREO_TEXT + 1]; /* under cs */
     quiver_on_values on_values;
     void *values_user;
     quiver_on_action on_action;
@@ -1464,15 +1482,21 @@ static int qv_flush(quiver_mod *m, qv_buf *b, int force_m) {
     /* the stereo layout (protocol 3): the latest word only */
     if (m->stereo_dirty && m->proto >= 3 && InterlockedExchange(&m->stereo_dirty, 0)) {
         static const char *names[] = {"mono", "sbs", "hsbs", "tab", "htab"};
-        LONG v = m->stereo;
+        LONG v;
         b->len = 0; b->over = 0;
+        EnterCriticalSection(&m->cs);
+        v = m->stereo;
         if (v > 0 && v <= 5) {
             qv_puts(b, "{\"t\":\"stereo\",\"layout\":\"");
             qv_puts(b, names[v - 1]);
-            qv_puts(b, "\"}");
+            qv_puts(b, "\"");
+            if (m->stereo_code[0]) { qv_puts(b, ",\"code\":"); qv_put_str(b, m->stereo_code, QV_STEREO_CODE); }
+            if (m->stereo_text[0]) { qv_puts(b, ",\"text\":"); qv_put_str(b, m->stereo_text, QV_STEREO_TEXT); }
+            qv_puts(b, "}");
         } else {
             qv_puts(b, "{\"t\":\"stereo\"}");
         }
+        LeaveCriticalSection(&m->cs);
         if (v >= 0 && !qv_send(m, b)) return 0;
     }
     /* declarations not sent yet, batched and at most 4 a second (Quiver's limit) */
@@ -1480,6 +1504,7 @@ static int qv_flush(quiver_mod *m, qv_buf *b, int force_m) {
     if (m->decl_dirty && m->caps_metrics && now.QuadPart - m->last_decl.QuadPart >= m->freq.QuadPart / 4 &&
         InterlockedExchange(&m->decl_dirty, 0)) {
         static const char *kinds[] = {"", "gauge", "counter", "series", "frame", "state", "text", "event"};
+        nslots = (int)m->nslots; /* one declared since this flush began: the flag was for it too */
         b->len = 0; b->over = 0;
         qv_puts(b, "{\"t\":\"metrics\",\"defs\":[");
         for (i = 0; i < nslots; i++) {
@@ -1527,7 +1552,7 @@ static int qv_flush(quiver_mod *m, qv_buf *b, int force_m) {
             qv_puts(b, ",\"ts\":");
             qv_put_i64(b, k->at);
             if (k->dur > 0) { qv_puts(b, ",\"dur\":"); qv_put_i64(b, k->dur); }
-            if (k->has_label) { qv_puts(b, ",\"label\":"); qv_put_str(b, k->label, QV_TEXT); }
+            if (k->has_label) { qv_puts(b, ",\"label\":"); qv_put_str(b, k->label, QV_WORD); }
             qv_puts(b, "}");
             sent_marks++;
             InterlockedExchange(&k->state, 0);
@@ -1963,11 +1988,25 @@ void quiver_changed(quiver_mod *m, const char *id, const char *text, int persist
     qv_buf_free(&b);
 }
 
+/* Keep `s` in `to`; 1 if it's news. */
+static int qv_keep(char *to, const char *s, size_t max) {
+    size_t n = s ? qv_cut(s, max) : 0, i;
+    for (i = 0; i < n && to[i] == s[i]; i++) {}
+    if (i == n && !to[n]) return 0;
+    qv_copy(to, s, n);
+    to[n] = 0;
+    return 1;
+}
+
 int quiver_set_stereo_layout(quiver_mod *m, const char *layout) {
+    return quiver_set_stereo_layout_reason(m, layout, NULL, NULL);
+}
+
+int quiver_set_stereo_layout_reason(quiver_mod *m, const char *layout, const char *code, const char *text) {
     static const char *names[] = {"mono", "sbs", "hsbs", "tab", "htab"};
     const char *l = layout;
     LONG v = -1;
-    int i;
+    int i, news;
     if (!l || qv_streq(l, "auto")) {
         v = 0;
     } else {
@@ -1980,7 +2019,15 @@ int quiver_set_stereo_layout(quiver_mod *m, const char *layout) {
     if (!QV_LIVE(m)) return 1;
     /* Withdrawing a word never said says nothing. */
     if (v == 0 && m->stereo < 0) return 1;
-    if (InterlockedExchange(&m->stereo, v) != v) {
+    /* The same as ever, with no reason: no lock, for a mod that says it each frame. */
+    if (!(code && *code) && !(text && *text) && !m->stereo_why && m->stereo == v) return 1;
+    EnterCriticalSection(&m->cs);
+    news = qv_keep(m->stereo_code, code, QV_STEREO_CODE);
+    news |= qv_keep(m->stereo_text, text, QV_STEREO_TEXT);
+    InterlockedExchange(&m->stereo_why, m->stereo_code[0] || m->stereo_text[0]);
+    news |= InterlockedExchange(&m->stereo, v) != v;
+    LeaveCriticalSection(&m->cs);
+    if (news) {
         InterlockedExchange(&m->stereo_dirty, 1);
         SetEvent(m->wake_ev);
     }
@@ -2144,7 +2191,7 @@ static void qv_set_text(quiver_mod *m, quiver_metric h, int kind, const char *ut
     size_t n;
     if (!s) return;
     if (InterlockedCompareExchange(&s->lock, 1, 0) != 0) { InterlockedIncrement(&m->st_dropped); return; }
-    n = qv_cut(utf8 ? utf8 : "", QV_TEXT);
+    n = qv_cut(utf8 ? utf8 : "", kind == QUIVER_TEXT ? QV_TEXT : QV_WORD);
     qv_copy(s->text, utf8 ? utf8 : "", n);
     s->text[n] = 0;
     s->has = 1;
@@ -2171,7 +2218,7 @@ void quiver_mark(quiver_mod *m, quiver_metric h, int64_t t_qpc, int64_t dur_qpc,
     for (i = 0; i < QV_MARKS; i++) {
         qv_mark *k = &m->marks[(start + i) & (QV_MARKS - 1)];
         if (InterlockedCompareExchange(&k->state, 1, 0) == 0) {
-            size_t n = qv_cut(label ? label : "", QV_TEXT);
+            size_t n = qv_cut(label ? label : "", QV_WORD);
             k->slot = h;
             k->at = t_qpc;
             k->dur = dur_qpc;

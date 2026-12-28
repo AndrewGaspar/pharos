@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "stereo/access_set.h"
 #include "stereo/record.h"
 
 namespace aco {
@@ -23,21 +24,27 @@ thread_local int g_internal = 0;
 
 constexpr int kLearnFrames = 4;  // frames observed per learning round
 
-struct Access {
-  ID3D11Resource* res;
-  bool write;
+// Where a draw or dispatch binds its views. SRVs are read, the others written.
+enum : UINT { kPsSrv = 0, kRtv = 128, kDsv = 136, kPsUav = 137, kCsSrv = 145, kCsUav = 273, kSlots = 281 };
+bool written_slot(UINT i) { return i >= kRtv && (i < kCsSrv || i >= kCsUav); }
+
+struct Accesses {
+  AccessSet set;
+  // The view last reported per slot: most of a draw's bindings are the previous draw's, and the same view
+  // again adds nothing. Identity only (another view at a freed one's address is missed).
+  ID3D11View* seen[kSlots] = {};
 };
-using AccessList = std::vector<Access>;
 
 std::mutex g_mutex;
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_imm = nullptr;
-std::unordered_map<ID3D11DeviceContext*, AccessList> g_ctx_lists;  // recording, per deferred context
-std::unordered_map<ID3D11CommandList*, AccessList> g_cl_lists;      // finished, not yet executed
-AccessList g_frame;                                                 // this frame, execution order
+std::unordered_map<ID3D11DeviceContext*, Accesses> g_ctx_lists;  // recording, per deferred context
+std::unordered_map<ID3D11CommandList*, AccessSet> g_cl_lists;    // finished, not yet executed
+Accesses g_frame;                                                // this frame, execution order
 
 // Learning state.
 int g_learn_frame = 0;  // 0 = not learning; 1..kLearnFrames
+LARGE_INTEGER g_learn_start{};  // when this learning frame began (log)
 std::unordered_set<ID3D11Resource*> g_written_prev;
 std::unordered_set<ID3D11Resource*> g_found;
 
@@ -54,34 +61,16 @@ size_t g_learned_size = 0;  // frame size when the last round started
 int g_changed_frames = 0;
 uint64_t g_frames = 0;
 
-void add(AccessList& l, ID3D11Resource* r, bool w) {
-  if (r) l.push_back({r, w});
-}
-
-void add_view(AccessList& l, ID3D11View* v, bool w) {
-  if (!v) return;
+ID3D11Resource* resource_of(ID3D11View* v) {
   ID3D11Resource* r = nullptr;
-  v->GetResource(&r);
-  if (r) {
-    l.push_back({r, w});
-    r->Release();  // identity only; the game keeps it alive for the frame
-  }
+  if (v) v->GetResource(&r);
+  if (r) r->Release();  // identity only; the game keeps it alive for the frame
+  return r;
 }
 
-AccessList& list_for(ID3D11DeviceContext* ctx) {
+Accesses& list_for(ID3D11DeviceContext* ctx) {
   if (ctx == g_imm) return g_frame;
   return g_ctx_lists[ctx];
-}
-
-template <typename T, typename Get>
-void add_views(AccessList& l, UINT n, bool w, Get get) {
-  T* v[128] = {};
-  get(v);
-  for (UINT i = 0; i < n; ++i)
-    if (v[i]) {
-      add_view(l, v[i], w);
-      v[i]->Release();
-    }
 }
 
 // Per-eye state only for resources laid out like the screen (render resolution and its fractions,
@@ -204,75 +193,96 @@ void tmp_init(ID3D11Device* dev, ID3D11DeviceContext* imm) {
   g_imm = imm;
 }
 
-// The views are read before taking g_mutex: every context's draws report here while learning, and
-// with the D3D calls under the lock the game's recording threads ran one at a time (learning
-// frames took 100-170 ms in Odyssey's benchmark).
-static void report_accesses(ID3D11DeviceContext* ctx, const AccessList& seen) {
-  if (seen.empty()) return;
-  std::lock_guard lock(g_mutex);
-  if (!g_learn_frame) return;
-  AccessList& l = list_for(ctx);
-  l.insert(l.end(), seen.begin(), seen.end());
-}
+// What a draw or dispatch has bound. No D3D calls under g_mutex: every context's draws report here while
+// learning, and with them under the lock the game's recording threads ran one at a time (learning frames
+// took 100-170 ms in Odyssey's benchmark).
+struct Bound {
+  ID3D11View* v[kSlots] = {};
+
+  template <typename T, UINT N>
+  void take(UINT first, T* (&from)[N]) {
+    for (UINT i = 0; i < N; ++i) v[first + i] = from[i];
+  }
+
+  // Reports slots [first, end) and releases the views.
+  void report(ID3D11DeviceContext* ctx, UINT first, UINT end) {
+    UINT slot[kSlots], n = 0;
+    {
+      std::lock_guard lock(g_mutex);
+      if (g_learn_frame) {
+        ID3D11View** seen = list_for(ctx).seen;
+        for (UINT i = first; i < end; ++i)
+          if (v[i] && v[i] != seen[i]) {
+            seen[i] = v[i];
+            slot[n++] = i;
+          }
+      }
+    }
+    if (n) {
+      ID3D11Resource* res[kSlots];
+      for (UINT i = 0; i < n; ++i) res[i] = resource_of(v[slot[i]]);
+      std::lock_guard lock(g_mutex);
+      if (g_learn_frame) {
+        AccessSet& set = list_for(ctx).set;
+        for (UINT i = 0; i < n; ++i) set.add(res[i], written_slot(slot[i]));
+      }
+    }
+    for (UINT i = first; i < end; ++i)
+      if (v[i]) v[i]->Release();
+  }
+};
 
 void tmp_on_draw(ID3D11DeviceContext* ctx) {
   if (!g_tmp_learning.load(std::memory_order_relaxed)) return;
   if (g_rec_replaying || g_internal) return;  // the replay repeats what was already seen; our own copies
-  thread_local AccessList l;
-  l.clear();
-  add_views<ID3D11ShaderResourceView>(l, 128, false, [&](ID3D11ShaderResourceView** v) { ctx->PSGetShaderResources(0, 128, v); });
+  ID3D11ShaderResourceView* srv[128] = {};
   ID3D11RenderTargetView* rtv[8] = {};
-  ID3D11DepthStencilView* dsv = nullptr;
+  ID3D11DepthStencilView* dsv[1] = {};
   ID3D11UnorderedAccessView* uav[8] = {};
-  ctx->OMGetRenderTargetsAndUnorderedAccessViews(8, rtv, &dsv, 0, 8, uav);
-  for (auto* v : rtv)
-    if (v) {
-      add_view(l, v, true);
-      v->Release();
-    }
-  if (dsv) {
-    add_view(l, dsv, true);
-    dsv->Release();
-  }
-  for (auto* v : uav)
-    if (v) {
-      add_view(l, v, true);
-      v->Release();
-    }
-  report_accesses(ctx, l);
+  ctx->PSGetShaderResources(0, 128, srv);
+  ctx->OMGetRenderTargetsAndUnorderedAccessViews(8, rtv, dsv, 0, 8, uav);
+  Bound b;
+  b.take(kPsSrv, srv);
+  b.take(kRtv, rtv);
+  b.take(kDsv, dsv);
+  b.take(kPsUav, uav);
+  b.report(ctx, kPsSrv, kCsSrv);
 }
 
 void tmp_on_dispatch(ID3D11DeviceContext* ctx) {
   if (!g_tmp_learning.load(std::memory_order_relaxed)) return;
   if (g_rec_replaying || g_internal) return;  // the replay repeats what was already seen; our own copies
-  thread_local AccessList l;
-  l.clear();
-  add_views<ID3D11ShaderResourceView>(l, 128, false, [&](ID3D11ShaderResourceView** v) { ctx->CSGetShaderResources(0, 128, v); });
-  add_views<ID3D11UnorderedAccessView>(l, 8, true, [&](ID3D11UnorderedAccessView** v) { ctx->CSGetUnorderedAccessViews(0, 8, v); });
-  report_accesses(ctx, l);
+  ID3D11ShaderResourceView* srv[128] = {};
+  ID3D11UnorderedAccessView* uav[8] = {};
+  ctx->CSGetShaderResources(0, 128, srv);
+  ctx->CSGetUnorderedAccessViews(0, 8, uav);
+  Bound b;
+  b.take(kCsSrv, srv);
+  b.take(kCsUav, uav);
+  b.report(ctx, kCsSrv, kSlots);
 }
 
 void tmp_on_copy(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src) {
   if (!g_tmp_learning.load(std::memory_order_relaxed)) return;
   if (g_rec_replaying || g_internal) return;  // the replay repeats what was already seen; our own copies
   std::lock_guard lock(g_mutex);
-  AccessList& l = list_for(ctx);
-  add(l, src, false);
-  add(l, dst, true);
+  AccessSet& set = list_for(ctx).set;
+  set.add(src, false);
+  set.add(dst, true);
 }
 
 void tmp_on_clear(ID3D11DeviceContext* ctx, ID3D11View* v) {
   if (!g_tmp_learning.load(std::memory_order_relaxed)) return;
   if (g_rec_replaying || g_internal) return;  // the replay repeats what was already seen; our own copies
   std::lock_guard lock(g_mutex);
-  add_view(list_for(ctx), v, true);
+  list_for(ctx).set.add(resource_of(v), true);
 }
 
 void tmp_on_finish_command_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   std::lock_guard lock(g_mutex);
   auto it = g_ctx_lists.find(ctx);
   if (it == g_ctx_lists.end()) return;
-  if (cl && g_learn_frame) g_cl_lists[cl] = std::move(it->second);
+  if (cl && g_learn_frame) g_cl_lists[cl] = std::move(it->second.set);
   g_ctx_lists.erase(it);
 }
 
@@ -282,17 +292,18 @@ void tmp_on_execute(ID3D11DeviceContext* imm, ID3D11CommandList* cl) {
   std::lock_guard lock(g_mutex);
   auto it = g_cl_lists.find(cl);
   if (it == g_cl_lists.end()) return;
-  g_frame.insert(g_frame.end(), it->second.begin(), it->second.end());
+  g_frame.set.append(it->second);
   g_cl_lists.erase(it);
 }
 
 void tmp_relearn() {
   std::lock_guard lock(g_mutex);
-  if (g_learn_frame) return;
-  g_learn_frame = 1;
+  if (!g_learned) return;  // the first round hasn't started
+  g_learn_frame = 1;  // also when a round is running: it saw the old textures
+  g_learn_start = {};
   g_written_prev.clear();
   g_found.clear();
-  g_frame.clear();
+  g_frame = {};
   g_ctx_lists.clear();
   g_cl_lists.clear();
   g_tmp_learning.store(true);
@@ -311,7 +322,7 @@ void tmp_frame_end(bool stereo_on, ID3D11Resource* backbuffer, size_t frame_size
     g_learned = false;
     g_learn_frame = 0;
     g_tmp_learning.store(false);
-    g_frame.clear();
+    g_frame = {};
     return;
   }
   if (!g_learn_frame) {
@@ -328,31 +339,28 @@ void tmp_frame_end(bool stereo_on, ID3D11Resource* backbuffer, size_t frame_size
       g_learned_size = frame_size;
       g_changed_frames = 0;
       g_learn_frame = 1;  // start learning
+      QueryPerformanceCounter(&g_learn_start);
       g_tmp_learning.store(true);
     }
-    g_frame.clear();
+    g_frame = {};
     return;
   }
-  // A learning frame just ended: first access per resource.
-  static LARGE_INTEGER t_last{};
+  // A learning frame just ended.
   LARGE_INTEGER t_now, fq;
   QueryPerformanceCounter(&t_now);
   QueryPerformanceFrequency(&fq);
-  if (t_last.QuadPart)
-    ACO_LOG("stereo: learning frame %d: %zu accesses, %.1f ms", g_learn_frame, g_frame.size(),
-            1000.0 * double(t_now.QuadPart - t_last.QuadPart) / double(fq.QuadPart));
-  t_last = t_now;
-  std::unordered_map<ID3D11Resource*, bool> first_write;
+  if (g_learn_start.QuadPart)
+    ACO_LOG("stereo: learning frame %d: %zu resources, %.1f ms", g_learn_frame, g_frame.set.size(),
+            1000.0 * double(t_now.QuadPart - g_learn_start.QuadPart) / double(fq.QuadPart));
+  g_learn_start = t_now;
   std::unordered_set<ID3D11Resource*> written;
-  for (const Access& a : g_frame) {
-    first_write.emplace(a.res, a.write);
-    if (a.write) written.insert(a.res);
-  }
-  if (g_learn_frame > 1)
-    for (auto& [r, w] : first_write)
-      if (!w && r != backbuffer && (written.count(r) || g_written_prev.count(r))) g_found.insert(r);
+  g_frame.set.each([&](const AccessSet::Entry& e) {
+    auto* r = static_cast<ID3D11Resource*>(const_cast<void*>(e.res));
+    if (e.written) written.insert(r);
+    if (g_learn_frame > 1 && !e.first_write && r != backbuffer && (e.written || g_written_prev.count(r))) g_found.insert(r);
+  });
   g_written_prev = std::move(written);
-  g_frame.clear();
+  g_frame = {};
   if (++g_learn_frame <= kLearnFrames) return;
 
   // Done: (re)build the twins.

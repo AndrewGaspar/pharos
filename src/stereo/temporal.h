@@ -40,6 +40,7 @@ void tmp_frame_end(bool stereo_on, ID3D11Resource* backbuffer, size_t frame_size
 void tmp_rig_history(ID3D11DeviceContext* imm, bool save);
 void tmp_before_right(ID3D11DeviceContext* imm);  // left eye's state out, right eye's in
 void tmp_after_right(ID3D11DeviceContext* imm);   // right eye's state out, left eye's in
+// The game replaced its screen-size textures (another render or window size): learn them again.
 void tmp_relearn();
 
 } // namespace aco
