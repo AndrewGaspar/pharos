@@ -161,3 +161,10 @@ label = "Global illumination"
 values = [{value="game", label="Use the game's setting"}, {value="0", label="Off"}, {value="1", label="On"}]
 help = "AC.ini GlobalIllumination; not on the game's menu."
 apply = "live"
+
+[metric."fg.start"]
+kind = "text"
+label = "Frame Generation start"
+help = "NVIDIA's Frame Generation starts with the first 3D scene, usually within a second. After a driver update the first start takes up to 10 seconds."
+group = "Frame generation"
+level = "basic"

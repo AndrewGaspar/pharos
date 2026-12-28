@@ -138,3 +138,10 @@ label = "View"
 values = [{value="extend", label="Fill the display"}, {value="game", label="The game's 16:9 picture"}]
 help = "Fill the display: the picture has the display's shape, with no bars and no stretching; wider than 16:9 shows more to the sides, narrower (16:10, 4:3) more above and below, keeping 16:9's width. The game's 16:9 picture: the game's own framing (pillarboxed on shapes between 16:9 and 21:9; on 16:10 see Stretching)."
 apply = "live"
+
+[metric."fg.start"]
+kind = "text"
+label = "Frame Generation start"
+help = "NVIDIA's Frame Generation starts with the first 3D scene, usually within a second. After a driver update the first start takes up to 10 seconds."
+group = "Frame generation"
+level = "basic"

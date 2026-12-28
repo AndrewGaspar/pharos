@@ -644,6 +644,46 @@ the frame interval. Above `auto_cap_lag` (0.7 frames), or any `join` wait, the c
 and is enforced through the Reflex limiter. Expect a small sawtooth of a few fps as it probes for
 the knee; `auto_cap_min/max` bound it.
 
+### A start that doesn't end (2026-12-27)
+
+Starting Frame Generation in Syndicate could freeze the game for good. Seen live in two HDR runs on rayblaster
+(r178 with Gaslight dev.20, r179 with dev.19), both within two seconds of pressing A at the title screen. An
+earlier note has the same stall (docs/GASLIGHT.md, r108).
+
+**Cause: two locks in NVIDIA's driver, taken in opposite order** (live, in a test program under a debugger;
+driver 620.85.02, GE-Proton11-12, RTX 5070 Laptop):
+
+- `NVSDK_NGX_D3D12_Init` creates its CUDA kernels (`vkCreateCuModuleNVX`). That thread is inside `libcuda` and
+  waits for a lock in `libnvidia-glcore`.
+- Another thread is in `vkCreateDevice`: inside `libnvidia-glcore`, it waits for a lock in `libcuda`.
+
+Without a warm shader cache the driver compiles the kernels, which takes 6-8 s in the games (0.4 s warm), so
+the two have time to meet. Syndicate creates two graphics devices when the player leaves the title screen, and
+they don't come through our `d3d11.dll` exports (live: Quiver's Vulkan layer logs them, our log doesn't). That the
+game froze on this same pair is concluded from those logs; its own threads weren't examined.
+
+**Fix** (`src/fg/device_gate.cpp`): every NGX call that can compile kernels holds a gate, and DXVK's
+`vkCreateDevice` waits for it, at most 20 s. So on a cold start, a game that creates a device meanwhile stands
+still for the rest of those seconds instead of forever. Gaslight and Lumiere install the hook. Pharos and Aegis
+have the same start without the hook, so they are still exposed if the game creates a device in those seconds.
+Bifrost creates its own NGX feature on the game's D3D12 device and hasn't been examined for this.
+
+`src/fg/startup_watch.cpp` logs a start that takes more than 2 s and one that takes more than 20 s, and in the lab
+where every thread waits once no frame has been shown for 3 s. `quiver lab call gaslight fg-start` begins the
+start at a chosen moment.
+
+**The test program** (`tools/interop-test/ngx_init_probe.cpp`) runs the same start next to threads that each
+repeat one thing a game does. With the driver's shader cache off (`__GL_SHADER_DISK_CACHE=0`):
+
+| Next to the start | Result |
+|---|---|
+| creating devices, no gate | hangs in every run |
+| creating devices, with the gate (`GATE=1`) | 6 of 6 finish |
+| releasing devices | 4 of 4 finish |
+| compiling shaders, submitting work, small textures; threads, libraries, COM, registry and name lookups | 1 to 3 runs each, no hang |
+
+Creating devices with a warm cache didn't hang (more than ten runs).
+
 ### Multi Frame Generation (2026-11-17)
 
 `[fg] count` = frames presented per real frame: 2 (2x, the default) .. 6 (6x), or `auto`. Older
