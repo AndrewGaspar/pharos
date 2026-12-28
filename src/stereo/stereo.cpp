@@ -25,6 +25,7 @@
 #include "stereo/camera.h"
 #include "stereo/cursor.h"
 #include "stereo/markers.h"
+#include "trace/ui_dump.h"
 #include "stereo/marker_history.h"
 #include "stereo/record.h"
 #include "stereo/show_gate.h"
@@ -188,6 +189,7 @@ bool ensure_device_objects() {
   if (S.compose) return true;
   if (S.failed) return false;
   markers_init(S.dev);
+  ui_dump_init(S.dev);
   S.compose = kernels::compile(S.dev, kComposeHlsl, sizeof(kComposeHlsl) - 1, "aco_stereo_compose.hlsl");
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = sizeof(ComposeParams);

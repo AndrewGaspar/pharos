@@ -278,7 +278,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more; that is built, not yet run. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
-| Enemy labels stay together, and HUD text stays flat | lab | Two enemies close together on the ground and the Loot prompt were not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57 |
+| Enemy labels stay together, and HUD text stays flat | lab | Open: the red "!" of an alerted enemy stands beside its shield (a player, v42). Two enemies close together on the ground and the Loot prompt were not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57 |
 | Mouse cursor at depth | lab |  | [STEREO.md](STEREO.md) "their mouse or left-stick cursor share the screen plane" |
 | First-person bow aims with one eye | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers"; r29 |
 | Head-tracked window | lab | Off by default; simulated eyes only. | [HEAD_WINDOW.md](HEAD_WINDOW.md) "Checked live" |

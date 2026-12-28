@@ -26,6 +26,7 @@ ComPtr<ID3D11ShaderResourceView> anchor_view, icon_anchor_view;
 ComPtr<ID3D11Texture2D> aim_pixel, aim_reference;
 ComPtr<ID3D11ShaderResourceView> aim_view;
 std::atomic<int> captured_aim_eye{-1}, previous_aim_eye{-1};
+thread_local MarkerNote last;
 std::atomic<bool> initialized{false}, probe_requested{false};
 ComPtr<ID3D11Buffer> probe_buffer;
 // Slot 124 carries the Origins sight ray. Other titles only use slots 125–127.
@@ -480,7 +481,10 @@ bool panel_begin(ID3D11DeviceContext* ctx, ShaderClass shader, UINT* caption_off
   return (photo || menu) && !texture_at(ctx, 71).Width && cam_begin_panel(ctx, menu, caption_offset);
 }
 
+MarkerNote markers_last() { return last; }
+
 MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
+  last = {};
   if (!g_cam_on.load(std::memory_order_relaxed) || !config().stereo_markers ||
       !initialized.load(std::memory_order_acquire))
     return MarkerDraw::Game;
@@ -574,7 +578,9 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     }
   }
   int sight_eye = -1;
-  if (!cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye)) return MarkerDraw::Game;
+  const bool bound = cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye);
+  last = {int(role), group};
+  if (!bound) return MarkerDraw::Game;
   ID3D11ShaderResourceView* target = nullptr;
   if (sight_eye >= 0 && aim_source) {
     ctx->CopySubresourceRegion(aim_pixel.Get(), 0, 0, 0, 0, aim_source.Get(), 0, &center);
