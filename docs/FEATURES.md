@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy labels stay together, and HUD text stays flat | lab | lab ! | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -333,10 +333,6 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
 
-**Known problems:**
-
-- **Enemy labels stay together, and HUD text stays flat:** The health bar stands about 10 pixels of 1920 off its shield, the opposite way in each eye; the number leaves the shield near the middle of the screen; letters of map and menu texts stand apart from their word. Aegis dev.54 changes this: the map's texts are whole in the game (r3), the enemy is only tested offline.
-
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
@@ -368,7 +364,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | lab | One enemy in a fight, 104 frames. No alerted enemy turned up, so the "!" is still unseen. | [STEREO.md](STEREO.md) "Odyssey's enemy label doesn't stay together"; r2 |
+| Enemy labels stay together, and HUD text stays flat | lab | Since Aegis dev.54. Measured on two citizens' labels near the middle of the screen, the quest marker with its distance, and the pointer to a target off the screen. An alerted enemy's "!", a soldier's label and labels at the screen's side are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54"; r4 |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -1099,7 +1095,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| Look at dev.54 in the game with marker-look's labels: an enemy, an alerted one's "!", the quest marker | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |
@@ -1109,6 +1104,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Check live: Keys to switch it on and off | Odyssey | 2 | 1 | 3 | nobody |  |
 | Check live: Sharpening with FSR | Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check the base rate and multiplier in Quiver's HUD in a lab run | Origins | 2 | 1 | 3 | nobody |  |
+| Find an alerted enemy in Odyssey in 3D (a fort, not Athens) and look at its "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: Any resolution and refresh rate | Origins, Valhalla | 2 | 1 | 3 | nobody |  |
 | Find out: Faster title screen | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Find out: First-person bow aims with one eye | Odyssey | 2 | 1 | 3 | nobody |  |
