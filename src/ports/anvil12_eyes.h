@@ -113,7 +113,8 @@ void note(std::atomic<unsigned>& count, const char* fmt, ...) __attribute__((for
 #define EYES_NOTE(...)                          \
   ([&] {                                        \
     static std::atomic<unsigned> count_;        \
-    ::anvil12::eyes::note(count_, __VA_ARGS__); \
+    if (!count_.load(std::memory_order_relaxed)) /* only read after the first time: threads would fight over it */ \
+      ::anvil12::eyes::note(count_, __VA_ARGS__); \
   }())
 
 void hook_device(ID3D12Device* device);

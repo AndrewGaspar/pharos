@@ -4,7 +4,7 @@ Decided 2026-12-27: stereo in every port is a really rendered second view, as in
 from depth is not a goal. This plan covers Shadows and Resynced, which are one renderer family
 ([SHADOWS.md](SHADOWS.md)). Differences in Resynced are from its own survey and marked **R**.
 
-No second eye has been drawn yet in either game. Mirage has one (live), through Bifrost; what it taught is in the design below.
+No second eye has been drawn yet in either game; the shared base draws one in a test program (measured, offline). Mirage has one (live), through Bifrost; what it taught is in the design below.
 Shadows doesn't start in the lab yet: it quits right after its licence token (live, r1 and r2), so Resynced goes first. **Captured** means seen in the one frame the probe logged in Resynced
 (its run r5, 2026-12-27: opening ship, night, rain, DLSS Quality 1280x720 to 1920x1080, ray tracing "Standard"); Shadows has not
 been run, so for Shadows it is only a strong hint. **Static** means read from the two games' shader banks and executables, or from
@@ -109,7 +109,7 @@ right-eye copy in Mirage only (static).
 
 ## Design of the second eye in the shared base
 
-On paper, 2026-12-27; nothing of this is built. It is Route B for Resynced and Shadows, with what Mirage's second eye showed. Counts are from Resynced's
+Written on 2026-12-27, before any of it was built. Milestones 1 to 3 now run in a test program, none of it in a game: see "Where it stands" below. It is Route B for Resynced and Shadows, with what Mirage's second eye showed. Counts are from Resynced's
 captured frame unless another source is named.
 
 ### Rules
@@ -164,17 +164,19 @@ slots, all through descriptor tables, so Bifrost's way (one camera slot turned i
 - A block with a camera in a row that isn't listed is named in the log, by rule 4. The game's own memory is no longer changed, so the races noted for the move disappear.
 - What is not reachable this way (camera-relative data in instance buffers, constants the CPU can't read) is listed in [ANVIL12_VIEW.md](ANVIL12_VIEW.md) and stays a risk.
 
-**Cost per call.** *Mirage:* 15 to 19 fps in 3D (virtual clock) against 75 to 150 without (real clock), both at 1280x720 beside another game, with the GPU at 26 %. So something waits. Its agent
-then measured Bifrost in the probe's test program (8 threads, 4,000 draws, laptop RTX 5070; **not in the game yet**), per frame:
+**Cost per call.** *Mirage (measured by its agent in the game: RTX 5090, a street by day, standing still, real clock, no other game, 1280x720 at half width, DLSS native):*
 
-| | Before its fixes | After |
-|---|---|---|
-| No mod | 1.3 to 1.5 ms | the same |
-| Mod in, 3D off | 3.5 ms | 2.3 ms |
-| 3D | 9.1 ms | 2.2 ms |
+| Per frame | 2D, mod in (r21) | 3D, old code (r22) | 3D, new code (r19, r24) |
+|---|---|---|---|
+| Frame rate | 155 fps | 13.3 fps | 100 fps |
+| Frame time | 6.5 ms | 75 ms | 10 ms |
+| CPU cores in use | 7.7 | 2.1 | 7.2 |
 
-What cost the most: `SetPrivateData` with a block of state on every call (about 1.1 microseconds each, because it allocates); then one lock around a map of all descriptors; then one for address
-translation. Reading private data is cheap (0.1 microseconds). Reading a 2,560-byte block of upload memory takes 20 microseconds with a plain copy and 0.4 with streaming loads, so the base uses those.
+What cost the most in the game was reading camera blocks back from upload memory with a plain copy: 110 microseconds a block, about 475 reads a frame, behind one lock.
+With streaming loads a read takes about 5 microseconds with the wait for the lock. Now the GPU is the limit, and no longer the CPU. The probe's test program had pointed elsewhere, at
+`SetPrivateData` with a block of state on every call (about 1.1 microseconds each, because it allocates), at one lock around a map of all descriptors, and at one for address translation.
+So a test program finds costs, but only the game ranks them. Reading private data takes 0.1 microseconds from one thread, but it takes the object's lock: see milestone 3.
+
 Resynced's frame has 11,597 calls: 4,413 barriers, 2,761 tables, 1,156 pipelines, 658 indirect, 631 dispatches, 127 draws. The base therefore avoids those costs from the start:
 
 - A twin is made with its object and found without a lock. Descriptor handles are translated by adding a fixed offset per heap; there are few heaps.
@@ -210,6 +212,38 @@ Each has a test that can fail, and a switch that must make it fail: a test that 
 Milestone 4 needs a view that repeats. The picture must hold still or be paused; whether the virtual clock works in Resynced is not known (it does in Mirage, live).
 If the game uses a different random pattern per call, zero separation can differ without a fault. Both eyes start from equal state and constants, so none is expected.
 
+### Where it stands
+
+**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**, and milestone 1's test in the game is open.
+The build is `anvil12-eyes`; for now it switches itself on only inside its test program. Run the tests with `scripts/fetch-dxc`,
+`cmake --build build --target anvil12-eyes anvil12-eyes-test`, then `tools/lab/eyes-test [picture|load]`.
+
+**The picture** (milestones 1 and 2, 200 frames a run):
+
+- 3D off, and the left eye in 3D: the same picture as without the base, to the bit. At zero separation both eyes are equal in 200 of 200 frames.
+- At 0.1 m the right eye against a camera that really stands there: at most 7 of 230,400 pixels differ, by 1 of 255, in 10 sampled pictures. "Equal" allows 50 pixels and 3 of 255, for rounding.
+- Every switched-off part is noticed: reserved, placed and committed copies, constants, predication, queries, indirect arguments, acceleration structures, a missing row, and a moved leftover row.
+  The acceleration structure is the weakest case, with 221 pixels.
+
+**The cost** (milestones 1 and 3): 13,479 calls (this frame's 11,597 and the state calls around them) on 95 lists, and 35,340 descriptors. "Ours" is without what the driver needs for one or two lists:
+
+| | 1 thread | 8 threads | Limit |
+|---|---|---|---|
+| 3D off, ours per call | 3 ns | 19 ns | 33 ns, which is 2 % of 22.2 ms over all calls |
+| 3D, ours per call | 11 ns | 45 ns | 200 ns |
+| 3D, ours per descriptor | 17 ns | 37 ns | 200 ns |
+| 3D, recording both eyes, elapsed | 5.07 ms | 0.92 ms, 5.5 times as fast | at least 4 times as fast |
+| Submission, 3D off and on | 0.01 and 1.13 ms | 0.01 and 1.11 ms | none set; one thread, not in the numbers above |
+| Must fail: 1 microsecond added, 3D | 1,111 ns | 1,119 ns | 200 ns |
+| Must fail: one lock for everything, 3D | 35 ns | 4,556 ns | 200 ns |
+
+- "Ours" is a difference between runs, so it is good to a few tens of nanoseconds: the run before gave 24 and 11 ns with 3D off, and 43 and 56 with it on.
+- The limit for 3D off leaves descriptors out. With them it is 0.3 ms of thread time a frame with one thread, and 0.6 ms in the run before, which is above 2 %. The game spreads that over its threads;
+  only its frame time can settle milestone 1.
+- The first versions of this test failed its own limit for 8 threads. They started new threads in every frame, and a compiler was running beside them. The program without the base didn't
+  get faster with 8 threads either. Now the threads stay, all variants take turns within a frame, and the quietest tenth of the frames of two runs counts. The limits are the ones set before.
+- A counter for "log this once" was shared by all threads and cost about 250 ns a call with eight of them, and 20 to 35 with one. Found with `anvil12-cost-test`, fixed (37 ns).
+
 ### What could still sink it
 
 - Culling on the CPU for the game's own view. The right eye then misses a strip at the picture's edge. Bearable at first; a wider field of view for culling would solve it, and we haven't looked for a way.
@@ -221,6 +255,7 @@ If the game uses a different random pattern per call, zero separation can differ
 | Case | Expected cost of both eyes | Basis |
 |---|---|---|
 | B, everything twice | about 2 to 2.2 times one eye | measured in family: Odyssey kept 0.45 of its frame rate on an RTX 5090 at 1280x720; Origins 50.6 of 97 fps at 2560x1600, not GPU-bound |
+| B in Mirage, everything twice | 1.55 times one eye at 1280x720, half width; about 1.7 times at 1920x1080 per eye (89 against 150 fps) | measured by its agent in the game, RTX 5090. Resolution hardly matters, so much of it looks like fixed work done twice. Shadow maps are its guess, not measured |
 | B, with shadows, probes, simulation and ray-tracing structures shared | 1 + the view-dependent share of the frame | the share is unmeasured |
 | A | similar to B with sharing | expected |
 | C | 1 | by design, not useful for play |

@@ -2,12 +2,14 @@
 // frame of Black Flag Resynced makes most. Run with and without the DLL beside it.
 //   anvil12-cost-test [threads]
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <vector>
 using Microsoft::WRL::ComPtr;
@@ -79,6 +81,20 @@ int main(int argc, char** argv) {
     lists[t]->SetGraphicsRootSignature(root.Get());
   }
   measure("bind", [&](int t, UINT i) { lists[t]->SetGraphicsRootConstantBufferView(0, va + i % 64 * 256); });
+  // Pipelines: a pair for each thread, then one pair that all threads set, as the engine does with its common ones.
+  auto compile = reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
+  std::vector<ComPtr<ID3D12PipelineState>> pipelines(threads * 2);
+  for (size_t i = 0; i < pipelines.size(); ++i) {
+    char text[80];
+    sprintf(text, "[numthreads(%d,1,1)] void main() {}", int(i % 64) + 1);
+    ComPtr<ID3DBlob> code;
+    CHECK(compile(text, strlen(text), nullptr, nullptr, nullptr, "main", "cs_5_1", 0, 0, &code, nullptr));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+    d.pRootSignature = root.Get(), d.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+    CHECK(dev->CreateComputePipelineState(&d, IID_PPV_ARGS(&pipelines[i])));
+  }
+  measure("pipeline", [&](int t, UINT i) { lists[t]->SetPipelineState(pipelines[t * 2 + i % 2].Get()); });
+  measure("shared-pipeline", [&](int t, UINT i) { lists[t]->SetPipelineState(pipelines[i % 2].Get()); });
   for (auto& l : lists) l->Close();
   return 0;
 }

@@ -4,9 +4,12 @@
 #   tools/lab/eyes-test [picture|load] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 set -euo pipefail
 if [[ -z ${EYES_TEST_INNER:-} ]]; then
+  # gamescope doesn't pass on the exit code: only the last line of a complete run counts.
+  shown=$(mktemp); trap 'rm -f "$shown"' EXIT
   EYES_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; }
-  exit "${PIPESTATUS[0]}"
+    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; } | tee "$shown" || true
+  grep -qx PASSED "$shown" || { echo "FAILED: the run didn't pass"; exit 1; }
+  exit 0
 fi
 what=all; case ${1:-} in picture|load) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)

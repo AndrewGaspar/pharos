@@ -76,6 +76,16 @@ threads meet there. The lookup takes no lock now. Measured on the laptop with `a
 One captured frame of Resynced (r11) makes 33,764 descriptor copies, so this can explain the slowdown. **Not confirmed in the game yet:** until a run has shown it, don't read frame times with the probe loaded.
 Views of one texture from eight threads at once still cost about 2,500 to 3,300 ns against 350 to 450: the probe's record hangs on the object as private data, which has a lock of its own.
 
+**`SetPipelineState`** (same program, two runs each, 2026-12-27). The view build looks up the pipeline's record twice per call, for the stamps and for the move, and each lookup takes that lock:
+
+| Per call | No DLL | Probe | View build |
+|---|---|---|---|
+| own pipelines, 1 thread | 12 to 18 ns | 17 to 22 ns | 60 to 65 ns |
+| own pipelines, 8 threads | 22 to 29 ns | 22 to 30 ns | 98 to 103 ns |
+| the same two pipelines, 8 threads | 25 to 27 ns | 21 to 30 ns | 1,081 to 1,400 ns |
+
+The last line is the worst case: eight threads that do nothing else. For Resynced's 1,156 calls a frame that would be 1.2 to 1.6 ms, summed over the threads (calculated). Not fixed.
+
 ## Streamline
 
 `src/ports/anvil12_streamline.cpp` wraps four exports of `sl.interposer.dll` (`slSetConstants`, `slSetTag`, `slSetTagForFrame`,
