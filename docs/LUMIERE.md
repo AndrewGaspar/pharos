@@ -570,6 +570,28 @@ game then resizes to that, so it renders the display's true shape (r53: `game's 
   `0x2226e70`, `0x22edd0e` and the fit function's head; a mismatch leaves the option off with a log
   line.
 
+### Borderless: the scene's size and the middle third (static r135 dump, live r164-r168)
+
+- **The scene keeps its old size after a live change.** Each frame Unity compares its back buffer with the
+  window's client size (`0x22f1250`). With window mode 1 (borderless) it then takes the scene's size from the
+  current settings (`+0x40`, `+0x44`), not from the window. A mode request resolves those against the mode list
+  read at startup. A size and refresh rate that aren't in it together become the desktop's mode. So after
+  a live render scale change the back buffer had the new size and the scene the old one: r164 (1280x720 at
+  120 Hz, the list had 60 Hz), r166 and r167 (`the composite draws into a 1440x810 ... target, not the 960x540
+  scene: left alone`). DLSS and Frame Generation stopped until the next start. dev.16 has the fault too (r167).
+  In exclusive fullscreen the scene followed (r44, r45, r54, r90, r92). Syndicate's follows in
+  borderless too (Gaslight r212).
+- **The fix (dev.18, not yet run in the game).** After Lumière's first mode request, the current settings' width and
+  height follow the back buffer in borderless mode without HDR (`follow_buffer`, `src/ports/lumiere_game.cpp`; log
+  `game: borderless scene size`). A lower resolution chosen in the game's own menu is then overridden while
+  borderless. The game saves its settings on every apply, so `ACU.ini` gets the person's `DisplayWidth` and
+  `DisplayHeight` back when it holds Lumière's.
+- **The middle third.** In borderless mode Unity's last pass draws into the middle third of the back buffer
+  (docs/ANVIL11_HDR.md, r16, r94, r105). HDR corrects it, and DLSS's own copy covers the display. Without HDR,
+  every frame DLSS didn't take was squeezed: the startup videos, and the world after the fault above (r164, r166,
+  r167). dev.18 corrects the viewport there too (`widen_third`, `src/ports/anvil11_sr.cpp`; the viewport test is
+  checked in `tools/gaslight/stereo_scene_placement_check.cpp`). Why the game picks a third is not known.
+
 ### Vert+ (live r52)
 
 With the whole back buffer the game keeps its vertical field of view, which is Hor+ for wider
