@@ -35,7 +35,7 @@ struct Draw {
   uint64_t vs = 0, ps = 0;
   ShaderClass cls = ShaderClass::None;
   Texture tex[kSlots], rt;
-  UINT at = 0, vertices = 0;
+  UINT at = 0, vertices = 0, stride = kVertex;
   bool streamed = false;
   int result = -1;  // MarkerDraw, or -1: the markers weren't asked
   MarkerNote note;
@@ -44,7 +44,8 @@ std::mutex g_mutex;  // everything below that isn't atomic
 ComPtr<ID3D11Device> g_dev;
 ComPtr<ID3D11Buffer> g_out, g_read;
 ComPtr<ID3D11Texture2D> g_picture;
-std::map<uint64_t, ComPtr<ID3D11GeometryShader>> g_streams;  // by vertex shader
+struct Stream { ComPtr<ID3D11GeometryShader> gs; UINT stride = kVertex; };
+std::map<uint64_t, Stream> g_streams;  // by vertex shader
 std::vector<Draw> g_draws;
 std::set<const void*> g_contexts;  // that have drawn UI in this frame
 std::set<uint64_t> g_ui_vs;
@@ -71,16 +72,21 @@ bool is_ui(ShaderClass c) {
   return c == ShaderClass::UiSprite || c == ShaderClass::UiPlain || c == ShaderClass::UiRichText || c == ShaderClass::UiTourIntro;
 }
 
-ID3D11GeometryShader* stream_of(ID3D11VertexShader* vs, uint64_t hash) {
+// A text's vertices come with their place in the text (TEXCOORD1), from which the markers find its origin.
+const Stream& stream_of(ID3D11VertexShader* vs, uint64_t hash, bool text) {
   auto [it, fresh] = g_streams.try_emplace(hash);
   const ShaderInfo* info = fresh ? shader_info(vs) : nullptr;
   if (info) {
-    const D3D11_SO_DECLARATION_ENTRY entry{0, "SV_Position", 0, 0, 4, 0};
-    const UINT stride = kVertex;
-    g_dev->CreateGeometryShaderWithStreamOutput(info->bytecode.data(), info->bytecode.size(), &entry, 1, &stride, 1,
-                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &it->second);
+    const D3D11_SO_DECLARATION_ENTRY entries[]{{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 1, 0, 3, 0}, {0, nullptr, 0, 0, 1, 0}};
+    for (const UINT n : {text ? 3u : 1u, 1u}) {
+      it->second.stride = n == 1 ? kVertex : 2 * kVertex;
+      if (SUCCEEDED(g_dev->CreateGeometryShaderWithStreamOutput(info->bytecode.data(), info->bytecode.size(), entries, n,
+                                                                &it->second.stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
+                                                                &it->second.gs)))
+        break;
+    }
   }
-  return it->second.Get();
+  return it->second;
 }
 
 // Vertices of a draw of a triangle list, 0 for anything else: `args` as core/ctxhooks writes them.
@@ -120,22 +126,39 @@ void write_json(const std::wstring& path, const float* vertices) {
               d.note.role, int(s.record), int(s.read), s.skip ? "true" : "false");
     }
     fputs(",\"tri\":[", f);  // [left, bottom, right, top, w] of each triangle with an area, in the view's -1..1
-    bool first = true;
+    bool first = true, has_origin = false;
+    float origin[2]{};
     for (UINT t = 0; d.streamed && t + 3 <= d.vertices; t += 3) {
-      const float* p = vertices + d.at / 4 + t * 4;
+      const UINT step = d.stride / 4;
+      const float* p = vertices + d.at / 4 + t * step;
       if (p[0] == 0 && p[1] == 0 && p[3] == 0) break;  // not written
       float x[3], y[3];
       bool sound = true;
       for (int k = 0; k < 3; ++k) {
-        x[k] = p[4 * k] / p[4 * k + 3], y[k] = p[4 * k + 1] / p[4 * k + 3];
+        x[k] = p[step * k] / p[step * k + 3], y[k] = p[step * k + 1] / p[step * k + 3];
         sound = sound && std::isfinite(x[k]) && std::isfinite(y[k]);
       }
       if (!sound || std::abs((x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0])) < 1e-9f) continue;
       fprintf(f, "%s[%.5f,%.5f,%.5f,%.5f,%.4f]", first ? "" : ",", std::min({x[0], x[1], x[2]}), std::min({y[0], y[1], y[2]}),
               std::max({x[0], x[1], x[2]}), std::max({y[0], y[1], y[2]}), p[3]);
+      if (first && step > 4) {  // the first letter's: where the text's origin stands, as in the marker shader
+        const float *a = p + 4, *b = a + step, *c = b + step;
+        float uu = 0, vv = 0, uv = 0, qu = 0, qv = 0;
+        for (int k = 0; k < 3; ++k) {
+          const float u = b[k] - a[k], v = c[k] - a[k];
+          uu += u * u, vv += v * v, uv += u * v, qu -= a[k] * u, qv -= a[k] * v;
+        }
+        if (const float det = uu * vv - uv * uv; det > 1e-6f * uu * vv) {
+          const float m = (qu * vv - qv * uv) / det, n = (qv * uu - qu * uv) / det;
+          origin[0] = x[0] + m * (x[1] - x[0]) + n * (x[2] - x[0]), origin[1] = y[0] + m * (y[1] - y[0]) + n * (y[2] - y[0]);
+          has_origin = std::isfinite(origin[0]) && std::isfinite(origin[1]);
+        }
+      }
       first = false;
     }
-    fputs("]}", f);
+    fputs("]", f);
+    if (has_origin) fprintf(f, ",\"origin\":[%.5f,%.5f]", origin[0], origin[1]);
+    fputs("}", f);
   }
   fputs("\n],\"targets\":[", f);
   for (size_t i = 0; i < g_target_count; ++i)
@@ -246,10 +269,12 @@ int ui_dump_begin(ID3D11DeviceContext* ctx, const char* op, const char* args, Sh
   D3D11_PRIMITIVE_TOPOLOGY topology{};
   ctx->IAGetPrimitiveTopology(&topology);
   const UINT vertices = vertices_of(topology, op, args);
-  ID3D11GeometryShader* copy = taken || !vertices || vertices > (kBytes - g_at) / kVertex ? nullptr : stream_of(vs.Get(), d.vs);
+  const Stream none, &stream_out = taken || !vertices ? none : stream_of(vs.Get(), d.vs, c == ShaderClass::UiRichText);
+  ID3D11GeometryShader* copy = vertices > (kBytes - g_at) / stream_out.stride ? nullptr : stream_out.gs.Get();
   if (copy) {
     d.at = g_at, d.vertices = vertices, d.streamed = *stream = true;
-    g_at += vertices * kVertex;
+    d.stride = stream_out.stride;
+    g_at += vertices * d.stride;
     ctx->SOSetTargets(1, g_out.GetAddressOf(), &d.at);
     ctx->GSSetShader(copy, nullptr, 0);
     // A stream-output shader made from a vertex shader takes points in DXVK: the list's vertices, one by one.

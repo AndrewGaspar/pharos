@@ -410,6 +410,9 @@ struct CamCtx {
   bool marker_screen = false;
   bool panel = false;
   MarkerGroup group;
+  OdysseyGroup odyssey_group;
+  F4 group_vp[4]{};  // the scene camera odyssey_group was drawn with, and whether on the flat HUD
+  bool group_screen = false;
   // Original VS camera of the currently bound flat UI pass, before stereo translation.
   F4 ui_camera[kPassParamsBytes / sizeof(F4)]{};
   MarkerView marker[2]{};
@@ -1462,6 +1465,7 @@ void cam_finish_command_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   cs->marker_view = false;
   cs->panel = false;
   cs->group = {};
+  cs->odyssey_group = {};
   cs->last_main.valid = false;
   if (cs->chunks.empty() && !w.wrote && w.uses.empty()) return;
   auto* h = new ClChunks;
@@ -1901,20 +1905,26 @@ bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, MarkerGroup::Ste
   {
     std::lock_guard lock(cs->mutex);
     if (!cs->marker_view || cs->panel) return false;
-    // Odyssey's flat HUD camera also draws icons of tracked targets and their
-    // distance labels. Only geometry that lines up with a visible tracked target
-    // moves (marker shader, mode 4 for icons and 5 for text).
-    const bool hud_tracked = !title::origins && cs->marker_screen && role != MarkerRole::Reticle;
-    const bool label = role == MarkerRole::Label;
-    if (hud_tracked) *group = {{}, label ? MarkerGroup::Anchor::Label : MarkerGroup::Anchor::None, false};
-    else if (cs->marker_screen) *group = MarkerGroup::next_hud(role);
-    else *group = cs->group.next(title::origins && role == MarkerRole::Bracket ? MarkerRole::Icon : role);
+    if constexpr (!title::origins) {
+      // The game may bind the same camera again between a group's parts; only another one ends the group.
+      if (cs->group_screen != cs->marker_screen || memcmp(cs->group_vp, cs->marker_vp, sizeof(cs->group_vp))) {
+        cs->odyssey_group = {};
+        cs->group_screen = cs->marker_screen;
+        memcpy(cs->group_vp, cs->marker_vp, sizeof(cs->group_vp));
+      }
+      *group = cs->odyssey_group.next(role, cs->marker_screen);
+      role = group->mode == OdysseyGroup::kReticle ? MarkerRole::Reticle : MarkerRole::Ordinary;
+    } else if (cs->marker_screen) {
+      *group = MarkerGroup::next_hud(role);
+    } else {
+      *group = cs->group.next(role == MarkerRole::Bracket ? MarkerRole::Icon : role);
+    }
     if (group->skip) return false;
     if (cs->target_offset == UINT(-1)) cs->target_offset = put_targets(cs);
     target_offset = cs->target_offset;
     MarkerView eyes[] = {cs->marker[0], cs->marker[1]};
-    if (hud_tracked) eyes[0].scale.w = eyes[1].scale.w = label ? 5 : 4;
-    if ((cs->marker_screen || !title::origins) && role == MarkerRole::Reticle) {
+    if (!title::origins) eyes[0].scale.w = eyes[1].scale.w = group->mode;
+    if (cs->marker_screen && role == MarkerRole::Reticle) {
       eyes[0].scale.w = eyes[1].scale.w = 2;
       if (title::origins && (eyes[0].scale.y == 0) != (eyes[1].scale.y == 0)) {
         *sight_eye = eyes[0].scale.y == 0 ? 0 : 1;

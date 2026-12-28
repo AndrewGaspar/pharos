@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""tools/lab/marker-look-test [CASE...]   marker-look's Odyssey start "labels" against a stand-in for `quiver lab`: no game, no GPU.
+It answers with the screens, waits and errors of aegis-entry r2 and r3 (2026-12-28, aegis.log), 12 times as fast. Cases:
+  good      as recorded: where has no camera, the main menu takes 25 s, 7 s without a Present while it loads
+  slow      the main menu after 60 s, the map after 15, the first held click on the map missed, one uidump refused
+  stuck     fast travel never leaves the map: a note, then by hand
+  nomenu    the main menu never comes: by hand
+  frozen    no Present, and it doesn't go on: 5, instance down
+  exited    the game ends on the map: 1, instance down
+  playing   somebody starts a game: 3, instance down"""
+import json, os, re, subprocess, sys, tempfile, time
+from pathlib import Path
+here = Path(__file__).resolve()
+FAST = 12.
+menu = ["menu_bg", "scene", "ui"]
+world = ["compass", "cinema", "scene", "backdrop", "ui"]
+onmap = ["map", "tabs", "scene", "backdrop", "info_card", "photo_edit", "ui"]
+loading = [(1.3, "dialog,dialog_game", ["scene"]), (10, "loading", ["confirm", "scene", "ui"]), (4.4, "dialog,dialog_game", ["scene"]), (0, "explore,hud_game", world)]
+
+def quiver(root, case, args):
+    """One call. What the game does is a list of (when, context, signals, page) in state.json."""
+    root = Path(root); f = root / "state.json"; st = json.loads(f.read_text()); now = (time.time() - st["t0"]) * FAST; run = root / "instances/fake/lab/runs/r1"
+    def save(): f.write_text(json.dumps(st))
+    def plan(page, *steps, after=0):  # from now on, one screen after the other
+        at = now + after; st["plan"] = [p for p in st["plan"] if p[0] <= now][-1:]
+        for i, (last, c, s) in enumerate(steps): st["plan"].append((at, c, s, page if i == len(steps) - 1 else "busy")); at += last
+    def log(line):
+        with open(run / "aegis.log", "a") as l: l.write(f"12:00:00.000 [  1] {line}\n")
+    def page(): return [p for p in st["plan"] if p[0] <= now][-1] if st["plan"] else (0, "", [], "none")
+    def frame(n):
+        (run / "uidump").mkdir(exist_ok=True); p = page(); far = page()[3] == "world" and st["yaw"] % 3840 // 240 == 5
+        tri = lambda x, y, w: [[x - .02, y - .02, x + .02, y + .02, w]]
+        draw = lambda vs, ps, role, mask, x, y: {"vs": vs, "ps": ps, "class": "UI", "tex": ["4x4:91@0", mask + "@0", None, None, None], "marker": {"moved": True, "role": role, "record": 1, "read": 0, "skip": False}, "tri": tri(x, y, 1.7)}
+        draws = [draw("0970", "6c58", 4, "16x16:71", .1, .05), draw("76b5", "9709", 6, "64x64:98", .1, .1)] if far else []
+        (run / f"uidump/{n:04}.ppm").write_bytes(b"P6\n640 360\n255\n" + bytes(640 * 360 * 3))
+        (run / f"uidump/{n:04}.json").write_text(json.dumps({"draws": draws, "targets": [[1, 2, 3]]}))
+    verb, rest = args[1], args[3:]
+    alive = not (case == "exited" and st["done"].count("map"))
+    if verb == "show": print(f'game = "ubisoft:5059"\nnet = "quiver-only"\nwidth = 640\nheight = 360\nrefresh = 60\n# state:\n"container_up": {"true" if st["up"] else "false"}')
+    elif verb == "fixture" and args[2] == "list": print("odyssey-atlantis-bow")
+    elif verb in ("edit", "fixture", "set", "kill"): st["done"].append(verb); save()
+    elif verb in ("up", "down"): st["up"] = verb == "up"; st["done"].append(verb); save()
+    elif verb == "launch":
+        run.mkdir(parents=True); st["t0"] = time.time(); now = 0
+        plan("title", (36.6, "loading", ["scene"]), (.4, "dialog,dialog_game", ["scene"]), (0, "menu", menu)); save(); log("lab: state menu"); log("stereo: L/R difference")
+    elif verb == "status": print(json.dumps({"run": "frame" if alive else "exited"}))
+    elif not alive: sys.exit("the game isn't running")
+    elif verb == "where" or verb == "turn": sys.exit(f"Error: {verb}: no camera yet")  # in 3D always, in the world too
+    elif verb == "call" and rest[0] == "screen":
+        p = page()
+        if p[1] == "": sys.exit("Error: screen: no answer")
+        print(json.dumps({"ok": True, "result": {"context": p[1], "signals": p[2], "active": True}}))
+    elif verb == "call" and rest[0] == "uidump":
+        if len(rest) > 1:
+            if case == "slow" and not st["refused"]: st["refused"] = True; save(); sys.exit("Error: uidump: no Present")
+            for i in range(int(rest[1])): frame(st["frames"]); st["frames"] += 1
+            save()
+        print('{"left":0,"written":1}')
+    elif verb == "key":
+        p = page()[3]
+        if rest[0] == "space" and p == "title":
+            plan("main", (60 if case == "slow" else 25, "menu", menu), (0, "menu", menu)) if case != "nomenu" else plan("nothing", (0, "menu", menu))
+            if case != "nomenu": log("last step: still no Present: frame 1252"); log("last step: going on after 7271 ms")
+        elif rest[0] == "space" and p == "sure": plan("heroes", (4.5, "menu", menu + ["backdrop"]), (4, "confirm", menu + ["confirm", "backdrop"]), (0, "menu", menu + ["photo"]))
+        elif rest[0] == "space" and p == "hero": plan("world", (5, "confirm", ["confirm", "photo"] + menu), *loading)
+        elif rest[0] == "m" and p == "world":
+            plan("map", (15 if case == "slow" else 7, "confirm", ["confirm", "tabs", "scene"]), (0, "map", onmap)); st["maps"] += 1; st["done"].append("map")
+            if case == "frozen": log("last step: still no Present: frame 9000")
+        save()
+    elif verb == "exec":
+        x = rest[rest.index("xdotool") + 1:]; p = page()[3]
+        if "mousemove" in x: i = len(x) - 1 - x[::-1].index("mousemove"); st["at"] = [int(x[i + 1]) * 6, int(x[i + 2]) * 6]
+        if "mousemove_relative" in x: st["yaw"] += int(x[x.index("mousemove_relative") + 2])
+        near = lambda *q: abs(st["at"][0] - q[0]) < 30 and abs(st["at"][1] - q[1]) < 30
+        if "mousedown" in x:
+            button, held = x[x.index("mousedown") + 1], float(x[x.index("sleep", x.index("mousedown")) + 1]) if "mouseup" in x else 0
+            time.sleep(held / FAST)
+            if p == "main" and near(620, 972): plan("atlantis", (.8, "menu", menu), (0, "menu", menu))
+            elif p == "atlantis" and near(2590, 1000): plan("sure", (.3, "menu", menu), (0, "confirm", ["confirm", "backdrop"] + menu))
+            elif p == "heroes" and near(2290, 1150): plan("hero", (.3, "menu", menu + ["photo"]), (0, "confirm", ["confirm", "photo", "map_card"] + menu))
+            elif p == "map" and button == "3" and held >= 2.5 and near(*((214, 966) if st["maps"] == 1 else (1930, 1462))):
+                if case == "slow" and not st["missed"]: st["missed"] = True
+                elif case != "stuck": plan("world", *loading); st["done"].append("travel")
+            elif button == "3" and p == "world" and not held: st["done"].append("aim")
+        if "c" in x and "keydown" in x: st["done"].append("down " + x[x.index("keydown", x.index("keydown") + 1) + 1])
+        save()
+    elif verb == "shot": pass
+    else: sys.exit(f"the stand-in doesn't know {args}")
+
+def run(case):
+    with tempfile.TemporaryDirectory(dir=here.parents[2] / "build") as d:  # not /tmp: marker-look wants 20 GB free
+        d = Path(d); root = d / "root"; (root / "instances/fake/lab").mkdir(parents=True); (d / "bin").mkdir(); (d / "mod").mkdir(); out = d / "out"
+        (root / "state.json").write_text(json.dumps({"t0": time.time(), "plan": [], "up": False, "done": [], "at": [0, 0], "yaw": 0, "maps": 0, "frames": 0, "missed": False, "refused": False}))
+        (d / "bin/quiver").write_text(f"#!/bin/sh\nexec {sys.executable} {here} --quiver {root} {case} \"$@\"\n"); (d / "bin/quiver").chmod(0o755)
+        (d / "mod/d3d11.dll").write_bytes(b"uidump FRAMES"); (d / "mod/aegis.ini").write_text("[stereo]\nmode=off\n")
+        (d / "free").write_text(f"#!/bin/sh\n[ ! -e {d}/busy ] || {{ echo BUSY; exit 1; }}\n"); (d / "free").chmod(0o755)
+        import hashlib
+        build = hashlib.sha256(b"uidump FRAMES").hexdigest()[:12]
+        quick = f"import runpy,sys,time;t,s=time.time,time.sleep;b=t();time.time=lambda:b+(t()-b)*{FAST};time.sleep=lambda x:s(x/{FAST});import threading;w=threading.Event.wait;" \
+                f"threading.Event.wait=lambda e,x=None:w(e,x and x/{FAST});sys.path.insert(0,{str(here.parent)!r});sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
+        p = subprocess.Popen([sys.executable, "-c", quick, os.environ.get("LOOK", str(here.with_name("marker-look"))), "--game", "odyssey", "--instance", "fake", "--mod", str(d / "mod"), "--build", build, "--size", "640x360",
+                              "--out", str(out), "--gate", str(d / "gate"), "--free", str(d / "free"), "labels"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             env=os.environ | {"PATH": f"{d}/bin:{os.environ['PATH']}", "QUIVER_LAB_ROOT": str(root)})
+        lines, hand = [], []
+        for line in p.stdout:
+            lines.append(line.rstrip())
+            if any(l.startswith("## ") for l in lines): continue  # the report says it again
+            if "yours: into the world" in line: hand.append("menu"); (out / "world").touch()
+            if "yours: the rest" in line: hand.append("rest"); (out / "end").touch()
+            if case == "playing" and "at the altar" in line: (d / "busy").touch()
+        code = p.wait(); st = json.loads((root / "state.json").read_text()); text = "\n".join(lines); done = st["done"]
+        want = {"good": (0, ["rest"]), "slow": (0, ["rest"]), "stuck": (0, ["rest"]), "nomenu": (0, ["menu", "rest"]), "frozen": (5, []), "exited": (1, []), "playing": (3, [])}[case]
+        faults = []
+        if (code, hand) != want: faults.append(f"exit {code} and by hand {hand}, expected {want}")
+        if st["up"] or "down" not in done: faults.append("the instance is up")
+        travels = done.count("travel")
+        if case in ("good", "slow") and (travels != 2 or "aim" not in done or "down s" not in done or "look 5 of 16" not in text): faults.append(f"the way: {done}")
+        if case == "good" and "!!" in text.split("## labels")[0]: faults.append("notes of trouble in a good run")
+        print(("ok     " if not faults else "FAILED ") + case, *faults, sep="  ")
+        if faults or os.environ.get("SHOW"): print("\n".join("    " + l for l in text.split("\n### ")[0].splitlines()[:60]))
+        return not faults
+if sys.argv[1:2] == ["--quiver"]: quiver(sys.argv[2], sys.argv[3], sys.argv[4:]); sys.exit()
+if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
+from concurrent.futures import ThreadPoolExecutor
+cases = sys.argv[1:] or re.findall(r"^  (\w+) ", __doc__, re.M)
+with ThreadPoolExecutor(4) as pool: sys.exit(not all(list(pool.map(run, cases))))

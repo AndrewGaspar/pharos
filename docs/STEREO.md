@@ -727,7 +727,7 @@ as the bar and the icon do; without one it stays. Names and distances (6d0fb2ea)
 alerted enemies close together; the old rule fails it. Live with the fix (r26, three alerts at the same post, 3840×2160): all 72
 texts after an icon were moved, and in the enlarged pictures the "!" stands in the middle of its shield in both eyes, for a guard
 beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not seen.**
-A walk through Athens on 2026-12-28 (below) met one enemy, already fighting, and none that showed a "!". Its label shaders are others, so this change doesn't touch it.
+Two walks through Athens on 2026-12-28 (below, r2 and r4) met nobody that showed a "!", even after murders in the street. Its label shaders are others, so this change doesn't touch it.
 
 **Odyssey's enemy label doesn't stay together** (live, Aegis dev.53, lab instance aegis-entry r2 on rayblaster, 1920x2160 per eye,
 32.5 mm, 4 m; 104 recorded frames of one level 52 enemy in a fight on the Akropolis, with `tools/lab/marker-look`). The shield, the
@@ -744,8 +744,77 @@ number and the health bar follow three rules:
 **Odyssey's flat texts can lose letters sideways.** In the same run the map read "GAMEP LAY ICONS", "Leader ship" and "15000" with a zero out of
 line, and the death screen "D esynchronized", with the letters moved the opposite way in the right eye. A label on the flat HUD moves where it
 lines up with a tracked target, and each letter asks for itself (mode 5 of the marker shader; read in the code), so letters near a
-target's place on the screen leave their word. That cause isn't tested yet. Both rules date from November (6a93f37, e241dc3), so dev.53
-didn't bring them.
+target's place on the screen leave their word. Both rules date from November (6a93f37, e241dc3), so dev.53 didn't bring them.
+
+**Aegis dev.54 gives each label and each word one depth** (measured in the game, below; an alerted enemy's "!" is still unseen). Odyssey draws an enemy's
+health bar first, then the shield, then the number, and a marker's distance before its icon: the other way round from Origins. So the first
+part of a group finds its depth, and each later part takes it from the part before (`OdysseyGroup`, marker_label.h; `CHAIN` in the shader).
+It does so only when the two are at the same distance on the game's icon plane, within 0.5 %, and close together on the screen.
+
+- In the world the shield is no longer taken for the bow's dot. The dot and its spread bars are on the flat HUD camera, so nothing in the
+  world can be the sight. Level shields on the map stay with their numbers.
+- A text decides once, by the origin of the whole text. In the world it follows the part before it, or the tracked target it stands under,
+  or stays on the game's plane, as damage numbers do.
+- On the flat HUD only the two sprite shaders of tracked things and pointers can move, and a text only with such an icon drawn right before it.
+  Art of the shield's shader there (health, abilities, quests, menus) now always stays flat.
+- An icon or "!" drawn after a shield follows the shield, as in Origins. That is a guess at Odyssey's draws: no recording has a "!".
+
+`tools/interop-test/odyssey_markers_test.sh DXVK_DIR [FRAMES]` runs the real shader and the group rules on made-up labels across depth edges, and
+on the triangles recorded in r2, with made-up depth and targets. On lavapipe and on an AMD GPU none of 21487 checks failed: parts of a group stay
+within 0.02 of 1920 pixels of each other in all 104 frames with the enemy. A stand-in for the old rule, each part by itself and the number
+left alone, tears all of them. The recording doesn't say where a text's origin lies in it, so the test tries left, middle and right; `uidump`
+now writes it. Origins' nine marker shaders compile to the same bytes as before.
+
+**The map with dev.54** (live, build 77fc42804ce1, aegis-entry r3 on rayblaster, 3840x2160, 2 frames, measured in both eyes). All 23 measured texts of
+the flat HUD are whole and stand at the same place in both eyes; with dev.53 three of the same 23 were torn, with letters 19 of 1920 pixels off
+("GAMEP LAY ICONS", "150000"). On the map itself the ground, 8 level numbers, 4 shields, 45 parts of place names and 39 icons are all
+19 pixels apart between the eyes, so none has a depth of its own. The start ended there through an error of the lab script. The enemy, the "!"
+and a marker's distance came with the next start.
+
+**The labels with dev.54** (live, Aegis 0.1.0-dev.54, 1e09fa906ba0, aegis-entry r4 on rayblaster, 3840x2160, 1920 wide per eye, 32.5 mm, 4 m,
+2026-12-28; 405 recorded frames, positions compared between the two eyes in the pictures). "Apart" is how far a part's shift between the eyes
+differs from its neighbour's, in pixels of 1920:
+
+| Parts | Measured | Apart, median | Apart, most |
+|---|---|---|---|
+| Enemy: shield and number | 60 of 60 frames | 0.0 | 0.1 |
+| Enemy: shield and health bar | 60 of 60 frames | 0.1 | 1.2 (one frame) |
+| Quest marker in the world: icon and distance | 325 | 0.0 | 0.1 |
+
+- With dev.53 the bar stood 10 to 11 pixels off its shield in each eye, that is about 21 apart, and the number about 10 off in the middle.
+- The labels were those of two level 52 citizens, never far from the middle of the screen (0.08 NDC at most). The shield itself is 18 to 19 pixels apart
+  between the eyes, the quest marker 11 to 26. In 4 more frames a letter's panel covered the distance, and 3 others couldn't be measured.
+- No word in the world was torn: in 178 texts looked at, all letters agree within 1.5 pixels.
+- The pointer to a target off the screen (arrow, icon and distance) stays flat: 338 icons and 343 distances, at most 0.1 pixels between the eyes. The
+  arrow is thin and lets the background through; it could be measured in 284, and two of those show the background.
+- The flat HUD's words are whole. The few the measurement flagged are compass texts that were faded out and the world behind them.
+- The parts of the bow's sight agree within 1.2 pixels in 205 frames.
+- A damage number ("28768", 4 frames) is whole. Whether it stands exactly at its target's depth wasn't measured.
+- Every rich text now has an `origin` in the dump. It is the bottom, middle or top of the text at its left, middle or right end, and for some HUD texts outside them.
+
+Not seen: an alerted enemy's "!", a soldier's label, and a label at the side of the screen or across a depth edge.
+
+**Odyssey lays its texts out in x and z.** No text of r3 had an `origin`: the shader looked for it in x and y, as in Origins, where Odyssey's letters
+have no area, and then each letter decided for itself again (r3; the vertex shaders 09703824 and d0a1f529 scale the atlas by the local x and z).
+On the flat HUD that doesn't show, in the world it can tear a distance. The build after r3 takes the letter's own plane, whichever it is; the offline
+test now has the texts in x and z, and the build of r3 fails 922 of its checks. In r4 every text had an origin. Whether Origins' names (6d0fb2ea) lie
+in x and z too isn't known. If they do, Origins' shader finds no origin either, and a name's letters each decide for themselves. One `uidump 1` answers it, at
+the story save right after loading (`tools/lab/marker-look markers` or `alert` write one there anyway): the tracked quest's text at the top left is drawn by that
+shader in every recorded frame of six Origins runs (`build/marker-look`, 58 triangles, w 2.5). The dump must say which plane the letters lie in; `origin` alone
+no longer tells, as it is found in any plane. For that the build needs the field `plane` (branch uidump-plane, not in Aegis dev.54).
+
+**The black strip at the map's edge is the game's** (measured in recordings; nothing was launched for it). In 3D the map ended 73 of 1920 pixels before the right
+edge in the left eye and 54 to 55 in the right one, the same in dev.53 (r2) and dev.54 (r3), with the centre at x 4287. Two things add up:
+
+- The map ends there. Its square reaches to x = 8192, and the game's own centre and zoom show ground past it. Worked out from 15 icons whose world positions
+  the dump has, x = 8192 stands 50 to 58 pixels from the edge at the icons' height, a little more at the ground's, which lies lower. Flat pictures of November
+  (1280x720, no 3D, aegis-perf r27 and r28, before Aegis steered the map) show the same black strip at the same east edge, 48 and 75 of 1280 pixels wide, that is 72
+  and 112 of 1920, depending on where the map was scrolled; flat ones from the west edge have it at the left (43 of 1280, aegis-touch2 r13, with the touch map loaded).
+- The 19 pixels between the eyes are the shift that everything on the map has (above). Without 3D the strip would be about 64 wide at this place. That is
+  inferred: there is no flat picture with the same centre.
+
+The view was 16:9 (measured: 1.778), so 21:9 has no part in it; how wide the strip gets there wasn't looked at. A mod could hold the centre so that the edge stays off the
+screen, as Aegis does for a finger's gestures (`map_touch.cpp`, `clamp_c`), but that would change how the game's map scrolls with a mouse or a controller.
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,

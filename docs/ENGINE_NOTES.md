@@ -1311,6 +1311,10 @@ quiver lab kill origins && quiver lab down origins
   before a marker's shift, and what the markers made of it (`marker`: role, depth recorded and read, `skip` = left on the
   game's plane), and `targets`, the world positions of the game's markers. Draws by shaders the mod doesn't know are in it from a context's first UI draw on. The PPM is the picture
   shown at the end of that frame. Checked offline against DXVK (`tools/interop-test/ui_dump_test.sh`), not yet in the game.
+  A text also has `origin`, where the origin of its own coordinates stands on the screen (since Aegis dev.54).
+- In Odyssey, `where` and `turn` answer "no camera yet" in 3D without Frame Generation, in the world too (aegis-entry r2, r3): there the
+  constant buffers are the mod's own, and only Origins reads the camera from them (`upscaler.cpp`). `call <i> screen` works, and tells the page.
+- `tools/lab/marker-look-test` runs marker-look's Odyssey start against recorded screens and waits, without the game (40 s).
 - Odyssey 1.5.6 without a running game (docs/PORTS.md, "Parkour for tap to walk"): the installed
   ACOdyssey.exe maps file offset to RVA section by section (`.data1` 0x1000, `.idata`, `.sbss`,
   `.pdata`, `.reloc` 0x65fe000), and the TypeInfo records in `.sbss` already hold their name, size and
