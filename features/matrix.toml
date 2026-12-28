@@ -343,7 +343,7 @@ id = "fg-pacing"
 group = "fg"
 name = "Evenly spaced generated frames"
 what = "A thread of its own shows the frames at equal distances, without holding the game up."
-keys = ["fg.present_thread", "fg.present_gate", "fg.pacing", "fg.pace", "fg.pace_relax", "fg.refresh_hz", "fg.sync", "fg.frame_latency", "fg.buffers", "fg.sets"]
+keys = ["fg.present_thread", "fg.present_gate", "fg.pacing", "fg.pace", "fg.pace_relax", "fg.refresh_hz", "fg.sync", "fg.frame_latency", "fg.buffers", "fg.sets", "fg.drain_queue"]
 needs = "fg"
 value = 4
 effort = 3
@@ -1259,7 +1259,7 @@ id = "debug"
 group = "dev"
 name = "Diagnostic views and switches"
 what = "Before and after side by side, motion and depth views, sign flips and logs. For developers."
-keys = ["upscaler.debug", "upscaler.compare", "upscaler.jitter_*", "upscaler.mv_*", "upscaler.latency_log", "reflex.probe", "stereo.diff_gain", "stereo.skip", "fg.*"]
+keys = ["upscaler.debug", "upscaler.compare", "upscaler.jitter_*", "upscaler.mv_*", "upscaler.latency_log", "reflex.probe", "stereo.diff_gain", "stereo.skip", "debug.*", "fg.*"]
 value = 1
 effort = 2
 origins = { state = "lab", evidence = 'FRAME_GENERATION.md "Debugging aids"' }

@@ -73,7 +73,7 @@ table in every game, with about the same experience. This page is written by `sc
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
 - **Automatic frame-rate cap with frame generation:** Holds the game to a rate frame generation can double evenly, and lets go when it isn't needed. Options: `fg.auto_cap`, `fg.auto_cap_*`.
-- **Evenly spaced generated frames:** A thread of its own shows the frames at equal distances, without holding the game up. Options: `fg.present_thread`, `fg.present_gate`, `fg.pacing`, `fg.pace`, `fg.pace_relax`, `fg.refresh_hz`, `fg.sync`, `fg.frame_latency`, `fg.buffers`, `fg.sets`.
+- **Evenly spaced generated frames:** A thread of its own shows the frames at equal distances, without holding the game up. Options: `fg.present_thread`, `fg.present_gate`, `fg.pacing`, `fg.pace`, `fg.pace_relax`, `fg.refresh_hz`, `fg.sync`, `fg.frame_latency`, `fg.buffers`, `fg.sets`, `fg.drain_queue`.
 - **FSR frame generation:** AMD's frame generation at 2× in SDR, for cards without DLSS. Uses the options of: DLSS Frame Generation.
 - **Frame generation in HDR:** Generated frames keep the highlights of the rendered ones. Uses the options of: DLSS Frame Generation.
 - **Frame generation in 3D:** Both eyes get generated frames, shown in pairs. Uses the options of: DLSS Frame Generation, Stereo 3D.
@@ -223,7 +223,7 @@ table in every game, with about the same experience. This page is written by `sc
 - **The lab knows when the game is in the world:** `quiver lab wait <game> in-world` works, so runs need no watching.
 - **Teleport in the lab:** Move the player to a named place, for the same picture every time.
 - **Frame recorder:** Saves everything one frame draws, for reverse engineering. Options: `trace.enabled`.
-- **Diagnostic views and switches:** Before and after side by side, motion and depth views, sign flips and logs. For developers. Options: `upscaler.debug`, `upscaler.compare`, `upscaler.jitter_*`, `upscaler.mv_*`, `upscaler.latency_log`, `reflex.probe`, `stereo.diff_gain`, `stereo.skip`, `fg.*`.
+- **Diagnostic views and switches:** Before and after side by side, motion and depth views, sign flips and logs. For developers. Options: `upscaler.debug`, `upscaler.compare`, `upscaler.jitter_*`, `upscaler.mv_*`, `upscaler.latency_log`, `reflex.probe`, `stereo.diff_gain`, `stereo.skip`, `debug.*`, `fg.*`.
 - **Sensor rig:** Extra cameras fixed to the character, for research recordings.
 
 ## By game
