@@ -13,6 +13,7 @@
 #include "core/quiver.h"
 #include "core/quiver_mod.h"
 #include "core/vtidx.h"
+#include "core/waits.h"
 #include "dlss/upscaler.h"
 #include "fg/color.h"
 #include "fg/fg_d3d12.h"
@@ -137,6 +138,7 @@ void show_start() {
 
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,
              bool stereo_image, bool hdr_chain) {
+  const aco::waits::Scope timer(aco::waits::Site::generate);
   const auto& cfg = config();
   // The desktop HDR carrier hands over finished frames: the present thread shows them (hdr::prepare_present
   // chose this for the frame). Everything else presents its generated frames inline.

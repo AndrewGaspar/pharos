@@ -53,6 +53,7 @@
 #include "dlss/upscaler.h"
 #include "reflex/reflex.h"
 #include "core/frame_metrics.h"
+#include "core/waits.h"
 
 // FSR 3.1 frame interpolation: every build of this file (Pharos, Aegis, Gaslight and Lumiere).
 #define PHAROS_FSR_FG 1
@@ -434,6 +435,7 @@ bool submit(F&& record, bool cpu_wait, bool after_d3d11 = true) {
 // once the fence value itself has been reached.
 bool wait_on(ID3D12Fence* f, UINT64 v, HANDLE event, DWORD timeout_ms) {
   if (!v || f->GetCompletedValue() >= v) return true;
+  const waits::Scope timer(waits::Site::evaluation);
   int64_t deadline = now_us() + int64_t(timeout_ms) * 1000;
   ResetEvent(event);
   f->SetEventOnCompletion(v, event);
@@ -880,6 +882,7 @@ bool generate_fsr(const FgInputs& in, Set& st, const Interpolation& interpolatio
 // The present thread / inline path: wait (CPU) until the GPU has finished FSR's generated frame.
 bool fsr_wait(ID3D11Query* q, DWORD timeout_ms) {
   if (!q) return true;
+  const waits::Scope timer(waits::Site::evaluation);
   const int64_t deadline = now_us() + int64_t(timeout_ms) * 1000;
   // Sleep(1) between polls, not a spin: on the Steam Deck CPU and GPU share 15 W, and this wait is
   // often 20-40 ms per frame there (a busy core here takes power from the GPU that is being waited on).
@@ -1142,6 +1145,7 @@ bool gpu_to_us(UINT64 ts, int64_t* out) {
 }
 
 void wait_until(int64_t t_us) {
+  const waits::Scope timer(waits::Site::pacing);
   for (;;) {
     int64_t left = t_us - now_us();
     if (left <= 0) return;
@@ -1721,6 +1725,7 @@ bool join(size_t outstanding = 0) {
   std::unique_lock<std::mutex> lk(P.m);
   auto ok = [outstanding] { return g_jobs.size() + size_t(g_active) <= outstanding; };
   if (ok()) return true;
+  const waits::Scope timer(waits::Site::queue);
   int64_t t0 = now_us();
   bool joined = P.cv.wait_for(lk, std::chrono::milliseconds(500), ok);
   int64_t waited = now_us() - t0;
