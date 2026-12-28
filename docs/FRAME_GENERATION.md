@@ -664,8 +664,10 @@ game froze on this same pair is concluded from those logs; its own threads weren
 
 **Fix** (`src/fg/device_gate.cpp`): every NGX call that can compile kernels holds a gate, and DXVK's
 `vkCreateDevice` waits for it, at most 20 s. So on a cold start, a game that creates a device meanwhile stands
-still for the rest of those seconds instead of forever. All four D3D11 ports install the hook. Live in a game: not
-yet.
+still for the rest of those seconds instead of forever. All four D3D11 ports install the hook. Live on
+rayblaster with the shader cache off: Syndicate met the overlap five times (waits of 5.0 to 6.5 s, on a thread that
+doesn't own the window; frames kept being shown during the start in r205, which had no wait), Origins once (r66: 4.7 s,
+no frames meanwhile). Every start finished (docs/PORTS.md, Gaslight dev.21, Pharos v42).
 
 **Who waits, and when** (from the ports' logs of 630 lab runs on both PCs, unless it says otherwise):
 
@@ -673,7 +675,7 @@ yet.
 |---|---|---|---|
 | Origins | one more whenever the display mode changes, on the thread that owns the window. At the start of the game that is about 4.5 s after the first device; no other late ones in 340 runs | present 300, about 7 s after the first device | only a display mode change in the first seconds after that, or right after switching Frame Generation on in the game |
 | Odyssey | none in 290 runs | present 300, about 22 s after the first device | none seen |
-| Syndicate | two when the title screen is left (Quiver's Vulkan layer) | was the first complete 3D scene, so the same moment. Now present 300, once DLSS's own start is over | the title pressed within seconds of the logos |
+| Syndicate | two when A is pressed at the title, once its 3D scene is up (Quiver's Vulkan layer: the first 0.04 to 0.15 s after A) | was the first complete 3D scene, so the same moment. Now present 300, once DLSS's own start is over | the title pressed within seconds of the logos |
 | Unity | none seen in 14 runs (the layer) | as Syndicate | none seen |
 
 Origins and Odyssey keep present 300: starting at the first present would put a cold start on top of Origins' mode
