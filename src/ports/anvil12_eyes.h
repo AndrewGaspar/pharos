@@ -18,7 +18,9 @@ using Microsoft::WRL::ComPtr;
 // Copies that can be switched off one at a time, to prove that the test notices: [eyes] off=
 enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64, structures = 128 };
 struct Settings {
-  bool on{}, stereo{}, check{};  // check: name rows that hold the camera and aren't listed
+  bool on{}, check{};         // check: name rows that hold the camera and aren't listed
+  bool copies{};              // 3D was on at the start: everything has its copy. Else the hooks only keep records
+  std::atomic<bool> stereo{};  // second lists are recorded; can change while it runs if there are copies
   double distance{};             // metres to the right
   unsigned off{};
   enum Fault { none, delay, lock } fault{};  // a deliberate fault, to prove that a test of speed notices

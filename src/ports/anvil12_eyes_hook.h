@@ -22,6 +22,27 @@ template <auto M, class O, class... A>
 auto real(O* object, A&&... args) {
   return Plain<decltype(M)>::template call<M>(object, std::forward<A>(args)...);
 }
+// A deliberate fault around our part of a call ([eyes] fault=): a microsecond more, or one lock for everything.
+class Fault {
+  static inline std::recursive_mutex everything_;
+  bool locked_{};
+
+ public:
+  Fault() {
+    if (g_set.fault == Settings::none) [[likely]] return;
+    if ((locked_ = g_set.fault == Settings::lock)) {
+      everything_.lock();
+      return;
+    }
+    LARGE_INTEGER hz, from, now;
+    QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&from);
+    do QueryPerformanceCounter(&now);
+    while ((now.QuadPart - from.QuadPart) * 1000000 < hz.QuadPart);
+  }
+  ~Fault() {
+    if (locked_) everything_.unlock();
+  }
+};
 // After(self, result, args...) runs after the call; no result for void methods.
 template <auto M, auto After, class S = decltype(M)>
 struct Behind;
@@ -30,9 +51,11 @@ struct Behind<M, After, R (C::*)(A...)> {
   static R WINAPI call(C* self, A... args) {
     if constexpr (std::is_void_v<R>) {
       real<M>(self, args...);
+      Fault fault;
       After(self, args...);
     } else {
       R result = real<M>(self, args...);
+      Fault fault;
       After(self, result, args...);
       return result;
     }

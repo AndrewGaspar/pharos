@@ -80,13 +80,14 @@ if [[ $what != load ]]; then
   rules=("$main" "$eye"); broken=
 fi
 if [[ $what != picture ]]; then
-  for t in 1 8; do
-    run "load-none-$t" none load $t 200
-    run "load-mono-$t" 'stereo=0' load $t 200
-    run "load-both-$t" 'stereo=1 distance=0.1' load $t 200
-    run "load-delay-$t" 'stereo=1 distance=0.1 fault=delay' load $t 200
-    run "load-lock-$t" 'stereo=1 distance=0.1 fault=lock' load $t 200
-  done
+  for round in a b; do for t in 1 8; do  # twice, taking turns: something else may be using the machine
+    run "load-none-$t$round" none load $t 100
+    run "load-mono-$t$round" 'stereo=0' load $t 100
+    run "load-slow-$t$round" 'stereo=0 fault=delay' load $t 100
+    run "load-both-$t$round" 'stereo=1 distance=0.1' load $t 100
+    run "load-delay-$t$round" 'stereo=1 distance=0.1 fault=delay' load $t 100
+    run "load-lock-$t$round" 'stereo=1 distance=0.1 fault=lock' load $t 100
+  done; done
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
 fi
 [[ $fail == 0 ]] && echo PASSED || exit 1

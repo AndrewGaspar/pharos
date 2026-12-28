@@ -65,6 +65,8 @@ extern "C" HRESULT WINAPI probe_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE
 }
 // The right eye's version of a resource, for the test program: nullptr if the eyes share it.
 extern "C" ID3D12Resource* WINAPI probe_EyesRight(ID3D12Resource* left) { return g_set.on ? twin_of(left) : nullptr; }
+// Second lists on or off, for lists that begin after this. Only if 3D was on at the start.
+extern "C" void WINAPI probe_EyesStereo(BOOL on) { g_set.stereo = on && g_set.copies; }
 #define FORWARD(name, signature, args)                                               \
   extern "C" HRESULT WINAPI probe_##name signature {                                 \
     static auto fn = reinterpret_cast<decltype(&name)>(system_export(#name));        \

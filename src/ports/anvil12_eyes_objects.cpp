@@ -99,7 +99,7 @@ Res* add_resource(ID3D12Resource* left, const D3D12_HEAP_PROPERTIES& memory, uns
   r->left = left;
   r->upload = memory.Type == D3D12_HEAP_TYPE_UPLOAD;
   r->cpu = memory.Type == D3D12_HEAP_TYPE_READBACK || memory.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
-  if ((desc.Flags & gpu_writes) && !r->upload) {
+  if ((desc.Flags & gpu_writes) && !r->upload && g_set.copies) {
     if (g_set.off & (kind | (structure ? structures : 0))) {
       EYES_NOTE("a kind of copy is switched off");
     } else if (FAILED(make(&r->right))) {
@@ -240,7 +240,8 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
   h->cpu = heap->GetCPUDescriptorHandleForHeapStart().ptr;
   if (visible) h->gpu = heap->GetGPUDescriptorHandleForHeapStart().ptr;
   if (desc.Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
-    if (FAILED(real<&D::CreateDescriptorHeap>(g_device.Get(), &desc, IID_PPV_ARGS(&h->right)))) {
+    if (!g_set.copies) {
+    } else if (FAILED(real<&D::CreateDescriptorHeap>(g_device.Get(), &desc, IID_PPV_ARGS(&h->right)))) {
       EYES_NOTE("no second descriptor heap: both eyes use the game's");
     } else {
       h->right_cpu = h->right->GetCPUDescriptorHandleForHeapStart().ptr;
@@ -309,7 +310,7 @@ void begin_settings() {
     return narrow;
   };
   g_set.on = atoi(text(L"enabled").c_str());
-  g_set.stereo = atoi(text(L"stereo").c_str());
+  g_set.stereo = g_set.copies = atoi(text(L"stereo").c_str());
   g_set.check = atoi(text(L"check").c_str());
   g_set.distance = atof(text(L"distance").c_str());
   const auto off = text(L"off"), fault = text(L"fault");
@@ -318,7 +319,7 @@ void begin_settings() {
   for (auto [name, bit] : kinds)
     if (off.find(name) != off.npos) g_set.off |= bit;
   g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : Settings::none;
-  ACO_LOG("eyes: %s, stereo %d, distance %.4f, off 0x%x, fault %d", g_set.on ? "on" : "off", g_set.stereo, g_set.distance,
+  ACO_LOG("eyes: %s, stereo %d, distance %.4f, off 0x%x, fault %d", g_set.on ? "on" : "off", int(g_set.copies), g_set.distance,
           g_set.off, int(g_set.fault));
 }
 void note(std::atomic<unsigned>& count, const char* fmt, ...) {
@@ -366,7 +367,7 @@ UINT64 right_va(UINT64 va) {
 UINT64 right_constants(UINT64 va) {
   auto* r = res_at(va);
   if (!r) return va;
-  if (r->upload && !(g_set.off & constants))
+  if (r->upload && g_set.copies && !(g_set.off & constants))
     std::call_once(r->once, [&] {
       auto desc = r->left->GetDesc();
       const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_UPLOAD};
@@ -471,7 +472,7 @@ void hook_device(D* device) {
     ON(CreateQueryHeap, [](D*, HRESULT hr, const D3D12_QUERY_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12QueryHeap>(hr, out); h && d->Type == D3D12_QUERY_HEAP_TYPE_OCCLUSION) {
         auto* q = new Queries;
-        if (!(g_set.off & queries)) real<&D::CreateQueryHeap>(g_device.Get(), d, IID_PPV_ARGS(&q->right));
+        if (g_set.copies && !(g_set.off & queries)) real<&D::CreateQueryHeap>(g_device.Get(), d, IID_PPV_ARGS(&q->right));
         g_queries.set(h, q);
       }
     });

@@ -9,3 +9,4 @@ EXPORTS
   D3D12CreateDevice = probe_D3D12CreateDevice @101
   D3D12GetDebugInterface = probe_D3D12GetDebugInterface @102
   EyesRight = probe_EyesRight @200
+  EyesStereo = probe_EyesStereo @201

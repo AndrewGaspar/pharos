@@ -63,29 +63,16 @@ List* list_of(const void* list) {
   if (l) last = list, found = l;
   return l;
 }
-void slow() {  // a microsecond a call, to prove that the test of speed notices
-  LARGE_INTEGER hz, from, now;
-  QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&from);
-  do QueryPerformanceCounter(&now);
-  while ((now.QuadPart - from.QuadPart) * 1000000 < hz.QuadPart);
-}
-std::mutex g_everything;
-
 // ---------------------------------------------------------------- a call on both lists
 template <auto M, auto Mirror, class S = decltype(M)>
 struct Both;
 template <auto M, auto Mirror, class C, class R, class... X>
 struct Both<M, Mirror, R (C::*)(X...)> {
   static R WINAPI call(C* self, X... args) {
-    if (g_set.fault == Settings::delay) slow();
     if constexpr (std::is_void_v<R>) real<M>(self, args...);
-    if (auto* l = list_of(self); l && l->active) {
-      if (g_set.fault == Settings::lock) {
-        std::lock_guard guard(g_everything);
-        Mirror(*l, args...);
-      } else {
-        Mirror(*l, args...);
-      }
+    {
+      Fault fault;
+      if (auto* l = list_of(self); l && l->active) Mirror(*l, args...);
     }
     if constexpr (!std::is_void_v<R>) return real<M>(self, args...);
   }

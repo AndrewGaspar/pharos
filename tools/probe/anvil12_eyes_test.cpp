@@ -10,6 +10,9 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <barrier>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,7 +31,7 @@ namespace {
     const HRESULT hr_ = (x);                                                                             \
     if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
   } while (0)
-constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables = 4096, object_count = 64;
+constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables = 8192, object_count = 64;
 using L = ID3D12GraphicsCommandList;
 
 ComPtr<ID3D12Device5> dev;
@@ -62,6 +65,12 @@ T* map(ID3D12Resource* r) {
   void* p{};
   CHECK(r->Map(0, nullptr, &p));
   return static_cast<T*>(p);
+}
+HMODULE own_dll() {  // the one beside the program: the system's has the same name
+  wchar_t base[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, base, MAX_PATH);
+  wcscpy(wcsrchr(base, L'\\') + 1, L"d3d12.dll");
+  return GetModuleHandleW(base);
 }
 void change(L* list, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
   D3D12_RESOURCE_BARRIER x{};
@@ -354,10 +363,7 @@ int picture(UINT frames, double stand, const char* file) {
   for (auto& f : done) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f.fence)));
 
   using Right = ID3D12Resource*(WINAPI*)(ID3D12Resource*);
-  wchar_t base[MAX_PATH]{};  // the one beside the program: the system's has the same name
-  GetModuleFileNameW(nullptr, base, MAX_PATH);
-  wcscpy(wcsrchr(base, L'\\') + 1, L"d3d12.dll");
-  auto* module = GetModuleHandleW(base);
+  auto* module = own_dll();
   auto right_of = module ? reinterpret_cast<Right>(GetProcAddress(module, "EyesRight")) : nullptr;
   auto* right = right_of ? right_of(colour.Get()) : nullptr;
   FILE* saved = fopen(file, "wb");
@@ -584,7 +590,7 @@ int load(UINT threads, UINT frames) {
       dev->CreateUnorderedAccessView(nullptr, nullptr, &u, place(visible.Get(), i * table + 8 + k));
     }
   }
-  std::vector<Lists> all(lists);
+  std::vector<Lists> all(lists * 2);  // the second half: the test records both lists itself, to know what the driver needs for that
   for (auto& l : all) l.make();
   Fence done[in_flight];
   for (auto& f : done) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f.fence)));
@@ -593,8 +599,8 @@ int load(UINT threads, UINT frames) {
   const auto now = [] { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; };
   const auto ms = [&](long long t) { return double(t) * 1000 / double(hz.QuadPart); };
   std::atomic<UINT> calls{};
-  const auto record = [&](UINT n, UINT slot) {
-    auto* l = all[n].open(slot);
+  const auto record = [&](Lists& on, UINT n, UINT slot) {
+    auto* l = on.open(slot);
     UINT c = 9;
     const auto part = [&](UINT total) { return total * (n + 1) / lists - total * n / lists; };
     l->OMSetRenderTargets(1, &rtv, FALSE, &dsv), ++c;
@@ -622,39 +628,91 @@ int load(UINT threads, UINT frames) {
     CHECK(l->Close());
     calls += c;
   };
-  double recording = 0, together = 0, submitting = 0;
+  // What the engine does besides: r11's frame copies 33,764 descriptors one by one, and makes a constant view for each block.
+  constexpr UINT copies = 33764, room = blocks * table;
+  for (UINT i = 0; i < 16 * table; ++i) {
+    D3D12_SHADER_RESOURCE_VIEW_DESC s{};
+    s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, s.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, s.Buffer = {0, 16, 16, D3D12_BUFFER_SRV_FLAG_NONE};
+    dev->CreateShaderResourceView(nullptr, &s, place(staging.Get(), i));
+  }
+  const auto describe = [&](UINT n) {
+    for (UINT i = 0; i < copies / lists; ++i)
+      dev->CopyDescriptorsSimple(1, place(visible.Get(), room + n * 512 + i), place(staging.Get(), (n + i) % (16 * table)), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT i = 0; i < blocks / lists; ++i) {
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC c{upload->GetGPUVirtualAddress() + (n * 17 + i) * 768ull, 768};
+      dev->CreateConstantBufferView(&c, place(visible.Get(), room + n * 512 + 400 + i));
+    }
+  };
+  // The threads live as long as the run: starting them would cost more than what is measured.
+  struct Part {
+    std::vector<double> busy, elapsed;
+  } part[4];
+  // Of all frames, the time that a tenth of them stay under: other programs on the machine only ever add.
+  const auto quiet = [](std::vector<double>& v) {
+    std::nth_element(v.begin(), v.begin() + v.size() / 10, v.end());
+    return v[v.size() / 10];
+  };
+  std::vector<std::array<long long, 2>> times(threads);
+  std::atomic<UINT> next{};
+  UINT slot = 0;
+  // 0: record. 1: descriptors. 2: record, with second lists switched off in the base. 3: the same, and the test records everything twice.
+  // One after the other in every frame, so that whatever else the machine does weighs on all of them. -1: end.
+  std::atomic<int> kind{};
+  auto* module = own_dll();
+  auto stereo = module ? reinterpret_cast<void(WINAPI*)(BOOL)>(GetProcAddress(module, "EyesStereo")) : nullptr;
+  std::barrier go(threads), stop(threads);
+  const auto work = [&](UINT t) {
+    times[t][0] = now();
+    for (UINT n; (n = next++) < lists;) 
+      if (kind == 1) {
+        describe(n);
+      } else {
+        record(all[n], n, slot);
+        if (kind == 3) record(all[lists + n], n, slot);
+      }
+    times[t][1] = now();
+  };
+  std::vector<std::thread> others;
+  for (UINT t = 1; t < threads; ++t)
+    others.emplace_back([&, t] {
+      for (;;) {
+        go.arrive_and_wait();
+        if (kind < 0) return;
+        work(t);
+        stop.arrive_and_wait();
+      }
+    });
+  std::vector<double> submitting;
   const UINT warm = 20;
   for (UINT frame = 0; frame < frames + warm; ++frame) {
-    const UINT slot = frame % in_flight;
+    slot = frame % in_flight;
     done[slot].wait();
-    std::atomic<UINT> next{};
-    std::atomic<long long> busy{};
-    if (frame == warm) calls = 0;
-    const auto from = now();
-    const auto work = [&] {
-      const auto a = now();
-      for (UINT n; (n = next++) < lists;) record(n, slot);
-      busy += now() - a;
-    };
-    if (threads == 1) {
-      work();
-    } else {
-      std::vector<std::thread> t;
-      for (UINT i = 0; i < threads; ++i) t.emplace_back(work);
-      for (auto& x : t) x.join();
+    for (int k : {1, 2, 3, 0}) {
+      kind = k, next = 0;
+      if (stereo) stereo(k < 2);
+      if (!k) calls = 0;
+      go.arrive_and_wait();
+      work(0);
+      stop.arrive_and_wait();
+      long long first = times[0][0], last = 0, busy = 0;
+      for (const auto& t : times) first = std::min(first, t[0]), last = std::max(last, t[1]), busy += t[1] - t[0];
+      if (frame >= warm) part[k].busy.push_back(ms(busy)), part[k].elapsed.push_back(ms(last - first));
     }
-    const auto recorded = now();
     std::vector<ID3D12CommandList*> raw;
-    for (auto& l : all) raw.push_back(l.list.Get());
+    for (UINT i = 0; i < lists; ++i) raw.push_back(all[i].list.Get());
+    const auto before = now();
     queue->ExecuteCommandLists(lists, raw.data());
-    const auto submitted = now();
-    if (frame >= warm) recording += ms(busy), together += ms(recorded - from), submitting += ms(submitted - recorded);
+    if (frame >= warm) submitting.push_back(ms(now() - before));
     CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
     CHECK(chain->Present(0, 0));
   }
+  kind = -1, go.arrive_and_wait();
+  for (auto& t : others) t.join();
   for (auto& f : done) f.wait();
   CHECK(dev->GetDeviceRemovedReason());
-  printf("load threads %u calls %.0f recording %.4f elapsed %.4f submitting %.4f\n", threads, double(calls) / frames, recording / frames, together / frames, submitting / frames);
+  printf("load threads %u calls %.0f recording %.4f elapsed %.4f submitting %.4f copies %u copying %.4f elapsed %.4f single %.4f elapsed %.4f twice %.4f elapsed %.4f\n", threads, double(calls),
+         quiet(part[0].busy), quiet(part[0].elapsed), quiet(submitting), copies / lists * lists + blocks / lists * lists, quiet(part[1].busy),
+         quiet(part[1].elapsed), quiet(part[2].busy), quiet(part[2].elapsed), quiet(part[3].busy), quiet(part[3].elapsed));
   return 0;
 }
 }  // namespace

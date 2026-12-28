@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Judges the load runs of tools/lab/eyes-test (docs/STEREO_PLAN.md, milestones 1 and 3). Times are the CPU's, per frame.
+
+none: the test program alone. mono: the base loaded, 3D off. both: two lists. slow, delay, lock: deliberate faults.
+The test records every frame four ways, one after the other: as asked ("recording"), with second lists switched off ("single"), and with
+these off but everything recorded twice by the test itself ("twice"), which is what two lists cost the driver without our work."""
+import re
+import sys
+from pathlib import Path
+
+work, bad, threads = Path(sys.argv[1]), [], (1, 8)
+names = ("none", "mono", "slow", "both", "delay", "lock")
+fields = "calls recording elapsed submitting copies copying copied single single_elapsed twice twice_elapsed".split()
+runs = {}
+for name in names:
+    for t in threads:
+        rows = [re.findall(r"[\d.]+", (work / f"load-{name}-{t}{r}" / "output.txt").read_text().split("calls")[1]) for r in "ab"]
+        runs[name, t] = {f: min(float(x) for x in both) for f, both in zip(fields, zip(*rows))}
+calls, copies = runs["none", 1]["calls"], runs["none", 1]["copies"]
+
+
+def hook(name, t):  # nanoseconds a call, with no second list. From different runs, so the least certain number here
+    return (runs[name, t]["single"] - runs["none", t]["single"]) * 1e6 / calls
+
+
+def ours(name, t):  # nanoseconds a call, without what the driver needs for one or two lists
+    r = runs[name, t]
+    return hook(name, t) if name in ("mono", "slow") else (r["recording"] - r["twice"]) * 1e6 / calls + 2 * hook(name, t)
+
+
+def copying(name, t):  # the same for a descriptor that the game copies or writes; with 3D there is a second one
+    return (runs[name, t]["copying"] - runs["none", t]["copying"]) * 1e6 / copies
+
+
+def scale(name, field):
+    return runs[name, 1][field] / runs[name, 8][field]
+
+
+print(f"  {calls:.0f} calls in 95 lists, {copies:.0f} descriptors")
+for name in names:
+    for t in threads:
+        r = runs[name, t]
+        extra = "" if name == "none" else f"; ours {ours(name, t):.0f} ns a call, {copying(name, t):.0f} ns a descriptor"
+        print(f"  {name} {t}: recorded in {r['recording']:.2f} ms of thread time, {r['elapsed']:.2f} ms elapsed; submitted in {r['submitting']:.2f} ms{extra}")
+print(f"  8 threads against one: with the base {scale('both', 'elapsed'):.1f} times as fast; the test recording both lists itself {scale('none', 'twice_elapsed'):.1f}")
+
+
+def cheap(name):  # 2 % of a frame of 22 ms, for all calls
+    return all(ours(name, t) * calls <= 0.02 * 22.2e6 for t in threads)
+
+
+def quick(name):
+    return all(ours(name, t) <= 200 and copying(name, t) <= 200 for t in threads) and scale(name, "elapsed") >= 4
+
+
+for name, test, wanted in (("mono", cheap, True), ("slow", cheap, False), ("both", quick, True), ("delay", quick, False), ("lock", quick, False)):
+    if test(name) != wanted:
+        bad.append(f"{name} should {'pass' if wanted else 'fail'} its limit and doesn't")
+for b in bad:
+    print("FAILED:", b)
+sys.exit(bool(bad))
