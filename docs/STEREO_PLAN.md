@@ -34,7 +34,7 @@ condition for a correct picture.
 | The main per-view constants are at `b0/space1`, as in Valhalla, 5,376 bytes, through a descriptor table | captured. View to world at rows 4 to 7, the previous frame's at 8 to 11, projection at 28 to 31 and 40 to 43: other rows than Valhalla. For Shadows inferred: 4,947 shaders use the slot, the layout is unread |
 | The same camera is also in other blocks: pass culling (`b0/space4`, 1,280 bytes), the MSD denoiser and its upscale (`b0/space3`, 768 bytes), a depth reprojection pass (`b0/space3`) and one drawing pass (`b0/space5`) | captured. A lower limit: the probe then saw plain projections and transforms only, not view-projections or frustum planes. It does now |
 | Indirect arguments carry no buffer addresses | captured: 658 indirect calls, and none of the 3,390 signatures the game had made has one |
-| All work ran on one queue. The compute queue got 11 lists with nothing in them | captured |
+| All work ran on one queue. The compute queue got 11 lists with nothing in them. With frame generation at 2x, two more queues get one list each after the game's own: compute (about 220 calls) and a copy | captured (r5, r11) |
 | One acceleration structure build in the frame, top level | captured |
 | 110 of the 748 shaders that ran are not in the shader bank | captured: none is a compute shader, so probably materials (inferred). Our tables can't name them |
 | Of the other 638, 477 have a shader of the same name in Shadows with the same constant buffer slots; 43 have it with other slots, 118 don't have it | captured, compared with Shadows' bank (static) |
@@ -89,7 +89,7 @@ right-eye copy in Mirage only (static).
   1. The newer interfaces listed above, mirrored.
   2. Acceleration structures and their inputs shared. They are GPU-written buffers, so Bifrost's rule would copy them.
   3. GPU addresses inside GPU-written arguments: **not needed in Resynced** (captured). To be checked in Shadows.
-  4. Work on several queues: **not seen** in Resynced's frame. Names suggest asynchronous compute, so another scene may use it.
+  4. Work on several queues: **not seen** in Resynced's own frame; frame generation at 2x adds two queues with work after it (captured, r11). Names suggest asynchronous compute, so another scene may use it.
   5. A second DLSS viewport, with the first one's own commands kept out of the mirroring. The game's own frame generation stays off; ours handles pairs since Pharos v40.
 - **First experiment:** both eyes with zero separation, ray tracing off. This is how Origins was proved.
 - **Kill:** differences beyond noise that trace to state the API doesn't show, or a protection reacting to the
@@ -150,7 +150,7 @@ Resynced submits 95 lists in one call, with 75 calls in the middle one and 624 i
 - The danger is a shared resource. A right list sees it as the left list *left* it, not as it was in the middle. So either the resource has the same
   state and content at the end of the left list as at the point of use, or it gets a copy. The base checks this per list and logs each case.
 - A right list doesn't repeat barriers on shared resources: their state has already changed.
-- Several queues: only one had work. Submissions to another queue are repeated on that queue in the same order. The game's fences then cover both eyes without a change.
+- Several queues: only one had work, apart from the two that frame generation adds at 2x. Submissions to another queue are repeated on that queue in the same order. The game's fences then cover both eyes without a change.
 
 **Reading the camera at submission.** *Mirage (live):* the block is empty while the pass is recorded and right at `ExecuteCommandLists`. Resynced has the camera in at least five
 slots, all through descriptor tables, so Bifrost's way (one camera slot turned into a root constant buffer) doesn't fit.
@@ -238,9 +238,8 @@ buffers, and one that gives each copy its own memory about 7.2 GB before those. 
 
 For after a working Route B, not before. Main reference: Olegård's thesis [1]; the person picked it.
 
-**Status: its mechanism needs reservoirs, and Resynced did not use any** at "Standard" ray tracing (captured): no ReSTIR shader ran, and none
-of the pipelines the game had made uses one, though it had already made 99 for ray-traced reflections, which didn't run either. ReSTIR
-may still run at "Extended", or in Shadows. If it runs in neither, steps 1 and 2 below have nothing to work on, and what remains is the ray list.
+**Status: its mechanism needs reservoirs, and Resynced did not use any,** neither at "Standard" nor at "Extended" (captured, r5 and r11, one scene): no ReSTIR shader ran.
+So steps 1 and 2 below have nothing to work on in Resynced, and what remains there is the ray list. Shadows is open.
 
 **The ray list: a way in that doesn't need ReSTIR.** At "Standard" the game first looks for each ray's hit on the screen
 (`RTGI_Screenspace`), and that pass writes a buffer that the next one, `RTGI_Worldspace`, reads before tracing through the acceleration structure.
@@ -255,13 +254,15 @@ Both passes also write a 48-byte buffer, from which `RTGIPrepareLightingArgs` st
 A pixel taken from the left eye would probably have to be entered there as well.
 
 If that holds, step 3 below becomes possible **without changing a game shader**: for the right eye, our own compute pass between the two takes out the rays
-whose pixel the left eye already answers, and writes the left eye's result into the ray image instead. Open: whether the list's size follows the picture (one size seen so far); how full the list is; whether the lighting pass accepts results it didn't
+whose pixel the left eye already answers, and writes the left eye's result into the ray image instead. The list's buffer follows the render size: 921,632 bytes at 1280x720, 254,048 at 672x378 (captured, r11). Open: how full the list is; whether the lighting pass accepts results it didn't
 classify; and what the tracing costs.
 
 **Is it worth building?** The most it can save is the right eye's `RTGI_Worldspace` pass, times the share of pixels the left eye answers.
 Ray tracing off against on gives only an upper limit, because it also takes away the lighting, the denoiser and the probes. The pass itself needs GPU
 timestamps around it, which the probe doesn't write. Proposed bar (judgement): build it only if that pass takes at least 1.5 ms per eye at
 1920x1080 output, about 7 % of the 22.2 ms for a pair. If off against on differs by less than that, the question is closed without timestamps.
+Measured in Resynced (r10, unmodified, 1280x720 to 1920x1080): "Standard" costs 0.5 to 0.9 ms a frame against Off, all of ray tracing together. That is under the bar, but the GPU was only
+84 to 85 % busy, so the number may be too small. The pass's own timestamps, at both settings, decide.
 
 **The idea.** The second eye treats the first eye as its "previous frame". Lighting that already reuses light samples
 over time (reservoirs) then reuses the first eye's samples too, and each eye still shades with its own view. The
@@ -286,7 +287,7 @@ thesis tested direct light only.
 | 3. Trace only where the left eye has no match | Our own compute pass that writes a mask or ray list | What the thesis does. The game does seem to take its rays from a list: see above |
 
 In the thesis the saving comes from step 3, there a shader change. Judgement: step 3 through the ray list is now the most promising, because it saves
-time and doesn't depend on ReSTIR. Steps 1 and 2 wait until a capture shows ReSTIR running.
+time and doesn't depend on ReSTIR. Steps 1 and 2 are left for Shadows, if a capture there shows ReSTIR running.
 
 **What it may be worth.** The thesis measured 30.1 %, 29.7 % and 7.7 % less frame time in three scenes on an
 RTX 3060 Ti, both eyes included. Its limits: no denoiser, no headset, nothing moving in the scenes, and visibly
@@ -320,13 +321,15 @@ world (`rtgiprobes`) need no second eye at all.
 **Answered in Resynced at "Standard" (captured):** diffuse rays at 640x360, a quarter of the 1280x720 render's pixels; lit at 960x540 from
 GPU-written arguments; the MSD denoiser at 960x540, then an upscale to 1280x720. Reflections came from the screen only (`SSSLR`), with no ray-traced ones. The light probes are
 traced and lit once, in the world.
+**At "Extended" (captured, r11):** reflections are traced (`rtgispecular`) at 640x720, first on the screen, then in the world from GPU-written arguments, with their own set of MSD denoiser passes: 15 kinds of pass that
+"Standard" doesn't have. So each eye would need a second set of histories (inferred).
+**The preset "Performance" adds a scaling step (captured, r11):** DLSS writes 1344x756 and a later draw makes 1920x1080 of it. The second eye has to repeat that step, and must not take DLSS's output size for the picture's.
 
-**Still open, for Shadows' captures and for Resynced at "Extended":**
+**Still open:**
 
-- Does any `restir.hlsl` pass run, at which setting, and what does it read as "previous"?
-- Does the ray list's size follow the picture, and how full is it?
-- Ray-traced reflections: their size, their own list, their denoiser.
-- Frame time with ray tracing off, at the default and at the highest setting (`quiver lab gpu`).
+- Shadows: does any `restir.hlsl` pass run, at which setting, and what does it read as "previous"?
+- How full is the ray list?
+- What the tracing passes cost at "Standard" and at "Extended" (GPU timestamps).
 
 Sources:
 [1] [Olegård, "An investigation into using ReSTIR ray tracing for stereoscopic virtual reality rendering", KTH 2024](https://www.diva-portal.org/smash/record.jsf?pid=diva2:1886983), chapters 4 to 6.
@@ -354,7 +357,7 @@ Steps 2 on load our code into the game, so each needs a go after the unmodified 
    part that grows with pixels is a lower limit for the second eye. Compare with the 100 fps bar.
 2. **Passive probe**: a `d3d12` proxy that forwards everything and logs one frame. API versions, queues, indirect
    signatures, acceleration structure builds, the constants bound at `b0/space1`, Route A's view count, and the
-   ray-tracing questions above. **Resynced: done, accepted, one frame** (night; day and "Extended" are open). Shadows is next. If a game crashes, refuses to start or shows a
+   ray-tracing questions above. **Resynced: done, accepted, one frame** (night; "Extended", "Performance" and 2x since; day is open). Shadows is next. If a game crashes, refuses to start or shows a
    protection message with it, the probe comes out and we report; it is not tried under another name.
 3. **Route C** in Resynced: built, its first live run is slot 2.
 4. **Route B, by the milestones in the design above.** Milestone 4, zero separation with ray tracing off, is the go or no-go for the whole plan.

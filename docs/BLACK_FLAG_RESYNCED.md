@@ -1,10 +1,10 @@
 # Assassin's Creed Black Flag Resynced: survey
 
 Ubisoft product 66088, Steam app 3751950, `ACBlackFlag.exe`, Anvil, Direct3D 12. This is a survey for a
-future port. No port is built. **The game runs in the lab, into the world, and accepts our logging `d3d12.dll`** (runs r1 to r7).
+future port. No port is built. **The game runs in the lab, into the world, and accepts our logging `d3d12.dll`** (runs r1 to r11).
 
 How each claim is established: **static** (read from the installed files: names, versions, imports, plain
-strings), **live** (seen in lab runs r1 to r7 of the instance `resynced`, 2026-12-27, below), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),
+strings), **live** (seen in lab runs r1 to r11 of the instance `resynced`, 2026-12-27, below), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),
 **public** (a dated source, listed at the end; not reproduced by us) or **inferred**. Anything only a
 running game can show is marked **unknown**.
 
@@ -74,6 +74,28 @@ message appeared in any run, and the real saves were unchanged (compared after r
   960x540. No ReSTIR, NRD or A-trous pass ran at this setting.
 - Micropolygon geometry ran with a software rasterizer in compute and with mesh shaders.
 
+### The moved view, ray tracing and 2x (live and captured, r8 to r11, 2026-12-27)
+
+The same ship at night, 1920x1080. No protection message, real saves unchanged, container network closed.
+
+- **A moved view hung the GPU (r8).** The `anvil12-view` build ran for about four minutes at distance 0. Seven seconds after 0.5 m was set, the kernel logged Xid 109 (context switch
+  timeout) and nothing moved on screen any more. The unmodified game went through the same steps for over two minutes without a fault (r9), so the hang comes with the build. Which block caused it is unknown
+  ([ANVIL12_VIEW.md](ANVIL12_VIEW.md)).
+- **Photo mode is a test bench.** Both sticks open it, Y hides the panel, holding B leaves. The world stands still and keeps being drawn: two pictures differ by 0 px in the median, 3 at most. Its camera
+  slides along its own right axis: one short push moved it 0.379 m, with under 0.02 mm in any other direction (camera positions from two captures). That predicts a shift of 494 px divided by the depth in metres.
+- **Ray tracing changes in the world, without a restart.** `gi_mode` is 0 Off, 1 Standard, 2 Extended. Frame times of the unmodified game (r10, `quiver lab gpu`, photo mode, DLSS Quality, 30 s each,
+  in this order): Off 8.56 ms, Standard 9.08, Off 8.53, Standard 9.48. So Standard costs 0.5 to 0.9 ms here. The GPU was 84 to 85 % busy in the three rounds where that was sampled, so this
+  isn't its full GPU cost, and other ships moved between the rounds.
+- **"Extended" replaces screen-space reflections with traced ones** (`rtgispecular`): 640x720 rays for a 1280x720 render, screen first, then the world, with a second set of the MSD denoiser's passes. About 50 MB
+  more video memory. **No ReSTIR pass ran at "Extended" either.**
+- **The buffer behind the list of rays follows the render size:** 921,632 bytes at 1280x720, 254,048 at 672x378, which is one 4-byte entry for each pixel at half the width and height, plus 32 bytes.
+  How full it gets was not captured.
+- **The preset "Performance" lowers DLSS's output too:** DLSS goes from 672x378 to 1344x756, and a later draw brings the picture to 1920x1080. At "Quality" DLSS writes 1920x1080 itself.
+- **Frame generation at 2x:** the game also calls `slSetTagForFrame` with depth and motion vectors (1280x720; another texture than the one Super Resolution gets), the picture without HUD (1920x1080) and
+  the back buffer's size, then clears all four. Two more queues get one list each: compute work of about 220 calls, and a copy. The present comes from another thread than the game's
+  submissions. **That the extra frames are real isn't counted yet:** each capture held one present. Turning 2x off again once, by letting the menu's confirmation run out, didn't crash.
+- **The passive probe slows the game a lot:** about 30 presents a second in r11. Never read frame times with it loaded. The cause is unknown.
+
 ## Engine
 
 - **Shadows is the close relative** (static). Of 51 names ending in `PSO`/`PSOs` in this executable, 47 are
@@ -139,7 +161,7 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 | Frame rate cap | ships | config |
 | HDR | ships; under Proton unknown | config; public: the toggle reverted on SteamOS (2026-07-13), black screen on Deck fixed in 1.0.7 |
 | HDR black level | reported raised | public, about the PS5 Pro version |
-| Ray tracing | ships | config, public; slower on Linux with NVIDIA (PCGH: about 71 fps against 110) |
+| Ray tracing | ships; changes in the world | config, live (r9 to r11), public; slower on Linux with NVIDIA (PCGH: about 71 fps against 110) |
 | Ultrawide gameplay | ships; 5120x1440 stored | config, public |
 | Ultrawide cutscenes | pillarboxed at 32:9 in July | public; current build unknown |
 | HUD kept to 16:9 on wide displays | probably ships | config: `WideAspectStretchedHUDMode`; not seen |
@@ -166,7 +188,7 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
   and has a `HUDLessColor` name (static). Those are documented NVIDIA interfaces through which a game hands over
   its camera, jitter, depth, motion vectors and HUD-less picture. They could be read there without touching game
   code, and give a reference for finding the camera in the game's own buffers. DLSS takes a viewport number, so
-  each eye can have its own history. What the game passes in one frame is above (live, r5); its tags with frame generation on are unknown.
+  each eye can have its own history. What the game passes in one frame is above (live, r5; with 2x, r11).
 - **Online parts.** `helix.core` exports JSON and MessagePack serialisers; `helix.online_capture` exports
   commands, tasks, capabilities and an engine interface, and was built from a project called `VCAM`. By name it
   is a remotely commanded capture tool (inferred). Neither imports a network library directly, and the
@@ -225,7 +247,7 @@ opening ship. Shared with Shadows unless marked.
 
 ## Not checked
 
-Anything past the opening ship, by day or on land; performance; whether frames are really generated; what the upscalers look like. Also HDR,
+Anything past the opening ship, by day or on land; performance beyond the four rounds above; whether frames are really generated; what the upscalers look like. Also HDR,
 32:9 and tall displays, most settings during play and Tobii. PCGamingWiki
 and DSOGaming refused automated reading, and the Nexus pages were not opened.
 
