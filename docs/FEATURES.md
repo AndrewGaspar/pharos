@@ -1042,7 +1042,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Item | Games | Value | Effort | Score | Needs | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
 | Play in 3D with frame generation: are the repeats gone, and does the rate return to 45 after a hitch? | Origins | 5 | 1 | 9 | the person's eyes |  |
-| Fix SDR frame generation dropping to about 24 rendered fps | Syndicate | 5 | 3 | 7 | nobody |  |
+| Try [fg] present_thread=1 in the lab: SDR and 3D frames then don't hold the game's thread (built, off by default) | Syndicate | 5 | 2 | 8 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Odyssey | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |

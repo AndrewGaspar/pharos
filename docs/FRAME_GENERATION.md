@@ -644,6 +644,59 @@ the frame interval. Above `auto_cap_lag` (0.7 frames), or any `join` wait, the c
 and is enforced through the Reflex limiter. Expect a small sawtooth of a few fps as it probes for
 the knee; `auto_cap_min/max` bound it.
 
+### Inline presents double the frame time (Gaslight, Lumière; 2026-12-27)
+
+Syndicate in 3D at 3840x1080 and 90 Hz showed about 33 rendered fps with the GPU at 29 % and no busy thread. The
+game's thread wasn't waiting for the GPU: our own pacing held it.
+
+**Cause** (static). Inline (`fg_present_thread = 0`), the thread that calls Present shows the generated frame, sleeps
+for `frame interval / multiplier`, then shows the rendered one. The sleep is part of the next interval, so with W the
+game's work per frame and E the wait for DLSS-G, the frame time settles at **multiplier x (W + E)**. It shows only
+once that is longer than the frame-rate cap allows. That is why runs at 60 and 120 Hz looked right.
+
+**How far that is established:**
+
+- *Live*, r213: the game's main thread was asleep in 530 of 1200 samples, 13.0 ms of a 29.5 ms frame. The rule
+  predicts 13.2.
+- *Simulated*, a program without a GPU on the lab's GE-Proton11-12: work 11.1 ms and wait 3.6 ms give 34.0 fps and
+  13.1 ms asleep inline, and 44.9 fps (the cap) with a present thread.
+- *Not measured:* 3D and Frame Generation switched off one at a time in the game.
+- The flat SDR drop to about 24 fps (r169, 5120x1440, 3x, 240 Hz) fits the same rule: 3 x 14 ms. It wasn't sampled.
+
+| Port and mode | Who shows the frames | Doubles the frame time |
+|---|---|---|
+| Origins, Odyssey, flat and 3D | present thread | no |
+| Syndicate, Unity: desktop HDR | present thread | no |
+| Syndicate, Unity: SDR flat, SDR 3D, HDR stream | the game's thread | **yes** |
+| Valhalla flat | present thread | no |
+| Mirage (`present_thread=0`, off by default) | the game's thread, one display refresh apart | no, at most one refresh per shown frame |
+
+**Every place the presenting thread can wait** in Gaslight and Lumière (static, except where a figure is given):
+
+| Wait | Per rendered frame | When | Measured |
+|---|---|---|---|
+| Pacing hold, `wait_until` | multiplier - 1 | inline Frame Generation | about 13 ms at 34 fps (r213) |
+| DLSS-G done, `wait_eval` | multiplier - 1 (in 3D for both eyes at once) | inline Frame Generation | about 3.6 ms (r213) |
+| FSR done, `fsr_wait` (GetData, first call flushes) | 1 | inline FSR, flat only | no |
+| Texture set or command list still in use | 0 to 1 | Frame Generation | no |
+| `join`, the present thread is behind | 0 to 1 | present thread | "waited for it 0 times" in Origins |
+| Reflex sleep, frame limiter | 1 | always | 0.25 to 0.3 ms for Reflex |
+| DXGI Present, up to the game's 3 queued frames | multiplier | always | no |
+| The game's own Map for reading, GetData | unknown | the game | no |
+
+3D alone adds no wait of ours. The right eye's replay skips the game's readbacks and queries. Our GPU timers and
+probes ask without waiting. Every blocking readback of ours is in a dump, a capture or a trace. No keyed mutex is
+used.
+
+**The timers.** In the lab, `[debug] waits=1` logs every two seconds what the presenting thread spent its time on:
+each wait above, the right eye, the upscaler, and the rest as "the game itself", with how long the thread really ran.
+The parts add up to the frame time (checked in a small program with known waits; not yet run in a game).
+
+**The fix, off by default.** `[fg] present_thread=1` in `gaslight.ini` or `lumiere.ini`, read at start, draws SDR
+frames into the present thread's texture, flat and 3D. 3D pairs then take `fg12_present_pair`, as in Origins. HDR is
+unchanged. A scene that fills only part of an eye still goes inline in 3D. **It has been built, not run in a game.**
+`tools/interop-test/fg_pacing_test.sh` compares inline and present thread with the real DLSS-G, without a game.
+
 ### A start that doesn't end (2026-12-27)
 
 Starting Frame Generation in Syndicate could freeze the game for good. Seen live in two HDR runs on rayblaster
