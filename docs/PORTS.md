@@ -221,6 +221,18 @@ Gaslight 0.1.0-dev.21 (2026-12-27; dev.20 was never shipped, its changes are in 
 - **dev.20 on framework (RTX 5070 Laptop, 1280x720@60):** `quality=dlaa` from the ini renders at full size; render scale, Quality, DLSS and 3x switch live (r82). 2x held 30 rendered, 60 shown for three minutes and was back within 6 s of a forced hitch (r84, under the GPU lock).
 - **Not checked:** a fight or a dense crowd in 3D, 3D in HDR at 90 Hz, a real 3D display, FSR.
 
+Bifrost 0.1.0-dev.11: Valhalla runs about twice as fast in 2D, and about nine times as fast in 3D. The game's camera constants are read back with streaming loads, list state sits in one structure per list, and descriptors are recorded without a lock. Options and defaults are those of dev.10. Live and measured on rayblaster (RTX 5090, 1280x720 output, DLSS from 960x540, frame generation off, one save, standing still, `quiver lab gpu`, one run each):
+
+| | dev.11's code | before (6ec3e6c) |
+|---|---|---|
+| 2D | 191 fps (r26) | 99 fps (r27) |
+| 3D, half width | 102 fps (r1) | about 11 fps, between 9 and 17 (r28) |
+
+- **The two eyes agree** (r1): in fast turns at zero separation, 0 of 16 pictures were faulty with DLSS and 0 of 10 with TAA.
+- **The build:** from d6ea81c. Its code and data are byte for byte those of the DLL that ran, except for the version number and the build time.
+- **Known problem, not new:** Valhalla can end itself before the main menu with frame generation on, which is the default (10 of 12 lab starts in 2D; dev.9 and dev.10 as shipped too). With frame generation off it didn't happen in the 3 starts counted. See "Known problem" under Bifrost below.
+- **Not checked:** dev.10's own speed in this comparison (the "before" build is a later one), speed without the mod, speed with frame generation, laptop graphics cards, 3D at full width, FSR, HDR, a real 3D display.
+
 Bifrost 0.1.0-dev.10: the options have the names and descriptions shared by all ports, and rarely needed ones are marked advanced. "Hold the frame rate to the target" is now "Automatic frame rate cap" (`fg.auto_cap`; still `[fg] limit` in the ini); a value saved under its old name is kept (checked outside the game, not with this mod installed in Quiver). Rendering is meant to be unchanged: the shared renderer files were touched for Mirage only. Live on framework (RTX 5070 Laptop, 1280x720@60, Fornburg):
 - **r87, no 3D:** DLSS and 2x frame generation at 30 rendered, 60 shown. Live switches: the cap off (72.9 to 76.6 rendered) and on again (30), render scale 0.85 and back to the game's own, DLSS off and on, frame generation off.
 - **r88, side by side:** both eyes drawn and different, indoors and in the snow at dusk, DLSS on and off, separation 32.5 to 60 mm. Render scale 0.75 was in the ini at the start and was used.
