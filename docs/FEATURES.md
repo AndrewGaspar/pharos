@@ -27,7 +27,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Syndicate | Gaslight | D3D11, engine code shared with Unity (anvil11) |
 | Unity | Lumière | D3D11, engine code shared with Syndicate (anvil11) |
 | Mirage | Fanous | D3D12, on Bifrost's renderer. Everything in the mod is off by default so far |
-| Shadows | Andon | D3D12, the newer engine it shares with Resynced. Not run yet |
+| Shadows | Andon | D3D12, the newer engine it shares with Resynced. Starts through Ubisoft Connect, but not through Quiver yet, so nothing can run in the lab |
 | Black Flag Resynced | Sternlight | D3D12, the newer engine it shares with Shadows. Runs in the lab, into the world, and accepts the logging probe (r5) |
 
 ## The table
