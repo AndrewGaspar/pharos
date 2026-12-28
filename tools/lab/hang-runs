@@ -80,8 +80,8 @@ def xids(since):
     if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
     return [l for l in text.splitlines() if "Xid" in l]
 def run_dir():
-    dirs = [d for d in (root / "runs").iterdir() if re.fullmatch(r"r\d+", d.name)]
-    return max(dirs, key=lambda d: int(d.name[1:]))
+    dirs = [d for d in (root / "runs").glob("r*") if d.name[1:].isdigit()]  # none before the instance's first launch
+    return max(dirs, key=lambda d: int(d.name[1:]), default=None)
 
 def check():  # raises when the run is over
     global looked
