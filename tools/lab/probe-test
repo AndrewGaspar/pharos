@@ -52,7 +52,7 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
   rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
   cp "$build/ports/anvil12-probe-test/anvil12-view-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
     "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
-  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\ngroups=main,cull,still\r\n' "$enabled" "$distance" > "$dir/game/anvil12-probe.ini"
+  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\ngroups=main,cull,still\r\n[steps]\r\nenabled=%s\r\n' "$enabled" "$distance" "${STEPS:-0}" > "$dir/game/anvil12-probe.ini"
   echo 4 > "$dir/out/probe-capture"  # a capture of four presents
   (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-view-test.exe "$@") \
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "${dir##*/}: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
@@ -60,19 +60,21 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
 }
 view view-off 0 0.1 0; view view-still 1 0 0; view view-moved 1 0.1 0.1 -0.25; view view-back 1 0.1 0.1 0
 view view-spot 1 0.1 0.1 -0.25 spot; view view-slow 1 0.1 0.1 -0.25 slow
+# The GPU's marks ([steps]): the same frames, and one dispatch that takes over a second.
+STEPS=1 view view-marked 1 0.1 0.1 -0.25; STEPS=1 view view-long 1 0.1 0.1 -0.25 long
 for mm in 0.5 2 5 20; do view "view-$mm-mm" 1 0.1 0.1 -0.25 $mm; view "view-$mm-mm-near" 1 0.1 0.1 -0.25 $mm near; done
 # Time stamps in the game's lists ([times]): 200 frames without and with them, and with ten times the work in the compute pass.
 times() {  # name, [times] enabled, how often the compute pass is repeated
   local dir=$work/$1; rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
   cp "$build/ports/anvil12-probe-test/anvil12-probe-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
     "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
-  printf '[probe]\r\nenabled=1\r\n[times]\r\nenabled=%s\r\npresents=40\r\n' "$2" > "$dir/game/anvil12-probe.ini"
+  printf '[probe]\r\nenabled=1\r\n[times]\r\nenabled=%s\r\npresents=40\r\n[steps]\r\nenabled=%s\r\n' "$2" "${STEPS:-0}" > "$dir/game/anvil12-probe.ini"
   echo 1 > "$dir/out/probe-times"
   (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-probe-test.exe picture.ppm 200 "$3") \
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "$1: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
   echo "$1: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
-times times-off 0 40; times times-on 1 40; times times-heavy 1 400
+times times-off 0 40; times times-on 1 40; times times-heavy 1 400; STEPS=1 times times-marked 0 40
 picture() { tr -d '\r' < "$work/$1/output.txt" | sed -n 's/^picture \([0-9a-f]*\).*/\1/p'; }
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ -n $(picture plain) && $(picture plain) == "$(picture off)" ]] || bad "the picture differs with the probe off"
@@ -92,6 +94,12 @@ grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Str
 [[ ! -e $work/on/out/probe/frame-2.txt ]] || bad "more captures than asked"
 python3 -I "$root/tools/lab/probe-report" --check "$work/on/output.txt" "$work/on/out/probe/frame-1.txt" || fail=1
 [[ $(picture plain) == "$(picture times-off)" && $(picture plain) == "$(picture times-on)" && $(picture plain) == "$(picture times-heavy)" ]] || bad "the picture differs with time stamps"
+long=$(tr -d '\r' < "$work/view-long/output.txt" | sed -n 's/^long work: //p')
+[[ -n $long ]] && grep -A3 'steps: no Present for' "$work/view-long/out/anvil12-probe.log" | grep -q "steps:   [0-9]*: compute x1 compute .* cs=$long" || bad "the marks don't name the long dispatch"
+grep -q 'steps: the last row moved: .* main, shader' "$work/view-long/out/anvil12-probe.log" || bad "the last row moved isn't in the log"
+python3 -I "$root/tools/lab/view-steps" "$work/view-long/out/view-steps.bin" | grep -q 'main  *\*  *R[0-9]*+0x[0-9a-f]* row 67: ' || bad "view-steps doesn't show the rows"
+[[ $(picture plain) == "$(picture times-marked)" ]] || bad "the picture differs with the GPU's marks"
+[[ ! -e $work/view-off/out/view-steps.bin ]] || bad "the GPU's marks are not off by default"
 grep -q 'times: built in, off' "$work/view-off/out/anvil12-probe.log" || bad "time stamps are not off by default"
 [[ ! -e $work/times-off/out/probe ]] || bad "time stamps are off and it measured"
 python3 -I "$root/tools/lab/probe-report" "$work/times-on/out/probe/times-1.txt" --check-times "$work/times-heavy/out/probe/times-1.txt" || fail=1

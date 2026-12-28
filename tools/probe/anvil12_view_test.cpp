@@ -4,7 +4,7 @@
 //   anvil12-view-test DISTANCE [SECOND [MOTION [near]]]    the distance the DLL was set to; SECOND is set live, without
 //                                                          the group cull and with the group unnamed
 //   MOTION: walk (and turn), spot (turn fast without moving), slow (stand still, then present slowly: the move must end by
-//   itself), or millimetres a frame. near: close to the world's origin.
+//   itself), long (one dispatch takes over a second: the marks must name it), or millimetres a frame. near: close to the world's origin.
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
@@ -29,7 +29,8 @@ namespace {
     const HRESULT hr_ = (x);                                                                           \
     if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
   } while (0)
-constexpr UINT frames = 200, turn_ends = 40, live_at = 96, live_by = 140, slow_from = 170;
+constexpr UINT frames = 200, turn_ends = 40, live_at = 96, live_by = 140, slow_from = 170, long_at = 80;
+  UINT rounds = 0;  // of the long work
 constexpr UINT unbound_from = 60, unbound_to = 150;  // the still block isn't used in between
 constexpr UINT cull_size = 1280, still_size = 512;  // bytes
 const char shader[] = R"(
@@ -38,7 +39,13 @@ cbuffer Cull : register(b0, space4) { float4 cull[80]; };
 cbuffer Still : register(b0, space5) { float4 still[32]; };
 cbuffer What : register(b1) { uint what, first; };
 RWStructuredBuffer<float4> output : register(u0);
-#ifdef STRAY  // reads the slot of the culling constants, but isn't in the list
+#ifdef BURN  // keeps the GPU busy
+[numthreads(1, 1, 1)] void main() {
+  uint x = first + 1;
+  [loop] for (uint i = 0; i < first; ++i) x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+  if (!x) output[0] = 0;
+}
+#elif defined(STRAY)  // reads the slot of the culling constants, but isn't in the list
 [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { output[first + id.x] = cull[id.x]; }
 #else
 [numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
@@ -147,11 +154,11 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12RootSignature> root;
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   auto compile = reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
-  ComPtr<ID3D12PipelineState> pipeline, stray;
+  ComPtr<ID3D12PipelineState> pipeline, stray, burn;
   std::string digest;
-  for (ComPtr<ID3D12PipelineState>* made : {std::addressof(stray), std::addressof(pipeline)}) {
-    const D3D_SHADER_MACRO macros[] = {{"STRAY", "1"}, {}};
-    if (FAILED(compile(shader, sizeof(shader) - 1, "test", made == std::addressof(stray) ? macros : nullptr, nullptr, "main", "cs_5_1", 0, 0,
+  for (ComPtr<ID3D12PipelineState>* made : {std::addressof(burn), std::addressof(stray), std::addressof(pipeline)}) {
+    const D3D_SHADER_MACRO macros[] = {{made == std::addressof(burn) ? "BURN" : "STRAY", "1"}, {}};
+    if (FAILED(compile(shader, sizeof(shader) - 1, "test", made != std::addressof(pipeline) ? macros : nullptr, nullptr, "main", "cs_5_1", 0, 0,
                        &code, &errors)))
       return printf("FAILED shader: %s\n", errors ? static_cast<char*>(errors->GetBufferPointer()) : "?"), 1;
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
@@ -163,6 +170,7 @@ int main(int argc, char** argv) {
       sprintf(two, "%02x", static_cast<const unsigned char*>(code->GetBufferPointer())[4 + i]);
       digest += two;
     }
+    if (made == std::addressof(burn) && argc > 3 && !strcmp(argv[3], "long")) printf("long work: %s\n", digest.c_str());
   }
 
   {  // what tools/lab/view-rows would write for this program
@@ -277,6 +285,14 @@ int main(int argc, char** argv) {
     list->SetPipelineState(stray.Get());
     copy(list.Get(), 4, 1, 13312, cull_size);
     list->SetPipelineState(pipeline.Get());
+    // Long work in the middle of a list: a short run first, to know how much takes 1.4 seconds.
+    if (motion == "long" && (frame == long_at - 1 || frame == long_at)) {
+      const UINT values[2] = {0, frame == long_at ? rounds : 2000000};
+      list->SetPipelineState(burn.Get());
+      list->SetComputeRoot32BitConstants(2, 2, values, 0);
+      list->Dispatch(1, 1, 1);
+      list->SetPipelineState(pipeline.Get());
+    }
     if (with_still) copy(list.Get(), 0, 2, 12544, still_size);
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Transition = {output.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
@@ -284,11 +300,16 @@ int main(int argc, char** argv) {
     list->CopyResource(readback.Get(), output.Get());
     CHECK(list->Close());
     ID3D12CommandList* lists[] = {early.Get(), list.Get()};
+    const auto submitted = GetTickCount64();
     queue->ExecuteCommandLists(1, lists);
     queue->ExecuteCommandLists(1, lists + 1);
     CHECK(queue->Signal(fence.Get(), frame + 1));
     CHECK(fence->SetEventOnCompletion(frame + 1, event));
     if (WaitForSingleObject(event, 20000) != WAIT_OBJECT_0) return printf("FAILED: the GPU did not finish\n"), 1;
+    if (motion == "long" && frame == long_at - 1) {
+      const double ms = double(std::max<ULONGLONG>(GetTickCount64() - submitted, 1));
+      rounds = UINT(std::min(2e6 * 1400 / ms, 4e9));
+    }
 
     // The setting is read every 30 presents.
     const bool changed = argc > 2;

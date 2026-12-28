@@ -21,6 +21,7 @@
 #include "ports/anvil12_camera.h"
 #include "ports/anvil12_out.h"
 #include "ports/anvil12_rows.h"
+#include "ports/anvil12_steps.h"
 #include "ports/anvil12_state.h"
 #include "ports/anvil12_streamline.h"
 
@@ -187,10 +188,19 @@ __attribute__((target("sse4.1"))) void fetch(float* to, const char* from, size_t
 struct Block {
   Constants at;  // size: how much of it is read here
   std::vector<const rows::Rule*> rules;
+  ID3D12CommandList* list{};  // the first one that reads it
   char* memory{};
   std::vector<float> now, original;  // as it lies there, and as the game wrote it
   camera::View view{};
   camera::Main camera;  // of a main view's own block
+  // Which rule let the row at this float move; nullptr if it is only put back.
+  const rows::Rule* rule_of(const Settings& s, const std::vector<camera::Field>& fields, UINT at) const {
+    for (const auto& f : fields)
+      if (at >= f.at && at < f.at + f.vectors * 4u)
+        for (const auto* r : rules)
+          if (s.on(*r) && r->allows(f.at / 4)) return r;
+    return nullptr;
+  }
   void sort(const Settings& s, const camera::Field& f, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) const {
     std::vector<const rows::Rule*> on;
     std::copy_if(rules.begin(), rules.end(), std::back_inserter(on), [&](const auto* r) { return s.on(*r); });
@@ -264,7 +274,7 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
         // No further than the shader's own rows: what follows them can be anything.
         c.size = use.rule->size & ~15u;
         auto [at, fresh] = known.try_emplace(c.va, wanted.size());
-        if (fresh) wanted.push_back({c});
+        if (fresh) wanted.push_back({c}), wanted.back().list = lists[i];
         auto& block = wanted[at->second];
         block.at.size = std::max(block.at.size, c.size);
         if (std::find(block.rules.begin(), block.rules.end(), use.rule) == block.rules.end()) block.rules.push_back(use.rule);
@@ -346,7 +356,10 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
     Moved moved{{}, g_frame};
     for (size_t i = 0; i + 4 <= next.size(); i += 4) {
       // Memory the game leaves alone changes here while an earlier frame may still read it: once per new distance.
-      if (memcmp(&next[i], &b.now[i], 16)) memcpy(b.memory + i * 4, &next[i], 16);
+      if (memcmp(&next[i], &b.now[i], 16)) {
+        if (steps::g_on) steps::wrote(b.rule_of(g_settings, fields, UINT(i)), b.at.va, UINT(i / 4), b.list, &b.now[i], &next[i]);
+        memcpy(b.memory + i * 4, &next[i], 16);
+      }
       if (!memcmp(&next[i], &b.original[i], 16)) continue;
       auto& row = moved.rows.emplace_back();
       row.at = UINT(i);

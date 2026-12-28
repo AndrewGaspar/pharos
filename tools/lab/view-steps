@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Where the GPU was when a game with the anvil12-view build stopped (docs/ANVIL12_VIEW.md, "When it hangs").
+
+  tools/lab/view-steps [--names shaders.tsv] [--rows N] view-steps.bin
+The file outlives a killed game. Prints what the GPU hadn't finished, at most 100 ms before the end, and the last N rows moved (20)."""
+import argparse
+import re
+import struct
+import time
+
+HEAD = "<8sIIqdQQQII"
+TEXT, RING = 60000, 4096
+ROW = "<dQQIIII12s36s64s4f4f"
+
+
+def text(b):
+    return b.split(b"\0")[0].decode("utf-8", "replace")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("file")
+    parser.add_argument("--names", help="names for the digests, as in probe-report")
+    parser.add_argument("--rows", type=int, default=20)
+    args = parser.parse_args()
+    data = open(args.file, "rb").read()
+    magic, pid, size, started, last, frame, submission, written, serial, stalled = struct.unpack_from(HEAD, data)
+    at = struct.calcsize(HEAD)
+    if magic != b"VSTEPS01" or size < struct.calcsize(ROW):
+        raise SystemExit("not a view-steps file, or another version's")
+    names = {}
+    for line in open(args.names, encoding="utf-8") if args.names else ():
+        digest, _, rest = line.split("\t", 2)
+        names.setdefault(digest, rest.split(",")[0].strip())
+    where = re.sub(r"[0-9a-f]{32}", lambda m: f"{m[0]} ({names.get(m[0], 'unnamed')})" if names else m[0], text(data[at:at + TEXT]))
+    print(f"process {pid}, started {time.strftime('%F %T', time.localtime(started))}: frame {frame}, submission {submission} handed over, "
+          f"{written} rows moved" + (", no Present came at the end" if stalled else ""))
+    print("The GPU" + (" (the text was being written)" if serial % 2 else "") + ":\n" + where.rstrip())
+    ring = at + TEXT
+    ring += -ring % 8
+    count = min(written, args.rows, RING)
+    if count:
+        print(f"The last {count} rows moved, oldest first (ms before the last submission):")
+    for i in range(written - count, written):
+        when, sub, _, res, offset, row, lst, group, digest, shader, *v = struct.unpack_from(ROW, data, ring + i % RING * size)
+        print(f"{(when - last) * 1000:+9.1f}  submission {sub} list {lst}  {text(group):<9} {text(shader)} {text(digest)}  R{res}+0x{offset:x} row {row}: "
+              + " ".join(f"{x:.4f}" for x in v[:4]) + " -> " + " ".join(f"{x:.4f}" for x in v[4:]))
+
+
+if __name__ == "__main__":
+    main()

@@ -80,6 +80,20 @@ It fails if a rule finds no shader that declares its slot. With captures it also
   are fog parameters to the shaders that read them, and the position seen there was leftover memory; no shader in the banks reads rows 106, 114, 134, 146, 147, 150 and 154.
   Five million made-up rows, a sixth of them of unit length as planes are, gave no false find, but that test had no leftovers in it.
 
+## When it hangs
+
+`[steps] enabled=1` in `anvil12-probe.ini` (off by default, read once) leaves behind where the GPU was. At each change of pass the GPU writes two numbers that the CPU can read at any time: this step has
+begun, and everything before it is done (`WriteBufferImmediate`, markers that don't make the GPU wait). A hang lies between the two.
+
+- **In the log:** after 0.5 s without a Present, and again after 3 s, each queue's unfinished lists with submission, list, step, kind of work and shader digests, and the last row moved. After 3 s also what the
+  device says.
+- **In `view-steps.bin`** in the run folder, a mapped file that survives a killed game: the same position, at most 100 ms old, and the last 4,096 rows moved: group, shader and its digest, buffer, offset, row, list,
+  submission, value before and after. A row is noted before it is written, a submission before it is handed over. Read it with `tools/lab/view-steps --names shaders.tsv view-steps.bin`.
+- **What it can't tell:** a step is a run of calls of one kind with one pipeline, so an indirect draw among several isn't singled out. Copy queues and what NVIDIA's library submits itself have no
+  marks. Marked is where the GPU stopped, not what caused it: a list filled wrongly earlier shows up in the pass that reads it.
+- **Checked offline** (`tools/lab/probe-test`, laptop RTX 5070): one dispatch that kept the GPU busy for over a second was named exactly, by queue, submission, list, step and digest; the picture is the same
+  with marks. Not run in a game, and never with a real hang. rayblaster's driver has the extension it needs (`VK_AMD_buffer_marker`, read with vulkaninfo).
+
 ## GPU time per pass
 
 In the same build, off by default. Not used in a game yet. It answers what one pass costs, for example tracing the ray list.
