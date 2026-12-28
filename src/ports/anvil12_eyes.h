@@ -211,7 +211,7 @@ bool switched_on();
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends
 void* system_export(const char* name);  // of the real d3d12.dll
-extern ComPtr<ID3D12Device> g_device;
+extern ComPtr<ID3D12Device>& g_device;
 extern std::atomic<unsigned> g_frame;
 extern std::atomic<UINT64> g_activations;  // counts who took shared memory last
 }  // namespace anvil12::eyes

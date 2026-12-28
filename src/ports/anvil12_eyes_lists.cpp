@@ -55,10 +55,19 @@ struct List {
   std::vector<Use> uses;
   std::vector<Sum> sums;
   ComPtr<ID3D12Resource> scratch;
+  struct Allocator* from{};  // begun with last; the record outlives both
 };
 struct Allocator {
   ComPtr<A> right;
+  // A game may release a list while the GPU works on it, but not its allocator: what a list used stays with that.
+  std::vector<ComPtr<ID3D12Resource>> kept;
 };
+std::mutex g_kept_lock;
+void let_go(Allocator& a) {
+  std::vector<ComPtr<ID3D12Resource>> gone;
+  std::lock_guard guard(g_kept_lock);
+  gone.swap(a.kept);
+}
 Map<List, 1 << 14> g_lists;
 Map<Allocator, 1 << 14> g_allocators;
 std::mutex g_every_lock;
@@ -264,7 +273,7 @@ struct Adder {
   ComPtr<ID3D12PipelineState> state;
 };
 const Adder* adder() {
-  static const Adder made = [] {
+  static const Adder& made = *new Adder([] {  // no destructor when the process ends: the GPU may still use it
     Adder a;
     auto serialize = reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(system_export("D3D12SerializeRootSignature"));
     ComPtr<ID3DBlob> blob;
@@ -279,7 +288,7 @@ const Adder* adder() {
     c.pRootSignature = a.root.Get(), c.CS = {sum_shader, sizeof(sum_shader)};
     real<&D::CreateComputePipelineState>(g_device.Get(), &c, IID_PPV_ARGS(&a.state));
     return a;
-  }();
+  }());
   return made.state ? &made : nullptr;
 }
 void add_up(List& l) {  // at the end of the right list, so nothing it sets matters any more
@@ -337,9 +346,12 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
   if (FAILED(real<&D::CreateCommandAllocator>(g_device.Get(), type, IID_PPV_ARGS(&a->right)))) EYES_NOTE("no second command allocator");
   g_allocators.set(allocator, a);
   EYES_AFTER(allocator, A, Reset, [](A* self, HRESULT hr) {
-    if (auto* own = g_allocators.find(self); own && own->right && SUCCEEDED(hr)) real<&A::Reset>(own->right.Get());
+    if (auto* own = g_allocators.find(self); own && own->right && SUCCEEDED(hr)) let_go(*own), real<&A::Reset>(own->right.Get());
   });
-  watch(allocator, [](void* p) { static_cast<Allocator*>(p)->right.Reset(); }, a);
+  watch(allocator, [](void* p) {
+    auto* gone = static_cast<Allocator*>(p);
+    let_go(*gone), gone->right.Reset();
+  }, a);
   return a;
 }
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
@@ -354,6 +366,7 @@ void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   const HRESULT hr = l.right ? real<&L::Reset>(l.right.Get(), a->right.Get(), pipeline)
                              : real<&D::CreateCommandList>(g_device.Get(), 0u, l.type, a->right.Get(), pipeline, IID_PPV_ARGS(&l.right));
   l.active = SUCCEEDED(hr);
+  if (l.active) l.from = a;
   if (!l.active) EYES_NOTE("no second command list: 0x%08lx", hr);
 }
 HRESULT WINAPI reset(L* self, A* allocator, ID3D12PipelineState* pipeline) {
@@ -676,6 +689,11 @@ void created_list(L* list, A* allocator, ID3D12PipelineState* pipeline, bool ope
     Gate gate;
     auto* gone = static_cast<List*>(p);
     gone->active = false, gone->right.Reset(), gone->left = nullptr;
+    if (gone->scratch && gone->from && gone->from->right) {
+      std::lock_guard guard(g_kept_lock);
+      gone->from->kept.push_back(gone->scratch);
+    }
+    gone->scratch.Reset();
   }, l);
   if (open) begin(*l, allocator, pipeline);
 }

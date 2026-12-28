@@ -10,9 +10,11 @@
 #include <smmintrin.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
 
@@ -190,7 +192,7 @@ bool has_memory(const Res& r, std::vector<std::pair<const Res*, UINT64>>& sizes)
     if (o != &r && !o->gone && o->activated > r.activated && o->at < end && r.at < o->at + size(o)) return false;
   return true;
 }
-Worker g_worker;
+auto& g_worker = aco::kept<Worker>();
 bool copy_contents(Q* queue) {
   auto* list = g_worker.open();
   if (!list) return false;
@@ -255,9 +257,9 @@ struct Reader {
   unsigned frame{}, save{};
   bool waiting{};
 };
-Reader g_readers[3];
-Worker g_shower;
-ComPtr<ID3D12Resource> g_spare;
+auto& g_readers = aco::kept<std::array<Reader, 3>>();
+auto& g_shower = aco::kept<Worker>();
+auto& g_spare = aco::kept<ComPtr<ID3D12Resource>>();
 unsigned g_saved{};
 
 struct Colour {
@@ -305,7 +307,8 @@ void look(Reader& r) {
 }
 void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {
   auto& r = g_readers[g_frame % 3];
-  if (r.waiting && r.worker.wait()) look(r);
+  if (!r.worker.wait()) return;  // its memory may be made anew below
+  if (r.waiting) look(r);
   const auto d = left->GetDesc();
   switch (d.Format) {
     case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R10G10B10A2_UNORM: break;
@@ -343,7 +346,7 @@ void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   const auto d = left->GetDesc();
   constexpr UINT rest = D3D12_RESOURCE_STATE_PRESENT, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
   if (g_wish.show == middles && (!g_spare || g_spare->GetDesc().Width != d.Width || g_spare->GetDesc().Height != d.Height || g_spare->GetDesc().Format != d.Format)) {
-    g_shower.wait();
+    if (!g_shower.wait()) return;
     const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_DEFAULT};
     if (FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_spare)))) return;
   }

@@ -7,12 +7,13 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
 
 namespace anvil12::eyes {
 Settings g_set;
-ComPtr<ID3D12Device> g_device;
+ComPtr<ID3D12Device>& g_device = aco::kept<ComPtr<ID3D12Device>>();
 std::atomic<unsigned> g_frame{};
 std::atomic<UINT64> g_activations{};
 namespace {
@@ -48,12 +49,12 @@ struct Watch final : IUnknown {
 // Buffers by address, a page of 64 KB at a time, which is how buffers are aligned. Readers never wait.
 constexpr int page_bits = 16, leaf_bits = 16;
 using Leaf = std::atomic<Res*>[1 << leaf_bits];
-std::atomic<Leaf*> g_leaves[1 << (47 - page_bits - leaf_bits)];
+std::atomic<Leaf*> g_leaves[1 << (48 - page_bits - leaf_bits)];
 std::mutex g_buffers_lock;
 UINT64 g_serial{};
 
 std::atomic<Res*>* page_at(UINT64 page, bool make) {
-  if (page >> (47 - page_bits)) return nullptr;
+  page &= (1ull << (48 - page_bits)) - 1;  // AMD's driver gives buffers addresses with the upper 17 bits set
   auto& leaf = g_leaves[page >> leaf_bits];
   auto* l = leaf.load(std::memory_order_acquire);
   if (!l && make) leaf.store(l = reinterpret_cast<Leaf*>(new std::atomic<Res*>[1 << leaf_bits]{}), std::memory_order_release);  // g_buffers_lock
