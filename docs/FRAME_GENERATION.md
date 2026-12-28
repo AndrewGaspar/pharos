@@ -674,7 +674,7 @@ yet.
 | Origins | one more whenever the display mode changes, on the thread that owns the window. At the start of the game that is about 4.5 s after the first device; no other late ones in 340 runs | present 300, about 7 s after the first device | only a display mode change in the first seconds after that, or right after switching Frame Generation on in the game |
 | Odyssey | none in 290 runs | present 300, about 22 s after the first device | none seen |
 | Syndicate | two when the title screen is left (Quiver's Vulkan layer) | was the first complete 3D scene, so the same moment. Now present 300, once DLSS's own start is over | the title pressed within seconds of the logos |
-| Unity | one or two early, none seen later | as Syndicate | none seen |
+| Unity | none seen in 14 runs (the layer) | as Syndicate | none seen |
 
 Origins and Odyssey keep present 300: starting at the first present would put a cold start on top of Origins' mode
 change at the start of the game. In the lab, `[fg] hold_start=1` (Gaslight, Lumiere) leaves the start to the
