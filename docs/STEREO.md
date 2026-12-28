@@ -801,7 +801,7 @@ test now has the texts in x and z, and the build of r3 fails 922 of its checks. 
 in x and z too isn't known. If they do, Origins' shader finds no origin either, and a name's letters each decide for themselves. One `uidump 1` answers it, at
 the story save right after loading (`tools/lab/marker-look markers` or `alert` write one there anyway): the tracked quest's text at the top left is drawn by that
 shader in every recorded frame of six Origins runs (`build/marker-look`, 58 triangles, w 2.5). The dump must say which plane the letters lie in; `origin` alone
-no longer tells, as it is found in any plane. For that the build needs the field `plane` (branch uidump-plane, not in Aegis dev.54).
+no longer tells, as it is found in any plane. For that the build needs the field `plane` (not in Aegis dev.54).
 
 **The black strip at the map's edge is the game's** (measured in recordings; nothing was launched for it). In 3D the map ended 73 of 1920 pixels before the right
 edge in the left eye and 54 to 55 in the right one, the same in dev.53 (r2) and dev.54 (r3), with the centre at x 4287. Two things add up:

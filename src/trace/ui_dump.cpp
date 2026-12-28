@@ -127,6 +127,7 @@ void write_json(const std::wstring& path, const float* vertices) {
     }
     fputs(",\"tri\":[", f);  // [left, bottom, right, top, w] of each triangle with an area, in the view's -1..1
     bool first = true, has_origin = false;
+    const char* plane = "";
     float origin[2]{};
     for (UINT t = 0; d.streamed && t + 3 <= d.vertices; t += 3) {
       const UINT step = d.stride / 4;
@@ -152,12 +153,16 @@ void write_json(const std::wstring& path, const float* vertices) {
           const float m = (qu * vv - qv * uv) / det, n = (qv * uu - qu * uv) / det;
           origin[0] = x[0] + m * (x[1] - x[0]) + n * (x[2] - x[0]), origin[1] = y[0] + m * (y[1] - y[0]) + n * (y[2] - y[0]);
           has_origin = std::isfinite(origin[0]) && std::isfinite(origin[1]);
+          // Which of its coordinates the text is laid out in: the letter's area is largest there.
+          const float u[3]{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3]{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+          const float xy = std::abs(u[0] * v[1] - u[1] * v[0]), xz = std::abs(u[0] * v[2] - u[2] * v[0]), yz = std::abs(u[1] * v[2] - u[2] * v[1]);
+          plane = xy >= xz && xy >= yz ? "xy" : xz >= yz ? "xz" : "yz";
         }
       }
       first = false;
     }
     fputs("]", f);
-    if (has_origin) fprintf(f, ",\"origin\":[%.5f,%.5f]", origin[0], origin[1]);
+    if (has_origin) fprintf(f, ",\"origin\":[%.5f,%.5f],\"plane\":\"%s\"", origin[0], origin[1], plane);
     fputs("}", f);
   }
   fputs("\n],\"targets\":[", f);
