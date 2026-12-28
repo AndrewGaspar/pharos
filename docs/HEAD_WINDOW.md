@@ -107,21 +107,34 @@ main menu (*static*, approximate: no capture of the change to Options exists), t
 frame: cloud rays, the shadow cascades and their culling, indoor light, deferred lighting, sky and transparency. The window, the display and the swapchain were all 1920x1080, so a mismatch of sizes isn't needed. The
 eye tracker's program was on the GPU here as well. A0 and H haven't run.
 
-- **The likeliest cause is a known fault of the driver with DXVK's descriptor heaps on RTX 50 cards** (*public reports*, not tested
+- **A fault of ours that can do this: the light tiles' constants could be another shader's** (*static*, and *test* `written_test.cpp`
+  for the choice itself; not yet seen in a hang). For the window's corrections `camera.cpp` copies the whole constant buffer of the light shaders,
+  loop counts included. It took what the same context had last written into that buffer, even if another context had
+  filled it since. The engine shares its 8192-byte buffers between shaders: in two captures of the main menu the light tiles and the
+  ambient occlusion's capsules swap theirs from one frame to the next (*live*, `r25`). The capsules' block begins with a float, whose bits as a
+  count are a loop of about a thousand million turns. In the logs of both launches two buffers a frame came from another context, in every line until the first Options;
+  after it, in the launch that went on, the number moved between 2 and 0 while as many buffers were corrected (*live*), so
+  the buffers had changed hands and older copies may have been used. The path runs only with the head window on. Now the
+  newest write counts, a light block with an impossible count is left alone, and the log says how often the old way would have
+  been wrong ("there an older one of its own") and names the first cases.
+- **The other candidate is a known fault of the driver with DXVK's descriptor heaps on RTX 50 cards** (*public reports*, not tested
   here). [DXVK #6067](https://github.com/doitsujin/dxvk/issues/6067) has D3D11 games hanging with Xid 109, mostly with an Xid 31
   as well, on RTX 50 cards with drivers 615 to 620.85.02; `dxvk.enableDescriptorHeap = False` stopped it for the people there. DXVK 3.2.1 turns the
   heaps off on these cards ([#6099](https://github.com/doitsujin/dxvk/pull/6099)). The lab ran GE-Proton11-12, whose DXVK (v3.1.1-174) turns them
   on for NVIDIA drivers from 595.84 (*static*, its source); the neighbouring build v3.1.1-177 logged `descriptorHeap : 1` on an RTX 5070
   Laptop with 620.85.02, and 0 with that setting (*test*). Our hang had no Xid 31 line, and the lab's DXVK log was off. GE-Proton11-19 has DXVK 3.2.1-8.
-- **The light tiles are unlikely** (*static*, from captured shaders). The window moves the planes that sort lights into tiles.
+- **The moved planes themselves are harmless** (*static*, from captured shaders). The window moves the planes that sort lights into tiles.
   In the shaders read, a plane that is wrong, infinite or not a number can't lengthen a list past its buffer or keep a loop
-  going: the loops count to numbers the window leaves alone, and the one that follows a linked list only goes to earlier
+  going: the loops count to numbers the window doesn't change (but see the first point), and the one that follows a linked list only goes to earlier
   entries. Two shaders the window's constants also reach, `4115c807ecfd5f5a` (tiles) and `9b4d7a7e8f20ba58` (indoor
   volumes on cube map faces), were in no capture; `hang-runs` wrote them out and they read the same: the loops end at the game's own counts, and each
   writes one texel at its own thread's place. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
   would not end at an infinite depth. No way to such a depth was found, and the window doesn't touch it.
 - Since then the constants stay the game's own when the window's values aren't finite (*test*, `head_window_test.cpp`), and
   `[debug] light_tiles=0` leaves these corrections out altogether.
+- **Nothing of ours is released or made anew at the moment of the hang** (*live* logs). The first Options does start the per-eye copies'
+  learning again, which replaces 16 textures and buffers, but only after 90 frames of the new size; the hang came within three,
+  and its log has no such line. DLSS's two features are made once, in the menu.
 - **A window left behind** (*static*). When the game's camera was in none of the lists the engine builds, or its view had gone to
   another camera, the window stopped moving the camera but 3D went on using the last window's eyes. Now that ends after four
   Presents, and the log says why. Whether it happened in the hang isn't known: nothing logged it.
