@@ -20,6 +20,7 @@
 #include "ports/anvil12_camera.h"
 #include "ports/anvil12_out.h"
 #include "ports/anvil12_state.h"
+#include "ports/anvil12_streamline.h"
 
 namespace anvil12::shift {
 namespace {
@@ -119,10 +120,16 @@ bool listed(const std::vector<Slot>& list, const Constants& c) {
 }
 
 // ---------------------------------------------------------------- moving
+// What was changed in the game's memory, vec4 by vec4: anything it writes there itself replaces ours.
+struct Row {
+  UINT at;  // floats from the block's start
+  float before[4], after[4];
+};
 struct Moved {
-  std::vector<float> before, after;
+  std::vector<Row> rows;
   unsigned long long frame{};
 };
+constexpr UINT64 longest = 65536;  // no constant block is larger
 struct Tally {
   unsigned blocks{}, moved{};
   std::string fields;  // of the latest block that had some
@@ -131,12 +138,12 @@ std::mutex g_lock;  // everything below
 Settings g_settings;
 camera::Main g_main;
 bool g_main_fresh{};  // seen since the last present
-std::unordered_map<UINT64, Moved> g_moved;
-std::unordered_set<UINT64> g_done;  // looked at since the last present
+bool g_streamline_agrees{};  // it has once named the main view's position
+std::map<UINT64, Moved> g_moved;  // by address
 unsigned long long g_frame{};
 std::map<std::string, Tally> g_tally;  // by slot, since the last report
 struct {
-  unsigned unreadable, early, others, strays, frames;
+  unsigned unreadable, early, blind, others, strays, frames;
   UINT64 bytes, ticks;
 } g_total{};
 unsigned g_report_in{};
@@ -155,7 +162,12 @@ struct Block {
   char* memory{};
   std::vector<float> now, original;  // as it lies there, and as the game wrote it
   camera::View view{};
+  camera::Main camera;  // of a main view's own block
 };
+double apart(const camera::Vec& a, const camera::Vec& b) {
+  return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
+}
+constexpr double same_place = .01;
 struct Mapping {  // for the length of one submission
   std::map<Resource*, char*> open;
   char* of(UINT64 va, UINT64& left) {
@@ -175,9 +187,9 @@ struct Mapping {  // for the length of one submission
       if (data) r->object->Unmap(0, nullptr);
   }
 };
-void collect(const Use& use, std::vector<Constants>& out) {
+void collect(const Use& use, std::unordered_set<UINT64>& done, std::vector<Constants>& out) {
   auto add = [&](UINT64 va, UINT size, UINT base, UINT space) {
-    if (va && g_done.insert(va).second) out.push_back({va, size, base, space});
+    if (va && done.insert(va).second) out.push_back({va, size, base, space});
   };
   if (use.param->type == D3D12_ROOT_PARAMETER_TYPE_CBV) return add(use.value, 0, use.param->base, use.param->space);
   UINT base{};
@@ -197,7 +209,9 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
   Inside inside;
   LARGE_INTEGER t0, t1;
   QueryPerformanceCounter(&t0);
+  // Each block once per submission. Seeing one again later changes nothing, and its memory may have been reused.
   std::vector<Constants> wanted;
+  std::unordered_set<UINT64> done;
   {
     struct Hash {
       size_t operator()(const Use& u) const { return size_t(u.value * 0x9e3779b97f4a7c15ull ^ reinterpret_cast<uintptr_t>(u.param)); }
@@ -208,7 +222,7 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
       auto l = g_lists.find(lists[i]);
       if (l == g_lists.end()) continue;
       for (const auto& use : l->second->uses)
-        if (seen.insert(use).second) collect(use, wanted);
+        if (seen.insert(use).second) collect(use, done, wanted);
     }
   }
   Mapping mapping;
@@ -228,50 +242,66 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
     fetch(b.now.data(), b.memory, bytes);
     g_total.bytes += bytes;
     b.original = b.now;
-    // Memory the game hasn't written since it was moved: start again from what the game wrote.
-    if (auto m = g_moved.find(c.va); m != g_moved.end()) {
-      if (m->second.after.size() == b.now.size() && !memcmp(m->second.after.data(), b.now.data(), bytes))
-        b.original = m->second.before;
-      else
-        g_moved.erase(m);
-    }
+    // Rows the game hasn't written since they were moved: start again from what the game wrote. Blocks can overlap,
+    // since a root constant buffer's length isn't known.
+    for (auto m = g_moved.lower_bound(c.va > longest ? c.va - longest : 0); m != g_moved.end() && m->first < c.va + bytes; ++m)
+      for (const auto& row : m->second.rows) {
+        const UINT64 at = m->first + row.at * 4;
+        if (at < c.va || at + 16 > c.va + bytes || (at - c.va) % 16) continue;
+        const size_t i = size_t(at - c.va) / 4;
+        if (!memcmp(&b.now[i], row.after, 16)) memcpy(&b.original[i], row.before, 16);
+      }
     if (c.base == camera::layout.base && c.space == camera::layout.space) {
-      camera::Main found;
-      b.view = camera::read(b.original.data(), b.original.size(), found);
+      const auto& found = b.camera;
+      b.view = camera::read(b.original.data(), b.original.size(), b.camera);
       if (b.view == camera::View::main) {
-        double apart = 0;
-        for (int i = 0; i < 3; ++i) apart = std::max(apart, std::abs(found.eye[i] - g_main.eye[i]));
-        if (!g_main_fresh)
+        if (!g_main_fresh || (apart(found.eye, g_main.eye) > same_place && apart(found.eye_before, g_main.eye) < same_place)) {
+          // The frame's camera, or already the next frame's: a game may submit that before it presents this one.
           g_main = found, g_main_fresh = true;
-        else if (apart > .01)  // a second view with the same lens
-          b.view = camera::View::other, ++g_total.strays;
+          camera::Vec eye{}, right{};
+          g_streamline_agrees |= streamline::camera(eye.data(), right.data()) && apart(eye, found.eye) < same_place;
+        } else if (apart(found.eye, g_main.eye) > same_place && apart(found.eye, g_main.eye_before) > same_place) {
+          b.view = camera::View::other, ++g_total.strays;  // a second view with the same lens
+        }
       } else if (b.view == camera::View::other) {
         ++g_total.others;
       }
     }
     blocks.push_back(std::move(b));
   }
-  // Until this frame's camera is seen, the last one's serves: right while the camera stands still.
-  if (!g_main_fresh) g_total.early += unsigned(blocks.size());
+  // Lists can be submitted before the main view's block is seen. The game tells Streamline the same camera earlier, so
+  // look for that one and the last one seen. Without it only the last one is left: right while the camera stands still.
+  camera::Main main = g_main;
+  camera::Vec eye{}, right{};
+  const bool told = g_main.known && g_streamline_agrees && streamline::camera(eye.data(), right.data());
+  if (told && apart(eye, g_main.eye) > same_place) main = {eye, right, g_main.eye, g_main.right, true};
+  if (!g_main_fresh) g_total.early += unsigned(blocks.size()), g_total.blind += told ? 0 : unsigned(blocks.size());
   for (auto& b : blocks) {
     auto next = b.original;
     std::vector<camera::Field> fields;
     // A shadow map is the same for every eye, and so is all the data in its own camera's block.
     if (g_settings.distance && b.view != camera::View::other && !listed(g_settings.skip, b.at) &&
         (g_settings.only.empty() || listed(g_settings.only, b.at)))
-      fields = camera::find(next.data(), next.size(), g_main);
-    camera::move(next.data(), fields, g_main, g_settings.distance);
+      fields = camera::find(next.data(), next.size(), b.view == camera::View::main ? b.camera : main);
+    camera::move(next.data(), fields, b.view == camera::View::main ? b.camera : main, g_settings.distance);
     if (g_report_in || g_settings.distance) {
       auto& t = g_tally[slot_name(b.at)];
       ++t.blocks;
       if (!fields.empty()) ++t.moved, t.fields = camera::describe(fields);
     }
-    for (size_t i = 0; i + 4 <= next.size(); i += 4)
+    Moved moved{{}, g_frame};
+    for (size_t i = 0; i + 4 <= next.size(); i += 4) {
+      // Memory the game leaves alone changes here while an earlier frame may still read it: once per new distance.
       if (memcmp(&next[i], &b.now[i], 16)) memcpy(b.memory + i * 4, &next[i], 16);
-    if (fields.empty())
+      if (!memcmp(&next[i], &b.original[i], 16)) continue;
+      auto& row = moved.rows.emplace_back();
+      row.at = UINT(i);
+      memcpy(row.before, &b.original[i], 16), memcpy(row.after, &next[i], 16);
+    }
+    if (moved.rows.empty())
       g_moved.erase(b.at.va);
     else
-      g_moved[b.at.va] = {std::move(b.original), std::move(next), g_frame};
+      g_moved[b.at.va] = std::move(moved);
   }
   QueryPerformanceCounter(&t1);
   g_total.ticks += UINT64(t1.QuadPart - t0.QuadPart);
@@ -282,10 +312,10 @@ void report() {
   QueryPerformanceFrequency(&hz);
   const double n = std::max(g_total.frames, 1u);
   out::line("shift: distance %.4f, %u frames, per frame %.0f KB read, %.2f ms, %.1f blocks not readable, %.1f before the "
-            "camera, %.1f of other views, %.1f of a second main view",
+            "camera (%.1f of them with last frame's), %.1f of other views, %.1f of a second main view",
             g_settings.distance, g_total.frames, double(g_total.bytes) / 1024 / n,
-            double(g_total.ticks) * 1000 / double(hz.QuadPart) / n, g_total.unreadable / n, g_total.early / n, g_total.others / n,
-            g_total.strays / n);
+            double(g_total.ticks) * 1000 / double(hz.QuadPart) / n, g_total.unreadable / n, g_total.early / n, g_total.blind / n,
+            g_total.others / n, g_total.strays / n);
   out::line("shift: camera at %.4f %.4f %.4f, right %.5f %.5f %.5f%s", g_main.eye[0], g_main.eye[1], g_main.eye[2],
             g_main.right[0], g_main.right[1], g_main.right[2], g_main.known ? "" : " (never seen)");
   for (const auto& [slot, t] : g_tally)
@@ -298,16 +328,34 @@ void report() {
   g_tally.clear();
   g_total = {};
 }
+// Puts back what no list has read for a while, unless the game has written there since.
+void retire() {
+  Inside inside;
+  Mapping mapping;
+  for (auto m = g_moved.begin(); m != g_moved.end();) {
+    if (m->second.frame + 64 > g_frame) {
+      ++m;
+      continue;
+    }
+    for (const auto& row : m->second.rows) {
+      UINT64 left{};
+      float now[4];
+      auto* memory = mapping.of(m->first + row.at * 4, left);
+      if (!memory || left < 16) continue;
+      fetch(now, memory, 16);
+      if (!memcmp(now, row.after, 16)) memcpy(memory, row.before, 16);
+    }
+    m = g_moved.erase(m);
+  }
+}
 void present() {
   std::lock_guard guard(g_lock);
   ++g_frame;
   if (g_settings.distance) ++g_total.frames;
   if (g_report_in && !--g_report_in) report();
-  g_done.clear();
   g_main_fresh = false;
+  if (g_frame % 8 == 0) retire();
   if (g_frame % 30 == 0) {
-    // Moved memory nothing has read for a while was either written over or left alone by the game.
-    std::erase_if(g_moved, [](const auto& m) { return m.second.frame + 600 < g_frame; });
     if (auto s = settings(); !(s == g_settings)) {
       if (g_total.frames) report();
       g_settings = std::move(s);

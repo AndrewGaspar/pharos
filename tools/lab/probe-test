@@ -47,7 +47,8 @@ run plain none; run off off; run on on; run outside on outside; run followed vie
 view() {  # name, [shift] enabled, distance in the ini, then the program's arguments: the distances to expect
   local dir=$work/$1 enabled=$2 distance=$3; shift 3
   rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
-  cp "$build/ports/anvil12-probe-test/anvil12-view-test.exe" "$build/ports/anvil12-view/d3d12.dll" "$dir/game/"
+  cp "$build/ports/anvil12-probe-test/anvil12-view-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
+    "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
   printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\n' "$enabled" "$distance" > "$dir/game/anvil12-probe.ini"
   echo 4 > "$dir/out/probe-capture"  # a capture of four presents
   (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-view-test.exe "$@") \
@@ -63,7 +64,7 @@ fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ $(picture plain) == "$(picture followed)" ]] || bad "the move changes a picture that has no camera it knows"
 [[ $(ls "$work/outside/game" | wc -l) == 5 && -z $(ls "$work/outside/out") ]] || bad "outside the lab, it wrote something"
 [[ $(grep -c '^PRESENT' "$work/view-moved/out/probe/frame-1.txt") == 4 ]] || bad "a capture of four presents doesn't hold four"
-grep -q 'probe: [0-9]* presents and 0 Streamline frames' "$work/view-moved/out/anvil12-probe.log" || bad "no line with the present rate"
+grep -q 'probe: [0-9]* presents and [1-9][0-9]* Streamline frames' "$work/view-moved/out/anvil12-probe.log" || bad "no line with the present rate"
 grep -q 'shift: built in, off' "$work/view-off/out/anvil12-probe.log" || bad "the move is not off by default"
 grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Streamline's library loaded unnoticed"
 [[ $(grep -c 'streamline: sl[A-Za-z]* wrapped' "$work/on/out/anvil12-probe.log") == 4 ]] || bad "Streamline's four functions are not wrapped"

@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "ports/anvil12_streamline_types.h"
+
 using Microsoft::WRL::ComPtr;
 namespace {
 #define CHECK(x)                                                                                       \
@@ -22,7 +24,8 @@ namespace {
     const HRESULT hr_ = (x);                                                                           \
     if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
   } while (0)
-constexpr UINT frames = 200, turn_ends = 20, live_at = 96, live_by = 140;
+constexpr UINT frames = 200, turn_ends = 40, live_at = 96, live_by = 140;
+constexpr UINT unbound_from = 60, unbound_to = 150;  // the still block isn't used in between
 constexpr UINT scene_size = 5376, cull_size = 1280, still_size = 512;  // bytes
 const char shader[] = R"(
 cbuffer Scene : register(b0, space1) { float4 scene[336]; };
@@ -111,10 +114,10 @@ Out scene(const Frame& f, double s) {
   o.put(1200, sun, 1, 0), o.put(1216, grid, 1, 8), o.put(1232, size, 1, 1. / 1080);
   return o;
 }
+Camera light(const Frame& f) { return {.7, -.9, {f.now.eye[0] - 80, f.now.eye[1] + 40, 120}}; }
 Out shadow(const Frame& f) {  // a sun shadow map's: its own view, an orthographic lens, the main camera's data beside it
   Out o = scene(f, 0);
-  const Camera light{.7, -.9, {f.now.eye[0] - 80, f.now.eye[1] + 40, 120}};
-  o.put(64, light.to_world()), o.put(256, light.to_view());
+  o.put(64, light(f).to_world()), o.put(256, light(f).to_view());
   o.put(448, M{{{.02, 0, 0, 0}, {0, .02, 0, 0}, {0, 0, .001, .5}, {0, 0, 0, 1}}});
   return o;
 }
@@ -130,6 +133,27 @@ Out cull(const Frame& f, double s) {
     for (double& x : planes.m[n]) x /= std::sqrt(length);
   }
   o.put(128, planes), o.put(192, planes.turned()), o.put(256, vp.turned());
+  // Side planes that aren't neighbours: near, left, far, right.
+  M mixed;
+  for (int i = 0; i < 4; ++i) mixed.m[0][i] = vp.m[3][i], mixed.m[1][i] = planes.m[0][i], mixed.m[2][i] = -vp.m[3][i], mixed.m[3][i] = planes.m[1][i];
+  mixed.m[0][3] -= .1, mixed.m[2][3] += 5000;
+  o.put(320, mixed);
+  // Micropolygon culling: a record for each of several views, with a camera-relative matrix and the eye in a high and a low part.
+  auto record = [&](size_t at, const Camera& unmoved, double by, double step) {
+    const M turn = unmoved.rotation().turned();
+    o.put(at, lens(fx, fy, f.jx, f.jy) * turn);
+    double high[3], low[3];
+    const auto moved = unmoved.beside(by);
+    for (int i = 0; i < 3; ++i) {
+      const double coarse = step ? std::round(unmoved.eye[i] / step) * step : double(float(unmoved.eye[i]));
+      low[i] = unmoved.eye[i] - coarse, high[i] = coarse + moved.eye[i] - unmoved.eye[i];
+    }
+    const double size[3] = {1280, 720, 1. / 1280};
+    o.put(at + 64, high, 1, 0), o.put(at + 80, low, 1, 0), o.put(at + 96, size, 1, 1. / 720);
+  };
+  record(384, f.now, s, 0);
+  record(496, light(f), 0, 0);
+  record(608, f.now, s, 8);
   return o;
 }
 Out still(const Frame& f, double s) {
@@ -212,21 +236,38 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12DescriptorHeap> visible;
   CHECK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&visible)));
   const UINT step = dev->GetDescriptorHandleIncrementSize(hd.Type);
-  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12CommandAllocator> allocator, early_allocator;
   CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+  CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&early_allocator)));
   ComPtr<ID3D12GraphicsCommandList> list;
   CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
   CHECK(list->Close());
+  ComPtr<ID3D12GraphicsCommandList> early;
+  CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, early_allocator.Get(), nullptr, IID_PPV_ARGS(&early)));
+  CHECK(early->Close());
+  namespace sl = anvil12::sl;
+  HMODULE interposer = LoadLibraryW(L"sl.interposer.dll");
+  auto* set_constants = interposer ? reinterpret_cast<sl::SetConstants*>(GetProcAddress(interposer, "slSetConstants")) : nullptr;
+  if (!set_constants) return printf("FAILED: no stand-in for Streamline\n"), 1;
   ComPtr<ID3D12Fence> fence;
   CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
   HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
+  // Lists of one frame can come after the next one's, and a frame can be submitted before the last is presented.
   Camera last{.107, -.035, {-6267.691, 2315.388, 2.973}};
   unsigned checked = 0;
   for (UINT frame = 0; frame < frames; ++frame) {
     Frame f{last, last, 1e-4 * (frame % 7) - 3e-4, 1e-3 * (frame % 5) - 2e-3};
     if (frame && frame < turn_ends) f.now.eye[0] += .08, f.now.eye[1] -= .03, f.now.yaw += .002;
     last = f.now;
+    {
+      sl::Constants c{};
+      c.type = sl::Constants::id, c.version = 2;
+      const M axes = f.now.rotation();
+      for (int i = 0; i < 3; ++i) c.position[i] = float(f.now.eye[i]), c.right[i] = float(axes.m[i][0]);
+      sl::Viewport view{{nullptr, sl::Viewport::id, 1}, 0};
+      set_constants(&c, nullptr, &view);
+    }
     const UINT slot = frame % 4, at = slot * slot_size;
     // The game writes: the main view, a shadow view, the culling constants. The still block is written only once.
     const auto a = scene(f, 0), b = shadow(f), c = cull(f, 0);
@@ -242,27 +283,36 @@ int main(int argc, char** argv) {
     }
     CHECK(allocator->Reset());
     CHECK(list->Reset(allocator.Get(), pipeline.Get()));
+    CHECK(early_allocator->Reset());
+    CHECK(early->Reset(early_allocator.Get(), pipeline.Get()));
     ID3D12DescriptorHeap* heaps[] = {visible.Get()};
-    list->SetDescriptorHeaps(1, heaps);
-    list->SetComputeRootSignature(root.Get());
-    list->SetComputeRootConstantBufferView(1, va + still_at);
-    list->SetComputeRootUnorderedAccessView(3, output->GetGPUVirtualAddress());
+    const bool with_still = frame < unbound_from || frame >= unbound_to;
+    for (auto* l : {early.Get(), list.Get()}) {
+      l->SetDescriptorHeaps(1, heaps);
+      l->SetComputeRootSignature(root.Get());
+      if (with_still && l == list.Get()) l->SetComputeRootConstantBufferView(1, va + still_at);
+      l->SetComputeRootUnorderedAccessView(3, output->GetGPUVirtualAddress());
+    }
     const auto gpu = visible->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(slot) * 4 * step;
-    auto copy = [&](UINT table, UINT what, UINT to, UINT bytes) {
-      list->SetComputeRootDescriptorTable(0, {gpu + UINT64(table) * step});
+    auto copy = [&](ID3D12GraphicsCommandList* l, UINT table, UINT what, UINT to, UINT bytes) {
+      l->SetComputeRootDescriptorTable(0, {gpu + UINT64(table) * step});
       const UINT values[2] = {what, to / 16};
-      list->SetComputeRoot32BitConstants(2, 2, values, 0);
-      list->Dispatch(bytes / 16, 1, 1);
+      l->SetComputeRoot32BitConstants(2, 2, values, 0);
+      l->Dispatch(bytes / 16, 1, 1);
     };
-    // The shadow and the culling pass come before anything that reads the main view's block.
-    copy(2, 0, 5632, scene_size), copy(0, 1, 11264, cull_size), copy(0, 0, 0, scene_size), copy(0, 2, 12544, still_size);
+    // The culling and shadow passes are submitted before anything that reads the main view's block.
+    copy(early.Get(), 2, 0, 5632, scene_size), copy(early.Get(), 2, 1, 11264, cull_size);
+    CHECK(early->Close());
+    copy(list.Get(), 0, 0, 0, scene_size);
+    if (with_still) copy(list.Get(), 0, 2, 12544, still_size);
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Transition = {output.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
     list->ResourceBarrier(1, &barrier);
     list->CopyResource(readback.Get(), output.Get());
     CHECK(list->Close());
-    ID3D12CommandList* lists[] = {list.Get()};
+    ID3D12CommandList* lists[] = {early.Get(), list.Get()};
     queue->ExecuteCommandLists(1, lists);
+    queue->ExecuteCommandLists(1, lists + 1);
     CHECK(queue->Signal(fence.Get(), frame + 1));
     CHECK(fence->SetEventOnCompletion(frame + 1, event));
     if (WaitForSingleObject(event, 20000) != WAIT_OBJECT_0) return printf("FAILED: the GPU did not finish\n"), 1;
@@ -281,12 +331,15 @@ int main(int argc, char** argv) {
       const double s = late ? second : first, culled = late ? 0 : s;
       const auto* got = reinterpret_cast<const float*>(result);
       if (!equal("main view", frame, got, scene(f, s).v, !s) || !equal("shadow view", frame, got + 1408, b.v, true) ||
-          !equal("culling", frame, got + 2816, cull(f, culled).v, !culled) ||
-          !equal("still block", frame, got + 3136, still(f, s).v, !s))
+          // Nothing can know the camera before the very first frame has shown it.
+          (frame && !equal("culling", frame, got + 2816, cull(f, culled).v, !culled)) ||
+          (with_still && !equal("still block", frame, got + 3136, still(f, s).v, !s)))
         return 1;
       ++checked;
     }
-    CHECK(chain->Present(0, 0));
+    // While the camera moves, two frames are submitted before two presents.
+    if (frame >= turn_ends || frame % 2)
+      for (UINT i = 0; i < (frame < turn_ends ? 2 : 1); ++i) CHECK(chain->Present(0, 0));
   }
   CHECK(dev->GetDeviceRemovedReason());
   printf("moved %g then %g: %u frames right\n", first, second, checked);

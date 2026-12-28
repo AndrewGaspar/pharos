@@ -3,7 +3,8 @@
 The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
-**State, 2026-12-27:** built, passes its offline test. Not loaded in any game yet. Everything said about a game here comes from
+**State, 2026-12-27:** built, passes its offline test. Not loaded in any game yet. The agent working on Shadows reviewed
+the first version against that game's shaders (static); its findings are in the code and below. Everything said about a game here comes from
 Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from the shader files (static).
 
 ## How it works
@@ -15,7 +16,10 @@ Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from 
   those fields along the camera's right axis, in the game's own upload memory. Every block is searched, **whatever its slot**, because Shadows'
   virtual geometry culling reads `b0/space4` only.
 - Blocks of other views (shadow maps) are recognised and left alone: their own projection differs from the main one beside it.
-- A block the game doesn't write again is remembered, so it isn't moved twice, and is put back at distance 0.
+- What was moved is remembered row by row. Rows the game doesn't write again aren't moved twice, and are put back at distance 0 or
+  when no list has read them for 64 frames.
+- Lists submitted before the frame's camera block are searched with the camera the game told Streamline, once that has been seen to agree. A
+  camera that follows on from the last one is taken as the next frame's, since a game may submit that before it presents.
 - Only constants change, through Direct3D. Nothing in the game's executable or files, and nothing handed to Streamline.
 
 It is a build of its own, `anvil12-view`; the probe (`anvil12-probe`) has none of this in it. The rules in
@@ -41,14 +45,16 @@ read, and how long the search took.
 **Offline checks** (`tools/lab/probe-test`):
 
 - The GPU copies out the blocks it reads, and they are compared with blocks made for a camera that really stands there: while
-  the camera turns and moves, at rest, after a live change, with a slot skipped, and back at 0. A shadow view's block must come through unchanged to the bit,
+  the camera turns and moves, at rest, after a live change, with a slot skipped, and back at 0. Culling is submitted before the camera block, two
+  frames before two presents, one block goes unused for a while, and one is shaped like micropolygon culling with several views. A shadow view's block must come through unchanged to the bit,
   and at distance 0 so must everything. An error of 4 mm fails the test.
 - With eight threads recording, a picture without a known camera stays identical.
-- The search takes 2.2 ms for as many bytes as Resynced binds in a frame (measured on the laptop, one thread, made-up data). Reading the game's
+- The search takes 2.8 ms for as many bytes as Resynced binds in a frame (measured on the laptop, one thread, made-up data). Reading the game's
   memory comes on top; the log gives the total. Enough for this experiment, too slow for a second eye: there, remember which slots hold what.
 - Checked by hand, not in the test: on a camera block from Mirage's memory it finds every field that Bifrost moves by its hand-made
   table and gives the same values. It also finds nine more fields there that Bifrost leaves (rows 84, 92, 106, 114, 134, 146, 147, 150
-  and 154). Whether a pass reads those was not checked. Five million random rows gave no false find.
+  and 154). Whether a pass reads those was not checked. Five million made-up rows, a sixth of them of
+  unit length as planes are, gave no false find.
 
 ## The same layout in both games
 
@@ -78,8 +84,9 @@ code moves whatever it finds there, and its log will say what that was.
 | `b0/space5`, 512 bytes | one drawing pass: view and previous view | **shift** |
 | `b0/space3`, 512 bytes | part of the depth reprojection for culling (7 items) | **unknown**: only a projection was seen |
 | `b0/space3`, 768 bytes | the GI denoiser (MSD) and its upscale | **leave**: rotations, projections and the step since the last frame. That step is the same for a moved camera, except while turning |
-| `b0/space4`, 23.7 KB, and `b0/space1` | micropolygon culling (`mphculling`), 30 items. In Shadows `b0/space4` only | **unknown** |
-| `b0/space4` and `space5`, no `b0/space1` | the depth pyramid's visibility test (`hierarchicalvisibility`), 31 items | **unknown** |
+| `b0/space4`, 23.7 KB, and `b0/space1` | micropolygon culling (`mphculling`), 30 items. In Shadows `b0/space4` only | **shift** the eye's position, one per view (static). It is stored in a high and a low part; only the high part moves. The matrices beside it are relative to the camera and stay |
+| `b0/space5`, 304 bytes, no `b0/space1` | the depth pyramid's visibility test (`hierarchicalvisibility`), 31 items | **shift**, the same high part (static, from Shadows). Making the pyramid itself: **leave** |
+| `b0/space2`, 15 KB; `b0/space5`, 1,456 bytes | instance culling (`cullinstances`, `instanceculling`): planes and positions | **shift** expected (static, from Shadows) |
 | `b0/space3`, 188 bytes, no `b0/space1` | terrain patch occlusion culling | **unknown** |
 | `b0/space3`, 72 bytes | clusters of lights and decals | **unknown**: may be made for the camera on the CPU |
 | `b0/space0`, 23.4 KB, one for the whole frame | declared in 38 of the frame's 127 shader files: lights, shadow masks, water, GI | **unknown**: probably light lists and shadow matrices |
@@ -93,6 +100,13 @@ code moves whatever it finds there, and its log will say what that was.
 | Exposure, bloom, tone mapping | | **leave**: no camera seen |
 | `ComposeUICompute` | HUD | **leave**: it reads no camera block |
 
+**Different in Shadows** (static, from the review): slots and sizes, so nothing here keys on them. Pass batch culling takes up to 16 planes. Only
+there: `terrain.hlsl`, `terraindeferredgbuffer`, `newsslr`, `aerialperspective`, `skylookups`, `volumetricclouds`, `cloudsreconstruction`,
+`triangleculling`, `batchcompaction`; all **unknown**. In both games rows 64 and 65 of `b0/space1` bend the world with distance from a centre,
+probably the camera's place. The search leaves that alone, so both eyes would share one bend.
+
+**The log should confirm** that row 57 of `b0/space1` is the eye's position: `point@912`. Many shaders subtract it from positions, some row 58 as well.
+
 Not reachable this way, so a fault may come from here:
 
 - 141 table bindings read a 100 MB buffer that the CPU writes, mostly instance culling, skinning, hair and unnamed drawing shaders. If objects
@@ -100,6 +114,7 @@ Not reachable this way, so a fault may come from here:
 - About 0.3 MB a frame is copied from upload memory into GPU buffers (instance hashes, light volumes and others).
 - `b1/space0`, 112 bytes, lies in memory the CPU can't read. Fog, reflections, GI probes, hair and local tone mapping read it.
 - What the game leaves out on the CPU before Direct3D sees it.
+- Command bundles are not followed. The log has a line `first use l ExecuteBundle` if the game uses one; Resynced's frame had none.
 
 ## What a right result looks like (written before the run)
 
@@ -128,7 +143,7 @@ noise. At 1920 pixels wide and the captured field of view, a point moves left by
 | Some objects stay still, others move | objects stored relative to the camera: the CPU-written instance buffer |
 | Objects vanish or flicker inside the picture, worst near other objects' edges | depth pyramid test or its reprojection: `hierarchicalvisibility`, `b0/space3` 512 |
 | Objects vanish at one side of the picture | side planes: `b0/space4` culling, `mphculling`; if both are moved, the CPU |
-| Only fine detail or whole clusters vanish | `mphculling`, `b0/space4` 23.7 KB |
+| Only fine detail or whole clusters vanish | `mphculling`, `b0/space4` 23.7 KB. While moving: first look at "before the camera (... with last frame's)" in the log, which must be 0 |
 | Shadows slide over the ground by the move | sun shadow mask or light matrices in `b0/space0` made relative to the camera |
 | Lamps light the wrong patch, in squares | light clusters, `b0/space3` 72 |
 | Dark or light rims that follow edges, wrong contact shadows | ambient occlusion, screen-space shadow: inverse matrices in their own blocks |

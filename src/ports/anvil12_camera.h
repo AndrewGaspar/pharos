@@ -34,6 +34,7 @@ enum class Kind : uint8_t {
   columns,          // the same in the other storage order
   place,            // to world: the camera's position in the last column (w, w, w)
   point, opposite,  // the position itself or its negative in xyz; also "place" in the other storage order
+  split,            // the position in two vec4s, a coarse part and the rest: the coarse part moves
   unproject,        // clip to world, a row per vec4
   unproject_columns,
 };

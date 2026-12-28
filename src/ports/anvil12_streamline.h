@@ -12,4 +12,6 @@ void frame_begin(unsigned long long frame);
 void frame_end();
 // How often the game has set constants for its first viewport: once per frame of its own.
 unsigned long long frames();
+// The camera it set last for that viewport. False if it never has.
+bool camera(double eye[3], double right[3]);
 }  // namespace anvil12::streamline

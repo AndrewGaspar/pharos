@@ -26,6 +26,7 @@ struct Test {
     const double a = std::abs(x - eye[0]), b = std::abs(y - eye[1]), c = std::abs(z - eye[2]);
     return a < close && b < close && c < close ? std::max({a, b, c}) : -1;
   }
+  static double size(const float* p) { return std::abs(p[0]) + std::abs(p[1]) + std::abs(p[2]); }
   static bool unit(const float* p) {
     return std::abs(double(p[0]) * p[0] + double(p[1]) * p[1] + double(p[2]) * p[2] - 1) < 1e-3;
   }
@@ -43,6 +44,8 @@ struct Test {
       if (left >= 12 && row(i + 8) >= 0) return found(Kind::rows, 3, std::max(pair, row(i + 8)));
       if (unit(v + i) && unit(v + i + 4)) return found(Kind::rows, 2, pair);
     }
+    // A side plane between others. A matrix's row can't get here: its neighbours would have matched.
+    if (unit(v + i) && row(i) >= 0) return found(Kind::rows, 1, row(i));
     if (left >= 16 && column(i, 0) >= 0 && column(i, 1) >= 0 && (column(i, 2) >= 0 || column(i, 3) >= 0))
       return found(Kind::columns, 4, std::max({column(i, 0), column(i, 1), column(i, 2), column(i, 3)}));
     if (left >= 12)
@@ -58,6 +61,9 @@ struct Test {
         return found(Kind::unproject_columns, 4, d);
     }
     if (const double d = same(v[i], v[i + 1], v[i + 2]); d >= 0) return found(Kind::point, 1, d);
+    if (left >= 8 && size(v + i + 4) > 0 && size(v + i + 4) < size(v + i))
+      if (const double d = same(double(v[i]) + v[i + 4], double(v[i + 1]) + v[i + 5], double(v[i + 2]) + v[i + 6]); d >= 0)
+        return found(Kind::split, 2, d);
     if (const double d = same(-v[i], -v[i + 1], -v[i + 2]); d >= 0) return found(Kind::opposite, 1, d);
     return false;
   }
@@ -119,8 +125,9 @@ void move(float* block, const std::vector<Field>& fields, const Main& camera, do
         for (int r = 0; r < 3; ++r) add(v[r * 4 + 3], d[r]);
         break;
       case Kind::point:
+      case Kind::split:
       case Kind::opposite:
-        for (int i = 0; i < 3; ++i) add(v[i], f.kind == Kind::point ? d[i] : -d[i]);
+        for (int i = 0; i < 3; ++i) add(v[i], f.kind == Kind::opposite ? -d[i] : d[i]);
         break;
       case Kind::unproject:
         for (int r = 0; r < 3; ++r)
@@ -135,7 +142,7 @@ void move(float* block, const std::vector<Field>& fields, const Main& camera, do
 }
 
 std::string describe(const std::vector<Field>& fields) {
-  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "unproject", "unproject-t"};
+  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "split", "unproject", "unproject-t"};
   std::string text;
   for (const auto& f : fields)
     text += (text.empty() ? "" : " ") + std::string(names[int(f.kind)]) + (f.before ? "'" : "") + "@" + std::to_string(f.at * 4);
