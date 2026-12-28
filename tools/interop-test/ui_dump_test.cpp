@@ -189,7 +189,7 @@ int main() {
     check(count(j, "[-0.50000,-0.25000,-0.25000,0.00000,4.0000]") == 4, "the first quad, in both UI draws");
     check(count(j, "[0.00000,-0.25000,0.25000,0.00000,4.0000]") == 2, "the second instance, in one");
     check(count(j, "[0.50000,0.50000,0.75000,0.75000,2.0000]") == 2, "a draw by a shader nothing knows");
-    check(count(j, "[-0.25000,0.25000,0.00000,0.50000,3.0000]],\"origin\":[-0.40000,0.10000]}") == 1 && count(j, "origin") == 1, "a text's origin");
+    check(count(j, "[-0.25000,0.25000,0.00000,0.50000,3.0000]],\"origin\":[-0.40000,0.10000],\"plane\":\"xz\"}") == 1 && count(j, "origin") == 1, "a text's origin");
     check(count(j, "],\"targets\":[[1.00,2.00,3.00],[-4.00,5.00,6.00]]}") == 1, "the game's markers");
     check(count(j, ".0000]") == 10, "and no other triangle");
   }
