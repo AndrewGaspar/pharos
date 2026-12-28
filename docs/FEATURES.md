@@ -118,7 +118,7 @@ table in every game, with about the same experience. This page is written by `sc
 | 3D startup artwork | lab | lab | lab | no | no | no | no | no |
 
 - **Stereo 3D:** The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27). Options: `stereo.mode`, `stereo.separation`, `stereo.convergence`, `stereo.swap`, `stereo.show`, `stereo.effects`.
-- **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`.
+- **Full or half width, and 3D streams:** Full resolution for each eye where the display takes it, chosen by itself in a 3D stream. Options: `stereo.output`, `stereo.eye_size`.
 - **3D with FSR:** 3D on cards without DLSS. Uses the options of: Stereo 3D, FSR 3.1 upscaling.
 - **Markers and crosshair at their target's depth:** In 3D, icons and the crosshair sit where the thing they point at is. Options: `stereo.markers`.
 - **Enemy labels stay together, and HUD text stays flat:** In 3D, an enemy's level, health bar and prompt share one depth, and quest names keep their letters in line. Uses the options of: Markers and crosshair at their target's depth.
@@ -274,11 +274,11 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? | Whether the game has sliders of its own isn't recorded. |  |
 | HDR in a Quiver stream | ? | The game has HDR of its own; nobody has streamed it. |  |
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
-| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
-| Full or half width, and 3D streams | **yes** | The stream chose full width by itself. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
+| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D (tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
+| Full or half width, and 3D streams | **yes** | The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more: 21 % less GPU time in the lab (r28), not yet seen on a display. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
-| Enemy labels stay together, and HUD text stays flat | lab | Two enemies close together on the ground and the Loot prompt were not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57 |
+| Enemy labels stay together, and HUD text stays flat | lab | Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; [STEREO.md](STEREO.md) "Live with the fix (r26, three alerts at the same post"; r26 |
 | Mouse cursor at depth | lab |  | [STEREO.md](STEREO.md) "their mouse or left-stick cursor share the screen plane" |
 | First-person bow aims with one eye | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers"; r29 |
 | Head-tracked window | lab | Off by default; simulated eyes only. | [HEAD_WINDOW.md](HEAD_WINDOW.md) "Checked live" |
@@ -360,11 +360,11 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? | As Origins. |  |
 | HDR in a Quiver stream | ? | As Origins. |  |
 | HDR in 3D | ? | Not recorded. |  |
-| Stereo 3D | **yes** | That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. | [STEREO.md](STEREO.md) "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24 |
+| Stereo 3D | **yes** | That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. The flat picture where the display can't show 3D is Origins' code, not run in Odyssey. | [STEREO.md](STEREO.md) "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24 |
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | ? |  | [STEREO.md](STEREO.md) "Aegis keeps the old rules: no Odyssey capture at hand draws this shader" |
+| Enemy labels stay together, and HUD text stays flat | ? |  | [STEREO.md](STEREO.md) "no Odyssey capture at hand draws these two shaders" |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -1046,6 +1046,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The game's graphics settings in the Quiver panel | Odyssey | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |
+| Check the start in 3D on an Odyssey 3D: flat splash and logos, then 3D without a doubled frame | Origins | 4 | 1 | 7 | nobody |  |
 | Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
@@ -1078,6 +1079,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Record whether Syndicate's and Unity's cutscenes have bars at 32:9 and 16:10 | Syndicate, Unity | 3 | 1 | 5 | nobody |  |
 | Record which HDR sliders the games have themselves | Origins | 3 | 1 | 5 | nobody |  |
 | Run Syndicate and Unity on a real AMD card | Syndicate, Unity | 3 | 1 | 5 | nobody | neither game is installed on the Deck |
+| Run half the window's size per eye with Frame Generation and with FSR (tools/lab/half-check fg fsr) | Origins | 3 | 1 | 5 | nobody |  |
 | Try the games' own HDR in a Quiver HDR stream | Origins | 3 | 1 | 5 | nobody |  |
 | Add: HUD in the middle 16:9 | Unity | 4 | 4 | 4 | nobody |  |
 | Add: Longer draw distance | Syndicate, Unity | 4 | 4 | 4 | nobody |  |
@@ -1093,7 +1095,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| Capture an enemy's level badge in 3D in Odyssey and check its number | Odyssey | 2 | 1 | 3 | nobody |  |
+| Capture an enemy's level badge in 3D in Odyssey and check its number, and the "!" of an alerted enemy: Origins drew it as a second text after an icon | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |

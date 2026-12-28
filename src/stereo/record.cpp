@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/hook.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
@@ -108,6 +109,7 @@ struct RecFrame {
   std::vector<uint8_t> kinds;  // RecKind per command
   size_t bytes = 0;
   const char* bad = nullptr;
+  uint32_t passes = 0;  // command lists, draws and dispatches so far
   // Diagnostics: uploads by (kind, size).
   std::map<std::pair<int, size_t>, std::pair<size_t, size_t>> uploads;  // (kind, size) -> (count, bytes)
   double rec_ms = 0;
@@ -601,6 +603,12 @@ void rec_push(RecFn f, RecKind k) {
   if (!g_cur) return;
   g_cur->cmds.push_back(std::move(f));
   g_cur->kinds.push_back(uint8_t(k));
+  const size_t n = g_cur->cmds.size();
+  const bool fine = last_step_fine();
+  if (n % kStepCalls == 0 || (fine && n % kFineCalls == 0 && n >= kFineFrom && n < kFineTo))
+    last_step(Step::left_calls, uint32_t(n), g_rec_imm);
+  if (fine && (k == RecKind::Execute || k == RecKind::Draw || k == RecKind::Dispatch))
+    last_step(k == RecKind::Execute ? Step::pass_list : k == RecKind::Draw ? Step::pass_draw : Step::pass_dispatch, g_cur->passes++, g_rec_imm);
 }
 
 void rec_unsupported(const char* what) {
@@ -1400,8 +1408,10 @@ void rec_replay(const RecFrame* f, ID3D11DeviceContext* ctx, unsigned skip_mask)
   if (!f) return;
   const auto previous_gi_serial=gi_replay_serial;gi_replay_serial=f->serial;
   ++g_rec_replaying;
-  for (size_t i = 0; i < f->cmds.size(); ++i)
+  for (size_t i = 0; i < f->cmds.size(); ++i) {
+    if (i % kStepCalls == 0) last_step(i ? Step::replay_calls : Step::replay, uint32_t(i ? i : f->cmds.size()), ctx);
     if (!(skip_mask & (1u << f->kinds[i]))) f->cmds[i](ctx);
+  }
   --g_rec_replaying;
   gi_replay_serial=previous_gi_serial;
 }

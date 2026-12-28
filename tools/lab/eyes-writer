@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""tools/lab/eyes-writer <page> [seconds]   Plays an eye tracker for [head] viewer=eyes: writes hypxr-eyes' page (src/xr/eye_page.h)
+120 times a second until it is stopped. The viewer sways within +-150 mm sideways, +-60 mm up and 500 to 700 mm away, on
+the monotonic clock. An instance's page is <lab root>/instances/<instance>/lab/hypxr-eyes."""
+import math, mmap, os, struct, sys, time
+if not 2 <= len(sys.argv) <= 3: sys.exit(__doc__)
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644); os.ftruncate(fd, 112)
+m = mmap.mmap(fd, 112); seq = struct.unpack_from("<I", m, 8)[0] & ~1
+struct.pack_into("<II", m, 0, 0x53455948, 1)
+end = time.monotonic() + float(sys.argv[2]) if len(sys.argv) > 2 else math.inf
+while (t := time.monotonic()) < end:
+    x, y, z = .15 * math.sin(t * 1.1), .06 * math.sin(t * .7), .6 + .1 * math.sin(t * .5)
+    struct.pack_into("<I", m, 8, seq + 1)
+    struct.pack_into("<Iq6f64s", m, 12, 1, time.monotonic_ns(), x - .0315, y, z, x + .0315, y, z, b"pharos test writer")
+    seq = (seq + 2) & 0xffffffff; struct.pack_into("<I", m, 8, seq)
+    time.sleep(1 / 120)

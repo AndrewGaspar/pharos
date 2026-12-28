@@ -19,6 +19,7 @@
 #include "core/display.h"
 #include "core/hook.h"
 #include "core/d3d11_forward.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "core/lab.h"
 #include "core/screen.h"
@@ -65,6 +66,7 @@
 #include "world/stick_run.h"
 #include "core/vswap.h"
 #include "core/framedump.h"
+#include "trace/ui_dump.h"
 #include "core/mapstats.h"
 #include "core/peek.h"
 #include "core/frame_metrics.h"
@@ -222,6 +224,9 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     fg12_copy_proxy(self);
     return real_present(self, sync, flags);
   }
+  ComPtr<ID3D11DeviceContext> imm;
+  info.dev->GetImmediateContext(&imm);
+  last_step_present_begin(imm.Get(), config().debug_last_step, config().debug_gpu_steps);
   display_on_present(self);
 #ifdef AEGIS_ODYSSEY
   dialog_pan_on_present(self);  // the dialogue slice into the presented frame, before overlays draw
@@ -246,6 +251,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   if (lab_active()) {
     memtool_poll();
     framedump_on_present(self);
+    ui_dump_on_present(self);
   }
 #endif
   trace_on_present(self);
@@ -264,6 +270,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     npc_on_present();
     npc_units_on_present();
     framedump_on_present(self);
+    ui_dump_on_present(self);
     peek_on_present();
     cloth_on_present();
     teleport_on_present();
@@ -276,6 +283,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     if (stereo_active() && config().head.viewer == "openxr") fg12_flush_proxy(self);
     head::viewer_on_present(self, orig<decltype(hk_GetBuffer)>(self, SwapChain_GetBuffer), stereo_active(), stereo_wide(self));
   }
+  last_step(Step::real_present, sync, imm.Get());
   LARGE_INTEGER a, b, f;
   QueryPerformanceCounter(&a);
   HRESULT hr = S_OK;
@@ -286,6 +294,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   LARGE_INTEGER call;
   QueryPerformanceCounter(&call);
   if (plain) hr = real_present(self, sync, flags);
+  last_step_present_end();
   QueryPerformanceCounter(&b);
   QueryPerformanceFrequency(&f);
   // Frame Generation reports its own presents (core/frame_metrics.h); this one is the game's frame alone.
@@ -522,6 +531,7 @@ extern "C" {
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_DETACH) {
+    last_step_shutdown();
 #ifdef AEGIS_ODYSSEY
     if (port::active()) fov_touch_shutdown(), display_shutdown();
 #else
@@ -554,6 +564,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
       start_splash_watch(inst);
     lab_init();
     config_register_lab();
+    shaders_register_lab();
     if constexpr (title::origins) head_camera_init();
     if constexpr (title::origins) {
       teleport_register();

@@ -1,7 +1,10 @@
 // g++ -std=c++20 -Isrc tools/interop-test/head_window_test.cpp -o build/head_window_test && build/head_window_test
 #include "head/window.h"
+#include "rig/lighting.h"
 
 #include <cstdio>
+#include <cstring>
+#include <limits>
 using namespace aco::head;
 
 static int bad = 0;
@@ -74,6 +77,21 @@ int main() {
   w = look_through(s, lens, at(5, -5, -5));
   if (!(w.convergence > 0 && w.offset.x <= .2f * s.glass * lens.x / (s.width / 2) + 1e-3f)) ++bad, std::puts("FAIL reach");
   near("small movement", ease(.01f, .2f), .01f, 1e-4f);
+
+  // The light tiles' constants: moved with a real eye, left alone with one that isn't a number.
+  namespace rig = aco::rig;
+  float tiles[rig::lighting_ray_register + 1][4], as_given[rig::lighting_ray_register + 1][4];
+  for (auto& row : tiles) row[0] = .6f, row[1] = 0, row[2] = -.8f, row[3] = 2;
+  std::memcpy(as_given, tiles, sizeof tiles);
+  constexpr float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+  for (const float v : {nan, inf, -inf})
+    for (int i = 0; i < 4; ++i)
+      if (rig::shift_lighting_tiles(tiles, rig::LightingField::DeferredTiles, i ? 0 : v, 0, {i == 1 ? v : 0, i == 2 ? v : 0, i == 3 ? v : 0}) ||
+          std::memcmp(as_given, tiles, sizeof tiles))
+        ++bad, std::puts("FAIL light tiles: not a number");
+  if (!rig::shift_lighting_tiles(tiles, rig::LightingField::DeferredTiles, .1f, .2f, {1, 0, .5f})) ++bad, std::puts("FAIL light tiles");
+  near("light tile plane", tiles[0][3], 2 + .6f - .4f);
+  near("light tile ray", tiles[rig::lighting_ray_register][0], .7f);
   std::puts(bad ? "FAILED" : "ok");
   return bad != 0;
 }

@@ -3,8 +3,12 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <atomic>
+
 #include "core/config.h"
 #include "core/log.h"
+#include "core/quiver.h"
+#include "core/quiver_mod.h"
 #include "fg/color.h"
 #include "xr/eye_source.h"
 #include "xr/session.h"
@@ -21,7 +25,11 @@ bool viewer_eyes(Eyes& out) {
     viewer_setup(s);
     const float away = s.distance;
     const Eyes rest{{-half, 0, away}, {half, 0, away}, false};
-    return c.viewer == "eyes" ? xr::page_eyes(rest, out) : xr::session_eyes(rest, out);
+    if (c.viewer == "openxr") return xr::session_eyes(rest, out);
+    xr::page_eyes(rest, out);
+    static std::atomic<const char*> told{nullptr};
+    if (const char* from = xr::page_status(); from && told.exchange(from) != from) quiver_readout(quiver_sdk(), "head.eyes", from);
+    return true;
   }
   if (c.viewer == "sway") {
     const double turn = 6.283185307179586 * std::fmod(xr::seconds() / std::max(c.period, .1f), 1.);

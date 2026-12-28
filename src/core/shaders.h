@@ -44,6 +44,9 @@ const ShaderInfo* shader_info(ID3D11DeviceChild* shader);
 // Writes <dir>\<hash>.<vs|ps|cs>.dxbc and .asm (via d3dcompiler_47's D3DDisassemble).
 void shader_dump(const ShaderInfo& info, const std::wstring& dir);
 
+// The lab's verb "shaders HASH...": writes these into the run folder's shaders\, without the render thread, so also in a hang.
+void shaders_register_lab();
+
 std::string hex64(uint64_t v);
 
 // Lock-free check used on hot paths (PSSetShader): class of a shader object, None for anything

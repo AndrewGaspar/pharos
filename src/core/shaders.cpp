@@ -13,6 +13,7 @@
 #include <shared_mutex>
 #include <unordered_map>
 
+#include "core/lab.h"
 #include "core/log.h"
 #include "stereo/camera.h"
 #include "world/visibility_query.h"
@@ -254,6 +255,24 @@ void shader_dump(const ShaderInfo& info, const std::wstring& dir) {
       blob->Release();
     }
   }
+}
+
+void shaders_register_lab() {
+  if (!lab_active()) return;
+  lab_verb("shaders", [](const std::vector<std::string>& hashes, bool& ok) -> std::string {
+    if (hashes.empty()) return lab_error(ok, "usage: shaders HASH...");
+    std::vector<ShaderInfo> found;
+    {
+      std::shared_lock lock(g_mutex);
+      for (const auto& [shader, info] : g_shaders)
+        if (std::find(hashes.begin(), hashes.end(), hex64(info.hash)) != hashes.end()) found.push_back(info);
+    }
+    const std::wstring dir = out_dir() + L"\\shaders";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::string names;
+    for (const auto& info : found) shader_dump(info, dir), names += hex64(info.hash) + " ";
+    return json_str(names.empty() ? "none of them was created" : names);
+  });
 }
 
 } // namespace aco

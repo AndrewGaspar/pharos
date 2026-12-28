@@ -19,6 +19,8 @@ namespace aco {
 constexpr uint32_t kMaxShadowBytes = 65536;  // D3D11's largest constant buffer (Odyssey's FrameParams is 16 KB)
 
 void cbshadow_install(ID3D11DeviceContext* ctx);  // hooks Map/Unmap/UpdateSubresource
+// A new constant buffer, before the game has it: what is known of an older one at its address is void (its mapped memory too).
+void cbshadow_created(ID3D11Buffer* buf);
 void cbshadow_set_all(bool enabled);
 void cbshadow_watch(ID3D11Buffer* buf);
 // Shadows every constant buffer of this ByteWidth (for cbuffers rotated through a buffer pool).

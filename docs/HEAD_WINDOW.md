@@ -16,7 +16,9 @@ Everything below names how it was established: *test* (offline), *static* (read 
   - **Life-size** draws one metre of the game as one metre behind the display. The picture shows as much as a
     real window that size would (67.6 % of the game's view at 600 mm), and 150 mm moves the camera 0.146 m (*live*).
 - `viewer`: `fixed` (the position in `at`), `eyes` (HypXRland's eye page, `src/xr/eye_page.h`) or `openxr`
-  ([OPENXR.md](OPENXR.md)).
+  ([OPENXR.md](OPENXR.md)). `eyes` without a running `hypxr-eyes` is a fixed viewer in front of the display, and the
+  picture eases to the real one when the page appears (*test*: the page's reader under Proton). The options show which
+  ("Window view follows").
 - `motion`, `reach`, `depth`: the share of the movement used, its limit, and the share of the eye distance used.
 
 ## How it works
@@ -90,6 +92,81 @@ C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
 | The same, head swaying 90 mm twice a second | C | Follows alike in both; the polling can't show differences under some 10 ms |
 | Frame rate, off / centred / leaning 150 mm (miniature) | B | 90 to 93 / 88 to 91 / 92 to 93 fps |
 | Frame rate, `fixed` / `eyes` | B | 89.8 to 91.0 / 90.2 to 90.4 fps |
+
+## The hang of 2026-12-28
+
+On the first evening with the window on the Odyssey 3D G9 (RTX 5090, driver 620.85.02, half side by side, 165 fps with VSync, `viewer=eyes`),
+the GPU stopped with Xid 109 as Options was opened from the main menu, 11 s after that appeared (*live*, once). The
+likely cause is a fault of ours that is now fixed, the first one below; that isn't proven.
+
+**It happens in the lab too** (*live*, `hang-runs A` on the same card and driver, build 587f3a73, 1920x1080 at 165 fps, later that night):
+the first launch did 10 rounds without it, the second hung with Xid 109 on its first click on Options. Both hangs known in Origins came with
+the first Options of a launch. The second launch began with the first one's shaders in the driver's cache. By the timestamps, read after the stall of 4.9 s, the GPU had passed call 512 of the game's
+own drawing in frame 14949 and not call 576: before that frame's upscaler and before the right eye, while the menu was changing
+to Options. The renderer had gone on for two more frames and waited in Present. Timestamps say how far the GPU got, not which call or
+program is at fault. Calls 512 to 576 are about the last 64 before the upscaler; matched by order with an older capture of the
+main menu (*static*, approximate: no capture of the change to Options exists), they hold roughly the second half of the
+frame: cloud rays, the shadow cascades and their culling, indoor light, deferred lighting, sky and transparency. The window, the display and the swapchain were all 1920x1080, so a mismatch of sizes isn't needed. The
+eye tracker's program was on the GPU here as well. A0, H, P, V and L haven't run.
+
+**With the fix it ran clean** (*live*, `hang-runs A` with build 4a817716 the next morning, same card, driver, DXVK build and size):
+eight launches with three rounds each, no Xid. In six of the eight the log names the old fault: at the first change from the main menu
+to Options the context's own copy for the light tiles (`ab47b9209d4c0b68`, `2a06afd367972f4a`) was another shader's block, and
+the old way would have given them loops of 131 thousand to 151 million turns. That is the moment of last night's hang. The descriptor heaps were on in all
+eight, so they alone don't bring the hang at this rate. What this leaves open: the old build wasn't run again that morning, and the setup had
+changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hung in only one of two launches; and only the menus were run, not the world.
+
+- **A fault of ours that can do this: the light tiles' constants could be another shader's** (*static*; *test* `written_test.cpp`
+  for the choice itself; *live* that it was wrong in six of eight launches, above; no hang has been tied to it directly). For the window's corrections `camera.cpp` copies the whole constant buffer of the light shaders,
+  loop counts included. It took what the same context had last written into that buffer, even if another context had
+  filled it since. The engine shares its 8192-byte buffers between shaders: in two captures of the main menu the light tiles and the
+  ambient occlusion's capsules swap theirs from one frame to the next (*live*, `r25`). The capsules' block begins with a float, whose bits as a
+  count are a loop of about a thousand million turns. In the logs of both launches two buffers a frame came from another context, in every line until the first Options;
+  after it, in the launch that went on, the number moved between 2 and 0 while as many buffers were corrected (*live*), so
+  the buffers had changed hands and older copies may have been used. The path runs only with the head window on. Now the
+  newest write counts, a light block with an impossible count is left alone, and the log says how often the old way would have
+  been wrong ("there an older one of its own") and names the first cases. "Newest" is by the order of recording; what that can
+  get wrong, and the log line that counts it, is in STEREO.md, "Which write a bind reads".
+- **The other candidate is a known fault of the driver with DXVK's descriptor heaps on RTX 50 cards** (*public reports*; run P, with
+  them off, hasn't run). [DXVK #6067](https://github.com/doitsujin/dxvk/issues/6067) has D3D11 games hanging with Xid 109, mostly with an Xid 31
+  as well, on RTX 50 cards with drivers 615 to 620.85.02; `dxvk.enableDescriptorHeap = False` stopped it for the people there. DXVK 3.2.1 turns the
+  heaps off on these cards ([#6099](https://github.com/doitsujin/dxvk/pull/6099)). The lab ran GE-Proton11-12, whose DXVK (v3.1.1-174) turns them
+  on for NVIDIA drivers from 595.84 (*static*, its source); the neighbouring build v3.1.1-177 logged `descriptorHeap : 1` on an RTX 5070
+  Laptop with 620.85.02, and 0 with that setting (*test*). Our hang had no Xid 31 line, and the lab's DXVK log was off; in the clean runs DXVK logged them as on. GE-Proton11-19 has DXVK 3.2.1-8.
+- **The moved planes themselves are harmless** (*static*, from captured shaders). The window moves the planes that sort lights into tiles.
+  In the shaders read, a plane that is wrong, infinite or not a number can't lengthen a list past its buffer or keep a loop
+  going: the loops count to numbers the window doesn't change (but see the first point), and the one that follows a linked list only goes to earlier
+  entries. Two shaders the window's constants also reach, `4115c807ecfd5f5a` (tiles) and `9b4d7a7e8f20ba58` (indoor
+  volumes on cube map faces), were in no capture; `hang-runs` wrote them out and they read the same: the loops end at the game's own counts, and each
+  writes one texel at its own thread's place. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
+  would not end at an infinite depth. No way to such a depth was found, and the window doesn't touch it.
+- Since then the constants stay the game's own when the window's values aren't finite (*test*, `head_window_test.cpp`), and
+  `[debug] light_tiles=0` leaves these corrections out altogether.
+- **Nothing of ours is released or made anew at the moment of the hang** (*live* logs). The first Options does start the per-eye copies'
+  learning again, which replaces 16 textures and buffers, but only after 90 frames of the new size; the hang came within three,
+  and its log has no such line. DLSS's two features are made once, in the menu.
+- **A window left behind** (*static*). When the game's camera was in none of the lists the engine builds, or its view had gone to
+  another camera, the window stopped moving the camera but 3D went on using the last window's eyes. Now that ends after four
+  Presents, and the log says why. Whether it happened in the hang isn't known: nothing logged it.
+- **Another program on the GPU** (*live* logs, no proof either way). The G9's eye tracker runs CUDA jobs. It was running, its cameras
+  at a steady 60 a second before and after the hang, and Xid 109 is a timeout while switching between programs. But Resynced
+  hung with the same Xid on the same card at 19:01 on 2026-12-27, in the lab with moved cameras, four hours before the
+  tracker was installed, so the tracker isn't needed for this kind of hang. Run H puts such jobs beside the game.
+- `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). `P` is A with the
+  descriptor heaps off, `V` the unmodified game, `L` A with the game's own level of detail. These three have only run against a stand-in for the lab. What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
+- **The window was laid out for the other monitor** (*trial log, and a stand-in offline; the picture's place is inferred*). X's
+  main monitor was the 5120x1440 one, and the game was shown on the 3840x2160 one. The stand-in, making Origins' own calls,
+  goes through the same modes and window sizes in the same order. Wine then enlarges 1920x1080 to 2560x1440 inside a
+  3840x2160 window on every Present (STEREO.md, "Which monitor"). It looks wrong, but it was steady: about 2,150 Presents in
+  Wine's Vulkan trace, and DXVK rebuilt its swapchain once during the mode change and was told "out of date" once more, late
+  in the run. In the trial's log no resize followed 13.826, and Present took 0.6 to 2.2 ms until the stall 31 s later. So a
+  constantly changing swapchain is unlikely to be the cause. DXVK's own log from the trial doesn't exist, so this isn't ruled
+  out there.
+- **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
+  session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
+  was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
+  a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
+  that mismatch. No run makes it on purpose yet.
 
 ## Known limits
 
