@@ -71,7 +71,16 @@ GPU writes that both eyes share (`both eyes write one ...`); in r16 there was no
 
 *Live, r18:* the probe captured one frame in the world: one graphics queue, one submission, no ray tracing. The only
 commands in it that the second eye doesn't repeat are GPU queries (10 `BeginQuery`, 16 `EndQuery`, 11
-`ResolveQueryData`). What they are for isn't traced. If they test visibility, the right eye uses the left eye's answers.
+`ResolveQueryData`). *From the capture:* six of the ten measured ones count visible water (rivers, puddles, a visibility
+pass) and three are single quads late in the frame; one was empty. The game reads most answers on the CPU, for the left
+eye only. So water that only the right eye sees could be missing. Not seen so far.
+
+In the same frame three draws are skipped or not by a buffer that compute shaders fill (`SetPredication`). The right eye
+now decides by its own copy. *Not run in the game yet.*
+
+The camera rows that Bifrost doesn't move (84, 92, 106, 114, 134, 146, 147, 150, 154) are right as they are. *Static, all
+shaders in Mirage's and Valhalla's banks:* no shader there reads the last seven, and 84 and 92 are fog parameters. The camera
+position seen there in r5 was leftover memory. Materials' own shaders aren't in the banks (326 of the 709 that ran in r18).
 
 ### Checking the two eyes against each other
 
@@ -88,6 +97,8 @@ Limits and faults:
   another game: not a measurement, but far more than twice the cost. No thread was busier than about 50 % and the GPU was at
   26 %, so something waits. Cause unknown.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.
+  Bifrost recognises a marker by its own draw. Mirage draws many icons with one indirect draw (r18) and its interface
+  shaders have no names in the bank, so that can't work here. Idea: set the depth per icon in the draw's instance data.
 - Seen: a few streets of one quarter by day; standing, turning fast and walking a little. Not checked: running, climbing,
   night, water, interiors, map, cutscenes, full width per eye, HDR, other DLSS qualities than Native.
 
