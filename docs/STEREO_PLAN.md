@@ -320,6 +320,10 @@ Known, but never captured, so only named in the log: enhanced barriers, `CopyTil
 4. `stereo=0`: the copies go, and memory is back where it was.
 5. The run that must fail: `off=reserved`, from a new start.
 
+**Host memory, in every step.** The base logs free system memory as the game sees it. So `MemAvailable` of the lab machine is read as well: before the launch, in the world with 3D off, with the
+copies, in 3D, and after `stereo=0`. A guard beside the run reads it every 5 seconds and takes the instance down below 3 GiB, or below 6 GiB four times in a row. If the
+host has less left than the game's figure says, the host's counts, and `spare_system` is raised by the difference before 3D goes on.
+
 Stop at the first lost device, protection message or refusal, and report it.
 
 ### What could still sink it
