@@ -66,7 +66,8 @@ video memory. Ten fast turns at zero separation, where both eyes must be equal, 
 ![Left eye, right eye and difference before the fix, r14](img/mirage-shared-buffers-r14.jpg)
 
 The likely mechanism is that the right eye's commands clear a buffer while the left eye still reads it; that order wasn't
-observed directly. The copies are made for Mirage only (`PORT_MIRAGE`): Valhalla isn't checked. In the lab the log names everything the
+observed directly. Valhalla's 3D makes the copies too, since it keeps such buffers as well (at least ten, about 450 MB; live,
+r1 of the shared-code check). That part is written but hasn't run there yet, and nobody has seen the flicker in Valhalla. In the lab the log names everything the
 GPU writes that both eyes share (`both eyes write one ...`); in r16 there was nothing left.
 
 *Live, r18:* the probe captured one frame in the world: one graphics queue, one submission, no ray tracing. The only

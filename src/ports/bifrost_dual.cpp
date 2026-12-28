@@ -167,8 +167,8 @@ void placed(ID3D12Device* dev, ID3D12Heap* heap, UINT64 off, const D3D12_RESOURC
   else
     fail("placed resource", hr);
 }
-// Mirage keeps its GPU working buffers in reserved resources. With one copy for both eyes, the right eye's
-// commands clear and refill a buffer while the left eye may still be reading it: bright tiles in the left eye.
+// Mirage and Valhalla keep GPU working buffers in reserved resources. With one copy for both eyes, the right eye's
+// commands clear and refill a buffer while the left eye may still be reading it: bright tiles in the left eye (Mirage).
 // The second copy is an ordinary buffer of the full size, so the game's tile mappings don't have to be repeated.
 void reserved(ID3D12Device* dev, const D3D12_RESOURCE_DESC& d, void* object) {
   if (!game_call() || !object || !writable(d)) return;

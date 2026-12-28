@@ -93,9 +93,7 @@ HRESULT WINAPI reserved(ID3D12Device* dev, const D3D12_RESOURCE_DESC* desc, D3D1
 void observe_uploads(ID3D12Device* dev) {
   aco::hook_vtable(dev, port::committed, reinterpret_cast<void*>(committed));
   aco::hook_vtable(dev, port::placed, reinterpret_cast<void*>(placed));
-#if defined(PORT_MIRAGE)  // Valhalla: not checked whether it needs this
   if (dual::enabled()) aco::hook_vtable(dev, port::reserved, reinterpret_cast<void*>(reserved));
-#endif
 }
 // Upload memory isn't cached, so an ordinary copy reads it a few bytes at a time: 20 us for a 2560-byte camera
 // block, against 0.4 us with streaming loads (measured, RTX 5070 laptop).
