@@ -507,8 +507,8 @@ preserving the spread the game displays as the bow is drawn.
 marker and dynamic location icon controllers on Origins 1.62. Sprite positions are compressed
 by the UI. At the Sphinx a 53 m tour label had a native billboard depth of 9.27 m. The marker
 shader associates the sprite with a projected world target and limits its depth to the first
-visible obstruction. It places an obstructed marker just in front of that surface. Screen-edge
-arrows sample the clamped screen position. An unrecognised target uses the visible surface.
+visible obstruction. It places an obstructed marker just in front of that surface. A marker
+for a target off the screen stays on the HUD plane (below). An unrecognised target uses the visible surface.
 Transparent objects without depth writes cannot be identified from this buffer.
 If the controllers report more than the shader's 192 positions, each marker pass keeps the
 nearest 192 (established in code; the Odyssey port exceeded the limit in Athens, see PORTS.md). The centered
@@ -523,7 +523,7 @@ marker shader then takes an icon back to the game's view, matches its target the
 the way that target moved between the two views. Labels follow their icon. The crosshair, its spread
 marks and icons without a known target march along the game's own line of sight through the drawn
 depth to the first surface it meets. If something hides that point from the moved camera, the scene
-last seen beside the obstacle stands in. The head window doesn't move screen-edge widgets or the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
+last seen beside the obstacle stands in. The head window doesn't move the flat HUD. `tools/interop-test/head_markers_test.sh` checks the shader against exact projections
 (offline: icons within 0.001 NDC, the crosshair within 0.006).
 
 A quarter-resolution history holds newly visible foreground depth for 120 ms and eases back
@@ -577,26 +577,36 @@ bar in open combat with a pillar's edge behind them.
 Prompts without a badge use the same rule: "Interact" over a ferryman stayed whole in both eyes with the
 sky and a head behind its letters (live, pharos-head r54).
 
-On Origins' flat HUD only a screen-edge arrow, its ring and its distance leave the HUD plane. The arrow and
-the distance have shaders of their own (8495d24f and d8d8858e), but the game also draws other HUD parts with
-them, and those used to follow the scene behind them too (live dumps and screenshots, r53 and r54):
-- The name of a completed quest took a depth per letter: "Lost and Found" read "Los tand Found" in the left
-  eye. The title above it, the lines beside it and the XP below use other shaders and stayed flat, as did
-  "NEW QUEST", the XP pop-up and "TOUR COMPLETED" with the tour's name.
-- The adrenaline bar slid off its frame in combat, the opposite way in each eye.
+**A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
+crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
+and the distance. Through v42 the mod moved some of them. The arrow (vertex shader 8495d24f) and the distance (d8d8858e)
+took the depth of the scene behind the arrow, a 64×64 sprite after the arrow that of the scene behind itself, and the
+rest stayed. A player saw the brackets in another place relative to the marker in each eye. Their screenshot (v42, one
+eye, 32.5 mm, 4 m) has the brackets beside the icon instead of around it. The old rule with such parts moves arrow,
+brackets and distance by 19 and 21 of 3840 pixels in the two eyes and the icon by none (offline). Which part of the set
+marker has which texture isn't known: no dump has one.
 
-The arrow is a 128×128 BC3 texture, where the bars and glows are BC4 masks (every edge draw in the dumps), so
-a mask stays on the HUD. Text in the edge font takes the depth of an arrow within 0.2 of it, and otherwise
-stays on the HUD. The arrow keeps its own rule: its target's depth, limited by the scene it covers. The
-offline test checks a banner across a depth edge, alone and after an arrow, and an arrow with its ring and
-distance, with and without a known target. The game drew the ring before the distance in r54 and after it in
-an older capture, so the test does both.
+The target's depth isn't used, because it isn't sure for any part. In a live dump of a marker 4810 m away (r53) no part
+found its target, so arrow and icon took the scene at 8 to 9 m, and the icon jumped between two depths from one eye and
+frame to the next. Odyssey's pointers stay flat for the same reason (PORTS.md). When the target comes into view its marker
+should jump to the target's depth as a whole, by at most 21 of 3840 pixels in each eye at these settings (computed): icons
+in view are drawn with the scene's camera and take the target's depth (same dump). That moment hasn't been watched yet.
+
+This also covers two older faults, from the same two shaders drawing other HUD parts: a completed quest's name took a
+depth per letter ("Lost and Found" read "Los tand Found" in the left eye), and the adrenaline bar slid off its frame in
+combat (live, r53 and r54).
 Live with the fix and Frame Generation on (r57, read from screenshots of both eyes): the quest's name is whole
-and centred in a generated and a rendered frame, the bar sits on its frame, and arrow, ring and distance shift
-alike in four views. "Assassinate" with its badge, number and bar lines up in three generated frames, and so
+and centred in a generated and a rendered frame, and the bar sits on its frame. That was v42's rule, under which these
+already stayed on the HUD. "Assassinate" with its badge, number and bar lines up in three generated frames, and so
 do badge, number and bar in combat. Senu's "Resting" and "Talking" with their distance are whole at 160 m.
 
-Aegis keeps the old rules: no Odyssey capture at hand draws this shader.
+`tools/interop-test/head_markers_test.sh` checks (offline, 1180 checks in all) that the parts of both markers in the
+screenshot stay where the game put them over a depth edge, in several orders, with two markers drawn mixed, and next to
+the compass, a quest's name, the bar and the level badge. Everything else the shader does is unchanged: 6000 random
+triangles, half with the head window compiled in, came out the same to the last bit before and after. Not yet seen in the game.
+
+For Aegis nothing changes: no Odyssey capture at hand draws these two shaders, and on Odyssey's flat HUD only what lines up
+with a tracked target moves (PORTS.md).
 
 The Discovery Tour photo viewer draws its image at zero disparity, with the title, credit and
 body text on a nearer plane. The animated panel on the tour introduction also covers the
