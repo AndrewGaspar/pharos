@@ -421,8 +421,8 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **DLSS Frame Generation:** The game sometimes exits while checking add-ons or loading a save, in frame generation and 3D runs. Cause open.
-- **Stereo 3D:** Shares the occasional exit while loading, listed under frame generation.
+- **DLSS Frame Generation:** The game can end itself before the main menu: 10 of 12 lab starts in 2D with the default present thread, none of 3 with frame generation off. Reason unknown, and not investigated further because it may be the copy protection (PORTS.md, Known problem).
+- **Stereo 3D:** Earlier lab runs in 3D also ended while loading, as listed under frame generation; the two starts counted on 2026-12-27 did not.
 
 <details><summary>Notes and evidence</summary>
 
@@ -1083,7 +1083,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Record which HDR sliders the games have themselves | Origins | 3 | 1 | 5 | nobody |  |
 | Run Syndicate and Unity on a real AMD card | Syndicate, Unity | 3 | 1 | 5 | nobody | neither game is installed on the Deck |
 | Try the games' own HDR in a Quiver HDR stream | Origins | 3 | 1 | 5 | nobody |  |
-| Find why Valhalla sometimes exits at the add-on check or a load | Valhalla | 4 | 4 | 4 | nobody |  |
 | Add: HUD in the middle 16:9 | Unity | 4 | 4 | 4 | nobody |  |
 | Add: Longer draw distance | Syndicate, Unity | 4 | 4 | 4 | nobody |  |
 | Add: Longer draw distance | Valhalla | 4 | 4 | 4 | nobody |  |

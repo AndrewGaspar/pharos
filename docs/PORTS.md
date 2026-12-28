@@ -686,7 +686,19 @@ Valhalla’s hunter bow uses a 16×16 dot and two 32×16 spread bars. Run r43 is
 
 For a first-person Predator Bow, `[stereo] aim_eye=left` places the native camera at the left eye and puts the full binocular separation on the opposite eye. Choose `right` or `center` in the live Quiver options. The matching eye supplies the target depth. The observed Needler camera had an 18° vertical field of view and a 0.10 m near plane. Synin’s scanning camera had a 30° field of view and a 0.80 m near plane. The renderer checks the projection and the presence of the aiming-dot draw before shifting the pair. In r44 the two sight rings at centred aim were 23 and 25 half-image pixels to either side of the zero-separation reference. With left-eye aiming the left ring returned to its native horizontal position and the opposite ring moved 48 pixels. With right-eye aiming the right ring was within two pixels of its reference and the opposite ring moved 46 pixels.
 
-The lab has also seen an intermittent game exit while checking add-ons or loading a save in FG and stereo runs, including stereo with SR disabled. The fault was a write to address 0x2 at ACValhalla.exe+0x65218d. Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay. Clean controls r22, r32 and r33 passed the add-on check. Two subsequent unmodified controls, r45 and r46, loaded the same Fornburg save used in r44. The cause remains open.
+**Known problem: Valhalla can end itself while it checks add-ons or loads a save.** The lab has seen it since the first frame generation and 3D runs, 3D with SR disabled included. Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay. Clean controls r22, r32 and r33 passed the add-on check. Two subsequent unmodified controls, r45 and r46, loaded the same Fornburg save used in r44.
+
+Counted on rayblaster on 2026-12-27 (live, instance `bifrost-check`, 1280x720@60, one save, the switch from the title to the main menu, 2D unless stated):
+
+| | starts | ended there |
+|---|---|---|
+| Frame generation on, `present_thread=1`: 0.1.0-dev.9, dev.10 and two later builds, some with one other option changed | 12 | 10 |
+| Frame generation on, `present_thread=0` | 1 | 0 |
+| Frame generation off | 3 | 0 |
+| No mod, one of the three held to 30 fps | 3 | 0 |
+| 3D (no frames are generated there) | 2 | 0 |
+
+The game ends itself on purpose (static: the function it stops in does nothing else), 58 to 78 s after the start notice, always in the same way, and none of the mod's code is on that thread's call chain. The reason is unknown. It isn't investigated further, because it may be the game's copy protection: nobody follows it in the game's code or tries variants to see which gets through. The laptop's lab had the same settings, save, display mode and driver version; its runs r86 and r87 generated frames for minutes with DLSS. What differed was the graphics card, the lab image, the install path and the render scale. In the runs counted here it didn't happen with frame generation off.
 
 For a command inventory, set `[stereo] trace=1` before launch and create `capture-stereo` in the run directory. The next captured frame logs its queue submissions, camera ranges, query operations, aliasing barriers and resource-state changes. The renderer consumes the trigger after one capture.
 
