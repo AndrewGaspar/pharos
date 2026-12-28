@@ -81,6 +81,8 @@ The same ship at night, 1920x1080. No protection message, real saves unchanged, 
 - **A moved view hung the GPU (r8).** The `anvil12-view` build ran for about four minutes at distance 0. Seven seconds after 0.5 m was set, the kernel logged Xid 109 (context switch
   timeout) and nothing moved on screen any more. The unmodified game went through the same steps for over two minutes without a fault (r9), so the hang comes with the build. Which block caused it is unknown
   ([ANVIL12_VIEW.md](ANVIL12_VIEW.md)).
+- **A second device loss, without a move (r13, 2026-12-28).** The view build with GPU marks, distance 0: 0x887A0005 while the save was loading, no Xid. r12, with the passive probe, had just run the same scene for
+  about 4 minutes. Marks, game and driver are all still possible causes ([ANVIL12_VIEW.md](ANVIL12_VIEW.md), "First real hang with marks").
 - **Photo mode is a test bench.** Both sticks open it, Y hides the panel, holding B leaves. The world stands still and keeps being drawn: two pictures differ by 0 px in the median, 3 at most. Its camera
   slides along its own right axis: one short push moved it 0.379 m, with under 0.02 mm in any other direction (camera positions from two captures). That predicts a shift of 494 px divided by the depth in metres.
 - **Ray tracing changes in the world, without a restart.** `gi_mode` is 0 Off, 1 Standard, 2 Extended. Frame times of the unmodified game (r10, `quiver lab gpu`, photo mode, DLSS Quality, 30 s each,

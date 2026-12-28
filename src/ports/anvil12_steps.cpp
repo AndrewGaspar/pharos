@@ -137,7 +137,9 @@ bool ready(ID3D12CommandList* list) {
 void mark(List& l, UINT number) {
   const UINT64 at = g_marks_va + l.slot * sizeof(Mark);
   const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER where[2] = {{at + 4, number}, {at, number}};
-  // The one after everything before has left the pipe, the other as soon as the GPU gets here. Neither makes it wait.
+  // The one after everything before has left the pipe, the other as soon as the GPU gets here. Neither makes the GPU wait,
+  // but vkd3d-proton first records the copies and acceleration structure builds it has gathered, and with query results pending it ends the
+  // render pass: the commands aren't the same as without marks.
   const D3D12_WRITEBUFFERIMMEDIATE_MODE modes[2] = {D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT, D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN};
   l.native->WriteBufferImmediate(2, where, modes);
 }
@@ -206,7 +208,9 @@ std::string where() {
           continue;
         }
         const UINT from = std::max(m.passed, 1u), to = std::clamp(m.begun, from, UINT(r.steps.size() + 1));
-        out += format("not done from step %u, begun up to %u\n", from, to);
+        // passed 0: work before the first step isn't done either (earlier lists, a barrier, work without marks)
+        out += format("not done from step %u, begun up to %u, %s (marks %u, %u)\n", from, to,
+                      m.passed ? "everything before it is done" : "NOR IS WHAT CAME BEFORE THIS LIST", m.begun, m.passed);
         for (UINT n = from; n <= to && n < from + 12; ++n) out += "  " + text(r, n) + "\n";
         if (to >= from + 12) out += format("  ... and %u more\n", to - from - 11);
       }

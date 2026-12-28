@@ -3,8 +3,9 @@
 The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
-**State, 2026-12-27:** built, passes its offline test. **Loaded in Resynced once (r8): four minutes at distance 0 without trouble; at 0.5 m with every find moved, the GPU hung
-within seconds** (Xid 109, live). The cause isn't known; the unmodified game passed the same steps (r9). Since then the build moves only listed rows; that version hasn't been in a game yet.
+**State, 2026-12-28:** built, passes its offline test. **Loaded in Resynced once (r8): four minutes at distance 0 without trouble; at 0.5 m with every find moved, the GPU hung
+within seconds** (Xid 109, live). The cause isn't known; the unmodified game passed the same steps (r9). Since then the build moves only listed rows; that version was in the game once (r13,
+2026-12-28) and the device was lost at distance 0, while a save was loading ("First real hang with marks"). **No moved picture exists yet.**
 See "The hang, and which rows may move". What else is said about a game here comes from
 Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from the shader files (static).
 
@@ -93,8 +94,22 @@ begun, and everything before it is done (`WriteBufferImmediate`, markers that do
 - **What it can't tell:** a step is a run of calls of one kind with one pipeline, so an indirect draw among several isn't singled out. Copy queues and what NVIDIA's library submits itself have no
   marks. Marked is where the GPU stopped, not what caused it: a list filled wrongly earlier shows up in the pass that reads it.
 - **Checked offline** (`tools/lab/probe-test`, laptop RTX 5070): one dispatch that kept the GPU busy for over a second was named exactly, by queue, submission, list, step and digest; the picture is the same
-  with marks. Not run in a game, and never with a real hang. rayblaster's driver has the extension it needs (`VK_AMD_buffer_marker`, read with vulkaninfo).
+  with marks. rayblaster's driver has the extension it needs (`VK_AMD_buffer_marker`, read with vulkaninfo).
   On the laptop's AMD GPU a list's marks only show when it is over: there they name the list, not the step.
+
+### First real hang with marks (r13, live, 2026-12-28)
+
+Resynced lost its device (0x887A0005) while loading a save, **at distance 0, before any move**: 0 rows moved, no block held. Same save, Proton and settings (ray tracing Standard) as r12, which had
+run the passive probe about 4 minutes just before without a fault. The boot wasn't fresh: up since 07:24, about 25 Origins launches that day. No Xid was logged, unlike r8 (Xid 109); why isn't known.
+
+- **What the marks say:** direct queue, submission 155537, list 62 of 90, step 1: `CS_Clear` of `internalshaders.hlsl` (`813532e9...`). It reads one constant and writes it into one 320x180 texture; no loop, no
+  buffer, no ray tracing, no row of ours (static, and the captures of r5, r11 and r12, where it runs once in almost every frame). It can't run long by itself.
+- **What they don't say:** the build wrote "not done from step 1" both when everything before was done and when it wasn't. So the clear, or work just before it, stopped. Fixed: the line now says which, with the
+  raw numbers (compiled, not run). Earlier lists that have marks were all done; about one list in ten has none.
+- **The marks aren't ruled out.** r13 was the first game run with them. vkd3d-proton 8293130eb (its source) records gathered copies and acceleration structure builds at every mark, and with query results pending it
+  ends the render pass. All of that is allowed, and the game writes 526 such values a frame itself; ours would add about 1,300 pairs (counted in r12's capture). But the commands aren't those of the unmarked game.
+- **Nor is the game or the driver.** Eight earlier runs loaded a save without a device loss, none with marks: r3, r9 and r10 without a DLL of ours, r4, r5, r8, r11 and r12 with one. One hang in one run with marks
+  against none in eight is too few to call it.
 
 ## GPU time per pass
 
