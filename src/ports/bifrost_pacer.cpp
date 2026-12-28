@@ -79,6 +79,7 @@ Pacer::~Pacer() {
     {
       std::lock_guard guard(jobs_lock);
       stop = true;
+      jobs.clear();  // the swapchain is going away: nothing queued is presented to it
     }
     jobs_changed.notify_all();
     thread.join();
@@ -177,9 +178,10 @@ HRESULT Pacer::present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int
     std::lock_guard guard(record);
     game_queue->Signal(frame_fence.Get(), ++frame_value);
     present_queue->Wait(frame_fence.Get(), frame_value);
-    auto* list = begin();
+    // The buffer first: a list that was begun has to be closed.
     auto* bb = swap_buffer(chain);
-    if (!list || !bb) return real_present(chain, interval, flags);
+    auto* list = bb ? begin() : nullptr;
+    if (!list) return real_present(chain, interval, flags);
     transition(list, proxy, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
     transition(list, bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
     list->CopyResource(bb, proxy);
@@ -286,10 +288,10 @@ int64_t Pacer::show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATE
   {
     std::lock_guard guard(record);
     present_queue->Wait(job.fence, ready);
-    auto* list = begin();
-    auto* bb = list ? swap_buffer(job.chain) : nullptr;
-    if (!bb) {
-      hr = DXGI_ERROR_DEVICE_RESET;
+    auto* bb = swap_buffer(job.chain);
+    auto* list = bb ? begin() : nullptr;
+    if (!list) {
+      last_status = hr = DXGI_ERROR_DEVICE_RESET;
       return now_us();
     }
     transition(list, source, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -390,7 +392,10 @@ void Pacer::run(const Job& job, HANDLE event) {
   wait_fence(job.fence, job.real_ready, event, 100);
   last_real_call = show(job, job.real, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, job.real_ready, 'R',
                         shown ? aco::FrameKind::real : aco::FrameKind::alone, 0, step, hr);
-  set_read[job.set] = present_value;
+  {
+    std::lock_guard guard(record);
+    set_read[job.set] = present_value;
+  }
   report(now_us());
 }
 
