@@ -2,9 +2,11 @@
 // passes sideways, upscaled by real DLSS calls and finished by an interface pass, as Mirage does it. The mod recognises
 // its two passes by the signatures this program writes into shaders.tsv. Everything the swapchain is given is kept, so
 // that a script can measure where the boards are in rendered and generated pictures.
-//   ACMirage.exe FRAMES KEEP [flat|walk|switch|resize|upscale|hdr|hdrswitch|hdrwrong]   KEEP: how many of the last presents are written as p<number>.ppm, 0: only timed
+//   ACMirage.exe FRAMES KEEP [flat|walk|switch|resize|upscale|hdr|hdrswitch|hdrwrong|icons]   KEEP: how many of the last presents are written as p<number>.ppm, 0: only timed
 //   hdr: an HDR10 swapchain, the scene in PQ as Mirage has it. hdrswitch: between SDR and HDR every 90 frames. hdrwrong: hdr with a
 //   maximum luminance that the interface pass doesn't use, to see that the checker notices a wrong copy without the interface.
+//   icons: three magenta icons in the interface, each an indirect draw whose arguments a compute pass writes from lists in upload memory,
+//   as Mirage's are. For [debug] icons=1 (src/ports/fanous_lab.cpp).
 //   upscale: 960x540 with a jittered camera to 1280x720, as a game with DLSS Quality.
 //   resize: the swapchain is resized every 60 frames and released at the end.  flat: every 40th frame is drawn without DLSS's scene, like a menu. switch: frame generation goes off and on by its ini
 #include <d3d12.h>
@@ -273,7 +275,7 @@ Outputs scene(Coord v) {
   float4 h = float4(before, 1);
   float3 prev = float3(dot(h, camera[38]), dot(h, camera[39]), dot(h, camera[41]));
   Outputs o;
-  o.color = float4(adjustment.z ? pq(400 * pow(color, 2.2)) : color, 1);
+  o.color = float4(adjustment.z > 0 ? pq(400 * pow(color, 2.2)) : color, 1);
   o.motion = (prev.xy / prev.z * float2(.5, -.5) + .5 - v.uv) * moving.zw;
   h = float4(hit, 1);
   o.depth = dot(h, camera[32]) / dot(h, camera[33]);
@@ -281,8 +283,34 @@ Outputs scene(Coord v) {
 }
 RWByteAddressBuffer sink : register(u0, space5);
 [numthreads(16, 16, 1)] void inputs(uint3 id : SV_DispatchThreadID) { if (camera[0].x == 12345) sink.Store(0, id.x); }
+// The pass that writes the arguments of the interface's draws, one object each, with the reads of Mirage's
+// FillBatchInstanceBufferClusteredIndexedNoCulling.
+cbuffer Pass : register(b0, space2) { uint4 pass_rows[32]; }
+StructuredBuffer<float4> records : register(t0, space2);
+cbuffer Count : register(b0, space3) { uint4 count_rows[1]; }
+struct Batch { uint start, unused, first; };
+StructuredBuffer<Batch> batches : register(t0, space3);
+StructuredBuffer<uint> elements : register(t1, space3);
+RWBuffer<uint> arguments : register(u0, space3);
+[numthreads(64, 1, 1)] void fill_arguments(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= count_rows[0].x) return;
+  Batch b = batches[elements[id.x] >> 16];
+  uint at = 5 * id.x;
+  arguments[at] = 6; arguments[at + 1] = 1; arguments[at + 2] = 0; arguments[at + 3] = 0; arguments[at + 4] = b.start + id.x - b.first;
+}
+struct Icon { float4 position : SV_Position; };
+Icon icon_vs(uint corner : SV_VertexID, uint object : OBJECT) {
+  uint record = pass_rows[19].y + 2 * object;
+  float4 centre = float4(records[asuint(records[record].w)].xyz, 1);
+  float4 clip = float4(dot(centre, camera[30]), dot(centre, camera[31]), dot(centre, camera[32]), dot(centre, camera[33]));
+  Icon o;
+  o.position = float4(clip.xy / clip.w + (float2(corner & 1, corner >> 1) * 2 - 1) * float2(12 / 640., 12 / 360.), 0, 1);
+  return o;
+}
+float4 icon_ps(Icon i) : SV_Target { return float4(1, 0, 1, 1); }
 float4 compose(Coord v) : SV_Target {
   float4 color = scenePicture.SampleLevel(linearClamp, v.uv, 0);
+  if (adjustment.z < 0) { float4 over = uiImage.SampleLevel(linearClamp, v.uv, 0); color = lerp(color, over, over.a); }
   // The interface: yellow bars that stand still in both eyes.
   int2 p = int2(v.position.xy);
   if (p.y >= 60 && p.y < 100 && p.x >= 440 && p.x < 840 && (p.x / 10) % 2 == 0) color = float4(1, 1, 0, 1);
@@ -373,6 +401,11 @@ int main(int argc, char** argv) {
          << signature_of(ui.Get()) << "\tPS/uicompositing.hlsl/PS_ShadePixel\tCompositeTextureInvSrcAlpha, PS_ShadePixel\n"
          << signature_of(ui_hdr.Get()) << "\tPS/uicompositing.hlsl/PS_ShadePixel\tCompositeTextureInvSrcAlphaHDR, PS_ShadePixel\n";
   }
+  const bool icons = mode == "icons";
+  const auto fill_cs = compile("fill_arguments", "cs_5_1"), icon_vs = compile("icon_vs", "vs_5_1"), icon_ps = compile("icon_ps", "ps_5_1");
+  if (icons)
+    std::ofstream("shaders.tsv", std::ios::binary | std::ios::app)
+        << signature_of(fill_cs.Get()) << "\tCS/instanceculling.hlsl/CS_Main\tFillBatchInstanceBufferClusteredIndexedNoCulling, CS_Main\n";
   watch_swapchain();
   wchar_t own[MAX_PATH]{};
   GetFullPathNameW(L"d3d12.dll", MAX_PATH, own, nullptr);
@@ -499,6 +532,70 @@ int main(int argc, char** argv) {
     ud.Format = DXGI_FORMAT_R32_TYPELESS, ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, ud.Buffer.NumElements = 64, ud.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     dev->CreateUnorderedAccessView(sink.Get(), nullptr, &ud, cpu(base + 4));
   }
+  // The interface's own image and its three icons at known places in the world, at 6, 9 and 14 m.
+  ComPtr<ID3D12Resource> layer, lists, icon_arguments;
+  ComPtr<ID3D12RootSignature> icon_root;
+  ComPtr<ID3D12PipelineState> fill_state, icon_state;
+  ComPtr<ID3D12CommandSignature> indirect;
+  if (icons) {
+    layer = texture(sdr_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, W, H);
+    dev->CreateRenderTargetView(layer.Get(), nullptr, target(10));
+    for (UINT i = 0; i < in_flight; ++i) dev->CreateShaderResourceView(layer.Get(), nullptr, cpu(8 * i + 1));
+    icon_arguments = bytes(D3D12_HEAP_TYPE_DEFAULT, 256, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    lists = bytes(D3D12_HEAP_TYPE_UPLOAD, 8192, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    BYTE* at{};
+    CHECK(lists->Map(0, nullptr, reinterpret_cast<void**>(&at)));
+    memset(at, 0, 8192);
+    const auto word = [&](UINT where, UINT v) { memcpy(at + where, &v, 4); };
+    const auto place = [&](UINT where, float a, float b, float c, UINT d) { const float v[3]{a, b, c}; memcpy(at + where, v, 12); word(where + 12, d); };
+    // 0: the pass's constants, 512: the count, 768: batches, 1024: elements, 1280: which object an instance is, 1536: indices, 4096: records.
+    word(19 * 16 + 4, 8);          // records begin at row 8
+    word(512, 3);
+    word(768, 5), word(768 + 8, 0);              // the first batch: objects 5 and 6
+    word(768 + 12, 20), word(768 + 12 + 8, 2);   // the second one: object 20
+    word(1024 + 8, 1 << 16);
+    for (UINT i = 0; i < 32; ++i) word(1280 + 4 * i, i);
+    const UINT16 corners[6]{0, 1, 2, 2, 1, 3};
+    memcpy(at + 1536, corners, sizeof(corners));
+    const UINT objects[3]{5, 6, 20};
+    const float places[3][3]{{frames * .06f - .8f, -6, 2.1f}, {frames * .06f + .9f, -9, 1.2f}, {frames * .06f - .3f, -14, 3.6f}};
+    for (UINT i = 0; i < 3; ++i) {
+      word(4096 + 16 * (8 + 2 * objects[i]) + 12, 100 + 2 * i);
+      place(4096 + 16 * (100 + 2 * i), places[i][0], places[i][1], places[i][2], 0x3c00);  // radius 1 as a half
+      place(4096 + 16 * (101 + 2 * i), .5f, .25f, .125f, 0);
+      printf("icon %u object %u at %.3f %.3f %.3f\n", i, objects[i], places[i][0], places[i][1], places[i][2]);
+    }
+    const auto va = lists->GetGPUVirtualAddress();
+    const auto constants = [&](UINT where, UINT size, UINT slot) { const D3D12_CONSTANT_BUFFER_VIEW_DESC c{va + where, size}; dev->CreateConstantBufferView(&c, cpu(slot)); };
+    const auto view = [&](UINT where, UINT stride, UINT n, UINT slot) {
+      D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+      d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      d.Buffer = {where / stride, n, stride, D3D12_BUFFER_SRV_FLAG_NONE};
+      dev->CreateShaderResourceView(lists.Get(), &d, cpu(slot));
+    };
+    constants(0, 512, 40), view(4096, 16, 256, 41);
+    constants(512, 256, 42), view(768, 12, 2, 43), view(1024, 4, 16, 44);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+    ud.Format = DXGI_FORMAT_R32_UINT, ud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, ud.Buffer.NumElements = 64;
+    dev->CreateUnorderedAccessView(icon_arguments.Get(), nullptr, &ud, cpu(45));
+    D3D12_DESCRIPTOR_RANGE two[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 2, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 2, 1}};
+    D3D12_DESCRIPTOR_RANGE three[3]{{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 3, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 3, 1}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 3, 3}};
+    D3D12_ROOT_PARAMETER ip[3]{};
+    for (auto& q : ip) q.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    ip[0].DescriptorTable = {1, &camera_range}, ip[1].DescriptorTable = {2, two}, ip[2].DescriptorTable = {3, three};
+    const D3D12_ROOT_SIGNATURE_DESC ird{3, ip, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    CHECK(encode(&ird, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, nullptr));
+    CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&icon_root)));
+    cd.pRootSignature = icon_root.Get(), cd.CS = {fill_cs->GetBufferPointer(), fill_cs->GetBufferSize()};
+    CHECK(dev->CreateComputePipelineState(&cd, IID_PPV_ARGS(&fill_state)));
+    const D3D12_INPUT_ELEMENT_DESC object{"OBJECT", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1};
+    gd.pRootSignature = icon_root.Get(), gd.VS = {icon_vs->GetBufferPointer(), icon_vs->GetBufferSize()}, gd.PS = {icon_ps->GetBufferPointer(), icon_ps->GetBufferSize()};
+    gd.InputLayout = {&object, 1}, gd.RTVFormats[0] = sdr_format;
+    CHECK(dev->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&icon_state)));
+    const D3D12_INDIRECT_ARGUMENT_DESC argument{D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED};
+    const D3D12_COMMAND_SIGNATURE_DESC sd{sizeof(D3D12_DRAW_INDEXED_ARGUMENTS), 1, &argument, 0};
+    CHECK(dev->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&indirect)));
+  }
   ComPtr<ID3D12Fence> fence;
   UINT64 value{};
   CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
@@ -540,7 +637,7 @@ int main(int argc, char** argv) {
     fill(reinterpret_cast<float (*)[4]>(s.mapped), now, before, 2 * jitter[0] / RW, -2 * jitter[1] / RH);
     // The blue one is set back into view now and then.
     if (blue - x < -2) blue = last_blue = x + 2;
-    const float shown_values[8]{1, 1, hdr ? 1.f : 0.f, mode == "hdrwrong" ? 10000.f : 200.f, float(blue), float(blue - last_blue), float(RW), float(RH)};
+    const float shown_values[8]{1, 1, icons ? -1.f : hdr ? 1.f : 0.f, mode == "hdrwrong" ? 10000.f : 200.f, float(blue), float(blue - last_blue), float(RW), float(RH)};
     memcpy(s.mapped + 2560, shown_values, sizeof(shown_values));
     truth << n << '\t' << x << '\t' << blue << '\n';
     for (int k = 0; k < 2; ++k) {
@@ -600,6 +697,39 @@ int main(int argc, char** argv) {
     change(l, upscaled.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     change(l, color.Get(), readable, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     change(l, buffers[index].Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (icons) {
+      auto* h = heap.Get();
+      l->SetDescriptorHeaps(1, &h);
+      l->SetComputeRootSignature(icon_root.Get());
+      l->SetComputeRootDescriptorTable(0, gpu(base));
+      l->SetComputeRootDescriptorTable(1, gpu(40));
+      l->SetComputeRootDescriptorTable(2, gpu(42));
+      l->SetPipelineState(fill_state.Get());
+      change(l, icon_arguments.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      l->Dispatch(1, 1, 1);
+      change(l, icon_arguments.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+      change(l, layer.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      const auto to = target(10);
+      const float clear[4]{};
+      l->ClearRenderTargetView(to, clear, 0, nullptr);
+      l->OMSetRenderTargets(1, &to, FALSE, nullptr);
+      l->SetGraphicsRootSignature(icon_root.Get());
+      l->SetGraphicsRootDescriptorTable(0, gpu(base));
+      l->SetGraphicsRootDescriptorTable(1, gpu(40));
+      const D3D12_VIEWPORT vp{0, 0, float(W), float(H), 0, 1};
+      const D3D12_RECT rect{0, 0, LONG(W), LONG(H)};
+      l->RSSetViewports(1, &vp);
+      l->RSSetScissorRects(1, &rect);
+      l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      const D3D12_VERTEX_BUFFER_VIEW vb{lists->GetGPUVirtualAddress() + 1280, 128, 4};
+      const D3D12_INDEX_BUFFER_VIEW ib{lists->GetGPUVirtualAddress() + 1536, 12, DXGI_FORMAT_R16_UINT};
+      l->IASetVertexBuffers(0, 1, &vb);
+      l->IASetIndexBuffer(&ib);
+      l->SetPipelineState(icon_state.Get());
+      for (UINT i = 0; i < 3; ++i) l->ExecuteIndirect(indirect.Get(), 1, icon_arguments.Get(), 20 * i, nullptr, 0);
+      change(l, layer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      change(l, icon_arguments.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
+    }
     bind(W, H);
     const auto out = target(3 + index);
     l->OMSetRenderTargets(1, &out, FALSE, nullptr);

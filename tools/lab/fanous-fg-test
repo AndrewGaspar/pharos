@@ -15,14 +15,16 @@ python3 - "$dir/fanous.ini" fg.enabled=1 "$@" <<'P'
 import configparser, sys
 c = configparser.ConfigParser(); c.optionxform = str; c.read(sys.argv[1])
 for pair in sys.argv[2:]:
-    key, value = pair.split('=', 1); section, key = key.split('.', 1); c[section][key] = value
+    key, value = pair.split('=', 1); section, key = key.split('.', 1)
+    if not c.has_section(section): c.add_section(section)
+    c[section][key] = value
 with open(sys.argv[1], 'w') as f: c.write(f, space_around_delimiters=False)
 P
 cd "$dir"
 env -u WAYLAND_DISPLAY -u DISPLAY STEAM_COMPAT_DATA_PATH="$work/data" STEAM_COMPAT_CLIENT_INSTALL_PATH="$work/steam" \
   WINEDLLOVERRIDES='d3d12=n,b;mscoree,mshtml,winemenubuilder.exe=' PROTON_ENABLE_NVAPI=1 PROTON_LOG=0 \
   DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA VKD3D_CONFIG="${VKD3D_CONFIG:-descriptor_heap}" DXVK_LOG_PATH=none \
-  ENABLE_GAMESCOPE_WSI="$hdr" DXVK_HDR="$hdr" \
+  QUIVER_LAB="${QUIVER_LAB:-}" ENABLE_GAMESCOPE_WSI="$hdr" DXVK_HDR="$hdr" \
   nice -n 10 gamescope --backend headless ${hdr_flags[@]+"${hdr_flags[@]}"} -W "${WIDTH:-1280}" -H 720 -r "${HZ:-120}" -- \
   "$proton/proton" run "$dir/ACMirage.exe" "$frames" "$keep" "$mode" > output.txt 2> errors.txt &
 display=$!

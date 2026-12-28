@@ -349,7 +349,7 @@ foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil1
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
 # Fanous: Assassin's Creed Mirage (ACMirage.exe, D3D12), Valhalla's engine branch with DXIL shaders.
-add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous_settings.cpp src/ports/bifrost_game_ngx.cpp)
+add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous_settings.cpp src/ports/fanous_lab.cpp src/ports/bifrost_game_ngx.cpp)
 target_link_libraries(fanous PRIVATE ws2_32 shell32 ole32)
 target_compile_definitions(fanous PRIVATE PORT_MIRAGE PORT_WNAME=L"fanous")
 target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)

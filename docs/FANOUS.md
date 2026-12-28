@@ -244,7 +244,7 @@ model.
 
 ## Markers at their target's depth: the plan
 
-**Nothing of this is built.** It rests on one recorded frame (r18), the game's shader bank and the executable, all read without the game.
+**Only the experiment's switches are built, and Mirage hasn't run with them.** The plan rests on one recorded frame (r18), the game's shader bank and the executable, all read without the game.
 
 **Correction:** this file said that Mirage draws many icons with one indirect draw, so that no draw could be told apart. That was a
 misreading of the same frame. The interface has 15 indirect draws there, and the compute pass that writes their arguments
@@ -273,11 +273,13 @@ What can go wrong:
   The first version would put such an icon behind the wall, which is uncomfortable to look at; it needs an answer before shipping.
 - An icon near the screen's edge is cut a few pixels earlier in one eye.
 
-**The cheapest experiment: one start of the game, 3D, at the door from r7.** It needs two switches, only in the lab and read live:
+**The cheapest experiment: one start of the game, 3D, at the door from r7.** Its two switches are
+built (`src/ports/fanous_lab.cpp`), only in the lab. `icons` is read at the start of the game, the other two live:
 
 1. `[debug] icons=1` logs each interface draw once a second: its shaders, camera block, the object's bounds, and whether the
-   record was the same when the draw was recorded and when it was submitted.
-2. `[debug] icon_draw=N` shifts draw N by 20 px in the right eye. Step through the draws with a picture each: the one that moves
+   record was the same when the draw was recorded and when it was submitted. Where the centre lands is given through both cameras.
+   This needs 3D or frame generation: in plain 2D the compute pass isn't followed.
+2. `[debug] icon_draw=N` shifts draw N by `icon_shift` px (20) in the right eye. Step through the draws with a picture each: the one that moves
    the marker is the marker's.
 3. From three places, compare the marker's place on screen with its centre through the scene camera.
 
@@ -294,8 +296,12 @@ match Valhalla's in order. Two of the six position functions are ordinary code (
 The other four jump into the protected part of the executable. Those weren't followed. Bifrost only swaps the pointer in the table, but
 whether the protection watches these tables isn't known, so this comes second and starts with the two ordinary ones.
 
-Before the experiment, the stand-in program can check the shift itself: one icon drawn the same way, its distance between the eyes
-measured against its distance in the scene.
+*Measured in the stand-in* (28 December 2026, `QUIVER_LAB=1 tools/lab/fanous-fg-test NAME 400 4 icons debug.icons=1 …`, three icons drawn
+as in the r18 frame): the log gives each icon's right centre, size and distance. With `icon_draw=1` only that icon moves, by 20.0 px in
+the right eye, and with `icon_shift=-40` by -40.0 px; the left eye and the other two stay. The same with frame generation on.
+
+The same switch logs two more things that lab runs should answer: the size the interface is drawn at, and the texture bias (`MipLODBias`)
+of the game's samplers.
 
 ## HDR
 

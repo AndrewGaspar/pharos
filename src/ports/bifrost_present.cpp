@@ -1,3 +1,6 @@
+#if defined(PORT_MIRAGE)
+#include "ports/fanous_lab.h"
+#endif
 #include "ports/bifrost_timing.h"
 #include "ports/bifrost_present.h"
 
@@ -1132,6 +1135,9 @@ void WINAPI execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const*
     eye::refresh();
     eye::prepare(count, lists, view, eye_index);
     if (!right.empty()) eye::prepare(UINT(right.size()), right.data(), view, 1);
+#if defined(PORT_MIRAGE)
+    if (icons::on()) icons::submitted(count, lists, view ? view->world_to_clip : nullptr);
+#endif
   }
   if (!right.empty()) {
     count = UINT(combined.size());
