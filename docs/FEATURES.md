@@ -274,7 +274,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? | Whether the game has sliders of its own isn't recorded. |  |
 | HDR in a Quiver stream | ? | The game has HDR of its own; nobody has streamed it. |  |
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
-| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D (tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
+| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D; Quiver is told too, and which display it started the game for counts for "On stereo displays" (all tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
 | Full or half width, and 3D streams | **yes** | The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more: 21 % less GPU time in the lab (r28), not yet seen on a display. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
@@ -360,7 +360,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? | As Origins. |  |
 | HDR in a Quiver stream | ? | As Origins. |  |
 | HDR in 3D | ? | Not recorded. |  |
-| Stereo 3D | **yes** | That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. The flat picture where the display can't show 3D is Origins' code, not run in Odyssey. | [STEREO.md](STEREO.md) "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24 |
+| Stereo 3D | **yes** | That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. The flat picture where the display can't show 3D, and following the display Quiver started the game for, are Origins' code, not run in Odyssey. | [STEREO.md](STEREO.md) "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24 |
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
