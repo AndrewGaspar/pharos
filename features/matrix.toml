@@ -599,7 +599,7 @@ uses = ["markers"]
 needs = "markers"
 value = 2
 effort = 2
-origins = { state = "lab", evidence = 'STEREO.md "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57', note = "The Loot prompt was not seen on the final build." }
+origins = { state = "lab", evidence = 'STEREO.md "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; STEREO.md "Live with the fix (r26, three alerts at the same post"; r26', note = "Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build." }
 odyssey = { state = "unknown", evidence = 'STEREO.md "no Odyssey capture at hand draws these two shaders"', todo = "Capture an enemy's level badge in 3D in Odyssey and check its number, and the \"!\" of an alerted enemy: Origins drew it as a second text after an icon" }
 valhalla = { state = "unknown", note = "Never looked at.", todo = "Capture an enemy's level badge in 3D in Valhalla and check its number" }
 syndicate = { state = "missing", note = "No marker depth yet." }
