@@ -94,7 +94,7 @@ The same ship at night, 1920x1080. No protection message, real saves unchanged, 
 - **Frame generation at 2x:** the game also calls `slSetTagForFrame` with depth and motion vectors (1280x720; another texture than the one Super Resolution gets), the picture without HUD (1920x1080) and
   the back buffer's size, then clears all four. Two more queues get one list each: compute work of about 220 calls, and a copy. The present comes from another thread than the game's
   submissions. **That the extra frames are real isn't counted yet:** each capture held one present. Turning 2x off again once, by letting the menu's confirmation run out, didn't crash.
-- **The passive probe slows the game a lot:** about 30 presents a second in r11. Never read frame times with it loaded. The cause is unknown.
+- **The passive probe slows the game a lot:** about 30 presents a second in r11. Never read frame times with it loaded. A global lock at every descriptor copy is the likely cause (found and removed offline, [ANVIL12_PROBE.md](ANVIL12_PROBE.md); not confirmed in the game).
 
 ## Engine
 

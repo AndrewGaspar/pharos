@@ -4,7 +4,6 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
-#include <shared_mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,8 +16,6 @@ std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest;
 std::unordered_set<std::string> g_known;
-std::shared_mutex g_lock;
-std::unordered_map<const Pipeline*, std::vector<const Rule*>> g_found;
 
 bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-197,23+45
   std::istringstream parts(text);
@@ -98,14 +95,14 @@ bool Rule::ranges_over(UINT row, UINT count) const {
 const std::vector<const Rule*>& of(const Pipeline* pipeline) {
   static const std::vector<const Rule*> none;
   if (!pipeline) return none;
+  using Rules = std::vector<const Rule*>;
+  if (auto* known = pipeline->rules.load(std::memory_order_acquire)) return *static_cast<const Rules*>(known);
   load();
-  {
-    std::shared_lock guard(g_lock);
-    if (auto i = g_found.find(pipeline); i != g_found.end()) return i->second;
-  }
-  auto found = find(*pipeline);
-  std::unique_lock guard(g_lock);
-  return g_found.try_emplace(pipeline, std::move(found)).first->second;
+  const void* first{};
+  auto* found = new Rules(find(*pipeline));
+  if (pipeline->rules.compare_exchange_strong(first, found, std::memory_order_acq_rel)) return *found;
+  delete found;  // another thread was quicker
+  return *static_cast<const Rules*>(first);
 }
 bool has_group(const std::string& name) {
   load();

@@ -312,13 +312,18 @@ add_executable(anvil12-view-test EXCLUDE_FROM_ALL tools/probe/anvil12_view_test.
 set_target_properties(anvil12-view-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
 target_link_libraries(anvil12-view-test PRIVATE d3d12 dxgi)
+# What the hooks cost, by hand (docs/ANVIL12_PROBE.md, "What it costs").
+add_executable(anvil12-cost-test EXCLUDE_FROM_ALL tools/probe/anvil12_cost_test.cpp)
+set_target_properties(anvil12-cost-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
+target_link_libraries(anvil12-cost-test PRIVATE d3d12 dxgi)
 # A stand-in for NVIDIA's Streamline in that test.
 add_library(anvil12-streamline-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_streamline_standin.cpp)
 set_target_properties(anvil12-streamline-standin PROPERTIES OUTPUT_NAME sl.interposer PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test/lib")
 add_dependencies(anvil12-probe-test anvil12-streamline-standin)
-foreach(target anvil12-probe anvil12-view anvil12-probe-test anvil12-view-test anvil12-streamline-standin)
+foreach(target anvil12-probe anvil12-view anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-streamline-standin)
   target_include_directories(${target} PRIVATE src)
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
   target_compile_options(${target} PRIVATE -Wall -Wno-unknown-pragmas)

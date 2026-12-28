@@ -61,6 +61,21 @@ denoiser passes with their output sizes.
 - Lists recorded more than 3 frames before the captured one are named but have no contents.
 - Don't measure performance with it on.
 
+## What it costs
+
+Up to run r11 the probe slowed Resynced to about 30 presents a second. Found offline: every descriptor that the game wrote or copied took one global shared lock, and MinGW's is slow when
+threads meet there. The lookup takes no lock now. Measured on the laptop with `anvil12-cost-test.exe` (made-up calls; run it as `anvil12-probe-test.exe`, a name the probe accepts):
+
+| Per call | No probe | Before | Now |
+|---|---|---|---|
+| copy one descriptor, 1 thread | 8 to 14 ns | 383 to 395 ns | 31 ns |
+| the same, 8 threads | 31 to 37 ns | 7,766 to 8,340 ns | 40 to 50 ns |
+| constant view, 8 threads | 33 to 64 ns | 8,395 to 10,168 ns | 54 to 93 ns |
+| texture view, 8 threads, a texture each | 88 ns | not measured | 180 to 188 ns |
+
+One captured frame of Resynced (r11) makes 33,764 descriptor copies, so this can explain the slowdown. **Not confirmed in the game yet:** until a run has shown it, don't read frame times with the probe loaded.
+Views of one texture from eight threads at once still cost about 2,500 to 3,300 ns against 350 to 450: the probe's record hangs on the object as private data, which has a lock of its own.
+
 ## Streamline
 
 `src/ports/anvil12_streamline.cpp` wraps four exports of `sl.interposer.dll` (`slSetConstants`, `slSetTag`, `slSetTagForFrame`,

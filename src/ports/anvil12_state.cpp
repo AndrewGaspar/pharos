@@ -43,10 +43,40 @@ void attach_record(ID3D12Object* object, T* record) {
 }
 
 ComPtr<ID3D12Device> g_device;  // kept: record->object may be gone at any time
-std::shared_mutex g_buffers_lock, g_heaps_lock;
+std::shared_mutex g_buffers_lock;
 std::multimap<UINT64, Resource*> g_buffers;
 UINT64 g_largest_buffer{};
-std::map<UINT64, DescriptorHeap*> g_cpu, g_gpu;
+// Looked up at every descriptor the game writes or copies, on all its threads: a reader takes no lock (MinGW's shared one costs
+// microseconds when threads meet there). A change publishes a new index and leaves the old one to its readers; heaps are few.
+struct HeapIndex {
+  struct Entry {
+    UINT64 start;
+    DescriptorHeap* heap;
+  };
+  std::atomic<const std::vector<Entry>*> entries{};
+  void put(UINT64 start, DescriptorHeap* heap, bool add) {  // g_heaps_lock
+    const auto* old = entries.load(std::memory_order_relaxed);
+    auto* next = old ? new std::vector<Entry>(*old) : new std::vector<Entry>;
+    std::erase_if(*next, [&](const Entry& e) { return e.start == start && (add || e.heap == heap); });
+    if (add) next->insert(std::upper_bound(next->begin(), next->end(), start, before), {start, heap});
+    entries.store(next, std::memory_order_release);
+  }
+  DescriptorHeap* find(UINT64 handle, UINT& index) const {
+    const auto* all = entries.load(std::memory_order_acquire);
+    if (!all) return nullptr;
+    auto i = std::upper_bound(all->begin(), all->end(), handle, before);
+    if (i == all->begin()) return nullptr;
+    const auto& e = *std::prev(i);
+    if (!e.heap->views || !e.heap->stride) return nullptr;
+    const UINT64 n = (handle - e.start) / e.heap->stride;
+    if (n >= e.heap->desc.NumDescriptors) return nullptr;
+    index = UINT(n);
+    return e.heap;
+  }
+  static bool before(UINT64 handle, const Entry& e) { return handle < e.start; }
+};
+std::mutex g_heaps_lock;
+HeapIndex g_cpu, g_gpu;
 
 // Clears `live` and drops the lookups when the game releases the object.
 struct Life final : IUnknown {
@@ -77,9 +107,9 @@ struct Life final : IUnknown {
         }
     }
     if (heap) {
-      std::unique_lock guard(g_heaps_lock);
-      if (auto i = g_cpu.find(heap->cpu); i != g_cpu.end() && i->second == heap) g_cpu.erase(i);
-      if (auto i = g_gpu.find(heap->gpu); i != g_gpu.end() && i->second == heap) g_gpu.erase(i);
+      std::lock_guard guard(g_heaps_lock);
+      g_cpu.put(heap->cpu, heap, false);
+      if (heap->gpu) g_gpu.put(heap->gpu, heap, false);
       free(heap->views);
       heap->views = nullptr;
     }
@@ -223,45 +253,29 @@ void add_descriptor_heap(ID3D12Device* device, void* object) {
   attach_record(heap.Get(), record);
   if (record->desc.Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
     record->views = static_cast<View*>(calloc(record->desc.NumDescriptors, sizeof(View)));
-    std::unique_lock guard(g_heaps_lock);
-    g_cpu[record->cpu] = record;
-    if (record->gpu) g_gpu[record->gpu] = record;
+    std::lock_guard guard(g_heaps_lock);
+    g_cpu.put(record->cpu, record, true);
+    if (record->gpu) g_gpu.put(record->gpu, record, true);
   }
   follow(heap.Get(), record->live, nullptr, record);
 }
 DescriptorHeap* descriptor_heap_of(ID3D12DescriptorHeap* heap) { return record_of<DescriptorHeap>(heap); }
-namespace {
-DescriptorHeap* find(const std::map<UINT64, DescriptorHeap*>& map, UINT64 handle, UINT& index) {
-  auto i = map.upper_bound(handle);
-  if (i == map.begin()) return nullptr;
-  auto* heap = std::prev(i)->second;
-  if (!heap->views || !heap->stride) return nullptr;
-  const UINT64 n = (handle - std::prev(i)->first) / heap->stride;
-  if (n >= heap->desc.NumDescriptors) return nullptr;
-  index = UINT(n);
-  return heap;
-}
-}  // namespace
 View* view_at(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-  std::shared_lock guard(g_heaps_lock);
   UINT index{};
-  auto* heap = find(g_cpu, handle.ptr, index);
+  auto* heap = g_cpu.find(handle.ptr, index);
   return heap ? heap->views + index : nullptr;
 }
 DescriptorHeap* heap_at(D3D12_GPU_DESCRIPTOR_HANDLE handle, UINT& index) {
-  std::shared_lock guard(g_heaps_lock);
-  return find(g_gpu, handle.ptr, index);
+  return g_gpu.find(handle.ptr, index);
 }
 void write_view(D3D12_CPU_DESCRIPTOR_HANDLE handle, const View& view) {
-  std::shared_lock guard(g_heaps_lock);
   UINT index{};
-  if (auto* heap = find(g_cpu, handle.ptr, index)) heap->views[index] = view;
+  if (auto* heap = g_cpu.find(handle.ptr, index)) heap->views[index] = view;
 }
 void copy_views(D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE from, UINT count) {
-  std::shared_lock guard(g_heaps_lock);
   UINT a{}, b{};
-  auto* target = find(g_cpu, to.ptr, a);
-  auto* source = find(g_cpu, from.ptr, b);
+  auto* target = g_cpu.find(to.ptr, a);
+  auto* source = g_cpu.find(from.ptr, b);
   if (!target || !source) return;
   count = std::min({count, target->desc.NumDescriptors - a, source->desc.NumDescriptors - b});
   memmove(target->views + a, source->views + b, count * sizeof(View));

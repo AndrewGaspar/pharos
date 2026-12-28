@@ -68,6 +68,7 @@ struct Root {
 struct Pipeline {
   UINT id{};
   std::string text;
+  mutable std::atomic<const void*> rules{};  // of the view build (anvil12_rows.cpp), once it has asked
 };
 struct Signature {
   UINT id{};

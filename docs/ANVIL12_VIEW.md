@@ -147,10 +147,13 @@ aren't cameras. Shadows has never run here, so its rows have no values behind th
 | `b0/space5`, `MPHCullBVH*` | 23,108: arrays from 193 (eye), 257 (depth plane) | 23,092: the same | micropolygon culling |
 | `b0/space5`, `ClusteredInstanceCulling*` | 1,456: 0, planes from 2, 69, 77 | 928: 0, planes from 2, 36, 44 | instance culling |
 | `b0/space5`, `VolumetricFog_LightCullmask*` | 6,316: 1 | 6,316: 1 | fog volume |
-| `b0/space5`, `SimulateRainDrops*`, `VolumetricFog_SunSkyLighting*` | 280: 1; 304: 1 | the same | rain, fog |
+| `b0/space5`, `SimulateRainDrops*` | 280: 1 | the same | rain |
+| `b0/space5`, `HZBCompute`, `HZBComputeDatabase` | 304: 5 (eye, high part). Not `HZBComputeShadow`: a shadow's view | the same layout expected, not compared | the depth pyramid's visibility test |
 
 In the arrays only the views that stand at the main eye move: 0 and 10 in r8. In front of them are 5 views of seven rows each in Resynced and 9 in Shadows, which is why Shadows' arrays start 28 rows later.
 
+- **Taken off again after a second look at the shaders:** `VolumetricFog_SunSkyLighting*` row 1 (a texture offset) and `GpuCompositing_WaterCombineWaves*` row 6 (offsets of four texture layers).
+- **Left off, whose they are isn't known:** planes from row 130 in `CullInstancesBinary*`. Think of them if objects vanish at the picture's sides.
 - **Not to be moved in Resynced:** `b0/space3` 512 rows 0, 4; `b0/space3` 3,840 rows 4, 5; `b0/space4` 2,816 row 4; `b0/space5` 3,840 rows 4, 5; `b0/space5` 6,400 row 5; `b0/space6` 256
   row 0. The search found a camera there, and no shader in the bank that ran reads one. Rows 8 and 67 of the main block: no named shader reads them at a fixed row.
 - **Can't be judged:** rows 9 and 13 of the 512-byte blocks at `b0/space2` and `b0/space4`, 133 blocks a frame. Over 100 indirect draws a frame bind them with material shaders, which aren't in the
