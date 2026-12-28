@@ -5,6 +5,7 @@
 // window has the stereo tag, so flat = no tag and the game's frame untouched, at full resolution.
 // No Windows here: tools/interop-test/show_gate_test.cpp runs it.
 #include <algorithm>
+#include <cstring>
 
 #include "core/shown_display.h"
 
@@ -14,16 +15,19 @@ inline constexpr Flat kWaiting{"waiting for the display", "not-ready"};
 inline constexpr Flat kSettling{"waiting for the display to settle", "not-ready"};
 inline constexpr Flat kNoPair{"waiting for the game's first 3D picture", "not-ready"};
 inline constexpr Flat kAsking{"waiting for the display to split the window", "not-ready"};
+inline constexpr Flat kElsewhere{"not on a 3D display", "not-ready"};
 inline constexpr Flat kNotSplit{"the display doesn't split this window", "not-split", "The display shows this window as it is, not one half to each eye."};
 
 // What Quiver is told: its notice comes at once, and a game changes its display mode and size a few times while it
-// starts, so a reason with words counts only once it has lasted.
+// starts, so a reason with words counts only once it has lasted. The wrong monitor is news only to someone who
+// started the game for 3D or has seen it in 3D (`expected`), not to one who leaves 3D on and plays on a 2D monitor.
 class FlatNotice {
  public:
   static constexpr double kLasts = 5;  // seconds
 
-  const Flat* step(const Flat* why, double now) {
+  const Flat* step(const Flat* why, bool expected, double now) {
     if (why != why_) why_ = why, since_ = now;
+    if (why && !expected && !strcmp(why->code, "wrong-monitor")) return &kElsewhere;
     return why && why->text && now - since_ < kLasts ? &kSettling : why;
   }
 

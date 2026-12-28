@@ -24,6 +24,7 @@ struct LaunchDisplay {
   std::string odd;                  // a layout this build doesn't know
 
   bool told() const { return layout != Layout::none || !mode.empty() || width; }
+  bool for_3d() const { return layout == Layout::hsbs || mode == "3d" || mode == "xr"; }
   // [stereo] mode = auto: 1 on, 0 off, -1 not told (ask the compositor).
   int auto_stereo() const { return layout == Layout::none ? -1 : layout != Layout::mono; }
 };

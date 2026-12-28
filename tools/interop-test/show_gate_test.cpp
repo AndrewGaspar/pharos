@@ -149,11 +149,13 @@ int main() {
     check("not-ready", is(kWaiting, "not-ready") && is(kSettling, "not-ready") && is(kNoPair, "not-ready") && is(kAsking, "not-ready"));
     check("a code of our own needs words", is(kNotSplit, "not-split") && kNotSplit.text);
     FlatNotice n;
-    const auto code = [&](const Flat* f, double t) { const Flat* s = n.step(f, t); return std::string(s ? s->code : "") + (s && s->text ? "+" : ""); };
+    const auto code = [&](const Flat* f, double t, bool expected = true) { const Flat* s = n.step(f, expected, t); return std::string(s ? s->code : "") + (s && s->text ? "+" : ""); };
     check("starting: at once, without words", code(&kNoPair, 0) == "not-ready");
     check("a fault: not at once", code(&kOtherShape, 1) == "not-ready" && code(&kOtherShape, 5.9) == "not-ready");
     check("then with its words", code(&kOtherShape, 6.1) == "not-filling+");
     check("another one starts anew", code(&kOtherMonitor, 7) == "not-ready" && code(&kOtherMonitor, 12.1) == "wrong-monitor+");
+    check("always on, on a 2D monitor: no notice", code(&kNot3D, 20, false) == "not-ready" && code(&kNot3D, 60, false) == "not-ready" && code(&kOtherMonitor, 70, false) == "not-ready");
+    check("other reasons are told all the same", code(&kNotFilling, 80, false) == "not-ready" && code(&kNotFilling, 86, false) == "not-filling+");
     check("3D: nothing", code(nullptr, 13).empty() && code(&kOtherMonitor, 14) == "not-ready");
   }
   {
@@ -163,15 +165,15 @@ int main() {
     };
     // What Quiver's test says it sends (quiverd/src/playon.rs, what_the_game_is_told_of_its_display).
     const auto two = read({{"QUIVER_DISPLAY_EYE", "5120x1440"}, {"QUIVER_DISPLAY_HZ", "240"}, {"QUIVER_DISPLAY_MODE", "2d"}, {"QUIVER_DISPLAY_SIZE", "5120x1440"}, {"QUIVER_DISPLAY_STEREO", "mono"}});
-    check("a 2D launch", two.layout == L::mono && two.auto_stereo() == 0 && two.width == 5120 && two.eye_width == 5120 && two.hz == 240);
+    check("a 2D launch", two.layout == L::mono && !two.for_3d() && two.auto_stereo() == 0 && two.width == 5120 && two.eye_width == 5120 && two.hz == 240);
     const auto three = read({{"QUIVER_DISPLAY_EYE", "1920x2160"}, {"QUIVER_DISPLAY_HZ", "165"}, {"QUIVER_DISPLAY_MODE", "3d"}, {"QUIVER_DISPLAY_SIZE", "3840x2160"}, {"QUIVER_DISPLAY_STEREO", "hsbs"}});
-    check("a 3D launch", three.layout == L::hsbs && three.auto_stereo() == 1 && three.width == 3840 && three.eye_width == 1920 && three.eye_height == 2160);
+    check("a 3D launch", three.layout == L::hsbs && three.for_3d() && three.auto_stereo() == 1 && three.width == 3840 && three.eye_width == 1920 && three.eye_height == 2160);
     const auto xr = read({{"QUIVER_DISPLAY_MODE", "xr"}, {"QUIVER_DISPLAY_STEREO", "hsbs"}, {"QUIVER_DISPLAY_TRACKING", "eyes"}, {"QUIVER_DISPLAY_HZ", "164.98"}});
     check("an XR launch", xr.layout == L::hsbs && xr.tracking == "eyes" && xr.hz > 164.97 && !xr.width);
     const auto stream = read({{"QUIVER_DISPLAY_STEREO", "sbs"}});
     check("a stream", stream.layout == L::sbs && stream.auto_stereo() == 1);
     const auto none = read({});
-    check("not told: the compositor is asked", !none.told() && none.auto_stereo() == -1 && none.odd.empty());
+    check("not told: the compositor is asked", !none.told() && !none.for_3d() && none.auto_stereo() == -1 && none.odd.empty());
     const auto odd = read({{"QUIVER_DISPLAY_STEREO", "htab"}, {"QUIVER_DISPLAY_SIZE", "3840x"}, {"QUIVER_DISPLAY_EYE", "-1x5"}, {"QUIVER_DISPLAY_HZ", "fast"}});
     check("words it doesn't know", odd.odd == "htab" && odd.auto_stereo() == -1 && !odd.told() && !odd.hz && !odd.eye_width);
     check("the person's own mono over a 3D launch", read({{"QUIVER_DISPLAY_MODE", "3d"}, {"QUIVER_DISPLAY_STEREO", "mono"}}).auto_stereo() == 0);

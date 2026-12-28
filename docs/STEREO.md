@@ -439,7 +439,8 @@ the mod"). `core/launch_display.h` reads it once; Origins and Odyssey use it, Va
 
 Quiver shows a notice at once, and a game's window goes through wrong sizes while it starts, so a reason with a notice
 is told only after it has lasted five seconds; until then it's `not-ready`. No code when `auto` finds a flat display:
-nobody asked for 3D there. Up to v43 a switch to `off` during the game left Quiver at `hsbs`. Unity and Syndicate send
+nobody asked for 3D there. `wrong-monitor` is told only when the launch was for 3D or XR, or when 3D has been on screen in
+this session; otherwise (`mode = sbs` left on, played on a 2D monitor) it's `not-ready`. Up to v43 a switch to `off` during the game left Quiver at `hsbs`. Unity and Syndicate send
 `off` and `not-ready` only.
 
 Tested offline on 2026-12-28 in the nested HypXRland described above, with the stand-in for the game:

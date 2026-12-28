@@ -139,6 +139,7 @@ struct State {
   std::string show_status;       // told to Quiver
   FlatNotice notice;
   bool told_layout = false;
+  bool shown_3d = false;  // in this session
   bool told_size = false;
 
   bool active = false;
@@ -497,7 +498,9 @@ void tell_layout(const char* layout, const Flat* flat = nullptr) {
     flat = &kOff;
   }
   S.told_layout = true;
-  flat = S.notice.step(strcmp(layout, "mono") ? nullptr : flat, now_ms() / 1000);
+  const bool packed = strcmp(layout, "mono");
+  S.shown_3d |= packed;
+  flat = S.notice.step(packed ? nullptr : flat, S.shown_3d || launch_display().for_3d(), now_ms() / 1000);
   quiver_stereo_layout(layout, flat ? flat->code : nullptr, flat ? flat->text : nullptr);
 }
 
