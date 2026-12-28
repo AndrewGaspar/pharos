@@ -307,18 +307,20 @@ class Launch:
         try: self.steps[-1]["walk"] = self.measure(8, lambda: self.shot("walk"))
         finally: lab("key", I, "w", "--up")
         self.there()
-    def differs(self, f):  # from the last still picture of this step
+    def differs(self, f, other=None):  # from the last still picture of this step
         import numpy as np
         from PIL import Image
-        a, b = (np.asarray(Image.open(x).convert("L").resize((240, 135), Image.BOX)).astype(float) for x in (f, self.still))
-        return abs(a - b).mean() > 8
+        a, b = (np.asarray(Image.open(x).convert("L").resize((240, 135), Image.BOX)).astype(float) for x in (f, other or self.still))
+        return abs(a - b).mean()
     def screen(self, kind, key):
         self.do("key", I, key); self.pause(4)
-        if not self.differs(self.shot(kind)): self.wrong(f"{key} changed little: is {kind} the {kind}?"); return
+        page = self.shot(kind)
+        if self.differs(page) < 8: self.wrong(f"{key} changed little: is {kind} the {kind}?"); return
         for _ in range(3):  # back in the world before anything else is pressed
-            self.do("key", I, "Escape"); self.pause(3)
-            self.do("shot", I, self.dir / "now.png", "--settle", 0)
-            if not self.differs(self.dir / "now.png"): return
+            self.do("key", I, "Escape")
+            for _ in range(3):  # it fades out; a second Escape would open the menu again
+                self.pause(3); self.do("shot", I, now := self.dir / "now.png", "--settle", 0)
+                if self.differs(now) < self.differs(now, page) / 2: now.unlink(); return
         raise Stop(1, f"still not back in the world after {kind}: see {self.dir}/now.png")
 
     def sizes_(self):
@@ -357,7 +359,6 @@ class Launch:
             if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
 
     def keep(self):
-        (self.dir / "now.png").unlink(missing_ok=True)
         for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):
             for d in (self.folder, root):
                 if d and (d / f).exists(): shutil.copy2(d / f, self.dir / f); break
