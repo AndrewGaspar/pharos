@@ -1,0 +1,31 @@
+#!/bin/bash
+# Checks when Bifrost's present thread lets go of what the GPU may still use (tools/probe/pacer_test.cpp), headless under Wine with
+# Proton's vkd3d and DXVK. On a card only after it has passed in software (tools/lab/gpu-guard).
+#   GPU=software|amd|nvidia tools/lab/pacer-test [build dir]        PROTON=<Proton folder>  WINE=<wine>
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
+if [[ -z ${PACER_TEST_INNER:-} ]]; then
+  code=0; PACER_TEST_INNER=1 "$root/tools/lab/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$0" "$build" > "$build/pacer-test.txt" 2>&1 || code=$?
+  tail -n +1 "$build/pacer-test/run/output.txt" 2>/dev/null | tr -d '\r'; grep -E '^gpu-guard|^FAILED|^  ' "$build/pacer-test.txt" || true
+  grep -a 'pending' "$build/pacer-test/run/errors.txt" && { echo "FAILED: something was reset or released while the GPU used it"; exit 1; }
+  # gamescope doesn't pass on the exit code.
+  [[ $code == 0 ]] && grep -qa '^PASSED' "$build/pacer-test/run/output.txt" || { echo "FAILED: the run didn't pass"; exit 1; }
+  exit 0
+fi
+source "$root/tools/lab/gpu-guard"; gpu_choose; program=$build/ports/pacer-test/pacer-test.exe; gpu_known "$program"
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
+lib=$proton/files/lib/wine; wine=${WINE:-wine}; work=$build/pacer-test; dir=$work/run
+rm -rf "$dir"; mkdir -p "$dir"
+export WINEPREFIX=$work/prefix WINEDEBUG=-all VKD3D_DEBUG=${VKD3D_DEBUG:-err} VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
+export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
+unset WAYLAND_DISPLAY
+trap '"${wine}server" -k 2>/dev/null || true' EXIT
+if [[ ! -e $work/prefix/.pacer-test ]]; then
+  "$wine" wineboot -i >/dev/null 2>&1
+  "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11 /f >/dev/null
+  "${wine}server" -w; touch "$work/prefix/.pacer-test"
+fi
+cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$WINEPREFIX/drive_c/windows/system32/"
+cp "$program" "$dir/"; cd "$dir"
+timeout -k 5 60 "$wine" pacer-test.exe > output.txt 2> errors.txt
+gpu_passed "$program"

@@ -156,8 +156,8 @@ class Session final : public IUnknown {
   template <class Resize>
   HRESULT resize(IDXGISwapChain* chain, Resize&& resize_buffers) {
     std::lock_guard guard(lock);
-    if (pacer) pacer->release_buffers();
-    if (!drain() || !stereo.drain()) return DXGI_ERROR_DEVICE_RESET;
+    // Our lists on the game's queue read the pacer's buffers, so they come first.
+    if (!drain() || !stereo.drain() || (pacer && !pacer->release_buffers())) return DXGI_ERROR_DEVICE_RESET;
     HRESULT hr = resize_buffers();
     if (SUCCEEDED(hr)) {
       DXGI_SWAP_CHAIN_DESC d{};
@@ -463,7 +463,11 @@ class Session final : public IUnknown {
       return false;
     }
     if (wanted != last || kind != fg_kind) {
-      pacer->join(0);
+      // The present queue may still read the sets that prepare() releases.
+      if (!pacer->settle()) {
+        reset_history = true;
+        return false;
+      }
       prepare(wanted, kind);
     }
     if (!fg_ready(eyes) || !sets[1].real[eyes - 1] || !begin()) return false;
@@ -480,7 +484,11 @@ class Session final : public IUnknown {
     // The job that read this set two frames ago has presented; its copies precede the evaluation.
     // Waiting here is the GPU (or the display) not keeping up with the game, so unlike the limiter it
     // stays in the frame's work for count=auto.
-    pacer->join(1);
+    if (!pacer->join(1)) {  // a job that reads this set hasn't run yet, so guard_set can't know when it is free
+      list->Close();
+      reset_history = true;
+      return false;
+    }
     pacer->guard_set(s);
     const bool check = verify && eyes == 1 && !reset_history && (frame_id % 60 == 0) && pacer->join(0) &&
                        verifier.begin(list.Get(), sets[1 - s].real[0].Get());
@@ -870,8 +878,8 @@ class Session final : public IUnknown {
 
  private:
   ~Session() {
+    drain();  // our lists on the game's queue read the pacer's buffers
     pacer.reset();
-    drain();
     for (auto* feature : features)
       if (feature) release(feature);
     for (auto* params : raw_params)

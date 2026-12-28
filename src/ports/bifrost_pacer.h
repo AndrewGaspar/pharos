@@ -61,8 +61,11 @@ class Pacer {
   // After each game Present: the next game backbuffer, and a GPU wait so the game queue doesn't
   // overwrite it while the present queue still reads it.
   void advance(IDXGISwapChain* chain);
-  // Before ResizeBuffers: every present done, no swapchain buffer held.
-  void release_buffers();
+  // Before anything the presents read is released or made anew: true once no job is left and the present queue has done
+  // all it was given. False after 2 s: then nothing may be released.
+  bool settle();
+  // Before ResizeBuffers: every present done, no swapchain buffer held. False: nothing was released.
+  bool release_buffers();
   // Presents the game's frame now on the game thread (no generation this frame). In 3D with `display` set, and the
   // right eye's picture, or null to show the game's one picture to both eyes.
   HRESULT present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive, ID3D12Resource* right = nullptr,
@@ -70,8 +73,9 @@ class Pacer {
   // Generated presents: the set a job reads must not be rewritten by the game queue too early.
   void guard_set(int set);
   void enqueue(const Job& job);
-  // Waits (at most 500 ms) until at most `outstanding` jobs are queued or running.
-  bool join(size_t outstanding);
+  // Waits until at most `outstanding` jobs are queued or running. That is this side only: the present queue can still be
+  // busy with what a finished job gave it (settle, guard_set). False after `ms`.
+  bool join(size_t outstanding, int ms = 500);
   HRESULT status() { return last_status.exchange(S_OK); }
   // GPU timestamps around the evaluation on the game queue (frame done, first generated done).
   int stamp_slot();
@@ -100,7 +104,9 @@ class Pacer {
   UINT64 submit();
   ID3D12Resource* swap_buffer(IDXGISwapChain* chain);
   bool wait_fence(ID3D12Fence* fence, UINT64 value, HANDLE event, DWORD ms);
+  bool reached(ID3D12Fence* fence, UINT64 value);  // waits at most 2 s
   bool behind();
+  bool game_done();  // the game queue has done all it was given so far
   bool gpu_us(UINT64 ticks, int64_t* out);
   void report(int64_t now);
 

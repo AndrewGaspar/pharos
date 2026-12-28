@@ -93,6 +93,8 @@ Pacer::~Pacer() {
     thread.join();
   }
   if (present_fence) wait_fence(present_fence.Get(), present_value, nullptr, 1000);
+  // The game draws into our buffers, on its own queue. A leak is better than memory that goes while the GPU writes it.
+  if (!proxies.empty() && !game_done()) new auto(std::move(proxies));
 }
 
 HRESULT Pacer::get_buffer(IDXGISwapChain* chain, UINT index, REFIID iid, void** out) {
@@ -137,14 +139,37 @@ void Pacer::advance(IDXGISwapChain*) {
   const auto read = proxy_read[game_index];
   if (read > present_fence->GetCompletedValue()) game_queue->Wait(present_fence.Get(), read);
 }
-void Pacer::release_buffers() {
-  join(0);
-  wait_fence(present_fence.Get(), present_value, nullptr, 2000);
+bool Pacer::settle() {
+  if (!join(0, 2000)) {
+    ACO_LOG("Bifrost: the present thread is still busy after 2 s: what it reads stays");
+    return false;
+  }
+  std::lock_guard guard(record);
+  return reached(present_fence.Get(), present_value);
+}
+bool Pacer::reached(ID3D12Fence* fence, UINT64 value) {
+  if (fence->GetCompletedValue() >= value) return true;
+  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  const bool done = event && wait_fence(fence, value, event, 2000);
+  if (done) CloseHandle(event);  // after a timeout the fence still holds it
+  return done;
+}
+bool Pacer::game_done() {
+  UINT64 value{};
+  {
+    std::lock_guard guard(record);
+    if (!frame_fence || FAILED(game_queue->Signal(frame_fence.Get(), value = ++frame_value))) return false;
+  }
+  return reached(frame_fence.Get(), value);
+}
+bool Pacer::release_buffers() {
+  if (!settle() || !game_done()) return false;
   std::lock_guard guard(record);
   swap_buffers.clear();
   proxies.clear();
   proxy_read.clear();
   game_index = 0;
+  return true;
 }
 void Pacer::guard_set(int set) {
   const auto read = set_read[set].load();
@@ -153,7 +178,7 @@ void Pacer::guard_set(int set) {
 
 ID3D12GraphicsCommandList* Pacer::begin() {
   auto& slot = slots[slot_index++ % slots.size()];
-  if (slot.done > present_fence->GetCompletedValue()) wait_fence(present_fence.Get(), slot.done, nullptr, 1000);
+  if (!wait_fence(present_fence.Get(), slot.done, nullptr, 0)) return nullptr;
   if (FAILED(slot.allocator->Reset()) || FAILED(slot.list->Reset(slot.allocator.Get(), nullptr))) return nullptr;
   return slot.list.Get();
 }
@@ -171,6 +196,7 @@ ID3D12Resource* Pacer::swap_buffer(IDXGISwapChain* chain) {
   if (!swap_buffers[index]) swap_buffers[index] = physical_buffer(chain, index);
   return swap_buffers[index].Get();
 }
+// Without an event there is no limit: `ms` counts only with one.
 bool Pacer::wait_fence(ID3D12Fence* fence, UINT64 value, HANDLE event, DWORD ms) {
   if (fence->GetCompletedValue() >= value) return true;
   if (!event) return SUCCEEDED(fence->SetEventOnCompletion(value, nullptr)) && fence->GetCompletedValue() >= value;
@@ -266,12 +292,12 @@ void Pacer::enqueue(const Job& job) {
   }
   jobs_changed.notify_all();
 }
-bool Pacer::join(size_t outstanding) {
+bool Pacer::join(size_t outstanding, int ms) {
   std::unique_lock guard(jobs_lock);
   auto done = [&] { return jobs.size() + size_t(active) <= outstanding; };
   if (done()) return true;
   const int64_t start = now_us();
-  const bool joined = jobs_changed.wait_for(guard, std::chrono::milliseconds(500), done);
+  const bool joined = jobs_changed.wait_for(guard, std::chrono::milliseconds(ms), done);
   join_total += now_us() - start;
   ++join_count;
   return joined;

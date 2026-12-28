@@ -362,6 +362,14 @@ target_compile_definitions(fanous-fg-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX U
 target_compile_options(fanous-fg-test PRIVATE -Wall -Wno-unknown-pragmas)
 target_link_options(fanous-fg-test PRIVATE -static -static-libgcc -static-libstdc++)
 target_link_libraries(fanous-fg-test PRIVATE dxguid uuid advapi32 d3dcompiler_47)
+# The present thread of Bifrost and Fanous on its own: what it waits for before it lets go (tools/lab/pacer-test); never packaged.
+add_executable(pacer-test EXCLUDE_FROM_ALL tools/probe/pacer_test.cpp src/ports/bifrost_pacer.cpp src/core/hook.cpp src/core/vtidx.cpp src/core/log.cpp)
+set_target_properties(pacer-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/pacer-test")
+target_include_directories(pacer-test PRIVATE src ${DLSS_SDK}/include)
+target_compile_definitions(pacer-test PRIVATE PORT_MIRAGE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(pacer-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(pacer-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(pacer-test PRIVATE d3d12 dxgi dxguid uuid advapi32)
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and
 # camera layout, src/ports/anvil11_profile.h). The log and
