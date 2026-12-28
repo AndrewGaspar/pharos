@@ -212,7 +212,16 @@ Live, in the world: 39 such resources. Each gets a handling:
 frame.
 
 **Relearning:** at start, and again when the size of the frame changes by more than 25% for 90
-frames (title → world, other areas). A learning round costs one ~300 ms hitch.
+frames (title → world, other areas).
+
+**Cost of a round.** Up to v42 each of its four frames took 45 to 127 ms in the world, one after the other.
+A 13-minute session (2026-12-27, v42, its log) had 18 rounds, and 8 of its 11 worst pauses were these. The
+learner kept every access in a list, 1 to 3 million a frame because each draw reports all bound views, and
+hashed them all on the render thread at the end of the frame. Now it keeps one entry per resource
+(`src/stereo/access_set.h`) and skips a view its slot already reported. Offline
+(`tools/interop-test/access_set_test.cpp`): the same result as the list in 200 random frames, and 1.1 ms
+instead of 78 ms for the end of a frame with 2.6 million accesses. Not yet run in the game; reading the
+bound views on every draw still costs something. The log's `stereo: learning frame` lines say how much.
 
 Measured at zero separation in the world: the L/R difference went from 0.2/255 mean (DLSS shared)
 and visible lighting patches that differed between the eyes, to 0.5/255 of uniform noise with no
