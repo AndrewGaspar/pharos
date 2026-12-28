@@ -207,8 +207,8 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 }
 float4 ps(float4 pos : SV_Position) : SV_Target {
   float4 c = scenePicture.Load(int3(int2(pos.xy), 0));
-  // Valhalla's interface pass ends with the player's gamma and contrast, which the generator must see here too.
-  // That Mirage's does the same with the same two numbers is not checked: neutral or odd values change nothing.
+  // The interface pass ends with the player's gamma and contrast, which the generator must see here too. Odd values
+  // change nothing.
   if (all(adjustment.xy > .1) && all(adjustment.xy < 10))
     c.rgb = pow(abs((c.rgb - .5) * adjustment.y + .5), adjustment.x);
   return c;

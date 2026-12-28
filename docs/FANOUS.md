@@ -196,7 +196,7 @@ measured.
 | menu frames in between, off and on again, resize, closing the swapchain | nothing lost or hung; generation comes back |
 
 What only the game can show: whether it submits its DLSS list on the queue that presents, the formats and states of its DLSS inputs,
-whether its interface pass uses Valhalla's gamma and contrast numbers, cuts, menus and the map, and whether it still starts:
+cuts, menus and the map, and whether it still starts:
 Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem). The rate at 3840×1080 isn't known: rendering takes
 about 11.2 ms there on the RTX 5090, and 45 pairs leave 22 ms for that and the generator.
 
@@ -242,6 +242,39 @@ field of view are kept: the next step to changing those live.
 
 Missing against the other ports: Reflex, a frame rate cap, camera distance, field of view (`FOVScale` in the ini), HDR, and DLSS's
 model.
+
+## HDR: the plan
+
+Written before any code. What Mirage does by itself (*static*: the interface and upscaler shaders in `ShaderDataDX12.bin`, and the
+swapchain code of ACMirage.exe 1.1.1; nothing here has been seen running, the lab's screen is SDR):
+
+- **HDR10, not scRGB.** With `HDREnabled` the swapchain is `R10G10B10A2_UNORM` with the colour space `RGB_FULL_G2084_NONE_P2020`; in
+  SDR it is `R8G8B8A8_UNORM`. The FP16 scRGB form exists, but its switch is set only for one of the game's own frame generators.
+- **It is offered only if the display is in HDR.** The game asks `IDXGIOutput6::GetDesc1` and wants `G2084 P2020` there. If
+  `SetColorSpace1` isn't supported or fails, it turns HDR off again.
+- **The finished scene is already PQ when the interface pass reads it.** That pass decodes it to nits, rolls off what is above 90 % of
+  the maximum luminance (its constant `b0,space4` .w), encodes it again, and puts the interface on top through a 3D table from sRGB
+  to PQ. So the interface's brightness is the game's own choice, and there is no gamma or contrast step as in SDR.
+- The pass is a different shader in HDR (`CompositeTextureInvSrcAlphaHDR`), another one on the calibration page (`…HDRCalib`).
+- In SDR the pass ends with contrast and gamma from the same two constants as Valhalla's.
+
+What that means for Fanous:
+
+| Part | In HDR today | What it needs | Checked by |
+|---|---|---|---|
+| Finding the interface pass | looks for the SDR shader's name only, so no 3D pair would count as finished | accept the pass's other forms | stand-in |
+| Putting the eyes side by side | copies values as they are, right for PQ; half width mixes neighbours in PQ, as games' own scalers do | the mod's pointer ring is 1.0, which is 10,000 nits: draw it at 200 | stand-in; the pointer in Valhalla |
+| Knowing that it is HDR | the format alone, which also fits 10-bit SDR | follow `SetColorSpace1` on the swapchain | stand-in |
+| DLSS frame generation | told that the picture is SDR in 2D, refused in 3D | say HDR for PQ in `R10G10B10A2`, which is NVIDIA's required form, so nothing has to be converted | stand-in |
+| Picture without the interface | SDR's contrast and gamma | the same roll-off as the interface pass, else highlights differ between the two pictures | stand-in |
+| scRGB | would be passed on as SDR | say why it is off. Mirage reaches it only with its own generator on | reading |
+| FSR frame generation | takes 10-bit as SDR | off in HDR | reading |
+| The options | `HDREnabled` isn't offered | an option for the next start, once the game has shown that it takes it. Its place in the live record is known (+0x14a) | the game |
+
+Only the game can show: that it starts in HDR under Proton at all (Quiver's lab has HDR displays through its own compositor), that DLSS
+runs before the roll-off as in SDR, and how it looks. The lab run, in this order: HDR in 2D without frame generation, the log's
+swapchain format and interface pass; 3D; frame generation in 2D, then in 3D, each with an exact HDR capture; switching HDR in the menu
+while playing.
 
 ## What the game ships
 
