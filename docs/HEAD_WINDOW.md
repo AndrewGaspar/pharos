@@ -160,8 +160,12 @@ what the shaders do with a negative one wasn't looked up). So the old build coul
   session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
   was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
   a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
-  that mismatch. `hang-runs S` makes one: the game's window is resized from outside to 1280x2160 while it draws 1920x1080, and
-  the run stops if the two sizes agree again. So far it has only run against a stand-in for the lab.
+  that mismatch. **The lab couldn't make one that stays** (*live*, v43, build a088577a, Quiver r2734): with the window resized from
+  outside to 1280x2160 on a 3840x2160 display, the game took another size at once and rebuilt its swapchain to match. So
+  `hang-runs S` now resizes the window two seconds before each opening of Options and again while they are open. Three launches with
+  three rounds each ran without an Xid (*live*, same build). 15 of the 18 resizes took, each with window and swapchain apart for
+  0.14 to 0.16 s; the other three changed nothing, so 7 of the 9 openings came after a resize. The sizes agreed again at every
+  opening. This covers a swapchain rebuilt shortly before Options, not Options opened during a mismatch: that case is still untested.
 - `tools/lab/world-look` checks the same rule in the world: one launch on a story save, with menus, a ride and an indoor hall, and the
   counters, frame rate and pictures of each step.
 
