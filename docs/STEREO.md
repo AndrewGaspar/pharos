@@ -608,7 +608,8 @@ game's icon plane. Another icon keeps its own depth, and a neighbour's badge can
 drawn. Text takes the depth of the icon drawn before it, if that lies to its left on the same line. That
 also covers prompts without a badge, which have a key plate. A marker's distance stands 0.05 to 0.08 below its icon, so
 it was left out: over a bush its "64 m" read "6 4m" in one eye (live, pharos-hang r21, the head window on). Now an icon
-right above leads the text too (offline test; not yet seen live). World text without an icon still takes a depth per letter.
+right above leads the text too: "64 m" stays whole and under its icon in both eyes over bushes, posts and Bayek's head (live,
+pharos-hang r23, and r25 with the head window on). World text without an icon still takes a depth per letter.
 
 An icon is two triangles and 62 empty ones at its corner (live dump, r43). They draw nothing, but used to
 record the depth behind the corner, which a label could pick up. Origins' marker shader now drops them.
@@ -620,6 +621,10 @@ Live with the fix (pharos-head r45, read from side-by-side screenshots): badge, 
 "Assassinate" line up in both eyes in three views with depth edges behind the text, and badge, number and
 bar in open combat with a pillar's edge behind them.
 
+**Known: a prompt near the edge of the screen.** Close to an enemy at the bottom left, "Assassinate" and its key plate stood together,
+but about 5 pixels of 1920 off their shield between the eyes (r26). The game puts the prompt 6 % nearer than the badge there, and a
+part only takes the badge's depth within 2 %. Nearer the middle of the screen the two line up.
+
 Prompts without a badge use the same rule: "Interact" over a ferryman stayed whole in both eyes with the
 sky and a head behind its letters (live, pharos-head r54).
 
@@ -629,7 +634,9 @@ icon, and then the "!", a second text of the number's shader, which flashes whit
 was moved only straight after a badge, so the icon between them left the "!" on the game's icon plane, right of the shield's
 middle in the left eye and left of it in the right. Now a text of that shader (f4b81a7a) takes the depth of the last badge drawn,
 as the bar and the icon do; without one it stays. Names and distances (6d0fb2ea) keep the old rule. The offline test has two
-alerted enemies close together; the old rule fails it. **Odyssey: not known.** No Odyssey capture at hand has an alerted enemy. Its label
+alerted enemies close together; the old rule fails it. Live with the fix (r26, three alerts at the same post, 3840×2160): all 72
+texts after an icon were moved, and in the enlarged pictures the "!" stands in the middle of its shield in both eyes, for a guard
+beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not known.** No Odyssey capture at hand has an alerted enemy. Its label
 shaders are others, so this change doesn't touch it, and a second text after an icon would be left behind there as well (read in the code).
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
@@ -638,8 +645,10 @@ and the distance. Through v42 the mod moved some of them. The arrow (vertex shad
 took the depth of the scene behind the arrow, a 64×64 sprite after the arrow that of the scene behind itself, and the
 rest stayed. A player saw the brackets in another place relative to the marker in each eye. Their screenshot (v42, one
 eye, 32.5 mm, 4 m) has the brackets beside the icon instead of around it. The old rule with such parts moves arrow,
-brackets and distance by 19 and 21 of 3840 pixels in the two eyes and the icon by none (offline). Which part of the set
-marker has which texture isn't known: no dump has one.
+brackets and distance by 19 and 21 of 3840 pixels in the two eyes and the icon by none (offline). A set marker is
+drawn as arrow, icon (a 64×64 sprite), distance, brackets (another 64×64 sprite; dump r23 on pharos-hang). Live, 34 looks all
+round with the marker off the screen at every edge, over depth edges: no part moved, and all stand together in both eyes
+(r23; r21 with the head window on).
 
 The target's depth isn't used, because it isn't sure for any part. In a live dump of a marker 4810 m away (r53) no part
 found its target, so arrow and icon took the scene at 8 to 9 m, and the icon jumped between two depths from one eye and
