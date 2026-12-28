@@ -1,3 +1,4 @@
+#include "ports/bifrost_timing.h"
 #include "ports/bifrost_game_ngx.h"
 
 #include <windows.h>
@@ -72,7 +73,10 @@ NVSDK_NGX_Result evaluate(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Handl
                           const NVSDK_NGX_Parameter* params, void* callback) {
   auto* right = dual::list(list);
   dual::Internal internal;
-  const auto result = real_evaluate(list, feature, params, callback);
+  const auto result = [&] {
+    timing::Scope timed(timing::Site::dlss_left);
+    return real_evaluate(list, feature, params, callback);
+  }();
   if (!right || !params) return result;
   NVSDK_NGX_Handle* second{};
   {
@@ -97,7 +101,10 @@ NVSDK_NGX_Result evaluate(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Handl
     own.emplace_back(name, texture);
     p.set(name, other);
   }
-  const auto other = real_evaluate(right, second, params, callback);
+  const auto other = [&] {
+    timing::Scope timed(timing::Site::dlss_right);
+    return real_evaluate(right, second, params, callback);
+  }();
   for (auto& [name, texture] : own) p.set(name, texture);
   static std::atomic<unsigned> count{};
   const auto n = ++count;

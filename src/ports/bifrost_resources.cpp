@@ -24,6 +24,7 @@
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_lists.h"
 #include "ports/bifrost_markers.h"
+#include "ports/bifrost_timing.h"
 
 using aco::orig;
 using Microsoft::WRL::ComPtr;
@@ -91,17 +92,19 @@ struct View {
   char kind{};
 };
 std::map<UINT64, View> descriptors;
-std::mutex lock;
+timing::Mutex lock{timing::Lock::descriptors};
 std::unordered_set<port::Entry*> sampled;
 
 template <class Obj, class T>
 T get(Obj* o, REFGUID key) {
   T result{};
   UINT size = sizeof(T);
+  timing::Scope timed(timing::Site::state);
   if (!o || FAILED(o->GetPrivateData(key, &size, &result)) || size != sizeof(T)) return {};
   return result;
 }
 void save(ID3D12GraphicsCommandList* list, const Bindings& state) {
+  timing::Scope timed(timing::Site::state);
   list->SetPrivateData(list_tag, sizeof(state), &state);
 }
 template <class Desc>
@@ -145,6 +148,7 @@ void write_descriptor(D3D12_CPU_DESCRIPTOR_HANDLE dest, const View& v) {
 }
 void WINAPI srv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
                 D3D12_CPU_DESCRIPTOR_HANDLE dest) {
+  timing::Scope timed(timing::Site::views);
   orig<decltype(srv)>(dev, port::make_srv)(dev, res, desc, dest);
   write_descriptor(dest, describe(res, desc ? desc->Format : DXGI_FORMAT_UNKNOWN, 't'));
   if (dual::game_call()) {
@@ -188,6 +192,7 @@ void WINAPI rtv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_RENDER_TARGE
   }
 }
 void WINAPI cbv(ID3D12Device* dev, const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
+  timing::Scope timed(timing::Site::views);
   orig<decltype(cbv)>(dev, port::make_cbv)(dev, desc, dest);
   write_descriptor(dest, desc ? View{desc->BufferLocation, desc->SizeInBytes, 1, DXGI_FORMAT_UNKNOWN, 'b'} : View{});
   if (dual::game_call()) {
@@ -202,6 +207,7 @@ void WINAPI cbv(ID3D12Device* dev, const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, 
 }
 void WINAPI uav(ID3D12Device* dev, ID3D12Resource* res, ID3D12Resource* counter,
                 const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest) {
+  timing::Scope timed(timing::Site::views);
   orig<decltype(uav)>(dev, port::make_uav)(dev, res, counter, desc, dest);
   if (dual::game_call()) report_shared(res, "UAV");
   write_descriptor(dest, describe(res, desc ? desc->Format : DXGI_FORMAT_UNKNOWN, 'u'));
@@ -268,6 +274,7 @@ void copy(ID3D12Device* dev, UINT nd, const D3D12_CPU_DESCRIPTOR_HANDLE* dst, co
 }
 void WINAPI copy_ranges(ID3D12Device* dev, UINT nd, const D3D12_CPU_DESCRIPTOR_HANDLE* dst, const UINT* dl, UINT ns,
                         const D3D12_CPU_DESCRIPTOR_HANDLE* src, const UINT* sl, D3D12_DESCRIPTOR_HEAP_TYPE type) {
+  timing::Scope timed(timing::Site::copies);
   orig<decltype(copy_ranges)>(dev, port::copy_ranges)(dev, nd, dst, dl, ns, src, sl, type);
   copy(dev, nd, dst, dl, ns, src, sl, type);
   if (dual::game_call() && nd && type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
@@ -307,6 +314,7 @@ void WINAPI copy_ranges(ID3D12Device* dev, UINT nd, const D3D12_CPU_DESCRIPTOR_H
 }
 void WINAPI simple(ID3D12Device* dev, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE dst, D3D12_CPU_DESCRIPTOR_HANDLE src,
                    D3D12_DESCRIPTOR_HEAP_TYPE type) {
+  timing::Scope timed(timing::Site::copies);
   orig<decltype(simple)>(dev, port::copy_simple)(dev, count, dst, src, type);
   copy(dev, 1, &dst, &count, 1, &src, &count, type);
   if (dual::game_call() && type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
@@ -368,10 +376,16 @@ void note_camera(ID3D12GraphicsCommandList* list, Bindings& st, bool compute, UI
   }
 }
 void WINAPI compute_table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) {
+  timing::Scope timed(timing::Site::tables);
   orig<decltype(compute_table)>(list, port::set_ctable)(list, i, h);
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   note_camera(list, st, true, i, h);
-  if (st.compute_camera.count && i == st.compute_camera.root) save(list, st);
+#if defined(PORT_MIRAGE)  // for inspect_dispatch
+  if (st.compute_camera.count && i == st.compute_camera.root) {
+    timing::Scope timed_state(timing::Site::dispatch_state);
+    save(list, st);
+  }
+#endif
   if (auto* r = dual::list(list)) compute_table(r, i, dual::other(h));
 }
 void WINAPI compute_root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* sig) {
@@ -383,6 +397,7 @@ void WINAPI compute_root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* s
   if (auto* r = dual::list(list)) compute_root(r, sig);
 }
 void WINAPI table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) {
+  timing::Scope timed(timing::Site::tables);
   orig<decltype(table)>(list, port::set_gtable)(list, i, h);
   if (i >= 16) return;
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
@@ -639,6 +654,7 @@ T eye_arg(T value) {
 ID3D12Resource* eye_arg(ID3D12Resource* value) { return dual::other(value); }
 template <const size_t& slot, typename... Args>
 void WINAPI submit(ID3D12GraphicsCommandList* list, Args... args) {
+  timing::Scope timed(timing::Site::draws);
   auto draw = [&] { orig<decltype(submit<slot, Args...>)>(list, slot)(list, args...); };
   if (!inspect(list, draw)) draw();
   if (auto* r = dual::list(list)) submit<slot, Args...>(r, eye_arg(args)...);
@@ -654,13 +670,18 @@ struct CameraSource {
   UINT bytes{}, width{}, height{};
 };
 void inspect_dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y) {
+#if defined(PORT_MIRAGE)  // Valhalla has its camera from TAA
   if (!dual::enabled()) return;
+  timing::Scope timed(timing::Site::dispatch_state);
   auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
   if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
   // The game fills the block after recording this, so read_dispatch_camera reads it at submission. The block
   // leaves the picture size at 0 here (row 52), so it comes from the 16x16 groups: rounded up to a multiple of 16.
   CameraSource source{st.compute_view, st.compute_view_bytes, 16 * x, 16 * y};
   list->SetPrivateData(camera_source_tag, sizeof(source), &source);
+#else
+  (void)list, (void)x, (void)y;
+#endif
 }
 void forget_dispatch_camera(ID3D12Object* list) { list->SetPrivateData(camera_source_tag, 0, nullptr); }
 void read_dispatch_camera(ID3D12Object* list) {

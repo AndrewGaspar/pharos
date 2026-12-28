@@ -1,3 +1,4 @@
+#include "ports/bifrost_timing.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_stereo.h"
 #include "ports/bifrost_wide.h"
@@ -179,6 +180,7 @@ bool StereoOutput::open(ID3D12Device* dev, const D3D12_RESOURCE_DESC& d) {
 }
 bool StereoOutput::present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, int eye, UINT64 synchronized_target) {
   dual::Internal internal;
+  timing::Scope timed(timing::Site::pack);
   Ptr<IDXGISwapChain3> sc;
   Ptr<ID3D12Resource> bb;
   if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&sc))) ||
@@ -190,7 +192,11 @@ bool StereoOutput::present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, int
   if ((width != d.Width || height != d.Height || format != d.Format) && !open(dev.Get(), d)) return false;
   slot = (slot + 1) % slots.size();
   auto& s = slots[slot];
-  if (!wait(fence.Get(), s.done) || FAILED(s.allocator->Reset()) || FAILED(s.list->Reset(s.allocator.Get(), pso.Get())))
+  const bool free = [&] {
+    timing::Scope timed_wait(timing::Site::pack_wait);
+    return wait(fence.Get(), s.done);
+  }();
+  if (!free || FAILED(s.allocator->Reset()) || FAILED(s.list->Reset(s.allocator.Get(), pso.Get())))
     return false;
   auto* cl = s.list.Get();
   s.marker_capture.finish();

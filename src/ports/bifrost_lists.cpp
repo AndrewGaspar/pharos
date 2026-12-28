@@ -4,6 +4,7 @@
 #include "ports/bifrost_resources.h"
 #include "ports/bifrost_replay.h"
 #include "ports/bifrost_present.h"
+#include "ports/bifrost_timing.h"
 #include "core/hook.h"
 #include "core/log.h"
 
@@ -21,6 +22,7 @@ using Microsoft::WRL::ComPtr;
 constexpr GUID tag{0x643316f1, 0xeed9, 0x4be4, {0xb2, 0x49, 0xc0, 0x28, 0x65, 0xd9, 0xf0, 0xf8}};
 template <class T>
 T* paired(ID3D12Object* source) {
+  timing::Scope timed(timing::Site::twins);
   T* result{};
   UINT bytes = sizeof(result);
   if (!source || FAILED(source->GetPrivateData(tag, &bytes, &result)) || !result) return nullptr;
@@ -170,6 +172,7 @@ void WINAPI bundle(ID3D12GraphicsCommandList* cl, ID3D12GraphicsCommandList* sec
     if (auto* b = list(secondary)) fn(r, b);
 }
 void WINAPI dispatch(ID3D12GraphicsCommandList* cl, UINT x, UINT y, UINT z) {
+  timing::Scope timed(timing::Site::dispatches);
   auto fn = aco::orig<decltype(dispatch)>(cl, port::dispatch);
   inspect_dispatch(cl, x, y);
   fn(cl, x, y, z);
@@ -179,6 +182,7 @@ void WINAPI dispatch(ID3D12GraphicsCommandList* cl, UINT x, UINT y, UINT z) {
   }
 }
 void WINAPI barriers(ID3D12GraphicsCommandList* cl, UINT n, const D3D12_RESOURCE_BARRIER* b) {
+  timing::Scope timed(timing::Site::barriers);
   aco::orig<decltype(barriers)>(cl, port::barrier)(cl, n, b);
   resource_barriers(cl, n, b);
 }

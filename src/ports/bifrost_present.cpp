@@ -1,3 +1,4 @@
+#include "ports/bifrost_timing.h"
 #include "ports/bifrost_present.h"
 
 #include <dxgi1_4.h>
@@ -177,13 +178,18 @@ class Session final : public IUnknown {
   HRESULT present(IDXGISwapChain* chain, UINT interval, UINT flags, Flip&& show) {
     std::lock_guard guard(lock);
     if (flags & DXGI_PRESENT_TEST) return show();
+    timing::frame();
+    timing::Scope timed(timing::Site::present);
     const int64_t arrive = now_us();
     // Every present made on this thread, for Quiver's HUD (core/frame_metrics.h); the present
     // thread reports its own (Pacer::show).
     FrameKind kind = FrameKind::alone;
     auto flip = [&] {
       const int64_t call = now_us();
-      const HRESULT hr = show();
+      const HRESULT hr = [&] {
+        timing::Scope timed_flip(timing::Site::flip);
+        return show();
+      }();
       frame_metrics_present(kind, arrive, call, now_us());
       return hr;
     };
@@ -918,7 +924,11 @@ HRESULT WINAPI present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const
   });
 }
 void WINAPI execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const* lists) {
-  auto original = orig<decltype(execute)>(q, port::execute);
+  const auto original = [](ID3D12CommandQueue* queue, UINT n, ID3D12CommandList* const* batch) {
+    timing::Scope timed_submit(timing::Site::submit);
+    orig<decltype(execute)>(queue, port::execute)(queue, n, batch);
+  };
+  timing::Scope timed(timing::Site::execute);
   replay::submitted(q, count, lists);
   BOOL attached = FALSE;
   UINT bytes = sizeof(attached);
@@ -947,6 +957,7 @@ void WINAPI execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const*
     return;
   }
   std::lock_guard submit_guard(submissions);
+  timing::gpu_begin(q);
   int eye_index = 0;
   if (eye::enabled()) {
     UINT length = sizeof(eye_index);
@@ -1014,6 +1025,7 @@ void WINAPI execute(ID3D12CommandQueue* q, UINT count, ID3D12CommandList* const*
     if (right.empty() || !which[i]) forward_scene(q, scene);
   }
   if (start < count) original(q, count - start, lists + start);
+  timing::gpu_end(q);
   if (paired) {
     std::lock_guard guard(handoff);
     q->SetPrivateData(pair_tag, sizeof(pair), &pair);

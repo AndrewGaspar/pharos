@@ -10,6 +10,7 @@
 #include "core/hyprland.h"
 #include "ports/bifrost_present.h"
 #include "ports/common.h"
+#include "ports/bifrost_timing.h"
 
 namespace bifrost::dual {
 namespace {
@@ -21,6 +22,7 @@ std::mutex heaps;
 template <class T>
 T* twin(T* p) {
   if (!p) return nullptr;
+  timing::Scope timed(timing::Site::twins);
   T* right{};
   UINT bytes = sizeof(right);
   if (FAILED(p->GetPrivateData(twin_tag, &bytes, &right)) || !right) return nullptr;
@@ -36,7 +38,7 @@ Map cpu, gpu;
 using Aliases = std::multimap<UINT64, Span>;
 Aliases virtual_addresses;
 UINT64 largest_buffer{};
-std::mutex addresses;
+timing::Mutex addresses{timing::Lock::addresses};
 struct Lifetime final : IUnknown {
   std::atomic<ULONG> refs{1};
   UINT64 cpu{}, gpu{};

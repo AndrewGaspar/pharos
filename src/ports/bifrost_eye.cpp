@@ -18,6 +18,7 @@
 #include "ports/bifrost_lists.h"
 #include "ports/bifrost_markers.h"
 #include "ports/bifrost_scene.h"
+#include "ports/bifrost_timing.h"
 #include "world/marker_targets.h"
 
 namespace port {
@@ -301,6 +302,7 @@ void fill_markers(const Notes::Marker& marker, const FrameInfo& frame, const flo
 }
 void prepare(UINT count, ID3D12CommandList* const* lists, const FrameInfo* frame, int eye) {
   if (!enabled()) return;
+  timing::Scope timed(timing::Site::prepare);
   static FrameInfo latest;
   if (frame) latest = *frame;
   const float* camera = frame ? frame->camera.view_to_world[0] : nullptr;

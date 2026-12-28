@@ -275,6 +275,7 @@ set(ANVIL12_SOURCES
   src/ports/bifrost_config.cpp
   src/ports/bifrost_pacer.cpp
   src/ports/bifrost_trace.cpp
+  src/ports/bifrost_timing.cpp
   src/ports/bifrost.def)
 add_anvil_port(bifrost ACValhalla d3d12 ${ANVIL12_SOURCES} src/ports/bifrost_scale.cpp)
 target_link_libraries(bifrost PRIVATE ws2_32 shell32 ole32)

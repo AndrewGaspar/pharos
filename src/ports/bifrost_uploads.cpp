@@ -8,6 +8,7 @@
 
 #include "core/hook.h"
 #include "ports/bifrost_dual.h"
+#include "ports/bifrost_timing.h"
 namespace port {
 extern const size_t committed, placed, reserved;
 }
@@ -15,7 +16,7 @@ namespace bifrost {
 namespace {
 const GUID lifetime_tag{0xb42406fe, 0xea61, 0x44b9, {0x80, 0x11, 0x89, 0x11, 0x2d, 0xca, 0x6a, 0xba}};
 struct Upload;
-std::mutex guard;
+timing::Mutex guard{timing::Lock::uploads};
 std::multimap<UINT64, Upload*> buffers;
 struct Upload final : IUnknown {
   std::atomic<ULONG> refs{1};
@@ -97,6 +98,7 @@ void observe_uploads(ID3D12Device* dev) {
 }
 std::vector<float> read_constants(D3D12_GPU_VIRTUAL_ADDRESS address, UINT bytes) {
   if (!address || !bytes || bytes > 65536 || bytes % sizeof(float)) return {};
+  timing::Scope timed(timing::Site::constants);
   std::lock_guard lock(guard);
   auto it = buffers.upper_bound(address);
   if (it == buffers.begin()) return {};
