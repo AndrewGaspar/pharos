@@ -6,6 +6,8 @@ ENGINE_NOTES.md). A LAUNCH is one start of the game and can be repeated alone:
   markers  a marker set on the map beside the save's tracked quest: a look round at three heights (off screen at either side,
            above, below, behind, both at one edge, depth edges behind them), and one slow turn in which they come into view      about 7
   window   the same with the head window on, its viewer swaying (tools/lab/eyes-writer)                                         about 6
+  hand     as alert, but with nobody at the controls: drive it with quiver lab (key, turn, teleport, call uidump). It ends when the file
+           OUT/end appears, or after 15 minutes; the first line of OUT/step names what comes next
 Each also keeps the start-up pictures, up to the title screen (never the main menu: it shows the account's name). Of a frame it keeps
 the draws and, from both eyes, what is around the markers, whoever draws them; of `alert` also every whole picture, half as high.
 Then it writes report.txt: which draws an enemy's group or a pointer had and since when, and how far each part stands apart between
@@ -18,7 +20,7 @@ the profile the hang was found with. A new NVIDIA Xid
 or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
 yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 and the save story-alexandria-port while this runs.
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
-  --instance NAME (pharos-hang)   --out DIR (build/marker-look)   --marker-key KEY   the map's key for a marker, if known (else tried)
+  --instance NAME (pharos-hang)   --out DIR (build/marker-look)
   --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
   --beat FILE   ask no --free: somebody else says every 30 s that nobody plays by touching FILE
   --build SHA   the first 12 digits of d3d11.dll's SHA-256 (the v43 candidate's)
@@ -34,10 +36,10 @@ here = Path(__file__).resolve().parents[2]
 save, post = "story-alexandria-port", (-831, 3654, 238.5)  # the roof of the guard post near the save (pharos-head, r37 to r47)
 base = hang_record.person | {"stereo.eye_size": "window", "stereo.separation": "32.5",
         "stereo.convergence": "4", "stereo.markers": "1", "reflex.fps_limit": "60"}
-starts = {"alert": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"}}
+starts = {"alert": {}, "hand": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"}}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/marker-look"), ("gate", "~/.cache/pharos-hang/out"),
-                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("marker-key", ""), ("size", "3840x2160"), ("build", hang_record.build)):
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("size", "3840x2160"), ("build", hang_record.build)):
     p.add_argument("--" + name, default=str(default))
 p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
@@ -64,7 +66,7 @@ def sh(*c, timeout=120):
 def lab(*c, timeout=120): return sh("quiver", "lab", *c, timeout=timeout)
 
 # ---- What a frame's draws say ------------------------------------------------------------------------------------
-roles = ["-", "frame", "logo", "BADGE", "LABEL", "crosshair", "icon", "text"]  # MarkerRole (src/stereo/marker_label.h); "?" = the markers weren't asked
+roles = ["-", "frame", "logo", "BADGE", "LABEL", "crosshair", "icon", "text", "LABEL"]  # MarkerRole (src/stereo/marker_label.h); "?" = the markers weren't asked
 def art(d): return re.sub("@.*", "", d["tex"][1] or "none")  # slot 70
 def box(d):
     t = d["tri"]
@@ -222,15 +224,17 @@ def there():  # the same on another machine, for as long as this one finds that 
     if not ask() and not a.dry: print(f"not free: {a.free}"); return 3
     threading.Thread(target=guard, daemon=True).start()
     command = shlex.join(["tools/lab/marker-look", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free", "--build", a.build, "--size", a.size,
-                          *(["--marker-key", a.marker_key] if a.marker_key else []), *(["--dry"] if a.dry else []), *a.launch])
+                          *(["--dry"] if a.dry else []), *a.launch])
     if not a.dry: command = f"quiver lab gpu --for {shlex.quote(I)} -- {command}"
     try:
-        return subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
+        code = subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
     except KeyboardInterrupt:
         sh(*ssh, f"rm -f {far}/free"); print(f"stopping on {a.on}: check `quiver --machine {a.on} lab list`"); return 1
     finally:
         over.set()
         if not a.dry: subprocess.run(["rsync", "-a", f"{a.on}:{far}/out/", f"{a.out}/{a.on}/"])
+    if not a.dry: report(f"{a.out}/{a.on}")
+    return code
 if a.on: Path(a.out).mkdir(parents=True, exist_ok=True); sys.exit(there())
 
 # ---- Whether it may run ------------------------------------------------------------------------------------------
@@ -308,7 +312,7 @@ class Launch:
         while True:
             last = self.ended.is_set()
             for f in sorted(source.glob("*.json")) if source.exists() else []:
-                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step, self.name == "alert")
+                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step, self.name in ("alert", "hand"))
                 except Exception as e: say(f"frame {f.stem}: {type(e).__name__}: {e}"); found, j = [], {"targets": []}
                 f.unlink()
                 with self.lock: self.frames += 1; self.found = found; self.targets = j["targets"]
@@ -370,10 +374,42 @@ class Launch:
     def dumping(self): return json.loads(re.search(r'\{[^{}]*"left"[^{}]*\}', self.do("call", I, "uidump"))[0])["left"] > 0
     def stop_dump(self): self.do("call", I, "uidump", 0); self.pause(1)
     def mouse(self, *c): self.do("exec", I, "--", "xdotool", *c)
-    def turn(self, yaw, pitch, tolerance=3): self.do("turn", I, f"{(yaw + 180) % 360 - 180:.1f}", pitch, "--tolerance", tolerance)
+    def full_hud(self):
+        """The save has the HUD on Minimal, which hides every enemy's shield, and the difficulty on Nightmare. Pause menu, Options, Gameplay:
+        difficulty Easy, HUD Show All, with 3D and the window off while it clicks. The save is installed anew for each launch."""
+        self.do("set", I, "pharos:[stereo]mode=off", "pharos:[head]mode=off", "--wait"); self.pause(1)
+        def seen(name):
+            from PIL import Image
+            self.do("shot", I, self.dir / f"{name}.png", "--settle", 0)
+            return Image.open(self.dir / f"{name}.png").convert("L").resize((240, 135), Image.BOX)
+        def click(x, y, wait): self.mouse("mousemove", str(int(W * x)), str(int(H * y)), "sleep", ".3"); self.press(); self.pause(wait)
+        def until(name, before, do):  # the page is another one
+            import numpy as np
+            for _ in range(3):
+                do(); now = seen(name)
+                if np.abs(np.asarray(now, float) - np.asarray(before, float)).mean() > 4: return now
+            raise Stop(1, f"nothing changed on the way to {name}")
+        menu = until("hud-1-pause", seen("hud-0-world"), lambda: (self.do("key", I, "Escape"), self.pause(3)))
+        until("hud-2-options", menu, lambda: click(.13, .236, 2.5)); click(.47, .042, 2.5); seen("hud-3-gameplay")
+        for _ in range(3): click(.174, .54, .6)
+        for _ in range(2): click(.175, .22, .6)
+        seen("hud-4-set")
+        for _ in range(2): self.do("key", I, "Escape"); self.pause(2.5)
+        seen("hud-5-world")
+        self.do("set", I, *(f"pharos:[{k.split('.')[0]}]mode={self.set[k]}" for k in ("stereo.mode", "head.mode")), "--wait"); self.pause(3)
+    def press(self, button=1): self.mouse("mousedown", str(button), "sleep", ".12", "mouseup", str(button))  # a click without a pause is missed
+    def turn(self, yaw, pitch, tolerance=3, tries=3):
+        """Against a wall, or just after a teleport, the camera may not get there: a note, not the end of the launch."""
+        for _ in range(tries):
+            code, text = lab("turn", I, f"{(yaw + 180) % 360 - 180:.1f}", pitch, "--tolerance", tolerance); self.check()
+            if not code: return True
+            if '"exited"' in lab("status", I, "--json", timeout=20)[1]: raise Stop(1, "the game has ended")
+            self.pause(2)
+        self.note(f"!! not turned to {yaw} {pitch}: {text.strip()[-150:]}")
     def where(self): j = json.loads(self.do("where", I)); return j.get("result", j) if "camera" not in j else j
 
     def alert_(self):
+        self.full_hud()
         self.step = "at the save"; self.dump()
         self.do("teleport", I, "--no-turn", "--", *post)
         self.do("key", I, "c")  # crouched
@@ -383,32 +419,39 @@ class Launch:
         self.stop_dump()
         # Seen: upright in front of the guards. Every sixth frame, so that a flash of a tenth of a second is in one of them.
         self.step = "being seen"; self.do("key", I, "c"); self.dump(400, 6, wait=False)
-        for yaw in (0, 90, 180, 270, 0): self.turn(yaw, -5, 8); self.do("key", I, "w", "--hold", 500); self.pause(3)
+        for yaw in (0, 90, 180, 270, 0):
+            self.turn(yaw, -5, 8, 1); self.do("key", I, "w", "--hold", 500); self.pause(3)
         self.step = "fight"
         for _ in range(6):
-            self.mouse("click", "2")  # lock on
-            for _ in range(4): self.mouse("click", "1"); self.pause(.4)
+            self.press(2)  # lock on
+            for _ in range(4): self.press(); self.pause(.4)
         self.stop_dump()
         self.step = "crosshair"; self.mouse("mousedown", "3")
         try: self.pause(2); self.dump(3, 10)
         finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
+    def hand_(self):
+        for f in ("end", "step"): (out / f).unlink(missing_ok=True)
+        self.full_hud(); self.note("yours"); end = time.time() + 900
+        while time.time() < end and not (out / "end").exists():
+            if (out / "step").exists(): self.step = (out / "step").read_text().strip() or self.step
+            self.pause(.5)
     def set_marker(self):
-        """A marker about 150 m away: the pointer beside the map's middle, where the player is, and the key the map has for it."""
-        me = self.where()["player"]
-        _, before = self.dump(); self.pause(2); before = before + self.dump()[1]
-        for key in [a.marker_key] if a.marker_key else ["f", "click 2", "x", "r", "space"]:
-            self.do("key", I, "m"); self.pause(5)
-            self.mouse("mousemove", str(int(W * .5)), str(int(H * .4))); self.pause(1)
-            self.mouse(*key.split()) if key.startswith("click") else self.do("key", I, key)
-            self.pause(1.5); self.do("key", I, "m"); self.pause(5)
-            once = self.dump()[1]; self.pause(2); again = self.dump()[1]
-            new = [t for t in once if t in again and all(math.dist(t, b) > 3 for b in before) and math.dist(t[:2], me[:2]) > 25]
-            if len(new) == 1:
-                x, y = new[0][0] - me[0], new[0][1] - me[1]
-                self.note(f"marker set with {key!r}: {math.hypot(x, y):.0f} m away, heading {math.degrees(math.atan2(y, x)):.0f}"); return
-            say(f"  {key!r} on the map: {len(new)} new places")
-        self.note("!! no marker could be set on the map: only the save's own pointers were looked at. Find the key and give --marker-key")
+        """A marker about 60 m away, a little above the map's middle, where the player is: the left button sets it (the map says so)."""
+        import numpy as np
+        from PIL import Image
+        def seen(name):
+            self.do("shot", I, self.dir / name, "--settle", 0)
+            return np.asarray(Image.open(self.dir / name).convert("L").resize((240, 135), Image.BOX), float)
+        world = seen("now.png"); self.do("key", I, "m"); self.pause(5); page = seen("now.png")
+        if np.abs(page - world).mean() < 8: raise Stop(1, "the map didn't open")
+        self.mouse("mousemove", str(int(W * .5)), str(int(H * .4)), "sleep", ".3"); self.press(); self.pause(1.5)
+        for _ in range(3):
+            self.do("key", I, "Escape"); self.pause(4)
+            if np.abs(seen("now.png") - page).mean() > 8: break
+        else: raise Stop(1, "the map didn't close")
+        (self.dir / "now.png").unlink(); self.note("marker set on the map")
     def markers_(self):
+        self.full_hud()
         self.step = "at the save"; self.set_marker()
         pointers = collections.Counter()
         for pitch in (0, -35, 35) if self.name == "markers" else (0,):
@@ -419,7 +462,7 @@ class Launch:
         if not pointers.keys() - {0}: self.note("!! no pointer at a screen edge was recognised")
         self.step = "turning"; self.dump(150, 20, wait=False)  # 50 s at 60 fps
         yaw = 0
-        while self.dumping(): yaw += 3; self.turn(yaw, 0, 1)
+        while self.dumping(): yaw += 3; self.turn(yaw, 0, 1, 1)
         self.note(f"turned slowly by {yaw} degrees")
     window_ = markers_
 
@@ -471,5 +514,5 @@ try:
 finally:
     code, text = lab("edit", I, f"display={own_display}")
     say(f"{I} has display={own_display} again" if not code else f"SET {I} BACK YOURSELF: quiver lab edit {I} display={own_display}: {text.strip()[-200:]}")
-report(out)
+if not a.beat: report(out)  # else at the other end: it takes minutes
 sys.exit(result)
