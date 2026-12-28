@@ -539,10 +539,21 @@ between stretches in which each Present returned at once and stretches, minutes 
   `vkQueuePresentKHR`. The capture's losses followed the generated frame's GPU time (0.9 against 1.4 ms) more
   closely than Present's. In DXVK's source the submission thread holds its queue lock while it acquires the
   next image, so a full queue would hold up the game's work too; that fits, but was not measured.
+  To check in a normal streamed session: from the next Quiver update on (as its developers announced it), each
+  line of the stream's `host/stats.jsonl` has `host.gaps` {`min_us`, `median_us`, `max_us`, `short`}, once a
+  second, measured at `vkQueuePresentKHR`; `short` counts gaps under 5.45 ms at 90 Hz. Compare it with `Present`
+  in `perf: fg12 present thread steps` for the same seconds, with drain_queue off and on.
 
 `[fg] drain_queue=1` (`src/fg/queue_drain.h`, **off by default**) leaves out one generated frame once every
 Present has blocked for a second; the real frame keeps its place. If that doesn't help, the waits between
 attempts double, up to 8 minutes. In the same test one left-out present cleared the block in 3 of 3 runs.
+
+The real present thread with DLSS-G, in 3D at 45 to 90 on the same display (`fg_pacing_test` with VSync, four runs
+of 37 s, no game): without the option, Present crept from 0.04 to 7.3 ms in one run and pickup rose with it from 5.9 to
+11.7 ms, as in the session; at our end the gaps stayed around 11.1 ms, at most one in a 2 s window under 5.5 ms.
+With the option a frame was left out about a second into the block at the start of both runs, but there the
+block also cleared by itself in the runs without it (the automatic cap was still settling). So the option has
+only been shown to help by the small test.
 
 ### Stale generated frames after GPU contention: the event latch (2026-11-17)
 
