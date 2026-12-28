@@ -3,14 +3,14 @@
 The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
-**State, 2026-12-27:** built, passes its offline test. Not loaded in any game yet. The agent working on Shadows reviewed
-the first version against that game's shaders (static); its findings are in the code and below. Everything said about a game here comes from
+**State, 2026-12-27:** built, passes its offline test. **Loaded in Resynced once (r8): four minutes at distance 0 without trouble; at 0.5 m with every find moved, the GPU hung
+within seconds** (Xid 109, live). The cause isn't known. See "The hang, and which rows may move". What else is said about a game here comes from
 Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from the shader files (static).
 
 ## How it works
 
 - `src/ports/anvil12_camera.cpp` is plain arithmetic. It reads the main camera from `b0/space1` and finds, in any constant block, what is
-  tied to the camera's position, by content: view and view-projection matrices, side planes, their inverses, the position itself,
+  tied to the camera's position, by content (which also finds leftovers, see "The hang"): view and view-projection matrices, side planes, their inverses, the position itself,
   for this frame and the previous one, in either storage order. Rotations, projections and camera-relative values don't change and are left alone.
 - `src/ports/anvil12_shift.cpp` follows which constant blocks each command list binds. Just before the list is submitted it moves
   those fields along the camera's right axis, in the game's own upload memory. Every block is searched, **whatever its slot**, because Shadows'
@@ -52,9 +52,9 @@ read, and how long the search took.
 - The search takes 2.8 ms for as many bytes as Resynced binds in a frame (measured on the laptop, one thread, made-up data). Reading the game's
   memory comes on top; the log gives the total. Enough for this experiment, too slow for a second eye: there, remember which slots hold what.
 - Checked by hand, not in the test: on a camera block from Mirage's memory it finds every field that Bifrost moves by its hand-made
-  table and gives the same values. It also finds nine more fields there that Bifrost leaves (rows 84, 92, 106, 114, 134, 146, 147, 150
-  and 154). Whether a pass reads those was not checked. Five million made-up rows, a sixth of them of
-  unit length as planes are, gave no false find.
+  table and gives the same values. It also finds nine more fields there that Bifrost leaves, and **those must stay** (static, Mirage's and Valhalla's shader banks): rows 84 and 92
+  are fog parameters to the shaders that read them, and the position seen there was leftover memory; no shader in the banks reads rows 106, 114, 134, 146, 147, 150 and 154.
+  Five million made-up rows, a sixth of them of unit length as planes are, gave no false find, but that test had no leftovers in it.
 
 ## The same layout in both games
 
@@ -70,6 +70,49 @@ expected to be the same in both, and the code uses one layout. The values were s
 | 256, 320, 384 | world to view, its rotation, the previous rotation |
 | 448, 640 | projection: this view's own, the main view's |
 | 512 to 639, 704 to 1471 | read by most passes, content not logged by the first probe: very probably the products and positions |
+
+## The hang, and which rows may move
+
+**Finding a camera by value is a search tool, not a permission to move it.** Constant blocks are bound with their size rounded up to 256 bytes, and rows a pass doesn't use can hold old
+memory with a real camera position in it. A row may be moved only if a shader of that pass reads it as a camera. The build doesn't enforce this yet.
+
+**Slot and size don't name a layout.** 104 of the shaders that ran in r5 read a block at `b0/space5` of 256 bytes, with many layouts. The list has to be kept by
+pipeline (or shader digest), slot, *declared* size and row.
+
+How the rows below were judged (static): every shader in both games' banks was disassembled (6,050 and 5,857), and each row sorted by use: subtracted from a position, used as a
+matrix or plane row, an integer, or something else. For Resynced this was joined with the passes of r5 and the finds of r8. A "matrix or plane" pattern also fits things that
+aren't cameras. Shadows has never run here, so its rows have no values behind them: they are candidates.
+
+| Block | Resynced: declared size, rows | Shadows: declared size, rows | Read by |
+|---|---|---|---|
+| `b0/space1`, main | 5,156: 0, 1, 4, 16, 32, 44, 52, 57, 59, 83 (first row of each field), 65 (x, y only), 251, 288 | 4,628: 0, 4, 16, 32, 44, 52, 57, 59, 83. No shader takes row 1 as a point. 251 and 288 have other uses: **don't move** | most passes |
+| `b0/space2`, `CullInstancesBinary*` | 15,032: 899 | 15,032: 899 | instance culling for shadows |
+| `b0/space2`, `LocalSkylightUpdateHQ*` | 3,312: 3, 22 | 3,984: 3; the second one unclear | local skylight |
+| `b0/space3`, `VolumetricFog_*` | 6,480: 5, 6 | 6,528: 5, 6 | fog volume |
+| `b0/space3`, light tiling; `CbtComputeVertexPositions*`; `CbtClassify*` | 2,360: 1; 888: 2; 552: 0 | none of these shaders | lights, water |
+| `b0/space3`, hair simulation | 17,384: 2, 23, 68 (45 rows a group) | other layout, not resolved | hair |
+| `b0/space4`, `MPHCullInstances*` | 23,700: 7; arrays of 32 views from 166 (eye, high part), 230 (eye), 294 (depth plane), 424 (six planes a view) | 24,132: 7; arrays from 194, 258, 322, 451 | micropolygon culling |
+| `b0/space4`, `MPHCullClusters*` | 23,684: one row earlier: 6; 165, 229, 293, 423 | 24,116: 6; 193, 257, 321, 450 | micropolygon culling |
+| `b0/space5`, `MPHCullBVH*` | 23,108: arrays from 193 (eye), 257 (depth plane) | 23,092: the same | micropolygon culling |
+| `b0/space5`, `ClusteredInstanceCulling*` | 1,456: 0, planes from 2, 69, 77 | 928: 0, planes from 2, 36, 44 | instance culling |
+| `b0/space5`, `VolumetricFog_LightCullmask*` | 6,316: 1 | 6,316: 1 | fog volume |
+| `b0/space5`, `SimulateRainDrops*`, `VolumetricFog_SunSkyLighting*` | 280: 1; 304: 1 | the same | rain, fog |
+
+In the arrays only the views that stand at the main eye move: 0 and 10 in r8. In front of them are 5 views of seven rows each in Resynced and 9 in Shadows, which is why Shadows' arrays start 28 rows later.
+
+- **Not to be moved in Resynced:** `b0/space3` 512 rows 0, 4; `b0/space3` 3,840 rows 4, 5; `b0/space4` 2,816 row 4; `b0/space5` 3,840 rows 4, 5; `b0/space5` 6,400 row 5; `b0/space6` 256
+  row 0. The search found a camera there, and no shader in the bank that ran reads one. Rows 8 and 67 of the main block: no named shader reads them at a fixed row.
+- **Can't be judged:** rows 9 and 13 of the 512-byte blocks at `b0/space2` and `b0/space4`, 133 blocks a frame. Over 100 indirect draws a frame bind them with material shaders, which aren't in the
+  bank. Saving those shaders when the game creates its pipelines would settle it.
+- **Not listed yet for Shadows:** shaders that Resynced doesn't have, and blocks where the search never saw a value. `b0/space3` of 1,260 bytes (deferred lights) and `b0/space4` of 2,400 (water) have
+  rows used as points and need values first.
+
+**What in the shaders could hang (static, none proven):**
+
+- No loop limit or dispatch size was found that reads a moved float directly. The check for indirect dependence missed the shader model 6.6 shaders, so it is incomplete.
+- *The software rasterizer* (`MPHRasterize_SW*`) loops over each triangle's box on screen, limited only by the scissor. Culling takes the eye from `b0/space4`, the rasterizer from `b0/space1`. A
+  sideways move keeps depth, so a disagreement should shift triangles, not enlarge them.
+- *The water tree* (`Cbt*`) and *the splashes* keep state from frame to frame. In r5 all passes of the tree bind the same main block, so splitting and merging agree on the eye.
 
 ## Every place the camera reaches
 

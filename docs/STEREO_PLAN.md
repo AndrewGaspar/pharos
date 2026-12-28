@@ -157,14 +157,25 @@ slots, all through descriptor tables, so Bifrost's way (one camera slot turned i
 
 - **The right eye gets a copy of the constants' upload memory.** All but one of the 1,664 constant blocks lie in one 45 MB upload buffer, 2.4 MB in total. A
   constant view the game creates into it is written into the right heap with the same offset in our buffer. No descriptor has to change at submission.
-- Just before a submission, the blocks its lists bind are copied over, and the fields `anvil12_camera` finds are moved. That search exists and passes its offline test, and
-  slot 2 tries it in the game. The game's own memory is no longer changed, so the races noted for the move disappear.
+- Just before a submission, the blocks its lists bind are copied over, and the camera fields **on an allow-list** are moved: by pipeline, slot, declared size and row, each
+  confirmed by a shader that reads it as a camera. The first plan moved whatever `anvil12_camera` finds. Slot 2 showed that this isn't safe: the search also hits leftover memory, slot and size
+  don't name a layout, and moving every find hung the GPU in Resynced (live, r8; which find did it isn't known). The search stays as the tool that proposes candidates and as a check that a
+  listed row really holds the camera. First list for both games: [ANVIL12_VIEW.md](ANVIL12_VIEW.md).
+- A block with a camera in a row that isn't listed is named in the log, by rule 4. The game's own memory is no longer changed, so the races noted for the move disappear.
 - What is not reachable this way (camera-relative data in instance buffers, constants the CPU can't read) is listed in [ANVIL12_VIEW.md](ANVIL12_VIEW.md) and stays a risk.
 
-**Cost per call.** *Mirage:* 15 to 19 fps in 3D (virtual clock) against 75 to 150 without (real clock), both at 1280x720 beside another game, with the GPU at 26 %. So something waits. **What
-it is has not been measured**; its timers are built and haven't run in the game. Suspects from its agent's reading of the code: one global lock for address translation and one for a map with an entry per
-descriptor, both taken by every recording thread; list state kept in private data; constants read back at submission.
-Resynced's frame has 11,597 calls: 4,413 barriers, 2,761 tables, 1,156 pipelines, 658 indirect, 631 dispatches, 127 draws. The base therefore avoids those suspects from the start:
+**Cost per call.** *Mirage:* 15 to 19 fps in 3D (virtual clock) against 75 to 150 without (real clock), both at 1280x720 beside another game, with the GPU at 26 %. So something waits. Its agent
+then measured Bifrost in the probe's test program (8 threads, 4,000 draws, laptop RTX 5070; **not in the game yet**), per frame:
+
+| | Before its fixes | After |
+|---|---|---|
+| No mod | 1.3 to 1.5 ms | the same |
+| Mod in, 3D off | 3.5 ms | 2.3 ms |
+| 3D | 9.1 ms | 2.2 ms |
+
+What cost the most: `SetPrivateData` with a block of state on every call (about 1.1 microseconds each, because it allocates); then one lock around a map of all descriptors; then one for address
+translation. Reading private data is cheap (0.1 microseconds). Reading a 2,560-byte block of upload memory takes 20 microseconds with a plain copy and 0.4 with streaming loads, so the base uses those.
+Resynced's frame has 11,597 calls: 4,413 barriers, 2,761 tables, 1,156 pipelines, 658 indirect, 631 dispatches, 127 draws. The base therefore avoids those costs from the start:
 
 - A twin is made with its object and found without a lock. Descriptor handles are translated by adding a fixed offset per heap; there are few heaps.
 - Buffer addresses are looked up in a sorted table that is replaced as a whole when a buffer is made or freed, so readers never wait.
@@ -184,9 +195,9 @@ Each has a test that can fail, and a switch that must make it fail: a test that 
 
 | | Built | Passes if | Must fail when | If it can't pass |
 |---|---|---|---|---|
-| 0 | The move in one picture (slot 2, ANVIL12_VIEW.md) | Near things move by the predicted pixels; nothing inside the picture vanishes at 0.5 m | `skip=b0/1` | Geometry wrongly culled with every camera moved: Route B stops |
+| 0 | The move in one picture (ANVIL12_VIEW.md), only rows on the allow-list. **First try, every find moved: the GPU hung (r8)** | Near things move by the predicted pixels; nothing inside the picture vanishes at 0.5 m; frame time stays as at distance 0 | `skip=b0/1` | Geometry wrongly culled, or a hang, with every listed camera moved: Route B stops |
 | 1 | Hooks and twins, 3D off | In the test program the picture is identical. In the game, frame time within 2 % of the unmodified run, same spot, `quiver lab gpu` | an artificial 1 microsecond per call is added | Find the cost before going on |
-| 2 | A test program with two eyes: placed memory that is reused, reserved buffers, predication, visibility queries, indirect draws, mesh shader, acceleration structure, lists from 8 threads | At zero separation both eyes are equal to the bit, 200 frames. At 0.1 m the right eye equals a run whose camera really stands there | each kind of copy is switched off, one at a time | That kind of resource needs another rule |
+| 2 | A test program with two eyes: placed memory that is reused, reserved buffers, predication, visibility queries, indirect draws, mesh shader, acceleration structure, lists from 8 threads, a constant that sets a loop's length, a leftover camera in a row no shader reads | At zero separation both eyes are equal to the bit, 200 frames. At 0.1 m the right eye equals a run whose camera really stands there | each kind of copy is switched off, one at a time | That kind of resource needs another rule |
 | 3 | The same program with this frame's mix of calls, 95 lists | Our work is at most 0.2 microseconds per repeated call, and 8 threads take at most a quarter of one thread's time | a global lock is put around the lookups | No game run in 3D: it would repeat Mirage's slowness |
 | 4 | Both eyes in Resynced, zero separation, game's TAA, ray tracing off, on the ship with water in view | Halves identical in 50 of 50 pictures, ten fast turns, five each; the log names no resource both eyes write | the reserved copies are off, as in Mirage | **Go or no-go for Route B** |
 | 5 | Real separation | The right half matches the one-eye move at the same distance (milestone 0's build, same save and view) within that build's own noise; the left half matches the game without 3D | the separation's sign is flipped | The difference names the pass, by the fault table |
