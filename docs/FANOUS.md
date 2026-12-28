@@ -1,8 +1,8 @@
-# Assassin's Creed Mirage
+# Fanous: Assassin's Creed Mirage
 
-A Direct3D 12 port in progress for `ACMirage.exe` and `ACMirage_plus.exe` (ubisoft:6100, patch 1.1.1), working
-id `mirage`. It builds from Bifrost's sources (`ANVIL12_SOURCES` in CMakeLists.txt) and adds
-`src/ports/mirage.cpp`. **Everything is off by default and no option is offered in Quiver yet.** Runs named rN
+Fanous (id `fanous`, until 27 December `mirage`) is the Direct3D 12 port in progress for `ACMirage.exe` and
+`ACMirage_plus.exe` (ubisoft:6100, patch 1.1.1). It builds from Bifrost's sources (`ANVIL12_SOURCES` in
+CMakeLists.txt) and adds `src/ports/fanous.cpp`. **Everything is off by default and no option is offered in Quiver yet.** Runs named rN
 are runs of the lab instance `mirage` on rayblaster (RTX 5090, GE-Proton11-12, 1280×720@60, no network but
 Quiver's own).
 
@@ -31,7 +31,7 @@ default separation and convergence.
 ![The two eyes in Harbiyah, r7](img/mirage-second-eye-r7.jpg)
 
 In r6 the two halves were the same picture, to the pixel, and looked fine. Look for `packed synchronized stereo
-frame` in `mirage.log`, and measure the halves.
+frame` in `fanous.log`, and measure the halves.
 
 ### DLSS for each eye
 
@@ -143,5 +143,5 @@ add-on check, then Load Game.
 scripts/package-port mirage "/path/to/Assassin's Creed Mirage"
 quiver lab edit mirage dll.d3d12=n,b env.VKD3D_CONFIG=descriptor_heap
 quiver lab fixture install mirage mirage-harbiyah-day
-quiver lab launch mirage --mod build/ports/mirage/mod --wait frame
+quiver lab launch mirage --mod build/ports/fanous/mod --wait frame
 ```

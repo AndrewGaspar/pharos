@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a shader lookup table for Aegis, Bifrost or the Mirage port from an installed game's shader bank.
+"""Build a shader lookup table for Aegis, Bifrost or Fanous from an installed game's shader bank.
 
 shadows and resynced, and --all for every shader of a D3D12 bank, are for tools/lab/probe-report. Keep
 those tables out of the repository."""

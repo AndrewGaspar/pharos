@@ -1,4 +1,4 @@
-// What the Mirage port has in place of Bifrost's Valhalla-only code. Everything else is Bifrost's.
+// What Fanous (Assassin's Creed Mirage) has in place of Bifrost's Valhalla-only code. Everything else is Bifrost's.
 #include "ports/bifrost_scale.h"
 
 namespace bifrost {

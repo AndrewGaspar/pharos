@@ -241,8 +241,8 @@ set_target_properties(aegis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/aegis/lib")
 add_anvil_port(aegis-probe ACOdyssey d3d11 src/ports/aegis.cpp src/ports/aegis_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/d3d11.def)
 port_version(aegis-probe aegis)
-# The D3D12 AnvilNext ports: Bifrost (Valhalla) and the Mirage port share these. Each adds what is tied
-# to its executable (bifrost_scale.cpp: Valhalla's option records; mirage.cpp).
+# The D3D12 AnvilNext ports: Bifrost (Valhalla) and Fanous (Mirage) share these. Each adds what is tied
+# to its executable (bifrost_scale.cpp: Valhalla's option records; fanous.cpp).
 set(ANVIL12_SOURCES
   src/stereo/system_cursor.cpp
   src/world/marker_targets.cpp
@@ -344,12 +344,12 @@ foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil1
   target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
-# Assassin's Creed Mirage (ACMirage.exe, D3D12): Valhalla's engine branch with DXIL shaders.
-add_anvil_port(mirage ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/mirage.cpp src/ports/bifrost_game_ngx.cpp)
-target_link_libraries(mirage PRIVATE ws2_32 shell32 ole32)
-target_compile_definitions(mirage PRIVATE PORT_MIRAGE PORT_WNAME=L"mirage")
-target_include_directories(mirage SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
-port_version(mirage mirage)
+# Fanous: Assassin's Creed Mirage (ACMirage.exe, D3D12), Valhalla's engine branch with DXIL shaders.
+add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous.cpp src/ports/bifrost_game_ngx.cpp)
+target_link_libraries(fanous PRIVATE ws2_32 shell32 ole32)
+target_compile_definitions(fanous PRIVATE PORT_MIRAGE PORT_WNAME=L"fanous")
+target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
+port_version(fanous fanous)
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and
 # camera layout, src/ports/anvil11_profile.h). The log and

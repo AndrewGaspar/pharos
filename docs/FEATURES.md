@@ -719,10 +719,10 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [MIRAGE.md](MIRAGE.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25 |
-| Full or half width, and 3D streams | built | Half width and full width per eye (3840x1080) both run. | [MIRAGE.md](MIRAGE.md) "3840×1080, 3D, DLSS Native"; r25, r26 |
+| Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25 |
+| Full or half width, and 3D streams | built | Half width and full width per eye (3840x1080) both run. | [FANOUS.md](FANOUS.md) "3840×1080, 3D, DLSS Native"; r25, r26 |
 | 3D with FSR | no |  |  |
-| Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. | [MIRAGE.md](MIRAGE.md) "The interaction marker on the door"; r7 |
+| Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. | [FANOUS.md](FANOUS.md) "The interaction marker on the door"; r7 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
 | Mouse cursor at depth | no |  |  |
 | First-person bow aims with one eye | ? |  |  |
@@ -761,7 +761,7 @@ table in every game, with about the same experience. This page is written by `sc
 | The lab knows when the game is in the world | no |  |  |
 | Teleport in the lab | no |  |  |
 | Frame recorder | built | Bifrost's code for this. Not tried in Mirage. | static: src/ports/bifrost_trace.cpp |
-| Diagnostic views and switches | built | The camera dump ran in r5. The other views weren't tried. | [MIRAGE.md](MIRAGE.md) "dumped from the TAA pass"; r5 |
+| Diagnostic views and switches | built | The camera dump ran in r5. The other views weren't tried. | [FANOUS.md](FANOUS.md) "dumped from the TAA pass"; r5 |
 | Sensor rig | n/a | As Odyssey. |  |
 
 </details>

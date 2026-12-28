@@ -59,7 +59,7 @@ note = "D3D11, engine code shared with Syndicate (anvil11)"
 id = "mirage"
 name = "Mirage"
 mod = "Fanous"
-options = ["dist/options/mirage.toml"]
+options = ["dist/options/fanous.toml"]
 note = "D3D12, on Bifrost's renderer. Everything in the mod is off by default so far"
 priority = true
 
@@ -532,7 +532,7 @@ odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Lapto
 valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Shares the occasional exit while loading, listed under frame generation." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
-mirage = { state = "built", evidence = 'MIRAGE.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25', note = "Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090.", problem = "In one picture at full width a blurred band differs between the eyes while turning past something close (r25).", todo = "Find what Mirage's 3D draws twice for nothing, such as shadow maps, to hold 90 pairs a second", value = 4, effort = 3 }
+mirage = { state = "built", evidence = 'FANOUS.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25', note = "Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090.", problem = "In one picture at full width a blurred band differs between the eyes while turning past something close (r25).", todo = "Find what Mirage's 3D draws twice for nothing, such as shadow maps, to hold 90 pairs a second", value = 4, effort = 3 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"', value = 5, effort = 5, with = "shadows" }
 
@@ -550,7 +550,7 @@ odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84' }
-mirage = { state = "built", evidence = 'MIRAGE.md "3840×1080, 3D, DLSS Native"; r25, r26', note = "Half width and full width per eye (3840x1080) both run." }
+mirage = { state = "built", evidence = 'FANOUS.md "3840×1080, 3D, DLSS Native"; r25, r26', note = "Half width and full width per eye (3840x1080) both run." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
@@ -586,7 +586,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Discovery Tour icons, the aimed
 valhalla = { state = "lab", evidence = 'PORTS.md "In r40 Synin’s scanning ring moved"; r40, r43' }
 syndicate = { state = "missing", evidence = 'GASLIGHT.md "Whether world markers are 3D-placed, for stereo"', note = "The whole HUD lies flat." }
 unity = { state = "missing", evidence = "static: src/ports/anvil11_stereo.cpp", note = "The whole HUD lies flat.", with = "syndicate" }
-mirage = { state = "missing", evidence = 'MIRAGE.md "The interaction marker on the door"; r7', note = "The marker shows at the character's depth, not at its target's." }
+mirage = { state = "missing", evidence = 'FANOUS.md "The interaction marker on the door"; r7', note = "The marker shows at the character's depth, not at its target's." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
@@ -1267,7 +1267,7 @@ odyssey = { state = "built", evidence = "static: shared with Origins, without op
 valhalla = { state = "lab", evidence = 'PORTS.md "the left quarter shows native"; r19', note = "Only in the settings file." }
 syndicate = { state = "lab", evidence = "GASLIGHT.md, options" }
 unity = { state = "lab", evidence = "LUMIERE.md, SR results" }
-mirage = { state = "built", evidence = 'MIRAGE.md "dumped from the TAA pass"; r5', note = "The camera dump ran in r5. The other views weren't tried." }
+mirage = { state = "built", evidence = 'FANOUS.md "dumped from the TAA pass"; r5', note = "The camera dump ran in r5. The other views weren't tried." }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 

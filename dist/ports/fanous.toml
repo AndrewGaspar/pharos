@@ -1,5 +1,5 @@
-id = "mirage"
-name = "Mirage port"
+id = "fanous"
+name = "Fanous"
 version = "0.1.0-dev.1"
 kind = "mod"
 description = "Assassin's Creed Mirage: a native D3D12 port in progress. Everything is off by default."

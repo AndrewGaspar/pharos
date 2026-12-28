@@ -1,0 +1,16 @@
+# Fanous, for Mirage. The options it shares with other ports are in catalogue.toml, whose header explains this
+# file. An option goes into `has` when it has been seen working in Mirage; until then it is only in fanous.ini.
+
+surface = "fanous"
+title = "Fanous"
+has = []
+
+[words]
+game = "Mirage"
+settings = "ACMirage.ini"
+
+[file.ini]
+path = "fanous.ini"
+format = "ini"
+owner = "quiver"
+reload = "poll"
