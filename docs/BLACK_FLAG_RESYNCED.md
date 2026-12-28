@@ -1,10 +1,10 @@
 # Assassin's Creed Black Flag Resynced: survey
 
 Ubisoft product 66088, Steam app 3751950, `ACBlackFlag.exe`, Anvil, Direct3D 12. This is a survey for a
-future port. Nothing is built. **The unmodified game has run once in the lab (r1), in its menus only; it crashed there.**
+future port. No port is built. **The game runs in the lab, into the world, and accepts our logging `d3d12.dll`** (runs r1 to r7).
 
 How each claim is established: **static** (read from the installed files: names, versions, imports, plain
-strings), **live** (seen in lab run r1 of the instance `resynced`, 2026-12-27, below), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),
+strings), **live** (seen in lab runs r1 to r7 of the instance `resynced`, 2026-12-27, below), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),
 **public** (a dated source, listed at the end; not reproduced by us) or **inferred**. Anything only a
 running game can show is marked **unknown**.
 
@@ -32,12 +32,47 @@ Quality, ray tracing "Standard", nothing injected, no way out of the container's
   up `ubisoft.com` and `public-ubiservices.ubi.com`; both were blocked.
 - **It crashed in the options menu** with an access violation (0xC0000005) in the second in which it saved Frame Generation = Off,
   after DLSS at 6x had been applied and saved. An earlier change to DLSS went back to Off by itself without a crash. Seen
-  once. No protection message appeared. The run left no crash record, so the faulting module is not known.
+  once in r1. No protection message appeared. The run left no crash record; r7 below found where it happens.
 - **Memory:** the game's peak was 4.5 GiB at the first screens and 6.5 GiB at the main menu, with 2.9 GiB of video memory at
-  the first screens. At least 11.9 GiB of 30.5 stayed available. Use in the world is unknown.
+  the first screens. At least 11.9 GiB of 30.5 stayed available. The world: below.
 - **Streamline is in use at the menu:** `sl.interposer`, `sl.common`, `sl.dlss`, `sl.dlss_g`, `sl.reflex` and `sl.pcl` were loaded. So
   was `nvngx_dlssd.dll`, NVIDIA's Ray Reconstruction library: the install has none, the NVIDIA driver brings one.
 - The real saves were unchanged afterwards (names, sizes and times compared).
+
+## The world, the probe and the crash (live, r2 to r7, 2026-12-27)
+
+Same machine, Proton, resolution and closed network as r1. Only r4 and r5 had a file of ours in the game folder. No protection
+message appeared in any run, and the real saves were unchanged (compared after r3, r5 and r7).
+
+- **The world (r3, unmodified):** New Game leads to the ship in the opening mission. The autosave loaded back in r3, r4 and r5, and
+  is the lab fixture `opening-ship`. Played for about five minutes, into the first naval battle, at night in rain; nothing
+  else has been seen. No crash.
+- **Memory:** the game's peak was 7.2 GiB in r3, with 6.4 GiB of video memory. At least 12.1 GiB of 30.5 stayed available.
+- **The probe is accepted.** The shared logging `d3d12.dll` ([ANVIL12_PROBE.md](ANVIL12_PROBE.md)) loaded and only forwarded in r4, then
+  logged in r5 with the four Streamline functions wrapped. Both runs reached the world without a crash. One frame was captured.
+- **Turning off DLSS Frame Generation from 6x can crash the unmodified game.** In r7 the switch passed twice and crashed the
+  third time, in the main menu's options, as in r1. The last fault Wine logged is 0xC0000005 in Streamline's `sl.dlss_g.dll`
+  2.11.1, offset 0x3f2db. Whether it happens on Windows, or from 2x, is unknown.
+- **Two quality settings had been lowered in r1, cause unknown.** Textures went from 6 (Ultra High) to 3 (Medium) and characters from 6
+  to 4 (High) in the clone's ini, untouched by us. Set back in the menu in r2, both stayed at 6 through five more starts. The
+  menu showed no lock and no reason, and the game sees all 32607 MB of video memory. r1 was also the only start that showed the setup pages.
+- **"The game is on a mechanical hard drive" is shown at every start**, though the disk is an NVMe SSD (the coordinator checked the disk). It
+  doesn't lower the two settings by itself. We found no storage or streaming setting in the video menu or the ini. Whether the game
+  streams differently because of it is unknown.
+
+### What the captured frame shows (r5: ship, night, DLSS Quality, ray tracing "Standard", frame generation off)
+
+- **DLSS runs through Streamline in the world:** 1280x720 to 1920x1080, viewport 0, result 0. The game passes colour in, colour out, depth and
+  motion vectors with the `slEvaluateFeature` call itself; neither `slSetTag` nor `slSetTagForFrame` was called in this frame.
+  With this SDR output the input is 8-bit colour, after bloom and local tone mapping.
+- **The camera is readable without touching game code.** `slSetConstants` hands over projection, position, axes, jitter and the
+  previous frame's transform. The same field of view, position and axes stand in the game's own constants at `b0/space1`, as in Valhalla and
+  Mirage, but at other rows: view-to-world 4 to 7, the previous frame's 8 to 11, projection 28 to 31 and 40 to 43.
+- **The HUD is put together after DLSS**, at 1920x1080 (`ComposeUICompute`).
+- **Work is chosen on the GPU:** 658 `ExecuteIndirect` calls, 631 dispatches and 127 direct draws. No indirect signature carries buffer addresses.
+- **Ray tracing is done in compute shaders:** no `DispatchRays`, one top-level build. GI ran from probes and screen rays, with the MSD denoiser at
+  960x540. No ReSTIR, NRD or A-trous pass ran at this setting.
+- Micropolygon geometry ran with a software rasterizer in compute and with mesh shaders.
 
 ## Engine
 
@@ -86,19 +121,20 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
 
 | Feature | State | Established |
 | --- | --- | --- |
-| DLSS Super Resolution | ships, 310.6 | static, config; live: selected in the menu, not seen in the world |
+| DLSS Super Resolution | ships, 310.6 | static, config; live: runs in the world through Streamline, 1280x720 to 1920x1080 (r5) |
 | DLSS model preset choice | missing | live: not in the video menu; no setting in the ini |
 | Native AA (DLAA or the game's TAA) | ships | public: DLAA (review); live: TAA in the menu, Native named in its help |
 | FSR upscaling | ships, 4.0.3 library | static; which FSR runs on NVIDIA is unknown |
 | XeSS upscaling | ships, 2.0.2 | static; live: in the menu |
 | Dynamic resolution | ships | config, public |
-| DLSS Frame Generation | ships, to 6x; in the menu under Proton | live: seen in the menu, applied and saved; generated frames not confirmed. One crash as it was switched off. One user report of it working under Proton |
+| DLSS Frame Generation | ships, to 6x; in the menu under Proton | live: seen in the menu, applied and saved; generated frames not confirmed. Switching it off from 6x crashed twice in four tries (r1, r7). One user report of it working under Proton |
 | FSR / XeSS Frame Generation | ships | static, public; live: in the menu, not applied |
 | Automatic multiplier | missing | live: the menu has fixed counts only; no setting in the ini |
 | Rate-matched pacing with frame generation | unknown | no setting for it in the menu or the ini |
 | Frame generation in cutscenes | off at launch; current build unknown | public, PCGH 2026-07-10 |
 | Cutscene frame rate | 30 fps lock on custom settings fixed in 1.0.4 and 1.0.6; now unknown | public, Ubisoft |
 | Frame generation with HDR | unknown | |
+| HUD at output resolution | ships | live: the HUD is put together after DLSS, at 1920x1080 (r5) |
 | Reflex, XeLL | ships | static: `slReflexSetOptions`, `slReflexSleep`, `xellSleep`; live: library loaded, no Reflex choice in the video menu |
 | Frame rate cap | ships | config |
 | HDR | ships; under Proton unknown | config; public: the toggle reverted on SteamOS (2026-07-13), black screen on Deck fixed in 1.0.7 |
@@ -125,12 +161,12 @@ There is no DLSS Ray Reconstruction library, and no `slDLSSD` name in the execut
   (static). We read the section table, imports and plain strings, and nothing more. No anti-cheat was found.
 - **Proxies.** The executable imports `d3d12.dll`, `dxgi.dll`, `version.dll` and `winmm.dll` (static). Public
   mods load as `version.dll`, `winmm.dll` and `dinput8.dll`. One frame generation injector crashed the game at
-  start until its author changed it, so loading works but isn't unconditional. We have loaded nothing.
+  start until its author changed it, so loading works but isn't unconditional. Our logging `d3d12.dll` loads and runs (live, r4, r5).
 - **Streamline is the best seam.** The game calls `slSetConstants`, `slSetTagForFrame` and `slEvaluateFeature`
   and has a `HUDLessColor` name (static). Those are documented NVIDIA interfaces through which a game hands over
   its camera, jitter, depth, motion vectors and HUD-less picture. They could be read there without touching game
   code, and give a reference for finding the camera in the game's own buffers. DLSS takes a viewport number, so
-  each eye can have its own history. What the game really passes, and when, is unknown until it runs.
+  each eye can have its own history. What the game passes in one frame is above (live, r5); its tags with frame generation on are unknown.
 - **Online parts.** `helix.core` exports JSON and MessagePack serialisers; `helix.online_capture` exports
   commands, tasks, capabilities and an engine interface, and was built from a project called `VCAM`. By name it
   is a remotely commanded capture tool (inferred). Neither imports a network library directly, and the
@@ -157,7 +193,8 @@ reader, and reading the camera. The skip-intros fix needs no code in the game an
 
 ## What a second view has to deal with here (static: names compared with ACShadows.exe)
 
-Names show that something exists in the executable, not that it runs or how. Shared with Shadows unless marked.
+Names show that something exists in the executable, not that it runs or how; one captured frame (above) shows which of it ran on the
+opening ship. Shared with Shadows unless marked.
 
 - **Geometry is chosen on the GPU.** 102 of 105 `MPH...` (micropolygon) names are shared: tables of visible and
   occluded instances and clusters, a visibility buffer, and the previous frame's depth pyramid
@@ -173,7 +210,8 @@ Names show that something exists in the executable, not that it runs or how. Sha
   `TAAPrevLumaBlur` and `TemporalAAMetaDataAccumulation`.
 - **Passes** *Resynced only:* aerial perspective sky, far fog shadow, combined cloud shadow, screen-space shadow,
   TAA anti-flicker, water particles.
-- **Camera.** Reading or moving it is new work: 85 of 106 `...Handler` names are not in Shadows.
+- **Camera.** Reading it is solved for the frame we captured (live, r5). Moving it per eye is untried; Bifrost does that in Mirage through the same
+  `b0/space1` slot, but the rows differ. Moving the game's own camera is new work: 85 of 106 `...Handler` names are not in Shadows.
 - **A simpler case to start from:** `raytracing_gi=0` / `gi_mode` should remove the ray-traced histories
   (inferred from the setting names).
 
@@ -187,8 +225,8 @@ Names show that something exists in the executable, not that it runs or how. Sha
 
 ## Not checked
 
-The world: picture, memory and performance there, whether frames are really generated, what the upscalers look like. Also HDR,
-32:9 and tall displays, most settings during play, Tobii, and whether the crash comes back. No library of ours has been loaded. PCGamingWiki
+Anything past the opening ship, by day or on land; performance; whether frames are really generated; what the upscalers look like. Also HDR,
+32:9 and tall displays, most settings during play and Tobii. PCGamingWiki
 and DSOGaming refused automated reading, and the Nexus pages were not opened.
 
 ## Public sources

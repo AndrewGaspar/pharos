@@ -75,7 +75,7 @@ id = "blackflag"
 name = "Black Flag Resynced"
 survey = true
 priority = true
-note = "D3D12, the newer engine it shares with Shadows. Run once, menus only (r1)"
+note = "D3D12, the newer engine it shares with Shadows. Runs in the lab, into the world, and accepts the logging probe (r5)"
 doing = "the agent on Black Flag"
 
 [[group]]
@@ -126,7 +126,7 @@ syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: ray
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
 mirage = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "310.1.0 / 310.2.1"; main menu only, r1', note = "Its menu offers DLSS, XeSS, FSR and its own TAA under Proton. Not seen in the world." }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Super Resolution | ships, 310.6"; menus only, r1', note = "Its menu offers DLSS, FSR, XeSS and its own TAA under Proton. Not seen in the world." }
+blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
 [[feature]]
 id = "quality"
@@ -227,7 +227,7 @@ syndicate = { state = "lab", evidence = 'ANVIL11_HDR.md "1,685 of 1,745 frames m
 unity = { state = "lab", evidence = 'ANVIL11_HDR.md "4,678 of 4,823 frames"; r145, r147' }
 mirage = { state = "unknown", note = "Its shaders have variants for a picture without the HUD." }
 shadows = { state = "unknown" }
-blackflag = { state = "unknown", note = "It names a picture without the HUD; how sharp the HUD is hasn't been seen." }
+blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "The HUD is put together after DLSS"; r5' }
 
 [[feature]]
 id = "game-aa"
@@ -297,7 +297,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 8
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
 mirage = { state = "missing", evidence = 'r1, r3', note = "It ships and loads NVIDIA's library, but its menu under Proton offers only FSR's generator. Proton's switch for hardware GPU scheduling, which the help text asks for, changed nothing in r3; whether the switch reached the game isn't confirmed.", todo = "Find out why Mirage doesn't offer DLSS frame generation under Proton", value = 5, effort = 2, blocked = "" }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game crashed once, as DLSS generation was switched off in the menu (r1)" }
+blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
 
 [[feature]]
 id = "fg-multi"
