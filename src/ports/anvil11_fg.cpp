@@ -93,6 +93,16 @@ const aco::Config& settings() {
 
 std::atomic<bool> g_lab_start{false};
 void lab_start() { g_lab_start = true; }
+// Start NVIDIA's libraries while the logos run, once the upscaler's own start is over. The first complete
+// scene is too late: Syndicate creates two devices as it leaves the title, and with a cold shader cache
+// they would wait up to 8 s for the start (fg/device_gate.h). FSR has nothing to wait for.
+bool start_early(uint64_t frames) {
+  static bool done = false;
+  if (done || frames < 300 || !dlss_g() || sr::ngx_starting()) return false;
+  done = true;
+  // Lab: [fg] hold_start=1 leaves it to the fg-start verb, to put the two side by side.
+  return !(aco::lab_active() && ini_read(L"fg", L"hold_start", "0") == "1");
+}
 int bootstrap_delay_ms() { return config().fg_bootstrap_delay_ms; }
 
 bool capture_enabled() {
@@ -118,7 +128,7 @@ void show_start() {
                      : aco::startup_overdue()         ? "didn't start: restart the game"
                      : aco::fg12_bootstrapping()      ? "starting"
                      : aco::fg12_started()            ? "ready"
-                                                      : "waits for the game's 3D scene";
+                                                      : "not started yet";
   static const char* shown = nullptr;
   if (shown == text) return;
   shown = text;
@@ -173,7 +183,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     ACO_LOG("fg: attached to the %s game swapchain %p on D3D11 device %p (%s)", hdr_chain ? "HDR" : "SDR",
             static_cast<void*>(sc), static_cast<void*>(device.Get()), threaded ? "present thread" : "inline");
   }
-  if (g_lab_start.exchange(false)) aco::fg12_start(sc);
+  if (g_lab_start.exchange(false) || start_early(frames)) aco::fg12_start(sc);
   if (g_resized.exchange(false)) aco::fg12_break_history();
   if (!hdr_chain && g_hdr_generation) aco::fg12_break_history();
   if (!hdr_chain) g_hdr_generation = 0;

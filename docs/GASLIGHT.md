@@ -1082,7 +1082,9 @@ preserved all four channels of asymmetric swatches at 1280×720 and during fitte
 DLSS-G 310.9.16 generated ordered images in a 3× 1280×720 mono test and a 5× 1040×576 paired test,
 with zero channel error on static swatches in all ten generated images.
 
-The D3D12 worker also waits for a qualified frame before initialising. In the launch lab,
+Up to dev.20 the D3D12 worker waited for a qualified frame before initialising. Since dev.21 it starts during the
+logos, after DLSS's own start (docs/FRAME_GENERATION.md, "A start that doesn't end", which also explains the stalls
+below). In the launch lab,
 initialising during the logo coincided with a stall at frame 301 after a live resolution change
 (Rayblaster r100). With the display mode set before startup, the same earlier build reached FG
 initialisation successfully (r101). Later startup runs reached D3D12 device creation and then

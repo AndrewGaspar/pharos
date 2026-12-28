@@ -664,9 +664,33 @@ game froze on this same pair is concluded from those logs; its own threads weren
 
 **Fix** (`src/fg/device_gate.cpp`): every NGX call that can compile kernels holds a gate, and DXVK's
 `vkCreateDevice` waits for it, at most 20 s. So on a cold start, a game that creates a device meanwhile stands
-still for the rest of those seconds instead of forever. Gaslight and Lumiere install the hook. Pharos and Aegis
-have the same start without the hook, so they are still exposed if the game creates a device in those seconds.
-Bifrost creates its own NGX feature on the game's D3D12 device and hasn't been examined for this.
+still for the rest of those seconds instead of forever. All four D3D11 ports install the hook. Live in a game: not
+yet.
+
+**Who waits, and when** (from the ports' logs of 630 lab runs on both PCs, unless it says otherwise):
+
+| Game | Devices after the start of the game | Frame Generation's start | Overlap |
+|---|---|---|---|
+| Origins | one more whenever the display mode changes, on the thread that owns the window. At the start of the game that is about 4.5 s after the first device; no other late ones in 340 runs | present 300, about 7 s after the first device | only a display mode change in the first seconds after that, or right after switching Frame Generation on in the game |
+| Odyssey | none in 290 runs | present 300, about 22 s after the first device | none seen |
+| Syndicate | two when the title screen is left (Quiver's Vulkan layer) | was the first complete 3D scene, so the same moment. Now present 300, once DLSS's own start is over | the title pressed within seconds of the logos |
+| Unity | one or two early, none seen later | as Syndicate | none seen |
+
+Origins and Odyssey keep present 300: starting at the first present would put a cold start on top of Origins' mode
+change at the start of the game. In the lab, `[fg] hold_start=1` (Gaslight, Lumiere) leaves the start to the
+`fg-start` verb.
+
+**What a wait looks like.** The waiting thread handles no window messages. If it owns the window, the desktop's "are
+you alive" message (`_NET_WM_PING`) stays unanswered until the wait ends, then all are answered at once (live: a
+window under GE-Proton11-12 on a headless X server, its thread in the same timed wait for 8 s). A desktop that asks
+may offer to close the game in that time. Choosing to wait is right: the game goes on. The gate doesn't handle
+messages while it waits, because the game could then be re-entered in the middle of creating its device.
+
+**Valhalla** (Bifrost, not changed): NGX starts on a render thread at the game's first tracked draw, 5.9 s cold (lab
+r87), about 0.1 s after the last of the game's `D3D12CreateDevice` calls. Repeated calls share one Vulkan device
+(live in Mirage: three calls and one device in each of four runs), so that device exists before NGX starts. A video
+player or overlay that made its own device in those seconds would still be exposed; no log shows one, and Valhalla
+has not been run with Quiver's layer, which would count them. **Mirage** ships its own DLSS and starts NGX itself.
 
 `src/fg/startup_watch.cpp` logs a start that takes more than 2 s and one that takes more than 20 s, and in the lab
 where every thread waits once no frame has been shown for 3 s. `quiver lab call gaslight fg-start` begins the
