@@ -76,7 +76,9 @@ void open_file() {
   const std::wstring path = out_dir() + L"\\last-step.bin";
   HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr);
   StepFile* f = nullptr;
+  bool readable = false;  // another build's file can hold another number of steps
   if (file != INVALID_HANDLE_VALUE) {
+    readable = GetFileSize(file, nullptr) == sizeof(StepFile);
     if (HANDLE map = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, sizeof(StepFile), nullptr)) {
       f = static_cast<StepFile*>(MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(StepFile)));
       CloseHandle(map);
@@ -86,7 +88,7 @@ void open_file() {
   if (!f) {
     ACO_LOG("last step: %ls can't be written (error %lu); the log alone will have it", path.c_str(), GetLastError());
     f = &g_memory;
-  } else if (!memcmp(f->magic, kMagic, 8) && f->stalled) {
+  } else if (readable && !memcmp(f->magic, kMagic, 8) && f->stalled) {
     const std::time_t at = std::time_t(f->started);
     char when[32] = "?";
     if (const std::tm* t = std::localtime(&at)) strftime(when, sizeof(when), "%F %T", t);
@@ -113,7 +115,7 @@ struct GpuSteps {
   ID3D11Device* device = nullptr;  // the queries' (owned)
   bool failed = false;
 } G;
-std::atomic<bool> g_gpu{false};
+std::atomic<int> g_gpu{0};
 std::mutex g_gpu_lock;
 
 void gpu_reset() {
@@ -228,7 +230,9 @@ void last_step_head(const HeadNote& note) {
   }
 }
 
-void last_step_present_begin(ID3D11DeviceContext* imm, bool on, bool gpu_steps) {
+bool last_step_fine() { return g_gpu.load(std::memory_order_relaxed) > 1; }
+
+void last_step_present_begin(ID3D11DeviceContext* imm, bool on, int gpu_steps) {
   g_gpu = gpu_steps;
   if (on != g_on.load()) {
     if (on && !g_opened) {

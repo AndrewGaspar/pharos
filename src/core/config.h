@@ -58,7 +58,7 @@ struct Config {
   std::string preset = "M";
   std::string debug = "none";
   bool debug_last_step = true;     // [debug] last_step: core/last_step.h
-  bool debug_gpu_steps = false;    // [debug] gpu_steps: a GPU timestamp with each step
+  int debug_gpu_steps = 0;         // [debug] gpu_steps: a GPU timestamp with each step; 2 = and with each pass of the game's
   bool debug_light_tiles = true;   // [debug] light_tiles: the head window's corrections of the light tiles
   float jitter_x = 1.0f, jitter_y = 1.0f;
   float mv_x = 1.0f, mv_y = 1.0f;

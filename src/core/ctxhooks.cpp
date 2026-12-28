@@ -497,6 +497,12 @@ void STDMETHODCALLTYPE hk_ExecuteCommandList(ID3D11DeviceContext* self, ID3D11Co
 
 // ---- device hooks ----------------------------------------------------------------------------
 
+HRESULT STDMETHODCALLTYPE hk_CreateBuffer(ID3D11Device* self, const D3D11_BUFFER_DESC* desc,
+                                          const D3D11_SUBRESOURCE_DATA* data, ID3D11Buffer** out) {
+  HRESULT hr = ORIG(decltype(hk_CreateBuffer), Device_CreateBuffer)(self, desc, data, out);
+  if (SUCCEEDED(hr) && desc && out && *out) cam_created(*out, *desc, data ? data->pSysMem : nullptr);
+  return hr;
+}
 HRESULT STDMETHODCALLTYPE hk_CreateVertexShader(ID3D11Device* self, const void* bc, SIZE_T n, ID3D11ClassLinkage* l,
                                                 ID3D11VertexShader** out) {
   HRESULT hr = ORIG(decltype(hk_CreateVertexShader), Device_CreateVertexShader)(self, bc, n, l, out);
@@ -586,6 +592,7 @@ void ctxhooks_install_context(ID3D11DeviceContext* ctx) {
 }
 
 void ctxhooks_install_device(ID3D11Device* dev) {
+  hook_vtable(dev, Device_CreateBuffer, reinterpret_cast<void*>(hk_CreateBuffer));
   hook_vtable(dev, Device_CreateVertexShader, reinterpret_cast<void*>(hk_CreateVertexShader));
   hook_vtable(dev, Device_CreatePixelShader, reinterpret_cast<void*>(hk_CreatePixelShader));
   hook_vtable(dev, Device_CreateComputeShader, reinterpret_cast<void*>(hk_CreateComputeShader));

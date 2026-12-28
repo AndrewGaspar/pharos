@@ -89,6 +89,22 @@ So while stereo runs:
 The data comes from the same kind of cached shadow (`Map(WRITE_DISCARD)` of those buffer sizes, any
 context).
 
+**Which write a bind reads** (`written.h`, *test* `written_test.cpp`; no game run with it yet). A context's own write counts
+within its command list; otherwise the newest write of any context does. Until 2026-12-28 the context's own last write was
+used however old it was. A new buffer at a released one's address starts with nothing known, or its first contents.
+
+- **"Newest" is by the order of recording**, which is all a bind on a deferred context can know. The GPU gets the writes in the
+  order the lists run. The two differ when a list is recorded early and runs late, or when the newest write is in a list that
+  runs after the reader: then the choice is wrong. The immediate context knows more: it keeps its own write until a newer
+  one's list has run.
+- **What the engine does is known in part.** In 38 captured frames (menu and world) each of the 22,230 camera buffers bound at cb1 and
+  cb3 was bound in one command list only, or only on the immediate context, never in two lists (*live* captures, up to
+  December 2026). That fits lists that write what they bind, where the rule is exact, but the captures don't show who
+  wrote, nor the order of recording. Nine buffers in ten come back in the next frame.
+- **The log counts it**: "the context's own write not the newest", "with other contents", "only written on another context" for the
+  camera binds, and "constants written outside the command list that reads them", with how many of those were "read before its
+  writer ran" or had "another write ran after it", judged when the list runs. The last two should be 0.
+
 Measured in the world: per frame, ~480 main-view `PassParams` and ~3,800 `InstanceParams` binds are
 redirected, and ~5 MB of slots are uploaded per eye.
 

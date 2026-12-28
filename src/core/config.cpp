@@ -72,7 +72,7 @@ Config load() {
   c.preset = read_str(L"preset", "M");
   c.debug = read_str(L"debug", "none");
   c.debug_last_step = read_switch(L"last_step", true, L"debug");
-  c.debug_gpu_steps = read_switch(L"gpu_steps", false, L"debug");
+  c.debug_gpu_steps = int(read_float(L"gpu_steps", 0, L"debug"));
   c.debug_light_tiles = read_switch(L"light_tiles", true, L"debug");
   c.jitter_x = read_float(L"jitter_x", 1.0f);
   c.jitter_y = read_float(L"jitter_y", 1.0f);

@@ -1,5 +1,6 @@
 #include "core/d3d11_title.h"
 #include "stereo/camera.h"
+#include "stereo/written.h"
 
 #include <windows.h>
 #include <wrl/client.h>
@@ -12,6 +13,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/config.h"
@@ -362,6 +364,9 @@ struct ClChunks final : IUnknown {
   int captured_sight_eye = -1;
   std::atomic<ULONG> refs{1};
   std::vector<std::shared_ptr<Chunk>> chunks;
+  int by = 0;  // its context and which of its lists it is
+  uint64_t list = 0;
+  std::vector<std::pair<ID3D11Resource*, Write>> uses;
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
     if (riid == __uuidof(IUnknown)) {
       *out = this;
@@ -389,10 +394,8 @@ struct MapOpen {
 // Last written contents of a shadowed constant buffer. `valid` is false once the buffer was
 // written some other way (WRITE_NO_OVERWRITE, a partial UpdateSubresource): then the shadow no
 // longer holds what the GPU will read.
-struct Shadow {
-  std::vector<uint8_t> data;
-  bool valid = false;
-};
+using Shadow = Written;
+std::atomic<uint64_t> g_writes{0};
 
 struct MarkerView {
   F4 z, w, scale;
@@ -420,6 +423,12 @@ struct CamCtx {
   std::mutex mutex;
   std::unordered_map<ID3D11Resource*, Shadow> shadow;
   std::unordered_map<ID3D11Resource*, MapOpen> open;
+  uint64_t list = 1;  // counts its command lists; the immediate context's counts Presents (and so the right eye's replays)
+  struct {
+    std::atomic<uint64_t> list{0}, at{0};
+  } ran[64];           // its latest lists that ran, and when (g_writes)
+  bool wrote = false;  // a buffer we follow, in this list
+  std::vector<std::pair<ID3D11Resource*, Write>> uses;  // writes this list reads that aren't its own
   std::vector<std::shared_ptr<Chunk>> chunks;  // since the last FinishCommandList
   MainView main;                               // the main view bound at cb1 (latest)
   MainView last_main;                          // the latest main view of this command list
@@ -468,17 +477,47 @@ void learn_fx_size(UINT bw) {
   ACO_LOG("stereo: shadowing %u-byte constant buffers (effect cameras)", bw);
 }
 
-// Effect buffers are often written on one context and bound on another (the fog's on another
-// deferred context): their latest write from any context, as a fallback.
-std::mutex g_fx_last_mutex;
-std::unordered_map<ID3D11Resource*, Shadow> g_fx_last;
+// Buffers are written on one context and bound on another (the fog's), and go from context to context: each one's latest
+// write from any context. Its lock is taken after a context's, never before one; there are several, because every
+// recording thread writes hundreds of buffers a frame.
+struct Last {
+  std::mutex mutex;
+  std::unordered_map<ID3D11Resource*, LastWritten> map;
+  const LastWritten* find(ID3D11Resource* res) const {
+    auto it = map.find(res);
+    return it != map.end() ? &it->second : nullptr;
+  }
+} g_last[16];
 
-void note_fx_write(ID3D11Resource* res, const std::vector<uint8_t>& data, bool valid) {
-  if (data.size() == kPassParamsBytes || data.size() == kInstanceBytes) return;
-  std::lock_guard lock(g_fx_last_mutex);
-  Shadow& s = g_fx_last[res];
-  if (valid) s.data = data;
+Last& last_of(ID3D11Resource* res) { return g_last[(reinterpret_cast<uintptr_t>(res) * 0x9E3779B97F4A7C15ull) >> 60]; }
+
+// This context has just written the buffer; `valid`: s.data holds all of it.
+void note_write(CamCtx* cs, ID3D11Resource* res, Shadow& s, bool valid) {
   s.valid = valid;
+  s.list = cs->list;
+  s.by = int(cs - g_ctx);
+  cs->wrote = true;
+  // The right eye's replay makes the frame's writes once more: for its own binds, not newer than what other contexts
+  // have recorded for the next frame meanwhile.
+  if (g_rec_replaying && s.at) return;
+  s.at = ++g_writes;
+  Last& last = last_of(res);
+  std::lock_guard lock(last.mutex);
+  last.map[res].note(s);
+}
+
+// Written in a way we don't follow.
+void note_unfollowed(CamCtx* cs, ID3D11Resource* res) {
+  auto it = cs->shadow.find(res);
+  Shadow none;
+  note_write(cs, res, it != cs->shadow.end() ? it->second : none, false);
+}
+
+uint64_t write_ran(const Write& w) {
+  if (w.by < 0 || g_ctx[w.by].ctx == g_imm) return w.at;
+  const auto& ran = g_ctx[w.by].ran[w.list % 64];
+  const uint64_t list = ran.list.load(std::memory_order_acquire);
+  return list == w.list ? ran.at.load(std::memory_order_relaxed) : list > w.list ? 1 : 0;
 }
 
 bool shadow_size(ID3D11Resource* res, UINT* size) {
@@ -496,7 +535,8 @@ bool shadow_size(ID3D11Resource* res, UINT* size) {
 // ---- statistics --------------------------------------------------------------------------------
 
 std::atomic<uint64_t> st_pass_main{0}, st_pass_screen{0}, st_pass_other{0}, st_inst_main{0}, st_inst_other{0}, st_nodata{0},
-    st_uploads{0}, st_upload_bytes{0}, st_imm_writes{0}, st_fx_draws{0}, st_fx_moved{0}, st_fx_nodata{0}, st_fx_nomatch{0}, st_fx_cross{0};
+    st_uploads{0}, st_upload_bytes{0}, st_imm_writes{0}, st_fx_draws{0}, st_fx_moved{0}, st_fx_nodata{0}, st_fx_nomatch{0}, st_fx_cross{0},
+    st_fx_stale{0}, st_fx_other{0}, st_cam_stale{0}, st_cam_other{0}, st_cam_elsewhere{0}, st_uses{0}, st_use_early{0}, st_use_late{0};
 
 // Copies the slot data into a chunk of this context (new chunk if full). Returns the pool offset.
 UINT put_slot(CamCtx* cs, const void* l, const void* r, UINT size) {
@@ -1153,10 +1193,7 @@ void cam_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, D3D1
   if (!cs) return;
   std::lock_guard lock(cs->mutex);
   if (type == D3D11_MAP_WRITE_NO_OVERWRITE) {
-    // Written in place: the shadow goes stale.
-    auto it = cs->shadow.find(res);
-    if (it != cs->shadow.end()) it->second.valid = false;
-    if (size != kPassParamsBytes && size != kInstanceBytes) note_fx_write(res, {}, false);
+    note_unfollowed(cs, res);  // in place: the shadow goes stale
     return;
   }
   auto& s = cs->shadow[res];
@@ -1175,9 +1212,8 @@ void cam_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res) {
   if (it == cs->open.end()) return;
   Shadow& s = cs->shadow[res];
   memcpy(it->second.real, s.data.data(), it->second.size);
-  s.valid = true;
   cs->open.erase(it);
-  note_fx_write(res, s.data, true);
+  note_write(cs, res, s, true);
 }
 
 void cam_update(ID3D11DeviceContext* ctx, ID3D11Resource* res, const D3D11_BOX* box, const void* data) {
@@ -1190,14 +1226,79 @@ void cam_update(ID3D11DeviceContext* ctx, ID3D11Resource* res, const D3D11_BOX* 
   if (!box || (box->left == 0 && box->right >= size)) {
     auto& s = cs->shadow[res];
     s.data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
-    s.valid = true;
-    note_fx_write(res, s.data, true);
+    note_write(cs, res, s, true);
   } else {
-    auto it = cs->shadow.find(res);
-    if (it != cs->shadow.end()) it->second.valid = false;
-    if (size != kPassParamsBytes && size != kInstanceBytes) note_fx_write(res, {}, false);
+    note_unfollowed(cs, res);
   }
 }
+
+void cam_created(ID3D11Buffer* buf, const D3D11_BUFFER_DESC& desc, const void* data) {
+  if (!(desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return;
+  const size_t n = g_nctx.load(std::memory_order_acquire);
+  for (size_t i = 0; i < n; ++i) {
+    std::lock_guard lock(g_ctx[i].mutex);
+    g_ctx[i].shadow.erase(buf);
+    g_ctx[i].open.erase(buf);
+  }
+  UINT size;
+  Shadow first;
+  if (data && g_cam_on.load(std::memory_order_relaxed) && shadow_size(buf, &size)) {
+    first.data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+    first.valid = true;
+    first.at = ++g_writes;
+  }
+  Last& last = last_of(buf);
+  std::lock_guard lock(last.mutex);
+  last.map.erase(buf);
+  if (first.valid) last.map[buf].note(first);
+}
+
+namespace {
+// A shader reads a write now that isn't its own list's: is it what the GPU has in the buffer?
+void note_order(ID3D11Resource* res, const Write& use, const LastWritten* last) {
+  st_uses.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t has = last ? held(*last, write_ran) : 0;
+  if (!has || has == use.at) return;
+  const bool early = !write_ran(use);
+  (early ? st_use_early : st_use_late).fetch_add(1, std::memory_order_relaxed);
+  static std::atomic<int> logged{0};
+  if (logged.fetch_add(1) < 20)
+    ACO_LOG("stereo: constants %p: %s", static_cast<void*>(res),
+            early ? "read before the command list that wrote them ran" : "another command list's write ran after the one we took");
+}
+
+// What this context reads in b from here on, or null. `other` takes a copy of another context's write. Called with the
+// context's lock held.
+const Shadow* contents(CamCtx* cs, ID3D11Buffer* b, const Shadow* own, Shadow* other, bool* stale) {
+  const bool imm = cs->ctx == g_imm;
+  *stale = false;
+  // The immediate context's own write is only sure to be there still in a replay, which runs nothing else.
+  if ((!imm || g_rec_replaying) && own && own->at && own->list == cs->list) return own->valid ? own : nullptr;
+  Last& last = last_of(b);
+  std::lock_guard lock(last.mutex);
+  const LastWritten* any = last.find(b);
+  const Shadow* w = imm ? latest_now(own, any, write_ran, stale) : latest(own, any, cs->list, stale);
+  if (!w) return nullptr;
+  if (imm)
+    note_order(b, *w, any);
+  else
+    cs->uses.push_back({b, *w});
+  if (w == own) return own;
+  *other = *w;
+  return other;
+}
+
+// PassParams or InstanceParams: this context's own last write isn't what the buffer holds. Until 2026-12-28 it was used.
+void note_stale_camera(UINT size, const Shadow& own, const Shadow* now) {
+  st_cam_stale.fetch_add(1, std::memory_order_relaxed);
+  if (now && own.data.size() == now->data.size() && !memcmp(own.data.data(), now->data.data(), own.data.size())) return;
+  st_cam_other.fetch_add(1, std::memory_order_relaxed);
+  static std::atomic<int> logged{0};
+  if (logged.fetch_add(1) < 10)
+    ACO_LOG("stereo: %s: this context's own copy is older than %s", size == kPassParamsBytes ? "PassParams" : "InstanceParams",
+            now ? (std::to_string(now->at - own.at) + " writes, and another camera's").c_str() : "a write we don't follow");
+}
+}  // namespace
 
 unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n, ID3D11Buffer* const* bufs,
                     const UINT* first, ID3D11Buffer** out_buf, UINT* out_first, UINT* out_num) {
@@ -1228,13 +1329,21 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
     if ((slot == kPassSlot) != (size == kPassParamsBytes)) continue;
     if (slot == kInstanceSlot && size != kInstanceBytes) continue;
     auto it = cs->shadow.find(b);
-    if (it == cs->shadow.end()) {
+    const Shadow* own = it != cs->shadow.end() ? &it->second : nullptr;
+    thread_local Shadow other;
+    bool stale;
+    const Shadow* now = contents(cs, b, own, &other, &stale);
+    // Its own write is the newest, but one we don't follow: what we have, as ever.
+    if (!now && own && !stale) now = own;
+    if (stale) note_stale_camera(size, *own, now);
+    if (!own && now) st_cam_elsewhere.fetch_add(1, std::memory_order_relaxed);
+    if (!now) {
       st_nodata.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
     UINT off = first ? first[i] * 16 : 0;
-    if (off + size > it->second.data.size()) continue;
-    const F4* src = reinterpret_cast<const F4*>(it->second.data.data() + off);
+    if (off + size > now->data.size()) continue;
+    const F4* src = reinterpret_cast<const F4*>(now->data.data() + off);
     alignas(16) F4 l[kPassParamsBytes / 16], r[kPassParamsBytes / 16];
     UINT nreg = size / 16;
     if (slot == kPassSlot) {
@@ -1422,15 +1531,20 @@ void cam_finish_command_list(ID3D11DeviceContext* ctx, ID3D11CommandList* cl) {
   CamCtx* cs = ctx_state(ctx);
   if (!cs) return;
   std::lock_guard lock(cs->mutex);
+  const uint64_t list = cs->list++;
   cs->main.valid = false;
   cs->marker_view = false;
   cs->panel = false;
   cs->group = {};
   cs->last_main.valid = false;
-  if (cs->chunks.empty()) return;
+  if (cs->chunks.empty() && !cs->wrote && cs->uses.empty()) return;
   auto* h = new ClChunks;
-  h->captured_sight_eye = cs->captured_sight_eye;
-  cs->captured_sight_eye = -1;
+  h->by = int(cs - g_ctx);
+  h->list = list;
+  h->uses = std::move(cs->uses);
+  cs->uses.clear();
+  cs->wrote = false;
+  if (!cs->chunks.empty()) h->captured_sight_eye = std::exchange(cs->captured_sight_eye, -1);
   h->chunks = std::move(cs->chunks);
   cs->chunks.clear();
   if (cl) cl->SetPrivateDataInterface(kCamGuid, h);
@@ -1484,6 +1598,30 @@ ID3D11Buffer* imm_fx_buffer(CamStage st, UINT slot, const uint8_t* data, UINT by
   write_dynamic_cb(g_imm, buf, data, bytes);
   st_imm_writes.fetch_add(1, std::memory_order_relaxed);
   return buf;
+}
+}  // namespace
+
+namespace {
+// The light shaders' loop counts (int, bytes from the block's start): local cubemaps (21 at most), indoor volumes (16).
+bool block_fits(const FxSlot& sl, const uint8_t* block, size_t bytes, int* count) {
+  if (sl.group != kGrRigLighting) return true;
+  if (sl.lighting == rig::LightingField::DeferredTiles) return loop_count_fits(block, bytes, 0, 21, count);
+  if (sl.lighting == rig::LightingField::IndoorPlanes) return loop_count_fits(block, bytes, 4608, 16, count);
+  return true;
+}
+
+// This context's own last write isn't what the buffer holds. Until 2026-12-28 it was used all the same.
+void note_stale(uint64_t hash, const FxSlot& sl, const Shadow& own, const Shadow* now, UINT off, UINT bytes) {
+  st_fx_stale.fetch_add(1, std::memory_order_relaxed);
+  if (own.data.size() < off + bytes || !now || now->data.size() < off + bytes || !memcmp(own.data.data() + off, now->data.data() + off, bytes)) return;
+  st_fx_other.fetch_add(1, std::memory_order_relaxed);
+  int count = 0;
+  const bool fits = block_fits(sl, own.data.data() + off, bytes, &count);
+  static std::atomic<int> logged{0}, misfits{0};
+  if (fits ? logged.fetch_add(1) < 10 : misfits.fetch_add(1) < 40)
+    ACO_LOG("stereo: shader %016llx cb%u: this context's own copy is %llu writes older%s", static_cast<unsigned long long>(hash), sl.slot,
+            static_cast<unsigned long long>(now->at - own.at),
+            fits ? "" : (", and another block's: it would loop " + std::to_string(count) + " times").c_str());
 }
 }  // namespace
 
@@ -1548,23 +1686,15 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
       const Bound& bd = bound[i];
       UINT off = bd.first * 16;
       UINT bytes = std::min<UINT>(bd.num * 16, bd.width - off);
-      const Shadow* sh = nullptr;
       auto it = cs->shadow.find(bd.b);
-      if (it != cs->shadow.end() && it->second.valid) sh = &it->second;
-      // Written on another context: its latest write (copied, under the store's lock).
+      const Shadow* own = it != cs->shadow.end() ? &it->second : nullptr;
+      const Shadow* sh;
+      // Written on another context since: its latest write (copied, under the store's lock).
       thread_local Shadow other;
-      bool cross = false;
-      if (!sh) {
-        std::lock_guard l2(g_fx_last_mutex);
-        auto g = g_fx_last.find(bd.b);
-        if (g != g_fx_last.end() && g->second.valid) {
-          other.data = g->second.data;
-          other.valid = true;
-          sh = &other;
-          cross = true;
-        }
-      }
-      if (cross) st_fx_cross.fetch_add(1, std::memory_order_relaxed);
+      bool stale;
+      sh = contents(cs, bd.b, own, &other, &stale);
+      if (sh && sh != own) st_fx_cross.fetch_add(1, std::memory_order_relaxed);
+      if (stale) note_stale(fs.hash, *bd.sl, *own, sh, off, bytes);
       if (!sh || sh->data.size() < off + bytes) {
         learn_fx_size(bd.width);
         st_fx_nodata.fetch_add(1, std::memory_order_relaxed);
@@ -1573,7 +1703,14 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
           ACO_LOG("stereo: effect no data: shader %016llx cb%u (%u bytes, constants %u+%u) on %s: %s",
                   static_cast<unsigned long long>(fs.hash), bd.sl->slot, bd.width, bd.first, bd.num,
                   imm ? "immediate" : "deferred",
-                  !sh ? (it == cs->shadow.end() ? "not written" : "stale") : "short");
+                  !sh ? (own ? "stale" : "not written") : "short");
+        continue;
+      }
+      if (int count = 0; !block_fits(*bd.sl, sh->data.data() + off, bytes, &count)) {
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 10)
+          ACO_LOG("stereo: light shader %016llx cb%u would loop %d times: not its block, left alone",
+                  static_cast<unsigned long long>(fs.hash), bd.sl->slot, count);
         continue;
       }
       pbytes[i] = (bytes + 255) & ~255u;
@@ -1700,6 +1837,16 @@ void cam_before_execute(ID3D11DeviceContext* imm, ID3D11CommandList* cl, int eye
   UINT size = sizeof(u);
   if (FAILED(cl->GetPrivateData(kCamGuid, &size, &u)) || !u) return;
   auto* h = static_cast<ClChunks*>(u);
+  if (!eye) {
+    for (const auto& [res, write] : h->uses) {
+      Last& last = last_of(res);
+      std::lock_guard lock(last.mutex);
+      note_order(res, write, last.find(res));
+    }
+    auto& ran = g_ctx[h->by].ran[h->list % 64];
+    ran.at.store(++g_writes, std::memory_order_relaxed);
+    ran.list.store(h->list, std::memory_order_release);
+  }
   for (auto& ch : h->chunks) upload_chunk(imm, *ch, eye);
   if (h->captured_sight_eye == eye) markers_note_aim_draw(eye);
   u->Release();
@@ -1919,16 +2066,22 @@ void cam_on_present(bool stereo_on) {
     if (CamCtx* cs = ctx_state(g_imm)) {
       std::lock_guard lock(cs->mutex);
       cs->last_main.valid = false;
+      ++cs->list;
     }
   if (++frames % 300 == 0 || frames == 60) {
-    ACO_LOG("stereo: effect cameras/frame: draws %.1f, buffers moved %.1f (written on another context %.1f), no data %.1f, fields not the main camera %.1f",
+    ACO_LOG("stereo: effect cameras/frame: draws %.1f, buffers moved %.1f (written on another context %.1f, there an older one of its own %.1f, with other contents %.1f), no data %.1f, fields not the main camera %.1f",
             st_fx_draws.exchange(0) / 300.0, st_fx_moved.exchange(0) / 300.0, st_fx_cross.exchange(0) / 300.0,
+            st_fx_stale.exchange(0) / 300.0, st_fx_other.exchange(0) / 300.0,
             st_fx_nodata.exchange(0) / 300.0, st_fx_nomatch.exchange(0) / 300.0);
     ACO_LOG("stereo: camera binds/frame: PassParams main %.0f screen %.0f other %.0f, InstanceParams main %.0f other %.0f, no data %.0f; "
-            "command-list uploads %.0f (%.2f MB), immediate-context writes %.0f",
+            "command-list uploads %.0f (%.2f MB), immediate-context writes %.0f; the context's own write not the newest %.2f, "
+            "with other contents %.2f, only written on another context %.2f",
             st_pass_main.exchange(0) / 300.0, st_pass_screen.exchange(0) / 300.0, st_pass_other.exchange(0) / 300.0, st_inst_main.exchange(0) / 300.0,
             st_inst_other.exchange(0) / 300.0, st_nodata.exchange(0) / 300.0, st_uploads.exchange(0) / 300.0,
-            st_upload_bytes.exchange(0) / 300.0 / 1048576.0, st_imm_writes.exchange(0) / 300.0);
+            st_upload_bytes.exchange(0) / 300.0 / 1048576.0, st_imm_writes.exchange(0) / 300.0,
+            st_cam_stale.exchange(0) / 300.0, st_cam_other.exchange(0) / 300.0, st_cam_elsewhere.exchange(0) / 300.0);
+    ACO_LOG("stereo: constants written outside the command list that reads them/frame: %.1f; read before its writer ran %.2f, another write ran after it %.2f",
+            st_uses.exchange(0) / 300.0, st_use_early.exchange(0) / 300.0, st_use_late.exchange(0) / 300.0);
   }
 }
 
