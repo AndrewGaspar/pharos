@@ -525,6 +525,13 @@ int main(int argc, char** argv) {
       std::vector<UiDraw> loot(draws.end() - 2, draws.end());
       run_ui(ui, badges, loot, t, c, depth.Get());
       together("prompt without a badge", loot, 0, 2);
+      // A marker's distance stands under its icon; its frame comes last (dump r21 on pharos-hang).
+      const float m = kBadgePlane / q.z;
+      const Vec3 spot{q.x * m, q.y * m, kBadgePlane};
+      std::vector<UiDraw> marker{part(Role::Icon, false, clip, spot, 0, 0, .03f), part(Role::Text, false, clip, spot, -.02f, -.06f, .006f, 4),
+                                 part(Role::Icon, true, clip, spot, 0, 0, .022f)};
+      run_ui(ui, badges, marker, t, c, depth.Get());
+      together("a marker and its distance", marker, 0, 3);
       // A second enemy's widget beside and half over the first: each keeps its own depth.
       const Vec3 near_q{(q.x / q.z + .04f * lens.x) * 4, q.y / q.z * 4, 4};
       t.count = 2, t.points[1] = {near_q.x / near_q.z * p0, near_q.y / near_q.z * p5, 1 / near_q.z, 0};

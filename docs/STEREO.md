@@ -606,8 +606,9 @@ r44), and the bar and prompt come after the badge (capture r38, r43). So the own
 a part, and only if the part lies close to it on screen (0.07 by 0.1 NDC) at the same distance on the
 game's icon plane. Another icon keeps its own depth, and a neighbour's badge can't be taken before it is
 drawn. Text takes the depth of the icon drawn before it, if that lies to its left on the same line. That
-also covers prompts without a badge, which have a key plate. World text without such an icon still takes a
-depth per letter.
+also covers prompts without a badge, which have a key plate. A marker's distance stands 0.05 to 0.08 below its icon, so
+it was left out: over a bush its "64 m" read "6 4m" in one eye (live, pharos-hang r21, the head window on). Now an icon
+right above leads the text too (offline test; not yet seen live). World text without an icon still takes a depth per letter.
 
 An icon is two triangles and 62 empty ones at its corner (live dump, r43). They draw nothing, but used to
 record the depth behind the corner, which a label could pick up. Origins' marker shader now drops them.

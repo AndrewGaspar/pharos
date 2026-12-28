@@ -248,7 +248,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   float invZ = sighting ? targetInvZ : otherSightEye ? surface : surface > targetInvZ ? surface*1.005 : targetInvZ;
 #if defined(ICON) || defined(TEXT)
   // An icon, bar or key plate that belongs to the enemy's badge drawn before it takes the badge's
-  // depth, and text takes that of the icon beside it: one depth for all its letters.
+  // depth, and text takes that of the icon beside or right above it: one depth for all its letters.
   uint anchorCount;
   Anchors.GetDimensions(anchorCount);
   float nearest = 1e20;
@@ -257,7 +257,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     if (anchor.w <= 0) break;
     float2 apart = mono-anchor.xy;
 #ifdef TEXT
-    bool beside = apart.x > -0.02 && abs(apart.y) < 0.03;
+    bool beside = (apart.x > -0.02 && abs(apart.y) < 0.03) || (abs(apart.x) < 0.07 && apart.y < 0 && apart.y > -0.1);
 #else
     bool beside = abs(apart.x) < 0.07 && abs(apart.y) < 0.1;
 #endif
