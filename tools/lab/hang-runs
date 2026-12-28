@@ -16,11 +16,12 @@ until OUT/HANG is removed. Only the instance is stopped then: the driver and the
 At the end of a launch, or in the hang, the light-tile shaders that no capture has are written out (lab verb `shaders`). The instance must be down, yours, 1920x1080@165, net=quiver-only and without a graphics profile (graphics=); it is down again afterwards.
   --instance NAME (origins)  --mod DIR (build/mod)  --out DIR (build/hang-runs)  --rounds N (30)  --per-launch N (10)
   --options X,Y              where Options is in the main menu, as fractions of the picture (else from where Discovery Tour is seen)
+  --tag NAME                 another build: its rounds and logs go to OUT/<RUN>-NAME, its files to mod-NAME; OUT/HANG counts for all
   --free CMD                 (~/.cache/ac-dlss-scratch/free-to-launch)       --dry   check everything, launch nothing
   --on HOST                  run it on HOST's lab (ssh): the tools and the mod are copied to HOST's ~/.cache/pharos-hang, --free is
                              asked here every minute, and the run ends there within seconds when it says no or this end is gone
 Exit: 0 all rounds done, 1 trouble, 3 somebody plays, 5 a hang."""
-import argparse, json, os, re, shlex, shutil, subprocess, sys, threading, time
+import argparse, hashlib, json, os, re, shlex, shutil, subprocess, sys, threading, time
 from pathlib import Path
 here = Path(__file__).resolve().parents[2]
 trial = {"upscaler.quality": "quality", "stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "head.mode": "miniature",
@@ -30,7 +31,7 @@ runs = {"A": {}, "B": {"head.mode": "off"}, "C": {"debug.light_tiles": "0"}, "D"
 unread = ["4115c807ecfd5f5a", "9b4d7a7e8f20ba58"]
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "origins"), ("mod", here / "build/mod"), ("out", here / "build/hang-runs"), ("rounds", 30), ("per-launch", 10),
-                      ("launches", 99), ("options", ""), ("on", ""), ("free-every", 120), ("free", "~/.cache/ac-dlss-scratch/free-to-launch")):
+                      ("launches", 99), ("options", ""), ("on", ""), ("tag", ""), ("free-every", 120), ("free", "~/.cache/ac-dlss-scratch/free-to-launch")):
     p.add_argument("--" + name, default=default, type=type(default) if isinstance(default, int) else str)
 p.add_argument("--dry", action="store_true"); p.add_argument("run", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
@@ -41,6 +42,7 @@ I, hang = a.instance, Path(a.out) / "HANG"
 os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
 root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
 
+def tagged(name): return f"{name}-{a.tag}" if a.tag else name
 def say(s): print(time.strftime("%T"), s, flush=True)
 def sh(*c, timeout=120):
     r = subprocess.Popen([str(x) for x in c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -58,11 +60,11 @@ def there():  # the same run on another machine, as long as this one finds that 
         while not over.wait(60): ask()
     subprocess.run([*ssh, f"mkdir -p {base}/out"], check=True)
     subprocess.run(["rsync", "-aR", *(f"{here}/./tools/{f}" for f in ("lab", "ref", "locations.txt", "npc-re/userplaying.sh")), f"{a.on}:{base}/"], check=True)
-    subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{base}/mod/"], check=True)
+    subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{base}/{tagged('mod')}/"], check=True)
     if not ask(): print(f"not free: {a.free}"); return 3
     threading.Thread(target=guard, daemon=True).start()
-    args = ["--instance", a.instance, "--mod", "mod", "--out", "out", "--rounds", a.rounds, "--per-launch", a.per_launch, "--launches", a.launches,
-            "--free-every", 5, "--free", "tools/lab/hang-free", *(["--options", a.options] if a.options else []), *(["--dry"] if a.dry else []), *a.run, *a.set]
+    args = ["--instance", a.instance, "--mod", tagged("mod"), "--out", "out", "--rounds", a.rounds, "--per-launch", a.per_launch, "--launches", a.launches,
+            "--free-every", 5, "--free", "tools/lab/hang-free", *(["--options", a.options] if a.options else []), *(["--tag", a.tag] if a.tag else []), *(["--dry"] if a.dry else []), *a.run, *a.set]
     try:
         return subprocess.run([*ssh, f"cd {base} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec tools/lab/hang-runs "
                                + shlex.join(map(str, args))]).returncode
@@ -139,10 +141,10 @@ xids(time.time())  # the kernel's log can be read
 
 def launches_of(run):
     global wanted, out, began, looked, quiet, helpers
-    out, wanted = Path(a.out) / run, trial | runs[run] | dict(s.split("=", 1) for s in a.set)
+    out, wanted = Path(a.out) / tagged(run), trial | runs[run] | dict(s.split("=", 1) for s in a.set)
     done_file = out / "rounds"
     done = int(done_file.read_text()) if done_file.exists() else 0
-    say(f"run {run} on {I}: {done} of {a.rounds} rounds done; " + " ".join(f"{k}={v}" for k, v in wanted.items()))
+    say(f"run {tagged(run)} on {I}, d3d11.dll {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]}: {done} of {a.rounds} rounds done; " + " ".join(f"{k}={v}" for k, v in wanted.items()))
     if a.dry: return 0
     out.mkdir(parents=True, exist_ok=True)
     result, launches = 0, 0
@@ -192,7 +194,7 @@ def launches_of(run):
                 (keep / "gpu-programs.txt").write_text(programs)
                 (keep / "settings.json").write_text(json.dumps({"run": run, "set": wanted, "began": began, "rounds": done, "result": result}))
                 if result == 5:
-                    hang.write_text(f"run {run}, {folder.name}, round {done + 1}: {keep}\n"); (out / "hung").touch()
+                    hang.write_text(f"run {tagged(run)}, {folder.name}, round {done + 1}: {keep}\n"); (out / "hung").touch()
                     print(sh(here / "tools/lab/last-step", "--steps", 50, keep / "last-step.bin")[1])
                     print("\n".join(l for l in (keep / "pharos.log").read_text(errors="replace").splitlines() if "last step: " in l)[-3000:], flush=True)
                     say("light-tile shaders: " + ask_shaders())
@@ -207,7 +209,7 @@ def launches_of(run):
                 try: helper.wait(10)
                 except subprocess.TimeoutExpired: helper.kill(); say(f"{name} (pid {helper.pid}) doesn't end")
             if "eyes-writer" in helpers: (root / "hypxr-eyes").unlink(missing_ok=True)
-    say(f"run {run}: {done} of {a.rounds} rounds" + ("" if result else (", no hang" if done >= a.rounds else ", not finished")))
+    say(f"run {tagged(run)}: {done} of {a.rounds} rounds" + ("" if result else (", no hang" if done >= a.rounds else ", not finished")))
     return result
 
 for run in a.run:
