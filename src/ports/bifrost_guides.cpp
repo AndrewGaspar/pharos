@@ -4,12 +4,14 @@
 #include <nvsdk_ngx_defs.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <utility>
 #include <vector>
 
 #include "core/hook.h"
+#include "core/kept.h"
 #include "core/log.h"
 #include "dlss/ngx.h"
 #include "ports/bifrost_dual.h"
@@ -71,15 +73,7 @@ struct Own {
   ComPtr<ID3D12DescriptorHeap> target;  // the picture's render target view
 };
 std::mutex making;  // the textures and pipelines below
-Own own[2];
-// Replaced textures stay until no frame in flight can use them.
-std::vector<std::pair<ComPtr<ID3D12Resource>, ULONGLONG>> retired;
-void retire(ComPtr<ID3D12Resource>& old) {
-  const auto now = GetTickCount64();
-  std::erase_if(retired, [&](const auto& r) { return now - r.second > 5000; });
-  if (old) retired.emplace_back(std::move(old), now);
-  old.Reset();
-}
+auto& own = aco::kept<std::array<Own, 2>>();
 bool fits(const ComPtr<ID3D12Resource>& texture, UINT width, UINT height, DXGI_FORMAT format) {
   if (!texture) return false;
   const auto d = texture->GetDesc();
@@ -94,7 +88,7 @@ bool ready(ID3D12Device* dev, ComPtr<ID3D12Resource>& texture, UINT width, UINT 
 }
 
 std::mutex handing;  // from the submitting thread to the presenting one
-Eye latest[2];
+auto& latest = aco::kept<std::array<Eye, 2>>();
 
 ComPtr<ID3DBlob> compile(const char* code, size_t length, const char* entry, const char* profile) {
   const auto dll = LoadLibraryW(L"d3dcompiler_47.dll");  // stays loaded
@@ -138,7 +132,8 @@ struct Convert {
   ComPtr<ID3D12DescriptorHeap> heap;
   UINT stride{}, next{};
   bool failed{};
-} convert;
+};
+auto& convert = aco::kept<Convert>();
 
 bool open_convert(ID3D12Device* dev) {
   if (convert.pso) return true;
@@ -231,7 +226,7 @@ struct PicturePipeline {
   bool hdr10{};
   ComPtr<ID3D12PipelineState> pso;  // null: it couldn't be made
 };
-std::vector<PicturePipeline> picture_pipelines;
+auto& picture_pipelines = aco::kept<std::vector<PicturePipeline>>();
 ID3D12PipelineState* picture_pipeline(ID3D12Device* dev, ID3D12RootSignature* root, DXGI_FORMAT format, bool hdr10) {
   for (const auto& p : picture_pipelines)
     if (p.root.Get() == root && p.format == format && p.hdr10 == hdr10) return p.pso.Get();

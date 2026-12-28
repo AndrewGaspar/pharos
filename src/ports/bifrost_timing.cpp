@@ -7,6 +7,7 @@
 #include <deque>
 #include <utility>
 
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/bifrost_present.h"
 #include "ports/bifrost_trace.h"
@@ -45,7 +46,7 @@ struct Mark {
   UINT64 value;
 };
 std::mutex marks_lock;
-std::deque<Mark> marks;  // begin and end in turn
+auto& marks = aco::kept<std::deque<Mark>>();  // begin and end in turn
 HANDLE marks_ready{};
 std::atomic<int64_t> gpu_busy{}, gpu_submits{};
 DWORD WINAPI watch(void*) {
@@ -77,7 +78,7 @@ DWORD WINAPI watch(void*) {
 }
 // Submissions are serialized by the caller, so begin and end keep their order.
 void mark(ID3D12CommandQueue* queue) {
-  static Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+  static auto& fence = aco::kept<Microsoft::WRL::ComPtr<ID3D12Fence>>();
   static UINT64 value{};
   if (!fence) {
     Microsoft::WRL::ComPtr<ID3D12Device> dev;

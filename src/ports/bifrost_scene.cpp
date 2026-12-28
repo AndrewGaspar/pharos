@@ -4,9 +4,12 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <utility>
+#include <vector>
 #include <d3dcompiler.h>
 
 #include "core/hook.h"
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/bifrost_sr.h"
 #include "ports/bifrost_eye.h"
@@ -125,6 +128,8 @@ bool targets(ID3D12Device* dev, ID3D12Resource* native, Scene& scene) {
     auto d = scene.color->GetDesc();
     if (d.Width == scene.info.width && d.Height == scene.info.height) return true;
   }
+  // The game's texture stays, only the part it draws has another size: frames in flight still use the old ones.
+  retire(scene.color), retire(scene.motion), retire(scene.depth);
   ComPtr<ID3D12DescriptorHeap> heap;
   D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3};
   if (FAILED(dev->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return false;
@@ -151,6 +156,15 @@ void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* res, D3D12_RESO
   b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   b.Transition = {res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
   list->ResourceBarrier(1, &b);
+}
+void retire(ComPtr<ID3D12Resource>& old) {
+  static std::mutex lock;
+  static auto& retired = aco::kept<std::vector<std::pair<ComPtr<ID3D12Resource>, ULONGLONG>>>();
+  std::lock_guard guard(lock);
+  const auto now = GetTickCount64();
+  std::erase_if(retired, [&](const auto& r) { return now - r.second > 5000; });
+  if (old) retired.emplace_back(std::move(old), now);
+  old.Reset();
 }
 HRESULT make_texture(ID3D12Device* dev, UINT w, UINT h, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
                      D3D12_RESOURCE_STATES initial, ID3D12Resource** out) {

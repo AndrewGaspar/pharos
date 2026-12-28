@@ -40,6 +40,8 @@ void forward_scene(ID3D12Object* dst, const Scene& scene);
 void clear_scene(ID3D12GraphicsCommandList* list);
 void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
                 D3D12_RESOURCE_STATES after);
+// Gives up a texture that lists in flight may still use: it stays for at least 5 s.
+void retire(Microsoft::WRL::ComPtr<ID3D12Resource>& old);
 HRESULT make_texture(ID3D12Device* dev, UINT width, UINT height, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
                      D3D12_RESOURCE_STATES initial, ID3D12Resource** out);
 }  // namespace bifrost
