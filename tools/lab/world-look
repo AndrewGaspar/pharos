@@ -6,10 +6,11 @@ main cameras' and the effect cameras' own copies were stale, light blocks left a
   title      Options from the main menu, three times (it hung there on 2026-12-28), before the save is loaded
   stand turn walk     at the save, in Alexandria
   menus      three times each: the map, the inventory, the pause menu and its Options
-  ride       calls the mount and rides; a note if the speed says it is on foot
   market     teleport to the crowded harbour, a turn
   hall       teleport to the buried hall near Siwa: torches, indoor light, cube maps; a turn and a walk
   back       teleport back to the save
+  ride       only when named: calls the mount (x held) and rides; a note if the speed says it is on foot. It has not worked yet: the mount
+             came to about 100 m
   flat       the head window off and npc_units=1, as in the person's profile without tracking: a minute of standing, turning and walking at the save
 There is no verb for the time of day; the report has a picture of each step, so it shows which light was seen. --save changes the save.
 A counter that isn't 0 ends the launch after its step (exit 6). Rules as in tools/lab/hang-runs: a new Xid or no Present for 30 s is a hang (exit 5, and
@@ -31,7 +32,7 @@ here = Path(__file__).resolve().parents[2]
 W, H = 3840, 2160
 base = {"stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "upscaler.quality": "quality", "head.mode": "miniature",
         "head.viewer": "eyes", "fg.mode": "off", "reflex.fps_limit": "0"}
-steps = ["title", "stand", "turn", "walk", "menus", "ride", "market", "hall", "back", "flat"]
+steps = ["title", "stand", "turn", "walk", "menus", "market", "hall", "back", "flat"]
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/world-look"), ("save", "story-alexandria-port"), ("tag", ""),
                       ("hold", ""), ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("more", 0), ("on", ""), ("report", "")):
@@ -40,7 +41,7 @@ p.add_argument("--dry", action="store_true"); p.add_argument("words", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
 a = p.parse_args()
 changes, chosen = dict(w.split("=", 1) for w in a.words if "=" in w), [w for w in a.words if "=" not in w] or steps
-if set(chosen) - set(steps): sys.exit(__doc__)
+if set(chosen) - {"ride", *steps}: sys.exit(__doc__)
 I, out = a.instance, Path(a.out)
 os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
 root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
@@ -80,6 +81,8 @@ def report(d):
         kinds = {}
         for l in s["odd"]: k = re.sub(r"0x\w+|\b[0-9a-f]{8,}\b|[\d.]+", "#", l[24:]); kinds.setdefault(k, [0, l])[0] += 1
         text += [f"- {s['name']}, log, {n} times: {l[:260]}" for n, l in list(kinds.values())[:12]]
+    log = (d / "pharos.log").read_text(errors="replace") if (d / "pharos.log").exists() else ""
+    text += ["- !! anywhere in the launch: " + l[:260] for l in log.splitlines() if re.search("it would loop|left alone", l)]
     (d / "report.txt").write_text("\n".join(text) + "\n"); print("\n".join(text), f"\n{d}/report.txt")
 if a.report: sys.exit(report(a.report))
 
@@ -211,7 +214,7 @@ class Launch:
             during()
             while time.time() - t < seconds: self.pause(1)
             end = time.time() + 25
-            while len(order.findall(self.log()[since:])) < 2 and time.time() < end: self.pause(1)
+            while len(order.findall(text := self.log()[since:])) < 2 and time.time() < end and (order.search(self.log()) or not perf.search(text)): self.pause(1)
         finally: row.update(numbers(self.log()[since:]))
         say("  " + ", ".join(f"{k} {row[k]}" for k in ("checked", "early", "late", "main stale", "main other", "effects stale", "effects other", "fps", "worst ms")) + f", {len(row['odd'])} odd lines")
         self.keep()
@@ -273,26 +276,21 @@ class Launch:
     def stand(self): self.look("stand", 12)
     def turn(self): self.around("turn")
     def walk(self): self.held("walk", 9)
-    def menus(self):
-        for name, keys in (("map", ["m"]), ("inventory", ["i", "Tab"]), ("pause", ["Escape"])):
+    def menus(self):  # the keys and places are the game's defaults, seen live in r12
+        def opened(name, i, act, before):
+            act(); self.pause(3); f = self.shot(f"{name}-{i}")
+            if (d := self.differs(before, f)) < 8: raise Stop(1, f"{name} didn't open ({d:.0f} of 255 changed)")
+            return f
+        def closed(name, f):
+            self.do("key", I, "Escape"); self.pause(3)
+            if self.differs(f, now := self.shot()) < 8: raise Stop(1, f"{name} didn't close")
+            return now
+        for name, key in (("map", "m"), ("inventory", "i"), ("pause", "Escape")):
             def go():
                 for i in range(3):
-                    before = shutil.copy(self.shot(), self.dir / "before.png")
-                    for key in keys:
-                        self.do("key", I, key); self.pause(3); f = self.shot(f"{name}-{i}")
-                        if (d := self.differs(before, f)) > 8: break
-                    else: self.note(f"{' and '.join(keys)} changed little ({d:.0f} of 255)", True); return
-                    opened = d
-                    keys[:] = [key]; self.pause(1)
-                    if name == "pause":  # Options is a row of it; the mod's verb, if this game's menu has it, else by hand (--more)
-                        code, text = lab("call", I, "menu", "pause", "options", timeout=20); self.pause(3)
-                        f = self.shot(f"options-{i}")
-                        if code or self.differs(self.dir / f"{name}-{i}.png", f) < 4: self.note(f"Options didn't open from the pause menu: {text.strip()[-120:]}", True)
-                        else: self.do("key", I, "Escape"); self.pause(2)
-                    for _ in range(4):
-                        self.do("key", I, "Escape"); self.pause(2.5)
-                        if self.differs(before, self.shot()) < max(8, opened / 2): break  # the viewer sways, so never quite the same
-                    else: raise Stop(1, f"not back in the world after {name}: see now.png")
+                    f = opened(name, i, lambda: self.do("key", I, key), shutil.copy(self.shot(), self.dir / "before.png"))
+                    if name == "pause": closed("Options", opened("options", i, lambda: self.do("click", I, .175, .238), f))
+                    closed(name, f)
             self.step(name, go)
     def ride(self):
         def call():
@@ -323,7 +321,7 @@ class Launch:
                 try:
                     if not words: continue
                     if words[0] == "end": return
-                    if words[0] in steps[1:]: getattr(self, words[0])()
+                    if words[0] in ("ride", *steps[1:]): getattr(self, words[0])()
                     elif words[0] == "look": self.look(words[1], float(words[2]))
                     elif words[0] == "set": print(lab("set", I, *(f"pharos:[{w.split('.', 1)[0]}]{w.split('.', 1)[1]}" for w in words[1:]), "--wait")[1])
                     elif words[0] in ("key", "turn", "teleport", "click", "call", "mouse"): print(lab(words[0], I, *words[1:], timeout=180)[1][-600:], flush=True)

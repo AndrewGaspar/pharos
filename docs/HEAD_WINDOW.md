@@ -112,7 +112,11 @@ eight launches with three rounds each, no Xid. In six of the eight the log names
 to Options the context's own copy for the light tiles (`ab47b9209d4c0b68`, `2a06afd367972f4a`) was another shader's block, and
 the old way would have given them loops of 131 thousand to 151 million turns. That is the moment of last night's hang. The descriptor heaps were on in all
 eight, so they alone don't bring the hang at this rate. What this leaves open: the old build wasn't run again that morning, and the setup had
-changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hung in only one of two launches; and only the menus were run, not the world.
+changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hung in only one of two launches; and only the menus were run that time, not the world.
+
+In the world (*live*, `tools/lab/world-look`, build bc8f8d0c, the same day, 3840x2160, 18 minutes) it ran clean too. There the fault came with Options in the *pause* menu:
+in the first two openings, for at least 19 frames in a row at the second (the log then stops naming them), the old way would have read another shader's block, with a count of about -1,004 million (a float's bits;
+what the shaders do with a negative one wasn't looked up). So the old build could meet it at any opening of Options, not only from the main menu.
 
 - **A fault of ours that can do this: the light tiles' constants could be another shader's** (*static*; *test* `written_test.cpp`
   for the choice itself; *live* that it was wrong in six of eight launches, above; no hang has been tied to it directly). For the window's corrections `camera.cpp` copies the whole constant buffer of the light shaders,
@@ -159,7 +163,7 @@ changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hu
   that mismatch. `hang-runs S` makes one: the game's window is resized from outside to 1280x2160 while it draws 1920x1080, and
   the run stops if the two sizes agree again. So far it has only run against a stand-in for the lab.
 - `tools/lab/world-look` checks the same rule in the world: one launch on a story save, with menus, a ride and an indoor hall, and the
-  counters, frame rate and pictures of each step (against a stand-in for the lab so far).
+  counters, frame rate and pictures of each step.
 
 ## Known limits
 
