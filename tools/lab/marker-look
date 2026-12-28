@@ -397,7 +397,13 @@ class Launch:
         for _ in range(2): self.do("key", I, "Escape"); self.pause(2.5)
         seen("hud-5-world")
         self.do("set", I, *(f"pharos:[{k.split('.')[0]}]mode={self.set[k]}" for k in ("stereo.mode", "head.mode")), "--wait"); self.pause(3)
-    def press(self, button=1): self.mouse("mousedown", str(button), "sleep", ".12", "mouseup", str(button))  # a click without a pause is missed
+    def press(self, button=1, hold=.12): self.mouse("mousedown", str(button), "sleep", str(hold), "mouseup", str(button))  # a click without a pause is missed
+    def place(self, *at, tries=6):
+        for _ in range(tries):
+            code, text = lab("teleport", I, "--no-turn", "--", *at); self.check()
+            if not code and '"ok"' in text: return
+            self.pause(2)  # "unstable": the first try, or in a fight
+        raise Stop(1, f"teleport: {text.strip()[-200:]}")
     def turn(self, yaw, pitch, tolerance=3, tries=3):
         """Against a wall, or just after a teleport, the camera may not get there: a note, not the end of the launch."""
         for _ in range(tries):
@@ -417,6 +423,13 @@ class Launch:
         self.step = "sneaking"; self.dump(40, 12, wait=False)
         for _ in range(8): self.do("key", I, "w", "--hold", 350); self.pause(.4)
         self.stop_dump()
+        # An arrow into the wall beside the guards' door: they are alerted, and the "!" flashes in their shields (r20).
+        self.place(*post); self.turn(183, -7)
+        self.step = "arrow"; self.dump(300, 5, wait=False)
+        self.mouse("mousedown", "3")
+        try: self.pause(1.2); self.press(hold=.9); self.pause(.5)
+        finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
+        self.pause(20); self.stop_dump()
         # Seen: upright in front of the guards. Every sixth frame, so that a flash of a tenth of a second is in one of them.
         self.step = "being seen"; self.do("key", I, "c"); self.dump(400, 6, wait=False)
         for yaw in (0, 90, 180, 270, 0):
