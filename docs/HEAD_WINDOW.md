@@ -108,7 +108,8 @@ C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
   in miniature went right in (*live*). Most of the places were not narrow, so this undercounts tight rooms.
 - **The tracker loses you at the sides.** On the Odyssey 3D G9, seen from about 55 cm, the face left one of the two
   cameras from about 22 cm off centre in one run and 30 to 35 cm in the others (measured by the HypXRland project on
-  2026-12-27, in its own sample). The view then stays put, as described above. `reach=200` ends the effect just before
+  2026-12-27, in its own sample). The tracker's own log gives its zone for this monitor: 20 cm to each side at 50 cm
+  from the screen, 45 cm at 90 cm, 48 cm at 130 cm, and nothing beyond that. The view then stays put, as described above. `reach=200` ends the effect just before
   that; for more effect with less leaning, raise `motion` (up to 2; above 1 it no longer matches a real window).
 - **Not run:** a cutscene, the Predator Bow, enemy markers, and the sensor rig with these changes.
 - An untracked icon floating above something takes the depth behind it, and icons pinned to the screen's edge stay there.
