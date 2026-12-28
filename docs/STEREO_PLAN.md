@@ -31,7 +31,7 @@ condition for a correct picture.
 | Every shader carries its own root signature | static |
 | Of 5,801 shaders with the same full name in both games, 4,809 use the same constant buffer slots and 2,781 all the same slots | static. One mod base, but per-game tables |
 | The main per-view constants are at `b0/space1`, as in Valhalla, 5,376 bytes, through a descriptor table | captured. View to world at rows 4 to 7, the previous frame's at 8 to 11, projection at 28 to 31 and 40 to 43: other rows than Valhalla. For Shadows inferred: 4,947 shaders use the slot, the layout is unread |
-| The same camera is also in other blocks: pass culling (`b0/space4`, 1,280 bytes), and one block each at `b0/space3` and `b0/space5` | captured. A lower limit: the probe then saw plain projections and transforms only, not view-projections or frustum planes. It does now |
+| The same camera is also in other blocks: pass culling (`b0/space4`, 1,280 bytes), the MSD denoiser and its upscale (`b0/space3`, 768 bytes), a depth reprojection pass (`b0/space3`) and one drawing pass (`b0/space5`) | captured. A lower limit: the probe then saw plain projections and transforms only, not view-projections or frustum planes. It does now |
 | Indirect arguments carry no buffer addresses | captured: 658 indirect calls, and none of the 3,390 signatures the game had made has one |
 | All work ran on one queue. The compute queue got 11 lists with nothing in them | captured |
 | One acceleration structure build in the frame, top level | captured |
