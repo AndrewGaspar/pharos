@@ -178,22 +178,23 @@ void changes(List& l, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   }
 }
 std::mutex g_state_lock;
-void apply(const List& l) {
+// both: its second list is submitted too, and the copies change with it.
+void apply(const List& l, bool both) {
   for (const auto& c : l.changes) {
     if (c.state == takes_memory) {
       c.res->activated = ++g_activations;
       continue;
     }
-    auto& s = c.res->state;
-    if (c.part == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
-      s.assign(1, c.state);
-    } else {
+    const auto into = [&](std::vector<UINT>& s) {
+      if (c.part == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) return s.assign(1, c.state);
       const auto& d = c.res->desc;
       const UINT all = std::max<UINT>(c.part + 1, d.MipLevels * (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : d.DepthOrArraySize) * parts_of(d.Format));
       if (s.size() < all) s.resize(all, s.back());
       s[c.part] = c.state;
       if (std::all_of(s.begin(), s.end(), [&](UINT x) { return x == s[0]; })) s.resize(1);
-    }
+    };
+    into(c.res->state);
+    if (both && c.res->written && !c.res->right_state.empty()) into(c.res->right_state);
   }
 }
 void barriers(List& l, UINT n, const D3D12_RESOURCE_BARRIER* b) {
@@ -264,7 +265,7 @@ struct Adder {
   ComPtr<ID3D12PipelineState> state;
 };
 const Adder* adder() {
-  static const Adder made = [] {
+  static const Adder& made = *new Adder([] {  // kept to the end of the process
     Adder a;
     auto serialize = reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(system_export("D3D12SerializeRootSignature"));
     ComPtr<ID3DBlob> blob;
@@ -279,7 +280,7 @@ const Adder* adder() {
     c.pRootSignature = a.root.Get(), c.CS = {sum_shader, sizeof(sum_shader)};
     real<&D::CreateComputePipelineState>(g_device.Get(), &c, IID_PPV_ARGS(&a.state));
     return a;
-  }();
+  }());
   return made.state ? &made : nullptr;
 }
 void add_up(List& l) {  // at the end of the right list, so nothing it sets matters any more
@@ -628,19 +629,19 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
 }
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   Gate gate;
+  const bool once = foreign(queue), twice = g_set.stereo && g_set.submit && !once;
   {
     std::lock_guard guard(g_state_lock);
     for (UINT i = 0; i < n; ++i)
-      if (auto* l = g_lists.find(lists[i])) apply(*l);
+      if (auto* l = g_lists.find(lists[i])) apply(*l, twice && l->active);
   }
-  const bool once = foreign(queue);
   if (g_set.stereo && !once) {
     UINT without = 0;
     for (UINT i = 0; i < n; ++i)
       if (auto* l = g_lists.find(lists[i]); !l || !l->active) ++without;
     submitted(queue, without);
   }
-  if (!g_set.stereo || !g_set.submit || once) return real<&Q::ExecuteCommandLists>(queue, n, lists);
+  if (!twice) return real<&Q::ExecuteCommandLists>(queue, n, lists);
   constants_for(n, lists);
   thread_local std::vector<ID3D12CommandList*> both;
   both.clear();

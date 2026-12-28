@@ -433,7 +433,7 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
     ACO_LOG("eyes: no copy of a %llu x %u resource, dimension %d: 0x%08lx", (unsigned long long)r.desc.Width, r.desc.Height, r.desc.Dimension, hr);
     return hr;
   }
-  r.right_state = state;
+  r.right_state.assign(1, UINT(state));
   if (r.va) r.right_va = r.right->GetGPUVirtualAddress();
   // The right eye's own objects can come back through a view or a copy.
   auto* own = new Res;
@@ -600,6 +600,7 @@ void hook_device(D* device) {
   static std::once_flag once;
   std::call_once(once, [&] {
     g_device = device;
+    device->AddRef();  // once more: our static's end must not be the device's, with the GPU perhaps at work
 #define ON(m, ...) EYES_AFTER(device, D, m, __VA_ARGS__)
     ON(CreateCommandQueue, [](D*, HRESULT hr, const D3D12_COMMAND_QUEUE_DESC* d, REFIID, void** out) {
       if (auto* q = made<ID3D12CommandQueue>(hr, out)) hook_queue(q), queue_made(q, *d);

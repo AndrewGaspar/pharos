@@ -107,7 +107,7 @@ struct Res {
   D3D12_RESOURCE_DESC desc{};
   // A texture's state after all that was submitted: one for all parts, or one for each. A buffer's ends with each submission.
   std::vector<UINT> state;
-  UINT right_state{};   // what its copy was made in
+  std::vector<UINT> right_state;  // the copy's: the right eye's lists aren't submitted all the time
   UINT64 activated{};   // of those that share memory the last one has the content
   ID3D12Resource* twin() const { return written ? right.Get() : nullptr; }
 };
