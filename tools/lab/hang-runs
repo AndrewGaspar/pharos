@@ -11,7 +11,7 @@ Several RUNs go one after the other until one doesn't end well: A A0 H is the or
 they are refused until A or A0 has hung in OUT. The 30 rounds are 3 launches of 10: the trial hung 11 s after its first menu, so a fresh start counts for more than a longer
 run. Rounds are counted in OUT/<RUN>/rounds, so an interrupted RUN goes on where it was; `--launches 1` does one part.
 Before each launch and every 2 minutes: nobody may play (--free CMD, exit 0 = free). After each round: a new NVIDIA Xid or
-no Present for 3 s ends the RUN, with the logs, last-step.bin, the kernel's lines and the GPU's programs kept, and no RUN starts in OUT again
+no Present for 30 s ends the RUN (DLSS's first start alone stops the picture for 8 s: a pause that ends is a line and the run goes on), with the logs, last-step.bin, the kernel's lines and the GPU's programs kept, and no RUN starts in OUT again
 until OUT/HANG is removed. Only the instance is stopped then: the driver and the desktop are left as they are.
 At the end of a launch, or in the hang, the light-tile shaders that no capture has are written out (lab verb `shaders`). The instance must be down, yours, 1920x1080@165, net=quiver-only and without a graphics profile (graphics=); it is down again afterwards.
   --instance NAME (origins)  --mod DIR (build/mod)  --out DIR (build/hang-runs)  --rounds N (30)  --per-launch N (10)
@@ -59,7 +59,7 @@ def there():  # the same run on another machine, as long as this one finds that 
     def guard():
         while not over.wait(60): ask()
     subprocess.run([*ssh, f"mkdir -p {base}/out"], check=True)
-    subprocess.run(["rsync", "-aR", *(f"{here}/./tools/{f}" for f in ("lab", "ref", "locations.txt", "npc-re/userplaying.sh")), f"{a.on}:{base}/"], check=True)
+    subprocess.run(["rsync", "-aR", *(f"{here}/./tools/{f}" for f in ("lab", "ref", "locations.txt", "npc-re/userplaying.sh")), f"{here}/./src/core/last_step.h", f"{a.on}:{base}/"], check=True)
     subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{base}/{tagged('mod')}/"], check=True)
     if not ask(): print(f"not free: {a.free}"); return 3
     threading.Thread(target=guard, daemon=True).start()
@@ -86,10 +86,17 @@ def run_dir():
     return max(dirs, key=lambda d: int(d.name[1:]), default=None)
 
 def check():  # raises when the run is over
-    global looked
+    global looked, quiet
     if x := xids(began): raise Stop(5, "Xid: " + x[0])
     log = (run_dir() / "pharos.log").read_text(errors="replace")
-    if "last step: still no Present" in log[quiet:]: raise Stop(5, "no Present for 3 s")
+    if "last step: still no Present" in log[quiet:]:
+        end = time.time() + 27  # the line comes after 3 s
+        while "last step: going on after" not in log[log.rindex("last step: still no Present"):]:
+            if x := xids(began): raise Stop(5, "Xid: " + x[0])
+            if time.time() > end: raise Stop(5, "no Present for 30 s")
+            time.sleep(1); log = (run_dir() / "pharos.log").read_text(errors="replace")
+        steps = [l for l in log[quiet:].splitlines() if "no Present for" in l or "going on after" in l]
+        quiet = len(log); say("a pause, not a hang: " + " | ".join(l[:130] for l in steps))
     for name, helper in helpers.items():
         if helper.poll() is not None: raise Stop(1, f"{name} has ended ({helper.returncode})")
     code, text = lab("status", I, "--json")
