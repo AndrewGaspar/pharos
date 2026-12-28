@@ -405,14 +405,17 @@ Res* res_of(ID3D12Resource* resource) {
   return add_resource(resource, how, D3D12_RESOURCE_STATE_COMMON, nullptr);
 }
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
-  if (g_set.off & (r.kind | (r.structure ? structures : 0))) {
+  if (g_set.off & ((r.fed ? fed : r.kind) | (r.structure ? structures : 0))) {
     EYES_NOTE("a kind of copy is switched off");
     return S_OK;
   }
   auto* d = g_device.Get();
   HRESULT hr = E_NOTIMPL;
   auto out = [&] { return r.right.ReleaseAndGetAddressOf(); };
-  if (r.kind == placed) {
+  if (r.fed) {  // small and few: each its own memory
+    const auto where = default_memory();
+    hr = real<&D::CreateCommittedResource>(d, &where, D3D12_HEAP_FLAG_NONE, &r.desc, state, nullptr, IID_PPV_ARGS(out()));
+  } else if (r.kind == placed) {
     // Placed like the game's: what shares memory there shares it here, and the copies need no more room than the originals.
     if (!r.memory) return E_FAIL;
     std::lock_guard guard(r.memory->lock);
@@ -438,6 +441,18 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
   g_resources.set(own->left, own);
   r.written = true;
   return hr;
+}
+std::atomic<unsigned> g_fed{};
+void feeds(ID3D12Resource* to, ID3D12Resource* from) {
+  constexpr UINT64 most = 16 << 20;
+  auto* t = res_of(to);
+  if (!t || !t->va || t->writable || t->fed || t->upload || t->cpu) return;
+  if (from)
+    if (auto* f = res_of(from); !f || !(f->writable || f->fed)) return;
+  if (t->size > most) return EYES_NOTE("a buffer of more than 16 MB is filled from one that the GPU writes: both eyes share it");
+  if (t->fed.exchange(true)) return;
+  ++g_fed;
+  ACO_LOG("eyes: a buffer of %llu bytes is filled from %s: it gets a copy", (unsigned long long)t->size, from ? "what the GPU writes" : "a query");
 }
 ID3D12Resource* twin_of(ID3D12Resource* resource) {
   auto* r = res_of(resource);
@@ -473,6 +488,9 @@ UINT64 right_constants(UINT64 va) {
         EYES_NOTE("no second upload buffer: the right eye gets the left one's constants");
         return va;
       }
+      // Where the game's lies decides how long reading it takes: system memory, or (pool 2) the card's.
+      ACO_LOG("eyes: constants in a buffer of %llu bytes, heap type %d, page %d, pool %d", (unsigned long long)r->size, int(r->properties.Type),
+              int(r->properties.CPUPageProperty), int(r->properties.MemoryPoolPreference));
       r->right_va = right->GetGPUVirtualAddress(), r->cpu_left = static_cast<char*>(a);
       r->right = right;
       r->cpu_right.store(static_cast<char*>(b), std::memory_order_release);
@@ -514,6 +532,7 @@ Need needed() {
   Need n;
   std::vector<Memory*> heaps;
   for (auto* r : all_resources()) {
+    if (r->fed) n.committed += std::max<UINT64>(r->size, 65536);
     if (!r->writable) continue;
     if (r->kind == placed && r->memory) heaps.push_back(r->memory);
     if (r->kind == reserved) n.reserved += r->desc.Width;
@@ -539,7 +558,7 @@ Need needed() {
 bool make_copies() {
   g_set.copies = true;
   for (auto* r : all_resources())
-    if (r->writable && !r->written) {
+    if ((r->writable || r->fed) && !r->written) {
       const auto state = r->structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : r->state.empty() ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATES(r->state[0]);
       if (const auto hr = make_twin(*r, state, nullptr); hr == E_OUTOFMEMORY) return false;
       else if (FAILED(hr)) EYES_NOTE("a resource the GPU writes has no copy: both eyes share it");
@@ -548,7 +567,7 @@ bool make_copies() {
   for (int i = 0; i < g_heap_count; ++i) {
     auto* h = g_heaps[i].load();
     if (!h->live || h->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) continue;
-    if (!second_heap(*h)) return false;
+    if (!h->right && !second_heap(*h)) return false;
     for (size_t k = 0; k < h->constants.size(); ++k) {
       const auto& c = h->constants[k];
       const D3D12_CPU_DESCRIPTOR_HANDLE at{SIZE_T(h->right_cpu + k * h->step)};
@@ -558,7 +577,7 @@ bool make_copies() {
   }
   std::lock_guard guard(g_all_lock);
   for (auto* q : g_all_queries)
-    if (!q->gone && !(g_set.off & queries)) real<&D::CreateQueryHeap>(g_device.Get(), &q->desc, IID_PPV_ARGS(&q->right));
+    if (!q->gone && !q->right && !(g_set.off & queries)) real<&D::CreateQueryHeap>(g_device.Get(), &q->desc, IID_PPV_ARGS(&q->right));
   ACO_LOG("eyes: %u views and %u constant views written for the right eye", views, blocks);
   return true;
 }

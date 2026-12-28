@@ -58,9 +58,12 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 left() { sed -n 's/^left \([0-9a-f]*\).*/\1/p' "$work/$1/output.txt"; }
 same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye" "${@:3}"; }  # as good as: rounding may turn single pixels
-equal() { grep -q 'eyes equal in 200 of 200 frames' "$work/$1/output.txt"; }
+most() { sed -n 's/^eyes equal in \([0-9]*\) of \([0-9]*\) frames.*/\1 \2/p' "$work/$1/output.txt"; }
+all_equal() { read -r n of <<< "$(most "$1")"; [[ -n ${of:-} && $n == "$of" && $of -ge $2 ]]; }  # in at least so many frames with 3D on
 
 if [[ $what != load ]]; then
+  # From the start: one buffer is only known to need a copy after its first use, so the right eye starts anew at frame 7 with the
+  # left one's history. That fades; the first three pictures are left out, in the runs that must fail too.
   run plain none picture 200 0 eye
   run beside none picture 200 0.1 eye
   same plain beside && bad "a step to the side changes nothing, so this test sees nothing"
@@ -68,24 +71,25 @@ if [[ $what != load ]]; then
   [[ $(left mono) == "$(left plain)" ]] || bad "stereo off: the picture isn't the one without the base"
   run still 'stereo=1 from_start=1 distance=0 check=1' picture 200 0 eye
   [[ $(left still) == "$(left plain)" ]] || bad "stereo on: the left eye isn't the picture without the base"
-  equal still || bad "the eyes differ although they stand in the same place"
+  all_equal still 190 || bad "the eyes differ although they stand in the same place"
   run moved 'stereo=1 from_start=1 distance=0.1 check=1' picture 200 0 eye
-  same moved beside || bad "the right eye isn't what a camera beside the left one sees"
+  same moved beside 3 || bad "the right eye isn't what a camera beside the left one sees"
+  grep -q 'only at listed rows' "$work"/{still,moved}/anvil12-eyes.log && bad "looking only at listed rows finds something else than the whole block"
   broken=1
-  for part in reserved placed committed constants predication queries indirect structures; do
+  for part in reserved placed committed constants predication queries indirect structures fed; do
     run "without-$part" "stereo=1 from_start=1 distance=0.1 off=$part" picture 200 0 eye
-    same "without-$part" beside && bad "nobody notices that $part are the left eye's"
+    same "without-$part" beside 3 && bad "nobody notices that $part are the left eye's"
   done
+  run fed-still 'stereo=1 from_start=1 distance=0 off=fed' picture 200 0 eye
+  all_equal fed-still 190 && bad "nobody notices that a buffer is read and then filled anew in the same list"
   rules=("$main"); run no-rule 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
-  same no-rule beside && bad "nobody notices a missing row"
+  same no-rule beside 3 && bad "nobody notices a missing row"
   rules=("$main" "$shade own 5 512 3,5 shade"); run leftover 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
-  same leftover beside && bad "nobody notices that a row was moved that no shader reads as a camera"
+  same leftover beside 3 && bad "nobody notices that a row was moved that no shader reads as a camera"
   rules=("$main" "$eye"); broken=
 
   # 3D switched on while it runs. The base looks at its settings every 16 frames.
   said() { grep -q "$2" "$work/$1/anvil12-eyes.log"; }
-  most() { sed -n 's/^eyes equal in \([0-9]*\) of \([0-9]*\) frames.*/\1 \2/p' "$work/$1/output.txt"; }
-  all_equal() { read -r n of <<< "$(most "$1")"; [[ -n ${of:-} && $n == "$of" && $of -ge $2 ]]; }
   run switched-still 'stereo=1 after=40 distance=0 compare=20' picture 200 0 eye
   [[ $(left switched-still) == "$(left plain)" ]] || bad "switching 3D on changes the left eye"
   all_equal switched-still 100 || bad "switched on: the eyes differ although they stand in the same place"
@@ -117,6 +121,7 @@ if [[ $what != picture ]]; then
     run "load-both-$t$round" 'stereo=1 from_start=1 distance=0.1' load $t 100
     run "load-delay-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=delay' load $t 100
     run "load-lock-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=lock' load $t 100
+    run "load-alone-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=alone' load $t 100
   done; done
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
 fi

@@ -55,7 +55,7 @@ bool g_from_start{};
 
 // ---------------------------------------------------------------- state
 enum class Phase { off, arming, on, closing } g_phase = Phase::off;
-unsigned g_since{}, g_refused{}, g_returns{};
+unsigned g_since{}, g_refused{}, g_returns{}, g_fed_known{}, g_again{};
 std::atomic<unsigned> g_without{}, g_lists_seen{}, g_generated{~0u}, g_other{~0u};
 std::mutex g_queues_lock;
 struct Owned {
@@ -228,7 +228,7 @@ bool copy_contents(Q* queue) {
   }
   put(list, others);
   for (auto* r : copied)  // it has its memory now, whatever was put into a state above
-    if (r->memory) {
+    if (r->memory && !r->fed) {
       D3D12_RESOURCE_BARRIER b{D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
       b.Aliasing.pResourceAfter = r->right.Get();
       others.push_back(b);
@@ -399,6 +399,7 @@ void turn_on() {
   QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&a);
   {
     ClosedGate gate;
+    g_fed_known = g_fed, g_again = 0;
     if (!fits()) return void(g_refused = 1);
     if (!make_copies()) {
       drop_copies();
@@ -430,6 +431,12 @@ void step(Q* queue) {
       if (g_frame - g_since < 3 || without || !lists) break;
       {
         ClosedGate gate;
+        if (g_fed_known != g_fed) {  // the lists after this one know the new copies
+          if (!all_idle()) break;
+          g_fed_known = g_fed, g_since = g_frame;
+          if (!make_copies()) g_refused = 1, turn_off("a copy couldn't be made");
+          break;
+        }
         if (!all_idle() || !copy_contents(queue)) break;
         g_set.submit = true;
       }
@@ -444,6 +451,14 @@ void step(Q* queue) {
       if (without && !g_from_start) {
         if (++g_returns > 5) return g_refused = 1, turn_off("lists without a second one keep coming");
         ACO_LOG("eyes: %u lists without a second one in frame %u: the right eye starts again from the left one's contents", without, g_frame.load());
+        g_set.submit = false, g_phase = Phase::arming, g_since = g_frame;
+      } else if (g_fed_known != g_fed) {
+        if (++g_again > 5) {
+          g_fed_known = g_fed;
+          EYES_NOTE("buffers filled from what the GPU writes keep coming: from here on they are shared until 3D is switched on again");
+          break;
+        }
+        ACO_LOG("eyes: frame %u: the right eye starts again, with copies of the buffers found since", g_frame.load());
         g_set.submit = false, g_phase = Phase::arming, g_since = g_frame;
       }
       break;
@@ -536,10 +551,10 @@ void read_settings(bool first) {
     g_set.check = atoi(text(L"check").c_str());
     const auto off = text(L"off"), fault = text(L"fault");
     const std::pair<const char*, unsigned> kinds[] = {{"reserved", reserved}, {"placed", placed}, {"committed", committed}, {"constants", constants}, {"predication", predication},
-                                                      {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}};
+                                                      {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : Settings::none;
     g_saved = g_wish.save;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;

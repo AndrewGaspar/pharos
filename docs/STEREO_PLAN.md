@@ -109,7 +109,7 @@ right-eye copy in Mirage only (static).
 
 ## Design of the second eye in the shared base
 
-Written on 2026-12-27, before any of it was built. Milestones 1 to 3 now run in a test program, none of it in a game: see "Where it stands" below. It is Route B for Resynced and Shadows, with what Mirage's second eye showed. Counts are from Resynced's
+Written on 2026-12-27, before any of it was built, and corrected since. Milestones 1 to 3 pass in a test program, none of it ran in a game: see "Where it stands" below. It is Route B for Resynced and Shadows, with what Mirage's second eye showed. Counts are from Resynced's
 captured frame unless another source is named.
 
 ### Rules
@@ -150,6 +150,10 @@ Resynced submits 95 lists in one call, with 75 calls in the middle one and 624 i
 - The danger is a shared resource. A right list sees it as the left list *left* it, not as it was in the middle. So either the resource has the same
   state and content at the end of the left list as at the point of use, or it gets a copy. The base checks this per list and logs each case.
 - A right list doesn't repeat barriers on shared resources: their state has already changed.
+- *Resynced (captured, all nine frames of r5 and r11 with work in them):* two small buffers no shader writes, a constant block (R301, 112 bytes, in about 290 tables) and
+  R303 (1,164 bytes), are **read and then filled anew from GPU-written ones in the same list**, every frame. Shared, the right eye would read this frame's
+  values where the left one read the last frame's, and the halves would differ without a separation. So a buffer of up to 16 MB that is filled from what the
+  GPU writes, or from a visibility query, gets a copy too. Textures don't: see the terrain atlases under "Resynced's calls".
 - Several queues: only one had work, apart from the two that frame generation adds at 2x. Submissions to another queue are repeated on that queue in the same order. The game's fences then cover both eyes without a change.
 
 **Reading the camera at submission.** *Mirage (live):* the block is empty while the pass is recorded and right at `ExecuteCommandLists`. Resynced has the camera in at least five
@@ -180,10 +184,11 @@ So a test program finds costs, but only the game ranks them. Reading private dat
 Resynced's frame has 11,597 calls: 4,413 barriers, 2,761 tables, 1,156 pipelines, 658 indirect, 631 dispatches, 127 draws. The base therefore avoids those costs from the start:
 
 - A twin is made with its object and found without a lock. Descriptor handles are translated by adding a fixed offset per heap; there are few heaps.
-- Buffer addresses are looked up in a sorted table that is replaced as a whole when a buffer is made or freed, so readers never wait.
+- Buffer addresses are looked up in a table by 64 KB page, so readers never wait and a new buffer costs only its own pages. (The first version replaced a sorted table as a whole each time.)
 - List state is a plain structure per list. Only one thread records a list at a time.
 - Per descriptor only a constant view's address and size are kept, in a flat array per heap, copied along with the descriptors.
 - **Budget (judgement):** 0.2 microseconds of our own work per repeated call, 2.3 ms for this frame over all threads. The driver's own work for the second list comes on top.
+- **Submission (judgement): at most 0.44 ms a frame, 2 % of 22.2 ms.** It has its own limit because one thread does it while everything after it waits.
 
 ### DLSS for the right eye
 
@@ -200,7 +205,7 @@ Each has a test that can fail, and a switch that must make it fail: a test that 
 | 0 | The move in one picture (ANVIL12_VIEW.md), only rows on the allow-list. **First try, every find moved: the GPU hung (r8)** | Near things move by the predicted pixels; nothing inside the picture vanishes at 0.5 m; frame time stays as at distance 0 | `skip=b0/1` | Geometry wrongly culled, or a hang, with every listed camera moved: Route B stops |
 | 1 | Hooks and twins, 3D off | In the test program the picture is identical. In the game, frame time within 2 % of the unmodified run, same spot, `quiver lab gpu` | an artificial 1 microsecond per call is added | Find the cost before going on |
 | 2 | A test program with two eyes: placed memory that is reused, reserved buffers, predication, visibility queries, indirect draws, mesh shader, acceleration structure, lists from 8 threads, a constant that sets a loop's length, a leftover camera in a row no shader reads | At zero separation both eyes are equal to the bit, 200 frames. At 0.1 m the right eye equals a run whose camera really stands there | each kind of copy is switched off, one at a time | That kind of resource needs another rule |
-| 3 | The same program with this frame's mix of calls, 95 lists | Our work is at most 0.2 microseconds per repeated call, and 8 threads take at most a quarter of one thread's time | a global lock is put around the lookups | No game run in 3D: it would repeat Mirage's slowness |
+| 3 | The same program with this frame's mix of calls, 95 lists | Our work is at most 0.2 microseconds per repeated call, 8 threads take at most a quarter of one thread's time, and submission at most 0.44 ms | a global lock is put around the lookups; the constants are left to one thread | No game run in 3D: it would repeat Mirage's slowness |
 | 4 | Both eyes in Resynced, zero separation, game's TAA, ray tracing off, on the ship with water in view | Halves identical in 50 of 50 pictures, ten fast turns, five each; the log names no resource both eyes write | the reserved copies are off, as in Mirage | **Go or no-go for Route B** |
 | 5 | Real separation | The right half matches the one-eye move at the same distance (milestone 0's build, same save and view) within that build's own noise; the left half matches the game without 3D | the separation's sign is flipped | The difference names the pass, by the fault table |
 | 6 | Water that only the right eye sees | It is drawn in the right half, for 60 frames | the sum of the queries is replaced by the left count | Accept and document, if it is rare |
@@ -214,41 +219,114 @@ If the game uses a different random pattern per call, zero separation can differ
 
 ### Where it stands
 
-**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**, and milestone 1's test in the game is open.
-The build is `anvil12-eyes`; for now it switches itself on only inside its test program. Run the tests with `scripts/fetch-dxc`,
+**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**: milestone 1's test there is open, and milestone 4 is prepared.
+The build is `anvil12-eyes`. It switches itself on only inside its test program, or in Black Flag Resynced if the lab's run folder is set. Run the tests with `scripts/fetch-dxc`,
 `cmake --build build --target anvil12-eyes anvil12-eyes-test`, then `tools/lab/eyes-test [picture|load]`.
 
 **The picture** (milestones 1 and 2, 200 frames a run):
 
-- 3D off, and the left eye in 3D: the same picture as without the base, to the bit. At zero separation both eyes are equal in 200 of 200 frames.
-- At 0.1 m the right eye against a camera that really stands there: at most 7 of 230,400 pixels differ, by 1 of 255, in 10 sampled pictures. "Equal" allows 50 pixels and 3 of 255, for rounding.
-- Every switched-off part is noticed: reserved, placed and committed copies, constants, predication, queries, indirect arguments, acceleration structures, a missing row, and a moved leftover row.
-  The acceleration structure is the weakest case, with 221 pixels.
+- 3D off, and the left eye in 3D: the same picture as without the base, to the bit. At zero separation both eyes are equal in every frame with 3D on (194 of 194).
+- At 0.1 m the right eye against a camera that really stands there: at most 7 of 230,400 pixels differ, by 1 of 255. "Equal" allows 50 pixels and 3 of 255, for rounding.
+- Switched on while it runs: equal in 156 of 156 frames; at 0.1 m as above. Off and on a second time: no pixel differs. With too little memory it refuses, and the left picture doesn't change.
+- Every switched-off part is noticed: reserved, placed and committed copies, constants, predication, queries, indirect arguments, acceleration structures, buffers filled by a copy, the contents at
+  the switch, a missing row, and a moved leftover row. The buffers filled by a copy show at zero separation only (4 of 194 frames equal); at 0.1 m 20 pixels differ, which passes as rounding by their
+  number but not by their size (24 of 255). The acceleration structure is the next weakest, with 221 pixels.
+- What `show` puts on the screen was not looked at, only that it doesn't disturb the eyes.
 
 **The cost** (milestones 1 and 3): 13,479 calls (this frame's 11,597 and the state calls around them) on 95 lists, and 35,340 descriptors. "Ours" is without what the driver needs for one or two lists:
 
 | | 1 thread | 8 threads | Limit |
 |---|---|---|---|
-| 3D off, ours per call | 3 ns | 19 ns | 33 ns, which is 2 % of 22.2 ms over all calls |
-| 3D, ours per call | 11 ns | 45 ns | 200 ns |
-| 3D, ours per descriptor | 17 ns | 37 ns | 200 ns |
-| 3D, recording both eyes, elapsed | 5.07 ms | 0.92 ms, 5.5 times as fast | at least 4 times as fast |
-| Submission, 3D off and on | 0.01 and 1.13 ms | 0.01 and 1.11 ms | none set; one thread, not in the numbers above |
-| Must fail: 1 microsecond added, 3D | 1,111 ns | 1,119 ns | 200 ns |
-| Must fail: one lock for everything, 3D | 35 ns | 4,556 ns | 200 ns |
+| 3D off, ours per call | 7 ns | 8 ns | 33 ns, which is 2 % of 22.2 ms over all calls |
+| 3D off, calls and descriptors, elapsed | 0.42 ms (0.47 in the run before) | 0.03 ms | 0.44 ms on 8 threads |
+| 3D, ours per call | 40 ns | 72 ns | 200 ns |
+| 3D, ours per descriptor | 18 ns | 40 ns | 200 ns |
+| 3D, recording both eyes, elapsed | 4.97 ms | 0.94 ms, 5.3 times as fast | at least 4 times as fast |
+| Submission in 3D | 0.31 ms | 0.30 ms | 0.44 ms |
+| Must fail: constants left to one thread, submission | 0.62 ms | 0.57 ms | 0.44 ms |
+| Must fail: 1 microsecond added, 3D | 1,139 ns | 1,079 ns | 200 ns |
+| Must fail: one lock for everything, 3D | 55 ns | 4,008 ns | 200 ns |
 
-- "Ours" is a difference between runs, so it is good to a few tens of nanoseconds: the run before gave 24 and 11 ns with 3D off, and 43 and 56 with it on.
-- The limit for 3D off leaves descriptors out. With them it is 0.3 ms of thread time a frame with one thread, and 0.6 ms in the run before, which is above 2 %. The game spreads that over its threads;
-  only its frame time can settle milestone 1.
+- "Ours" is a difference between runs, so it is good to a few tens of nanoseconds. With one thread, 3D off is at the limit. Only the game's frame time can settle milestone 1.
+- **How submission got cheaper.** The test now writes new constants every frame; before, they never changed, and the base could skip most of the work. Measured that way it took 1.1 to 1.2 ms. Looking for
+  the camera only where a listed row can start, not in the whole block, brought it to 0.5 ms. Three helper threads that share the blocks brought it to 0.3. With `check=1` the
+  whole block is still searched and both results compared: no difference in the test.
+- In the game each block may take longer to read: that depends on where the driver puts the game's buffer. The base logs the buffer's kind, and every 512 frames what finding, reading and moving
+  took. If reading turns out to be the larger part, more helpers are the first thing to try.
 - The first versions of this test failed its own limit for 8 threads. They started new threads in every frame, and a compiler was running beside them. The program without the base didn't
-  get faster with 8 threads either. Now the threads stay, all variants take turns within a frame, and the quietest tenth of the frames of two runs counts. The limits are the ones set before.
-- A counter for "log this once" was shared by all threads and cost about 250 ns a call with eight of them, and 20 to 35 with one. Found with `anvil12-cost-test`, fixed (37 ns).
+  get faster with 8 threads either. Now the threads stay, all variants take turns within a frame, and the quietest tenth of the frames of two runs counts.
+- A counter for "log this once" was shared by all threads and cost about 250 ns a call with eight of them, and 20 to 35 with one. Found with `anvil12-cost-test`, fixed.
+
+### Milestone 4: before the first launch
+
+**The switch.** `anvil12-eyes.ini` beside the DLL, section `[eyes]`, read again every 16 frames when it has changed. `anvil12-rows.txt` belongs beside it.
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | 0 | the hooks; read once, at the start |
+| `stereo` | 0 | 3D. Can be switched in the world |
+| `distance` | 0 | metres |
+| `after` | 300 | frames before 3D may come on |
+| `compare` | 0 | every so many frames both pictures are compared, and the log says how many pixels differ and where |
+| `save` | 0 | a new number saves both pictures as `eyes-<frame>-left.ppm` and `-right.ppm` in the run folder |
+| `show` | left | `right`, or `middles`: the middle half of each eye side by side |
+| `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
+| `check` | 0 | name rows that hold the camera and aren't listed (slow; read once) |
+| `off`, `fault`, `from_start` | none | for tests that must fail, and for the test program (read once) |
+
+Switched on, the base works out what the copies need, logs free video and system memory, and refuses if too little would stay free. Then it makes the copies, records both eyes until a
+whole frame has second lists only (the right ones aren't submitted yet), waits for the GPU, copies the left eye's contents over, and starts. Memory is logged before, with the copies, in 3D and after.
+Each refusal says why in the log.
+
+**Resynced's calls** (captured: the nine frames of r5 and r11 with work in them; r11's frame 5 has none). "Twice" means once per eye, each on its own copies:
+
+| Call | A frame | What happens |
+|---|---|---|
+| Draws, dispatches, `ExecuteIndirect`, state, tables, clears, discards | most | twice |
+| Barriers, 513 aliasing ones among them | 4,413 | twice, except on shared resources |
+| Copies into something with a copy | about 150 | twice; from upload memory both read the same source |
+| Copies into memory the CPU reads | 11 | once, the left eye's |
+| Copies into four terrain atlases (8,448 x 8,448) from GPU-written textures | 0 to 40 | **once, the left eye's.** They don't depend on the view (inferred). When pages stream in, the right eye can see one a moment early. None while the camera stood still |
+| Copies into other shared memory, from upload memory | about 9 | once |
+| Buffers filled from GPU-written ones | 2, sometimes 4 | twice, since they have copies |
+| Predication | 8 to 12 | twice, each on its own buffer |
+| Visibility queries | 9 or 10 | twice; the CPU gets the sum, a GPU buffer its own eye's count |
+| Timestamps, `WriteBufferImmediate` | 10; 466 to 534 | once |
+| Building the top acceleration structure, with ray tracing | 1 | twice. At the switch it isn't copied, but has to be built again |
+| `UpdateTileMappings` | seen while loading | once. The copies are ordinary buffers of the full size |
+| The compute queue's 11 lists | 1 submission | twice; they are empty in all nine frames |
+| Frame generation's two queues (priority 100) | at 2x | once, and **3D is refused** or goes off |
+| DLSS, through vkd3d's own extension | 1 | once, and **3D is refused** if it drew in the last 30 frames. That this is noticed is untested: the test has no DLSS |
+| Pipelines from a library, constants in custom heaps | all | followed. Both were gaps: without the second, the right eye's camera would never have moved, and zero separation would not have shown it |
+
+Known, but never captured, so only named in the log: enhanced barriers, `CopyTiles`, `AtomicCopyBuffer`, meta commands, work graphs, reserved textures the GPU writes, and the newer calls that make resources and heaps.
+
+**What could hang the GPU:**
+
+| Risk | What stands against it |
+|---|---|
+| A row that isn't a camera is moved and sets a loop's length. Probably what hung r8 (inferred; the cause isn't known) | Zero separation first: nothing is moved. Then only listed rows, after Resynced's own agent has tried them |
+| Loops driven by what earlier frames left (the water's tree, splashes): the right eye starts from the wrong contents | The left eye's contents are copied at the switch. Resources whose memory another one has now are left out and counted in the log |
+| Contents copied while another thread frees or streams resources | No hook of ours runs meanwhile and the GPU is idle. Switch while standing still, in photo mode |
+| Ray tracing on: the right eye traces against a structure that was never built | Ray tracing off in milestone 4 |
+| Two shader-visible heaps of a million descriptors in use at once, one per eye | Offline only with small ones. **Untested at this size** |
+| Culling and argument buffers disagree between the eyes (`CullInstancesBinary*`, row 130, unresolved) | Zero separation can't show it. Stays open for milestone 5 |
+
+**Order in the game**, only after a go, and after the careful move by Resynced's own agent:
+
+1. The game without the DLL, then `enabled=1 stereo=0`, then without it again: frame time at the same spot under `quiver lab gpu`. At most 2 % longer closes milestone 1. The first and last run show how much two equal runs differ.
+2. Ray tracing off, frame generation off, the game's own anti-aliasing instead of DLSS, photo mode, standing still. `stereo=1 distance=0 compare=20`. Read the memory lines first.
+3. "Both eyes are equal" in 50 comparisons, at the places milestone 4 names. If not, the log says where they differ; `save` keeps both pictures.
+4. `stereo=0`: the copies go, and memory is back where it was.
+5. The run that must fail: `off=reserved`, from a new start.
+
+Stop at the first lost device, protection message or refusal, and report it.
 
 ### What could still sink it
 
 - Culling on the CPU for the game's own view. The right eye then misses a strip at the picture's edge. Bearable at first; a wider field of view for culling would solve it, and we haven't looked for a way.
-- Memory: the game used 6.4 GB in this frame, and the copies add up to 2.9 GB. An 8 GB card can't hold that.
-- `CreateCommandList` and resource calls of newer interfaces that this one frame didn't show. The base counts unknown calls, by rule 4.
+- Memory: the game used 6.4 GB in this frame, and the copies add up to 1.6 to 2.9 GB (estimate from the capture; the base logs its own figure). An 8 GB card can't hold that.
+- Resource calls of newer interfaces that the captured frames didn't show. The base counts unknown calls, by rule 4.
 
 ## GPU cost
 
@@ -395,7 +473,7 @@ Steps 2 on load our code into the game, so each needs a go after the unmodified 
    ray-tracing questions above. **Resynced: done, accepted, one frame** (night; "Extended", "Performance" and 2x since; day is open). Shadows is next. If a game crashes, refuses to start or shows a
    protection message with it, the probe comes out and we report; it is not tried under another name.
 3. **Route C** in Resynced: built, its first live run is slot 2.
-4. **Route B, by the milestones in the design above.** Milestone 4, zero separation with ray tracing off, is the go or no-go for the whole plan.
+4. **Route B, by the milestones in the design above.** Milestones 1 to 3 pass offline. Milestone 4, zero separation with ray tracing off, is the go or no-go for the whole plan.
 5. Marker and cursor depth, as in our other ports.
 6. Sharing last: shadows first, then probes and simulation, then the lighting ideas above.
 

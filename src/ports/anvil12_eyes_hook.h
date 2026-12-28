@@ -30,10 +30,8 @@ class Fault {
  public:
   Fault() {
     if (g_set.fault == Settings::none) [[likely]] return;
-    if ((locked_ = g_set.fault == Settings::lock)) {
-      everything_.lock();
-      return;
-    }
+    if ((locked_ = g_set.fault == Settings::lock)) everything_.lock();
+    if (g_set.fault != Settings::delay) return;
     LARGE_INTEGER hz, from, now;
     QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&from);
     do QueryPerformanceCounter(&now);

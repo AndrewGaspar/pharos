@@ -288,9 +288,12 @@ int picture(UINT frames, double stand, const char* file) {
   constexpr auto read = D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   for (auto& i : image) CHECK(dev->CreatePlacedResource(heap.Get(), 65536, &small, uav, nullptr, IID_PPV_ARGS(&i)));
   // Made in the first frame and only read from then on: a texture and half of a buffer. The other half is the other queue's.
-  ComPtr<ID3D12Resource> old_image, kept;
+  ComPtr<ID3D12Resource> old_image, kept, fed;
   CHECK(dev->CreatePlacedResource(heap.Get(), 131072, &small, uav, nullptr, IID_PPV_ARGS(&old_image)));
   kept = committed(D3D12_HEAP_TYPE_DEFAULT, buffer(1024, true), uav);
+  // No shader writes this one: it is read, then filled from `kept` in the same list, for the next frame. As Resynced's R301.
+  const auto fed_desc = buffer(256);
+  CHECK(dev->CreatePlacedResource(buffers.Get(), 524288, &fed_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&fed)));
   const auto list_desc = buffer(4096, true), history_desc = buffer(65536, true);
   CHECK(dev->CreatePlacedResource(buffers.Get(), 131072, &list_desc, uav, nullptr, IID_PPV_ARGS(&seen)));
   // A buffer in tiles, on memory of its own.
@@ -390,7 +393,7 @@ int picture(UINT frames, double stand, const char* file) {
   uavs(cull_table, 0, seen.Get(), 4, 1024), uavs(cull_table, 1, args.Get(), 0, 16), uavs(cull_table, 2, predicate.Get(), 0, 16), uavs(cull_table, 3, instances.Get(), 0, 64);
   srv(shade_table, 1, reserved.Get(), 16, 0, 64), uavs(shade_table, 4, image[0].Get(), 0, 0);
   uavs(pattern_table, 4, image[1].Get(), 0, 0);
-  srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64);
+  srv(shade_table, 3, fed.Get(), 4, 0, 64), srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64);
   uavs(old_table, 4, old_image.Get(), 0, 0), srv(show_table3, 2, old_image.Get(), 0, 0, 0);
   srv(remember_table, 3, seen.Get(), 4, 0, 1024), uavs(remember_table, 5, reserved.Get(), 16, 64);
   srv(show_table, 2, image[0].Get(), 0, 0, 0), srv(show_table2, 2, image[1].Get(), 0, 0, 0);
@@ -478,6 +481,8 @@ int picture(UINT frames, double stand, const char* file) {
       (void)zero, (void)cpu;
       change(l, reserved.Get(), uav, to);
       l->CopyBufferRegion(reserved.Get(), 0, upload.Get(), zeros, 4096);
+      l->CopyBufferRegion(fed.Get(), 0, upload.Get(), zeros, 256);
+      change(l, fed.Get(), to, read);
       change(l, reserved.Get(), to, uav);
     }
     if (!frame) {
@@ -543,6 +548,9 @@ int picture(UINT frames, double stand, const char* file) {
     alias(l, image[1].Get(), image[0].Get());
     l->DiscardResource(image[0].Get(), nullptr);
     dispatch(l, shade.Get(), shade_table, 8, 5);
+    change(l, fed.Get(), read, to);
+    l->CopyBufferRegion(fed.Get(), 0, kept.Get(), 512, 256);
+    change(l, fed.Get(), to, read);
     const auto put = [&](ID3D12Resource* r, UINT t, float x) {
       change(l, r, uav, read);
       const D3D12_VIEWPORT v{x, H - 90.f, 160, 90, 0, 1};
@@ -647,13 +655,16 @@ int load(UINT threads, UINT frames) {
   CHECK(dev->CreateCommandSignature(&csd, nullptr, IID_PPV_ARGS(&signature)));
   // 1,664 blocks of constants, 2.4 MB, in as many tables.
   constexpr UINT blocks = 1664;
+  const auto block_at = [](UINT64 i) { return i < 205 ? i * 5376ull : 205 * 5376ull + (i - 205) * 768ull; };
   for (UINT i = 0; i < blocks; ++i) {
     const UINT size = i < 205 ? 5376 : 768;
-    const UINT64 at = i < 205 ? i * 5376ull : 205 * 5376ull + (i - 205) * 768ull;
+    const UINT64 at = block_at(i);
     if (i < 205) memcpy(mapped + at, scene(camera_at(0), 0).v.data(), scene_size);
     const D3D12_CONSTANT_BUFFER_VIEW_DESC c{upload->GetGPUVirtualAddress() + at, size};
-    dev->CreateConstantBufferView(&c, place(visible.Get(), i * table + (i >= 205)));
-    dev->CreateConstantBufferView(&c, place(visible.Get(), i * table + (i < 205)));
+    dev->CreateConstantBufferView(&c, place(visible.Get(), i * table));
+    // With each a small one: about 1,000 tables are read in a frame, and all blocks are to be among them.
+    const D3D12_CONSTANT_BUFFER_VIEW_DESC d{upload->GetGPUVirtualAddress() + block_at(205 + i * 1459ull / blocks), 768};
+    dev->CreateConstantBufferView(&d, place(visible.Get(), i * table + 1));
     for (UINT k = 0; k < 6; ++k) {
       D3D12_SHADER_RESOURCE_VIEW_DESC s{};
       s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, s.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, s.Buffer = {0, 16, 16, D3D12_BUFFER_SRV_FLAG_NONE};
@@ -683,7 +694,7 @@ int load(UINT threads, UINT frames) {
     for (UINT r = 0; r < rounds; ++r) {
       const auto of = [&](UINT total) { const UINT p = part(total); return p * (r + 1) / rounds - p * r / rounds; };
       for (UINT i = 0, k = of(1156); i < k; ++i, ++c) l->SetPipelineState(cs[(i + r) % kinds_of_state].Get());
-      for (UINT i = 0, k = of(2761); i < k; ++i, ++c) l->SetComputeRootDescriptorTable(0, shown((n * 29 + r * 2 + i) % blocks));
+      for (UINT i = 0, k = of(2761); i < k; ++i, ++c) l->SetComputeRootDescriptorTable(0, shown((2761 * n / lists + r * 2 + i) % blocks));
       for (UINT i = 0, k = of(1400); i < k; ++i, ++c) l->SetComputeRoot32BitConstant(1, i, 0);
       for (UINT i = 0, k = of(4413); i < k; ++i, ++c) {
         auto* t = things[n * 8 + i / 2 % 8].Get();
@@ -770,6 +781,12 @@ int load(UINT threads, UINT frames) {
       long long first = times[0][0], last = 0, busy = 0;
       for (const auto& t : times) first = std::min(first, t[0]), last = std::max(last, t[1]), busy += t[1] - t[0];
       if (frame >= warm) part[k].busy.push_back(ms(busy)), part[k].elapsed.push_back(ms(last - first));
+    }
+    // New constants for every frame, as an engine writes them after recording. Not timed.
+    const auto now_seen = scene(camera_at(frame), 0);
+    for (UINT i = 0; i < blocks; ++i) {
+      if (i < 205) memcpy(mapped + block_at(i), now_seen.v.data(), scene_size);
+      else memcpy(mapped + block_at(i), &frame, sizeof(frame));
     }
     std::vector<ID3D12CommandList*> raw;
     for (UINT i = 0; i < lists; ++i) raw.push_back(all[i].list.Get());

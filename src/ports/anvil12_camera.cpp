@@ -104,27 +104,42 @@ View read(const float* v, size_t count, Main& out) {
   return View::main;
 }
 
-std::vector<Field> find(const float* block, size_t count, const Main& camera) {
+namespace {
+// next(i): where to look after float `i`, if nothing was found there.
+template <class Next>
+std::vector<Field> look(const float* block, size_t count, const Main& camera, size_t first, Next next) {
   std::vector<Field> fields;
   // Near the world's origin a position can't be told from ordinary small numbers.
   if (!camera.known || reach(camera.eye) < 10) return fields;
   const Test now{block, camera.eye}, before{block, camera.eye_before};
   const bool on_the_spot = apart(camera.eye, camera.eye_before) < slack(camera.eye) &&
                            apart(camera.right, camera.right_before) > same_axis;
-  for (size_t i = 0; i + 4 <= count;) {
+  for (size_t i = first; i + 4 <= count;) {
     Field f{}, g{};
     double off{}, off_before{};
     const bool a = now.at(i, count - i, f, off), b = before.at(i, count - i, g, off_before);
     if (!a && !b) {
-      i += 4;
+      i = next(i + 4);
       continue;
     }
     if (!a || (b && (g.vectors > f.vectors || (g.vectors == f.vectors && off_before < off)))) f = g, f.before = true;
     if (on_the_spot && a && b) f.before = turned_as_before(block + i, f, camera);
     fields.push_back(f);
-    i += f.vectors * 4;
+    i = next(i + f.vectors * 4);
   }
   return fields;
+}
+}  // namespace
+std::vector<Field> find(const float* block, size_t count, const Main& camera) {
+  return look(block, count, camera, 0, [](size_t i) { return i; });
+}
+std::vector<Field> find(const float* block, size_t count, const Main& camera, const std::vector<uint32_t>& starts) {
+  auto at = starts.begin();
+  const auto next = [&](size_t i) {
+    while (at != starts.end() && *at * size_t(4) < i) ++at;
+    return at == starts.end() ? count : *at * size_t(4);
+  };
+  return look(block, count, camera, next(0), next);
 }
 
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance) {

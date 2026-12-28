@@ -111,6 +111,19 @@ void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std
     (std::any_of(rules.begin(), rules.end(), [&](const auto* r) { return r->allows(row + i); }) ? move : stay).push_back(one);
   }
 }
+std::vector<uint32_t> starts(const std::vector<const Rule*>& rules) {
+  std::vector<uint32_t> rows;
+  for (const auto* r : rules)
+    for (const auto& s : r->spans) {
+      // A group of planes can start up to three rows before a range and run into it.
+      if (s.to > s.from)
+        for (UINT row = s.from - std::min(s.from, 3u); row < s.from; ++row) rows.push_back(row);
+      for (UINT row = s.from; row <= s.to; row += std::max(s.step, 1u)) rows.push_back(row);
+    }
+  std::sort(rows.begin(), rows.end());
+  rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+  return rows;
+}
 const std::vector<const Rule*>& of(const Pipeline* pipeline) {
   static const std::vector<const Rule*> none;
   if (!pipeline) return none;

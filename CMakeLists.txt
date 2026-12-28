@@ -327,6 +327,7 @@ add_executable(anvil12-eyes-test EXCLUDE_FROM_ALL tools/probe/anvil12_eyes_test.
 set_target_properties(anvil12-eyes-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes-test")
 target_link_libraries(anvil12-eyes-test PRIVATE d3d12 dxgi)
+target_link_libraries(anvil12-eyes PRIVATE synchronization)
 # A stand-in for NVIDIA's Streamline in that test.
 add_library(anvil12-streamline-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_streamline_standin.cpp)
 set_target_properties(anvil12-streamline-standin PROPERTIES OUTPUT_NAME sl.interposer PREFIX ""

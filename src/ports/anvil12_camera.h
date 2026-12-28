@@ -50,6 +50,8 @@ struct Field {
 };
 // Rotations and projections don't depend on the position, so they aren't listed; neither is camera-relative data.
 std::vector<Field> find(const float* block, size_t count, const Main& camera);
+// The same, only for what starts at one of these vec4s, in rising order. Much quicker for a block with a few listed rows.
+std::vector<Field> find(const float* block, size_t count, const Main& camera, const std::vector<uint32_t>& starts);
 // Moves each field as if the camera stood `distance` further along its right axis.
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance);
 std::string describe(const std::vector<Field>& fields);  // rows@256 point@912...; ' marks the previous camera

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Judges the load runs of tools/lab/eyes-test (docs/STEREO_PLAN.md, milestones 1 and 3). Times are the CPU's, per frame.
 
-none: the test program alone. mono: the base loaded, 3D off. both: two lists. slow, delay, lock: deliberate faults.
+none: the test program alone. mono: the base loaded, 3D off. both: two lists. slow, delay, lock: deliberate faults; alone: the constants of a submission
+are left to one thread.
 The test records every frame four ways, one after the other: as asked ("recording"), with second lists switched off ("single"), and with
 these off but everything recorded twice by the test itself ("twice"), which is what two lists cost the driver without our work."""
 import re
@@ -9,7 +10,7 @@ import sys
 from pathlib import Path
 
 work, bad, threads = Path(sys.argv[1]), [], (1, 8)
-names = ("none", "mono", "slow", "both", "delay", "lock")
+names = ("none", "mono", "slow", "both", "delay", "lock", "alone")
 fields = "calls recording elapsed submitting copies copying copied single single_elapsed twice twice_elapsed".split()
 runs = {}
 for name in names:
@@ -45,15 +46,27 @@ for name in names:
 print(f"  8 threads against one: with the base {scale('both', 'elapsed'):.1f} times as fast; the test recording both lists itself {scale('none', 'twice_elapsed'):.1f}")
 
 
-def cheap(name):  # 2 % of a frame of 22 ms, for all calls
-    return all(ours(name, t) * calls <= 0.02 * 22.2e6 for t in threads)
+share = 0.02 * 22.2  # ms: 2 % of a frame of 22 ms
+
+
+def longer(name, t):  # what a frame's calls and descriptors take longer on t threads, in ms
+    return sum(runs[name, t][f] - runs["none", t][f] for f in ("elapsed", "copied"))
+
+
+def cheap(name):  # all calls, whatever the threads; and with the descriptors on 8, as the game has about that many
+    return all(ours(name, t) * calls <= share * 1e6 for t in threads) and longer(name, 8) <= share
+
+
+def prompt(name):  # submission is one thread's, and everything waits for it
+    return all(runs[name, t]["submitting"] - runs["none", t]["submitting"] <= share for t in threads)
 
 
 def quick(name):
     return all(ours(name, t) <= 200 and copying(name, t) <= 200 for t in threads) and scale(name, "elapsed") >= 4
 
 
-for name, test, wanted in (("mono", cheap, True), ("slow", cheap, False), ("both", quick, True), ("delay", quick, False), ("lock", quick, False)):
+print(f"  3D off, calls and descriptors: {longer('mono', 1):.2f} ms longer on one thread, {longer('mono', 8):.2f} ms on 8; the limit is {share:.2f}")
+for name, test, wanted in (("both", prompt, True), ("alone", prompt, False), ("mono", cheap, True), ("slow", cheap, False), ("both", quick, True), ("delay", quick, False), ("lock", quick, False)):
     if test(name) != wanted:
         bad.append(f"{name} should {'pass' if wanted else 'fail'} its limit and doesn't")
 for b in bad:

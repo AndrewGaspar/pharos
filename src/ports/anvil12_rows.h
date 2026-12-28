@@ -27,5 +27,7 @@ std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests);
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
 // found in groups that can run on into rows that aren't listed.
 void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std::vector<camera::Field>& move, std::vector<camera::Field>& stay);
+// The rows at which a field that these rules let move can start, in rising order.
+std::vector<uint32_t> starts(const std::vector<const Rule*>& rules);
 bool has_group(const std::string& name);
 }  // namespace anvil12::rows

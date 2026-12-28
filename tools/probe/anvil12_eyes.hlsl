@@ -9,7 +9,7 @@ cbuffer Small : register(b1) { uint4 small; };
 StructuredBuffer<Object> objects : register(t0);
 StructuredBuffer<float4> history : register(t1);
 Texture2D<float4> image : register(t2);
-StructuredBuffer<uint> seen : register(t3);
+StructuredBuffer<uint> seen : register(t3);  // for shade: floats, filled by a copy
 StructuredBuffer<float4> kept : register(t4);  // 0 to 31: written once, in the first frame. From 32: by the other queue, for the next frame
 RaytracingAccelerationStructure world : register(t5);
 StructuredBuffer<uint> visible : register(t6);
@@ -63,6 +63,8 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   c.g += frac(length(objects[3].at - own[5].xyz) * 3) * .5;
   c.b += history[id.x].x * .1;
   c.g += kept[id.y % 32].x * .3 + kept[32 + id.y % 32].x * .2;
+  // The last frame's, although this list fills it anew. A value colours four pixels, so that its rounding can't turn a whole row.
+  if (id.y == 3) c.b += asfloat(seen[id.x]) * .4;
   image_out[id.xy] = float4(c, 1);
 }
 // Something else in the same memory.

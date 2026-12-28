@@ -377,11 +377,11 @@ struct Block {
   // This submission's.
   UINT64 serial{};
   UINT wanted{};
+  bool changed{};
   std::vector<const Rule*> own;
 };
 // Upload memory is slow to read a word at a time; these loads take a whole line.
 __attribute__((target("sse4.1"))) void read_upload(float* to, const char* from, size_t bytes) {
-  _mm_mfence();
   const auto* f = reinterpret_cast<const __m128i*>(from);
   auto* t = reinterpret_cast<__m128i*>(to);
   for (size_t i = 0; i < bytes / 16; ++i) _mm_storeu_si128(t + i, _mm_stream_load_si128(const_cast<__m128i*>(f + i)));
@@ -393,6 +393,33 @@ void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
     changes(*l, n, b);
     if (l->active) barriers(*l, n, b);
   }
+}
+void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
+  real<&L::CopyBufferRegion>(self, to, a, from, b, n);
+  Fault fault;
+  feeds(to, from);
+  if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, source(from), b, n);
+}
+void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
+  real<&L::CopyTextureRegion>(self, to, x, y, z, from, box);
+  Fault fault;
+  feeds(to->pResource, from->pResource);
+  if (auto* l = list_of(self); l && l->active && writes_own(to->pResource, from->pResource)) {
+    const auto t = at(*to), f = at(*from);
+    real<&L::CopyTextureRegion>(l->right.Get(), &t, x, y, z, &f, box);
+  }
+}
+void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
+  real<&L::CopyResource>(self, to, from);
+  Fault fault;
+  feeds(to, from);
+  if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
+}
+void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {
+  real<&L::ResolveQueryData>(self, heap, type, first, count, to, offset);
+  Fault fault;
+  if (type == D3D12_QUERY_TYPE_OCCLUSION || type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) feeds(to, nullptr);
+  if (auto* l = list_of(self); l && l->active) resolve(*l, heap, type, first, count, to, offset);
 }
 HRESULT WINAPI close(L* self) {
   if (auto* l = list_of(self)) {
@@ -421,7 +448,6 @@ std::mutex g_submitting;
 camera::Main g_camera;
 std::unordered_map<UINT64, Block> g_blocks;
 std::vector<Block*> g_touched;
-std::vector<float> g_now, g_moved;
 UINT64 g_submission{};
 
 void touch(UINT64 va, UINT size, const Use& u, UINT base) {
@@ -441,53 +467,134 @@ void touch(UINT64 va, UINT size, const Use& u, UINT base) {
     for (auto* r : u.pipeline->rules)
       if (r->space == u.space && r->fits(size) && std::find(b.own.begin(), b.own.end(), r) == b.own.end()) b.own.push_back(r);
 }
-bool copy_block(Block& b, bool& camera_seen) {  // true: the right eye's must be written
+// Three threads that share the blocks of a submission with the one that submits: 2.4 MB in Resynced's frame.
+class Helpers {
+  static constexpr int count = 3;
+  std::atomic<unsigned> round_{};
+  std::atomic<int> in_{};
+  std::atomic<bool> open_{};
+  std::atomic<size_t> next_{};
+  size_t n_{};
+  void (*work_)(size_t){};
+  void take() {
+    for (size_t i; (i = next_.fetch_add(16)) < n_;)
+      for (size_t k = i; k < std::min(i + 16, n_); ++k) work_(k);
+  }
+  static DWORD WINAPI run(void* p) {
+    auto& h = *static_cast<Helpers*>(p);
+    for (unsigned seen = 0;;) {
+      while (h.round_.load() == seen) WaitOnAddress(&h.round_, &seen, sizeof(seen), INFINITE);
+      seen = h.round_.load();
+      ++h.in_;  // first in, then a look whether the door is open: share() does it the other way round
+      if (h.open_) h.take();
+      --h.in_;
+    }
+  }
+
+ public:
+  // Doesn't wait for a helper that hasn't woken up: a game can keep every core busy.
+  void share(size_t n, void (*work)(size_t)) {
+    static const bool started = [this] {
+      for (int i = 0; i < count; ++i) {
+        HANDLE t = CreateThread(nullptr, 0, run, this, 0, nullptr);
+        if (!t) return false;
+        CloseHandle(t);
+      }
+      return true;
+    }();
+    if (n < 64 || !started || g_set.fault == Settings::alone) {
+      for (size_t i = 0; i < n; ++i) work(i);
+      return;
+    }
+    n_ = n, work_ = work, next_ = 0;
+    open_ = true;
+    ++round_;
+    WakeByAddressAll(&round_);
+    take();
+    open_ = false;
+    while (in_) YieldProcessor();
+  }
+} g_helpers;
+bool copy_block(Block& b) {  // true: the right eye's must be written
   const double distance = g_set.distance;
   const bool new_rules = std::any_of(b.own.begin(), b.own.end(), [&](auto* r) { return std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end(); });
   const bool known = !new_rules && b.size >= b.wanted && b.distance == distance;
   // What was submitted in this frame can't have changed: the GPU may still read it.
   if (known && b.frame == g_frame) return false;
   const UINT size = b.wanted;
-  g_now.resize(size / 4);
-  read_upload(g_now.data(), b.res->cpu_left + (b.va - b.res->va), size);
-  const bool same = b.size && !memcmp(g_now.data(), b.left.data(), std::min(b.size, size));
+  thread_local std::vector<float> now;
+  now.resize(size / 4);
+  _mm_mfence();
+  read_upload(now.data(), b.res->cpu_left + (b.va - b.res->va), size);
+  const bool same = b.size && !memcmp(now.data(), b.left.data(), std::min(b.size, size));
   b.frame = g_frame;
   if (same && known) return false;
   if (!same) b.rules.clear(), b.size = 0;
   for (auto* r : b.own)
     if (std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end()) b.rules.push_back(r);
-  if (size >= b.size) b.left = g_now, b.size = size;
+  if (size >= b.size) b.left = now, b.size = size;
   b.distance = distance;
-  if (b.main && !camera_seen) {
-    camera::Main seen;
-    if (camera::read(b.left.data(), b.size / 4, seen) == camera::View::main) g_camera = seen, g_camera.known = camera_seen = true;
-  }
   return true;
 }
 void write_block(Block& b) {
-  g_moved = b.left;
-  auto* data = g_moved.data();
+  thread_local std::vector<float> moved;
+  moved = b.left;
+  auto* data = moved.data();
   if (b.distance && g_camera.known && (!b.rules.empty() || g_set.check)) {
     camera::Main own;
     const bool other = b.main && camera::read(data, b.size / 4, own) == camera::View::other;
     if (!other) {
       // Listed and there: a row that doesn't hold the camera, or isn't read as one, stays.
+      // Most blocks of a kind have the same rules, one after the other.
+      thread_local std::vector<const Rule*> last;
+      thread_local std::vector<uint32_t> starts;
+      if (b.rules != last) last = b.rules, starts = rows::starts(b.rules);
       std::vector<camera::Field> fields, stay;
-      for (const auto& f : camera::find(data, b.size / 4, g_camera)) rows::sort(b.rules, f, fields, stay);
-      for (const auto& f : g_set.check ? stay : std::vector<camera::Field>{})
-        EYES_NOTE("row %u of a block of %u bytes holds the camera, and no rule lists it", f.at / 4, b.size);
+      for (const auto& f : camera::find(data, b.size / 4, g_camera, starts)) rows::sort(b.rules, f, fields, stay);
+      if (g_set.check) {  // the whole block, slowly
+        std::vector<camera::Field> all;
+        stay.clear();
+        for (const auto& f : camera::find(data, b.size / 4, g_camera)) rows::sort(b.rules, f, all, stay);
+        for (const auto& f : stay) EYES_NOTE("row %u of a block of %u bytes holds the camera, and no rule lists it", f.at / 4, b.size);
+        if (camera::describe(all) != camera::describe(fields))
+          EYES_NOTE("a block of %u bytes: only at listed rows [%s], in the whole block [%s]", b.size, camera::describe(fields).c_str(), camera::describe(all).c_str());
+      }
       camera::move(data, fields, g_camera, b.distance);
     }
   }
   memcpy(b.res->cpu_right.load(std::memory_order_relaxed) + (b.va - b.res->va), data, b.size);
 }
+// Where a submission's time goes, logged every 512 frames.
+struct Spent {
+  LONGLONG find, read, move;
+  UINT64 uses, blocks, written;
+  unsigned since;
+} g_spent;
+LONGLONG ticks() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+void report() {
+  auto& s = g_spent;
+  const unsigned frames = g_frame - s.since;
+  if (frames < 512) return;
+  LARGE_INTEGER hz;
+  QueryPerformanceFrequency(&hz);
+  const auto us = [&](LONGLONG t) { return double(t) * 1e6 / double(hz.QuadPart) / frames; };
+  ACO_LOG("eyes: constants, per frame: %.0f us to find %.0f blocks in %.0f uses, %.0f us to read them, %.0f us to move and write %.0f", us(s.find),
+          double(s.blocks) / frames, double(s.uses) / frames, us(s.read), us(s.move), double(s.written) / frames);
+  s = {}, s.since = g_frame;
+}
 void constants_for(UINT n, ID3D12CommandList* const* lists) {
   std::lock_guard guard(g_submitting);
+  const auto t0 = ticks();
   ++g_submission;
   g_touched.clear();
   for (UINT i = 0; i < n; ++i) {
     auto* l = g_lists.find(lists[i]);
     if (!l || !l->active) continue;
+    g_spent.uses += l->uses.size();
     for (const auto& u : l->uses) {
       if (!u.heap) {
         if (auto* r = rule_at(u.pipeline, u.base, u.space)) touch(u.at, r->size, u, u.base);
@@ -499,14 +606,24 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
       }
     }
   }
+  const auto t1 = ticks();
   // First all are read, because one of them holds the camera that the others are moved by.
-  bool camera_seen = false;
-  std::vector<Block*> changed;
-  for (auto* b : g_touched) {
-    if (b->res && copy_block(*b, camera_seen)) changed.push_back(b);
-  }
+  std::erase_if(g_touched, [](Block* b) { return !b->res; });
+  g_helpers.share(g_touched.size(), [](size_t i) { g_touched[i]->changed = copy_block(*g_touched[i]); });
+  static std::vector<Block*> changed;
+  changed.clear();
+  for (auto* b : g_touched)
+    if (b->changed) changed.push_back(b);
+  for (auto* b : changed)
+    if (camera::Main seen; b->main && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) {
+      g_camera = seen, g_camera.known = true;
+      break;
+    }
   if (g_set.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
-  for (auto* b : changed) write_block(*b);
+  const auto t2 = ticks();
+  g_helpers.share(changed.size(), [](size_t i) { write_block(*changed[i]); });
+  g_spent.find += t1 - t0, g_spent.read += t2 - t1, g_spent.move += ticks() - t2, g_spent.blocks += g_touched.size(), g_spent.written += changed.size();
+  report();
   if (g_submission % 256 == 0) std::erase_if(g_blocks, [](auto& x) { return g_frame - x.second.frame > 64; });
 }
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
@@ -586,17 +703,9 @@ void hook_list(L* list) {
     const bool own = !(g_set.off & indirect);
     real<&L::ExecuteIndirect>(l.right.Get(), s, max, own ? source(args) : args, a, own && count ? source(count) : count, c);
   });
-  ON(L, CopyBufferRegion, [](List& l, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
-    if (writes_own(to, from)) real<&L::CopyBufferRegion>(l.right.Get(), source(to), a, source(from), b, n);
-  });
-  ON(L, CopyTextureRegion, [](List& l, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
-    if (!writes_own(to->pResource, from->pResource)) return;
-    const auto t = at(*to), f = at(*from);
-    real<&L::CopyTextureRegion>(l.right.Get(), &t, x, y, z, &f, box);
-  });
-  ON(L, CopyResource, [](List& l, ID3D12Resource* to, ID3D12Resource* from) {
-    if (writes_own(to, from)) real<&L::CopyResource>(l.right.Get(), source(to), source(from));
-  });
+  aco::hook_vtable(list, slot_of<&L::CopyBufferRegion>(), reinterpret_cast<void*>(copy_buffer));
+  aco::hook_vtable(list, slot_of<&L::CopyTextureRegion>(), reinterpret_cast<void*>(copy_texture));
+  aco::hook_vtable(list, slot_of<&L::CopyResource>(), reinterpret_cast<void*>(copy_whole));
   ON(L, CopyTiles, [](List& l, ID3D12Resource* t, const D3D12_TILED_RESOURCE_COORDINATE* c, const D3D12_TILE_REGION_SIZE* s, ID3D12Resource* b, UINT64 o, D3D12_TILE_COPY_FLAGS f) {
     if (twin_of((f & D3D12_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER) ? b : t)) EYES_NOTE("CopyTiles into a resource with a copy: not built");
     (void)l, (void)c, (void)s, (void)o;
@@ -689,7 +798,7 @@ void hook_list(L* list) {
   ON(L, EndQuery, [](List& l, ID3D12QueryHeap* h, D3D12_QUERY_TYPE t, UINT i) {
     if (auto* q = queries_of(h); q && q->right) real<&L::EndQuery>(l.right.Get(), q->right.Get(), t, i);
   });
-  ON(L, ResolveQueryData, resolve);
+  aco::hook_vtable(list, slot_of<&L::ResolveQueryData>(), reinterpret_cast<void*>(resolve_queries));
   ON(L, SetPredication, [](List& l, ID3D12Resource* x, UINT64 at, D3D12_PREDICATION_OP op) {
     real<&L::SetPredication>(l.right.Get(), x && !(g_set.off & predication) ? source(x) : x, at, op);
   });

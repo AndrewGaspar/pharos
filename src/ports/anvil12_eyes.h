@@ -19,7 +19,8 @@ using Microsoft::WRL::ComPtr;
 
 // Copies that can be switched off one at a time, to prove that the test notices: [eyes] off=
 enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64, structures = 128,
-                        contents = 256 };  // contents: what the left eye has when 3D is switched on
+                        contents = 256,  // what the left eye has when 3D is switched on
+                        fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
   bool on{}, check{};         // check: name rows that hold the camera and aren't listed
   std::atomic<bool> copies{};  // everything has its copy. Else the hooks only keep records
@@ -27,7 +28,7 @@ struct Settings {
   std::atomic<bool> submit{};  // and submitted
   std::atomic<double> distance{};  // metres to the right
   unsigned off{};
-  enum Fault { none, delay, lock } fault{};  // a deliberate fault, to prove that a test of speed notices
+  enum Fault { none, delay, lock, alone } fault{};  // a deliberate fault, to prove that a test of speed notices
 };
 extern Settings g_set;
 
@@ -88,6 +89,9 @@ struct Res {
   ComPtr<ID3D12Resource> right;
   UINT64 va{}, right_va{}, size{}, serial{};
   bool writable{};             // the GPU can write it
+  // Or it is filled from something that is, often after it was read in the same list (Resynced's R301 and R303, in every
+  // frame): the right eye would already see the new content.
+  std::atomic<bool> fed{};
   bool written{};              // and `right` is the right eye's own. Else `right` holds only its constants
   bool upload{}, cpu{};        // the CPU writes it; the CPU reads it
   std::atomic<bool> gone{};
@@ -183,6 +187,9 @@ Queries* queries_of(ID3D12QueryHeap* heap);
 bool addresses_in(ID3D12CommandSignature* signature);  // its arguments carry buffer addresses
 void created_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline, bool open);
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear);
+// A copy, or a query's result (no `from`), goes into this resource. Told whether 3D is on or not.
+void feeds(ID3D12Resource* to, ID3D12Resource* from);
+extern std::atomic<unsigned> g_fed;  // buffers found this way
 bool make_copies();  // of everything there is, with the gate closed; false: something couldn't be made
 void drop_copies();
 std::vector<Res*> all_resources();
