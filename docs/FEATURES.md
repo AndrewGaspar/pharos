@@ -895,7 +895,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "no stereo names in the executable, no public mention" |
+| Stereo 3D | no | Lab builds only, nothing shipped, and no moved picture yet. A build that moves the view hung the card at 0.5 m (r8). Its successor lost the device while loading, before any move, with our GPU marks on (r13); whether the marks, the game or the driver did it isn't known. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "no stereo names in the executable, no public mention"; r8, r13 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |

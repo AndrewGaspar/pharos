@@ -5,6 +5,9 @@
 # * for every pipeline that binds the slot (space 1 only: the main camera's block is recognised by content too), or
 # "unnamed" for pipelines whose shaders aren't in the bank.
 main       1  5156   0,1,4,16,32,44,52,57,59,65,83                        *
+# The water tree splits triangles by their size on screen, with this view-projection, and merges them by their distance to row 0 of the
+# main block. Moved apart, the same triangle could split and merge every frame.
+main       3  552    0                                                    CbtClassifyWorldSpaceTriangleArea
 mph        4  23700  7,166-197,230-261,294-325,424-615                    MPHCullInstances*
 mph        4  23684  6,165-196,229-260,293-324,423-614                    MPHCullClusters*
 mph        5  23108  193-224,257-288                                      MPHCullBVH*
@@ -21,7 +24,6 @@ hair       3  17384  1-6                                                  HairSt
 hair       3  17384  23+45                                                HairStrandsProcessGuide*,HairStrandsWriteGuides*WriteDensityData*
 # The state of these lives on from frame to frame: last, and one at a time.
 water      3  888    2                                                    CbtComputeVertexPositions*
-water      3  552    0                                                    CbtClassifyWorldSpaceTriangleArea
 water      3  136    0,4                                                  WaterParticlesSoundProbeUpdate
 water      5  280    1                                                    SimulateRainDrops*
 splash     1  5156   251,288                                              *

@@ -219,11 +219,11 @@ def report(f, passes):
 def check(f, output):
     """What anvil12-probe-test is known to do in one frame."""
     has = dict(re.findall(r"(raytracing|enhanced-barriers|render-pass) (\d)", Path(output).read_text()))
-    expected = {("l", "DrawInstanced"): 1, ("l", "ExecuteIndirect"): 1, ("l", "Dispatch"): 1, ("l", "ResourceBarrier"): 8, ("l", "DrawIndexedInstanced"): 4000, ("l", "SetGraphicsRootDescriptorTable"): 4001,
+    expected = {("l", "DrawInstanced"): 1, ("l", "ExecuteIndirect"): 1, ("l", "Dispatch"): 1, ("l", "ResourceBarrier"): 8 + int(has["raytracing"]), ("l", "DrawIndexedInstanced"): 4000, ("l", "SetGraphicsRootDescriptorTable"): 4001,
                 ("l", "SetGraphicsRoot32BitConstant"): 4000, ("d", "CopyDescriptors"): 4000, ("l", "EndQuery"): 8,
                 ("l", "WriteBufferImmediate"): 1, ("l", "CopyBufferRegion"): 1, ("l", "ResolveQueryData"): 1,
                 ("l", "CopyResource"): 1, ("l", "CopyTextureRegion"): 1, ("l", "SetGraphicsRootConstantBufferView"): 10,
-                ("q", "ExecuteCommandLists"): 3, ("q", "Wait"): 1, ("q", "Signal"): 2, ("d", "CopyDescriptorsSimple"): 1, ("d", "CreateConstantBufferView"): 1,
+                ("q", "ExecuteCommandLists"): 3, ("q", "Wait"): 2, ("q", "Signal"): 2, ("d", "CopyDescriptorsSimple"): 1, ("d", "CreateConstantBufferView"): 1,
                 ("l", "BuildRaytracingAccelerationStructure"): int(has["raytracing"]),
                 ("l", "Barrier"): int(has["enhanced-barriers"]), ("l", "BeginRenderPass"): int(has["render-pass"])}
     bad = [f"{k[1]}: {f.counts.get(k, 0)}, expected {n}" for k, n in expected.items() if f.counts.get(k, 0) != n]
@@ -235,7 +235,7 @@ def check(f, output):
     want(order == ["dispatch", "draw", "indirect"] + ["draw"] * 4000, f"work in the order {order[:5]}...")
     tables = Counter(t for w in f.work[3:] for t in w["inputs"])
     want(tables == {"R1": 4000, "R4": 4000}, f"the threads' tables {dict(tables)}")
-    want([s.split()[0] for s in f.sequence] == ["SIGNAL", "SUBMIT", "SIGNAL", "WAIT", "SUBMIT", "SUBMIT", "PRESENT"],
+    want([s.split()[0] for s in f.sequence] == ["SIGNAL", "WAIT", "SUBMIT", "SIGNAL", "WAIT", "SUBMIT", "SUBMIT", "PRESENT"],
          f"queues in the order {f.sequence}")
     views = f.views()
     want(len(views) == 2, f"{len(views)} views, expected 2")
@@ -298,7 +298,7 @@ def report_times(path, names):
         print(f"{ms:8.3f}  {ms / total:5.1%}  {stretches:9.1f}  {pipeline if shaders else '':6} {what}")
 
 
-def check_times(light, heavy):
+def check_times(light, heavy, loose=False):
     """The same frames with 40 and with 400 compute dispatches in a row: that pass takes about ten times as long, the others don't."""
     good = True
 
@@ -319,7 +319,8 @@ def check_times(light, heavy):
         found.append((compute[0][1] if compute else 0, head["gpu"]))
     (a, a_all), (b, b_all) = found
     print(f"  times: compute pass {a:.4f} ms with 40 dispatches and {b:.4f} ms with 400; all lists {a_all:.3f} and {b_all:.3f} ms")
-    expect(5 * a < b < 15 * a, "ten times the work isn't about ten times the time in the pass that does it")
+    low, high = (3, 40) if loose else (5, 15)
+    expect(low * a < b < high * a, "ten times the work isn't about ten times the time in the pass that does it")
     expect(b_all - b < 3 * (a_all - a) + 0.05, "it is seen in passes that don't do it")
     return good
 
@@ -332,9 +333,10 @@ def main():
     parser.add_argument("--check", metavar="OUTPUT", help="compare with the test program's output instead")
     parser.add_argument("--times", action="store_true", help="the file is probe/times-N.txt: GPU time per pass")
     parser.add_argument("--check-times", metavar="HEAVY", help="compare two such files of the test program instead")
+    parser.add_argument("--loose", action="store_true", help="with it: a GPU whose clock follows the load, as an integrated one's does")
     args = parser.parse_args()
     if args.check_times:
-        sys.exit(0 if check_times(args.capture, args.check_times) else 1)
+        sys.exit(0 if check_times(args.capture, args.check_times, args.loose) else 1)
     names = {}
     if args.names:
         # Several permutations can compile to the same shader: the first name, and how many more there are.

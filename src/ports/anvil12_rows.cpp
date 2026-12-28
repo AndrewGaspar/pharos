@@ -64,6 +64,7 @@ void read() {
       continue;
     }
     if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule.spans)) continue;
+    if (key != "*" && key != "unnamed") rule.digest = key;
     const auto* kept = &g_rules.emplace_back(std::move(rule));
     if (key == "*")
       g_any.push_back(kept);

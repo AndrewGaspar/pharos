@@ -534,7 +534,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab";
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
 mirage = { state = "built", evidence = 'FANOUS.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29', note = "Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090.", todo = "Draw Mirage's shadow maps, sky and reflection cubes once for both eyes in 3D (about 0.9 ms of 11, FANOUS.md)", value = 3, effort = 4 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
-blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"', value = 5, effort = 5, with = "shadows" }
+blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"; r8, r13', note = "Lab builds only, nothing shipped, and no moved picture yet. A build that moves the view hung the card at 0.5 m (r8). Its successor lost the device while loading, before any move, with our GPU marks on (r13); whether the marks, the game or the driver did it isn't known.", value = 5, effort = 5, with = "shadows" }
 
 [[feature]]
 id = "stereo-pack"

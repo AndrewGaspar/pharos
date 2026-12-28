@@ -11,6 +11,7 @@
 namespace anvil12::rows {
 struct Rule {
   std::string group, name;  // name: the shader's, or *, or unnamed
+  std::string digest;       // the shader's; empty for * and unnamed
   UINT space{}, size{};     // b0/space, the size in bytes that the shader declares
   struct Span {
     UINT from, to, step;

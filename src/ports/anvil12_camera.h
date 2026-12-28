@@ -1,4 +1,6 @@
 #pragma once
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -54,5 +56,15 @@ std::vector<Field> find(const float* block, size_t count, const Main& camera);
 std::vector<Field> find(const float* block, size_t count, const Main& camera, const std::vector<uint32_t>& starts);
 // Moves each field as if the camera stood `distance` further along its right axis.
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance);
+// Whether a move of `distance` metres can make this of that. Not if either is no ordinary number: a small whole number such as
+// a loop's count reads as a float next to 0, and a coordinate next to 0 doesn't come from a game. Nor by any distance: a
+// matrix in pixels multiplies it by a few thousand.
+inline bool plausible(float before, float after, double distance) {
+  const auto ordinary = [](float x) {
+    const uint32_t bits = std::bit_cast<uint32_t>(x) & 0x7fffffff;
+    return !bits || (bits >= 0x00800000 && bits < 0x7f800000);
+  };
+  return ordinary(before) && ordinary(after) && std::abs(double(after) - before) <= 1e5 * std::abs(distance);
+}
 std::string describe(const std::vector<Field>& fields);  // rows@256 point@912...; ' marks the previous camera
 }  // namespace anvil12::camera

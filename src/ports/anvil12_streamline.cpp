@@ -14,6 +14,7 @@
 #include "ports/anvil12_state.h"
 #include "ports/anvil12_streamline_types.h"
 #ifdef ANVIL12_VIEW
+#include "ports/anvil12_steps.h"
 #include "ports/anvil12_times.h"
 #endif
 
@@ -216,10 +217,12 @@ int evaluate(uint32_t feature, const sl::Token* token, const sl::Base* const* in
   }
 #ifdef ANVIL12_VIEW
   if (times::g_on) times::work(commands, times::Work::streamline);
+  if (steps::g_on) steps::work(commands, times::Work::streamline);
 #endif
   const int result = g_evaluate(feature, token, inputs, count, list);
 #ifdef ANVIL12_VIEW
   if (times::g_on) times::work(commands, times::Work::after);
+  if (steps::g_on) steps::work(commands, times::Work::after);
 #endif
   if (logged || (result && wanted(head + " result " + std::to_string(result)))) {
     Inside inside;
