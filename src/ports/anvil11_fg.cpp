@@ -141,8 +141,9 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   const aco::waits::Scope timer(aco::waits::Site::generate);
   const auto& cfg = config();
   // The desktop HDR carrier hands over finished frames: the present thread shows them (hdr::prepare_present
-  // chose this for the frame). Everything else presents its generated frames inline.
-  const bool threaded = hdr_chain && aco::fg12_proxy_on(sc);
+  // chose this for the frame), and so do SDR frames with [fg] present_thread=1. Everything else presents its
+  // generated frames inline: the game's thread then waits half its own frame (docs/FRAME_GENERATION.md).
+  const bool threaded = (hdr_chain || sr::present_threaded()) && aco::fg12_proxy_on(sc);
   const auto decline = [] {
     if (g_capture.exchange(false) || g_hdr_generation) aco::fg12_break_history();
     g_hdr_generation = 0;
@@ -192,12 +193,13 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   // HDR snapshots belong to the successful HDR SR evaluation. Keep the SDR capture hooks off.
   g_capture = !hdr_chain;
   auto& backend = backend_settings();
-  if (backend.fg_hudless != (threaded || cfg.fg_hudless) || backend.fg_present_thread != int(threaded) ||
+  const bool hudless = (hdr_chain && threaded) || cfg.fg_hudless;
+  if (backend.fg_hudless != hudless || backend.fg_present_thread != int(threaded) ||
       backend.fg_count != cfg.fg_count ||
       backend.fg_count_min != cfg.fg_count_min || backend.fg_count_max != cfg.fg_count_max ||
       backend.fg_target_hz != float(cfg.fg_target_hz))
     aco::fg12_break_history();
-  backend.fg_hudless = threaded || cfg.fg_hudless;
+  backend.fg_hudless = hudless;
   backend.fg_present_thread = threaded;
   backend.fg_count = cfg.fg_count;
   backend.fg_count_min = cfg.fg_count_min;
@@ -232,7 +234,8 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
   if (stereo_image) {
     aco::FgStereoInputs pair{};
     ComPtr<ID3D11Texture2D> left, right;
-    if (!stereo::fg_colors(sc, left.GetAddressOf(), right.GetAddressOf()) || !sr::fg_stereo_inputs(sc, pair.eye)) {
+    bool wide = false, swapped = false;
+    if (!stereo::fg_colors(sc, left.GetAddressOf(), right.GetAddressOf(), &wide, &swapped) || !sr::fg_stereo_inputs(sc, pair.eye)) {
       if (frames % 300 == 0) ACO_LOG("fg: the packed stereo frame lacks two matching FG snapshots");
       aco::fg12_break_history();
       return false;
@@ -240,6 +243,28 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
     pair.color[0] = left.Get();
     pair.color[1] = right.Get();
     pair.compose = stereo::compose_generated;
+    // The present thread's sets hold whole eyes; a scene that fills only part of the screen goes inline.
+    const bool whole = pair.eye[0].scene_region == aco::FgSceneRegion{} && pair.eye[1].scene_region == aco::FgSceneRegion{};
+    if (threaded && whole) {
+      sr::InternalScope internal;
+      aco::FgPair queued{};
+      queued.wanted = true;
+      queued.matched = aco::fg12_stereo_matched(pair);
+      queued.wide = wide;
+      queued.swap = swapped;
+      for (unsigned i = 0; i < 2; ++i) {
+        queued.eye[i] = pair.eye[i];
+        queued.color[i] = pair.color[i];
+      }
+      const bool handled = aco::fg12_present_pair(sc, sync, flags, real, hr, frames, queued);
+      for (const auto& eye : pair.eye) release_inputs(eye);
+      return handled;
+    }
+    if (threaded) {
+      sr::InternalScope internal;
+      aco::fg12_flush_proxy(sc);
+      backend.fg_present_thread = 0;
+    }
     ComPtr<ID3D11Texture2D> overlay[2];
     if (cfg.fg_recompose_hud && cfg.fg_hudless &&
         sr::fg_stereo_overlays(sc, pair.eye[0].frame, pair.eye[0].scene_region, overlay[0].GetAddressOf(),
@@ -249,6 +274,7 @@ bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent rea
       pair.draw_overlay = sr::draw_fg_stereo_overlay;
     }
     const bool handled = aco::fg12_present_stereo(sc, sync, flags, real, hr, frames, pair);
+    backend.fg_present_thread = threaded;
     for (const auto& eye : pair.eye) release_inputs(eye);
     return handled;
   }

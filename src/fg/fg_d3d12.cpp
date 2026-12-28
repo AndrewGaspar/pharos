@@ -59,10 +59,10 @@
 #define PHAROS_FSR_FG 1
 #include "fsr/fsr.h"
 
-#ifndef ANVIL11_FG
 // Stereo pairs through the present thread (fg12_present_pair).
 #define PHAROS_FG_PAIRS 1
 #include "dlss/kernels.h"
+#ifndef ANVIL11_FG
 #include "stereo/temporal.h"
 #endif
 
@@ -1559,7 +1559,7 @@ void fill_job(ID3D11Texture2D* dst, bool generated_slot, const Job& j, unsigned 
 void present_loop() {
   g_present_tid = GetCurrentThreadId();
   g_ctx_gate_exempt = 1;
-#ifdef PHAROS_FG_PAIRS
+#ifndef ANVIL11_FG
   TemporalPresentScope compositor;  // our copies aren't the game's histories (stereo/temporal.h)
 #endif
 #ifdef ANVIL11_FG
@@ -2564,7 +2564,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
     const bool fitted = in.scene_region != FgSceneRegion{};
     const bool hdr_supported = !hdr_overlay || (!fitted && bd.SampleDesc.Count == 1 &&
         fg_color::needs_pq(fg_color::space(sc, bd.Format), bd.Format));
-    const bool fit_supported = !fitted || (external && !proxy && in.scene_region.fits(bd.Width, bd.Height) &&
+    const bool fit_supported = !fitted || (external && in.scene_region.fits(bd.Width, bd.Height) &&
                                          bd.SampleDesc.Count == 1 && bd.MipLevels == 1 && bd.ArraySize == 1 &&
                                          fg_color::space(sc, bd.Format) == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
     // Multiplier of this frame (fixed [fg] count, or the dynamic choice) and the generated frames the
@@ -2985,7 +2985,15 @@ bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPres
   return true;
 }
 
+#ifdef ANVIL11_FG
+bool fg12_stereo_matched(const FgStereoInputs& inputs) {
+  D3D11_TEXTURE2D_DESC color{};
+  return stereo_sources(inputs, color, fg_settings().fg_hudless);
+}
+#endif
+
 #ifdef PHAROS_FG_PAIRS
+#ifndef ANVIL11_FG
 const FgNote* fg12_pairs_blocked(IDXGISwapChain* sc) {
   static constexpr FgNote off = "switched off";
   static constexpr FgNote gpu{"off: it needs an NVIDIA GPU", "off: in 3D it needs DLSS Frame Generation, so an NVIDIA GPU"};
@@ -3016,6 +3024,7 @@ const FgNote* fg12_pairs_blocked(IDXGISwapChain* sc) {
     return &hdr;
   return nullptr;
 }
+#endif
 
 namespace {
 // Textures of every pair set for this frame layout. The queued presents and evaluations end first.
@@ -3126,7 +3135,11 @@ bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresen
   auto frame = proxy_backbuffer(sc);
   if (!frame) return false;
   const Config& cfg = fg_settings();
+#ifdef ANVIL11_FG
+  anvil11::sr::InternalScope compositor;
+#else
   TemporalPresentScope compositor;
+#endif
   update_frame_latency(sc);
   if (!P.ctx) {
     ComPtr<ID3D11Device> dev;

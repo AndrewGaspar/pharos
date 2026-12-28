@@ -3117,9 +3117,8 @@ DXGI_FORMAT back_buffer_view_format(DXGI_FORMAT format) {
 }
 
 void restore_real_back_buffer(IDXGISwapChain* sc, Chain& chain) {
-  if (FAILED(reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0,
-                                                                            IID_PPV_ARGS(&chain.real_bb))))
-    return;
+  chain.real_bb = present_target(sc);
+  if (!chain.real_bb) return;
   D3D11_TEXTURE2D_DESC desc{};
   chain.real_bb->GetDesc(&desc);
   D3D11_RENDER_TARGET_VIEW_DESC view{};
@@ -3157,9 +3156,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   const bool owns_hdr_layout = hdr_owner && hdr_owner->owns_layout;
   g_hdr_layout = owns_hdr_layout;
   if (hdr_owner && hdr_owner->logical) C.real_bb = hdr_owner->logical;
-  else
-    reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
-                                                                      reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+  else C.real_bb = present_target(sc);
   g_wide_owner.store(nullptr);
   const bool desktop = !aco::display_hint_sbs();
   // Full width is a startup option, but stereo mode is live. Give the game a stable private
@@ -3362,6 +3359,7 @@ void swapchain_created(IDXGISwapChain* sc) {
     if (!owner.owns_layout && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
       carrier = carrier_for(sc, d.OutputWindow);
       if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
+        if (present_threaded()) fg12_drop_proxy(sc);
         auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h,
                                                                                    DXGI_FORMAT_UNKNOWN, d.Flags);
         ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
@@ -3413,6 +3411,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   C.virt_tex.Reset();
   C.virt = false;
   release_sized();
+  if (present_threaded()) fg12_drop_proxy(sc);
   // The game asks for the size of the display mode it picked: a scaled one maps back to the real.
   UINT dw = w, dh = h;
   const bool mapped = w && h && real_of(w, h, &dw, &dh);
@@ -3455,7 +3454,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
           *hr);
   if (FAILED(*hr) && old.sc) {
     if (had_carrier) {
-      reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
+      old.carrier = present_target(sc);
       if (old.carrier && old.desktop_eye_srv)
         g_dev->CreateRenderTargetView(old.carrier.Get(), nullptr, &old.desktop_carrier_rtv);
     } else {
@@ -3723,6 +3722,23 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
 
 bool packed_stream_client(UINT w, UINT h) { return w && h && stream_carrier() == Size{w, h}; }
 
+bool present_threaded() {
+  static const bool on = [] {
+    const bool wanted = ini_read(L"fg", L"present_thread", "0") == "1" && !hdr::configured();
+    if (wanted) ACO_LOG("fg: SDR frames go through the present thread ([fg] present_thread=1)");
+    return wanted;
+  }();
+  return on;
+}
+
+// What our finished frames are drawn into: the swapchain's buffer, or the present thread's texture.
+ComPtr<ID3D11Texture2D> present_target(IDXGISwapChain* sc) {
+  ComPtr<ID3D11Texture2D> out;
+  if (present_threaded()) out.Attach(fg12_ensure_proxy(sc));
+  if (!out) reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&out));
+  return out;
+}
+
 bool real_mode(UINT* w, UINT* h) {
   if (!g_display_configured || !w || !h) return false;
   return real_of(*w, *h, w, h);
@@ -3732,7 +3748,7 @@ bool get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
   if (sc != C.sc || index != 0 || !out) return false;
-  auto* buffer = C.virt ? C.virt_tex.Get() : (C.carrier || C.desktop_eye_srv) ? C.real_bb.Get() : nullptr;
+  auto* buffer = C.virt ? C.virt_tex.Get() : (C.carrier || C.desktop_eye_srv || present_threaded()) ? C.real_bb.Get() : nullptr;
   return buffer && SUCCEEDED(buffer->QueryInterface(riid, out));
 }
 
@@ -3873,9 +3889,8 @@ bool full_stream_visible(IDXGISwapChain* sc) {
 
 // The game's private eye remains valid while only the compositor's buffer is resized.
 static bool bind_desktop_carrier(IDXGISwapChain* sc) {
-  const auto buffer = reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer));
-  ComPtr<ID3D11Texture2D> carrier;
-  if (FAILED(buffer(sc, 0, IID_PPV_ARGS(&carrier)))) return false;
+  ComPtr<ID3D11Texture2D> carrier = present_target(sc);
+  if (!carrier) return false;
   D3D11_TEXTURE2D_DESC desc{};
   carrier->GetDesc(&desc);
   if (desc.Height != C.dh || desc.Format != C.fmt || desc.SampleDesc.Count != 1 ||
@@ -3897,8 +3912,10 @@ static void resize_desktop_carrier(IDXGISwapChain* sc, Size size) {
   const auto resize = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers));
   C.desktop_carrier_rtv.Reset();
   C.carrier.Reset();
+  if (present_threaded()) fg12_drop_proxy(sc);
   const HRESULT hr = resize(sc, 0, size.w, size.h, DXGI_FORMAT_UNKNOWN, before.Flags);
   if (!bind_desktop_carrier(sc) && SUCCEEDED(hr)) {
+    if (present_threaded()) fg12_drop_proxy(sc);
     resize(sc, 0, before.BufferDesc.Width, before.BufferDesc.Height, DXGI_FORMAT_UNKNOWN, before.Flags);
     if (!bind_desktop_carrier(sc)) return;
   }
