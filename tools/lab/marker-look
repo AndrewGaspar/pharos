@@ -6,12 +6,14 @@ ENGINE_NOTES.md). A LAUNCH is one start of the game and can be repeated alone:
   markers  a marker set on the map beside the save's tracked quest: a look round at three heights (off screen at either side,
            above, below, behind, both at one edge, depth edges behind them), and one slow turn in which they come into view      about 7
   window   the same with the head window on, its viewer swaying (tools/lab/eyes-writer)                                         about 6
-Each also keeps the start-up pictures, up to the title screen (never the main menu: it shows the account's name). Of a frame it
-keeps the draws and, from both eyes, what is around the markers. Then it writes report.txt: which draws an enemy's group or a
-pointer had and since when, and how far each part stands apart between the eyes, with crops of each kind (sheet-*.png).
+Each also keeps the start-up pictures, up to the title screen (never the main menu: it shows the account's name). Of a frame it keeps
+the draws and, from both eyes, what is around the markers, whoever draws them; of `alert` also every whole picture, half as high.
+Then it writes report.txt: which draws an enemy's group or a pointer had and since when, and how far each part stands apart between
+the eyes, with crops of each kind (sheet-*.png), and separately every group with strong red in it.
 It doesn't cover the name of a completed quest, and gamescope isn't HypXRland, so not when 3D waits for the monitor.
 
-Rules as in tools/lab/hang-runs. A HANG in --gate or --out stops everything; `window` also needs its runs A, A0 and H clean. A new NVIDIA Xid
+Rules as in tools/lab/hang-runs. It refuses unless its runs A, A0 and H are through without a hang in --gate (they need the
+instance without a save, and this installs one), and after a HANG in --gate or --out. A new NVIDIA Xid
 or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
 yours, net=quiver-only, without a graphics profile; it gets display=3840x2160@165 and the save story-alexandria-port while this runs.
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
@@ -68,16 +70,19 @@ def flat(d): return abs(d["tri"][0][4] - 2.5) < .01  # the plane of the game's H
 def role(d): return roles[d["marker"]["role"]] if d.get("marker") and d["marker"]["role"] >= 0 else "?"
 def name(d):
     m = d.get("marker")
-    return f"{d['vs'][:4]}/{d['ps'][:4]} {art(d)} {role(d)}" + ("" if m and m["moved"] else " NOT MOVED")
+    seen = art(d) if role(d) != "?" else "+".join(re.sub("@.*", "", t) for t in d["tex"] if t) or "none"  # a shader nothing knows: any slot
+    return f"{d['vs'][:4]}/{d['ps'][:4]} {seen} {role(d)}" + ("" if m and m["moved"] else " NOT MOVED")
 def groups(draws):
-    """[(kind, middle, draws)]: an enemy's group is what is drawn in the world around a badge or a label, a pointer what is on the HUD around an arrow."""
+    """[(kind, middle, draws)]: an enemy's group is what is drawn in the world around a badge or a label, a pointer what is on the HUD around an
+    arrow, and "other" what is drawn in the world around anything else: a shield and a "!" by shaders or textures nothing here knows are one of those."""
     seen = [d for d in draws if d["tri"] and (b := box(d))[2] > -1 and b[0] < 1 and b[3] > -1 and b[1] < 1]
     found = []
     for kind, plane, leads, wide, high in (("enemy", False, lambda d: role(d) in ("BADGE", "LABEL"), .07, .12),
+                                           ("other", False, lambda d: box(d)[2] - box(d)[0] < .3 and box(d)[3] - box(d)[1] < .4, .07, .12),
                                            ("pointer", True, lambda d: d["vs"].startswith("8495d24f") and art(d).endswith(":77"), .1, .16)):
         for lead in (d for d in seen if flat(d) == plane and leads(d)):
             x, y = middle(lead)
-            if any(k == kind and abs(x - gx) < wide * .7 and abs(y - gy) < high * .7 for k, (gx, gy), _ in found): continue
+            if any((k == kind or {k, kind} == {"enemy", "other"}) and abs(x - gx) < wide * .7 and abs(y - gy) < high * .7 for k, (gx, gy), _ in found): continue
             found.append((kind, (x, y), [d for d in seen if flat(d) == plane and abs(middle(d)[0] - x) < wide and abs(middle(d)[1] - y) < high]))
     return found
 
@@ -94,9 +99,10 @@ def cut(eye, x, y):  # around a point in -1..1, in both eyes the same place; bla
     x0, x1, y0, y1 = max(0, cx - R), min(w, cx + R), max(0, cy - R), min(h, cy + R)
     if x1 > x0 and y1 > y0: crop[y0 - cy + R:y1 - cy + R, x0 - cx + R:x1 - cx + R] = eye[y0:y1, x0:x1]
     return crop
-def apart(crop, at, b, margin):
+def apart(crop, at, b, margin, over=()):
     """How many of an eye's 1920 pixels the art in box b stands further right in the left eye, None if unclear. margin: around the art,
-    whose place in the picture is only known before the mod moved it."""
+    whose place in the picture is only known before the mod moved it. over: boxes of smaller art drawn on it, which is left out: a bright
+    "!" would otherwise speak for the dark shield under it."""
     import numpy as np
     w, h = W // 2, H
     cx, cy = round((at[0] + 1) / 2 * w), round((1 - at[1]) / 2 * h)
@@ -104,17 +110,24 @@ def apart(crop, at, b, margin):
     y0, y1 = max(0, round((1 - b[3]) / 2 * h) - cy + R - 3), min(2 * R, round((1 - b[1]) / 2 * h) - cy + R + 3)
     low, high = max(0, R - cx), min(2 * R, w - cx + R)  # the crop's columns that are on the screen
     x0, x1 = max(low, x0), min(high, x1)
+    count = np.ones((2 * R, 2 * R), np.float32)
+    for o in over:
+        count[max(0, round((1 - o[3]) / 2 * h) - cy + R - 3):max(0, round((1 - o[1]) / 2 * h) - cy + R + 3),
+              max(0, round((o[0] + 1) / 2 * w) - cx + R - margin):max(0, round((o[2] + 1) / 2 * w) - cx + R + margin)] = 0
     if x1 - x0 < 8 or y1 - y0 < 8: return None
     grey = crop.astype(np.float32).max(2); left, right = grey[:, :2 * R], grey[:, 2 * R:]
-    part = left[y0:y1, x0:x1]; part = part - part.mean(); best, score = 0, -1.
+    count = count[y0:y1, x0:x1]; n = count.sum()
+    if n < 150: return None
+    level = lambda e: (e - (e * count).sum() / n) * count
+    part, best, score = level(left[y0:y1, x0:x1]), 0, -1.
     for s in range(-45, 46):
         if x0 - s < low or x1 - s > high: continue
-        other = right[y0:y1, x0 - s:x1 - s]; other = other - other.mean()
+        other = level(right[y0:y1, x0 - s:x1 - s])
         c = float((part * other).sum() / (np.sqrt((part ** 2).sum() * (other ** 2).sum()) + 1e-6))
         if c > score + 1e-4 or (abs(c - score) <= 1e-4 and abs(s) < abs(best)): best, score = s, c
     return best if score > .6 else None
 
-def keep_frame(source, stem, to, index, step):
+def keep_frame(source, stem, to, index, step, whole):
     """The draws and crops of both eyes around each group; the large picture is deleted."""
     from PIL import Image
     import numpy as np
@@ -122,13 +135,14 @@ def keep_frame(source, stem, to, index, step):
     draws, picture, found = j["draws"], source / f"{stem}.ppm", []
     if picture.exists():
         shown = pixels(picture); half = shown.shape[1] // 2; left, right = shown[:, :half], shown[:, half:]
-        for n, (kind, (x, y), parts) in enumerate(groups(draws)[:8]):
+        for n, (kind, (x, y), parts) in enumerate(groups(draws)[:16]):
             crop = f"{index:04}-{kind}{n}.png"
             Image.fromarray(np.concatenate([cut(e, x, y) for e in (left, right)], 1)).save(to / crop)
             found.append({"kind": kind, "at": [x, y], "crop": crop, "parts": [{"name": name(d), "box": box(d)} for d in parts]})
-        if index % 10 == 0: Image.fromarray(shown[::2]).save(to / f"{index:04}-all.jpg", quality=88)
+        if whole or index % 10 == 0: Image.fromarray(shown[::2]).save(to / f"{index:04}-all.jpg", quality=88)
         picture.unlink()
-    (to / f"{index:04}.json").write_text(json.dumps({"step": step, "groups": found, "targets": j["targets"], "draws": draws}))
+    unseen = sorted({name(d) for d in draws if not d["tri"]})  # not on the screen, or its triangles couldn't be written
+    (to / f"{index:04}.json").write_text(json.dumps({"step": step, "groups": found, "targets": j["targets"], "no triangles": unseen, "draws": draws}))
     return j, found
 
 def report(folder):
@@ -137,13 +151,20 @@ def report(folder):
     for d in sorted(x for x in Path(folder).iterdir() if (x / "steps.json").exists()):
         frames = [(f.stem, json.loads(f.read_text())) for f in sorted(d.glob("[0-9]" * 4 + ".json"))]
         lines = [f"## {d.name}: {len(frames)} frames", *json.loads((d / "steps.json").read_text()), ""]
-        for kind in ("enemy", "pointer"):
-            kinds, uneven, measured = collections.OrderedDict(), [], 0
+        for kind in ("enemy", "other", "pointer"):
+            kinds, uneven, measured, red = collections.OrderedDict(), [], 0, collections.OrderedDict()
             for stem, f in frames:
                 for g in f["groups"]:
                     if g["kind"] != kind: continue
                     crop = np.asarray(Image.open(d / g["crop"]).convert("RGB"))
-                    for q in g["parts"]: q["apart"] = apart(crop, g["at"], q["box"], 18 if kind == "enemy" else 6)
+                    size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+                    for i, q in enumerate(g["parts"]):
+                        over = [o["box"] for o in g["parts"][i + 1:] if size(o["box"]) < size(q["box"]) / 2]
+                        q["apart"] = apart(crop, g["at"], q["box"], 6 if kind == "pointer" else 18, over)
+                    # The "!" flashes red whoever draws it: strong red near the group's middle, in both eyes.
+                    near = crop.astype(int)[R - 110:R + 110]; strong = (near[..., 0] > 150) & (near[..., 1] < 80) & (near[..., 2] < 80)
+                    if kind != "pointer" and min(strong[:, R - 60:R + 60].sum(), strong[:, 3 * R - 60:3 * R + 60].sum()) > 25:
+                        red.setdefault(" | ".join(q["name"] for q in g["parts"]), []).append(g["crop"])
                     kinds.setdefault(" | ".join(q["name"] for q in g["parts"]), []).append((stem, f["step"], g))
                     known = [q["apart"] for q in g["parts"] if q["apart"] is not None]
                     measured += len(known) > 1
@@ -158,9 +179,11 @@ def report(folder):
                 tiles.append((f"{i + 1}: {stem} {step}", g["crop"]))
             left_behind = [(s, g["crop"]) for s, f in frames for g in f["groups"] if g["kind"] == kind and kind == "enemy" and any("LABEL NOT MOVED" in q["name"] for q in g["parts"])]
             if kind == "enemy": lines += [f"!! {len(left_behind)} groups with a number or \"!\" left on the game's plane: {', '.join(c for _, c in left_behind[:12])}" if left_behind else "no number was left on the game's plane"]
+            lines += [f"RED in {len(c)} groups made of {k}: {', '.join(c[:6])}" for k, c in red.items()]
+            if red: lines += ["  (the alerted enemy, or red cloth or fire behind it: look at the crops)"]
             lines += [f"!! {len(uneven)} of {total} with parts more than 3 of 1920 pixels apart from each other (measured from the pictures, the background can mislead it): "
                       + ", ".join(f"{g['crop']} ({n})" for n, _, g in sorted(uneven, key=lambda u: -u[0])[:12]) if uneven else f"all parts within 3 pixels of each other in the {measured} of {total} groups where two or more could be measured", ""]
-            for part, chosen in (("kinds", tiles), ("uneven", [(f"{s} {n} px", g["crop"]) for n, s, g in sorted(uneven, key=lambda u: -u[0])])):
+            for part, chosen in (("kinds", tiles), ("red", [(c, c) for some in red.values() for c in some]), ("uneven", [(f"{s} {n} px", g["crop"]) for n, s, g in sorted(uneven, key=lambda u: -u[0])])):
                 chosen = [c for c in chosen if (d / c[1]).exists()][:40]
                 if not chosen: continue
                 sheet = Image.new("RGB", (4 * 480, (len(chosen) + 3) // 4 * 260)); draw = ImageDraw.Draw(sheet)
@@ -170,6 +193,8 @@ def report(folder):
                 sheet.save(d / f"sheet-{kind}-{part}.png")
         moved = collections.Counter(name(q) for _, f in frames for q in f["draws"] if q["tri"] and flat(q) and q.get("marker") and q["marker"]["moved"] and role(q) != "crosshair")
         lines += [f"!! drawn on the HUD's plane and moved: {dict(moved)}" if moved else "nothing on the HUD's plane was moved but the crosshair"]
+        unseen = collections.Counter(n for _, f in frames for n in f["no triangles"])
+        lines += [f"draws without triangles (off the screen, or not written): {dict(unseen.most_common(12))}"]
         starts_ = sorted(d.glob("start-*.png"))
         if starts_:
             sheet = Image.new("RGB", (4 * 480, (len(starts_[:40]) + 3) // 4 * 290)); draw = ImageDraw.Draw(sheet)
@@ -247,7 +272,7 @@ why = hang_runs()
 say(f"build {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; hang runs: {hang() or why or 'A, A0 and H are clean'}")
 if a.dry: say(f"would run: {' '.join(a.launch)}; {free() or 'nobody plays'}"); sys.exit(0)
 if hang(): say("STOP: " + hang()); sys.exit(4)
-if why and "window" in a.launch: say("STOP: `window` runs the head window: " + why); sys.exit(4)
+if why: say("STOP: " + why); sys.exit(4)
 
 # ---- One launch --------------------------------------------------------------------------------------------------
 class Launch:
@@ -289,7 +314,7 @@ class Launch:
         while True:
             last = self.ended.is_set()
             for f in sorted(source.glob("*.json")) if source.exists() else []:
-                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step)
+                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step, self.name == "alert")
                 except Exception as e: say(f"frame {f.stem}: {type(e).__name__}: {e}"); found, j = [], {"targets": []}
                 f.unlink()
                 with self.lock: self.frames += 1; self.found = found; self.targets = j["targets"]
