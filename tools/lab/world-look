@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""tools/lab/world-look [options] [STEP...] [section.key=value ...]   One launch of Origins on a story save, half side by side at 3840x2160
+with the head window on and a swaying viewer, to see that what a bind reads is right in the world too (docs/STEREO.md, "Which write a
+bind reads"). Each STEP lasts long enough for the log's lines of 300 frames; for each the report has the two order counters, how often the
+main cameras' and the effect cameras' own copies were stale, light blocks left alone, the frame rate and pictures with both eyes. STEPs, by default all, in this order:
+  title      Options from the main menu, three times (it hung there on 2026-12-28), before the save is loaded
+  stand turn walk     at the save, in Alexandria
+  menus      three times each: the map, the inventory, the pause menu and its Options
+  market     teleport to the crowded harbour, a turn
+  hall       teleport to the buried hall near Siwa: torches, indoor light, cube maps; a turn and a walk
+  back       teleport back to the save
+  ride       only when named: calls the mount (x held) and rides; a note if the speed says it is on foot. It has not worked yet: the mount
+             came to about 100 m
+  flat       the head window off and npc_units=1, as in the person's profile without tracking: a minute of standing, turning and walking at the save
+There is no verb for the time of day; the report has a picture of each step, so it shows which light was seen. --save changes the save.
+A counter that isn't 0 ends the launch after its step (exit 6). Rules as in tools/lab/hang-runs: a new Xid or no Present for 30 s is a hang (exit 5, and
+OUT/HANG stops the next launch), somebody playing ends it at once (3), 14 GB of memory must be available, the instance must be down,
+yours and net=quiver-only, without a graphics profile; it has display=3840x2160@165 meanwhile and the save stays installed.
+  --instance NAME (pharos-hang)  --mod DIR (build/mod)  --out DIR (build/world-look)  --save NAME (story-alexandria-port)  --tag NAME
+  --hold FILE   as in hang-runs     --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)     --dry   check, launch nothing
+  --more SECONDS   after the steps, or when one of them goes wrong, wait that long for lines in ./more (on the lab's machine ~/.cache/pharos-world/more) and do them: a STEP,
+                `look NAME SECONDS`, `set SECTION.KEY=VALUE`, `key ...`, `turn ...`, `teleport ...`, `click ...`, `call ...` as `quiver lab` has
+                them without the instance, or `end`. Each line starts the wait anew, up to 20 minutes in all
+  --on HOST     run it on HOST's lab (ssh), holding its GPU lock; --free is asked here every 30 s; the results come back to OUT/HOST
+  --report DIR  only the report, of a launch's folder
+What the rule costs: the same `flat` with a build that has the old one and the window off throughout (the old rule's risky copies are
+only made with the window on): --mod build/mod-v43 --tag old flat head.mode=off
+Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 5 a hang, 6 a counter isn't 0."""
+import argparse, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, threading, time
+from pathlib import Path
+here = Path(__file__).resolve().parents[2]
+W, H = 3840, 2160
+base = {"stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "upscaler.quality": "quality", "head.mode": "miniature",
+        "head.viewer": "eyes", "fg.mode": "off", "reflex.fps_limit": "0"}
+steps = ["title", "stand", "turn", "walk", "menus", "market", "hall", "back", "flat"]
+p = argparse.ArgumentParser(add_help=False)
+for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/world-look"), ("save", "story-alexandria-port"), ("tag", ""),
+                      ("hold", ""), ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("more", 0), ("on", ""), ("report", "")):
+    p.add_argument("--" + name, default=default, type=int if name == "more" else str)
+p.add_argument("--dry", action="store_true"); p.add_argument("words", nargs="*")
+if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
+a = p.parse_args()
+changes, chosen = dict(w.split("=", 1) for w in a.words if "=" in w), [w for w in a.words if "=" not in w] or steps
+if set(chosen) - {"ride", *steps}: sys.exit(__doc__)
+I, out = a.instance, Path(a.out)
+os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
+root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
+
+def say(s):
+    try: print(time.strftime("%T"), s, flush=True)
+    except OSError: pass  # the other end of --on is gone; the instance must still come down
+def sh(*c, timeout=120):
+    r = subprocess.Popen([str(x) for x in c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try: return (text := r.communicate(timeout=timeout)[0], r.returncode)[::-1]
+    except subprocess.TimeoutExpired: r.kill(); return 124, "timed out: " + " ".join(map(str, c))  # not waited for: it may be stuck in the driver
+def lab(*c, timeout=120): return sh("quiver", "lab", *c, timeout=timeout)
+
+# ---- What the log says -------------------------------------------------------------------------------------------
+N = r"([\d.]+)"
+order = re.compile(rf"reads them/frame: {N}; read before its writer ran {N}, another write ran after it {N}")
+main = re.compile(rf"PassParams main {N} .*?InstanceParams main {N} .*?the context's own write not the newest {N}, with other contents {N}, only written on another context {N}")
+effect = re.compile(rf"effect cameras/frame: draws {N}, buffers moved {N} \(written on another context {N}, there an older one of its own {N}, with other contents {N}\), no data {N}, fields not the main camera {N}")
+perf = re.compile(rf"perf: {N} fps \({N} ms avg, {N} ms worst\)")
+odd = re.compile(r"left alone|it would loop|own copy is older than|stereo: constants \S+: |stereo: effect no data|InstanceParams not matched|device removed|a pause|no Present for|going on after")
+def numbers(text):
+    o, m, e, f = ([tuple(map(float, x)) for x in r.findall(text)] for r in (order, main, effect, perf))
+    f = f[1:] or f  # the first line began before the step
+    top = lambda rows, i: max((r[i] for r in rows), default=None)
+    return {"lines": len(o), "checked": top(o, 0), "early": top(o, 1), "late": top(o, 2), "pass": top(m, 0), "instance": top(m, 1), "main stale": top(m, 2),
+            "main other": top(m, 3), "main elsewhere": top(m, 4), "effects": top(e, 1), "effects stale": top(e, 3), "effects other": top(e, 4), "no data": top(e, 5),
+            "not the camera": top(e, 6), "fps": round(len(f) / sum(1 / x[0] for x in f), 1) if f and all(x[0] for x in f) else None, "worst ms": top(f, 2),
+            "odd": [l for l in text.splitlines() if odd.search(l)]}
+def report(d):
+    d = Path(d); rows = json.loads((d / "steps.json").read_text()); keys = ["lines", "checked", "early", "late", "pass", "instance", "main stale", "main other", "main elsewhere",
+            "effects", "effects stale", "effects other", "no data", "not the camera", "fps", "worst ms"]
+    text = [(d / "build.txt").read_text().strip(), "", "Highest line of each step, per frame; fps is the mean. early and late must be 0.", "",
+            "| step | " + " | ".join(keys) + " |", "|---" * (len(keys) + 1) + "|"]
+    text += [f"| {s['name']} | " + " | ".join("-" if s[k] is None else f"{s[k]:g}" for k in keys) + " |" for s in rows]
+    text += [""] + [f"- {'!! ' if w else ''}{s['name']}: {n}" for s in rows for w, n in s["notes"]]
+    for s in rows:
+        kinds = {}
+        for l in s["odd"]: k = re.sub(r"0x\w+|\b[0-9a-f]{8,}\b|[\d.]+", "#", l[24:]); kinds.setdefault(k, [0, l])[0] += 1
+        text += [f"- {s['name']}, log, {n} times: {l[:260]}" for n, l in list(kinds.values())[:12]]
+    log = (d / "pharos.log").read_text(errors="replace") if (d / "pharos.log").exists() else ""
+    text += ["- !! anywhere in the launch: " + l[:260] for l in log.splitlines() if re.search("it would loop|left alone", l)]
+    (d / "report.txt").write_text("\n".join(text) + "\n"); print("\n".join(text), f"\n{d}/report.txt")
+if a.report: sys.exit(report(a.report))
+
+def there():
+    far, over = ".cache/pharos-world", threading.Event()
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", a.on]
+    def ask():
+        ok = not sh(os.path.expanduser(a.free), timeout=150)[0]
+        sh(*ssh, f"touch {far}/free" if ok else f"rm -f {far}/free")
+        return ok
+    def guard():
+        while not over.wait(30): ask()
+    subprocess.run([*ssh, f"mkdir -p {far}/out; rm -f {far}/more"], check=True)
+    subprocess.run(["rsync", "-aR", *(f"{here}/./tools/{f}" for f in ("lab", "ref", "locations.txt", "npc-re/userplaying.sh")), f"{a.on}:{far}/"], check=True)
+    subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{far}/mod/"], check=True)
+    if not ask(): print(f"not free: {a.free}"); return 3
+    threading.Thread(target=guard, daemon=True).start()
+    command = shlex.join(["tools/lab/world-look", "--instance", I, "--mod", "mod", "--out", "out", "--save", a.save, "--beat", "free", "--more", str(a.more),
+                          *(["--hold", a.hold] if a.hold else []), *(["--tag", a.tag] if a.tag else []), *(["--dry"] if a.dry else []), *a.words])
+    if not a.dry: command = f"quiver lab gpu --for {shlex.quote(I)} -- {command}"
+    try: return subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
+    except KeyboardInterrupt: sh(*ssh, f"rm -f {far}/free"); print(f"stopping on {a.on}: check `quiver --machine {a.on} lab list`"); return 1
+    finally:
+        over.set()
+        if not a.dry: subprocess.run(["rsync", "-a", f"{a.on}:{far}/out/", f"{a.out}/{a.on}/"])
+if a.on: out.mkdir(parents=True, exist_ok=True); sys.exit(there())
+
+# ---- Whether it may run ------------------------------------------------------------------------------------------
+class Stop(Exception):
+    def __init__(self, code, why): super().__init__(why); self.code = code
+def free():
+    if a.beat:
+        f = Path(a.beat)
+        return "" if f.exists() and time.time() - f.stat().st_mtime < 150 else "the other machine says somebody plays, or is gone"
+    code, text = sh(os.path.expanduser(a.free), timeout=150)
+    return text.strip()[:300] or "somebody plays" if code else ""
+def xids(since):
+    code, text = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}")
+    if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
+    return [l for l in text.splitlines() if "Xid" in l]
+def card():  # the programs on the card; raises if another job is one of them
+    names = []
+    for pid in re.findall(r"N/A\s+N/A\s+(\d+)\s", sh("nvidia-smi")[1]):
+        try: args, group = (Path("/proc", pid, f).read_bytes().replace(b"\0", b" ").decode(errors="replace").strip() for f in ("cmdline", "cgroup"))
+        except OSError: names.append(pid + " ?"); continue
+        names.append(Path(args.split(" ")[0]).name or pid)
+        if a.hold and ("libpod" in group or "pulse" in group or str(Path(a.hold).parent) in args): raise Stop(1, f"not alone on the card: {pid} {args[:100]}")
+    return names
+def memory(): return int(re.search(r"MemAvailable: +(\d+)", Path("/proc/meminfo").read_text())[1]) / 2**20
+def field(key): return (re.search(rf'^{key} = "?([^"\n]*)', manifest, re.M) or [0, ""])[1]
+
+code, state = lab("show", I)
+if code: sys.exit(state)
+manifest = state.split("# state:")[0]
+if field("game") != "ubisoft:3539" or field("net") != "quiver-only": sys.exit(f"{I} must be Origins with net=quiver-only")
+if field("graphics"): sys.exit(f"{I} has a graphics profile, which would replace settings: quiver lab edit {I} graphics=")
+if '"container_up": true' in state: sys.exit(f"{I} is up: whose is it? (quiver lab list)")
+own = f"{field('width')}x{field('height')}@{field('refresh')}"
+mod, hang = Path(a.mod), out / "HANG"
+if a.save not in lab("fixture", "list", I)[1]: sys.exit(f"{I} has no save {a.save}: quiver lab fixture list {I}")
+if hang.exists(): sys.exit(f"{hang}: {hang.read_text().strip()}\nLook at it and remove the file before the next launch.")
+xids(time.time())  # the kernel's log can be read
+build = f"d3d11.dll {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]}, {sh('quiver', 'daemon', 'status')[1].split(', commit')[0].strip()}, machine up since {sh('uptime', '-s')[1].strip()}"
+say(f"{build}; {I}: {own}, {memory():.1f} GB available; steps: {' '.join(chosen)}; {' '.join(f'{k}={v}' for k, v in (base | changes).items())}")
+if a.dry:
+    try: say("on the card: " + ", ".join(card()))
+    except Stop as s: say(f"!! {s}")
+    say(f"hold file: {'not asked for' if not a.hold else 'there' if Path(a.hold).exists() else '!! missing'}; {free() or 'nobody plays'}"); sys.exit(0)
+
+# ---- The launch --------------------------------------------------------------------------------------------------
+class Launch:
+    def __init__(self):
+        self.began, self.folder, self.dir, self.over, self.ended, self.quiet = time.time(), None, None, None, threading.Event(), None
+        self.rows, self.writer, self.home, self.set = [], None, None, base | changes
+    def guard(self):  # beside everything else: the lab's commands can take minutes
+        while not self.ended.wait(5):
+            try:
+                if x := xids(self.began): self.over = Stop(5, "Xid: " + x[0])
+                elif why := free(): self.over = Stop(3, "not free: " + why)
+            except Stop as s: self.over = s
+            if self.over:
+                if self.over.code == 3: lab("down", I, timeout=60)  # the person comes first
+                return
+    def log(self): return (self.folder / "pharos.log").read_text(errors="replace") if self.folder and (self.folder / "pharos.log").exists() else ""
+    def check(self):
+        if self.over: raise self.over
+        if self.quiet is None: return
+        end = time.time() + 27  # the line comes after 3 s
+        while "last step: still no Present" in (new := self.log()[self.quiet:]) and "last step: going on after" not in new[new.rindex("last step: still no Present"):]:
+            if self.over: raise self.over
+            if time.time() > end: raise Stop(5, "no Present for 30 s")
+            time.sleep(1)
+    def do(self, *c, timeout=120):
+        code, text = lab(*c, timeout=timeout)
+        self.check()
+        if code:
+            if '"exited"' in lab("status", I, "--json", timeout=20)[1]: raise Stop(1, "the game has ended")
+            raise Stop(1, f"{' '.join(map(str, c[:3]))}: {text.strip()[-300:]}")
+        return text
+    def pause(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end: time.sleep(min(.5, max(0, end - time.time()))); self.check()
+    def note(self, text, wrong=False): self.rows[-1]["notes"].append((wrong, text)); say(f"  {'!! ' if wrong else ''}{text}")
+    def shot(self, name="now", settle=0):
+        f = self.dir / f"{name}.png"; self.do("shot", I, f, "--settle", settle); return f
+    def screen(self):
+        words = sh(here / "tools/lab/screen", self.shot())[1].split() + ["none", 0, 0, 0]
+        return words[0], float(words[2]), float(words[3])
+    def until(self, state, seconds, keys={}):
+        end = time.time() + seconds
+        while time.time() < end:
+            st, x, y = self.screen()
+            if st == state: return x, y
+            if st in keys: self.do("key", I, keys[st])
+            self.pause(1.5)
+        raise Stop(1, f"no {state} screen after {seconds} s: see now.png")
+    def small(self, f):
+        import numpy as np
+        from PIL import Image
+        return np.asarray(Image.open(f).convert("L").resize((240, 135), Image.BOX)).astype(float)
+    def differs(self, f, g): import numpy as np; return float(np.abs(self.small(f) - self.small(g)).mean())
+    def where(self): j = json.loads(self.do("where", I)); return j.get("result", j)
+    def head(self): return self.do("call", I, "head").replace("\n", " ")
+
+    def step(self, name, during, seconds=0):  # the log's lines of 300 frames that lie wholly in it count
+        say(name); self.rows.append({"name": name, "notes": []}); since, t = len(self.log()), time.time()
+        row = self.rows[-1]
+        try:
+            during()
+            while time.time() - t < seconds: self.pause(1)
+            end = time.time() + 25
+            while len(order.findall(text := self.log()[since:])) < 2 and time.time() < end and (order.search(self.log()) or not perf.search(text)): self.pause(1)
+        finally: row.update(numbers(self.log()[since:]))
+        say("  " + ", ".join(f"{k} {row[k]}" for k in ("checked", "early", "late", "main stale", "main other", "effects stale", "effects other", "fps", "worst ms")) + f", {len(row['odd'])} odd lines")
+        self.keep()
+        if row["early"] or row["late"]: raise Stop(6, f"the order counters aren't 0 in {name}: early {row['early']}, late {row['late']}")
+    def look(self, name, seconds=8): self.step(name, lambda: self.shot(name, 1), seconds)
+    def around(self, name, pitch=-3):
+        def go():
+            yaw = self.where()["camera"]["yaw"]
+            for i in range(1, 9):
+                self.do("turn", I, f"{(yaw + 45 * i + 180) % 360 - 180:.1f}", pitch, "--tolerance", 4)
+                if i % 2: self.shot(f"{name}-{45 * i}")
+        self.step(name, go)
+    def held(self, name, seconds):  # W held; how fast it went, in m/s
+        speed = []
+        def go():
+            a = self.where()["player"]; t = time.time()
+            self.do("key", I, "w", "--down")
+            try:
+                self.pause(seconds / 2); self.shot(name); self.pause(seconds / 2); b = self.where()["player"]
+            finally: lab("key", I, "w", "--up")
+            speed.append(math.dist(a[:2], b[:2]) / (time.time() - t)); self.note(f"{speed[0]:.1f} m/s")
+        self.step(name, go)
+        return speed[0]
+
+    def begin(self):
+        if why := free(): raise Stop(3, "not free: " + why)
+        if a.hold and not Path(a.hold).exists(): raise Stop(1, f"{a.hold} isn't there: another job may use the card")
+        say(f"{(gb := memory()):.1f} GB available; on the card: " + ", ".join(card()))
+        if gb < 14: raise Stop(1, f"only {gb:.1f} GB of memory available, a launch needs 14; nothing was closed to make room")
+        threading.Thread(target=self.guard, daemon=True).start()
+        self.do("up", I, timeout=300)
+        self.do("fixture", "install", I, a.save)
+        self.do("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=0", "RefreshRate=165", "WindowMode=3", f"FullscreenWidth={W}", f"FullscreenHeight={H}", "MaxFPS=0")))
+        self.writer = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", root / "hypxr-eyes"])
+        runs = lambda: {d.name for d in (root / "runs").glob("r*") if d.name[1:].isdigit()}
+        before = runs()
+        code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.set.items()), timeout=420)
+        if new := runs() - before:
+            self.folder = root / "runs" / max(new, key=lambda n: int(n[1:]))
+            self.dir = out / (self.folder.name + (f"-{a.tag}" if a.tag else "")); self.dir.mkdir(parents=True, exist_ok=True)
+        self.check()
+        if code or not new: raise Stop(1, "not launched: " + text.strip()[-400:])
+        self.menu = self.until("menu", 240, {"title": "Return"})
+        self.quiet = len(self.log()); say(f"{self.folder.name}: main menu after {time.time() - self.began:.0f} s")
+    def title(self):
+        x, y = self.menu
+        def go():
+            for _ in range(3):
+                self.do("click", I, f"{x:.4f}", f"{y + .174:.4f}", "--expect-change"); self.pause(5)
+                if self.screen()[0] == "menu": raise Stop(1, "still the main menu after the click on Options: see now.png")
+                self.do("key", I, "Escape"); self.until("menu", 30)
+        self.step("title", go)
+    def load(self):
+        code, text = sh(here / "tools/lab/dt", "--instance", I, "--story", timeout=330)
+        self.check()
+        if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
+        self.pause(4); self.home = self.where()
+        say(f"in the world after {time.time() - self.began:.0f} s; " + re.sub(r"\s+", " ", self.head())[:400])
+    def stand(self): self.look("stand", 12)
+    def turn(self): self.around("turn")
+    def walk(self): self.held("walk", 9)
+    def menus(self):  # the keys and places are the game's defaults, seen live in r12
+        def opened(name, i, act, before):
+            act(); self.pause(3); f = self.shot(f"{name}-{i}")
+            if (d := self.differs(before, f)) < 8: raise Stop(1, f"{name} didn't open ({d:.0f} of 255 changed)")
+            return f
+        def closed(name, f):
+            self.do("key", I, "Escape"); self.pause(3)
+            if self.differs(f, now := self.shot()) < 8: raise Stop(1, f"{name} didn't close")
+            return now
+        for name, key in (("map", "m"), ("inventory", "i"), ("pause", "Escape")):
+            def go():
+                for i in range(3):
+                    f = opened(name, i, lambda: self.do("key", I, key), shutil.copy(self.shot(), self.dir / "before.png"))
+                    if name == "pause": closed("Options", opened("options", i, lambda: self.do("click", I, .175, .238), f))
+                    closed(name, f)
+            self.step(name, go)
+    def ride(self):
+        def call():
+            self.do("key", I, "x", "--hold", 1200); self.pause(7); self.shot("mount-called")
+            self.do("key", I, "e", "--hold", 600); self.pause(4); self.shot("mounted")
+        self.step("call the mount", call)
+        self.riding = self.held("ride", 12) > 7.5
+        if self.riding: self.do("key", I, "e", "--hold", 600); self.pause(3); self.shot("dismounted")
+        else: self.note("on foot, by the speed: is x (held) and then e right for the mount?", True)
+    def go(self, *place): self.do("teleport", I, *place, timeout=180); self.pause(5)
+    def market(self): self.step("teleport", lambda: self.go("alexandria-port")); self.around("market")
+    def hall(self):
+        self.step("teleport far", lambda: self.go("siwa-buried-hall")); self.look("hall", 12); self.around("hall-turn", -5); self.held("hall-walk", 4)
+    def back(self): self.step("teleport back", lambda: self.go("--", *(f"{v:.2f}" for v in self.home["player"][:3])))
+    def flat(self):
+        units = self.set.get("world.npc_units") or re.search(r"^npc_units=(\S+)", (mod / "pharos.ini").read_text(), re.M)[1]
+        self.do("set", I, "pharos:[head]mode=off", "pharos:[world]npc_units=1", "--wait"); self.pause(3)
+        self.look("flat stand", 20); self.around("flat turn"); self.held("flat walk", 9); self.look("flat stand again", 20)
+        self.do("set", I, f"pharos:[head]mode={self.set['head.mode']}", f"pharos:[world]npc_units={units}", "--wait"); self.pause(3)
+        self.look("head on again", 12)
+    def more(self):
+        f, done, until, last = Path("more"), 0, time.time() + a.more, time.time() + 1200
+        say(f"waiting {a.more} s for lines in {f.resolve()}")
+        while time.time() < min(until, last):
+            lines = f.read_text().splitlines() if f.exists() else []
+            for line in lines[done:]:
+                done += 1; words = shlex.split(line); say("> " + line)
+                try:
+                    if not words: continue
+                    if words[0] == "end": return
+                    if words[0] in ("ride", *steps[1:]): getattr(self, words[0])()
+                    elif words[0] == "look": self.look(words[1], float(words[2]))
+                    elif words[0] == "set": print(lab("set", I, *(f"pharos:[{w.split('.', 1)[0]}]{w.split('.', 1)[1]}" for w in words[1:]), "--wait")[1])
+                    elif words[0] in ("key", "turn", "teleport", "click", "call", "mouse"): print(lab(words[0], I, *words[1:], timeout=180)[1][-600:], flush=True)
+                    else: say("  not a line I know")
+                except (IndexError, ValueError) as e: say(f"  {type(e).__name__}: {e}")
+                except Stop as s:
+                    if s.code != 1 or self.over: raise
+                    say(f"  !! {s}")
+                self.shot("more", .5); until = time.time() + a.more
+            self.pause(1)
+
+    def keep(self):
+        for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):
+            for d in (self.folder, root):
+                if (d / f).exists(): shutil.copy2(d / f, self.dir / f); break
+        kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
+        (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
+        (self.dir / "build.txt").write_text(f"{build}, save {a.save}, {json.dumps(self.set)}\n")
+        (self.dir / "steps.json").write_text(json.dumps([r for r in self.rows if "lines" in r], indent=1))
+    def run(self):
+        result = 0
+        try:
+            self.begin()
+            if "title" in chosen: self.title()
+            if a.more or set(chosen) - {"title"}: self.load()
+            try:
+                for s in chosen:
+                    if s != "title": getattr(self, s)()
+            except Stop as s:
+                if s.code != 1 or self.over or not a.more: raise
+                say(f"!! {s}; the rest by hand")
+            if a.more: self.more()
+        except Stop as s: result = (self.over or s).code; say(f"STOP: {self.over or s}")
+        except KeyboardInterrupt: result = 1; say("STOP: interrupted")
+        except Exception as e: result = 1; say(f"STOP: {type(e).__name__}: {e}")
+        finally:
+            end = time.time() + 30  # a picture that stands still may be a hang whose Xid is on its way
+            while result in (0, 1) and self.folder and not self.over and time.time() < (end if result else 0) + 1:
+                try:
+                    if x := xids(self.began): result = 5; say("STOP: Xid: " + x[0])
+                except Stop: break
+                if not result: break
+                time.sleep(2)
+            self.ended.set()
+            if result == 5: hang.write_text(f"world-look, {self.folder and self.folder.name}: {self.dir}\n"); time.sleep(8)  # the kernel's lines
+            try: self.dir and self.keep()
+            except Exception as e: say(f"not everything was kept: {e}")
+            lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
+            if code and '"container_up": true' in lab("show", I)[1]: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
+            if self.writer:
+                self.writer.terminate()
+                try: self.writer.wait(10)
+                except subprocess.TimeoutExpired: self.writer.kill()
+                (root / "hypxr-eyes").unlink(missing_ok=True)
+        if self.dir: report(self.dir)
+        say(f"{'done' if not result else 'ended early'} after {time.time() - self.began:.0f} s")
+        return result
+
+out.mkdir(parents=True, exist_ok=True)
+result = 1
+code, text = lab("edit", I, f"display={W}x{H}@165")
+if code: sys.exit(text)
+try: result = Launch().run()
+finally:
+    code, text = lab("edit", I, f"display={own}")
+    say(f"{I} has display={own} again" if not code else f"SET {I} BACK YOURSELF: quiver lab edit {I} display={own}: {text.strip()[-200:]}")
+sys.exit(result)

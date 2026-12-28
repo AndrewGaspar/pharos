@@ -89,7 +89,7 @@ So while stereo runs:
 The data comes from the same kind of cached shadow (`Map(WRITE_DISCARD)` of those buffer sizes, any
 context).
 
-**Which write a bind reads** (`written.h`, `writes.h`; *test* `written_test.cpp`, `writes_test.cpp`; *live* in the menus only, not yet in the world). A context's own write counts
+**Which write a bind reads** (`written.h`, `writes.h`; *test* `written_test.cpp`, `writes_test.cpp`; *live* in the menus and on a story save). A context's own write counts
 within its command list; otherwise the newest write of any context does. Until 2026-12-28 the context's own last write was
 used however old it was. A new buffer at a released one's address starts with nothing known, or its first contents.
 
@@ -106,6 +106,12 @@ used however old it was. A new buffer at a released one's address starts with no
   writer ran" or had "another write ran after it", judged when the list runs. The last two should be 0.
   In eight launches (main menu and Options, 3D and head window on, *live*, build 4a817716) both were 0.00 in every line, with up to 132 such
   reads a frame. `PassParams` and `InstanceParams` were never older than the newest there; the effect cameras' own copies were, up to twice a frame around Options.
+  In the world too (*live*, `tools/lab/world-look`, build bc8f8d0c, 3840x2160, head window on and off, 18 minutes: Alexandria, Giza, the
+  buried hall near Siwa, map, inventory, pause menu with Options, teleports) both were 0.00 in every line, with up to 645 such reads and 6,900
+  `InstanceParams` binds a frame, and neither those nor `PassParams` were ever stale. Not run: a ride, a cutscene, the night.
+- **What it costs** (*measured*, once each, the same view from a fresh start, 3840x2160 half side by side, head window off): 16.25 ms a frame
+  over 20 s with this rule, 16.41 ms with the build before it; the spread within a run is 0.1 to 0.2 ms, so no cost shows. Offline, threads that do nothing else but
+  4,300 writes and reads a frame need up to 0.5 ms each.
 - **Creating a buffer takes no context's lock** (*static*, and *test* `writes_test.cpp` under ThreadSanitizer). Buffers are created with other
   locks held, D3D's own among them (`marker_history_filter`), so `created` only notes the time under a lock that nothing else is
   taken under; a context's older write then doesn't count. What `read` returns is a copy or the context's own entry, which only
