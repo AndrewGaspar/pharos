@@ -26,9 +26,9 @@ table in every game, with about the same experience. This page is written by `sc
 | Valhalla | Bifrost | D3D12 |
 | Syndicate | Gaslight | D3D11, engine code shared with Unity (anvil11) |
 | Unity | Lumière | D3D11, engine code shared with Syndicate (anvil11) |
-| Mirage | none yet | D3D12, on Bifrost's renderer. Everything in the mod is off by default so far |
-| Shadows | none yet | D3D12, the newer engine it shares with Resynced. Not run yet |
-| Black Flag Resynced | none yet | D3D12, the newer engine it shares with Shadows. Runs in the lab, into the world, and accepts the logging probe (r5) |
+| Mirage | Fanous | D3D12, on Bifrost's renderer. Everything in the mod is off by default so far |
+| Shadows | Andon | D3D12, the newer engine it shares with Resynced. Not run yet |
+| Black Flag Resynced | Sternlight | D3D12, the newer engine it shares with Shadows. Runs in the lab, into the world, and accepts the logging probe (r5) |
 
 ## The table
 
@@ -674,7 +674,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 </details>
 
-### Mirage
+### Mirage (Fanous)
 
 1 lab, 6 built, 1 game, 11 on paper, 26 no, 2 n/a, 20 ?.
 
@@ -766,7 +766,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 </details>
 
-### Shadows
+### Shadows (Andon)
 
 1 built, 10 on paper, 37 no, 2 n/a, 17 ?.
 
@@ -852,7 +852,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 </details>
 
-### Black Flag Resynced
+### Black Flag Resynced (Sternlight)
 
 1 built, 2 game, 14 on paper, 35 no, 2 n/a, 13 ?.
 

@@ -58,6 +58,7 @@ note = "D3D11, engine code shared with Syndicate (anvil11)"
 [[game]]
 id = "mirage"
 name = "Mirage"
+mod = "Fanous"
 options = ["dist/options/mirage.toml"]
 note = "D3D12, on Bifrost's renderer. Everything in the mod is off by default so far"
 priority = true
@@ -65,6 +66,7 @@ priority = true
 [[game]]
 id = "shadows"
 name = "Shadows"
+mod = "Andon"
 survey = true
 priority = true
 note = "D3D12, the newer engine it shares with Resynced. Not run yet"
@@ -73,6 +75,7 @@ doing = "the agent on Shadows"
 [[game]]
 id = "blackflag"
 name = "Black Flag Resynced"
+mod = "Sternlight"
 survey = true
 priority = true
 note = "D3D12, the newer engine it shares with Shadows. Runs in the lab, into the world, and accepts the logging probe (r5)"

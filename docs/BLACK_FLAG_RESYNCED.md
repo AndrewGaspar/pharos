@@ -1,7 +1,7 @@
 # Assassin's Creed Black Flag Resynced: survey
 
 Ubisoft product 66088, Steam app 3751950, `ACBlackFlag.exe`, Anvil, Direct3D 12. This is a survey for a
-future port. No port is built. **The game runs in the lab, into the world, and accepts our logging `d3d12.dll`** (runs r1 to r11).
+future port, **Sternlight**. No port is built. **The game runs in the lab, into the world, and accepts our logging `d3d12.dll`** (runs r1 to r11).
 
 How each claim is established: **static** (read from the installed files: names, versions, imports, plain
 strings), **live** (seen in lab runs r1 to r11 of the instance `resynced`, 2026-12-27, below), **config** (the `ACBlackFlag.ini` in our lab clone of an installed copy that has been played),

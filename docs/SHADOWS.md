@@ -1,6 +1,6 @@
 # Assassin's Creed Shadows: survey for a port
 
-Ubisoft product 1081, Steam app 3159330, `ACShadows.exe`, Anvil, Direct3D 12. No port exists yet.
+Ubisoft product 1081, Steam app 3159330, `ACShadows.exe`, Anvil, Direct3D 12. Its mod will be called **Andon**; no port exists yet.
 
 Each claim says how it was established. **Static**: read from the installed files on rayblaster on
 2026-12-27 (executable built 2026-08-13). **Public**: from a named public source, not checked by us.
