@@ -16,7 +16,9 @@ Everything below names how it was established: *test* (offline), *static* (read 
   - **Life-size** draws one metre of the game as one metre behind the display. The picture shows as much as a
     real window that size would (67.6 % of the game's view at 600 mm), and 150 mm moves the camera 0.146 m (*live*).
 - `viewer`: `fixed` (the position in `at`), `eyes` (HypXRland's eye page, `src/xr/eye_page.h`) or `openxr`
-  ([OPENXR.md](OPENXR.md)).
+  ([OPENXR.md](OPENXR.md)). `eyes` without a running `hypxr-eyes` is a fixed viewer in front of the display, and the
+  picture eases to the real one when the page appears (*test*: the page's reader under Proton). The options show which
+  ("Window view follows").
 - `motion`, `reach`, `depth`: the share of the movement used, its limit, and the share of the eye distance used.
 
 ## How it works
