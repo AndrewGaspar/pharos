@@ -22,8 +22,10 @@ void invalidate_native_eyes();
 bool unjitter_ui_camera(bool right_eye);
 bool observe_depth_camera(ID3D11DeviceContext* context);
 // Valid only inside the outer game Present following a successful binocular pack.
-// fg_colors AddRefs the two native-sized sources for the caller.
-bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right);
+// fg_colors AddRefs the two native-sized sources for the caller. wide: each eye has its own full half of the
+// frame, else both are squeezed; swapped: the left eye is in the right half.
+bool fg_colors(IDXGISwapChain* chain, ID3D11Texture2D** left, ID3D11Texture2D** right, bool* wide = nullptr,
+               bool* swapped = nullptr);
 bool compose_generated(ID3D11Texture2D* target, ID3D11Texture2D* left, ID3D11Texture2D* right);
 bool packed_pair(IDXGISwapChain* chain);
 void end_present();

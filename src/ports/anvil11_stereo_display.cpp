@@ -8,6 +8,7 @@
 #include "core/hyprland.h"
 #include "core/quiver.h"
 #include "core/vtidx.h"
+#include "ports/anvil11_sr.h"
 
 namespace anvil11::stereo_display {
 namespace {
@@ -58,10 +59,7 @@ HWND owned_window(IDXGISwapChain* chain) {
 }
 
 bool matches_buffer(IDXGISwapChain* chain, ID3D11Texture2D* target) {
-  ComPtr<ID3D11Texture2D> real;
-  using GetBuffer = HRESULT STDMETHODCALLTYPE(IDXGISwapChain*, UINT, REFIID, void**);
-  return SUCCEEDED(aco::orig<GetBuffer>(chain, aco::vt::SwapChain_GetBuffer)(chain, 0, IID_PPV_ARGS(&real))) &&
-         real.Get() == target;
+  return target && sr::present_target(chain).Get() == target;
 }
 }  // namespace
 

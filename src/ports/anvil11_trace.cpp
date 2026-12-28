@@ -22,6 +22,7 @@
 #include "core/lab.h"
 #include "core/log.h"
 #include "core/vtidx.h"
+#include "core/waits.h"
 #include "ports/anvil11_sr.h"
 #include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_hdr_hud.h"
@@ -742,9 +743,29 @@ bool is_cb(ID3D11Resource* r) {
   return d.BindFlags & D3D11_BIND_CONSTANT_BUFFER;
 }
 
+// Lab: how long the game's threads ask for query results ([debug] waits=1).
+HRESULT WINAPI hk_GetData(ID3D11DeviceContext* ctx, ID3D11Asynchronous* query, void* data, UINT size, UINT flags) {
+  const auto get = CTX_ORIG(hk_GetData, Context_GetData);
+  if (!aco::waits::on() || internal()) return get(ctx, query, data, size, flags);
+  HRESULT hr;
+  {
+    const aco::waits::Scope timer(aco::waits::Site::query);
+    hr = get(ctx, query, data, size, flags);
+  }
+  aco::waits::polled(query, hr != S_FALSE);
+  return hr;
+}
+
 HRESULT WINAPI hk_Map(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags,
                       D3D11_MAPPED_SUBRESOURCE* m) {
-  HRESULT hr = CTX_ORIG(hk_Map, Context_Map)(ctx, r, sub, type, flags, m);
+  const auto map = CTX_ORIG(hk_Map, Context_Map);
+  HRESULT hr;
+  if ((type == D3D11_MAP_READ || type == D3D11_MAP_READ_WRITE) && !internal()) {
+    const aco::waits::Scope timer(aco::waits::Site::readback);
+    hr = map(ctx, r, sub, type, flags, m);
+  } else {
+    hr = map(ctx, r, sub, type, flags, m);
+  }
   if (!game_context(ctx)) return hr;
 #ifdef ANVIL11_STEREO_REPLAY
   if (SUCCEEDED(hr) && m) {
@@ -933,6 +954,7 @@ void hook_context(ID3D11DeviceContext* ctx) {
   hook_vtable(ctx, Context_CopySubresourceRegion, reinterpret_cast<void*>(hk_CopySubresourceRegion));
   hook_vtable(ctx, Context_ResolveSubresource, reinterpret_cast<void*>(hk_ResolveSubresource));
   hook_vtable(ctx, Context_Map, reinterpret_cast<void*>(hk_Map));
+  if (aco::lab_active()) hook_vtable(ctx, Context_GetData, reinterpret_cast<void*>(hk_GetData));
   hook_vtable(ctx, Context_Unmap, reinterpret_cast<void*>(hk_Unmap));
   hook_vtable(ctx, Context_UpdateSubresource, reinterpret_cast<void*>(hk_UpdateSubresource));
   hook_vtable(ctx, Context_ExecuteCommandList, reinterpret_cast<void*>(hk_ExecuteCommandList));

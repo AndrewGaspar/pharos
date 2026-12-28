@@ -32,8 +32,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
 // from the same evaluation index. Returns false if the caller should present the rendered pair.
 bool fg12_present_stereo(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                          const FgStereoInputs& inputs);
-#ifndef ANVIL11_FG
-// Stereo pairs through the present thread: the caller (stereo/stereo.cpp) has packed both eyes into the
+// Stereo pairs through the present thread: the caller (stereo/stereo.cpp, ports/anvil11_fg.cpp) has packed both eyes into the
 // texture of fg12_ensure_proxy (or the proxy the game draws into) and passes each eye's own inputs. The
 // generated pairs are packed the same way on the present thread. Presents the packed frame alone when
 // there is nothing to generate; false only without such a proxy.
@@ -48,6 +47,10 @@ struct FgPair {
 };
 bool fg12_present_pair(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent real, HRESULT* hr, uint64_t frames,
                        const FgPair& pair);
+#ifdef ANVIL11_FG
+// Whether both eyes' inputs belong together and fit a frame of the pair (fg12_present_pair's `matched`).
+bool fg12_stereo_matched(const FgStereoInputs& inputs);
+#else
 // What the player is told about Frame Generation in 3D: `shown` in Quiver, which cuts texts at 48 bytes
 // (quiver_mod.h; a longer one doesn't compile), and `log`, the whole reason, in pharos.log.
 struct FgNote {
