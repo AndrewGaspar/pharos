@@ -8,30 +8,31 @@ side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start o
   fg      Frame Generation with half side by side: window Quality, half Native, half Quality, then its own pictures  about 4
   fsr     a start with FSR and half Native, then half Quality                                                        about 3
 Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
-It refuses unless tools/lab/hang-runs A, A0 and H are through without a hang in --gate, and after a hang (HANG there), whichever
-of the two found it. A new NVIDIA Xid, or no frame rate in the log for 12 s, is one: only the instance is stopped. Every 10 s:
+It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
+found with. A new NVIDIA Xid, or no frame rate in the log for 12 s, is one: only the instance is stopped. Every 10 s:
 nobody may play (--beat, --free). Before each launch: 14 GB of memory must be free. The instance must be down, yours, net=quiver-only, without a graphics profile; it gets
 display=3840x2160@165 while this runs and its own display back at the end.
-  --mod DIR (build/mod-half)   the package to run: any with [stereo] eye_size, such as a merged build's build/mod
+  --mod DIR (build/mod)   the package to run: any with [stereo] eye_size, such as a merged build's build/mod
   --instance NAME (pharos-hang)   --out DIR (build/half-check)   --spot "X Y Z YAW PITCH"
   --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
   --beat FILE   ask no --free: somebody else says every 30 s that nobody plays by touching FILE
+  --build SHA   the first 12 digits of d3d11.dll's SHA-256 (the v43 candidate's)
   --on HOST     run it on HOST's lab (ssh), under `quiver lab gpu`: tools and mod are copied to HOST's ~/.cache/pharos-half, --free
                 is asked here (--mod is a folder here); the pictures come back to OUT/HOST and are compared here
   --report DIR  only the comparison, of the pictures in DIR (OUT/HOST or OUT)
-Exit: 0 done (read the lines with "!!"), 1 trouble, 3 somebody plays, 4 the hang runs aren't through, 5 a hang."""
-import argparse, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
+Exit: 0 done (read the lines with "!!"), 1 trouble, 3 somebody plays, 4 refused by hang_record.py, 5 a hang."""
+import argparse, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
+import hang_record
 here = Path(__file__).resolve().parents[2]
 W, H = 3840, 2160
-base = {"stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "stereo.eye_size": "window", "upscaler.quality": "quality",
-        "head.mode": "off", "world.lod_distance": "2", "fg.mode": "off", "reflex.fps_limit": "0"}
+base = hang_record.person | {"stereo.eye_size": "window", "reflex.fps_limit": "0"}
 starts = {"sizes": {}, "switch": {"stereo.eye_size": "half"}, "fg": {"fg.mode": "d3d12", "fg.enabled": "1"},
           "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"}}
 scale = {"native": 1, "quality": .667, "balanced": .58, "performance": .5}
 p = argparse.ArgumentParser(add_help=False)
-for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod-half"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
-                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""),
+for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("build", hang_record.build),
                       ("spot", "898.180 157.941 212.163 90 -8")):  # giza-sphinx (tools/locations.txt)
     p.add_argument("--" + name, default=str(default))
 p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
@@ -134,7 +135,7 @@ def there():  # the same on another machine, for as long as this one finds that 
     subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{far}/mod/"], check=True)
     if not ask() and not a.dry: print(f"not free: {a.free}"); return 3
     threading.Thread(target=guard, daemon=True).start()
-    command = shlex.join(["tools/lab/half-check", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free", "--spot", a.spot,
+    command = shlex.join(["tools/lab/half-check", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free", "--build", a.build, "--spot", a.spot,
                           *(["--dry"] if a.dry else []), *a.launch])
     if not a.dry: command = f"quiver lab gpu --for {shlex.quote(I)} -- {command}"
     try:
@@ -157,16 +158,6 @@ def free():
         return "" if f.exists() and time.time() - f.stat().st_mtime < 240 else "the other machine says somebody plays, or is gone"
     code, text = sh(os.path.expanduser(a.free), timeout=150)
     return text.strip()[:300] or "somebody plays" if code else ""
-def hang_runs():  # "" when A, A0 and H are through and clean
-    if (gate / "HANG").exists(): return "a hang: " + (gate / "HANG").read_text().strip()
-    left = []
-    for run in ("A", "A0", "H"):
-        d, n = gate / run, gate / run / "rounds"
-        done = int(n.read_text()) if n.exists() else 0
-        results = [json.loads(f.read_text()).get("result") for f in d.glob("r*/settings.json")]
-        if (d / "hung").exists() or 5 in results: return f"run {run} hung"
-        if done < 30: left.append(f"{run} {done}/30")
-    return "not through: " + ", ".join(left) if left else ""
 def xids(since):
     code, text = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}")
     if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
@@ -190,9 +181,9 @@ own_display = f"{field(manifest, 'width')}x{field(manifest, 'height')}@{field(ma
 mod = Path(a.mod)
 if "\neye_size=" not in (mod / "pharos.ini").read_text(): sys.exit(f"{mod} isn't a build with [stereo] eye_size")
 xids(time.time())  # the kernel's log can be read
-why = hang_runs()
-say(f"build {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; hang runs: {why or 'A, A0 and H are clean'}")
-if a.dry: say(f"would run: {' '.join(a.launch)}; {free() or 'nobody plays'}"); sys.exit(0)
+why = hang_record.refuses(gate, mod, a.build, out)
+say(f"build {hang_record.digest(mod)} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; {hang_record.machine()}; {why or 'the hang runs with the fix are clean'}")
+if a.dry: say(f"would run: {' '.join(a.launch)}; {free() or 'nobody plays'}"); sys.exit(4 if why else 0)
 if why: say("STOP: " + why); sys.exit(4)
 
 # ---- One launch --------------------------------------------------------------------------------------------------
@@ -377,7 +368,7 @@ class Launch:
         if self.steps: self.steps[-1]["notes"] += [f"log, {n} times: {l[-220:]}" for n, l in list(bad.values())[:15]]
         kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
         (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
-        (self.dir / "build.txt").write_text(f"{hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()}  d3d11.dll\n")
+        (self.dir / "build.txt").write_text(f"d3d11.dll {hang_record.digest(mod)}\n{hang_record.machine()}\n{self.set}\n")
         (self.dir / "gpu-programs.txt").write_text(sh("nvidia-smi", timeout=20)[1])
         (self.dir / "steps.json").write_text(json.dumps(self.steps, indent=1))
     def run(self):
