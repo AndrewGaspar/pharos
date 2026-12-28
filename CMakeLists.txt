@@ -295,17 +295,30 @@ add_library(anvil12-probe SHARED EXCLUDE_FROM_ALL src/ports/anvil12_probe.cpp sr
 set_target_properties(anvil12-probe PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe/lib")
+# The same with a sideways move of the game's view, off unless anvil12-probe.ini says [shift] enabled=1 (docs/ANVIL12_VIEW.md).
+# The start of the shared base for a second eye in Shadows and Resynced; lab only, not a mod either.
+add_library(anvil12-view SHARED EXCLUDE_FROM_ALL src/ports/anvil12_probe.cpp src/ports/anvil12_state.cpp
+  src/ports/anvil12_device.cpp src/ports/anvil12_lists.cpp src/ports/anvil12_streamline.cpp src/ports/anvil12_camera.cpp
+  src/ports/anvil12_shift.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_probe.def)
+set_target_properties(anvil12-view PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view"
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view/lib")
+target_compile_definitions(anvil12-view PRIVATE ANVIL12_VIEW)
 add_executable(anvil12-probe-test EXCLUDE_FROM_ALL tools/probe/anvil12_probe_test.cpp)
 set_target_properties(anvil12-probe-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
 target_link_libraries(anvil12-probe-test PRIVATE d3d12 dxgi)
+add_executable(anvil12-view-test EXCLUDE_FROM_ALL tools/probe/anvil12_view_test.cpp)
+set_target_properties(anvil12-view-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
+target_link_libraries(anvil12-view-test PRIVATE d3d12 dxgi)
 # A stand-in for NVIDIA's Streamline in that test.
 add_library(anvil12-streamline-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_streamline_standin.cpp)
 set_target_properties(anvil12-streamline-standin PROPERTIES OUTPUT_NAME sl.interposer PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test/lib")
 add_dependencies(anvil12-probe-test anvil12-streamline-standin)
-foreach(target anvil12-probe anvil12-probe-test anvil12-streamline-standin)
+foreach(target anvil12-probe anvil12-view anvil12-probe-test anvil12-view-test anvil12-streamline-standin)
   target_include_directories(${target} PRIVATE src)
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
   target_compile_options(${target} PRIVATE -Wall -Wno-unknown-pragmas)

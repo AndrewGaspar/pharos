@@ -98,6 +98,8 @@ Bifrost today mirrors the first command list interface only. It has no handling 
 - **Patched per view:** only the camera constants, moved left on even frames and right on odd ones.
 - **Shared:** everything, so temporal effects smear by design. It is never a shippable mode.
 - **Cost:** the same as one eye.
+- **Built, not run in a game:** the same move by a set distance in one picture, with the list of every place the camera reaches and
+  the faults to look for: [ANVIL12_VIEW.md](ANVIL12_VIEW.md).
 - **What it answers:** which constant buffers hold the camera, whether virtual geometry culls correctly for a moved
   camera, and which effects keep a camera of their own. Bifrost has this mode (`preview_pair=1`).
 - **Kill for B as well:** geometry culled wrongly with every camera copy found and moved. That would mean culling

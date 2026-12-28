@@ -7,7 +7,7 @@ set -euo pipefail
 if [[ -z ${PROBE_TEST_INNER:-} ]]; then
   # A display of its own: nothing may appear on the desktop, so there is no way on without gamescope.
   PROBE_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep -E '^(plain|off|on|outside):|FAILED|PASSED|^  ' || true; }
+    { grep -E '^(plain|off|on|outside|followed|view-[a-z]+):|FAILED|PASSED|^  ' || true; }
   exit "${PIPESTATUS[0]}"
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
@@ -28,12 +28,13 @@ sys=$WINEPREFIX/drive_c/windows/system32
 rm -f "$sys"/{d3d12,d3d12core,dxgi}.dll
 cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys/"
 
-run() {  # name, probe: none|off|on, "outside" for a run without the lab's folder
+run() {  # name, probe: none|off|on|view (with the sideways move on), "outside" for a run without the lab's folder
   local dir=$work/$1; rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
   cp "$build/ports/anvil12-probe-test/anvil12-probe-test.exe" "$dir/game/"
   if [[ $2 != none ]]; then
-    cp "$build/ports/anvil12-probe/d3d12.dll" "$dir/game/"
-    printf '[probe]\r\nenabled=%d\r\ncapture_at=20\r\n' "$([[ $2 == on ]] && echo 1 || echo 0)" > "$dir/game/anvil12-probe.ini"
+    cp "$build/ports/anvil12-$([[ $2 == view ]] && echo view || echo probe)/d3d12.dll" "$dir/game/"
+    printf '[probe]\r\nenabled=%d\r\ncapture_at=20\r\n' "$([[ $2 != off ]] && echo 1 || echo 0)" > "$dir/game/anvil12-probe.ini"
+    [[ $2 != view ]] || printf '[shift]\r\nenabled=1\r\ndistance=0.1\r\n' >> "$dir/game/anvil12-probe.ini"
   fi
   cp "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
   local lab="Z:${dir//\//\\}\\out"; [[ ${3:-} != outside ]] || lab=
@@ -41,13 +42,29 @@ run() {  # name, probe: none|off|on, "outside" for a run without the lab's folde
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "$1: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
   echo "$1: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
-run plain none; run off off; run on on; run outside on outside
+run plain none; run off off; run on on; run outside on outside; run followed view
+# The sideways move (docs/ANVIL12_VIEW.md): its own program compares what the GPU reads with a camera that stands there.
+view() {  # name, [shift] enabled, distance in the ini, then the program's arguments: the distances to expect
+  local dir=$work/$1 enabled=$2 distance=$3; shift 3
+  rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
+  cp "$build/ports/anvil12-probe-test/anvil12-view-test.exe" "$build/ports/anvil12-view/d3d12.dll" "$dir/game/"
+  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\n' "$enabled" "$distance" > "$dir/game/anvil12-probe.ini"
+  echo 4 > "$dir/out/probe-capture"  # a capture of four presents
+  (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-view-test.exe "$@") \
+    > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "${dir##*/}: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
+  echo "${dir##*/}: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
+}
+view view-off 0 0.1 0; view view-still 1 0 0; view view-moved 1 0.1 0.1 -0.25; view view-back 1 0.1 0.1 0
 picture() { tr -d '\r' < "$work/$1/output.txt" | sed -n 's/^picture \([0-9a-f]*\).*/\1/p'; }
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ -n $(picture plain) && $(picture plain) == "$(picture off)" ]] || bad "the picture differs with the probe off"
 [[ $(picture plain) == "$(picture on)" ]] || bad "the picture differs with the probe on"
 [[ $(picture plain) == "$(picture outside)" ]] || bad "the picture differs outside the lab"
+[[ $(picture plain) == "$(picture followed)" ]] || bad "the move changes a picture that has no camera it knows"
 [[ $(ls "$work/outside/game" | wc -l) == 5 && -z $(ls "$work/outside/out") ]] || bad "outside the lab, it wrote something"
+[[ $(grep -c '^PRESENT' "$work/view-moved/out/probe/frame-1.txt") == 4 ]] || bad "a capture of four presents doesn't hold four"
+grep -q 'probe: [0-9]* presents and 0 Streamline frames' "$work/view-moved/out/anvil12-probe.log" || bad "no line with the present rate"
+grep -q 'shift: built in, off' "$work/view-off/out/anvil12-probe.log" || bad "the move is not off by default"
 grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Streamline's library loaded unnoticed"
 [[ $(grep -c 'streamline: sl[A-Za-z]* wrapped' "$work/on/out/anvil12-probe.log") == 4 ]] || bad "Streamline's four functions are not wrapped"
 [[ $(wc -l < "$work/off/out/anvil12-probe.log") == 1 ]] || bad "switched off, the log should be one line"

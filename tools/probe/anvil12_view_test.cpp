@@ -1,0 +1,294 @@
+// Checks the sideways move (src/ports/anvil12_shift.cpp) without a game: writes constant blocks shaped like
+// Resynced's, lets the GPU copy out what it reads, and compares that with blocks made for a camera that really
+// stands there.
+//   anvil12-view-test DISTANCE [SECOND]    the distance the DLL was set to; SECOND is set live, without b0/4
+#include <d3d12.h>
+#include <d3dcompiler.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+namespace {
+#define CHECK(x)                                                                                       \
+  do {                                                                                                 \
+    const HRESULT hr_ = (x);                                                                           \
+    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
+  } while (0)
+constexpr UINT frames = 200, turn_ends = 20, live_at = 96, live_by = 140;
+constexpr UINT scene_size = 5376, cull_size = 1280, still_size = 512;  // bytes
+const char shader[] = R"(
+cbuffer Scene : register(b0, space1) { float4 scene[336]; };
+cbuffer Cull : register(b0, space4) { float4 cull[80]; };
+cbuffer Still : register(b0, space5) { float4 still[32]; };
+cbuffer What : register(b1) { uint what, first; };
+RWStructuredBuffer<float4> output : register(u0);
+[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  output[first + id.x] = what == 0 ? scene[id.x] : what == 1 ? cull[id.x] : still[id.x];
+}
+)";
+
+// ---------------------------------------------------------------- what the engine derives from a camera
+struct M {  // clip = m * point: a row per vec4, as in the game's own blocks
+  double m[4][4]{};
+  M operator*(const M& o) const {
+    M r;
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j)
+        for (int k = 0; k < 4; ++k) r.m[i][j] += m[i][k] * o.m[k][j];
+    return r;
+  }
+  M turned() const {
+    M r;
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j) r.m[i][j] = m[j][i];
+    return r;
+  }
+};
+struct Camera {
+  double yaw, pitch, eye[3];
+  Camera beside(double s) const {
+    auto c = *this;
+    const M r = rotation();
+    for (int i = 0; i < 3; ++i) c.eye[i] += s * r.m[i][0];
+    return c;
+  }
+  M rotation() const {  // right, up and back axes in the columns
+    const double c = std::cos(yaw), s = std::sin(yaw), a = std::cos(pitch), b = std::sin(pitch);
+    return {{{c, s * b, -s * a, 0}, {s, -c * b, c * a, 0}, {0, a, b, 0}, {0, 0, 0, 1}}};
+  }
+  M to_world() const {
+    M r = rotation();
+    for (int i = 0; i < 3; ++i) r.m[i][3] = eye[i];
+    return r;
+  }
+  M to_view() const {
+    M r = rotation().turned();
+    for (int i = 0; i < 3; ++i) r.m[i][3] = -(r.m[i][0] * eye[0] + r.m[i][1] * eye[1] + r.m[i][2] * eye[2]);
+    return r;
+  }
+};
+M lens(double x, double y, double jx, double jy) { return {{{x, 0, jx, 0}, {0, y, jy, 0}, {0, 0, 1.55e-6, .1}, {0, 0, -1, 0}}}; }
+M unlens(double x, double y, double jx, double jy) {
+  return {{{1 / x, 0, 0, jx / x}, {0, 1 / y, 0, jy / y}, {0, 0, 0, -1}, {0, 0, 10, 1.55e-5}}};
+}
+struct Out {
+  std::vector<float> v;
+  explicit Out(UINT bytes) : v(bytes / 4) {}
+  void put(size_t at, const M& m) {
+    for (int i = 0; i < 16; ++i) v[at / 4 + i] = float(m.m[i / 4][i % 4]);
+  }
+  void put(size_t at, const double* p, double sign, double w) {
+    for (int i = 0; i < 3; ++i) v[at / 4 + i] = float(sign * p[i]);
+    v[at / 4 + 3] = float(w);
+  }
+};
+struct Frame {
+  Camera now, before;
+  double jx, jy;
+};
+constexpr double fx = 1.357995, fy = 2.414214;
+Out scene(const Frame& f, double s) {
+  const Camera c = f.now.beside(s), p = f.before.beside(s);
+  const M proj = lens(fx, fy, f.jx, f.jy);
+  Out o(scene_size);
+  o.put(64, c.to_world()), o.put(128, p.to_world()), o.put(192, c.rotation());
+  o.put(256, c.to_view()), o.put(320, c.rotation().turned()), o.put(384, p.rotation().turned());
+  o.put(448, proj), o.put(512, proj * c.to_view()), o.put(576, proj * p.to_view()), o.put(640, proj);
+  o.put(704, c.to_world() * unlens(fx, fy, f.jx, f.jy)), o.put(768, proj * c.rotation().turned());
+  o.put(912, c.eye, 1, 7), o.put(928, p.eye, 1, 0), o.put(944, c.eye, -1, 1);
+  o.put(960, (proj * p.to_view()).turned());
+  o.put(1024, (p.to_world() * unlens(fx, fy, f.jx, f.jy)).turned());
+  // Things that must stay: a direction, a snapped grid's origin, sizes.
+  const double sun[3] = {.36, .48, .8}, grid[3] = {-6272, 2312, 0}, size[3] = {1920, 1080, 1. / 1920};
+  o.put(1200, sun, 1, 0), o.put(1216, grid, 1, 8), o.put(1232, size, 1, 1. / 1080);
+  return o;
+}
+Out shadow(const Frame& f) {  // a sun shadow map's: its own view, an orthographic lens, the main camera's data beside it
+  Out o = scene(f, 0);
+  const Camera light{.7, -.9, {f.now.eye[0] - 80, f.now.eye[1] + 40, 120}};
+  o.put(64, light.to_world()), o.put(256, light.to_view());
+  o.put(448, M{{{.02, 0, 0, 0}, {0, .02, 0, 0}, {0, 0, .001, .5}, {0, 0, 0, 1}}});
+  return o;
+}
+Out cull(const Frame& f, double s) {
+  const M view = f.now.beside(s).to_view(), vp = lens(fx, fy, f.jx, f.jy) * view;
+  Out o(cull_size);
+  o.put(0, view), o.put(64, lens(fx, fy, f.jx, f.jy));
+  M planes;
+  for (int n = 0; n < 4; ++n) {
+    double length = 0;
+    for (int i = 0; i < 4; ++i) planes.m[n][i] = vp.m[3][i] + (n & 1 ? -1 : 1) * vp.m[n / 2][i];
+    for (int i = 0; i < 3; ++i) length += planes.m[n][i] * planes.m[n][i];
+    for (double& x : planes.m[n]) x /= std::sqrt(length);
+  }
+  o.put(128, planes), o.put(192, planes.turned()), o.put(256, vp.turned());
+  return o;
+}
+Out still(const Frame& f, double s) {
+  Out o(still_size);
+  o.put(0, f.now.beside(s).to_view()), o.put(128, f.now.beside(s).eye, 1, 1);
+  return o;
+}
+// The largest difference, in units of what 32 bits can hold at the size of the numbers involved.
+bool equal(const char* what, UINT frame, const float* got, const std::vector<float>& want, bool exact) {
+  for (size_t i = 0; i < want.size(); ++i) {
+    const double allowed = exact ? 0 : 2e-3 + 4e-7 * std::abs(want[i]);
+    if (std::abs(double(got[i]) - want[i]) > allowed) {
+      printf("FAILED: frame %u, %s byte %zu: the GPU read %.7g, expected %.7g\n", frame, what, i * 4, got[i], want[i]);
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  const double first = argc > 1 ? atof(argv[1]) : 0, second = argc > 2 ? atof(argv[2]) : first;
+  ComPtr<ID3D12Device> dev;
+  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
+  ComPtr<ID3D12CommandQueue> queue;
+  D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
+  CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"view-test";
+  RegisterClassW(&wc);
+  HWND window = CreateWindowW(L"view-test", L"view-test", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr);
+  ComPtr<IDXGIFactory2> factory;
+  CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+  DXGI_SWAP_CHAIN_DESC1 sd{};
+  sd.Width = sd.Height = 64, sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, sd.SampleDesc.Count = 1;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = 2, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  ComPtr<IDXGISwapChain1> chain;
+  CHECK(factory->CreateSwapChainForHwnd(queue.Get(), window, &sd, nullptr, nullptr, &chain));
+
+  const D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 1, 0},
+                                            {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 4, 1}};
+  D3D12_ROOT_PARAMETER rp[4]{};
+  rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, rp[0].DescriptorTable = {2, ranges};
+  rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, rp[1].Descriptor = {0, 5};
+  rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, rp[2].Constants = {1, 0, 2};
+  rp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+  const D3D12_ROOT_SIGNATURE_DESC rsd{4, rp, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+  ComPtr<ID3DBlob> blob, code, errors;
+  CHECK(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+  ComPtr<ID3D12RootSignature> root;
+  CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+  auto compile = reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
+  if (FAILED(compile(shader, sizeof(shader) - 1, "test", nullptr, nullptr, "main", "cs_5_1", 0, 0, &code, &errors)))
+    return printf("FAILED shader: %s\n", errors ? static_cast<char*>(errors->GetBufferPointer()) : "?"), 1;
+  D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+  pd.pRootSignature = root.Get(), pd.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+  ComPtr<ID3D12PipelineState> pipeline;
+  CHECK(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline)));
+
+  auto buffer = [&](D3D12_HEAP_TYPE type, UINT64 size, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
+    D3D12_HEAP_PROPERTIES hp{type};
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, d.Width = size, d.Height = 1, d.DepthOrArraySize = 1, d.MipLevels = 1;
+    d.SampleDesc.Count = 1, d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, d.Flags = flags;
+    ComPtr<ID3D12Resource> r;
+    CHECK(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r)));
+    return r;
+  };
+  // A ring of upload memory, like the game's, that comes round to the same addresses every fourth frame.
+  constexpr UINT slot_size = 16384, still_at = 4 * slot_size;
+  auto upload = buffer(D3D12_HEAP_TYPE_UPLOAD, still_at + 4096, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  auto output = buffer(D3D12_HEAP_TYPE_DEFAULT, slot_size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  auto readback = buffer(D3D12_HEAP_TYPE_READBACK, slot_size, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  char *mapped{}, *result{};
+  CHECK(upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
+  CHECK(readback->Map(0, nullptr, reinterpret_cast<void**>(&result)));
+  const auto va = upload->GetGPUVirtualAddress();
+
+  D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  ComPtr<ID3D12DescriptorHeap> visible;
+  CHECK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&visible)));
+  const UINT step = dev->GetDescriptorHandleIncrementSize(hd.Type);
+  ComPtr<ID3D12CommandAllocator> allocator;
+  CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+  ComPtr<ID3D12GraphicsCommandList> list;
+  CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
+  CHECK(list->Close());
+  ComPtr<ID3D12Fence> fence;
+  CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+  Camera last{.107, -.035, {-6267.691, 2315.388, 2.973}};
+  unsigned checked = 0;
+  for (UINT frame = 0; frame < frames; ++frame) {
+    Frame f{last, last, 1e-4 * (frame % 7) - 3e-4, 1e-3 * (frame % 5) - 2e-3};
+    if (frame && frame < turn_ends) f.now.eye[0] += .08, f.now.eye[1] -= .03, f.now.yaw += .002;
+    last = f.now;
+    const UINT slot = frame % 4, at = slot * slot_size;
+    // The game writes: the main view, a shadow view, the culling constants. The still block is written only once.
+    const auto a = scene(f, 0), b = shadow(f), c = cull(f, 0);
+    memcpy(mapped + at, a.v.data(), scene_size);
+    memcpy(mapped + at + 5632, b.v.data(), scene_size);
+    memcpy(mapped + at + 11264, c.v.data(), cull_size);
+    if (frame <= turn_ends) memcpy(mapped + still_at, still(f, 0).v.data(), still_size);
+    const auto cpu = visible->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(slot) * 4 * step;
+    const UINT64 where[4] = {va + at, va + at + 11264, va + at + 5632, va + at + 11264};
+    for (UINT i = 0; i < 4; ++i) {
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC view{where[i], i & 1 ? cull_size : scene_size};
+      dev->CreateConstantBufferView(&view, {cpu + SIZE_T(i) * step});
+    }
+    CHECK(allocator->Reset());
+    CHECK(list->Reset(allocator.Get(), pipeline.Get()));
+    ID3D12DescriptorHeap* heaps[] = {visible.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root.Get());
+    list->SetComputeRootConstantBufferView(1, va + still_at);
+    list->SetComputeRootUnorderedAccessView(3, output->GetGPUVirtualAddress());
+    const auto gpu = visible->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(slot) * 4 * step;
+    auto copy = [&](UINT table, UINT what, UINT to, UINT bytes) {
+      list->SetComputeRootDescriptorTable(0, {gpu + UINT64(table) * step});
+      const UINT values[2] = {what, to / 16};
+      list->SetComputeRoot32BitConstants(2, 2, values, 0);
+      list->Dispatch(bytes / 16, 1, 1);
+    };
+    // The shadow and the culling pass come before anything that reads the main view's block.
+    copy(2, 0, 5632, scene_size), copy(0, 1, 11264, cull_size), copy(0, 0, 0, scene_size), copy(0, 2, 12544, still_size);
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Transition = {output.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    list->ResourceBarrier(1, &barrier);
+    list->CopyResource(readback.Get(), output.Get());
+    CHECK(list->Close());
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    CHECK(queue->Signal(fence.Get(), frame + 1));
+    CHECK(fence->SetEventOnCompletion(frame + 1, event));
+    if (WaitForSingleObject(event, 20000) != WAIT_OBJECT_0) return printf("FAILED: the GPU did not finish\n"), 1;
+
+    // The setting is read every 30 presents.
+    const bool changed = argc > 2;
+    if (changed && frame == live_at) {
+      const std::string path = std::string(getenv("QUIVER_LAB_RUN_DIR")) + "\\anvil12-shift.ini";
+      FILE* ini = fopen(path.c_str(), "wb");
+      if (!ini) return printf("FAILED: no %s\n", path.c_str()), 1;
+      fprintf(ini, "[shift]\r\ndistance=%g\r\nskip=b0/3, b0/4/1280\r\n", second);
+      fclose(ini);
+    }
+    if (!changed || frame < live_at || frame > live_by) {
+      const bool late = changed && frame > live_by;
+      const double s = late ? second : first, culled = late ? 0 : s;
+      const auto* got = reinterpret_cast<const float*>(result);
+      if (!equal("main view", frame, got, scene(f, s).v, !s) || !equal("shadow view", frame, got + 1408, b.v, true) ||
+          !equal("culling", frame, got + 2816, cull(f, culled).v, !culled) ||
+          !equal("still block", frame, got + 3136, still(f, s).v, !s))
+        return 1;
+      ++checked;
+    }
+    CHECK(chain->Present(0, 0));
+  }
+  CHECK(dev->GetDeviceRemovedReason());
+  printf("moved %g then %g: %u frames right\n", first, second, checked);
+  return 0;
+}

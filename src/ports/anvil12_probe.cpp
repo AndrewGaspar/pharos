@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "ports/anvil12_hook.h"
 #include "ports/anvil12_out.h"
+#include "ports/anvil12_shift.h"
 #include "ports/anvil12_streamline.h"
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -36,7 +37,8 @@ bool known_game() {
   if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return false;
   const auto exe = std::filesystem::path(path).filename().wstring();
   for (const auto* name : {L"ACShadows.exe", L"ACShadows_plus.exe", L"ACBlackFlag.exe", L"ACBlackFlag_plus.exe",
-                           L"ACMirage.exe", L"ACMirage_plus.exe", L"anvil12-probe-test.exe"})
+                           L"ACMirage.exe", L"ACMirage_plus.exe", L"anvil12-probe-test.exe",
+                           L"anvil12-view-test.exe"})
     if (!_wcsicmp(exe.c_str(), name)) return true;
   return false;
 }
@@ -156,6 +158,9 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
   if (!g_on) return TRUE;
   begin_output();
   watch_streamline();
+#ifdef ANVIL12_VIEW
+  shift::attach();
+#endif
   return TRUE;
 }
 

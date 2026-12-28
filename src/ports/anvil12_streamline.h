@@ -10,4 +10,6 @@ void attach(HMODULE interposer);
 // Around the captured frame, on the presenting thread.
 void frame_begin(unsigned long long frame);
 void frame_end();
+// How often the game has set constants for its first viewport: once per frame of its own.
+unsigned long long frames();
 }  // namespace anvil12::streamline

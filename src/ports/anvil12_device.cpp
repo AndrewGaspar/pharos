@@ -97,6 +97,7 @@ void created_list(HRESULT hr, void** out, bool open, ID3D12PipelineState* pipeli
   ComPtr<ID3D12GraphicsCommandList> list;
   if (!object || FAILED(object->QueryInterface(IID_PPV_ARGS(&list)))) return;
   hook_list(list.Get());
+  if (open && g_follower) g_follower->begin(list.Get());
   if (!open || !recording()) return;
   start(list.Get());
   if (auto* r = recorded(list.Get()))
@@ -157,7 +158,8 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (!t_inside) {
     used(execute_method);
     if (g_capturing.load(std::memory_order_relaxed)) ++execute_method.frame;
-    submit(queue, n, lists);
+    if (g_follower) g_follower->submit(queue, n, lists);
+    submit(queue, n, lists);  // a capture shows what the GPU gets
   }
   aco::orig<decltype(execute)>(queue, slot_of<&Q::ExecuteCommandLists>())(queue, n, lists);
 }

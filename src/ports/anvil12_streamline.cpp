@@ -3,6 +3,7 @@
 // passed on unchanged. During a capture every call is logged, outside one only the first of its kind.
 #include "ports/anvil12_streamline.h"
 
+#include <atomic>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -28,6 +29,7 @@ struct Held {
 } g_held[8];  // the latest constants per viewport: the captured frame's may be set before its first present
 
 // Outside a capture: true the first time something of this kind is seen.
+std::atomic<unsigned long long> g_frames{};  // constants set for the first viewport seen
 bool wanted(const std::string& kind) {
   if (out::capturing()) return true;
   std::lock_guard guard(g_lock);
@@ -149,6 +151,7 @@ int set_constants(const sl::Constants* values, const sl::Token* token, const sl:
         for (auto& h : g_held)
           if (!h.set || h.viewport == v->value) {
             h = {true, v->value, text};
+            if (&h == g_held) ++g_frames;
             break;
           }
       }
@@ -295,4 +298,5 @@ void frame_begin(unsigned long long frame) {
     if (h.set) out::line("streamline constants before this frame viewport=%u%s", h.viewport, h.text.c_str());
 }
 void frame_end() {}
+unsigned long long frames() { return g_frames; }
 }  // namespace anvil12::streamline

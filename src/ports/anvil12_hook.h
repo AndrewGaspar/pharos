@@ -1,5 +1,6 @@
 #pragma once
 #include <cstring>
+#include <type_traits>
 
 #include "core/hook.h"
 #include "ports/anvil12_state.h"
@@ -20,6 +21,10 @@ size_t slot_of() {
   return slot;
 }
 
+// The few list methods a Follower wants, by member pointer: specialised where they are hooked.
+template <auto M>
+constexpr auto followed = nullptr;
+
 // A command list method: Observe(recording, args...) runs before the call, only for a capture.
 template <auto M, auto Observe, class S = decltype(M)>
 struct ListHook;
@@ -28,6 +33,8 @@ struct ListHook<M, Observe, R (C::*)(A...)> {
   static inline Method method;
   static R WINAPI call(C* self, A... args) {
     used(method);
+    if constexpr (!std::is_null_pointer_v<std::remove_cv_t<decltype(followed<M>)>>)
+      if (g_follower && !t_inside) followed<M>(*g_follower, self, args...);
     if (recording() && !t_inside)
       if (auto* r = recorded(self)) {
         if (r->calls.size() <= method.index) r->calls.resize(method.index + 32);

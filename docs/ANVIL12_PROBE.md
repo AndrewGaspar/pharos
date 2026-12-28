@@ -2,7 +2,7 @@
 
 A `d3d12.dll` that forwards every call and, on request, logs one frame. It answers the questions in
 [STEREO_PLAN.md](STEREO_PLAN.md) for Shadows and Black Flag Resynced, and runs in Mirage too. It is a lab tool: not a
-mod, never packaged.
+mod, never packaged. A second build of it can move the view sideways: [ANVIL12_VIEW.md](ANVIL12_VIEW.md).
 
 **State, 2026-12-27:** passes its offline test. Resynced accepted it, off and logging, and one frame was captured there (live, its runs r4 and r5).
 The search for derived camera data (below) was added afterwards and has only run offline. Not loaded in Shadows or Mirage.
@@ -37,7 +37,8 @@ capture_at=0
 
 The instance needs the DLL loaded before Proton's own (`WINEDLLOVERRIDES=d3d12=n,b`). Create a file named `probe-capture` in the run folder to
 capture a frame; the probe looks every 30 presents. It then records lists for 3 frames and writes the next frame to
-`probe/frame-N.txt`. Turn frame generation off first: a captured frame lies between two presents.
+`probe/frame-N.txt`. A captured frame lies between two presents. With frame generation on, write a number into the file (up to 16) and the
+capture spans that many. At each request the log also gives the presents and the Streamline frames since the last one.
 
 ```sh
 tools/lab/port-shaders shadows --all <install> shaders.tsv      # names for the digests; keep it out of the repository

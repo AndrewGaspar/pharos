@@ -22,6 +22,7 @@ namespace anvil12 {
 thread_local unsigned t_inside{};
 std::atomic<unsigned> g_epoch{};
 std::atomic<bool> g_capturing{};
+const Follower* g_follower{};
 namespace {
 constexpr GUID key(BYTE n) { return {0x5b0f7a11, 0x3f52, 0x4c1e, {0x9a, 0x27, 0x61, 0xd4, 0x0e, 0x88, 0x12, n}}; }
 constexpr GUID record_key = key(1), life_key = key(2), id_key = key(3), list_key = key(4);
@@ -149,6 +150,10 @@ std::string format(const char* fmt, ...) {
 }
 
 // ---------------------------------------------------------------- objects
+Resource* buffer_of(UINT64 va, UINT64& offset) {
+  std::shared_lock guard(g_buffers_lock);
+  return buffer_at(va, offset);
+}
 Heap* heap_of(ID3D12Heap* heap) { return record_of<Heap>(heap); }
 void add_heap(void* object) {
   ComPtr<ID3D12Heap> heap;
@@ -462,7 +467,7 @@ std::unordered_set<UINT64> g_constants_seen;
 bool g_output{};
 std::mutex g_present_lock;
 unsigned long long g_present{};
-unsigned g_warming{}, g_captures{}, g_unrecorded{};
+unsigned g_warming{}, g_captures{}, g_unrecorded{}, g_presents_left{};
 const char* list_type(D3D12_COMMAND_LIST_TYPE type) {
   switch (type) {
     case D3D12_COMMAND_LIST_TYPE_DIRECT: return "direct";
@@ -680,12 +685,33 @@ void submit(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lis
       ++g_constants_skipped;
   }
 }
+// The file may hold a number: how many presents to capture. With frame generation a frame of the game's own spans several.
+bool triggered(const std::wstring& path, unsigned& length) {
+  if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+    char text[16]{};
+    fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    length = unsigned(std::clamp(atoi(text), 1, 16));
+  }
+  return DeleteFileW(path.c_str());
+}
+// Presents against the frames the game told Streamline about, since the last request: with frame generation at 2x, two to one.
+void rate() {
+  static unsigned long long presents, frames;
+  static ULONGLONG since = GetTickCount64();
+  const auto now = GetTickCount64(), told = streamline::frames();
+  const double seconds = double(now - since) / 1000;
+  ACO_LOG("probe: %llu presents and %llu Streamline frames in %.1f s", g_present - presents, told - frames, seconds);
+  presents = g_present, frames = told, since = now;
+}
 void presented(const std::string& what) {
   if (t_inside) return;
   std::lock_guard present(g_present_lock);
   ++g_present;
+  if (g_follower) g_follower->present();
   if (g_capturing) {
     event("PRESENT %s thread=%lu", what.c_str(), GetCurrentThreadId());
+    if (--g_presents_left) return;
     streamline::frame_end();
     {
       std::lock_guard guard(g_out_lock);
@@ -707,8 +733,11 @@ void presented(const std::string& what) {
     // On request: a file named probe-capture in the run folder, or [probe] capture_at=N presents.
     static const auto trigger = aco::out_dir() + L"\\probe-capture";
     static const unsigned long long at = option(L"capture_at", 0);
-    if ((at && g_present == at) || (g_present % 30 == 0 && DeleteFileW(trigger.c_str()))) {
+    unsigned length = 1;
+    if ((at && g_present == at) || (g_present % 30 == 0 && triggered(trigger, length))) {
       static unsigned epoch;
+      g_presents_left = length;
+      rate();
       ACO_LOG("probe: capture requested at present %llu (%s)", g_present, what.c_str());
       g_warming = warm_frames;
       g_epoch = ++epoch;  // lists are recorded from their next Reset

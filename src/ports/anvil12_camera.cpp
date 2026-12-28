@@ -1,0 +1,143 @@
+#include "ports/anvil12_camera.h"
+
+namespace anvil12::camera {
+namespace {
+double reach(const Vec& eye) { return std::abs(eye[0]) + std::abs(eye[1]) + std::abs(eye[2]); }
+// What rounding to 32 bits leaves of a sum that should be 0, for numbers the size of the camera's position.
+double slack(const Vec& eye) { return 1e-3 + 1e-6 * reach(eye); }
+
+struct Test {
+  const float* v;
+  const Vec& eye;
+  double close = slack(eye);
+
+  // How far the plane or matrix row n.xyz, w passes from the eye; negative if it doesn't pass through it.
+  double through(double x, double y, double z, double w) const {
+    const double size = std::sqrt(x * x + y * y + z * z);
+    if (size < .02 || size > 200 || w == 0) return -1;
+    const double off = std::abs(x * eye[0] + y * eye[1] + z * eye[2] + w) / std::max(size, 1.);
+    return off < close ? off : -1;
+  }
+  double row(size_t i) const { return through(v[i], v[i + 1], v[i + 2], v[i + 3]); }
+  double column(size_t i, int r) const { return through(v[i + r], v[i + 4 + r], v[i + 8 + r], v[i + 12 + r]); }
+  double same(double x, double y, double z) const {
+    const double off = std::max({std::abs(x - eye[0]), std::abs(y - eye[1]), std::abs(z - eye[2])});
+    return off < close ? off : -1;
+  }
+  static bool unit(const float* p) {
+    return std::abs(double(p[0]) * p[0] + double(p[1]) * p[1] + double(p[2]) * p[2] - 1) < 1e-3;
+  }
+
+  // The kind found at vec4 `i`, how many vec4s it covers and how far off it is.
+  bool at(size_t i, size_t left, Field& f, double& off) const {
+    auto found = [&](Kind kind, int vectors, double distance) {
+      f = {uint32_t(i), kind, uint8_t(vectors), false}, off = distance;
+      return true;
+    };
+    if (!shapes::finite(v + i, int(std::min<size_t>(left, 16)))) left = 4;
+    if (!shapes::finite(v + i, 4)) return false;
+    if (left >= 8 && row(i) >= 0 && row(i + 4) >= 0) {
+      const double pair = std::max(row(i), row(i + 4));
+      // A view-projection: its depth row runs along the view and passes near the eye, not through it.
+      if (left >= 16 && row(i + 12) >= 0) return found(Kind::rows, 4, std::max(pair, row(i + 12)));
+      if (left >= 12 && row(i + 8) >= 0) return found(Kind::rows, 3, std::max(pair, row(i + 8)));
+      if (unit(v + i) && unit(v + i + 4)) return found(Kind::rows, 2, pair);
+    }
+    if (left >= 16 && column(i, 0) >= 0 && column(i, 1) >= 0 && (column(i, 2) >= 0 || column(i, 3) >= 0))
+      return found(Kind::columns, 4, std::max({column(i, 0), column(i, 1), column(i, 2), column(i, 3)}));
+    if (left >= 12)
+      if (const double d = same(v[i + 3], v[i + 7], v[i + 11]); d >= 0) return found(Kind::place, 3, d);
+    // The point at the far (or infinite) end of the picture's middle, or the eye itself, scaled.
+    auto scaled = [&](double x, double y, double z, double w) {
+      return std::abs(w) > 1e-6 && std::abs(w) < 1e6 ? same(x / w, y / w, z / w) : -1.;
+    };
+    if (left >= 16) {
+      if (const double d = scaled(v[i + 2], v[i + 6], v[i + 10], v[i + 14]); d >= 0) return found(Kind::unproject, 4, d);
+      if (const double d = scaled(v[i + 8], v[i + 9], v[i + 10], v[i + 11]); d >= 0 && v[i + 11] != 1)
+        return found(Kind::unproject_columns, 4, d);
+    }
+    if (const double d = same(v[i], v[i + 1], v[i + 2]); d >= 0) return found(Kind::point, 1, d);
+    if (const double d = same(-v[i], -v[i + 1], -v[i + 2]); d >= 0) return found(Kind::opposite, 1, d);
+    return false;
+  }
+};
+}  // namespace
+
+View read(const float* v, size_t count, Main& out) {
+  if (count * 4 < layout.least) return View::none;
+  const shapes::Matrix now{v + layout.now / 4, true}, before{v + layout.before / 4, true},
+      main{v + layout.main / 4, true}, own{v + layout.own / 4, true};
+  if (!shapes::rigid(now.m, true) || !shapes::rigid(before.m, true) || !shapes::perspective(main.m, true))
+    return View::none;
+  // Every view's block carries the main projection; the main view's own is the same but for jitter and depth range.
+  auto same = [&](int i) { return std::abs(own(i, i) - main(i, i)) < 1e-3 * std::abs(main(i, i)); };
+  if (!shapes::perspective(own.m, true) || !same(0) || !same(1)) return View::other;
+  for (int i = 0; i < 3; ++i) {
+    out.right[i] = now(0, i), out.eye[i] = now(3, i);
+    out.right_before[i] = before(0, i), out.eye_before[i] = before(3, i);
+  }
+  out.known = true;
+  return View::main;
+}
+
+std::vector<Field> find(const float* block, size_t count, const Main& camera) {
+  std::vector<Field> fields;
+  // Near the world's origin a position can't be told from ordinary small numbers.
+  if (!camera.known || reach(camera.eye) < 10) return fields;
+  const Test now{block, camera.eye}, before{block, camera.eye_before};
+  for (size_t i = 0; i + 4 <= count;) {
+    Field f{}, g{};
+    double off{}, off_before{};
+    const bool a = now.at(i, count - i, f, off), b = before.at(i, count - i, g, off_before);
+    if (!a && !b) {
+      i += 4;
+      continue;
+    }
+    if (!a || (b && (g.vectors > f.vectors || (g.vectors == f.vectors && off_before < off)))) f = g, f.before = true;
+    fields.push_back(f);
+    i += f.vectors * 4;
+  }
+  return fields;
+}
+
+void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance) {
+  for (const auto& f : fields) {
+    const Vec& right = f.before ? camera.right_before : camera.right;
+    const double d[3] = {right[0] * distance, right[1] * distance, right[2] * distance};
+    float* v = block + f.at;
+    auto add = [](float& x, double by) { x = float(x + by); };
+    switch (f.kind) {
+      case Kind::rows:
+        for (int r = 0; r < f.vectors; ++r)
+          add(v[r * 4 + 3], -(v[r * 4] * d[0] + v[r * 4 + 1] * d[1] + v[r * 4 + 2] * d[2]));
+        break;
+      case Kind::columns:
+        for (int c = 0; c < 4; ++c) add(v[12 + c], -(v[c] * d[0] + v[4 + c] * d[1] + v[8 + c] * d[2]));
+        break;
+      case Kind::place:
+        for (int r = 0; r < 3; ++r) add(v[r * 4 + 3], d[r]);
+        break;
+      case Kind::point:
+      case Kind::opposite:
+        for (int i = 0; i < 3; ++i) add(v[i], f.kind == Kind::point ? d[i] : -d[i]);
+        break;
+      case Kind::unproject:
+        for (int r = 0; r < 3; ++r)
+          for (int c = 0; c < 4; ++c) add(v[r * 4 + c], d[r] * v[12 + c]);
+        break;
+      case Kind::unproject_columns:
+        for (int c = 0; c < 4; ++c)
+          for (int r = 0; r < 3; ++r) add(v[c * 4 + r], d[r] * v[c * 4 + 3]);
+        break;
+    }
+  }
+}
+
+std::string describe(const std::vector<Field>& fields) {
+  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "unproject", "unproject-t"};
+  std::string text;
+  for (const auto& f : fields)
+    text += (text.empty() ? "" : " ") + std::string(names[int(f.kind)]) + (f.before ? "'" : "") + "@" + std::to_string(f.at * 4);
+  return text;
+}
+}  // namespace anvil12::camera

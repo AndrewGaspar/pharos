@@ -5,9 +5,19 @@
 #include "ports/anvil12_newer.h"
 
 namespace anvil12 {
+using L = ID3D12GraphicsCommandList;
+#define FOLLOW(m, ...) \
+  template <>          \
+  constexpr auto followed<&L::m> = [](const Follower& f, L* list, __VA_ARGS__)
+FOLLOW(SetGraphicsRootSignature, ID3D12RootSignature* s) { f.root(list, false, root_of(s)); };
+FOLLOW(SetComputeRootSignature, ID3D12RootSignature* s) { f.root(list, true, root_of(s)); };
+FOLLOW(SetGraphicsRootDescriptorTable, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) { f.bind(list, false, i, h.ptr); };
+FOLLOW(SetComputeRootDescriptorTable, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) { f.bind(list, true, i, h.ptr); };
+FOLLOW(SetGraphicsRootConstantBufferView, UINT i, UINT64 va) { f.bind(list, false, i, va); };
+FOLLOW(SetComputeRootConstantBufferView, UINT i, UINT64 va) { f.bind(list, true, i, va); };
+#undef FOLLOW
 namespace {
 using R = Recording;
-using L = ID3D12GraphicsCommandList;
 using L1 = ID3D12GraphicsCommandList1;
 using L2 = ID3D12GraphicsCommandList2;
 using L3 = ID3D12GraphicsCommandList3;
@@ -154,6 +164,7 @@ void marker(R& r, const char* what, UINT meta, const void* data, UINT size) {
 }
 HRESULT WINAPI reset(L* self, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline) {
   auto hr = aco::orig<decltype(reset)>(self, slot_of<&L::Reset>())(self, allocator, pipeline);
+  if (SUCCEEDED(hr) && !t_inside && g_follower) g_follower->begin(self);
   if (SUCCEEDED(hr) && !t_inside && recording()) {
     start(self);
     if (auto* r = recorded(self))

@@ -1,0 +1,51 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "ports/anvil12_shapes.h"
+
+// The main camera of the newer Anvil games, and everything in a constant block that is tied to where it stands.
+// Plain arithmetic on copied values: no Direct3D, so it can be tested anywhere (docs/ANVIL12_VIEW.md).
+namespace anvil12::camera {
+using shapes::Vec;
+
+// Where b0/space1 holds the camera, in bytes. The same in Shadows and Black Flag Resynced: their shaders read
+// the same rows there up to byte 1472; only the block's length differs.
+struct Layout {
+  unsigned base = 0, space = 1;
+  size_t least = 704, now = 64, before = 128, own = 448, main = 640;
+};
+inline constexpr Layout layout;
+
+struct Main {
+  Vec eye{}, right{};                // this frame
+  Vec eye_before{}, right_before{};  // the previous one
+  bool known{};
+};
+// A b0/space1 block belongs to the main view, or to another one (a shadow map's).
+enum class View { none, main, other };
+View read(const float* block, size_t count, Main& out);
+
+// Something that has to follow the camera when it moves sideways. `at` counts floats from the block's start.
+enum class Kind : uint8_t {
+  rows,             // world to anything centred on the camera, a row per vec4: view, view-projection, planes
+  columns,          // the same in the other storage order
+  place,            // to world: the camera's position in the last column (w, w, w)
+  point, opposite,  // the position itself or its negative in xyz; also "place" in the other storage order
+  unproject,        // clip to world, a row per vec4
+  unproject_columns,
+};
+struct Field {
+  uint32_t at;
+  Kind kind;
+  uint8_t vectors;  // how many vec4s it covers
+  bool before;      // the previous frame's camera
+};
+// Rotations and projections don't depend on the position, so they aren't listed; neither is camera-relative data.
+std::vector<Field> find(const float* block, size_t count, const Main& camera);
+// Moves each field as if the camera stood `distance` further along its right axis.
+void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance);
+std::string describe(const std::vector<Field>& fields);  // rows@256 point@912...; ' marks the previous camera
+}  // namespace anvil12::camera

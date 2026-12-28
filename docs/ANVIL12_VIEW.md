@@ -1,0 +1,159 @@
+# Moving the view in Shadows and Black Flag Resynced
+
+The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
+eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
+
+**State, 2026-12-27:** built, passes its offline test. Not loaded in any game yet. Everything said about a game here comes from
+Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from the shader files (static).
+
+## How it works
+
+- `src/ports/anvil12_camera.cpp` is plain arithmetic. It reads the main camera from `b0/space1` and finds, in any constant block, what is
+  tied to the camera's position, by content: view and view-projection matrices, side planes, their inverses, the position itself,
+  for this frame and the previous one, in either storage order. Rotations, projections and camera-relative values don't change and are left alone.
+- `src/ports/anvil12_shift.cpp` follows which constant blocks each command list binds. Just before the list is submitted it moves
+  those fields along the camera's right axis, in the game's own upload memory. Every block is searched, **whatever its slot**, because Shadows'
+  virtual geometry culling reads `b0/space4` only.
+- Blocks of other views (shadow maps) are recognised and left alone: their own projection differs from the main one beside it.
+- A block the game doesn't write again is remembered, so it isn't moved twice, and is put back at distance 0.
+- Only constants change, through Direct3D. Nothing in the game's executable or files, and nothing handed to Streamline.
+
+It is a build of its own, `anvil12-view`; the probe (`anvil12-probe`) has none of this in it. The rules in
+[ANVIL12_PROBE.md](ANVIL12_PROBE.md) apply unchanged. In `anvil12-probe.ini`:
+
+```ini
+[probe]
+enabled=1
+[shift]
+; off unless 1; read once
+enabled=1
+; metres to the camera's right, up to 10 either way
+distance=0
+; optional: move only these slots, or all but these: b0/4, b0/3/768 (register/space/bytes)
+only=
+skip=
+```
+
+`distance`, `only` and `skip` are live: they are read every 30 presents, from `anvil12-shift.ini` in the run folder if it is there (same
+`[shift]` section), else from the file above. 60 presents after a change, the log says what was found in each slot, how many blocks couldn't be
+read, and how long the search took.
+
+**Offline checks** (`tools/lab/probe-test`):
+
+- The GPU copies out the blocks it reads, and they are compared with blocks made for a camera that really stands there: while
+  the camera turns and moves, at rest, after a live change, with a slot skipped, and back at 0. A shadow view's block must come through unchanged to the bit,
+  and at distance 0 so must everything. An error of 4 mm fails the test.
+- With eight threads recording, a picture without a known camera stays identical.
+- Checked by hand, not in the test: on a camera block from Mirage's memory it finds every field that Bifrost moves by its hand-made
+  table and gives the same values. It also finds nine more fields there that Bifrost leaves (rows 84, 92, 106, 114, 134, 146, 147, 150
+  and 154). Whether a pass reads those was not checked. Five million random rows gave no false find.
+
+## The same layout in both games
+
+The shaders that ran in Resynced's frame were compared with the shaders of the same name in Shadows (static): of 252 that both have
+and that read `b0/space1`, 109 read the same number of rows there, and up to row 91 (byte 1472) these are nearly always the same rows. After
+that, rows sit one or two apart. The block declares 5,156 bytes in Resynced and 4,628 in Shadows. So the camera's place in it is
+expected to be the same in both, and the code uses one layout. The values were seen in Resynced only.
+
+| Bytes | Content (Resynced, captured) |
+|---|---|
+| 64, 128 | view to world: this frame's, the previous one's |
+| 192 | the same relative to the main camera: no translation for the main view |
+| 256, 320, 384 | world to view, its rotation, the previous rotation |
+| 448, 640 | projection: this view's own, the main view's |
+| 512 to 639, 704 to 1471 | read by most passes, content not logged by the first probe: very probably the products and positions |
+
+## Every place the camera reaches
+
+1,416 draws and dispatches. *Shift*: the camera was seen there. *Leave*: must not or need not move. *Unknown*: the first probe couldn't tell; the
+code moves whatever it finds there, and its log will say what that was.
+
+| Where | Passes | Verdict |
+|---|---|---|
+| `b0/space1`, main view: 1,021 items in 488 passes | everything drawn, lit or composed for the picture | **shift** |
+| `b0/space1`, 37 blocks of other views: 326 items in 32 passes | shadow maps: 29 blocks with a flat (sun) projection, 8 of point lights | **leave**: the same for both eyes |
+| `b0/space4`, 1,280 bytes | pass and instance culling (`cullpassinstances`): 35 items with the main view, 28 with others | **shift** the main ones, leave the others |
+| `b0/space5`, 512 bytes | one drawing pass: view and previous view | **shift** |
+| `b0/space3`, 512 bytes | part of the depth reprojection for culling (7 items) | **unknown**: only a projection was seen |
+| `b0/space3`, 768 bytes | the GI denoiser (MSD) and its upscale | **leave**: rotations, projections and the step since the last frame. That step is the same for a moved camera, except while turning |
+| `b0/space4`, 23.7 KB, and `b0/space1` | micropolygon culling (`mphculling`), 30 items. In Shadows `b0/space4` only | **unknown** |
+| `b0/space4` and `space5`, no `b0/space1` | the depth pyramid's visibility test (`hierarchicalvisibility`), 31 items | **unknown** |
+| `b0/space3`, 188 bytes, no `b0/space1` | terrain patch occlusion culling | **unknown** |
+| `b0/space3`, 72 bytes | clusters of lights and decals | **unknown**: may be made for the camera on the CPU |
+| `b0/space0`, 23.4 KB, one for the whole frame | declared in 38 of the frame's 127 shader files: lights, shadow masks, water, GI | **unknown**: probably light lists and shadow matrices |
+| `b0/space1` plus small blocks | ambient occlusion, screen reflections, sun shadow mask, screen-space shadows, GI rays from the screen | **shift** by `b0/space1`; their own blocks **unknown** |
+| `b0/space2`, 2,848 bytes; `b0/space3`, 6,480; `b0/space4`, 1,064 | clouds, fog volume, sky in the distance | **unknown** |
+| `b0/space3`, 600 and 888 bytes, and others | water surface, waves around the camera, foam | **unknown**: grids that snap to the camera should be left |
+| Motion vectors: `b0/space1` rows 44 to 56, `upscalerpreprocess` | camera motion for DLSS | follows: both frames' cameras move together |
+| Written by compute from the above | instance matrices for micropolygons, draw arguments, tile lists | follow by themselves |
+| `slSetConstants` (position, clip to previous clip) | DLSS | **leave** for now. Super Resolution is expected to work from the motion vectors; frame generation will need it |
+| World-space work: probes and probe rays, cube maps, skinning, hair, cloth, simulation, sky tables | | **leave** |
+| Exposure, bloom, tone mapping | | **leave**: no camera seen |
+| `ComposeUICompute` | HUD | **leave**: it reads no camera block |
+
+Not reachable this way, so a fault may come from here:
+
+- 141 table bindings read a 100 MB buffer that the CPU writes, mostly instance culling, skinning, hair and unnamed drawing shaders. If objects
+  are stored there relative to the camera, they won't move.
+- About 0.3 MB a frame is copied from upload memory into GPU buffers (instance hashes, light volumes and others).
+- `b1/space0`, 112 bytes, lies in memory the CPU can't read. Fog, reflections, GI probes, hair and local tone mapping read it.
+- What the game leaves out on the CPU before Direct3D sees it.
+
+## What a right result looks like (written before the run)
+
+Distance 0.5 m first, because it is easy to see, then 0.065 m, an eye's distance. Two pictures at distance 0 come first, to know the
+noise. At 1920 pixels wide and the captured field of view, a point moves left by 1304 x distance / depth pixels:
+
+| Depth | at 0.5 m | at 0.065 m |
+|---|---|---|
+| 5 m | 130 px | 17 px |
+| 50 m | 13 px | 1.7 px |
+| 1,000 m | 0.7 px | 0.1 px |
+
+1. Near things move more than far ones, all to the left for a move to the right, by the amounts above. Nothing moves up or down.
+2. HUD, sky, moon and far horizon stand still.
+3. Shadows stay on the things that throw them. Water, fog and light stay where they are in the world.
+4. After 60 still frames nothing trails, shimmers or crawls that didn't at distance 0. One short smear at the moment of the change is
+   expected: the previous frame really was elsewhere.
+5. Back at 0 the picture is the first one again.
+6. At the picture's edges things may be missing in a strip as wide as the shift, since the CPU chose for the old view. This is expected, and it is what
+   a wider field of view for culling would solve later. It is not a kill.
+
+| Fault | Points to |
+|---|---|
+| Nothing moves at all | `b0/space1` isn't read as expected: the log says whether the camera was seen |
+| Everything moves by the same amount | a projection was moved, not a position |
+| Some objects stay still, others move | objects stored relative to the camera: the CPU-written instance buffer |
+| Objects vanish or flicker inside the picture, worst near other objects' edges | depth pyramid test or its reprojection: `hierarchicalvisibility`, `b0/space3` 512 |
+| Objects vanish at one side of the picture | side planes: `b0/space4` culling, `mphculling`; if both are moved, the CPU |
+| Only fine detail or whole clusters vanish | `mphculling`, `b0/space4` 23.7 KB |
+| Shadows slide over the ground by the move | sun shadow mask or light matrices in `b0/space0` made relative to the camera |
+| Lamps light the wrong patch, in squares | light clusters, `b0/space3` 72 |
+| Dark or light rims that follow edges, wrong contact shadows | ambient occlusion, screen-space shadow: inverse matrices in their own blocks |
+| Reflections shifted against the water | screen reflections, or the water's own blocks |
+| Fog or clouds shifted against the land | `b0/space3` 6,480; `b0/space2` 2,848; `b0/space4` 1,064 |
+| Water slides or shows a grid | wave grids moved that should be left |
+| Blotchy light that crawls and never settles | the GI denoiser: its step since the last frame |
+| Constant blur or trails at rest | motion vectors: only one of the two frames' cameras moved |
+| HUD moves | a camera inside the HUD's own passes |
+
+To pin a fault down, take slots out live with `skip=`, or start with `only=b0/1` and add. **Kill for a second eye by this route:** geometry
+still culled wrongly inside the picture with every camera found and moved.
+
+## The next captures
+
+Both use the `anvil12-view` build at distance 0, so one launch serves the captures and the move.
+
+- **Ray tracing "Extended".** The shader file has 20 ReSTIR shaders in both games (static); none ran at "Standard". Look for `restir.hlsl`
+  in `probe-report --names --passes`. If none runs here either, sharing between eyes has only the list of rays to work on.
+- **Frame generation at 2x.** A frame of the game's own then spans two presents, so capture four: write `4` into the `probe-capture` file. The log
+  counts presents and Streamline frames between two requests. **Generated frames are real if presents are twice the Streamline
+  frames** and the pictures between two rendered ones differ from both. The capture shows which buffers are tagged, by which call.
+  Don't go from 6x to Off in the menu: that crashed twice in four tries. Stop the game and change the setting outside.
+
+## Towards a second eye
+
+The camera code already gives what a second pass over a command list needs: which fields to move, and by how much for each frame. Still missing: an
+off-centre projection for the screen's distance, a second set of descriptors and GPU-written resources, and replaying lists. **The second set
+has to repeat the game's own memory placement:** it puts many resources in the same memory, so copies placed the same way need about 1.6 GB
+against 7.2 GB for separate ones (captured). The probe already records each resource's heap and offset, which is what this needs. Not built.

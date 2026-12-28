@@ -82,6 +82,7 @@ Resource* resource_of(ID3D12Resource* resource);  // registers one that was not 
 void add_resource(void* object, char how, ID3D12Heap* memory = nullptr, UINT64 offset = 0);
 void add_descriptor_heap(ID3D12Device* device, void* object);
 DescriptorHeap* descriptor_heap_of(ID3D12DescriptorHeap* heap);
+Resource* buffer_of(UINT64 va, UINT64& offset);  // the buffer that covers an address
 View* view_at(D3D12_CPU_DESCRIPTOR_HANDLE handle);
 // The heap a GPU handle points into and its index there.
 DescriptorHeap* heap_at(D3D12_GPU_DESCRIPTOR_HANDLE handle, UINT& index);
@@ -152,6 +153,16 @@ void event(const char* fmt, ...) __attribute__((format(gnu_printf, 1, 2)));  // 
 void presented(const std::string& what);  // each Present, before it is forwarded
 void begin_output();
 void keep_device(ID3D12Device* device);
+
+// Something that watches every frame, not only a captured one (anvil12_shift.cpp). Nothing in the probe.
+struct Follower {
+  void (*begin)(ID3D12CommandList*);  // created open, or Reset
+  void (*root)(ID3D12CommandList*, bool compute, Root*);
+  void (*bind)(ID3D12CommandList*, bool compute, UINT index, UINT64 value);  // a table's handle or a buffer's address
+  void (*submit)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);     // before it is forwarded
+  void (*present)();
+};
+extern const Follower* g_follower;
 
 // `on` text for a switch in anvil12-probe.ini, [probe].
 int option(const wchar_t* key, int fallback);
