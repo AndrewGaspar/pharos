@@ -21,19 +21,21 @@ inline bool marker_leads_text(bool badge, bool background, const D3D11_TEXTURE2D
 }
 
 // What a UI draw is. Icon and Text (Origins) are the world's other icons, bars and key
-// plates, and the ordinary text beside them: Ordinary on the flat HUD.
-enum class MarkerRole { Ordinary, Bracket, Logo, Badge, Label, Reticle, Icon, Text };
+// plates, and the ordinary text beside them: Ordinary on the flat HUD. Level (Origins) is the font in an
+// enemy's badge: the number, and the "!" of an alerted enemy.
+enum class MarkerRole { Ordinary, Bracket, Logo, Badge, Label, Reticle, Icon, Text, Level };
 
 // Whose depth a UI draw in the world takes, from the draws before it in its pass. The game draws one
-// widget after another: an enemy's badge, number, health bar, then a prompt's key plate and its text.
+// widget after another: an enemy's badge, number, icon, "!", health bar, then a prompt's key plate and its text.
 struct MarkerGroup {
   enum class Anchor { None, Label, Icon };
   struct Step { Anchor record, read; bool skip; };
   bool label = false;  // the last draw but labels was a logo or badge: a Label reads its depth
-  bool badge = false;  // the Label anchor holds a badge: an Icon that belongs to it takes its depth
+  bool badge = false;  // the Label anchor holds a badge: an Icon that belongs to it takes its depth, and any Level
   bool icon = false;   // the last draw but texts was an Icon: a Text beside it takes its depth
   Step next(MarkerRole role) {
     if (role == MarkerRole::Label) return {Anchor::None, Anchor::Label, !label};
+    if (role == MarkerRole::Level) return {Anchor::None, Anchor::Label, !label && !badge};
     if (role == MarkerRole::Text) return label = false, Step{Anchor::None, icon ? Anchor::Icon : Anchor::None, false};
     label = role == MarkerRole::Logo || role == MarkerRole::Badge;
     icon = role == MarkerRole::Icon;

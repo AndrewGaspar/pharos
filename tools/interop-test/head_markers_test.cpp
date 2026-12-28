@@ -290,7 +290,7 @@ void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, con
     const auto step = hud ? group.next_hud(d.role) : group.next(d.role);
     d.out = d.in;
     if (step.skip) continue;
-    const auto& s = d.role == Role::Badge ? p.badge : d.role == Role::Label ? p.number : d.role == Role::Text ? p.text
+    const auto& s = d.role == Role::Badge ? p.badge : d.role == Role::Label || d.role == Role::Level ? p.number : d.role == Role::Text ? p.text
                     : d.sprite ? p.icon : p.plain_icon;
     ++checks;
     if (s.records != (step.record != Anchor::None)) ++bad, std::puts("FAIL ui draw records");
@@ -302,7 +302,7 @@ void run_ui(const UiPipe& p, const BadgePipe& b, std::vector<UiDraw>& draws, con
     ID3D11ShaderResourceView* views[4] = {nullptr, nullptr, step.read == Anchor::None ? nullptr : p.views[step.read == Anchor::Icon].Get(), depth};
     ID3D11Buffer* so[2] = {s.records ? p.anchors[to].Get() : out.Get(), s.records ? out.Get() : nullptr};
     ctx->IASetVertexBuffers(0, 1, vb.GetAddressOf(), &stride, zero);
-    ctx->VSSetShader(d.role == Role::Label ? p.rich_vs.Get() : d.role == Role::Text || d.sprite ? p.sprite_vs.Get() : p.plain_vs.Get(), nullptr, 0);
+    ctx->VSSetShader(d.role == Role::Label || d.role == Role::Level ? p.rich_vs.Get() : d.role == Role::Text || d.sprite ? p.sprite_vs.Get() : p.plain_vs.Get(), nullptr, 0);
     ctx->GSSetShader(s.gs.Get(), nullptr, 0);
     ctx->SOSetTargets(2, so, zero);
     ctx->GSSetShaderResources(124, 4, views);
@@ -458,7 +458,7 @@ int main(int argc, char** argv) {
         }
     }
   // An enemy's whole widget as the game draws it (capture r37): badge, number, icon, health bar, key
-  // plate, "Assassinate". A depth edge runs through the lettering. Everything moves by the badge's shift.
+  // plate, "Assassinate". An alerted enemy has a "!" after the icon (dump r20 on pharos-hang). A depth edge runs through the lettering. Everything moves by the badge's shift.
   const UiPipe ui = ui_pipe(badges);
   using Role = aco::MarkerRole;
   auto moved = [](const UiDraw& d, float* lo, float* hi) {
@@ -478,12 +478,13 @@ int main(int argc, char** argv) {
       for (const Vert corner = d.in[2]; d.in.size() < 64 * 3;) d.in.push_back(corner);
     return d;
   };
-  auto widget = [&](std::vector<UiDraw>& to, auto clip, Vec3 q, bool prompt) {
+  auto widget = [&](std::vector<UiDraw>& to, auto clip, Vec3 q, bool prompt, bool alert = false) {
     const float s = kBadgePlane / q.z;
     const Vec3 at{q.x * s, q.y * s, kBadgePlane};
     for (int layer = 0; layer < 2; ++layer) to.push_back(part(Role::Badge, false, clip, at, 0, 0, .02f));
-    to.push_back(part(Role::Label, false, clip, at, 0, 0, .005f));
+    to.push_back(part(Role::Level, false, clip, at, 0, 0, .005f));
     to.push_back(part(Role::Icon, false, clip, at, 0, 0, .01f));
+    if (alert) to.push_back(part(Role::Level, false, clip, at, 0, 0, .009f));
     for (int bar = 0; bar < 5; ++bar) to.push_back(part(Role::Icon, true, clip, at, 0, -.05f, .03f));
     if (!prompt) return;
     to.push_back(part(Role::Icon, false, clip, at, .0125f, .045f, .01f));
@@ -513,6 +514,13 @@ int main(int argc, char** argv) {
       run_ui(ui, badges, draws, t, c, depth.Get());
       const float own = together("enemy widget moves as one", draws, 0, draws.size());
       expect("at the enemy's depth", {own, 0, 0, 0}, {p0 * dv * (1 / kBadgePlane - 1 / q.z), 0, 0, 0}, .0005f);
+      std::vector<UiDraw> alerted;  // two of them close together, as in the dump
+      widget(alerted, clip, q, false, true);
+      const size_t one = alerted.size();
+      widget(alerted, clip, {q.x + .02f * q.z, q.y, q.z}, false, true);
+      run_ui(ui, badges, alerted, t, c, depth.Get());
+      expect("at the enemy's depth, alerted", {together("alerted enemy moves as one", alerted, 0, one), 0, 0, 0}, {own, 0, 0, 0}, .0002f);
+      together("the other alerted enemy", alerted, one, alerted.size());
       // Without a badge ("Loot"): the text keeps its key plate's depth.
       std::vector<UiDraw> loot(draws.end() - 2, draws.end());
       run_ui(ui, badges, loot, t, c, depth.Get());
@@ -611,6 +619,10 @@ int main(int argc, char** argv) {
       }
     }
   }
+  aco::MarkerGroup empty;
+  rule("a \"!\" without a badge stays", empty.next(Role::Level).skip && (empty.next(Role::Icon), empty.next(Role::Level).skip));
+  empty.next(Role::Badge), empty.next(Role::Icon);
+  rule("a distance after a badge's icon stays", empty.next(Role::Label).skip);
   rule("the crosshair still leaves the HUD", !aco::MarkerGroup::next_hud(Role::Reticle).skip);
   std::printf("%s: %d of %d checks failed\n", bad ? "FAILED" : "ok", bad, checks);
   return bad != 0;

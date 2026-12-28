@@ -556,7 +556,7 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     role = plain || sprite ? MarkerRole::Icon : MarkerRole::Text;
   if (bracket) role = MarkerRole::Bracket;
   if (logo) role = title::origins && badge ? MarkerRole::Badge : MarkerRole::Logo;
-  if (rich) role = MarkerRole::Label;
+  if (rich) role = layout == Level ? MarkerRole::Level : MarkerRole::Label;
   if (reticle) role = MarkerRole::Reticle;
   ComPtr<ID3D11Texture2D> aim_source;
   D3D11_BOX center{};
