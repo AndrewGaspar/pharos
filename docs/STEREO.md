@@ -254,6 +254,8 @@ throws three quarters of those pixels away. With `half`:
 - The texture LOD bias follows render size / upscaler output.
 - It switches while the game runs. The eyes' own histories (section 3) are then learned again, as now after any
   change of the render or window size in 3D: they are kept per texture, and the game makes new ones.
+- `tools/lab/half-check` compares it with `window` at 3840x2160, as rendered and averaged to 1920x1080 per eye, and
+  switches it, quality and 3D during play (`--help`; `--mod` names the package). Tried with a stand-in for the lab only.
 
 Full side by side and OpenXR never use it.
 
