@@ -622,13 +622,14 @@ bar in open combat with a pillar's edge behind them.
 Prompts without a badge use the same rule: "Interact" over a ferryman stayed whole in both eyes with the
 sky and a head behind its letters (live, pharos-head r54).
 
-**Open: the "!" of an alerted enemy.** On v42 in 3D a player saw the red "!" beside its shield instead of in it. In their
-screenshot (one eye, 3840 pixels wide) the shield is a dark fill without its white outline, and the "!" stands 25 pixels right
-of its middle. A number the mod leaves on the game's icon plane under a moved badge stands out by about as much (computed), so
-the "!" may come after an alerted shield that isn't recognised as a badge. That is a guess: none of the 82 UI dumps and 33
-frame captures at hand has an alerted enemy, and every number in them follows a badge the rule knows. The lab verb `uidump`
-(ENGINE_NOTES.md, Tools) and `tools/lab/marker-look` are there to record one. No Odyssey capture at hand has an alerted
-enemy either, so whether Odyssey draws it the same way isn't known.
+**The "!" of an alerted enemy** takes the badge's depth too. On v42 in 3D a player saw the red "!" beside its shield instead of
+in it. Two guards alerted by an arrow (live, pharos-hang r20, `uidump`) show why: an alerted enemy's group is badge, number,
+icon, and then the "!", a second text of the number's shader, which flashes white, then red, in turn with the rest. A label
+was moved only straight after a badge, so the icon between them left the "!" on the game's icon plane, right of the shield's
+middle in the left eye and left of it in the right. Now a text of that shader (f4b81a7a) takes the depth of the last badge drawn,
+as the bar and the icon do; without one it stays. Names and distances (6d0fb2ea) keep the old rule. The offline test has two
+alerted enemies close together; the old rule fails it. **Odyssey: not known.** No Odyssey capture at hand has an alerted enemy. Its label
+shaders are others, so this change doesn't touch it, and a second text after an icon would be left behind there as well (read in the code).
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
