@@ -4,7 +4,8 @@ Decided 2026-12-27: stereo in every port is a really rendered second view, as in
 from depth is not a goal. This plan covers Shadows and Resynced, which are one renderer family
 ([SHADOWS.md](SHADOWS.md)). Differences in Resynced are from its own survey and marked **R**.
 
-No second eye has been drawn yet in either game. **Captured** means seen in the one frame the probe logged in Resynced
+No second eye has been drawn yet in either game. Mirage has one (live), through Bifrost; what it taught is in the design below.
+Shadows doesn't start in the lab yet: it quits right after its licence token (live, r1 and r2), so Resynced goes first. **Captured** means seen in the one frame the probe logged in Resynced
 (its run r5, 2026-12-27: opening ship, night, rain, DLSS Quality 1280x720 to 1920x1080, ray tracing "Standard"); Shadows has not
 been run, so for Shadows it is only a strong hint. **Static** means read from the two games' shader banks and executables, or from
 Bifrost's source. **Measured** is from our released ports. The rest is marked as expected or unknown.
@@ -42,7 +43,8 @@ condition for a correct picture.
 | Streamline's DLSS calls take a viewport number | public, NVIDIA's guide, per the Resynced survey |
 
 Bifrost today mirrors the first command list interface only. It has no handling for acceleration structure builds,
-`DispatchMesh`, enhanced barriers, render passes, reserved resources or the newer resource creation calls (static).
+`DispatchMesh`, enhanced barriers, render passes, queries or the newer resource creation calls. Reserved buffers get a
+right-eye copy in Mirage only (static).
 
 ## What each eye needs, and what they can share
 
@@ -105,6 +107,104 @@ Bifrost today mirrors the first command list interface only. It has no handling 
 - **Kill for B as well:** geometry culled wrongly with every camera copy found and moved. That would mean culling
   depends on something decided on the CPU.
 
+## Design of the second eye in the shared base
+
+On paper, 2026-12-27; nothing of this is built. It is Route B for Resynced and Shadows, with what Mirage's second eye showed. Counts are from Resynced's
+captured frame unless another source is named.
+
+### Rules
+
+1. **The left eye is the game's own.** The first version leaves it exactly where it is and puts the right eye the whole separation to its right. Moving
+   both by half comes later, with the off-centre projection for the screen's distance.
+2. **What the GPU writes gets a right-eye copy, or a stated reason to be shared.** A shared resource is written by the left eye only.
+3. **A right list repeats a command only if everything it writes has a copy.** Writes to memory the CPU reads are not repeated. This also keeps
+   progress markers (534 `WriteBufferImmediate`), timestamps and streaming requests the game's own.
+4. **Nothing may fail silently.** Each shared resource that both eyes would write, and each call the base doesn't know, is counted and named in the log.
+5. **3D off means no second lists and no copies.** What the hooks then still cost is milestone 1.
+
+### The five lessons
+
+**Reserved resources.** *Mirage (live):* its 11 GPU-written reserved buffers were shared, and the left eye got bright tiles in 15 of 50 pictures; with copies,
+in none of 50. *Resynced (captured):* 20 of them, all buffers, 1.3 GB of address space; at least 5 were bound for writing in this frame.
+
+- First version: as in Mirage, an ordinary buffer of the full size per copy. Simple, no tile mappings to repeat, up to 1.3 GB.
+- Later, only if memory is short: a reserved copy with the game's `UpdateTileMappings` repeated onto a heap of our own.
+- A reserved *texture* the GPU writes has no copy yet: the base refuses 3D and says so. None was seen in either game.
+
+**Queries and predication** are two different things here (captured):
+
+| | What the frame does | Right eye |
+|---|---|---|
+| Predication | 9 times, from two 8-byte buffers that compute shaders fill earlier in the frame (`visibilitydepthreproject`, water). It skips water and mask passes | Both buffers are GPU-written, so they have copies. The right list must name **its own copy**. Bifrost passes the left eye's |
+| Visibility queries | 9, around full-screen and water draws, resolved into memory the CPU can read (custom heap, inferred from the heap and the use) | The game probably decides in a later frame whether to draw. Something only the right eye sees would be left out |
+| Timestamps | 10, resolved together at the end | Not repeated |
+
+For the visibility queries the right eye gets a query heap of its own, and its resolve goes to a buffer of ours. A small compute pass adds the left and right counts,
+and the sum is copied to where the game reads. The game then draws what either eye sees. The sum must arrive before the fence the game waits for, so it belongs at the end of
+the same right list.
+
+**Command order between the eyes.** *Mirage (static):* each call is recorded at once on a second list, and lists are submitted alternately: left 1, right 1, left 2, right 2.
+Resynced submits 95 lists in one call, with 75 calls in the middle one and 624 in the longest.
+
+- Keep the alternation. All left lists before all right ones would break shared data in reused memory, which a later left list overwrites; there are 513 aliasing barriers in the frame.
+- The danger is a shared resource. A right list sees it as the left list *left* it, not as it was in the middle. So either the resource has the same
+  state and content at the end of the left list as at the point of use, or it gets a copy. The base checks this per list and logs each case.
+- A right list doesn't repeat barriers on shared resources: their state has already changed.
+- Several queues: only one had work. Submissions to another queue are repeated on that queue in the same order. The game's fences then cover both eyes without a change.
+
+**Reading the camera at submission.** *Mirage (live):* the block is empty while the pass is recorded and right at `ExecuteCommandLists`. Resynced has the camera in at least five
+slots, all through descriptor tables, so Bifrost's way (one camera slot turned into a root constant buffer) doesn't fit.
+
+- **The right eye gets a copy of the constants' upload memory.** All but one of the 1,664 constant blocks lie in one 45 MB upload buffer, 2.4 MB in total. A
+  constant view the game creates into it is written into the right heap with the same offset in our buffer. No descriptor has to change at submission.
+- Just before a submission, the blocks its lists bind are copied over, and the fields `anvil12_camera` finds are moved. That search exists and passes its offline test, and
+  slot 2 tries it in the game. The game's own memory is no longer changed, so the races noted for the move disappear.
+- What is not reachable this way (camera-relative data in instance buffers, constants the CPU can't read) is listed in [ANVIL12_VIEW.md](ANVIL12_VIEW.md) and stays a risk.
+
+**Cost per call.** *Mirage:* 15 to 19 fps in 3D (virtual clock) against 75 to 150 without (real clock), both at 1280x720 beside another game, with the GPU at 26 %. So something waits. **What
+it is has not been measured**; its timers are built and haven't run in the game. Suspects from its agent's reading of the code: one global lock for address translation and one for a map with an entry per
+descriptor, both taken by every recording thread; list state kept in private data; constants read back at submission.
+Resynced's frame has 11,597 calls: 4,413 barriers, 2,761 tables, 1,156 pipelines, 658 indirect, 631 dispatches, 127 draws. The base therefore avoids those suspects from the start:
+
+- A twin is made with its object and found without a lock. Descriptor handles are translated by adding a fixed offset per heap; there are few heaps.
+- Buffer addresses are looked up in a sorted table that is replaced as a whole when a buffer is made or freed, so readers never wait.
+- List state is a plain structure per list. Only one thread records a list at a time.
+- Per descriptor only a constant view's address and size are kept, in a flat array per heap, copied along with the descriptors.
+- **Budget (judgement):** 0.2 microseconds of our own work per repeated call, 2.3 ms for this frame over all threads. The driver's own work for the second list comes on top.
+
+### DLSS for the right eye
+
+Mirage calls NVIDIA's library itself, and there Bifrost repeats the call with a second feature (live). Resynced goes through Streamline: one `slEvaluateFeature` for viewport 0, with the four images
+passed in the call (captured). The right eye gets the same call on its own list, with its copies of the images, the same frame token and viewport 1, whose constants carry the moved camera.
+Commands Streamline records for the left eye must not be repeated: the base stops mirroring during that call. Whether Resynced's Streamline accepts a second viewport is untested.
+
+### Milestones
+
+Each has a test that can fail, and a switch that must make it fail: a test that passes with the feature broken proves nothing. 1 to 3 are offline.
+
+| | Built | Passes if | Must fail when | If it can't pass |
+|---|---|---|---|---|
+| 0 | The move in one picture (slot 2, ANVIL12_VIEW.md) | Near things move by the predicted pixels; nothing inside the picture vanishes at 0.5 m | `skip=b0/1` | Geometry wrongly culled with every camera moved: Route B stops |
+| 1 | Hooks and twins, 3D off | In the test program the picture is identical. In the game, frame time within 2 % of the unmodified run, same spot, `quiver lab gpu` | an artificial 1 microsecond per call is added | Find the cost before going on |
+| 2 | A test program with two eyes: placed memory that is reused, reserved buffers, predication, visibility queries, indirect draws, mesh shader, acceleration structure, lists from 8 threads | At zero separation both eyes are equal to the bit, 200 frames. At 0.1 m the right eye equals a run whose camera really stands there | each kind of copy is switched off, one at a time | That kind of resource needs another rule |
+| 3 | The same program with this frame's mix of calls, 95 lists | Our work is at most 0.2 microseconds per repeated call, and 8 threads take at most a quarter of one thread's time | a global lock is put around the lookups | No game run in 3D: it would repeat Mirage's slowness |
+| 4 | Both eyes in Resynced, zero separation, game's TAA, ray tracing off, on the ship with water in view | Halves identical in 50 of 50 pictures, ten fast turns, five each; the log names no resource both eyes write | the reserved copies are off, as in Mirage | **Go or no-go for Route B** |
+| 5 | Real separation | The right half matches the one-eye move at the same distance (milestone 0's build, same save and view) within that build's own noise; the left half matches the game without 3D | the separation's sign is flipped | The difference names the pass, by the fault table |
+| 6 | Water that only the right eye sees | It is drawn in the right half, for 60 frames | the sum of the queries is replaced by the left count | Accept and document, if it is rare |
+| 7 | DLSS per eye | Two viewports evaluated per frame, both with result 0; at zero separation the halves are identical | the right eye gets viewport 0 | TAA only, or our own DLSS as in Bifrost |
+| 8 | Speed, 1920x1080 per eye | 45 pairs a second, or the GPU at least 90 % busy, so that the limit is the drawing and not our code | not applicable: a measurement | Back to milestone 3 with real timers |
+| 9 | Ray tracing on, "Standard", then "Extended" | Milestone 4's test again | the denoiser's history copy is off | Ray tracing stays off in 3D |
+| 10 | Sharing, one thing at a time: shadow maps, probes, simulation; then the ray list if it is worth it | Milestone 4's test still passes, and a pair gets at least 2 % faster (judgement) | not applicable | That thing stays separate |
+
+Milestone 4 needs a view that repeats. The picture must hold still or be paused; whether the virtual clock works in Resynced is not known (it does in Mirage, live).
+If the game uses a different random pattern per call, zero separation can differ without a fault. Both eyes start from equal state and constants, so none is expected.
+
+### What could still sink it
+
+- Culling on the CPU for the game's own view. The right eye then misses a strip at the picture's edge. Bearable at first; a wider field of view for culling would solve it, and we haven't looked for a way.
+- Memory: the game used 6.4 GB in this frame, and the copies add up to 2.9 GB. An 8 GB card can't hold that.
+- `CreateCommandList` and resource calls of newer interfaces that this one frame didn't show. The base counts unknown calls, by rule 4.
+
 ## GPU cost
 
 | Case | Expected cost of both eyes | Basis |
@@ -119,9 +219,9 @@ pairs a second, 22.2 ms a pair. At 2.2 times one eye, the game must run at about
 with the chosen settings. Without frame generation it would be about 200 fps.
 
 Video memory: every GPU-written resource twice. In Resynced's captured frame the heaps that hold such resources add up to 1.5 GB,
-plus 0.1 GB outside them and 20 tiled resources of unknown size. The resources themselves add up to 7.1 GB, because the game places
-many in the same memory. So a second eye that repeats the game's placement needs about 1.6 GB more, and one that gives each copy its
-own memory about 7.2 GB. The game itself used 6.4 GB. **The shared base should repeat the placement.**
+plus 0.1 GB outside them. Twenty reserved buffers come on top: 1.3 GB of address space, of which we don't know how much has memory behind it. The resources themselves add up to 7.1 GB, because the game places
+many in the same memory. So a second eye that repeats the game's placement needs about 1.6 GB more, or up to 2.9 GB with full copies of the reserved
+buffers, and one that gives each copy its own memory about 7.2 GB before those. The game itself used 6.4 GB. **The shared base should repeat the placement.**
 
 ## Sharing ray-traced lighting between the eyes
 
@@ -137,10 +237,20 @@ The buffer holds 640 x 360 entries of 4 bytes plus 32 bytes, one per pixel of th
 (captured). So it is very probably the list of rays that still need tracing (inferred from the size, the order and the bindings; its contents
 were not read). Shadows has both passes, with the list at the same slots (static).
 
+**Who writes the arguments (captured):** `tableflush.hlsl`, `CS_IndirectArgs`, one group, straight after the screen pass. It reads the list and
+writes the arguments the tracing pass is started with. So the count comes from the list, and a shorter list should mean less tracing with
+nothing else changed. That it uses the count in the list's first 32 bytes is inferred: the game resets just those 32 bytes before the screen pass.
+Both passes also write a 48-byte buffer, from which `RTGIPrepareLightingArgs` starts three kinds of lighting: hit, miss and **skipped**.
+A pixel taken from the left eye would probably have to be entered there as well.
+
 If that holds, step 3 below becomes possible **without changing a game shader**: for the right eye, our own compute pass between the two takes out the rays
-whose pixel the left eye already answers, and writes the left eye's result into the ray image instead. Open: which pass writes the arguments, and whether
-from the list's own count; whether the lighting pass accepts results it didn't classify; and what share of the frame time the tracing is. If it is
-small, none of this is worth building. **Measure that first**, with ray tracing off against on.
+whose pixel the left eye already answers, and writes the left eye's result into the ray image instead. Open: whether the list's size follows the picture (one size seen so far); how full the list is; whether the lighting pass accepts results it didn't
+classify; and what the tracing costs.
+
+**Is it worth building?** The most it can save is the right eye's `RTGI_Worldspace` pass, times the share of pixels the left eye answers.
+Ray tracing off against on gives only an upper limit, because it also takes away the lighting, the denoiser and the probes. The pass itself needs GPU
+timestamps around it, which the probe doesn't write. Proposed bar (judgement): build it only if that pass takes at least 1.5 ms per eye at
+1920x1080 output, about 7 % of the 22.2 ms for a pair. If off against on differs by less than that, the question is closed without timestamps.
 
 **The idea.** The second eye treats the first eye as its "previous frame". Lighting that already reuses light samples
 over time (reservoirs) then reuses the first eye's samples too, and each eye still shades with its own view. The
@@ -203,7 +313,7 @@ traced and lit once, in the world.
 **Still open, for Shadows' captures and for Resynced at "Extended":**
 
 - Does any `restir.hlsl` pass run, at which setting, and what does it read as "previous"?
-- Which pass writes the arguments of `RTGI_Worldspace`, and does the list's size follow the picture?
+- Does the ray list's size follow the picture, and how full is it?
 - Ray-traced reflections: their size, their own list, their denoiser.
 - Frame time with ray tracing off, at the default and at the highest setting (`quiver lab gpu`).
 
@@ -235,17 +345,15 @@ Steps 2 on load our code into the game, so each needs a go after the unmodified 
    signatures, acceleration structure builds, the constants bound at `b0/space1`, Route A's view count, and the
    ray-tracing questions above. **Resynced: done, accepted, one frame** (night; day and "Extended" are open). Shadows is next. If a game crashes, refuses to start or shows a
    protection message with it, the probe comes out and we report; it is not tried under another name.
-3. **Route C** in Shadows or Resynced, whichever probe is simpler.
-4. **Route B, zero separation, ray tracing off.** The go or no-go for the whole plan.
-5. Real separation, marker and cursor depth, DLSS per eye.
-6. Ray tracing on, then sharing: shadows first, then probes and simulation, then the lighting ideas above.
+3. **Route C** in Resynced: built, its first live run is slot 2.
+4. **Route B, by the milestones in the design above.** Milestone 4, zero separation with ray tracing off, is the go or no-go for the whole plan.
+5. Marker and cursor depth, as in our other ports.
+6. Sharing last: shadows first, then probes and simulation, then the lighting ideas above.
 
 Mirage is not part of this plan. It is close to Valhalla, so Bifrost's existing path applies there first.
 
 ## Open questions
 
-- Which game goes first. Resynced's ray tracing can be switched off everywhere (public), which favours it; Shadows
-  can only limit it to the Hideout. The probe decides.
 - Whether the camera layout matches between the games. Resynced's camera code differs a lot (static, its survey).
 - In Shadows: whether indirect arguments hold addresses, and which list interfaces are used. Resynced used `WriteBufferImmediate` (534 times) and
   mesh shaders, which Bifrost doesn't mirror, and mapped tiles before the captured frame.
