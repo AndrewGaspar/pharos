@@ -10,6 +10,7 @@ StructuredBuffer<Object> objects : register(t0);
 StructuredBuffer<float4> history : register(t1);
 Texture2D<float4> image : register(t2);
 StructuredBuffer<uint> seen : register(t3);
+StructuredBuffer<float4> kept : register(t4);  // 0 to 31: written once, in the first frame. From 32: by the other queue, for the next frame
 RaytracingAccelerationStructure world : register(t5);
 StructuredBuffer<uint> visible : register(t6);
 RWStructuredBuffer<uint> visible_out : register(u0);
@@ -61,6 +62,7 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   c.r += frac(fog);
   c.g += frac(length(objects[3].at - own[5].xyz) * 3) * .5;
   c.b += history[id.x].x * .1;
+  c.g += kept[id.y % 32].x * .3 + kept[32 + id.y % 32].x * .2;
   image_out[id.xy] = float4(c, 1);
 }
 // Something else in the same memory.
@@ -72,6 +74,10 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   history_out[id.x] = history_out[id.x] * .9 + float4(frac(c.x / c.w) + seen[id.x % 8], 0, 0, 0);
 }
 
+// The same for every eye, so it may be the left one's.
+[numthreads(8, 8, 1)] void paint(uint3 id : SV_DispatchThreadID) { image_out[id.xy] = float4(id.x / 64., id.y / 36., .5, 1); }
+[numthreads(32, 1, 1)] void once(uint3 id : SV_DispatchThreadID) { history_out[id.x] = frac(id.x * .37); }
+[numthreads(32, 1, 1)] void later(uint3 id : SV_DispatchThreadID) { history_out[32 + id.x] = frac(view_clip(objects[id.x].at).x); }
 struct P { float4 p : SV_Position; float2 uv : UV; nointerpolation uint n : N; };
 P quad(uint corner, uint n) {
   float2 q = float2(corner & 1, corner >> 1);

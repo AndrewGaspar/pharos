@@ -1,5 +1,5 @@
-// The d3d12.dll of the shared base for a second eye (anvil12_eyes.h). It hooks only inside its own test program for now:
-// a game is added here once the tests in docs/STEREO_PLAN.md pass and the coordinator says so.
+// The d3d12.dll of the shared base for a second eye (anvil12_eyes.h). It hooks only in its own test program, and in Resynced
+// when that runs in the lab and anvil12-eyes.ini says enabled=1. 3D is off until the ini says stereo=1.
 #include <dxgi1_4.h>
 
 #include <filesystem>
@@ -17,14 +17,13 @@ HMODULE system_library(const wchar_t* dll) {
   auto module = LoadLibraryW((std::wstring(dir) + L"\\" + dll).c_str());
   return module == reinterpret_cast<HMODULE>(&__ImageBase) ? nullptr : module;
 }
-bool allowed() {
+bool allowed() {  // its test program anywhere; Resynced in the lab only
   wchar_t path[MAX_PATH];
-  return GetModuleFileNameW(nullptr, path, MAX_PATH) && !_wcsicmp(std::filesystem::path(path).filename().c_str(), L"anvil12-eyes-test.exe");
-}
-void observe_swapchain(HRESULT hr, IUnknown* object) {
-  ComPtr<IDXGISwapChain> chain;
-  if (SUCCEEDED(hr) && object && SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(&chain))))
-    EYES_AFTER(chain.Get(), IDXGISwapChain, Present, [](IDXGISwapChain*, HRESULT, UINT, UINT) { frame(); });
+  if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return false;
+  const auto exe = std::filesystem::path(path).filename().wstring();
+  if (!_wcsicmp(exe.c_str(), L"anvil12-eyes-test.exe")) return true;
+  if (!GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0)) return false;
+  return !_wcsicmp(exe.c_str(), L"ACBlackFlag.exe") || !_wcsicmp(exe.c_str(), L"ACBlackFlag_plus.exe");
 }
 }  // namespace
 void* system_export(const char* name) {
@@ -36,9 +35,12 @@ void hook_swapchains() {
   auto make = dxgi ? reinterpret_cast<decltype(&CreateDXGIFactory1)>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
   ComPtr<IDXGIFactory2> factory;
   if (!make || FAILED(make(IID_PPV_ARGS(&factory)))) return EYES_NOTE("no DXGI factory, so no frames");
+  EYES_AFTER(factory.Get(), IDXGIFactory, CreateSwapChain, [](IDXGIFactory*, HRESULT hr, IUnknown* queue, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain** out) {
+    if (SUCCEEDED(hr) && out && *out) swapchain_made(*out, queue);
+  });
   EYES_AFTER(factory.Get(), IDXGIFactory2, CreateSwapChainForHwnd,
-             [](IDXGIFactory2*, HRESULT hr, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*,
-                IDXGISwapChain1** out) { observe_swapchain(hr, out ? *out : nullptr); });
+             [](IDXGIFactory2*, HRESULT hr, IUnknown* queue, HWND, const DXGI_SWAP_CHAIN_DESC1*, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*,
+                IDXGISwapChain1** out) { if (SUCCEEDED(hr) && out && *out) swapchain_made(*out, queue); });
 }
 }  // namespace anvil12::eyes
 
@@ -48,7 +50,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
   DisableThreadLibraryCalls(module);
   if (!allowed()) return TRUE;
   aco::log_init(L"anvil12-eyes.log");
-  begin_settings();
+  read_settings(true);
   return TRUE;
 }
 extern "C" HRESULT WINAPI probe_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL level, REFIID iid, void** out) {
@@ -67,6 +69,7 @@ extern "C" HRESULT WINAPI probe_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE
 extern "C" ID3D12Resource* WINAPI probe_EyesRight(ID3D12Resource* left) { return g_set.on ? twin_of(left) : nullptr; }
 // Second lists on or off, for lists that begin after this. Only if 3D was on at the start.
 extern "C" void WINAPI probe_EyesStereo(BOOL on) { g_set.stereo = on && g_set.copies; }
+extern "C" BOOL WINAPI probe_EyesOn() { return switched_on(); }
 #define FORWARD(name, signature, args)                                               \
   extern "C" HRESULT WINAPI probe_##name signature {                                 \
     static auto fn = reinterpret_cast<decltype(&name)>(system_export(#name));        \

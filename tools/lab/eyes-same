@@ -2,11 +2,12 @@
 """Compares two files of pictures from anvil12-eyes-test: exit code 0 if they show the same thing.
 
 The right eye's constants are moved 32-bit numbers, the other camera's were rounded once, so an edge can turn a single pixel.
-Allowed in each picture: 50 of its 230,400 pixels, by 3 of 255 levels."""
+Allowed in each picture: 50 of its 230,400 pixels, by 3 of 255 levels. A third argument: the first picture to look at."""
 import sys
 
 SIZE = 640 * 360 * 4
-a, b = (open(p, "rb").read() for p in sys.argv[1:3])
+first = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+a, b = (open(p, "rb").read()[first * SIZE :] for p in sys.argv[1:3])
 if not a or len(a) != len(b) or len(a) % SIZE:
     sys.exit(1)
 most = largest = 0

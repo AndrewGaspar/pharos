@@ -4,8 +4,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
-#include <map>
-#include <set>
+#include <string_view>
+#include <unordered_map>
 
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
@@ -14,6 +14,7 @@ namespace anvil12::eyes {
 Settings g_set;
 ComPtr<ID3D12Device> g_device;
 std::atomic<unsigned> g_frame{};
+std::atomic<UINT64> g_activations{};
 namespace {
 using D = ID3D12Device;
 Map<Res, 1 << 18> g_resources;
@@ -44,88 +45,97 @@ struct Watch final : IUnknown {
   }
 };
 // ---------------------------------------------------------------- addresses
-// Buffers by address, as pieces that don't overlap. Replaced as a whole, so that a reader never waits.
-struct Piece {
-  UINT64 begin, end;
-  Res* res;
-};
-using Pieces = std::vector<Piece>;
-std::atomic<const Pieces*> g_pieces{};
+// Buffers by address, a page of 64 KB at a time, which is how buffers are aligned. Readers never wait.
+constexpr int page_bits = 16, leaf_bits = 16;
+using Leaf = std::atomic<Res*>[1 << leaf_bits];
+std::atomic<Leaf*> g_leaves[1 << (47 - page_bits - leaf_bits)];
 std::mutex g_buffers_lock;
-std::set<Res*> g_buffers;
-std::vector<std::pair<unsigned, const Pieces*>> g_old;
 UINT64 g_serial{};
 
-void rebuild() {  // g_buffers_lock
-  struct End {
-    UINT64 at;
-    bool begins;
-    Res* res;
-  };
-  std::vector<End> ends;
-  for (auto* r : g_buffers) ends.push_back({r->va, true, r}), ends.push_back({r->va + r->size, false, r});
-  std::sort(ends.begin(), ends.end(), [](const End& a, const End& b) { return a.at < b.at; });
-  auto newer = [](Res* a, Res* b) { return a->serial > b->serial; };
-  std::set<Res*, decltype(newer)> here(newer);
-  auto* pieces = new Pieces;
-  for (size_t i = 0; i < ends.size();) {
-    const UINT64 at = ends[i].at;
-    for (; i < ends.size() && ends[i].at == at; ++i)
-      if (ends[i].begins) here.insert(ends[i].res);
-      else here.erase(ends[i].res);
-    if (here.empty() || i == ends.size()) continue;
-    // Buffers that share memory: harmless while they lie the same way in the copy.
-    auto* top = *here.begin();
-    for (auto* r : here)
-      if (r->written != top->written || (r->written && r->right_va - r->va != top->right_va - top->va))
+std::atomic<Res*>* page_at(UINT64 page, bool make) {
+  if (page >> (47 - page_bits)) return nullptr;
+  auto& leaf = g_leaves[page >> leaf_bits];
+  auto* l = leaf.load(std::memory_order_acquire);
+  if (!l && make) leaf.store(l = reinterpret_cast<Leaf*>(new std::atomic<Res*>[1 << leaf_bits]{}), std::memory_order_release);  // g_buffers_lock
+  return l ? &(*l)[page & ((1 << leaf_bits) - 1)] : nullptr;
+}
+// Of the buffers placed in the same memory, the newest one here.
+Res* also_there(const Res& r, UINT64 begin, UINT64 end) {
+  Res* best{};
+  if (r.memory)
+    for (auto* o : r.memory->placed)
+      if (o->va && !o->gone && o->va < end && o->va + o->size > begin && (!best || o->serial > best->serial)) best = o;
+  return best;
+}
+void add_buffer(Res* r) {
+  std::lock_guard guard(g_buffers_lock);
+  if (r->va & ((1 << page_bits) - 1)) EYES_NOTE("a buffer isn't aligned to 64 KB: one beside it may not be found");
+  for (UINT64 p = r->va >> page_bits; p <= (r->va + r->size - 1) >> page_bits; ++p)
+    if (auto* at = page_at(p, true)) {
+      // Buffers that share memory: harmless while they lie the same way in the copy.
+      if (auto* before = at->load(std::memory_order_relaxed); before && before->writable != r->writable)
         EYES_NOTE("buffers with and without a copy share an address: the newest is taken");
-    pieces->push_back({at, ends[i].at, top});
-  }
-  if (auto* old = g_pieces.exchange(pieces)) g_old.push_back({g_frame, old});
+      at->store(r, std::memory_order_release);
+    }
 }
 void forget_buffer(Res* r) {
   std::lock_guard guard(g_buffers_lock);
-  if (g_buffers.erase(r)) rebuild();
+  for (UINT64 p = r->va >> page_bits; p <= (r->va + r->size - 1) >> page_bits; ++p)
+    if (auto* at = page_at(p, false); at && at->load(std::memory_order_relaxed) == r)
+      at->store(also_there(*r, p << page_bits, (p + 1) << page_bits), std::memory_order_release);
 }
 
 // ---------------------------------------------------------------- resources
 constexpr auto gpu_writes =
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
-template <class Make>
-Res* add_resource(ID3D12Resource* left, const D3D12_HEAP_PROPERTIES& memory, unsigned kind, bool structure, Make make) {
+std::mutex g_all_lock;
+std::vector<Res*> g_all;
+std::vector<Queries*> g_all_queries;
+
+struct How {
+  Copies kind;
+  D3D12_HEAP_PROPERTIES properties;
+  D3D12_HEAP_FLAGS flags{};
+  Memory* memory{};
+  UINT64 at{};
+};
+Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
   auto* r = new Res;
-  const auto desc = left->GetDesc();
-  r->left = left;
-  r->upload = memory.Type == D3D12_HEAP_TYPE_UPLOAD;
-  r->cpu = memory.Type == D3D12_HEAP_TYPE_READBACK || memory.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
-  if ((desc.Flags & gpu_writes) && !r->upload && g_set.copies) {
-    if (g_set.off & (kind | (structure ? structures : 0))) {
-      EYES_NOTE("a kind of copy is switched off");
-    } else if (FAILED(make(&r->right))) {
-      ACO_LOG("eyes: no copy of a %llu x %u resource, dimension %d", (unsigned long long)desc.Width, desc.Height, desc.Dimension);
-      EYES_NOTE("a resource the GPU writes has no copy: both eyes share it");
-    } else {
-      r->written = true;
-      // The right eye's own objects can come back through a view or a copy.
-      auto* own = new Res;
-      own->left = r->right.Get();
-      g_resources.set(own->left, own);
-    }
-  }
-  if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
-    r->va = left->GetGPUVirtualAddress(), r->size = desc.Width;
-    if (r->right) r->right_va = r->right->GetGPUVirtualAddress();
+  r->left = left, r->desc = left->GetDesc();
+  r->kind = how.kind, r->properties = how.properties, r->flags = how.flags, r->memory = how.memory, r->at = how.at;
+  r->structure = state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
+  // Resynced's constants lie in heaps of the custom kind.
+  const auto page = how.properties.CPUPageProperty;
+  const bool custom = how.properties.Type == D3D12_HEAP_TYPE_CUSTOM;
+  r->upload = how.properties.Type == D3D12_HEAP_TYPE_UPLOAD || (custom && page >= D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE);
+  r->cpu = how.properties.Type == D3D12_HEAP_TYPE_READBACK || (custom && page == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK);
+  r->writable = (r->desc.Flags & gpu_writes) && !r->upload && !r->cpu;
+  r->activated = ++g_activations;
+  if (r->writable && r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) r->state = {UINT(state)};
+  if (r->memory) {
     std::lock_guard guard(g_buffers_lock);
-    r->serial = ++g_serial;
-    g_buffers.insert(r);
-    rebuild();
+    r->memory->placed.push_back(r);
   }
+  if (r->desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) r->va = left->GetGPUVirtualAddress(), r->size = r->desc.Width;
+  {
+    std::lock_guard guard(g_all_lock);
+    r->serial = ++g_serial;
+    g_all.push_back(r);
+  }
+  if (g_set.copies && r->writable && FAILED(make_twin(*r, state, clear))) EYES_NOTE("a resource the GPU writes has no copy: both eyes share it");
+  if (r->va) add_buffer(r);
   if (!g_resources.set(left, r)) EYES_NOTE("too many resources");
   watch(left, [](void* p) {
+    Gate gate;
     auto* gone = static_cast<Res*>(p);
+    gone->gone = true;
+    if (gone->memory) {
+      std::lock_guard guard(g_buffers_lock);
+      std::erase(gone->memory->placed, gone);
+    }
     if (gone->va) forget_buffer(gone);
-    gone->right.Reset();
+    gone->right.Reset(), gone->written = false, gone->cpu_right = nullptr;
   }, r);
   return r;
 }
@@ -232,6 +242,7 @@ Descriptors* find_heap(Descriptors*& last, In in) {
     if (auto* h = g_heaps[i].load(std::memory_order_acquire); h && h->live.load(std::memory_order_relaxed) && in(*h)) return last = h;
   return nullptr;
 }
+bool second_heap(Descriptors& h);
 void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DESC& desc) {
   auto* h = new Descriptors;
   h->desc = desc, h->left = heap, h->step = g_device->GetDescriptorHandleIncrementSize(desc.Type);
@@ -240,13 +251,7 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
   h->cpu = heap->GetCPUDescriptorHandleForHeapStart().ptr;
   if (visible) h->gpu = heap->GetGPUDescriptorHandleForHeapStart().ptr;
   if (desc.Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
-    if (!g_set.copies) {
-    } else if (FAILED(real<&D::CreateDescriptorHeap>(g_device.Get(), &desc, IID_PPV_ARGS(&h->right)))) {
-      EYES_NOTE("no second descriptor heap: both eyes use the game's");
-    } else {
-      h->right_cpu = h->right->GetCPUDescriptorHandleForHeapStart().ptr;
-      if (visible) h->right_gpu = h->right->GetGPUDescriptorHandleForHeapStart().ptr;
-    }
+    if (g_set.copies && !second_heap(*h)) EYES_NOTE("no second descriptor heap: both eyes use the game's");
     h->constants.resize(desc.NumDescriptors);
   }
   g_descriptors.set(heap, h);
@@ -260,6 +265,7 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
   g_heaps[at] = h;
   if (at == g_heap_count) ++g_heap_count;
   watch(heap, [](void* p) {
+    Gate gate;
     auto* gone = static_cast<Descriptors*>(p);
     gone->live = false, gone->right.Reset(), gone->right_cpu = gone->right_gpu = 0;
   }, h);
@@ -280,16 +286,90 @@ void copy_constants(D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE 
   auto *t = constants_at(to, a), *f = constants_at(from, b);
   if (t && f) std::copy_n(f, std::min({n, a, b}), t);
 }
-ID3D12Resource* for_right(ID3D12Resource* r) {
-  auto* t = r ? twin_of(r) : nullptr;
-  return t ? t : r;
+// Views, kept once each: descriptors are copied all the time, and made rarely.
+const View* view_of(View::Kind kind, ID3D12Resource* resource, ID3D12Resource* counter, const void* desc, size_t size) {
+  View v;
+  memset(static_cast<void*>(&v), 0, sizeof(v));
+  v.kind = kind, v.res = res_of(resource), v.counter = res_of(counter), v.described = desc;
+  if (desc) memcpy(static_cast<void*>(&v.s), desc, size);
+  const std::string_view key(reinterpret_cast<const char*>(&v), sizeof(v));
+  static std::mutex lock;
+  static std::unordered_map<std::string_view, const View*> all;
+  std::lock_guard guard(lock);
+  if (auto i = all.find(key); i != all.end()) return i->second;
+  auto* kept = new View(v);
+  memcpy(static_cast<void*>(kept), &v, sizeof(v));
+  all.emplace(std::string_view(reinterpret_cast<const char*>(kept), sizeof(v)), kept);
+  if (all.size() == 1u << 20) EYES_NOTE("a million different views: their records take 100 MB");
+  return kept;
 }
 // Nothing of the right eye may write into what the eyes share: such a view becomes an empty one.
-ID3D12Resource* written_by_right(ID3D12Resource* r) {
+ID3D12Resource* written_by_right(const Res* r) {
   if (!r) return nullptr;
-  auto* t = twin_of(r);
-  if (!t) EYES_NOTE("a view lets the GPU write a resource without a copy: the right eye's writes go nowhere");
-  return t;
+  if (!r->written) EYES_NOTE("a view lets the GPU write a resource without a copy: the right eye's writes go nowhere");
+  return r->twin();
+}
+void right_view(const View& v, D3D12_CPU_DESCRIPTOR_HANDLE at) {
+  auto* d = g_device.Get();
+  if ((v.res && v.res->gone) || (v.counter && v.counter->gone)) return;
+  switch (v.kind) {
+    case View::srv: {
+      auto right = v.s;
+      if (v.described && right.ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE)
+        right.RaytracingAccelerationStructure.Location = right_va(right.RaytracingAccelerationStructure.Location);
+      auto* r = !v.res ? nullptr : v.res->written ? v.res->twin() : v.res->left;
+      return real<&D::CreateShaderResourceView>(d, r, v.described ? &right : nullptr, at);
+    }
+    case View::uav: {
+      auto* own = written_by_right(v.res);
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC empty{DXGI_FORMAT_R32_FLOAT, D3D12_UAV_DIMENSION_TEXTURE2D};
+      return real<&D::CreateUnorderedAccessView>(d, own, own && v.counter ? written_by_right(v.counter) : nullptr,
+                                                 v.described ? &v.u : own ? nullptr : &empty, at);
+    }
+    case View::rtv: {
+      auto* own = written_by_right(v.res);
+      const D3D12_RENDER_TARGET_VIEW_DESC empty{DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RTV_DIMENSION_TEXTURE2D};
+      return real<&D::CreateRenderTargetView>(d, own, v.described ? &v.r : own ? nullptr : &empty, at);
+    }
+    case View::dsv: {
+      auto* own = written_by_right(v.res);
+      const D3D12_DEPTH_STENCIL_VIEW_DESC empty{DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
+      return real<&D::CreateDepthStencilView>(d, own, v.described ? &v.d : own ? nullptr : &empty, at);
+    }
+  }
+}
+void right_block(const Constants& c, D3D12_CPU_DESCRIPTOR_HANDLE at) {
+  const D3D12_CONSTANT_BUFFER_VIEW_DESC d{right_constants(c.va), c.size};
+  real<&D::CreateConstantBufferView>(g_device.Get(), c.va ? &d : nullptr, at);
+}
+template <class Desc>
+void made_view(View::Kind kind, ID3D12Resource* r, ID3D12Resource* counter, const Desc* d, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+  auto* v = view_of(kind, r, counter, d, sizeof(Desc));
+  set_constants(to, {UINT64(v), 0, true});
+  if (const auto at = right_of(to); at.ptr != to.ptr) right_view(*v, at);
+}
+bool second_heap(Descriptors& h) {
+  if (h.desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) return true;
+  if (FAILED(real<&D::CreateDescriptorHeap>(g_device.Get(), &h.desc, IID_PPV_ARGS(&h.right)))) return false;
+  if (h.gpu) h.right_gpu = h.right->GetGPUDescriptorHandleForHeapStart().ptr;
+  h.right_cpu = h.right->GetCPUDescriptorHandleForHeapStart().ptr;
+  return true;
+}
+void add_library(ID3D12PipelineLibrary* library) {
+  EYES_AFTER(library, ID3D12PipelineLibrary, LoadGraphicsPipeline,
+             [](ID3D12PipelineLibrary*, HRESULT hr, LPCWSTR, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID, void** out) {
+               if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS});
+             });
+  EYES_AFTER(library, ID3D12PipelineLibrary, LoadComputePipeline,
+             [](ID3D12PipelineLibrary*, HRESULT hr, LPCWSTR, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID, void** out) {
+               if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->CS});
+             });
+  ComPtr<ID3D12PipelineLibrary1> newer;
+  if (SUCCEEDED(library->QueryInterface(IID_PPV_ARGS(&newer))))
+    EYES_AFTER(newer.Get(), ID3D12PipelineLibrary1, LoadPipeline,
+               [](ID3D12PipelineLibrary1*, HRESULT hr, LPCWSTR, const D3D12_PIPELINE_STATE_STREAM_DESC* d, REFIID, void** out) {
+                 if (auto* p = made<void>(hr, out)) add_pipeline(p, shaders_in(*d));
+               });
 }
 
 // ---------------------------------------------------------------- settings
@@ -299,28 +379,6 @@ void watch(ID3D12Object* object, void (*gone)(void*), void* record) {
   auto* w = new Watch(gone, record);
   object->SetPrivateDataInterface(watch_key, w);
   w->Release();
-}
-void begin_settings() {
-  const auto file = aco::module_dir() + L"\\anvil12-eyes.ini";
-  const auto text = [&](const wchar_t* key, const wchar_t* section = L"eyes") {
-    wchar_t v[512]{};
-    GetPrivateProfileStringW(section, key, L"", v, 512, file.c_str());
-    std::string narrow;
-    for (const wchar_t* c = v; *c; ++c) narrow += char(*c);
-    return narrow;
-  };
-  g_set.on = atoi(text(L"enabled").c_str());
-  g_set.stereo = g_set.copies = atoi(text(L"stereo").c_str());
-  g_set.check = atoi(text(L"check").c_str());
-  g_set.distance = atof(text(L"distance").c_str());
-  const auto off = text(L"off"), fault = text(L"fault");
-  const std::pair<const char*, unsigned> kinds[] = {{"reserved", reserved}, {"placed", placed}, {"committed", committed}, {"constants", constants},
-                                                    {"predication", predication}, {"queries", queries}, {"indirect", indirect}, {"structures", structures}};
-  for (auto [name, bit] : kinds)
-    if (off.find(name) != off.npos) g_set.off |= bit;
-  g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : Settings::none;
-  ACO_LOG("eyes: %s, stereo %d, distance %.4f, off 0x%x, fault %d", g_set.on ? "on" : "off", int(g_set.copies), g_set.distance,
-          g_set.off, int(g_set.fault));
 }
 void note(std::atomic<unsigned>& count, const char* fmt, ...) {
   if (count++) return;
@@ -336,29 +394,61 @@ Res* res_of(ID3D12Resource* resource) {
   if (!resource) return nullptr;
   if (auto* r = g_resources.find(resource)) return r;
   // A swapchain's buffer, or one made by a call that isn't hooked.
+  Gate gate;
   static std::mutex lock;
   std::lock_guard guard(lock);
   if (auto* r = g_resources.find(resource)) return r;
-  D3D12_HEAP_PROPERTIES memory{};
-  D3D12_HEAP_FLAGS flags{};
-  if (FAILED(resource->GetHeapProperties(&memory, &flags))) memory = default_memory();
+  How how{committed, default_memory()};
+  if (FAILED(resource->GetHeapProperties(&how.properties, &how.flags))) how.properties = default_memory();
+  how.flags = D3D12_HEAP_FLAG_NONE;
   EYES_NOTE("a resource is seen only when it is used: a swapchain's buffer, or made by a call that isn't followed");
-  return add_resource(resource, memory, committed, false, [&](ComPtr<ID3D12Resource>* out) {
-    const auto desc = resource->GetDesc();
+  return add_resource(resource, how, D3D12_RESOURCE_STATE_COMMON, nullptr);
+}
+HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
+  if (g_set.off & (r.kind | (r.structure ? structures : 0))) {
+    EYES_NOTE("a kind of copy is switched off");
+    return S_OK;
+  }
+  auto* d = g_device.Get();
+  HRESULT hr = E_NOTIMPL;
+  auto out = [&] { return r.right.ReleaseAndGetAddressOf(); };
+  if (r.kind == placed) {
+    // Placed like the game's: what shares memory there shares it here, and the copies need no more room than the originals.
+    if (!r.memory) return E_FAIL;
+    std::lock_guard guard(r.memory->lock);
+    hr = r.memory->right ? S_OK : real<&D::CreateHeap>(d, &r.memory->desc, IID_PPV_ARGS(&r.memory->right));
+    if (SUCCEEDED(hr)) hr = real<&D::CreatePlacedResource>(d, r.memory->right.Get(), r.at, &r.desc, state, clear, IID_PPV_ARGS(out()));
+  } else if (r.kind == reserved) {
+    // An ordinary buffer of the full size: no tile mappings to repeat.
     const auto where = default_memory();
-    return real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                             IID_PPV_ARGS(out->GetAddressOf()));
-  });
+    if (r.desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) EYES_NOTE("a reserved texture that the GPU writes: not built");
+    else hr = real<&D::CreateCommittedResource>(d, &where, D3D12_HEAP_FLAG_NONE, &r.desc, state, clear, IID_PPV_ARGS(out()));
+  } else {
+    hr = real<&D::CreateCommittedResource>(d, &r.properties, r.flags, &r.desc, state, clear, IID_PPV_ARGS(out()));
+  }
+  if (FAILED(hr)) {
+    ACO_LOG("eyes: no copy of a %llu x %u resource, dimension %d: 0x%08lx", (unsigned long long)r.desc.Width, r.desc.Height, r.desc.Dimension, hr);
+    return hr;
+  }
+  r.right_state = state;
+  if (r.va) r.right_va = r.right->GetGPUVirtualAddress();
+  // The right eye's own objects can come back through a view or a copy.
+  auto* own = new Res;
+  own->left = r.right.Get(), own->desc = r.desc;
+  g_resources.set(own->left, own);
+  r.written = true;
+  return hr;
 }
 ID3D12Resource* twin_of(ID3D12Resource* resource) {
   auto* r = res_of(resource);
   return r ? r->twin() : nullptr;
 }
 Res* res_at(UINT64 va) {
-  auto* p = g_pieces.load(std::memory_order_acquire);
-  if (!p || !va) return nullptr;
-  auto i = std::upper_bound(p->begin(), p->end(), va, [](UINT64 a, const Piece& x) { return a < x.begin; });
-  return i != p->begin() && va < (--i)->end ? i->res : nullptr;
+  auto* page = page_at(va >> page_bits, false);
+  auto* r = page ? page->load(std::memory_order_acquire) : nullptr;
+  if (!r || va - r->va < r->size) return r;
+  std::lock_guard guard(g_buffers_lock);  // past the end of the newest one here
+  return also_there(*r, va, va + 1);
 }
 UINT64 right_va(UINT64 va) {
   auto* r = res_at(va);
@@ -367,21 +457,28 @@ UINT64 right_va(UINT64 va) {
 UINT64 right_constants(UINT64 va) {
   auto* r = res_at(va);
   if (!r) return va;
-  if (r->upload && g_set.copies && !(g_set.off & constants))
-    std::call_once(r->once, [&] {
-      auto desc = r->left->GetDesc();
+  if (r->upload && g_set.copies && !r->cpu_right.load(std::memory_order_acquire) && !(g_set.off & constants)) {
+    static std::mutex lock;
+    std::lock_guard guard(lock);
+    if (!r->cpu_right) {
       const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_UPLOAD};
       const D3D12_RANGE nothing{};
       void *a{}, *b{};
+      auto desc = r->desc;
+      desc.Flags = D3D12_RESOURCE_FLAG_NONE;
       ComPtr<ID3D12Resource> right;
       if (FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
                                                    nullptr, IID_PPV_ARGS(&right))) ||
-          FAILED(right->Map(0, &nothing, &b)) || FAILED(r->left->Map(0, nullptr, &a)))
-        return EYES_NOTE("no second upload buffer: the right eye gets the left one's constants");
-      r->right_va = right->GetGPUVirtualAddress(), r->cpu_left = static_cast<char*>(a), r->cpu_right = static_cast<char*>(b);
+          FAILED(right->Map(0, &nothing, &b)) || FAILED(r->left->Map(0, nullptr, &a))) {
+        EYES_NOTE("no second upload buffer: the right eye gets the left one's constants");
+        return va;
+      }
+      r->right_va = right->GetGPUVirtualAddress(), r->cpu_left = static_cast<char*>(a);
       r->right = right;
-    });
-  return r->right_va ? r->right_va + (va - r->va) : va;
+      r->cpu_right.store(static_cast<char*>(b), std::memory_order_release);
+    }
+  }
+  return r->written || r->cpu_right.load(std::memory_order_acquire) ? r->right_va + (va - r->va) : va;
 }
 Descriptors* heap_at(UINT64 cpu) {
   thread_local Descriptors* last{};
@@ -399,17 +496,85 @@ D3D12_CPU_DESCRIPTOR_HANDLE right_of(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
 bool right_has(D3D12_CPU_DESCRIPTOR_HANDLE target) {
   UINT left;
   auto* c = constants_at(target, left);
-  return !c || c->size != nothing_there;
+  if (!c || !c->view) return true;
+  auto* r = reinterpret_cast<const View*>(c->va)->res;
+  return r && r->written;
 }
 Root* root_of(ID3D12RootSignature* root) { return g_roots.find(root); }
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline) { return g_pipelines.find(pipeline); }
 Queries* queries_of(ID3D12QueryHeap* heap) { return g_queries.find(heap); }
 bool addresses_in(ID3D12CommandSignature* signature) { return g_signatures.find(signature); }
 
-void frame() {
-  const unsigned now = ++g_frame;
-  std::lock_guard guard(g_buffers_lock);
-  std::erase_if(g_old, [&](auto& old) { return now - old.first > 8 && (delete old.second, true); });
+std::vector<Res*> all_resources() {
+  std::lock_guard guard(g_all_lock);
+  std::erase_if(g_all, [](Res* r) { return r->gone.load(); });
+  return g_all;
+}
+Need needed() {
+  Need n;
+  std::vector<Memory*> heaps;
+  for (auto* r : all_resources()) {
+    if (!r->writable) continue;
+    if (r->kind == placed && r->memory) heaps.push_back(r->memory);
+    if (r->kind == reserved) n.reserved += r->desc.Width;
+    if (r->kind == committed) {
+      const auto size = g_device->GetResourceAllocationInfo(0, 1, &r->desc).SizeInBytes;
+      if (size != ~0ull) n.committed += size;
+    }
+  }
+  std::sort(heaps.begin(), heaps.end());
+  heaps.erase(std::unique(heaps.begin(), heaps.end()), heaps.end());
+  for (auto* m : heaps) n.heaps += m->desc.SizeInBytes;
+  std::vector<Res*> blocks;
+  for (int i = 0; i < g_heap_count; ++i)
+    if (auto* h = g_heaps[i].load(); h->live)
+      for (const auto& c : h->constants)
+        if (!c.view && c.va)
+          if (auto* r = res_at(c.va); r && r->upload && (blocks.empty() || blocks.back() != r)) blocks.push_back(r);
+  std::sort(blocks.begin(), blocks.end());
+  blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+  for (auto* r : blocks) n.constants += r->size;
+  return n;
+}
+bool make_copies() {
+  g_set.copies = true;
+  for (auto* r : all_resources())
+    if (r->writable && !r->written) {
+      const auto state = r->structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : r->state.empty() ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATES(r->state[0]);
+      if (const auto hr = make_twin(*r, state, nullptr); hr == E_OUTOFMEMORY) return false;
+      else if (FAILED(hr)) EYES_NOTE("a resource the GPU writes has no copy: both eyes share it");
+    }
+  UINT views = 0, blocks = 0;
+  for (int i = 0; i < g_heap_count; ++i) {
+    auto* h = g_heaps[i].load();
+    if (!h->live || h->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) continue;
+    if (!second_heap(*h)) return false;
+    for (size_t k = 0; k < h->constants.size(); ++k) {
+      const auto& c = h->constants[k];
+      const D3D12_CPU_DESCRIPTOR_HANDLE at{SIZE_T(h->right_cpu + k * h->step)};
+      if (c.view) right_view(*reinterpret_cast<const View*>(c.va), at), ++views;
+      else if (c.va) right_block(c, at), ++blocks;
+    }
+  }
+  std::lock_guard guard(g_all_lock);
+  for (auto* q : g_all_queries)
+    if (!q->gone && !(g_set.off & queries)) real<&D::CreateQueryHeap>(g_device.Get(), &q->desc, IID_PPV_ARGS(&q->right));
+  ACO_LOG("eyes: %u views and %u constant views written for the right eye", views, blocks);
+  return true;
+}
+void drop_copies() {
+  g_set.copies = false;
+  forget_blocks();
+  for (auto* r : all_resources()) {
+    r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();
+    if (r->memory) r->memory->right.Reset();
+  }
+  for (int i = 0; i < g_heap_count; ++i) {
+    auto* h = g_heaps[i].load();
+    h->right_cpu = h->right_gpu = 0, h->right.Reset();
+  }
+  std::lock_guard guard(g_all_lock);
+  for (auto* q : g_all_queries) q->right.Reset();
 }
 
 void hook_device(D* device) {
@@ -417,18 +582,15 @@ void hook_device(D* device) {
   std::call_once(once, [&] {
     g_device = device;
 #define ON(m, ...) EYES_AFTER(device, D, m, __VA_ARGS__)
-    ON(CreateCommandQueue, [](D*, HRESULT hr, const D3D12_COMMAND_QUEUE_DESC*, REFIID, void** out) {
-      if (auto* q = made<ID3D12CommandQueue>(hr, out)) hook_queue(q);
+    ON(CreateCommandQueue, [](D*, HRESULT hr, const D3D12_COMMAND_QUEUE_DESC* d, REFIID, void** out) {
+      if (auto* q = made<ID3D12CommandQueue>(hr, out)) hook_queue(q), queue_made(q, *d);
     });
     ON(CreateCommandList, [](D*, HRESULT hr, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator* a, ID3D12PipelineState* p, REFIID, void** out) {
       if (auto* l = made<ID3D12GraphicsCommandList>(hr, out)) hook_list(l), created_list(l, a, p, true);
     });
     ON(CreateCommittedResource, [](D*, HRESULT hr, const D3D12_HEAP_PROPERTIES* memory, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* d,
                                    D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID, void** out) {
-      if (auto* r = made<ID3D12Resource>(hr, out))
-        add_resource(r, *memory, committed, state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, [&](ComPtr<ID3D12Resource>* right) {
-          return real<&D::CreateCommittedResource>(g_device.Get(), memory, flags, d, state, clear, IID_PPV_ARGS(right->GetAddressOf()));
-        });
+      if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {committed, *memory, flags}, state, clear);
     });
     ON(CreateHeap, [](D*, HRESULT hr, const D3D12_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12Heap>(hr, out)) {
@@ -438,33 +600,15 @@ void hook_device(D* device) {
         watch(h, [](void* p) { static_cast<Memory*>(p)->right.Reset(); }, m);
       }
     });
-    // Placed like the game's: what shares memory there shares it here, and the copies need no more room than the originals.
-    ON(CreatePlacedResource, [](D*, HRESULT hr, ID3D12Heap* heap, UINT64 at, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES state,
+    ON(CreatePlacedResource, [](D*, HRESULT hr, ID3D12Heap* heap, UINT64 at, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES state,
                                 const D3D12_CLEAR_VALUE* clear, REFIID, void** out) {
       auto* r = made<ID3D12Resource>(hr, out);
       auto* m = g_memory.find(heap);
-      if (!r) return;
-      add_resource(r, m ? m->desc.Properties : default_memory(), placed, state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                   [&](ComPtr<ID3D12Resource>* right) -> HRESULT {
-                     if (!m) return E_FAIL;
-                     std::lock_guard guard(m->lock);
-                     if (!m->right)
-                       if (const auto bad = real<&D::CreateHeap>(g_device.Get(), &m->desc, IID_PPV_ARGS(&m->right)); FAILED(bad)) return bad;
-                     return real<&D::CreatePlacedResource>(g_device.Get(), m->right.Get(), at, d, state, clear, IID_PPV_ARGS(right->GetAddressOf()));
-                   });
+      if (r) add_resource(r, {placed, m ? m->desc.Properties : default_memory(), D3D12_HEAP_FLAG_NONE, m, at}, state, clear);
     });
-    // An ordinary buffer of the full size: no tile mappings to repeat.
-    ON(CreateReservedResource, [](D*, HRESULT hr, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID,
+    ON(CreateReservedResource, [](D*, HRESULT hr, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID,
                                   void** out) {
-      if (auto* r = made<ID3D12Resource>(hr, out))
-        add_resource(r, default_memory(), reserved, false, [&](ComPtr<ID3D12Resource>* right) -> HRESULT {
-          if (d->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
-            EYES_NOTE("a reserved texture that the GPU writes: not built");
-            return E_NOTIMPL;
-          }
-          const auto where = default_memory();
-          return real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, d, state, clear, IID_PPV_ARGS(right->GetAddressOf()));
-        });
+      if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {reserved, default_memory()}, state, clear);
     });
     ON(CreateDescriptorHeap, [](D*, HRESULT hr, const D3D12_DESCRIPTOR_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12DescriptorHeap>(hr, out)) add_descriptors(h, *d);
@@ -472,6 +616,16 @@ void hook_device(D* device) {
     ON(CreateQueryHeap, [](D*, HRESULT hr, const D3D12_QUERY_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12QueryHeap>(hr, out); h && d->Type == D3D12_QUERY_HEAP_TYPE_OCCLUSION) {
         auto* q = new Queries;
+        q->desc = *d;
+        watch(h, [](void* p) {
+          Gate gate;
+          static_cast<Queries*>(p)->gone = true, static_cast<Queries*>(p)->right.Reset();
+        }, q);
+        {
+          std::lock_guard guard(g_all_lock);
+          std::erase_if(g_all_queries, [](Queries* old) { return old->gone.load(); });
+          g_all_queries.push_back(q);
+        }
         if (g_set.copies && !(g_set.off & queries)) real<&D::CreateQueryHeap>(g_device.Get(), d, IID_PPV_ARGS(&q->right));
         g_queries.set(h, q);
       }
@@ -495,45 +649,21 @@ void hook_device(D* device) {
           default: break;
         }
     });
-    ON(CreateConstantBufferView, [](D* d, const D3D12_CONSTANT_BUFFER_VIEW_DESC* c, D3D12_CPU_DESCRIPTOR_HANDLE to) {
-      auto right = c ? *c : D3D12_CONSTANT_BUFFER_VIEW_DESC{};
-      right.BufferLocation = right_constants(right.BufferLocation);
-      set_constants(to, c ? Constants{c->BufferLocation, c->SizeInBytes} : Constants{});
-      if (const auto at = right_of(to); at.ptr != to.ptr) real<&D::CreateConstantBufferView>(d, c ? &right : nullptr, at);
+    ON(CreateConstantBufferView, [](D*, const D3D12_CONSTANT_BUFFER_VIEW_DESC* c, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+      const auto block = c ? Constants{c->BufferLocation, c->SizeInBytes} : Constants{};
+      set_constants(to, block);
+      if (const auto at = right_of(to); at.ptr != to.ptr) right_block(block, at);
     });
-    ON(CreateShaderResourceView, [](D* d, ID3D12Resource* r, const D3D12_SHADER_RESOURCE_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE to) {
-      set_constants(to, {});
-      const auto at = right_of(to);
-      if (at.ptr == to.ptr) return;
-      auto right = v ? *v : D3D12_SHADER_RESOURCE_VIEW_DESC{};
-      if (v && v->ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE)
-        right.RaytracingAccelerationStructure.Location = right_va(right.RaytracingAccelerationStructure.Location);
-      real<&D::CreateShaderResourceView>(d, for_right(r), v ? &right : nullptr, at);
+    ON(CreateShaderResourceView, [](D*, ID3D12Resource* r, const D3D12_SHADER_RESOURCE_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+      made_view(View::srv, r, nullptr, v, to);
     });
-    ON(CreateUnorderedAccessView, [](D* d, ID3D12Resource* r, ID3D12Resource* counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC* v,
-                                     D3D12_CPU_DESCRIPTOR_HANDLE to) {
-      set_constants(to, {});
-      const auto at = right_of(to);
-      if (at.ptr == to.ptr) return;
-      auto* own = written_by_right(r);
-      D3D12_UNORDERED_ACCESS_VIEW_DESC empty{DXGI_FORMAT_R32_FLOAT, D3D12_UAV_DIMENSION_TEXTURE2D};
-      real<&D::CreateUnorderedAccessView>(d, own, own && counter ? written_by_right(counter) : nullptr, v ? v : own ? nullptr : &empty, at);
+    ON(CreateUnorderedAccessView, [](D*, ID3D12Resource* r, ID3D12Resource* counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC* v,
+                                     D3D12_CPU_DESCRIPTOR_HANDLE to) { made_view(View::uav, r, counter, v, to); });
+    ON(CreateRenderTargetView, [](D*, ID3D12Resource* r, const D3D12_RENDER_TARGET_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+      made_view(View::rtv, r, nullptr, v, to);
     });
-    ON(CreateRenderTargetView, [](D* d, ID3D12Resource* r, const D3D12_RENDER_TARGET_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE to) {
-      if (const auto at = right_of(to); at.ptr != to.ptr) {
-        const D3D12_RENDER_TARGET_VIEW_DESC empty{DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RTV_DIMENSION_TEXTURE2D};
-        auto* own = written_by_right(r);
-        set_constants(to, {0, own ? 0u : nothing_there});
-        real<&D::CreateRenderTargetView>(d, own, v ? v : own ? nullptr : &empty, at);
-      }
-    });
-    ON(CreateDepthStencilView, [](D* d, ID3D12Resource* r, const D3D12_DEPTH_STENCIL_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE to) {
-      if (const auto at = right_of(to); at.ptr != to.ptr) {
-        const D3D12_DEPTH_STENCIL_VIEW_DESC empty{DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
-        auto* own = written_by_right(r);
-        set_constants(to, {0, own ? 0u : nothing_there});
-        real<&D::CreateDepthStencilView>(d, own, v ? v : own ? nullptr : &empty, at);
-      }
+    ON(CreateDepthStencilView, [](D*, ID3D12Resource* r, const D3D12_DEPTH_STENCIL_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+      made_view(View::dsv, r, nullptr, v, to);
     });
     ON(CopyDescriptorsSimple, [](D* d, UINT n, D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type) {
       if (const auto at = right_of(to); at.ptr != to.ptr) real<&D::CopyDescriptorsSimple>(d, n, at, right_of(from), type);
@@ -556,6 +686,12 @@ void hook_device(D* device) {
       }
     });
 #undef ON
+    ComPtr<ID3D12Device1> d1;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d1))))
+      EYES_AFTER(d1.Get(), ID3D12Device1, CreatePipelineLibrary, [](ID3D12Device1*, HRESULT hr, const void*, SIZE_T, REFIID, void** out) {
+        ComPtr<ID3D12PipelineLibrary> library;
+        if (auto* p = made<IUnknown>(hr, out); p && SUCCEEDED(p->QueryInterface(IID_PPV_ARGS(&library)))) add_library(library.Get());
+      });
     ComPtr<ID3D12Device2> d2;
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d2))))
       EYES_AFTER(d2.Get(), ID3D12Device2, CreatePipelineState, [](ID3D12Device2*, HRESULT hr, const D3D12_PIPELINE_STATE_STREAM_DESC* d, REFIID, void** out) {

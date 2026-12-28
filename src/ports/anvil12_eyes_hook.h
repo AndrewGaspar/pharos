@@ -51,10 +51,12 @@ struct Behind<M, After, R (C::*)(A...)> {
   static R WINAPI call(C* self, A... args) {
     if constexpr (std::is_void_v<R>) {
       real<M>(self, args...);
+      Gate gate;
       Fault fault;
       After(self, args...);
     } else {
       R result = real<M>(self, args...);
+      Gate gate;
       Fault fault;
       After(self, result, args...);
       return result;

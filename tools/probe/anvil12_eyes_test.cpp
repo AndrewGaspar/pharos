@@ -35,7 +35,7 @@ constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables 
 using L = ID3D12GraphicsCommandList;
 
 ComPtr<ID3D12Device5> dev;
-ComPtr<ID3D12CommandQueue> queue;
+ComPtr<ID3D12CommandQueue> queue, other_queue;
 ComPtr<IDXGISwapChain3> chain;
 ComPtr<ID3D12RootSignature> root;
 ComPtr<ID3D12DescriptorHeap> visible, staging, rtvs, dsvs;
@@ -55,7 +55,9 @@ D3D12_RESOURCE_DESC texture(UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS 
   return d;
 }
 ComPtr<ID3D12Resource> committed(D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& d, D3D12_RESOURCE_STATES state) {
-  const D3D12_HEAP_PROPERTIES hp{type};
+  D3D12_HEAP_PROPERTIES hp{type};
+  // Resynced's memory for uploads is of the custom kind.
+  if (type == D3D12_HEAP_TYPE_UPLOAD) hp = {D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE, D3D12_MEMORY_POOL_L0};
   ComPtr<ID3D12Resource> r;
   CHECK(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r)));
   return r;
@@ -110,6 +112,19 @@ ComPtr<ID3D12PipelineState> compute(const char* name) {
   d.pRootSignature = root.Get(), d.CS = {cs.data(), cs.size()};
   ComPtr<ID3D12PipelineState> p;
   CHECK(dev->CreateComputePipelineState(&d, IID_PPV_ARGS(&p)));
+  return p;
+}
+ComPtr<ID3D12PipelineState> from_library(const char* name) {  // as the game gets them after the first start
+  static ComPtr<ID3D12PipelineLibrary> library;
+  ComPtr<ID3D12Device1> newer;
+  CHECK(dev.As(&newer));
+  if (!library) CHECK(newer->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&library)));
+  CHECK(library->StorePipeline(L"a", compute(name).Get()));
+  const auto cs = code(name);
+  D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+  d.pRootSignature = root.Get(), d.CS = {cs.data(), cs.size()};
+  ComPtr<ID3D12PipelineState> p;
+  CHECK(library->LoadComputePipeline(L"a", &d, IID_PPV_ARGS(&p)));
   return p;
 }
 D3D12_DEPTH_STENCIL_DESC depth_test(bool on) {
@@ -179,6 +194,8 @@ void start() {
   if (o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || !o7.MeshShaderTier) printf("FAILED: no ray queries or mesh shaders on this card\n"), exit(1);
   const D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));
+  const D3D12_COMMAND_QUEUE_DESC qd2{D3D12_COMMAND_LIST_TYPE_COMPUTE};
+  CHECK(dev->CreateCommandQueue(&qd2, IID_PPV_ARGS(&other_queue)));
   WNDCLASSW wc{};
   wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"eyes-test";
   RegisterClassW(&wc);
@@ -212,9 +229,9 @@ D3D12_GPU_DESCRIPTOR_HANDLE shown(UINT t) { return {visible->GetGPUDescriptorHan
 struct Lists {
   ComPtr<ID3D12CommandAllocator> allocators[in_flight];
   ComPtr<ID3D12GraphicsCommandList6> list;
-  void make() {
-    for (auto& a : allocators) CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)));
-    CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0].Get(), nullptr, IID_PPV_ARGS(&list)));
+  void make(D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT) {
+    for (auto& a : allocators) CHECK(dev->CreateCommandAllocator(type, IID_PPV_ARGS(&a)));
+    CHECK(dev->CreateCommandList(0, type, allocators[0].Get(), nullptr, IID_PPV_ARGS(&list)));
     CHECK(list->Close());
   }
   ID3D12GraphicsCommandList6* open(UINT slot) {
@@ -222,7 +239,9 @@ struct Lists {
     CHECK(list->Reset(allocators[slot].Get(), nullptr));
     ID3D12DescriptorHeap* h[] = {visible.Get()};
     list->SetDescriptorHeaps(1, h);
-    list->SetComputeRootSignature(root.Get()), list->SetGraphicsRootSignature(root.Get());
+    list->SetComputeRootSignature(root.Get());
+    if (list->GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE) return list.Get();
+    list->SetGraphicsRootSignature(root.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     const D3D12_VIEWPORT v{0, 0, W, H, 0, 1};
     const D3D12_RECT r{0, 0, W, H};
@@ -235,8 +254,25 @@ Frame camera_at(UINT frame) {
   return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2)};
 }
 
+// EYES_SCRIPT="60:stereo=0 120:stereo=1": what to write to the base's settings in which frame.
+void script(UINT frame) {
+  static const std::string all = getenv("EYES_SCRIPT") ? getenv("EYES_SCRIPT") : "";
+  for (size_t at = 0; at < all.size();) {
+    const auto end = std::min(all.find(' ', at), all.size());
+    const auto step = all.substr(at, end - at);
+    const auto colon = step.find(':'), equals = step.find('=');
+    if (colon != step.npos && equals != step.npos && UINT(atoi(step.c_str())) == frame) {
+      char file[MAX_PATH]{};
+      GetModuleFileNameA(nullptr, file, MAX_PATH);
+      strcpy(strrchr(file, '\\') + 1, "anvil12-eyes.ini");
+      WritePrivateProfileStringA("eyes", step.substr(colon + 1, equals - colon - 1).c_str(), step.substr(equals + 1).c_str(), file);
+    }
+    at = end + 1;
+  }
+}
+
 int picture(UINT frames, double stand, const char* file) {
-  auto cull = compute("cull"), shade = compute("shade"), pattern = compute("pattern"), remember = compute("remember");
+  auto cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
   auto many = graphics("many", "plain", true), one = graphics("one", "plain", true), show = graphics("full", "show", false);
   auto mesh = meshes();
 
@@ -251,6 +287,10 @@ int picture(UINT frames, double stand, const char* file) {
   constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
   constexpr auto read = D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   for (auto& i : image) CHECK(dev->CreatePlacedResource(heap.Get(), 65536, &small, uav, nullptr, IID_PPV_ARGS(&i)));
+  // Made in the first frame and only read from then on: a texture and half of a buffer. The other half is the other queue's.
+  ComPtr<ID3D12Resource> old_image, kept;
+  CHECK(dev->CreatePlacedResource(heap.Get(), 131072, &small, uav, nullptr, IID_PPV_ARGS(&old_image)));
+  kept = committed(D3D12_HEAP_TYPE_DEFAULT, buffer(1024, true), uav);
   const auto list_desc = buffer(4096, true), history_desc = buffer(65536, true);
   CHECK(dev->CreatePlacedResource(buffers.Get(), 131072, &list_desc, uav, nullptr, IID_PPV_ARGS(&seen)));
   // A buffer in tiles, on memory of its own.
@@ -320,7 +360,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -350,13 +390,18 @@ int picture(UINT frames, double stand, const char* file) {
   uavs(cull_table, 0, seen.Get(), 4, 1024), uavs(cull_table, 1, args.Get(), 0, 16), uavs(cull_table, 2, predicate.Get(), 0, 16), uavs(cull_table, 3, instances.Get(), 0, 64);
   srv(shade_table, 1, reserved.Get(), 16, 0, 64), uavs(shade_table, 4, image[0].Get(), 0, 0);
   uavs(pattern_table, 4, image[1].Get(), 0, 0);
+  srv(shade_table, 4, kept.Get(), 16, 0, 64), uavs(once_table, 5, kept.Get(), 16, 64);
+  uavs(old_table, 4, old_image.Get(), 0, 0), srv(show_table3, 2, old_image.Get(), 0, 0, 0);
   srv(remember_table, 3, seen.Get(), 4, 0, 1024), uavs(remember_table, 5, reserved.Get(), 16, 64);
   srv(show_table, 2, image[0].Get(), 0, 0, 0), srv(show_table2, 2, image[1].Get(), 0, 0, 0);
   const auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart(), dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
   dev->CreateRenderTargetView(colour.Get(), nullptr, rtv);
   dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
 
-  Lists first, last, out, worker[workers];
+  Lists first, last, out, worker[workers], async;
+  async.make(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+  ComPtr<ID3D12Fence> turns;
+  CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&turns)));
   first.make(), last.make(), out.make();
   for (auto& w : worker) w.make();
   Fence done[in_flight];
@@ -365,7 +410,9 @@ int picture(UINT frames, double stand, const char* file) {
   using Right = ID3D12Resource*(WINAPI*)(ID3D12Resource*);
   auto* module = own_dll();
   auto right_of = module ? reinterpret_cast<Right>(GetProcAddress(module, "EyesRight")) : nullptr;
-  auto* right = right_of ? right_of(colour.Get()) : nullptr;
+  auto on = module ? reinterpret_cast<BOOL(WINAPI*)()>(GetProcAddress(module, "EyesOn")) : nullptr;
+  ID3D12Resource* right{};  // while 3D is on
+  bool had[in_flight]{};
   FILE* saved = fopen(file, "wb");
   unsigned long long hash = 1469598103934665603ull;
   UINT same = 0, compared = 0, worst = 0, flares = 0, most = 0;
@@ -373,12 +420,13 @@ int picture(UINT frames, double stand, const char* file) {
     const auto* p = pixels[frame % in_flight];
     for (UINT i = 0; i < pitch * H; i += 4) hash = (hash ^ *reinterpret_cast<const UINT*>(p + i)) * 1099511628211ull;
     const auto* q = p + pitch * H;
-    if (right) {
+    const bool both = had[frame % in_flight];
+    if (both) {
       UINT n = 0;
       for (UINT i = 0; i < pitch * H; i += 4) n += *reinterpret_cast<const UINT*>(p + i) != *reinterpret_cast<const UINT*>(q + i);
       ++compared, same += !n, worst = std::max(worst, n);
     }
-    if (frame % 20 == 19) fwrite(right ? q : p, 1, pitch * H, saved);
+    if (frame % 20 == 19) fwrite(both ? q : p, 1, pitch * H, saved);
   };
   constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
   constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;  // the same bit as for predication
@@ -387,6 +435,9 @@ int picture(UINT frames, double stand, const char* file) {
     const UINT slot = frame % in_flight;
     done[slot].wait();
     if (frame >= in_flight) look(frame - in_flight);
+    script(frame);
+    right = on && on() ? right_of(colour.Get()) : nullptr;
+    had[slot] = right != nullptr;
     const bool flare = frame >= in_flight && counted[slot * 2];  // what the CPU learns two frames late
     flares += flare;
     if (frame >= in_flight) most = std::max(most, UINT(counted[slot * 2 + 1]));
@@ -428,6 +479,11 @@ int picture(UINT frames, double stand, const char* file) {
       change(l, reserved.Get(), uav, to);
       l->CopyBufferRegion(reserved.Get(), 0, upload.Get(), zeros, 4096);
       change(l, reserved.Get(), to, uav);
+    }
+    if (!frame) {
+      dispatch(l, once.Get(), once_table, 1, 1), dispatch(l, paint.Get(), old_table, 8, 5);
+      done_writing(l);
+      change(l, old_image.Get(), uav, read);
     }
     cull_now(l, 48);
     done_writing(l);
@@ -501,6 +557,13 @@ int picture(UINT frames, double stand, const char* file) {
     l->DiscardResource(image[1].Get(), nullptr);
     dispatch(l, pattern.Get(), pattern_table, 8, 5);
     put(image[1].Get(), show_table2, 200);
+    {
+      const D3D12_VIEWPORT v{400, H - 90.f, 160, 90, 0, 1};
+      l->RSSetViewports(1, &v);
+      l->SetPipelineState(show.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + show_table3));
+      l->DrawInstanced(4, 1, 0, 0);
+    }
     // What the next frame needs, then other things over all that was used.
     change(l, reserved.Get(), read, uav);
     dispatch(l, remember.Get(), remember_table, 1, 1);
@@ -535,7 +598,17 @@ int picture(UINT frames, double stand, const char* file) {
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();
     all[workers + 1] = last.list.Get(), all[workers + 2] = out.list.Get();
-    queue->ExecuteCommandLists(workers + 3, all);
+    auto* c = async.open(slot);
+    dispatch(c, later.Get(), once_table, 1, 1);
+    CHECK(c->Close());
+    // As in Resynced: a few on their own, many together, then the other queue's, and it goes on when that is done.
+    CHECK(queue->Wait(turns.Get(), frame * 2));
+    queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
+    CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
+    CHECK(other_queue->Wait(turns.Get(), frame * 2 + 1));
+    ID3D12CommandList* theirs[] = {c};
+    other_queue->ExecuteCommandLists(1, theirs);
+    CHECK(other_queue->Signal(turns.Get(), frame * 2 + 2));
     CHECK(chain->Present(0, 0));
     CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
   }
@@ -543,7 +616,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->GetDeviceRemovedReason());
   fclose(saved);
   printf("left %016llx, %u frames, thing behind the wall seen in %u of them, at most %u pixels counted for the flare\n", hash, frames, flares, most);
-  if (right) printf("eyes equal in %u of %u frames, at most %u pixels differ\n", same, compared, worst);
+  if (compared) printf("eyes equal in %u of %u frames, at most %u pixels differ\n", same, compared, worst);
   else printf("no right eye\n");
   return 0;
 }
