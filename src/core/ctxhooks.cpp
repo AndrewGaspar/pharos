@@ -497,7 +497,10 @@ void STDMETHODCALLTYPE hk_ExecuteCommandList(ID3D11DeviceContext* self, ID3D11Co
 HRESULT STDMETHODCALLTYPE hk_CreateBuffer(ID3D11Device* self, const D3D11_BUFFER_DESC* desc,
                                           const D3D11_SUBRESOURCE_DATA* data, ID3D11Buffer** out) {
   HRESULT hr = ORIG(decltype(hk_CreateBuffer), Device_CreateBuffer)(self, desc, data, out);
-  if (SUCCEEDED(hr) && desc && out && *out) cam_created(*out, *desc, data ? data->pSysMem : nullptr);
+  if (SUCCEEDED(hr) && desc && out && *out && (desc->BindFlags & D3D11_BIND_CONSTANT_BUFFER)) {
+    cbshadow_created(*out);
+    cam_created(*out, data ? data->pSysMem : nullptr);
+  }
   return hr;
 }
 HRESULT STDMETHODCALLTYPE hk_CreateVertexShader(ID3D11Device* self, const void* bc, SIZE_T n, ID3D11ClassLinkage* l,

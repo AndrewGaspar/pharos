@@ -24,6 +24,7 @@ struct Written : Write {
 // A buffer's newest write over all contexts, and the ones before it.
 struct LastWritten : Written {
   Write recent[4];
+  uint64_t born = 0;  // when the buffer was created: writes before that were into another one at its address
   void note(const Written& w) {
     recent[next++ % 4] = w;
     if (at > w.at) return;  // another context's, made since
