@@ -297,7 +297,7 @@ class Launch:
         self.set = base | starts[name] | ({"fg.mode": "d3d12"} if name in told and not origins else {})  # Odyssey as shipped: its 3D launch has to leave it out
         if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
         self.dir.mkdir(parents=True)
-        self.began, self.folder, self.over, self.ended, self.quiet = time.time(), None, None, threading.Event(), None
+        self.began, self.folder, self.over, self.ended, self.quiet, self.still = time.time(), None, None, threading.Event(), None, None
         self.step, self.frames, self.found, self.lock, self.writer = "start", 0, [], threading.Lock(), None
     def note(self, s): self.notes.append(s); say("  " + s)
     def guard(self):  # beside everything else: the lab's commands can take minutes
@@ -313,7 +313,12 @@ class Launch:
     def log(self): return (self.folder / f"{port}.log").read_text(errors="replace") if self.folder and (self.folder / f"{port}.log").exists() else ""
     def check(self):
         if self.over: raise self.over
-        if self.quiet is not None and "last step: still no Present" in self.log()[self.quiet:]: raise Stop(5, "no Present for 3 s")
+        if self.quiet is None: return
+        steps = [l for l in self.log()[self.quiet:].splitlines() if "last step: still no Present" in l or "last step: going on after" in l]
+        if not steps or "going on after" in steps[-1]: self.still = None; return
+        # Odyssey presents nothing for 7 s while it loads (every start of aegis-entry), and says when it goes on.
+        self.still = self.still or time.time()
+        if origins or time.time() - self.still > 20: raise Stop(5, "no Present for 3 s" if origins else "no Present for more than 20 s")
     def do(self, *c, timeout=120):
         code, text = lab(*c, timeout=timeout)
         self.check()
@@ -385,20 +390,49 @@ class Launch:
         shown = [l for l in self.log().splitlines() if "stereo: " in l]
         self.note("log: " + (shown[-1][-160:] if shown else "no line about 3D"))
 
+    # Odyssey is led by the screens the mod names (its log's "screen:" lines). Its `where` and `turn` have no camera in 3D without Frame
+    # Generation, in the world either: they aren't asked.
+    def screen(self):  # (context, signals); nothing while the game loads and doesn't answer
+        code, text = lab("call", I, "screen", timeout=30); self.check()
+        try: j = json.JSONDecoder().raw_decode(text, text.index("{"))[0]; j = j.get("result", j); return j["context"], set(j["signals"])
+        except (ValueError, KeyError, TypeError): return "", set()
+    def until(self, what, test, seconds, act=None, every=8):
+        """Until the screen is the one meant; `act` is done now and again every so many seconds. False after the time: a note, no error."""
+        end, due = time.time() + seconds, 0
+        while time.time() < end:
+            seen = self.screen()
+            if test(*seen): return True
+            if act and time.time() >= due: act(); due = time.time() + every
+            self.pause(1)
+        self.note(f"!! {what}: not after {seconds} s, the screen is {seen[0] or 'unknown'} {sorted(seen[1])}")
+        return False
     def shortcut(self):
-        """The Fate of Atlantis from the title: its level 52 start (docs/LAB_SAVES.md). The places on the 3840x2160 picture and the times are
-        those of aegis-entry r1 and r2. False if the player isn't there afterwards: then it's yours."""
-        self.pause(50); self.do("key", I, "space"); self.pause(28)
-        self.click(620, 972, 4); self.click(2590, 1000, 4); self.do("key", I, "space"); self.pause(7)
-        self.click(2290, 1150, 4); self.do("key", I, "space"); self.pause(20)
-        for _ in range(12):
-            if '"player"' in lab("where", I)[1]: self.pause(5); return True
-            self.pause(3)
-        self.note("!! the shortcut didn't lead into the world")
+        """The Fate of Atlantis from the title: its level 52 start (docs/LAB_SAVES.md). The places are those on the 3840x2160 picture of
+        aegis-entry r1 to r3. False if it got stuck: then it's yours."""
+        def page(): self.click(620, 972, 4); self.click(2590, 1000, 2)  # both are empty places on the other page, and while the menu loads
+        space = lambda: self.do("key", I, "space")
+        if not self.until("the title", lambda c, s: c == "menu", 180): return False
+        self.pause(12); space(); self.pause(15)
+        if not self.until("the Atlantis shortcut", lambda c, s: c == "confirm", 150, page, 10): return False
+        self.pause(1); space(); self.pause(6)
+        if not self.until("the two heroes", lambda c, s: "photo" in s, 60): return False
+        self.pause(2)
+        if not self.until("the hero", lambda c, s: c == "confirm" and "photo" in s, 60, lambda: self.click(2290, 1150, 1), 8): return False
+        self.pause(1); space()
+        if not self.until("the world", lambda c, s: c.startswith("explore"), 150): return False
+        self.pause(6); return True
     def click(self, x, y, wait): self.mouse("mousemove", str(x * W // 3840), str(y * H // 2160), "sleep", ".4"); self.press(); self.pause(wait)
-    def travel(self, x, y):  # on the open map: the right button, held, on a synchronised point
-        self.mouse("mousemove", str((x - 4) * W // 3840), str((y - 2) * H // 2160), "sleep", ".3", "mousemove", str(x * W // 3840), str(y * H // 2160), "sleep", ".6")
-        self.press(3, 3); self.pause(14)
+    def look(self, x, y=0): self.mouse("mousemove_relative", "--", str(x), str(y)); self.pause(.7)
+    def travel(self, what, x, y):
+        """Fast travel: on the open map the right button, held, on a synchronised point."""
+        if not self.until("the map", lambda c, s: "map" in s, 40, lambda: self.do("key", I, "m"), 15): return False
+        self.pause(2); self.step = f"map before {what}"; self.dump(2, 10)
+        def hold():
+            self.mouse("mousemove", str((x - 4) * W // 3840), str((y - 2) * H // 2160), "sleep", ".3", "mousemove", str(x * W // 3840), str(y * H // 2160), "sleep", ".6")
+            self.press(3, 3)
+        if not self.until(f"leaving for {what}", lambda c, s: c and "map" not in s, 50, hold, 9): return False
+        if not self.until(what, lambda c, s: c.startswith("explore"), 120): return False
+        self.pause(5); self.note(f"at {what}"); return True
 
     def package(self, to):  # a copy with this launch's settings, of those the port has
         shutil.copytree(mod, to); lines, section = (to / f"{port}.ini").read_text().split("\n"), ""
@@ -500,24 +534,36 @@ class Launch:
         self.yours("the rest", "end", 900 if origins else 600)
 
     def labels_(self):
-        def at(): return [round(v) for v in self.where()["player"]]
-        self.step = "at the start"; self.dump()
-        self.do("key", I, "m"); self.pause(4); self.step = "map"; self.dump(2, 10)
-        self.travel(214, 966); self.note(f"first fast travel: {at()}")
-        self.do("key", I, "m"); self.pause(4); self.step = "map of Attika"; self.dump(2, 10)
-        self.travel(1930, 1462); self.note(f"second: {at()}, Athena's statue is near (798, 1463)")
-        # The quest's marker is the game's farthest: straight at it, then with depth edges and the sky behind it.
-        far = max(self.dump()[1], key=lambda t: math.dist(t[:2], at()[:2]), default=None)
-        if far:
-            here_ = at(); yaw = math.degrees(math.atan2(far[1] - here_[1], far[0] - here_[0]))
-            for off, pitch in ((0, 0), (8, 0), (-8, 0), (0, 8), (0, -8)):
-                self.step = f"quest marker {off} {pitch}"; self.turn(yaw + off, pitch, 1); self.dump()
-        self.step = "sight"; self.mouse("mousedown", "3")
-        try: self.pause(2); self.dump(3, 10)
-        finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
-        for key, hold in (("w", 5), ("s", 6)): self.mouse("keydown", "c", "keydown", key, "sleep", str(hold), "keyup", key, "keyup", "c"); self.pause(1)
-        self.note(f"climbed down: {at()}")
-        self.step = "guard"; self.yours("the rest (guards stand on the square)", "end", 720)
+        def alive(): return '"exited"' not in lab("status", I, "--json", timeout=20)[1]
+        def leg(what, do):  # one that fails is a note: the start goes on, and what it missed can be done by hand
+            self.step = what
+            try: return do()
+            except Stop as e:
+                if self.over or e.code != 1 or not alive(): raise
+                self.note(f"!! {what}: {e}")
+        def quest():
+            """Once round, then back to where a marker had its distance under it. A turn is about 3800 (aegis-entry r2)."""
+            marked = lambda found: any({"LABEL", "icon"} <= {q["name"].split()[2] for q in g["parts"]} for g in found)
+            seen = None
+            for i in range(16):
+                self.step = f"round {i}"
+                if marked(self.dump()[0]): seen = i; break
+                self.look(240)
+            self.note(f"a marker with its distance: {'none' if seen is None else f'look {seen} of 16'}")
+            if seen is None: return
+            for x, y in ((0, 0), (60, 0), (60, 0), (-180, 0), (-60, 0), (120, 60), (0, -120)): self.look(x, y); self.step = f"quest marker {x} {y}"; self.dump()
+        def sight():
+            self.mouse("mousedown", "3")
+            try: self.pause(2); self.dump(3, 10)
+            finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
+        def down():
+            hold = lambda key, t: self.mouse("keydown", "c", "keydown", key, "sleep", str(t), "keyup", key, "keyup", "c")
+            hold("w", 5); self.pause(1); hold("s", 6); self.pause(1)
+            self.until("the ground", lambda c, s: c.startswith("explore") and "climb" not in c, 40, lambda: hold("s", 4), 6)
+        leg("at the start", self.dump); leg("quest at the start", quest)
+        if leg("first travel", lambda: self.travel("the altar", 214, 966)) and leg("second travel", lambda: self.travel("the Akropolis", 1930, 1462)):
+            leg("quest", quest); leg("sight", sight); leg("climbing down", down)
+        self.step = "guard"; self.yours("the rest (guards stand on the Akropolis' square)", "end", 720)
 
     def expect(self, what, line, since=0):
         """The mod says so in its log, within 15 s. A note either way: the rest of the launch is worth having."""

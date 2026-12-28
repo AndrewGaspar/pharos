@@ -23,12 +23,13 @@ using aco::MarkerRole;
 using aco::OdysseyGroup;
 using Anchor = aco::MarkerGroup::Anchor;
 struct F4 { float x, y, z, w; };
-struct Vert { F4 p; float local[2]; };
+struct Vert { F4 p; float local[3]; };
 struct Targets { UINT count = 0, pad[3]{}; F4 points[192]{}, drawn[192]{}; };
 struct Camera { F4 z, w, scale, lens, part, move; };
 ComPtr<ID3D11Device> dev;
 ComPtr<ID3D11DeviceContext> ctx;
 int bad = 0, checks = 0;
+bool upright = true;  // Odyssey lays its texts out in x and z (vertex shaders 09703824, d0a1f529: the atlas scale comes from local.xz)
 float origin = 0;  // where a text's origin lies in it, 0 left to 1 right: the recording doesn't say
 constexpr float kNear = .1f, kM00 = 1.206f, kEye = .0325f, kPlane = .25f;  // 1 / convergence
 constexpr UINT W = 960, H = 540, kAnchors = 1536;
@@ -66,12 +67,12 @@ void make_pipes(const std::string& source) {
                           "float4 uv:TEXCOORD0;float4 color:COLOR0;float4 second:COLOR1;float4 a:TEXCOORD1;float4 b:TEXCOORD2;float4 c:TEXCOORD3;float4 d:TEXCOORD4;",
                           "float4 uv:TEXCOORD0;float4 local:TEXCOORD1;float4 color:COLOR0;float4 a:TEXCOORD2;float4 b:TEXCOORD3;float4 c:TEXCOORD4;float4 d:TEXCOORD5;"};
   for (int k = 0; k < 3; ++k) {
-    auto v = compile(std::string("struct V{float4 p:SV_Position;") + fields[k] + "uint i:InstanceID;};V main(float4 p:POSITION,float2 l:LOCAL){V v=(V)0;v.p=p;" +
-                         (k == kRich ? "v.local.xy=l;" : "") + "return v;}", "vs_5_0");
+    auto v = compile(std::string("struct V{float4 p:SV_Position;") + fields[k] + "uint i:InstanceID;};V main(float4 p:POSITION,float3 l:LOCAL){V v=(V)0;v.p=p;" +
+                         (k == kRich ? "v.local.xyz=l;" : "") + "return v;}", "vs_5_0");
     dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &pipes[k].vs);
     if (!k) {
       const D3D11_INPUT_ELEMENT_DESC d[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-                                            {"LOCAL", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+                                            {"LOCAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0}};
       dev->CreateInputLayout(d, 2, v->GetBufferPointer(), v->GetBufferSize(), &layout);
     }
     for (const bool leads : {false, true}) {
@@ -137,7 +138,7 @@ void run(std::vector<Draw>& draws, const Targets& t, int eye, ID3D11ShaderResour
     const float ox = left + (right - left) * origin;
     for (const Box& b : d.boxes) {
       const float at[3][2] = {{b.l, b.b}, {b.r, b.b}, {b.l, b.t}};
-      for (auto& q : at) in.push_back({{(q[0] + native) * d.w, q[1] * d.w, 0, d.w}, {(q[0] - ox) * 40, (q[1] - oy) * 20}});
+      for (auto& q : at) in.push_back({{(q[0] + native) * d.w, q[1] * d.w, 0, d.w}, {(q[0] - ox) * 40, upright ? 0 : (q[1] - oy) * 20, upright ? (q[1] - oy) * 20 : 0}});
     }
     // The game draws an icon as two triangles and many empty ones at its corner.
     if (d.kind != kRich)
@@ -245,7 +246,7 @@ int main(int argc, char** argv) {
     for (float x : {-.6f, -.05f, 0.f, .03f, .5f})
       for (float y : {-.3f, .06f, .4f})
         for (float cut : {-.04f, -.01f, .004f, .02f, .045f}) {
-          origin = at_origin / 2.f;
+          origin = at_origin / 2.f, upright = at_origin != 1;
           auto depth = edge(x + cut, 3, 60);
           const float shift = kM00 * kEye * eye;
           Targets t;
@@ -280,6 +281,14 @@ int main(int argc, char** argv) {
             check("an enemy after a marker", spread(quest, 1) < kPixel / 50, spread(quest, 1) / kPixel);
             float at = 1;
             check("a number at no target stays", spread(quest, 2, &at) < 1e-6f && std::fabs(at) < 1e-6f, at);
+          }
+          // The distance's letters reach over the edge of what a target may stand from its text, and over another target: they decide as one.
+          for (const float beside : {-.05f, -.03f, 0.f, .03f, .05f}) {
+            Targets u;
+            u.count = 2, u.points[0] = {x + beside, y + .05f, 1 / 6500.f, 0}, u.points[1] = {x - beside / 2, y + .04f, 1 / 12.f, 0};
+            std::vector<Draw> range{{kRich, MarkerRole::Label, text(x, y, 6), 1.69f, 0}};
+            run(range, u, eye, depth.Get());
+            check("a distance between targets is whole", spread(range, 0) < kPixel / 50, spread(range, 0) / kPixel);
           }
           // The map: shields and towns' levels thousands of metres away, over targets.
           std::vector<Draw> map{{kRich, MarkerRole::Label, text(x, y, 2), 4987, 0}, {kTwoColors, MarkerRole::Reticle, quad(x + .03f, y, .016f, .03f), 4987, 0}};

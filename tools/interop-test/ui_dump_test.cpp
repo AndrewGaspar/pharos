@@ -88,7 +88,7 @@ int main() {
   // A text of one letter whose place in the text says that the origin stands at (-0.4, 0.1).
   auto rich = vertex(R"(struct O{float4 p:SV_Position;float4 uv:TEXCOORD0;float4 local:TEXCOORD1;};
     O main(uint v:SV_VertexID){O o;float2 c=float2(v==1||v==2||v==4,v==2||v==4||v==5);
-    float2 at=float2(-.25,.25)+c*.25;o.p=float4(at,.5,1)*3;o.uv=0;o.local=float4((at-float2(-.4,.1))*float2(30,-20),7,8);return o;})", 0x4444);
+    float2 at=float2(-.25,.25)+c*.25;o.p=float4(at,.5,1)*3;o.uv=0;float2 l=(at-float2(-.4,.1))*float2(30,-20);o.local=float4(l.x,0,l.y,8);return o;})", 0x4444);
   auto pb = compile("float4 main(float4 p:SV_Position):SV_Target{return 1;}", "ps_5_0");
   ComPtr<ID3D11PixelShader> ps;
   dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps);

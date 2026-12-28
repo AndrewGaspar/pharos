@@ -140,12 +140,12 @@ float3 sight(float2 game) {
 }
 #endif
 #if defined(CHAIN) && defined(RICH)
-// Where the origin of the whole text stands on the screen, from any one of its letters.
+// Where the origin of the whole text stands on the screen, from any one of its letters. The game lays texts out in x and z,
+// so the letter's own plane is taken, whichever it is.
 float2 textOrigin(Vertex vs[3], float2 a, float2 b, float2 c, float2 centre) {
-  float2 u = vs[1].local.xy-vs[0].local.xy, v = vs[2].local.xy-vs[0].local.xy;
-  float2 q = -vs[0].local.xy;
-  float det = u.x*v.y-u.y*v.x;
-  if (abs(det)>1e-10) centre = a+((q.x*v.y-q.y*v.x)*(b-a)+(u.x*q.y-u.y*q.x)*(c-a))/det;
+  float3 u = vs[1].local.xyz-vs[0].local.xyz, v = vs[2].local.xyz-vs[0].local.xyz, q = -vs[0].local.xyz;
+  float uu = dot(u,u), vv = dot(v,v), uv = dot(u,v), det = uu*vv-uv*uv;
+  if (det > 1e-6*uu*vv) centre = a+((dot(q,u)*vv-dot(q,v)*uv)*(b-a)+(dot(q,v)*uu-dot(q,u)*uv)*(c-a))/det;
   return centre;
 }
 #endif

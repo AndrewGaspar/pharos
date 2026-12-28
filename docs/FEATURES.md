@@ -335,7 +335,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **Enemy labels stay together, and HUD text stays flat:** The health bar stands about 10 pixels of 1920 off its shield, the opposite way in each eye; the number leaves the shield near the middle of the screen; letters of map and menu texts stand apart from their word. Aegis dev.54 changes this; so far it is only tested offline.
+- **Enemy labels stay together, and HUD text stays flat:** The health bar stands about 10 pixels of 1920 off its shield, the opposite way in each eye; the number leaves the shield near the middle of the screen; letters of map and menu texts stand apart from their word. Aegis dev.54 changes this: the map's texts are whole in the game (r3), the enemy is only tested offline.
 
 <details><summary>Notes and evidence</summary>
 
@@ -1099,7 +1099,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| Look at dev.54 in the game with marker-look's labels: an enemy, an alerted one's "!", the quest marker, the map | Odyssey | 2 | 1 | 3 | nobody |  |
+| Look at dev.54 in the game with marker-look's labels: an enemy, an alerted one's "!", the quest marker | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |

@@ -746,7 +746,7 @@ line, and the death screen "D esynchronized", with the letters moved the opposit
 lines up with a tracked target, and each letter asks for itself (mode 5 of the marker shader; read in the code), so letters near a
 target's place on the screen leave their word. Both rules date from November (6a93f37, e241dc3), so dev.53 didn't bring them.
 
-**Aegis dev.54 gives each label and each word one depth** (built and tested offline only; not yet seen in the game). Odyssey draws an enemy's
+**Aegis dev.54 gives each label and each word one depth** (seen in the game only on the map so far, below). Odyssey draws an enemy's
 health bar first, then the shield, then the number, and a marker's distance before its icon: the other way round from Origins. So the first
 part of a group finds its depth, and each later part takes it from the part before (`OdysseyGroup`, marker_label.h; `CHAIN` in the shader).
 It does so only when the two are at the same distance on the game's icon plane, within 0.5 %, and close together on the screen.
@@ -760,10 +760,22 @@ It does so only when the two are at the same distance on the game's icon plane, 
 - An icon or "!" drawn after a shield follows the shield, as in Origins. That is a guess at Odyssey's draws: no recording has a "!".
 
 `tools/interop-test/odyssey_markers_test.sh DXVK_DIR [FRAMES]` runs the real shader and the group rules on made-up labels across depth edges, and
-on the triangles recorded in r2, with made-up depth and targets. On lavapipe and on an AMD GPU none of 19237 checks failed: parts of a group stay
+on the triangles recorded in r2, with made-up depth and targets. On lavapipe and on an AMD GPU none of 21487 checks failed: parts of a group stay
 within 0.02 of 1920 pixels of each other in all 104 frames with the enemy. A stand-in for the old rule, each part by itself and the number
 left alone, tears all of them. The recording doesn't say where a text's origin lies in it, so the test tries left, middle and right; `uidump`
 now writes it. Origins' nine marker shaders compile to the same bytes as before.
+
+**The map with dev.54** (live, build 77fc42804ce1, aegis-entry r3 on rayblaster, 3840x2160, 2 frames, measured in both eyes). All 23 measured texts of
+the flat HUD are whole and stand at the same place in both eyes; with dev.53 three of the same 23 were torn, by up to 35 of 1920 pixels
+("GAMEP LAY ICONS", "150000"). On the map itself the ground, 8 level numbers, 4 shields, 45 parts of place names and 39 icons are all
+19 pixels apart between the eyes, so none has a depth of its own. The start ended there through an error of the lab script. The enemy, the "!"
+and a marker's distance are still unseen with dev.54.
+
+**Odyssey lays its texts out in x and z.** No text of r3 had an `origin`: the shader looked for it in x and y, as in Origins, where Odyssey's letters
+have no area, and then each letter decided for itself again (r3; the vertex shaders 09703824 and d0a1f529 scale the atlas by the local x and z).
+On the flat HUD that doesn't show, in the world it can tear a distance. The build after r3 takes the letter's own plane, whichever it is; the offline
+test now has the texts in x and z, and the build of r3 fails 922 of its checks. Not yet run in the game. Whether Origins' names (6d0fb2ea) lie
+in x and z too isn't known: `uidump` there tells.
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,

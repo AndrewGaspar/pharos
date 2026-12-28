@@ -77,7 +77,7 @@ const Stream& stream_of(ID3D11VertexShader* vs, uint64_t hash, bool text) {
   auto [it, fresh] = g_streams.try_emplace(hash);
   const ShaderInfo* info = fresh ? shader_info(vs) : nullptr;
   if (info) {
-    const D3D11_SO_DECLARATION_ENTRY entries[]{{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 1, 0, 2, 0}, {0, nullptr, 0, 0, 2, 0}};
+    const D3D11_SO_DECLARATION_ENTRY entries[]{{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 1, 0, 3, 0}, {0, nullptr, 0, 0, 1, 0}};
     for (const UINT n : {text ? 3u : 1u, 1u}) {
       it->second.stride = n == 1 ? kVertex : 2 * kVertex;
       if (SUCCEEDED(g_dev->CreateGeometryShaderWithStreamOutput(info->bytecode.data(), info->bytecode.size(), entries, n,
@@ -143,9 +143,13 @@ void write_json(const std::wstring& path, const float* vertices) {
               std::max({x[0], x[1], x[2]}), std::max({y[0], y[1], y[2]}), p[3]);
       if (first && step > 4) {  // the first letter's: where the text's origin stands, as in the marker shader
         const float *a = p + 4, *b = a + step, *c = b + step;
-        const float u[]{b[0] - a[0], b[1] - a[1]}, v[]{c[0] - a[0], c[1] - a[1]}, det = u[0] * v[1] - u[1] * v[0];
-        if (std::abs(det) > 1e-10f) {
-          const float m = (a[1] * v[0] - a[0] * v[1]) / det, n = (a[0] * u[1] - a[1] * u[0]) / det;
+        float uu = 0, vv = 0, uv = 0, qu = 0, qv = 0;
+        for (int k = 0; k < 3; ++k) {
+          const float u = b[k] - a[k], v = c[k] - a[k];
+          uu += u * u, vv += v * v, uv += u * v, qu -= a[k] * u, qv -= a[k] * v;
+        }
+        if (const float det = uu * vv - uv * uv; det > 1e-6f * uu * vv) {
+          const float m = (qu * vv - qv * uv) / det, n = (qv * uu - qu * uv) / det;
           origin[0] = x[0] + m * (x[1] - x[0]) + n * (x[2] - x[0]), origin[1] = y[0] + m * (y[1] - y[0]) + n * (y[2] - y[0]);
           has_origin = std::isfinite(origin[0]) && std::isfinite(origin[1]);
         }
