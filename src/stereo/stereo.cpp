@@ -25,8 +25,10 @@
 #include "stereo/camera.h"
 #include "stereo/cursor.h"
 #include "stereo/markers.h"
+#include "trace/ui_dump.h"
 #include "stereo/marker_history.h"
 #include "stereo/record.h"
+#include "stereo/show_gate.h"
 #include "stereo/temporal.h"
 
 namespace aco {
@@ -128,6 +130,14 @@ struct State {
   FgPair fg;
   const FgNote* fg_status = nullptr;  // told to Quiver
 
+  // Half side by side: whether the window can show it (stereo/show_gate.h).
+  ShowGate gate;
+  double looked_at = 0;
+  UINT shown_w = 0, shown_h = 0;
+  Shown looked_for;              // what the fault was found for
+  const char* fault = nullptr;
+  std::string show_status;       // told to Quiver
+
   bool active = false;
   unsigned hold_frames = 0;  // remaining presents for which the last stereo pair is fresh
   uint64_t frames = 0, replays = 0;
@@ -156,6 +166,15 @@ struct ContextLock {
 };
 
 std::atomic<int> g_eye{0};
+std::atomic<bool> g_half_eye{false};
+// Set when stereo_on_present returns: the right eye's pass must upscale to the size the left eye's did.
+struct HalfEyeOnReturn {
+  bool half;
+  ~HalfEyeOnReturn() {
+    if (g_half_eye.exchange(half) != half)
+      ACO_LOG("stereo: each eye's scene is drawn for %s", half ? "half the window's width and height" : "the whole window");
+  }
+};
 std::atomic<StereoOverlayFn> g_overlays[4] = {};  // drawn in registration order
 
 // The mod's own UI over each finished eye image, before they are composed.
@@ -170,6 +189,7 @@ bool ensure_device_objects() {
   if (S.compose) return true;
   if (S.failed) return false;
   markers_init(S.dev);
+  ui_dump_init(S.dev);
   S.compose = kernels::compile(S.dev, kComposeHlsl, sizeof(kComposeHlsl) - 1, "aco_stereo_compose.hlsl");
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = sizeof(ComposeParams);
@@ -209,7 +229,7 @@ bool ensure_device_objects() {
 bool ensure_targets(ID3D11Texture2D* bb) {
   D3D11_TEXTURE2D_DESC d;
   bb->GetDesc(&d);
-  if (S.out && d.Width == S.w && d.Height == S.h && d.Format == S.fmt) return true;
+  if (d.Width == S.w && d.Height == S.h && d.Format == S.fmt) return S.out;  // what failed once fails again
   S.hold_frames = 0;
   for (int i = 0; i < 2; ++i) {
     release(S.eye_uav[i]);
@@ -337,6 +357,7 @@ void stereo_set_overlay(StereoOverlayFn fn) {
   }
 }
 bool stereo_active() { return S.active; }
+bool stereo_half_eye() { return g_half_eye.load(std::memory_order_relaxed); }
 bool stereo_wide(IDXGISwapChain* sc) { return sc && sc == S.wide_sc; }
 int stereo_eye() { return g_eye.load(std::memory_order_relaxed); }
 
@@ -408,11 +429,59 @@ bool stereo_get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out, 
 
 namespace {
 
-void set_tag(const char* tag) {
+// What the options page shows for "3D on this display".
+void show_status(const std::string& shown) {
+  if (S.show_status == shown) return;
+  S.show_status = shown;
+  ACO_LOG("stereo: 3D on this display: %s", shown.c_str());
+  quiver_readout(quiver_sdk(), "stereo.shown", shown.c_str());
+}
+
+constexpr const char* kBroken = "the pictures for two eyes couldn't be made";
+
+// Everything the first pair needs, made while the game's flat picture is still shown: the kernels alone can take a
+// second, and a window that is already tagged would show the flat picture split for that long.
+bool prepared(IDXGISwapChain* sc) {
+  ID3D11Texture2D* bb = nullptr;
+  if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb)))) return false;
+  const bool ok = ensure_device_objects() && ensure_targets(bb);
+  bb->Release();
+  return ok;
+}
+
+// Whether this frame may be shown as a half side-by-side pair. `whole`: it can be drawn for both eyes.
+bool show_pair(IDXGISwapChain* sc, bool whole) {
+  const double now = now_ms() / 1000;
+  const Shown at = shown_display();
+  // At once when the compositor has said something new: its first answer mustn't start 3D before it's compared.
+  if (!S.looked_at || now - S.looked_at > .25 || !at.same_place(S.looked_for)) {
+    S.looked_at = now;
+    S.looked_for = at;
+    DXGI_SWAP_CHAIN_DESC d{};
+    if (SUCCEEDED(sc->GetDesc(&d))) {
+      S.shown_w = d.BufferDesc.Width;
+      S.shown_h = d.BufferDesc.Height;
+      S.fault = window_fault(d.OutputWindow, S.shown_w, S.shown_h, at);
+    }
+  }
+  const char* fault = S.fault;
+  if (whole && !fault && !S.gate.tagged() && S.gate.wants_frames() && !prepared(sc)) fault = kBroken;
+  const bool pair = S.gate.step(at, fault, whole, now) == ShowGate::State::pair;
+  char text[160];
+  int n = pair ? snprintf(text, sizeof text, "on, %ux%u for each eye", S.shown_w / 2, S.shown_h)
+               : snprintf(text, sizeof text, "flat: %s", S.gate.why());
+  // Half the window's width is all an eye gets, so a small game size costs twice.
+  if (pair && (at.width > int(S.shown_w) + 2 || at.height > int(S.shown_h) + 2))
+    snprintf(text + n, sizeof text - n, "; %dx%d if the game is set to %dx%d", at.width / 2, at.height, at.width, at.height);
+  show_status(text);
+  return pair;
+}
+
+void set_tag(const char* tag, bool packed = true) {
   // Quiver's HUD/Sight: the packing of what is presented.
   // With [stereo] mode=off Pharos says nothing (Quiver's own sight.stereo setting applies).
   if (config().stereo_mode != "off")
-    quiver_stereo_layout(!strcmp(tag, "stereo-sbs") ? "sbs" : !strcmp(tag, "stereo-hsbs") ? "hsbs" : "mono");
+    quiver_stereo_layout(!packed ? "mono" : !strcmp(tag, "stereo-sbs") ? "sbs" : !strcmp(tag, "stereo-hsbs") ? "hsbs" : "mono");
   if (S.tag == tag) return;
   S.tag = tag;
   hypr_set_window_tag(tag);
@@ -500,10 +569,26 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   const bool proxy = fg12_proxy_on(sc);
   bool want = ((rig::armed() && (!proxy || wide)) || stereo_display) && S.dev && S.imm1 && !S.failed &&
               (title::origins || !proxy);
-  if constexpr (title::origins) update_fg(sc, wide, want);
   RecFrame* f = rec_stop(rig::armed() ? 250 : title::origins ? 4 : 0);
+  // Until the window can show a pair, the game's own picture stays as it is. Its frames are still looked at, for
+  // when 3D can start.
+  bool waiting = false;
+  if (want && !wide && !rig::armed()) {
+    const char* bad = nullptr;
+    want = show_pair(sc, rec_frame_ok(f, &bad));
+    waiting = !want && S.gate.wants_frames();
+  } else if (!want) {
+    S.gate.reset();
+    if (S.failed && stereo_display) show_status(std::string("flat: ") + kBroken);
+    else if (cfg.stereo_mode == "auto" && !wide && hypr_display_stereo() == 0) show_status("flat: Stereo 3D is Auto, and this isn't a side-by-side display");
+    else if (!S.show_status.empty()) show_status("off");
+  }
+  if constexpr (title::origins) update_fg(sc, wide, want);
+  // Only while the pair is shown. Not for a 2x-wide swapchain (each eye is shown whole) or a headset, nor during a rig capture.
+  const HalfEyeOnReturn half_eye{title::origins && want && stereo_display && !wide && cfg.stereo_eye_size == "half" &&
+                                 cfg.head.viewer != "openxr" && !rig::armed()};
   TemporalPresentScope compositor;
-  cam_on_present(want);
+  cam_on_present(want || waiting);
   if (!want) {
     if (rig::armed()) rig::abort_capture("D3D11 replay backend unavailable");
     marker_history_reset();
@@ -519,7 +604,9 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
       S.fg.eyes = 1;
       S.fg.color[0] = S.proxy;
     }
-    set_tag(wide ? "stereo-sbs" : "");
+    if (wide) set_tag("stereo-sbs");
+    else set_tag(S.gate.tagged() ? "stereo-hsbs" : "", false);
+    if (waiting) rec_start();
     return;
   }
   if (!S.active)

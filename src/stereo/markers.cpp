@@ -26,6 +26,7 @@ ComPtr<ID3D11ShaderResourceView> anchor_view, icon_anchor_view;
 ComPtr<ID3D11Texture2D> aim_pixel, aim_reference;
 ComPtr<ID3D11ShaderResourceView> aim_view;
 std::atomic<int> captured_aim_eye{-1}, previous_aim_eye{-1};
+thread_local MarkerNote last;
 std::atomic<bool> initialized{false}, probe_requested{false};
 ComPtr<ID3D11Buffer> probe_buffer;
 // Slot 124 carries the Origins sight ray. Other titles only use slots 125–127.
@@ -153,8 +154,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   mono.x -= scale.x*(scale.z-nativeInvZ);
   float2 shift = 0;  // from the game's view to the drawn one
 #ifdef HEAD
-  // Screen-edge widgets (scale.w <= 0) stay where the game puts them.
-  const bool windowed = part.w > 0 && scale.w > 0;
+  const bool windowed = part.w > 0;
   if (part.w == 1) mono = gameView(mono,nativeInvZ);
   bool found = false;
 #else
@@ -174,16 +174,11 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   bool hud = scale.w >= 4;
   float hudRadius = scale.w == 5 ? 0.15 : 0.06;
   bool matched = false;
-  // The screen-edge font also draws the range below the middle of the compass.
-  // Keep that label on its authored HUD plane along with the compass ticks.
-  // Odyssey's compass, its top-left tour panel and the bottom control hints
-  // stay on the HUD plane as well.
-  // In Origins the font also draws a completed quest's name: only text beside an arrow leaves the HUD.
-  bool compassLabel = (scale.w == -1 || hud) && abs(mono.x) < (hud ? 0.36 : 0.24) && mono.y > (hud ? 0.76 : 0.77) &&
-                      mono.y < (hud ? 1.0 : 0.90);
-  compassLabel = compassLabel || (hud && (mono.y < -0.86 || (mono.x < -0.6 && mono.y > 0.78)));
+  // Odyssey's compass, its top-left tour panel and the bottom control hints stay on the HUD plane.
+  bool fixedHud = hud && ((abs(mono.x) < 0.36 && mono.y > 0.76 && mono.y < 1.0) || mono.y < -0.86 ||
+                          (mono.x < -0.6 && mono.y > 0.78));
   float2 ray = mono;
-  [loop] for (uint h=0; h<numTargets && hud && !compassLabel; ++h) {
+  [loop] for (uint h=0; h<numTargets && hud && !fixedHud; ++h) {
     float4 target=targets[h];
     float2 diff=mono-target.xy;
     diff.y -= clamp(diff.y,min(0,target.w),max(0,target.w));
@@ -194,15 +189,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   }
   [loop] for (uint t=0; t<numTargets && !reticle && !hud && !sighting; ++t) {
     float4 target=targets[t];
-    float2 direction=target.xy;
-    if (scale.w <= 0) {
-      float edge=max(abs(direction.x),abs(direction.y));
-      if (edge<0.95) continue;
-      direction/=edge;
-      // Edge widgets are inset from the actual boundary.
-      direction*=max(abs(mono.x),abs(mono.y));
-    }
-    float2 diff=mono-direction;
+    float2 diff=mono-target.xy;
     diff.y -= clamp(diff.y,min(0,target.w),max(0,target.w));
     float error=dot(diff,diff);
     if (error<bestError && error<0.045*0.045) {
@@ -225,11 +212,6 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     }
 #endif
   }
-#endif
-#ifdef HEAD
-  bool onHud = scale.w == -1;
-#else
-  const bool onHud = false;
 #endif
   ray.x += scale.y*(scale.z-targetInvZ);
   float surface = surfaceInvZ(ray);
@@ -266,7 +248,7 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   float invZ = sighting ? targetInvZ : otherSightEye ? surface : surface > targetInvZ ? surface*1.005 : targetInvZ;
 #if defined(ICON) || defined(TEXT)
   // An icon, bar or key plate that belongs to the enemy's badge drawn before it takes the badge's
-  // depth, and text takes that of the icon beside it: one depth for all its letters.
+  // depth, and text takes that of the icon beside or right above it: one depth for all its letters.
   uint anchorCount;
   Anchors.GetDimensions(anchorCount);
   float nearest = 1e20;
@@ -275,12 +257,12 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
     if (anchor.w <= 0) break;
     float2 apart = mono-anchor.xy;
 #ifdef TEXT
-    bool beside = scale.w > 0 ? apart.x > -0.02 && abs(apart.y) < 0.03 : all(abs(apart) < 0.2);
+    bool beside = (apart.x > -0.02 && abs(apart.y) < 0.03) || (abs(apart.x) < 0.07 && apart.y < 0 && apart.y > -0.1);
 #else
     bool beside = abs(apart.x) < 0.07 && abs(apart.y) < 0.1;
 #endif
     if (beside && abs(nativeInvZ*anchor.w-1) < 0.02 && dot(apart,apart) < nearest) {
-      nearest = dot(apart,apart); invZ = anchor.z; onHud = false;
+      nearest = dot(apart,apart); invZ = anchor.z;
       if (windowed) shift = Anchors[k+2].xy;
     }
   }
@@ -330,14 +312,14 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
       v.p.xy = ndc*v.p.w;
     } else
 #endif
-    if (!compassLabel && !onHud && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched)) v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
+    if (!fixedHud && (!reticle || all(abs(mono) < 0.12)) && (!hud || matched)) v.p.x += scale.x*(1-v.p.w*scale.z) + scale.y*v.p.w*(scale.z-invZ);
 #ifdef LOGO
     Recorded rec;
     rec.vertex=v;
     // The label reader consumes the first record of each triangle. Keep the
     // actual target and hit in the second record for the lab's depth probe.
     // The third is the way from the game's view to the drawn one, for the label.
-    rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : onHud ? 0 : float4(mono,invZ,1/nativeInvZ);
+    rec.anchor = i==2 ? float4(shift,0,1) : i==1 ? float4(targetInvZ,surface,nativeInvZ,1) : float4(mono,invZ,1/nativeInvZ);
     outStream.Append(rec);
 #else
     outStream.Append(v);
@@ -499,7 +481,10 @@ bool panel_begin(ID3D11DeviceContext* ctx, ShaderClass shader, UINT* caption_off
   return (photo || menu) && !texture_at(ctx, 71).Width && cam_begin_panel(ctx, menu, caption_offset);
 }
 
+MarkerNote markers_last() { return last; }
+
 MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
+  last = {};
   if (!g_cam_on.load(std::memory_order_relaxed) || !config().stereo_markers ||
       !initialized.load(std::memory_order_acquire))
     return MarkerDraw::Game;
@@ -507,7 +492,8 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   ComPtr<ID3D11VertexShader> vs;
   ctx->VSGetShader(&vs, nullptr, nullptr);
   const auto hash = shader_hash(vs.Get());
-  const bool edge = hash == 0x8495d24fffb60308ULL || hash == 0xd8d8858e469845bcULL;
+  // Meters and a screen-edge marker's arrow, and the font of its distance.
+  const bool hud_art = hash == 0x8495d24fffb60308ULL || hash == 0xd8d8858e469845bcULL;
   // Odyssey's icon sprites use two vertex shaders with the same outputs. Its
   // label font has two vertex permutations with Origins' rich text outputs.
   const bool sprite = title::origins ? hash == 0x12b61097a3a0b0e7ULL
@@ -518,7 +504,7 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
                                             hash == 0xd0a1f52991574ea0ULL;
   if (plain  ? hash != 0xcab2d4126b8ca082ULL
       : rich ? !rich_vs
-             : !edge && !sprite && !two_colors && hash != 0xb1bcca4dff8812c8ULL)
+             : !hud_art && !sprite && !two_colors && hash != 0xb1bcca4dff8812c8ULL)
     return MarkerDraw::Game;
   Layout layout = plain ? Plain : rich ? Rich : Sprite;
   if (two_colors) layout = TwoColors;
@@ -566,12 +552,11 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   MarkerGroup::Step group{};
   MarkerRole role = MarkerRole::Ordinary;
   const bool leads = title::origins && can_record && icon_anchor_view && shaders[Icon] && shaders[PlainIcon] && shaders[Text];
-  if (leads)
+  if (leads && !hud_art)
     role = plain || sprite ? MarkerRole::Icon : MarkerRole::Text;
-  if (edge) role = hash == 0xd8d8858e469845bcULL ? MarkerRole::EdgeText : marker_arrow(atlas) ? MarkerRole::Edge : MarkerRole::Ordinary;
   if (bracket) role = MarkerRole::Bracket;
   if (logo) role = title::origins && badge ? MarkerRole::Badge : MarkerRole::Logo;
-  if (rich) role = MarkerRole::Label;
+  if (rich) role = layout == Level ? MarkerRole::Level : MarkerRole::Label;
   if (reticle) role = MarkerRole::Reticle;
   ComPtr<ID3D11Texture2D> aim_source;
   D3D11_BOX center{};
@@ -593,8 +578,9 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
     }
   }
   int sight_eye = -1;
-  if (!cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye)) return MarkerDraw::Game;
-  if (edge && !leads) group = {};
+  const bool bound = cam_bind_marker(ctx, role, &group, aim_source.Get() != nullptr, &sight_eye);
+  last = {int(role), group};
+  if (!bound) return MarkerDraw::Game;
   ID3D11ShaderResourceView* target = nullptr;
   if (sight_eye >= 0 && aim_source) {
     ctx->CopySubresourceRegion(aim_pixel.Get(), 0, 0, 0, 0, aim_source.Get(), 0, &center);

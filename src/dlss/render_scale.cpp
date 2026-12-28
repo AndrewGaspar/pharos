@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include "core/d3d11_title.h"
 #include "core/log.h"
 #include "dlss/upscaler.h"
+#include "stereo/stereo.h"
 
 namespace aco {
 namespace {
@@ -83,6 +85,7 @@ struct State {
   Live live = Live::untried;
   float game_value = 1.0f;   // the ini's PixelDensity at startup, before Pharos wrote its own
   float last_config = 0.0f;  // render_scale as last applied (or written at startup)
+  bool half_eye = false;     // last_config was applied for eyes of half the window's size
   bool pending = false;      // a change waiting for the game's settings to exist
   float pending_value = 0.0f;
   int not_ready = 0;
@@ -214,8 +217,12 @@ float render_scale_preinit() {
 void render_scale_on_present() {
   const Config& cfg = config();
   const float want = configured_scale(cfg);
-  if (want != S.last_config) {
+  // The scale is relative to what the scene is upscaled to. With the game's own Resolution Scale (0) nothing is
+  // halved: the game saves the running value into its ini, where a halved one would become its setting.
+  const bool half_eye = want > 0.0f && stereo_half_eye();
+  if (want != S.last_config || half_eye != S.half_eye) {
     S.last_config = want;
+    S.half_eye = half_eye;
     const float v = want > 0.0f ? want : S.game_value;
     if (!plausible(v)) {
       ACO_LOG("render scale: %g is out of range; ignored", v);
@@ -226,7 +233,7 @@ void render_scale_on_present() {
     if (S.live == Live::untried) S.live = verify() ? Live::ok : Live::off;
     if (S.live == Live::off) return;
     S.pending = true;
-    S.pending_value = v;
+    S.pending_value = half_eye ? std::max(v * 0.5f, 0.1f) : v;
     S.not_ready = 0;
   }
   if (!S.pending || S.live != Live::ok) return;

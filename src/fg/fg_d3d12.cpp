@@ -15,6 +15,7 @@
 #include "fg/device_gate.h"
 #include "fg/startup_watch.h"
 #include "fg/auto_cap.h"
+#include "fg/queue_drain.h"
 #include "fg/camera.h"
 #include "fg/color.h"
 #include "fg/d3d11-region.h"
@@ -1453,7 +1454,7 @@ struct Presenter {
   double perf_join_ms = 0;
   uint32_t perf_join_n = 0;
   // Present-thread timing: when the generated / real present calls were made after the game's
-  // Present arrived (extra display latency of the real frame).
+  // Present arrived (extra display latency of the real frame). Both: the start of the call.
   std::atomic<int64_t> delay_gen_us{0}, delay_real_us{0};
   std::atomic<uint32_t> delay_n{0};
   // Per-job CPU time of the present thread's steps: pick-up after enqueue, copy into the swapchain
@@ -1473,7 +1474,22 @@ struct Presenter {
   uint32_t cap_join_n = 0;
   std::atomic<int64_t> cap_present_us{0};  // time in the Present calls, for the cap
   std::atomic<uint32_t> cap_present_n{0};
+  // Distances between consecutive presents since the last report, by their calls and by their returns.
+  std::mutex gaps_m;
+  std::vector<int64_t> call_gaps, ret_gaps;
 } P;
+
+// Present thread, after each present.
+void note_gap(int64_t call, int64_t ret) {
+  static int64_t last_call = 0, last_ret = 0;
+  std::lock_guard<std::mutex> lk(P.gaps_m);
+  if (last_call && P.call_gaps.size() < 4096) {
+    P.call_gaps.push_back(call - last_call);
+    P.ret_gaps.push_back(ret - last_ret);
+  }
+  last_call = call;
+  last_ret = ret;
+}
 
 // A probe may ask for its own identically sized back buffer before the first
 // Present. DXGI owns each proxy through private interface data on that chain.
@@ -1563,6 +1579,8 @@ void present_loop() {
 #endif
   HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   int64_t lag_us = 0, lag_c = 0;  // pace=arrival / pace=content lags
+  QueueDrain drain;
+  bool leave_out = false;  // [fg] drain_queue: the next job's generated frames
   for (;;) {
     std::unique_lock<std::mutex> lk(P.m);
     P.cv.wait(lk, [] { return !g_jobs.empty(); });
@@ -1572,14 +1590,16 @@ void present_loop() {
     lk.unlock();
 
     HRESULT hr = S_OK;
-    const unsigned n = j.skip_gen ? 0 : j.n_gen;
+    const bool drained = leave_out && !j.skip_gen;
+    leave_out = false;
+    const unsigned n = j.skip_gen || drained ? 0 : j.n_gen;
     const int64_t mult = int64_t(j.n_gen) + 1;
     const int64_t step = j.half_us;
-    if (j.skip_gen) P.gen_dropped += j.n_gen;
+    if (j.skip_gen || drained) P.gen_dropped += j.n_gen;
     // Timeline of this job: pickup .. first generated present call (t_first), copies / Presents of the
     // generated frames, waits between them, the real frame's copy and Present.
-    int64_t t_first = 0, t_gen_ret = 0, prev_call = 0, prev_ret = 0;
-    int64_t copy_g = 0, pres_g = 0, real_target = 0;
+    int64_t t_first = 0, first_call = 0, t_gen_ret = 0, prev_call = 0, prev_ret = 0;
+    int64_t copy_g = 0, pres_g = 0, real_target = 0, shortest = INT64_MAX;
     unsigned shown = 0;
     int64_t dt = 0;
     for (unsigned k = 0; k < n; ++k) {
@@ -1649,8 +1669,10 @@ void present_loop() {
       if (j.gate) g_ctx_gate.fetch_sub(1);
       prev_ret = now_us();
       frame_metrics_present(FrameKind::generated, j.arrive_us, c1, prev_ret);
+      note_gap(c1, prev_ret);
+      shortest = std::min(shortest, prev_ret - c1);
       prev_call = c1;
-      if (!shown) t_first = c0, t_gen_ret = prev_ret;
+      if (!shown) t_first = c0, first_call = c1, t_gen_ret = prev_ret;
       copy_g += c1 - c0;
       pres_g += prev_ret - c1;
       ++shown;
@@ -1665,6 +1687,8 @@ void present_loop() {
       } else {
         wait_until((j.pace ? prev_call : prev_ret) + step);
       }
+    } else if (drained && step > 0 && P.last_real_call) {
+      wait_until(P.last_real_call + mult * step);  // the real frame keeps its place
     }
     int64_t t_real = now_us(), t4 = t_real;
     if (j.show == "skip_present2") {
@@ -1678,12 +1702,20 @@ void present_loop() {
       P.last_real_call = t4;
       HRESULT h2 = j.present(j.sc, j.sync, j.flags);
       trace_end(ti);
-      frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, j.arrive_us, t4, now_us());
+      const int64_t ret = now_us();
+      frame_metrics_present(shown ? FrameKind::real : FrameKind::alone, j.arrive_us, t4, ret);
+      note_gap(t4, ret);
+      shortest = std::min(shortest, ret - t4);
       if (j.gate) g_ctx_gate.fetch_sub(1);
       if (SUCCEEDED(hr)) hr = h2;
     }
     int64_t t5 = now_us();
-    if (!shown) t_first = t_gen_ret = t_wait;
+    if (shown && step > 0 && fg_settings().fg_drain_queue && drain.update(t5, shortest)) {
+      leave_out = true;
+      ACO_LOG("fg12: every Present blocked for a second (now %.2f ms): leaving out a generated frame; not again for %.0f s",
+              shortest / 1000.0, (drain.until - t5) / 1e6);
+    }
+    if (!shown) t_first = t_gen_ret = t_wait, first_call = t4;
     // Waits between presents: from the first generated present's return to the real present, minus
     // the later generated presents' own copy/Present time.
     int64_t between = t_real - t_gen_ret;
@@ -1703,8 +1735,8 @@ void present_loop() {
     P.seg_us[5] += t5 - t4;
     P.cap_present_us += pres_g + (t5 - t4);
     P.cap_present_n += shown + 1;
-    P.delay_gen_us += t_gen_ret - j.arrive_us;
-    P.delay_real_us += t_real - j.arrive_us;
+    P.delay_gen_us += first_call - j.arrive_us;
+    P.delay_real_us += t4 - j.arrive_us;
     ++P.delay_n;
     P.hr = hr;
     lk.lock();
@@ -2032,6 +2064,20 @@ void perf_join_report() {
     ACO_LOG("perf: fg12 DLSS-G lag split (first generated frame, ms after the game's Present): GPU start +%.2f, GPU "
             "duration %.2f, present thread awake %.2f after the GPU end (%u frames, multiplier %dx)",
             l0 / 1000.0 / ln, l1 / 1000.0 / ln, l2 / 1000.0 / ln, ln, g_mult.load());
+  std::vector<int64_t> calls, rets;
+  {
+    std::lock_guard<std::mutex> lk(P.gaps_m);
+    calls.swap(P.call_gaps);
+    rets.swap(P.ret_gaps);
+  }
+  if (const size_t m = calls.size()) {
+    std::sort(calls.begin(), calls.end());
+    std::sort(rets.begin(), rets.end());
+    ACO_LOG("perf: fg12 gaps between presents (ms, shortest / median / longest): calls %.2f / %.2f / %.2f, returns "
+            "%.2f / %.2f / %.2f; %d of %d returns closer than 5.5 (DXVK hands them to Vulkan later, on its own thread)",
+            calls[0] / 1000.0, calls[m / 2] / 1000.0, calls[m - 1] / 1000.0, rets[0] / 1000.0, rets[m / 2] / 1000.0,
+            rets[m - 1] / 1000.0, int(std::lower_bound(rets.begin(), rets.end(), 5500) - rets.begin()), int(m));
+  }
   P.perf_join_ms = 0;
   P.perf_join_n = 0;
   last = now;

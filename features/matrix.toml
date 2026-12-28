@@ -69,7 +69,7 @@ name = "Shadows"
 mod = "Andon"
 survey = true
 priority = true
-note = "D3D12, the newer engine it shares with Resynced. Starts through Ubisoft Connect, but not through Quiver yet, so nothing can run in the lab"
+note = "D3D12, the newer engine it shares with Resynced. Starts through Quiver since 2026-12-28; no lab run yet"
 doing = "the agent on Shadows"
 
 [[game]]
@@ -527,8 +527,8 @@ what = "The game drawn for each eye, with depth and pop-out settings. The standa
 keys = ["stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show", "stereo.effects"]
 value = 4
 effort = 5
-origins = { state = "person", evidence = 'STEREO.md "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74', note = "Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded.", problem = "A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known." }
-odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24''', note = "That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch." }
+origins = { state = "person", evidence = 'STEREO.md "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74', note = "Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D (tested without the game).", todo = "Check the start in 3D on an Odyssey 3D: flat splash and logos, then 3D without a doubled frame", problem = "A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known." }
+odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24''', note = "That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. The flat picture where the display can't show 3D is Origins' code, not run in Odyssey." }
 valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Earlier lab runs in 3D also ended while loading, as listed under frame generation; the two starts counted on 2026-12-27 did not." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
@@ -541,11 +541,11 @@ id = "stereo-pack"
 group = "threed"
 name = "Full or half width, and 3D streams"
 what = "Full resolution for each eye where the display takes it, chosen by itself in a 3D stream."
-keys = ["stereo.output"]
+keys = ["stereo.output", "stereo.eye_size"]
 needs = "stereo"
 value = 3
 effort = 2
-origins = { state = "person", evidence = '''STEREO.md "A side-by-side stream: Quiver's display hint"; STEREO.md "with the Deck as the client"; r73, r74''', note = "The stream chose full width by itself." }
+origins = { state = "person", evidence = '''STEREO.md "A side-by-side stream: Quiver's display hint"; STEREO.md "with the Deck as the client"; r73, r74; STEREO.md "Measured (r28, RTX 5090"; r28, r29''', note = "The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more: 21 % less GPU time in the lab (r28), not yet seen on a display.", todo = "Run half the window's size per eye with Frame Generation and with FSR (tools/lab/half-check fg fsr)" }
 odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a stream"', note = "Origins' code. Full width itself ran in r24.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla" }
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
@@ -599,8 +599,8 @@ uses = ["markers"]
 needs = "markers"
 value = 2
 effort = 2
-origins = { state = "lab", evidence = 'STEREO.md "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57', note = "Two enemies close together on the ground and the Loot prompt were not seen on the final build." }
-odyssey = { state = "unknown", evidence = 'STEREO.md "Aegis keeps the old rules: no Odyssey capture at hand draws this shader"', todo = "Capture an enemy's level badge in 3D in Odyssey and check its number" }
+origins = { state = "lab", evidence = 'STEREO.md "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; STEREO.md "Live with the fix (r26, three alerts at the same post"; r26', note = "Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build." }
+odyssey = { state = "unknown", evidence = 'STEREO.md "no Odyssey capture at hand draws these two shaders"', todo = "Capture an enemy's level badge in 3D in Odyssey and check its number, and the \"!\" of an alerted enemy: Origins drew it as a second text after an icon" }
 valhalla = { state = "unknown", note = "Never looked at.", todo = "Capture an enemy's level badge in 3D in Valhalla and check its number" }
 syndicate = { state = "missing", note = "No marker depth yet." }
 unity = { state = "missing", note = "No marker depth yet." }

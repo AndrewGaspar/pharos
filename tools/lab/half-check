@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""tools/lab/half-check [options] LAUNCH...   Origins' `[stereo] eye_size=half` (docs/STEREO.md) at 3840x2160, half side by
+side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start of the game and can be repeated alone:
+  sizes   window Quality, half Native, window Native (still only, what the others are compared with), half Quality (PixelDensity 0.33),
+          window Performance, window Quality again (how far time alone moves the numbers): 16 s still with three pictures, a
+          walk of 8 s; the map and the pause menu in window Quality and half Native                        about 9 minutes
+  switch  eye_size, quality and 3D off and on while it runs: the sizes and "temporal resources found" after each     about 4
+  fg      Frame Generation with half side by side: window Quality, half Native, half Quality, then its own pictures  about 4
+  fsr     a start with FSR and half Native, then half Quality                                                        about 3
+Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
+It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
+found with. A new NVIDIA Xid, or no frame rate in the log for 12 s, is one: only the instance is stopped. Every 10 s:
+nobody may play (--beat, --free). Before each launch: 14 GB of memory must be free. The instance must be down, yours, net=quiver-only, without a graphics profile; it gets
+display=3840x2160@165 while this runs and its own display back at the end.
+  --mod DIR (build/mod)   the package to run: any with [stereo] eye_size, such as a merged build's build/mod
+  --instance NAME (pharos-hang)   --out DIR (build/half-check)   --spot "X Y Z YAW PITCH"
+  --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
+  --beat FILE   ask no --free: somebody else says every 30 s that nobody plays by touching FILE
+  --build SHA   the first 12 digits of d3d11.dll's SHA-256 (the v43 candidate's)
+  --on HOST     run it on HOST's lab (ssh), under `quiver lab gpu`: tools and mod are copied to HOST's ~/.cache/pharos-half, --free
+                is asked here (--mod is a folder here); the pictures come back to OUT/HOST and are compared here
+  --report DIR  only the comparison, of the pictures in DIR (OUT/HOST or OUT)
+Exit: 0 done (read the lines with "!!"), 1 trouble, 3 somebody plays, 4 refused by hang_record.py, 5 a hang."""
+import argparse, json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
+from pathlib import Path
+import hang_record
+here = Path(__file__).resolve().parents[2]
+W, H = 3840, 2160
+base = hang_record.person | {"stereo.eye_size": "window", "reflex.fps_limit": "0"}
+starts = {"sizes": {}, "switch": {"stereo.eye_size": "half"}, "fg": {"fg.mode": "d3d12", "fg.enabled": "1"},
+          "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"}}
+scale = {"native": 1, "quality": .667, "balanced": .58, "performance": .5}
+p = argparse.ArgumentParser(add_help=False)
+for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("build", hang_record.build),
+                      ("spot", "898.180 157.941 212.163 90 -8")):  # giza-sphinx (tools/locations.txt)
+    p.add_argument("--" + name, default=str(default))
+p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
+if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
+a = p.parse_args()
+if not a.report and (not a.launch or not set(a.launch) <= set(starts)): sys.exit(__doc__)
+I, out, gate = a.instance, Path(a.out), Path(a.gate).expanduser()
+os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
+root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
+
+def say(s):
+    try: print(time.strftime("%T"), s, flush=True)
+    except OSError: pass  # the other end of --on is gone; the instance must still come down
+running = None  # the main thread's command, which the guard may end
+def end_running():
+    try: running and running.poll() is None and os.killpg(running.pid, signal.SIGTERM)
+    except ProcessLookupError: pass
+def sh(*c, timeout=120):
+    global running
+    r = subprocess.Popen([str(x) for x in c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    if threading.current_thread() is threading.main_thread(): running = r
+    try: return (text := r.communicate(timeout=timeout)[0], r.returncode)[::-1]
+    except subprocess.TimeoutExpired: r.kill(); return 124, "timed out: " + " ".join(map(str, c))  # not waited for: it may be stuck in the driver
+def lab(*c, timeout=120): return sh("quiver", "lab", *c, timeout=timeout)
+
+# ---- The comparison ----------------------------------------------------------------------------------------------
+def report(folder):
+    """Each eye averaged to 1920x1080 as the monitor's compositor does (view_scale 0.5), and the numbers from the logs."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    def eyes(f):
+        a = np.asarray(Image.open(f).convert("RGB")).astype(np.float32)
+        return [a[:, :a.shape[1] // 2], a[:, a.shape[1] // 2:]]
+    def shown(e): return (e[0::2] + e[1::2]) / 2
+    def grey(e): return e @ np.float32([.2126, .7152, .0722])
+    def small(e): return grey(e)[:1080, :1920].reshape(135, 8, 240, 8).mean((1, 3))
+    for d in sorted(x for x in Path(folder).iterdir() if (x / "steps.json").exists()):
+        steps, pics = json.loads((d / "steps.json").read_text()), {}
+        for s in steps:
+            for f in s.get("pictures", []):
+                pair = eyes(d / f)
+                if s["set"]["stereo.mode"] == "off": continue  # one picture, not two eyes
+                pics.setdefault(s["name"], {}).setdefault(re.sub(r"\d*\.png$", "", f.split("-")[-1]), []).append([shown(e) for e in pair])
+                Image.fromarray(shown(pair[0]).round().astype(np.uint8)).save(d / f.replace(".png", "-left-1080.png"))
+                rows = float((np.abs(pair[0][0::2] - pair[0][1::2]).max(2) == 0).mean())
+                s.setdefault("rows", []).append(round(100 * rows, 1))
+                s.setdefault("eyes", []).append(round(float(np.abs(small(shown(pair[0])) - small(shown(pair[1]))).mean()), 1))
+        lines = [f"## {d.name}: {W}x{H}, half side by side", "",
+                 "| step | sizes | still: fps, GPU ms | walk: fps, GPU ms | upscaler, per eye | equal rows % | left-right |", "|---|---|---|---|---|---|---|"]
+        num = lambda m: f"{m['fps']:.1f}, {m['gpu_ms']:.2f} ({m['use']:.0f} % at {m['mhz']:.0f} MHz)" if m else ""
+        for s in steps:
+            m = s.get("still") or {}
+            lines.append(f"| {s['name']} | {s.get('sizes', '')} | {num(m)} | {num(s.get('walk'))} | {m.get('upscale', '')} | "
+                         f"{', '.join(map(str, s.get('rows', [])))} | {', '.join(map(str, s.get('eyes', [])))} |")
+        ref = pics.get("window native", {}).get("still")
+        if ref:
+            ref = [np.stack([x[e] for x in ref]) for e in (0, 1)]
+            # Only what stands still in the reference counts: people, cloth and leaves would drown the rest.
+            still = [np.abs(r - r.mean(0)).max((0, 3)) < 3 for r in ref]
+            mean = [grey(r.mean(0)) for r in ref]
+            lines += ["", f"As shown (1920x1080 per eye), against window Native, where that stands still ({100 * np.mean(still):.0f} % of the picture):", "",
+                      "| step | PSNR, left / right | detail sideways / upwards (window Native = 100) |", "|---|---|---|"]
+            detail = lambda g, m: [float(np.abs(np.diff(g, axis=x))[m[:, 1:] if x else m[1:]].mean()) for x in (1, 0)]
+            for name, kinds in pics.items():
+                if "still" not in kinds: continue
+                psnr, det = [], []
+                for e in (0, 1):
+                    one = [grey(x[e]) for x in kinds["still"]]
+                    psnr.append(10 * np.log10(255 ** 2 / max(1e-6, np.mean([((g - mean[e])[still[e]] ** 2).mean() for g in one]))))
+                    det.append(np.mean([detail(g, still[e]) for g in one], 0) / np.mean([detail(grey(x), still[e]) for x in ref[e]], 0) * 100)
+                det = np.mean(det, 0)
+                lines.append(f"| {name} | {psnr[0]:.1f} / {psnr[1]:.1f} | {det[0]:.0f} / {det[1]:.0f} |")
+        for kind in ("still", "walk", "map", "menu"):  # the same three places, twice as large, one row per step
+            rows = [(n, k[kind][0][0]) for n, k in pics.items() if kind in k]
+            if len(rows) < 2: continue
+            sheet = Image.new("RGB", (3 * 660, len(rows) * 420)); draw = ImageDraw.Draw(sheet)
+            for y, (name, e) in enumerate(rows):
+                for x, (u, v) in enumerate(((.02, .05), (.42, .42), (.7, .6))):
+                    c = e[int(v * 1080):int(v * 1080) + 200, int(u * 1920):int(u * 1920) + 325].round().astype(np.uint8)
+                    sheet.paste(Image.fromarray(c).resize((650, 400), Image.NEAREST), (x * 660, y * 420 + 16))
+                draw.text((4, y * 420 + 2), f"{name}, {kind}, left eye as shown, 2x", fill=(255, 255, 255))
+            sheet.save(d / f"sheet-{kind}.png")
+            if kind in ("map", "menu"):
+                lines.append(f"\n{kind}: {rows[0][0]} against {rows[1][0]}: mean difference {np.abs(rows[0][1] - rows[1][1]).mean():.2f} of 255")
+        lines += [""] + [f"- !! {s['name']}: {w}" for s in steps for w in s.get("wrong", [])] + [f"- {s['name']}: {w}" for s in steps for w in s.get("notes", [])]
+        (d / "report.txt").write_text("\n".join(lines) + "\n"); print("\n".join(lines), f"\n{d}: report.txt, sheet-*.png, *-left-1080.png\n")
+if a.report: sys.exit(report(a.report))
+
+def there():  # the same on another machine, for as long as this one finds that nobody plays
+    far, over = ".cache/pharos-half", threading.Event()
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", a.on]
+    def ask():
+        ok = not sh(os.path.expanduser(a.free), timeout=150)[0]
+        sh(*ssh, f"touch {far}/free" if ok else f"rm -f {far}/free")
+        return ok
+    def guard():
+        while not over.wait(30): ask()
+    subprocess.run([*ssh, f"mkdir -p {far}/out"], check=True)
+    subprocess.run(["rsync", "-aR", *(f"{here}/./tools/{f}" for f in ("lab", "ref", "locations.txt", "npc-re/userplaying.sh")), f"{a.on}:{far}/"], check=True)
+    subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{far}/mod/"], check=True)
+    if not ask() and not a.dry: print(f"not free: {a.free}"); return 3
+    threading.Thread(target=guard, daemon=True).start()
+    command = shlex.join(["tools/lab/half-check", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free", "--build", a.build, "--spot", a.spot,
+                          *(["--dry"] if a.dry else []), *a.launch])
+    if not a.dry: command = f"quiver lab gpu --for {shlex.quote(I)} -- {command}"
+    try:
+        code = subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
+    except KeyboardInterrupt:
+        sh(*ssh, f"rm -f {far}/free"); print(f"stopping on {a.on}: check `quiver --machine {a.on} lab list`"); return 1
+    finally:
+        over.set()
+        if not a.dry: subprocess.run(["rsync", "-a", f"{a.on}:{far}/out/", f"{a.out}/{a.on}/"])
+    if not a.dry: report(f"{a.out}/{a.on}")
+    return code
+if a.on: Path(a.out).mkdir(parents=True, exist_ok=True); sys.exit(there())
+
+# ---- Whether it may run ------------------------------------------------------------------------------------------
+class Stop(Exception):
+    def __init__(self, code, why): super().__init__(why); self.code = code
+def free():
+    if a.beat:
+        f = Path(a.beat)
+        return "" if f.exists() and time.time() - f.stat().st_mtime < 240 else "the other machine says somebody plays, or is gone"
+    code, text = sh(os.path.expanduser(a.free), timeout=150)
+    return text.strip()[:300] or "somebody plays" if code else ""
+def xids(since):
+    code, text = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}")
+    if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
+    return [l for l in text.splitlines() if "Xid" in l]
+def memory(): return int(re.search(r"MemAvailable: +(\d+)", Path(os.environ.get("HALF_CHECK_MEMINFO", "/proc/meminfo")).read_text())[1]) / 2**20
+def short():  # "" when a launch fits; what the last one used can take a moment to come back
+    end = time.time() + 30
+    while (gb := memory()) < 14:
+        if time.time() > end: return f"only {gb:.1f} GB of memory free and a launch needs 14 (Origins about 8, 6 stay free): nothing was closed to make room, start again when there is more"
+        time.sleep(2)
+    return ""
+def field(manifest, key): return (re.findall(rf"^{key} = \"?([^\"\n]*)", manifest, re.M) or [""])[0]
+
+code, manifest = lab("show", I)
+if code: sys.exit(manifest)
+manifest, state = (manifest.split("# state:") + [""])[:2]
+if field(manifest, "net") != "quiver-only": sys.exit(f"{I} must have net=quiver-only")
+if field(manifest, "graphics"): sys.exit(f"{I} has a graphics profile, which would replace settings: quiver lab edit {I} graphics=")
+if '"container_up": true' in state: sys.exit(f"{I} is up: whose is it? (quiver lab list)")
+own_display = f"{field(manifest, 'width')}x{field(manifest, 'height')}@{field(manifest, 'refresh')}"
+mod = Path(a.mod)
+if "\neye_size=" not in (mod / "pharos.ini").read_text(): sys.exit(f"{mod} isn't a build with [stereo] eye_size")
+xids(time.time())  # the kernel's log can be read
+why = hang_record.refuses(gate, mod, a.build, out)
+say(f"build {hang_record.digest(mod)} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; {hang_record.machine()}; {why or 'the hang runs with the fix are clean'}")
+if a.dry: say(f"would run: {' '.join(a.launch)}; {free() or 'nobody plays'}"); sys.exit(4 if why else 0)
+if why: say("STOP: " + why); sys.exit(4)
+
+# ---- One launch --------------------------------------------------------------------------------------------------
+perf = re.compile(r"perf: ([\d.]+) fps \(([\d.]+) ms avg, ([\d.]+) ms worst\) \| upscale gpu ([\d.]+) ms \[([\w-]+)\] render (\d+x\d+) -> (\d+x\d+)")
+class Launch:
+    def __init__(self, name):
+        self.name, self.dir, self.set, self.steps = name, out / name, base | starts[name], []
+        if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
+        self.dir.mkdir(parents=True)
+        self.began, self.folder, self.over, self.ended, self.world = time.time(), None, None, threading.Event(), False
+        self.seen, self.seen_at, self.still, self.quiet = 0, time.time(), None, 0
+    def guard(self):  # beside everything else: the lab's commands can take minutes
+        while not self.ended.wait(10):
+            try:
+                if x := xids(self.began): self.over = Stop(5, "Xid: " + x[0])
+                elif why := free(): self.over = Stop(3, "not free: " + why)
+            except Stop as s: self.over = s
+            if self.over:
+                end_running()
+                if self.over.code == 3: lab("down", I, timeout=60)  # the person comes first
+                return
+    def log(self): return (self.folder / "pharos.log").read_text(errors="replace") if self.folder and (self.folder / "pharos.log").exists() else ""
+    def check(self):
+        if self.over: raise self.over
+        text = self.log(); n = len(perf.findall(text))
+        if self.world and "last step: still no Present" in text[self.quiet:]: raise Stop(5, "no Present for 3 s")  # builds with [debug] last_step
+        if n != self.seen: self.seen, self.seen_at = n, time.time()
+        elif self.world and time.time() - self.seen_at > 12:
+            state = lab("status", I, "--json", timeout=20)[1]
+            raise Stop(1, "the game has ended") if '"exited"' in state else Stop(5, "no frame rate in the log for 12 s")
+        return text
+    def do(self, *c, timeout=120):
+        code, text = lab(*c, timeout=timeout)
+        self.check()
+        if code: raise Stop(1, f"{' '.join(map(str, c[:3]))}: {text.strip()[-300:]}")
+        return text
+    def pause(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end: time.sleep(min(1, max(0, end - time.time()))); self.check()
+    def wait_log(self, pattern, since, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if m := re.search(pattern, self.check()[since:]): return m
+            time.sleep(.5)
+
+    def begin(self):
+        say(f"launch {self.name}: " + " ".join(f"{k}={v}" for k, v in self.set.items()))
+        if why := free(): raise Stop(3, "not free: " + why)
+        if why := short(): raise Stop(1, why)
+        threading.Thread(target=self.guard, daemon=True).start()
+        self.do("up", I, timeout=300)
+        self.do("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=0", "RefreshRate=165", "WindowMode=3", f"FullscreenWidth={W}", f"FullscreenHeight={H}", "MaxFPS=0")))
+        runs = lambda: {d.name for d in (root / "runs").glob("r*")}
+        before = runs()
+        code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.set.items()), timeout=420)
+        new = runs() - before
+        self.folder = root / "runs" / max(new, key=lambda n: int(n[1:])) if new else None
+        self.check()
+        if code or not new: raise Stop(1, "not launched: " + text.strip()[-400:])
+        code, text = sh(here / "tools/lab/dt", "--instance", I, timeout=330)
+        self.check()
+        if code: raise Stop(1, "not in Discovery Tour: " + text.strip()[-300:])
+        self.seen_at, self.quiet, self.world = time.time(), len(self.log()), True
+        self.there()
+        say(f"{self.folder.name}: at the spot after {time.time() - self.began:.0f} s")
+    def there(self): self.do("teleport", I, *a.spot.split(), timeout=150); self.pause(3)
+
+    def step(self, name, off=False, **change):  # section_key=value: set, and wait until the frames have the size it means
+        change = {k.replace("_", ".", 1): v for k, v in change.items()}
+        since, old = len(self.log()), self.sizes()
+        if change:
+            self.do("set", I, *(f"pharos:[{k.split('.')[0]}]{k.split('.', 1)[1]}={v}" for k, v in change.items()), "--wait")
+            self.set |= change
+        half = self.set["stereo.eye_size"] == "half" and self.set["stereo.mode"] == "sbs"
+        s = scale[self.set["upscaler.quality"]] / (2 if half else 1)
+        if self.set.get("upscaler.backend") == "fsr" and self.set["upscaler.quality"] == "quality": s = 1 / 1.5 / (2 if half else 1)
+        want = [int(int(n * s + .01) + 1) & ~1 for n in (W, H)], [n // (2 if half else 1) for n in (W, H)]
+        want = "{}x{} -> {}x{}".format(*want[0], *want[1])
+        self.steps.append(step := {"name": name, "set": dict(self.set), "wrong": [], "notes": []})
+        t, end = time.time(), time.time() + 25
+        while (got := self.sizes()) != want and time.time() < end: time.sleep(.5); self.check()
+        step["sizes"] = got
+        if got != want: self.wrong(f"{want} expected, {got} in the log after 25 s")
+        elif change: step["notes"].append(f"{got} after {time.time() - t:.0f} s")
+        # The eyes' own histories: learned again when the render size changed in 3D, or 3D came on.
+        if self.set["stereo.mode"] == "sbs" and (not change or got.split()[0] != old.split()[0] or change.get("stereo.mode") == "sbs"):
+            learned = r"(\d+) temporal resources found, (\d+) with per-eye copies(?:(?!temporal resources).)*?tex2d " + got.split()[0] + r"\b"
+            if m := self.wait_log("(?s)" + learned, since if change else 0, 30): step["notes"].append(f"{m[1]} temporal resources found, {m[2]} with copies, some of {got.split()[0]}")
+            else: self.wrong(f"no temporal resources of {got.split()[0]} found within 30 s")
+        self.pause(3)
+        say(f"{name}: {got}" + "".join("  !! " + w for w in step["wrong"]))
+        return step
+    def wrong(self, what): self.steps[-1]["wrong"].append(what)
+    def sizes(self):
+        lines = perf.findall(self.log())
+        return f"{lines[-1][5]} -> {lines[-1][6]}" if lines else "none -> none"
+    def shot(self, kind):
+        f = f"{len(self.steps):02}-{self.steps[-1]['name'].replace(' ', '_')}-{kind}.png"
+        self.do("shot", I, self.dir / f, "--settle", 0)
+        self.steps[-1].setdefault("pictures", []).append(f)
+        return self.dir / f
+    def measure(self, seconds, during=None):  # the log's frame rate and the GPU's use over the same time
+        since = len(self.log())
+        smi = subprocess.Popen(["nvidia-smi", "--query-gpu=utilization.gpu,clocks.gr", "--format=csv,noheader,nounits", "-lms", "500"], stdout=subprocess.PIPE, text=True)
+        try: self.pause(seconds / 2); during and during(); self.pause(seconds / 2)
+        finally: smi.terminate()
+        gpu = [tuple(map(float, l.split(","))) for l in smi.communicate(timeout=10)[0].splitlines() if re.fullmatch(r"\s*\d+, *\d+\s*", l)]
+        lines = perf.findall(self.log()[since:])[1:]  # the first began before
+        if not lines or not gpu: self.wrong("no numbers"); return None
+        use = [sum(x) / len(gpu) for x in zip(*gpu)]
+        fps = len(lines) / sum(1 / float(l[0]) for l in lines)
+        m = {"fps": fps, "worst_ms": max(float(l[2]) for l in lines), "use": use[0], "mhz": use[1], "gpu_ms": use[0] / 100 * 1000 / fps,
+             "upscale": f"{sum(float(l[3]) for l in lines) / len(lines):.2f} ms {lines[-1][4]}"}
+        say(f"  {fps:.1f} fps, GPU {m['gpu_ms']:.2f} ms ({use[0]:.0f} %)")
+        return m
+    def stand(self, pictures=3, seconds=16):
+        self.steps[-1]["still"] = self.measure(seconds)
+        for i in range(pictures): self.still = self.shot(f"still{i}")
+    def walk(self):
+        self.do("key", I, "w", "--down")
+        try: self.steps[-1]["walk"] = self.measure(8, lambda: self.shot("walk"))
+        finally: lab("key", I, "w", "--up")
+        self.there()
+    def differs(self, f, other=None):  # from the last still picture of this step
+        import numpy as np
+        from PIL import Image
+        a, b = (np.asarray(Image.open(x).convert("L").resize((240, 135), Image.BOX)).astype(float) for x in (f, other or self.still))
+        return abs(a - b).mean()
+    def screen(self, kind, key):
+        self.do("key", I, key); self.pause(4)
+        page = self.shot(kind)
+        if self.differs(page) < 8: self.wrong(f"{key} changed little: is {kind} the {kind}?"); return
+        for _ in range(3):  # back in the world before anything else is pressed
+            self.do("key", I, "Escape")
+            for _ in range(3):  # it fades out; a second Escape would open the menu again
+                self.pause(3); self.do("shot", I, now := self.dir / "now.png", "--settle", 0)
+                if self.differs(now) < self.differs(now, page) / 2: now.unlink(); return
+        raise Stop(1, f"still not back in the world after {kind}: see {self.dir}/now.png")
+
+    def sizes_(self):
+        self.step("window quality"); self.stand(); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
+        self.step("half native", stereo_eye_size="half", upscaler_quality="native"); self.stand(); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
+        self.step("window native", stereo_eye_size="window"); self.stand()
+        self.step("half quality", stereo_eye_size="half", upscaler_quality="quality"); self.stand(); self.walk()
+        self.step("window performance", stereo_eye_size="window", upscaler_quality="performance"); self.stand(); self.walk()
+        self.step("window quality again", upscaler_quality="quality"); self.stand()
+    def switch_(self):
+        for name, change in (("half quality", {}), ("eye_size window", {"stereo_eye_size": "window"}), ("eye_size half", {"stereo_eye_size": "half"}),
+                             ("quality native", {"upscaler_quality": "native"}), ("quality balanced (PixelDensity 0.29)", {"upscaler_quality": "balanced"}),
+                             ("3D off", {"stereo_mode": "off"}), ("3D on", {"stereo_mode": "sbs"}),
+                             ("window performance", {"stereo_eye_size": "window", "upscaler_quality": "performance"}),
+                             ("half native, render size unchanged", {"stereo_eye_size": "half", "upscaler_quality": "native"}),
+                             ("half quality again", {"upscaler_quality": "quality"})):
+            self.step(name, **change); self.shot("still")
+    def fg_(self):
+        for name, change in (("window quality", {}), ("half native", {"stereo_eye_size": "half", "upscaler_quality": "native"}), ("half quality", {"upscaler_quality": "quality"})):
+            s = self.step(name, **change); since = len(self.log())
+            self.stand(1)
+            text = self.log()[since:]
+            rates = re.findall(r"perf: fg real ([\d.]+) fps \+ generated ([\d.]+) fps = ([\d.]+) presents/s \(fail (\d+)", text)
+            if not rates or float(rates[-1][1]) < 1: self.wrong("no generated frames")
+            if rates: s["notes"].append("rendered {} + generated {} = {} a second, {} failed".format(*rates[-1]))
+        if not re.search(r"stereo: Frame Generation in 3D: on\b", self.log()): self.wrong("the log doesn't say Frame Generation runs in 3D")
+        self.do("set", I, "pharos:[fg]verify=1", "--wait"); self.pause(8)
+        self.do("set", I, "pharos:[fg]verify=0", "--wait")
+        files = sorted((self.folder / "fgverify").glob("*.ppm"), key=lambda f: f.stat().st_mtime)[-3:]
+        for f in files: sh("magick", f, self.dir / f"fg-{f.stem}.png")
+        if len(files) < 3: self.wrong("no fgverify pictures")
+    def fsr_(self):
+        self.step("fsr half native"); self.stand(1, 8)
+        self.step("fsr half quality", upscaler_quality="quality"); self.stand(1, 8)
+        for s in self.steps:
+            if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
+
+    def keep(self):
+        for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):
+            for d in (self.folder, root):
+                if d and (d / f).exists(): shutil.copy2(d / f, self.dir / f); break
+        bad = {}
+        for l in self.log().splitlines():
+            if re.search(r"fail(ed|ure)|no upscale output|couldn't|look as expected|device removed|differs from this build", l) and not re.search(r"\(fail 0,|lab: ", l):
+                k = re.sub(r"[\d.]+|0x\w+", "#", l); bad[k] = (bad.get(k, (0,))[0] + 1, l)
+        if self.steps: self.steps[-1]["notes"] += [f"log, {n} times: {l[-220:]}" for n, l in list(bad.values())[:15]]
+        kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
+        (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
+        (self.dir / "build.txt").write_text(f"d3d11.dll {hang_record.digest(mod)}\n{hang_record.machine()}\n{self.set}\n")
+        (self.dir / "gpu-programs.txt").write_text(sh("nvidia-smi", timeout=20)[1])
+        (self.dir / "steps.json").write_text(json.dumps(self.steps, indent=1))
+    def run(self):
+        result = 0
+        try: self.begin(); getattr(self, self.name + "_")()
+        except Stop as s: result = (self.over or s).code; say(f"STOP: {self.over or s}")
+        except KeyboardInterrupt: result = 1; say("STOP: interrupted")
+        except Exception as e: result = 1; say(f"STOP: {type(e).__name__}: {e}")
+        finally:
+            self.ended.set()
+            if result != 5 and not self.over:  # an Xid can come just before the end
+                try:
+                    if x := xids(self.began): result = 5; say("STOP: Xid: " + x[0])
+                except Stop: pass
+            if result == 5:
+                gate.mkdir(parents=True, exist_ok=True)
+                (gate / "HANG").write_text(f"half-check {self.name}, {self.folder and self.folder.name}: {self.dir.resolve()}\n")
+                time.sleep(8)  # the kernel's lines
+            try: self.keep()
+            except Exception as e: say(f"not everything was kept: {e}")
+            lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
+            if code and '"container_up": true' in lab("show", I)[1]: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
+        say(f"launch {self.name}: {'done' if not result else 'not finished'} after {time.time() - self.began:.0f} s, {sum(len(s['wrong']) for s in self.steps)} things to look at")
+        return result
+
+result = 0
+code, text = lab("edit", I, f"display={W}x{H}@165")
+if code: sys.exit(text)
+try:
+    for name in a.launch:
+        if result := Launch(name).run(): break
+finally:
+    code, text = lab("edit", I, f"display={own_display}")
+    say(f"{I} has display={own_display} again" if not code else f"SET {I} BACK YOURSELF: quiver lab edit {I} display={own_display}: {text.strip()[-200:]}")
+if not a.beat: report(out)
+sys.exit(result)

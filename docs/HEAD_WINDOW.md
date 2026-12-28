@@ -16,7 +16,9 @@ Everything below names how it was established: *test* (offline), *static* (read 
   - **Life-size** draws one metre of the game as one metre behind the display. The picture shows as much as a
     real window that size would (67.6 % of the game's view at 600 mm), and 150 mm moves the camera 0.146 m (*live*).
 - `viewer`: `fixed` (the position in `at`), `eyes` (HypXRland's eye page, `src/xr/eye_page.h`) or `openxr`
-  ([OPENXR.md](OPENXR.md)).
+  ([OPENXR.md](OPENXR.md)). `eyes` without a running `hypxr-eyes` is a fixed viewer in front of the display, and the
+  picture eases to the real one when the page appears (*test*: the page's reader under Proton). The options show which
+  ("Window view follows").
 - `motion`, `reach`, `depth`: the share of the movement used, its limit, and the share of the eye distance used.
 
 ## How it works
@@ -156,6 +158,14 @@ what the shaders do with a negative one wasn't looked up). So the old build coul
   tracker was installed, so the tracker isn't needed for this kind of hang. Run H puts such jobs beside the game.
 - `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). `P` is A with the
   descriptor heaps off, `V` the unmodified game, `L` A with the game's own level of detail. These three have only run against a stand-in for the lab. What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
+- **The window was laid out for the other monitor** (*trial log, and a stand-in offline; the picture's place is inferred*). X's
+  main monitor was the 5120x1440 one, and the game was shown on the 3840x2160 one. The stand-in, making Origins' own calls,
+  goes through the same modes and window sizes in the same order. Wine then enlarges 1920x1080 to 2560x1440 inside a
+  3840x2160 window on every Present (STEREO.md, "Which monitor"). It looks wrong, but it was steady: about 2,150 Presents in
+  Wine's Vulkan trace, and DXVK rebuilt its swapchain once during the mode change and was told "out of date" once more, late
+  in the run. In the trial's log no resize followed 13.826, and Present took 0.6 to 2.2 ms until the stall 31 s later. So a
+  constantly changing swapchain is unlikely to be the cause. DXVK's own log from the trial doesn't exist, so this isn't ruled
+  out there.
 - **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
   session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
   was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
