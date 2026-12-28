@@ -100,7 +100,7 @@ struct F { float4 p : SV_Position; float2 uv : UV; };
 F full(uint v : SV_VertexID) {
   F o;
   o.uv = float2(v & 1, v >> 1);
-  o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), .5, 1);  // not 0: the software driver clips that
   return o;
 }
 float4 show(F i) : SV_Target { return image.Load(int3(i.uv * float2(64, 36), 0)); }

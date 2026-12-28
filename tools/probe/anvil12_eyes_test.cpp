@@ -454,11 +454,30 @@ int picture(UINT frames, double stand, const char* file) {
   constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
   constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;  // the same bit as for predication
 
+  // EYES_RESIZE=N: other swapchain buffers in frame N. EYES_NEW=N: two buffers filled from what the GPU writes, first used in
+  // frames N and N + 30: the base makes copies of them and starts the right eye again.
+  const auto number = [](const char* name) { return getenv(name) ? UINT(atoi(getenv(name))) : 0u; };
+  const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW");
+  UINT resized = 0, kept_pictures = 0;
+  std::vector<ComPtr<ID3D12Resource>> fresh;
+  ComPtr<ID3D12Fence> barrier;
+  CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&barrier)));
+  UINT64 barriers = 0;
+  std::thread lifter;
   for (UINT frame = 0; frame < frames; ++frame) {
     const UINT slot = frame % in_flight;
     if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
     script(frame);
+    // The swapchain gets other buffers, at another size and 20 frames later at the first one again. As a game does it: when its own
+    // work is done. What the base copies from the pictures comes after that (see `held`), and is the base's to wait for.
+    if (resizes && (frame == resizes || frame == resizes + 20)) {
+      for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
+      CHECK(chain->ResizeBuffers(3, frame == resizes ? W - 64 : W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0));
+      ++resized;
+    }
+    if (news && frame >= news && (frame - news) % 30 == 0 && fresh.size() < 2)  // buffers that nobody knew of
+      fresh.push_back(committed(def, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST));
     right = on && on() ? right_of(colour.Get()) : nullptr;
     had[slot] = right != nullptr;
     const bool flare = frame >= in_flight && counted[slot * 2];  // what the CPU learns two frames late
@@ -572,6 +591,7 @@ int picture(UINT frames, double stand, const char* file) {
     change(l, fed.Get(), read, to);
     l->CopyBufferRegion(fed.Get(), 0, kept.Get(), 512, 256);
     change(l, fed.Get(), to, read);
+    for (auto& f : fresh) l->CopyBufferRegion(f.Get(), 0, kept.Get(), 512, 256), change(l, f.Get(), to, read), change(l, f.Get(), read, to);
     const auto put = [&](ID3D12Resource* r, UINT t, float x) {
       change(l, r, uav, read);
       const D3D12_VIEWPORT v{x, H - 90.f, 160, 90, 0, 1};
@@ -610,7 +630,10 @@ int picture(UINT frames, double stand, const char* file) {
     ComPtr<ID3D12Resource> screen;
     CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&screen)));
     change(l, screen.Get(), D3D12_RESOURCE_STATE_PRESENT, to);
-    l->CopyResource(screen.Get(), colour.Get());
+    const auto size = screen->GetDesc();
+    const D3D12_TEXTURE_COPY_LOCATION whole{screen.Get()}, picture{colour.Get()};
+    const D3D12_BOX box{0, 0, 0, UINT(size.Width), size.Height, 1};
+    l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
     change(l, screen.Get(), to, D3D12_RESOURCE_STATE_PRESENT);
     CHECK(l->Close());
 
@@ -643,12 +666,26 @@ int picture(UINT frames, double stand, const char* file) {
     ID3D12CommandList* theirs[] = {c};
     other_queue->ExecuteCommandLists(1, theirs);
     CHECK(other_queue->Signal(turns.Get(), frame * 2 + 2));
+    // Before a resize the present queue is held back right after the game's own work, so that the base's copies are surely not done.
+    const bool held = resizes && (frame + 1 == resizes || frame + 1 == resizes + 20);
+    if (held) {
+      CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
+      CHECK(queue->Wait(barrier.Get(), ++barriers));
+      if (lifter.joinable()) lifter.join();
+      lifter = std::thread([&, n = barriers] { Sleep(400), barrier->Signal(n); });
+    }
     CHECK(chain->Present(0, 0));
-    CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
+    // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
+    // reference is ours.
+    if (held) screen->AddRef(), kept_pictures += screen->Release() > 1;
+    if (!held) CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
   }
   for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
   if (opener.joinable()) opener.join();
+  if (lifter.joinable()) lifter.join();
   CHECK(dev->GetDeviceRemovedReason());
+  if (resizes) printf("resized %u times, %u pictures held for it. ", resized, kept_pictures);
+  if (news) printf("%zu new buffers. ", fresh.size());
   fclose(saved);
   printf("left %016llx, %u frames, thing behind the wall seen in %u of them, at most %u pixels counted for the flare\n", hash, frames, flares, most);
   if (late) printf("the other queue was still busy %u times when the first was done\n", waited);

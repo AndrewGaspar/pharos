@@ -2,8 +2,13 @@
 # Checks Fanous's frame generation without Mirage, on an NVIDIA card: a stand-in for the game (tools/probe/fanous_fg_test.cpp)
 # makes real DLSS calls under Proton in a headless display of its own, and tools/lab/fanous-fg-check measures the pictures
 # that reached the swapchain.
-#   tools/lab/fanous-fg-test NAME FRAMES KEEP MODE [section.key=value ...]     PROTON=<Proton folder>  WIDTH=<display width>
+# DLSS runs on no other card, so nothing tries this in software first: it only starts when you ask for that card.
+#   GPU=nvidia tools/lab/fanous-fg-test NAME FRAMES KEEP MODE [section.key=value ...]     PROTON=<Proton folder>  WIDTH=<display width>
 set -euo pipefail
+if [[ -z ${FG_TEST_INNER:-} ]]; then
+  [[ ${GPU:-} == nvidia ]] || { echo "FAILED: this needs an NVIDIA card: GPU=nvidia, if that is allowed now"; exit 2; }
+  FG_TEST_INNER=1 exec "$(dirname "$0")/gpu-guard" "$0" "$@"
+fi
 root=$(cd "$(dirname "$0")/../.." && pwd); build=$root/build
 proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
 name=$1 frames=$2 keep=$3 mode=$4; shift 4
