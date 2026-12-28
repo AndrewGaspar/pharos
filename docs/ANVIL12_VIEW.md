@@ -44,6 +44,8 @@ read, and how long the search took.
   the camera turns and moves, at rest, after a live change, with a slot skipped, and back at 0. A shadow view's block must come through unchanged to the bit,
   and at distance 0 so must everything. An error of 4 mm fails the test.
 - With eight threads recording, a picture without a known camera stays identical.
+- The search takes 2.2 ms for as many bytes as Resynced binds in a frame (measured on the laptop, one thread, made-up data). Reading the game's
+  memory comes on top; the log gives the total. Enough for this experiment, too slow for a second eye: there, remember which slots hold what.
 - Checked by hand, not in the test: on a camera block from Mirage's memory it finds every field that Bifrost moves by its hand-made
   table and gives the same values. It also finds nine more fields there that Bifrost leaves (rows 84, 92, 106, 114, 134, 146, 147, 150
   and 154). Whether a pass reads those was not checked. Five million random rows gave no false find.

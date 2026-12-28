@@ -13,16 +13,18 @@ struct Test {
 
   // How far the plane or matrix row n.xyz, w passes from the eye; negative if it doesn't pass through it.
   double through(double x, double y, double z, double w) const {
+    const double sum = std::abs(x * eye[0] + y * eye[1] + z * eye[2] + w);
+    if (!(sum < 200 * close) || w == 0) return -1;  // nearly everything ends here, not-a-number too
     const double size = std::sqrt(x * x + y * y + z * z);
-    if (size < .02 || size > 200 || w == 0) return -1;
-    const double off = std::abs(x * eye[0] + y * eye[1] + z * eye[2] + w) / std::max(size, 1.);
+    if (size < .02 || size > 200) return -1;
+    const double off = sum / std::max(size, 1.);
     return off < close ? off : -1;
   }
   double row(size_t i) const { return through(v[i], v[i + 1], v[i + 2], v[i + 3]); }
   double column(size_t i, int r) const { return through(v[i + r], v[i + 4 + r], v[i + 8 + r], v[i + 12 + r]); }
   double same(double x, double y, double z) const {
-    const double off = std::max({std::abs(x - eye[0]), std::abs(y - eye[1]), std::abs(z - eye[2])});
-    return off < close ? off : -1;
+    const double a = std::abs(x - eye[0]), b = std::abs(y - eye[1]), c = std::abs(z - eye[2]);
+    return a < close && b < close && c < close ? std::max({a, b, c}) : -1;
   }
   static bool unit(const float* p) {
     return std::abs(double(p[0]) * p[0] + double(p[1]) * p[1] + double(p[2]) * p[2] - 1) < 1e-3;
@@ -34,8 +36,6 @@ struct Test {
       f = {uint32_t(i), kind, uint8_t(vectors), false}, off = distance;
       return true;
     };
-    if (!shapes::finite(v + i, int(std::min<size_t>(left, 16)))) left = 4;
-    if (!shapes::finite(v + i, 4)) return false;
     if (left >= 8 && row(i) >= 0 && row(i + 4) >= 0) {
       const double pair = std::max(row(i), row(i + 4));
       // A view-projection: its depth row runs along the view and passes near the eye, not through it.
@@ -49,7 +49,8 @@ struct Test {
       if (const double d = same(v[i + 3], v[i + 7], v[i + 11]); d >= 0) return found(Kind::place, 3, d);
     // The point at the far (or infinite) end of the picture's middle, or the eye itself, scaled.
     auto scaled = [&](double x, double y, double z, double w) {
-      return std::abs(w) > 1e-6 && std::abs(w) < 1e6 ? same(x / w, y / w, z / w) : -1.;
+      if (!(std::abs(x - eye[0] * w) <= close * std::abs(w)) || !(std::abs(w) > 1e-6 && std::abs(w) < 1e6)) return -1.;
+      return same(x / w, y / w, z / w);
     };
     if (left >= 16) {
       if (const double d = scaled(v[i + 2], v[i + 6], v[i + 10], v[i + 14]); d >= 0) return found(Kind::unproject, 4, d);
