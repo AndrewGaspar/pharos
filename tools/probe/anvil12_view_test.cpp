@@ -1,7 +1,8 @@
 // Checks the sideways move (src/ports/anvil12_shift.cpp) without a game: writes constant blocks shaped like
 // Resynced's, lets the GPU copy out what it reads, and compares that with blocks made for a camera that really
 // stands there.
-//   anvil12-view-test DISTANCE [SECOND]    the distance the DLL was set to; SECOND is set live, without b0/4
+//   anvil12-view-test DISTANCE [SECOND [MOTION [near]]]    the distance the DLL was set to; SECOND is set live, without b0/4
+//   MOTION: walk (and turn), spot (turn fast without moving), or millimetres a frame. near: close to the world's origin.
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
@@ -96,6 +97,7 @@ struct Out {
 struct Frame {
   Camera now, before;
   double jx, jy;
+  bool spot{};
 };
 constexpr double fx = 1.357995, fy = 2.414214;
 Out scene(const Frame& f, double s) {
@@ -106,7 +108,8 @@ Out scene(const Frame& f, double s) {
   o.put(256, c.to_view()), o.put(320, c.rotation().turned()), o.put(384, p.rotation().turned());
   o.put(448, proj), o.put(512, proj * c.to_view()), o.put(576, proj * p.to_view()), o.put(640, proj);
   o.put(704, c.to_world() * unlens(fx, fy, f.jx, f.jy)), o.put(768, proj * c.rotation().turned());
-  o.put(912, c.eye, 1, 7), o.put(928, p.eye, 1, 0), o.put(944, c.eye, -1, 1);
+  // On the spot nothing tells the previous position from this one, so it moves with this frame's: a known limit.
+  o.put(912, c.eye, 1, 7), o.put(928, f.spot ? c.eye : p.eye, 1, 0), o.put(944, c.eye, -1, 1);
   o.put(960, (proj * p.to_view()).turned());
   o.put(1024, (p.to_world() * unlens(fx, fy, f.jx, f.jy)).turned());
   // Things that must stay: a direction, a snapped grid's origin, sizes.
@@ -176,6 +179,7 @@ bool equal(const char* what, UINT frame, const float* got, const std::vector<flo
 
 int main(int argc, char** argv) {
   const double first = argc > 1 ? atof(argv[1]) : 0, second = argc > 2 ? atof(argv[2]) : first;
+  const std::string motion = argc > 3 ? argv[3] : "walk";
   ComPtr<ID3D12Device> dev;
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
   ComPtr<ID3D12CommandQueue> queue;
@@ -255,10 +259,19 @@ int main(int argc, char** argv) {
 
   // Lists of one frame can come after the next one's, and a frame can be submitted before the last is presented.
   Camera last{.107, -.035, {-6267.691, 2315.388, 2.973}};
+  if (argc > 4) last.eye[0] = -267.691, last.eye[1] = 215.388;
   unsigned checked = 0;
   for (UINT frame = 0; frame < frames; ++frame) {
-    Frame f{last, last, 1e-4 * (frame % 7) - 3e-4, 1e-3 * (frame % 5) - 2e-3};
-    if (frame && frame < turn_ends) f.now.eye[0] += .08, f.now.eye[1] -= .03, f.now.yaw += .002;
+    Frame f{last, last, 1e-4 * (frame % 7) - 3e-4, 1e-3 * (frame % 5) - 2e-3, motion == "spot"};
+    f.spot &= frame && frame < turn_ends;
+    if (frame && frame < turn_ends) {
+      if (motion == "walk")
+        f.now.eye[0] += .08, f.now.eye[1] -= .03, f.now.yaw += .002;
+      else if (motion == "spot")
+        f.now.yaw += .05;
+      else
+        f.now.eye[0] += atof(motion.c_str()) / 1000;
+    }
     last = f.now;
     {
       sl::Constants c{};

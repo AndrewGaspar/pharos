@@ -24,6 +24,10 @@ struct Main {
   Vec eye_before{}, right_before{};  // the previous one
   bool known{};
 };
+// How far apart two positions, or two axes, can be and still count as the same: what 32 bits leave.
+double slack(const Vec& eye);
+inline constexpr double same_axis = 1e-5;
+double apart(const Vec& a, const Vec& b);  // the largest difference in x, y or z
 // A b0/space1 block belongs to the main view, or to another one (a shadow map's).
 enum class View { none, main, other };
 View read(const float* block, size_t count, Main& out);

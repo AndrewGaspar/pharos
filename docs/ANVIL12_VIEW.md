@@ -45,7 +45,7 @@ read, and how long the search took.
 **Offline checks** (`tools/lab/probe-test`):
 
 - The GPU copies out the blocks it reads, and they are compared with blocks made for a camera that really stands there: while
-  the camera turns and moves, at rest, after a live change, with a slot skipped, and back at 0. Culling is submitted before the camera block, two
+  the camera walks and turns, creeps by 0.5 to 20 mm a frame, or turns where it stands, at rest, after a live change, with a slot skipped, and back at 0. Culling is submitted before the camera block, two
   frames before two presents, one block goes unused for a while, and one is shaped like micropolygon culling with several views. A shadow view's block must come through unchanged to the bit,
   and at distance 0 so must everything. An error of 4 mm fails the test.
 - With eight threads recording, a picture without a known camera stays identical.
@@ -106,6 +106,10 @@ there: `terrain.hlsl`, `terraindeferredgbuffer`, `newsslr`, `aerialperspective`,
 probably the camera's place. The search leaves that alone, so both eyes would share one bend.
 
 **The log should confirm** that row 57 of `b0/space1` is the eye's position: `point@912`. Many shaders subtract it from positions, some row 58 as well.
+
+**Known limit:** while the camera turns on the spot, a previous position that stands alone, outside a matrix, can't be told from this frame's.
+It is then moved along this frame's right axis: 5 mm off at 0.1 m and a fast turn (0.05 rad a frame). If a pass makes motion vectors
+from it, they are off by that much. Matrices are told apart by their own right axis.
 
 Not reachable this way, so a fault may come from here:
 

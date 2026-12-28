@@ -7,7 +7,7 @@ set -euo pipefail
 if [[ -z ${PROBE_TEST_INNER:-} ]]; then
   # A display of its own: nothing may appear on the desktop, so there is no way on without gamescope.
   PROBE_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep -E '^(plain|off|on|outside|followed|view-[a-z]+):|FAILED|PASSED|^  ' || true; }
+    { grep -E '^(plain|off|on|outside|followed|view-[a-z0-9.-]+):|FAILED|PASSED|^  ' || true; }
   exit "${PIPESTATUS[0]}"
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
@@ -56,6 +56,8 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
   echo "${dir##*/}: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
 view view-off 0 0.1 0; view view-still 1 0 0; view view-moved 1 0.1 0.1 -0.25; view view-back 1 0.1 0.1 0
+view view-spot 1 0.1 0.1 -0.25 spot
+for mm in 0.5 2 5 20; do view "view-$mm-mm" 1 0.1 0.1 -0.25 $mm; view "view-$mm-mm-near" 1 0.1 0.1 -0.25 $mm near; done
 picture() { tr -d '\r' < "$work/$1/output.txt" | sed -n 's/^picture \([0-9a-f]*\).*/\1/p'; }
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ -n $(picture plain) && $(picture plain) == "$(picture off)" ]] || bad "the picture differs with the probe off"

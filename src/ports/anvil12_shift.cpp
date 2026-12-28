@@ -164,10 +164,12 @@ struct Block {
   camera::View view{};
   camera::Main camera;  // of a main view's own block
 };
-double apart(const camera::Vec& a, const camera::Vec& b) {
-  return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
+using camera::apart;
+// The search's own tolerance: a camera it can tell apart from the last one has to be looked for.
+bool same_place(const camera::Vec& a, const camera::Vec& b) { return apart(a, b) < camera::slack(a); }
+bool same_view(const camera::Vec& eye, const camera::Vec& right, const camera::Vec& other_eye, const camera::Vec& other_right) {
+  return same_place(eye, other_eye) && apart(right, other_right) < camera::same_axis;
 }
-constexpr double same_place = .01;
 struct Mapping {  // for the length of one submission
   std::map<Resource*, char*> open;
   char* of(UINT64 va, UINT64& left) {
@@ -255,12 +257,13 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
       const auto& found = b.camera;
       b.view = camera::read(b.original.data(), b.original.size(), b.camera);
       if (b.view == camera::View::main) {
-        if (!g_main_fresh || (apart(found.eye, g_main.eye) > same_place && apart(found.eye_before, g_main.eye) < same_place)) {
+        if (!g_main_fresh || (!same_view(found.eye, found.right, g_main.eye, g_main.right) &&
+                              same_view(found.eye_before, found.right_before, g_main.eye, g_main.right))) {
           // The frame's camera, or already the next frame's: a game may submit that before it presents this one.
           g_main = found, g_main_fresh = true;
           camera::Vec eye{}, right{};
-          g_streamline_agrees |= streamline::camera(eye.data(), right.data()) && apart(eye, found.eye) < same_place;
-        } else if (apart(found.eye, g_main.eye) > same_place && apart(found.eye, g_main.eye_before) > same_place) {
+          g_streamline_agrees |= streamline::camera(eye.data(), right.data()) && same_place(eye, found.eye);
+        } else if (!same_place(found.eye, g_main.eye) && !same_place(found.eye, g_main.eye_before)) {
           b.view = camera::View::other, ++g_total.strays;  // a second view with the same lens
         }
       } else if (b.view == camera::View::other) {
@@ -274,7 +277,7 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
   camera::Main main = g_main;
   camera::Vec eye{}, right{};
   const bool told = g_main.known && g_streamline_agrees && streamline::camera(eye.data(), right.data());
-  if (told && apart(eye, g_main.eye) > same_place) main = {eye, right, g_main.eye, g_main.right, true};
+  if (told && !same_view(eye, right, g_main.eye, g_main.right)) main = {eye, right, g_main.eye, g_main.right, true};
   if (!g_main_fresh) g_total.early += unsigned(blocks.size()), g_total.blind += told ? 0 : unsigned(blocks.size());
   for (auto& b : blocks) {
     auto next = b.original;
@@ -298,6 +301,10 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
       row.at = UINT(i);
       memcpy(row.before, &b.original[i], 16), memcpy(row.after, &next[i], 16);
     }
+    // The same address bound with a longer block earlier: its later rows still have to be put back one day.
+    if (auto m = g_moved.find(b.at.va); m != g_moved.end())
+      for (const auto& row : m->second.rows)
+        if (row.at >= next.size()) moved.rows.push_back(row);
     if (moved.rows.empty())
       g_moved.erase(b.at.va);
     else

@@ -3,8 +3,6 @@
 namespace anvil12::camera {
 namespace {
 double reach(const Vec& eye) { return std::abs(eye[0]) + std::abs(eye[1]) + std::abs(eye[2]); }
-// What rounding to 32 bits leaves of a sum that should be 0, for numbers the size of the camera's position.
-double slack(const Vec& eye) { return 1e-3 + 1e-6 * reach(eye); }
 
 struct Test {
   const float* v;
@@ -68,7 +66,26 @@ struct Test {
     return false;
   }
 };
+// Turning on the spot, both frames' cameras stand in the same place. A matrix still shows whose it is by its right axis; a
+// position alone doesn't, and neither do planes: those are taken for this frame's.
+bool turned_as_before(const float* v, const Field& f, const Main& camera) {
+  Vec axis{};
+  if ((f.kind == Kind::rows && f.vectors >= 3) || f.kind == Kind::unproject_columns)
+    axis = {v[0], v[1], v[2]};
+  else if (f.kind == Kind::columns || f.kind == Kind::place || f.kind == Kind::unproject)
+    axis = {v[0], v[4], v[8]};
+  const double size = std::sqrt(shapes::dot(axis, axis));
+  if (!(size > 0)) return false;
+  for (double& x : axis) x /= size;
+  const double before = apart(axis, camera.right_before);
+  return before < .01 && before < apart(axis, camera.right);
+}
 }  // namespace
+
+double slack(const Vec& eye) { return 1e-3 + 1e-6 * reach(eye); }
+double apart(const Vec& a, const Vec& b) {
+  return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
+}
 
 View read(const float* v, size_t count, Main& out) {
   if (count * 4 < layout.least) return View::none;
@@ -92,6 +109,8 @@ std::vector<Field> find(const float* block, size_t count, const Main& camera) {
   // Near the world's origin a position can't be told from ordinary small numbers.
   if (!camera.known || reach(camera.eye) < 10) return fields;
   const Test now{block, camera.eye}, before{block, camera.eye_before};
+  const bool on_the_spot = apart(camera.eye, camera.eye_before) < slack(camera.eye) &&
+                           apart(camera.right, camera.right_before) > same_axis;
   for (size_t i = 0; i + 4 <= count;) {
     Field f{}, g{};
     double off{}, off_before{};
@@ -101,6 +120,7 @@ std::vector<Field> find(const float* block, size_t count, const Main& camera) {
       continue;
     }
     if (!a || (b && (g.vectors > f.vectors || (g.vectors == f.vectors && off_before < off)))) f = g, f.before = true;
+    if (on_the_spot && a && b) f.before = turned_as_before(block + i, f, camera);
     fields.push_back(f);
     i += f.vectors * 4;
   }
