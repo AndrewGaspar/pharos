@@ -304,6 +304,12 @@ set_target_properties(anvil12-view PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view/lib")
 target_compile_definitions(anvil12-view PRIVATE ANVIL12_VIEW)
+# The shared base for a rendered second eye in Shadows and Resynced (docs/STEREO_PLAN.md). It turns on in its test program only.
+add_library(anvil12-eyes SHARED EXCLUDE_FROM_ALL src/ports/anvil12_eyes.cpp src/ports/anvil12_eyes_objects.cpp
+  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_camera.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_eyes.def)
+set_target_properties(anvil12-eyes PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes"
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes/lib")
 add_executable(anvil12-probe-test EXCLUDE_FROM_ALL tools/probe/anvil12_probe_test.cpp)
 set_target_properties(anvil12-probe-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
@@ -317,13 +323,17 @@ add_executable(anvil12-cost-test EXCLUDE_FROM_ALL tools/probe/anvil12_cost_test.
 set_target_properties(anvil12-cost-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
 target_link_libraries(anvil12-cost-test PRIVATE d3d12 dxgi)
+add_executable(anvil12-eyes-test EXCLUDE_FROM_ALL tools/probe/anvil12_eyes_test.cpp)
+set_target_properties(anvil12-eyes-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes-test")
+target_link_libraries(anvil12-eyes-test PRIVATE d3d12 dxgi)
 # A stand-in for NVIDIA's Streamline in that test.
 add_library(anvil12-streamline-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_streamline_standin.cpp)
 set_target_properties(anvil12-streamline-standin PROPERTIES OUTPUT_NAME sl.interposer PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test/lib")
 add_dependencies(anvil12-probe-test anvil12-streamline-standin)
-foreach(target anvil12-probe anvil12-view anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-streamline-standin)
+foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-eyes-test anvil12-streamline-standin)
   target_include_directories(${target} PRIVATE src)
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
   target_compile_options(${target} PRIVATE -Wall -Wno-unknown-pragmas)

@@ -1,0 +1,98 @@
+// Shaders of the two-eye test (anvil12_eyes_test.cpp). Every pass uses the same table: two constant blocks, six
+// things to read, six to write.
+struct Object { float3 at; float size; };
+cbuffer Scene : register(b0, space1) { float4 scene[336]; };  // as Resynced's: rows 32-35 view-projection, 57 the eye
+// Row 0: a loop's length. Row 3: looks like the eye's position, but it is old memory that the fog reads as a number.
+// Row 5: the eye's position again, read as one.
+cbuffer Own : register(b0, space5) { float4 own[32]; };
+cbuffer Small : register(b1) { uint4 small; };
+StructuredBuffer<Object> objects : register(t0);
+StructuredBuffer<float4> history : register(t1);
+Texture2D<float4> image : register(t2);
+StructuredBuffer<uint> seen : register(t3);
+RaytracingAccelerationStructure world : register(t5);
+StructuredBuffer<uint> visible : register(t6);
+RWStructuredBuffer<uint> visible_out : register(u0);
+RWByteAddressBuffer args_out : register(u1);
+RWByteAddressBuffer predicate_out : register(u2);
+RWByteAddressBuffer instances_out : register(u3);
+RWTexture2D<float4> image_out : register(u4);
+RWStructuredBuffer<float4> history_out : register(u5);
+
+float4 view_clip(float3 p) { return float4(dot(scene[32], float4(p, 1)), dot(scene[33], float4(p, 1)), dot(scene[34], float4(p, 1)), dot(scene[35], float4(p, 1))); }
+float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; }
+
+// Culling: what a view sees, how much to draw, whether to draw one thing at all, and objects for the rays around the eye.
+[numthreads(1, 1, 1)] void cull() {
+  uint n = 0;
+  for (uint i = 0; i < small.x; ++i) {
+    float4 c = view_clip(objects[i].at);
+    if (abs(c.x) < c.w * .8 && c.w > 0) visible_out[n++] = i;
+  }
+  args_out.Store4(0, uint4(4, n, 0, 0));
+  // Changes from frame to frame with the view, and between the eyes.
+  float4 c = view_clip(objects[5].at);
+  predicate_out.Store2(0, uint2(frac(c.x / c.w * 20) > .5 ? 1 : 0, 0));
+  for (uint k = 0; k < 4; ++k) {
+    float3 at = objects[k + 8].at - scene[57].xyz;
+    float s = objects[k + 8].size;
+    instances_out.Store4(k * 64, asuint(float4(s, 0, 0, at.x)));
+    instances_out.Store4(k * 64 + 16, asuint(float4(0, 1, 0, at.y)));
+    instances_out.Store4(k * 64 + 32, asuint(float4(0, 0, s, at.z)));
+    instances_out.Store4(k * 64 + 48, uint4(k | 0xff000000, 0, small.z, small.w));
+  }
+}
+// One picture made by a loop, by rays and by what earlier frames left.
+[numthreads(8, 8, 1)] void shade(uint3 id : SV_DispatchThreadID) {
+  float2 ndc = (id.xy + .5) / float2(64, 36) * float2(2, -2) + float2(-1, 1);
+  // Row 4-6: view to world. The projection's scale: rows 28 and 29.
+  float3 v = float3(ndc.x / scene[28].x, ndc.y / scene[29].y, -1);
+  RayDesc ray;
+  ray.Origin = 0, ray.TMin = .01, ray.TMax = 1000;  // the objects lie around the eye
+  ray.Direction = normalize(float3(dot(scene[4].xyz, v), dot(scene[5].xyz, v), dot(scene[6].xyz, v)));
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+  q.TraceRayInline(world, 0, 0xff, ray);
+  q.Proceed();
+  float3 c = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? colour(q.CommittedInstanceID()) : float3(0, 0, .1);
+  // The fog's number of steps hangs on row 3: moving that row by a hand's breadth makes the loop hundreds of times as long.
+  uint steps = asuint(own[0].x) + uint(abs(own[3].x - own[4].x) * 10000);
+  float fog = 0;
+  for (uint i = 0; i < steps; ++i) fog += sin(i * .37 + ndc.x * 9) * .02;
+  c.r += frac(fog);
+  c.g += length(objects[3].at - own[5].xyz) * .02;
+  c.b += history[id.x].x * .1;
+  image_out[id.xy] = float4(c, 1);
+}
+// Something else in the same memory.
+[numthreads(8, 8, 1)] void pattern(uint3 id : SV_DispatchThreadID) {
+  image_out[id.xy] = float4(((id.x ^ id.y) & 4) ? .9 : .1, frac(view_clip(objects[2].at).x), 0, 1);
+}
+[numthreads(64, 1, 1)] void remember(uint3 id : SV_DispatchThreadID) {
+  float4 c = view_clip(objects[id.x % 16].at);
+  history_out[id.x] = history_out[id.x] * .9 + float4(frac(c.x / c.w) + seen[id.x % 8], 0, 0, 0);
+}
+
+struct P { float4 p : SV_Position; float2 uv : UV; nointerpolation uint n : N; };
+P quad(uint corner, uint n) {
+  float2 q = float2(corner & 1, corner >> 1);
+  P o;
+  o.p = view_clip(objects[n].at + float3((q.x - .5) * objects[n].size, 0, (q.y - .5) * objects[n].size));
+  o.uv = q, o.n = n;
+  return o;
+}
+P many(uint v : SV_VertexID, uint i : SV_InstanceID) { return quad(v, visible[i]); }
+P one(uint v : SV_VertexID, uint i : SV_InstanceID) { return quad(v, small.x + i); }
+float4 plain(P i) : SV_Target { return float4(colour(i.n) * (.6 + .4 * i.uv.x), 1); }
+[outputtopology("triangle")] [numthreads(1, 1, 1)] void mesh(uint3 g : SV_GroupID, out vertices P v[4], out indices uint3 t[2]) {
+  SetMeshOutputCounts(4, 2);
+  for (uint i = 0; i < 4; ++i) v[i] = quad(i, small.x + g.x);
+  t[0] = uint3(0, 1, 2), t[1] = uint3(2, 1, 3);
+}
+struct F { float4 p : SV_Position; float2 uv : UV; };
+F full(uint v : SV_VertexID) {
+  F o;
+  o.uv = float2(v & 1, v >> 1);
+  o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  return o;
+}
+float4 show(F i) : SV_Target { return image.Load(int3(i.uv * float2(64, 36), 0)); }

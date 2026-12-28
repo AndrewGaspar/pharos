@@ -1,0 +1,90 @@
+#!/bin/bash
+# Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
+# with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
+#   tools/lab/eyes-test [picture|load] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+set -euo pipefail
+if [[ -z ${EYES_TEST_INNER:-} ]]; then
+  EYES_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
+    { grep -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; }
+  exit "${PIPESTATUS[0]}"
+fi
+what=all; case ${1:-} in picture|load) what=$1; shift;; esac
+root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
+dxc=$root/third_party/dxc-1.10.2611
+[[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
+lib=$proton/files/lib/wine; wine=${WINE:-wine}
+[[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
+work=$build/eyes-test; mkdir -p "$work/shaders"
+for x in cull:cs shade:cs pattern:cs remember:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps; do
+  LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
+done
+export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
+export VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe="
+unset WAYLAND_DISPLAY
+trap '"${wine}server" -k 2>/dev/null || true' EXIT
+if [[ ! -e $work/prefix/.eyes-test ]]; then
+  "$wine" wineboot -i >/dev/null 2>&1
+  "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11 /f >/dev/null
+  "${wine}server" -w; touch "$work/prefix/.eyes-test"
+fi
+sys=$WINEPREFIX/drive_c/windows/system32
+rm -f "$sys"/{d3d12,d3d12core,dxgi}.dll
+cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys/"
+
+main='* b0/1 5376 0,1,4,16,32,44,52,57,59,65,83'
+eye='* b0/5 512 5'
+rules=("$main" "$eye")
+broken=  # a run that is meant to be wrong may also crash
+run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
+  local name=$1 dir=$work/$1 set=$2 i=0 r; shift 2
+  rm -rf "$dir"; mkdir -p "$dir"
+  cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$dir/"
+  if [[ $set != none ]]; then
+    cp "$build/ports/anvil12-eyes/d3d12.dll" "$dir/"
+    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '[rows]\r\n'
+      for r in "${rules[@]}"; do printf '%d=%s\r\n' $((++i)) "$r"; done; } > "$dir/anvil12-eyes.ini"
+  fi
+  if ! (cd "$dir" && timeout 180 "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
+    echo "$name: did not finish"; [[ -n $broken ]] || { echo "FAILED: $name"; sed 's/^/  /' "$dir/output.txt"; tail -20 "$dir/errors.txt" | sed 's/^/  /'; exit 1; }
+  fi
+  echo "$name: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
+}
+fail=0; bad() { echo "FAILED: $*"; fail=1; }
+left() { sed -n 's/^left \([0-9a-f]*\).*/\1/p' "$work/$1/output.txt"; }
+same() { [[ -s $work/$1/eye && -s $work/$2/eye ]] && cmp -s "$work/$1/eye" "$work/$2/eye"; }
+equal() { grep -q 'eyes equal in 200 of 200 frames' "$work/$1/output.txt"; }
+
+if [[ $what != load ]]; then
+  run plain none picture 200 0 eye
+  run beside none picture 200 0.1 eye
+  same plain beside && bad "a step to the side changes nothing, so this test sees nothing"
+  run mono 'stereo=0' picture 200 0 eye
+  [[ $(left mono) == "$(left plain)" ]] || bad "stereo off: the picture isn't the one without the base"
+  run still 'stereo=1 distance=0 check=1' picture 200 0 eye
+  [[ $(left still) == "$(left plain)" ]] || bad "stereo on: the left eye isn't the picture without the base"
+  equal still || bad "the eyes differ although they stand in the same place"
+  run moved 'stereo=1 distance=0.1 check=1' picture 200 0 eye
+  same moved beside || bad "the right eye isn't what a camera beside the left one sees"
+  broken=1
+  for part in reserved placed committed constants predication queries indirect structures; do
+    run "without-$part" "stereo=1 distance=0.1 off=$part" picture 200 0 eye
+    same "without-$part" beside && bad "nobody notices that $part are the left eye's"
+  done
+  rules=("$main"); run no-rule 'stereo=1 distance=0.1' picture 200 0 eye
+  same no-rule beside && bad "nobody notices a missing row"
+  rules=("$main" '* b0/5 512 3,5'); run leftover 'stereo=1 distance=0.1' picture 200 0 eye
+  same leftover beside && bad "nobody notices that a row was moved that no shader reads as a camera"
+  rules=("$main" "$eye"); broken=
+fi
+if [[ $what != picture ]]; then
+  for t in 1 8; do
+    run "load-none-$t" none load $t 200
+    run "load-mono-$t" 'stereo=0' load $t 200
+    run "load-both-$t" 'stereo=1 distance=0.1' load $t 200
+    run "load-delay-$t" 'stereo=1 distance=0.1 fault=delay' load $t 200
+    run "load-lock-$t" 'stereo=1 distance=0.1 fault=lock' load $t 200
+  done
+  python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
+fi
+[[ $fail == 0 ]] && echo PASSED || exit 1

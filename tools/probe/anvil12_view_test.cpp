@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "anvil12_scene.h"
 #include "ports/anvil12_streamline_types.h"
 
 using Microsoft::WRL::ComPtr;
@@ -30,7 +31,7 @@ namespace {
   } while (0)
 constexpr UINT frames = 200, turn_ends = 40, live_at = 96, live_by = 140, slow_from = 170;
 constexpr UINT unbound_from = 60, unbound_to = 150;  // the still block isn't used in between
-constexpr UINT scene_size = 5376, cull_size = 1280, still_size = 512;  // bytes
+constexpr UINT cull_size = 1280, still_size = 512;  // bytes
 const char shader[] = R"(
 cbuffer Scene : register(b0, space1) { float4 scene[336]; };
 cbuffer Cull : register(b0, space4) { float4 cull[80]; };
@@ -46,86 +47,6 @@ RWStructuredBuffer<float4> output : register(u0);
 #endif
 )";
 
-// ---------------------------------------------------------------- what the engine derives from a camera
-struct M {  // clip = m * point: a row per vec4, as in the game's own blocks
-  double m[4][4]{};
-  M operator*(const M& o) const {
-    M r;
-    for (int i = 0; i < 4; ++i)
-      for (int j = 0; j < 4; ++j)
-        for (int k = 0; k < 4; ++k) r.m[i][j] += m[i][k] * o.m[k][j];
-    return r;
-  }
-  M turned() const {
-    M r;
-    for (int i = 0; i < 4; ++i)
-      for (int j = 0; j < 4; ++j) r.m[i][j] = m[j][i];
-    return r;
-  }
-};
-struct Camera {
-  double yaw, pitch, eye[3];
-  Camera beside(double s) const {
-    auto c = *this;
-    const M r = rotation();
-    for (int i = 0; i < 3; ++i) c.eye[i] += s * r.m[i][0];
-    return c;
-  }
-  M rotation() const {  // right, up and back axes in the columns
-    const double c = std::cos(yaw), s = std::sin(yaw), a = std::cos(pitch), b = std::sin(pitch);
-    return {{{c, s * b, -s * a, 0}, {s, -c * b, c * a, 0}, {0, a, b, 0}, {0, 0, 0, 1}}};
-  }
-  M to_world() const {
-    M r = rotation();
-    for (int i = 0; i < 3; ++i) r.m[i][3] = eye[i];
-    return r;
-  }
-  M to_view() const {
-    M r = rotation().turned();
-    for (int i = 0; i < 3; ++i) r.m[i][3] = -(r.m[i][0] * eye[0] + r.m[i][1] * eye[1] + r.m[i][2] * eye[2]);
-    return r;
-  }
-};
-M lens(double x, double y, double jx, double jy) { return {{{x, 0, jx, 0}, {0, y, jy, 0}, {0, 0, 1.55e-6, .1}, {0, 0, -1, 0}}}; }
-M unlens(double x, double y, double jx, double jy) {
-  return {{{1 / x, 0, 0, jx / x}, {0, 1 / y, 0, jy / y}, {0, 0, 0, -1}, {0, 0, 10, 1.55e-5}}};
-}
-struct Out {
-  std::vector<float> v;
-  explicit Out(UINT bytes) : v(bytes / 4) {}
-  void put(size_t at, const M& m) {
-    for (int i = 0; i < 16; ++i) v[at / 4 + i] = float(m.m[i / 4][i % 4]);
-  }
-  void put(size_t at, const double* p, double sign, double w) {
-    for (int i = 0; i < 3; ++i) v[at / 4 + i] = float(sign * p[i]);
-    v[at / 4 + 3] = float(w);
-  }
-};
-struct Frame {
-  Camera now, before;
-  double jx, jy;
-  bool spot{};
-};
-constexpr double fx = 1.357995, fy = 2.414214;
-Out scene(const Frame& f, double s) {
-  const Camera c = f.now.beside(s), p = f.before.beside(s);
-  const M proj = lens(fx, fy, f.jx, f.jy);
-  Out o(scene_size);
-  o.put(64, c.to_world()), o.put(128, p.to_world()), o.put(192, c.rotation());
-  o.put(256, c.to_view()), o.put(320, c.rotation().turned()), o.put(384, p.rotation().turned());
-  o.put(448, proj), o.put(512, proj * c.to_view()), o.put(576, proj * p.to_view()), o.put(640, proj);
-  o.put(704, c.to_world() * unlens(fx, fy, f.jx, f.jy)), o.put(768, proj * c.rotation().turned());
-  // On the spot nothing tells the previous position from this one, so it moves with this frame's: a known limit.
-  o.put(912, c.eye, 1, 7), o.put(928, f.spot ? c.eye : p.eye, 1, 0), o.put(944, c.eye, -1, 1);
-  o.put(960, (proj * p.to_view()).turned());
-  o.put(1024, (p.to_world() * unlens(fx, fy, f.jx, f.jy)).turned());
-  // Things that must stay: a direction, a snapped grid's origin, sizes.
-  const double sun[3] = {.36, .48, .8}, grid[3] = {-6272, 2312, 0}, size[3] = {1920, 1080, 1. / 1920};
-  o.put(1200, sun, 1, 0), o.put(1216, grid, 1, 8), o.put(1232, size, 1, 1. / 1080);
-  // Leftover memory: the camera's true place in rows that no shader reads as one.
-  o.put(4800, f.now.eye, 1, 1), o.put(4864, f.now.to_view());
-  return o;
-}
 Camera light(const Frame& f) { return {.7, -.9, {f.now.eye[0] - 80, f.now.eye[1] + 40, 120}}; }
 Out shadow(const Frame& f) {  // a sun shadow map's: its own view, an orthographic lens, the main camera's data beside it
   Out o = scene(f, 0);
