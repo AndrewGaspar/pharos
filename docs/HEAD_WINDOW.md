@@ -106,6 +106,10 @@ C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
 - **Walls.** Nothing stops the camera from entering geometry. In 96 leaning views at six places, one direction at one
   place showed it: with Bayek pressed against a rock, the centred view was already partly inside it and leaning left
   in miniature went right in (*live*). Most of the places were not narrow, so this undercounts tight rooms.
+- **The tracker loses you at the sides.** On the Odyssey 3D G9, seen from about 55 cm, the face left one of the two
+  cameras from about 22 cm off centre in one run and 30 to 35 cm in the others (measured by the HypXRland project on
+  2026-12-27, in its own sample). The view then stays put, as described above. `reach=200` ends the effect just before
+  that; for more effect with less leaning, raise `motion` (up to 2; above 1 it no longer matches a real window).
 - **Not run:** a cutscene, the Predator Bow, enemy markers, and the sensor rig with these changes.
 - An untracked icon floating above something takes the depth behind it, and icons pinned to the screen's edge stay there.
 - The zoom's 45° reference is fixed: a field-of-view setting other than 100 % changes life-size's scale.
