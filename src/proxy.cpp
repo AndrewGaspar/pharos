@@ -65,6 +65,7 @@
 #include "world/stick_run.h"
 #include "core/vswap.h"
 #include "core/framedump.h"
+#include "trace/ui_dump.h"
 #include "core/mapstats.h"
 #include "core/peek.h"
 #include "core/frame_metrics.h"
@@ -246,6 +247,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
   if (lab_active()) {
     memtool_poll();
     framedump_on_present(self);
+    ui_dump_on_present(self);
   }
 #endif
   trace_on_present(self);
@@ -264,6 +266,7 @@ HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* self, UINT sync, UINT flags
     npc_on_present();
     npc_units_on_present();
     framedump_on_present(self);
+    ui_dump_on_present(self);
     peek_on_present();
     cloth_on_present();
     teleport_on_present();

@@ -141,6 +141,7 @@ set(D3D11_RENDER_SOURCES
   ${FFX_HOST_SOURCES}
   src/trace/bloom_probe.cpp
   src/trace/trace.cpp
+  src/trace/ui_dump.cpp
   src/proxy.cpp
   src/d3d11.def)
 add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
