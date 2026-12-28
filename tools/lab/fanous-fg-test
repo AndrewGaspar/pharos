@@ -7,7 +7,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd); build=$root/build
 proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
 name=$1 frames=$2 keep=$3 mode=$4; shift 4
-work=$build/fanous-fg-test; dir=$work/$name; rm -rf "$dir"; mkdir -p "$dir" "$work/data" "$work/steam"
+work=$build/fanous-fg-test; dir=$work/$name; [[ -n ${KEEP:-} ]] || rm -rf "$dir"; rm -f "$dir/result.txt" "$dir/fanous.log"; mkdir -p "$dir" "$work/data" "$work/steam"
 sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
 cp "$build/ports/fanous-fg-test/ACMirage.exe" "$build/ports/fanous/d3d12.dll" "$root/dist/fanous.ini" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$dir/"
 python3 - "$dir/fanous.ini" fg.enabled=1 "$@" <<'P'

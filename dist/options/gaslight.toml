@@ -13,7 +13,7 @@ has = [
   "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap",
   "display.resolution", "display.refresh",
   "graphics.window_mode", "graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao",
-  "graphics.antialiasing", "graphics.bloom", "graphics.vsync",
+  "graphics.antialiasing", "graphics.bloom", "graphics.vsync", "graphics.reflection",
   "hdr.desktop", "hdr.highlights", "hdr.hud_white", "hdr.paper_white", "hdr.peak", "hdr.stream",
   "hdr.stream_sr", "hdr.startup_window_mode",
   "camera.distance", "camera.fov",
@@ -40,7 +40,7 @@ owner = "program"
 
 [[page]]
 id = "graphics"
-options = ["graphics.reflection", "graphics.character", "graphics.fog", "graphics.postfx", "graphics.gi"]
+options = ["graphics.character", "graphics.fog", "graphics.postfx", "graphics.gi"]
 
 # ---------------------------------------------------------------- what differs in Syndicate
 
@@ -121,18 +121,16 @@ add_values = [{ value = "3", label = "HBAO+ Ultra" }]
 why = "Syndicate's own modes"
 add_values = [{ value = "2", label = "MSAA 2x + FXAA" }, { value = "3", label = "MSAA 4x + FXAA" }]
 
+[option."graphics.reflection"]
+why = "Syndicate's own levels"
+help = "AC.ini ReflectionQuality; not on the game's menu."
+add_values = [{ value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }]
+
 [option."cloth.mode"]
 why = "The port has no scaled mode"
 drop_values = ["scale"]
 
 # ---------------------------------------------------------------- [graphics], this game only
-
-[option."graphics.reflection"]
-type = "enum"
-label = "Reflection quality"
-values = [{value="game", label="Use the game's setting"}, {value="0", label="Low"}, {value="1", label="Medium"}, {value="2", label="High"}]
-help = "AC.ini ReflectionQuality; not on the game's menu."
-apply = "live"
 
 [option."graphics.character"]
 type = "enum"

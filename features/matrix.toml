@@ -127,7 +127,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Run r10 saw eight jitter positi
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differences on Eivor"; r18, r74' }
 syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
-mirage = { state = "built", evidence = 'FANOUS.md "Built and checked in a stand-in program, not run in Mirage yet"', note = "The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS.", todo = "Run DLSS frame generation in Mirage, 2D first", value = 5, effort = 1, blocked = "rayblaster free" }
+mirage = { state = "built", evidence = 'r12, r13', note = "The game's own DLSS works; choosing the upscaler from Quiver is built, not run. Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26)." }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
 blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
@@ -144,7 +144,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "gave renders of 854×480, 1280�
 valhalla = { state = "lab", evidence = 'PORTS.md "Render scale"; r74, r75, r78' }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Live render scale"; r88 to r91', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", value = 3, effort = 3 }
 unity = { state = "lab", evidence = 'LUMIERE.md "a live DLSS"; r44, r45, r54', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", with = "syndicate", value = 3, effort = 3 }
-mirage = { state = "paper", evidence = 'menu, r1', note = "Native, Quality, Balanced, Performance and Ultra Performance. The resolution scale is greyed out with DLSS on. Whether a change applies during play is open." }
+mirage = { state = "built", evidence = 'r12, r26', note = "Native and Quality were seen working; Balanced, Performance and Ultra Performance are in the menu. The resolution scale is greyed out with DLSS on. Setting it from Quiver, for the next start, is built, not run." }
 shadows = { state = "unknown", evidence = 'SHADOWS.md "Which keys apply without a restart is unknown"', note = "The settings file has the modes." }
 blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "many need a restart or a checkpoint reload"', note = "The settings file has the modes and an exact scale." }
 
@@ -171,7 +171,7 @@ id = "sharpen"
 group = "picture"
 name = "Sharpening with FSR"
 what = "A slider for FSR's sharpening pass. DLSS has no sharpening option in any mod."
-keys = ["upscaler.fsr_sharpness"]
+keys = ["upscaler.fsr_sharpness", "upscaler.sharpness"]
 value = 2
 effort = 2
 origins = { state = "lab", evidence = '''FSR.md "FSR's RCAS pass"''' }
@@ -179,7 +179,7 @@ odyssey = { state = "lab", evidence = "FSR.md, Aegis verification; r32" }
 valhalla = { state = "lab", evidence = "FSR.md, Bifrost verification; r84" }
 syndicate = { state = "built", evidence = 'FSR.md "not compared visually"', note = "Listed as not verified by eye." }
 unity = { state = "built", evidence = "static: shared with Syndicate", with = "syndicate" }
-mirage = { state = "paper", evidence = 'menu, r1; static: the sharpening keys in ACMirage.ini', note = "One strength slider. Whether it acts with every upscaler is open." }
+mirage = { state = "built", evidence = 'menu, r1; static: the sharpening keys in ACMirage.ini', note = "One strength slider. Whether it acts with every upscaler is open. Setting it from Quiver, for the next start, is built, not run." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "`sharpness_factor`"', note = "A key in its settings file; whether it is for FSR only is unknown." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`sharpness_factor`"', note = "As Shadows." }
 
@@ -298,7 +298,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "2× FG sustained about 30 rende
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r16 loaded the Grantebridgescire save"; r42, r62 to r64', note = "A player's 165 Hz laptop log led to the evenly paced version, which wasn't tried on a real 165 Hz panel.", problem = "The game can end itself before the main menu: 10 of 12 lab starts in 2D with the default present thread, none of 3 with frame generation off. Reason unknown, and not investigated further because it may be the copy protection (PORTS.md, Known problem)." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 800 generated"', note = "Off by default, called experimental.", problem = "In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected.", todo = "Fix SDR frame generation dropping to about 24 rendered fps", value = 5, effort = 3 }
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
-mirage = { state = "missing", evidence = 'r8; menu, r1, r3', note = "NVIDIA's library tells the game that it is available (r8), but the menu offers only FSR's generator and Streamline is never loaded. So the game leaves it out itself.", todo = "Bring Bifrost's DLSS frame generation to Mirage", value = 5, effort = 3, blocked = "" }
+mirage = { state = "built", evidence = 'FANOUS.md "Built and checked in a stand-in program, not run in Mirage yet"', note = "The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS.", todo = "Run DLSS frame generation in Mirage, 2D first", value = 5, effort = 1, blocked = "rayblaster free" }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
 
@@ -816,7 +816,7 @@ odyssey = { state = "missing", evidence = "static: only the render scale is writ
 valhalla = { state = "missing", evidence = 'PORTS.md "RequestApply posts a job"', note = "The option records and the apply call are already found.", effort = 3 }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Graphics options"; r88 to r90', note = "Textures and the highest environment level need a restart." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Graphics options"; r42 to r45' }
-mirage = { state = "missing" }
+mirage = { state = "built", evidence = 'FANOUS.md "The game holds 23 quality settings in a table"', note = "Five of the menu's settings change during play; the others need a restart, by the game's own rule or because their place in memory isn't known. Not run in the game.", todo = "Check Mirage's graphics options in one menu session", value = 4, effort = 1, blocked = "rayblaster free" }
 shadows = { state = "missing", evidence = 'SHADOWS.md "Every graphics setting live in Sight"' }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "**Settings live in Sight** (medium)"', with = "shadows" }
 
@@ -867,7 +867,7 @@ odyssey = { state = "missing", evidence = "static: src/world/npc.cpp isn't built
 valhalla = { state = "missing", evidence = "static: no such option" }
 syndicate = { state = "missing", evidence = "static: no such option" }
 unity = { state = "missing", evidence = "static: no such option", note = "The game is known for its crowds already.", value = 2 }
-mirage = { state = "unknown", note = "ACMirage.ini has a crowd density key, but the graphics menu showed no such setting (r1)." }
+mirage = { state = "unknown", evidence = 'FANOUS.md "have a single level"', note = "The crowd density key in ACMirage.ini has a single level, so changing it does nothing (static)." }
 shadows = { state = "missing", evidence = 'SHADOWS.md "Crowd density, draw distance"' }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "draw distance has a setting; no crowd setting"' }
 
@@ -1085,7 +1085,7 @@ odyssey = { state = "built", evidence = "static: shared with Origins", note = "N
 valhalla = { state = "lab", evidence = 'PORTS.md "F9 toggles FG and F10 toggles SR during play"; r30' }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "After an F9 off/on interval"; r127', note = "The upscaler's key does nothing in HDR." }
 unity = { state = "lab", evidence = 'LUMIERE.md "After an F9 off/on interval"; r93', note = "The upscaler's key does nothing in HDR." }
-mirage = { state = "missing" }
+mirage = { state = "built", evidence = 'FANOUS.md "off and on again"', note = "A key for frame generation, in a stand-in program. Upscaling is the game's own and has none." }
 shadows = { state = "missing", note = "Only a mod can add this, and there is none yet." }
 blackflag = { state = "missing", note = "Only a mod can add this, and there is none yet.", with = "shadows" }
 

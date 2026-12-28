@@ -1,0 +1,30 @@
+#!/bin/bash
+# Checks how Fanous sets Mirage's own graphics settings, without the game: ACMirage.ini before and after starts of the stand-in
+# (tools/lab/fanous-fg-test, which has to have run once), and with a copy of ACMirage.exe whether the code it needs is found.
+#   tools/lab/fanous-settings-test [ACMirage.exe]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); work=$root/build/fanous-fg-test
+docs="$work/data/pfx/drive_c/users/steamuser/Documents/Assassin's Creed Mirage"; ini=$docs/ACMirage.ini
+if (($#)); then
+  g++ -std=c++20 -Wall -I"$root/src" "$root/tools/probe/fanous_records_test.cpp" -o "$root/build/fanous-records-test"
+  "$root/build/fanous-records-test" "$1"
+fi
+mkdir -p "$docs"
+start() { KEEP=1 "$root/tools/lab/fanous-fg-test" settings 150 0 walk fg.enabled=0 "$@" > /dev/null; grep -a 'Fanous: ' "$work/settings/fanous.log" | cut -c22- || true; }
+value() { tr -d '\r' < "$ini" | sed -n "s/^$1=//p"; }
+bad=0
+expect() { local got; got=$(value "$1"); if [[ $got == "$2" ]]; then echo "ok: $1=$got, $3"; else echo "WRONG: $1=$got instead of $2, $3"; bad=1; fi; }
+rm -rf "$work/settings"
+printf '[Graphics]\r\nVSyncMode=0\r\nWindowMode=2\r\nUpsampleType=1\r\nUpsampleQualityMode=0\r\nUpsampleSharpenStrength=0.60000\r\nShadow=4\r\nWater=2\r\nCloud=3\r\n[Options]\r\nFOVScale=1.00000\r\n' > "$ini"
+cp "$ini" "$work/ini-before"
+start; cmp "$ini" "$work/ini-before" && echo "ok: nothing chosen, nothing written"
+start graphics.shadow=1 graphics.water=9 graphics.window_mode=2 game.upscaler=taa game.quality=balanced game.sharpness=0.25
+expect Shadow 1 chosen; expect Water 2 "limited to the highest level"; expect WindowMode 3 "Fullscreen"; expect UpsampleType 0 TAA
+expect UpsampleQualityMode 2 Balanced; expect UpsampleSharpenStrength 0.25000 chosen; expect Cloud 3 "not chosen"
+sed -i 's/^UpsampleQualityMode=.*/UpsampleQualityMode=3\r/' "$ini"  # the player changes it in the game's menu
+start graphics.shadow=2 game.quality=game
+expect Shadow 2 "chosen anew"; expect WindowMode 2 "the player's own again"; expect UpsampleType 1 "the player's own again"
+expect UpsampleSharpenStrength 0.60000 "the player's own again"; expect UpsampleQualityMode 3 "changed in the game's menu: kept"
+start graphics.shadow=nonsense
+expect Shadow 4 "the player's own again: a value that means nothing counts as none"
+exit $bad

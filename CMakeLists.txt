@@ -242,7 +242,7 @@ set_target_properties(aegis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_
 add_anvil_port(aegis-probe ACOdyssey d3d11 src/ports/aegis.cpp src/ports/aegis_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/d3d11.def)
 port_version(aegis-probe aegis)
 # The D3D12 AnvilNext ports: Bifrost (Valhalla) and Fanous (Mirage) share these. Each adds what is tied
-# to its executable (bifrost_scale.cpp: Valhalla's option records; fanous.cpp).
+# to its executable (bifrost_scale.cpp: Valhalla's option records; fanous_settings.cpp: Mirage's).
 set(ANVIL12_SOURCES
   src/stereo/system_cursor.cpp
   src/world/marker_targets.cpp
@@ -347,7 +347,7 @@ foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil1
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
 # Fanous: Assassin's Creed Mirage (ACMirage.exe, D3D12), Valhalla's engine branch with DXIL shaders.
-add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous.cpp src/ports/bifrost_game_ngx.cpp)
+add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous_settings.cpp src/ports/bifrost_game_ngx.cpp)
 target_link_libraries(fanous PRIVATE ws2_32 shell32 ole32)
 target_compile_definitions(fanous PRIVATE PORT_MIRAGE PORT_WNAME=L"fanous")
 target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)

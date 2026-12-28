@@ -2,7 +2,7 @@
 
 Fanous (id `fanous`, until 27 December `mirage`) is the Direct3D 12 port in progress for `ACMirage.exe` and
 `ACMirage_plus.exe` (ubisoft:6100, patch 1.1.1). It builds from Bifrost's sources (`ANVIL12_SOURCES` in
-CMakeLists.txt) and adds `src/ports/fanous.cpp`. **Everything is off by default and no option is offered in Quiver yet.** Runs named rN
+CMakeLists.txt) and adds `src/ports/fanous_settings.cpp` (the game's graphics settings). **Everything is off by default. Its options are described (below), but not offered to anyone yet.** Runs named rN
 are runs of the lab instance `mirage` on rayblaster (RTX 5090, GE-Proton11-12, 1280×720@60, no network but
 Quiver's own).
 
@@ -199,6 +199,49 @@ What only the game can show: whether it submits its DLSS list on the queue that 
 whether its interface pass uses Valhalla's gamma and contrast numbers, cuts, menus and the map, and whether it still starts:
 Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem). The rate at 3840×1080 isn't known: rendering takes
 about 11.2 ms there on the RTX 5090, and 45 pairs leave 22 ms for that and the generator.
+
+## Options
+
+`dist/options/fanous.toml` describes them, with the names and texts that all ports share. **None has been used from Quiver, and none is
+offered before a lab run.** "Next start" means that the mod writes `ACMirage.ini` before the game reads it. "Use the game's setting" is
+the default everywhere and puts back what the player had; the mod keeps that in `fanous-game.ini`.
+
+| Options | Takes effect | What is known |
+|---|---|---|
+| Stereo 3D: eye separation, screen distance, swap eyes, eyes shown | live | live, r7 to r29, from `fanous.ini` |
+| Stereo 3D: mode, side-by-side format | next start | live, r7 to r29 |
+| Frame Generation: on | next start | stand-in only |
+| its multiplier, cap, target, key, steady HUD | live | stand-in only: 2×, 4×, 90 Hz, off and on again |
+| Upscaler | next start | DLSS and TAA are 1 and 0 (live); XeSS and FSR as 2 and 3 follow the menu's order, unverified |
+| Quality mode | next start | Native and Quality are 0 and 1 (live, r12, r26); the other three follow the menu's order, unverified |
+| Sharpening | next start | the menu shows 60 % for 0.6 (live, r1) |
+| World Details (`graphics.environment`), Clutter, Shadows, Environment and Character Textures | next start, the game's own rule | see below |
+| Clouds, Water, Reflections, Depth of Field, Motion Blur | live, through the game's own menu code | see below; the calls were never made in the game |
+| VSync, Window Mode | next start | 0 is off, 2 is Borderless (live, r1); Windowed as 1 and Fullscreen as 3 are read from the code, unverified |
+
+**The game holds 23 quality settings in a table** (*static*, ACMirage.exe 1.1.1): name, number of levels, and whether a new level
+waits for a restart. Its own setter limits a value to the number of levels. The code around it is Valhalla's, so Bifrost's way works
+here too: set the live record, then ask for the menu's Apply. `src/ports/fanous_records.h` compares the code before use, and
+`fanous_settings.cpp` compares the table's names, levels and restarts; if anything differs, all changes wait for the next start.
+`tools/lab/fanous-settings-test` checks the first part on the executable and the ini handling in the stand-in.
+
+| Levels | Settings in the game's menu, and the level it showed in r1 | Not in its menu, only in `fanous.ini` |
+|---|---|---|
+| 5 | World Details 4 = Ultra High, Shadows 4 = Ultra High, Environment Textures 4 = Ultra High | Character (restart) |
+| 4 | Clutter Density 3 = Very High, Volumetric Clouds 3 = Ultra High | Rain, SSAO, Tessellation, AdaptiveQuality (in the menu, but only 0 = Off is known) |
+| 3 | Water 2 = High, Character Textures 2 = High, Depth of Field 2 = High | Antialiasing, Fog, TextureFiltering |
+| 2 | Screen Space Reflections 1 = On, Motion Blur 1 = On | Bloom, Terrain |
+
+`CrowdDensity`, `Culling` and `Lighting` have a single level: changing them does nothing. The names of the lower levels are the usual
+Low, Medium, High; guides name most of them for Mirage (public), but Depth of Field's 0 as Off and 1 as Low is a guess.
+
+What one lab session has to show, menus only: start with every option at its lowest level and read the labels in the game's menu, then
+one level up, until all are read; change the live ones while a scene is on screen; go back to "Use the game's setting" and compare the
+ini. With `[debug] settings=1` the log also prints the saved record, which shows where VSync, the upscaler, HDR, the frame limit and the
+field of view are kept: the next step to changing those live.
+
+Missing against the other ports: Reflex, a frame rate cap, camera distance, field of view (`FOVScale` in the ini), HDR, and DLSS's
+model.
 
 ## What the game ships
 

@@ -1,9 +1,19 @@
 # Fanous, for Mirage. The options it shares with other ports are in catalogue.toml, whose header explains this
-# file. An option goes into `has` when it has been seen working in Mirage; until then it is only in fanous.ini.
+# file.
+#
+# NOT OFFERED YET: nobody has seen these work in Mirage from Quiver. docs/FANOUS.md, "Options", says for each one
+# what is known and what a lab run has to show first.
 
 surface = "fanous"
 title = "Fanous"
-has = []
+has = [
+  "upscaler.backend", "upscaler.quality",
+  "fg.enabled", "fg.count", "fg.toggle_key", "fg.auto_cap", "fg.target_hz", "fg.count_min", "fg.count_max", "fg.hudless",
+  "fg.present_thread",
+  "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show",
+  "graphics.window_mode", "graphics.environment", "graphics.texture", "graphics.shadow", "graphics.vsync",
+  "graphics.reflection",
+]
 
 [words]
 game = "Mirage"
@@ -14,3 +24,156 @@ path = "fanous.ini"
 format = "ini"
 owner = "quiver"
 reload = "poll"
+
+[[page]]
+id = "upscaling"
+options = ["upscaler.sharpness"]
+
+[[page]]
+id = "graphics"
+options = ["graphics.clutter", "graphics.clouds", "graphics.water", "graphics.character_texture",
+           "graphics.depth_of_field", "graphics.motion_blur"]
+
+# ---------------------------------------------------------------- what differs in Mirage
+
+[option."upscaler.backend"]
+why = "Mirage upscales by itself, so this picks one of its own upscalers, and the game takes it at its start"
+section = "game"
+key = "upscaler"
+help = "Mirage's own upscaler (Upsample Type in its menu). Frame Generation needs DLSS."
+drop_values = ["auto", "bilinear"]
+add_values = [
+  { value = "xess", label = "XeSS (Intel)" },
+  { value = "taa", label = "The game's anti-aliasing (TAA)" },
+  { value = "game", label = "Use the game's setting" },
+]
+apply = "restart"
+shipped = "game"
+
+[option."upscaler.quality"]
+why = "It sets Mirage's own Upsample Quality, which has these five levels and which the game takes at its start"
+section = "game"
+drop_values = ["custom"]
+add_values = [{ value = "game", label = "Use the game's setting" }]
+apply = "restart"
+shipped = "game"
+
+[option."fg.enabled"]
+why = "Its thread and queue are made when the game starts. New here, so off until chosen"
+note = "Needs an RTX 40 or 50 graphics card and Mirage's upscaler set to DLSS."
+apply = "restart"
+shipped = "0"
+
+[option."fg.toggle_key"]
+why = "Off until chosen, like Frame Generation here"
+shipped = "none"
+
+[option."fg.auto_cap"]
+why = "The ini calls it `limit`, as in Bifrost, whose code this is"
+key = "limit"
+
+[option."fg.present_thread"]
+why = "Two ways to present, not three, as in Valhalla"
+type = "bool"
+unset = ["values"]
+note = "Frame Generation in Stereo 3D needs it."
+
+[option."stereo.mode"]
+why = "Mirage sets up its second eye when it starts"
+apply = "restart"
+
+[option."graphics.window_mode"]
+why = "Mirage reads it when it starts, and it needs no note about HDR"
+help = "The game's Window Mode ({settings} WindowMode)."
+apply = "restart"
+
+[option."graphics.environment"]
+why = "Mirage's name for it and its key; the game itself takes a new level only at its start"
+help = "World Details in the game's menu ({settings} Environment)."
+apply = "restart"
+
+[option."graphics.texture"]
+why = "Mirage's own levels and key; the game itself takes a new level only at its start"
+help = "Environment Textures in the game's menu ({settings} Texture)."
+add_values = [{ value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }, { value = "3", label = "Very High" }, { value = "4", label = "Ultra High" }]
+apply = "restart"
+
+[option."graphics.shadow"]
+why = "Mirage's own levels and key; the game itself takes a new level only at its start"
+help = "Shadows in the game's menu ({settings} Shadow)."
+add_values = [{ value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }, { value = "3", label = "Very High" }, { value = "4", label = "Ultra High" }]
+apply = "restart"
+
+[option."graphics.vsync"]
+why = "Mirage's own key; how to change it during play isn't known yet"
+help = "The game's VSync ({settings} VSyncMode)."
+apply = "restart"
+
+[option."graphics.reflection"]
+why = "Mirage has one kind of them, on or off"
+help = "Screen Space Reflections in the game's menu ({settings} Reflection)."
+add_values = [{ value = "0", label = "Off" }, { value = "1", label = "On" }]
+
+# ---------------------------------------------------------------- this game only
+
+[option."upscaler.sharpness"]
+type = "float"
+section = "game"
+key = "sharpness"
+label = "Sharpening"
+help = "Mirage's own Sharpen Strength (ACMirage.ini UpsampleSharpenStrength)."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = "game", label = "Use the game's setting" }]
+apply = "restart"
+
+[option."graphics.clutter"]
+type = "enum"
+label = "Clutter density"
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }, { value = "3", label = "Very High" }]
+help = "Grass and small objects: Clutter Density in the game's menu (ACMirage.ini Clutter)."
+apply = "restart"
+
+[option."graphics.clouds"]
+type = "enum"
+label = "Volumetric clouds"
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }, { value = "3", label = "Ultra High" }]
+help = "Volumetric Clouds in the game's menu (ACMirage.ini Cloud)."
+apply = "live"
+
+[option."graphics.water"]
+type = "enum"
+label = "Water quality"
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }]
+help = "Water in the game's menu (ACMirage.ini Water)."
+apply = "live"
+
+[option."graphics.character_texture"]
+type = "enum"
+label = "Character textures"
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Low" }, { value = "1", label = "Medium" }, { value = "2", label = "High" }]
+help = "Character Textures in the game's menu (ACMirage.ini CharacterTexture)."
+apply = "restart"
+
+[option."graphics.depth_of_field"]
+type = "enum"
+label = "Depth of field"
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Off" }, { value = "1", label = "Low" }, { value = "2", label = "High" }]
+help = "Blurs what is out of focus: Depth of Field in the game's menu (ACMirage.ini DOF)."
+apply = "live"
+
+[option."graphics.motion_blur"]
+type = "enum"
+label = "Motion blur"
+values = [{ value = "game", label = "Use the game's setting" }, { value = "0", label = "Off" }, { value = "1", label = "On" }]
+help = "Motion Blur in the game's menu (ACMirage.ini MotionBlur)."
+apply = "live"
+
+[metric."fg.stereo"]
+kind = "text"
+label = "Frame Generation in 3D"
+help = "Whether frames are generated in Stereo 3D, and if not, why."
+group = "Frame generation"
+level = "basic"
