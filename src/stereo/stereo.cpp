@@ -135,8 +135,12 @@ struct State {
   double looked_at = 0;
   UINT shown_w = 0, shown_h = 0;
   Shown looked_for;              // what the fault was found for
-  const char* fault = nullptr;
+  const Flat* fault = nullptr;
   std::string show_status;       // told to Quiver
+  FlatNotice notice;
+  bool told_layout = false;
+  bool shown_3d = false;  // in this session
+  bool told_size = false;
 
   bool active = false;
   unsigned hold_frames = 0;  // remaining presents for which the last stereo pair is fresh
@@ -369,9 +373,9 @@ UINT stereo_swapchain_scale(HWND hwnd) {
   // mode=auto: decide now (before Frame Generation sets up its back buffer at the first GetBuffer)
   // whether this session may show stereo.
   if (cfg.stereo_mode == "auto") {
-    int ds = hypr_display_stereo_now(hwnd);
+    int ds = auto_stereo_now(hwnd);
     ACO_LOG("stereo: mode=auto, display at swapchain creation: %s%s", ds == 1 ? "stereo" : ds == 0 ? "mono" : "unknown",
-            display_hint_sbs() ? " (hint QUIVER_DISPLAY_STEREO=sbs)" : "");
+            display_hint_sbs() ? " (hint QUIVER_DISPLAY_STEREO=sbs)" : launch_display().auto_stereo() >= 0 ? " (Quiver's word)" : "");
     if (ds != 1) return 1;
     config_block_fg();
   }
@@ -437,7 +441,10 @@ void show_status(const std::string& shown) {
   quiver_readout(quiver_sdk(), "stereo.shown", shown.c_str());
 }
 
-constexpr const char* kBroken = "the pictures for two eyes couldn't be made";
+constexpr Flat kBroken{"the pictures for two eyes couldn't be made", "failed", "The pictures for two eyes couldn't be made."};
+constexpr Flat kRestart{"3D starts the next time the game does", "restart", "3D starts the next time the game does."};
+constexpr Flat kStarting{"starting", "not-ready"};
+constexpr Flat kOff{"3D is off", "off"};
 
 // Everything the first pair needs, made while the game's flat picture is still shown: the kernels alone can take a
 // second, and a window that is already tagged would show the flat picture split for that long.
@@ -462,14 +469,19 @@ bool show_pair(IDXGISwapChain* sc, bool whole) {
       S.shown_w = d.BufferDesc.Width;
       S.shown_h = d.BufferDesc.Height;
       S.fault = window_fault(d.OutputWindow, S.shown_w, S.shown_h, at);
+      const LaunchDisplay& told = launch_display();
+      const bool other = told.width && (told.width != int(S.shown_w) || told.height != int(S.shown_h));
+      if (other && !S.told_size)
+        ACO_LOG("stereo: the game draws %ux%u, on a display of %dx%d by Quiver's word; the pair has the game's size", S.shown_w, S.shown_h, told.width, told.height);
+      S.told_size = other;
     }
   }
-  const char* fault = S.fault;
-  if (whole && !fault && !S.gate.tagged() && S.gate.wants_frames() && !prepared(sc)) fault = kBroken;
+  const Flat* fault = S.fault;
+  if (whole && !fault && !S.gate.tagged() && S.gate.wants_frames() && !prepared(sc)) fault = &kBroken;
   const bool pair = S.gate.step(at, fault, whole, now) == ShowGate::State::pair;
   char text[160];
   int n = pair ? snprintf(text, sizeof text, "on, %ux%u for each eye", S.shown_w / 2, S.shown_h)
-               : snprintf(text, sizeof text, "flat: %s", S.gate.why());
+               : snprintf(text, sizeof text, "flat: %s", S.gate.why()->why);
   // Half the window's width is all an eye gets, so a small game size costs twice.
   if (pair && (at.width > int(S.shown_w) + 2 || at.height > int(S.shown_h) + 2))
     snprintf(text + n, sizeof text - n, "; %dx%d if the game is set to %dx%d", at.width / 2, at.height, at.width, at.height);
@@ -477,11 +489,22 @@ bool show_pair(IDXGISwapChain* sc, bool whole) {
   return pair;
 }
 
-void set_tag(const char* tag, bool packed = true) {
-  // Quiver's HUD/Sight: the packing of what is presented.
-  // With [stereo] mode=off Pharos says nothing (Quiver's own sight.stereo setting applies).
-  if (config().stereo_mode != "off")
-    quiver_stereo_layout(!packed ? "mono" : !strcmp(tag, "stereo-sbs") ? "sbs" : !strcmp(tag, "stereo-hsbs") ? "hsbs" : "mono");
+// Quiver's HUD/Sight: the packing of what is presented; `flat`: why it's the game's own picture (null = nobody asked
+// for 3D). With [stereo] mode=off from the start and no 3D launch Pharos says nothing (Quiver's own sight.stereo
+// setting applies).
+void tell_layout(const char* layout, const Flat* flat = nullptr) {
+  if (config().stereo_mode == "off") {
+    if (!S.told_layout && launch_display().layout != LaunchDisplay::Layout::hsbs) return;
+    flat = &kOff;
+  }
+  S.told_layout = true;
+  const bool packed = strcmp(layout, "mono");
+  S.shown_3d |= packed;
+  flat = S.notice.step(packed ? nullptr : flat, S.shown_3d || launch_display().for_3d(), now_ms() / 1000);
+  quiver_stereo_layout(layout, flat ? flat->code : nullptr, flat ? flat->text : nullptr);
+}
+
+void set_tag(const char* tag) {
   if (S.tag == tag) return;
   S.tag = tag;
   hypr_set_window_tag(tag);
@@ -563,7 +586,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   rig::poll();
   S.real_get_buffer = real_get_buffer;
   if (cfg.stereo_mode != "off") hypr_start();
-  bool display_stereo = hypr_display_stereo() == 1;
+  bool display_stereo = auto_stereo() == 1;
   bool stereo_display = cfg.stereo_mode == "sbs" || (cfg.stereo_mode == "auto" && display_stereo);
   bool wide = sc == S.wide_sc;
   const bool proxy = fg12_proxy_on(sc);
@@ -573,14 +596,19 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   // Until the window can show a pair, the game's own picture stays as it is. Its frames are still looked at, for
   // when 3D can start.
   bool waiting = false;
+  const Flat* flat = nullptr;
   if (want && !wide && !rig::armed()) {
     const char* bad = nullptr;
     want = show_pair(sc, rec_frame_ok(f, &bad));
     waiting = !want && S.gate.wants_frames();
+    flat = S.gate.why();
   } else if (!want) {
     S.gate.reset();
-    if (S.failed && stereo_display) show_status(std::string("flat: ") + kBroken);
-    else if (cfg.stereo_mode == "auto" && !wide && hypr_display_stereo() == 0) show_status("flat: Stereo 3D is Auto, and this isn't a side-by-side display");
+    if (stereo_display) flat = S.failed ? &kBroken : !title::origins && proxy ? &kRestart : &kStarting;
+    if (flat && flat->text) show_status(std::string("flat: ") + flat->why);
+    else if (cfg.stereo_mode == "auto" && !wide && auto_stereo() == 0)
+      show_status(launch_display().auto_stereo() == 0 ? "flat: Stereo 3D is Auto, and Quiver started the game in 2D"
+                                                      : "flat: Stereo 3D is Auto, and this isn't a side-by-side display");
     else if (!S.show_status.empty()) show_status("off");
   }
   if constexpr (title::origins) update_fg(sc, wide, want);
@@ -604,8 +632,9 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
       S.fg.eyes = 1;
       S.fg.color[0] = S.proxy;
     }
-    if (wide) set_tag("stereo-sbs");
-    else set_tag(S.gate.tagged() ? "stereo-hsbs" : "", false);
+    set_tag(wide ? "stereo-sbs" : S.gate.tagged() ? "stereo-hsbs" : "");
+    if (wide) tell_layout("sbs");
+    else tell_layout("mono", flat);
     if (waiting) rec_start();
     return;
   }
@@ -614,6 +643,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
             cfg.stereo_convergence, wide ? "sbs" : "hsbs");
   S.active = true;
   set_tag(wide ? "stereo-sbs" : "stereo-hsbs");
+  if (stereo_display) tell_layout(wide ? "sbs" : "hsbs");
   ++S.frames;
   read_stats();
 

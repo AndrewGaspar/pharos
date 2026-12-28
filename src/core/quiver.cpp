@@ -24,7 +24,7 @@ static constexpr auto mod_id = "aco-dlss";
 namespace aco {
 namespace {
 quiver_mod* g_q = nullptr;
-std::string g_layout;  // last layout said
+std::string g_layout, g_layout_code, g_layout_text;  // last said
 int (*g_viewport_grace_ms)() = nullptr;
 
 // Touch: subscribers, the latest viewport and context.
@@ -178,11 +178,13 @@ void quiver_init(int (*viewport_grace_ms)()) {
   }).detach();
 }
 
-void quiver_stereo_layout(const char* layout) {
-  if (g_layout == layout) return;
-  g_layout = layout;
-  if (g_q) quiver_set_stereo_layout(g_q, layout);
-  ACO_LOG("quiver SDK: stereo layout %s", layout);
+void quiver_stereo_layout(const char* layout, const char* code, const char* text) {
+  if (!code) code = "";
+  if (!text) text = "";
+  if (g_layout == layout && g_layout_code == code && g_layout_text == text) return;
+  g_layout = layout, g_layout_code = code, g_layout_text = text;
+  if (g_q) quiver_set_stereo_layout_reason(g_q, layout, code, text);
+  ACO_LOG("quiver SDK: stereo layout %s%s%s%s%s", layout, *code ? " (" : "", code, *text ? ": " : "", *code ? (std::string(text) + ")").c_str() : text);
 }
 
 bool quiver_sdk_connected() { return g_q && quiver_connected(g_q); }

@@ -73,7 +73,7 @@ table in every game, with about the same experience. This page is written by `sc
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
 - **Automatic frame-rate cap with frame generation:** Holds the game to a rate frame generation can double evenly, and lets go when it isn't needed. Options: `fg.auto_cap`, `fg.auto_cap_*`.
-- **Evenly spaced generated frames:** A thread of its own shows the frames at equal distances, without holding the game up. Options: `fg.present_thread`, `fg.present_gate`, `fg.pacing`, `fg.pace`, `fg.pace_relax`, `fg.refresh_hz`, `fg.sync`, `fg.frame_latency`, `fg.buffers`, `fg.sets`.
+- **Evenly spaced generated frames:** A thread of its own shows the frames at equal distances, without holding the game up. Options: `fg.present_thread`, `fg.present_gate`, `fg.pacing`, `fg.pace`, `fg.pace_relax`, `fg.refresh_hz`, `fg.sync`, `fg.frame_latency`, `fg.buffers`, `fg.sets`, `fg.drain_queue`.
 - **FSR frame generation:** AMD's frame generation at 2× in SDR, for cards without DLSS. Uses the options of: DLSS Frame Generation.
 - **Frame generation in HDR:** Generated frames keep the highlights of the rendered ones. Uses the options of: DLSS Frame Generation.
 - **Frame generation in 3D:** Both eyes get generated frames, shown in pairs. Uses the options of: DLSS Frame Generation, Stereo 3D.
@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy labels stay together, and HUD text stays flat | lab | ? | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | lab ! | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -223,7 +223,7 @@ table in every game, with about the same experience. This page is written by `sc
 - **The lab knows when the game is in the world:** `quiver lab wait <game> in-world` works, so runs need no watching.
 - **Teleport in the lab:** Move the player to a named place, for the same picture every time.
 - **Frame recorder:** Saves everything one frame draws, for reverse engineering. Options: `trace.enabled`.
-- **Diagnostic views and switches:** Before and after side by side, motion and depth views, sign flips and logs. For developers. Options: `upscaler.debug`, `upscaler.compare`, `upscaler.jitter_*`, `upscaler.mv_*`, `upscaler.latency_log`, `reflex.probe`, `stereo.diff_gain`, `stereo.skip`, `fg.*`.
+- **Diagnostic views and switches:** Before and after side by side, motion and depth views, sign flips and logs. For developers. Options: `upscaler.debug`, `upscaler.compare`, `upscaler.jitter_*`, `upscaler.mv_*`, `upscaler.latency_log`, `reflex.probe`, `stereo.diff_gain`, `stereo.skip`, `debug.*`, `fg.*`.
 - **Sensor rig:** Extra cameras fixed to the character, for research recordings.
 
 ## By game
@@ -274,7 +274,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? | Whether the game has sliders of its own isn't recorded. |  |
 | HDR in a Quiver stream | ? | The game has HDR of its own; nobody has streamed it. |  |
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
-| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D (tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
+| Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D; Quiver is told too, and which display it started the game for counts for "On stereo displays" (the entry was seen in the lab, v44; what depends on HypXRland was tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
 | Full or half width, and 3D streams | **yes** | The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more: 21 % less GPU time in the lab (r28), not yet seen on a display. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
@@ -323,15 +323,19 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Odyssey (Aegis)
 
-11 **yes**, 27 lab, 6 built, 3 game, 10 no, 3 n/a, 7 ?.
+11 **yes**, 28 lab, 6 built, 3 game, 10 no, 3 n/a, 6 ?.
 
 **Missing:** Frame generation in 3D; Head-tracked window; OpenXR headsets; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Longer draw distance; Bigger crowds; Steam Deck presets; Teleport in the lab.
 
 **Built, not checked:** DLSS model choice; Full or half width, and 3D streams; 3D with FSR; Keys to switch it on and off; Base frame rate and multiplier in Quiver's HUD; Diagnostic views and switches.
 
-**Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; Enemy labels stay together, and HUD text stays flat; First-person bow aims with one eye; Cloth moves at the frame rate; Faster title screen.
+**Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; First-person bow aims with one eye; Cloth moves at the frame rate; Faster title screen.
 
-**Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
+**Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
+
+**Known problems:**
+
+- **Enemy labels stay together, and HUD text stays flat:** The health bar stands about 10 pixels of 1920 off its shield, the opposite way in each eye; the number leaves the shield near the middle of the screen; letters of map and menu texts stand apart from their word.
 
 <details><summary>Notes and evidence</summary>
 
@@ -360,11 +364,11 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? | As Origins. |  |
 | HDR in a Quiver stream | ? | As Origins. |  |
 | HDR in 3D | ? | Not recorded. |  |
-| Stereo 3D | **yes** | That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. The flat picture where the display can't show 3D is Origins' code, not run in Odyssey. | [STEREO.md](STEREO.md) "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24 |
+| Stereo 3D | **yes** | That run was too slow (26 fps); since dev.7 it runs at about half of mono in the lab. 3D is chosen at launch. Following the display Quiver started the game for was seen in the lab (dev.53); the flat picture where the display can't show 3D is Origins' code, not run in Odyssey. | [STEREO.md](STEREO.md) "The user's RTX 5070 Laptop ran Odyssey's built-in benchmark"; r11, r24 |
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | ? |  | [STEREO.md](STEREO.md) "no Odyssey capture at hand draws these two shaders" |
+| Enemy labels stay together, and HUD text stays flat | lab | One enemy in a fight, 104 frames. No alerted enemy turned up, so the "!" is still unseen. | [STEREO.md](STEREO.md) "Odyssey's enemy label doesn't stay together"; r2 |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -1095,7 +1099,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| Capture an enemy's level badge in 3D in Odyssey and check its number, and the "!" of an alerted enemy: Origins drew it as a second text after an icon | Odyssey | 2 | 1 | 3 | nobody |  |
+| Give Odyssey's shield, number, bar and a word's letters one depth, as in Origins, and look at an alerted enemy's "!" | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |

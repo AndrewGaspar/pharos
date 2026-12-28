@@ -318,8 +318,9 @@ ported from torchbearer. `mode = auto` turns stereo on while HypXRland reports t
 mapped client reports that marker. It uses that client's monitor, including when another output
 has focus. A headless game with no matching desktop window selects mono and can use frame generation.
 
-An eye-tracked monitor (`"stereo": "sr"`, Odyssey 3D) doesn't count for `auto`: it's as often meant for 2D, and
-nothing tells the game which it is this time. `mode = sbs` works there.
+An eye-tracked monitor (`"stereo": "sr"`, Odyssey 3D) counts for `auto` only when Quiver started the game for its 3D
+display (below, "The display Quiver started the game for"): it's as often meant for 2D, and the monitor doesn't say
+which it is this time. `mode = sbs` works there without Quiver.
 
 **3D starts when the display can show it** (`stereo/show_gate.h`, `core/shown_display.*`; Origins and Odyssey, `hsbs`). A half
 side-by-side picture is right only while the compositor splits the window. Until then, and whenever it doesn't, the
@@ -346,7 +347,7 @@ all the way from the splash on):
 | The other monitor is X's main one, also with two 3840x2160 monitors | Never tagged. `the window's shape isn't the picture's` while the window is a strip, then `the game thinks it's on another monitor` |
 | On the 2D monitor | Flat: `this isn't a 3D display` |
 | No window rule for the tag | Flat after 3 s, tag taken off once: `the display doesn't split this window` |
-| `mode = auto` on `"sr"` | Flat |
+| `mode = auto` on `"sr"` | Flat (when Quiver hasn't said otherwise, below) |
 | `mode = auto` on an `"sbs"` output | Stereo splash, then 3D, as before |
 
 Setting or removing the tag sent the window no size, move or display-mode message (12 switches). Not tested: the lens,
@@ -414,6 +415,73 @@ in both directions (FRAME_GENERATION.md, "Side-by-side 3D in Origins"). In Odyss
 `[stereo] mode=sbs`, or auto mode that detects a stereo output at swapchain creation, still disables
 frame generation for the session.
 
+### The display Quiver started the game for
+
+With "Play on", Quiver names the display in the game's environment (its design/DISPLAY-PROFILES.md, "The contract with
+the mod"). `core/launch_display.h` reads it once; Origins and Odyssey use it, Valhalla and Mirage only log it:
+
+| Variable | Used for |
+|---|---|
+| `QUIVER_DISPLAY_STEREO` | `hsbs`: `mode = auto` is 3D, half side by side, with the window tag; also on an `"sr"` monitor. `mono`: `auto` stays 2D, whatever the monitor. `sbs`: a stream, below |
+| `QUIVER_DISPLAY_MODE` | `2d` or `3d`/`xr` stand for `mono` and `hsbs` where `_STEREO` is missing |
+| `QUIVER_DISPLAY_SIZE`, `_HZ` | the monitor, until HypXRland has said where the window is; a game of another size is logged and drawn at its own |
+| `QUIVER_DISPLAY_EYE`, `_TRACKING` | the log line `display: Quiver started this for …` |
+
+- `mode = sbs` and `off` win over all of them, and so does a variable the person set: Quiver leaves those alone.
+- `hsbs` doesn't make the window right. Where it really is, HypXRland says, and the rules above hold: the picture is
+  flat on another monitor.
+- Unset, everything is as before: *Automatic* in Quiver, an older Quiver, or none. `auto` is then flat on `"sr"`.
+
+**What Quiver is told while the picture is flat** (`quiver_set_stereo_layout_reason`, SDK 3.7; the layout is `mono`):
+
+| Code | When | Quiver |
+|---|---|---|
+| `wrong-monitor` | the game thinks it's on another monitor; the window is on a display without 3D | a notice |
+| `not-filling` | part of the window is outside, it doesn't fill the display, or its shape or the game's is off | a notice |
+| `not-split` | HypXRland doesn't split the tagged window | a notice |
+| `failed`, `restart` | the pictures for two eyes couldn't be made; Odyssey was started with Frame Generation on | a notice |
+| `not-ready` | starting, logos, changing over | nothing |
+| `off` | 3D was switched off during the game, or the launch was for 3D and `mode = off` | nothing |
+
+Quiver shows a notice at once, and a game's window goes through wrong sizes while it starts, so a reason with a notice
+is told only after it has lasted five seconds; until then it's `not-ready`. No code when `auto` finds a flat display:
+nobody asked for 3D there. `wrong-monitor` is told only when the launch was for 3D or XR, or when 3D has been on screen in
+this session; otherwise (`mode = sbs` left on, played on a 2D monitor) it's `not-ready`. Up to v43 a switch to `off` during the game left Quiver at `hsbs`. Unity and Syndicate send
+`off` and `not-ready` only.
+
+Tested offline on 2026-12-28 in the nested HypXRland described above, with the stand-in for the game:
+
+| Launch | `[stereo] mode` | Seen |
+|---|---|---|
+| `3d`, `hsbs`, the `"sr"` monitor is X's main one | auto | 3D, 1920x2160 for each eye; also with Odyssey's build |
+| the same | off | Flat, `mono (off)` |
+| the same | sbs, then off and sbs again during play | 3D, flat with `off` and the tag gone, 3D again |
+| the same, the other monitor is X's main one | auto | Flat, `wrong-monitor` 5 s after the first look |
+| the same, no window rule for the tag | auto | Flat, `not-split` 5 s after the tag is taken off |
+| `2d`, `mono` | auto | Flat, not tagged, no code; also on an `"sbs"` output, and with Odyssey's build |
+| `2d`, `mono` | sbs | 3D |
+| nothing | auto | Flat on `"sr"`, 3D on `"sbs"`, as before |
+| `sbs` (a stream) | auto | As with v43's DLL |
+
+The profile of the trial (`sbs`, `hsbs`, head window and Frame Generation off) from an *Automatic* launch, so without
+variables, was run on the AMD GPU of the laptop with v43's DLL and this one: the other monitor is X's main one, the
+window opens beside every screen without the focus and is focused and made fullscreen 10 s later, as at 01:18. Both go
+to 1920x2160 for each eye 2 to 4 s after the focus and stay there to the end (37 s in the longest run), and Quiver gets
+no notice. With Quiver's preload answering for the main monitor and a window that may go fullscreen, both are in 3D 2 to
+3 s after the first frame. In one of these runs a capture of the changeover showed the flat picture split for a moment:
+the game's first pair comes a few frames after the display splits the window.
+
+**Both games, live in the lab** (2026-12-28, rayblaster, RTX 5090, 3840x2160 at 165 Hz, `tools/lab/marker-look entry-3d entry-2d`). The lab
+sets the variables as Quiver does; its compositor is gamescope, which can't say whether it splits a window, so 3D starts at once there.
+
+| Launch | Origins v44 (a9430f98c6ad) | Odyssey, Aegis dev.53 (4a29a2462cbf) |
+|---|---|---|
+| `3d`, `hsbs` | 3D by itself, 1920x2160 for each eye, Quiver told `hsbs`; `off` gives one flat picture and `mono (off)`; `auto` gives 3D again | the same; Frame Generation, on in the ini, stays out by itself |
+| `2d`, `mono` | flat, never in 3D before, `mono`; `sbs` gives 3D, `auto` flat again | flat with Frame Generation on; `sbs` stays flat and tells `mono (restart: …)`; `auto` tells `mono` again |
+
+Not tested: Quiver's own "Play on" with either game, HypXRland with either game (the tag, the split, the notices), and the lens. The variables and
+the five seconds: `tools/interop-test/show_gate_test.cpp`.
+
 ### A side-by-side stream: Quiver's display hint
 
 A game streamed from another machine to XREAL glasses runs in the host's headless gamescope, where
@@ -421,7 +489,8 @@ there is no Hyprland to ask. Quiver tells the game instead (its design/MOD-CONFI
 hint", and design/REMOTE.md §16): a launch into a side-by-side stream gets
 `QUIVER_DISPLAY_STEREO=sbs`, its display is both eyes (3840x1080 for 1920x1080 eyes), and Quiver sets
 ACO.ini's size keys to one eye. Pharos reads the variable once (`display_hint_sbs`,
-`core/hyprland.cpp`). Unset, or any other value, changes nothing (another value is logged and ignored).
+`core/hyprland.cpp`). `hsbs` and `mono` are launches on this desktop (above); a value it doesn't know is logged and
+ignored.
 With `sbs`:
 
 - `mode = auto` counts the display as stereo: the swapchain-creation check, the per-present check and
@@ -657,8 +726,26 @@ middle in the left eye and left of it in the right. Now a text of that shader (f
 as the bar and the icon do; without one it stays. Names and distances (6d0fb2ea) keep the old rule. The offline test has two
 alerted enemies close together; the old rule fails it. Live with the fix (r26, three alerts at the same post, 3840×2160): all 72
 texts after an icon were moved, and in the enlarged pictures the "!" stands in the middle of its shield in both eyes, for a guard
-beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not known.** No Odyssey capture at hand has an alerted enemy. Its label
-shaders are others, so this change doesn't touch it, and a second text after an icon would be left behind there as well (read in the code).
+beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not seen.**
+A walk through Athens on 2026-12-28 (below) met one enemy, already fighting, and none that showed a "!". Its label shaders are others, so this change doesn't touch it.
+
+**Odyssey's enemy label doesn't stay together** (live, Aegis dev.53, lab instance aegis-entry r2 on rayblaster, 1920x2160 per eye,
+32.5 mm, 4 m; 104 recorded frames of one level 52 enemy in a fight on the Akropolis, with `tools/lab/marker-look`). The shield, the
+number and the health bar follow three rules:
+
+- The shield is two 128x128 layers of the shader that also draws the bow's dot, and the mod takes it for the dot. So it moves only within
+  0.12 NDC of the screen's middle, to the depth in the middle of the screen, and stays on the game's icon plane elsewhere.
+- The number (d0a1f529) was never moved. Outside the middle it stands right in its shield (94 frames; 77 of the 104 could be measured,
+  within 1 pixel). In the 10 frames with the shield near the middle it is about 10 pixels of 1920 off centre,
+  right in the left eye and left in the right (5 frames measured).
+- The health bar (8040438b) always takes a depth of its own. Against its shield it is on average 11 pixels of 1920 to the left in the left
+  eye and 10 to the right in the right one (measured in 77 frames).
+
+**Odyssey's flat texts can lose letters sideways.** In the same run the map read "GAMEP LAY ICONS", "Leader ship" and "15000" with a zero out of
+line, and the death screen "D esynchronized", with the letters moved the opposite way in the right eye. A label on the flat HUD moves where it
+lines up with a tracked target, and each letter asks for itself (mode 5 of the marker shader; read in the code), so letters near a
+target's place on the screen leave their word. That cause isn't tested yet. Both rules date from November (6a93f37, e241dc3), so dev.53
+didn't bring them.
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
