@@ -29,10 +29,12 @@
 #include "core/log.h"
 #include "core/quiver.h"
 #include "core/vtidx.h"
+#include "fg/device_gate.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
 #include "ports/anvil11_coordinates.h"
 #include "ports/anvil11_fg.h"
+#include "ports/anvil11_hdr_gaslight_modes.h"
 #include "ports/anvil11_hdr_runtime.h"
 #include "ports/anvil11_hdr_fg_capture.h"
 #include "ports/anvil11_profile.h"
@@ -640,6 +642,18 @@ void add_mode(Mode* modes, UINT n, UINT dw, UINT dh, UINT w, UINT h) {
   ACO_LOG("hdr: %ux%u added to the game's mode list for %ux%u (%zu refresh rates)", w, h, dw, dh, added.size());
 }
 
+// Syndicate on a side-by-side display without HDR (HDR has its own rule, headless_startup_modes).
+template <class Mode>
+void fit_stream_modes(Mode* modes, UINT n, UINT dw, UINT dh, const void* caller) {
+  const auto* title = anvil11::profile().game;
+  if (!title || !title->hdr_headless_modes_caller || anvil11::hdr::configured() ||
+      !anvil11::stereo_display::desktop_full_configured() || !anvil11::sr::packed_stream_client(dw, dh) ||
+      !title->hdr_headless_modes_caller(caller)) return;
+  if (const unsigned changed = anvil11::hdr::fit_gaslight_stream_modes(std::span<Mode>(modes, n), {dw, dh}))
+    ACO_LOG("stereo: %u display modes wider than one eye shown as %ux%u, so the game picks one eye's size", changed,
+            dw / 2, dh);
+}
+
 template <class Mode>
 void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT hr, void* caller) {
   if (FAILED(hr) || !n || !from_game(caller)) return;
@@ -671,6 +685,7 @@ void show_modes(const char* what, IDXGIOutput* o, Mode* modes, UINT* n, HRESULT 
     if constexpr (std::is_same_v<Mode, DXGI_MODE_DESC>) {
       if (described) anvil11::hdr::headless_startup_modes(desc, *n, modes, caller);
     }
+    fit_stream_modes(modes, *n, dw, dh, caller);
     anvil11::sr::begin_modes(dw, dh, real);
     for (UINT i = 0; i < *n; ++i) anvil11::sr::show_mode(&modes[i].Width, &modes[i].Height);
     if (UINT w = 0, h = 0; anvil11::sr::hdr_startup_mode(dw, dh, &w, &h)) add_mode(modes, *n, dw, dh, w, h);
@@ -1001,6 +1016,10 @@ void register_lab_verbs() {
     return json_str(anvil11::trace::shaders(args[0], args.size() > 1 ? args[1] : ""));
   });
   lab_verb("cfg", [](const std::vector<std::string>&, bool&) { return anvil11::config_json(); });
+  lab_verb("fg-start", [](const std::vector<std::string>&, bool&) {  // start Frame Generation's D3D12 and NGX now
+    anvil11::fg::lab_start();
+    return json_str("starting with the next frame");
+  });
   lab_verb("hdr", [](const std::vector<std::string>& args, bool& ok) {
     using anvil11::hdr::DumpRequest;
     if (args.empty()) return anvil11::hdr::status();
@@ -1045,7 +1064,11 @@ void configure_process() {
 
 namespace aco {
 HMODULE d3d11_system_module() {
-  static HMODULE mod = port::system_library(L"d3d11.dll");
+  static HMODULE mod = [] {
+    const HMODULE m = port::system_library(L"d3d11.dll");
+    if (port::active()) device_gate_hook(m), device_gate_hook(GetModuleHandleW(L"dxgi.dll"));
+    return m;
+  }();
   return mod;
 }
 
@@ -1071,3 +1094,9 @@ void d3d11_swapchain_created(IDXGISwapChain* sc) {
   observe_swapchain(sc);
 }
 }  // namespace aco
+
+// The game imports dxgi.dll, so it is mapped by now, and nothing has called it yet.
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_ATTACH && port::active()) aco::device_gate_hook(GetModuleHandleW(L"dxgi.dll"));
+  return TRUE;
+}

@@ -10,6 +10,7 @@ void resize();
 bool capture_enabled();
 // Frame generation is switched on ([fg] enabled or its hotkey) and can still start.
 bool switched_on();
+void lab_start();  // start D3D12 and NGX with the next frame, wherever the game is
 // The frame generator an HDR frame would get is DLSS-G (FSR's is SDR only).
 bool dlss_g();
 bool present(IDXGISwapChain* sc, UINT sync, UINT flags, aco::PFN_RealPresent real, HRESULT* hr, uint64_t frames,

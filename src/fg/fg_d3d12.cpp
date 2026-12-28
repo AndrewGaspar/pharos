@@ -12,6 +12,8 @@
 // shared textures then; the generated frame is complete in the immediate context's GPU order, and an
 // event query tells the present thread when the GPU has finished it.
 #include "fg/fg_d3d12.h"
+#include "fg/device_gate.h"
+#include "fg/startup_watch.h"
 #include "fg/auto_cap.h"
 #include "fg/camera.h"
 #include "fg/color.h"
@@ -89,6 +91,10 @@ const Config& fg_settings() {
   return config();
 #endif
 }
+
+}  // namespace
+static void start_fg_device(IDXGISwapChain* sc);
+namespace {
 
 void execute_list(ID3D11DeviceContext* ctx, ID3D11CommandList* list) {
   using Execute = void STDMETHODCALLTYPE(ID3D11DeviceContext*, ID3D11CommandList*, BOOL);
@@ -676,6 +682,7 @@ bool ensure_feature(Feature& feature, uint32_t w, uint32_t h, uint32_t rw, uint3
   p.set(NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
   for (const auto& kv : fg_settings().fg_create_extra) p.set(kv.first.c_str(), kv.second);
   NVSDK_NGX_Result r = NVSDK_NGX_Result_Fail;
+  const std::lock_guard devices(device_gate());  // creating the feature compiles kernels too
   int64_t t0 = now_us();
   submit([&](ID3D12GraphicsCommandList* cl) {
     r = S.create(cl, NVSDK_NGX_Feature_FrameGeneration, p.get(), &feature.handle);
@@ -2221,9 +2228,12 @@ bool fg12_supported(uint32_t vendor) {
 #ifdef ANVIL11_FG
 std::mutex& fg12_ngx_bootstrap_gate() { return g_ngx_bootstrap_gate; }
 bool fg12_bootstrapping() { return P.init_state.load() == 1; }
+bool fg12_started() { return P.init_state.load() == 2; }
 bool fg12_bootstrap_failed() { return P.init_state.load() == 3; }
+void fg12_start(IDXGISwapChain* sc) { start_fg_device(sc); }
 void fg12_note_bootstrap_present() {
   if (!fg12_bootstrapping()) return;
+  startup_watch_present();
   const auto count = ++g_bootstrap_presents;
   if (count == 1 || count % 300 == 0)
     ACO_LOG("fg12: waiting for bootstrap, %u real Presents completed", count);
@@ -2401,16 +2411,22 @@ static void start_fg_device(IDXGISwapChain* sc) {
     std::unique_lock bootstrap(g_ngx_bootstrap_gate);
 #endif
     int64_t t0 = now_us();
+    startup_watch_begin();
     if (delay_ms > 0) {
       ACO_LOG("fg12: lab holding the bootstrap gate for %d ms", delay_ms);
       Sleep(DWORD(delay_ms));
     }
-    bool ok = init(dev);
+    bool ok;
+    {
+      const std::lock_guard devices(device_gate());  // no other device may be created meanwhile
+      ok = init(dev);
+    }
 #ifdef PHAROS_FSR_FG
     // FSR 3.1 when [fg] backend asks for it (or auto off NVIDIA: init stopped before D3D12), and as
     // auto's fallback when DLSS-G can't start (D3D12, NGX or the feature unavailable).
     if (!ok && S.dev && fg_settings().fg_backend != "dlss") ok = init_fsr();
 #endif
+    startup_watch_end();
 #ifdef ANVIL11_FG
     // The real-frame HDR compositor may resume NGX as soon as it sees state 2 or 3.
     bootstrap.unlock();
@@ -2470,6 +2486,7 @@ bool fg12_present(IDXGISwapChain* sc, UINT sync, UINT flags, PFN_RealPresent rea
   }
 #endif
   if (external && P.init_state == 1) return false;  // pass the real frame through while the worker runs
+  if (P.init_state == 1) startup_watch_present();
   update_frame_latency(sc);
   auto proxy_bb = proxy_backbuffer(sc);
   const bool proxy = proxy_bb.Get() != nullptr;

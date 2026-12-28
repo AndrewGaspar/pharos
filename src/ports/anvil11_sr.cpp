@@ -3265,6 +3265,8 @@ UINT selected_adapter_vendor() { return g_selected_adapter_vendor.load(); }
 
 UINT dxgi_adapter_vendor() { return g_dxgi_vendor.load(); }
 
+bool ngx_starting() { return g_ngx_state.load() == 1; }
+
 bool nvapi_adapter() {
   const UINT dxgi = g_dxgi_vendor.load();
   return g_selected_adapter_vendor.load() == kNvidia && (!dxgi || dxgi == kNvidia);

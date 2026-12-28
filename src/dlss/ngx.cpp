@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "core/log.h"
+#include "fg/device_gate.h"
 
 namespace aco::ngx {
 
@@ -184,6 +185,7 @@ bool initialize_device(ID3D11Device* dev, const std::wstring& data_path) {
 
   // Arbitrary application id; DLSS-SR does not require an NVIDIA-issued one.
   constexpr unsigned long long kAppId = 0x41434f444c5353ull;  // "ACODLSS"
+  const std::lock_guard gate(device_gate());
   NVSDK_NGX_Result r = g.init_ext(kAppId, data_path.c_str(), dev, NVSDK_NGX_Version_API, nullptr);
   ACO_LOG("ngx: D3D11_Init_Ext -> %s", result_str(r));
   return NVSDK_NGX_SUCCEED(r);
@@ -248,6 +250,7 @@ void destroy_params(Params& p) {
 
 NVSDK_NGX_Handle* create_feature(ID3D11DeviceContext* ctx, NVSDK_NGX_Feature feature, Params& p) {
   NVSDK_NGX_Handle* h = nullptr;
+  const std::lock_guard gate(device_gate());
   NVSDK_NGX_Result r = g.create_feature(ctx, feature, p.get(), &h);
   ACO_LOG("ngx: CreateFeature(%d) -> %s", feature, result_str(r));
   return NVSDK_NGX_SUCCEED(r) ? h : nullptr;

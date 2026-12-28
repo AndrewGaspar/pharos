@@ -93,6 +93,7 @@ UINT selected_adapter_vendor();  // physical vendor of the presenting device, in
 // The adapter is NVIDIA's physically and as DXGI presents it: [fg] backend=auto may try DLSS-G (the
 // rule [upscaler] backend=auto uses for DLSS; docs/FSR.md, "Gaslight and Lumiere").
 bool nvapi_adapter();
+bool ngx_starting();  // the upscaler is starting NGX on its own thread
 UINT dxgi_adapter_vendor();  // the presenting adapter's vendor as DXGI reports it (0 before install)
 // [upscaler] backend resolves to DLSS on this adapter (HDR upscaling is DLSS-only).
 bool upscaler_dlss();

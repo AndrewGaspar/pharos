@@ -644,6 +644,72 @@ the frame interval. Above `auto_cap_lag` (0.7 frames), or any `join` wait, the c
 and is enforced through the Reflex limiter. Expect a small sawtooth of a few fps as it probes for
 the knee; `auto_cap_min/max` bound it.
 
+### A start that doesn't end (2026-12-27)
+
+Starting Frame Generation in Syndicate could freeze the game for good. Seen live in two HDR runs on rayblaster
+(r178 with Gaslight dev.20, r179 with dev.19), both within two seconds of pressing A at the title screen. An
+earlier note has the same stall (docs/GASLIGHT.md, r108).
+
+**Cause: two locks in NVIDIA's driver, taken in opposite order** (live, in a test program under a debugger;
+driver 620.85.02, GE-Proton11-12, RTX 5070 Laptop):
+
+- `NVSDK_NGX_D3D12_Init` creates its CUDA kernels (`vkCreateCuModuleNVX`). That thread is inside `libcuda` and
+  waits for a lock in `libnvidia-glcore`.
+- Another thread is in `vkCreateDevice`: inside `libnvidia-glcore`, it waits for a lock in `libcuda`.
+
+Without a warm shader cache the driver compiles the kernels, which takes 6-8 s in the games (0.4 s warm), so
+the two have time to meet. Syndicate creates two graphics devices when the player leaves the title screen, and
+they don't come through our `d3d11.dll` exports (live: Quiver's Vulkan layer logs them, our log doesn't). That the
+game froze on this same pair is concluded from those logs; its own threads weren't examined.
+
+**Fix** (`src/fg/device_gate.cpp`): every NGX call that can compile kernels holds a gate, and DXVK's
+`vkCreateDevice` waits for it, at most 20 s. So on a cold start, a game that creates a device meanwhile stands
+still for the rest of those seconds instead of forever. All four D3D11 ports install the hook. Live on
+rayblaster with the shader cache off: Syndicate met the overlap five times (waits of 5.0 to 6.5 s, on a thread that
+doesn't own the window; frames kept being shown during the start in r205, which had no wait), Origins once (r66: 4.7 s,
+no frames meanwhile). Every start finished (docs/PORTS.md, Gaslight dev.21, Pharos v42).
+
+**Who waits, and when** (from the ports' logs of 630 lab runs on both PCs, unless it says otherwise):
+
+| Game | Devices after the start of the game | Frame Generation's start | Overlap |
+|---|---|---|---|
+| Origins | one more whenever the display mode changes, on the thread that owns the window. At the start of the game that is about 4.5 s after the first device; no other late ones in 340 runs | present 300, about 7 s after the first device | only a display mode change in the first seconds after that, or right after switching Frame Generation on in the game |
+| Odyssey | none in 290 runs | present 300, about 22 s after the first device | none seen |
+| Syndicate | two when A is pressed at the title, once its 3D scene is up (Quiver's Vulkan layer: the first 0.04 to 0.15 s after A) | was the first complete 3D scene, so the same moment. Now present 300, once DLSS's own start is over | the title pressed within seconds of the logos |
+| Unity | none seen in 14 runs (the layer) | as Syndicate | none seen |
+
+Origins and Odyssey keep present 300: starting at the first present would put a cold start on top of Origins' mode
+change at the start of the game. In the lab, `[fg] hold_start=1` (Gaslight, Lumiere) leaves the start to the
+`fg-start` verb.
+
+**What a wait looks like.** The waiting thread handles no window messages. If it owns the window, the desktop's "are
+you alive" message (`_NET_WM_PING`) stays unanswered until the wait ends, then all are answered at once (live: a
+window under GE-Proton11-12 on a headless X server, its thread in the same timed wait for 8 s). A desktop that asks
+may offer to close the game in that time. Choosing to wait is right: the game goes on. The gate doesn't handle
+messages while it waits, because the game could then be re-entered in the middle of creating its device.
+
+**Valhalla** (Bifrost, not changed): NGX starts on a render thread at the game's first tracked draw, 5.9 s cold (lab
+r87), about 0.1 s after the last of the game's `D3D12CreateDevice` calls. Repeated calls share one Vulkan device
+(live in Mirage: three calls and one device in each of four runs), so that device exists before NGX starts. A video
+player or overlay that made its own device in those seconds would still be exposed; no log shows one, and Valhalla
+has not been run with Quiver's layer, which would count them. **Mirage** ships its own DLSS and starts NGX itself.
+
+`src/fg/startup_watch.cpp` logs a start that takes more than 2 s and one that takes more than 20 s, and in the lab
+where every thread waits once no frame has been shown for 3 s. `quiver lab call gaslight fg-start` begins the
+start at a chosen moment.
+
+**The test program** (`tools/interop-test/ngx_init_probe.cpp`) runs the same start next to threads that each
+repeat one thing a game does. With the driver's shader cache off (`__GL_SHADER_DISK_CACHE=0`):
+
+| Next to the start | Result |
+|---|---|
+| creating devices, no gate | hangs in every run |
+| creating devices, with the gate (`GATE=1`) | 6 of 6 finish |
+| releasing devices | 4 of 4 finish |
+| compiling shaders, submitting work, small textures; threads, libraries, COM, registry and name lookups | 1 to 3 runs each, no hang |
+
+Creating devices with a warm cache didn't hang (more than ten runs).
+
 ### Multi Frame Generation (2026-11-17)
 
 `[fg] count` = frames presented per real frame: 2 (2x, the default) .. 6 (6x), or `auto`. Older

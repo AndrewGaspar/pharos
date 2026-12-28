@@ -32,6 +32,7 @@
 #include "reflex/reflex.h"
 #include "core/dump.h"
 #include "fg/color.h"
+#include "fg/device_gate.h"
 #include "fg/fg.h"
 #include "fg/fg_d3d12.h"
 #include "fg/vk_device_ext.h"
@@ -92,6 +93,7 @@ HMODULE real_d3d11() {
     g_real = nullptr;
   }
   ACO_LOG("real d3d11: %ls -> %p", p.c_str(), static_cast<void*>(g_real));
+  device_gate_hook(g_real);
   if (g_real && config().fg_mode == "on") fg_hook_dxvk_device_creation(nullptr, g_real);
   return g_real;
 }
@@ -533,6 +535,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (!port::active()) return TRUE;
 #endif
     log_init(title::log);
+    // dxgi.dll is a static import of the game: mapped, and before its first Vulkan instance.
+    device_gate_hook(GetModuleHandleW(L"dxgi.dll"));
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     exe[MAX_PATH - 1] = L'\0';
