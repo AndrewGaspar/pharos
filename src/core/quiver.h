@@ -12,8 +12,9 @@ namespace aco {
 // not running under Quiver.
 // Touch clients supply their current viewport grace period. Other ports use only the SDK metrics.
 void quiver_init(int (*viewport_grace_ms)() = nullptr);
-// "sbs" | "hsbs" | "mono": what the presented image is (not whether stereo rendering is on).
-void quiver_stereo_layout(const char* layout);
+// "sbs" | "hsbs" | "mono": what the presented image is (not whether stereo rendering is on). For "mono" where 3D was
+// asked for: why (the codes of quiver_set_stereo_layout_reason), and a sentence that Quiver shows the player at once.
+void quiver_stereo_layout(const char* layout, const char* code = nullptr, const char* text = nullptr);
 bool quiver_sdk_connected();  // a Quiver SDK channel is up now
 bool quiver_sdk_opened();     // Quiver offered an SDK channel (it launched us), connected yet or not
 quiver_mod* quiver_sdk();     // the SDK handle (null before quiver_init; the no-op handle outside Quiver)

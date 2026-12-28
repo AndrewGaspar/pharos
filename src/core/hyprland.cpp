@@ -253,7 +253,8 @@ Client owned_client(HWND hwnd, const std::vector<Client>& all, bool startup) {
 // Monitors in `j/monitors`: HypXRland reports `"stereo": "sbs"` on a side-by-side stereo output (an XReal in 3D mode
 // under `monitor = …, stereo:sbs`), and `"sr"` on an eye-tracked one (Odyssey 3D): that is an ordinary monitor in 2D
 // and turns 3D on while a window with a stereo layout is visible. Only the first counts as a stereo display for
-// mode=auto: an eye-tracked monitor is just as often meant for 2D, and nothing here says which it is this time.
+// mode=auto here: an eye-tracked monitor is just as often meant for 2D. Which it is this time, Quiver says
+// (auto_stereo).
 struct Monitor {
   int id = -1, x = 0, y = 0, width = 0, height = 0;
   int place = -1, places = 0;  // Hyprland gives X the monitors in this order, from left to right
@@ -421,19 +422,27 @@ void thread_main() {
 
 bool hypr_available() { return !process_env("HYPRLAND_INSTANCE_SIGNATURE").empty() && !instance_root().empty(); }
 
-bool display_hint_sbs() {
-  static const bool sbs = [] {
-    const std::string v = process_env("QUIVER_DISPLAY_STEREO");
-    if (!v.empty() && v != "sbs")
-      ACO_LOG("stereo: display hint QUIVER_DISPLAY_STEREO=%s not understood; deciding as on the desktop", v.c_str());
-    return v == "sbs";
-  }();
-  return sbs;
+const LaunchDisplay& launch_display() {
+  static const LaunchDisplay d = read_launch_display(process_env);
+  return d;
 }
+
+bool display_hint_sbs() { return launch_display().layout == LaunchDisplay::Layout::sbs; }
 
 void display_hint_log(const std::string& mode, const std::string& output) {
   static std::atomic<bool> logged{false};
-  if (!display_hint_sbs() || logged.exchange(true)) return;
+  if (logged.exchange(true)) return;
+  const LaunchDisplay& d = launch_display();
+  if (!d.odd.empty())
+    ACO_LOG("stereo: display hint QUIVER_DISPLAY_STEREO=%s not understood; deciding as on the desktop", d.odd.c_str());
+  if (!display_hint_sbs()) {
+    using L = LaunchDisplay::Layout;
+    if (d.told())
+      ACO_LOG("display: Quiver started this for a display in %s%s%s (%s), %dx%d, %dx%d for each eye, %g Hz", d.mode.empty() ? "an unnamed mode" : d.mode.c_str(),
+              d.tracking.empty() ? "" : ", tracked by ", d.tracking.c_str(), d.layout == L::hsbs ? "hsbs" : d.layout == L::mono ? "mono" : "no layout", d.width,
+              d.height, d.eye_width, d.eye_height, d.hz);
+    return;
+  }
   const char* m = mode == "auto" ? "auto = stereo (the display is side by side)"
                   : mode == "sbs" ? "sbs (stereo)"
                                   : "off (kept: 2D)";
@@ -516,6 +525,16 @@ bool hypr_view(HyprView& out) {
 }
 
 int hypr_display_stereo() { return display_hint_sbs() ? 1 : g_display_stereo.load(); }
+
+int auto_stereo() {
+  const int told = launch_display().auto_stereo();
+  return told < 0 ? hypr_display_stereo() : told;
+}
+
+int auto_stereo_now(HWND hwnd) {
+  const int told = launch_display().auto_stereo();
+  return told < 0 || display_hint_sbs() ? hypr_display_stereo_now(hwnd) : told;
+}
 
 bool hypr_native_stereo_window(HWND hwnd) {
   if (!hwnd || !hypr_available() || display_hint_sbs()) return false;
