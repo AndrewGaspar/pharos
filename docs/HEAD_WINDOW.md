@@ -116,7 +116,8 @@ eye tracker's program was on the GPU here as well. A0 and H haven't run.
   after it, in the launch that went on, the number moved between 2 and 0 while as many buffers were corrected (*live*), so
   the buffers had changed hands and older copies may have been used. The path runs only with the head window on. Now the
   newest write counts, a light block with an impossible count is left alone, and the log says how often the old way would have
-  been wrong ("there an older one of its own") and names the first cases.
+  been wrong ("there an older one of its own") and names the first cases. "Newest" is by the order of recording; what that can
+  get wrong, and the log line that counts it, is in STEREO.md, "Which write a bind reads".
 - **The other candidate is a known fault of the driver with DXVK's descriptor heaps on RTX 50 cards** (*public reports*, not tested
   here). [DXVK #6067](https://github.com/doitsujin/dxvk/issues/6067) has D3D11 games hanging with Xid 109, mostly with an Xid 31
   as well, on RTX 50 cards with drivers 615 to 620.85.02; `dxvk.enableDescriptorHeap = False` stopped it for the people there. DXVK 3.2.1 turns the
