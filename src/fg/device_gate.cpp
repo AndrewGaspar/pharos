@@ -27,7 +27,8 @@ VkResult VKAPI_CALL create_device(VkPhysicalDevice physical, const VkDeviceCreat
   std::unique_lock gate(device_gate(), std::try_to_lock);
   if (!gate) {
     const ULONGLONG t0 = GetTickCount64();
-    ACO_LOG("fg: a graphics device is being created while NVIDIA's libraries start: it waits for them");
+    ACO_LOG("fg: a graphics device is being created while NVIDIA's libraries start: it waits for them (up to 10 s after a driver "
+            "update; the desktop may call the game not responding meanwhile: let it wait)");
     gate.try_lock_for(kWait);
     ACO_LOG("fg: that device waited %llu ms%s", GetTickCount64() - t0, gate ? "" : " and goes ahead: they are still not done");
   }
