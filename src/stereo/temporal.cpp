@@ -298,8 +298,8 @@ void tmp_on_execute(ID3D11DeviceContext* imm, ID3D11CommandList* cl) {
 
 void tmp_relearn() {
   std::lock_guard lock(g_mutex);
-  if (g_learn_frame) return;
-  g_learn_frame = 1;
+  if (!g_learned) return;  // the first round hasn't started
+  g_learn_frame = 1;  // also when a round is running: it saw the old textures
   g_learn_start = {};
   g_written_prev.clear();
   g_found.clear();

@@ -152,13 +152,15 @@ bool create(ID3D11Device* dev, Kernels& k) {
   sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
   sd.MaxLOD = D3D11_FLOAT32_MAX;
   dev->CreateSamplerState(&sd, &k.linear_clamp);
+  sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+  dev->CreateSamplerState(&sd, &k.point_clamp);
   D3D11_BUFFER_DESC bd = {};
   bd.ByteWidth = sizeof(BlitParams);
   bd.Usage = D3D11_USAGE_DYNAMIC;
   bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
   bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
   dev->CreateBuffer(&bd, nullptr, &k.blit_cb);
-  bool ok = k.motion && k.blit && k.linear_clamp && k.blit_cb;
+  bool ok = k.motion && k.blit && k.linear_clamp && k.point_clamp && k.blit_cb;
   ACO_LOG("kernels: %s", ok ? "ready" : "FAILED");
   return ok;
 }

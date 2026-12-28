@@ -212,7 +212,7 @@ Live, in the world: 39 such resources. Each gets a handling:
 frame.
 
 **Relearning:** at start, and again when the size of the frame changes by more than 25% for 90
-frames (title → world, other areas).
+frames (title → world, other areas), and when the render or window size changes (static, not run).
 
 **Cost of a round.** Up to v42 each of its four frames took 45 to 127 ms in the world, one after the other.
 A 13-minute session (2026-12-27, v42, its log) had 18 rounds, and 8 of its 11 worst pauses were these. The
@@ -244,6 +244,27 @@ Under DXVK, `sbs` can't reach full resolution in a 1920 window yet:
   creates the swapchain at the buffer size (confirmed by the torchbearer session).
 - So under D3D11, `sbs` is scaled down to the window. It's a filtered half side by side until DXVK
   gets the same change, which is why `auto` = `hsbs`.
+
+**`eye_size=half` (Origins, `hsbs` only, off by default; static and built, not run yet).** With `hsbs` on a
+3840x2160 display each eye was drawn at 2562x1440 and upscaled to 3840x2160, then squeezed to 1920x2160. A
+display that shows each eye 1920x1080 (HypXRland averages the rows down when its weave has `view_scale` 0.5)
+throws three quarters of those pixels away. With `half`:
+
+- `render_scale.cpp` halves the game's PixelDensity, so Quality draws 1280x720 and Native 1920x1080. Pixels stay
+  square, so the camera, culling and the screen-space effects need nothing. The ini keeps the unhalved value.
+  With the game's own Resolution Scale (`quality=custom`, `render_scale=0`) nothing is halved in the game, because
+  the game would save it; the upscaler then filters a larger render down to its output.
+- `upscaler.cpp` upscales to half the window's width and height. The composite stretches that over the window
+  under the UI texture, which stays at the window's size: 1920x2160 per eye after the squeeze, as before.
+  The composite's sampler (s2) is a point one for that draw, so each scene pixel becomes 2x2 equal ones and
+  squeezing gives it back unchanged; the linear sampler would blur it by 1/8, 3/4, 1/8 on each axis. The UI is
+  read 1:1 either way.
+- Frame Generation needs the scene without the UI at the finished picture's size, so it gets a stretched copy.
+- The texture LOD bias follows render size / upscaler output.
+- It switches while the game runs. The eyes' own histories (section 3) are then learned again, as now after any
+  change of the render or window size in 3D: they are kept per texture, and the game makes new ones.
+
+Full side by side and OpenXR never use it.
 
 **The window is tagged for HypXRland.** The tag is `stereo-hsbs` or `stereo-sbs` (the user's
 `hyprland-xr.lua` maps `stereo-<layout>`). It's set over Hyprland's IPC socket from inside Wine,

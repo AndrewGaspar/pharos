@@ -165,6 +165,15 @@ struct ContextLock {
 };
 
 std::atomic<int> g_eye{0};
+std::atomic<bool> g_half_eye{false};
+// Set when stereo_on_present returns: the right eye's pass must upscale to the size the left eye's did.
+struct HalfEyeOnReturn {
+  bool half;
+  ~HalfEyeOnReturn() {
+    if (g_half_eye.exchange(half) != half)
+      ACO_LOG("stereo: each eye's scene is drawn for %s", half ? "half the window's width and height" : "the whole window");
+  }
+};
 std::atomic<StereoOverlayFn> g_overlays[4] = {};  // drawn in registration order
 
 // The mod's own UI over each finished eye image, before they are composed.
@@ -346,6 +355,7 @@ void stereo_set_overlay(StereoOverlayFn fn) {
   }
 }
 bool stereo_active() { return S.active; }
+bool stereo_half_eye() { return g_half_eye.load(std::memory_order_relaxed); }
 bool stereo_wide(IDXGISwapChain* sc) { return sc && sc == S.wide_sc; }
 int stereo_eye() { return g_eye.load(std::memory_order_relaxed); }
 
@@ -572,6 +582,9 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     else if (!S.show_status.empty()) show_status("off");
   }
   if constexpr (title::origins) update_fg(sc, wide, want);
+  // Only while the pair is shown. Not for a 2x-wide swapchain (each eye is shown whole) or a headset, nor during a rig capture.
+  const HalfEyeOnReturn half_eye{title::origins && want && stereo_display && !wide && cfg.stereo_eye_size == "half" &&
+                                 cfg.head.viewer != "openxr" && !rig::armed()};
   TemporalPresentScope compositor;
   cam_on_present(want || waiting);
   if (!want) {
