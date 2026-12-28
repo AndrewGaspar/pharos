@@ -260,6 +260,8 @@ set(ANVIL12_SOURCES
   src/ports/bifrost_dual.cpp
   src/ports/bifrost_eye.cpp
   src/ports/bifrost_stereo.cpp
+  src/ports/bifrost_pack.cpp
+  src/ports/bifrost_guides.cpp
   src/ports/bifrost_replay.cpp
   src/ports/bifrost_composite.cpp
   src/ports/bifrost_sr.cpp

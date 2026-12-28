@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/frame_metrics.h"
+#include "ports/bifrost_pack.h"
 
 namespace bifrost {
 int64_t now_us();
@@ -22,7 +23,8 @@ void wait_until(int64_t t_us);
 // Bifrost, "Frame pacing"). The game renders into Bifrost's backbuffers; the swapchain belongs to
 // a second direct queue, so each present waits only for its own frame, not for whatever the game
 // has queued since. Generated and real frames are presented one step apart (real-frame interval /
-// multiplier) while the game already works on the next frame.
+// multiplier) while the game already works on the next frame. In 3D every picture is a pair, and this thread also
+// puts the two eyes next to each other (EyePack): both eyes of a present always belong to the same moment.
 class Pacer {
  public:
   using RealPresent = HRESULT (*)(IDXGISwapChain* chain, UINT interval, UINT flags);
@@ -33,8 +35,10 @@ class Pacer {
     UINT interval{}, flags{};
     ID3D12Fence* fence{};  // on the game queue
     UINT64 ready[max_generated]{}, real_ready{};
-    ID3D12Resource* generated[max_generated]{};
-    ID3D12Resource* real{};
+    ID3D12Resource* generated[max_generated][2]{};  // left, right; in 2D only the first
+    ID3D12Resource* real[2]{};
+    bool pair{};  // 3D
+    EyePack::Display display{};
     unsigned generated_count{}, multiplier{};
     int set{}, stamp{-1};
     int64_t arrive{};
@@ -42,7 +46,8 @@ class Pacer {
     bool continued{};  // the previous game frame was generated too
   };
 
-  // [fg] present_thread (default on) and no stereo: decided before the swapchain exists.
+  // [fg] present_thread (default on): decided before the swapchain exists. Not in 3D in Valhalla; in Mirage only when
+  // frame generation is on at the start (guides::wanted).
   static bool wanted();
   Pacer(ID3D12CommandQueue* game, ID3D12CommandQueue* present, RealPresent real);
   ~Pacer();
@@ -58,8 +63,10 @@ class Pacer {
   void advance(IDXGISwapChain* chain);
   // Before ResizeBuffers: every present done, no swapchain buffer held.
   void release_buffers();
-  // Presents the game's frame now on the game thread (no generation this frame).
-  HRESULT present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive);
+  // Presents the game's frame now on the game thread (no generation this frame). In 3D with `display` set, and the
+  // right eye's picture, or null to show the game's one picture to both eyes.
+  HRESULT present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive, ID3D12Resource* right = nullptr,
+                      const EyePack::Display* display = nullptr);
   // Generated presents: the set a job reads must not be rewritten by the game queue too early.
   void guard_set(int set);
   void enqueue(const Job& job);
@@ -83,7 +90,11 @@ class Pacer {
   };
   void loop();
   void run(const Job& job, HANDLE event);
-  int64_t show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATES state, UINT64 ready, char kind,
+  // Records the copy, or the packing of a pair, into the swapchain's buffer.
+  void put(ID3D12GraphicsCommandList* list, ID3D12Resource* bb, ID3D12Resource* const (&eyes)[2],
+           D3D12_RESOURCE_STATES state, const EyePack::Display* display);
+  bool open_pack(DXGI_FORMAT format);
+  int64_t show(const Job& job, ID3D12Resource* const (&source)[2], D3D12_RESOURCE_STATES state, UINT64 ready, char kind,
                aco::FrameKind reported, int gi, int64_t step, HRESULT& hr);
   ID3D12GraphicsCommandList* begin();
   UINT64 submit();
@@ -102,6 +113,10 @@ class Pacer {
   size_t slot_index{};
   UINT64 present_value{}, frame_value{};
   std::mutex record;  // slots and present queue submissions
+  // 3D: per slot two shader views and a target view.
+  EyePack pack;
+  bool packs{};
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> pack_views, pack_targets;
 
   std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> proxies, swap_buffers;
   std::vector<UINT64> proxy_read;

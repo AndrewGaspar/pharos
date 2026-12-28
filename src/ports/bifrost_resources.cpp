@@ -21,6 +21,7 @@
 #include "ports/bifrost_composite.h"
 #include "ports/bifrost_replay.h"
 #include "ports/bifrost_eye.h"
+#include "ports/bifrost_guides.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_lists.h"
 #include "ports/bifrost_markers.h"
@@ -30,7 +31,7 @@
 using aco::orig;
 using Microsoft::WRL::ComPtr;
 namespace port {
-extern const size_t make_dsv, set_ctable, set_croot, topology, viewports, scissors;
+extern const size_t dispatch, make_dsv, set_ctable, set_croot, topology, viewports, scissors;
 extern const size_t create_heap, make_srv, make_uav, make_cbv, make_rtv, copy_ranges, copy_simple, set_heaps,
     set_gtable, set_groot, set_targets, draw, draw_indexed, indirect, clear_state;
 }  // namespace port
@@ -683,6 +684,9 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
       if (scene->kind == 't') {
         auto* native = reinterpret_cast<ID3D12Resource*>(scene->id);
         guard.unlock();
+        if (guides::wanted() && out->kind == 'r')
+          guides::picture(list, st.draw, UINT(scene->width), scene->height, UINT(out->width), out->height, out->format,
+                          dual::enabled() && !dual::list(list) ? 1 : 0);
         if (composite(list, native, st.draw.pso, st.signature, st.roots, st.graphics_eye, st.graphics_eye_address,
                       draw))
           return true;
@@ -733,9 +737,13 @@ struct CameraSource {
   UINT64 view{};
   UINT bytes{}, width{}, height{};
 };
+static void WINAPI dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) {
+  inspect_dispatch(list, x, y);
+  orig<decltype(dispatch)>(list, port::dispatch)(list, x, y, z);
+}
 void inspect_dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y) {
 #if defined(PORT_MIRAGE)  // Valhalla has its camera from TAA
-  if (!dual::enabled()) return;
+  if (!dual::enabled() && !guides::wanted()) return;
   timing::Scope timed(timing::Site::dispatch_state);
   auto& st = bound(list);
   if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
@@ -772,6 +780,7 @@ void read_dispatch_camera(ID3D12Object* list) {
   memcpy(info.camera.clip_to_view, camera.data() + 69 * 4, sizeof(info.camera.clip_to_view));
   memcpy(info.camera.prev_view_proj, camera.data() + 38 * 4, sizeof(info.camera.prev_view_proj));
   memcpy(info.world_to_clip, camera.data() + 30 * 4, sizeof(info.world_to_clip));
+  for (int i = 0; i < 3; ++i) info.previous_right[i] = camera[(10 + i) * 4];
   info.camera.valid = true;
   ComPtr<ID3D12GraphicsCommandList> commands;
   if (FAILED(list->QueryInterface(IID_PPV_ARGS(&commands)))) return;
@@ -882,12 +891,13 @@ void observe_descriptors(ID3D12Device* dev) {
 }
 void observe_commands(ID3D12GraphicsCommandList* list) {
 #define HOOK(slot, ...) aco::hook_vtable(list, port::slot, reinterpret_cast<void*>(__VA_ARGS__))
-  if (eye::enabled() || replay::tracking()) {
+  if (eye::enabled() || replay::tracking() || guides::wanted()) {
     HOOK(set_ctable, compute_table);
     HOOK(set_croot, compute_root);
     replay::observe(list);
   }
   dual::install(list);
+  if (guides::wanted() && !dual::enabled()) HOOK(dispatch, dispatch);  // 3D has its own, which calls inspect_dispatch
   HOOK(topology, topology);
   HOOK(viewports, viewports);
   HOOK(scissors, scissors);

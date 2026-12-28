@@ -16,6 +16,7 @@
 #include "dlss/ngx.h"
 #include "ports/bifrost_backend.h"
 #include "ports/bifrost_dual.h"
+#include "ports/bifrost_guides.h"
 #include "ports/bifrost_lists.h"
 
 namespace bifrost {
@@ -35,7 +36,11 @@ using Requirements = NVSDK_NGX_Result (*)(IDXGIAdapter*, const NVSDK_NGX_Feature
 Capabilities real_capabilities{};
 Requirements real_requirements{};
 std::mutex lock;
-std::map<const NVSDK_NGX_Handle*, NVSDK_NGX_Handle*> right_eye;  // the game's feature -> the right eye's
+struct Feature {
+  NVSDK_NGX_Handle* right{};  // the right eye's; null in 2D
+  int flags{};                // DLSS.Feature.Create.Flags
+};
+std::map<const NVSDK_NGX_Handle*, Feature> features;  // the game's DLSS features
 
 // Every texture a DLSS evaluation can read or write.
 const char* const textures[]{
@@ -52,10 +57,17 @@ NVSDK_NGX_Result create(ID3D12GraphicsCommandList* list, NVSDK_NGX_Feature id, N
   auto* right = dual::list(list);  // null for Bifrost's own calls
   dual::Internal internal;
   const auto result = real_create(list, id, params, out);
-  if (!right || id != NVSDK_NGX_Feature_SuperSampling || NVSDK_NGX_FAILED(result) || !out || !*out) return result;
+  if (id != NVSDK_NGX_Feature_SuperSampling || NVSDK_NGX_FAILED(result) || !out || !*out) return result;
+  ngx::Params p(params);
+  Feature made;
+  p.get(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, &made.flags);
+  if (!right) {
+    std::lock_guard guard(lock);
+    features[*out] = made;
+    return result;
+  }
   NVSDK_NGX_Handle* second{};
   const auto other = real_create(right, id, params, &second);
-  ngx::Params p(params);
   unsigned width{}, height{}, out_width{}, out_height{};
   p.get(NVSDK_NGX_Parameter_Width, &width);
   p.get(NVSDK_NGX_Parameter_Height, &height);
@@ -64,8 +76,9 @@ NVSDK_NGX_Result create(ID3D12GraphicsCommandList* list, NVSDK_NGX_Feature id, N
   ACO_LOG("Bifrost: the game's DLSS %ux%u -> %ux%u, a second one for the right eye: %s", width, height, out_width,
           out_height, ngx::result_str(other));
   if (NVSDK_NGX_FAILED(other) || !second) return result;
+  made.right = second;
   std::lock_guard guard(lock);
-  right_eye[*out] = second;
+  features[*out] = made;
   return result;
 }
 
@@ -73,17 +86,20 @@ NVSDK_NGX_Result evaluate(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Handl
                           const NVSDK_NGX_Parameter* params, void* callback) {
   auto* right = dual::list(list);
   dual::Internal internal;
+  Feature known;
+  bool upscaler = false;  // the game's own DLSS, not the mod's frame generation
+  {
+    std::lock_guard guard(lock);
+    if (auto i = features.find(feature); i != features.end()) known = i->second, upscaler = true;
+  }
+  const UINT64 call = upscaler && params ? guides::next_call() : 0;
+  if (call) guides::inputs(list, params, known.flags, 0, call);
   const auto result = [&] {
     timing::Scope timed(timing::Site::dlss_left);
     return real_evaluate(list, feature, params, callback);
   }();
-  if (!right || !params) return result;
-  NVSDK_NGX_Handle* second{};
-  {
-    std::lock_guard guard(lock);
-    if (auto i = right_eye.find(feature); i != right_eye.end()) second = i->second;
-  }
-  if (!second) return result;
+  auto* second = known.right;
+  if (!right || !params || !second) return result;
   // The parameters are the game's own object: put the right eye's textures in, then its own back.
   ngx::Params p(const_cast<NVSDK_NGX_Parameter*>(params));
   ID3D12Resource* image{};
@@ -101,6 +117,7 @@ NVSDK_NGX_Result evaluate(ID3D12GraphicsCommandList* list, const NVSDK_NGX_Handl
     own.emplace_back(name, texture);
     p.set(name, other);
   }
+  guides::inputs(right, params, known.flags, 1, call);
   const auto other = [&] {
     timing::Scope timed(timing::Site::dlss_right);
     return real_evaluate(right, second, params, callback);
@@ -118,9 +135,9 @@ NVSDK_NGX_Result release(NVSDK_NGX_Handle* feature) {
   NVSDK_NGX_Handle* second{};
   {
     std::lock_guard guard(lock);
-    if (auto i = right_eye.find(feature); i != right_eye.end()) {
-      second = i->second;
-      right_eye.erase(i);
+    if (auto i = features.find(feature); i != features.end()) {
+      second = i->second.right;
+      features.erase(i);
     }
   }
   dual::Internal internal;
@@ -193,7 +210,7 @@ void* replace_export(HMODULE module, const char* name, void* to, BYTE*& thunks) 
 void observe_game_ngx() {
   static std::once_flag once;
   static const bool lab = GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) != 0;
-  if (!dual::enabled() && !lab) return;
+  if (!dual::enabled() && !guides::wanted() && !lab) return;
   std::call_once(once, [] {
     const unsigned vendor = adapter_vendor();
     if (vendor && vendor != 0x10de) return;
@@ -217,11 +234,11 @@ void observe_game_ngx() {
       if (real_requirements)
         replace_export(core, "NVSDK_NGX_D3D12_GetFeatureRequirements", reinterpret_cast<void*>(requirements), thunks);
     }
-    if (!dual::enabled()) return;
+    if (!dual::enabled() && !guides::wanted()) return;
     const bool ok = replace_export(core, "NVSDK_NGX_D3D12_CreateFeature", reinterpret_cast<void*>(create), thunks) &&
                     replace_export(core, "NVSDK_NGX_D3D12_EvaluateFeature", reinterpret_cast<void*>(evaluate), thunks) &&
                     replace_export(core, "NVSDK_NGX_D3D12_ReleaseFeature", reinterpret_cast<void*>(release), thunks);
-    ACO_LOG("Bifrost: the game's DLSS calls are %s", ok ? "followed for the right eye" : "out of reach");
+    ACO_LOG("Bifrost: the game's DLSS calls are %s", !ok ? "out of reach" : dual::enabled() ? "followed for the right eye" : "followed for frame generation");
   });
 }
 }  // namespace bifrost

@@ -212,14 +212,14 @@ void descriptors(ID3D12Device* dev, ID3D12DescriptorHeap* heap, const D3D12_DESC
   }
   token->Release();
 }
-void backbuffers(IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
+void backbuffers(IDXGISwapChain* chain, ID3D12CommandQueue* queue, const GetBackbuffer& get) {
   if (!game_call()) return;
   DXGI_SWAP_CHAIN_DESC d{};
   ComPtr<ID3D12Device> dev;
   if (FAILED(chain->GetDesc(&d)) || FAILED(queue->GetDevice(IID_PPV_ARGS(&dev)))) return;
   for (UINT i = 0; i < d.BufferCount; ++i) {
     ComPtr<ID3D12Resource> bb;
-    if (FAILED(chain->GetBuffer(i, IID_PPV_ARGS(&bb))) || twin(bb.Get())) continue;
+    if (FAILED(get ? get(i, &bb) : chain->GetBuffer(i, IID_PPV_ARGS(&bb))) || !bb || twin(bb.Get())) continue;
     auto desc = bb->GetDesc();
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
     hp.CreationNodeMask = hp.VisibleNodeMask = 1;
