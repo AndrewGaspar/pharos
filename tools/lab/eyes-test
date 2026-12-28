@@ -81,10 +81,10 @@ if [[ $what != load ]]; then
   run beside none picture 200 0.1 eye
   same plain beside && bad "a step to the side changes nothing, so this test sees nothing"
   # The second queue is held back after every frame, as on a busy card: this program must not reset or release what it still uses.
-  EYES_LATE=15 run late none picture 200 0 eye
+  EYES_LATE=60 run late none picture 200 0 eye
   [[ $(left late) == "$(left plain)" ]] || bad "a second queue that runs late changes the picture"
-  grep -Eq 'still busy [1-9][0-9]* times' "$work/late/output.txt" || bad "the second queue wasn't late, so the run before shows nothing"
-  EYES_LATE=15 run late-both 'stereo=1 from_start=1 distance=0' picture 200 0 eye
+  grep -Eq "still busy $([[ $GPU == software ]] && echo '[1-9][0-9]*' || echo '[1-9][0-9][0-9]') times" "$work/late/output.txt" || bad "the second queue was hardly ever late, so the run before shows nothing"
+  EYES_LATE=60 run late-both 'stereo=1 from_start=1 distance=0' picture 200 0 eye
   [[ $(left late-both) == "$(left plain)" ]] && all_equal late-both 190 || bad "a second queue that runs late changes the eyes"
   # The swapchain gets other buffers while the base still copies pictures from the old ones (the queue is held back for that), and
   # the right eye starts again in the middle, for buffers that are new. Its copies must then be in the states the base says.

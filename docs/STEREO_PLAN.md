@@ -238,7 +238,7 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
   number but not by their size (24 of 255). The acceleration structure is the next weakest, with 221 pixels.
 - Other swapchain buffers while the pictures are being copied, and new buffers that start the right eye again in frames 101 and 131: the eyes stay equal. The versions before 2026-12-28 fail here in software:
   Khronos's validation layer reports a texture in the wrong layout at each of the three restarts (none now), and 0 of 2 pictures were held (2 now). vkd3d-proton's swapchain waits for the queue by itself, so the missing wait did no visible harm there.
-- The second queue held back by 15 ms after every frame: same pictures, and vkd3d-proton reports no allocator that is reset or released too early.
+- The second queue held back by 60 ms after every frame (late in 186 of 200 frames on the AMD GPU, in 5 in software, where a frame takes longer): same pictures, and vkd3d-proton reports no allocator that is reset or released too early.
 - What `show` puts on the screen was not looked at, only that it doesn't disturb the eyes.
 
 **The cost** (milestones 1 and 3): 13,479 calls (this frame's 11,597 and the state calls around them) on 95 lists, and 35,340 descriptors. "Ours" is without what the driver needs for one or two lists:
