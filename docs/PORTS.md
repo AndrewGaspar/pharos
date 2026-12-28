@@ -203,6 +203,11 @@ Pharos v35, Aegis 0.1.0-dev.50, Gaslight 0.1.0-dev.11 and Lumière 0.1.0-dev.9: 
 
 Pharos v34, Aegis 0.1.0-dev.49, Gaslight 0.1.0-dev.10 and Lumière 0.1.0-dev.8: FSR 3.1's D3D11 shaders are precompiled at build time (82 variants, Microsoft's d3dcompiler_47 under Wine in the build; nothing compiled when the game starts). FSR now works in Syndicate, which ships no shader compiler (Gaslight r15), and starts at once in Origins (r94) and Odyssey (r38). Gaslight and Lumière gain FSR 3.1 upscaling and frame generation (`[upscaler] backend`, `[fg] backend`), SDR only. DLSS unchanged (Pharos r96, Gaslight r17). Lumière is built but untested: rayblaster was offline. Details: docs/FSR.md.
 
+Bifrost 0.1.0-dev.10: the options have the names and descriptions shared by all ports, and rarely needed ones are marked advanced. "Hold the frame rate to the target" is now "Automatic frame rate cap" (`fg.auto_cap`; still `[fg] limit` in the ini); a value saved under its old name is kept (checked outside the game, not with this mod installed in Quiver). Rendering is meant to be unchanged: the shared renderer files were touched for Mirage only. Live on framework (RTX 5070 Laptop, 1280x720@60, Fornburg):
+- **r87, no 3D:** DLSS and 2x frame generation at 30 rendered, 60 shown. Live switches: the cap off (72.9 to 76.6 rendered) and on again (30), render scale 0.85 and back to the game's own, DLSS off and on, frame generation off.
+- **r88, side by side:** both eyes drawn and different, indoors and in the snow at dusk, DLSS on and off, separation 32.5 to 60 mm. Render scale 0.75 was in the ini at the start and was used.
+- **Not checked:** FSR, 3x and 4x, HDR, a real 3D display.
+
 Bifrost 0.1.0-dev.9 adds AMD FSR 3.1 upscaling and 2x frame generation for GPUs without DLSS.
 - **Options.** `[upscaler] backend` and `[fg] backend` take `auto`, `dlss` or `fsr`. With `auto`, Bifrost uses DLSS and DLSS-G on NVIDIA and FSR 3.1 on any other vendor. `[upscaler] quality` and `fsr_sharpness` are new. All four apply live.
 - **How it runs.** FSR comes from AMD's signed FidelityFX SDK 1.1.4 DX12 DLL, which ships in the mod. On another vendor NGX is never loaded, and each fallback logs one line.
