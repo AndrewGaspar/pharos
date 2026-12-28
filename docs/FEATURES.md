@@ -106,7 +106,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built ! | no | no |
+| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built | no | no |
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
@@ -688,10 +688,6 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Seen only in the lab:** Base frame rate and multiplier in Quiver's HUD.
 
-**Known problems:**
-
-- **Stereo 3D:** In one picture at full width a blurred band differs between the eyes while turning past something close (r25).
-
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
@@ -719,7 +715,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25 |
+| Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29 |
 | Full or half width, and 3D streams | built | Half width and full width per eye (3840x1080) both run. | [FANOUS.md](FANOUS.md) "3840×1080, 3D, DLSS Native"; r25, r26 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. | [FANOUS.md](FANOUS.md) "The interaction marker on the door"; r7 |
@@ -987,7 +983,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Add: Stereo 3D | Shadows, Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
-| Find what Mirage's 3D draws twice for nothing, such as shadow maps, to hold 90 pairs a second | Mirage | 4 | 3 | 5 | nobody |  |
 | Add: Frame generation in 3D | Mirage | 4 | 3 | 5 | nobody |  |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
@@ -1022,6 +1017,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Cinematics without black bars | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
 | Add: Head-tracked window | Mirage | 3 | 4 | 2 | nobody |  |
 | Add: OpenXR headsets | Mirage | 3 | 4 | 2 | nobody |  |
+| Draw Mirage's shadow maps, sky and reflection cubes once for both eyes in 3D (about 0.9 ms of 11, FANOUS.md) | Mirage | 3 | 4 | 2 | nobody |  |
 | Add: 3D with FSR | Mirage | 2 | 2 | 2 | nobody |  |
 | Add: Base frame rate and multiplier in Quiver's HUD | Shadows, Black Flag Resynced | 2 | 2 | 2 | nobody | a mod that loads in the game |
 | Add: DLSS model choice | Black Flag Resynced | 2 | 2 | 2 | nobody | a mod that loads in the game |

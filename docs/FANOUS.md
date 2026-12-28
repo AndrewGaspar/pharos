@@ -91,15 +91,31 @@ right beside the camera are counted too (50 blocks in the left eye, 57 in the ri
 so compare a count with the same view in a good run. It also shows how much each eye changed since the last picture,
 which gives away an eye that has stopped updating.
 
+*Live, r29* (virtual clock, DLSS Native, half width): at zero separation both halves must be the same picture. Stills every
+5 or 6 frames, counted as different when a 16 px block or more than 0.05 % of the pixels differ:
+
+| | stills that differ |
+|---|---|
+| walking and turning, near posts, trunks and people fading at the camera | 0 of 155 |
+| running, climbing, jumping, swinging, turning | 1 of 144 |
+| the map, opened and closed | 0 of 6 |
+
+The one difference was a patch of ground, 37 by 43 px, that had just come into view: sharp in the right eye, still soft in
+the left. The next still was equal. With the normal separation, objects right at the camera (a lantern, a post, a palm
+trunk) are blurred and faded alike in both eyes, and shifted in the right order. The map is flat, at the screen's depth.
+
+![A lantern and a palm trunk right at the camera, r29](img/fanous-near-objects-r29.jpg)
+
 Limits and faults:
 
 - While turning past something very close at full width (r25), a blurred band sat in a different place in each eye: 620 of
-  4,020 blocks without a match, no colour fault. It may be an object right at the camera. Open.
+  4,020 blocks without a match, no colour fault. Explained as a fading object right at the camera, by the control below;
+  that same view wasn't found again.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.
   Bifrost recognises a marker by its own draw. Mirage draws many icons with one indirect draw (r18) and its interface
   shaders have no names in the bank, so that can't work here. Idea: set the depth per icon in the draw's instance data.
-- Seen: a few streets of one quarter by day; standing, turning fast and walking; DLSS Native and Quality, and TAA. Not
-  checked: running, climbing, night, water, interiors, map, cutscenes, HDR.
+- Seen: one quarter by day and at dusk; standing, turning fast, walking, running, climbing, swinging; the map; DLSS
+  Native and Quality, and TAA. Not checked: water, interiors, cutscenes, Eagle Vision, HDR.
 
 ## Frame rate
 
@@ -116,8 +132,27 @@ Limits and faults:
 | 1280×720, 2D (r21) | 154–157 fps | | 11 ms |
 
 So 90 pairs a second aren't held steadily at full width: Native needs 11.1 to 11.4 ms, and Quality's worst frames miss it.
-In 3D the GPU works nearly the whole frame. Resolution matters little: Quality at full width costs about as much as half width. What
-the rest is hasn't been measured; shadow maps, the same for both eyes, are drawn twice.
+In 3D the GPU works nearly the whole frame. Resolution matters little: Quality at full width costs about as much as half width.
+
+Where the GPU's time goes in 2D: *measured, r28* (the view build's `[times]`, docs/ANVIL12_VIEW.md; 1280×720, DLSS Native, the same
+street, standing still, under the lock, three cycles of 300 frames that agree within 0.03 ms). 4.5 ms per frame in all; the groups are
+made by pass name (`GPU time of draws by render target` for the draws):
+
+| | ms | |
+|---|---|---|
+| culling, main view and shadows together | 1.25 | per eye; the shadows' part could be shared, its size is unknown |
+| scene geometry | 0.88 | per eye |
+| shadow maps (9 passes to 4096×4096) | 0.46 to 0.48 | same for both eyes |
+| copies, clears and resolves | 0.41 | mixed |
+| cloud compositing | 0.36 | 0.24 of it blends the cloud cache, which may be the same for both eyes |
+| small sky and noise targets | 0.19 | same for both eyes |
+| reflection cube maps | 0.12 | same for both eyes |
+| skinning, splashes, grass, snow | 0.08 | same for both eyes |
+| light probe cascades | 0.05 | same for both eyes |
+
+3D draws all of it twice. The parts that are surely the same for both eyes add up to about 0.9 ms of the second eye's 4.5 ms, half of it shadow maps.
+Which passes are the same is judged by their names, not proved. So sharing them all would bring a pair from about 11.2 ms to about
+10.3 ms at full width (an estimate): enough for 90 pairs standing still, with little to spare.
 
 What made 3D slow (r22): the camera blocks were read back from upload memory with ordinary copies, 110 µs each, about 475
 per frame, behind one lock. That took 34 ms of each submission and held up the recording threads. Streaming loads take
