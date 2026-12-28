@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""tools/lab/marker-look [options] LAUNCH...   Origins' 3D markers on the story save, half side by side at 3840x2160, 32.5 mm, 4 m
+(docs/STEREO.md). Every picture is one frame with both eyes, written by the mod together with its UI draws (lab verb `uidump`,
+ENGINE_NOTES.md). A LAUNCH is one start of the game and can be repeated alone:
+  alert    a guard post: unaware, suspicious, alerted, then a fight. Many frames through the red "!", then the crosshair   about 5 minutes
+  markers  a marker set on the map beside the save's tracked quest: a look round at three heights (off screen at either side,
+           above, below, behind, both at one edge, depth edges behind them), and one slow turn in which they come into view      about 7
+  window   the same with the head window on, its viewer swaying (tools/lab/eyes-writer)                                         about 6
+Each also keeps the start-up pictures, up to the title screen (never the main menu: it shows the account's name). Of a frame it
+keeps the draws and, from both eyes, what is around the markers. Then it writes report.txt: which draws an enemy's group or a
+pointer had and since when, and how far each part stands apart between the eyes, with crops of each kind (sheet-*.png).
+It doesn't cover the name of a completed quest, and gamescope isn't HypXRland, so not when 3D waits for the monitor.
+
+Rules as in tools/lab/hang-runs. A HANG in --gate or --out stops everything; `window` also needs its runs A, A0 and H clean. A new NVIDIA Xid
+or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
+yours, net=quiver-only, without a graphics profile; it gets display=3840x2160@165 and the save story-alexandria-port while this runs.
+  --mod DIR (build/mod)   the package to look at; it must have the verb uidump
+  --instance NAME (pharos-hang)   --out DIR (build/marker-look)   --marker-key KEY   the map's key for a marker, if known (else tried)
+  --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
+  --beat FILE   ask no --free: somebody else says every 30 s that nobody plays by touching FILE
+  --on HOST     run it on HOST's lab (ssh): tools and mod are copied to HOST's ~/.cache/pharos-look, --free is asked here, and
+                what it kept comes back to OUT/HOST
+  --report DIR  only the report, of what is in DIR (OUT/HOST or OUT)
+Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 4 the hang runs aren't through, 5 a hang."""
+import argparse, collections, hashlib, json, math, os, re, shlex, shutil, signal, subprocess, sys, threading, time
+from pathlib import Path
+here = Path(__file__).resolve().parents[2]
+W, H = 3840, 2160
+save, post = "story-alexandria-port", (-831, 3654, 238.5)  # the roof of the guard post near the save (pharos-head, r37 to r47)
+base = {"stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "stereo.eye_size": "window", "stereo.separation": "32.5",
+        "stereo.convergence": "4", "stereo.markers": "1", "upscaler.quality": "quality", "head.mode": "off", "fg.mode": "off", "reflex.fps_limit": "60"}
+starts = {"alert": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"}}
+p = argparse.ArgumentParser(add_help=False)
+for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/marker-look"), ("gate", "~/.cache/pharos-hang/out"),
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("marker-key", "")):
+    p.add_argument("--" + name, default=str(default))
+p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
+if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
+a = p.parse_args()
+if not a.report and (not a.launch or not set(a.launch) <= set(starts)): sys.exit(__doc__)
+I, out, gate = a.instance, Path(a.out), Path(a.gate).expanduser()
+os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
+root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
+
+def say(s):
+    try: print(time.strftime("%T"), s, flush=True)
+    except OSError: pass  # the other end of --on is gone; the instance must still come down
+running = None  # the main thread's command, which the guard may end
+def end_running():
+    try: running and running.poll() is None and os.killpg(running.pid, signal.SIGTERM)
+    except ProcessLookupError: pass
+def sh(*c, timeout=120):
+    global running
+    r = subprocess.Popen([str(x) for x in c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    if threading.current_thread() is threading.main_thread(): running = r
+    try: return (text := r.communicate(timeout=timeout)[0], r.returncode)[::-1]
+    except subprocess.TimeoutExpired: r.kill(); return 124, "timed out: " + " ".join(map(str, c))  # not waited for: it may be stuck in the driver
+def lab(*c, timeout=120): return sh("quiver", "lab", *c, timeout=timeout)
+
+# ---- What a frame's draws say ------------------------------------------------------------------------------------
+roles = ["-", "frame", "logo", "BADGE", "LABEL", "crosshair", "icon", "text"]  # MarkerRole (src/stereo/marker_label.h); "?" = the markers weren't asked
+def art(d): return re.sub("@.*", "", d["tex"][1] or "none")  # slot 70
+def box(d):
+    t = d["tri"]
+    return min(q[0] for q in t), min(q[1] for q in t), max(q[2] for q in t), max(q[3] for q in t)
+def middle(d): b = box(d); return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+def flat(d): return abs(d["tri"][0][4] - 2.5) < .01  # the plane of the game's HUD; icons in the world are placed at other distances
+def role(d): return roles[d["marker"]["role"]] if d.get("marker") and d["marker"]["role"] >= 0 else "?"
+def name(d):
+    m = d.get("marker")
+    return f"{d['vs'][:4]}/{d['ps'][:4]} {art(d)} {role(d)}" + ("" if m and m["moved"] else " NOT MOVED")
+def groups(draws):
+    """[(kind, middle, draws)]: an enemy's group is what is drawn in the world around a badge or a label, a pointer what is on the HUD around an arrow."""
+    seen = [d for d in draws if d["tri"] and (b := box(d))[2] > -1 and b[0] < 1 and b[3] > -1 and b[1] < 1]
+    found = []
+    for kind, plane, leads, wide, high in (("enemy", False, lambda d: role(d) in ("BADGE", "LABEL"), .07, .12),
+                                           ("pointer", True, lambda d: d["vs"].startswith("8495d24f") and art(d).endswith(":77"), .1, .16)):
+        for lead in (d for d in seen if flat(d) == plane and leads(d)):
+            x, y = middle(lead)
+            if any(k == kind and abs(x - gx) < wide * .7 and abs(y - gy) < high * .7 for k, (gx, gy), _ in found): continue
+            found.append((kind, (x, y), [d for d in seen if flat(d) == plane and abs(middle(d)[0] - x) < wide and abs(middle(d)[1] - y) < high]))
+    return found
+
+def pixels(ppm):
+    import numpy as np
+    with open(ppm, "rb") as f:
+        f.readline(); w, h = map(int, f.readline().split()); f.readline()
+        return np.frombuffer(f.read(), np.uint8).reshape(h, w, 3)
+R = 220  # a crop is 2R square, of each eye
+def cut(eye, x, y):  # around a point in -1..1, in both eyes the same place; black outside
+    import numpy as np
+    h, w = eye.shape[:2]; cx, cy = round((x + 1) / 2 * w), round((1 - y) / 2 * h)
+    crop = np.zeros((2 * R, 2 * R, 3), np.uint8)
+    x0, x1, y0, y1 = max(0, cx - R), min(w, cx + R), max(0, cy - R), min(h, cy + R)
+    if x1 > x0 and y1 > y0: crop[y0 - cy + R:y1 - cy + R, x0 - cx + R:x1 - cx + R] = eye[y0:y1, x0:x1]
+    return crop
+def apart(crop, at, b, margin):
+    """How many of an eye's 1920 pixels the art in box b stands further right in the left eye, None if unclear. margin: around the art,
+    whose place in the picture is only known before the mod moved it."""
+    import numpy as np
+    w, h = W // 2, H
+    cx, cy = round((at[0] + 1) / 2 * w), round((1 - at[1]) / 2 * h)
+    x0, x1 = round((b[0] + 1) / 2 * w) - cx + R - margin, round((b[2] + 1) / 2 * w) - cx + R + margin
+    y0, y1 = max(0, round((1 - b[3]) / 2 * h) - cy + R - 3), min(2 * R, round((1 - b[1]) / 2 * h) - cy + R + 3)
+    low, high = max(0, R - cx), min(2 * R, w - cx + R)  # the crop's columns that are on the screen
+    x0, x1 = max(low, x0), min(high, x1)
+    if x1 - x0 < 8 or y1 - y0 < 8: return None
+    grey = crop.astype(np.float32).max(2); left, right = grey[:, :2 * R], grey[:, 2 * R:]
+    part = left[y0:y1, x0:x1]; part = part - part.mean(); best, score = 0, -1.
+    for s in range(-45, 46):
+        if x0 - s < low or x1 - s > high: continue
+        other = right[y0:y1, x0 - s:x1 - s]; other = other - other.mean()
+        c = float((part * other).sum() / (np.sqrt((part ** 2).sum() * (other ** 2).sum()) + 1e-6))
+        if c > score + 1e-4 or (abs(c - score) <= 1e-4 and abs(s) < abs(best)): best, score = s, c
+    return best if score > .6 else None
+
+def keep_frame(source, stem, to, index, step):
+    """The draws and crops of both eyes around each group; the large picture is deleted."""
+    from PIL import Image
+    import numpy as np
+    j = json.loads((source / f"{stem}.json").read_text())
+    draws, picture, found = j["draws"], source / f"{stem}.ppm", []
+    if picture.exists():
+        shown = pixels(picture); half = shown.shape[1] // 2; left, right = shown[:, :half], shown[:, half:]
+        for n, (kind, (x, y), parts) in enumerate(groups(draws)[:8]):
+            crop = f"{index:04}-{kind}{n}.png"
+            Image.fromarray(np.concatenate([cut(e, x, y) for e in (left, right)], 1)).save(to / crop)
+            found.append({"kind": kind, "at": [x, y], "crop": crop, "parts": [{"name": name(d), "box": box(d)} for d in parts]})
+        if index % 10 == 0: Image.fromarray(shown[::2]).save(to / f"{index:04}-all.jpg", quality=88)
+        picture.unlink()
+    (to / f"{index:04}.json").write_text(json.dumps({"step": step, "groups": found, "targets": j["targets"], "draws": draws}))
+    return j, found
+
+def report(folder):
+    from PIL import Image, ImageDraw
+    import numpy as np
+    for d in sorted(x for x in Path(folder).iterdir() if (x / "steps.json").exists()):
+        frames = [(f.stem, json.loads(f.read_text())) for f in sorted(d.glob("[0-9]" * 4 + ".json"))]
+        lines = [f"## {d.name}: {len(frames)} frames", *json.loads((d / "steps.json").read_text()), ""]
+        for kind in ("enemy", "pointer"):
+            kinds, uneven, measured = collections.OrderedDict(), [], 0
+            for stem, f in frames:
+                for g in f["groups"]:
+                    if g["kind"] != kind: continue
+                    crop = np.asarray(Image.open(d / g["crop"]).convert("RGB"))
+                    for q in g["parts"]: q["apart"] = apart(crop, g["at"], q["box"], 18 if kind == "enemy" else 6)
+                    kinds.setdefault(" | ".join(q["name"] for q in g["parts"]), []).append((stem, f["step"], g))
+                    known = [q["apart"] for q in g["parts"] if q["apart"] is not None]
+                    measured += len(known) > 1
+                    if known and max(known) - min(known) > 3: uneven.append((max(known) - min(known), stem, g))
+            total = sum(map(len, kinds.values()))
+            lines += [f"### {kind}: {total} groups in {len(kinds)} compositions, in the order they first came (parts in the order the game draws them)"]
+            tiles = []
+            for i, (key, seen) in enumerate(kinds.items()):
+                stem, step, g = seen[0]
+                lines += [f"{i + 1}. {len(seen)} times, first {stem} ({step}), last {seen[-1][0]}; crop {g['crop']}",
+                          *(f"     {q['name']}   apart {q['apart'] if q['apart'] is not None else 'unclear'}" for q in g["parts"])]
+                tiles.append((f"{i + 1}: {stem} {step}", g["crop"]))
+            left_behind = [(s, g["crop"]) for s, f in frames for g in f["groups"] if g["kind"] == kind and kind == "enemy" and any("LABEL NOT MOVED" in q["name"] for q in g["parts"])]
+            if kind == "enemy": lines += [f"!! {len(left_behind)} groups with a number or \"!\" left on the game's plane: {', '.join(c for _, c in left_behind[:12])}" if left_behind else "no number was left on the game's plane"]
+            lines += [f"!! {len(uneven)} of {total} with parts more than 3 of 1920 pixels apart from each other (measured from the pictures, the background can mislead it): "
+                      + ", ".join(f"{g['crop']} ({n})" for n, _, g in sorted(uneven, key=lambda u: -u[0])[:12]) if uneven else f"all parts within 3 pixels of each other in the {measured} of {total} groups where two or more could be measured", ""]
+            for part, chosen in (("kinds", tiles), ("uneven", [(f"{s} {n} px", g["crop"]) for n, s, g in sorted(uneven, key=lambda u: -u[0])])):
+                chosen = [c for c in chosen if (d / c[1]).exists()][:40]
+                if not chosen: continue
+                sheet = Image.new("RGB", (4 * 480, (len(chosen) + 3) // 4 * 260)); draw = ImageDraw.Draw(sheet)
+                for i, (text, crop) in enumerate(chosen):
+                    x, y = i % 4 * 480, i // 4 * 260
+                    sheet.paste(Image.open(d / crop).resize((476, 238)), (x, y + 16)); draw.text((x + 2, y + 2), text, fill=(255, 255, 255))
+                sheet.save(d / f"sheet-{kind}-{part}.png")
+        moved = collections.Counter(name(q) for _, f in frames for q in f["draws"] if q["tri"] and flat(q) and q.get("marker") and q["marker"]["moved"] and role(q) != "crosshair")
+        lines += [f"!! drawn on the HUD's plane and moved: {dict(moved)}" if moved else "nothing on the HUD's plane was moved but the crosshair"]
+        starts_ = sorted(d.glob("start-*.png"))
+        if starts_:
+            sheet = Image.new("RGB", (4 * 480, (len(starts_[:40]) + 3) // 4 * 290)); draw = ImageDraw.Draw(sheet)
+            for i, f in enumerate(starts_[:40]): sheet.paste(Image.open(f).convert("RGB").resize((476, 268)), (i % 4 * 480, i // 4 * 290 + 16)); draw.text((i % 4 * 480 + 2, i // 4 * 290 + 2), f.stem, fill=(255, 255, 255))
+            sheet.save(d / "sheet-start.png")
+        (d / "report.txt").write_text("\n".join(lines) + "\n"); print("\n".join(lines), f"\n{d}: report.txt, sheet-*.png\n")
+if a.report: sys.exit(report(a.report))
+
+def there():  # the same on another machine, for as long as this one finds that nobody plays
+    far, over = ".cache/pharos-look", threading.Event()
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", a.on]
+    def ask():
+        ok = not sh(os.path.expanduser(a.free), timeout=150)[0]
+        sh(*ssh, f"touch {far}/free" if ok else f"rm -f {far}/free")
+        return ok
+    def guard():
+        while not over.wait(30): ask()
+    subprocess.run([*ssh, f"mkdir -p {far}/out"], check=True)
+    subprocess.run(["rsync", "-aR", *(f"{here}/./tools/{f}" for f in ("lab", "ref", "locations.txt", "npc-re/userplaying.sh")), f"{a.on}:{far}/"], check=True)
+    subprocess.run(["rsync", "-a", "--delete", f"{a.mod}/", f"{a.on}:{far}/mod/"], check=True)
+    if not ask() and not a.dry: print(f"not free: {a.free}"); return 3
+    threading.Thread(target=guard, daemon=True).start()
+    command = shlex.join(["tools/lab/marker-look", "--instance", I, "--mod", "mod", "--out", "out", "--gate", a.gate, "--beat", "free",
+                          *(["--marker-key", a.marker_key] if a.marker_key else []), *(["--dry"] if a.dry else []), *a.launch])
+    try:
+        return subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
+    except KeyboardInterrupt:
+        sh(*ssh, f"rm -f {far}/free"); print(f"stopping on {a.on}: check `quiver --machine {a.on} lab list`"); return 1
+    finally:
+        over.set()
+        if not a.dry: subprocess.run(["rsync", "-a", f"{a.on}:{far}/out/", f"{a.out}/{a.on}/"])
+if a.on: Path(a.out).mkdir(parents=True, exist_ok=True); sys.exit(there())
+
+# ---- Whether it may run ------------------------------------------------------------------------------------------
+class Stop(Exception):
+    def __init__(self, code, why): super().__init__(why); self.code = code
+def free():
+    if a.beat:
+        f = Path(a.beat)
+        return "" if f.exists() and time.time() - f.stat().st_mtime < 240 else "the other machine says somebody plays, or is gone"
+    code, text = sh(os.path.expanduser(a.free), timeout=150)
+    return text.strip()[:300] or "somebody plays" if code else ""
+def hang():
+    return next((f"{f}: {f.read_text().strip()}" for f in (gate / "HANG", out / "HANG") if f.exists()), "")
+def hang_runs():  # "" when A, A0 and H are through and clean, as tools/lab/half-check asks
+    left = []
+    for run in ("A", "A0", "H"):
+        d, n = gate / run, gate / run / "rounds"
+        done = int(n.read_text()) if n.exists() else 0
+        if (d / "hung").exists() or 5 in [json.loads(f.read_text()).get("result") for f in d.glob("r*/settings.json")]: return f"run {run} hung"
+        if done < 30: left.append(f"{run} {done}/30")
+    return "not through: " + ", ".join(left) if left else ""
+def xids(since):
+    code, text = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}")
+    if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
+    return [l for l in text.splitlines() if "Xid" in l]
+def memory(): return int(re.search(r"MemAvailable: +(\d+)", Path("/proc/meminfo").read_text())[1]) / 2**20
+def field(manifest, key): return (re.search(rf'^{key} = "?([^"\n]*)', manifest, re.M) or [0, ""])[1]
+
+code, state = lab("show", I)
+if code: sys.exit(state)
+manifest = state.split("# state:")[0]
+if field(manifest, "game") != "ubisoft:3539": sys.exit(f"{I} isn't Origins")
+if field(manifest, "net") != "quiver-only": sys.exit(f"{I} has an open network: quiver lab edit {I} net=quiver-only")
+if field(manifest, "graphics"): sys.exit(f"{I} has a graphics profile, which would replace settings: quiver lab edit {I} graphics=")
+if '"container_up": true' in state: sys.exit(f"{I} is up: whose is it? (quiver lab list)")
+own_display = f"{field(manifest, 'width')}x{field(manifest, 'height')}@{field(manifest, 'refresh')}"
+mod = Path(a.mod)
+if not (mod / "d3d11.dll").exists() or b"uidump FRAMES" not in (mod / "d3d11.dll").read_bytes(): sys.exit(f"{mod} isn't a build with the lab verb uidump")
+if save not in lab("fixture", "list", I)[1]: sys.exit(f"{I} has no save {save}: quiver lab fixture list {I}")
+try: import numpy, PIL  # noqa: E401
+except ImportError as e: sys.exit(f"{e}: the pictures are cut here")
+xids(time.time())  # the kernel's log can be read
+why = hang_runs()
+say(f"build {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; hang runs: {hang() or why or 'A, A0 and H are clean'}")
+if a.dry: say(f"would run: {' '.join(a.launch)}; {free() or 'nobody plays'}"); sys.exit(0)
+if hang(): say("STOP: " + hang()); sys.exit(4)
+if why and "window" in a.launch: say("STOP: `window` runs the head window: " + why); sys.exit(4)
+
+# ---- One launch --------------------------------------------------------------------------------------------------
+class Launch:
+    def __init__(self, name):
+        self.name, self.dir, self.set, self.notes = name, out / name, base | starts[name], []
+        if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
+        self.dir.mkdir(parents=True)
+        self.began, self.folder, self.over, self.ended, self.quiet = time.time(), None, None, threading.Event(), None
+        self.step, self.frames, self.found, self.lock, self.writer = "start", 0, [], threading.Lock(), None
+    def note(self, s): self.notes.append(s); say("  " + s)
+    def guard(self):  # beside everything else: the lab's commands can take minutes
+        while not self.ended.wait(10):
+            try:
+                if x := xids(self.began): self.over = Stop(5, "Xid: " + x[0])
+                elif why := free(): self.over = Stop(3, "not free: " + why)
+            except Stop as s: self.over = s
+            if self.over:
+                end_running()
+                if self.over.code == 3: lab("down", I, timeout=60)  # the person comes first
+                return
+    def log(self): return (self.folder / "pharos.log").read_text(errors="replace") if self.folder and (self.folder / "pharos.log").exists() else ""
+    def check(self):
+        if self.over: raise self.over
+        if self.quiet is not None and "last step: still no Present" in self.log()[self.quiet:]: raise Stop(5, "no Present for 3 s")
+    def do(self, *c, timeout=120):
+        code, text = lab(*c, timeout=timeout)
+        self.check()
+        if code:
+            if '"exited"' in lab("status", I, "--json", timeout=20)[1]: raise Stop(1, "the game has ended")
+            raise Stop(1, f"{' '.join(map(str, c[:3]))}: {text.strip()[-300:]}")
+        return text
+    def pause(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end: time.sleep(min(.5, max(0, end - time.time())))
+        self.check()
+
+    def cutter(self):  # turns the mod's large pictures into crops while the game runs
+        source = self.folder / "uidump"
+        while True:
+            last = self.ended.is_set()
+            for f in sorted(source.glob("*.json")) if source.exists() else []:
+                try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step)
+                except Exception as e: say(f"frame {f.stem}: {type(e).__name__}: {e}"); found, j = [], {"targets": []}
+                f.unlink()
+                with self.lock: self.frames += 1; self.found = found; self.targets = j["targets"]
+            if last: return
+            time.sleep(.1)
+    def start_pictures(self, launched):  # up to the title; nothing of the main menu is kept
+        for i in range(400):
+            if launched.is_set() or self.over: return
+            f = self.dir / f"start-{i:03}-{time.time() - self.began:05.1f}s.png"
+            subprocess.run(["quiver", "lab", "shot", I, str(f), "--settle", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            if not f.exists(): time.sleep(.3); continue
+            seen = subprocess.run([here / "tools/lab/screen", f], capture_output=True, text=True).stdout.split()[:1]
+            if seen == ["menu"]: f.unlink(); return
+            small = subprocess.run(["magick", f, "-resize", "1920x", f"{f}.tmp.png"]); small.returncode or os.replace(f"{f}.tmp.png", f)
+            if seen == ["title"]: return
+
+    def begin(self):
+        say(f"launch {self.name}: " + " ".join(f"{k}={v}" for k, v in self.set.items()))
+        if why := free(): raise Stop(3, "not free: " + why)
+        end = time.time() + 30
+        while memory() < 14:
+            if time.time() > end: raise Stop(1, f"only {memory():.1f} GB of memory free and a launch needs 14 (Origins about 8, 6 stay free)")
+            time.sleep(2)
+        if shutil.disk_usage(root).free < 20e9 or shutil.disk_usage(out).free < 20e9: raise Stop(1, "less than 20 GB of disk free")
+        threading.Thread(target=self.guard, daemon=True).start()
+        self.do("up", I, timeout=300)
+        self.do("fixture", "install", I, save)
+        self.do("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=0", "RefreshRate=165", "WindowMode=3", f"FullscreenWidth={W}", f"FullscreenHeight={H}", "MaxFPS=0")))
+        if self.set["head.mode"] != "off": self.writer = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", root / "hypxr-eyes"])
+        runs = lambda: {d.name for d in (root / "runs").glob("r*") if d.name[1:].isdigit()}
+        before, seen_title = runs(), threading.Event()
+        pictures = threading.Thread(target=self.start_pictures, args=(seen_title,), daemon=True); pictures.start()
+        code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in self.set.items()), timeout=420)
+        new = runs() - before
+        self.folder = root / "runs" / max(new, key=lambda n: int(n[1:])) if new else None
+        self.check()
+        if code or not new: raise Stop(1, "not launched: " + text.strip()[-400:])
+        pictures.join(150); seen_title.set()
+        code, text = sh(here / "tools/lab/dt", "--instance", I, "--story", timeout=330)
+        self.check()
+        if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
+        self.quiet = len(self.log())
+        self.pause(3)
+        self.worker = threading.Thread(target=self.cutter); self.worker.start()
+        self.note(f"{self.folder.name}: in the world after {time.time() - self.began:.0f} s")
+        shown = [l for l in self.log().splitlines() if "stereo: " in l]
+        self.note("log: " + (shown[-1][-160:] if shown else "no line about 3D"))
+
+    def dump(self, frames=1, every=4, wait=True):
+        with self.lock: want = self.frames + frames
+        self.do("call", I, "uidump", frames, every)
+        end = time.time() + 20 + frames * every / 20
+        while wait and time.time() < end:
+            self.check()
+            with self.lock:
+                if self.frames >= want: return self.found, self.targets
+            time.sleep(.1)
+        if wait: raise Stop(1, "uidump wrote no frame")
+    def dumping(self): return json.loads(re.search(r'\{[^{}]*"left"[^{}]*\}', self.do("call", I, "uidump"))[0])["left"] > 0
+    def stop_dump(self): self.do("call", I, "uidump", 0); self.pause(1)
+    def mouse(self, *c): self.do("exec", I, "--", "xdotool", *c)
+    def turn(self, yaw, pitch, tolerance=3): self.do("turn", I, f"{(yaw + 180) % 360 - 180:.1f}", pitch, "--tolerance", tolerance)
+    def where(self): j = json.loads(self.do("where", I)); return j.get("result", j) if "camera" not in j else j
+
+    def alert_(self):
+        self.step = "at the save"; self.dump()
+        self.do("teleport", I, "--no-turn", "--", *post)
+        self.do("key", I, "c")  # crouched
+        self.turn(0, -5)
+        self.step = "sneaking"; self.dump(40, 12, wait=False)
+        for _ in range(8): self.do("key", I, "w", "--hold", 350); self.pause(.4)
+        self.stop_dump()
+        # Seen: upright in front of the guards. Every sixth frame, so that a flash of a tenth of a second is in one of them.
+        self.step = "being seen"; self.do("key", I, "c"); self.dump(400, 6, wait=False)
+        for yaw in (0, 90, 180, 270, 0): self.turn(yaw, -5, 8); self.do("key", I, "w", "--hold", 500); self.pause(3)
+        self.step = "fight"
+        for _ in range(6):
+            self.mouse("click", "2")  # lock on
+            for _ in range(4): self.mouse("click", "1"); self.pause(.4)
+        self.stop_dump()
+        self.step = "crosshair"; self.mouse("mousedown", "3")
+        try: self.pause(2); self.dump(3, 10)
+        finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
+    def set_marker(self):
+        """A marker about 150 m away: the pointer beside the map's middle, where the player is, and the key the map has for it."""
+        me = self.where()["player"]
+        _, before = self.dump(); self.pause(2); before = before + self.dump()[1]
+        for key in [a.marker_key] if a.marker_key else ["f", "click 2", "x", "r", "space"]:
+            self.do("key", I, "m"); self.pause(5)
+            self.mouse("mousemove", str(int(W * .5)), str(int(H * .4))); self.pause(1)
+            self.mouse(*key.split()) if key.startswith("click") else self.do("key", I, key)
+            self.pause(1.5); self.do("key", I, "m"); self.pause(5)
+            once = self.dump()[1]; self.pause(2); again = self.dump()[1]
+            new = [t for t in once if t in again and all(math.dist(t, b) > 3 for b in before) and math.dist(t[:2], me[:2]) > 25]
+            if len(new) == 1:
+                x, y = new[0][0] - me[0], new[0][1] - me[1]
+                self.note(f"marker set with {key!r}: {math.hypot(x, y):.0f} m away, heading {math.degrees(math.atan2(y, x)):.0f}"); return
+            say(f"  {key!r} on the map: {len(new)} new places")
+        self.note("!! no marker could be set on the map: only the save's own pointers were looked at. Find the key and give --marker-key")
+    def markers_(self):
+        self.step = "at the save"; self.set_marker()
+        pointers = collections.Counter()
+        for pitch in (0, -35, 35) if self.name == "markers" else (0,):
+            for yaw in range(0, 360, 30):
+                self.step = f"yaw {yaw} pitch {pitch}"; self.turn(yaw, pitch)
+                pointers[sum(g["kind"] == "pointer" for g in self.dump()[0])] += 1
+        self.note(f"looks with 0, 1, 2 ... pointers: {dict(sorted(pointers.items()))}")
+        if not pointers.keys() - {0}: self.note("!! no pointer at a screen edge was recognised")
+        self.step = "turning"; self.dump(150, 20, wait=False)  # 50 s at 60 fps
+        yaw = 0
+        while self.dumping(): yaw += 3; self.turn(yaw, 0, 1)
+        self.note(f"turned slowly by {yaw} degrees")
+    window_ = markers_
+
+    def keep(self):
+        for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):
+            for d in (self.folder, root):
+                if d and (d / f).exists(): shutil.copy2(d / f, self.dir / f); break
+        kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(self.began)}")[1]
+        (self.dir / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
+        (self.dir / "build.txt").write_text(f"{hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()}  d3d11.dll\n")
+        (self.dir / "steps.json").write_text(json.dumps(self.notes, indent=1))
+    def run(self):
+        result = 0
+        try: self.begin(); getattr(self, self.name + "_")()
+        except Stop as s: result = (self.over or s).code; self.notes.append(f"STOP: {self.over or s}"); say(self.notes[-1])
+        except KeyboardInterrupt: result = 1; self.notes.append("STOP: interrupted"); say(self.notes[-1])
+        except Exception as e: result = 1; self.notes.append(f"STOP: {type(e).__name__}: {e}"); say(self.notes[-1])
+        finally:
+            self.ended.set()
+            if hasattr(self, "worker"): self.worker.join(120)
+            if result != 5 and not self.over:  # an Xid can come just before the end
+                try:
+                    if x := xids(self.began): result = 5; say("STOP: Xid: " + x[0])
+                except Stop: pass
+            if result == 5:
+                gate.mkdir(parents=True, exist_ok=True)
+                (gate / "HANG").write_text(f"marker-look {self.name}, {self.folder and self.folder.name}: {self.dir.resolve()}\n")
+                time.sleep(8)  # the kernel's lines
+            try: self.keep()
+            except Exception as e: say(f"not everything was kept: {e}")
+            lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
+            if code and '"container_up": true' in lab("show", I)[1]: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
+            if self.writer:
+                self.writer.terminate()
+                try: self.writer.wait(10)
+                except subprocess.TimeoutExpired: self.writer.kill()
+                (root / "hypxr-eyes").unlink(missing_ok=True)
+            if self.folder: shutil.rmtree(self.folder / "uidump", ignore_errors=True)
+        say(f"launch {self.name}: {'done' if not result else 'not finished'} after {time.time() - self.began:.0f} s, {self.frames} frames")
+        return result
+
+result = 0
+out.mkdir(parents=True, exist_ok=True)
+code, text = lab("edit", I, f"display={W}x{H}@165")
+if code: sys.exit(text)
+try:
+    for one in a.launch:
+        if result := Launch(one).run(): break
+finally:
+    code, text = lab("edit", I, f"display={own_display}")
+    say(f"{I} has display={own_display} again" if not code else f"SET {I} BACK YOURSELF: quiver lab edit {I} display={own_display}: {text.strip()[-200:]}")
+report(out)
+sys.exit(result)
