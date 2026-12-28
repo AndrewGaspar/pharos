@@ -10,6 +10,7 @@ enum class Work { compute, graphics, copy, structure, streamline, after };
 void attach();
 void begin(ID3D12CommandList* list, ID3D12PipelineState* pipeline);     // created open, or after Reset
 void pipeline(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pipeline);
+void targets(ID3D12GraphicsCommandList* list, const std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& views);  // draws are told apart by them
 void work(ID3D12CommandList* list, Work what);                          // before it is recorded
 void indirect(ID3D12GraphicsCommandList* list);                         // the pipeline says which kind
 void close(ID3D12GraphicsCommandList* list);                            // before Close

@@ -315,7 +315,7 @@ def check_times(light, heavy):
         expect(len(compute) == 1, f"{path}: {len(compute)} compute passes, not 1")
         expect(abs(sum(r[1] for r in rows) - head["gpu"]) < 0.01 * head["gpu"] + 0.001, f"{path}: the passes don't add up to the total")
         expect(all(r[1] >= 0 for r in rows) and head["gpu"] > 0, f"{path}: no time, or a negative one")
-        expect(any(r[3] == "draws" for r in rows), f"{path}: no draws")
+        expect(any(r[3].startswith("draws to ") for r in rows), f"{path}: no draws")
         found.append((compute[0][1] if compute else 0, head["gpu"]))
     (a, a_all), (b, b_all) = found
     print(f"  times: compute pass {a:.4f} ms with 40 dispatches and {b:.4f} ms with 400; all lists {a_all:.3f} and {b_all:.3f} ms")

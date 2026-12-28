@@ -39,6 +39,13 @@ WORK(ID3D12GraphicsCommandList6, DispatchMesh);
 TIMED(L, SetPipelineState, ID3D12PipelineState* p) { times::pipeline(list, p); };
 TIMED(L, ClearState, ID3D12PipelineState* p) { times::pipeline(list, p); };
 TIMED(L, Close) { times::close(list); };
+TIMED(L, OMSetRenderTargets, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, WINBOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE* ds) {
+  if (!times::g_phase.load(std::memory_order_relaxed)) return;
+  std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> views;
+  for (UINT i = 0; rt && i < (single ? std::min(n, 1u) : n); ++i) views.push_back(rt[i]);
+  if (ds) views.push_back(*ds);
+  times::targets(list, views);
+};
 TIMED(L, ExecuteIndirect, auto&&...) { times::indirect(list); };
 WORK(L, Dispatch, compute);
 WORK(L, DrawInstanced, graphics);
@@ -55,7 +62,15 @@ WORK(L, ClearUnorderedAccessViewFloat, copy);
 WORK(ID3D12GraphicsCommandList1, ResolveSubresourceRegion, copy);
 TIMED(ID3D12GraphicsCommandList4, SetPipelineState1, ID3D12StateObject*) { times::pipeline(list, nullptr); };
 WORK(ID3D12GraphicsCommandList4, DispatchRays, compute);
-WORK(ID3D12GraphicsCommandList4, BeginRenderPass, graphics);  // no stamp inside one
+TIMED(ID3D12GraphicsCommandList4, BeginRenderPass, UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* rt,
+      const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* ds, D3D12_RENDER_PASS_FLAGS) {
+  if (!times::g_phase.load(std::memory_order_relaxed)) return;
+  std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> views;
+  for (UINT i = 0; rt && i < n; ++i) views.push_back(rt[i].cpuDescriptor);
+  if (ds) views.push_back(ds->cpuDescriptor);
+  times::targets(list, views);
+  times::work(list, times::Work::graphics);  // here, because no stamp may come inside one
+};
 WORK(ID3D12GraphicsCommandList4, BuildRaytracingAccelerationStructure, structure);
 WORK(ID3D12GraphicsCommandList4, CopyRaytracingAccelerationStructure, structure);
 WORK(ID3D12GraphicsCommandList6, DispatchMesh, graphics);

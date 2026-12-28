@@ -95,8 +95,8 @@ presents=120
 Hold the picture still and write a number of cycles (1 to 50, 3 if empty) into a file named `probe-times` in the run folder. Results: `probe/times-N.txt`, one per cycle, and a summary in the log.
 Read one with `tools/lab/probe-report --times FILE --names NAMES.tsv`.
 
-- **How:** timestamps written into the game's own direct and compute lists, at each change of compute pipeline. Draws, copies with clears, acceleration structures and Streamline
-  each share one line.
+- **How:** timestamps written into the game's own direct and compute lists, at each change of compute pipeline. Draws get one line per set of render targets, by size and
+  format ("draws to 4096x4096:f53"). Copies with clears, acceleration structures and Streamline each share one line.
 - **Its own cost is in every result.** A cycle has three phases: stamps at the lists' ends only, all stamps, none. The log gives the frame time of each, the GPU time with few and with all
   stamps, and our own CPU time. If the frame times or GPU times differ much, don't trust the table.
 - **Reading it:** a stamp waits for everything before it, so work that overlaps is counted once, for the earlier pass. Work of the driver's own that vkd3d-proton holds back lands in a later

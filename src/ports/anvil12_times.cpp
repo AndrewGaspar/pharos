@@ -42,12 +42,12 @@ const Pipeline *const draws = &kinds[0], *const copies = &kinds[1], *const struc
 struct List {
   int phase{};
   bool finished{};
-  const Pipeline *pipeline{}, *last{};
+  const Pipeline *pipeline{}, *last{}, *targets = draws;
   bool compute{};
   std::vector<const Pipeline*> what;  // one for each stamp: what follows it. The last one has nothing
   std::vector<UINT> held;             // its blocks
   UINT64 ticks{};                     // our own time on the recording thread
-  void clear() { finished = false, pipeline = last = nullptr, compute = false, what.clear(), held.clear(), ticks = 0; }
+  void clear() { finished = false, pipeline = last = nullptr, targets = draws, compute = false, what.clear(), held.clear(), ticks = 0; }
 };
 struct Clock {
   ComPtr<ID3D12Fence> fence;
@@ -298,6 +298,34 @@ void pipeline(L* list, ID3D12PipelineState* state) {
   l->pipeline = pipeline_of(state);
   l->compute = l->pipeline && l->pipeline->text.find(" cs=") != std::string::npos;
 }
+void targets(L* list, const std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& views) {
+  if (g_phase.load(std::memory_order_relaxed) != all) return;
+  auto* l = list_of(list, false);
+  if (!l || l->phase != all) return;
+  Cost cost(l->ticks);
+  std::string text = "draws to";
+  for (auto handle : views) {
+    auto* v = handle.ptr ? view_at(handle) : nullptr;
+    if (!v || !v->res) {
+      text += " ?";
+      continue;
+    }
+    const auto& d = v->res->desc;
+    text += format(" %llux%u", d.Width, d.Height) + (d.DepthOrArraySize > 1 ? format("x%u", d.DepthOrArraySize) : "") +
+            format(":f%u", UINT(d.Format)) + (v->mip ? format(":m%u", v->mip) : "");
+  }
+  if (views.empty()) text += " nothing";
+  // By size and format, not by resource: a line stays the same from frame to frame. Never freed.
+  static std::mutex lock;
+  static std::map<std::string, std::unique_ptr<Pipeline>> known;
+  std::lock_guard guard(lock);
+  auto& entry = known[text];
+  if (!entry) {
+    entry = std::make_unique<Pipeline>();
+    entry->text = text;
+  }
+  l->targets = entry.get();
+}
 void work(ID3D12CommandList* list, Work what) {
   if (!list || g_phase.load(std::memory_order_relaxed) != all) return;
   auto* l = list_of(list, false);
@@ -305,7 +333,7 @@ void work(ID3D12CommandList* list, Work what) {
   Inside inside;
   Cost cost(l->ticks);
   const Pipeline* next = what == Work::compute      ? (l->pipeline ? l->pipeline : unknown)
-                         : what == Work::graphics   ? draws
+                         : what == Work::graphics   ? l->targets
                          : what == Work::copy       ? copies
                          : what == Work::structure  ? structures
                          : what == Work::streamline ? evaluate
