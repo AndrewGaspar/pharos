@@ -83,10 +83,10 @@ ProtonDB rates it gold from 177 reports. NVIDIA logged a driver hang at one temp
 - **Online parts**: Ubisoft Connect, Vivox voice, Ubisoft's Aegir and Harbour service libraries, a store and
   telemetry (static). No anti-cheat was found (`quiver lab brief`). The game is single-player, but has online
   rewards, so a mod must leave progression, currency and networking alone.
-- **It starts through Ubisoft Connect, not through Quiver yet** (*live*, 2026-12-27, rayblaster, unmodified, the same
-  install and Proton). Through Quiver, in two lab runs and one normal start, the game asks for its token, gets an answer
-  and exits by itself with code 0 about 0.04 s later. The cause is on Quiver's side and not known; the Quiver project has
-  it. Until that is solved, nothing of this port can run in the lab.
+- **It starts through Quiver** (*live*, 2026-12-28, rayblaster, unmodified, Quiver r2700): past its licence check, played
+  and saved in by the person, reported by the Quiver project. Before Quiver's fix it asked for its token, got an answer
+  and exited by itself with code 0 about 0.04 s later (two lab runs and one normal start), while a start through Ubisoft
+  Connect worked. Quiver now passes on the ownership list Ubisoft issues. Not yet started in the lab with the fix.
 - Whether it starts without a sign-in is the first thing to check live. A 2025 report says it could not be
   played offline on Linux (public, GamingOnLinux).
 

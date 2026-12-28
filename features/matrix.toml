@@ -69,7 +69,7 @@ name = "Shadows"
 mod = "Andon"
 survey = true
 priority = true
-note = "D3D12, the newer engine it shares with Resynced. Starts through Ubisoft Connect, but not through Quiver yet, so nothing can run in the lab"
+note = "D3D12, the newer engine it shares with Resynced. Starts through Quiver since 2026-12-28; no lab run yet"
 doing = "the agent on Shadows"
 
 [[game]]
