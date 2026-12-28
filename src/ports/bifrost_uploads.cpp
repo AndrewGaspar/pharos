@@ -1,5 +1,6 @@
 #include "ports/bifrost_uploads.h"
 
+#include <smmintrin.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -96,6 +97,20 @@ void observe_uploads(ID3D12Device* dev) {
   if (dual::enabled()) aco::hook_vtable(dev, port::reserved, reinterpret_cast<void*>(reserved));
 #endif
 }
+// Upload memory isn't cached, so an ordinary copy reads it a few bytes at a time: 20 us for a 2560-byte camera
+// block, against 0.4 us with streaming loads (measured, RTX 5070 laptop).
+__attribute__((target("sse4.1"))) void read_uncached(void* to, const void* from, size_t bytes) {
+  static const bool streaming = __builtin_cpu_supports("sse4.1");
+  auto* out = static_cast<BYTE*>(to);
+  auto* in = static_cast<const BYTE*>(from);
+  if (streaming && !(reinterpret_cast<UINT64>(in) % 16)) {
+    _mm_mfence();
+    for (; bytes >= 16; bytes -= 16, in += 16, out += 16)
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(out),
+                       _mm_stream_load_si128(reinterpret_cast<__m128i*>(const_cast<BYTE*>(in))));
+  }
+  memcpy(out, in, bytes);
+}
 std::vector<float> read_constants(D3D12_GPU_VIRTUAL_ADDRESS address, UINT bytes) {
   if (!address || !bytes || bytes > 65536 || bytes % sizeof(float)) return {};
   timing::Scope timed(timing::Site::constants);
@@ -109,7 +124,7 @@ std::vector<float> read_constants(D3D12_GPU_VIRTUAL_ADDRESS address, UINT bytes)
   void* mapped = nullptr;
   if (FAILED(b->owner->Map(0, &read, &mapped))) return {};
   std::vector<float> values(bytes / sizeof(float));
-  memcpy(values.data(), static_cast<char*>(mapped) + offset, bytes);
+  read_uncached(values.data(), static_cast<char*>(mapped) + offset, bytes);
   b->owner->Unmap(0, &written);
   return values;
 }
