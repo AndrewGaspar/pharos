@@ -1840,13 +1840,12 @@ bool cam_bind_marker(ID3D11DeviceContext* ctx, MarkerRole role, MarkerGroup::Ste
     const bool hud_tracked = !title::origins && cs->marker_screen && role != MarkerRole::Reticle;
     const bool label = role == MarkerRole::Label;
     if (hud_tracked) *group = {{}, label ? MarkerGroup::Anchor::Label : MarkerGroup::Anchor::None, false};
-    else if (cs->marker_screen) *group = cs->group.next_hud(role);
+    else if (cs->marker_screen) *group = MarkerGroup::next_hud(role);
     else *group = cs->group.next(title::origins && role == MarkerRole::Bracket ? MarkerRole::Icon : role);
     if (group->skip) return false;
     if (cs->target_offset == UINT(-1)) cs->target_offset = put_targets(cs);
     target_offset = cs->target_offset;
     MarkerView eyes[] = {cs->marker[0], cs->marker[1]};
-    if (cs->marker_screen && role == MarkerRole::EdgeText) eyes[0].scale.w = eyes[1].scale.w = -1;
     if (hud_tracked) eyes[0].scale.w = eyes[1].scale.w = label ? 5 : 4;
     if ((cs->marker_screen || !title::origins) && role == MarkerRole::Reticle) {
       eyes[0].scale.w = eyes[1].scale.w = 2;
