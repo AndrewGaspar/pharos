@@ -7,7 +7,6 @@
 #include <smmintrin.h>
 
 #include <algorithm>
-#include <bit>
 #include <cwchar>
 #include <map>
 #include <memory>
@@ -115,14 +114,10 @@ void work(ID3D12CommandList* list) {
 // ---------------------------------------------------------------- settings
 struct Settings {
   double distance{};  // metres to the camera's right
-  std::vector<std::string> groups;  // of rules
+  std::string names;  // of groups of rules
+  rows::Groups groups;
   bool operator==(const Settings&) const = default;
-  bool on(const rows::Rule& r) const { return std::find(groups.begin(), groups.end(), r.group) != groups.end(); }
-  std::string names() const {
-    std::string text;
-    for (const auto& g : groups) text += (text.empty() ? "" : ",") + g;
-    return text;
-  }
+  bool on(const rows::Rule& r) const { return r.in(groups); }
 };
 // The run folder's anvil12-shift.ini, which can be written from outside while the game runs, before the game folder's.
 std::wstring text(const wchar_t* key) {
@@ -136,15 +131,10 @@ Settings settings() {
   Settings s;
   s.distance = wcstod(text(L"distance").c_str(), nullptr);
   if (!(std::abs(s.distance) <= 10)) s.distance = 0;
-  auto names = text(L"groups");
-  if (names.empty()) names = L"main";
-  std::string name;
-  for (const wchar_t c : names + L",") {
-    if (c > L' ' && c < 127 && c != L',') name += char(c);
-    if (c != L',' || name.empty()) continue;
-    s.groups.push_back(name);
-    name.clear();
-  }
+  for (const wchar_t c : text(L"groups"))
+    if (c > L' ' && c < 127) s.names += char(c);
+  if (s.names.empty()) s.names = "main";
+  s.groups = rows::groups(s.names);
   return s;
 }
 
@@ -199,18 +189,10 @@ struct Block {
   std::vector<float> now, original;  // as it lies there, and as the game wrote it
   camera::View view{};
   camera::Main camera;  // of a main view's own block
-  // Which rule let the row at this float move; nullptr if it is only put back.
-  const rows::Rule* rule_of(const Settings& s, const std::vector<camera::Field>& fields, UINT at) const {
-    for (const auto& f : fields)
-      if (at >= f.at && at < f.at + f.vectors * 4u)
-        for (const auto* r : rules)
-          if (s.on(*r) && r->allows(f.at / 4)) return r;
-    return nullptr;
-  }
-  void sort(const Settings& s, const camera::Field& f, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) const {
+  std::vector<const rows::Rule*> on(const Settings& s) const {
     std::vector<const rows::Rule*> on;
     std::copy_if(rules.begin(), rules.end(), std::back_inserter(on), [&](const auto* r) { return s.on(*r); });
-    rows::sort(on, f, move, stay);
+    return on;
   }
 };
 using camera::apart;
@@ -364,24 +346,13 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
     std::vector<camera::Field> fields;
     // A shadow map is the same for every eye, and so is all the data in its own camera's block.
     std::vector<camera::Field> stay;
-    if (g_settings.distance && b.view != camera::View::other &&
-        std::any_of(b.rules.begin(), b.rules.end(), [](const auto* r) { return g_settings.on(*r); }))
+    const auto on = b.on(g_settings);
+    if (g_settings.distance && b.view != camera::View::other && !on.empty())
       for (const auto& f : camera::find(next.data(), next.size(), b.view == camera::View::main ? b.camera : main))
-        b.sort(g_settings, f, fields, stay);
+        rows::sort(on, f, fields, stay);
     camera::move(next.data(), fields, b.view == camera::View::main ? b.camera : main, g_settings.distance);
-    // Nothing is copied from another block, and only coordinates are changed. A value that can't be one means this isn't the block
-    // that the shader's rows describe: it stays as the game wrote it.
-    for (size_t i = 0; i < next.size(); ++i) {
-      if (!memcmp(&next[i], &b.original[i], 4) || camera::plausible(b.original[i], next[i], g_settings.distance)) continue;
-      static unsigned logged;
-      const auto* rule = b.rule_of(g_settings, fields, UINT(i & ~size_t(3)));
-      if (logged++ < 32)
-        ACO_LOG("shift: left a block alone: row %u.%c would go from %g (0x%08x) to %g. Shader %s %s", UINT(i / 4), "xyzw"[i % 4], b.original[i],
-                std::bit_cast<UINT>(b.original[i]), next[i], rule ? rule->digest.c_str() : "?", rule ? rule->name.c_str() : "?");
-      ++g_total.implausible;
-      next = b.original, fields.clear();
-      break;
-    }
+    // Nothing is copied from another block, and only coordinates are changed.
+    if (!rows::coordinates_only("shift", b.original.data(), next.data(), fields, on, g_settings.distance)) ++g_total.implausible, fields.clear();
     if (g_report_in)
       for (const auto* rule : b.rules) {
         if (!g_settings.on(*rule)) continue;
@@ -406,7 +377,7 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
           ++g_total.raced;
           continue;
         }
-        if (steps::g_on) steps::wrote(b.rule_of(g_settings, fields, UINT(i)), b.at.va, UINT(i / 4), b.list, &b.now[i], &next[i]);
+        if (steps::g_on) steps::wrote(rows::mover(on, fields, UINT(i)), b.at.va, UINT(i / 4), b.list, &b.now[i], &next[i]);
         put(b.memory + i * 4, &next[i], &b.now[i]);
       }
       if (!memcmp(&next[i], &b.original[i], 16)) continue;
@@ -492,13 +463,9 @@ void pace() {
   ACO_LOG("shift: three presents in a row over 100 ms and three times the usual %.1f ms: back to 0", g_pace.usual);
   g_settings.distance = 0, g_pace.since = 0, g_pace.slow = 0;
 }
-void announce(const Settings& s) {
-  for (const auto& g : s.groups)
-    if (!rows::has_group(g)) ACO_LOG("shift: no rule has the group %s", g.c_str());
-}
 void present() {
   std::lock_guard guard(g_lock);
-  if (!g_frame++) announce(g_settings);
+  if (!g_frame++) rows::announce("shift", g_settings.names);
   pace();
   if (g_settings.distance) ++g_total.frames;
   if (g_report_in && !--g_report_in) report();
@@ -510,8 +477,8 @@ void present() {
     if (auto s = settings(); !(s == asked)) {
       asked = s;
       if (g_total.frames) report();
-      ACO_LOG("shift: distance is now %.4f m, groups %s (usually %.1f ms a present)", s.distance, s.names().c_str(), g_pace.usual);
-      announce(s);
+      ACO_LOG("shift: distance is now %.4f m, groups %s (usually %.1f ms a present)", s.distance, s.names.c_str(), g_pace.usual);
+      rows::announce("shift", s.names);
       g_settings = std::move(s);
       g_tally.clear();
       g_total = {};
@@ -529,7 +496,7 @@ void attach() {
   if (!on) return;
   g_settings = settings();
   if (g_settings.distance) g_report_in = 60;
-  out::line("shift: distance %.4f m, groups %s", g_settings.distance, g_settings.names().c_str());
+  out::line("shift: distance %.4f m, groups %s", g_settings.distance, g_settings.names.c_str());
   g_follower = &follower;
 }
 }  // namespace anvil12::shift

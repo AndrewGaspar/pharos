@@ -525,6 +525,10 @@ int picture(UINT frames, double stand, const char* file) {
     const UINT loops = 40 + frame % 7;
     memcpy(own, &loops, 4);
     for (int i = 0; i < 3; ++i) own[12 + i] = own[16 + i] = float(here.eye[i]), own[20 + i] = float(there.eye[i]);
+    // Rows 8 to 11, which no shader reads: found as a clip-to-world matrix whose far point is the eye, times so much that a step of the
+    // camera changes it by more than a coordinate can.
+    for (int i = 0; i < 3; ++i) own[40 + i] = float(here.eye[i] * 3e5);
+    own[43] = 3e5f;
     memcpy(mapped + at + 5376, own, sizeof(own));
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {

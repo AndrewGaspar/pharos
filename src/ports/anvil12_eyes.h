@@ -27,6 +27,7 @@ struct Settings {
   std::atomic<bool> stereo{};  // second lists are recorded; needs the copies
   std::atomic<bool> submit{};  // and submitted
   std::atomic<double> distance{};  // metres to the right
+  std::atomic<UINT64> groups{};    // rows::Groups: which rules may move
   unsigned off{};
   enum Fault { none, delay, lock, alone } fault{};  // a deliberate fault, to prove that a test of speed notices
 };

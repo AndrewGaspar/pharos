@@ -4,6 +4,7 @@
 #include <smmintrin.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <unordered_map>
 
@@ -394,12 +395,15 @@ struct Block {
   bool main{};  // bound where the main camera is
   unsigned frame{};  // copied or compared last
   double distance{};
-  std::vector<const Rule*> rules;
+  rows::Groups groups;  // that were moved
+  std::vector<const Rule*> rules;  // of all groups
   std::vector<float> left;  // as the game wrote it
   // This submission's.
   UINT64 serial{};
   UINT wanted{};
   bool changed{};
+  UINT64 moved{};  // the groups of which something moved
+  bool refused{};  // it would have changed something that is no coordinate
   std::vector<const Rule*> own;
 };
 // Upload memory is slow to read a word at a time; these loads take a whole line.
@@ -537,10 +541,16 @@ class Helpers {
     while (in_) YieldProcessor();
   }
 } g_helpers;
+// Taken once a frame, so that all of its submissions move the same rows by the same distance.
+struct {
+  unsigned frame{~0u};
+  double distance{};
+  rows::Groups groups;
+} g_moving;  // g_submitting
 bool copy_block(Block& b) {  // true: the right eye's must be written
-  const double distance = g_set.distance;
+  const double distance = g_moving.distance;
   const bool new_rules = std::any_of(b.own.begin(), b.own.end(), [&](auto* r) { return std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end(); });
-  const bool known = !new_rules && b.size >= b.wanted && b.distance == distance;
+  const bool known = !new_rules && b.size >= b.wanted && b.distance == distance && b.groups == g_moving.groups;
   // What was submitted in this frame can't have changed: the GPU may still read it.
   if (known && b.frame == g_frame) return false;
   const UINT size = b.wanted;
@@ -555,14 +565,19 @@ bool copy_block(Block& b) {  // true: the right eye's must be written
   for (auto* r : b.own)
     if (std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end()) b.rules.push_back(r);
   if (size >= b.size) b.left = now, b.size = size;
-  b.distance = distance;
+  b.distance = distance, b.groups = g_moving.groups;
   return true;
 }
 void write_block(Block& b) {
   thread_local std::vector<float> moved;
   moved = b.left;
   auto* data = moved.data();
-  if (b.distance && g_camera.known && (!b.rules.empty() || g_set.check)) {
+  b.moved = 0, b.refused = false;
+  thread_local std::vector<const Rule*> on;
+  on.clear();
+  for (auto* r : b.rules)
+    if (r->in(b.groups)) on.push_back(r);
+  if (b.distance && g_camera.known && (!on.empty() || g_set.check)) {
     camera::Main own;
     const bool other = b.main && camera::read(data, b.size / 4, own) == camera::View::other;
     if (!other) {
@@ -570,18 +585,24 @@ void write_block(Block& b) {
       // Most blocks of a kind have the same rules, one after the other.
       thread_local std::vector<const Rule*> last;
       thread_local std::vector<uint32_t> starts;
-      if (b.rules != last) last = b.rules, starts = rows::starts(b.rules);
+      if (on != last) last = on, starts = rows::starts(on);
       std::vector<camera::Field> fields, stay;
-      for (const auto& f : camera::find(data, b.size / 4, g_camera, starts)) rows::sort(b.rules, f, fields, stay);
+      for (const auto& f : camera::find(data, b.size / 4, g_camera, starts)) rows::sort(on, f, fields, stay);
       if (g_set.check) {  // the whole block, slowly
-        std::vector<camera::Field> all;
+        std::vector<camera::Field> all, listed;
         stay.clear();
-        for (const auto& f : camera::find(data, b.size / 4, g_camera)) rows::sort(b.rules, f, all, stay);
+        for (const auto& f : camera::find(data, b.size / 4, g_camera)) rows::sort(b.rules, f, listed, stay), rows::sort(on, f, all, listed);
         for (const auto& f : stay) EYES_NOTE("row %u of a block of %u bytes holds the camera, and no rule lists it", f.at / 4, b.size);
         if (camera::describe(all) != camera::describe(fields))
           EYES_NOTE("a block of %u bytes: only at listed rows [%s], in the whole block [%s]", b.size, camera::describe(fields).c_str(), camera::describe(all).c_str());
       }
       camera::move(data, fields, g_camera, b.distance);
+      // Else the right eye gets the block as the game wrote it.
+      b.refused = !rows::coordinates_only("eyes", b.left.data(), data, fields, on, b.distance);
+      if (!b.refused)
+        for (const auto& f : fields)
+          for (auto* r : on)
+            if (r->allows(f.at / 4)) b.moved |= r->bit;
     }
   }
   memcpy(b.res->cpu_right.load(std::memory_order_relaxed) + (b.va - b.res->va), data, b.size);
@@ -590,7 +611,8 @@ void write_block(Block& b) {
 struct Spent {
   LONGLONG find, read, move;
   UINT64 uses, blocks, written;
-  unsigned since;
+  UINT64 moved[64], refused;  // blocks, by the bit of a group
+  unsigned since, moved_since;  // moved_since: also the last change of what moves
 } g_spent;
 LONGLONG ticks() {
   LARGE_INTEGER t;
@@ -606,11 +628,26 @@ void report() {
   const auto us = [&](LONGLONG t) { return double(t) * 1e6 / double(hz.QuadPart) / frames; };
   ACO_LOG("eyes: constants, per frame: %.0f us to find %.0f blocks in %.0f uses, %.0f us to read them, %.0f us to move and write %.0f", us(s.find),
           double(s.blocks) / frames, double(s.uses) / frames, us(s.read), us(s.move), double(s.written) / frames);
-  s = {}, s.since = g_frame;
+  if (g_moving.distance != 0) {
+    std::string text;
+    for (int i = 0; i < 64; ++i)
+      if (s.moved[i]) text += " " + rows::names({UINT64(1) << i}) + " " + std::to_string(s.moved[i]);
+    ACO_LOG("eyes: blocks moved in %u frames:%s; %llu left alone because of a value that is no coordinate", g_frame - s.moved_since, text.empty() ? " none" : text.c_str(),
+            (unsigned long long)s.refused);
+  }
+  s = {}, s.since = s.moved_since = g_frame;
 }
 void constants_for(UINT n, ID3D12CommandList* const* lists) {
   std::lock_guard guard(g_submitting);
   const auto t0 = ticks();
+  if (const unsigned frame = g_frame; g_moving.frame != frame) {
+    const auto before = g_moving;
+    g_moving = {frame, g_set.distance, {g_set.groups}};
+    if (g_moving.distance != before.distance || !(g_moving.groups == before.groups)) {
+      std::fill(std::begin(g_spent.moved), std::end(g_spent.moved), 0);
+      g_spent.refused = 0, g_spent.moved_since = frame;
+    }
+  }
   ++g_submission;
   g_touched.clear();
   for (UINT i = 0; i < n; ++i) {
@@ -641,9 +678,13 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
       g_camera = seen, g_camera.known = true;
       break;
     }
-  if (g_set.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
+  if (g_moving.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
   const auto t2 = ticks();
   g_helpers.share(changed.size(), [](size_t i) { write_block(*changed[i]); });
+  for (const auto* b : changed) {
+    for (auto bits = b->moved; bits; bits &= bits - 1) ++g_spent.moved[std::countr_zero(bits)];
+    g_spent.refused += b->refused;
+  }
   g_spent.find += t1 - t0, g_spent.read += t2 - t1, g_spent.move += ticks() - t2, g_spent.blocks += g_touched.size(), g_spent.written += changed.size();
   report();
   if (g_submission % 256 == 0) std::erase_if(g_blocks, [](auto& x) { return g_frame - x.second.frame > 64; });

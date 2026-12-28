@@ -139,6 +139,21 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
+  # The groups of rules, switched while it runs: with `own` off, one row stays where the left eye's is.
+  EYES_SCRIPT='100:groups=main 180:groups=main,own' run groups 'stereo=1 after=40 distance=0.1' picture 260 0 eye
+  same groups beside-long 6 3 && bad "switching a group of rules off changes nothing"
+  same groups beside-long 10 || bad "a group of rules switched on again: the right eye is wrong"
+  said groups 'the groups that move are now main,own' || bad "the log doesn't name the groups"
+  # A row that would change by more than a coordinate can: that block stays as the program wrote it, its good row too.
+  rules=("$main" "$shade own 5 512 5,8 shade"); run no-coordinate 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  said no-coordinate 'left a block alone: row 10[.]' || bad "a value that is no coordinate isn't noticed"
+  same no-coordinate beside 3 && bad "a block with such a value is moved all the same"
+  # Two groups wait until they are named.
+  rules=("$main" "$shade unsure 5 512 5 shade"); run unsure-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same unsure-off beside 3 && bad "the group unsure moves although nobody named it"
+  run unsure-on 'stereo=1 from_start=1 distance=0.1 groups=main,unsure' picture 200 0 eye
+  same unsure-on beside 3 || bad "the group unsure doesn't move when it is named"
+  rules=("$main" "$eye")
   for shown in right middles; do
     run "shown-$shown" "stereo=1 after=40 distance=0 show=$shown" picture 200 0 eye
     all_equal "shown-$shown" 100 || bad "showing $shown disturbs the eyes"

@@ -54,6 +54,7 @@ struct Wish {
 };
 Wish g_wish;
 FILETIME g_read{};
+std::string g_groups;  // as last read
 bool g_from_start{};
 
 // ---------------------------------------------------------------- state
@@ -587,6 +588,13 @@ void read_settings(bool first) {
   const auto how = text(L"show");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : left_eye;
   g_set.distance = atof(text(L"distance").c_str());
+  const auto groups = text(L"groups");
+  g_set.groups = rows::groups(groups).bits;
+  if (!first && groups != g_groups) {
+    ACO_LOG("eyes: the groups that move are now %s", rows::names({g_set.groups}).c_str());
+    rows::announce("eyes", groups);
+  }
+  g_groups = groups;
   if (g_wish.stereo != before) g_refused = g_returns = 0;
   if (first) {
     g_set.on = atoi(text(L"enabled").c_str());
@@ -601,8 +609,9 @@ void read_settings(bool first) {
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
-  ACO_LOG("eyes: %s, 3D %s, distance %.4f, show %d, compare %u, save %u, off 0x%x, fault %d", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
-          double(g_set.distance), int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault));
+  ACO_LOG("eyes: %s, 3D %s, distance %.4f, show %d, compare %u, save %u, off 0x%x, fault %d, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
+          double(g_set.distance), int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault),
+          groups.empty() ? "all but unsure and materials" : groups.c_str());
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
   // Resynced's own queues have priority 0; frame generation at 2x brings two of priority 100 (captured, r11).
