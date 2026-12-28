@@ -23,7 +23,7 @@ the profile the hang was found with. A new NVIDIA Xid
 or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
 yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 and the save story-alexandria-port while this runs.
   --game odyssey   hand and entry-* in Odyssey (Aegis; --mod its package's files). Nothing here knows Odyssey's menus: when the log says "yours: into
-                the world", get there and create OUT/world. entry-3d then goes on as hand, for an alerted enemy. Its instance needs the save
+                the world", get there and create OUT/world. entry-3d then goes on as hand for 10 minutes, for an alerted enemy. Its instance needs the save
                 odyssey-atlantis-bow, file.aegis=install:aegis.ini and log_file=run:aegis.log. The hang's record isn't asked: it was Origins' head window
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
   --instance NAME (pharos-hang)   --out DIR (build/marker-look)
@@ -479,7 +479,7 @@ class Launch:
         finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
     def hand_(self):
         if origins: self.full_hud()
-        self.yours("the rest", "end", 900 if origins else 1500)
+        self.yours("the rest", "end", 900 if origins else 600)
 
     def expect(self, what, line, since=0):
         """The mod says so in its log, within 15 s. A note either way: the rest of the launch is worth having."""
