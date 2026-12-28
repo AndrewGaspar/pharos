@@ -1,5 +1,7 @@
 #include "ports/anvil12_state.h"
 
+#include "ports/anvil12_shapes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -10,6 +12,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_set>
+#include <utility>
 
 #include "core/log.h"
 #include "ports/anvil12_out.h"
@@ -449,7 +452,12 @@ std::vector<std::string> g_pending;
 size_t g_dropped{};
 std::string g_frame;  // the captured frame, in submission order
 std::vector<unsigned> g_calls;
-std::vector<Constants> g_constants;
+struct Block {
+  Constants at;
+  std::vector<float> values;  // kept only until the capture is written: see anvil12_shapes.h for what is logged
+};
+std::vector<Block> g_constants;
+size_t g_constants_bytes{}, g_constants_skipped{};
 std::unordered_set<UINT64> g_constants_seen;
 bool g_output{};
 std::mutex g_present_lock;
@@ -465,65 +473,9 @@ const char* list_type(D3D12_COMMAND_LIST_TYPE type) {
   }
 }
 
-// Matrices worth reporting in a constant block, found by their shape: a perspective projection
-// (either storage order, jitter and an off-centre frustum allowed) and, in a block that has one,
-// rigid transforms. Only these values are logged, never the block.
-bool perspective(const float* m, bool transposed) {
-  auto at = [&](int r, int c) { return transposed ? m[c * 4 + r] : m[r * 4 + c]; };
-  for (int i = 0; i < 16; ++i)
-    if (!std::isfinite(m[i])) return false;
-  auto zero = [](float v) { return std::abs(v) < 1e-6f; };
-  auto scale = [](float v) { return std::abs(v) > .05f && std::abs(v) < 100.f; };
-  return scale(at(0, 0)) && scale(at(1, 1)) && std::abs(std::abs(at(2, 3)) - 1.f) < 1e-4f && zero(at(3, 3)) &&
-         zero(at(0, 1)) && zero(at(0, 2)) && zero(at(0, 3)) && zero(at(1, 0)) && zero(at(1, 2)) && zero(at(1, 3)) &&
-         zero(at(3, 0)) && zero(at(3, 1)) && std::abs(at(2, 0)) < 1.f && std::abs(at(2, 1)) < 1.f &&
-         !zero(at(3, 2));
-}
-bool rigid(const float* m, bool transposed) {
-  auto at = [&](int r, int c) { return transposed ? m[c * 4 + r] : m[r * 4 + c]; };
-  for (int i = 0; i < 16; ++i)
-    if (!std::isfinite(m[i])) return false;
-  if (std::abs(at(0, 3)) > 1e-6f || std::abs(at(1, 3)) > 1e-6f || std::abs(at(2, 3)) > 1e-6f ||
-      std::abs(at(3, 3) - 1.f) > 1e-6f)
-    return false;
-  bool identity = true;
-  for (int a = 0; a < 3; ++a)
-    for (int b = 0; b < 3; ++b) {
-      float dot = 0;
-      for (int k = 0; k < 3; ++k) dot += at(a, k) * at(b, k);
-      if (std::abs(dot - (a == b ? 1.f : 0.f)) > 1e-3f) return false;
-      if (std::abs(at(a, b) - (a == b ? 1.f : 0.f)) > 1e-5f) identity = false;
-    }
-  return !identity;
-}
-std::string matrices(const float* values, size_t count) {
-  std::string text;
-  unsigned found = 0;
-  auto report = [&](const char* what, size_t at, bool transposed) {
-    text += format(" %s@%zu%s=", what, at * 4, transposed ? "t" : "");
-    for (int i = 0; i < 16; ++i) text += format("%s%.7g", i ? "," : "", values[at + i]);
-  };
-  for (size_t i = 0; i + 16 <= count && found < 8; i += 4)
-    for (bool transposed : {false, true})
-      if (perspective(values + i, transposed)) {
-        report("proj", i, transposed);
-        ++found;
-        break;
-      }
-  if (!found) return {};
-  found = 0;
-  for (size_t i = 0; i + 16 <= count && found < 8; i += 4)
-    for (bool transposed : {false, true})
-      if (rigid(values + i, transposed)) {
-        report("view", i, transposed);
-        ++found;
-        break;
-      }
-  return text;
-}
 // The block behind a bound constant buffer, if the CPU can read it. Root CBVs carry no size: 4 KB, cut
 // at the end of the buffer.
-std::string read_cameras(const Constants& c) {
+std::vector<float> read_block(const Constants& c) {
   std::vector<float> values;
   {
     std::shared_lock guard(g_buffers_lock);
@@ -539,7 +491,7 @@ std::string read_cameras(const Constants& c) {
     memcpy(values.data(), static_cast<char*>(data) + offset, values.size() * 4);
     r->object->Unmap(0, &none);
   }
-  return matrices(values.data(), values.size());
+  return values;
 }
 
 std::string tables() {
@@ -611,15 +563,17 @@ std::string tables() {
 
 void write_capture() {
   Inside inside;
-  std::string body, cameras;
+  std::string body;
   std::vector<unsigned> calls;
-  std::vector<Constants> constants;
+  std::vector<Block> constants;
+  size_t skipped{};
   {
     std::lock_guard guard(g_out_lock);
     body.swap(g_frame);
     calls.swap(g_calls);
     constants.swap(g_constants);
     g_constants_seen.clear();
+    g_constants_bytes = 0, skipped = std::exchange(g_constants_skipped, 0);
   }
   const auto dir = aco::out_dir() + L"\\probe";
   CreateDirectoryW(dir.c_str(), nullptr);
@@ -640,6 +594,12 @@ void write_capture() {
   const auto objects = tables();
   fwrite(objects.data(), 1, objects.size(), f);
   fwrite(body.data(), 1, body.size(), f);
+  std::vector<shapes::Camera> known;
+  for (const auto& b : constants) shapes::collect(b.values, known);
+  for (const auto& b : constants)
+    if (const auto text = shapes::describe(b.values, known, [](auto... a) { return format(a...); }); !text.empty())
+      fprintf(f, "CAMERA %s/%u b%u/%u%s\n", address(b.at.va).c_str(), b.at.size, b.at.base, b.at.space, text.c_str());
+  if (skipped) fprintf(f, "NOTE %zu constant blocks not read\n", skipped);
   fprintf(f, "END\n");
   const bool failed = ferror(f) != 0;
   fclose(f);
@@ -703,20 +663,21 @@ void submit(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lis
       if (g_calls.size() < r->calls.size()) g_calls.resize(r->calls.size());
       for (size_t k = 0; k < r->calls.size(); ++k) g_calls[k] += r->calls[k];
       for (const auto& c : r->constants)
-        if (g_constants_seen.insert(c.va).second) {
-          g_constants.push_back(c);
-          fresh.push_back(c);
-        }
+        if (g_constants_seen.insert(c.va).second) fresh.push_back(c);
     }
   }
   // Upload memory holds this frame's values now; later it may be reused.
-  std::string found;
+  std::vector<Block> blocks;
   for (const auto& c : fresh)
-    if (auto text = read_cameras(c); !text.empty())
-      found += "CAMERA " + address(c.va) + format("/%u b%u/%u", c.size, c.base, c.space) + text + '\n';
-  if (!found.empty()) {
-    std::lock_guard guard(g_out_lock);
-    if (g_capturing) g_frame += found;
+    if (auto values = read_block(c); !values.empty()) blocks.push_back({c, std::move(values)});
+  std::lock_guard guard(g_out_lock);
+  if (!g_capturing) return;
+  g_constants_skipped += fresh.size() - blocks.size();
+  for (auto& b : blocks) {
+    if (g_constants_bytes += b.values.size() * 4; g_constants_bytes < size_t(128) << 20)
+      g_constants.push_back(std::move(b));
+    else
+      ++g_constants_skipped;
   }
 }
 void presented(const std::string& what) {

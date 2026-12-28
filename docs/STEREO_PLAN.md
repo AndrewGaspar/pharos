@@ -4,7 +4,9 @@ Decided 2026-12-27: stereo in every port is a really rendered second view, as in
 from depth is not a goal. This plan covers Shadows and Resynced, which are one renderer family
 ([SHADOWS.md](SHADOWS.md)). Differences in Resynced are from its own survey and marked **R**.
 
-Nothing here has been run. **Static** means read from the two games' shader banks and executables, or from
+No second eye has been drawn yet in either game. **Captured** means seen in the one frame the probe logged in Resynced
+(its run r5, 2026-12-27: opening ship, night, rain, DLSS Quality 1280x720 to 1920x1080, ray tracing "Standard"); Shadows has not
+been run, so for Shadows it is only a strong hint. **Static** means read from the two games' shader banks and executables, or from
 Bifrost's source. **Measured** is from our released ports. The rest is marked as expected or unknown.
 
 ## Recommendation
@@ -28,8 +30,14 @@ condition for a correct picture.
 | No shader indexes the descriptor heap directly; large tables are bound as unbounded ranges (2,069 and 2,765 shaders) | static. Bifrost's second descriptor heap can work |
 | Every shader carries its own root signature | static |
 | Of 5,801 shaders with the same full name in both games, 4,809 use the same constant buffer slots and 2,781 all the same slots | static. One mod base, but per-game tables |
-| The main per-view constants are probably `b0/space1`, as in Valhalla | inferred: 4,947 and 5,998 shaders use it. The layout is unknown |
-| Virtual geometry culling has its own constants (`b0/space4` and `b0/space5`), and so do the NRD denoiser and TAA | static |
+| The main per-view constants are at `b0/space1`, as in Valhalla, 5,376 bytes, through a descriptor table | captured. View to world at rows 4 to 7, the previous frame's at 8 to 11, projection at 28 to 31 and 40 to 43: other rows than Valhalla. For Shadows inferred: 4,947 shaders use the slot, the layout is unread |
+| The same camera is also in other blocks: pass culling (`b0/space4`, 1,280 bytes), and one block each at `b0/space3` and `b0/space5` | captured. A lower limit: the probe then saw plain projections and transforms only, not view-projections or frustum planes. It does now |
+| Indirect arguments carry no buffer addresses | captured: 658 indirect calls, and none of the 3,390 signatures the game had made has one |
+| All work ran on one queue. The compute queue got 11 lists with nothing in them | captured |
+| One acceleration structure build in the frame, top level | captured |
+| 110 of the 748 shaders that ran are not in the shader bank | captured: none is a compute shader, so probably materials (inferred). Our tables can't name them |
+| Of the other 638, 477 have a shader of the same name in Shadows with the same constant buffer slots; 43 have it with other slots, 118 don't have it | captured, compared with Shadows' bank (static) |
+| Virtual geometry culling has its own constants (`b0/space4`), and so do the NRD denoiser and TAA. In Resynced it reads `b0/space1` as well, in Shadows only `b0/space4` | static. **In Shadows, moving `b0/space1` alone will not move the culling** |
 | 11 mesh shaders in Shadows, 16 in Resynced, beside vertex-shader paths | static |
 | Streamline's DLSS calls take a viewport number | public, NVIDIA's guide, per the Resynced survey |
 
@@ -68,6 +76,8 @@ Bifrost today mirrors the first command list interface only. It has no handling 
 - **First experiment:** in the probe capture below, count perspective views that get both a G-buffer and full
   lighting, in play, in a dialogue, the inventory, photo mode and a loading transition.
 - **Kill:** no frame has two. **Proof:** one does; then find what selects it before any other work.
+- **So far:** in Resynced's captured frame only one view has a G-buffer and full lighting. The others draw depth maps and square images of up to 1536 pixels.
+  Dialogue, inventory, photo mode and loading are still to be looked at.
 
 ## Route B: two command lists
 
@@ -76,9 +86,8 @@ Bifrost today mirrors the first command list interface only. It has no handling 
 - **New work beyond Bifrost:**
   1. The newer interfaces listed above, mirrored.
   2. Acceleration structures and their inputs shared. They are GPU-written buffers, so Bifrost's rule would copy them.
-  3. GPU addresses inside GPU-written arguments. If virtual geometry's indirect draws carry buffer addresses, the
-     right eye would read the left eye's buffers. Translate the tables they come from, or share those buffers.
-  4. Work on several queues. Names suggest asynchronous compute for ray tracing, shadows and visibility.
+  3. GPU addresses inside GPU-written arguments: **not needed in Resynced** (captured). To be checked in Shadows.
+  4. Work on several queues: **not seen** in Resynced's frame. Names suggest asynchronous compute, so another scene may use it.
   5. A second DLSS viewport, with the first one's own commands kept out of the mirroring. The game's own frame generation stays off; ours handles pairs since Pharos v40.
 - **First experiment:** both eyes with zero separation, ray tracing off. This is how Origins was proved.
 - **Kill:** differences beyond noise that trace to state the API doesn't show, or a protection reacting to the
@@ -107,11 +116,29 @@ Bifrost today mirrors the first command list interface only. It has no handling 
 pairs a second, 22.2 ms a pair. At 2.2 times one eye, the game must run at about 100 fps at 1080p output in one eye
 with the chosen settings. Without frame generation it would be about 200 fps.
 
-Video memory: every GPU-written resource twice. Unmeasured; likely fine in 32 GB, doubtful in 8 GB.
+Video memory: every GPU-written resource twice. In Resynced's captured frame the heaps that hold such resources add up to 1.5 GB,
+plus 0.1 GB outside them and 20 tiled resources of unknown size. The resources themselves add up to 7.1 GB, because the game places
+many in the same memory. So a second eye that repeats the game's placement needs about 1.6 GB more, and one that gives each copy its
+own memory about 7.2 GB. The game itself used 6.4 GB. **The shared base should repeat the placement.**
 
 ## Sharing ray-traced lighting between the eyes
 
 For after a working Route B, not before. Main reference: Olegård's thesis [1]; the person picked it.
+
+**Status: its mechanism needs reservoirs, and Resynced did not use any** at "Standard" ray tracing (captured): no ReSTIR shader ran, and none
+of the pipelines the game had made uses one, though it had already made 99 for ray-traced reflections, which didn't run either. ReSTIR
+may still run at "Extended", or in Shadows. If it runs in neither, steps 1 and 2 below have nothing to work on, and what remains is the ray list.
+
+**The ray list: a way in that doesn't need ReSTIR.** At "Standard" the game first looks for each ray's hit on the screen
+(`RTGI_Screenspace`), and that pass writes a buffer that the next one, `RTGI_Worldspace`, reads before tracing through the acceleration structure.
+The buffer holds 640 x 360 entries of 4 bytes plus 32 bytes, one per pixel of the ray image, and the tracing pass is started from GPU-written arguments
+(captured). So it is very probably the list of rays that still need tracing (inferred from the size, the order and the bindings; its contents
+were not read). Shadows has both passes, with the list at the same slots (static).
+
+If that holds, step 3 below becomes possible **without changing a game shader**: for the right eye, our own compute pass between the two takes out the rays
+whose pixel the left eye already answers, and writes the left eye's result into the ray image instead. Open: which pass writes the arguments, and whether
+from the list's own count; whether the lighting pass accepts results it didn't classify; and what share of the frame time the tracing is. If it is
+small, none of this is worth building. **Measure that first**, with ray tracing off against on.
 
 **The idea.** The second eye treats the first eye as its "previous frame". Lighting that already reuses light samples
 over time (reservoirs) then reuses the first eye's samples too, and each eye still shades with its own view. The
@@ -121,22 +148,22 @@ buffer and one reservoir buffer of its own to write. A pixel is reused only if o
 within 50 pixels. The previous view-projection matrix must be the first eye's current one: the thesis first counted
 the camera's movement twice.
 
-**Both games have such a pass (static: shader names and bindings).** `restir.hlsl` has the same 20 variants in Shadows and
+**Both games ship such a pass (static: shader names and bindings).** `restir.hlsl` has the same 20 variants in Shadows and
 Resynced, among them `TemporalReservoirUpdate`, `SpatialReservoirUpdate` and a validation pass. The temporal update has
 the same slots in both: 10 inputs, 3 outputs and two constant buffers. Both executables name
 `SpatialReservoir...Previous` and `...Current` sets. Here they serve indirect light (`RTGI ReSTIR`); the
-thesis tested direct light only. Which variants run, and which slot is which history, is for the probe.
+thesis tested direct light only.
 
-**What we could do without changing the game's shaders:**
+**What we could do without changing the game's shaders,** where ReSTIR runs (steps 1 and 2) or the ray list is what it seems (step 3):
 
 | Step | Needs | Gives |
 |---|---|---|
 | 1. Bind the left eye's current reservoirs, surfaces and camera as the right eye's previous ones | Descriptor and constant changes, and eye-to-eye motion vectors for that pass | Probably a cleaner right eye. **No time saved**: the game still traces every ray |
 | 2. Also leave out the right eye's own trace | Not recording its trace and hit-lighting dispatches, and clearing their outputs | Saves the right eye's diffuse rays. Newly visible areas get no sample of their own, only what the game's spatial pass and denoiser spread there |
-| 3. Trace only where the left eye has no match | Our own compute pass that writes a mask or ray list | What the thesis does. Possible without their shader only if the game takes its rays from a list or a mask it reads |
+| 3. Trace only where the left eye has no match | Our own compute pass that writes a mask or ray list | What the thesis does. The game does seem to take its rays from a list: see above |
 
-In the thesis the saving comes from step 3, a shader change. Judgement: step 1 is realistic from outside, step 2 is worth one
-experiment, and step 3 depends on what decides the number of rays.
+In the thesis the saving comes from step 3, there a shader change. Judgement: step 3 through the ray list is now the most promising, because it saves
+time and doesn't depend on ReSTIR. Steps 1 and 2 wait until a capture shows ReSTIR running.
 
 **What it may be worth.** The thesis measured 30.1 %, 29.7 % and 7.7 % less frame time in three scenes on an
 RTX 3060 Ti, both eyes included. Its limits: no denoiser, no headset, nothing moving in the scenes, and visibly
@@ -167,13 +194,16 @@ such tables, and Route B shares the structures from the start. Its licence reser
 the eye. The games trace them in separate passes (`rtgideferred_*` and `rtgispecular`, static), and light probes in the
 world (`rtgiprobes`) need no second eye at all.
 
-**Questions for the first capture:**
+**Answered in Resynced at "Standard" (captured):** diffuse rays at 640x360, a quarter of the 1280x720 render's pixels; lit at 960x540 from
+GPU-written arguments; the MSD denoiser at 960x540, then an upscale to 1280x720. Reflections came from the screen only (`SSSLR`), with no ray-traced ones. The light probes are
+traced and lit once, in the world.
 
-- Which reservoir and history passes run, in what order, and which resources they read as "previous".
-- Whether the number of rays comes from a shader, a constant or an indirect argument. Names suggest indirect arguments
-  for lighting the hits in both games (`RTGIScreenRaysLightingArgs`) and for tracing reflections in Resynced
-  (`RTGISpecularRaytracingArgs`).
-- Which outputs are diffuse and which are reflections, at what resolution, and where the denoiser sits.
+**Still open, for Shadows' captures and for Resynced at "Extended":**
+
+- Does any `restir.hlsl` pass run, at which setting, and what does it read as "previous"?
+- Which pass writes the arguments of `RTGI_Worldspace`, and does the list's size follow the picture?
+- Ray-traced reflections: their size, their own list, their denoiser.
+- Frame time with ray tracing off, at the default and at the highest setting (`quiver lab gpu`).
 
 Sources:
 [1] [Olegård, "An investigation into using ReSTIR ray tracing for stereoscopic virtual reality rendering", KTH 2024](https://www.diva-portal.org/smash/record.jsf?pid=diva2:1886983), chapters 4 to 6.
@@ -201,7 +231,7 @@ Steps 2 on load our code into the game, so each needs a go after the unmodified 
    part that grows with pixels is a lower limit for the second eye. Compare with the 100 fps bar.
 2. **Passive probe**: a `d3d12` proxy that forwards everything and logs one frame. API versions, queues, indirect
    signatures, acceleration structure builds, the constants bound at `b0/space1`, Route A's view count, and the
-   ray-tracing questions above. It also shows whether a proxy loads at all. If a game crashes, refuses to start or shows a
+   ray-tracing questions above. **Resynced: done, accepted, one frame** (night; day and "Extended" are open). Shadows is next. If a game crashes, refuses to start or shows a
    protection message with it, the probe comes out and we report; it is not tried under another name.
 3. **Route C** in Shadows or Resynced, whichever probe is simpler.
 4. **Route B, zero separation, ray tracing off.** The go or no-go for the whole plan.
@@ -215,5 +245,6 @@ Mirage is not part of this plan. It is close to Valhalla, so Bifrost's existing 
 - Which game goes first. Resynced's ray tracing can be switched off everywhere (public), which favours it; Shadows
   can only limit it to the Hideout. The probe decides.
 - Whether the camera layout matches between the games. Resynced's camera code differs a lot (static, its survey).
-- Whether indirect arguments hold addresses, and which list interfaces are used.
-- How either game's protection reacts to a proxy and hooks on Direct3D objects.
+- In Shadows: whether indirect arguments hold addresses, and which list interfaces are used. Resynced used `WriteBufferImmediate` (534 times) and
+  mesh shaders, which Bifrost doesn't mirror, and mapped tiles before the captured frame.
+- How Shadows' protection reacts to a proxy and hooks on Direct3D objects. Resynced's accepted them (live, its runs r4 and r5).

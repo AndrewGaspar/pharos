@@ -24,7 +24,7 @@ class Frame:
     def __init__(self, path, names):
         self.counts, self.res, self.roots, self.pso = {}, {}, {}, {}
         self.csig, self.heaps, self.memory, self.notes = {}, {}, "", []
-        self.cameras, self.work, self.accel = {}, [], []
+        self.cameras, self.blocks, self.work, self.accel = {}, {}, [], []
         self.sequence, self.unrecorded = [], []
         self.header, self.complete, self.truncated = "", False, False
         self.barriers = Counter()
@@ -80,6 +80,7 @@ class Frame:
     def camera(self, rest):
         block, slot, *matrices = rest.split()
         address = block.split("/")[0]
+        self.blocks[address] = block.split("/")
         self.cameras[address] = (slot, [m.split("=", 1) for m in matrices])
 
     def recorded(self, text, queue):
@@ -175,6 +176,10 @@ def report(f, passes):
             + ", ".join(f"{k} {v}" for k, v in n.most_common(8)))
     if not f.views():
         out("  none: either the camera is elsewhere or the CPU can't read those buffers")
+    out("\ncamera data by slot (block size, what it holds at which byte: t = the other storage order)")
+    for (slot, size, kinds), n in Counter((s, a[1], " ".join(k for k, _ in m)) for a, (s, m) in
+                                          ((f.blocks[a], v) for a, v in f.cameras.items())).most_common(40):
+        out(f"  {n:5} {slot} {size} bytes: {kinds}")
     out("\nindirect work")
     for text, n in Counter(re.sub(r"\+0x[0-9a-f]+", "", w["what"]) for w in f.work if w["what"].startswith("indirect")).most_common(30):
         out(f"  {n:5} {text}  [{f.csig.get(text.split()[1], '')}]")
@@ -218,7 +223,7 @@ def check(f, output):
                 ("l", "SetGraphicsRoot32BitConstant"): 4000, ("d", "CopyDescriptors"): 4000, ("l", "EndQuery"): 8,
                 ("l", "WriteBufferImmediate"): 1, ("l", "CopyBufferRegion"): 1, ("l", "ResolveQueryData"): 1,
                 ("l", "CopyResource"): 1, ("l", "CopyTextureRegion"): 1, ("l", "SetGraphicsRootConstantBufferView"): 10,
-                ("q", "ExecuteCommandLists"): 3, ("q", "Wait"): 1, ("q", "Signal"): 2, ("d", "CopyDescriptorsSimple"): 1,
+                ("q", "ExecuteCommandLists"): 3, ("q", "Wait"): 1, ("q", "Signal"): 2, ("d", "CopyDescriptorsSimple"): 1, ("d", "CreateConstantBufferView"): 1,
                 ("l", "BuildRaytracingAccelerationStructure"): int(has["raytracing"]),
                 ("l", "Barrier"): int(has["enhanced-barriers"]), ("l", "BeginRenderPass"): int(has["render-pass"])}
     bad = [f"{k[1]}: {f.counts.get(k, 0)}, expected {n}" for k, n in expected.items() if f.counts.get(k, 0) != n]
@@ -237,6 +242,9 @@ def check(f, output):
     # The matrices the test program wrote: field of view .9 and 1.1, cameras half a unit either way.
     found = sorted((round(p[5], 4), v[12]) for p, v in views if p and v)
     want(found == [(1.631, .5), (2.0702, -.5)], f"cameras {found}")
+    derived = [[k for k, _ in m] for slot, m in f.cameras.values() if slot == "b0/4"]
+    want(derived == [["viewproj@0", "viewproj@64t", "inverse@128", "planes@192", "planes@272t", "eye@256"]],
+         f"the culling constants show {derived}")
     table = [w for w in f.work if w["what"].startswith("dispatch")]
     want(table and table[0]["outputs"] == ["R1"] and f.size("R1") == "R1(64x64 f28)", "the compute pass's output")
     want(len(f.accel) == int(has["raytracing"]), "acceleration structure builds")

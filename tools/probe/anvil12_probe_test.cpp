@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "ports/anvil12_streamline_types.h"
@@ -104,6 +105,37 @@ struct Fence {
     CloseHandle(e);
   }
 };
+// What engines derive from a camera, none of it a plain projection or transform: the view-projection both ways
+// round, its inverse, the side planes both ways round, the eye. In 512 bytes.
+void culling(float* out, const float* m) {
+  double vp[4][4]{}, a[4][8]{};
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j)
+      for (int k = 0; k < 4; ++k) vp[i][j] += double(m[i * 4 + k]) * m[16 + k * 4 + j];
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) a[i][j] = vp[i][j], a[i][j + 4] = i == j;
+  for (int c = 0; c < 4; ++c) {
+    int best = c;
+    for (int i = c; i < 4; ++i)
+      if (fabs(a[i][c]) > fabs(a[best][c])) best = i;
+    for (int j = 0; j < 8; ++j) std::swap(a[c][j], a[best][j]);
+    for (int j = 7; j >= 0; --j) a[c][j] /= a[c][c];
+    for (int i = 0; i < 4; ++i)
+      if (i != c)
+        for (int j = 7; j >= 0; --j) a[i][j] -= a[i][c] * a[c][j];
+  }
+  memset(out, 0, 512);
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j)
+      out[i * 4 + j] = float(vp[i][j]), out[16 + j * 4 + i] = float(vp[i][j]), out[32 + i * 4 + j] = float(a[i][j + 4]);
+  for (int n = 0; n < 4; ++n) {
+    double p[4], length = 0;
+    for (int i = 0; i < 4; ++i) p[i] = vp[i][3] + (n & 1 ? -1 : 1) * vp[i][n / 2];
+    for (int i = 0; i < 3; ++i) length += p[i] * p[i];
+    for (int i = 0; i < 4; ++i) out[48 + n * 4 + i] = out[68 + i * 4 + n] = float(p[i] / sqrt(length));
+  }
+  for (int i = 0; i < 3; ++i) out[64 + i] = -(m[12] * m[i * 4] + m[13] * m[i * 4 + 1] + m[14] * m[i * 4 + 2]);
+}
 // Row vectors, camera turned by `yaw` and moved by `x`: known values for the probe to find.
 void camera(float* m, float yaw, float x, float fov) {
   const float c = std::cos(yaw), s = std::sin(yaw), f = 1 / std::tan(fov / 2);
@@ -188,14 +220,15 @@ int main(int argc, char** argv) {
   CHECK(factory->CreateSwapChainForHwnd(queue.Get(), window, &sd, nullptr, nullptr, &chain1));
   CHECK(chain1.As(&chain));
 
-  // Root signature: camera as a root CBV in space1, constants, one table of SRVs, one of UAVs.
+  // Root signature: camera as a root CBV in space1, constants, one table of SRVs, one of a UAV and
+  // the culling constants in space4 (bound, not read by the shader).
   D3D12_DESCRIPTOR_RANGE srvs{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0},
-      uavs{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0};
+      uavs[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 4, 1}};
   D3D12_ROOT_PARAMETER rp[4]{};
   rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, rp[0].Descriptor = {0, 1};
   rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, rp[1].Constants = {1, 0, 2};
   rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, rp[2].DescriptorTable = {1, &srvs};
-  rp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, rp[3].DescriptorTable = {1, &uavs};
+  rp[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, rp[3].DescriptorTable = {2, uavs};
   D3D12_STATIC_SAMPLER_DESC sampler{};
   sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_ROOT_SIGNATURE_DESC rsd{4, rp, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
@@ -417,6 +450,13 @@ int main(int argc, char** argv) {
     dev->CopyDescriptorsSimple(3, {visible->GetCPUDescriptorHandleForHeapStart().ptr + base * step}, cpu,
                                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     const auto gpu = visible->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(base) * step;
+
+    float seen[36], derived[128];
+    camera(seen, .3f, 6030.25f, 1.f);
+    culling(derived, seen);
+    memcpy(mapped + 24576 + slot * 512, derived, sizeof(derived));
+    const D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{upload->GetGPUVirtualAddress() + 24576 + slot * 512, 512};
+    dev->CreateConstantBufferView(&cbv, {visible->GetCPUDescriptorHandleForHeapStart().ptr + (base + 3) * step});
 
     CHECK(allocators[slot][1]->Reset());
     CHECK(compute->Reset(allocators[slot][1].Get(), fill.Get()));

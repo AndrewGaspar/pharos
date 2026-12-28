@@ -4,7 +4,8 @@ A `d3d12.dll` that forwards every call and, on request, logs one frame. It answe
 [STEREO_PLAN.md](STEREO_PLAN.md) for Shadows and Black Flag Resynced, and runs in Mirage too. It is a lab tool: not a
 mod, never packaged.
 
-**State, 2026-12-27:** passes its offline test. **It has not been loaded in any game.**
+**State, 2026-12-27:** passes its offline test. Resynced accepted it, off and logging, and one frame was captured there (live, its runs r4 and r5).
+The search for derived camera data (below) was added afterwards and has only run offline. Not loaded in Shadows or Mirage.
 
 ## Rules for loading it
 
@@ -20,7 +21,8 @@ mod, never packaged.
 - **Off by default.** With `enabled=0` it forwards and writes one line saying it loaded. Outside the lab (no run folder)
   or in another program it never turns on and writes nothing.
 - Output goes to the run folder only: values and descriptions. No images, shader code or raw buffers. Shaders appear as
-  their 16-byte digest. From constant buffers it logs only matrices shaped like a projection, and rigid transforms beside them.
+  their 16-byte digest. From constant buffers it logs only camera data, found by its shape: projections, the transforms beside them,
+  view-projections, their inverses, frustum planes and camera positions (`src/ports/anvil12_shapes.h`).
 
 ## Use
 
@@ -50,6 +52,9 @@ denoiser passes with their output sizes.
 
 - Calls made through NVIDIA's or vkd3d's own extension interfaces are not seen.
 - Tables are read when the draw is recorded. A descriptor changed between recording and submission shows its old value.
+- Camera data in any other form is missed: planes stored without their distance, corner points, half matrices, positions relative to the camera.
+  A slot the report doesn't list is not proven free of it.
+- Constants bound to a table are bound for every draw that uses the table, whether or not its shader reads them.
 - Matrices are found only in buffers the CPU can read. A root constant buffer has no size, so up to 4 KB is read, and
   matrices of the next block can appear; the report uses only the first of each kind.
 - Lists recorded more than 3 frames before the captured one are named but have no contents.
@@ -86,6 +91,9 @@ vkd3d and DXVK of GE-Proton11-12, the Proton the Shadows instance uses. Built by
   placed and reserved resources. The check fails on a capture with one draw removed.
 - Streamline is played by a stand-in DLL with the same four functions. All 320 calls arrive and return unchanged, with the probe and
   without, and the capture holds their values in order. The check fails with any of three notes removed. NVIDIA's own DLL was not used.
+- Camera data other than plain matrices: a view-projection in both storage orders, its inverse, four side planes in both orders and the position, for
+  a camera 6,000 units from the origin, bound through a table. All six are found and the check fails without one. On random blocks there was no false hit
+  (1,485 blocks), and a game-sized frame takes about 0.4 s to search, once per capture (both a one-off check on the laptop).
 - All 124 hooked methods declared in MinGW's header have the slot its C declarations give (a separate one-off check).
   Five newer list methods and one device method match the slots in Microsoft's own header.
 
