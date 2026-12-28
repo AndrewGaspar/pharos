@@ -30,6 +30,7 @@ using Microsoft::WRL::ComPtr;
 constexpr GUID key(BYTE n) { return {0xca84218f, 0x1f50, 0x4e11, {0x80, 0xab, 0x50, 0xbb, 0xbb, 0x15, 0xf6, n}}; }
 constexpr GUID root_tag = key(1), arena_tag = key(2), notes_tag = key(3);
 float metres = .0325f, convergence = 4;
+std::atomic<float> moved_by[2]{};  // the eyes' last offsets from the game's camera, for move_camera
 std::atomic<int> aim_bias{1}; // +1 anchors the left eye, -1 the right.
 std::atomic<bool> markers_enabled{true}, cursor_enabled{true};
 float number(const std::wstring& text, float fallback) {
@@ -300,6 +301,9 @@ void fill_markers(const Notes::Marker& marker, const FrameInfo& frame, const flo
   }
   memcpy(marker.constants.mapped, &block, sizeof(block));
 }
+void move_camera(FrameInfo& frame, int eye) {
+  eye_camera(frame.camera, frame.previous_right, dual::enabled() ? moved_by[eye].load() : 0, convergence);
+}
 void prepare(UINT count, ID3D12CommandList* const* lists, const FrameInfo* frame, int eye) {
   if (!enabled()) return;
   timing::Scope timed(timing::Site::prepare);
@@ -316,6 +320,7 @@ void prepare(UINT count, ID3D12CommandList* const* lists, const FrameInfo* frame
   const int bias = first_person ? aim_bias.load(std::memory_order_relaxed) : 0;
   const float spacing = dual::healthy() ? metres : 0;
   const float separation = spacing * ((which == 0 ? -1 : 1) + bias);
+  if (which == 0 || which == 1) moved_by[which] = separation;
   const float ray_offset = spacing * ((right_depth_eye() ? 1 : -1) + bias);
   unsigned moved = 0;
   std::map<UINT64, Range> ranges;

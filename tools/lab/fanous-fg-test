@@ -1,0 +1,52 @@
+#!/bin/bash
+# Checks Fanous's frame generation without Mirage, on an NVIDIA card: a stand-in for the game (tools/probe/fanous_fg_test.cpp)
+# makes real DLSS calls under Proton in a headless display of its own, and tools/lab/fanous-fg-check measures the pictures
+# that reached the swapchain.
+# DLSS runs on no other card, so nothing tries this in software first: it only starts when you ask for that card.
+#   GPU=nvidia tools/lab/fanous-fg-test NAME FRAMES KEEP MODE [section.key=value ...]     PROTON=<Proton folder>  WIDTH=<display width>
+set -euo pipefail
+if [[ -z ${FG_TEST_INNER:-} ]]; then
+  [[ ${GPU:-} == nvidia ]] || { echo "FAILED: this needs an NVIDIA card: GPU=nvidia, if that is allowed now"; exit 2; }
+  FG_TEST_INNER=1 exec "$(dirname "$0")/gpu-guard" "$0" "$@"
+fi
+root=$(cd "$(dirname "$0")/../.." && pwd); build=$root/build
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
+name=$1 frames=$2 keep=$3 mode=$4; shift 4
+hdr=0 hdr_flags=(); [[ $mode == hdr* ]] && { hdr=1; hdr_flags=(--hdr-enabled --hdr-debug-force-support); }
+work=$build/fanous-fg-test; dir=$work/$name; [[ -n ${KEEP:-} ]] || rm -rf "$dir"; rm -f "$dir/result.txt" "$dir/fanous.log"; mkdir -p "$dir" "$work/data" "$work/steam"
+sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
+cp "$build/ports/fanous-fg-test/ACMirage.exe" "$build/ports/fanous/d3d12.dll" "$root/dist/fanous.ini" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$dir/"
+python3 - "$dir/fanous.ini" fg.enabled=1 "$@" <<'P'
+import configparser, sys
+c = configparser.ConfigParser(); c.optionxform = str; c.read(sys.argv[1])
+for pair in sys.argv[2:]:
+    key, value = pair.split('=', 1); section, key = key.split('.', 1)
+    if not c.has_section(section): c.add_section(section)
+    c[section][key] = value
+with open(sys.argv[1], 'w') as f: c.write(f, space_around_delimiters=False)
+P
+cd "$dir"
+env -u WAYLAND_DISPLAY -u DISPLAY STEAM_COMPAT_DATA_PATH="$work/data" STEAM_COMPAT_CLIENT_INSTALL_PATH="$work/steam" \
+  WINEDLLOVERRIDES='d3d12=n,b;mscoree,mshtml,winemenubuilder.exe=' PROTON_ENABLE_NVAPI=1 PROTON_LOG=0 \
+  DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA VKD3D_CONFIG="${VKD3D_CONFIG:-descriptor_heap}" DXVK_LOG_PATH=none \
+  QUIVER_LAB="${QUIVER_LAB:-}" ENABLE_GAMESCOPE_WSI="$hdr" DXVK_HDR="$hdr" \
+  nice -n 10 gamescope --backend headless ${hdr_flags[@]+"${hdr_flags[@]}"} -W "${WIDTH:-1280}" -H 720 -r "${HZ:-120}" -- \
+  "$proton/proton" run "$dir/ACMirage.exe" "$frames" "$keep" "$mode" > output.txt 2> errors.txt &
+display=$!
+finish() {  # this prefix's Wine and this display with its helper, nothing else
+  WINEPREFIX="$work/data/pfx" timeout 10 "$proton/files/bin/wineserver" -k 2>/dev/null || true
+  local helpers; helpers=$(ps -o pid= --ppid "$display" 2>/dev/null || true)
+  kill "$display" $helpers 2>/dev/null || true
+  for _ in {1..12}; do kill -0 "$display" 2>/dev/null || break; sleep 0.25; done
+  kill -9 "$display" $helpers 2>/dev/null || true
+  wait "$display" 2>/dev/null || true
+}
+trap finish EXIT
+for ((i = 0; i < 4 * ${SECONDS_MAX:-90}; i++)); do
+  if grep -qaE '^(DONE|FAILED)' result.txt 2>/dev/null; then break; fi
+  kill -0 "$display" 2>/dev/null || break
+  sleep 0.25
+done
+[[ -s result.txt ]] || { echo "$name: nothing came back"; tail -5 errors.txt; exit 1; }
+tr -d '\r' < result.txt
+grep -qa '^DONE' result.txt

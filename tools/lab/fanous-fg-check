@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Measures the pictures that fanous-fg-test kept.
+  tools/lab/fanous-fg-check DIR mono|sbs|hsbs
+Per eye: where the red, green and blue boards are (centre of their colour) in consecutive presents. A generated picture has to
+lie halfway between its neighbours, in both eyes, and the eyes' distance has to stay the rendered one. The yellow interface
+bars must not move."""
+import statistics, sys
+from pathlib import Path
+import numpy as np
+
+folder, layout = Path(sys.argv[1]), sys.argv[2]
+truth = [tuple(float(v) for v in line.split('\t')) for line in (folder / 'truth.tsv').read_text().split('\n') if line]
+step = truth[-1][1] - truth[-2][1]
+focal = 1.357995 * 640
+
+def load(path):
+    head, size, _, data = path.read_bytes().split(b'\n', 3)
+    w, h = map(int, size.split())
+    return np.frombuffer(data, np.uint8).reshape(h, w, 3).astype(float)
+
+def eyes(image):
+    if layout == 'mono': return [(image, 1.)]
+    half = image.shape[1] // 2
+    return [(image[:, :half], 1280 / half), (image[:, half:], 1280 / half)]
+
+def centre(image, scale, channel):
+    """The one board of this colour nearest the middle: boards repeat every 4 m."""
+    other = np.max(np.delete(image, channel, 2), axis=2)
+    weight = np.clip(image[:, :, channel] - 2.2 * other - 30, 0, None)
+    columns = weight.sum(0)
+    if columns.max() < 200: return []
+    on = np.flatnonzero(columns > .1 * columns.max())
+    groups = np.split(on, np.flatnonzero(np.diff(on) > 6) + 1)
+    width = image.shape[1]
+    return [(float((columns[g] * (g + .5)).sum() / columns[g].sum()) * scale) for g in groups if g[0] > 2 and g[-1] < width - 3]
+
+pictures = sorted(folder.glob('p*.ppm'), key=lambda p: int(p.stem[1:]))
+images = [eyes(load(p)) for p in pictures]
+print(len(pictures), 'pictures', images[0][0][0].shape if images else '')
+for i in range(len(images[0])):  # generated and rendered pictures have to be equally bright, highlights too
+    for what, part in (('mean', lambda a: a.mean()), ('green boards', lambda a: np.sort(a[120:, :, 1] * (a[120:, :, 1] > 2.2 * a[120:, :, 0]), axis=None)[-3000:].mean())):
+        levels = [part(e[i][0]) for e in images]
+        steps = [abs(b - a) for a, b in zip(levels, levels[1:])]
+        print(f"eye {i}: brightness, {what}: {statistics.mean(levels):.1f}, from one picture to the next at most {max(steps):.2f}")
+interface = [[image[60:100] for image, _ in e] for e in images]
+yellow = lambda a: (a[:, :, 0] > 200) & (a[:, :, 1] > 200) & (a[:, :, 2] < 80)
+for i in range(len(images[0])):
+    base = yellow(interface[0][i])
+    worst = max(int((yellow(row[i]) != base).sum()) for row in interface)
+    print(f"eye {i}: interface pixels {int(base.sum())}, most that differ in a picture {worst}")
+for name, channel, distance in (('red', 0, 6), ('green', 1, 14), ('blue', 2, 9)):
+    tracks = [[centre(image, scale, channel) for image, scale in e] for e in images]
+    for i in range(len(images[0])):
+        moves = []
+        for a, b in zip(tracks, tracks[1:]):
+            # The camera moves right, so a board moves left by less than half the space between two boards.
+            pairs = [(x, min(b[i], key=lambda y: abs(y - x))) for x in a[i] if b[i]]
+            moves.append(statistics.mean(y - x for x, y in pairs if abs(y - x) < 40) if any(abs(y - x) < 40 for x, y in pairs) else float('nan'))
+        good = [m for m in moves if m == m]
+        real = focal * step / distance
+        print(f"eye {i} {name}: per present mean {statistics.mean(good):6.2f} px sd {statistics.pstdev(good):.2f} least {max(good):.2f} most {min(good):.2f}"
+              f" (a rendered step of a still board: {-real:.2f})" if good else f"eye {i} {name}: not found")
+    if len(images[0]) == 2:
+        near = [[l - r for l in e[0] for r in e[1] if abs(l - r) < 40] for e in tracks]  # at the edge one eye can see one more
+        gaps = [statistics.mean(g) for g in near if g]
+        # Eyes 65 mm apart, meeting at 4 m.
+        want = .065 * focal * (1 / distance - 1 / 4) 
+        if gaps: print(f"  left minus right {statistics.mean(gaps):.2f} px, sd {statistics.pstdev(gaps):.2f}, from {min(gaps):.2f} to {max(gaps):.2f}; by the camera {want:.2f}")

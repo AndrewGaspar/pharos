@@ -56,4 +56,27 @@ bool translate_camera(float* buffer, unsigned bytes, const float* scene_camera, 
   }
   return true;
 }
+void eye_camera(aco::FgCamera& camera, const float previous_right[3], float dv, float convergence) {
+  auto& world = camera.view_to_world;
+  auto& inverse = camera.clip_to_view;
+  auto& prev = camera.prev_view_proj;
+  // View space looks down -z, so row 3 of the view projection is the view's z axis, negated, and an offset of the
+  // projection is the part of rows 0 and 1 along it. The previous matrix holds the current frame's jitter: in the
+  // camera dumped in Mirage's r5 its offset equals the current projection's, not another one.
+  float length = 0;
+  for (int j = 0; j < 3; ++j) length += prev[3][j] * prev[3][j];
+  for (int row = 0; row < 2 && length > 0; ++row) {
+    float offset = 0;
+    for (int j = 0; j < 3; ++j) offset += prev[row][j] * prev[3][j];
+    for (int j = 0; j < 4; ++j) prev[row][j] -= offset / length * prev[3][j];
+    inverse[row][3] = 0;
+  }
+  const float k = convergence > 0 && inverse[0][0] != 0 ? dv / (convergence * inverse[0][0]) : 0;
+  for (int i = 0; i < 3; ++i) world[i][3] += dv * world[i][0];
+  for (auto& row : prev)
+    for (int j = 0; j < 3; ++j) row[3] -= row[j] * dv * previous_right[j];
+  for (int j = 0; j < 4; ++j) prev[0][j] += k * prev[3][j];
+  inverse[0][3] -= k * inverse[0][0];
+  camera.off_axis = true;
+}
 }  // namespace bifrost

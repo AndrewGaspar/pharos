@@ -135,7 +135,7 @@ def register_ranges(blob):
             offset += count
 
 
-def anvil12(data, everything=False):
+def anvil12(data, everything=False, mirage=False):
     if data[:4] != b"SBIN":
         raise ValueError("expected an SBIN file")
     pos, count = unpack(data, 4, 2)
@@ -158,7 +158,9 @@ def anvil12(data, everything=False):
         if blob[:4] != b"DXBC" or unpack(blob, 24)[0] != size:
             raise ValueError(f"invalid shader at {pos}")
         pos += header + size
-        if everything or source.lower() in sources:
+        # Mirage only: the pass that writes the arguments of the interface's draws (src/ports/fanous_lab.cpp).
+        interface = mirage and permutation.startswith("FillBatchInstanceBufferClusteredIndexedNoCulling,")
+        if everything or interface or source.lower() in sources:
             entry = permutation.rsplit(", ", 1)[-1]
             yield blob[4:20], f"{stage}/{source}/{entry}", " ".join([permutation, *register_ranges(blob), *dxil_ranges(blob)])
     # Mirage's bank ends with a short block (120 bytes) after its last record; Valhalla's doesn't.
@@ -176,7 +178,7 @@ def main():
     if args.game == "odyssey":
         bank, found = "ShaderDataDX11.bin", odyssey((args.install / "ShaderDataDX11.bin").read_bytes())
     else:
-        bank, found = "ShaderDataDX12.bin", anvil12((args.install / "ShaderDataDX12.bin").read_bytes(), args.all)
+        bank, found = "ShaderDataDX12.bin", anvil12((args.install / "ShaderDataDX12.bin").read_bytes(), args.all, args.game == "mirage")
     rows = sorted(set(found))
     if not rows:
         parser.exit(1, f"No matching shaders in {bank}\n")

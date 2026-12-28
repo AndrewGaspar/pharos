@@ -84,13 +84,14 @@ UINT resize_width(IDXGISwapChain* chain, UINT w) {
   auto hwnd = window_for(chain);
   return hwnd ? width(hwnd, w) : w;
 }
-void attach(IDXGISwapChain* chain, HWND window) {
+bool attached(IDXGISwapChain* chain) { return window_for(chain) != nullptr; }
+void attach(IDXGISwapChain* chain, HWND window, bool present_thread) {
   if (!window || FAILED(chain->SetPrivateData(layout, sizeof(window), &window))) return;
-  aco::hook_vtable(chain, aco::vt::SwapChain_GetBuffer, reinterpret_cast<void*>(get_buffer));
+  if (!present_thread) aco::hook_vtable(chain, aco::vt::SwapChain_GetBuffer, reinterpret_cast<void*>(get_buffer));
   aco::hook_vtable(chain, aco::vt::SwapChain_GetDesc, reinterpret_cast<void*>(get_desc));
   ComPtr<IDXGISwapChain1> sc;
   if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&sc)))) {
-    aco::hook_vtable(sc.Get(), aco::vt::SwapChain_GetBuffer, reinterpret_cast<void*>(get_buffer));
+    if (!present_thread) aco::hook_vtable(sc.Get(), aco::vt::SwapChain_GetBuffer, reinterpret_cast<void*>(get_buffer));
     aco::hook_vtable(sc.Get(), aco::vt::SwapChain_GetDesc, reinterpret_cast<void*>(get_desc));
     aco::hook_vtable(sc.Get(), aco::vt::SwapChain1_GetDesc1, reinterpret_cast<void*>(get_desc1));
   }

@@ -4,6 +4,7 @@
 #include <wrl/client.h>
 #include <array>
 #include "ports/bifrost_markers.h"
+#include "ports/bifrost_pack.h"
 
 namespace bifrost {
 class StereoOutput {
@@ -24,8 +25,7 @@ class StereoOutput {
     UINT64 done{};
   };
   std::array<Slot, 4> slots;
-  Ptr<ID3D12RootSignature> root;
-  Ptr<ID3D12PipelineState> pso;
+  EyePack pack;
   Ptr<ID3D12Fence> fence;
   Ptr<ID3D12DescriptorHeap> srv, rtv;
   Ptr<ID3D12Resource> views[2];
@@ -33,10 +33,6 @@ class StereoOutput {
   DXGI_FORMAT format{};
   UINT64 last{};
   unsigned valid{}, pairs{};
-  UINT show{}, swap{};
-  bool depth_cursor = true;
-  float difference_gain = 16;
-  ULONGLONG next_settings{};
   bool open(ID3D12Device* dev, const D3D12_RESOURCE_DESC& desc);
 };
 }  // namespace bifrost

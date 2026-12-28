@@ -5,6 +5,7 @@
 #include <mutex>
 #include <d3dcompiler.h>
 #include "core/hook.h"
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_eye.h"
@@ -22,8 +23,8 @@ constexpr GUID alternate{0xfd93fe33, 0x73c6, 0x4236, {0x8d, 0xb2, 0x21, 0xab, 0x
 constexpr GUID depth_owner{0xfd93fe33, 0x73c6, 0x4236, {0x8d, 0xb2, 0x21, 0xab, 0x09, 0x67, 0x11, 0xab}};
 constexpr GUID stamp_owner{0xfd93fe33, 0x73c6, 0x4236, {0x8d, 0xb2, 0x21, 0xab, 0x09, 0x67, 0x11, 0xac}};
 std::mutex depth_lock;
-MarkerDepth latest;
-ComPtr<ID3D12Resource> stamps;
+auto& latest = aco::kept<MarkerDepth>();
+auto& stamps = aco::kept<ComPtr<ID3D12Resource>>();
 ID3D12Device* depth_device{};
 unsigned next_slice{};
 constexpr unsigned history = 3;

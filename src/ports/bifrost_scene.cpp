@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <utility>
+#include <vector>
 #include <d3dcompiler.h>
 
 #include "core/hook.h"
@@ -125,6 +127,8 @@ bool targets(ID3D12Device* dev, ID3D12Resource* native, Scene& scene) {
     auto d = scene.color->GetDesc();
     if (d.Width == scene.info.width && d.Height == scene.info.height) return true;
   }
+  // The game's texture stays, only the part it draws has another size: frames in flight still use the old ones.
+  retire(scene.color), retire(scene.motion), retire(scene.depth);
   ComPtr<ID3D12DescriptorHeap> heap;
   D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3};
   if (FAILED(dev->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return false;

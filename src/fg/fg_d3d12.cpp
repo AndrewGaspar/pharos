@@ -314,8 +314,17 @@ DXGI_FORMAT storage_format(DXGI_FORMAT f) {
   }
 }
 
+// The fence CPU waits use ([fg] done_fence).
+ID3D12Fence* wait_fence() { return S.priv12 && fg_settings().fg_done_fence == "private" ? S.priv12 : S.done12; }
+bool wait_on(ID3D12Fence* f, UINT64 v, HANDLE event, DWORD timeout_ms);
+void wait_d3d12(UINT64 v);
+
 bool make_shared(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt, bool uav) {
   if (s.t11 && s.w == w && s.h == h && s.fmt == fmt && s.has_uav == uav) return true;
+  if (s.t12) {  // an evaluation may still use it: the render size can change from one frame to the next
+    wait_d3d12(S.done_value);
+    if (wait_fence()->GetCompletedValue() < S.done_value) return false;
+  }
   s.release();
   D3D11_TEXTURE2D_DESC d{};
   d.Width = w;
@@ -365,10 +374,6 @@ bool make_shared(Shared& s, UINT w, UINT h, DXGI_FORMAT fmt, bool uav) {
   return true;
 }
 
-// The fence CPU waits use ([fg] done_fence).
-ID3D12Fence* wait_fence() { return S.priv12 && fg_settings().fg_done_fence == "private" ? S.priv12 : S.done12; }
-
-bool wait_on(ID3D12Fence* f, UINT64 v, HANDLE event, DWORD timeout_ms);
 void wait_d3d12(UINT64 v) {
   if (!wait_on(wait_fence(), v, S.fence_event, 2000)) ACO_LOG("fg12: D3D12 fence wait for %llu timed out", (unsigned long long)v);
 }
@@ -383,6 +388,8 @@ bool submit(F&& record, bool cpu_wait, bool after_d3d11 = true) {
   if (wait_fence()->GetCompletedValue() < S.slot_value[slot]) {
     ++S.perf_cpu_waits;
     wait_d3d12(S.slot_value[slot]);
+    // The GPU still runs the list of this allocator: a reset would take its memory away. No generated frame this time.
+    if (wait_fence()->GetCompletedValue() < S.slot_value[slot]) return false;
   }
   if (S.ts_written[slot] && S.ts_map) {
     UINT64 t0 = S.ts_map[slot * 2], t1 = S.ts_map[slot * 2 + 1];

@@ -3,13 +3,9 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 
-namespace aco::fg_color {
+#include "fg/color_space.h"
 
-void watch(IDXGISwapChain* chain);
-DXGI_COLOR_SPACE_TYPE space(IDXGISwapChain* chain, DXGI_FORMAT format);
-bool supported(DXGI_COLOR_SPACE_TYPE space, DXGI_FORMAT format);
-bool is_hdr(DXGI_COLOR_SPACE_TYPE space);
-bool needs_pq(DXGI_COLOR_SPACE_TYPE space, DXGI_FORMAT format);
+namespace aco::fg_color {
 
 // Record the conversion once per texture pair. Execute with RestoreContextState=TRUE
 // on the immediate context so the present thread never disturbs the game's bindings.

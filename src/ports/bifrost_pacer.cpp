@@ -6,10 +6,13 @@
 #include "core/hook.h"
 #include "core/log.h"
 #include "core/vtidx.h"
+#include "ports/bifrost_dual.h"
 #include "ports/bifrost_eye.h"
+#include "ports/bifrost_guides.h"
 #include "ports/bifrost_present.h"
 #include "ports/bifrost_scene.h"
 #include "ports/bifrost_trace.h"
+#include "ports/bifrost_wide.h"
 
 using Microsoft::WRL::ComPtr;
 namespace port {
@@ -35,10 +38,15 @@ UINT physical_index(IDXGISwapChain* chain) {
 constexpr double relax = 0.5;
 }  // namespace
 
-bool Pacer::wanted() { return option(L"fg", L"present_thread", 1) != 0 && !eye::enabled(); }
+bool Pacer::wanted() {
+  if (!option(L"fg", L"present_thread", 1)) return false;
+  if (guides::supported) return guides::wanted() && (!eye::enabled() || dual::enabled());
+  return !eye::enabled();
+}
 
 Pacer::Pacer(ID3D12CommandQueue* game, ID3D12CommandQueue* present, RealPresent real)
     : game_queue(game), present_queue(present), real_present(real) {
+  dual::Internal internal;  // no second copy of its lists
   if (FAILED(game->GetDevice(IID_PPV_ARGS(&device))) ||
       FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&present_fence))) ||
       FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&frame_fence))))
@@ -79,11 +87,14 @@ Pacer::~Pacer() {
     {
       std::lock_guard guard(jobs_lock);
       stop = true;
+      jobs.clear();  // the swapchain is going away: nothing queued is presented to it
     }
     jobs_changed.notify_all();
     thread.join();
   }
   if (present_fence) wait_fence(present_fence.Get(), present_value, nullptr, 1000);
+  // The game draws into our buffers, on its own queue. A leak is better than memory that goes while the GPU writes it.
+  if (!proxies.empty() && !game_done()) new auto(std::move(proxies));
 }
 
 HRESULT Pacer::get_buffer(IDXGISwapChain* chain, UINT index, REFIID iid, void** out) {
@@ -99,9 +110,17 @@ HRESULT Pacer::get_buffer(IDXGISwapChain* chain, UINT index, REFIID iid, void** 
     game_index %= d.BufferCount;
   }
   if (!proxies[index]) {
+    dual::Internal internal;  // the right eye's comes from dual::backbuffers
     auto physical = physical_buffer(chain, index);
     if (!physical) return DXGI_ERROR_INVALID_CALL;
     auto desc = physical->GetDesc();
+    if (dual::enabled()) {
+      // The game renders one eye; pairs are packed from its buffers with a shader.
+      if (wide::attached(chain)) desc.Width /= 2;
+      desc.Flags &= ~D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+      std::lock_guard guard(record);
+      if (!open_pack(desc.Format)) return E_FAIL;
+    }
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
     hp.CreationNodeMask = hp.VisibleNodeMask = 1;
     if (FAILED(hr = device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_PRESENT,
@@ -120,14 +139,67 @@ void Pacer::advance(IDXGISwapChain*) {
   const auto read = proxy_read[game_index];
   if (read > present_fence->GetCompletedValue()) game_queue->Wait(present_fence.Get(), read);
 }
-void Pacer::release_buffers() {
-  join(0);
-  wait_fence(present_fence.Get(), present_value, nullptr, 2000);
+bool Pacer::settle() {
+  if (!join(0, 2000)) {
+    ACO_LOG("Bifrost: the present thread is still busy after 2 s: what it reads stays");
+    return false;
+  }
+  std::lock_guard guard(record);
+  return reached(present_fence.Get(), present_value);
+}
+bool Pacer::reached(ID3D12Fence* fence, UINT64 value, int ms) {
+  if (fence->GetCompletedValue() >= value) return true;
+  HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  const bool done = event && wait_fence(fence, value, event, DWORD(ms));
+  if (done) CloseHandle(event);  // after a timeout the fence still holds it
+  return done;
+}
+bool Pacer::game_done() {
+  UINT64 value{};
+  {
+    std::lock_guard guard(record);
+    if (!frame_fence || FAILED(game_queue->Signal(frame_fence.Get(), value = ++frame_value))) return false;
+  }
+  return reached(frame_fence.Get(), value);
+}
+bool Pacer::release_buffers(int ms) {
+  UINT64 game{};
+  {
+    std::lock_guard guard(record);
+    if (!frame_fence || FAILED(game_queue->Signal(frame_fence.Get(), game = ++frame_value))) return false;
+  }
+  const int64_t start = now_us();
+  const auto spent = [&] { return int((now_us() - start) / 1000); };
+  const auto slice = [&] { return std::clamp(ms - spent(), 0, 2000); };
+  for (bool told = false;; told = true) {
+    const char* busy = nullptr;
+    if (!join(0, slice())) {
+      busy = "a present call hasn't returned";
+    } else {
+      UINT64 value;
+      {
+        std::lock_guard guard(record);
+        value = present_value;
+      }
+      if (!reached(present_fence.Get(), value, slice())) busy = "the present queue is still at work";
+      else if (!reached(frame_fence.Get(), game, slice())) busy = "the game's queue is still at work";
+    }
+    if (!busy) {
+      if (told) ACO_LOG("Bifrost: the resize goes on after %d ms", spent());
+      break;
+    }
+    if (spent() >= ms) {
+      ACO_LOG("Bifrost: a resize has waited %d ms: %s. Its buffers stay", spent(), busy);
+      return false;
+    }
+    if (!told) ACO_LOG("Bifrost: a resize has waited %d ms: %s. Waiting up to %d ms", spent(), busy, ms);
+  }
   std::lock_guard guard(record);
   swap_buffers.clear();
   proxies.clear();
   proxy_read.clear();
   game_index = 0;
+  return true;
 }
 void Pacer::guard_set(int set) {
   const auto read = set_read[set].load();
@@ -136,7 +208,7 @@ void Pacer::guard_set(int set) {
 
 ID3D12GraphicsCommandList* Pacer::begin() {
   auto& slot = slots[slot_index++ % slots.size()];
-  if (slot.done > present_fence->GetCompletedValue()) wait_fence(present_fence.Get(), slot.done, nullptr, 1000);
+  if (!wait_fence(present_fence.Get(), slot.done, nullptr, 0)) return nullptr;
   if (FAILED(slot.allocator->Reset()) || FAILED(slot.list->Reset(slot.allocator.Get(), nullptr))) return nullptr;
   return slot.list.Get();
 }
@@ -154,6 +226,7 @@ ID3D12Resource* Pacer::swap_buffer(IDXGISwapChain* chain) {
   if (!swap_buffers[index]) swap_buffers[index] = physical_buffer(chain, index);
   return swap_buffers[index].Get();
 }
+// Without an event there is no limit: `ms` counts only with one.
 bool Pacer::wait_fence(ID3D12Fence* fence, UINT64 value, HANDLE event, DWORD ms) {
   if (fence->GetCompletedValue() >= value) return true;
   if (!event) return SUCCEEDED(fence->SetEventOnCompletion(value, nullptr)) && fence->GetCompletedValue() >= value;
@@ -169,7 +242,52 @@ bool Pacer::wait_fence(ID3D12Fence* fence, UINT64 value, HANDLE event, DWORD ms)
   return true;
 }
 
-HRESULT Pacer::present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive) {
+bool Pacer::open_pack(DXGI_FORMAT format) {
+  wait_fence(present_fence.Get(), present_value, nullptr, 2000);  // a new format replaces the pipeline
+  D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, UINT(2 * slots.size()),
+                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE},
+      targets{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, UINT(slots.size())};
+  packs = (pack_views || SUCCEEDED(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(&pack_views)))) &&
+          (pack_targets || SUCCEEDED(device->CreateDescriptorHeap(&targets, IID_PPV_ARGS(&pack_targets)))) &&
+          pack.open(device.Get(), format);
+  if (!packs) ACO_LOG("Bifrost: the present thread can't pack the two eyes");
+  return packs;
+}
+void Pacer::put(ID3D12GraphicsCommandList* list, ID3D12Resource* bb, ID3D12Resource* const (&eyes)[2],
+                D3D12_RESOURCE_STATES state, const EyePack::Display* display) {
+  if (!display) {
+    transition(list, eyes[0], state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition(list, bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyResource(bb, eyes[0]);
+    transition(list, bb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+    transition(list, eyes[0], D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+    return;
+  }
+  if (!packs) return;
+  const UINT slot = UINT((slot_index - 1) % slots.size());  // begin()'s: free, so its views are too
+  const auto view_size = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  auto cpu = pack_views->GetCPUDescriptorHandleForHeapStart(), target = pack_targets->GetCPUDescriptorHandleForHeapStart();
+  auto gpu = pack_views->GetGPUDescriptorHandleForHeapStart();
+  cpu.ptr += SIZE_T(2 * slot) * view_size;
+  gpu.ptr += UINT64(2 * slot) * view_size;
+  target.ptr += SIZE_T(slot) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  const unsigned count = eyes[1] == eyes[0] ? 1 : 2;
+  for (auto* eye : eyes) {
+    device->CreateShaderResourceView(eye, nullptr, cpu);
+    cpu.ptr += view_size;
+  }
+  device->CreateRenderTargetView(bb, nullptr, target);
+  for (unsigned i = 0; i < count; ++i) transition(list, eyes[i], state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  transition(list, bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  const auto size = bb->GetDesc();
+  pack.draw(list, pack_views.Get(), gpu, target, UINT(size.Width), size.Height, *display);
+  transition(list, bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+  for (unsigned i = 0; i < count; ++i) transition(list, eyes[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state);
+}
+
+HRESULT Pacer::present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int64_t arrive, ID3D12Resource* right,
+                           const EyePack::Display* display) {
+  dual::Internal internal;
   join(0);
   auto* proxy = game_buffer();
   if (!proxy) return real_present(chain, interval, flags);
@@ -177,14 +295,11 @@ HRESULT Pacer::present_now(IDXGISwapChain* chain, UINT interval, UINT flags, int
     std::lock_guard guard(record);
     game_queue->Signal(frame_fence.Get(), ++frame_value);
     present_queue->Wait(frame_fence.Get(), frame_value);
-    auto* list = begin();
+    // The buffer first: a list that was begun has to be closed.
     auto* bb = swap_buffer(chain);
-    if (!list || !bb) return real_present(chain, interval, flags);
-    transition(list, proxy, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    transition(list, bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-    list->CopyResource(bb, proxy);
-    transition(list, bb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-    transition(list, proxy, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    auto* list = bb ? begin() : nullptr;
+    if (!list) return real_present(chain, interval, flags);
+    put(list, bb, {proxy, right ? right : proxy}, D3D12_RESOURCE_STATE_PRESENT, display);
     proxy_read[game_index] = submit();
   }
   const int event = trace::begin('N', 0, arrive, 0, 1, 0, 0);
@@ -207,12 +322,12 @@ void Pacer::enqueue(const Job& job) {
   }
   jobs_changed.notify_all();
 }
-bool Pacer::join(size_t outstanding) {
+bool Pacer::join(size_t outstanding, int ms) {
   std::unique_lock guard(jobs_lock);
   auto done = [&] { return jobs.size() + size_t(active) <= outstanding; };
   if (done()) return true;
   const int64_t start = now_us();
-  const bool joined = jobs_changed.wait_for(guard, std::chrono::milliseconds(500), done);
+  const bool joined = jobs_changed.wait_for(guard, std::chrono::milliseconds(ms), done);
   join_total += now_us() - start;
   ++join_count;
   return joined;
@@ -259,6 +374,7 @@ void Pacer::trace_poll() {
 }
 
 void Pacer::loop() {
+  dual::Internal internal;
   HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   for (;;) {
     Job job;
@@ -280,23 +396,19 @@ void Pacer::loop() {
   CloseHandle(event);
 }
 
-int64_t Pacer::show(const Job& job, ID3D12Resource* source, D3D12_RESOURCE_STATES state, UINT64 ready, char kind,
+int64_t Pacer::show(const Job& job, ID3D12Resource* const (&source)[2], D3D12_RESOURCE_STATES state, UINT64 ready, char kind,
                     aco::FrameKind reported, int gi, int64_t step, HRESULT& hr) {
   int stamp = -1;
   {
     std::lock_guard guard(record);
     present_queue->Wait(job.fence, ready);
-    auto* list = begin();
-    auto* bb = list ? swap_buffer(job.chain) : nullptr;
-    if (!bb) {
-      hr = DXGI_ERROR_DEVICE_RESET;
+    auto* bb = swap_buffer(job.chain);
+    auto* list = bb ? begin() : nullptr;
+    if (!list) {
+      last_status = hr = DXGI_ERROR_DEVICE_RESET;
       return now_us();
     }
-    transition(list, source, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    transition(list, bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-    list->CopyResource(bb, source);
-    transition(list, bb, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-    transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+    put(list, bb, source, state, job.pair ? &job.display : nullptr);
     const int event = trace::begin(kind, job.frame, job.arrive, gi, int(job.multiplier), step, interval_us);
     if (event >= 0 && event < stamp_presents && stamps) {
       stamp = 2 * stamp_frames + event;
@@ -390,7 +502,10 @@ void Pacer::run(const Job& job, HANDLE event) {
   wait_fence(job.fence, job.real_ready, event, 100);
   last_real_call = show(job, job.real, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, job.real_ready, 'R',
                         shown ? aco::FrameKind::real : aco::FrameKind::alone, 0, step, hr);
-  set_read[job.set] = present_value;
+  {
+    std::lock_guard guard(record);
+    set_read[job.set] = present_value;
+  }
   report(now_us());
 }
 

@@ -97,6 +97,7 @@ set(D3D11_RENDER_SOURCES
   src/reflex/reflex.cpp
   src/fg/camera.cpp
   src/fg/color.cpp
+  src/fg/color_space.cpp
   src/fg/fg.cpp
   src/fg/fg_d3d12.cpp
   src/fg/startup_watch.cpp
@@ -245,7 +246,7 @@ set_target_properties(aegis PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_
 add_anvil_port(aegis-probe ACOdyssey d3d11 src/ports/aegis.cpp src/ports/aegis_sr.cpp src/core/d3d11_forward.cpp src/core/vtidx.cpp src/d3d11.def)
 port_version(aegis-probe aegis)
 # The D3D12 AnvilNext ports: Bifrost (Valhalla) and Fanous (Mirage) share these. Each adds what is tied
-# to its executable (bifrost_scale.cpp: Valhalla's option records; fanous.cpp).
+# to its executable (bifrost_scale.cpp: Valhalla's option records; fanous_settings.cpp: Mirage's).
 set(ANVIL12_SOURCES
   src/stereo/system_cursor.cpp
   src/world/marker_targets.cpp
@@ -256,6 +257,7 @@ set(ANVIL12_SOURCES
   src/core/unix_env.cpp
   src/ports/bifrost_wide.cpp
   src/fg/camera.cpp
+  src/fg/color_space.cpp
   src/core/vtidx.cpp
   src/ports/bifrost_camera.cpp
   src/ports/bifrost_rate.cpp
@@ -263,6 +265,8 @@ set(ANVIL12_SOURCES
   src/ports/bifrost_dual.cpp
   src/ports/bifrost_eye.cpp
   src/ports/bifrost_stereo.cpp
+  src/ports/bifrost_pack.cpp
+  src/ports/bifrost_guides.cpp
   src/ports/bifrost_replay.cpp
   src/ports/bifrost_composite.cpp
   src/ports/bifrost_sr.cpp
@@ -271,6 +275,7 @@ set(ANVIL12_SOURCES
   src/ports/bifrost_verify.cpp
   src/ports/bifrost_present.cpp
   src/ports/bifrost_scene.cpp
+  src/ports/bifrost_clock.cpp
   src/ports/bifrost.cpp
   src/ports/bifrost_resources.cpp
   src/ports/bifrost_uploads.cpp
@@ -348,11 +353,27 @@ foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil1
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
 # Fanous: Assassin's Creed Mirage (ACMirage.exe, D3D12), Valhalla's engine branch with DXIL shaders.
-add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous.cpp src/ports/bifrost_game_ngx.cpp)
+add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous_settings.cpp src/ports/fanous_lab.cpp src/ports/bifrost_game_ngx.cpp)
 target_link_libraries(fanous PRIVATE ws2_32 shell32 ole32)
 target_compile_definitions(fanous PRIVATE PORT_MIRAGE PORT_WNAME=L"fanous")
 target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
 port_version(fanous fanous)
+# A stand-in for the game that checks Fanous's frame generation (tools/lab/fanous-fg-test); never packaged.
+add_executable(fanous-fg-test EXCLUDE_FROM_ALL tools/probe/fanous_fg_test.cpp src/dlss/ngx.cpp src/core/log.cpp)
+set_target_properties(fanous-fg-test PROPERTIES OUTPUT_NAME ACMirage RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-fg-test")
+target_include_directories(fanous-fg-test PRIVATE src ${DLSS_SDK}/include)
+target_compile_definitions(fanous-fg-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(fanous-fg-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(fanous-fg-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(fanous-fg-test PRIVATE dxguid uuid advapi32 d3dcompiler_47)
+# The present thread of Bifrost and Fanous on its own: what it waits for before it lets go (tools/lab/pacer-test); never packaged.
+add_executable(pacer-test EXCLUDE_FROM_ALL tools/probe/pacer_test.cpp src/ports/bifrost_pacer.cpp src/ports/bifrost_clock.cpp src/core/hook.cpp src/core/vtidx.cpp src/core/log.cpp)
+set_target_properties(pacer-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/pacer-test")
+target_include_directories(pacer-test PRIVATE src ${DLSS_SDK}/include)
+target_compile_definitions(pacer-test PRIVATE PORT_MIRAGE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(pacer-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(pacer-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(pacer-test PRIVATE d3d12 dxgi dxguid uuid advapi32)
 # The D3D11 AnvilNext ports share the proxy, the options file and the frame recorder
 # (src/ports/anvil11*.cpp) and the SR engine (anvil11_sr.cpp); each port adds its profile (its passes and
 # camera layout, src/ports/anvil11_profile.h). The log and
@@ -365,7 +386,7 @@ function(add_anvil11_port name executable title game)
     src/ports/anvil11_hdr_sr_shaders.cpp src/ports/anvil11_hdr_hud.cpp src/ports/anvil11_camera.cpp
     src/ports/anvil11_hdr_compose.cpp src/ports/anvil11_hdr_stereo.cpp src/ports/anvil11_hdr_fg_capture.cpp src/world/lodpatch.cpp
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/core/last_step.cpp src/reflex/reflex.cpp
-    src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/fg_d3d12.cpp src/fg/startup_watch.cpp src/fg/device_gate.cpp src/d3d11.def
+    src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/color_space.cpp src/fg/fg_d3d12.cpp src/fg/startup_watch.cpp src/fg/device_gate.cpp src/d3d11.def
     # AMD FSR 3.1 upscaling and frame generation (docs/FSR.md, "Gaslight and Lumiere").
     src/fsr/fsr.cpp src/fsr/shaders.cpp src/fsr/hlsl.cpp ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
     $<TARGET_OBJECTS:fsr_dxbc> ${FFX_HOST_SOURCES}

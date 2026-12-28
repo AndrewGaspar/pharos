@@ -7,12 +7,13 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
 
 namespace anvil12::eyes {
 Settings g_set;
-ComPtr<ID3D12Device> g_device;
+ComPtr<ID3D12Device>& g_device = aco::kept<ComPtr<ID3D12Device>>();
 std::atomic<unsigned> g_frame{};
 std::atomic<UINT64> g_activations{};
 namespace {
@@ -48,12 +49,12 @@ struct Watch final : IUnknown {
 // Buffers by address, a page of 64 KB at a time, which is how buffers are aligned. Readers never wait.
 constexpr int page_bits = 16, leaf_bits = 16;
 using Leaf = std::atomic<Res*>[1 << leaf_bits];
-std::atomic<Leaf*> g_leaves[1 << (47 - page_bits - leaf_bits)];
+std::atomic<Leaf*> g_leaves[1 << (48 - page_bits - leaf_bits)];
 std::mutex g_buffers_lock;
 UINT64 g_serial{};
 
 std::atomic<Res*>* page_at(UINT64 page, bool make) {
-  if (page >> (47 - page_bits)) return nullptr;
+  page &= (1ull << (48 - page_bits)) - 1;  // AMD's driver gives buffers addresses with the upper 17 bits set
   auto& leaf = g_leaves[page >> leaf_bits];
   auto* l = leaf.load(std::memory_order_acquire);
   if (!l && make) leaf.store(l = reinterpret_cast<Leaf*>(new std::atomic<Res*>[1 << leaf_bits]{}), std::memory_order_release);  // g_buffers_lock
@@ -433,7 +434,7 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
     ACO_LOG("eyes: no copy of a %llu x %u resource, dimension %d: 0x%08lx", (unsigned long long)r.desc.Width, r.desc.Height, r.desc.Dimension, hr);
     return hr;
   }
-  r.right_state = state;
+  r.right_state.assign(1, UINT(state));
   if (r.va) r.right_va = r.right->GetGPUVirtualAddress();
   // The right eye's own objects can come back through a view or a copy.
   auto* own = new Res;

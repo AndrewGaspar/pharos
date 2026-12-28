@@ -11,3 +11,4 @@ EXPORTS
   EyesRight = probe_EyesRight @200
   EyesStereo = probe_EyesStereo @201
   EyesOn = probe_EyesOn @202
+  EyesScratches = probe_EyesScratches @203

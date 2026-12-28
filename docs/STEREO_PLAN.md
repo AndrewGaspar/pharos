@@ -220,8 +220,13 @@ If the game uses a different random pattern per call, zero separation can differ
 ### Where it stands
 
 **Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**: milestone 1's test there is open, and milestone 4 is prepared.
+
+**Changed after those tests** (2026-12-28): the copy's own texture states are followed (a restart of the right eye began from the states the copies were made in, not those they had); a wait that runs out of time gives nothing back, and 3D goes off if the left eye's contents weren't copied in 5 s; our copies of the picture hold what they read, and are waited for before the swapchain changes its size; a list's scratch memory for the counts stays until its allocator starts again; nothing of ours is given back at the end of the process.
+**On an AMD card the right eye was wrong until then**: buffers were looked up by 47 bits of their address, and AMD's driver on Linux gives addresses above that, so no buffer was found. The right eye traced the rays of the frame in which 3D came on, and shared every buffer that is bound by address. Now both eyes are right there too.
+Run since (measured 2026-12-28, laptop, `tools/lab/eyes-test picture`): passes on the software driver with all runs that must fail, and once on the laptop's AMD GPU (Radeon 890M) without those. **Not run on an NVIDIA card since the changes.** The `load` half wasn't repeated either, so the costs below are from before.
 The build is `anvil12-eyes`. It switches itself on only inside its test program, or in Black Flag Resynced if the lab's run folder is set. Run the tests with `scripts/fetch-dxc`,
-`cmake --build build --target anvil12-eyes anvil12-eyes-test`, then `tools/lab/eyes-test [picture|load]`.
+`cmake --build build --target anvil12-eyes anvil12-eyes-test`, then `tools/lab/eyes-test [picture|load]`. It runs on lavapipe, a software driver, unless `GPU=amd` or `GPU=nvidia` is set, and a card is refused until the same programs have passed in software.
+On a card it takes the lab's GPU lock, reads the kernel's log after every program and stops at the first fault (`tools/lab/gpu-guard`).
 
 **The picture** (milestones 1 and 2, 200 frames a run):
 
@@ -231,6 +236,10 @@ The build is `anvil12-eyes`. It switches itself on only inside its test program,
 - Every switched-off part is noticed: reserved, placed and committed copies, constants, predication, queries, indirect arguments, acceleration structures, buffers filled by a copy, the contents at
   the switch, a missing row, and a moved leftover row. The buffers filled by a copy show at zero separation only (4 of 194 frames equal); at 0.1 m 20 pixels differ, which passes as rounding by their
   number but not by their size (24 of 255). The acceleration structure is the next weakest, with 221 pixels.
+- Other swapchain buffers while the pictures are being copied, and new buffers that start the right eye again in frames 101 and 131: the eyes stay equal. The versions before 2026-12-28 fail here in software:
+  Khronos's validation layer reports a texture in the wrong layout at each of the three restarts (none now), and 0 of 2 pictures were held (2 now). vkd3d-proton's swapchain waits for the queue by itself, so the missing wait did no visible harm there.
+- A list that is begun again with another allocator, never sent and released while its first run is still going: what it used stays with the first allocator (the version of milestone 4, `e4668ba8264f`, gives it up; vkd3d-proton then keeps it by itself, so no harm showed).
+- The second queue held back by 60 ms after every frame (late in 186 of 200 frames on the AMD GPU, in 5 in software, where a frame takes longer): same pictures, and vkd3d-proton reports no allocator that is reset or released too early.
 - What `show` puts on the screen was not looked at, only that it doesn't disturb the eyes.
 
 **The cost** (milestones 1 and 3): 13,479 calls (this frame's 11,597 and the state calls around them) on 95 lists, and 35,340 descriptors. "Ours" is without what the driver needs for one or two lists:
