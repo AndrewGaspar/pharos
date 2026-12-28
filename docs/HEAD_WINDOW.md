@@ -156,7 +156,10 @@ changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hu
   session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
   was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
   a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
-  that mismatch. No run makes it on purpose yet.
+  that mismatch. `hang-runs S` makes one: the game's window is resized from outside to 1280x2160 while it draws 1920x1080, and
+  the run stops if the two sizes agree again. So far it has only run against a stand-in for the lab.
+- `tools/lab/world-look` checks the same rule in the world: one launch on a story save, with menus, a ride and an indoor hall, and the
+  counters, frame rate and pictures of each step (against a stand-in for the lab so far).
 
 ## Known limits
 

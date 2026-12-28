@@ -10,6 +10,9 @@ Options, 5 seconds, back, 30 times. RUN:
   P  A with DXVK's descriptor heaps off (env.DXVK_CONFIG=dxvk.enableDescriptorHeap=False)
   V  the unmodified game: no mod files, its own TAA, 2D; the same instance, Proton, size and VSync. Only env.* settings. Without
      Pharos's log a hang shows by its Xid alone
+  S  A with a window of another size than its swapchain, as in the person's log after the hang: a display of 3840x2160, the game at
+     1920x1080, and from the main menu on its window made 1280x2160 from outside. Before every click the mod is asked for both
+     sizes; the run stops, without counting, when they are the same (the game or gamescope has undone it). Not run yet
   H  A next to a second program on the GPU: 80 CUDA jobs a second of 1 ms (tools/lab/gpu-jobs), as an eye tracker's
 env.NAME=value sets an environment variable of the game's, for this run only. DXVK's log is on in every run, and a run that turns
 descriptor heaps off stops before the first click if that log says they are on. debug.gpu_steps=2 marks every pass (ENGINE_NOTES.md,
@@ -37,7 +40,7 @@ here = Path(__file__).resolve().parents[2]
 trial = {"upscaler.quality": "quality", "stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "head.mode": "miniature",
          "head.viewer": "eyes", "world.lod_distance": "2", "fg.mode": "off", "reflex.fps_limit": "0", "debug.gpu_steps": "1"}
 runs = {"A": {}, "B": {"head.mode": "off"}, "C": {"debug.light_tiles": "0"}, "D": {"reflex.fps_limit": "60"}, "E": {"stereo.output": "sbs"},
-        "F": {"fg.mode": "d3d12", "head.mode": "off"}, "G": {"stereo.mode": "off", "head.mode": "off"}, "H": {}, "A0": {"debug.gpu_steps": "0"},
+        "F": {"fg.mode": "d3d12", "head.mode": "off"}, "G": {"stereo.mode": "off", "head.mode": "off"}, "S": {}, "H": {}, "A0": {"debug.gpu_steps": "0"},
         "L": {"world.lod_distance": "1"}, "P": {"env.DXVK_CONFIG": "dxvk.enableDescriptorHeap=False"}, "V": {}}
 unread = ["4115c807ecfd5f5a", "9b4d7a7e8f20ba58"]
 p = argparse.ArgumentParser(add_help=False)
@@ -132,9 +135,26 @@ def pause(seconds):
 def screen(picture="now.png"):
     code, text = lab("shot", I, out / picture, "--settle", 0)
     if code: check(); return "none", 0, 0
-    code, text = sh(here / "tools/lab/screen", out / picture)
+    seen = out / picture
+    if odd_window:  # the picture as the game drew it, from its window, which gamescope shows in the display's middle, scaled to fit
+        width = odd_window[0] / odd_window[1] * 2160
+        seen = out / ("drawn-" + picture)
+        sh("magick", out / picture, "-gravity", "center", "-crop", f"{width:.0f}x2160+0+0", "+repage", "-resize", "1920x1080!", seen)
+    code, text = sh(here / "tools/lab/screen", seen)
     st, _, x, y = (text.split() + ["none", 0, 0, 0])[:4]
     return st, float(x), float(y)
+def sizes():  # the window's and the swapchain's, as the mod sees them
+    code, text = lab("call", I, "display", timeout=20)
+    found = [re.search(rf'"{k}": *\[(\d+), *(\d+)', re.sub(r"\s+", " ", text)) for k in ("client", "buffer")]
+    if code or not all(found): raise Stop(1, "the mod doesn't say its window's size: " + text.strip()[-200:])
+    return [(int(m[1]), int(m[2])) for m in found]
+def resize():  # the game's window from outside, as a tiling desktop does
+    code, text = lab("exec", I, "--", "sh", "-c", 'for w in $(xdotool search --onlyvisible --name .); do echo $w $(xdotool getwindowgeometry --shell $w | grep -E "WIDTH|HEIGHT" | cut -d= -f2) $(xdotool getwindowname $w); done')
+    windows = [l.split(None, 3) for l in text.splitlines() if re.match(r"\d+ 1920 1080\b", l)]
+    if not windows: raise Stop(1, "no window of 1920x1080 found: " + text.strip()[-300:])
+    for w in windows: lab("exec", I, "--", "xdotool", "windowsize", w[0], 1280, 2160)
+    time.sleep(5); check()
+    say(f"resized {', '.join(' '.join(w[::3]) for w in windows)}: window and swapchain are now {sizes()}")
 def ask_shaders(): return lab("call", I, "shaders", *unread, timeout=20)[1].strip()[-200:]
 def collect(folder, keep):
     for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):
@@ -172,7 +192,7 @@ install = Path(re.search(r'\[storage\]\ninstall = "([^"]+)"', manifest)[1]) if "
 xids(time.time())  # the kernel's log can be read
 
 def launches_of(run):
-    global wanted, out, began, looked, quiet, helpers, plain
+    global wanted, out, began, looked, quiet, helpers, plain, odd_window
     plain, out = run == "V", Path(a.out) / tagged(run)
     wanted = ({} if plain else trial) | runs[run] | dict(s.split("=", 1) for s in a.set)
     env = {"env.DXVK_LOG_LEVEL": "info"} | {k: v for k, v in wanted.items() if k.startswith("env.")}
@@ -185,7 +205,7 @@ def launches_of(run):
     out.mkdir(parents=True, exist_ok=True)
     result, launches = 0, 0
     while done < a.rounds and launches < a.launches and not result:
-        launches += 1; helpers = {}; programs = ""; began = looked = time.time(); quiet = 0; folder = None; up = edited = False
+        launches += 1; odd_window = None; helpers = {}; programs = ""; began = looked = time.time(); quiet = 0; folder = None; up = edited = False
         cache = sum(f.stat().st_size for f in (root / "cache/nv").rglob("*") if f.is_file()) >> 20  # MB; the driver's shader cache
         try:
             free()
@@ -194,7 +214,7 @@ def launches_of(run):
             say(f"{memory():.1f} GB available; on the card: " + ", ".join(card(programs)))
             if (gb := memory()) < 14: raise Stop(1, f"only {gb:.1f} GB of memory free, a launch needs 14; nothing was closed to make room")
             edited = True
-            code, text = lab("edit", I, *(f"{k}={v}" for k, v in env.items()))
+            code, text = lab("edit", I, *(f"{k}={v}" for k, v in env.items()), *(["display=3840x2160@165"] if run == "S" else []))
             if code: raise Stop(1, "env: " + text.strip()[-300:])
             up = True
             code, text = lab("up", I, timeout=300)
@@ -220,8 +240,14 @@ def launches_of(run):
             quiet = 0 if plain else len((folder / "pharos.log").read_text(errors="replace"))  # loading may have stopped the picture for a while
             programs += "\nin the main menu\n" + sh("nvidia-smi")[1]
             say(f"{folder.name}: main menu; Options at {x:.3f} {y:.3f}")
+            if run == "S": resize()
             for i in range(min(a.per_launch, a.rounds - done)):
-                code, text = lab("click", I, f"{x:.4f}", f"{y:.4f}", "--expect-change")
+                at = x
+                if run == "S":
+                    odd_window, buffer = sizes()
+                    if odd_window == buffer: raise Stop(1, f"no mismatch: window and swapchain are both {buffer}")
+                    at = .5 + (x - .5) * odd_window[0] / odd_window[1] * 2160 / 3840
+                code, text = lab("click", I, f"{at:.4f}", f"{y:.4f}", "--expect-change")
                 pause(5)
                 if code: raise Stop(1, "the click on Options changed nothing: " + text.strip()[-200:])
                 if screen("options.png")[0] == "menu": raise Stop(1, f"still the main menu after the click: see {out}/options.png")
@@ -259,7 +285,7 @@ def launches_of(run):
                 if code: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
                 if folder: collect(folder, keep)  # what came since
             if edited:
-                code, text = lab("edit", I, *(f"{k}=" for k in env))
+                code, text = lab("edit", I, *(f"{k}=" for k in env), *(["display=1920x1080@165"] if run == "S" else []))
                 if code: say("ITS ENV IS STILL CHANGED: " + text.strip()[-300:]); result = result or 1
             for name, helper in helpers.items():
                 helper.terminate()
