@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/lab/marker-look [options] LAUNCH...   Origins' 3D markers on the story save, half side by side at 3840x2160, 32.5 mm, 4 m
+"""tools/lab/marker-look [options] LAUNCH...   Origins' 3D markers on the story save, half side by side at 3840x2160 (--size), 32.5 mm, 4 m
 (docs/STEREO.md). Every picture is one frame with both eyes, written by the mod together with its UI draws (lab verb `uidump`,
 ENGINE_NOTES.md). A LAUNCH is one start of the game and can be repeated alone:
   alert    a guard post: unaware, suspicious, alerted, then a fight. Many frames through the red "!", then the crosshair   about 5 minutes
@@ -15,31 +15,38 @@ It doesn't cover the name of a completed quest, and gamescope isn't HypXRland, s
 Rules as in tools/lab/hang-runs. It refuses unless its runs A, A0 and H are through without a hang in --gate (they need the
 instance without a save, and this installs one), and after a HANG in --gate or --out. A new NVIDIA Xid
 or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
-yours, net=quiver-only, without a graphics profile; it gets display=3840x2160@165 and the save story-alexandria-port while this runs.
+yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 and the save story-alexandria-port while this runs.
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
   --instance NAME (pharos-hang)   --out DIR (build/marker-look)   --marker-key KEY   the map's key for a marker, if known (else tried)
   --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
   --beat FILE   ask no --free: somebody else says every 30 s that nobody plays by touching FILE
   --on HOST     run it on HOST's lab (ssh): tools and mod are copied to HOST's ~/.cache/pharos-look, --free is asked here, and
                 what it kept comes back to OUT/HOST
+  --size WxH (3840x2160)   the window, both eyes side by side; smaller for a card with 8 GB. "of 1920" in the report is then of W/2
+  --without-hang-runs     `alert` and `markers` on this machine only, although A, A0 and H aren't through. Run A hung the RTX 5090
+                (Xid 109, 2026-12-28 03:09, rayblaster) at the first opening of Options with the head window on. These two launches do
+                neither: head.mode is off and nothing here opens Options (the title, Continue, and for `markers` the map). So they are allowed
+                on a card that hasn't hung in this game; a HANG file, an Xid or no Present still stops everything
   --report DIR  only the report, of what is in DIR (OUT/HOST or OUT)
 Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 4 the hang runs aren't through, 5 a hang."""
 import argparse, collections, hashlib, json, math, os, re, shlex, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
 here = Path(__file__).resolve().parents[2]
-W, H = 3840, 2160
 save, post = "story-alexandria-port", (-831, 3654, 238.5)  # the roof of the guard post near the save (pharos-head, r37 to r47)
 base = {"stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "stereo.eye_size": "window", "stereo.separation": "32.5",
         "stereo.convergence": "4", "stereo.markers": "1", "upscaler.quality": "quality", "head.mode": "off", "fg.mode": "off", "reflex.fps_limit": "60"}
 starts = {"alert": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"}}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/marker-look"), ("gate", "~/.cache/pharos-hang/out"),
-                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("marker-key", "")):
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("marker-key", ""), ("size", "3840x2160")):
     p.add_argument("--" + name, default=str(default))
-p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
+p.add_argument("--dry", action="store_true"); p.add_argument("--without-hang-runs", action="store_true"); p.add_argument("launch", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
 a = p.parse_args()
 if not a.report and (not a.launch or not set(a.launch) <= set(starts)): sys.exit(__doc__)
+W, H = map(int, a.size.split("x"))
+if a.without_hang_runs and (a.on or not set(a.launch) <= {"alert", "markers"} or any((base | starts[n])["head.mode"] != "off" for n in a.launch)):
+    sys.exit("--without-hang-runs is for alert and markers on this machine, without the head window")
 I, out, gate = a.instance, Path(a.out), Path(a.gate).expanduser()
 os.environ.setdefault("QUIVER_SOURCE", "agent:pharos-lab")
 root = Path(os.environ.get("QUIVER_LAB_ROOT", Path.home() / "Games/quiver-lab")) / "instances" / I / "lab"
@@ -272,7 +279,8 @@ why = hang_runs()
 say(f"build {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]} from {mod}; {I}: {own_display}, {memory():.0f} GB of memory free; hang runs: {hang() or why or 'A, A0 and H are clean'}")
 if a.dry: say(f"would run: {' '.join(a.launch)}; {free() or 'nobody plays'}"); sys.exit(0)
 if hang(): say("STOP: " + hang()); sys.exit(4)
-if why: say("STOP: " + why); sys.exit(4)
+if why and not a.without_hang_runs: say("STOP: " + why); sys.exit(4)
+if why: say("going on without them: the head window stays off and Options is never opened")
 
 # ---- One launch --------------------------------------------------------------------------------------------------
 class Launch:
