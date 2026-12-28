@@ -267,7 +267,7 @@ Under DXVK, `sbs` can't reach full resolution in a 1920 window yet:
 - So under D3D11, `sbs` is scaled down to the window. It's a filtered half side by side until DXVK
   gets the same change, which is why `auto` = `hsbs`.
 
-**`eye_size=half` (Origins, `hsbs` only, off by default; static and built, not run yet).** With `hsbs` on a
+**`eye_size=half` (Origins, `hsbs` only, off by default; run in the lab, r28 and r29).** With `hsbs` on a
 3840x2160 display each eye was drawn at 2562x1440 and upscaled to 3840x2160, then squeezed to 1920x2160. A
 display that shows each eye 1920x1080 (HypXRland averages the rows down when its weave has `view_scale` 0.5)
 throws three quarters of those pixels away. With `half`:
@@ -286,7 +286,22 @@ throws three quarters of those pixels away. With `half`:
 - It switches while the game runs. The eyes' own histories (section 3) are then learned again, as now after any
   change of the render or window size in 3D: they are kept per texture, and the game makes new ones.
 - `tools/lab/half-check` compares it with `window` at 3840x2160, as rendered and averaged to 1920x1080 per eye, and
-  switches it, quality and 3D during play (`--help`; `--mod` names the package). Tried with a stand-in for the lab only.
+  switches it, quality and 3D during play (`--help`; `--mod` names the package).
+
+Measured (r28, RTX 5090, 3840x2160 `hsbs`, one standing view in Discovery Tour with crowd density 40, no caps; GPU time = use x frame time):
+
+| each eye | GPU ms | fps |
+|---|---|---|
+| window Quality, 2562x1440 to 3840x2160 | 12.9 | 71 |
+| window Performance, 1920x1080 to 3840x2160 | 10.7 | 84 |
+| half Native, 1920x1080 | 10.2 | 88 |
+| half Quality, 1280x720 to 1920x1080 | 8.7 | 101 |
+
+So half Native costs 21 % less GPU time than window Quality, and half Quality 33 % less; window Quality measured again at the
+end was within 1 %. A tour's panel was open over the half Native step. The time of day moved between the steps, so the
+pictures don't tell which looks sharper. Every size came within 2 s, also with 3D off and on again during play, both eyes stayed complete
+and the log had no fault (r29). In `half` 99.9 % of the scene's rows were equal pairs, as the point sampler should give; the
+pause menu was the same as in `window`. Not run: `half` with Frame Generation or with FSR, and on a real display.
 
 Full side by side and OpenXR never use it.
 

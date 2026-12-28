@@ -545,7 +545,7 @@ keys = ["stereo.output", "stereo.eye_size"]
 needs = "stereo"
 value = 3
 effort = 2
-origins = { state = "person", evidence = '''STEREO.md "A side-by-side stream: Quiver's display hint"; STEREO.md "with the Deck as the client"; r73, r74''', note = "The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more; that is built, not yet run.", todo = "Run half the window's size per eye in the lab at 3840x2160: picture, switching during play, GPU time" }
+origins = { state = "person", evidence = '''STEREO.md "A side-by-side stream: Quiver's display hint"; STEREO.md "with the Deck as the client"; r73, r74; STEREO.md "Measured (r28, RTX 5090"; r28, r29''', note = "The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more: 21 % less GPU time in the lab (r28), not yet seen on a display.", todo = "Run half the window's size per eye with Frame Generation and with FSR (tools/lab/half-check fg fsr)" }
 odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a stream"', note = "Origins' code. Full width itself ran in r24.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla" }
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }

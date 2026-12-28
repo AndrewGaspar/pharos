@@ -275,7 +275,7 @@ table in every game, with about the same experience. This page is written by `sc
 | HDR in a Quiver stream | ? | The game has HDR of its own; nobody has streamed it. |  |
 | HDR in 3D | ? | The docs name HDR and 3D together only to say frame generation is off there. |  |
 | Stereo 3D | **yes** | Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D (tested without the game). | [STEREO.md](STEREO.md) "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74 |
-| Full or half width, and 3D streams | **yes** | The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more; that is built, not yet run. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74 |
+| Full or half width, and 3D streams | **yes** | The stream chose full width by itself. On the desktop each eye can be drawn at half the window's width and height, for displays that show no more: 21 % less GPU time in the lab (r28), not yet seen on a display. | [STEREO.md](STEREO.md) "A side-by-side stream: Quiver's display hint"; [STEREO.md](STEREO.md) "with the Deck as the client"; r73, r74; [STEREO.md](STEREO.md) "Measured (r28, RTX 5090"; r28, r29 |
 | 3D with FSR | lab |  | [FSR.md](FSR.md) "Pharos's per-eye FSR is verified on Origins" |
 | Markers and crosshair at their target's depth | lab |  | [STEREO.md](STEREO.md) "Predator Bow and tracked markers" |
 | Enemy labels stay together, and HUD text stays flat | lab | Overlapping shields were last seen on the build before the last marker fixes (r20). The Loot prompt was not seen on the final build. | [STEREO.md](STEREO.md) "Live with the fix and Frame Generation on (r57, read from screenshots of both eyes)"; r38, r57; [STEREO.md](STEREO.md) "Live with the fix (r26, three alerts at the same post"; r26 |
@@ -1079,7 +1079,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Record whether Syndicate's and Unity's cutscenes have bars at 32:9 and 16:10 | Syndicate, Unity | 3 | 1 | 5 | nobody |  |
 | Record which HDR sliders the games have themselves | Origins | 3 | 1 | 5 | nobody |  |
 | Run Syndicate and Unity on a real AMD card | Syndicate, Unity | 3 | 1 | 5 | nobody | neither game is installed on the Deck |
-| Run half the window's size per eye in the lab at 3840x2160: picture, switching during play, GPU time | Origins | 3 | 1 | 5 | nobody |  |
+| Run half the window's size per eye with Frame Generation and with FSR (tools/lab/half-check fg fsr) | Origins | 3 | 1 | 5 | nobody |  |
 | Try the games' own HDR in a Quiver HDR stream | Origins | 3 | 1 | 5 | nobody |  |
 | Add: HUD in the middle 16:9 | Unity | 4 | 4 | 4 | nobody |  |
 | Add: Longer draw distance | Syndicate, Unity | 4 | 4 | 4 | nobody |  |
