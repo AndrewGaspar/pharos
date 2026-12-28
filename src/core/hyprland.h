@@ -35,9 +35,22 @@ int hypr_display_stereo_now(HWND hwnd = nullptr);
 // A matched native Wayland surface on a stereo display. Xwayland cannot use Wine's oversized swapchain.
 bool hypr_native_stereo_window(HWND hwnd);
 
+// The mapped client of the watched window and its monitor, from the worker's last poll (at most a second old, and
+// refreshed as soon as a tag changed). False while no poll has found the window.
+struct HyprView {
+  std::string monitor, layout;  // the monitor's name, and its "stereo": "" or "off", "sbs", "sr"
+  int width = 0, height = 0;    // its pixels (one eye's on an sbs output)
+  double hz = 0, scale = 1;
+  bool splits = false;          // HypXRland: windows have a stereo layout
+  std::string client_layout;    // this window's: "off", "hsbs", ...
+  int client_w = 0, client_h = 0;  // this window in the monitor's pixels
+};
+bool hypr_view(HyprView& out);
+
 // The Origins artwork is a separate short-lived GDI window. Negotiate half SBS
 // for that HWND without selecting it as the game swapchain or tagging later windows.
-// An explicit stereo mode also permits raw half SBS outside a stereo compositor.
+// An explicit stereo mode also permits raw half SBS where no compositor could split the window. Under HypXRland the
+// window needs a side-by-side output; on any other monitor the game's own flat artwork stays.
 // added_tag is true only when a new tag must be undone if painting fails.
 bool hypr_prepare_splash_stereo(HWND hwnd, bool forced, bool* added_tag = nullptr);
 void hypr_clear_splash_stereo(HWND hwnd);

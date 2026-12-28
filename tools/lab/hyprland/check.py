@@ -61,9 +61,11 @@ def clients(work, stage, env, splash_tagged):
     if stage == "pair" or (stage.startswith("splash_") and stage != "splash_unmapped"):
         result.append(dict(address="0x456", mapped=True, workspace=workspace, pid=1144,
                            title=window_title(work / "splash_xid", env),
-                           monitor=1 if stage == "splash_mono" else 2,
+                           monitor=1 if stage in ("splash_mono", "splash_plain") else 2,
                            tags=["stereo-hsbs"] if stage == "splash_existing_tag" or splash_tagged else [],
                            stereo="hsbs" if (splash_tagged and stage == "splash_stereo") or stage == "splash_existing_rule" else "off"))
+    if stage == "splash_plain":  # a compositor without stereo windows says nothing about them
+        del result[-1]["stereo"]
     return result
 
 
@@ -71,7 +73,7 @@ def check(work, proton, display_env):
     window = work / "window.exe"
     subprocess.run(["x86_64-w64-mingw32-g++", "-std=c++20", "-O2", "-static", "-DWIN32_LEAN_AND_MEAN",
                     "-DUNICODE", "-D_UNICODE", "-I", SRC, HERE / "window.cpp", SRC / "core/hyprland.cpp",
-                    SRC / "core/log.cpp", "-lws2_32", "-o", window], check=True)
+                    SRC / "core/log.cpp", SRC / "core/unix_env.cpp", "-lws2_32", "-o", window], check=True)
     ipc = work / "hypr/live"
     ipc.mkdir(parents=True)
     (ipc / "hyprland.lock").write_text("12345\nwayland-test\n")

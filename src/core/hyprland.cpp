@@ -18,7 +18,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <cmath>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -246,13 +248,24 @@ Client owned_client(HWND hwnd, const std::vector<Client>& all, bool startup) {
   return known;
 }
 
-// Monitors in `j/monitors`: HypXRland reports `"stereo": "sbs"` only on a side-by-side stereo
-// output (an XReal in 3D mode under `monitor = …, stereo:sbs`), which is what the Quiver app's
-// "3D on stereo displays: Auto" keys on too (quiver-app stereo_ui.rs).
+// Monitors in `j/monitors`: HypXRland reports `"stereo": "sbs"` on a side-by-side stereo output (an XReal in 3D mode
+// under `monitor = …, stereo:sbs`), and `"sr"` on an eye-tracked one (Odyssey 3D): that is an ordinary monitor in 2D
+// and turns 3D on while a window with a stereo layout is visible. Only the first counts as a stereo display for
+// mode=auto: an eye-tracked monitor is just as often meant for 2D, and nothing here says which it is this time.
 struct Monitor {
-  int id = -1;
-  bool stereo = false;
+  int id = -1, width = 0, height = 0;
+  double hz = 0, scale = 1;
+  std::string name, layout;
+  bool stereo() const { return layout == "sbs"; }
 };
+std::string text(const std::string& j, const char* key, size_t from, size_t end) {
+  const size_t v = field(j, key, from, end);
+  return v == std::string::npos || j[v] != '"' ? "" : j.substr(v + 1, j.find('"', v + 1) - v - 1);
+}
+double number(const std::string& j, const char* key, size_t from, size_t end) {
+  const size_t v = field(j, key, from, end);
+  return v == std::string::npos ? 0 : atof(j.c_str() + v);
+}
 std::vector<Monitor> monitors(const std::string& j) {
   // Each monitor object has a "description" (its nested workspace objects, which also carry an
   // "id", don't): a monitor spans from the "id" before its description to the "id" before the
@@ -268,8 +281,12 @@ std::vector<Monitor> monitors(const std::string& j) {
     Monitor m;
     size_t v = field(j, "id", pos, end);
     if (v != std::string::npos) m.id = atoi(j.c_str() + v);
-    size_t st = field(j, "stereo", pos, end);
-    m.stereo = st != std::string::npos && j.compare(st, 5, "\"sbs\"") == 0;
+    m.name = text(j, "name", pos, end);
+    m.layout = text(j, "stereo", pos, end);
+    m.width = int(number(j, "width", pos, end));
+    m.height = int(number(j, "height", pos, end));
+    m.hz = number(j, "refreshRate", pos, end);
+    if (const double scale = number(j, "scale", pos, end); scale > 0) m.scale = scale;
     out.push_back(m);
   }
   return out;
@@ -280,7 +297,7 @@ std::atomic<int> g_display_stereo{-1};
 std::atomic<HWND> g_swapchain_window{nullptr};
 
 // The focused desktop output can belong to a different game or the host of a stream.
-int display_stereo(HWND hwnd, Client& me, bool startup, std::vector<Client>* observed = nullptr) {
+int display_stereo(HWND hwnd, Client& me, bool startup, std::vector<Client>* observed = nullptr, Monitor* on = nullptr) {
   auto reply = hypr_request("j/clients");
   if (reply.empty()) return -1;
   auto all = clients(reply);
@@ -288,7 +305,10 @@ int display_stereo(HWND hwnd, Client& me, bool startup, std::vector<Client>* obs
   if (observed) *observed = std::move(all);
   if (!me.mapped || me.monitor < 0) return 0;
   for (const auto& m : monitors(hypr_request("j/monitors")))
-    if (m.id == me.monitor) return m.stereo ? 1 : 0;
+    if (m.id == me.monitor) {
+      if (on) *on = m;
+      return m.stereo() ? 1 : 0;
+    }
   return -1;
 }
 
@@ -304,6 +324,16 @@ std::string g_applied;  // tag currently applied
 std::string g_address;  // window it is applied to
 int g_pid = 0;
 std::atomic<bool> g_thread{false};
+std::optional<HyprView> g_view;
+
+void note_view(HWND hwnd, const Client& c, const Monitor& m) {
+  std::lock_guard lk(g_mu);
+  if (g_pinned && hwnd != g_swapchain_window.load()) return;
+  if (c.address.empty() || m.id < 0) g_view.reset();
+  else
+    g_view = HyprView{m.name, m.layout, m.width, m.height, m.hz, m.scale, !c.stereo.empty(), c.stereo,
+                      int(std::lround(c.w * m.scale)), int(std::lround(c.h * m.scale))};
+}
 
 std::string tag_request(const std::string& sign_tag, const std::string& address) {
   std::string r = hypr_request("dispatch hl.dsp.window.tag({ tag = \"" + sign_tag + "\", window = \"address:" +
@@ -324,15 +354,22 @@ void step() {
   if (!pinned && !IsWindow(hwnd)) hwnd = main_window();
   Client client;
   std::vector<Client> observed;
-  int ds = display_stereo(hwnd, client, false, &observed);
+  Monitor monitor;
+  int ds = display_stereo(hwnd, client, false, &observed, &monitor);
+  note_view(hwnd, client, monitor);
   std::string want;
   {
     std::lock_guard lk(g_mu);
     if (g_pinned && hwnd != g_swapchain_window.load()) return;
     if (ds != g_display_stereo.exchange(ds))
-      ACO_LOG("hyprland: the game's display is %s", ds == 1 ? "a stereo (side-by-side) output" : ds == 0 ? "mono" : "unknown");
+      ACO_LOG("hyprland: the game's display is %s", ds == 1 ? "a stereo (side-by-side) output" : monitor.layout == "sr" ? "a monitor that turns 3D on for a stereo window" : ds == 0 ? "mono" : "unknown");
     want = g_want;
   }
+  // How the compositor shows the window right after its tag changed.
+  auto look_again = [&] {
+    for (const auto& c : clients(hypr_request("j/clients")))
+      if (c.address == client.address && c.pid == client.pid) note_view(hwnd, c, monitor);
+  };
   // Only this worker updates the applied tag. Its socket requests never hold the render thread's mutex.
   if (ds == -1 && client.address.empty()) return;
   if (client.address != g_address || client.pid != g_pid) {
@@ -350,13 +387,16 @@ void step() {
   if (!g_applied.empty()) {
     if (tag_request("-" + g_applied, g_address) != "ok") return;
     g_applied.clear();
+    look_again();
   }
   // A tag that was already present belongs to the user or another compositor rule.
   if ((want == "stereo-hsbs" && client.has_hsbs_tag) || (want == "stereo-sbs" && client.has_sbs_tag)) return;
   std::string r = want.empty() ? "ok" : tag_request("+" + want, g_address);
   ACO_LOG("hyprland: window %s (\"%s\", %dx%d): tag %s -> %s", client.address.c_str(), client.title.c_str(), client.w, client.h,
           want.empty() ? "(cleared)" : want.c_str(), r.substr(0, 120).c_str());
-  if (r == "ok") g_applied = want;
+  if (r != "ok") return;
+  g_applied = want;
+  if (!want.empty()) look_again();
 }
 
 void thread_main() {
@@ -439,6 +479,7 @@ void hypr_watch_window(HWND hwnd) {
     g_want.clear();
     g_swapchain_window = hwnd;
     g_display_stereo = -1;
+    g_view.reset();
   }
   if (HANDLE wake = wake_event()) SetEvent(wake);
   hypr_start();
@@ -457,6 +498,12 @@ void hypr_set_window_tag(const std::string& tag) {
     if (!tag.empty()) ACO_LOG("hyprland: keeping window tag %s on this process's window", tag.c_str());
   }
   hypr_start();
+}
+
+bool hypr_view(HyprView& out) {
+  std::lock_guard lk(g_mu);
+  if (g_view) out = *g_view;
+  return g_view.has_value();
 }
 
 int hypr_display_stereo() { return display_hint_sbs() ? 1 : g_display_stereo.load(); }
@@ -485,7 +532,9 @@ bool hypr_prepare_splash_stereo(HWND hwnd, bool forced, bool* added_tag) {
   Client me;
   int ds = display_stereo(hwnd, me, true);
   if (!me.mapped) return forced && ds == -1;
-  if (ds != 1) return forced;
+  // Untagged, HypXRland shows it as it is: two squeezed halves. Tagged, an eye-tracked monitor's lens would go on
+  // for the logo, off and on again. Any other compositor leaves the splitting to the display.
+  if (ds != 1) return forced && me.stereo.empty();
   if (me.stereo == "hsbs") return true;
   if (me.has_hsbs_tag) return false;  // An existing rule overrode the tag.
 
