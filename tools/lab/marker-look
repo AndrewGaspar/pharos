@@ -417,19 +417,18 @@ class Launch:
     def alert_(self):
         self.full_hud()
         self.step = "at the save"; self.dump()
-        self.do("teleport", I, "--no-turn", "--", *post)
-        self.do("key", I, "c")  # crouched
-        self.turn(0, -5)
-        self.step = "sneaking"; self.dump(40, 12, wait=False)
-        for _ in range(8): self.do("key", I, "w", "--hold", 350); self.pause(.4)
-        self.stop_dump()
-        # An arrow into the wall beside the guards' door: they are alerted, and the "!" flashes in their shields (r20).
-        self.place(*post); self.turn(183, -7)
+        # An arrow into the wall beside the guards' door: they are alerted, and the "!" flashes in their shields (r20). First, while they know nothing: after
+        # the steps through the post they were already fighting (r24).
+        self.place(*post); self.do("key", I, "c"); self.turn(183, -7)
         self.step = "arrow"; self.dump(300, 5, wait=False)
         self.mouse("mousedown", "3")
         try: self.pause(1.2); self.press(hold=.9); self.pause(.5)
         finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
         self.pause(20); self.stop_dump()
+        self.turn(0, -5)
+        self.step = "sneaking"; self.dump(40, 12, wait=False)
+        for _ in range(8): self.do("key", I, "w", "--hold", 350); self.pause(.4)
+        self.stop_dump()
         # Seen: upright in front of the guards. Every sixth frame, so that a flash of a tenth of a second is in one of them.
         self.step = "being seen"; self.do("key", I, "c"); self.dump(400, 6, wait=False)
         for yaw in (0, 90, 180, 270, 0):
