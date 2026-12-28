@@ -220,6 +220,8 @@ If the game uses a different random pattern per call, zero separation can differ
 ### Where it stands
 
 **Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**: milestone 1's test there is open, and milestone 4 is prepared.
+
+**Changed after those tests, and not run since** (2026-12-28, from reading the source): the copy's own texture states are followed (a restart of the right eye began from the states the copies were made in, not those they had); a wait that runs out of time gives nothing back, and 3D goes off if the left eye's contents weren't copied in 5 s; our copies of the picture hold what they read, and are waited for before the swapchain changes its size; nothing of ours is given back at the end of the process. The offline test comes before the first run in a game.
 The build is `anvil12-eyes`. It switches itself on only inside its test program, or in Black Flag Resynced if the lab's run folder is set. Run the tests with `scripts/fetch-dxc`,
 `cmake --build build --target anvil12-eyes anvil12-eyes-test`, then `tools/lab/eyes-test [picture|load]`.
 

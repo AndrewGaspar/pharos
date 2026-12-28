@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "core/kept.h"
 #include "core/log.h"
@@ -64,8 +65,11 @@ struct Owned {
   Q* queue;
   D3D12_COMMAND_LIST_TYPE type;
   bool foreign;
+  ComPtr<ID3D12Fence> fence;  // ours, kept: a wait that ran out of time leaves a signal behind
+  UINT64 value{};
 };
-std::vector<Owned> g_queues;
+// Nothing here is given back when the process ends: nobody waits for the GPU then.
+auto& g_queues = aco::kept<std::vector<Owned>>();
 std::atomic<Q*> g_foreign[16];
 struct Chain {
   IDXGISwapChain* chain;
@@ -73,20 +77,24 @@ struct Chain {
 };
 std::vector<Chain> g_chains;
 
+bool lost() { return FAILED(g_device->GetDeviceRemovedReason()); }
+// By looking, not by an event: one that is closed after the time ran out would still be signalled. A lost device counts as busy.
+bool reached(ID3D12Fence* fence, UINT64 value, DWORD ms) {
+  const auto end = GetTickCount64() + ms;
+  for (;;) {
+    if (const auto now = fence->GetCompletedValue(); now != ~0ull && now >= value) return true;
+    if (lost() || GetTickCount64() >= end) return false;
+    Sleep(1);
+  }
+}
+
 struct Worker {  // our own work on the queue that presents
   ComPtr<ID3D12CommandAllocator> allocator;
   ComPtr<L> list;
   ComPtr<ID3D12Fence> fence;
   UINT64 value{};
-  bool done() const { return !fence || fence->GetCompletedValue() >= value; }
-  bool wait(DWORD ms = 5000) const {
-    if (done()) return true;
-    HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    fence->SetEventOnCompletion(value, e);
-    const bool ok = WaitForSingleObject(e, ms) == WAIT_OBJECT_0;
-    CloseHandle(e);
-    return ok;
-  }
+  bool wait(DWORD ms = 5000) const { return !fence || reached(fence.Get(), value, ms); }
+  bool done() const { return wait(0); }
   L* open() {
     auto* d = g_device.Get();
     if (!list) {
@@ -103,7 +111,7 @@ struct Worker {  // our own work on the queue that presents
     if (FAILED(real<&L::Close>(list.Get()))) return false;
     ID3D12CommandList* one[] = {list.Get()};
     real<&Q::ExecuteCommandLists>(queue, 1u, one);
-    return SUCCEEDED(queue->Signal(fence.Get(), ++value));
+    return SUCCEEDED(queue->Signal(fence.Get(), ++value));  // if not, the value never comes, and nothing here is used again
   }
 };
 D3D12_RESOURCE_BARRIER change(ID3D12Resource* r, UINT part, UINT from, UINT to) {
@@ -119,18 +127,17 @@ void put(L* list, std::vector<D3D12_RESOURCE_BARRIER>& all) {
 
 bool all_idle() {  // with the gate closed
   std::lock_guard guard(g_queues_lock);
-  std::vector<ComPtr<ID3D12Fence>> fences;
-  for (const auto& q : g_queues) {
-    ComPtr<ID3D12Fence> f;
-    if (FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f))) || FAILED(q.queue->Signal(f.Get(), 1))) return false;
-    fences.push_back(f);
+  for (auto& q : g_queues) {
+    if (!q.fence && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) return false;
+    if (FAILED(q.queue->Signal(q.fence.Get(), ++q.value))) return false;
   }
-  for (auto& f : fences) {
-    HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    f->SetEventOnCompletion(1, e);
-    const bool ok = WaitForSingleObject(e, 3000) == WAIT_OBJECT_0;
-    CloseHandle(e);
-    if (!ok) return false;
+  const auto end = GetTickCount64() + 3000;  // for all of them together
+  for (auto& q : g_queues) {
+    const auto now = GetTickCount64();
+    if (!reached(q.fence.Get(), q.value, now < end ? DWORD(end - now) : 0)) {
+      ACO_LOG("eyes: queue %p isn't done%s: nothing is given back", static_cast<void*>(q.queue), lost() ? ", the device is lost" : " after 3 s");
+      return false;
+    }
   }
   return true;
 }
@@ -193,6 +200,7 @@ bool has_memory(const Res& r, std::vector<std::pair<const Res*, UINT64>>& sizes)
   return true;
 }
 auto& g_worker = aco::kept<Worker>();
+bool g_unfinished{};  // the contents were sent, and the GPU didn't finish them in time
 bool copy_contents(Q* queue) {
   auto* list = g_worker.open();
   if (!list) return false;
@@ -217,14 +225,16 @@ bool copy_contents(Q* queue) {
     }
     if (here) copied.push_back(r);
     if (r->va) continue;  // buffers are in the common state between submissions
-    const UINT parts = UINT(r->state.size());
+    // The copy may be in other states than the original: while 3D rests, only the left eye's change.
+    const auto &a = r->state, &b = r->right_state;
+    const UINT parts = UINT(std::max(a.size(), b.size()));
     for (UINT i = 0; i < parts; ++i) {
-      const UINT part = parts == 1 ? whole : i;
+      const UINT part = parts == 1 ? whole : i, left = a[a.size() == 1 ? 0 : i], right = b[b.size() == 1 ? 0 : i];
       if (here) {
-        before.push_back(change(r->left, part, r->state[i], from)), after.push_back(change(r->left, part, from, r->state[i]));
-        before.push_back(change(r->right.Get(), part, r->right_state, to)), after.push_back(change(r->right.Get(), part, to, r->state[i]));
+        before.push_back(change(r->left, part, left, from)), after.push_back(change(r->left, part, from, left));
+        before.push_back(change(r->right.Get(), part, right, to)), after.push_back(change(r->right.Get(), part, to, left));
       } else {
-        others.push_back(change(r->right.Get(), part, r->right_state, r->state[i]));
+        others.push_back(change(r->right.Get(), part, right, left));
       }
     }
   }
@@ -241,7 +251,9 @@ bool copy_contents(Q* queue) {
     real<&L::CopyResource>(list, r->right.Get(), r->left);
   }
   put(list, after);
-  if (!g_worker.submit(queue) || !g_worker.wait()) return false;
+  if (!g_worker.submit(queue) || !g_worker.wait()) return g_unfinished = true, false;
+  for (auto* r : all)
+    if (r->written) r->right_state = r->state;
   ACO_LOG("eyes: %zu resources copied from the left eye, %.0f MiB; %u share memory that another one has now, %u acceleration structures wait to be built", copied.size(),
           bytes / MiB, hidden, built);
   return true;
@@ -256,10 +268,11 @@ struct Reader {
   UINT64 size{};
   unsigned frame{}, save{};
   bool waiting{};
+  ComPtr<ID3D12Resource> left, right;  // until the copy is done: the game doesn't know of it
 };
 auto& g_readers = aco::kept<std::array<Reader, 3>>();
 auto& g_shower = aco::kept<Worker>();
-auto& g_spare = aco::kept<ComPtr<ID3D12Resource>>();
+auto &g_spare = aco::kept<ComPtr<ID3D12Resource>>(), &g_shown = aco::kept<ComPtr<ID3D12Resource>>();
 unsigned g_saved{};
 
 struct Colour {
@@ -287,7 +300,7 @@ void save(const Reader& r, bool right) {
   }
 }
 void look(Reader& r) {
-  r.waiting = false;
+  r.waiting = false, r.left.Reset(), r.right.Reset();
   const auto& f = r.at.Footprint;
   UINT different = 0, left = f.Width, top = f.Height, right = 0, bottom = 0;
   int most = 0;
@@ -307,7 +320,7 @@ void look(Reader& r) {
 }
 void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {
   auto& r = g_readers[g_frame % 3];
-  if (!r.worker.wait()) return;  // its memory may be made anew below
+  if (!r.worker.wait()) return;  // its memory is still being written
   if (r.waiting) look(r);
   const auto d = left->GetDesc();
   switch (d.Format) {
@@ -340,6 +353,7 @@ void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep)
   }
   for (auto* x : {left, right}) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
   put(list, b);
+  r.left = left, r.right = right;
   r.waiting = r.worker.submit(queue), r.frame = g_frame, r.save = keep;
 }
 void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
@@ -352,6 +366,7 @@ void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   }
   auto* list = g_shower.open();
   if (!list) return;
+  g_shown = right;
   std::vector<D3D12_RESOURCE_BARRIER> b;
   const auto part = [&](ID3D12Resource* target, UINT x, ID3D12Resource* source, UINT left_edge) {
     const D3D12_TEXTURE_COPY_LOCATION t{target}, s{source};
@@ -384,6 +399,17 @@ void pictures(IDXGISwapChain* chain, Q* queue) {
   if (!right) return EYES_NOTE("the picture that is shown has no right eye's version");
   if (compare) read_back(queue, left.Get(), right, keep), g_saved = g_wish.save;
   if (g_wish.show != left_eye) show(queue, left.Get(), right);
+}
+
+// Before the picture's buffers go: the game waits for its own work, and ours comes after that.
+bool pictures_done() {
+  bool all = g_shower.wait();
+  for (auto& r : g_readers)
+    if (r.worker.wait()) r.left.Reset(), r.right.Reset();
+    else all = false;
+  if (all) g_shown.Reset();
+  else ACO_LOG("eyes: our copies of the picture aren't done");
+  return all;
 }
 
 // ---------------------------------------------------------------- the switch
@@ -440,7 +466,11 @@ void step(Q* queue) {
           if (!make_copies()) g_refused = 1, turn_off("a copy couldn't be made");
           break;
         }
-        if (!all_idle() || !copy_contents(queue)) break;
+        if (!all_idle()) break;
+        if (!copy_contents(queue)) {
+          if (std::exchange(g_unfinished, false)) g_refused = 1, turn_off("the GPU didn't finish copying the left eye's contents");
+          break;
+        }
         g_set.submit = true;
       }
       g_phase = Phase::on;
@@ -467,7 +497,8 @@ void step(Q* queue) {
       break;
     case Phase::closing: {
       ClosedGate gate;
-      if (!no_list_open() || !all_idle()) break;
+      if ((g_frame - g_since) % 600 == 599) ACO_LOG("eyes: 3D still isn't off after %u frames: a list is open, or the GPU isn't done", g_frame - g_since);
+      if (!no_list_open() || !all_idle() || !pictures_done()) break;
       drop_copies();
       g_phase = Phase::off;
       ACO_LOG("eyes: 3D is off, all copies given back");
@@ -489,6 +520,14 @@ HRESULT WINAPI present(IDXGISwapChain* chain, UINT sync, UINT flags) {
 HRESULT WINAPI present1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
   Presenting scope(chain, flags);
   return real<&IDXGISwapChain1::Present1>(chain, sync, flags, p);
+}
+HRESULT WINAPI resize(IDXGISwapChain* chain, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
+  pictures_done();
+  return real<&IDXGISwapChain::ResizeBuffers>(chain, n, w, h, f, flags);
+}
+HRESULT WINAPI resize1(IDXGISwapChain3* chain, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, const UINT* nodes, IUnknown* const* queues) {
+  pictures_done();
+  return real<&IDXGISwapChain3::ResizeBuffers1>(chain, n, w, h, f, flags, nodes, queues);
 }
 }  // namespace
 
@@ -569,7 +608,7 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
   // Resynced's own queues have priority 0; frame generation at 2x brings two of priority 100 (captured, r11).
   const bool other = d.Priority >= D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
   std::lock_guard guard(g_queues_lock);
-  g_queues.push_back({queue, d.Type, other});
+  g_queues.push_back({queue, d.Type, other, nullptr});
   ACO_LOG("eyes: queue %p type %d priority %d%s", static_cast<void*>(queue), int(d.Type), int(d.Priority), other ? ": taken for frame generation's, not repeated" : "");
   if (other)
     for (auto& f : g_foreign)
@@ -598,6 +637,9 @@ void swapchain_made(IDXGISwapChain* chain, IUnknown* queue) {
   ComPtr<Q> q;
   if (queue) queue->QueryInterface(IID_PPV_ARGS(&q));
   aco::hook_vtable(chain, slot_of<&IDXGISwapChain::Present>(), reinterpret_cast<void*>(present));
+  aco::hook_vtable(chain, slot_of<&IDXGISwapChain::ResizeBuffers>(), reinterpret_cast<void*>(resize));
+  if (ComPtr<IDXGISwapChain3> newer; SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&newer))))
+    aco::hook_vtable(newer.Get(), slot_of<&IDXGISwapChain3::ResizeBuffers1>(), reinterpret_cast<void*>(resize1));
   if (ComPtr<IDXGISwapChain1> newer; SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&newer))))
     aco::hook_vtable(newer.Get(), slot_of<&IDXGISwapChain1::Present1>(), reinterpret_cast<void*>(present1));
   std::lock_guard guard(g_queues_lock);

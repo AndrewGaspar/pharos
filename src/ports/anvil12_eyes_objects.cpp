@@ -434,7 +434,7 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
     ACO_LOG("eyes: no copy of a %llu x %u resource, dimension %d: 0x%08lx", (unsigned long long)r.desc.Width, r.desc.Height, r.desc.Dimension, hr);
     return hr;
   }
-  r.right_state = state;
+  r.right_state.assign(1, UINT(state));
   if (r.va) r.right_va = r.right->GetGPUVirtualAddress();
   // The right eye's own objects can come back through a view or a copy.
   auto* own = new Res;
