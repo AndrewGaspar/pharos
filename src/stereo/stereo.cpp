@@ -17,6 +17,7 @@
 #include "core/quiver.h"
 #include "core/quiver_mod.h"
 #include "fg/fg_d3d12.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "dlss/kernels.h"
 #include "dlss/upscaler.h"
@@ -576,6 +577,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     S.hold_frames = 3;
     cursor_set_active(cfg.stereo_cursor == "depth" && S.eye_uav[0] && S.eye_uav[1] && cursor_ready(S.dev));
     double t0 = now_ms();
+    last_step(Step::eyes_begin, uint32_t(rec_frame_size(f)), S.imm);
     S.imm->CopyResource(S.eye[0], bb);
     const bool right_reference = cam_right_aim();
     markers_save_aim_depth(S.imm, 0);
@@ -586,6 +588,7 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     if (S.fg.wanted) upscaler_fg_keep_left();
     cursor_save_left(S.imm);
     tmp_before_right(S.imm);
+    last_step(Step::left_kept, 0, S.imm);
     double t_copy = now_ms();
     g_eye.store(1, std::memory_order_relaxed);
     unsigned skip = 0;
@@ -598,14 +601,17 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     if (k.find("execute") != std::string::npos) skip |= 1u << unsigned(RecKind::Execute);
     rec_replay(f, S.imm, skip);
     g_eye.store(0, std::memory_order_relaxed);
+    last_step(Step::right_kept, 0, S.imm);
     S.imm->CopyResource(S.eye[1], bb);
     markers_save_aim_depth(S.imm, 1);
     if (right_reference) {
       ContextLock lock;
       marker_history_filter(S.imm1, S.own_state);
     }
+    last_step(Step::per_eye_copies, 0, S.imm);
     tmp_after_right(S.imm);
     marker_history_publish(S.imm);
+    last_step(Step::cursor, 0, S.imm);
     if (cfg.stereo_cursor == "depth") {
       cursor_begin_frame(S.imm, sc, S.w, S.h);
       if (cursor_visible()) {
@@ -619,12 +625,14 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
     }
     draw_overlay();
     double t_replay = now_ms();
+    last_step(Step::compose, wide, S.imm);
     if (wide) {
       bool sw = cfg.stereo_swap;
       compose_wide(sc, S.eye[sw ? 1 : 0], S.eye[sw ? 0 : 1]);
     } else {
       compose(bb, S.frames % 30 == 0);
     }
+    last_step(Step::eyes_done, 0, S.imm);
     S.fg.color[0] = S.eye[0];
     S.fg.color[1] = S.eye[1];
     S.fg.swap = cfg.stereo_swap;

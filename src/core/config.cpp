@@ -71,6 +71,9 @@ Config load() {
   c.fsr_fp16 = read_str(L"fsr_fp16", "auto");
   c.preset = read_str(L"preset", "M");
   c.debug = read_str(L"debug", "none");
+  c.debug_last_step = read_switch(L"last_step", true, L"debug");
+  c.debug_gpu_steps = read_switch(L"gpu_steps", false, L"debug");
+  c.debug_light_tiles = read_switch(L"light_tiles", true, L"debug");
   c.jitter_x = read_float(L"jitter_x", 1.0f);
   c.jitter_y = read_float(L"jitter_y", 1.0f);
   c.mv_x = read_float(L"mv_x", 1.0f);
@@ -282,6 +285,7 @@ Config load() {
 bool same(const Config& a, const Config& b) {
   return a.head == b.head && a.openxr == b.openxr && a.enabled == b.enabled && a.backend == b.backend && a.quality == b.quality &&
          a.fsr_sharpness == b.fsr_sharpness && a.fsr_fp16 == b.fsr_fp16 && a.preset == b.preset && a.debug == b.debug &&
+         a.debug_last_step == b.debug_last_step && a.debug_gpu_steps == b.debug_gpu_steps && a.debug_light_tiles == b.debug_light_tiles &&
          a.jitter_x == b.jitter_x && a.jitter_y == b.jitter_y && a.mv_x == b.mv_x && a.mv_y == b.mv_y &&
          a.render_scale == b.render_scale && a.particle_samples == b.particle_samples &&
          a.mip_bias == b.mip_bias && a.mip_bias_offset == b.mip_bias_offset &&

@@ -82,6 +82,7 @@ set_source_files_properties(src/fsr/precompiled.cpp PROPERTIES
 # d3d11.dll proxy: loaded from the game directory, forwards to the system d3d11 (DXVK under Proton).
 set(D3D11_RENDER_SOURCES
   src/core/d3d11_forward.cpp
+  src/core/last_step.cpp
   src/core/log.cpp
   src/core/lab.cpp
   src/core/hook.cpp

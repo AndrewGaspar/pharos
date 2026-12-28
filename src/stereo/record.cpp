@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/hook.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "dlss/upscaler.h"
@@ -601,6 +602,7 @@ void rec_push(RecFn f, RecKind k) {
   if (!g_cur) return;
   g_cur->cmds.push_back(std::move(f));
   g_cur->kinds.push_back(uint8_t(k));
+  if (const size_t n = g_cur->cmds.size(); n % kStepCalls == 0) last_step(Step::left_calls, uint32_t(n), g_rec_imm);
 }
 
 void rec_unsupported(const char* what) {
@@ -1400,8 +1402,10 @@ void rec_replay(const RecFrame* f, ID3D11DeviceContext* ctx, unsigned skip_mask)
   if (!f) return;
   const auto previous_gi_serial=gi_replay_serial;gi_replay_serial=f->serial;
   ++g_rec_replaying;
-  for (size_t i = 0; i < f->cmds.size(); ++i)
+  for (size_t i = 0; i < f->cmds.size(); ++i) {
+    if (i % kStepCalls == 0) last_step(i ? Step::replay_calls : Step::replay, uint32_t(i ? i : f->cmds.size()), ctx);
     if (!(skip_mask & (1u << f->kinds[i]))) f->cmds[i](ctx);
+  }
   --g_rec_replaying;
   gi_replay_serial=previous_gi_serial;
 }

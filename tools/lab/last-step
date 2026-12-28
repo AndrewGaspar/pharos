@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""tools/lab/last-step [--steps N] last-step.bin   What Pharos was doing last (src/core/last_step.h): the head window and
+the newest steps, oldest first, with their time before the newest. The file outlives a killed game."""
+import re, struct, sys, time
+from pathlib import Path
+args = sys.argv[1:]; count = 40
+if args[:1] == ["--steps"]: count = int(args[1]); args = args[2:]
+if len(args) != 1: sys.exit(__doc__)
+names = re.search(r"kStepNames\[\] = \{(.*?)\};", (Path(__file__).resolve().parents[2] / "src/core/last_step.h").read_text(), re.S)
+names = re.findall(r'"([^"]*)"', names[1])
+b = open(args[0], "rb").read()
+magic, pid, stalled, started, n = struct.unpack_from("<8sIIqQ", b)
+if magic != b"PHSTEPS1": sys.exit("not a last-step file")
+h = struct.unpack_from("<QQ15fI", b, 32)
+print(f"pid {pid}, started {time.strftime('%F %T', time.localtime(started))}, {n} steps" + (", no Present came at the end" if stalled else ""))
+if h[1]:
+    v = lambda i, k=1: " ".join(f"{x * k:.3f}" for x in h[i:i + 3])
+    print(f"head window of frame {h[0]}: eyes ({v(2, 1000)}) ({v(5, 1000)}) mm{'' if h[17] else ' (held)'}, camera {h[1]:x} moved {v(8)} m, "
+          f"part {' '.join(f'{x:.3f}' for x in h[11:15])}, separation {h[15]:.4f}, glass at {h[16]:.2f} m")
+room = (len(b) - 120) // 24; step = lambda i: struct.unpack_from("<IIQd", b, 120 + i % room * 24)
+for i in range(max(0, n - min(count, room)), n):
+    s, detail, frame, at = step(i)
+    print(f"{(at - step(n - 1)[3]) * 1000:+10.2f} ms  frame {frame}  {names[s] if s < len(names) else s} {detail}")

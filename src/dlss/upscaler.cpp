@@ -27,6 +27,7 @@
 #include "core/latency.h"
 #include "core/config.h"
 #include "core/ctxhooks.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "dlss/kernels.h"
 #include "dlss/ngx.h"
@@ -683,6 +684,7 @@ void run_job(const Job& job) {
   S.imm1->SwapDeviceContextState(S.own_state, &prev);
 
   S.n_jobs++;
+  last_step(Step::upscale, stereo_eye(), S.imm);
   int timer = S.gpu_timer.start(S.imm);
   const Kind kind = backend_kind(cfg);
   if (cfg.debug == "motion") {
@@ -721,6 +723,7 @@ void run_job(const Job& job) {
     note_fallback(S.ngx_unavailable ? "NGX initialization or capability check failed" : "upscaler job failed");
   }
   S.gpu_timer.stop(S.imm, timer);
+  last_step(Step::upscaled, stereo_eye(), S.imm);
 
   S.imm1->SwapDeviceContextState(prev, nullptr);
   if (prev) prev->Release();

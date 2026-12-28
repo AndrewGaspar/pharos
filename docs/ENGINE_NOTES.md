@@ -1168,6 +1168,25 @@ the walker (229-353 spawned, cap 600), no hang.
 - `FakeCrowd*` (the distant fake crowd: `FakeCrowdHerder` holds `FakeCrowdDensityModifiers` at
   +0x60, four 1.0 multipliers) has no live instances in Discovery Tour (Siwa, Alexandria).
 
+### The last step: when a frame never ends
+
+`src/core/last_step.cpp` (`[debug] last_step=1`, the default) writes each step of the render thread into a mapped file,
+`last-step.bin` beside pharos.log: every 64th recorded and replayed call, both eyes, the upscaler, Reflex's sleep, the real
+Present, and the head window with the eyes' positions. The file outlives a killed game. `tools/lab/last-step FILE` prints it.
+In the log:
+
+- every 2 s, the head window (`head: frame ...`), while it is on;
+- no Present for 0.5 s: the last step and the head window; for 3 s: the newest 80 steps; then how long it took to go on;
+- at the next start, the steps of a run that ended while no Present came.
+
+`[debug] gpu_steps=1` adds a GPU timestamp to each step, and the log says which steps the GPU had passed. They are read on the
+render thread, the only one that may, so they are logged only if the game goes on, not after a hang it never leaves.
+
+Checked with `tools/interop-test/last_step_test.sh DXVK_DIR`, without the game, on DXVK 3.1.1 and an RTX 5070 Laptop (*test*,
+2026-12-28): a dispatch of about a second was named by the GPU steps on both sides of it, a stopped CPU by the step it was in,
+and the last step was in the file after the process ended itself in the middle of a right eye. 30 steps, about a frame's,
+cost 4.3 us, with GPU timestamps 7.1 us of CPU time. Not yet run in the game.
+
 ### Tools
 
 **Test harness: the Quiver lab** (`quiver lab`, design/LAB.md in the Quiver repo; replaces the
