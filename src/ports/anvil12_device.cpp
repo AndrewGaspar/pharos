@@ -101,6 +101,7 @@ void created_list(HRESULT hr, void** out, bool open, ID3D12PipelineState* pipeli
 #ifdef ANVIL12_VIEW
   if (open && g_follower) g_follower->pipeline(list.Get(), pipeline_of(pipeline));
   if (open && times::g_on) times::begin(list.Get(), pipeline);
+  if (open && steps::g_on) steps::begin(list.Get()), steps::pipeline(list.Get(), pipeline_of(pipeline));
 #endif
   if (!open || !recording()) return;
   start(list.Get());
@@ -162,6 +163,9 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (!t_inside) {
     used(execute_method);
     if (g_capturing.load(std::memory_order_relaxed)) ++execute_method.frame;
+#ifdef ANVIL12_VIEW
+    if (steps::g_on) steps::submitting(queue, n, lists);
+#endif
     if (g_follower) g_follower->submit(queue, n, lists);
     submit(queue, n, lists);  // a capture shows what the GPU gets
   }

@@ -161,6 +161,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
 #ifdef ANVIL12_VIEW
   shift::attach();
   times::attach();
+  steps::attach();
 #endif
   return TRUE;
 }

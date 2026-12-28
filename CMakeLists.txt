@@ -305,7 +305,7 @@ set_target_properties(anvil12-probe PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
 # The start of the shared base for a second eye in Shadows and Resynced; lab only, not a mod either.
 add_library(anvil12-view SHARED EXCLUDE_FROM_ALL src/ports/anvil12_probe.cpp src/ports/anvil12_state.cpp
   src/ports/anvil12_device.cpp src/ports/anvil12_lists.cpp src/ports/anvil12_streamline.cpp src/ports/anvil12_camera.cpp
-  src/ports/anvil12_shift.cpp src/ports/anvil12_rows.cpp src/ports/anvil12_times.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_probe.def)
+  src/ports/anvil12_shift.cpp src/ports/anvil12_rows.cpp src/ports/anvil12_times.cpp src/ports/anvil12_steps.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_probe.def)
 set_target_properties(anvil12-view PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view/lib")
