@@ -7,7 +7,7 @@ set -euo pipefail
 if [[ -z ${PROBE_TEST_INNER:-} ]]; then
   # A display of its own: nothing may appear on the desktop, so there is no way on without gamescope.
   PROBE_TEST_INNER=1 gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep -E '^(plain|off|on|outside|followed|view-[a-z0-9.-]+):|FAILED|PASSED|^  ' || true; }
+    { grep -E '^(plain|off|on|outside|followed|(view|times)-[a-z0-9.-]+):|FAILED|PASSED|^  ' || true; }
   exit "${PIPESTATUS[0]}"
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
@@ -58,6 +58,18 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
 view view-off 0 0.1 0; view view-still 1 0 0; view view-moved 1 0.1 0.1 -0.25; view view-back 1 0.1 0.1 0
 view view-spot 1 0.1 0.1 -0.25 spot
 for mm in 0.5 2 5 20; do view "view-$mm-mm" 1 0.1 0.1 -0.25 $mm; view "view-$mm-mm-near" 1 0.1 0.1 -0.25 $mm near; done
+# Time stamps in the game's lists ([times]): 200 frames without and with them, and with ten times the work in the compute pass.
+times() {  # name, [times] enabled, how often the compute pass is repeated
+  local dir=$work/$1; rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
+  cp "$build/ports/anvil12-probe-test/anvil12-probe-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
+    "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
+  printf '[probe]\r\nenabled=1\r\n[times]\r\nenabled=%s\r\npresents=40\r\n' "$2" > "$dir/game/anvil12-probe.ini"
+  echo 1 > "$dir/out/probe-times"
+  (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-probe-test.exe picture.ppm 200 "$3") \
+    > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "$1: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
+  echo "$1: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
+}
+times times-off 0 40; times times-on 1 40; times times-heavy 1 400
 picture() { tr -d '\r' < "$work/$1/output.txt" | sed -n 's/^picture \([0-9a-f]*\).*/\1/p'; }
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ -n $(picture plain) && $(picture plain) == "$(picture off)" ]] || bad "the picture differs with the probe off"
@@ -74,4 +86,8 @@ grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Str
 [[ ! -e $work/off/out/probe ]] || bad "switched off, it wrote a capture"
 [[ ! -e $work/on/out/probe/frame-2.txt ]] || bad "more captures than asked"
 python3 -I "$root/tools/lab/probe-report" --check "$work/on/output.txt" "$work/on/out/probe/frame-1.txt" || fail=1
+[[ $(picture plain) == "$(picture times-off)" && $(picture plain) == "$(picture times-on)" && $(picture plain) == "$(picture times-heavy)" ]] || bad "the picture differs with time stamps"
+grep -q 'times: built in, off' "$work/view-off/out/anvil12-probe.log" || bad "time stamps are not off by default"
+[[ ! -e $work/times-off/out/probe ]] || bad "time stamps are off and it measured"
+python3 -I "$root/tools/lab/probe-report" "$work/times-on/out/probe/times-1.txt" --check-times "$work/times-heavy/out/probe/times-1.txt" || fail=1
 [[ $fail == 0 ]] && echo PASSED || exit 1

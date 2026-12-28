@@ -56,6 +56,32 @@ read, and how long the search took.
   are fog parameters to the shaders that read them, and the position seen there was leftover memory; no shader in the banks reads rows 106, 114, 134, 146, 147, 150 and 154.
   Five million made-up rows, a sixth of them of unit length as planes are, gave no false find, but that test had no leftovers in it.
 
+## GPU time per pass
+
+In the same build, off by default. Not used in a game yet. It answers what one pass costs, for example tracing the ray list.
+
+```ini
+[times]
+; read once
+enabled=1
+; presents per phase, 20 to 2000
+presents=120
+```
+
+Hold the picture still and write a number of cycles (1 to 50, 3 if empty) into a file named `probe-times` in the run folder. Results: `probe/times-N.txt`, one per cycle, and a summary in the log.
+Read one with `tools/lab/probe-report --times FILE --names NAMES.tsv`.
+
+- **How:** timestamps written into the game's own direct and compute lists, at each change of compute pipeline. Draws, copies with clears, acceleration structures and Streamline
+  each share one line.
+- **Its own cost is in every result.** A cycle has three phases: stamps at the lists' ends only, all stamps, none. The log gives the frame time of each, the GPU time with few and with all
+  stamps, and our own CPU time. If the frame times or GPU times differ much, don't trust the table.
+- **Reading it:** a stamp waits for everything before it, so work that overlaps is counted once, for the earlier pass. Work of the driver's own that vkd3d-proton holds back lands in a later
+  pass: it does this with acceleration structure builds (read in its source), so that line is too low and the next one too high.
+- With the switch on, the log's `first use l EndQuery` and `ResolveQueryData` can be ours. Don't combine it with a capture.
+- **Checked offline** (measured, `tools/lab/probe-test`, laptop RTX 5070): the picture is identical with stamps on. A pass with ten times the dispatches takes 9.0 to 9.4 times as long in three runs, and
+  the other passes stay the same. There, 38 stamps a frame cost under 0.005 ms of GPU time and about 0.15 ms of CPU time over all threads. Resynced's frame would get far more stamps. The test fails if draws aren't stamped.
+  The passive probe's machine code didn't change.
+
 ## The same layout in both games
 
 The shaders that ran in Resynced's frame were compared with the shaders of the same name in Shadows (static): of 252 that both have

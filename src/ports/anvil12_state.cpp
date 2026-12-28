@@ -17,6 +17,9 @@
 #include "core/log.h"
 #include "ports/anvil12_out.h"
 #include "ports/anvil12_streamline.h"
+#ifdef ANVIL12_VIEW
+#include "ports/anvil12_times.h"
+#endif
 
 namespace anvil12 {
 thread_local unsigned t_inside{};
@@ -709,6 +712,9 @@ void presented(const std::string& what) {
   std::lock_guard present(g_present_lock);
   ++g_present;
   if (g_follower) g_follower->present();
+#ifdef ANVIL12_VIEW
+  if (times::g_on) times::present();
+#endif
   if (g_capturing) {
     event("PRESENT %s thread=%lu", what.c_str(), GetCurrentThreadId());
     if (--g_presents_left) return;

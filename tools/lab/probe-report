@@ -271,13 +271,70 @@ def check(f, output):
     return not bad
 
 
+def read_times(path):
+    """The head's numbers and the rows (pipeline id, ms, stretches, what) of a file made by [times]."""
+    lines = open(path, encoding="utf-8").read().splitlines()
+    if not lines or not lines[0].startswith("TIMES 1 ") or lines[-1] != "END":
+        sys.exit(f"{path}: not a finished times file")
+    words = lines[0].split()[2:]
+    head = {k: float(v) for k, v in zip(words[::2], words[1::2])}
+    rows = []
+    for line in lines[1:-1]:
+        _, pipeline, ms, _, stretches, _, what = line.split(" ", 6)
+        rows.append((pipeline, float(ms), float(stretches), what))
+    return head, rows
+
+
+def report_times(path, names):
+    head, rows = read_times(path)
+    print(f"{head['frames']:.0f} frames. GPU time in lists per frame: {head['gpu']:.3f} ms, {head['ends-only']:.3f} with stamps only at "
+          f"the lists' ends\nA present every {head['present-off']:.3f} ms without stamps, {head['present-ends']:.3f} with those at the "
+          f"ends, {head['present-all']:.3f} with all\n")
+    total = sum(r[1] for r in rows) or 1
+    print("      ms   share  per frame  pass")
+    for pipeline, ms, stretches, what in rows:
+        shaders = re.findall(r"\b[a-z]s=([0-9a-f]{32})", what)
+        what = " + ".join(names.get(s, s[:12]) for s in shaders) or what
+        print(f"{ms:8.3f}  {ms / total:5.1%}  {stretches:9.1f}  {pipeline if shaders else '':6} {what}")
+
+
+def check_times(light, heavy):
+    """The same frames with 40 and with 400 compute dispatches in a row: that pass takes about ten times as long, the others don't."""
+    good = True
+
+    def expect(ok, text):
+        nonlocal good
+        if not ok:
+            good = False
+            print("FAILED: times: " + text)
+
+    found = []
+    for path in (light, heavy):
+        head, rows = read_times(path)
+        compute = [r for r in rows if " cs=" in r[3]]
+        expect(len(compute) == 1, f"{path}: {len(compute)} compute passes, not 1")
+        expect(abs(sum(r[1] for r in rows) - head["gpu"]) < 0.01 * head["gpu"] + 0.001, f"{path}: the passes don't add up to the total")
+        expect(all(r[1] >= 0 for r in rows) and head["gpu"] > 0, f"{path}: no time, or a negative one")
+        expect(any(r[3] == "draws" for r in rows), f"{path}: no draws")
+        found.append((compute[0][1] if compute else 0, head["gpu"]))
+    (a, a_all), (b, b_all) = found
+    print(f"  times: compute pass {a:.4f} ms with 40 dispatches and {b:.4f} ms with 400; all lists {a_all:.3f} and {b_all:.3f} ms")
+    expect(5 * a < b < 15 * a, "ten times the work isn't about ten times the time in the pass that does it")
+    expect(b_all - b < 3 * (a_all - a) + 0.05, "it is seen in passes that don't do it")
+    return good
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("capture")
     parser.add_argument("--names")
     parser.add_argument("--passes", action="store_true", help="list every pass in order")
     parser.add_argument("--check", metavar="OUTPUT", help="compare with the test program's output instead")
+    parser.add_argument("--times", action="store_true", help="the file is probe/times-N.txt: GPU time per pass")
+    parser.add_argument("--check-times", metavar="HEAVY", help="compare two such files of the test program instead")
     args = parser.parse_args()
+    if args.check_times:
+        sys.exit(0 if check_times(args.capture, args.check_times) else 1)
     names = {}
     if args.names:
         # Several permutations can compile to the same shader: the first name, and how many more there are.
@@ -286,6 +343,8 @@ def main():
             key, role, detail = line.rstrip("\n").split("\t", 2)
             same[key].append(f"{role.rsplit('/', 1)[0]}/{detail.split(' ', 1)[0].rstrip(',')}")
         names = {k: v[0] + (f" (or {len(v) - 1} more)" if len(v) > 1 else "") for k, v in same.items()}
+    if args.times:
+        return report_times(args.capture, names)
     frame = Frame(args.capture, names)
     if args.check:
         sys.exit(0 if check(frame, args.check) else 1)

@@ -98,6 +98,9 @@ void created_list(HRESULT hr, void** out, bool open, ID3D12PipelineState* pipeli
   if (!object || FAILED(object->QueryInterface(IID_PPV_ARGS(&list)))) return;
   hook_list(list.Get());
   if (open && g_follower) g_follower->begin(list.Get());
+#ifdef ANVIL12_VIEW
+  if (open && times::g_on) times::begin(list.Get(), pipeline);
+#endif
   if (!open || !recording()) return;
   start(list.Get());
   if (auto* r = recorded(list.Get()))
@@ -162,6 +165,9 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     submit(queue, n, lists);  // a capture shows what the GPU gets
   }
   aco::orig<decltype(execute)>(queue, slot_of<&Q::ExecuteCommandLists>())(queue, n, lists);
+#ifdef ANVIL12_VIEW
+  if (!t_inside && times::g_on) times::submitted(queue, n, lists);
+#endif
 }
 }  // namespace
 

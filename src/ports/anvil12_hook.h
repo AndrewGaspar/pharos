@@ -4,6 +4,9 @@
 
 #include "core/hook.h"
 #include "ports/anvil12_state.h"
+#ifdef ANVIL12_VIEW
+#include "ports/anvil12_times.h"
+#endif
 
 // Vtable hooks written from the interface declarations: the slot, the signature and the forwarding
 // call all come from the member pointer, so they can't disagree with the header.
@@ -24,6 +27,11 @@ size_t slot_of() {
 // The few list methods a Follower wants, by member pointer: specialised where they are hooked.
 template <auto M>
 constexpr auto followed = nullptr;
+#ifdef ANVIL12_VIEW
+// The same for the time stamps (anvil12_times.cpp).
+template <auto M>
+constexpr auto timed = nullptr;
+#endif
 
 // A command list method: Observe(recording, args...) runs before the call, only for a capture.
 template <auto M, auto Observe, class S = decltype(M)>
@@ -35,6 +43,10 @@ struct ListHook<M, Observe, R (C::*)(A...)> {
     used(method);
     if constexpr (!std::is_null_pointer_v<std::remove_cv_t<decltype(followed<M>)>>)
       if (g_follower && !t_inside) followed<M>(*g_follower, self, args...);
+#ifdef ANVIL12_VIEW
+    if constexpr (!std::is_null_pointer_v<std::remove_cv_t<decltype(timed<M>)>>)
+      if (times::g_on && !t_inside) timed<M>(self, args...);
+#endif
     if (recording() && !t_inside)
       if (auto* r = recorded(self)) {
         if (r->calls.size() <= method.index) r->calls.resize(method.index + 32);

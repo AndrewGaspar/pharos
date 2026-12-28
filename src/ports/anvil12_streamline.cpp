@@ -13,6 +13,9 @@
 #include "ports/anvil12_out.h"
 #include "ports/anvil12_state.h"
 #include "ports/anvil12_streamline_types.h"
+#ifdef ANVIL12_VIEW
+#include "ports/anvil12_times.h"
+#endif
 
 namespace anvil12::streamline {
 namespace {
@@ -211,7 +214,13 @@ int evaluate(uint32_t feature, const sl::Token* token, const sl::Base* const* in
       out::on_list(commands, "%s token=%p list=%p inputs=%u%s", head.c_str(), static_cast<const void*>(token), list, count,
                    text.c_str());
   }
+#ifdef ANVIL12_VIEW
+  if (times::g_on) times::work(commands, times::Work::streamline);
+#endif
   const int result = g_evaluate(feature, token, inputs, count, list);
+#ifdef ANVIL12_VIEW
+  if (times::g_on) times::work(commands, times::Work::after);
+#endif
   if (logged || (result && wanted(head + " result " + std::to_string(result)))) {
     Inside inside;
     out::on_list(commands, "%s done result=%d", head.c_str(), result);

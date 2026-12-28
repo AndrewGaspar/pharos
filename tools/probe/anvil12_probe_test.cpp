@@ -31,7 +31,7 @@ namespace {
       exit(1);                                                         \
     }                                                                  \
   } while (0)
-constexpr UINT W = 640, H = 360, frames = 40, in_flight = 2, workers = 8, draws = 500, main_views = 128;
+constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, draws = 500, main_views = 128;
 const char shaders[] = R"(
 cbuffer Camera : register(b0, space1) { row_major float4x4 view, proj; float4 tint; };
 cbuffer Small : register(b1) { float2 shift; };
@@ -196,6 +196,8 @@ struct Streamline {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // picture file, frames (every 40th shows the same), how often the compute pass is repeated: a known amount of work
+  const UINT frames = argc > 2 ? UINT(atoi(argv[2])) : 40, repeats = argc > 3 ? UINT(atoi(argv[3])) : 1;
   Streamline streamline;  // the runner puts a stand-in there: the probe has to notice it
   ComPtr<ID3D12Device> dev;
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
@@ -466,7 +468,12 @@ int main(int argc, char** argv) {
     compute->SetComputeRootDescriptorTable(3, {gpu + 2 * step});
     auto barrier = change(image.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     compute->ResourceBarrier(1, &barrier);
-    compute->Dispatch(8, 8, 1);
+    for (UINT i = 0; i < repeats; ++i) {
+      compute->Dispatch(8, 8, 1);
+      D3D12_RESOURCE_BARRIER wait{D3D12_RESOURCE_BARRIER_TYPE_UAV};
+      wait.UAV.pResource = image.Get();
+      if (i + 1 < repeats) compute->ResourceBarrier(1, &wait);
+    }
     barrier = change(image.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     compute->ResourceBarrier(1, &barrier);
     CHECK(compute->Close());
@@ -489,7 +496,7 @@ int main(int argc, char** argv) {
     list->SetPipelineState(draw.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     list->SetGraphicsRootDescriptorTable(2, {gpu});
-    const float shift[2] = {frame * .01f, 0};
+    const float shift[2] = {(frame % 40) * .01f, 0};
     list->SetGraphicsRoot32BitConstants(1, 2, shift, 0);
     for (UINT eye = 0; eye < 2; ++eye) {
       float m[36];

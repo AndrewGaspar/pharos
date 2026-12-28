@@ -16,6 +16,39 @@ FOLLOW(SetComputeRootDescriptorTable, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) { f
 FOLLOW(SetGraphicsRootConstantBufferView, UINT i, UINT64 va) { f.bind(list, false, i, va); };
 FOLLOW(SetComputeRootConstantBufferView, UINT i, UINT64 va) { f.bind(list, true, i, va); };
 #undef FOLLOW
+#ifdef ANVIL12_VIEW
+#define TIMED(I, m, ...) \
+  template <>            \
+  constexpr auto timed<&I::m> = [](I* list __VA_OPT__(, ) __VA_ARGS__)
+#define WORK(I, m, kind) \
+  template <>            \
+  constexpr auto timed<&I::m> = [](I* list, auto&&...) { times::work(list, times::Work::kind); }
+TIMED(L, SetPipelineState, ID3D12PipelineState* p) { times::pipeline(list, p); };
+TIMED(L, ClearState, ID3D12PipelineState* p) { times::pipeline(list, p); };
+TIMED(L, Close) { times::close(list); };
+TIMED(L, ExecuteIndirect, auto&&...) { times::indirect(list); };
+WORK(L, Dispatch, compute);
+WORK(L, DrawInstanced, graphics);
+WORK(L, DrawIndexedInstanced, graphics);
+WORK(L, CopyBufferRegion, copy);
+WORK(L, CopyTextureRegion, copy);
+WORK(L, CopyResource, copy);
+WORK(L, CopyTiles, copy);
+WORK(L, ResolveSubresource, copy);
+WORK(L, ClearDepthStencilView, copy);
+WORK(L, ClearRenderTargetView, copy);
+WORK(L, ClearUnorderedAccessViewUint, copy);
+WORK(L, ClearUnorderedAccessViewFloat, copy);
+WORK(ID3D12GraphicsCommandList1, ResolveSubresourceRegion, copy);
+TIMED(ID3D12GraphicsCommandList4, SetPipelineState1, ID3D12StateObject*) { times::pipeline(list, nullptr); };
+WORK(ID3D12GraphicsCommandList4, DispatchRays, compute);
+WORK(ID3D12GraphicsCommandList4, BeginRenderPass, graphics);  // no stamp inside one
+WORK(ID3D12GraphicsCommandList4, BuildRaytracingAccelerationStructure, structure);
+WORK(ID3D12GraphicsCommandList4, CopyRaytracingAccelerationStructure, structure);
+WORK(ID3D12GraphicsCommandList6, DispatchMesh, graphics);
+#undef TIMED
+#undef WORK
+#endif
 namespace {
 using R = Recording;
 using L1 = ID3D12GraphicsCommandList1;
@@ -165,6 +198,9 @@ void marker(R& r, const char* what, UINT meta, const void* data, UINT size) {
 HRESULT WINAPI reset(L* self, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline) {
   auto hr = aco::orig<decltype(reset)>(self, slot_of<&L::Reset>())(self, allocator, pipeline);
   if (SUCCEEDED(hr) && !t_inside && g_follower) g_follower->begin(self);
+#ifdef ANVIL12_VIEW
+  if (SUCCEEDED(hr) && !t_inside && times::g_on) times::begin(self, pipeline);
+#endif
   if (SUCCEEDED(hr) && !t_inside && recording()) {
     start(self);
     if (auto* r = recorded(self))
