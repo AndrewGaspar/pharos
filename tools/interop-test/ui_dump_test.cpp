@@ -18,6 +18,7 @@
 #include "core/lab.h"
 #include "core/log.h"
 #include "trace/ui_dump.h"
+#include "world/marker_targets.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace aco;
@@ -34,6 +35,7 @@ void logf(const char* f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end
 uint64_t shader_hash(ID3D11DeviceChild* s) { auto i = shaders.find(s); return i == shaders.end() ? 0 : i->second.hash; }
 const ShaderInfo* shader_info(ID3D11DeviceChild* s) { auto i = shaders.find(s); return i == shaders.end() ? nullptr : &i->second; }
 std::string hex64(uint64_t v) { char b[20]; snprintf(b, 20, "%016llx", (unsigned long long)v); return b; }
+size_t marker_targets_read(MarkerTarget* out, size_t) { return out[0] = {1, 2, 3}, out[1] = {-4, 5, 6}, 2; }
 const char* shader_class_name(ShaderClass c) { return c == ShaderClass::UiPlain ? "UI sprite" : "none"; }
 }  // namespace aco
 
@@ -174,6 +176,7 @@ int main() {
     check(count(j, "[-0.50000,-0.25000,-0.25000,0.00000,4.0000]") == 4, "the first quad, in both UI draws");
     check(count(j, "[0.00000,-0.25000,0.25000,0.00000,4.0000]") == 2, "the second instance, in one");
     check(count(j, "[0.50000,0.50000,0.75000,0.75000,2.0000]") == 2, "a draw by a shader nothing knows");
+    check(count(j, "],\"targets\":[[1.00,2.00,3.00],[-4.00,5.00,6.00]]}") == 1, "the game's markers");
     check(count(j, ".0000]") == 8, "and no other triangle");
   }
   printf("%d checks, %d failed\n", checks, bad);
