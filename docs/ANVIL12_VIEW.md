@@ -66,7 +66,7 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 | `unsure` | read like a camera, no value yet | only after a value confirms them |
 | `materials` | rows that can't be judged, for pipelines whose shaders aren't in the bank | off; its own switch |
 
-**Offline checks** (`tools/lab/probe-test`; it takes the AMD GPU where there is one, since a test that goes wrong can hang the GPU):
+**Offline checks** (`tools/lab/probe-test`; on a software driver unless `GPU=amd` or `GPU=nvidia` is set, and a card is refused until the same files have passed in software, `tools/lab/gpu-guard`):
 
 - The GPU copies out the blocks it reads, and they are compared with blocks made for a camera that really stands there: while
   the camera walks and turns, creeps by 0.5 to 20 mm a frame, or turns where it stands, at rest, after a live change of distance and groups, and back at 0. Culling is submitted before the camera block, two
@@ -84,18 +84,26 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 
 ## When it hangs
 
-`[steps] enabled=1` in `anvil12-probe.ini` (off by default, read once) leaves behind where the GPU was. At each change of pass the GPU writes two numbers that the CPU can read at any time: this step has
-begun, and everything before it is done (`WriteBufferImmediate`, markers that don't make the GPU wait). A hang lies between the two.
+`[steps] enabled=1` in `anvil12-probe.ini` (off by default, read once) leaves behind where the GPU was, in memory that the CPU can read at any time (`WriteBufferImmediate`, vkd3d-proton: `VK_AMD_buffer_marker`).
 
-- **In the log:** after 0.5 s without a Present, and again after 3 s, each queue's unfinished lists with submission, list, step, kind of work and shader digests, and the last row moved. After 3 s also what the
+| `around=` | What the GPU writes | Use |
+|---|---|---|
+| empty (default) | one number at the end of each list, just before `Close`: this list is done. About 115 a frame in r12's capture | first: which list |
+| up to 16 shader digests, with commas | also two numbers at each change of pass, in a list from the first pipeline on that has one of these shaders: this step has begun, everything before it is done | then: which pass. The report offers the digests for the stuck list and its two neighbours |
+| `all` | both everywhere, about 1,300 pairs a frame. The only way until r13 | last |
+
+Where a list ends, vkd3d-proton ends the render pass and records what it has gathered anyway, so the default adds one write and splits nothing in the middle of a list (static, its source at 8293130eb; one exception: a
+render pass carried on into the next list would end there if query results are pending). What `Close` itself still records after our number, such as late clears, isn't covered by it: a hang there shows up in the next list.
+
+- **In the log:** after 0.5 s without a Present, and again after 3 s, each queue's unfinished lists with submission, list, its steps (kind of work and shader digests), and the last row moved. After 3 s also what the
   device says.
 - **In `view-steps.bin`** in the run folder, a mapped file that survives a killed game: the same position, at most 100 ms old, and the last 4,096 rows moved: group, shader and its digest, buffer, offset, row, list,
   submission, value before and after. A row is noted before it is written, a submission before it is handed over. Read it with `tools/lab/view-steps --names shaders.tsv view-steps.bin`.
 - **What it can't tell:** a step is a run of calls of one kind with one pipeline, so an indirect draw among several isn't singled out. Copy queues and what NVIDIA's library submits itself have no
   marks. Marked is where the GPU stopped, not what caused it: a list filled wrongly earlier shows up in the pass that reads it.
-- **Checked offline** (`tools/lab/probe-test`, laptop RTX 5070): one dispatch that kept the GPU busy for over a second was named exactly, by queue, submission, list, step and digest; the picture is the same
-  with marks. rayblaster's driver has the extension it needs (`VK_AMD_buffer_marker`, read with vulkaninfo).
-  On the laptop's AMD GPU a list's marks only show when it is over: there they name the list, not the step.
+- **Checked offline** (`tools/lab/probe-test`): one dispatch that kept the GPU busy for over a second. Marks everywhere named it exactly, by queue, submission, list, step and digest (laptop RTX 5070, and the software
+  driver lavapipe). The two new ways, 2026-12-28, only on lavapipe: end marks named the list with its passes, `around=` the dispatch; the pictures are the same with each. Not run on a card or in a game.
+  rayblaster's driver has the extension (read with vulkaninfo). On the laptop's AMD GPU a list's marks only show when it is over: there they name the list, not the step.
 
 ### First real hang with marks (r13, live, 2026-12-28)
 
@@ -105,11 +113,14 @@ run the passive probe about 4 minutes just before without a fault. The boot wasn
 - **What the marks say:** direct queue, submission 155537, list 62 of 90, step 1: `CS_Clear` of `internalshaders.hlsl` (`813532e9...`). It reads one constant and writes it into one 320x180 texture; no loop, no
   buffer, no ray tracing, no row of ours (static, and the captures of r5, r11 and r12, where it runs once in almost every frame). It can't run long by itself.
 - **What they don't say:** the build wrote "not done from step 1" both when everything before was done and when it wasn't. So the clear, or work just before it, stopped. Fixed: the line now says which, with the
-  raw numbers (compiled, not run). Earlier lists that have marks were all done; about one list in ten has none.
+  raw numbers (seen offline). Earlier lists that had marks were all done; about one list in ten had none. Now every list gets its end mark, empty ones too.
 - **The marks aren't ruled out.** r13 was the first game run with them. vkd3d-proton 8293130eb (its source) records gathered copies and acceleration structure builds at every mark, and with query results pending it
   ends the render pass. All of that is allowed, and the game writes 526 such values a frame itself; ours would add about 1,300 pairs (counted in r12's capture). But the commands aren't those of the unmarked game.
 - **Nor is the game or the driver.** Eight earlier runs loaded a save without a device loss, none with marks: r3, r9 and r10 without a DLL of ours, r4, r5, r8, r11 and r12 with one. One hang in one run with marks
   against none in eight is too few to call it.
+- **How it showed:** only as a white picture with a small box, "DX12 Error 0x887A0005", and in our own log. A guard has to look for that box, not only for an Xid. rayblaster's kernel journal keeps about an hour, so the
+  log is followed live now; for r13 the lines from 13:12 to 13:23 were saved from it afterwards: nothing from NVIDIA's driver.
+- **Next, not run:** the same DLL and settings with marks off, five loads. A loss clears the marks; five clean loads don't convict them: a loss in one load of ten gets through five of them 59 times in 100.
 
 ## GPU time per pass
 

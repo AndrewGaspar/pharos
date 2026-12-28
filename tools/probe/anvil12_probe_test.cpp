@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
   const UINT frames = argc > 2 ? UINT(atoi(argv[2])) : 40, repeats = argc > 3 ? UINT(atoi(argv[3])) : 1;
   Streamline streamline;  // the runner puts a stand-in there: the probe has to notice it
   ComPtr<ID3D12Device> dev;
-  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
+  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   ComPtr<ID3D12CommandQueue> queue, async;
   D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));

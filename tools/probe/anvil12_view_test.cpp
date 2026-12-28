@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
       printf("FAILED: what counts as a coordinate\n"), fail();
   }
   ComPtr<ID3D12Device> dev;
-  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
+  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   ComPtr<ID3D12CommandQueue> queue;
   D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));

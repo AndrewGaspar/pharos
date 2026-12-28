@@ -4,8 +4,9 @@
 #include "ports/anvil12_rows.h"
 #include "ports/anvil12_times.h"
 
-// Where the GPU is, for the moment it never comes back (docs/ANVIL12_VIEW.md, "When it hangs"). At each change of pass the GPU
-// writes two numbers into memory the CPU can read at any time: this step has begun, and everything before it is done.
+// Where the GPU is, for the moment it never comes back (docs/ANVIL12_VIEW.md, "When it hangs"). At the end of each list the
+// GPU writes a number into memory the CPU can read at any time: this list is done. In lists with one of the shaders of [steps] around=
+// (or everywhere with around=all) it also writes two at each change of pass: this step has begun, and everything before it is done.
 // The rows that were moved are noted on the way. Both go to a mapped file, view-steps.bin in the run folder, that survives a
 // killed game. Built only into the anvil12-view target, off unless [steps] enabled=1.
 namespace anvil12::steps {

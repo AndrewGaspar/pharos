@@ -2,13 +2,10 @@
 # Checks the Direct3D 12 probe (docs/ANVIL12_PROBE.md) without a game: draws the same frames with no probe, with
 # the probe switched off, with it capturing, and with it outside the lab, headless under Wine with Proton's vkd3d and DXVK.
 # The four pictures must be identical and the capture must hold what the test program did.
-#   tools/lab/probe-test [build dir]        PROTON=<Proton folder>  WINE=<wine>
-# On the AMD GPU where there is one: a test that goes wrong can hang the GPU, and the desktop or a game may be on
-# the other. VK_DRIVER_FILES=<driver's file> chooses another.
+#   tools/lab/probe-test [build dir]        PROTON=<Proton folder>  WINE=<wine>  GPU=software|amd|nvidia
+# On a software driver unless GPU says otherwise; a card is refused until the same files have passed in software (tools/lab/gpu-guard).
 set -euo pipefail
-if [[ -z ${VK_DRIVER_FILES:-} && -e /usr/share/vulkan/icd.d/radeon_icd.json ]]; then
-  export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
-fi
+[[ -n ${GPU_PASSED:-} ]] || exec "$(dirname "$0")/gpu-guard" "$0" "$@"
 if [[ -z ${PROBE_TEST_INNER:-} ]]; then
   # A display of its own: nothing may appear on the desktop, so there is no way on without gamescope.
   # gamescope doesn't pass on the exit code: only the last line of a complete run counts.
@@ -20,6 +17,9 @@ if [[ -z ${PROBE_TEST_INNER:-} ]]; then
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
+source "$root/tools/lab/gpu-guard"; gpu_choose
+programs=("$build"/ports/{anvil12-probe-test/{anvil12-probe-test.exe,anvil12-view-test.exe,sl.interposer.dll},anvil12-probe/d3d12.dll,anvil12-view/d3d12.dll})
+gpu_known "${programs[@]}"
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "no vkd3d-proton and DXVK in $proton" >&2; exit 1; }
 work=$build/probe-test; mkdir -p "$work"
@@ -50,7 +50,7 @@ run() {  # name, probe: none|off|on|view (with the sideways move on), "outside" 
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "$1: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
   echo "$1: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
-echo "gpu: ${VK_DRIVER_FILES:-any driver}"
+echo "gpu: $GPU, $VK_DRIVER_FILES"
 run plain none; run off off; run on on; run outside on outside; run followed view
 # The sideways move (docs/ANVIL12_VIEW.md): its own program compares what the GPU reads with a camera that stands there.
 view() {  # name, [shift] enabled, distance in the ini, then the program's arguments: the distances to expect
@@ -58,7 +58,7 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
   rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
   cp "$build/ports/anvil12-probe-test/anvil12-view-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
     "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
-  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\ngroups=main,cull,still\r\n[steps]\r\nenabled=%s\r\n' "$enabled" "$distance" "${STEPS:-0}" > "$dir/game/anvil12-probe.ini"
+  printf '[probe]\r\nenabled=1\r\n[shift]\r\nenabled=%s\r\ndistance=%s\r\ngroups=main,cull,still\r\n[steps]\r\nenabled=%s\r\naround=%s\r\n' "$enabled" "$distance" "${STEPS:-0}" "${AROUND:-}" > "$dir/game/anvil12-probe.ini"
   echo 4 > "$dir/out/probe-capture"  # a capture of four presents
   (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-view-test.exe "$@") \
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "${dir##*/}: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
@@ -66,21 +66,25 @@ view() {  # name, [shift] enabled, distance in the ini, then the program's argum
 }
 view view-off 0 0.1 0; view view-still 1 0 0; view view-moved 1 0.1 0.1 -0.25; view view-back 1 0.1 0.1 0
 view view-spot 1 0.1 0.1 -0.25 spot; view view-slow 1 0.1 0.1 -0.25 slow
-# The GPU's marks ([steps]): the same frames, and one dispatch that takes over a second.
-STEPS=1 view view-marked 1 0.1 0.1 -0.25; STEPS=1 view view-long 1 0.1 0.1 -0.25 long
+# The GPU's marks ([steps]): the same frames, and one dispatch that takes over a second, with marks at every pass, at each list's end, and
+# in the lists that have the long dispatch's shader.
+STEPS=1 view view-marked 1 0.1 0.1 -0.25; AROUND=all STEPS=1 view view-marked-all 1 0.1 0.1 -0.25
+AROUND=all STEPS=1 view view-long 1 0.1 0.1 -0.25 long; STEPS=1 view view-long-ends 1 0.1 0.1 -0.25 long
+long=$(tr -d '\r' < "$work/view-long/output.txt" | sed -n 's/^long work: //p')
+AROUND=0123,$long STEPS=1 view view-long-around 1 0.1 0.1 -0.25 long
 for mm in 0.5 2 5 20; do view "view-$mm-mm" 1 0.1 0.1 -0.25 $mm; view "view-$mm-mm-near" 1 0.1 0.1 -0.25 $mm near; done
 # Time stamps in the game's lists ([times]): 200 frames without and with them, and with ten times the work in the compute pass.
 times() {  # name, [times] enabled, how often the compute pass is repeated
   local dir=$work/$1; rm -rf "$dir"; mkdir -p "$dir/game" "$dir/out"
   cp "$build/ports/anvil12-probe-test/anvil12-probe-test.exe" "$build/ports/anvil12-view/d3d12.dll" \
     "$build/ports/anvil12-probe-test/sl.interposer.dll" "$dir/game/"
-  printf '[probe]\r\nenabled=1\r\n[times]\r\nenabled=%s\r\npresents=40\r\n[steps]\r\nenabled=%s\r\n' "$2" "${STEPS:-0}" > "$dir/game/anvil12-probe.ini"
+  printf '[probe]\r\nenabled=1\r\n[times]\r\nenabled=%s\r\npresents=40\r\n[steps]\r\nenabled=%s\r\naround=%s\r\n' "$2" "${STEPS:-0}" "${AROUND:-}" > "$dir/game/anvil12-probe.ini"
   echo 1 > "$dir/out/probe-times"
   (cd "$dir/game" && env "QUIVER_LAB_RUN_DIR=Z:${dir//\//\\}\\out" timeout 120 "$wine" anvil12-probe-test.exe picture.ppm 200 "$3") \
     > "$dir/output.txt" 2> "$dir/errors.txt" || { echo "$1: FAILED"; cat "$dir/output.txt"; tail -20 "$dir/errors.txt"; exit 1; }
   echo "$1: $(tr -d '\r' < "$dir/output.txt" | tr '\n' ' ')"
 }
-times times-off 0 40; times times-on 1 40; times times-heavy 1 400; STEPS=1 times times-marked 0 40
+times times-off 0 40; times times-on 1 40; times times-heavy 1 400; STEPS=1 times times-marked 0 40; AROUND=all STEPS=1 times times-marked-all 0 40
 picture() { tr -d '\r' < "$work/$1/output.txt" | sed -n 's/^picture \([0-9a-f]*\).*/\1/p'; }
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 [[ -n $(picture plain) && $(picture plain) == "$(picture off)" ]] || bad "the picture differs with the probe off"
@@ -104,18 +108,26 @@ grep -q 'sl.interposer.dll loading' "$work/on/out/anvil12-probe.log" || bad "Str
 [[ ! -e $work/on/out/probe/frame-2.txt ]] || bad "more captures than asked"
 python3 -I "$root/tools/lab/probe-report" --check "$work/on/output.txt" "$work/on/out/probe/frame-1.txt" || fail=1
 [[ $(picture plain) == "$(picture times-off)" && $(picture plain) == "$(picture times-on)" && $(picture plain) == "$(picture times-heavy)" ]] || bad "the picture differs with time stamps"
-long=$(tr -d '\r' < "$work/view-long/output.txt" | sed -n 's/^long work: //p')
+stuck() { grep -A7 'steps: no Present for' "$work/$1/out/anvil12-probe.log" | tr -d '\r'; }
+stuck view-long-ends | grep -q 'steps: q1 .* list 2, .*: not done, and it has an end mark only' || bad "end marks don't name the long list"
+stuck view-long-ends | grep -q "steps:   [0-9]*: compute x1 compute .* cs=$long" || bad "the long list's passes aren't in the log"
+first=$(stuck view-long-ends | sed -n 's/.*steps:   1: .* cs=//p')
+[[ -n $first ]] && grep -q "steps:   to mark the passes here: around=$first" "$work/view-long-ends/out/anvil12-probe.log" || bad "the long list's first shader isn't offered for around="
+grep -q "steps: around: '0123' is no shader digest" "$work/view-long-around/out/anvil12-probe.log" || bad "a wrong digest is taken silently"
 if grep -q 'vendor 1002' "$work/view-long/output.txt"; then
   # AMD's driver shows a list's marks only when the list is over: they name the list, not the step.
   grep -A3 'steps: no Present for' "$work/view-long/out/anvil12-probe.log" | grep -q 'steps: q1 submission [0-9]* .* list 2, .*: not begun' || bad "the marks don't name the long list"
 else
   [[ -n $long ]] && grep -A3 'steps: no Present for' "$work/view-long/out/anvil12-probe.log" | grep -q "steps:   [0-9]*: compute x1 compute .* cs=$long" || bad "the marks don't name the long dispatch"
+  stuck view-long-around | grep -q 'not done from step [0-9]*, begun up to [0-9]*, what came before is done' || bad "the named list has no marks inside"
 fi
 grep -q 'steps: the last row moved: .* main, shader' "$work/view-long/out/anvil12-probe.log" || bad "the last row moved isn't in the log"
 python3 -I "$root/tools/lab/view-steps" "$work/view-long/out/view-steps.bin" | grep -q 'main  *\*  *R[0-9]*+0x[0-9a-f]* row 67: ' || bad "view-steps doesn't show the rows"
-[[ $(picture plain) == "$(picture times-marked)" ]] || bad "the picture differs with the GPU's marks"
+[[ $(picture plain) == "$(picture times-marked)" && $(picture plain) == "$(picture times-marked-all)" ]] || bad "the picture differs with the GPU's marks"
 [[ ! -e $work/view-off/out/view-steps.bin ]] || bad "the GPU's marks are not off by default"
 grep -q 'times: built in, off' "$work/view-off/out/anvil12-probe.log" || bad "time stamps are not off by default"
 [[ ! -e $work/times-off/out/probe ]] || bad "time stamps are off and it measured"
-python3 -I "$root/tools/lab/probe-report" "$work/times-on/out/probe/times-1.txt" --check-times "$work/times-heavy/out/probe/times-1.txt" $(grep -q 'vendor 1002' "$work/times-on/output.txt" && echo --loose) || fail=1
-[[ $fail == 0 ]] && echo PASSED || exit 1
+# In software the processor's other work decides the times, so only the cards are held to them.
+[[ $GPU == software ]] || python3 -I "$root/tools/lab/probe-report" "$work/times-on/out/probe/times-1.txt" --check-times "$work/times-heavy/out/probe/times-1.txt" $(grep -q 'vendor 1002' "$work/times-on/output.txt" && echo --loose) || fail=1
+[[ $fail == 0 ]] || exit 1
+gpu_passed "${programs[@]}"; echo PASSED

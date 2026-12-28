@@ -67,11 +67,12 @@ struct Step {
   const Pipeline* pipeline;  // nullptr for other work
   Work kind;
   UINT calls;
+  bool marked;
 };
 struct List {
   L2* native{};
   UINT slot{UINT_MAX}, id{};
-  bool compute{}, closed{};
+  bool compute{}, closed{}, inside{};  // inside: its passes are marked from here on
   const Pipeline* pipeline{};
   std::vector<Step> steps;
 };
@@ -134,6 +135,20 @@ bool ready(ID3D12CommandList* list) {
   g_marks.store(static_cast<volatile Mark*>(memory), std::memory_order_release);
   return true;
 }
+// Whose passes are marked: every list's, or a list's from the first pipeline on that has one of these shaders. Set once.
+bool g_all{};
+auto& g_around = *new std::vector<std::string>;
+bool named(const Pipeline* p) {
+  return p && std::any_of(g_around.begin(), g_around.end(), [&](const std::string& d) { return p->text.find(d) != std::string::npos; });
+}
+// The end of a list, just before Close, where vkd3d-proton records all it has gathered and ends the render pass anyway: this adds one
+// write and changes nothing else (static, 8293130eb).
+void mark_end(List& l) {
+  const UINT number = UINT(l.steps.size() + 1);
+  const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER where{g_marks_va + l.slot * sizeof(Mark) + 4, number};
+  const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+  l.native->WriteBufferImmediate(1, &where, &mode);
+}
 void mark(List& l, UINT number) {
   const UINT64 at = g_marks_va + l.slot * sizeof(Mark);
   const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER where[2] = {{at + 4, number}, {at, number}};
@@ -182,6 +197,17 @@ Mark mark_of(const Run& r) {
   return marks && r.slot < slots ? Mark{marks[r.slot].begun, marks[r.slot].passed} : Mark{UINT_MAX, UINT_MAX};
 }
 bool done(const Run& r) { return mark_of(r).passed > r.steps.size(); }
+// One shader that tells this list from others, for [steps] around=: its first pipeline's compute, pixel or vertex shader.
+std::string known_by(const Run& r) {
+  for (const auto& s : r.steps)
+    for (const char* stage : {" cs=", " ps=", " vs="}) {
+      const auto at = s.pipeline ? s.pipeline->text.find(stage) : std::string::npos;
+      if (at == std::string::npos) continue;
+      const auto digest = s.pipeline->text.substr(at + 4, 32);
+      if (digest.size() == 32 && digest.find_first_not_of("0123456789abcdef") == std::string::npos) return digest;
+    }
+  return {};
+}
 // Queue by queue, the oldest list that isn't done: what the GPU is at. g_lock.
 std::string where() {
   std::string out;
@@ -196,23 +222,32 @@ std::string where() {
       for (size_t i = 0; i < s.runs.size(); ++i) {
         const auto& r = s.runs[i];
         const auto m = mark_of(r);
-        if (r.steps.empty() || m.passed > r.steps.size()) continue;
+        if (m.passed > r.steps.size()) continue;
         ++open;
-        // The first one, and any other that has begun.
+        // The first one, and any other whose own marks say that it has begun.
         if (shown >= 4 || (shown && !m.begun)) continue;
         ++shown;
         out += format("q%u submission %llu (frame %llu, %.0f ms ago) list %u, %zu of %zu, %zu steps: ", q, (unsigned long long)s.number,
                       (unsigned long long)s.frame, (now - s.seconds) * 1000, r.list, i + 1, s.runs.size(), r.steps.size());
-        if (!m.begun) {
-          out += "not begun\n";
-          continue;
+        UINT from = 1, to = UINT(r.steps.size());
+        const bool inside = std::any_of(r.steps.begin(), r.steps.end(), [](const Step& x) { return x.marked; });
+        if (!inside) {
+          out += "not done, and it has an end mark only. All of its steps:\n";
+        } else if (!m.begun) {
+          out += "its first mark not reached. All of its steps:\n";
+        } else {
+          from = std::max(m.passed, 1u), to = std::clamp(m.begun, from, UINT(r.steps.size() + 1));
+          out += format("not done from step %u, begun up to %u, what came before %s (marks %u, %u)\n", from, to,
+                        m.passed ? "is done" : "its first mark ISN'T DONE EITHER", m.begun, m.passed);
         }
-        const UINT from = std::max(m.passed, 1u), to = std::clamp(m.begun, from, UINT(r.steps.size() + 1));
-        // passed 0: work before the first step isn't done either (earlier lists, a barrier, work without marks)
-        out += format("not done from step %u, begun up to %u, %s (marks %u, %u)\n", from, to,
-                      m.passed ? "everything before it is done" : "NOR IS WHAT CAME BEFORE THIS LIST", m.begun, m.passed);
         for (UINT n = from; n <= to && n < from + 12; ++n) out += "  " + text(r, n) + "\n";
         if (to >= from + 12) out += format("  ... and %u more\n", to - from - 11);
+        if (shown == 1) {  // what to ask for next time: this list and its neighbours
+          std::string names;
+          for (size_t k = i ? i - 1 : 0; k <= i + 1 && k < s.runs.size(); ++k)
+            if (const auto d = known_by(s.runs[k]); !d.empty() && names.find(d) == std::string::npos) names += (names.empty() ? "" : ",") + d;
+          if (!names.empty()) out += "  to mark the passes here: around=" + names + "\n";
+        }
       }
     }
     if (open) out += format("q%u: %u lists not done\n", q, open);
@@ -293,7 +328,7 @@ void begin(ID3D12CommandList* list) {
   Inside inside;
   auto& l = *list_of(list, true);
   l.steps.clear();
-  l.pipeline = nullptr, l.compute = l.closed = false, l.native = nullptr, l.slot = UINT_MAX;
+  l.pipeline = nullptr, l.compute = l.closed = false, l.inside = g_all, l.native = nullptr, l.slot = UINT_MAX;
   if (!l.id) {
     l.id = id_of(list);
     auto* self = &l;
@@ -307,7 +342,7 @@ void begin(ID3D12CommandList* list) {
   marks[l.slot].begun = 0, marks[l.slot].passed = 0;
 }
 void pipeline(ID3D12CommandList* list, const Pipeline* p) {
-  if (auto* l = list_of(list)) l->pipeline = p, l->compute = p && p->text.find(" cs=") != std::string::npos;
+  if (auto* l = list_of(list)) l->pipeline = p, l->compute = p && p->text.find(" cs=") != std::string::npos, l->inside = l->inside || named(p);
 }
 void work(ID3D12CommandList* list, Work what) {
   auto* l = list ? list_of(list) : nullptr;
@@ -318,8 +353,8 @@ void work(ID3D12CommandList* list, Work what) {
     return;
   }
   Inside inside;
-  l->steps.push_back({p, what, 1});
-  mark(*l, UINT(l->steps.size()));
+  l->steps.push_back({p, what, 1, l->inside});
+  if (l->inside) mark(*l, UINT(l->steps.size()));
 }
 void indirect(ID3D12CommandList* list) {
   if (auto* l = list_of(list)) steps::work(list, l->compute ? Work::compute : Work::graphics);
@@ -328,7 +363,8 @@ void close(ID3D12CommandList* list) {
   auto* l = list_of(list);
   if (!l || !l->native || l->closed) return;
   Inside inside;
-  if (!l->steps.empty()) mark(*l, UINT(l->steps.size() + 1));
+  if (l->inside && !l->steps.empty()) mark(*l, UINT(l->steps.size() + 1));
+  else mark_end(*l);
   l->closed = true;
 }
 void submitting(ID3D12CommandQueue* queue, UINT n, ID3D12CommandList* const* lists) {
@@ -361,15 +397,32 @@ void present() {
   std::lock_guard guard(g_lock);
   while (!g_submissions.empty()) {  // from the oldest on; one that is open keeps the rest, which is little
     const auto& runs = g_submissions.front().runs;
-    if (std::any_of(runs.begin(), runs.end(), [](const Run& r) { return !r.steps.empty() && !done(r); })) break;
+    if (std::any_of(runs.begin(), runs.end(), [](const Run& r) { return !done(r); })) break;
     g_submissions.pop_front();
   }
 }
 void attach() {
-  wchar_t text[16];
-  GetPrivateProfileStringW(L"steps", L"enabled", L"0", text, 16, (aco::module_dir() + L"\\anvil12-probe.ini").c_str());
+  wchar_t text[1024];
+  const auto ini = aco::module_dir() + L"\\anvil12-probe.ini";
+  GetPrivateProfileStringW(L"steps", L"enabled", L"0", text, 16, ini.c_str());
   g_on = _wtoi(text) != 0;
-  out::line("steps: built in, %s", g_on ? "on" : "off");
+  if (g_on) {  // around=all, or up to 16 shader digests with commas
+    GetPrivateProfileStringW(L"steps", L"around", L"", text, 1024, ini.c_str());
+    std::string word;
+    for (const wchar_t* c = text;; ++c) {
+      if (*c && *c != L',') {
+        if (*c != L' ') word += char(*c < 128 ? *c : L'?');
+        continue;
+      }
+      if (word == "all") g_all = true;
+      else if (word.size() == 32 && word.find_first_not_of("0123456789abcdef") == std::string::npos && g_around.size() < 16) g_around.push_back(word);
+      else if (!word.empty()) out::line("steps: around: '%s' is no shader digest, left out", word.c_str());
+      word.clear();
+      if (!*c) break;
+    }
+  }
+  if (g_on && !g_all && !g_around.empty()) out::line("steps: built in, on: each list's end, and the passes of lists with one of %zu shaders", g_around.size());
+  else out::line("steps: built in, %s", !g_on ? "off" : g_all ? "on: the end of each list and every pass" : "on: each list's end only");
   if (!g_on) return;
   open_file();
   if (HANDLE t = CreateThread(nullptr, 0, watch, nullptr, 0, nullptr)) CloseHandle(t);
