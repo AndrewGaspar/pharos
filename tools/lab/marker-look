@@ -72,7 +72,7 @@ def box(d):
     t = d["tri"]
     return min(q[0] for q in t), min(q[1] for q in t), max(q[2] for q in t), max(q[3] for q in t)
 def middle(d): b = box(d); return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-def flat(d): return abs(d["tri"][0][4] - 2.5) < .01  # the plane of the game's HUD; icons in the world are placed at other distances
+def flat(d): return abs(d["tri"][0][4] - 2.5) < 5e-5  # the game's HUD, exactly there; icons in the world come close to it
 def role(d): return roles[d["marker"]["role"]] if d.get("marker") and d["marker"]["role"] >= 0 else "?"
 def name(d):
     m = d.get("marker")
