@@ -65,7 +65,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   fi
   if faults=$(gpu_faults "$from"); then echo "FAILED: $name: a fault of the graphics card, nothing more is run"; sed 's/^/  /' <<< "$faults"; exit 1; fi
   sed -n '/^\(VUID\|UNASSIGNED\|SYNC\)-/,$p' "$dir/output.txt" > "$dir/validation.txt"
-  echo "$name: $(tr -d '\r' < "$dir/output.txt" | grep -E '^(no mesh|resized|[0-9]+ new|left|FAILED|the other|eyes|no right|load)' | tr '\n' ' ')"
+  echo "$name: $(tr -d '\r' < "$dir/output.txt" | grep -E '^(no mesh|resized|dropped|[0-9]+ new|left|FAILED|the other|eyes|no right|load)' | tr '\n' ' ')"
   # vkd3d-proton says it when an allocator is reset or released while a queue still runs its lists.
   if grep -a 'pending command list' "$dir/errors.txt" | head -3 | sed 's/^/  /' | grep .; then bad "$name: something was reset or released while the GPU used it"; fi
 }
@@ -91,6 +91,9 @@ if [[ $what != load ]]; then
   EYES_RESIZE=60 run resized 'stereo=1 from_start=1 distance=0 compare=1' picture 200 0 eye
   [[ $(left resized) == "$(left plain)" ]] && all_equal resized 190 || bad "other swapchain buffers change the eyes"
   grep -q 'resized 2 times, 2 pictures held' "$work/resized/output.txt" || bad "the base doesn't hold the pictures it still copies from"
+  EYES_DROP=100 run dropped 'stereo=1 from_start=1 distance=0' picture 200 0 eye
+  [[ $(left dropped) == "$(left plain)" ]] && all_equal dropped 190 || bad "a list that is released early changes the eyes"
+  grep -q 'dropped list: 1 of its buffers held while it ran, 0 after' "$work/dropped/output.txt" || bad "a released list's memory goes while it runs, or stays for good"
   EYES_NEW=100 run new-buffers 'stereo=1 from_start=1 distance=0' picture 200 0 eye
   [[ $(left new-buffers) == "$(left plain)" ]] && all_equal new-buffers 180 || bad "starting the right eye again changes the eyes"
   [[ $(grep -c 'the right eye starts again' "$work/new-buffers/anvil12-eyes.log") == 3 ]] || bad "new buffers don't start the right eye again"

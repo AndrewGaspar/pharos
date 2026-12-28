@@ -457,7 +457,8 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_RESIZE=N: other swapchain buffers in frame N. EYES_NEW=N: two buffers filled from what the GPU writes, first used in
   // frames N and N + 30: the base makes copies of them and starts the right eye again.
   const auto number = [](const char* name) { return getenv(name) ? UINT(atoi(getenv(name))) : 0u; };
-  const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW");
+  const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW"), drops = number("EYES_DROP");
+  auto alive = module ? reinterpret_cast<UINT(WINAPI*)()>(GetProcAddress(module, "EyesScratches")) : nullptr;
   UINT resized = 0, kept_pictures = 0;
   std::vector<ComPtr<ID3D12Resource>> fresh;
   ComPtr<ID3D12Fence> barrier;
@@ -483,6 +484,37 @@ int picture(UINT frames, double stand, const char* file) {
     const bool flare = frame >= in_flight && counted[slot * 2];  // what the CPU learns two frames late
     flares += flare;
     if (frame >= in_flight) most = std::max(most, UINT(counted[slot * 2 + 1]));
+
+    // EYES_DROP=N: a list that resolves a query runs, is begun again with another allocator, never sent, and released, and that
+    // allocator starts anew, all while the GPU hasn't done the first run. What the base added for it must stay until the first
+    // allocator starts anew. (vkd3d-proton keeps such a buffer by itself, so this asks the base what it holds.)
+    if (drops && frame == drops && alive && right) {
+      ComPtr<ID3D12CommandAllocator> one, two;
+      ComPtr<ID3D12GraphicsCommandList> l;
+      for (auto** a : {one.GetAddressOf(), two.GetAddressOf()}) CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(a)));
+      const UINT before = alive();
+      const auto resolve = [&] {
+        l->ResolveQueryData(visibility.Get(), D3D12_QUERY_TYPE_OCCLUSION, (slot ^ 1) * 2, 2, counts.Get(), 2048);
+        CHECK(l->Close());
+      };
+      CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, one.Get(), nullptr, IID_PPV_ARGS(&l)));
+      resolve();
+      CHECK(queue->Wait(barrier.Get(), ++barriers));
+      ID3D12CommandList* lists[]{l.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      CHECK(l->Reset(two.Get(), nullptr));
+      resolve();
+      l.Reset();
+      CHECK(two->Reset());
+      const UINT during = alive();
+      CHECK(barrier->Signal(barriers));
+      Fence ran;
+      CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ran.fence)));
+      CHECK(queue->Signal(ran.fence.Get(), ran.value = 1));
+      ran.wait();
+      CHECK(one->Reset());
+      printf("dropped list: %d of its buffers held while it ran, %d after. ", int(during - before), int(alive() - before));
+    }
 
     // Constants. Blocks change place from frame to frame, and what lay there before stays in the rows nobody writes.
     const UINT at = (frame % 16) * 8192;

@@ -55,18 +55,21 @@ struct List {
   std::vector<Use> uses;
   std::vector<Sum> sums;
   ComPtr<ID3D12Resource> scratch;
-  struct Allocator* from{};  // begun with last; the record outlives both
+  struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
   ComPtr<A> right;
-  // A game may release a list while the GPU works on it, but not its allocator: what a list used stays with that.
+  // A game may release a list while the GPU works on it, or begin it again with another allocator, but may not reset or release the
+  // allocator: what a list uses belongs to each allocator that it was recorded with.
   std::vector<ComPtr<ID3D12Resource>> kept;
 };
 std::mutex g_kept_lock;
+unsigned g_kept{};  // by all allocators together, for the test program
 void let_go(Allocator& a) {
   std::vector<ComPtr<ID3D12Resource>> gone;
   std::lock_guard guard(g_kept_lock);
   gone.swap(a.kept);
+  g_kept -= unsigned(gone.size());
 }
 Map<List, 1 << 14> g_lists;
 Map<Allocator, 1 << 14> g_allocators;
@@ -303,6 +306,11 @@ void add_up(List& l) {  // at the end of the right list, so nothing it sets matt
     d.SampleDesc.Count = 1, d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if (FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&l.scratch))))
       return EYES_NOTE("no memory to add the counts of the eyes");
+  }
+  {
+    std::lock_guard guard(g_kept_lock);
+    auto& kept = l.from->kept;
+    if (std::find(kept.begin(), kept.end(), l.scratch) == kept.end()) kept.push_back(l.scratch), ++g_kept;
   }
   const auto change = [&](D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
     D3D12_RESOURCE_BARRIER b{};
@@ -666,6 +674,10 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   real<&Q::ExecuteCommandLists>(queue, UINT(both.size()), both.data());
 }
 }  // namespace
+unsigned scratches() {
+  std::lock_guard guard(g_kept_lock);
+  return g_kept;
+}
 
 void forget_blocks() {
   std::lock_guard guard(g_submitting);
@@ -690,11 +702,7 @@ void created_list(L* list, A* allocator, ID3D12PipelineState* pipeline, bool ope
     Gate gate;
     auto* gone = static_cast<List*>(p);
     gone->active = false, gone->right.Reset(), gone->left = nullptr;
-    if (gone->scratch && gone->from && gone->from->right) {
-      std::lock_guard guard(g_kept_lock);
-      gone->from->kept.push_back(gone->scratch);
-    }
-    gone->scratch.Reset();
+    gone->scratch.Reset();  // its allocators hold it too
   }, l);
   if (open) begin(*l, allocator, pipeline);
 }

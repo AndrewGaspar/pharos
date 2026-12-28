@@ -173,6 +173,7 @@ void hook_swapchains();
 
 Res* res_of(ID3D12Resource* resource);  // makes a record for one not seen being made
 ID3D12Resource* twin_of(ID3D12Resource* resource);  // nullptr: none
+unsigned scratches();
 Res* res_at(UINT64 va);
 UINT64 right_va(UINT64 va);         // the same address where the GPU writes nothing
 UINT64 right_constants(UINT64 va);  // upload memory gets a copy for constants only
