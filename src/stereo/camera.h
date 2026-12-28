@@ -27,6 +27,8 @@ extern std::atomic<bool> g_cam_on;  // redirect binds (set at Present while ster
 void cam_map(ID3D11DeviceContext* ctx, ID3D11Resource* res, D3D11_MAP type, D3D11_MAPPED_SUBRESOURCE* m);
 void cam_unmap(ID3D11DeviceContext* ctx, ID3D11Resource* res);
 void cam_update(ID3D11DeviceContext* ctx, ID3D11Resource* res, const D3D11_BOX* box, const void* data);
+// A new buffer, before the game has it: what we knew of an older one at its address is void.
+void cam_created(ID3D11Buffer* buf, const D3D11_BUFFER_DESC& desc, const void* data);
 
 // Bind filter, any context: if slot start+i of `stage` should be redirected, fills buf/first/num
 // for it and returns a bitmask of redirected entries (bit i). Called by the *SetConstantBuffers(1)
