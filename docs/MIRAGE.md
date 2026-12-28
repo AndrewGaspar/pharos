@@ -76,7 +76,7 @@ pass) and three are single quads late in the frame; one was empty. The game read
 eye only. So water that only the right eye sees could be missing. Not seen so far.
 
 In the same frame three draws are skipped or not by a buffer that compute shaders fill (`SetPredication`). The right eye
-now decides by its own copy. *Not run in the game yet.*
+now decides by its own copy. It has run since r19 without visible harm; no view where it matters was compared.
 
 The camera rows that Bifrost doesn't move (84, 92, 106, 114, 134, 146, 147, 150, 154) are right as they are. *Static, all
 shaders in Mirage's and Valhalla's banks:* no shader there reads the last seven, and 84 and 92 are fog parameters. The camera
@@ -93,14 +93,36 @@ which gives away an eye that has stopped updating.
 
 Limits and faults:
 
-- **Slow.** About 15 to 19 fps in 3D at 1280×720 (r16, virtual clock) against 75 to 150 in 2D (r13, real clock), both beside
-  another game: not a measurement, but far more than twice the cost. No thread was busier than about 50 % and the GPU was at
-  26 %, so something waits. Cause unknown.
+- While turning past something very close at full width (r25), a blurred band sat in a different place in each eye: 620 of
+  4,020 blocks without a match, no colour fault. It may be an object right at the camera. Open.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.
   Bifrost recognises a marker by its own draw. Mirage draws many icons with one indirect draw (r18) and its interface
   shaders have no names in the bank, so that can't work here. Idea: set the depth per icon in the draw's instance data.
-- Seen: a few streets of one quarter by day; standing, turning fast and walking a little. Not checked: running, climbing,
-  night, water, interiors, map, cutscenes, full width per eye, HDR, other DLSS qualities than Native.
+- Seen: a few streets of one quarter by day; standing, turning fast and walking; DLSS Native and Quality, and TAA. Not
+  checked: running, climbing, night, water, interiors, map, cutscenes, HDR.
+
+## Frame rate
+
+*Measured, r19 to r27:* RTX 5090, the same street by day, real clock, no other game running, `[debug] timing=1`. All rows were taken under `quiver lab gpu` (`quiver lab gpu --for mirage -- quiver lab shot ... --settle 26`).
+
+| | standing | walking and turning | worst frame |
+|---|---|---|---|
+| 3840×1080, 3D, DLSS Native (r25) | 88–90 fps | 88–95 fps | 19 ms |
+| 3840×1080, 3D, DLSS Quality (r26) | 98–99 fps | 96–108 fps | one of 68 ms |
+| 1920×1080, 2D, DLSS Native (r27) | 148–152 fps | 140–149 fps | 27 ms |
+| 1280×720 half width, 3D, DLSS Native (r24) | 100–101 fps | | 13 ms |
+| the same with TAA (r23) | 102–103 fps | | 15 ms |
+| the same before the changes below (r22) | 13.3 fps | | 108 ms |
+| 1280×720, 2D (r21) | 154–157 fps | | 11 ms |
+
+So 90 pairs a second aren't held steadily at full width: Native needs 11.1 to 11.4 ms, and Quality's worst frames miss it.
+In 3D the GPU works nearly the whole frame. Resolution matters little: Quality at full width costs about as much as half width. What
+the rest is hasn't been measured; shadow maps, the same for both eyes, are drawn twice.
+
+What made 3D slow (r22): the camera blocks were read back from upload memory with ordinary copies, 110 µs each, about 475
+per frame, behind one lock. That took 34 ms of each submission and held up the recording threads. Streaming loads take
+about 5 µs with the waiting (r19). List state in private data and the lock around the descriptor record cost less here than in the
+test program (docs/PORTS.md, `[debug] timing`).
 
 ## What the game ships
 

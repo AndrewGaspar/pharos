@@ -690,13 +690,13 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **Stereo 3D:** Far more than twice as slow as 2D (r13, r16; not measured properly). Something waits.
+- **Stereo 3D:** In one picture at full width a blurred band differs between the eyes while turning past something close (r25).
 
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
 | --- | --- | --- | --- |
-| DLSS Super Resolution and DLAA | game | Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Other qualities weren't tried. | r12, r13 |
+| DLSS Super Resolution and DLAA | game | Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26). | r12, r13 |
 | Quality modes and render scale during play | on paper | Native, Quality, Balanced, Performance and Ultra Performance. The resolution scale is greyed out with DLSS on. Whether a change applies during play is open. | menu, r1 |
 | FSR 3.1 upscaling | on paper | Its menu offers FSR 3. | menu, r1 |
 | Sharpening with FSR | on paper | One strength slider. Whether it acts with every upscaler is open. | menu, r1; static: the sharpening keys in ACMirage.ini |
@@ -719,8 +719,8 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Both eyes are rendered, with DLSS at Native or the game's TAA. Seen in a few streets by day: standing, turning, walking a little. | [MIRAGE.md](MIRAGE.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r16 |
-| Full or half width, and 3D streams | built | Half width ran in r7. Full width per eye wasn't tried. | [MIRAGE.md](MIRAGE.md) "at 640 px per eye"; r7 |
+| Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [MIRAGE.md](MIRAGE.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25 |
+| Full or half width, and 3D streams | built | Half width and full width per eye (3840x1080) both run. | [MIRAGE.md](MIRAGE.md) "3840×1080, 3D, DLSS Native"; r25, r26 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. | [MIRAGE.md](MIRAGE.md) "The interaction marker on the door"; r7 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
@@ -955,16 +955,16 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 
 | # | Item | Games | Score |
 | --- | --- | --- | --- |
-| 1 | Find what makes Mirage's 3D wait, then measure it at full width | Mirage | 7 |
-| 2 | Bring Bifrost's DLSS frame generation to Mirage | Mirage | 7 |
-| 3 | Check live: Works with the game's saved shaders | Mirage | 7 |
-| 4 | Find out: Clean moving people and vehicles | Mirage | 7 |
-| 5 | Find out: Evenly spaced generated frames | Mirage | 7 |
-| 6 | Find out: Frame generation in HDR | Mirage | 7 |
-| 7 | Find out: HUD at full resolution | Mirage | 7 |
-| 8 | Find out: Longer draw distance | Mirage | 7 |
-| 9 | Find out: Sharp textures at low render scales | Mirage | 7 |
-| 10 | Add: The game's graphics settings in the Quiver panel | Mirage | 6 |
+| 1 | Bring Bifrost's DLSS frame generation to Mirage | Mirage | 7 |
+| 2 | Check live: Works with the game's saved shaders | Mirage | 7 |
+| 3 | Find out: Clean moving people and vehicles | Mirage | 7 |
+| 4 | Find out: Evenly spaced generated frames | Mirage | 7 |
+| 5 | Find out: Frame generation in HDR | Mirage | 7 |
+| 6 | Find out: HUD at full resolution | Mirage | 7 |
+| 7 | Find out: Longer draw distance | Mirage | 7 |
+| 8 | Find out: Sharp textures at low render scales | Mirage | 7 |
+| 9 | Add: The game's graphics settings in the Quiver panel | Mirage | 6 |
+| 10 | Add: Settings in the Quiver panel | Mirage | 6 |
 
 ### Mirage, Shadows, Black Flag Resynced
 
@@ -973,7 +973,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
 | Play it unmodified in the lab and fill in its column (13 features on paper, 13 unknown) *(in progress: the agent on Black Flag)* | Black Flag Resynced | 5 | 1 | 9 | nobody |  |
 | Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |
-| Find what makes Mirage's 3D wait, then measure it at full width | Mirage | 5 | 3 | 7 | nobody |  |
 | Bring Bifrost's DLSS frame generation to Mirage | Mirage | 5 | 3 | 7 | nobody |  |
 | Bring Bifrost's base up: load in the game, find its shaders, read its camera *(in progress: worktree-agent-aff5a547099b69fab)* | Mirage | 5 | 3 | 7 | nobody |  |
 | Check live: Works with the game's saved shaders | Mirage | 4 | 1 | 7 | nobody |  |
@@ -988,6 +987,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Add: Stereo 3D | Shadows, Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
+| Find what Mirage's 3D draws twice for nothing, such as shadow maps, to hold 90 pairs a second | Mirage | 4 | 3 | 5 | nobody |  |
 | Add: Frame generation in 3D | Mirage | 4 | 3 | 5 | nobody |  |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |

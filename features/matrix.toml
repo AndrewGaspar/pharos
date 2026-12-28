@@ -127,7 +127,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "Run r10 saw eight jitter positi
 valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differences on Eivor"; r18, r74' }
 syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
-mirage = { state = "native", evidence = 'r12, r13', note = "Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Other qualities weren't tried." }
+mirage = { state = "native", evidence = 'r12, r13', note = "Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26)." }
 shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
 blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
@@ -532,7 +532,7 @@ odyssey = { state = "person", evidence = '''STEREO.md "The user's RTX 5070 Lapto
 valhalla = { state = "lab", evidence = 'PORTS.md "Stereo runs r27, r28, r34, r38–40 and r43–44 reached gameplay"', note = "3D is chosen at launch.", problem = "Shares the occasional exit while loading, listed under frame generation." }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab"; r126, r127', note = "Off by default, called experimental." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental." }
-mirage = { state = "built", evidence = 'MIRAGE.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r16', note = "Both eyes are rendered, with DLSS at Native or the game's TAA. Seen in a few streets by day: standing, turning, walking a little.", problem = "Far more than twice as slow as 2D (r13, r16; not measured properly). Something waits.", todo = "Find what makes Mirage's 3D wait, then measure it at full width", value = 5, effort = 3 }
+mirage = { state = "built", evidence = 'MIRAGE.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25', note = "Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in a few streets by day: standing, turning, walking. 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090.", problem = "In one picture at full width a blurred band differs between the eyes while turning past something close (r25).", todo = "Find what Mirage's 3D draws twice for nothing, such as shadow maps, to hold 90 pairs a second", value = 4, effort = 3 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "no stereo names in the executable, no public mention"', value = 5, effort = 5, with = "shadows" }
 
@@ -550,7 +550,7 @@ odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84' }
-mirage = { state = "built", evidence = 'MIRAGE.md "at 640 px per eye"; r7', note = "Half width ran in r7. Full width per eye wasn't tried." }
+mirage = { state = "built", evidence = 'MIRAGE.md "3840×1080, 3D, DLSS Native"; r25, r26', note = "Half width and full width per eye (3840x1080) both run." }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
