@@ -91,6 +91,35 @@ C is v38 against the steady eye distance (`f40430f`), 1920x1080 side by side.
 | Frame rate, off / centred / leaning 150 mm (miniature) | B | 90 to 93 / 88 to 91 / 92 to 93 fps |
 | Frame rate, `fixed` / `eyes` | B | 89.8 to 91.0 / 90.2 to 90.4 fps |
 
+## The hang of 2026-12-28
+
+On the first evening with the window on the Odyssey 3D G9 (RTX 5090, driver 620.85.02, half side by side, 165 fps with VSync, `viewer=eyes`),
+the GPU stopped with Xid 109 as Options was opened from the main menu, 11 s after that appeared (*live*, once). The cause is not
+known.
+
+- **The light tiles are unlikely** (*static*, from captured shaders). The window moves the planes that sort lights into tiles.
+  In the shaders read, a plane that is wrong, infinite or not a number can't lengthen a list past its buffer or keep a loop
+  going: the loops count to numbers the window leaves alone, and the one that follows a linked list only goes to earlier
+  entries. Two shaders the window's constants also reach, `4115c807ecfd5f5a` and `9b4d7a7e8f20ba58`, were in no capture and
+  aren't read; `hang-runs` writes them out at the end of a launch. The tile classification has one loop whose end depends on the picture: it steps through depth slices, and
+  would not end at an infinite depth. No way to such a depth was found, and the window doesn't touch it.
+- Since then the constants stay the game's own when the window's values aren't finite (*test*, `head_window_test.cpp`), and
+  `[debug] light_tiles=0` leaves these corrections out altogether.
+- **A window left behind** (*static*). When the game's camera was in none of the lists the engine builds, or its view had gone to
+  another camera, the window stopped moving the camera but 3D went on using the last window's eyes. Now that ends after four
+  Presents, and the log says why. Whether it happened in the hang isn't known: nothing logged it.
+- **Another program on the GPU** (*live* logs, no proof either way). The G9's eye tracker runs CUDA jobs. It was running, its cameras
+  at a steady 60 a second before and after the hang, and Xid 109 is a timeout while switching between programs. But Resynced
+  hung with the same Xid on the same card at 19:01 on 2026-12-27, in the lab with moved cameras, four hours before the
+  tracker was installed, so the tracker isn't needed for this kind of hang. Run H puts such jobs beside the game.
+- `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). Tried with a stand-in
+  for the lab only; no run in the game yet. What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
+- **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
+  session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
+  was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
+  a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
+  that mismatch. No run makes it on purpose yet.
+
 ## Known limits
 
 - **White glare in dark interiors.** Leaning in the buried hall near Siwa showed glaring white patches at the

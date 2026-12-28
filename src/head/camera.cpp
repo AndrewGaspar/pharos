@@ -12,6 +12,7 @@
 
 #include "core/config.h"
 #include "core/lab.h"
+#include "core/last_step.h"
 #include "core/log.h"
 #include "head/viewer.h"
 #include "head/window.h"
@@ -54,6 +55,11 @@ uint8_t g_start[kCameraSize];                   // the game's, when it was copie
 bool g_stranded = false;                        // a camera left the renderer with pointers to the copy
 bool g_building = false;                        // between before() and after(), on the job's thread
 std::atomic<bool> g_want{false}, g_redirected{false};
+// Several lists of cameras can be built for one picture, so a list without the game's camera says nothing by
+// itself. But when no list had it for kUnseen Presents, the picture isn't its: the window is taken back.
+constexpr unsigned kUnseen = 4;
+std::atomic<unsigned> g_unseen{0};                // Presents since the window was last applied or skipped
+std::atomic<const char*> g_passed_over{nullptr};  // why the last list was
 Address copy() { return reinterpret_cast<Address>(g_copy); }
 
 struct Lens {
@@ -74,6 +80,7 @@ Stats g_stats;
 bool g_active = false;
 
 void skip(const char* why) {
+  g_unseen = 0;
   stereo_set_head_geometry(nullptr);
   std::lock_guard guard(g_stats_lock);
   if (why != g_stats.skipped) ACO_LOG("head: the game's own camera (%s)", why);
@@ -123,6 +130,8 @@ void reclaim(Address owner) {
   }
 }
 
+void pass_over(const char* why) { g_passed_over = why; }
+
 // Runs just before the engine builds this frame's cameras.
 void before(Address owner) {
   g_building = false;
@@ -135,9 +144,9 @@ void before(Address owner) {
   if (g_stranded) reclaim(owner);
   if (!g_want.load()) return;
   const Address camera = at<Address>(image + kSelected);
-  if (!has(owner, camera)) return;
+  if (!has(owner, camera)) return pass_over("it is in no list of cameras");
   const Address view = at<Address>(camera + kView), graph = at<Address>(camera + kGraph);
-  if (!view || at<Address>(view + kViewCamera) != camera) return;
+  if (!view || at<Address>(view + kViewCamera) != camera) return pass_over("its view belongs to another camera");
   if (!graph || at<Address>(graph + kGraphCamera) != camera || at<Address>(graph + kGraphView) != view)
     return skip("unknown job graph");
   head::Eyes eyes;
@@ -180,9 +189,13 @@ void before(Address owner) {
   at<Address>(graph + kGraphCamera) = copy();
   g_redirected.store(true, std::memory_order_release);
 
+  g_unseen = 0;
   const StereoGeometry g{w.separation, w.convergence};
   stereo_set_head_geometry(&g);
   stereo_note_head_view({{moved[12], moved[13], moved[14]}, w.offset.x, w.offset.y, w.offset.z, g_frame.part.w, g_frame.part.h});
+  const auto &l = eyes.left, &r = eyes.right;
+  last_step_head({0, camera, {l.x, l.y, l.z}, {r.x, r.y, r.z}, {w.offset.x, w.offset.y, w.offset.z},
+                  {g_frame.part.x, g_frame.part.y, g_frame.part.w, g_frame.part.h}, w.separation, w.convergence, eyes.tracking});
   std::lock_guard guard(g_stats_lock);
   if (!g_stats.applied || g_stats.skipped) ACO_LOG("head: on (%s)", c.mode.c_str());
   ++g_stats.applied;
@@ -231,6 +244,11 @@ void finished(Address graph) {
 void head_camera_on_present() {
   const bool want = config().head.mode != "off";
   g_want.store(want);
+  if (want && g_active && ++g_unseen == kUnseen) {
+    const char* why = g_passed_over.exchange(nullptr);
+    skip(why ? why : "no cameras are built");
+    g_unseen = kUnseen;  // said once
+  }
   if (want == g_active) return;
   if (want) {
     static bool failed = false;

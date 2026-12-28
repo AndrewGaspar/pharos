@@ -1102,7 +1102,7 @@ void set_cb(ID3D11DeviceContext* ctx, CamStage st, UINT slot, ID3D11Buffer* b, U
 }
 
 bool group_on(FxGroup g) {
-  if (g == kGrRigLighting) return title::origins && (rig::armed() || g_head_geometry.load(std::memory_order_relaxed));
+  if (g == kGrRigLighting) return title::origins && (rig::armed() || (config().debug_light_tiles && g_head_geometry.load(std::memory_order_relaxed)));
   if (g == kGrRigOcclusion) return title::origins && rig::armed();
   const std::string& s = config().stereo_effects;
   const char* n = kGroupNames[g];
