@@ -163,7 +163,8 @@ void WINAPI set_stream(ID3D12GraphicsCommandList* cl, UINT first, UINT n, const 
 void WINAPI predication(ID3D12GraphicsCommandList* cl, ID3D12Resource* res, UINT64 off, D3D12_PREDICATION_OP op) {
   auto fn = aco::orig<decltype(predication)>(cl, port::predication);
   fn(cl, res, off, op);
-  if (auto* r = list(cl)) fn(r, res, off, op);
+  // Shaders fill it earlier in the frame, for each eye its own.
+  if (auto* r = list(cl)) fn(r, other(res), off, op);
 }
 void WINAPI bundle(ID3D12GraphicsCommandList* cl, ID3D12GraphicsCommandList* secondary) {
   auto fn = aco::orig<decltype(bundle)>(cl, port::execute_bundle);
