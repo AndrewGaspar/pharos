@@ -76,11 +76,12 @@ std::unordered_map<ID3D12CommandList*, std::unique_ptr<List>> g_lists;
 // All below: g_lock. Held for a moment once a list, not once a stamp (a block lasts 32).
 std::mutex g_lock;
 ID3D12Device* g_owner{};  // the first device that records; kept
-ComPtr<ID3D12QueryHeap> g_heap;
-ComPtr<ID3D12Resource> g_results;
+// Never destroyed: at the process's end lists with our stamps can still be running.
+auto& g_heap = *new ComPtr<ID3D12QueryHeap>;
+auto& g_results = *new ComPtr<ID3D12Resource>;
 const UINT64* g_values{};
 std::vector<UINT> g_free;
-std::map<Q*, Clock> g_clocks;
+auto& g_clocks = *new std::map<Q*, Clock>;
 std::deque<Pending> g_pending;
 std::map<const Pipeline*, Sum> g_sums;
 Measured g_measured[3];

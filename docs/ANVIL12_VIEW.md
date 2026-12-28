@@ -21,6 +21,7 @@ Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from 
 - Blocks of other views (shadow maps) are recognised and left alone: their own projection differs from the main one beside it.
 - What was moved is remembered row by row. Rows the game doesn't write again aren't moved twice, and are put back at distance 0 or
   when no list has read them for 64 frames.
+- Only the numbers that change are written, never a whole row, and only if they can be coordinates. The buffer is held until nothing of ours is left in it. See "Did our build free or overwrite something the GPU was using?".
 - Lists submitted before the frame's camera block are searched with the camera the game told Streamline, once that has been seen to agree. A
   camera that follows on from the last one is taken as the next frame's, since a game may submit that before it presents.
 - Only constants change, through Direct3D. Nothing in the game's executable or files, and nothing handed to Streamline.
@@ -64,7 +65,7 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 | `unsure` | read like a camera, no value yet | only after a value confirms them |
 | `materials` | rows that can't be judged, for pipelines whose shaders aren't in the bank | off; its own switch |
 
-**Offline checks** (`tools/lab/probe-test`):
+**Offline checks** (`tools/lab/probe-test`; it takes the AMD GPU where there is one, since a test that goes wrong can hang the GPU):
 
 - The GPU copies out the blocks it reads, and they are compared with blocks made for a camera that really stands there: while
   the camera walks and turns, creeps by 0.5 to 20 mm a frame, or turns where it stands, at rest, after a live change of distance and groups, and back at 0. Culling is submitted before the camera block, two
@@ -93,6 +94,7 @@ begun, and everything before it is done (`WriteBufferImmediate`, markers that do
   marks. Marked is where the GPU stopped, not what caused it: a list filled wrongly earlier shows up in the pass that reads it.
 - **Checked offline** (`tools/lab/probe-test`, laptop RTX 5070): one dispatch that kept the GPU busy for over a second was named exactly, by queue, submission, list, step and digest; the picture is the same
   with marks. Not run in a game, and never with a real hang. rayblaster's driver has the extension it needs (`VK_AMD_buffer_marker`, read with vulkaninfo).
+  On the laptop's AMD GPU a list's marks only show when it is over: there they name the list, not the step.
 
 ## GPU time per pass
 
@@ -139,6 +141,38 @@ expected to be the same in both, and the code uses one layout. The values were s
 
 **Finding a camera by value is a search tool, not a permission to move it.** Constant blocks are bound with their size rounded up to 256 bytes, and rows a pass doesn't use can hold old
 memory with a real camera position in it. A row may be moved only if a shader of that pass reads it as a camera. The build enforces this (offline test; not yet in a game).
+
+### Did our build free or overwrite something the GPU was using? (2026-12-28)
+
+One of our Direct3D 12 test programs caused the same Xid 109 on the laptop, very likely by releasing an allocator, a fence and buffers with work still pending. Both view builds were read for that (static): the one that hung in r8 (5b35668)
+and the present one. What the game's memory looks like comes from ten captures (r5, r11).
+
+**r8 freed nothing.** That build made no GPU object of its own: no upload heap, ring, descriptor, allocator or fence. At distance 0 it returned at once and didn't touch the game's memory. After the change to
+0.5 m each submission mapped, read and wrote the game's constant blocks. The hang came seconds later, not within the first frames, so neither an object freed too early nor the change itself fits.
+
+| Place | Guard | Verdict |
+|---|---|---|
+| Moved rows written into the game's upload memory | the list that reads the block is just being submitted, so the game must keep the block | sound. In Resynced every constant block the CPU can write lies in **one** 43 MB buffer that was there in all ten captures and never bound as anything else: no indirect arguments, no vertices. In the six frames compared no two blocks overlapped, and the game binds no root constant buffers |
+| The change 0 -> distance, and back | none | blocks that the game doesn't write again change while earlier frames read them: one frame or so with both positions, at each change |
+| Time between reading a block and writing it (r8: up to 10 ms a frame) | r8: none. Now: read again just before the write; what the game wrote meanwhile stays, and is counted | r8 could put an old row over a new one, but only in a block that no list was using: it also took blocks that no shader read. The present build doesn't look at those |
+| Rows put back after 64 presents | the row still holds exactly our value | was reachable after the game let the buffer go: vkd3d-proton frees a buffer's memory before it tells us. **Fixed**: the buffer is held |
+| `[steps]` marks, `[times]` stamps | memory kept for the whole run; stamps are given back by a fence for each queue | sound while running. At the process's end the DLL released both, perhaps under running lists. **Fixed**: never released |
+| `anvil12-probe-test`, `anvil12-view-test` | a fence for each frame | after a timeout they released everything with work pending: **the fault in question, fixed**, they now end at once. Also fixed: compute wrote an image that the last frame could still be reading, builds into the same memory without a barrier, and a root constant buffer left unset that the shader read. The last one stopped the laptop's AMD GPU (page fault at address 0, ring reset) |
+
+**Can a loop count be overwritten or taken from a foreign block?** (static, and a limit in the build)
+
+- The build copies no blocks. It adds to coordinates in place, in rows that the shader's own rule names and where the camera's position is found.
+- In the rows of the 163 shader rules, and in those of `main` over all 3,683 shaders that read the main block, no shader reads a moved row as whole numbers. Counts do lie right behind some: row 900 in `CullInstancesBinary*`, row 28 in `CullPassBatches*`.
+  `materials` (off) has shaders that read rows 9 and 13 as whole numbers: one more reason to leave it off.
+- r8 wrote whole rows, 16 bytes, so also a fourth number it had not meant to change. Now only changed numbers are written.
+- **Limit:** a number that is a small whole number, infinite or not a number, before or after, or that would change by more than a camera's step can cause, leaves the whole block as the game wrote it. The first 32 cases are logged with
+  row, value and shader, and the report counts them. In the test there are none; the game hasn't run with it.
+
+**Descriptor heaps in the driver** (Xid 109 on RTX 50 cards with DXVK, [DXVK issue 6067](https://github.com/doitsujin/dxvk/issues/6067)): **not in play in r8.** GE-Proton11-12 has vkd3d-proton 8293130eb. There `VK_EXT_descriptor_heap` is only used with
+`VKD3D_CONFIG=descriptor_heap`, or by itself for World of Warcraft and NBA 2K27 (its source; and its DLL, run on the laptop's AMD GPU under the game's exe name: off by default, on with the option). The lab sets no such option. The runs' vkd3d logs are empty,
+so they don't say. Proton Experimental's 91320c71a uses heaps **by default**; there `VKD3D_CONFIG=no_descriptor_heap` turns them off. That version was set in the lab for some minutes, without a start.
+- *Another suspect, not tested:* `VK_NV_raw_access_chains`. Users report Xid 109 with it in DXVK, on an RTX 2070 and a 5070, also with descriptor heaps off. This vkd3d-proton uses it whenever the driver has it; `VKD3D_DISABLE_EXTENSIONS=VK_NV_raw_access_chains` turns it off
+  (its README and source).
 
 **Slot and size don't name a layout.** 104 of the shaders that ran in r5 read a block at `b0/space5` of 256 bytes, with many layouts. The list has to be kept by
 pipeline (or shader digest), slot, *declared* size and row.

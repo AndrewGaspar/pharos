@@ -7,6 +7,7 @@
 #include <smmintrin.h>
 
 #include <algorithm>
+#include <bit>
 #include <cwchar>
 #include <map>
 #include <memory>
@@ -171,7 +172,7 @@ std::map<UINT64, Moved> g_moved;  // by address
 unsigned long long g_frame{};
 std::map<std::string, Tally> g_tally;  // by slot, since the last report
 struct {
-  unsigned unreadable, early, blind, others, strays, layouts, frames;
+  unsigned unreadable, early, blind, others, strays, layouts, raced, implausible, frames;
   UINT64 bytes, ticks;
 } g_total{};
 unsigned g_report_in{};
@@ -184,6 +185,11 @@ __attribute__((target("sse4.1"))) void fetch(float* to, const char* from, size_t
       _mm_storeu_si128(reinterpret_cast<__m128i*>(reinterpret_cast<char*>(to) + i),
                        _mm_stream_load_si128(reinterpret_cast<__m128i*>(const_cast<char*>(from) + i)));
   memcpy(reinterpret_cast<char*>(to) + i, from + i, bytes - i);
+}
+// Only the numbers that change, never the whole row: the fourth may be a count that belongs to the game.
+void put(char* to, const float* from, const float* there) {
+  for (int i = 0; i < 4; ++i)
+    if (memcmp(from + i, there + i, 4)) memcpy(to + i * 4, from + i, 4);
 }
 struct Block {
   Constants at;  // size: how much of it is read here
@@ -213,25 +219,44 @@ bool same_place(const camera::Vec& a, const camera::Vec& b) { return apart(a, b)
 bool same_view(const camera::Vec& eye, const camera::Vec& right, const camera::Vec& other_eye, const camera::Vec& other_right) {
   return same_place(eye, other_eye) && apart(right, other_right) < camera::same_axis;
 }
-struct Mapping {  // for the length of one submission
-  std::map<Resource*, char*> open;
-  char* of(UINT64 va, UINT64& left) {
-    UINT64 offset{};
-    auto* r = buffer_of(va, offset);
-    if (!r || !r->cpu || r->heap == D3D12_HEAP_TYPE_READBACK || !r->live) return nullptr;
-    auto [i, fresh] = open.try_emplace(r, nullptr);
-    if (fresh) {
-      void* data{};
-      if (SUCCEEDED(r->object->Map(0, nullptr, &data))) i->second = static_cast<char*>(data);
-    }
-    left = r->desc.Width - offset;
-    return i->second ? i->second + offset : nullptr;
-  }
-  ~Mapping() {
-    for (auto& [r, data] : open)
-      if (data) r->object->Unmap(0, nullptr);
-  }
+// The buffers whose rows are moved. Held from a submission that reads them, when the game must still own them, until
+// nothing of ours is left in them: vkd3d frees a buffer's memory before anything can tell us that the game let it go.
+struct Held {
+  ComPtr<ID3D12Resource> object;
+  char* memory{};
+  unsigned long long used{};
 };
+auto& g_held = *new std::map<Resource*, Held>;  // g_lock. Never destroyed: the GPU can outlast this DLL at the process's end
+char* reach(UINT64 va, UINT64& left, bool submitted) {
+  UINT64 offset{};
+  auto* r = buffer_of(va, offset);
+  if (!r || !r->cpu || r->heap == D3D12_HEAP_TYPE_READBACK || !r->live) return nullptr;
+  auto i = g_held.find(r);
+  if (i == g_held.end()) {
+    if (!submitted) return nullptr;
+    i = g_held.try_emplace(r).first;
+    void* data{};
+    i->second.object = r->object;
+    if (SUCCEEDED(r->object->Map(0, nullptr, &data))) i->second.memory = static_cast<char*>(data);
+    ACO_LOG("shift: holds R%u, %llu bytes", r->id, (unsigned long long)r->desc.Width);
+  }
+  if (submitted) i->second.used = g_frame;
+  left = r->desc.Width - offset;
+  return i->second.memory ? i->second.memory + offset : nullptr;
+}
+void let_go() {
+  for (auto i = g_held.begin(); i != g_held.end();) {
+    auto* r = i->first;
+    const auto row = g_moved.lower_bound(r->va > longest ? r->va - longest : 0);
+    if (i->second.used + 64 > g_frame || (row != g_moved.end() && row->first < r->va + r->desc.Width)) {
+      ++i;
+      continue;
+    }
+    ACO_LOG("shift: lets go of R%u", r->id);
+    if (i->second.memory) i->second.object->Unmap(0, nullptr);
+    i = g_held.erase(i);
+  }
+}
 // Where the block lies that this parameter gives for the rule's slot; size 0 if it is a root constant buffer.
 Constants block_of(const Use& use) {
   const UINT space = use.rule->space;
@@ -281,7 +306,6 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
       }
     }
   }
-  Mapping mapping;
   std::vector<Block> blocks;
   blocks.reserve(wanted.size());
   for (auto& b : wanted) {
@@ -291,7 +315,7 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
     if (c.space != camera::layout.space && std::none_of(b.rules.begin(), b.rules.end(), [](const auto* r) { return g_settings.on(*r); }) &&
         (moved == g_moved.end() || moved->first >= c.va + c.size))
       continue;  // nothing to move here, nor to put back
-    b.memory = mapping.of(c.va, left);
+    b.memory = reach(c.va, left, true);
     const size_t bytes = size_t(std::min<UINT64>(c.size, left)) & ~size_t(15);
     if (!b.memory || bytes < 16) {
       ++g_total.unreadable;
@@ -345,6 +369,19 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
       for (const auto& f : camera::find(next.data(), next.size(), b.view == camera::View::main ? b.camera : main))
         b.sort(g_settings, f, fields, stay);
     camera::move(next.data(), fields, b.view == camera::View::main ? b.camera : main, g_settings.distance);
+    // Nothing is copied from another block, and only coordinates are changed. A value that can't be one means this isn't the block
+    // that the shader's rows describe: it stays as the game wrote it.
+    for (size_t i = 0; i < next.size(); ++i) {
+      if (!memcmp(&next[i], &b.original[i], 4) || camera::plausible(b.original[i], next[i], g_settings.distance)) continue;
+      static unsigned logged;
+      const auto* rule = b.rule_of(g_settings, fields, UINT(i & ~size_t(3)));
+      if (logged++ < 32)
+        ACO_LOG("shift: left a block alone: row %u.%c would go from %g (0x%08x) to %g. Shader %s %s", UINT(i / 4), "xyzw"[i % 4], b.original[i],
+                std::bit_cast<UINT>(b.original[i]), next[i], rule ? rule->digest.c_str() : "?", rule ? rule->name.c_str() : "?");
+      ++g_total.implausible;
+      next = b.original, fields.clear();
+      break;
+    }
     if (g_report_in)
       for (const auto* rule : b.rules) {
         if (!g_settings.on(*rule)) continue;
@@ -354,11 +391,23 @@ void submit(ID3D12CommandQueue*, UINT count, ID3D12CommandList* const* lists) {
         if (!stay.empty()) t.left = camera::describe(stay);
       }
     Moved moved{{}, g_frame};
+    float again[16];  // the 64 bytes around the row, read a second time
+    size_t line = SIZE_MAX;
     for (size_t i = 0; i + 4 <= next.size(); i += 4) {
       // Memory the game leaves alone changes here while an earlier frame may still read it: once per new distance.
       if (memcmp(&next[i], &b.now[i], 16)) {
+        // Between the first look and now the game must not have written here. If it has, what it wrote stays.
+        if (line == SIZE_MAX) _mm_mfence();  // or a streaming load may give the first look's data
+        if (line != i / 16) {
+          line = i / 16;
+          fetch(again, b.memory + line * 64, std::min<size_t>(64, (next.size() - line * 16) * 4));
+        }
+        if (memcmp(&again[i % 16], &b.now[i], 16)) {
+          ++g_total.raced;
+          continue;
+        }
         if (steps::g_on) steps::wrote(b.rule_of(g_settings, fields, UINT(i)), b.at.va, UINT(i / 4), b.list, &b.now[i], &next[i]);
-        memcpy(b.memory + i * 4, &next[i], 16);
+        put(b.memory + i * 4, &next[i], &b.now[i]);
       }
       if (!memcmp(&next[i], &b.original[i], 16)) continue;
       auto& row = moved.rows.emplace_back();
@@ -383,10 +432,10 @@ void report() {
   QueryPerformanceFrequency(&hz);
   const double n = std::max(g_total.frames, 1u);
   out::line("shift: distance %.4f, %u frames, per frame %.0f KB read, %.2f ms, %.1f blocks not readable, %.1f before the "
-            "camera (%.1f of them with last frame's), %.1f of other views, %.1f of a second main view, %.1f of another layout",
+            "camera (%.1f of them with last frame's), %.1f of other views, %.1f of a second main view, %.1f of another layout; %u rows the game wrote meanwhile, %u blocks with a value that is no coordinate",
             g_settings.distance, g_total.frames, double(g_total.bytes) / 1024 / n,
             double(g_total.ticks) * 1000 / double(hz.QuadPart) / n, g_total.unreadable / n, g_total.early / n, g_total.blind / n,
-            g_total.others / n, g_total.strays / n, g_total.layouts / n);
+            g_total.others / n, g_total.strays / n, g_total.layouts / n, g_total.raced, g_total.implausible);
   out::line("shift: camera at %.4f %.4f %.4f, right %.5f %.5f %.5f%s", g_main.eye[0], g_main.eye[1], g_main.eye[2],
             g_main.right[0], g_main.right[1], g_main.right[2], g_main.known ? "" : " (never seen)");
   for (const auto& [slot, t] : g_tally) {
@@ -402,7 +451,6 @@ void report() {
 // Puts back what no list has read for a while, unless the game has written there since.
 void retire() {
   Inside inside;
-  Mapping mapping;
   for (auto m = g_moved.begin(); m != g_moved.end();) {
     if (m->second.frame + 64 > g_frame) {
       ++m;
@@ -411,13 +459,14 @@ void retire() {
     for (const auto& row : m->second.rows) {
       UINT64 left{};
       float now[4];
-      auto* memory = mapping.of(m->first + row.at * 4, left);
+      auto* memory = reach(m->first + row.at * 4, left, false);
       if (!memory || left < 16) continue;
       fetch(now, memory, 16);
-      if (!memcmp(now, row.after, 16)) memcpy(memory, row.before, 16);
+      if (!memcmp(now, row.after, 16)) put(memory, row.before, now);
     }
     m = g_moved.erase(m);
   }
+  let_go();
 }
 // The time between presents after a change, straight to disk: the last line before a hang says how far it got. If the game gets
 // much slower than it was, the move is taken back.

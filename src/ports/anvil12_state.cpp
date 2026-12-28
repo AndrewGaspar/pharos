@@ -43,7 +43,7 @@ void attach_record(ID3D12Object* object, T* record) {
   object->SetPrivateData(record_key, sizeof(record), &record);
 }
 
-ComPtr<ID3D12Device> g_device;  // kept: record->object may be gone at any time
+auto& g_device = *new ComPtr<ID3D12Device>;  // kept, also at the process's end: record->object may be gone at any time
 std::shared_mutex g_buffers_lock;
 std::multimap<UINT64, Resource*> g_buffers;
 UINT64 g_largest_buffer{};

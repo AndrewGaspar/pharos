@@ -22,13 +22,18 @@
 using Microsoft::WRL::ComPtr;
 namespace sl = anvil12::sl;
 namespace {
+// Ends at once: exit() or a return would release what the GPU may still be using, which can hang it.
+[[noreturn]] void fail() {
+  fflush(stdout);
+  TerminateProcess(GetCurrentProcess(), 1);
+  abort();
+}
 #define CHECK(x)                                                       \
   do {                                                                 \
     const HRESULT hr_ = (x);                                           \
     if (FAILED(hr_)) {                                                 \
       printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x);       \
-      fflush(stdout);                                                  \
-      exit(1);                                                         \
+      fail();                                                          \
     }                                                                  \
   } while (0)
 constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, draws = 500, main_views = 128;
@@ -101,7 +106,7 @@ struct Fence {
     if (fence->GetCompletedValue() >= value) return;
     HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CHECK(fence->SetEventOnCompletion(value, e));
-    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), exit(1);
+    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), fail();
     CloseHandle(e);
   }
 };
@@ -150,7 +155,7 @@ struct Streamline {
   template <class F>
   F* get(const char* name) {
     auto* f = module ? reinterpret_cast<F*>(GetProcAddress(module, name)) : nullptr;
-    if (!f) printf("FAILED: no %s in the stand-in\n", name), exit(1);
+    if (!f) printf("FAILED: no %s in the stand-in\n", name), fail();
     return f;
   }
   sl::SetConstants* constants = get<sl::SetConstants>("slSetConstants");
@@ -164,7 +169,7 @@ struct Streamline {
     const bool counted = calls(seen) == ++expected;
     arguments.resize(5);
     if (!counted || result != wanted || memcmp(seen, arguments.data(), sizeof(seen)))
-      printf("FAILED: %s was not passed on unchanged\n", what), exit(1);
+      printf("FAILED: %s was not passed on unchanged\n", what), fail();
   }
   static const void* number(size_t n) { return reinterpret_cast<const void*>(n); }
   void frame(ID3D12Resource* color, ID3D12GraphicsCommandList* list, UINT index) {
@@ -214,6 +219,14 @@ int main(int argc, char** argv) {
       CreateWindowW(wc.lpszClassName, L"probe-test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
   ComPtr<IDXGIFactory2> factory;
   CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+  for (UINT i = 0;; ++i) {
+    ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(factory->EnumAdapters1(i, &adapter))) break;
+    DXGI_ADAPTER_DESC1 desc{};
+    adapter->GetDesc1(&desc);
+    const auto luid = dev->GetAdapterLuid();
+    if (!memcmp(&desc.AdapterLuid, &luid, sizeof(luid))) printf("GPU %ls (vendor %04x)\n", desc.Description, desc.VendorId);
+  }
   DXGI_SWAP_CHAIN_DESC1 sd{};
   sd.Width = W, sd.Height = H, sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, sd.SampleDesc.Count = 1;
   sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = 3, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
@@ -478,6 +491,8 @@ int main(int argc, char** argv) {
     compute->ResourceBarrier(1, &barrier);
     CHECK(compute->Close());
     ID3D12CommandList* c[] = {compute.Get()};
+    const auto& before = done[(frame + in_flight - 1) % in_flight];  // the last frame still reads the image
+    CHECK(async->Wait(before.fence.Get(), before.value));
     async->ExecuteCommandLists(1, c);
     CHECK(async->Signal(between.fence.Get(), ++between.value));
     CHECK(queue->Wait(between.fence.Get(), between.value));
@@ -485,7 +500,8 @@ int main(int argc, char** argv) {
     CHECK(allocators[slot][0]->Reset());
     CHECK(list->Reset(allocators[slot][0].Get(), nullptr));
     list->BeginEvent(1, "scene", 6);
-    if (rays) list4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    D3D12_RESOURCE_BARRIER built{D3D12_RESOURCE_BARRIER_TYPE_UAV};  // the last frame's build, into the same memory
+    if (rays) list->ResourceBarrier(1, &built), list4->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
     barrier = change(color.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     list->ResourceBarrier(1, &barrier);
     const float clear[4] = {.1f, .2f, .3f, 1};

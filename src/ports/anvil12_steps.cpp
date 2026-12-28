@@ -104,8 +104,9 @@ struct Mark {
 std::mutex g_make;
 std::atomic<volatile Mark*> g_marks{};
 UINT64 g_marks_va{};
-ComPtr<ID3D12Device> g_owner;
-ComPtr<ID3D12Resource> g_memory;
+// Never destroyed: at the process's end the GPU can still be writing its marks here.
+auto& g_owner = *new ComPtr<ID3D12Device>;
+auto& g_memory = *new ComPtr<ID3D12Resource>;
 bool g_failed{};
 std::atomic<UINT> g_slot{};
 bool ready(ID3D12CommandList* list) {
