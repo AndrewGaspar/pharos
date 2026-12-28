@@ -465,7 +465,15 @@ no notice. With Quiver's preload answering for the main monitor and a window tha
 3 s after the first frame. In one of these runs a capture of the changeover showed the flat picture split for a moment:
 the game's first pair comes a few frames after the display splits the window.
 
-Not tested: Quiver itself on the other end (its own tests cover the call), either game, and the lens. The variables and
+**Both games, live in the lab** (2026-12-28, rayblaster, RTX 5090, 3840x2160 at 165 Hz, `tools/lab/marker-look entry-3d entry-2d`). The lab
+sets the variables as Quiver does; its compositor is gamescope, which can't say whether it splits a window, so 3D starts at once there.
+
+| Launch | Origins v44 (a9430f98c6ad) | Odyssey, Aegis dev.53 (4a29a2462cbf) |
+|---|---|---|
+| `3d`, `hsbs` | 3D by itself, 1920x2160 for each eye, Quiver told `hsbs`; `off` gives one flat picture and `mono (off)`; `auto` gives 3D again | the same; Frame Generation, on in the ini, stays out by itself |
+| `2d`, `mono` | flat, never in 3D before, `mono`; `sbs` gives 3D, `auto` flat again | flat with Frame Generation on; `sbs` stays flat and tells `mono (restart: …)`; `auto` tells `mono` again |
+
+Not tested: Quiver's own "Play on" with either game, HypXRland with either game (the tag, the split, the notices), and the lens. The variables and
 the five seconds: `tools/interop-test/show_gate_test.cpp`.
 
 ### A side-by-side stream: Quiver's display hint
@@ -712,8 +720,26 @@ middle in the left eye and left of it in the right. Now a text of that shader (f
 as the bar and the icon do; without one it stays. Names and distances (6d0fb2ea) keep the old rule. The offline test has two
 alerted enemies close together; the old rule fails it. Live with the fix (r26, three alerts at the same post, 3840×2160): all 72
 texts after an icon were moved, and in the enlarged pictures the "!" stands in the middle of its shield in both eyes, for a guard
-beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not known.** No Odyssey capture at hand has an alerted enemy. Its label
-shaders are others, so this change doesn't touch it, and a second text after an icon would be left behind there as well (read in the code).
+beside the player and for farther ones. Only its white flashes were in view, not the red ones. **Odyssey: not seen.**
+A walk through Athens on 2026-12-28 (below) met one enemy, already fighting, and none that showed a "!". Its label shaders are others, so this change doesn't touch it.
+
+**Odyssey's enemy label doesn't stay together** (live, Aegis dev.53, lab instance aegis-entry r2 on rayblaster, 1920x2160 per eye,
+32.5 mm, 4 m; 104 recorded frames of one level 52 enemy in a fight on the Akropolis, with `tools/lab/marker-look`). The shield, the
+number and the health bar follow three rules:
+
+- The shield is two 128x128 layers of the shader that also draws the bow's dot, and the mod takes it for the dot. So it moves only within
+  0.12 NDC of the screen's middle, to the depth in the middle of the screen, and stays on the game's icon plane elsewhere.
+- The number (d0a1f529) was never moved. Outside the middle it stands right in its shield (94 frames; 77 of the 104 could be measured,
+  within 1 pixel). In the 10 frames with the shield near the middle it is about 10 pixels of 1920 off centre,
+  right in the left eye and left in the right (5 frames measured).
+- The health bar (8040438b) always takes a depth of its own. Against its shield it is on average 11 pixels of 1920 to the left in the left
+  eye and 10 to the right in the right one (measured in 77 frames).
+
+**Odyssey's flat texts can lose letters sideways.** In the same run the map read "GAMEP LAY ICONS", "Leader ship" and "15000" with a zero out of
+line, and the death screen "D esynchronized", with the letters moved the opposite way in the right eye. A label on the flat HUD moves where it
+lines up with a tracked target, and each letter asks for itself (mode 5 of the marker shader; read in the code), so letters near a
+target's place on the screen leave their word. That cause isn't tested yet. Both rules date from November (6a93f37, e241dc3), so dev.53
+didn't bring them.
 
 **A marker whose target is off the screen stays on the HUD plane**, as everything on Origins' flat HUD does but the
 crosshair. The game draws it there in parts: an arrow, an icon, for a marker set on the map also a frame of two brackets,
