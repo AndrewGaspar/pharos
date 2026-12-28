@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""tools/lab/gpu-jobs [--hz 80] [--ms 1] [--mib 400] [--seconds N]   A second program on the GPU: short CUDA jobs at a steady rate, as an
+eye tracker's (hang-runs H). Each job counts to a fixed number, found once so that it lasts about --ms on this GPU, at most
+10 ms; --mib is held all the while. Runs until it is stopped; says every 10 s what it did. Needs libcuda only."""
+import argparse, ctypes as C, signal, sys, time
+p = argparse.ArgumentParser(add_help=False)
+for n, d in (("hz", 80.), ("ms", 1.), ("mib", 400), ("seconds", 0.)): p.add_argument("--" + n, type=type(d), default=d)
+if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
+a = p.parse_args(); cuda = C.CDLL("libcuda.so.1")
+if not (0 < a.ms <= 10 and 0 < a.hz <= 500): sys.exit(__doc__)
+def cu(name, *args):
+    if e := getattr(cuda, name)(*args): sys.exit(f"gpu-jobs: {name}: error {e}")
+kernel = b""".version 7.0
+.target sm_75
+.address_size 64
+.visible .entry work(.param .u64 out, .param .u32 rounds) {
+  .reg .u64 %a, %o; .reg .u32 %n, %i, %v; .reg .pred %p;
+  ld.param.u64 %a, [out]; ld.param.u32 %n, [rounds];
+  mov.u32 %v, %tid.x; mul.wide.u32 %o, %v, 4; add.u64 %a, %a, %o; mov.u32 %i, 0;
+again:
+  mad.lo.u32 %v, %v, 1664525, 1013904223; xor.b32 %v, %v, %i;
+  add.u32 %i, %i, 1; setp.lt.u32 %p, %i, %n; @%p bra again;
+  st.global.u32 [%a], %v; ret;
+}
+"""
+dev, ctx, mod, fn, mem = C.c_int(), C.c_void_p(), C.c_void_p(), C.c_void_p(), C.c_uint64()
+cu("cuInit", 0); cu("cuDeviceGet", C.byref(dev), 0); cu("cuCtxCreate_v2", C.byref(ctx), 4, dev)  # 4: wait without spinning
+cu("cuModuleLoadData", C.byref(mod), kernel); cu("cuModuleGetFunction", C.byref(fn), mod, b"work")
+cu("cuMemAlloc_v2", C.byref(mem), C.c_size_t(max(1, a.mib) << 20))
+rounds = C.c_uint32(1000)
+params = (C.c_void_p * 2)(C.cast(C.pointer(mem), C.c_void_p), C.cast(C.pointer(rounds), C.c_void_p))
+def job():
+    t = time.perf_counter()
+    cu("cuLaunchKernel", fn, 256, 1, 1, 256, 1, 1, 0, None, params, None); cu("cuCtxSynchronize")
+    return (time.perf_counter() - t) * 1000
+for _ in range(20): job()
+while (t := min(job() for _ in range(5))) < a.ms / 2 and rounds.value < 1 << 26: rounds.value *= 2
+rounds.value = int(rounds.value * min(2, a.ms / t))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+start = said = due = time.monotonic(); n, late, worst = 0, 0, 0.
+print(f"gpu-jobs: {a.hz:g} a second, {min(job() for _ in range(5)):.2f} ms each, {a.mib} MiB", flush=True)
+while not a.seconds or time.monotonic() - start < a.seconds:
+    worst = max(worst, job()); n += 1; due += 1 / a.hz; now = time.monotonic()
+    if now < due: time.sleep(due - now)
+    else: late += 1; due = now
+    if now - said >= 10: print(f"{time.strftime('%T')} {n / (now - said):.0f} a second, longest {worst:.1f} ms, {late} late", flush=True); said, n, late, worst = now, 0, 0, 0.

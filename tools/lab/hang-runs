@@ -5,10 +5,11 @@ Options, 5 seconds, back, 30 times. RUN:
   B  A without the head window          C  A without the window's light tile corrections
   D  A at 60 fps                       E  A as full side by side
   F  B with Frame Generation on (it waits while the head window is on)          G  2D, uncapped
+  H  A next to a second program on the GPU: 80 CUDA jobs a second of 1 ms (tools/lab/gpu-jobs), as an eye tracker's
 The 30 rounds are 3 launches of 10: the trial hung 11 s after its first menu, so a fresh start counts for more than a longer
 run. Rounds are counted in OUT/<RUN>/rounds, so an interrupted RUN goes on where it was; `--launches 1` does one part.
 Before each launch and every 2 minutes: nobody may play (--free CMD, exit 0 = free). After each round: a new NVIDIA Xid or
-no Present for 3 s ends the RUN, with the logs, last-step.bin and the kernel's lines kept, and no RUN starts in OUT again
+no Present for 3 s ends the RUN, with the logs, last-step.bin, the kernel's lines and the GPU's programs kept, and no RUN starts in OUT again
 until OUT/HANG is removed. The instance must be down, yours, 1920x1080@165 and net=quiver-only; it is down again afterwards.
   --instance NAME (origins)  --mod DIR (build/mod)  --out DIR (build/hang-runs)  --rounds N (30)  --per-launch N (10)
   --options X,Y              where Options is in the main menu, as fractions of the picture (else from where Discovery Tour is seen)
@@ -22,7 +23,7 @@ here = Path(__file__).resolve().parents[2]
 trial = {"upscaler.quality": "quality", "stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "head.mode": "miniature",
          "head.viewer": "eyes", "world.lod_distance": "2", "fg.mode": "off", "reflex.fps_limit": "0", "debug.gpu_steps": "1"}
 runs = {"A": {}, "B": {"head.mode": "off"}, "C": {"debug.light_tiles": "0"}, "D": {"reflex.fps_limit": "60"}, "E": {"stereo.output": "sbs"},
-        "F": {"fg.mode": "d3d12", "head.mode": "off"}, "G": {"stereo.mode": "off", "head.mode": "off"}}
+        "F": {"fg.mode": "d3d12", "head.mode": "off"}, "G": {"stereo.mode": "off", "head.mode": "off"}, "H": {}}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "origins"), ("mod", here / "build/mod"), ("out", here / "build/hang-runs"), ("rounds", 30), ("per-launch", 10),
                       ("launches", 99), ("options", ""), ("on", ""), ("free-every", 120), ("free", "~/.cache/ac-dlss-scratch/free-to-launch")):
@@ -83,6 +84,8 @@ def check():  # raises when the run is over
     if x := xids(began): raise Stop(5, "Xid: " + x[0])
     log = (run_dir() / "pharos.log").read_text(errors="replace")
     if "last step: still no Present" in log[quiet:]: raise Stop(5, "no Present for 3 s")
+    for name, helper in helpers.items():
+        if helper.poll() is not None: raise Stop(1, f"{name} has ended ({helper.returncode})")
     code, text = lab("status", I, "--json")
     state = (json.loads(text)["state"].get("run") or {}) if not code else {}
     if state.get("phase") == "exited": raise Stop(1, "the game has ended")
@@ -126,14 +129,16 @@ if not (mod / "pharos.ini").exists() or "[debug]" not in (mod / "pharos.ini").re
 
 result, launches = 0, 0
 while done < a.rounds and launches < a.launches and not result:
-    launches += 1; writer = None; began = looked = time.time(); quiet = 0; folder = None; up = False
+    launches += 1; helpers = {}; programs = ""; began = looked = time.time(); quiet = 0; folder = None; up = False
     try:
         free()
         up = True
         code, text = lab("up", I, timeout=300)
         if code: raise Stop(1, text.strip()[-400:])
         page = root / "hypxr-eyes"
-        if wanted["head.mode"] != "off": writer = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", page])
+        if wanted["head.mode"] != "off": helpers["eyes-writer"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", page])
+        if a.run == "H": helpers["gpu-jobs"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/gpu-jobs"], stdout=open(out / "gpu-jobs.log", "a"))
+        programs = "before the launch\n" + sh("nvidia-smi")[1]
         before = run_dir()
         code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in wanted.items()), timeout=420)
         folder = run_dir() if run_dir() != before else None
@@ -142,6 +147,7 @@ while done < a.rounds and launches < a.launches and not result:
         x, y = until("menu", 240, (("title", "Return"),))
         x, y = map(float, a.options.split(",")) if a.options else (x, y + .174)  # three rows under Discovery Tour
         quiet = len((folder / "pharos.log").read_text(errors="replace"))  # loading may have stopped the picture for a while
+        programs += "\nin the main menu\n" + sh("nvidia-smi")[1]
         say(f"{folder.name}: main menu; Options at {x:.3f} {y:.3f}")
         for i in range(min(a.per_launch, a.rounds - done)):
             code, text = lab("click", I, f"{x:.4f}", f"{y:.4f}", "--expect-change")
@@ -165,6 +171,7 @@ while done < a.rounds and launches < a.launches and not result:
                     if (d / f).exists(): shutil.copy2(d / f, keep / f); break
             kernel = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(began)}")[1]
             (keep / "kernel.log").write_text("\n".join(l for l in kernel.splitlines() if re.search("NVRM|nvidia|Xid", l)) + "\n")
+            (keep / "gpu-programs.txt").write_text(programs)
             (keep / "settings.json").write_text(json.dumps({"run": a.run, "set": wanted, "began": began, "rounds": done, "result": result}))
             if result == 5:
                 hang.write_text(f"run {a.run}, {folder.name}, round {done + 1}: {keep}\n")
@@ -173,6 +180,7 @@ while done < a.rounds and launches < a.launches and not result:
         if up:
             lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
             if code: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
-        if writer: writer.terminate(); writer.wait(); (root / "hypxr-eyes").unlink(missing_ok=True)
+        for helper in helpers.values(): helper.terminate(); helper.wait()
+        if "eyes-writer" in helpers: (root / "hypxr-eyes").unlink(missing_ok=True)
 say(f"run {a.run}: {done} of {a.rounds} rounds" + ("" if result else (", no hang" if done >= a.rounds else ", not finished")))
 sys.exit(result)

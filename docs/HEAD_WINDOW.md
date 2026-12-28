@@ -108,7 +108,11 @@ known.
 - **A window left behind** (*static*). When the game's camera was in none of the lists the engine builds, or its view had gone to
   another camera, the window stopped moving the camera but 3D went on using the last window's eyes. Now that ends after four
   Presents, and the log says why. Whether it happened in the hang isn't known: nothing logged it.
-- `tools/lab/hang-runs A` to `G` repeat the moment in the lab, each with one thing changed (`--help`). Tried with a stand-in
+- **Another program on the GPU** (*live* logs, no proof either way). The G9's eye tracker runs CUDA jobs. It was running, its cameras
+  at a steady 60 a second before and after the hang, and Xid 109 is a timeout while switching between programs. But Resynced
+  hung with the same Xid on the same card at 19:01 on 2026-12-27, in the lab with moved cameras, four hours before the
+  tracker was installed, so the tracker isn't needed for this kind of hang. Run H puts such jobs beside the game.
+- `tools/lab/hang-runs A` to `H` repeat the moment in the lab, each with one thing changed (`--help`). Tried with a stand-in
   for the lab only; no run in the game yet. What the renderer did last is now kept: ENGINE_NOTES.md, "The last step".
 
 ## Known limits
