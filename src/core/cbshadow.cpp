@@ -86,6 +86,7 @@ std::mutex g_mutex;
 std::unordered_map<Key, Shadow, KeyHash> g_shadows;
 std::unordered_map<Key, const void*, KeyHash> g_ptrs;
 std::unordered_map<ID3D11Resource*, ID3D11DeviceContext*> g_last_writer;
+std::unordered_set<ID3D11DeviceContext*> g_writers;  // every context in the maps above
 
 // Returns the buffer's size if it should be shadowed, else 0.
 uint32_t shadow_size(ID3D11Resource* res) {
@@ -143,6 +144,7 @@ HRESULT STDMETHODCALLTYPE hk_Map(ID3D11DeviceContext* self, ID3D11Resource* res,
     if (uint32_t size = shadow_size(res)) {
       std::lock_guard lock(g_mutex);
       auto& s = g_shadows[{self, res}];
+      g_writers.insert(self);
       s.data.resize(size);
       s.mapped = out->pData;
     } else if (type == D3D11_MAP_WRITE_DISCARD && g_ptr_size_count.load(std::memory_order_relaxed)) {
@@ -154,6 +156,7 @@ HRESULT STDMETHODCALLTYPE hk_Map(ID3D11DeviceContext* self, ID3D11Resource* res,
         if ((d.BindFlags & D3D11_BIND_CONSTANT_BUFFER) && is_ptr_size(d.ByteWidth)) {
           std::lock_guard lock(g_mutex);
           g_ptrs[{self, res}] = out->pData;
+          g_writers.insert(self);
           g_last_writer[res] = self;
         }
       }
@@ -203,6 +206,7 @@ void STDMETHODCALLTYPE hk_UpdateSubresource(ID3D11DeviceContext* self, ID3D11Res
     if (uint32_t size = shadow_size(res)) {
       std::lock_guard lock(g_mutex);
       auto& s = g_shadows[{self, res}];
+      g_writers.insert(self);
       s.data.resize(size);
       uint32_t lo = box ? box->left : 0, hi = box ? box->right : size;
       if (hi > size) hi = size;
@@ -219,6 +223,15 @@ void cbshadow_install(ID3D11DeviceContext* ctx) {
   hook_vtable(ctx, Context_Map, reinterpret_cast<void*>(hk_Map));
   hook_vtable(ctx, Context_Unmap, reinterpret_cast<void*>(hk_Unmap));
   hook_vtable(ctx, Context_UpdateSubresource, reinterpret_cast<void*>(hk_UpdateSubresource));
+}
+
+void cbshadow_created(ID3D11Buffer* buf) {
+  std::lock_guard lock(g_mutex);
+  if (!g_last_writer.erase(buf)) return;
+  for (auto* ctx : g_writers) {
+    g_shadows.erase({ctx, buf});
+    g_ptrs.erase({ctx, buf});
+  }
 }
 
 void cbshadow_set_all(bool enabled) { g_all.store(enabled); }
