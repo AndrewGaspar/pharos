@@ -6,7 +6,14 @@ Options, 5 seconds, back, 30 times. RUN:
   B  A without the head window          C  A without the window's light tile corrections
   D  A at 60 fps                       E  A as full side by side
   F  B with Frame Generation on (it waits while the head window is on)          G  2D
+  L  A with the game's own level of detail (world.lod_distance=1, which leaves five of its culling shaders alone)
+  P  A with DXVK's descriptor heaps off (env.DXVK_CONFIG=dxvk.enableDescriptorHeap=False)
+  V  the unmodified game: no mod files, its own TAA, 2D; the same instance, Proton, size and VSync. Only env.* settings. Without
+     Pharos's log a hang shows by its Xid alone
   H  A next to a second program on the GPU: 80 CUDA jobs a second of 1 ms (tools/lab/gpu-jobs), as an eye tracker's
+env.NAME=value sets an environment variable of the game's, for this run only. DXVK's log is on in every run, and a run that turns
+descriptor heaps off stops before the first click if that log says they are on. debug.gpu_steps=2 marks every pass (ENGINE_NOTES.md,
+"The last step"); it needs a build that has it.
 Several RUNs go one after the other until one doesn't end well: A A0 H is the order to begin with. B to G compare with a hang, so
 they are refused until A or A0 has hung in OUT. The 30 rounds are 3 launches of 10: the trial hung 11 s after its first menu, so a fresh start counts for more than a longer
 run. Rounds are counted in OUT/<RUN>/rounds, so an interrupted RUN goes on where it was; `--launches 1` does one part.
@@ -27,7 +34,8 @@ here = Path(__file__).resolve().parents[2]
 trial = {"upscaler.quality": "quality", "stereo.mode": "sbs", "stereo.output": "hsbs", "stereo.cursor": "depth", "head.mode": "miniature",
          "head.viewer": "eyes", "world.lod_distance": "2", "fg.mode": "off", "reflex.fps_limit": "0", "debug.gpu_steps": "1"}
 runs = {"A": {}, "B": {"head.mode": "off"}, "C": {"debug.light_tiles": "0"}, "D": {"reflex.fps_limit": "60"}, "E": {"stereo.output": "sbs"},
-        "F": {"fg.mode": "d3d12", "head.mode": "off"}, "G": {"stereo.mode": "off", "head.mode": "off"}, "H": {}, "A0": {"debug.gpu_steps": "0"}}
+        "F": {"fg.mode": "d3d12", "head.mode": "off"}, "G": {"stereo.mode": "off", "head.mode": "off"}, "H": {}, "A0": {"debug.gpu_steps": "0"},
+        "L": {"world.lod_distance": "1"}, "P": {"env.DXVK_CONFIG": "dxvk.enableDescriptorHeap=False"}, "V": {}}
 unread = ["4115c807ecfd5f5a", "9b4d7a7e8f20ba58"]
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "origins"), ("mod", here / "build/mod"), ("out", here / "build/hang-runs"), ("rounds", 30), ("per-launch", 10),
@@ -81,6 +89,7 @@ def xids(since):
     code, text = sh("journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}")
     if code: raise Stop(1, "can't read the kernel's log: " + text[:200])
     return [l for l in text.splitlines() if "Xid" in l]
+def memory(): return int(re.search(r"MemAvailable: +(\d+)", Path("/proc/meminfo").read_text())[1]) / 2**20
 def run_dir():
     dirs = [d for d in (root / "runs").glob("r*") if d.name[1:].isdigit()]  # none before the instance's first launch
     return max(dirs, key=lambda d: int(d.name[1:]), default=None)
@@ -88,7 +97,7 @@ def run_dir():
 def check():  # raises when the run is over
     global looked, quiet
     if x := xids(began): raise Stop(5, "Xid: " + x[0])
-    log = (run_dir() / "pharos.log").read_text(errors="replace")
+    log = "" if plain else (run_dir() / "pharos.log").read_text(errors="replace")
     if "last step: still no Present" in log[quiet:]:
         end = time.time() + 27  # the line comes after 3 s
         while "last step: going on after" not in log[log.rindex("last step: still no Present"):]:
@@ -133,7 +142,7 @@ def until(state, seconds, keys=()):
     raise Stop(1, f"no {state} screen after {seconds} s: see {out}/now.png")
 if a.on: Path(a.out).mkdir(parents=True, exist_ok=True); sys.exit(there())
 if hang.exists(): sys.exit(f"{hang}: {hang.read_text().strip()}\nLook at it and remove the file before the next run.")
-if set(a.run) & set("BCDEFG") and not any((Path(a.out) / r / "hung").exists() for r in ("A", "A0")):
+if set(a.run) & set("BCDEFGL") and not any((Path(a.out) / r / "hung").exists() for r in ("A", "A0")):
     sys.exit("B to G compare with a hang: A or A0 must have hung first")
 code, manifest = lab("show", I)
 if code: sys.exit(manifest)
@@ -144,38 +153,55 @@ if values.get("graphics"): sys.exit(f"{I} has the graphics profile {values['grap
 if '"container_up": true' in manifest: sys.exit(f"{I} is up: whose is it? (quiver lab list)")
 mod = Path(a.mod)
 if not (mod / "pharos.ini").exists() or "[debug]" not in (mod / "pharos.ini").read_text(): sys.exit(f"{mod} isn't a build with [debug] last_step")
+if left := re.findall(r"^(DXVK_CONFIG|DXVK_LOG_LEVEL|__GL_\w+) = ", manifest, re.M): sys.exit(f"{I} still has env {' '.join(left)}: quiver lab edit {I} env.NAME=")
+if "V" in a.run and [s for s in a.set if not s.startswith("env.")]: sys.exit("V has no mod: only env.NAME=value can be set")
+install = Path(re.search(r'\[storage\]\ninstall = "([^"]+)"', manifest)[1]) if "[storage]" in manifest else root.parent / "install"
 xids(time.time())  # the kernel's log can be read
 
 def launches_of(run):
-    global wanted, out, began, looked, quiet, helpers
-    out, wanted = Path(a.out) / tagged(run), trial | runs[run] | dict(s.split("=", 1) for s in a.set)
+    global wanted, out, began, looked, quiet, helpers, plain
+    plain, out = run == "V", Path(a.out) / tagged(run)
+    wanted = ({} if plain else trial) | runs[run] | dict(s.split("=", 1) for s in a.set)
+    env = {"env.DXVK_LOG_LEVEL": "info"} | {k: v for k, v in wanted.items() if k.startswith("env.")}
     done_file = out / "rounds"
     done = int(done_file.read_text()) if done_file.exists() else 0
-    say(f"run {tagged(run)} on {I}, d3d11.dll {hashlib.sha256((mod / 'd3d11.dll').read_bytes()).hexdigest()[:12]}: {done} of {a.rounds} rounds done; " + " ".join(f"{k}={v}" for k, v in wanted.items()))
+    build = "no mod" if plain else "d3d11.dll " + hashlib.sha256((mod / "d3d11.dll").read_bytes()).hexdigest()[:12]
+    say(f"run {tagged(run)} on {I}, {build}: {done} of {a.rounds} rounds done; " + " ".join(f"{k}={v}" for k, v in wanted.items()))
     if a.dry: return 0
     out.mkdir(parents=True, exist_ok=True)
     result, launches = 0, 0
     while done < a.rounds and launches < a.launches and not result:
-        launches += 1; helpers = {}; programs = ""; began = looked = time.time(); quiet = 0; folder = None; up = False
+        launches += 1; helpers = {}; programs = ""; began = looked = time.time(); quiet = 0; folder = None; up = edited = False
+        cache = sum(f.stat().st_size for f in (root / "cache/nv").rglob("*") if f.is_file()) >> 20  # MB; the driver's shader cache
         try:
             free()
+            if (gb := memory()) < 14: raise Stop(1, f"only {gb:.1f} GB of memory free, a launch needs 14; nothing was closed to make room")
+            edited = True
+            code, text = lab("edit", I, *(f"{k}={v}" for k, v in env.items()))
+            if code: raise Stop(1, "env: " + text.strip()[-300:])
             up = True
             code, text = lab("up", I, timeout=300)
             if code: raise Stop(1, text.strip()[-400:])
             page = root / "hypxr-eyes"
-            if wanted["head.mode"] != "off": helpers["eyes-writer"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", page])
+            if wanted.get("head.mode", "off") != "off": helpers["eyes-writer"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/eyes-writer", page])
             if run == "H": helpers["gpu-jobs"] = subprocess.Popen([sys.executable, "-I", here / "tools/lab/gpu-jobs"], stdout=open(out / "gpu-jobs.log", "a"))
             programs = "before the launch\n" + sh("nvidia-smi")[1]
             code, text = lab("set", I, *(f"aco:[Graphics]{v}" for v in ("VSyncMode=1", "RefreshRate=165", "WindowMode=3", "FullscreenWidth=1920", "FullscreenHeight=1080", "MaxFPS=0")))
             if code: raise Stop(1, "ACO.ini: " + text.strip()[-300:])
             before = run_dir()
-            code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in wanted.items()), timeout=420)
+            if plain: code, text = lab("launch", I, "--no-mod", "--clock", "real", "--wait", "frame", timeout=420)
+            else: code, text = sh(here / "tools/lab/launch", "--instance", I, "--mod", mod, "--clock", "real", *(f"{k}={v}" for k, v in wanted.items() if k not in env), timeout=420)
             folder = run_dir() if run_dir() != before else None
             if not folder: raise Stop(1, "not launched: " + text.strip()[-400:])
             if code: check(); raise Stop(1, text.strip()[-400:])
+            if plain and (install / "d3d11.dll").exists(): raise Stop(1, f"not the unmodified game: {install}/d3d11.dll is there")
             x, y = until("menu", 240, (("title", "Return"),))
             x, y = map(float, a.options.split(",")) if a.options else (x, y + .174)  # three rows under Discovery Tour
-            quiet = len((folder / "pharos.log").read_text(errors="replace"))  # loading may have stopped the picture for a while
+            dxvk = (folder / "game.log").read_text(errors="replace")
+            facts = [m[-1] if (m := re.findall(e, dxvk)) else "?" for e in (r"DXVK: (v\S+)", r"Driver +: (.+)", r"descriptorHeap +: (\d)", r"shaderRawAccessChains +: (\d)")]
+            say("DXVK {}, driver {}, descriptor heaps {}, raw access chains {}; ".format(*facts) + f"{cache} MB of cached shaders before the launch")
+            if "enableDescriptorHeap=False" in env.get("env.DXVK_CONFIG", "").replace(" ", "") and facts[2] != "0": raise Stop(1, "descriptor heaps are not off")
+            quiet = 0 if plain else len((folder / "pharos.log").read_text(errors="replace"))  # loading may have stopped the picture for a while
             programs += "\nin the main menu\n" + sh("nvidia-smi")[1]
             say(f"{folder.name}: main menu; Options at {x:.3f} {y:.3f}")
             for i in range(min(a.per_launch, a.rounds - done)):
@@ -187,10 +213,14 @@ def launches_of(run):
                 until("menu", 30)
                 done += 1; done_file.write_text(f"{done}\n")
                 say(f"round {done} of {a.rounds}")
-            ask_shaders()
-            say(next((l for l in reversed((folder / "pharos.log").read_text(errors="replace").splitlines()) if " fps (" in l), "no frame rate in the log"))
+            if not plain: ask_shaders()
+            if not plain: say(next((l for l in reversed((folder / "pharos.log").read_text(errors="replace").splitlines()) if " fps (" in l), "no frame rate in the log"))
         except Stop as s:
             result = s.code; say(f"STOP: {s}")
+            end = time.time() + 30  # a picture that stands still may be a hang whose Xid is on its way
+            while result == 1 and folder and time.time() < end:
+                if x := xids(began): result = 5; say("Xid: " + x[0])
+                else: time.sleep(2)
             if result == 5: time.sleep(8)  # the log's GPU line and the kernel's
         except KeyboardInterrupt:
             result = 1; say("STOP: interrupted")
@@ -199,18 +229,22 @@ def launches_of(run):
                 keep = out / folder.name; keep.mkdir(exist_ok=True)
                 collect(folder, keep)
                 (keep / "gpu-programs.txt").write_text(programs)
-                (keep / "settings.json").write_text(json.dumps({"run": run, "set": wanted, "began": began, "rounds": done, "result": result}))
+                (keep / "settings.json").write_text(json.dumps({"run": run, "set": wanted, "began": began, "rounds": done, "result": result, "env": env, "cache_mb": cache}))
                 if result == 5:
                     hang.write_text(f"run {tagged(run)}, {folder.name}, round {done + 1}: {keep}\n"); (out / "hung").touch()
-                    print(sh(here / "tools/lab/last-step", "--steps", 50, keep / "last-step.bin")[1])
-                    print("\n".join(l for l in (keep / "pharos.log").read_text(errors="replace").splitlines() if "last step: " in l)[-3000:], flush=True)
-                    say("light-tile shaders: " + ask_shaders())
+                    if not plain:
+                        print(sh(here / "tools/lab/last-step", "--steps", 200 if wanted["debug.gpu_steps"] == "2" else 50, keep / "last-step.bin")[1])
+                        print("\n".join(l for l in (keep / "pharos.log").read_text(errors="replace").splitlines() if "last step: " in l)[-3000:], flush=True)
+                        say("light-tile shaders: " + ask_shaders())
                     programs += "\nin the hang\n" + sh("nvidia-smi", timeout=20)[1]
                     (keep / "gpu-programs.txt").write_text(programs)
             if up:
                 lab("kill", I, timeout=60); code, text = lab("down", I, timeout=120)
                 if code: say("THE INSTANCE IS NOT DOWN: " + text.strip()[-300:]); result = result or 1
                 if folder: collect(folder, keep)  # what came since
+            if edited:
+                code, text = lab("edit", I, *(f"{k}=" for k in env))
+                if code: say("ITS ENV IS STILL CHANGED: " + text.strip()[-300:]); result = result or 1
             for name, helper in helpers.items():
                 helper.terminate()
                 try: helper.wait(10)
