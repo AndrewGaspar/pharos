@@ -103,9 +103,42 @@ T get(Obj* o, REFGUID key) {
   if (!o || FAILED(o->GetPrivateData(key, &size, &result)) || size != sizeof(T)) return {};
   return result;
 }
-void save(ID3D12GraphicsCommandList* list, const Bindings& state) {
+// What is bound on a list. It belongs to the list, and only the thread that records the list uses it. Saving a
+// copy as private data on every call allocates memory, and the recording threads then wait for each other.
+struct ListState final : IUnknown {
+  std::atomic<ULONG> refs{1};
+  Bindings bindings;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    if (iid != __uuidof(IUnknown)) return E_NOINTERFACE;
+    *out = static_cast<IUnknown*>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const auto n = --refs;
+    if (!n) delete this;
+    return n;
+  }
+};
+Bindings& bound(ID3D12GraphicsCommandList* list) {
   timing::Scope timed(timing::Site::state);
-  list->SetPrivateData(list_tag, sizeof(state), &state);
+  IUnknown* held{};
+  UINT size = sizeof(held);
+  if (SUCCEEDED(list->GetPrivateData(list_tag, &size, &held)) && held) {
+    held->Release();  // the list keeps it
+    return static_cast<ListState*>(held)->bindings;
+  }
+  auto* fresh = new ListState;
+  if (FAILED(list->SetPrivateDataInterface(list_tag, fresh))) {
+    thread_local Bindings lost;
+    fresh->Release();
+    return lost = {};
+  }
+  fresh->Release();
+  return fresh->bindings;
 }
 template <class Desc>
 Layout ranges(const Desc& desc) {
@@ -327,7 +360,7 @@ void WINAPI simple(ID3D12Device* dev, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE ds
 }
 void WINAPI set_heaps(ID3D12GraphicsCommandList* list, UINT count, ID3D12DescriptorHeap* const* heaps) {
   orig<decltype(set_heaps)>(list, port::set_heaps)(list, count, heaps);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   Heap h{};
   ID3D12DescriptorHeap* sampler = nullptr;
   for (UINT i = 0; i < count; ++i) {
@@ -343,7 +376,6 @@ void WINAPI set_heaps(ID3D12GraphicsCommandList* list, UINT count, ID3D12Descrip
   if (st.heap.gpu != h.gpu || st.sampler != sampler) std::fill(std::begin(st.roots), std::end(st.roots), 0);
   st.sampler = sampler;
   st.heap = h;
-  save(list, st);
   if (auto* r = dual::list(list)) {
     std::vector<ID3D12DescriptorHeap*> second(count);
     for (UINT i = 0; i < count; ++i) second[i] = dual::other(heaps[i]);
@@ -378,37 +410,29 @@ void note_camera(ID3D12GraphicsCommandList* list, Bindings& st, bool compute, UI
 void WINAPI compute_table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) {
   timing::Scope timed(timing::Site::tables);
   orig<decltype(compute_table)>(list, port::set_ctable)(list, i, h);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   note_camera(list, st, true, i, h);
-#if defined(PORT_MIRAGE)  // for inspect_dispatch
-  if (st.compute_camera.count && i == st.compute_camera.root) {
-    timing::Scope timed_state(timing::Site::dispatch_state);
-    save(list, st);
-  }
-#endif
   if (auto* r = dual::list(list)) compute_table(r, i, dual::other(h));
 }
 void WINAPI compute_root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* sig) {
   orig<decltype(compute_root)>(list, port::set_croot)(list, sig);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   st.compute_eye = eye::root_index(sig);
   st.compute_camera = get<ID3D12RootSignature, Layout>(sig, layout_tag).pass.cbv;
-  save(list, st);
   if (auto* r = dual::list(list)) compute_root(r, sig);
 }
 void WINAPI table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) {
   timing::Scope timed(timing::Site::tables);
   orig<decltype(table)>(list, port::set_gtable)(list, i, h);
   if (i >= 16) return;
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   if (eye::enabled() || replay::tracking()) note_camera(list, st, false, i, h);
   st.roots[i] = h.ptr;
-  save(list, st);
   if (auto* r = dual::list(list)) table(r, i, dual::other(h));
 }
 void WINAPI root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* sig) {
   orig<decltype(root)>(list, port::set_groot)(list, sig);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   if (st.signature != sig) {
     std::fill(std::begin(st.roots), std::end(st.roots), 0);
     st.graphics_eye_address = 0;
@@ -417,14 +441,13 @@ void WINAPI root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* sig) {
       st.graphics_camera = get<ID3D12RootSignature, Layout>(sig, layout_tag).pass.cbv;
     st.signature = sig;
     st.draw.signature = sig;
-    save(list, st);
   }
   if (auto* r = dual::list(list)) root(r, sig);
 }
 void WINAPI targets(ID3D12GraphicsCommandList* list, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* handles,
                     BOOL contiguous, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
   orig<decltype(targets)>(list, port::set_targets)(list, n, handles, contiguous, depth);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   ComPtr<ID3D12Device> dev;
   UINT stride = 0;
   if (contiguous && n > 1 && SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&dev))))
@@ -433,7 +456,6 @@ void WINAPI targets(ID3D12GraphicsCommandList* list, UINT n, const D3D12_CPU_DES
   st.draw.depth = depth ? *depth : D3D12_CPU_DESCRIPTOR_HANDLE{};
   for (UINT i = 0; i < 8; ++i)
     st.draw.targets[i].ptr = i >= n ? 0 : contiguous ? handles[0].ptr + i * stride : handles[i].ptr;
-  save(list, st);
   if (auto* r = dual::list(list)) {
     D3D12_CPU_DESCRIPTOR_HANDLE targets_eye[8]{};
     for (UINT i = 0; i < st.draw.num_targets; ++i) targets_eye[i] = dual::other(st.draw.targets[i]);
@@ -450,25 +472,22 @@ UINT64 address(const Bindings& st, Slot slot, UINT reg) {
 }
 void WINAPI topology(ID3D12GraphicsCommandList* list, D3D12_PRIMITIVE_TOPOLOGY t) {
   orig<decltype(topology)>(list, port::topology)(list, t);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   st.draw.topology = t;
-  save(list, st);
   if (auto* r = dual::list(list)) topology(r, t);
 }
 void WINAPI viewports(ID3D12GraphicsCommandList* list, UINT n, const D3D12_VIEWPORT* v) {
   orig<decltype(viewports)>(list, port::viewports)(list, n, v);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   st.draw.viewport_count = std::min(n, UINT(std::size(st.draw.viewports)));
   std::copy_n(v, st.draw.viewport_count, st.draw.viewports);
-  save(list, st);
   if (auto* r = dual::list(list)) viewports(r, n, v);
 }
 void WINAPI scissors(ID3D12GraphicsCommandList* list, UINT n, const D3D12_RECT* v) {
   orig<decltype(scissors)>(list, port::scissors)(list, n, v);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   st.draw.scissor_count = std::min(n, UINT(std::size(st.draw.scissors)));
   std::copy_n(v, st.draw.scissor_count, st.draw.scissors);
-  save(list, st);
   if (auto* r = dual::list(list)) scissors(r, n, v);
 }
 // The permutation that resolves the scene (not its sky or dither tiles). Mirage's also sharpens.
@@ -481,7 +500,7 @@ bool scene_taa(std::string_view detail) {
 // Mirage: DLSS, XeSS and FSR all follow this pass, which reads the scene's camera.
 constexpr std::string_view upscale_inputs = "CS/upscaleutils.hlsl/CS_GeneralUpscalePreprocess";
 bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw) {
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  const auto st = bound(list);  // a copy: drawing can bind something else
   replay::draw(list);
   if (capture_hud.load(std::memory_order_relaxed) || hidden_hud.load(std::memory_order_relaxed)) {
     auto sh = get<ID3D12PipelineState, HudShaders>(st.draw.pso, hud_tag);
@@ -673,7 +692,7 @@ void inspect_dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y) {
 #if defined(PORT_MIRAGE)  // Valhalla has its camera from TAA
   if (!dual::enabled()) return;
   timing::Scope timed(timing::Site::dispatch_state);
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
   // The game fills the block after recording this, so read_dispatch_camera reads it at submission. The block
   // leaves the picture size at 0 here (row 52), so it comes from the 16x16 groups: rounded up to a multiple of 16.
@@ -793,16 +812,15 @@ void tag_inputs(ID3D12PipelineState* pso, ID3D12RootSignature* root, port::Entry
   pso->SetPrivateData(pass_tag, sizeof(pass), &pass);
 }
 void bind_inputs(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso) {
-  auto st = get<ID3D12GraphicsCommandList, Bindings>(list, list_tag);
+  auto& st = bound(list);
   st.draw.pso = pso;
   st.pass = get<ID3D12PipelineState, Pass>(pso, pass_tag);
-  save(list, st);
 }
 void reset_inputs(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso) {
-  Bindings st{};
+  auto& st = bound(list);
+  st = {};
   st.draw.pso = pso;
   st.pass = get<ID3D12PipelineState, Pass>(pso, pass_tag);
-  save(list, st);
 }
 void observe_descriptors(ID3D12Device* dev) {
   observe_uploads(dev);
