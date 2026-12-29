@@ -88,6 +88,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   if faults=$(gpu_faults "$from"); then echo "FAILED: $name: a fault of the graphics card, nothing more is run"; sed 's/^/  /' <<< "$faults"; exit 1; fi
   sed -n '/^\(VUID\|UNASSIGNED\|SYNC\)-/,$p' "$dir/output.txt" > "$dir/validation.txt"
   echo "$name: $(tr -d '\r' < "$dir/output.txt" | grep -E '^(no mesh|resized|dropped|[0-9]+ new|left|FAILED|the other|eyes|no right|load)' | tr '\n' ' ')"
+  if [[ -z ${still:-} && -z $broken ]] && grep -qs "right eye's picture stands still" "$dir/"{anvil12-eyes,sternlight}.log; then bad "$name: the right eye is said to stand still"; fi
   # vkd3d-proton says it when an allocator is reset or released while a queue still runs its lists.
   if grep -a 'pending command list' "$dir/errors.txt" | head -3 | sed 's/^/  /' | grep .; then bad "$name: something was reset or released while the GPU used it"; fi
   rm -f "$dir"/*.dll "$dir"/*.exe "$dir"/*.dxil  # some 70 MB for each run; its pictures stay for the comparisons
@@ -97,6 +98,20 @@ same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye" "$
 most() { sed -n 's/^eyes equal in \([0-9]*\) of \([0-9]*\) frames.*/\1 \2/p' "$work/$1/output.txt"; }
 said() { grep -qs "$2" "$work/$1/"{anvil12-eyes,sternlight}.log; }
 all_equal() { read -r n of <<< "$(most "$1")"; [[ -n ${of:-} && $n == "$of" && $of -ge $2 ]]; }  # in at least so many frames with 3D on
+# The right eye that the base saved from the window's buffer in its frame 160, against the one that the program drew in that frame (its 159, the eighth
+# it keeps).
+in_window() { python3 -I - "$work/$1" <<'E'
+import sys
+from pathlib import Path
+run = Path(sys.argv[1])
+head, got = (run / "eyes-160-right.ppm").read_bytes().split(b"\n", 1)
+w, h = map(int, head.split()[1:3])
+drawn = (run / "eye").read_bytes()[7 * w * h * 4:8 * w * h * 4]
+rows = sum(got[y * w * 3 + x * 3:y * w * 3 + x * 3 + 3] != drawn[(y * w + x) * 4:(y * w + x) * 4 + 3] for y in range(h) for x in range(w))
+print(f"  {run.name}: the window's right eye in frame 160 differs from the drawn one in {rows} of {w * h} pixels")
+sys.exit(rows > 0)
+E
+}
 
 # Generated frames for both eyes, with stand-ins for NVIDIA's generator and the game's menu: `frames` runs these alone. Every picture that is really presented
 # is looked at (tools/probe/anvil12_eyes_shown.h). 48 ms for a frame: the software driver needs a part of that, and the gaps are measured.
@@ -167,6 +182,12 @@ frames() {
   unset EYES_PARTICLES; rules=("$main" "$eye")
   # The program ends while pictures are still to be shown, without giving back the swapchain. In all runs before it was given back first.
   EYES_QUIT=2 run frames-quit "$on multiplier=4" picture 90 0 eye
+  # The game starts with its own generator on: Streamline's is between the game and the window, brings the finished picture on its own queue, and presents
+  # from the game's thread or from another. Ours lies under it, takes the number of pictures from the game's menu, and its own queues aren't repeated.
+  for n in 1 2; do
+    EYES_CARRY=$n EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run frames-carried-$n "$on" picture 200 0 eye
+    shown frames-carried-$n --multiplier 4 --gaps .25 && in_window frames-carried-$n && ! said frames-carried-$n '3D goes off' || bad "with the game's own generator there from the start, the generated frames are wrong: $(readout frames-carried-$n)"
+  done
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
   EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye
   shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
@@ -596,6 +617,18 @@ if [[ $what != load ]]; then
   # The same queue, but the game never asked for its switch through the mod (or in a way that isn't seen): then nothing is held off.
   EYES_STREAMLINE=1 EYES_FSR=100 EYES_GENERATOR=sl.dlss_g.dll run mod-queue-unheld "mode=auto tracing=1 $settings" picture 200 0 eye
   said mod-queue-unheld 'made by DLSS frame generation' && ! said mod-queue-unheld 'generation is followed' && said mod-queue-unheld "3D goes off: the game.s frame generation came on" || bad "3D stays on with NVIDIA's frame generation, though its switch never came past the mod"
+  # Streamline's generator is there from the start, as in a game that is set to it, and kept off: the finished picture still goes through its queue. In r24
+  # that wasn't repeated, and the right eye stood still. What the window gets has to be the right eye of that very frame, from either thread.
+  for n in 1 2; do
+    EYES_CARRY=$n EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run mod-carried-$n "mode=auto tracing=1 $settings" picture 200 0 eye
+    said mod-carried-$n 'made by DLSS frame generation' && ! said mod-carried-$n '3D goes off' && LEVELS=64 same mod-carried-$n dlss-beside 5 && in_window mod-carried-$n && python3 -I "$root/tools/lab/eyes-packed" "$work/mod-carried-$n" ||
+      bad "with the game's frame generator there from the start, and kept off, the window doesn't get the right eye"
+  done
+  # The same without the cure: what watches for a right eye that stands still has to end 3D, once, and to say so.
+  EYES_CARRY=1 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' still=1 run mod-carried-still "mode=auto tracing=1 fault=still $settings" picture 5000 0 eye
+  in_window mod-carried-still && bad "the right eye doesn't stand still, so the run before shows nothing"
+  said mod-carried-still "3D goes off: the right eye's picture stands still" && [[ $(grep -c '3D is on from frame' "$work/mod-carried-still/sternlight.log") == 1 && $(told mod-carried-still) == *'"code":"failed","text":"The second eye'* ]] ||
+    bad "nobody notices that the right eye stands still: $(told mod-carried-still)"
   EYES_FSR=100 run mod-queue-other "mode=auto tracing=1 $settings" picture 200 0 eye
   said mod-queue-other "3D goes off: the game.s frame generation came on" || bad "the mod's 3D doesn't stop for another frame generator"
   # An upscaler that the right eye has no copy of begins while 3D is on.

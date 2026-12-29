@@ -1,6 +1,6 @@
 id = "sternlight"
 name = "Sternlight"
-version = "0.1.0-dev.6"
+version = "0.1.0-dev.7"
 kind = "mod"
 description = "Assassin's Creed Black Flag Resynced in stereo 3D: a second view drawn for the right eye. In progress; 3D is off by default, and then the mod does nothing."
 save_compatible = true

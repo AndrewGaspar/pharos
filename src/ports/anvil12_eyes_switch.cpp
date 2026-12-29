@@ -81,6 +81,7 @@ constexpr Reason kGaveUp{{"it couldn't start in several attempts", "failed", "3D
 constexpr Reason kUnfinished{{"the GPU didn't finish copying the left eye's contents", "failed", "The second eye's picture couldn't be made. Turn 3D off and on again to try once more."}};
 constexpr Reason kDlss{{"the right eye's DLSS doesn't work", "failed", "DLSS doesn't work for the second eye. Turn 3D off and on again to try once more."}};
 constexpr Reason kNoPair{{"the pair can't be drawn", "failed", "The pictures for two eyes couldn't be made. Turn 3D off and on again to try once more."}};
+constexpr Reason kStill{{"the right eye's picture stands still while the left one's changes", "failed", "The second eye's picture stood still, so 3D is off. Turn 3D off and on again to try once more."}};
 constexpr aco::Flat kOff{"3D is off", "off"};
 const Reason* g_refused{};
 unsigned g_refused_at{};
@@ -447,6 +448,96 @@ void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   }
   g_shower.submit(queue);
 }
+// Whether the right eye's picture still changes. In r24 it stood still for minutes, and nothing noticed. So every fourth frame some rows of both eyes, in
+// their full width as things lie beside each other, are compared with what the same buffer of the window held the last time: each buffer has a right
+// eye's version of its own, and all of them may stand still with different pictures.
+struct Watch {
+  static constexpr UINT rows = 16, some = 4;  // so many rows of the left eye's have to change: a blinking sign doesn't count
+  static constexpr unsigned limit = 30;       // samples in a row: 120 frames
+  using Rows = std::array<UINT64, rows>;
+  struct Seen {
+    ID3D12Resource* buffer;  // only to tell them apart
+    Rows left, right;
+  };
+  Worker worker;
+  ComPtr<ID3D12Resource> memory, left, right;
+  const BYTE* mapped{};
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
+  UINT64 size{}, width{};
+  std::vector<Seen> seen;
+  unsigned still{};
+  bool waiting{};
+  void forget() { seen.clear(), still = 0; }
+  void judge() {
+    waiting = false;
+    Seen now{left.Get()};
+    for (UINT y = 0; y < rows; ++y)
+      for (int eye = 0; eye < 2; ++eye) {
+        UINT64 h = 14695981039346656037ull;
+        const auto* p = reinterpret_cast<const UINT*>(mapped + eye * size + UINT64(y) * at.Footprint.RowPitch);
+        for (UINT64 i = 0; i < width / 4; ++i) h = (h ^ p[i]) * 1099511628211ull;
+        (eye ? now.right : now.left)[y] = h;
+      }
+    left.Reset(), right.Reset();
+    const auto old = std::find_if(seen.begin(), seen.end(), [&](const Seen& s) { return s.buffer == now.buffer; });
+    if (old == seen.end()) return seen.size() < 16 ? seen.push_back(now) : forget();
+    UINT moved = 0;
+    for (UINT y = 0; y < rows; ++y) moved += old->left[y] != now.left[y];
+    if (old->right != now.right) still = 0;
+    else if (moved >= some) ++still;
+    *old = now;
+  }
+  void sample(Q* queue, ID3D12Resource* a, ID3D12Resource* b) {
+    if (waiting) {
+      if (!worker.done()) return;
+      judge();
+    }
+    auto d = a->GetDesc();
+    if (d.Height < rows * 2) return;
+    const UINT64 height = d.Height;
+    d.Height = rows;
+    UINT64 one{}, bytes{};
+    g_device->GetCopyableFootprints(&d, 0, 1, 0, &at, nullptr, &one, &bytes);
+    bytes = (bytes + 511) & ~511ull;
+    if (!memory || size != bytes) {
+      if (!worker.wait()) return;
+      forget();
+      const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_READBACK};
+      D3D12_RESOURCE_DESC m{};
+      m.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, m.Width = bytes * 2, m.Height = m.DepthOrArraySize = m.MipLevels = 1;
+      m.SampleDesc.Count = 1, m.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+      void* p{};
+      if (FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &m, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&memory))) ||
+          FAILED(memory->Map(0, nullptr, &p)))
+        return void(memory.Reset());
+      mapped = static_cast<const BYTE*>(p), size = bytes;
+    }
+    width = one;
+    auto* list = worker.open();
+    if (!list) return;
+    std::vector<D3D12_RESOURCE_BARRIER> all;
+    for (auto* x : {a, b}) all.push_back(change(x, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE));
+    put(list, all);
+    for (int eye = 0; eye < 2; ++eye) {
+      D3D12_TEXTURE_COPY_LOCATION to{memory.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{eye ? b : a, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+      to.PlacedFootprint = at, to.PlacedFootprint.Offset = eye * size;
+      for (UINT y = 0; y < rows; ++y) {
+        const UINT row = UINT((2 * y + 1) * height / (2 * rows));
+        const D3D12_BOX box{0, row, 0, UINT(d.Width), row + 1, 1};
+        real<&L::CopyTextureRegion>(list, &to, 0u, y, 0u, &from, &box);
+      }
+    }
+    for (auto* x : {a, b}) all.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
+    put(list, all);
+    left = a, right = b, waiting = worker.submit(queue);
+  }
+  bool rest() {  // before the window's buffers go
+    if (!worker.wait()) return false;
+    left.Reset(), right.Reset(), waiting = false;
+    return forget(), true;
+  }
+};
+auto& g_watch = aco::kept<Watch>();
 ComPtr<ID3D12Resource> picture(IDXGISwapChain* chain) {
   ComPtr<IDXGISwapChain3> c;
   ComPtr<ID3D12Resource> left;
@@ -466,6 +557,7 @@ void pictures(IDXGISwapChain* chain, Q* queue) {
     if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), nullptr);
     return EYES_NOTE("the picture that is shown has no right eye's version");
   }
+  if (g_wish.show != left_eye && g_frame % 4 == 0) g_watch.sample(queue, left.Get(), right);
   if (compare) read_back(queue, left.Get(), right, keep), g_saved = g_wish.save;
   if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), right);
   else if (g_wish.show != left_eye) show(queue, left.Get(), right);
@@ -474,7 +566,7 @@ void pictures(IDXGISwapChain* chain, Q* queue) {
 
 // Before the picture's buffers go: the game waits for its own work, and ours comes after that.
 bool pictures_done() {
-  bool all = g_shower.wait() && output::done();
+  bool all = g_shower.wait() && output::done() && g_watch.rest();
   for (auto& r : g_readers)
     if (r.worker.wait()) r.left.Reset(), r.right.Reset();
     else all = false;
@@ -565,6 +657,7 @@ void step(Q* queue) {
         g_set.submit = true;
       }
       g_phase = Phase::on;
+      g_watch.forget();  // the copies' new contents are no sign of life
       ACO_LOG("eyes: 3D is on from frame %u, %.4f m apart", g_frame + 1, published().distance);
       log_memory("in 3D");
       break;
@@ -572,6 +665,7 @@ void step(Q* queue) {
       if (!g_wish.stereo) return turn_off("switched off");
       if (auto* why = in_the_way()) return turn_off(why == &kTraced ? "the game's ray tracing came on" : "the game's frame generation came on", why);
       if (dlss::trouble()) return turn_off(dlss::trouble(), &kDlss);
+      if (g_watch.still >= Watch::limit) return turn_off(kStill.flat.why, &kStill);
       if (recently(g_other)) {
         if (!g_from_start) return turn_off("DLSS draws, and the right eye has none", &kUpscaler);
         EYES_NOTE("DLSS draws, and the right eye has none");
@@ -795,7 +889,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
@@ -831,8 +925,14 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
 bool foreign(Q* queue) {
   for (auto& f : g_foreign)
     if (f.load(std::memory_order_relaxed) == queue) {
-      const bool idle = framegen::kept_off() && std::any_of(std::begin(g_nvidias), std::end(g_nvidias), [&](auto& q) { return q.load(std::memory_order_relaxed) == queue; });
-      if (!idle) g_generated = g_frame.load();
+      const bool idle = g_set.fault != Settings::still && framegen::kept_off() && std::any_of(std::begin(g_nvidias), std::end(g_nvidias), [&](auto& q) { return q.load(std::memory_order_relaxed) == queue; });
+      // Held off, it makes no frames, but Streamline still carries the game's finished picture through this queue into the window's buffer (captured, r11;
+      // live, r24, where the right eye stood still because of that). So its lists are the game's, and are repeated.
+      if (idle) {
+        EYES_NOTE("NVIDIA's generator is kept off, but the finished picture comes through its queue: that is repeated for the right eye");
+        return false;
+      }
+      if (g_set.fault != Settings::still) g_generated = g_frame.load();
       return true;
     }
   return false;
