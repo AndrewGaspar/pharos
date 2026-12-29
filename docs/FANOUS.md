@@ -225,11 +225,32 @@ measured.
 Not seen in Mirage yet: 3× and 4×, cuts and cutscenes, HDR, a run longer than nine minutes, and any card but the RTX 5090.
 Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem); Mirage didn't in five starts.
 
+## The package in the game: r36 and r37
+
+*Live, 29 December 2026* (0.1.0-dev.2, RTX 5090, GE-Proton11-12, Quiver r2774). Both runs ended as planned, with nothing in the kernel's log.
+
+- **Full side by side needs the one-eye window.** On a display 3840 wide Mirage made its picture 1920 wide, as ACMirage.ini says, but took its shape from the window:
+  the title was squeezed to half its width in each eye. With `eye_window=1`, switched on at the title, title, menus and world were round, and mouse clicks landed where they should.
+  The game kept running with the hook in user32 for almost nine minutes. Setting the key from the start of the game hasn't been tried. The log's "asked for a picture 1920 wide" alone doesn't show the fault.
+- **HDR: the game drops it.** Wine reports its display in HDR and DXVK answers `G2084 P2020`, 1499 nits, but `HDREnabled` was 0 in the file and in the game's settings 0.1 s after the
+  swapchain; the start script had written 1. The swapchain is SDR, and the Screen page has no HDR entry. So the reason is in the game, not in the display's answer. Which condition it is isn't known.
+- **Options for the next start work.** `[game] quality=quality` was written before the game read its file, and DLSS ran from 1280×720 to 1920×1080 in each eye. The game's menu
+  still said Native, so the menu is no proof. With `quality=game` the next start had 0 in the file again and DLSS ran 1:1.
+- **Live options:** clouds, separation (20 instead of 32.5 brings 10 and 16 px down to 6 and 10) and `target_hz` acted during play and went back.
+- **Twelve minutes** at 2 × 1920×1080 with frame generation at 60 Hz: pictures 16.67 ms apart near the end (sd 0.26, at most 17.9). The game's memory went from 4.96 to 5.25 GB while walking
+  into new places, the card's from 14.4 to 15.2 GB. Quit to Desktop ended it.
+- **The marker's place is 2.5 m from the camera, on the line to its target.** At the door it lands within 1 px of the marker, from two other places within about 3 px (read off scaled pictures).
+  So it gives the direction, not the distance: that has to come from the scene's depth. When the target is off screen there is an arrow as well, and it becomes draw 0 and the marker draw 1,
+  so the marker can't be known by its draw's number.
+
+*In the stand-in on the RTX 5090, the same day:* `fanous-fg-test` passes in 2D, at half width (generated pictures halfway, the eyes' distance within 0.05 px of the camera's),
+with resizes, and at full width in HDR10 (it ran through; its pictures weren't measured). `fanous-settings-test` passes.
+
 ## The next starts
 
 The starts run 0.1.0-dev.2, which is dev.1 with the fixed search for a descriptor's heap (`bifrost_ranges.h`); options and `fanous.ini` are the same. Tested without a game on
-29 December, in software: `bifrost-ranges-test`, `fanous-window-test` and `fanous-hdr-test` pass. `fanous-fg-test` and `fanous-settings-test` need an NVIDIA card and weren't run on dev.2.
-The fix itself has to run in Mirage and in Valhalla before it is merged.
+29 December, in software: `bifrost-ranges-test`, `fanous-window-test` and `fanous-hdr-test` pass. `fanous-fg-test` and `fanous-settings-test` on the RTX 5090 as well.
+The fix ran in Mirage (r36, r37); it still has to run in Valhalla before it is merged. **Both starts below are done** (above); the plan stays for what they were meant to show.
 
 For the first package, 0.1.0-dev.1: everything in it is off or "Use the game's setting" (all 30 options compared with `fanous.ini`), and Quiver's lint passes.
 **One start is enough for the package,** also for an option that waits for a restart, if it is chosen before the start. A second, short one shows what
@@ -269,8 +290,7 @@ them. DXVK, Wine and the mod keep the real window, and the monitor's own size is
 key is 1. Changed while the game runs, the window is told its size again.
 
 Checked offline (`tools/lab/fanous-window-test`, 28 December, in software) with a program that makes its picture as large as its window, on a display 1280 wide: without it the swapchain is 2560 wide, with
-it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **Not run in Mirage.** Open there: whether Mirage follows its window at all,
-whether its protection accepts the hook in user32, whether it asks from its own code (else it still sees the whole window), and whether it reads mouse messages before its window gets them.
+it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **It works in Mirage** (r36, switched on during play). Set from the start, it was only run in the stand-in.
 The stand-in's picture wasn't looked at, only its sizes.
 
 ## Options

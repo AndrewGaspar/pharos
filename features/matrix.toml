@@ -144,7 +144,7 @@ odyssey = { state = "lab", evidence = 'PORTS.md "gave renders of 854Ã—480, 1280Ã
 valhalla = { state = "lab", evidence = 'PORTS.md "Render scale"; r74, r75, r78' }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Live render scale"; r88 to r91', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", value = 3, effort = 3 }
 unity = { state = "lab", evidence = 'LUMIERE.md "a live DLSS"; r44, r45, r54', note = "In HDR the scale is read at the start of the game.", todo = "Quality changes during play in HDR", with = "syndicate", value = 3, effort = 3 }
-mirage = { state = "built", evidence = 'FANOUS.md "half size where a third was expected"; r12, r26, r31, r35', note = "Native and Quality were seen working. The game's menu has three lower levels, but which value stands for which isn't known, so they aren't offered. The resolution scale is greyed out with DLSS on. Setting it from Quiver, for the next start, is built, not run.", todo = "Find the values of Mirage's Balanced, Performance and Ultra Performance: one start at 1920x1080, reading the menu", value = 2, effort = 1 }
+mirage = { state = "built", evidence = 'FANOUS.md "half size where a third was expected"; r12, r26, r31, r35', note = "Native and Quality were seen working. The game's menu has three lower levels, but which value stands for which isn't known, so they aren't offered. The resolution scale is greyed out with DLSS on. Setting it from Quiver, for the next start, works in the lab (r36, r37); the game's menu doesn't show it.", todo = "Find the values of Mirage's Balanced, Performance and Ultra Performance: one start at 1920x1080, reading the menu", value = 2, effort = 1 }
 shadows = { state = "unknown", evidence = 'SHADOWS.md "Which keys apply without a restart is unknown"', note = "The settings file has the modes." }
 blackflag = { state = "unknown", evidence = 'BLACK_FLAG_RESYNCED.md "many need a restart or a checkpoint reload"', note = "The settings file has the modes and an exact scale." }
 
@@ -460,7 +460,7 @@ odyssey = { state = "native", evidence = 'PORTS.md "supplies HDR10 input to DLSS
 valhalla = { state = "unknown", note = "The docs only say frame generation ran in SDR. Whether the upscaler works in the game's HDR mode isn't recorded.", todo = "Find out whether Valhalla outputs HDR and whether the upscaler survives it" }
 syndicate = { state = "person", evidence = 'ANVIL11_HDR.md "their stair-steps until the camera moved (reported from a real session at"; r18 to r26', note = "Played in HDR on the person's own desktop monitor. HDR frame generation hasn't been seen on one." }
 unity = { state = "lab", evidence = 'LUMIERE.md "HDR on a desktop monitor"; r134 to r151', todo = "Look at Unity's HDR on a real HDR monitor", who = "eyes", effort = 1 }
-mirage = { state = "paper", evidence = 'FANOUS.md "Mirage itself stayed in SDR on a lab display in HDR (r34)"', note = "The game has its own HDR10 (static), but on a lab display in HDR it stayed in SDR and its menu had no entry for it (r34). The cause isn't known. Fanous's 3D and frame generation take HDR10 in a stand-in program.", todo = "Log what Mirage is told about the display and whether it keeps its HDR setting, in one start", value = 3, effort = 2 }
+mirage = { state = "paper", evidence = 'FANOUS.md "HDR: the game drops it"; r34, r36', note = "The game has its own HDR10 (static), but on a lab display in HDR it stayed in SDR and its menu had no entry for it (r34, r36). Wine and DXVK both report the display as HDR; the game drops its own setting. Fanous's 3D and frame generation take HDR10 in a stand-in program.", todo = "Find the condition by which Mirage drops its HDR setting at the start, although the display's answer is right", value = 3, effort = 3 }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**HDR** is an option"', note = "Unknown under Proton." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "HDR | ships; under Proton unknown"', note = "Players reported the switch turning itself back off on SteamOS in July." }
 
@@ -550,7 +550,7 @@ odyssey = { state = "built", evidence = 'STEREO.md "Neither port is checked in a
 valhalla = { state = "built", evidence = 'STEREO.md "but it has no one-eye window"', note = "Full width itself ran in r34.", todo = "Check a 3D stream's full width per eye in Odyssey and Valhalla", with = "odyssey" }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r121 on"' }
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84' }
-mirage = { state = "built", evidence = '''FANOUS.md "Full width hasn't reached a display yet"; r25, r26''', note = "Half width runs. Full width is drawn per eye, but was squeezed to 1920x1080 on its way out. A one-eye window is built and passes in a stand-in, off by default, not run in Mirage." }
+mirage = { state = "built", evidence = 'FANOUS.md "Full side by side needs the one-eye window"; r25, r26, r36', note = "Half width runs. Full width is drawn per eye, but squeezed, because the game takes its shape from the window. A one-eye window puts that right (seen in the lab, r36, switched on during play); it is off by default.", todo = "Start Mirage with the one-eye window on from the beginning, then make it the default", value = 3, effort = 1 }
 shadows = { state = "missing" }
 blackflag = { state = "missing" }
 
@@ -816,7 +816,7 @@ odyssey = { state = "missing", evidence = "static: only the render scale is writ
 valhalla = { state = "missing", evidence = 'PORTS.md "RequestApply posts a job"', note = "The option records and the apply call are already found.", effort = 3 }
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Graphics options"; r88 to r90', note = "Textures and the highest environment level need a restart." }
 unity = { state = "lab", evidence = 'LUMIERE.md "Graphics options"; r42 to r45' }
-mirage = { state = "built", evidence = 'FANOUS.md "read in the game"; r33', note = "Clouds, water, reflections, depth of field and motion blur change during play, seen in the lab (r33), not shipped. The others need a restart, by the game's own rule or because their place in memory isn't known; writing those from Quiver hasn't run in the game." }
+mirage = { state = "built", evidence = 'FANOUS.md "read in the game"; r33', note = "Clouds, water, reflections, depth of field and motion blur change during play, seen in the lab (r33), not shipped. The others need a restart, by the game's own rule or because their place in memory isn't known; writing one of those from Quiver worked in the lab (r36, r37)." }
 shadows = { state = "missing", evidence = 'SHADOWS.md "Every graphics setting live in Sight"' }
 blackflag = { state = "missing", evidence = 'BLACK_FLAG_RESYNCED.md "**Settings live in Sight** (medium)"', with = "shadows" }
 
