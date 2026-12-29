@@ -3,8 +3,8 @@
 The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
-**State, 2026-12-28 (live, Resynced, lab, RTX 5090):** the group `main` moves the view: up to 0.5 m in photo mode, held for 36 s, ray tracing off, GPU marks off, no Xid (r15, r17). Near things shift
-with their distance. Above 0.1 m masts and rail smear, and moving rows 9 and 13 as well didn't change that ("First moved pictures"). Two earlier runs lost the GPU, r8 and r13; the cause of neither is
+**State, 2026-12-28 (live, Resynced, lab, RTX 5090):** the group `main` moves the view: up to 0.5 m in photo mode, held for 36 s, ray tracing off, GPU marks off, no Xid (r15, r17, r18). Near things shift
+with their distance. Alone it makes masts and rail smear; the group `mvpbefore` cures that ("The cure for the smear"), so move `main,mvpbefore,mvpnow`. Two earlier runs lost the GPU, r8 and r13; the cause of neither is
 proven ("What is known about r8 and r13"). A second eye has run since (r16, [STEREO_PLAN.md](STEREO_PLAN.md)). What else is said about a game here comes from Resynced's captured frames or from the
 shader files (static). Shadows has never run with this build.
 
@@ -63,8 +63,8 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 | `cull`, `light`, `hair` | other culling, lights and fog, hair | confirmed by the shaders |
 | `water`, `splash` | keep state from frame to frame. `splash`: rows 251 and 288 of the main block | last, one at a time |
 | `unsure` | read like a camera, no value yet | only after a value confirms them |
-| `mvpnow`, `mvpbefore` | the camera's place for micropolygon objects' matrices: this frame's, and the previous one's for motion | not run |
-| `before` | row 8 of the main block: the previous view, view to world | not run; a guess |
+| `mvpnow`, `mvpbefore` | the camera's place for micropolygon objects' matrices: this frame's, and the previous one's for motion | move them with `main`: `mvpbefore` removes the smear, `mvpnow` changes nothing that shows (r18) |
+| `before` | row 8 of the main block: the previous view, view to world | off; ran without a fault in r18, no visible effect |
 | `materials` | rows 9 and 13 of the 512-byte blocks, for pipelines whose shaders aren't in the bank | off; ran without a fault in r17 with a list cut down to 38 shaders that write motion |
 
 **Offline checks** (`tools/lab/probe-test`; on a software driver unless `GPU=amd` or `GPU=nvidia` is set, and a card is refused until the same files have passed in software, `tools/lab/gpu-guard`):
@@ -132,11 +132,12 @@ run the passive probe about 4 minutes just before without a fault. The boot wasn
 | r14 | none, the unmodified game | none | nothing | Standard | five loads clean |
 | r15 | r13's DLL and settings | off | five loads at 0, then `main` at 0.01, 0.1, 0.5 and 0.379 m | Standard for the loads, off for the moves | clean; 0.5 m held for 36 s |
 | r17 | r13's DLL | off | `main` at 0.1 and 0.5 m; `main` with rows 9 and 13 at 0.01, 0.1 and 0.5 m | off | one load and all moves clean |
+| r18 | r13's DLL | off | `main` with and without `mvpbefore`, `mvpnow`, `before`, 0.01 to 0.5 m | off | two loads and all moves clean |
 
 - **r13: the marks are the main suspect, not proven.** They are the only setting that differs between r13 and r15. No load without marks has failed; the one load with marks did. That is one failure, so
   chance isn't excluded. The marks have been made cheaper since (one per list by default); that version hasn't run in the game.
 - **r8: `main` alone isn't enough to cause it**, at least with ray tracing off. r8 also moved finds in rows no shader reads as a camera, wrote whole rows, and had ray tracing on. Which of these did it is unknown.
-- **Still open:** the groups other than `main` and rows 9 and 13; `main` with ray tracing on; a move by more than 0.065 m while the world runs; longer times; the new marks.
+- **Still open:** the groups other than `main`, `mvpnow`, `mvpbefore`, `before` and rows 9 and 13; `main` with ray tracing on; a move by more than 0.065 m while the world runs; longer times; the new marks.
 
 ### First moved pictures (r15 and r17, live and measured, 2026-12-28)
 
@@ -157,15 +158,31 @@ Photo mode, 1920x1080, ray tracing off, DLSS, the game's motion blur as it was s
 - **Not tested: rain.** The rules covered only draws that write motion vectors. The 34 blended draws at half resolution, probably the rain, weren't among them.
 - Edward's hair is missing at 0.379 and 0.5 m and there at 0.1 (r15). The group `hair` wasn't moved.
 
-**Next candidates, not tested.** 24 indirect draws write the motion texture and have no 512-byte block, so r17 never reached them (captured). Their shaders aren't in the bank. Which of them draw masts and rail is unknown.
+### The cure for the smear: the micropolygon objects' matrices (r18, live and measured, 2026-12-28)
 
-- **Nine of them: the micropolygon objects' own matrices** (groups `mvpnow`, `mvpbefore`). `CS_MPHPrecomputeInstanceMVP` multiplies every object's place by this frame's and by the previous frame's view-projection.
-  - *Static:* its block, `b0/space3`, has this frame's matrix in rows 0 to 3 and camera position in rows 4 and 5 (high and low part), the previous ones in 6 to 9, 10 and 11. The matrices have no translation, so
-    only rows 4 and 10 have to move.
-  - *Captured (r17):* 256 bytes are bound; both positions are the camera's, 0.8 mm apart in height. This one dispatch reads the block, and only the nine draws read its result: no culling, occlusion or
-    shadow pass, no draw arguments.
-  - *Inferred:* their motion is the pixel's new place minus the unmoved previous matrix.
-- **The other 15** may take the previous camera from row 8 of the main block, view to world (group `before`). It is logged as "not listed and left". No shader in the bank reads it at a fixed row, so this is a guess.
+`CS_MPHPrecomputeInstanceMVP` multiplies every micropolygon object's place by this frame's and by the previous frame's view-projection. Its block has a camera position for each, and `main` alone doesn't move them.
+Moving the previous one (row 10, group `mvpbefore`) removes the smear. Same scene and settings as r17, 0.5 m, motion blur on (seen in the menu), two pictures per setting, edge widths in px as above:
+
+| Groups | Shroud | End of a beam |
+|---|---|---|
+| at rest | 3 | 5 |
+| `main` | 19 / 20 | 40 / 38 |
+| `main,mvpbefore` | 3.5 / 3.5 | 9 / 8 |
+| `main,mvpnow` | 19 / 18.5 | 41 / 42 |
+| `main,mvpbefore,mvpnow` | 4.5 / 3.5 | 10 / 9 |
+| `main,mvpbefore,mvpnow,before` | 3.5 / 3.5 | 9 / 9 |
+| `main,before` | 18 / 18.5 | 40 / 40 |
+
+- **The mark set before the run** was at most 5 px for the shroud and 8 for the beam, in both pictures. The shroud passes. The beam misses it by 1 to 2 px; where that rest comes from is unknown. By eye it is sharp.
+- **`mvpnow` and `before` change nothing that shows.** Move `mvpnow` together with `mvpbefore` all the same, so that both positions in the block belong to the same view. That is a choice, not a measured gain.
+- **Motion blur off** (in the menu; no blur pass is left in the capture): with `main` alone, ropes and beams have jagged edges at 0.1 and 0.5 m, as in r16. With `mvpbefore` and `mvpnow` they are clean at both.
+  `mvpbefore` alone wasn't tried with motion blur off. At 0.1 m the edge widths don't tell the settings apart, the pictures do.
+- **Why it works:** *static:* the block, `b0/space3`, has this frame's matrix in rows 0 to 3 and camera position in rows 4 and 5 (high and low part), the previous ones in 6 to 9, 10 and 11. The matrices have no
+  translation, so only rows 4 and 10 have to move. *Captured (r17):* 256 bytes are bound, one dispatch reads them, and only nine indirect draws that write motion read its result: no culling, occlusion or
+  shadow pass, no draw arguments. *Live:* the log confirms the rows, in 1 of 1 block a frame. That the draws turn the wrong previous place into a wrong motion vector is inferred.
+- **Still wrong: pieces of the cloth on the rail are missing at 0.5 m**, in every setting whose picture is sharp enough to tell. Not seen at 0.1 m. Culling with the unmoved view is a guess, not checked.
+
+15 more indirect draws write the motion texture without a 512-byte block. What they draw is unknown; nothing in these pictures points to them.
 
 ## GPU time per pass
 
@@ -320,7 +337,7 @@ code moves only what the list above allows, whatever this table says.
 | `b0/space3`, 600 and 888 bytes, and others | water surface, waves around the camera, foam | **unknown**: grids that snap to the camera should be left |
 | Motion vectors: `b0/space1` rows 44 to 47 and 83 to 86, `upscalerpreprocess` | camera motion for DLSS, only where nothing was drawn (the sky); elsewhere it takes the motion texture (static) | follows: both frames' cameras move together |
 | `b0/space4` and `b0/space2`, 512 bytes, rows 9 and 13 | drawing materials. Row 9 is this view's view-projection: it equals row 32 of the main block of the same draw, in shadow maps too. Row 13 is the main camera's, even in shadow maps, probably the previous frame's (captured; the last part inferred). In 16 blended draws row 13 is another matrix, which the search can't recognise | **unknown**: moved in r17 without a fault and without a visible effect |
-| `b0/space3`, 256 bytes, `CS_MPHPrecomputeInstanceMVP` | the micropolygon objects' matrices, this frame's and the previous one's | **shift** rows 4 and 10; not tried |
+| `b0/space3`, 256 bytes, `CS_MPHPrecomputeInstanceMVP` | the micropolygon objects' matrices, this frame's and the previous one's | **shift** rows 4 and 10 (r18: row 10 removes the smear) |
 | `b0/space3`, 256 bytes, `tiledzbinlighting` | lights drawn as volumes into 160x90 tiles, ray tracing off (captured). Rows 0 to 3: the matrix from the light's volume to the picture (static) | **shift**, but the light's own transform is in it, so the search can't recognise it |
 | Written by compute from the above | draw arguments, tile lists | follow by themselves. The instance matrices for micropolygons were listed here by mistake: they have a block of their own, above |
 | `slSetConstants` (position, clip to previous clip) | DLSS | **leave** for now. Super Resolution is expected to work from the motion vectors; frame generation will need it |
