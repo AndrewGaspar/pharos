@@ -31,11 +31,24 @@ void* system_export(const char* name) {
   static HMODULE d3d12 = system_library(L"d3d12.dll");
   return d3d12 ? reinterpret_cast<void*>(GetProcAddress(d3d12, name)) : nullptr;
 }
+namespace {
+HRESULT WINAPI make_chain(IDXGIFactory* f, IUnknown* queue, DXGI_SWAP_CHAIN_DESC* d, IDXGISwapChain** out) {
+  return generate::chain_made(queue, out, [&](IUnknown* q) { return real<&IDXGIFactory::CreateSwapChain>(f, q, d, out); });
+}
+HRESULT WINAPI make_chain_for(IDXGIFactory2* f, IUnknown* queue, HWND window, const DXGI_SWAP_CHAIN_DESC1* d, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* full, IDXGIOutput* only, IDXGISwapChain1** out) {
+  return generate::chain_made(queue, reinterpret_cast<IDXGISwapChain**>(out), [&](IUnknown* q) { return real<&IDXGIFactory2::CreateSwapChainForHwnd>(f, q, window, d, full, only, out); });
+}
+}  // namespace
 void hook_swapchains() {
   auto dxgi = system_library(L"dxgi.dll");
   auto make = dxgi ? reinterpret_cast<decltype(&CreateDXGIFactory1)>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
   ComPtr<IDXGIFactory2> factory;
   if (!make || FAILED(make(IID_PPV_ARGS(&factory)))) return EYES_NOTE("no DXGI factory, so no frames");
+  if (g_set.generate) {
+    aco::hook_vtable(factory.Get(), slot_of<&IDXGIFactory::CreateSwapChain>(), reinterpret_cast<void*>(make_chain));
+    aco::hook_vtable(factory.Get(), slot_of<&IDXGIFactory2::CreateSwapChainForHwnd>(), reinterpret_cast<void*>(make_chain_for));
+    return;
+  }
   EYES_AFTER(factory.Get(), IDXGIFactory, CreateSwapChain, [](IDXGIFactory*, HRESULT hr, IUnknown* queue, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain** out) {
     if (SUCCEEDED(hr) && out && *out) swapchain_made(*out, queue);
   });

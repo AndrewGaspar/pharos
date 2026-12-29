@@ -1,9 +1,11 @@
 #pragma once
 #include <d3d12.h>
 #include <dxgi.h>
+#include <nvsdk_ngx_defs.h>
 #include <wrl/client.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -28,6 +30,7 @@ struct Settings {
   bool on{}, check{};         // check: name rows that hold the camera and aren't listed
   bool dlss{};                // follow the game's DLSS calls, for one of the right eye's own
   bool tracing{};             // 3D also while the game traces rays. The mod refuses that until somebody has seen it
+  bool generate{};            // [fg] enabled=1 at the start: a present thread of ours, and frame generation for both eyes. anvil12_eyes_generate.cpp
   bool hold_generator{};      // the game's DLSS frame generation is kept off: anvil12_eyes_framegen.cpp
   bool shaders{};             // write the G-buffer's shaders that have no name beside the log, as the game brings them. Local use only
   unsigned report = 512;      // frames from one line about the constants to the next
@@ -271,6 +274,17 @@ void follow();          // after the first device, before the game looks for NGX
 UINT64 needed();         // bytes, about: a second feature for each of the game's
 const char* trouble();  // why the right eye has none though the left one's draws; nullptr: all is well
 void give_back();       // with the gate closed and the GPU idle
+// NVIDIA's calls themselves, past those that are followed. `limits` may be missing.
+struct Calls {
+  NVSDK_NGX_Result (*create)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
+  NVSDK_NGX_Result (*evaluate)(ID3D12GraphicsCommandList*, const NVSDK_NGX_Handle*, const NVSDK_NGX_Parameter*, void*);
+  NVSDK_NGX_Result (*release)(NVSDK_NGX_Handle*);
+  NVSDK_NGX_Result (*allocate)(NVSDK_NGX_Parameter**), (*limits)(NVSDK_NGX_Parameter**);
+  NVSDK_NGX_Result (*destroy)(NVSDK_NGX_Parameter*);
+};
+const Calls* calls();  // nullptr: no NGX, or it isn't followed
+// NVIDIA's guide: NGX isn't safe from two threads. While we generate frames, the game's calls and ours take turns. After a Gate, never before one.
+std::unique_lock<std::recursive_mutex> turn();
 }  // namespace dlss
 
 // The GPU copies what no rule can move, anvil12_eyes_tails.cpp. All with the submission's locks held.
@@ -311,7 +325,36 @@ void follow();   // before Streamline is loaded
 bool held();     // the game asked for it and didn't get it
 const char* maker();  // the frame generator that is calling us now, from the stack; null: none
 bool kept_off();      // nothing that asks NVIDIA's for frames gets past us
+struct Wish {
+  bool on;
+  unsigned multiplier;  // pictures for each drawn one
+  bool automatic;       // the game leaves the multiplier to NVIDIA's
+};
+Wish wish();          // what the game's menu asks for
 }  // namespace framegen
+// Frame generation for both eyes, with NVIDIA's generator and our own present thread: anvil12_eyes_generate.cpp. Without g_set.generate nothing of it runs.
+namespace generate {
+struct Wish {
+  bool on{};              // [fg] enabled
+  unsigned multiplier{};  // 0: the game's menu decides
+  unsigned hz{};          // pictures a second to stay under; 0: the display's own
+};
+void want(const Wish& wish);
+// Makes the swapchain by `make`, on a queue of our own if frames are to be generated for it.
+HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make);
+void camera(const float* block);  // the main view's constants, as the game wrote them
+// After both eyes' DLSS, on their lists: copies of motion and depth, moved to the side by as much as the pictures (`by` of `width` pixels).
+void guides(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset);
+bool resizing(IDXGISwapChain* chain);       // before the swapchain's buffers change; false: they can't
+IUnknown* queue_of(IDXGISwapChain* chain);  // ours, if the chain is on it
+// What the game's present does for such a chain, after before_present(). False: it isn't one.
+bool present(IDXGISwapChain* chain, UINT sync, UINT flags, HRESULT& result);
+unsigned frame_limit();  // microseconds that a frame of the game's takes at least, while frames are generated; else 0
+std::string status();    // for the player, at most 48 letters
+UINT64 needed();         // bytes, about
+bool settled();          // nothing is left to show. Before the gate is closed: whatever sits below us in Present can make calls of its own
+void give_back();        // with the gate closed and the GPU idle
+}  // namespace generate
 // Points an export at `to`, by a jump near the module; `original` gets what it was before that happens. Room for the jumps: `thunks`, null at first.
 bool replace_export(HMODULE module, const char* name, void* to, BYTE*& thunks, void** original = nullptr);
 void read_upload(void* to, const char* from, size_t bytes);  // what the CPU may only read slowly
@@ -329,6 +372,12 @@ bool wanted();                     // it could, as last looked
 bool unwanted();                   // a pair is drawn, and for three seconds only another place or display could have shown it, or
 bool broken();                     // our own part of it failed
 bool done();
+struct Drawn {
+  unsigned frame{~0u};
+  bool both{};     // both eyes' own pictures; else one in both halves, or their difference
+  bool swapped{};  // the right eye's is on the left
+};
+Drawn drawn();                     // the last pair
 }  // namespace output
 
 // The switch, anvil12_eyes_switch.cpp

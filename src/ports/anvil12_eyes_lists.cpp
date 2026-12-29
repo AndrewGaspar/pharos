@@ -1133,7 +1133,10 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
     if (b && b->changed) changed.push_back(b);
   UINT first = ~0u;  // of the main view's blocks, the one that is read first
   for (auto* b : changed)
-    if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) g_camera = seen, first = b->order;
+    if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) {
+      g_camera = seen, first = b->order;
+      if (g_set.generate) generate::camera(b->left.data());
+    }
   if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
   const auto t2 = ticks();

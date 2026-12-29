@@ -61,6 +61,7 @@ Evaluate real_evaluate{};
 Release real_release{};
 Allocate allocate{};
 Destroy destroy{};
+Allocate limits{};
 bool g_followed{};
 std::atomic<const char*> g_trouble{};
 
@@ -156,6 +157,7 @@ void shift(L* left, L* right, ID3D12Resource* const (&pictures)[2], int by) {
 
 NVSDK_NGX_Result create(L* list, NVSDK_NGX_Feature id, NVSDK_NGX_Parameter* params, NVSDK_NGX_Handle** out) {
   Gate gate;
+  const auto mine = turn();
   Alone alone(list);
   const auto result = real_create(list, id, params, out);
   if (NVSDK_NGX_FAILED(result) || !out || !*out) return result;
@@ -187,6 +189,7 @@ void fail(const char* why) {
 
 NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_NGX_Parameter* params, void* callback) {
   Gate gate;
+  const auto mine = turn();
   auto* right = second_of(list);  // null while nothing of the right eye's is submitted
   Alone alone(list);
   const auto result = real_evaluate(list, handle, params, callback);
@@ -236,12 +239,21 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
     ACO_LOG("eyes: frame %u: DLSS #%u: left %s, right %s with %zu textures of its own%s%s%s", frame, n, aco::ngx::result_str(result), aco::ngx::result_str(other), own.size(),
             shared.empty() ? "" : ", shared: ", shared.c_str(), again ? ", history begins anew" : "");
   if (NVSDK_NGX_FAILED(other)) return fail("the right eye's DLSS failed"), result;
-  if (const int by = screen_shift(UINT(image->GetDesc().Width)); by > 0) shift(list, right, {image, twin_of(image)}, by);
+  const UINT width = UINT(image->GetDesc().Width);
+  const int by = std::max(0, screen_shift(width));
+  if (by > 0) shift(list, right, {image, twin_of(image)}, by);
+  if (g_set.generate) {
+    int flags{};
+    for (auto& [name, value] : f.choices)
+      if (!strcmp(name, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags)) flags = value;
+    generate::guides(list, right, params, flags, UINT64(by) * 4 > width ? 0 : by, width, again || reset);
+  }
   return result;
 }
 
 NVSDK_NGX_Result release(NVSDK_NGX_Handle* handle) {
   Gate gate;
+  const auto mine = turn();
   Alone alone(nullptr);
   NVSDK_NGX_Handle* second{};
   {
@@ -266,6 +278,7 @@ void follow() {
     real_release = reinterpret_cast<Release>(GetProcAddress(core, "NVSDK_NGX_D3D12_ReleaseFeature"));
     allocate = reinterpret_cast<Allocate>(GetProcAddress(core, "NVSDK_NGX_D3D12_AllocateParameters"));
     destroy = reinterpret_cast<Destroy>(GetProcAddress(core, "NVSDK_NGX_D3D12_DestroyParameters"));
+    limits = reinterpret_cast<Allocate>(GetProcAddress(core, "NVSDK_NGX_D3D12_GetCapabilityParameters"));
     if (!real_create || !real_evaluate || !real_release || !allocate || !destroy) return ACO_LOG("eyes: this NGX lacks a call that the right eye's DLSS needs");
     BYTE* thunks{};
     // Evaluation last: without it the other two change nothing.
@@ -276,6 +289,15 @@ void follow() {
   });
 }
 const char* trouble() { return g_trouble; }
+std::unique_lock<std::recursive_mutex> turn() {
+  static auto& one = *new std::recursive_mutex;
+  return g_set.generate ? std::unique_lock(one) : std::unique_lock(one, std::defer_lock);
+}
+const Calls* calls() {
+  if (!g_followed) return nullptr;
+  static const Calls all{real_create, real_evaluate, real_release, allocate, limits, destroy};
+  return &all;
+}
 UINT64 needed() {
   if (!g_set.dlss) return 0;
   std::lock_guard guard(g_lock);

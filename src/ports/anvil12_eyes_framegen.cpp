@@ -39,9 +39,39 @@ Find* g_find{};
 std::atomic<bool> g_held{}, g_unknown{};  // the game asked and didn't get it; it sent options that aren't understood here and so went through
 std::atomic<bool> g_followed{};           // the game has its switch from here. If it never asks for it this way, nothing is held off
 
+std::atomic<unsigned> g_mode{}, g_count{};  // as the game last asked
+
+// sl::ReflexOptions, version 1, from NVIDIA's public sl_reflex.h (2.11.1). While we generate frames the game may not begin them faster than the display
+// shows all pictures. Reflex can do that waiting before the game reads the player's input; our own wait, at the end of a frame, comes later than that. So
+// a longer time between frames goes into the game's own call. We never call it ourselves: NVIDIA's header says that it isn't safe from two threads.
+struct Reflex {
+  sl::Base base;
+  uint32_t mode, limit;  // limit: microseconds, 0: none
+  bool markers;
+  uint16_t key;
+  uint32_t thread;
+};
+static_assert(offsetof(Reflex, limit) == 36 && sizeof(Reflex) == 48);
+constexpr sl::Type reflex_id{0xf03af81a, 0x6d0b, 0x4902, {0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34}};
+constexpr uint32_t reflex = 3;
+using SetReflex = int(const Reflex*);
+SetReflex* g_set_reflex{};
+int set_reflex(const Reflex* asked) {
+  const unsigned least = generate::frame_limit();
+  static std::atomic<unsigned> calls, said;
+  if (const unsigned n = ++calls; n == 1 || n == 600)
+    ACO_LOG("eyes: frame %u: the game's call %u for Reflex: mode %u, limit %u us", g_frame.load(), n, asked ? asked->mode : 0, asked ? asked->limit : 0);
+  if (!asked || asked->base.type != reflex_id || asked->base.version != 1 || !asked->mode || asked->limit >= least) return g_set_reflex(asked);
+  auto mine = *asked;
+  mine.limit = least;
+  if (said.exchange(least) != least) ACO_LOG("eyes: frame %u: Reflex gives each of the game's frames at least %u us", g_frame.load(), least);
+  return g_set_reflex(&mine);
+}
+
 int set_options(const sl::Viewport* view, const Options* asked) {
   const auto* known = asked && asked->base.type == options_id && asked->base.version >= 1 ? asked : nullptr;
   const bool wants = known && known->mode;
+  if (known) g_mode = known->mode, g_count = known->count;
   if (asked && !known && !g_unknown.exchange(true)) ACO_LOG("eyes: the game's options for DLSS frame generation have a form nobody knows here: they go through unchanged");
   if (g_held.exchange(wants) != wants)
     ACO_LOG("eyes: frame %u: %s", g_frame.load(), wants ? "the game asks for DLSS frame generation: it stays off, because it can't make frames for two eyes" : "the game doesn't ask for DLSS frame generation any more");
@@ -59,6 +89,8 @@ int find(uint32_t feature, const char* name, void** out) {
     static std::once_flag once;
     std::call_once(once, [] { ACO_LOG("eyes: the game's switch for DLSS frame generation is followed"); });
   }
+  if (!result && g_set.generate && feature == reflex && name && out && *out && !strcmp(name, "slReflexSetOptions") && *out != reinterpret_cast<void*>(set_reflex))
+    g_set_reflex = reinterpret_cast<SetReflex*>(*out), *out = reinterpret_cast<void*>(set_reflex);
   return result;
 }
 void attach(HMODULE streamline) {
@@ -88,6 +120,10 @@ void follow() {
   if (!watch || watch(0, loaded, nullptr, &cookie) < 0) ACO_LOG("eyes: no loader notification: the game's frame generation isn't held off");
 }
 bool held() { return g_held; }
+Wish wish() {
+  const unsigned mode = g_mode, count = g_count;
+  return {mode != 0, std::clamp(count, 1u, 5u) + 1, mode > 1};
+}
 bool kept_off() { return g_followed && !g_unknown; }
 // The one that asks for the queue itself: the first on the stack after us, Direct3D, and Streamline, through which all of the game's calls go too. A
 // generator further down only has the game's own code running under it, and the game's queue must not be taken for its.

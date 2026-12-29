@@ -19,6 +19,8 @@ int seen(int result, const void* a, const void* b, const void* c, const void* d,
 }
 const void* number(size_t n) { return reinterpret_cast<const void*>(n); }
 char g_options[120];
+unsigned g_reflex_limit;
+int set_reflex(const void* options) { return memcpy(&g_reflex_limit, static_cast<const char*>(options) + 36, 4), 104; }
 int set_options(const sl::Viewport*, const void* options) { return memcpy(g_options, options, sizeof(g_options)), 103; }
 }  // namespace
 extern "C" {
@@ -35,10 +37,12 @@ __declspec(dllexport) int slEvaluateFeature(uint32_t feature, const sl::Token* f
   return seen(0, number(feature), f, in, number(n), list);
 }
 __declspec(dllexport) int slGetFeatureFunction(uint32_t feature, const char* name, void** out) {
+  if (feature == 3 && !strcmp(name, "slReflexSetOptions")) return *out = reinterpret_cast<void*>(set_reflex), 0;
   const bool known = feature == 1000 && !strcmp(name, "slDLSSGSetOptions");
   if (known) *out = reinterpret_cast<void*>(set_options);
   return known ? 0 : 7;
 }
+__declspec(dllexport) unsigned standin_reflex() { return g_reflex_limit; }
 __declspec(dllexport) const void* standin_options() { return g_options; }
 __declspec(dllexport) ID3D12CommandQueue* standin_queue(ID3D12Device* device) {
   const D3D12_COMMAND_QUEUE_DESC d{};

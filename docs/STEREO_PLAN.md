@@ -740,7 +740,7 @@ Players will use DLSS, so TAA is only the first check.
 - The jitter is the same in both eyes. History is reset for both at a cut, and for the right eye when it starts again.
 - The base refuses 3D today while DLSS draws. That refusal goes only when both evaluations are confirmed in the log.
 - **It depends on P1:** r17 showed the same fault with DLSS.
-- The game's own frame generation stays off in a start with 3D: the mod sees to that ("Frame generation in 3D" below). Ours, from Mirage, comes after P8.
+- The game's own frame generation stays off in a start with 3D: the mod sees to that ("Frame generation in 3D" below). Ours is built, and off until it has run in the game.
 
 ### Output, screen depth and the display
 
@@ -799,13 +799,28 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
   A queue that is known by its priority alone is still a generator's: the game's own had priority 0 in every log so far.
 - *Tested offline* with stand-ins for Streamline and for FSR's library: options of versions 1, 3, 5 and an unknown one arrive with only the mode changed; the game's own copy is untouched; 3D goes off when a generator's queue works and comes back after it. **Not seen in the game:** that it asks through this function (NVIDIA's header does), that it accepts being off, and the names on the stack. The log says "the game's switch for DLSS frame generation is followed" if the first is so.
 
-**Design for both eyes (not built).** The base is Fanous's: one DLSS-G feature with its own history for each eye, a pair shown only when both are ready, and a present thread that spaces the pairs evenly (FANOUS.md, "Frame generation"; live in Mirage, r31).
+**For both eyes: built, off by default, never run in the game** (29 December 2026; `anvil12_eyes_generate.cpp`, `anvil12_eyes_present.cpp`). `[fg] enabled=1` in the settings file at the start of the game brings it in; for the lab build `[eyes] generate=1`. Without that nothing of it runs, and the swapchain stays as it was.
+
+- **What happens.** Our own Direct3D queue owns the swapchain, and the game draws into buffers of ours. Both eyes are packed into them as before. Then each half goes to its eye's DLSS-G feature, with a history for each, and a thread of ours shows the generated pairs and the drawn one at even steps. A pair is shown whole or not at all.
+- **Multiplier.** From the game's own menu (2x to 4x), also when it changes on the way. "Automatic" counts as the number that the game sends with it. 5x and 6x become 4x. `multiplier=2` to `4` in `[fg]` goes before the menu, for the lab.
+- **Rate.** The game is held so that all pictures fit the display's rate (`target_hz` sets another). The waiting belongs before the game reads the player's input, so the time goes as `frameLimitUs` into the game's own call of `slReflexSetOptions`, and only ever makes it longer. Our wait at the end of a frame stands behind it. *Not known:* whether the game makes that call in each frame. If it calls only when a setting changes, our own wait does the work, and with it comes more delay. The log says how often it calls and what it asks for.
+- **HUD: the generator gets the finished picture, HUD and pointer included.** The HUD has no motion of its own in what DLSS gets. Over a moving scene its edges can therefore wobble or leave a shadow in generated pictures; standing still it can't. The picture without the HUD exists (the input of `ComposeUICompute`), and handing it over is the next step if the lab shows that it is needed.
+- **When something fails,** a feature that can't be made or an evaluation, 3D goes on without generated pictures. Quiver's line "Frame Generation in 3D" says why. Off and on again tries anew. The history begins anew after a change of distance, groups, size or multiplier and whenever the right eye starts again, and then the first picture is a drawn one.
+- *Tested in software* with stand-ins for NVIDIA's generator and Streamline (`tools/lab/eyes-test frames`). Every picture that is really presented is looked at. Each carries its frame's number, and the stand-in mixes the last two by its place between them.
+  - 2x, 3x and 4x come in order, in both halves, none left out, also as fast as the machine goes. No two threads present at once.
+  - Gaps at 12 to 24 ms have a standard deviation of a tenth to a sixth of their length on the laptop's processor.
+  - What the generator is told of each eye's camera, now and a frame before, agrees with the test program's to 0.0005. Motion and depth lie where the shifted picture does, with the eyes swapped too.
+  - The menu's 2x, 4x and off; the cap at 30 a second, by Reflex and without; another size; 3D off and on; generation off and on; another distance; the right eye starting again; frames without DLSS; a generator that can't be made or fails on the way; the swapchain given back, or the program ended, while pictures are waiting.
+  - A shared history and unshifted guides are noticed. Validation finds no wrong texture state and nothing destroyed while in use.
+- **Not covered:** NVIDIA's generator with this code; a graphics card; Streamline's own hooks around the swapchain, and what `sl.dlss_g` does when a swapchain is made while it is held off; HDR (ten-bit pictures are told as SDR, floating-point ones aren't generated); PC Latency's marks, so Reflex counts the drawn frames only and NVIDIA's overlay may show a wrong delay.
+
+**The design.** The base is Fanous's: one DLSS-G feature with its own history for each eye, a pair shown only when both are ready, and a present thread that spaces the pairs evenly (FANOUS.md, "Frame generation"; live in Mirage, r31).
 
 | | In Mirage | In Resynced |
 |---|---|---|
 | Motion, depth, jitter | copied from each eye's DLSS call | the same place, `anvil12_eyes_dlss.cpp`, which already has both eyes' textures. The game tags another motion texture for its own generator (captured, r11); whether it does so with the generator held off is unknown, so we don't count on it |
 | Camera | the upscaler's constants, moved per eye | the main block that the base reads each frame, moved by the eye's distance |
-| Picture without the HUD | drawn a second time from the interface pass | the input of `ComposeUICompute`, copied on both eyes' lists before that dispatch |
+| Picture without the HUD | drawn a second time from the interface pass | not yet: the generator gets the finished picture. Later the input of `ComposeUICompute`, copied on both eyes' lists before that dispatch |
 | Screen distance | an off-centre projection | the picture is shifted after DLSS, so motion and depth have to be shifted by the same share of their width in the copy, or generated edges are off by as much: 21 of 3840 pixels for a screen at 4 m (calculated) |
 | Finished picture | full width | **squeezed first, then generated:** each eye 1920x2160. Half the pixels to generate, hold and copy. The render size stays full |
 | Swapchain | Fanous's, under the game | ours sits under Streamline's, at the factory of DXVK. That works only while the game's DLSS-G is held off, or two present threads would meet |
@@ -828,18 +843,18 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 
   Its own look at the picture makes up for much, so the last two are worse but not broken; the test's word RIGHT says little there. 3x wasn't run; the card allows up to 5 pictures between two. One texture for both eyes works as well. A scene of plain boxes says nothing about hair, rain or the HUD.
   The test (`tools/lab/dlssg-shape-test`; no game, no window): a small traced scene for two eyes, each with a feature of its own, and for every generated picture the same scene as it really is at that moment. Told are the difference, how far edges lie beside their place, and the time on the card. Thirteen cases: full width; squeezed with motion and depth at five sizes; the camera's shape told as the picture's; 4x; both eyes in one texture; the shift for the screen's distance with and without motion and depth; and two that have to go wrong. *Checked in software* at a quarter of the size with a stand-in that moves the picture along the motion: each case comes out as it has to. That proves the test, and says nothing about DLSS-G. The library is the SDK's 310.9.16; the game ships 310.6.0.
-- **The person's controls:** the port gets the shared options `fg.enabled` and `fg.multiplier`, needing a start as in Fanous. Reading the multiplier from the game's menu instead is possible, since its call comes past us; it would make the menu work in 3D as it does in 2D. My recommendation is to follow the menu, and to keep the shared options for the lab.
+- **The person's controls:** the multiplier follows the game's menu, as in 2D. The shared option `fg.enabled` joins the port's options once this has run in the game; `fg.multiplier` stays a setting for the lab.
 - **Shared code:** `bifrost_pacer.cpp` and the session in `bifrost_present.cpp` lean on the frame tracking of Valhalla and Mirage. A cut behind a small interface (pictures, guides, camera, "is this a pair") would touch both, and nothing of it may be merged before both have run. So first a session of Sternlight's own with the same NGX calls, and the pacer's timing taken over; the common part follows when Shadows needs it too.
 
 | Step | What | Passes if |
 |---|---|---|
 | F0 | in r22 or later, frame generation on in the menu, 3D wanted | the log says "followed" and "it stays off"; no queue of priority 100; no crash in the options; Quiver's line is right |
-| F1 | the copies per eye (motion, depth, picture without HUD) in the test program | they are the eye's own, shifted alike; validation is silent |
+| F1 | the copies per eye (motion, depth) in the test program (**done in software**; the picture without the HUD is left out) | they are the eye's own, shifted alike; validation is silent |
 | F2 | two DLSS-G features on the test scene, an NVIDIA card, squeezed and not (**done,** 29 December 2026, above) | a generated edge lies halfway in each eye; distance between the eyes as rendered |
-| F3 | present thread under a stand-in for Streamline's swapchain | even spacing, resize, off and on, exit |
+| F3 | present thread under the game's swapchain (**done in software,** with DXVK's; none of Streamline's around it) | even spacing, resize, off and on, exit |
 | F4 | the game, 2x, then 3x and 4x | as in Mirage's r31, plus the pause menu, map, loading and quitting |
 
-F2 to F4 come after P8, because P8 says which multiplier is needed at all.
+F4 comes next, and needs the game's own generator to be seen held off first (F0).
 
 ### What comes over from our other ports
 
@@ -851,7 +866,7 @@ F2 to F4 come after P8, because P8 says which multiplier is needed at all.
 | Window tag, "3D on this display" | Origins, `stereo/show_gate.h`, `core/hyprland.*` | the rules yes; the calls around the swapchain are Direct3D 11 there and have to be written |
 | Option names: mode, separation, screen depth, swap | `dist/options/catalogue.toml` | the same names |
 | Full width, one-eye window | Mirage, `bifrost_present.cpp`, `fanous_window.cpp` | later. Mirage hasn't sent full width to a display yet either |
-| Frame generation in 3D, paced | Mirage, `bifrost_guides.cpp`, `bifrost_pacer.cpp` | later. It takes motion and depth from the DLSS call, so after P5 |
+| Frame generation in 3D, paced | Mirage, `bifrost_guides.cpp`, `bifrost_pacer.cpp` | built after them, with files of its own; not run in the game |
 | Scene without the HUD | Mirage draws it from its own interface pass | not reusable: Resynced composes its HUD in a compute pass |
 | Moving the camera's constants | none | Mirage has one camera block; ours are many, by rule |
 

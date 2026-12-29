@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "anvil12_eyes_shown.h"
 #include "anvil12_scene.h"
 #include "dlss/ngx.h"
 #include "give_up.h"
@@ -203,7 +204,7 @@ ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n
 }
 bool has_mesh{};
 void start(bool many_tables) {  // many_tables: four with constants for each draw, as Resynced's materials have
-
+  if (getenv("EYES_SHOWN")) shown::watch();
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
   D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
@@ -355,7 +356,9 @@ int picture(UINT frames, double stand, const char* file) {
   auto args = committed(def, buffer(64, true), uav), predicate = committed(def, buffer(64, true), uav);
   auto instances = committed(def, buffer(256, true), uav);
   auto colour = committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET);
-  auto depth = committed(def, texture(W, H, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+  // EYES_SHOWN=1: with generated frames. DLSS gets motion and depth of the picture's size, and each picture carries its number.
+  const bool generated = getenv("EYES_SHOWN");
+  auto depth = committed(def, texture(W, H, generated ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL), D3D12_RESOURCE_STATE_DEPTH_WRITE);
   auto upload = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(1 << 20), D3D12_RESOURCE_STATE_GENERIC_READ);
   auto* mapped = map<char>(upload.Get());
   auto counts = committed(D3D12_HEAP_TYPE_READBACK, buffer(4096), D3D12_RESOURCE_STATE_COPY_DEST);
@@ -447,7 +450,8 @@ int picture(UINT frames, double stand, const char* file) {
   srv(show_table, 2, image[0].Get(), 0, 0, 0), srv(show_table2, 2, image[1].Get(), 0, 0, 0);
   const auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart(), dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
   dev->CreateRenderTargetView(colour.Get(), nullptr, rtv);
-  dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+  const D3D12_DEPTH_STENCIL_VIEW_DESC as_depth{DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
+  dev->CreateDepthStencilView(depth.Get(), generated ? &as_depth : nullptr, dsv);
 
   // EYES_MORE=1: matrices that carry an object, a compute pass that works places out for later draws, and a G-buffer with motion in it.
   // EYES_PLANT=1: a picture that both eyes share is filled from one that each has.
@@ -518,6 +522,93 @@ int picture(UINT frames, double stand, const char* file) {
     dlss_params = aco::ngx::Params(raw);
     upscaled = committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), uav);
   }
+
+  // Motion that says where it is in the picture, so that a shift shows (anvil12_eyes.hlsl, `between`).
+  constexpr UINT number_w = 32, number_h = shown::top, number_pitch = 256, motion_pitch = W * 8;
+  ComPtr<ID3D12Resource> motion, motion_data, numbers;
+  unsigned char* number_at{};
+  if (generated) {
+    motion = committed(def, texture(W, H, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_RESOURCE_STATE_COPY_DEST);
+    motion_data = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(motion_pitch * H), D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto* m = map<float>(motion_data.Get());
+    for (UINT i = 0; i < W * H; ++i) m[i * 2] = (float(i % W) + .5f) / W, m[i * 2 + 1] = (float(i / W) + .5f) / H;
+    numbers = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(16 * number_pitch * number_h), D3D12_RESOURCE_STATE_GENERIC_READ);
+    number_at = map<unsigned char>(numbers.Get());
+  }
+  // EYES_MENU="20:2 80:4 120:0": from which frame on the game asks Streamline for how many pictures; 0: off. EYES_REFLEX=1: it sets Reflex in each frame.
+  int (*ask_generator)(const void*, const void*){};
+  int (*ask_reflex)(const void*){};
+  if (getenv("EYES_MENU") || getenv("EYES_REFLEX")) {
+    HMODULE streamline = LoadLibraryW(L"sl.interposer.dll");
+    const auto get = streamline ? reinterpret_cast<int (*)(unsigned, const char*, void**)>(GetProcAddress(streamline, "slGetFeatureFunction")) : nullptr;
+    if (!get || get(1000, "slDLSSGSetOptions", reinterpret_cast<void**>(&ask_generator)) || get(3, "slReflexSetOptions", reinterpret_cast<void**>(&ask_reflex))) printf("FAILED: no Streamline\n"), give_up();
+  }
+  const auto menu = [&](UINT frame) {
+    const std::string all = std::string(" ") + (getenv("EYES_MENU") ? getenv("EYES_MENU") : "");
+    if (const auto at = all.find(" " + std::to_string(frame) + ":"); at != all.npos) {
+      const UINT n = UINT(atoi(all.c_str() + all.find(':', at) + 1)), mode = n != 0, count = n ? n - 1 : 1;
+      const unsigned char id[16]{0xcb, 0xf1, 0xc5, 0xfa, 0xfd, 0x2d, 0x36, 0x4f, 0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5};
+      const UINT64 version = 3;
+      alignas(8) unsigned char mine[120]{};
+      memcpy(mine + 8, id, 16), memcpy(mine + 24, &version, 8), memcpy(mine + 32, &mode, 4), memcpy(mine + 36, &count, 4);
+      ask_generator(nullptr, mine);
+    }
+    if (getenv("EYES_REFLEX")) {
+      const unsigned char id[16]{0x1a, 0xf8, 0x3a, 0xf0, 0x0b, 0x6d, 0x02, 0x49, 0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34};
+      const UINT64 version = 1;
+      const UINT mode = 1, limit = 1000;
+      alignas(8) unsigned char mine[48]{};
+      memcpy(mine + 8, id, 16), memcpy(mine + 24, &version, 8), memcpy(mine + 32, &mode, 4), memcpy(mine + 36, &limit, 4);
+      if (ask_reflex(mine) != 104) printf("FAILED: Reflex's answer is lost\n"), give_up();
+      static const auto got = reinterpret_cast<UINT (*)()>(GetProcAddress(GetModuleHandleW(L"sl.interposer.dll"), "standin_reflex"));
+      static UINT last;
+      if (const UINT now = got(); std::exchange(last, now) != now) printf("Reflex, frame %u: at least %u us\n", frame, now);
+    }
+  };
+  // What the generator was told of each eye's camera, against where this program's camera stands. EYES_APART, EYES_SCREEN: the distance and the screen's.
+  struct Told {
+    float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
+    UINT calls, reset;
+  };
+  double camera_off = 0;
+  UINT cameras = 0;
+  const auto check_cameras = [&](UINT frame) {
+    static const auto told_of = reinterpret_cast<BOOL (*)(int, void*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "standin_told"));
+    static UINT seen_calls[2];
+    const double apart = getenv("EYES_APART") ? atof(getenv("EYES_APART")) : 0, screen_at = getenv("EYES_SCREEN") ? atof(getenv("EYES_SCREEN")) : 0;
+    const double part = screen_at > 0 ? std::lround(fx * apart / screen_at * W / 4) / double(W) : 0;
+    for (int eye = 0; eye < 2; ++eye) {
+      Told t;
+      if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
+      seen_calls[eye] = t.calls;
+      const auto f = camera_at(frame);
+      const auto now = f.now.beside(eye ? apart : 0), before = f.before.beside(eye ? apart : 0);
+      const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4]) {
+        const M all = lens(fx, fy, 0, 0) * c.to_view();
+        for (int i = 0; i < 4; ++i) out[i] = all.m[i][0] * at[0] + all.m[i][1] * at[1] + all.m[i][2] * at[2] + all.m[i][3];
+        out[0] += (eye ? 2 : -2) * part * out[3];
+      };
+      const auto through = [](const float* m, const double (&at)[4], double (&out)[4]) {
+        for (int c = 0; c < 4; ++c) out[c] = at[0] * m[c] + at[1] * m[4 + c] + at[2] * m[8 + c] + at[3] * m[12 + c];
+      };
+      static constexpr double places[3][3] = {{9, 12, 2.5}, {12, 5, 4}, {10.5, 17, 3.2}};
+      for (const auto& at : places) {
+        double a[4], b[4], c[4], d[4];
+        seen_by(now, at, a), seen_by(before, at, b), through(t.to_before, a, c), through(t.from_before, b, d);
+        for (int i = 0; i < 2; ++i) camera_off = std::max({camera_off, std::abs(c[i] / c[3] - b[i] / b[3]), std::abs(d[i] / d[3] - a[i] / a[3])});
+        double view[4];
+        through(t.from_clip, a, view), through(t.to_clip, view, c);
+        for (int i = 0; i < 2; ++i) camera_off = std::max(camera_off, std::abs(c[i] / c[3] - a[i] / a[3]));
+        const double from[3] = {at[0] - now.eye[0], at[1] - now.eye[1], at[2] - now.eye[2]};  // view space: right, up, and away from the camera or towards it
+        const auto along = [&](const float (&v)[3]) { return from[0] * v[0] + from[1] * v[1] + from[2] * v[2]; };
+        camera_off = std::max({camera_off, std::abs(view[0] / view[3] - along(t.right)), std::abs(view[1] / view[3] - along(t.up)), std::abs(std::abs(view[2] / view[3]) - along(t.ahead))});
+      }
+      for (int i = 0; i < 3; ++i) camera_off = std::max(camera_off, std::abs(t.place[i] - now.eye[i]));
+      camera_off = std::max({camera_off, std::abs(t.near_plane - .1), std::abs(t.shape - fy / fx), std::abs(std::tan(t.tall / 2) * fy - 1)});
+      ++cameras;
+    }
+  };
+  const UINT pauses = getenv("EYES_PAUSE") ? UINT(atoi(getenv("EYES_PAUSE"))) : ~0u;  // from that frame on there are 30 without DLSS, as in a menu
 
   Lists first, last, out, worker[workers], async;
   async.make(D3D12_COMMAND_LIST_TYPE_COMPUTE);
@@ -635,11 +726,19 @@ int picture(UINT frames, double stand, const char* file) {
   const UINT pace = number("EYES_PACE");
   const auto began = GetTickCount64();
   for (UINT frame = 0; frame < frames; ++frame) {
-    while (pace && GetTickCount64() - began < UINT64(frame) * pace) Sleep(1);
+    if (generated && pace) {  // from the last frame's begin, so that a slow one isn't made up for: the gaps are measured
+      static long long next, hz;
+      LARGE_INTEGER t;
+      if (!hz) QueryPerformanceFrequency(&t), hz = t.QuadPart;
+      while (QueryPerformanceCounter(&t), t.QuadPart < next) Sleep(1);
+      next = t.QuadPart + hz * pace / 1000;
+    }
+    while (!generated && pace && GetTickCount64() - began < UINT64(frame) * pace) Sleep(1);
     const UINT slot = frame % in_flight;
     if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
     script(frame);
+    menu(frame);
     if (flips && frame % 16 == 7) flip(frame);
     // The swapchain gets other buffers, at another size and 20 frames later at the first one again. As a game does it: when its own
     // work is done. What the base copies from the pictures comes after that (see `held`), and is the base's to wait for.
@@ -934,15 +1033,29 @@ int picture(UINT frames, double stand, const char* file) {
       out_w = frame == 130 ? W * 7 / 10 & ~7u : W, out_h = frame == 130 ? H * 7 / 10 & ~7u : H;
       upscaled = committed(def, texture(out_w, out_h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), uav);
     }
-    if (upscales && frame >= upscales_from) {
+    if (generated && !frame) {
+      D3D12_TEXTURE_COPY_LOCATION t{motion.Get()}, f{motion_data.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+      f.PlacedFootprint = {0, {DXGI_FORMAT_R32G32_FLOAT, W, H, 1, motion_pitch}};
+      l->CopyTextureRegion(&t, 0, 0, 0, &f, nullptr);
+      change(l, motion.Get(), to, uav);
+    }
+    if (upscales && frame >= upscales_from && !(frame >= pauses && frame < pauses + 30)) {
       auto& p = dlss_params;
       if (!dlss) {
-        p.set(NVSDK_NGX_Parameter_OutWidth, out_w), p.set(NVSDK_NGX_Parameter_OutHeight, out_h), p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, 1);
+        p.set(NVSDK_NGX_Parameter_OutWidth, out_w), p.set(NVSDK_NGX_Parameter_OutHeight, out_h), p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, generated ? int(1 | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted) : 1);
         if (NVSDK_NGX_FAILED(create_dlss(l, frame >= other_kind ? NVSDK_NGX_Feature_RayReconstruction : NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();
         p.set(NVSDK_NGX_Parameter_OutWidth, 0u);  // what a feature was made from needn't be there later
       }
-      change(l, colour.Get(), target, read), change(l, image[1].Get(), uav, read);
-      p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, image[1].Get()), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
+      auto* moves = generated ? motion.Get() : image[1].Get();
+      change(l, colour.Get(), target, read), change(l, moves, uav, read);
+      if (generated) {
+        change(l, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
+        const auto f = camera_at(frame);
+        p.set(NVSDK_NGX_Parameter_Depth, depth.Get()), p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(W)), p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(H));
+        p.set(NVSDK_NGX_Parameter_Jitter_Offset_X, float(f.jx * W / 2)), p.set(NVSDK_NGX_Parameter_Jitter_Offset_Y, float(f.jy * H / 2));
+        p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, W), p.set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, H);
+      }
+      p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, moves), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
       const int fresh_start = frame == upscales_from || anew;
       p.set(NVSDK_NGX_Parameter_Reset, fresh_start);
       if (NVSDK_NGX_FAILED(evaluate_dlss(l, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
@@ -951,7 +1064,8 @@ int picture(UINT frames, double stand, const char* file) {
       if (!p.get(NVSDK_NGX_Parameter_Output, &held) || held != upscaled.Get() || !p.get(NVSDK_NGX_Parameter_Color, &held) || held != colour.Get() || !p.get(NVSDK_NGX_Parameter_Reset, &reset) ||
           reset != fresh_start)
         printf("FAILED: DLSS's parameters aren't the game's any more\n"), give_up();
-      change(l, image[1].Get(), read, uav);
+      change(l, moves, read, uav);
+      if (generated) change(l, depth.Get(), read, D3D12_RESOURCE_STATE_DEPTH_WRITE);
       change(l, colour.Get(), read, to), change(l, upscaled.Get(), uav, from);
       {
         const D3D12_TEXTURE_COPY_LOCATION t{colour.Get()}, f{upscaled.Get()};
@@ -982,6 +1096,15 @@ int picture(UINT frames, double stand, const char* file) {
     const D3D12_TEXTURE_COPY_LOCATION whole{screen.Get()}, picture{colour.Get()};
     const D3D12_BOX box{0, 0, 0, UINT(size.Width), size.Height, 1};
     l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
+    if (generated) {  // three numbers with a period of 16 frames, so that what lies between two of them is known; black below
+      const UINT64 place_of = UINT64(frame % 16) * number_pitch * number_h;
+      const UINT text = (frame % 16) << 4 | (frame + 8) % 16 << 12 | (frame + 4) % 16 << 20;
+      for (UINT y = 0; y < number_h; ++y)
+        for (UINT x = 0; x < number_w; ++x) reinterpret_cast<UINT*>(number_at + place_of + y * number_pitch)[x] = 0xff000000 | (y < 32 ? text : 0);
+      D3D12_TEXTURE_COPY_LOCATION f{numbers.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+      f.PlacedFootprint = {place_of, {DXGI_FORMAT_R8G8B8A8_UNORM, number_w, number_h, 1, number_pitch}};
+      l->CopyTextureRegion(&whole, 0, 0, 0, &f, nullptr);
+    }
     change(l, screen.Get(), to, D3D12_RESOURCE_STATE_PRESENT);
     CHECK(l->Close());
 
@@ -1030,16 +1153,26 @@ int picture(UINT frames, double stand, const char* file) {
     }
     if (generates && frame >= generates && frame < generates + 60) generator->ExecuteCommandLists(0, nullptr);
     CHECK(chain->Present(0, 0));
+    if (generated) check_cameras(frame);
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.
     if (held) screen->AddRef(), kept_pictures += screen->Release() > 1;
     if (!held) CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
   }
+  // EYES_QUIT=1: the swapchain goes while pictures are still to be shown, as a game does it. 2: the program ends at once.
+  if (generated && number("EYES_QUIT") == 2) fflush(stdout), ExitProcess(0);
   for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
   if (opener.joinable()) opener.join();
   if (lifter.joinable()) lifter.join();
   stop = true;
   if (busy.joinable()) busy.join();
+  if (generated) {
+    const auto start = GetTickCount64();
+    const auto left_over = chain.Reset();
+    if (left_over) printf("FAILED: %lu references to the swapchain are left\n", left_over), give_up();
+    printf("eyes generated: the swapchain went in %u ms; %u cameras checked, off by at most %.5f\n", UINT(GetTickCount64() - start), cameras, camera_off);
+    shown::write("shown.txt");
+  }
   CHECK(dev->GetDeviceRemovedReason());
   if (resizes) printf("resized %u times, %u pictures held for it. ", resized, kept_pictures);
   if (news) printf("%zu new buffers. ", fresh.size());

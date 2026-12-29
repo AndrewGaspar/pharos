@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   GPU=software|amd|nvidia tools/lab/eyes-test [picture|load] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +14,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps temporal:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps temporal:cs between:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -63,7 +63,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     done
   elif [[ $set != none ]]; then
     [[ $set == *groups=* || -n ${NO_GROUPS:-} ]] || set+=' groups=main,own'
-    [[ $1 != load ]] || set+=" report=60 helpers=${HELPERS:-5}"
+    [[ $1 != load ]] || set+=" report=30 helpers=${HELPERS:-5}"
     cp "$dll" "$dir/"
     { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '%s\n' "${STEREO:-}"; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
@@ -85,8 +85,87 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
 left() { sed -n 's/.*left \([0-9a-f]\{16\}\).*/\1/p' "$work/$1/output.txt"; }
 same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye" "${@:3}"; }  # as good as: rounding may turn single pixels
 most() { sed -n 's/^eyes equal in \([0-9]*\) of \([0-9]*\) frames.*/\1 \2/p' "$work/$1/output.txt"; }
+said() { grep -qs "$2" "$work/$1/"{anvil12-eyes,sternlight}.log; }
 all_equal() { read -r n of <<< "$(most "$1")"; [[ -n ${of:-} && $n == "$of" && $of -ge $2 ]]; }  # in at least so many frames with 3D on
 
+# Generated frames for both eyes, with stand-ins for NVIDIA's generator and the game's menu: `frames` runs these alone. Every picture that is really presented
+# is looked at (tools/probe/anvil12_eyes_shown.h). 48 ms for a frame: the software driver needs a part of that, and the gaps are measured.
+frames() {
+  export EYES_SHOWN=1 EYES_DLSS=10 EYES_PACE=48 EYES_APART=0.1
+  shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; return $code; }
+  cameras() { local n off; read -r n off <<< "$(sed -n 's/.*; \([0-9]*\) cameras checked, off by at most \([0-9.]*\).*/\1 \2/p' "$work/$1/output.txt")"; [[ -n ${off:-} && $n -ge $2 ]] && awk "BEGIN {exit !($off < 0.0005)}"; }
+  readout() { sed -n 's/.*frame generation in 3D: \(.*[^\r]\)\r*$/\1/p' "$work/$1/"{anvil12-eyes,sternlight}.log 2>/dev/null | paste -sd'|'; }
+  local on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1' n
+  # Without it: the same program, the same 3D.
+  run frames-none "stereo=1 after=40 distance=0.1 dlss=1 show=sbs" picture 160 0 eye
+  shown frames-none || bad "without generation a picture is missing, or shown twice"
+  for n in 2 3 4; do
+    run "frames-${n}x" "$on multiplier=$n" picture 160 0 eye
+    shown "frames-${n}x" --multiplier $n --gaps .25 || bad "at ${n}x the pictures come in the wrong order or at uneven times"
+    [[ $(left "frames-${n}x") == "$(left frames-none)" ]] || bad "generated frames at ${n}x change the eyes"
+    cameras "frames-${n}x" 200 || bad "the generator is told of a wrong camera at ${n}x"
+  done
+  [[ $(grep -c '^generator .* made: 320x360, motion 640x360, format 28, 3 between' "$work/frames-4x/output.txt") == 2 ]] || bad "not one generator for each eye, of its size"
+  # The camera stands: a generated picture is the drawn one, on each side. With a screen 2 m away motion and depth have to move by 11 pixels, as the picture does.
+  EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-still "$on multiplier=4 convergence=2" picture 120 0 eye
+  shown frames-still --multiplier 4 --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
+  EYES_FREEZE=1 run frames-frozen "$on multiplier=3" picture 140 0 eye  # DLSS's history comes to rest first
+  shown frames-frozen --multiplier 3 --from 90 --still || bad "a generated picture isn't its eye's, or not on its eye's side"
+  STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nconvergence=2\r\nswap=1\r\n') EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=2" picture 120 0 eye
+  shown frames-swapped --multiplier 2 --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
+  # The game's own menu decides, and the game's own call to Reflex carries the time that a frame has to take. Its generator gets no work.
+  EYES_MENU='20:2 90:4 130:0' EYES_REFLEX=1 run frames-menu "$on" picture 160 0 eye
+  { shown frames-menu --multiplier 2 --until 90 && shown frames-menu --multiplier 4 --from 92 --until 130 && shown frames-menu --multiplier 1 --from 131; } || bad "the game's menu doesn't decide how many pictures are generated"
+  said frames-menu 'the game asks for DLSS frame generation: it stays off' && [[ $(readout frames-menu) == *'on, 2x|on, 4x|off: it is off in the game'* ]] || bad "the log is wrong about the game's menu: $(readout frames-menu)"
+  EYES_PACE=0 EYES_REFLEX=1 run frames-capped "${on/hz=1000/hz=30} multiplier=2" picture 120 0 eye
+  shown frames-capped --multiplier 2 --cap 30 --gaps .25 || bad "the game isn't held back to what the display can show"
+  grep -q 'Reflex, frame [0-9]*: at least 67000 us' "$work/frames-capped/output.txt" && grep -q 'Reflex, frame 0: at least 1000 us' "$work/frames-capped/output.txt" || bad "Reflex isn't told how long a frame has to take: $(grep '^Reflex' "$work/frames-capped/output.txt" | tr -d '\r' | paste -sd' ')"
+  # As fast as it goes: nothing gets out of order, and no drawn picture is left out.
+  EYES_PACE=0 run frames-fast "$on multiplier=4" picture 400 0 eye
+  shown frames-fast || bad "in haste the pictures come in the wrong order"
+  # Changes on the way. The first drawn picture after each is shown without generated ones: there is no history yet.
+  EYES_RESIZE=80 run frames-resized "$on multiplier=4" picture 160 0 eye
+  shown frames-resized --multiplier 4 --from 104 && grep -q 'made: 288x360' "$work/frames-resized/output.txt" && [[ $(left frames-resized) == "$(left frames-none)" ]] || bad "another size of the swapchain disturbs the generated frames"
+  EYES_SCRIPT='80:stereo=0 120:stereo=1' run frames-3d-off "$on multiplier=4" picture 240 0 eye
+  shown frames-3d-off --multiplier 1 --from 102 --until 118 && shown frames-3d-off --multiplier 4 --from 190 && [[ $(grep -c '^generator' "$work/frames-3d-off/output.txt") == 4 ]] || bad "3D switched off and on: the generated frames are wrong"
+  EYES_SCRIPT='80:generate=0 120:generate=1' run frames-off "$on multiplier=4" picture 200 0 eye
+  shown frames-off --multiplier 1 --from 98 --until 120 && shown frames-off --multiplier 4 --from 146 && [[ $(grep -c '3D goes off\|starts again' "$work/frames-off/anvil12-eyes.log") == 0 ]] || bad "generation switched off and on again is wrong, or 3D suffers"
+  EYES_SCRIPT='80:distance=0.2' run frames-moved "$on multiplier=4" picture 160 0 eye
+  shown frames-moved && shown frames-moved --multiplier 4 --from 102 && [[ $(grep -c 'the history begins' "$work/frames-moved/anvil12-eyes.log") == 2 ]] || bad "after a change of distance the history doesn't begin anew"
+  # A load: the right eye starts again for new buffers; and frames without DLSS, as in a menu.
+  EYES_NEW=80 run frames-again "$on multiplier=4" picture 200 0 eye
+  said frames-again 'the right eye starts again' && shown frames-again --multiplier 4 --from 150 || bad "after the right eye has started again the generated frames are wrong"
+  EYES_PAUSE=80 run frames-paused "$on multiplier=4" picture 160 0 eye
+  shown frames-paused --multiplier 1 --from 80 --until 110 && shown frames-paused --multiplier 4 --from 112 || bad "frames without DLSS disturb the generated ones"
+  # What can go wrong: 3D stays, and the player is told.
+  EYES_NGX_FAILS=4 run frames-fails "$on multiplier=4" picture 160 0 eye
+  shown frames-fails --multiplier 1 && [[ $(left frames-fails) == "$(left frames-none)" && $(readout frames-fails) == *"now|off: DLSS Frame Generation didn't start" ]] && ! said frames-fails '3D goes off' || bad "a generator that can't be made takes 3D with it, or nobody hears of it: $(readout frames-fails)"
+  EYES_NGX_STOPS=101 EYES_SCRIPT='100:generate=0 130:generate=1' run frames-stops "$on multiplier=4" picture 200 0 eye
+  shown frames-stops --short 1 --multiplier 4 --from 150 && [[ $(readout frames-stops) == *'now|on, 4x|off: DLSS Frame Generation has stopped|off|on, 4x' ]] && ! said frames-stops '3D goes off' || bad "a generator that fails on the way isn't left out and tried again: $(readout frames-stops)"
+  EYES_NGX_MOST=1 run frames-most "$on multiplier=4" picture 120 0 eye
+  shown frames-most --multiplier 2 || bad "more pictures are asked for than NVIDIA's library makes"
+  # The program ends while pictures are still to be shown, without giving back the swapchain. In all runs before it was given back first.
+  EYES_QUIT=2 run frames-quit "$on multiplier=4" picture 90 0 eye
+  # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
+  if grep -q '^\[fg\]' "$root/dist/sternlight.ini"; then MOD=1 run frames-mod 'mode=sbs enabled=1' picture 160 0 eye; fi
+  run frames-2d "stereo=0 dlss=1 generate=1 multiplier=4" picture 120 0 eye
+  shown frames-2d --multiplier 1 || bad "without 3D the pictures aren't the game's"
+  if [[ $GPU == software ]]; then
+    broken=1
+    run frames-shared "$on multiplier=4 fault=history" picture 160 0 eye
+    shown frames-shared --multiplier 4 >/dev/null && bad "nobody notices that both eyes' generated pictures share a history"
+    EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-torn "$on multiplier=4 convergence=2 fault=torn" picture 120 0 eye
+    shown frames-torn --multiplier 4 --marked 600 && bad "nobody notices that motion and depth aren't moved with the picture"
+    broken=
+    EYES_NEW=60 EYES_RESIZE=70 gpu_validated run frames-validated "$on multiplier=4 convergence=2" picture 110 0 eye || bad "the validated run with generated frames"
+    wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/frames-validated/validation.txt" | sort | uniq -c || true)
+    [[ -z $wrong ]] || bad "with generated frames a texture isn't in the state the base says, or goes while it is used:" $wrong
+  fi
+  unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
+}
+if [[ $what == frames ]]; then
+  frames; [[ $fail == 0 ]] && echo PASSED; exit $fail
+fi
 if [[ $what != load ]]; then
   # From the start: one buffer is only known to need a copy after its first use, so the right eye starts anew at frame 7 with the
   # left one's history. That fades; the first three pictures are left out, in the runs that must fail too.
@@ -140,7 +219,6 @@ if [[ $what != load ]]; then
   fi
 
   # 3D switched on while it runs. The base looks at its settings every 16 frames.
-  said() { grep -qs "$2" "$work/$1/"{anvil12-eyes,sternlight}.log; }
   run switched-still 'stereo=1 after=40 distance=0 compare=20' picture 200 0 eye
   [[ $(left switched-still) == "$(left plain)" ]] || bad "switching 3D on changes the left eye"
   all_equal switched-still 100 || bad "switched on: the eyes differ although they stand in the same place"
@@ -358,6 +436,7 @@ if [[ $what != load ]]; then
   run uninterrupted 'stereo=1 after=40 distance=0.1' picture 400 0 eye
   said generator-other 'made by FSR frame generation' && said generator-other '3D goes off: the game.s frame generation came on' && [[ $(grep -c '3D is on from frame' "$work/generator-other/anvil12-eyes.log") == 2 ]] && same generator-other uninterrupted 12 ||
     bad "3D doesn't stop for a frame generator, or doesn't come back after it"
+  frames
   # One view that begins inside another: with and without the GPU's copies.
   EYES_OVERLAP=1 run overlap-beside none picture 200 0.1 eye
   for tails in 0 1; do

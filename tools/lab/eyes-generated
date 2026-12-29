@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""What tools/lab/eyes-test showed with generated frames: reads shown.txt of a run (tools/probe/anvil12_eyes_shown.h) and says whether the order is right.
+
+  eyes-generated RUN [--multiplier 4] [--from 60] [--until 200] [--gaps 0.2] [--still] [--drawn-only] [--cap HZ]
+
+Each drawn picture carries its number modulo 16 in three channels, and the stand-in's generated ones a mixture of two such numbers in every channel, for
+each eye from that eye's own history. So each picture's place in time can be worked out for both halves.
+"""
+import argparse, itertools, statistics, sys
+
+arguments = argparse.ArgumentParser()
+arguments.add_argument("run")
+arguments.add_argument("--multiplier", type=int, default=0, help="that many pictures for each drawn one, everywhere between --from and --until")
+arguments.add_argument("--from", type=int, default=60, dest="first")
+arguments.add_argument("--until", type=int, default=10**9)
+arguments.add_argument("--gaps", type=float, default=0, help="the largest standard deviation of the gaps, as a part of their mean")
+arguments.add_argument("--still", action="store_true", help="the camera stands: a generated picture is the drawn one, on each side")
+arguments.add_argument("--marked", type=int, default=-1, help="at most that many pixels are marked as wrong in a half; the largest number is printed")
+arguments.add_argument("--cap", type=float, default=0, help="pictures a second that must not be exceeded")
+arguments.add_argument("--missing", type=int, default=0, help="so many drawn pictures may be left out")
+arguments.add_argument("--short", type=int, default=0, help="so many frames may end before their last generated picture")
+o = arguments.parse_args()
+
+places = {}
+for n in range(16):
+    for count in range(1, 4):
+        for index in range(count + 1):
+            part = index / (count + 1)
+            a = [16 * ((n - 1 + s) % 16) for s in (0, 8, 4)]
+            b = [16 * ((n + s) % 16) for s in (0, 8, 4)]
+            if index: places[n, index, count] = [x + (y - x) * part for x, y in zip(a, b)]
+    places[n, 0, 0] = [16 * ((n + s) % 16) for s in (0, 8, 4)]
+wrong = []
+short = 0
+def bad(text): wrong.append(text)
+
+pictures = []  # ms, frame, index, count
+n = -1
+for at, line in enumerate(open(o.run + "/shown.txt")):
+    w = line.split()
+    ms, thread = float(w[0]), w[1]
+    halves = []
+    for h in (0, 1):
+        number, mark, digest, moved, torn = w[2 + h * 5:7 + h * 5]
+        number, mark = [list(map(int, x.split(","))) for x in (number, mark)]
+        halves.append((number, mark, digest, int(moved), int(torn)))
+    kind = [(0, 0) if max(m) == 0 else (m[1] // 16, m[2] // 16) if m[0] == 255 else None for _, m, *_ in halves]
+    if None in kind or kind[0] != kind[1]:
+        # Before 3D is on the game's one picture fills the window: its number is on the left only.
+        kind = [kind[0]] * 2 if kind[0] == (0, 0) else kind
+        halves[1] = halves[0]
+    if None in kind or kind[0] != kind[1]:
+        bad(f"picture {at}: the halves aren't of one kind: {halves}")
+        continue
+    index, count = kind[0]
+    found = []
+    for number, *_ in halves:
+        near = min((sum(abs(x - y) for x, y in zip(places[k, index, count], number)), k) for k in range(16))
+        if near[0] > 9: bad(f"picture {at}: its number {number} belongs to no place {index} of {count}, by {near[0]:.0f}")
+        found.append(near[1])
+    if found[0] != found[1]: bad(f"picture {at}: the halves are of frames {found}")
+    last = n
+    n = n + (found[0] - n) % 16 if n >= 0 else found[0]
+    if pictures:
+        _, f, i, c, _, _ = pictures[-1]
+        after = (f, i + 1) if i and i < c else (f, 0) if i else None
+        if after and (n, index) == (f, 0) and short < o.short: short += 1
+        elif after and (n, index) != after: bad(f"picture {at}: {index} of frame {n} comes after {i} of frame {f}")
+        if not i and index and (n, index) != (f + 1, 1): bad(f"picture {at}: {index} of frame {n} comes after the drawn frame {f}")
+        if not i and not index and n == f: bad(f"picture {at}: frame {n} is shown twice")
+    pictures.append((ms, n, index, count, halves, thread))
+
+drawn = [p for p in pictures if not p[2]]
+left_out = sum(b[1] - a[1] - 1 for a, b in itertools.pairwise(drawn))
+if left_out > o.missing: bad(f"{left_out} drawn pictures weren't shown")
+part = [p for p in pictures if o.first <= p[1] < o.until]
+if not part: bad("nothing was shown in that part of the run")
+elif o.multiplier:
+    for f, group in itertools.groupby(part, key=lambda p: p[1]):
+        kinds = [p[2] for p in group]
+        if kinds != list(range(1, o.multiplier)) + [0]: bad(f"frame {f} is shown as {kinds}, not at {o.multiplier}x")
+gaps = [b[0] - a[0] for a, b in itertools.pairwise(part)]
+mean, spread = (statistics.mean(gaps), statistics.pstdev(gaps)) if gaps else (0, 0)
+if o.gaps and spread > o.gaps * mean: bad(f"the gaps aren't even: {mean:.1f} ms, sd {spread:.1f}")
+rate = 1000 / mean if mean else 0
+if o.cap and rate > o.cap * 1.01: bad(f"{rate:.1f} pictures a second are more than {o.cap:g}")
+if o.still:
+    for a in (p for p in part if p[2]):
+        d = next((p for p in part if p[1] == a[1] and not p[2]), None)
+        if d and any(a[4][h][2] != d[4][h][2] for h in (0, 1)): bad(f"frame {a[1]}: a generated picture differs from the drawn one though nothing moves")
+    if part and all(p[4][0][2] == p[4][1][2] for p in part): bad("both halves show the same eye")
+most = [max((p[4][h][k] for p in part if p[2] for h in (0, 1)), default=0) for k in (3, 4)]
+if o.marked >= 0 and (most[0] or most[1] > o.marked): bad(f"motion isn't that of its place in {most[0]} pixels, depth isn't that of its picture in {most[1]}")
+print(f"{len(pictures)} pictures, {len(drawn)} drawn, {left_out} left out; frames {o.first} to {part[-1][1] if part else 0}: {mean:.1f} ms apart, sd {spread:.1f}, at most {max(gaps, default=0):.1f}, "
+      f"{rate:.1f} a second; marked {most[0]} and {most[1]}")
+for text in wrong[:6]: print("  " + text)
+if len(wrong) > 6: print(f"  and {len(wrong) - 6} more")
+sys.exit(bool(wrong))

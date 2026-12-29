@@ -72,6 +72,7 @@ const aco::Flat* g_fault{};
 aco::Shown g_seen;
 double g_looked{};
 bool g_wanted{}, g_broken{};
+Drawn g_drawn;
 double g_unwanted{-1};  // since when a pair couldn't be shown, and only another place or display would help
 
 double seconds() { return double(GetTickCount64()) / 1000; }
@@ -101,7 +102,10 @@ void readouts(const std::string& shown) {
   static int held = -1;
   if (!aco::quiver_sdk_opened()) return;
   if (last != shown) quiver_readout(aco::quiver_sdk(), "stereo.shown", (last = shown).c_str());
-  if (const int now = framegen::held(); g_set.hold_generator && std::exchange(held, now) != now)
+  if (g_set.generate) {
+    static std::string said;
+    if (const auto now = generate::status(); said != now) quiver_readout(aco::quiver_sdk(), "fg.stereo", (said = now).c_str());
+  } else if (const int now = framegen::held(); g_set.hold_generator && std::exchange(held, now) != now)
     quiver_readout(aco::quiver_sdk(), "fg.stereo", now ? "off: the game's own can't make frames for two eyes, so the mod keeps it off" : "off");
 }
 // Whether the game's motion blur is on: its pass has run in each of the last 120 frames. A loading screen or a menu has none either, so "off" is never said.
@@ -172,7 +176,8 @@ bool draw(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource*
   change({{left, rest, from}});
   real<&L::CopyResource>(l, p.between.Get(), left);
   change({{left, from, written}, {p.between.Get(), to, read}, {right, rest, read}});
-  p.pack.draw(l, t.views.Get(), t.views->GetGPUDescriptorHandleForHeapStart(), target, UINT(d.Width), d.Height, p.pack.display(chain, d.Height, false));
+  const auto how = p.pack.display(chain, d.Height, false);
+  p.pack.draw(l, t.views.Get(), t.views->GetGPUDescriptorHandleForHeapStart(), target, UINT(d.Width), d.Height, how);
   change({{left, written, rest}, {p.between.Get(), read, to}, {right, read, rest}});
   if (FAILED(real<&L::Close>(l))) return false;
   t.left = left, t.right = right;
@@ -180,6 +185,7 @@ bool draw(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource*
   real<&Q::ExecuteCommandLists>(queue, 1u, one);
   if (FAILED(queue->Signal(p.fence.Get(), p.value + 1))) return false;
   t.value = ++p.value;
+  g_drawn = {g_frame, right && !how.show, how.swap != 0};
   return true;
 }
 // The display that the window is on, and in g_fault what is wrong with its place there.
@@ -266,6 +272,7 @@ void look(IDXGISwapChain* chain) {
   readouts(std::string("flat: ") + (why->text ? why->text : why->why));
   aco::stereo_system_cursor(nullptr);
 }
+Drawn drawn() { return g_drawn; }
 bool wanted() { return g_wanted; }
 bool broken() { return g_broken; }
 bool unwanted() { return g_unwanted >= 0 && seconds() - g_unwanted > 3; }

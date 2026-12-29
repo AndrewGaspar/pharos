@@ -204,7 +204,7 @@ void log_memory(const char* when) {
 bool fits() {
   const auto n = needed();
   const auto f = free_memory();
-  const double ngx = double(dlss::needed()), video = double(n.heaps + n.committed + n.reserved) + ngx, system = double(n.constants);
+  const double ngx = double(dlss::needed() + generate::needed()), video = double(n.heaps + n.committed + n.reserved) + ngx, system = double(n.constants);
   ACO_LOG("eyes: 3D needs %.0f MiB of video memory (heaps %.0f, single %.0f, reserved %.0f, DLSS about %.0f) and %.0f MiB of system memory", video / MiB,
           n.heaps / MiB, n.committed / MiB, n.reserved / MiB, ngx / MiB, system / MiB);
   log_memory("before");
@@ -594,9 +594,11 @@ void step(Q* queue) {
       }
       break;
     case Phase::closing: {
+      if (g_set.generate && !generate::settled()) break;
       ClosedGate gate;
       if ((g_frame - g_since) % 600 == 599) ACO_LOG("eyes: 3D still isn't off after %u frames: a list is open, or the GPU isn't done", g_frame - g_since);
       if (!no_list_open() || !all_idle() || !pictures_done()) break;
+      if (g_set.generate) generate::give_back();
       dlss::give_back();
       drop_copies();
       g_phase = Phase::off;
@@ -628,19 +630,26 @@ struct Presenting {
 };
 HRESULT WINAPI present(IDXGISwapChain* chain, UINT sync, UINT flags) {
   Presenting scope(chain, flags);
+  if (HRESULT result; t_presenting == 1 && !(flags & DXGI_PRESENT_TEST) && generate::present(chain, sync, flags, result)) return result;
   return real<&IDXGISwapChain::Present>(chain, sync, flags);
 }
 HRESULT WINAPI present1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
   Presenting scope(chain, flags);
+  if (HRESULT result; t_presenting == 1 && !(flags & DXGI_PRESENT_TEST) && generate::present(chain, sync, flags, result)) return result;  // all of the picture, whatever changed
   return real<&IDXGISwapChain1::Present1>(chain, sync, flags, p);
 }
 // If the GPU doesn't finish our copies, we keep the old buffers, so that nothing goes while it is read; the game's call then has to say what it makes of that.
 HRESULT WINAPI resize(IDXGISwapChain* chain, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
   pictures_done();
+  if (!generate::resizing(chain)) return DXGI_ERROR_WAS_STILL_DRAWING;
   return real<&IDXGISwapChain::ResizeBuffers>(chain, n, w, h, f, flags);
 }
 HRESULT WINAPI resize1(IDXGISwapChain3* chain, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, const UINT* nodes, IUnknown* const* queues) {
   pictures_done();
+  if (!generate::resizing(chain)) return DXGI_ERROR_WAS_STILL_DRAWING;
+  DXGI_SWAP_CHAIN_DESC d{};
+  std::vector<IUnknown*> own;  // the buffers belong to the queue that the chain is on
+  if (auto* q = queues ? generate::queue_of(chain) : nullptr; q && SUCCEEDED(chain->GetDesc(&d))) own.assign(n ? n : d.BufferCount, q), queues = own.data();
   return real<&IDXGISwapChain3::ResizeBuffers1>(chain, n, w, h, f, flags, nodes, queues);
 }
 }  // namespace
@@ -714,9 +723,10 @@ void read_settings(bool first) {
   if (!first && !CompareFileTime(&info.ftLastWriteTime, &g_read)) return;
   g_read = info.ftLastWriteTime;
   // All keys in one read: the file may be replaced at any time, and what belongs together must come from the same one.
-  static wchar_t lines[8192], shared[4096];
+  static wchar_t lines[8192], shared[4096], frames[1024];
   lines[GetPrivateProfileSectionW(L"eyes", lines, 8190, file.c_str())] = 0;
   shared[GetPrivateProfileSectionW(L"stereo", shared, 4094, file.c_str())] = 0;
+  frames[GetPrivateProfileSectionW(L"fg", frames, 1022, file.c_str())] = 0;
   const auto find = [&](const wchar_t* lines, const wchar_t* key, const wchar_t* fallback) {
     const auto plain = [](std::wstring_view v) {
       while (!v.empty() && v.front() <= L' ') v.remove_prefix(1);
@@ -748,6 +758,12 @@ void read_settings(bool first) {
   const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;
   output::g_difference = how == "diff", output::g_swap = atoi(either(L"swap").c_str()) != 0, output::g_pointer = either(L"cursor", L"depth") == "depth";
+  const auto generation = [&](const wchar_t* key, const wchar_t* own) {  // [fg] too has the shared names; in [eyes] they are `generate`, `multiplier`, `hz`
+    const auto here = text(own);
+    return unsigned(atoi((here.empty() ? find(frames, key, L"0") : here).c_str()));
+  };
+  const generate::Wish wish{generation(L"enabled", L"generate") != 0, generation(L"multiplier", L"multiplier"), generation(L"target_hz", L"hz")};
+  generate::want(wish);
   const auto groups = text(L"groups");
   // `separation` is each eye's millimetres from the middle, `distance` the metres between the eyes. The left eye stays where the game's camera is.
   const auto apart = text(L"distance");
@@ -766,6 +782,8 @@ void read_settings(bool first) {
     g_set.dlss = atoi(text(L"dlss", packaged ? L"1" : L"0").c_str());
     g_set.tracing = atoi(text(L"tracing", packaged ? L"0" : L"1").c_str());
     g_set.hold_generator = atoi(text(L"hold_generator", packaged ? L"1" : L"0").c_str());
+    g_set.generate = g_set.on && g_set.dlss && wish.on;
+    if (g_set.generate) g_set.hold_generator = true;  // two of them would generate from each other's pictures
     g_set.shaders = atoi(text(L"shaders").c_str());
     g_set.report = unsigned(std::max(atoi(text(L"report", L"512").c_str()), 1));
     g_set.helpers = std::clamp(atoi(text(L"helpers", L"5").c_str()), 0, 15);
@@ -786,6 +804,7 @@ void read_settings(bool first) {
           groups.empty() ? "main" : groups.c_str());
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
+  if (g_set.generate && t_alone) return;  // made by NVIDIA's library for our own generated frames: no generator of the game's
   // Resynced's own queues have priority 0; frame generation at 2x brings two of priority 100 (captured, r11).
   const char* maker = framegen::maker();
   const bool other = maker || d.Priority >= D3D12_COMMAND_QUEUE_PRIORITY_HIGH;

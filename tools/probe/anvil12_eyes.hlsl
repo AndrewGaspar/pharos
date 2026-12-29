@@ -185,3 +185,26 @@ cbuffer Anew : register(b0) { uint anew; }
   result_history[at] = all;
   result_out[at] = all;
 }
+// What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs.
+Texture2D<float> depth_picture : register(t2);
+cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
+[numthreads(8, 8, 1)] void between(uint2 at : SV_DispatchThreadID) {
+  uint2 size, guides;
+  new_picture.GetDimensions(size.x, size.y);
+  if (any(at >= size)) return;
+  float4 now = new_picture[at], before = from_new ? now : result_history[at], made = lerp(before, now, float(index) / (among + 1));
+  if (at.x < 16 && at.y >= 34 && at.y < 46) made = float4(1, index * 16 / 255., among * 16 / 255., 1);
+  else if (moved_by != 9999 && at.y >= 48) {
+    motion_picture.GetDimensions(guides.x, guides.y);
+    int2 place = int2((at + .5) * guides / size), there = place + int2(moved_by, 0);
+    bool outside = there.x < 0 || there.x >= int(guides.x);
+    float2 wanted = outside ? 0 : (there + .5) / guides;
+    float away = depth_picture[place];
+    // The sky's blue is .07 of which DLSS's stand-in takes nine tenths; the pictures in the last rows are drawn without depth.
+    bool sky = abs(now.b - .063) < .008 || outside;
+    if (any(abs(motion_picture[place].xy - wanted) > .001) || (outside && away != 0)) made = float4(0, 1, 1, 1);
+    else if (at.y < size.y - 92 && sky != (away == 0)) made = float4(1, 0, 1, 1);
+  }
+  if (index == among) result_history[at] = now;
+  result_out[at] = made;
+}
