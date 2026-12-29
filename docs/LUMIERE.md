@@ -252,7 +252,7 @@ same spot as r116; flat it is right in both). The cause, from the captures of ea
 Syndicate has the same 256x256 pass but binds a buffer of its own for it, in 3D too (r116 cap-001: map 656 bytes, HUD then still 768), and its minimap looks the same
 flat and in 3D (dev.21 and dev.22).
 
-**The fix** (Lumière dev.19, Gaslight dev.23; not run in the game): `camera_uploaded` puts the game's buffer back for the map's camera too (`map_camera`,
+**The fix** (Lumière dev.19, Gaslight dev.23; live in Unity on 2026-12-28, one place): `camera_uploaded` puts the game's buffer back for the map's camera too (`map_camera`,
 `src/ports/anvil11_stereo_camera.h`): orthographic and straight down. The shadow cascades, and render-size cameras in Syndicate, are orthographic but tilted. They
 are left as they are: an eye never moves them anyway, and giving the buffer back there could leave a world draw after them without its eye.
 Offline check on every b2 the captures of both games recorded (`tools/lumiere/flat_camera_check.py` | `flat_camera_check`): all 152 and 288 bindings of the map's
