@@ -891,7 +891,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no | Lab build only, nothing shipped. Both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r16, live, 2026-12-28), at about 56 pairs a second at 1080p. In the right eye rain has no depth, edges are jagged and lamps leave square dark patches. No DLSS in 3D yet, and no output for a 3D display. | [STEREO_PLAN.md](STEREO_PLAN.md) "Playable on the Odyssey 3D"; r16 |
+| Stereo 3D | no | Lab build only, nothing shipped. Both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r19, live, 2026-12-28), at about 53 pairs a second at 1080p. The jagged edges are gone and rain has depth. In the right eye dark debris has no depth and the hair is too bright; whether lamps still leave dark patches is untested. No DLSS in 3D yet, and no output for a 3D display. | [STEREO_PLAN.md](STEREO_PLAN.md) "Playable on the Odyssey 3D"; r19 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |

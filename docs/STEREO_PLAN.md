@@ -369,6 +369,14 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 ### The jagged edges: wrong motion vectors for fixed things
 
+**Solved: row 10 of `MPHPrecomputeInstanceMVP`,** the previous camera's place, group `mvpbefore`.
+
+- *Live (r18, one eye, 0.5 m):* `main` alone smears the fixed ropes and masts, `main,mvpbefore` leaves them sharp. `mvpnow` (row 4) or `before` alone change nothing. We move both rows, because they belong together.
+- *Measured (r19, both eyes, at rest, 0.065 m, TAA, motion blur off):* where the left eye's motion is 0, the right eye's was wrong in 42.6 % of that area with `main`, by 17.8 pixels in the median, and only on fixed parts of the ship.
+  With `main,mvpbefore,mvpnow` it is 0.8 %: outlines against the sky, which nothing draws, and about 0.07 pixels on the water.
+
+What follows is how it was found.
+
 *Rewritten 2026-12-28 after r17.* The first version blamed row 13 of the 512-byte block. r17 moved it, and nothing changed.
 
 - *Live (r17, one eye, DLSS, motion blur on by the passes that ran, build with rows 9 and 13 moved in 40 of 40 blocks):* at 0.1 m the fixed knots and ropes of the ship have jagged edges and blurred texture, as in r16's right eye. At 0.5 m they are streaked sideways. The sailor, the simulated ropes and the water are clean. With and without rows 9 and 13 the pictures differ no more than two pictures at rest do.
@@ -397,6 +405,9 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 
 ### Rain and debris: the particle draws
 
+**Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away the many white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred).
+The dark flying pieces still shift by 0 pixels in four of four places; which draw makes them isn't known.
+
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
 - *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
 - *Captured (r17):* those 44 draws have a matrix to the picture in **row 9** of a 512-byte block. In 20 it is the camera's own. **In 24 it carries an object too,** and our search skips those, because it only accepts matrices with the camera at their centre.
@@ -406,6 +417,8 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 
 ### Lantern light
 
+*Live, r19:* the group `lamps` moves about five matrices a frame, all accepted, and does no harm at 0.065 m. **Whether it cures the dark patches is open:** no near lantern was in view.
+
 *Corrected 2026-12-28.* The first version blamed the light clusters. **They don't run without ray tracing:** r17 has no `ClusteredLightsCull*` pass, and r16 had ray tracing off too.
 
 - *Captured (r17):* lamps go through `TiledZBinLights…`: each light's volume is drawn into a 160x90 target. A frame at sea had a handful of such draws.
@@ -414,6 +427,11 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 - **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
 - With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
 
+### Still wrong in the right eye after r19
+
+- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause is open; no rule of the group `hair` was on.
+- **The debris** above, and at 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
+
 ### Steps to get there
 
 | | What | Known | Needs a run or capture | Passes if | Risk |
@@ -421,7 +439,7 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 | P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, the clip-space rule for row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
 | P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0 | above | the run itself; raw values of the decals' `b0/space4` | no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
-| P4 | **Submission under 0.44 ms:** reading is two thirds of it | measured above | timers in the game | the log's three figures add up to less | none for the picture |
+| P4 | **Submission under 0.44 ms.** *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this. The cause is open | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
 | P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
 | P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
