@@ -563,7 +563,7 @@ int picture(UINT frames, double stand, const char* file) {
   if (hud) {
     compose = compute("compose"), stamp = compute("stamp");
     const auto plain = [&](D3D12_RESOURCE_FLAGS f, D3D12_RESOURCE_STATES s) { return committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, f), s); };
-    hud_layer = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET), hud_scene = plain(D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    hud_layer = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET), hud_scene = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);  // as a scene is: without the flag only the left eye's would arrive in it
     hud_final = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, uav);
     for (UINT i = 0; i < 3; ++i) hud_views[i] = {rtv.ptr + SIZE_T(8 + i) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
     dev->CreateRenderTargetView(hud_layer.Get(), nullptr, hud_views[0]), dev->CreateRenderTargetView(hud_final.Get(), nullptr, hud_views[1]);
@@ -848,7 +848,8 @@ int picture(UINT frames, double stand, const char* file) {
       ++resized;
     }
     // EYES_ANEW=N: another swapchain, and with EYES_CARRY another queue of the generator's, as Resynced does it when its generator is switched (captured).
-    if (frame && frame == number("EYES_ANEW")) {
+    // EYES_ANEWS=K: K times, twelve frames apart.
+    if (const UINT anew = number("EYES_ANEW"); anew && frame >= anew && (frame - anew) % 12 == 0 && (frame - anew) / 12 < std::max(number("EYES_ANEWS"), 1u)) {
       if (carry.thread.joinable()) carry.thread.join();
       for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
       if (carrier)
@@ -1272,7 +1273,7 @@ int picture(UINT frames, double stand, const char* file) {
       constexpr float nothing[4]{};
       l->ClearRenderTargetView(hud_views[0], nothing, 0, nullptr);
       if (hud != 2) {
-        rect(0, {0, 1, 0, 1}, 300 + frame % 8 * 8, 100, 20, 10);
+        rect(0, {1, 0, 0, 1}, 300 + frame % 8 * 8, 52, 20, 10);
         rect(0, {.25f, .1f, .05f, .5f}, 200, 210, 80, 20), rect(0, {.2f, .2f, .1f, 0}, 320, 210, 80, 20), rect(0, {1, .5f, 0, 1}, 440, 210, 40, 20);
       }
       change(l, hud_layer.Get(), target, read), change(l, hud_scene.Get(), to, read);
@@ -1291,7 +1292,7 @@ int picture(UINT frames, double stand, const char* file) {
       if (hud != 2) {
         change(l, screen.Get(), to, target);
         dev->CreateRenderTargetView(screen.Get(), nullptr, hud_views[2]);
-        for (LONG i = 0; i < 4; ++i) rect(2, {1, 0, 0, 1}, 420 + 40 * i + frame % 4 * 8, 100, 20, 10);
+        for (LONG i = 0; i < 4; ++i) rect(2, {1, 0, 0, 1}, 420 + 40 * i + frame % 4 * 8, 52, 20, 10);
         change(l, screen.Get(), target, to);
       }
     }

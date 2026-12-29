@@ -19,8 +19,8 @@ struct Picture {
   unsigned char number[2][3], mark[2][3];  // of the left and the right half
   unsigned long long hash[2];              // without the rows that number and mark are in
   unsigned moved[2], torn[2];              // pixels in the colours that the stand-in for the generator marks mistakes with
-  // EYES_HUD: how many pixels among the marks (rows 96 to 113) are in the HUD's green or in the red of what is drawn later, how many are nearly so, and where
-  // the first one is; how many of the generator's pattern (anvil12_eyes.hlsl, `between`) are wrong; and a part of one row.
+  // EYES_HUD: how many pixels among the marks (rows 48 to 65) are red, how many are nearly so, and where the first one is: first those of what is drawn
+  // after the HUD, from the middle of the row on, then the HUD's own, before it; how many of the generator's pattern (anvil12_eyes.hlsl, `between`) are wrong; and a part of one row.
   unsigned marks[2][7];
   unsigned char row[2][600];
 };
@@ -109,18 +109,16 @@ inline HRESULT WINAPI present(IDXGISwapChain* chain, UINT sync, UINT flags) {
         out.moved[h] += c == 0xffff00, out.torn[h] += c == 0xff00ff;  // cyan, magenta
       }
     }
-    if (half < 260) continue;
+    if (half < 296) continue;
     auto& m = out.marks[h];
     m[2] = m[5] = ~0u;
-    for (UINT y = 96; y < 114; ++y)
-      for (UINT i = 0; i < half; ++i) {
+    for (UINT y = top; y < 66; ++y)
+      for (UINT i = 0; i < 296; ++i) {
         const auto* c = at + UINT64(y) * f.Footprint.RowPitch + i * 4;
         const int r = c[0], g = c[1], b = c[2];
-        for (int green = 0; green < 2; ++green) {
-          const int own = green ? g : r, other = green ? r : g;
-          if (own == 255 && !other && !b) ++m[green * 3], m[green * 3 + 2] = std::min(m[green * 3 + 2], i);
-          m[green * 3 + 1] += own - other > 100;
-        }
+        const UINT of = i < 200 ? 3 : 0;
+        if (r == 255 && !g && !b) ++m[of], m[of + 2] = std::min(m[of + 2], i);
+        m[of + 1] += r - g > 100;
       }
     if (out.mark[h][0] == 255)
       for (UINT y = 34; y < 46; ++y)

@@ -20,6 +20,7 @@ arguments.add_argument("--cap", type=float, default=0, help="pictures a second t
 arguments.add_argument("--missing", type=int, default=0, help="so many drawn pictures may be left out")
 arguments.add_argument("--hud", choices=("newer", "nearer", "none"), help="EYES_HUD=1: whose HUD a generated picture has to show, the newer drawn one's or the nearer one's; none: there is none in this part")
 arguments.add_argument("--reference", help="the same run with EYES_HUD=2: what is generated where there is no HUD")
+arguments.add_argument("--scene", help="a run with EYES_HUD=2, needed with --hud: how many pixels of the scene itself are nearly red in its drawn pictures")
 arguments.add_argument("--swapped", action="store_true", help="the reference has the eyes on the other sides")
 arguments.add_argument("--drawn", help="another run whose drawn pictures have to be the same, to the bit")
 arguments.add_argument("--short", type=int, default=0, help="so many frames may end before their last generated picture")
@@ -96,34 +97,49 @@ if o.still:
         if d and any(a[4][h][2] != d[4][h][2] for h in (0, 1)): bad(f"frame {a[1]}: a generated picture differs from the drawn one though nothing moves")
     if part and all(p[4][0][2] == p[4][1][2] for p in part): bad("both halves show the same eye")
 if o.hud:
-    # Green belongs to the HUD, red to what is drawn into the window after it; both are somewhere else in each frame. As many pixels as are drawn must be there in
-    # exactly that colour, at that frame's place, and no others that are nearly so: else something is missing, smeared or there twice.
+    # Red squares: on the left side of the row the HUD's, on the right those that are drawn into the window after it. They are somewhere else in each frame. As many pixels as are drawn must be there in
+    # exactly that colour, at that frame's place, and no others that are nearly so: else something is missing, smeared or there twice. The scene has a few such pixels itself in some frames: so many more
+    # may be there, and in a generated picture as many as in the two that it was mixed from (a mixture can be that red only where one of them is). In most frames there are none.
     marks = lambda run: [list(map(int, line.split())) for line in open(run + "/hud.txt")]
     rows = lambda run: (lambda b: [b[i:i + 1200] for i in range(0, len(b), 1200)])(open(run + "/hud.rows", "rb").read())
     have, row = marks(o.run), rows(o.run)
     other = dict()
     if o.reference:
         other = {tuple(p[1:4]): r for p, r in zip(read(o.reference, bad), rows(o.reference))}
-    compared = moving = 0
+    compared = moving = exact = asked = spare = 0
+    own = {p[1]: [(m[1], m[4]), (m[8], m[11])] for p, m in zip(read(o.scene, bad), marks(o.scene)) if not p[2]}  # of the scene, by frame and half
+    seen = {tuple(p[1:4]): r for p, r in zip(pictures, row)}
+    def cut(f, h, x, wanted):  # where the HUD's light goes beyond white in one of the two pixels that this one was squeezed from, the sum isn't the plain one: then not in the drawn picture either
+        a, b = seen.get((f, 0, 0)), other.get((f, 0, 0))
+        return a is None or b is None or abs(a[h * 600 + x] - wanted(b[(h ^ o.swapped) * 600 + x])) > 2
     for at, (_, f, i, c, halves, _) in enumerate(pictures):
         if not o.first <= f < o.until: continue
         shows = f - 1 if i and o.hud == "nearer" and 2 * i < c + 1 else f
         for h in (0, 1):
             m = have[at][h * 7:h * 7 + 7]
             want = [0, 0, -1, 0, 0, -1, 0] if o.hud == "none" else [400, 400, 210 + 4 * (shows % 4), 100, 100, 150 + 4 * (shows % 8), 0]
-            if m != want: bad(f"picture {at}, {i} of frame {f}, half {h}: red, green and pattern are {m}, not {want}")
+            of = [own.get(g, [None, None])[h ^ o.swapped] for g in ((f - 1, f) if i else (f,))]
+            if halves[0][2] == halves[1][2]: bad(f"picture {at}, {i} of frame {f}: both halves show the same eye")
+            if None in of: bad(f"frame {f}: no scene to compare"); continue
+            more = [sum(a[k] for a in of) for k in (0, 1)]
+            asked, exact, spare = asked + 1, exact + (not any(more)), max(spare, *more)
+            if any(m[k] != want[k] for k in (0, 2, 3, 5, 6)) or not want[1] <= m[1] <= want[1] + more[0] or not want[4] <= m[4] <= want[4] + more[1]: bad(f"picture {at}, {i} of frame {f}, half {h}: later, HUD and pattern are {m}, not {want}")
             if (f, i, c) not in other or o.hud == "none": continue
             mine, bare = [r[s * 600:s * 600 + 600] for r, s in ((row[at], h), (other[f, i, c], h ^ o.swapped))]
             layers = [((0, 0, 0), 0, 0)] * 200  # as anvil12_eyes_test.cpp draws them: colour, how much it covers, tolerance
             for begin, end, *layer in ((40, 80, (64, 25.5, 13), .5, 2), (100, 140, (51, 51, 25.5), 0, 2), (160, 180, (255, 128, 0), 1, 0)): layers[begin:end] = [layer] * (end - begin)
             for x, (colour, covers, tolerance) in enumerate(layers):
                 for k in range(3):
-                    wanted = min(255, colour[k] + (1 - covers) * bare[x * 3 + k])
-                    if abs(mine[x * 3 + k] - wanted) > tolerance: bad(f"picture {at}, {i} of frame {f}, half {h}: at {60 + x} it is {tuple(mine[x * 3:x * 3 + 3])}, not {wanted:.0f} in channel {k}"); break
+                    plain = lambda v: colour[k] + (1 - covers) * v
+                    wanted = plain(bare[x * 3 + k])
+                    if abs(mine[x * 3 + k] - wanted) <= tolerance or tolerance and (not i or any(cut(g, h, x * 3 + k, plain) for g in (f - 1, f))): continue
+                    bad(f"picture {at}, {i} of frame {f}, half {h}: at {60 + x} it is {tuple(mine[x * 3:x * 3 + 3])}, not {wanted:.0f} in channel {k}"); break
                 else: continue
                 break
             compared += 1
             if i and (f, 0, 0) in other: moving += bare != other[f, 0, 0][(h ^ o.swapped) * 600:(h ^ o.swapped) * 600 + 600]
+    print(f"the HUD in {asked} halves, {exact} of them without a pixel to spare, at most {spare}")
+    if not asked or spare >= 100: bad(f"{asked} halves with {spare} pixels to spare: a second square, of 100, needn't be noticed")
     if o.reference and o.hud != "none" and (not compared or not moving): bad(f"{compared} halves could be compared, in {moving} the scene moves")
 if o.drawn:
     theirs = {p[1]: [h[2] for h in p[4]] for p in read(o.drawn, bad) if not p[2]}

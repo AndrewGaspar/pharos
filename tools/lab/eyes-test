@@ -128,38 +128,38 @@ generated() {  # for frames() and hud()
 hud() {
   local on n kept=("${rules[@]}"); generated
   rules+=("watch compose $(number compose)")
-  # Where nothing of a HUD is, everything else is measured against this run. The stand-in's own pattern has to arrive to the bit in all of them.
-  EYES_HUD=2 run hud-bare "$on multiplier=4 hudless=1" picture 160 0 eye
-  shown hud-bare --multiplier 4 && said hud-bare 'generated pictures are made without the HUD' || bad "with an empty HUD the generated pictures are wrong"
+  # Where nothing of a HUD is, everything else is measured against this run: it is as long as the longest of them. The stand-in's own pattern has to arrive to the bit in all of them.
+  EYES_HUD=2 run hud-bare "$on multiplier=4 hudless=1" picture 240 0 eye
+  shown hud-bare --multiplier 4 --hud none --scene "$work/hud-bare" && said hud-bare 'generated pictures are made without the HUD' || bad "with an empty HUD the generated pictures are wrong"
   EYES_HUD=1 run hud-off "$on multiplier=4" picture 160 0 eye
   EYES_HUD=1 run hud-4x "$on multiplier=4 hudless=1" picture 160 0 eye
-  shown hud-4x --multiplier 4 --gaps .25 --hud newer --reference "$work/hud-bare" || bad "the HUD, or what is drawn after it, isn't in the generated pictures as it was drawn"
+  shown hud-4x --multiplier 4 --gaps .25 --hud newer --scene "$work/hud-bare" --reference "$work/hud-bare" || bad "the HUD, or what is drawn after it, isn't in the generated pictures as it was drawn"
   shown hud-4x --drawn "$work/hud-off" && [[ $(left hud-4x) == "$(left hud-off)" ]] || bad "taking the picture without the HUD changes what the game draws"
   ! said hud-4x 'frames behind' || bad "the pictures without the HUD run out"
   EYES_HUD=1 run hud-nearer "$on multiplier=4 hudless=1 hud=nearer" picture 120 0 eye
-  shown hud-nearer --multiplier 4 --hud nearer --reference "$work/hud-bare" || bad "generated pictures don't get the nearer drawn picture's HUD"
+  shown hud-nearer --multiplier 4 --hud nearer --scene "$work/hud-bare" --reference "$work/hud-bare" || bad "generated pictures don't get the nearer drawn picture's HUD"
   EYES_HUD=1 run hud-2x "$on multiplier=2 hudless=1" picture 120 0 eye
-  shown hud-2x --multiplier 2 --hud newer || bad "at 2x the HUD isn't as it was drawn"
+  shown hud-2x --multiplier 2 --hud newer --scene "$work/hud-bare" || bad "at 2x the HUD isn't as it was drawn"
   STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nswap=1\r\n') EYES_HUD=1 run hud-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=4 hudless=1" picture 120 0 eye
-  shown hud-swapped --multiplier 4 --hud newer --reference "$work/hud-bare" --swapped || bad "with the eyes on the other sides an eye gets the other's picture without the HUD"
+  shown hud-swapped --multiplier 4 --hud newer --scene "$work/hud-bare" --reference "$work/hud-bare" --swapped || bad "with the eyes on the other sides an eye gets the other's picture without the HUD"
   # The pass is missing for a while, as in a cutscene: no picture may show what isn't there, or miss what is. For ten frames after that the HUD is moved, as without this.
   EYES_HUD=3 run hud-gone "$on multiplier=4 hudless=1" picture 200 0 eye
-  { shown hud-gone && shown hud-gone --until 80 --multiplier 4 --hud newer && shown hud-gone --from 80 --until 110 --hud none && shown hud-gone --from 81 --until 119 --multiplier 4 && shown hud-gone --from 119 --hud newer &&
+  { shown hud-gone && shown hud-gone --until 80 --multiplier 4 --hud newer --scene "$work/hud-bare" && shown hud-gone --from 80 --until 110 --hud none --scene "$work/hud-bare" && shown hud-gone --from 81 --until 119 --multiplier 4 && shown hud-gone --from 119 --hud newer --scene "$work/hud-bare" &&
     shown hud-gone --from 121 --multiplier 4; } || bad "when the HUD's pass is missing for a while, a picture is wrong"
   EYES_HUD=1 EYES_SCRIPT='80:hudless=0 120:hudless=1' run hud-switched "$on multiplier=4 hudless=1" picture 200 0 eye
-  shown hud-switched && shown hud-switched --until 80 --hud newer && shown hud-switched --from 100 --until 120 --multiplier 4 && shown hud-switched --from 160 --multiplier 4 --hud newer || bad "switched while it runs, the HUD is wrong"
+  shown hud-switched && shown hud-switched --until 80 --hud newer --scene "$work/hud-bare" && shown hud-switched --from 100 --until 120 --multiplier 4 && shown hud-switched --from 160 --multiplier 4 --hud newer --scene "$work/hud-bare" || bad "switched while it runs, the HUD is wrong"
   EYES_HUD=1 EYES_SCRIPT='80:stereo=0 120:stereo=1' run hud-3d-off "$on multiplier=4 hudless=1" picture 240 0 eye
-  shown hud-3d-off --multiplier 4 --from 190 --hud newer && said hud-3d-off 'all copies given back' || bad "the HUD is wrong after 3D was off"
+  shown hud-3d-off --multiplier 4 --from 190 --hud newer --scene "$work/hud-bare" && said hud-3d-off 'all copies given back' || bad "the HUD is wrong after 3D was off"
   # What it can't do: from there on it is as without it, and the log says why.
   EYES_HUD=4 run hud-anew "$on multiplier=4 hudless=1" picture 160 0 eye
-  shown hud-anew && shown hud-anew --until 80 --hud newer && shown hud-anew --from 84 --multiplier 4 && said hud-anew 'gets a view written anew' || bad "a view that is written anew after the HUD's pass was recorded isn't noticed"
+  shown hud-anew && shown hud-anew --until 80 --hud newer --scene "$work/hud-bare" && shown hud-anew --from 84 --multiplier 4 && said hud-anew 'gets a view written anew' || bad "a view that is written anew after the HUD's pass was recorded isn't noticed"
   EYES_HUD=5 run hud-twice "$on multiplier=4 hudless=1" picture 160 0 eye
-  shown hud-twice && shown hud-twice --from 124 --multiplier 4 --hud newer && said hud-twice "the HUD's pass runs twice" || bad "a HUD's pass that runs twice in a frame disturbs the pictures"
+  shown hud-twice && shown hud-twice --from 124 --multiplier 4 --hud newer --scene "$work/hud-bare" && said hud-twice "the HUD's pass runs twice" || bad "a HUD's pass that runs twice in a frame disturbs the pictures"
   if [[ $GPU == software ]]; then
     broken=1
-    shown hud-off --hud newer >/dev/null && bad "nobody notices a HUD that the generator moves"
+    shown hud-off --hud newer --scene "$work/hud-bare" >/dev/null && bad "nobody notices a HUD that the generator moves"
     EYES_HUD=1 run hud-blind "$on multiplier=4 hudless=1 fault=quads" picture 120 0 eye
-    shown hud-blind --hud newer >/dev/null && bad "nobody notices that what is drawn after the HUD shows the scene through it"
+    shown hud-blind --hud newer --scene "$work/hud-bare" >/dev/null && bad "nobody notices that what is drawn after the HUD shows the scene through it"
     broken=
     EYES_HUD=1 EYES_NEW=60 gpu_validated run hud-validated "$on multiplier=4 hudless=1 hud=nearer" picture 110 0 eye || bad "the validated run with the HUD apart"
     states hud-validated
@@ -244,6 +244,11 @@ frames() {
   EYES_ANEW=80 EYES_CARRY=1 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run frames-carried-anew "$on" picture 200 0 eye
   shown frames-carried-anew --multiplier 4 --from 130 && cameras frames-carried-anew 200 && in_window frames-carried-anew && ! said frames-carried-anew "still isn't off" && grep -q 'another swapchain, 0 references' "$work/frames-carried-anew/output.txt" ||
     bad "after another swapchain the generated frames are wrong, or the old one is held: $(readout frames-carried-anew)"
+  # Many of them: each begins to count the card's work anew, and nothing of the last ones may stay taken. And ray tracing, which 3D ends for.
+  EYES_ANEW=60 EYES_ANEWS=14 run frames-anew-often "$on multiplier=4" picture 280 0 eye
+  shown frames-anew-often --multiplier 4 --from 232 && ! said frames-anew-often 'frames behind' || bad "after many swapchains nothing is generated any more: $(readout frames-anew-often)"
+  EYES_RAYS=80 EYES_RAYS_END=90 run frames-rays "$on multiplier=4 tracing=0" picture 160 0 eye
+  shown frames-rays && shown frames-rays --until 78 --multiplier 4 && shown frames-rays --from 82 --until 90 --multiplier 1 && ! said frames-rays 'frames behind' || bad "ray tracing that begins disturbs the generated frames"
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
   EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye
   shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
