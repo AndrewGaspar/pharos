@@ -484,6 +484,16 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
 | P8 | **Frame rate** | 56 pairs at 1080p | 3840x2160 with DLSS Performance and Quality, GPU load | 60 pairs a second, or 45 with frame generation at 2x (judgement) | the second eye may cost too much at this size: then share shadow maps and probes first (milestone 10) |
 | P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | the lab-only guard is in the code | long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
+| P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
+
+**The test that decides P10.** One eye (`anvil12-view`), photo mode, the same place on the ship, ray tracing off:
+
+1. A picture at rest, then `main,mvpbefore,mvpnow` at 0.5 m: the holes must be there, or the test says nothing.
+2. The same groups with `mphdepth` at 0.01 m, then at 0.5 m. Stop at the first Xid. The log must show one moved position in every main-view block of `MPHCullInstances*` and `MPHCullClusters*`, and no other row there.
+3. **Pass:** the cloth is as at rest, shifted by about 200 px, and nothing is missing that was there in step 1. **Fail:** the holes stay. Then the cause is another one; capture that frame.
+4. Then `passdepth` in the same way. It passes if nothing is lost; no fault that it would cure has been seen yet.
+5. For the hair: pictures at 0.2 and 0.3 m, and a capture in photo mode, which now holds the scissor rectangles. A straight cut that stays at the same x confirms the rectangle.
+6. In the second-eye build: the same groups at 0.065 m, right eye against left, at something within 1 m of the camera.
 
 P1 to P4 can share one start. After P5 and P6 the person can try it. Ray tracing stays off until then.
 **One wrong picture after a live change is acceptable** (coordinator, 2026-12-28): changes of distance or groups needn't be seamless. Writing over a block that the GPU may still be reading stays forbidden, because that can hang it.
