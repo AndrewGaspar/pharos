@@ -41,7 +41,11 @@ using Microsoft::WRL::ComPtr;
     if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), give_up();    \
   } while (0)
 namespace {
-constexpr UINT W = 1280, H = 720, in_flight = 2;
+#ifndef STAND_IN_WIDTH  // the target fanous-fg-test-4k has 3840 and 2160
+#define STAND_IN_WIDTH 1280
+#define STAND_IN_HEIGHT 720
+#endif
+constexpr UINT W = STAND_IN_WIDTH, H = STAND_IN_HEIGHT, in_flight = 2;
 UINT RW = W, RH = H;  // what the scene is rendered at
 ComPtr<ID3D12Device> dev;
 ComPtr<ID3D12CommandQueue> queue;
@@ -399,7 +403,7 @@ void ini(const char* section, const char* key, const char* value) {
 int main(int argc, char** argv) {
   const int frames = argc > 1 ? atoi(argv[1]) : 200, keep = argc > 2 ? atoi(argv[2]) : 0;
   const std::string mode = argc > 3 ? argv[3] : "walk";
-  if (mode == "upscale") RW = 960, RH = 540;
+  if (mode == "upscale") RW = W * 3 / 4, RH = H * 3 / 4;
   const bool hdr_mode = mode.starts_with("hdr");
   bool hdr = hdr_mode;
   freopen("result.txt", "w", stdout);  // Proton doesn't pass the output on
