@@ -215,7 +215,7 @@ From r15's and r18's pictures, r18's captured frame and the shaders. No new run,
   that can wait.
 - *Checked offline with the real code:* on the captured blocks it finds exactly these rows, the previous camera in the main pass and this frame's in the second, and changes two numbers in each (x and y).
 - **Three more passes ask a pyramid from an unmoved place.** `IndexedInstanceCulling*` and `ClusteredInstanceCulling*` (`b0/space5`, row 77) and `TerrainPatch_OcclusionCulling` (`b0/space3`, 188 bytes, row 8) are the
-  group `passdepth`: one entry a thing or patch. `HZBComputeDatabase` (`b0/space5`, 304 bytes, row 5, in `cull`) is copied to a buffer that the CPU can read (captured), so it may decide for both eyes: leave it.
+  group `passdepth`: one entry a thing or patch. Only the variants that ask a pyramid are in it. *Captured:* all that do so with the main camera in row 77 use the main view's matrix; light views use the others. `HZBComputeDatabase` (`b0/space5`, 304 bytes, row 5, in `cull`) is copied to a buffer that the CPU can read (captured), so it may decide for both eyes: leave it.
   `CullPassBatchesOcclusion` reads the main block and moves with `main`. The point clouds' test wasn't looked at.
 
 **Hair: a rectangle from the CPU cuts it, not the group `hair`.**
@@ -223,9 +223,24 @@ From r15's and r18's pictures, r18's captured frame and the shaders. No new run,
 - *Measured (r15, 0.379 m):* the sailor's hair ends in a straight vertical line at x = 502 of 1920; right of it the hair is there, left of it the head is bald. At 0.5 m all of it is gone, at 0.1 m it is whole.
 - *Captured (r18):* hair is drawn into a cut-out of the picture and then laid back. Its size and place come from the CPU: the viewport, `b0/space4` rows 10 to 13, the dispatch size. In one capture it begins at x = 501,
   in the other at 532. It leaves about 105 to 120 px around the heads at 1080p.
-- **Not explained by that alone:** a second man, about 1.5 m away, is bald at 0.5 m well inside the cut-out. A rectangle of his own would explain it (inferred). The capture didn't record scissor rectangles; the probe does now.
+- **Not explained by that alone:** a second man, about 1.5 m away, is bald at 0.5 m well inside the cut-out. A rectangle of his own would explain it (inferred). The capture didn't record scissor rectangles; the probe does now (tested in software only).
 - *Static:* moving the group `hair` can't help. Its planes only choose cells of the density volume, and its other rows place that volume.
 - *Expected at 0.065 m (calculated):* the margin is used up only by hair nearer than about 0.8 m. **Leave `hair` out**; look at close-ups and cutscenes later.
+
+### Hair too bright in the right eye (offline, 2026-12-28)
+
+**The hair asks its own shadow maps at the wrong place.** The maps are drawn from the lights as at rest, but the lookup starts from the moved camera.
+
+- *Measured:* one eye shows it too (r18, 0.1 m): the sailor's hair is 1.3 to 1.4 times as bright in the first photo and 1.07 times in the second, where the ship lay differently. There the red-haired man's red goes from 9 to 19 of 255. Both are back at distance 0. Their skin and clothes stay within 2 %.
+  In r19's pairs the hair's red differs by 0.8 at 0.01 m and 5.6 at 0.065 m. By lantern light mostly red grows, by daylight all colours by 1.9 times.
+- *Static:* `HairStrandsComputeLighting*` subtracts row 0 of the main block from a strand's place, and `main` moves that row. Then it multiplies by matrices in `b0/space3` (2,816 bytes, rows 22 to 85, four a view) that expect a
+  place relative to the **unmoved** camera. They lead into the hair's depth and opacity maps, for the sun and for lamps. So the lookup is off by the whole distance, and 6.5 cm is a third of a head: strands count as lit that lie deep in the hair.
+- **Not the cause (static):** the highlight, whose view direction uses the moved row 0, as it should; the screen-space lookups, whose matrices are relative to the camera on both sides; the CPU's cut-out, which only cuts.
+- That these matrices are the whole effect is inferred: they serve sun and lamps alike, and the fault shows with both. No run has tested it.
+- **The cure needs a new kind of rule.** For each of those rows: `w += (x, y, z) . right * distance`. The search by value can't find them, because the camera isn't in them. The same matrices are in the two passes that draw the
+  hair's shadow on skin and clothes, `HairStrandsDrawShadowMask*` and `HairStrandsDrawLocalShadowMask*` (`b0/space3`, 1,536 and 1,792 bytes bound, rows 2 to 65), so that shadow is off by the same distance.
+- **Lamps too:** both shaders read lamps' places, and the hair's lighting also the matrices of their shadow maps, from buffers, relative to the camera (static). Rules for constant blocks don't reach these: in the right eye a lamp stands 6.5 cm beside
+  its place, and its shadows are off as much. If lantern light on hair is still too bright after the cure, this is next. Whether the scene's own lighting does the same wasn't checked.
 
 ## GPU time per pass
 

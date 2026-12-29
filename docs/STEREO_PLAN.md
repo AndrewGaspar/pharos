@@ -486,7 +486,7 @@ The dark flying pieces still shift by 0 pixels in four of four places; which dra
 
 ### Still wrong in the right eye after r19
 
-- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause is open; no rule of the group `hair` was on.
+- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure needs a new kind of rule. No rule of the group `hair` reaches it.
 - **The debris** above, and at 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
 
 ### Steps to get there
@@ -504,14 +504,20 @@ The dark flying pieces still shift by 0 pixels in four of four places; which dra
 | P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | the lab-only guard is in the code | long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
 | P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
 
-**The test that decides P10.** One eye (`anvil12-view`), photo mode, the same place on the ship, ray tracing off:
+**The test that decides P10.** One start with one eye (`anvil12-view`, r13's DLL, which has run cleanly in r18; only the rule list is new), photo mode, the same place on the ship, ray tracing off, marks off. Stop at the first Xid.
+Prepared and rehearsed against a fake game; not run.
 
-1. A picture at rest, then `main,mvpbefore,mvpnow` at 0.5 m: the holes must be there, or the test says nothing.
-2. The same groups with `mphdepth` at 0.01 m, then at 0.5 m. Stop at the first Xid. The log must show one moved position in every main-view block of `MPHCullInstances*` and `MPHCullClusters*`, and no other row there.
-3. **Pass:** the cloth is as at rest, shifted by about 200 px, and nothing is missing that was there in step 1. **Fail:** the holes stay. Then the cause is another one; capture that frame.
-4. Then `passdepth` in the same way. It passes if nothing is lost; no fault that it would cure has been seen yet.
-5. For the hair: pictures at 0.2 and 0.3 m, and a capture in photo mode, which now holds the scissor rectangles. A straight cut that stays at the same x confirms the rectangle.
-6. In the second-eye build: the same groups at 0.065 m, right eye against left, at something within 1 m of the camera.
+| | Groups, distance | Passes if |
+|---|---|---|
+| 1 | `main`, 0.065 m | the hair is brighter than at rest, the back beside it isn't. It shows the fault, not a cure |
+| 2 | `main,mvpbefore,mvpnow`, 0.5 m | the holes are there (r18: 4.5 to 6.7 % of the cloth's patches gone, none at 0.1 m). If not, steps 3 and 4 say nothing |
+| 3 | with `mphdepth`, 0.01 m | exactly rows 7 and 6 move, in every block of both shaders |
+| 4 | with `mphdepth`, 0.5 m | the cloth is whole, shifted by about 200 px. If holes stay, the cause is another one: capture that frame |
+| 5 | with `mphdepth`, 0.065 m | nothing is lost; the hair is as in step 1 |
+| 6 | without `mphdepth`, 0.2 and 0.3 m | the hair's straight cut stays at the same x while the head moves: the rectangle is fixed |
+| 7 | with `mphdepth,passdepth`, 0.01 and 0.5 m | nothing is lost that was there in step 4 |
+
+After that the same groups in the second-eye build at 0.065 m, right eye against left, at something within 1 m of the camera. r13's DLL doesn't record scissor rectangles, so the second man's own rectangle stays open until a newer DLL captures a frame.
 
 P1 to P4 can share one start. After P5 and P6 the person can try it. Ray tracing stays off until then.
 **One wrong picture after a live change is acceptable** (coordinator, 2026-12-28): changes of distance or groups needn't be seamless. Writing over a block that the GPU may still be reading stays forbidden, because that can hang it.

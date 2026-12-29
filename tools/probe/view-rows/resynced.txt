@@ -21,7 +21,8 @@ look       4  48     0                                                    Cluste
 # in the second pass. mphdepth first and alone, then passdepth. Not run yet.
 mphdepth   4  23700  7                                                    MPHCullInstances*
 mphdepth   4  23684  6                                                    MPHCullClusters*
-passdepth  5  1456   77                                                   IndexedInstanceCulling*,ClusteredInstanceCulling*
+# Not the NoOcclusion variants: they don't read row 77, and light views that hold the main camera there use only those.
+passdepth  5  1456   77                                                   IndexedInstanceCulling,IndexedInstanceCullingNoLOD*,IndexedInstanceCullingRiver*,IndexedInstanceCullingShadow*,IndexedInstanceCullingProjectors*,ClusteredInstanceCullingNoClusters*,ClusteredInstanceCullingNoLOD*,ClusteredInstanceCullingProjectors*
 passdepth  3  188    8                                                    TerrainPatch_OcclusionCulling
 # All of the culling's view: also the eye for the level of detail and the planes, which change how many clusters are drawn. r8 moved these and hung.
 mph        4  23700  7,166-197,230-261,294-325,424-615                    MPHCullInstances*
