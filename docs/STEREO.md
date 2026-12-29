@@ -778,7 +778,8 @@ differs from its neighbour's, in pixels of 1920:
 | Parts | Measured | Apart, median | Apart, most |
 |---|---|---|---|
 | Enemy: shield and number | 60 of 60 frames | 0.0 | 0.1 |
-| Enemy: shield and health bar | 60 of 60 frames | 0.1 | 1.2 (one frame) |
+| Enemy: shield and the bar's frame | 60 of 60 frames | 0.1 | 1.2 (one frame) |
+| Enemy: shield and the bar's red end | 56 of 60 frames | 0.1 | 2.7 (above 0.6 in 3 frames) |
 | Quest marker in the world: icon and distance | 325 | 0.0 | 0.1 |
 
 - With dev.53 the bar stood 10 to 11 pixels off its shield in each eye, that is about 21 apart, and the number about 10 off in the middle.
@@ -793,6 +794,40 @@ differs from its neighbour's, in pixels of 1920:
 - Every rich text now has an `origin` in the dump. It is the bottom, middle or top of the text at its left, middle or right end, and for some HUD texts outside them.
 
 Not seen: an alerted enemy's "!", a soldier's label, and a label at the side of the screen or across a depth edge.
+
+**dev.54 still has gaps in an enemy's label, and its health bar can tear from the shield at a depth edge. dev.55 closes two of them** (found by replaying r4's
+triangles in `odyssey_markers_test`, 2026-12-28), but not the most common one: next paragraph. In r4 the parts mostly agreed because each found the same depth, not because each followed the one before:
+
+- The red end of the bar, there after a hit, is a sprite of its own (atlas 16x16 BC1, mask 128x16 BC4) that dev.54 doesn't know as part of the bar. It
+  finds its own depth, and the bar's frame and the shield after it start again with theirs. At a depth edge they can stand 11.7 pixels of 1920 apart.
+- Parts count as close together within a distance that shrinks with the label's own distance on the icon plane (w). But the game keeps labels at one size on the
+  screen from about w 2 on: bar and shield are 0.063 apart at w 2.1 (r2) and at 3.8 (r4), where dev.54 allows 0.053. So past w 3.2 the shield doesn't follow the bar.
+
+With dev.54's rules 264 of the replay's 52435 checks failed and with both changes none, but that replay left out the sprites without a size, and so missed the next fault.
+
+**The labels with dev.55** (live, 7e24f00eac52, aegis-entry r5 on rayblaster, 3840x2160, 2026-12-28: soldiers and a captain, level 48, at the Port of Nisaia;
+1190 recorded frames, measured in the pictures of both eyes, pixels of 1920). The bar's red end stands at most 0.3 from its shield (14 measured), a marker's or
+pointer's distance at most 0.5 from its icon (868), a suspicious soldier's sign at most 0.1 from its text (254), the number 0.0 in the median from its shield (6 of
+1038 over 1.5). But the health bar was more than 1.5 pixels, at most 10.8, off its shield or flame in 65 of 358 labels. Four causes, found in the draws of those frames:
+
+- A piece of the bar without a width (the lost or the full part) is a sprite of empty triangles. The shader dropped it and recorded nothing, so the next piece found no
+  leader and looked for its own depth. Every measured bar had such a piece. dev.54 does the same (replay).
+- A captain's name is drawn between bar and shield, and a shield followed only a bar.
+- A burning soldier has a flame in five layers instead of the shield, and it didn't follow the bar.
+- A sign above the shield is 0.103 above the number, and the limit was 0.1.
+
+**dev.56 closes these** (live in r6, 2026-12-28; numbers in PORTS.md): an empty sprite hands on the record of the part before it, a shield follows a captain's name, a flame the bar, and the limit is
+0.13. The replay now keeps the empty draws and uses each text's recorded origin where there is one (r4, r5). Labels torn, with made-up depth edges through them, so far more
+often than in the game (six looks at each frame, lavapipe; the last row on AMD for r5 too):
+
+| Rules | r4 | r5 |
+|---|---|---|
+| dev.54 | 129 of 360 | 297 of 2808 |
+| dev.55 | 119 of 360 | 297 of 2808 |
+| dev.56 | 0 of 360 | 12 of 2808 |
+
+r2 has none of 624 with dev.56. A traced one of r5's 12 is a single frame of a fast turn in which the game draws the bar and the name over it with different cameras
+(w 1.807 and 1.841). Not seen in r5: a red "!", and enemies past w 2.8, so the far labels are still checked only without the game.
 
 **Odyssey lays its texts out in x and z.** No text of r3 had an `origin`: the shader looked for it in x and y, as in Origins, where Odyssey's letters
 have no area, and then each letter decided for itself again (r3; the vertex shaders 09703824 and d0a1f529 scale the atlas by the local x and z).

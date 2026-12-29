@@ -209,7 +209,11 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 - **The shipped DLL:** 7 launches with 3D at 3840x2160, no Xid. Standing still, the GPU needed 12.9 ms a frame at full size and 8.7 ms at half size, both with DLSS Quality.
 - **Not run:** half size with Frame Generation or FSR, night, riding, cutscenes.
 
-Aegis 0.1.0-dev.54 (1e09fa906ba0), shipped to both PCs on 2026-12-28 after one start in the game (r4, 15 minutes, no driver error): in 3D an enemy's shield, number and health bar share one depth, as do a marker and its distance and the letters of a word (STEREO.md, "The labels with dev.54"). Not seen: an alerted enemy's "!".
+Aegis 0.1.0-dev.56 (3ce39bb40d2b), shipped to both PCs on 2026-12-28 after one start in the game (r6, from the lab save at the fort, about 9 minutes, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55"). Measured in 1298 recorded pictures: the health bar is within 0.4 px of its shield or icon in 95 % of 1336 measurements, 4 are over 1.5 px (largest 3.4, not all explained); the number within 0.2 px in 95 % of 716. Not seen in this run: a captain's shield, an alerted enemy's "!". Known gap: the white countdown ring around a burning soldier's flame sits about 22 px off it; Aegis has no code for that mesh.
+
+Aegis 0.1.0-dev.55 (7e24f00eac52), 2026-12-28, one start in the game (r5, 1056 s at a fort, no driver error), not shipped: the red end of a hit enemy's health bar stays with its label in 3D, but the bar itself was torn from the shield in 65 of 358 labels.
+
+Aegis 0.1.0-dev.54 (1e09fa906ba0), shipped to both PCs on 2026-12-28 after one start in the game (r4, 15 minutes, no driver error): in 3D an enemy's shield and number share one depth, as do a marker and its distance and the letters of a word (STEREO.md, "The labels with dev.54"). The health bar can still be torn from the shield at a depth edge ("The labels with dev.55"). Not seen: an alerted enemy's "!".
 
 Pharos v44 (d3d11.dll a9430f98c6ad) and Aegis 0.1.0-dev.53 (4a29a2462cbf), 2026-12-28: with `[stereo] mode=auto` the game follows the display Quiver starts it for (`QUIVER_DISPLAY_*`, "Play on"), and Quiver is told why the picture is flat (docs/STEREO.md). Lab-checked on rayblaster at 3840x2160, one start each for a 3D and a 2D entry in both games. Not run from Quiver on HypXRland with the real games.
 

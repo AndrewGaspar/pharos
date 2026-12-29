@@ -13,12 +13,13 @@ if [[ ${2:-} ]]; then
 import json, pathlib, sys
 kinds = {"8040438b60d002e2": 0, "c2d0ef4d50bd3bcf": 0, "76b57ce1598793e5": 1, "0970382431fed6e6": 2, "d0a1f52991574ea0": 2, "ec4421bb1ac101d3": 2}
 for f in sorted(pathlib.Path(sys.argv[1]).glob("[0-9]*.json")):
-    print("frame")
+    print("frame"); w = 2.5
     for d in json.loads(f.read_text())["draws"]:
         t = d["tri"]
-        if d["vs"] not in kinds or not t: continue
-        w = t[0][4]; tex = [(x or "-").split("@")[0] for x in d["tex"][:2]]
-        print("draw", kinds[d["vs"]], w, int(abs(w - 2.5) < .02), *tex, len(t), *(v for q in t for v in q[:4]))
+        if d["vs"] not in kinds: continue
+        w = t[0][4] if t else w  # a sprite without a size is listed without triangles; it belongs to the draw before it
+        tex = [(x or "-").split("@")[0] for x in d["tex"][:2]]
+        print("draw", kinds[d["vs"]], w, int(abs(w - 2.5) < .02), *tex, *(d.get("origin") or (99, 99)), len(t), *(v for q in t for v in q[:4]))
 PY
   args+=("$out/frames.txt")
 fi
