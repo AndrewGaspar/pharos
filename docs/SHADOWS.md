@@ -169,8 +169,10 @@ same reason: `CS_Skinning` never binds the main block. DLSS goes through Streaml
 - **Micropolygon culling** reads no main block; the group `mphdepth` matters more.
 - **Water:** none of Resynced's `Cbt` shaders.
 - **Hair block** `b0/space4`, 35,244 bytes: its rows are not resolved.
-- **Ray tracing:** `[Scalability_Custom] raytracing_mode` in the game's ini. No "off" was found. It was 1 while the menu showed Diffuse + Specular Everywhere, with `raytracing_gi=3` (live, r4); which of the two keys
-  the menu entry sets, and the number of the lowest mode, are open.
+- **Ray tracing:** there is no "off", only three modes: Diffuse Hideout Only, Diffuse Everywhere, Diffuse + Specular Everywhere (Ubisoft's technical Q&A). In the game's ini `raytracing_gi` was 3 and
+  `raytracing_mode` 1 while the menu showed the third (live, r4). So `raytracing_gi` is probably the menu entry's key and 1 its lowest number (inferred, not tried). The key names don't stand in plain
+  text in the program or the start-up archives (static), and no published settings file was found. The menu entry says nothing of a restart, though "Post Effects" on the same page does (live, r4): the next
+  start can choose the lowest mode in the menu and read the number from the ini.
 - **Streamline:** Shadows names `slSetTag`, not `slSetTagForFrame` or `slDLSSGGetState`. The squeezed eye for frame generation was shown only with NVIDIA's
   library 310.9.16; Shadows ships 310.2.1.
 - **How the picture reaches the window:** with frame generation set, Resynced draws into a buffer of Streamline's, and the generator's own queue copies it into the window. A build that doesn't
@@ -180,7 +182,7 @@ same reason: `CS_Skinning` never binds the main block. DLSS goes through Streaml
 **What a second-eye build for Shadows needs:** the game's name in `allowed()` (`anvil12_eyes.cpp`) and `read_games()` (`anvil12_eyes_switch.cpp`), the FSR library's name, and
 its own row list and package name (Andon).
 
-**Its next lab start.** The unmodified one is done (r4), except for the number of the lowest ray tracing mode. The next adds only the passive probe and captures single frames, which have to settle: the main block's size and rows; camera blocks
+**Its next lab start.** The unmodified one is done (r4). The next chooses the lowest ray tracing mode in the menu, adds only the passive probe and captures single frames, which have to settle: the main block's size and rows; camera blocks
 without a name; hair, and what row 254 is; GPU addresses in indirect arguments; the memory that second copies need; queues, predication, render passes and resolves; Streamline's
 viewport and tags, and which queue writes the window's buffers; acceleration structures at the lowest mode.
 
