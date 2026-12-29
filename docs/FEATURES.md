@@ -602,7 +602,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **Stereo 3D:** In 3D the minimap has no map: it is drawn with the world's camera instead of its own (dev.16 and dev.18; flat it is right, and Syndicate doesn't have the fault).
+- **Stereo 3D:** In 3D the minimap has no map: it is drawn with the world's camera instead of its own (dev.16 and dev.18; flat it is right, and Syndicate doesn't have the fault). dev.19 fixes it, checked only without the game.
 
 <details><summary>Notes and evidence</summary>
 
@@ -1056,7 +1056,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |
 | Check the start in 3D on an Odyssey 3D: flat splash and logos, then 3D without a doubled frame | Origins | 4 | 1 | 7 | nobody |  |
-| Give the map its own camera back when the game uploads it, as is done for the HUD (LUMIERE.md, "The minimap in 3D"), and look at it in one start | Unity | 4 | 1 | 7 | nobody |  |
+| One start of dev.19 in 3D: the minimap in both eyes | Unity | 4 | 1 | 7 | nobody |  |
 | Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check SDR and 3D on the present thread in the lab | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
