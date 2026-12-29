@@ -603,6 +603,31 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 **Zero separation can't find everything.** With both eyes in one place, the left eye's data in the right eye's hands looks right. A wrong history or motion vector shows only at a distance, so each step below is also judged there.
 
+### What r20 to r22 showed
+
+*Live and measured, 29 December 2026, 00:33 to 01:05, RTX 5090, the lab's second-eye build 3f2c07d9, on the ship in the rain, ray tracing and the game's frame generation off.* Three starts, three clean ends, no Xid. Rates are of photo mode unless it says otherwise.
+
+| | r20 | r21 | r22 |
+|---|---|---|---|
+| Question | does DLSS follow, what costs time | do the five new groups do harm | the size the person will play at |
+| Picture | 1920x1080, DLSS Quality from 1280x720 | the same | 3840x2160 half side by side, DLSS Performance (1344x756 to 2688x1512, the game enlarges the rest) and Quality (2560x1440) |
+| Groups | `main,mvpnow,mvpbefore,particles` | one at a time, then all nine | all nine and `lamplight=1` |
+| 2D | 120.3 fps | 121.2 fps | 110.3 / 99.6 fps |
+| 3D, 0.065 m | 58.9 pairs (62.2 at distance 0) | | 56.4 / 50.7 pairs |
+| 3D, running game | 50.6 | 49.5 | 50.8 with Performance (one stretch of 256 frames); not measured with Quality |
+| Video memory in 3D | 7.6 to 7.9 GB, 2,751 MiB more than 2D | | 8,488 / 10,090 MiB, 3,114 / 3,848 more |
+| Wrong motion, right eye | 0.35 % of the picture (r19: 0.8 %) | | 0.39 % |
+
+- **DLSS follows** (r20): both evaluations succeed, and the right eye is as sharp as the left.
+- **`tails=1` doesn't pay** (r20): reading falls to 0.23 ms, but the rate to 56.5 pairs, from 58.9. The picture is clean.
+- **The five groups do no harm** (r21). `debris` moves pieces by about 5 pixels that stood still before. `lamps`: seven moved, none left. `tiles`: clean, but no dark square was in view, so its use isn't shown. `hairlight`, `hairmask`: clean, but the hair was already equal in that light.
+- **Half side by side works** (r22): two whole halves, the HUD whole in both, `convergence` 3 and 0. 3D came on again after DLSS had changed its level in the same start. The views at the two levels differ, so the two rates aren't an exact pair.
+- **Once in each start the right eye began again by itself,** for 0.14 to 0.18 s. 3D never went off by itself.
+- **White splashes in one eye only,** in the running game: the part below.
+- **Not tested:** menus, map, loads and cutscenes in 3D; frame generation with 3D; the monitor itself; a long run; the package.
+
+**dev.3's lab build** (1dd7c4ca) passed the load test on the RTX 5090 (01:12 to 01:14): no fault, no Xid. Submission costs 0.99 and 0.90 ms more, as with 3f2c07d9 (1.00 and 0.92); the plan's limit is 0.44.
+
 ### The jagged edges: wrong motion vectors for fixed things
 
 **Solved: row 10 of `MPHPrecomputeInstanceMVP`,** the previous camera's place, group `mvpbefore`.
@@ -642,7 +667,7 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 ### Rain and debris: the particle draws
 
 **Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away most of the white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred). Some are left, for another reason: "White splashes in the right eye" below.
-The dark flying pieces still shift by 0 pixels in four of four places. A candidate is in the group `debris` ("Fourth build"); it hasn't run.
+The dark flying pieces shifted by 0 pixels in four of four places. **With the group `debris` they shift by about 5 pixels** (*live, r21*).
 
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
 - *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
@@ -653,7 +678,7 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 
 ### White splashes in the right eye
 
-**The draw isn't found, but it doesn't stand at the wrong place.** Seen on Edward's vest and gun, in the right eye only, in the running game (r20; r21 with all nine groups again). From saved pairs, looked at on 29 December 2026.
+**Very probable cause: the pass that makes new particles works out their places with the left eye's camera from the right eye's depth.** It is `SplashGPUSpawnBirth`; `SplashGPUUpdate` has the same fault for collisions. That fault is certain (static, captured). That it makes these splashes is inferred, and the saved pictures support it (measured, below). No run has tried a cure. The draws are right. Seen on Edward's vest and gun, in the right eye only, in the running game (r20; r21 with all nine groups again). From saved pairs, looked at on 29 December 2026.
 
 | Splashes that only one eye has, 0.065 m | right only | left only |
 |---|---|---|
@@ -662,11 +687,49 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 | running game, r20 `slow`, two pairs | 23 of 56; 14 | 6 of 28; 12 |
 | running game, r21 `world` | 23 | 20 |
 
-- *Measured:* with the world stopped, splashes shift with the things they sit on. In r20's `world` only 3 of the 23 that both eyes have are near a shift of 0. The surplus ones are whole and sharp, sit on the right eye's own surface, and have no partner in the left picture between -200 and +300 pixels.
+- *Measured:* with the world stopped, splashes shift with the things they sit on. In r20's `world` only 3 of the 23 that both eyes have are near a shift of 0. The surplus ones are whole and sharp and have no partner in the left picture between -200 and +300 pixels.
 - *Measured, so ruled out:* wrong motion vectors that make DLSS drop its history. At all 43 the vectors of both eyes agree (middle error 0.00 pixels). Rain streaks, as short-lived, are equally bright in both eyes.
-- *Captured:* the game's named passes `SpawnRainSplashes`, `SimulateSplashes` and `RenderRainSplashes` ran in none of 15 captured frames, though splashes are in the picture. So they probably come from the unnamed particle draws (640x360, 4 samples, the group `particles`); which one isn't known, their shaders aren't in the bank.
-- **What is left (inferred):** a splash is born only while time runs, and the births differ between the eyes: either their data differ, or the birth asks the eye's own depth picture.
-- **What decides it, without another start:** in a run that is due anyway, two pairs in the *running* game with 3D on at distance 0. No such pair exists; those at 0 so far are photo mode. If the surplus stays, the data or their order differ; if it goes, the birth depends on the view. In the same run `shaders=1` for the unnamed particle shaders (local only), and `record=1` once.
+- *Captured:* the game's named passes `SpawnRainSplashes`, `SimulateSplashes` and `RenderRainSplashes` ran in none of 15 captured frames. The rain simulation (`SimulateRainDrops`) writes a list of hits that nothing reads there.
+
+**How a particle is born** (*static:* `splashspawn.hlsl`, `splashupdate.hlsl`; *captured:* bindings in 11 frames)
+
+- All particles live in one 128 MB buffer, simulated by the GPU once a frame: `SplashGPUUpdate`, `SplashGPUStateUpdate`, `SplashGPUSpawn` (some frames), `SplashGPUSpawnBirth`. "Splash" is the engine's name for all its particles. About half to three quarters of the unnamed 640x360 draws read it. Those whose number comes from the GPU (`SplashGPUPrepareRender…` writes it; vertex shaders `2dc63791`, `f9f2a3d1`, `b02cc195`, `881901c3`, `09dd04da`) show what the GPU gave birth to, so the white splashes are very probably among them (inferred). Those with a number from the CPU (such as `3d394b6b`, 64 pieces a time) show particles that the CPU sends, the same for both eyes.
+- One way of being born: take a random place **in the picture**, read depth and normal there, and work out the place in the world with a camera. The normals are this frame's (captured), so it isn't last frame's data. Which depth picture it is goes by an index that the captures don't show.
+- That camera comes from a block of its own, `b0/space3`, 520 bytes: row 4 its rotation, **row 7 its position, row 6 the shift from world to view**. In a captured frame rows 6 and 7 are the main camera's, to six digits. **No rule of ours covers this block**, so in the right list it stays the left eye's, while depth and normals are the right eye's own.
+- So in the right eye a new particle stands 65 mm to the left of the surface that it was born on. Inside a surface that looks right, because it then matches the left eye's particle. Near the left edge of Edward, a mast or a rail it hangs in the air beside it, with nothing in front to hide it.
+- Both eyes simulate on buffers of their own, each once a frame. Nothing runs twice on shared data, and no eye gets the other's or an older list.
+- **Photo mode is equal because the simulation doesn't run there:** in the one captured frame of photo mode these four passes are missing (r11, frame 7; also in frame 6, whose state isn't recorded). The right eye then shows the copy that it got from the left.
+
+**Checked against the pictures** (*measured,* five pairs of the running game, r19 to r21, 0.065 m; parallax found by comparing the two pictures). "Hangs" means: exactly one parallax to the right there is a near surface, and the splash's own place is farther away or unclear.
+
+| | places | hang |
+|---|---|---|
+| splashes only the right eye has | 117 | 55 (47 %) |
+| splashes both eyes have | 268 | 31 (12 %) |
+| random places at the same heights | 2,394 | 420 (18 %) |
+
+*Not explained:* why r20's `world` has so many more on the right (43 against 6), while r21's is nearly even (23 against 20). This fault makes unmatched ones in both eyes; those of the left sit on a surface, where they may be harder to see (inferred). r19 has the fault too: `particles` cured the draws, not the births.
+
+**Moving rows 6 and 7 is not the cure.** Each eye would then have its splashes on the right surface, but at the same place *in the picture*, so on different spots of the surface. They would seem to float at the screen's depth.
+
+**Cure, to build: one simulation for both eyes** (`[eyes] share=splashes`, live, empty at first).
+
+1. In the left list, right after `SplashGPUSpawnBirth`, copy three buffers into the right eye's: the particles (128 MB), the counters (320 KB) and the events (128 KB).
+2. In the right list leave out those four passes, and the clear of the counters before them. All are in one list (captured), and each right list runs directly after its left one (static, our code), so the copy is in time.
+3. Everything after that stays per eye: `SplashGPUPrepareRender…`, sorting, lighting, drawing.
+
+- Cost: one copy of 128 MB, about 0.1 to 0.3 ms (calculated), less what the four passes cost, which nobody has timed. If it is too much, copy only the part in use.
+- Goes back to two simulations if one of the passes, the list or a buffer isn't as expected; one line in the log.
+- *Test in software first:* particles born at random places in the picture, in front of an edge. Without the switch the test must find unmatched ones, with it none.
+- The rain simulation takes new drops from a table through one shared counter, so the order of the GPU's threads decides, and the two eyes' drops can drift apart (static). Not seen so far. The same cure would fit.
+
+**What one run in the running game has to show** (no new build needed; `finish` and photo mode don't help):
+
+| | Take | If this is the cause | If not |
+|---|---|---|---|
+| 1 | two pairs at distance 0, at least 10 s after 3D came on | no surplus in either eye: camera and depth are the same | a surplus stays: the two simulations drift apart by themselves. The same cure helps |
+| 2 | two pairs at 0.065 m, same place | the surplus is back, beside left edges | |
+| 3 | the 520-byte block of `SplashGPUSpawnBirth` in the same frame, written down by a `look` rule (one line in the row list) | row 7 is the left camera in both eyes | |
 
 ### Why the right eye's DLSS history began anew by itself
 
@@ -687,14 +750,14 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 - *Static:* the vertex shader takes the volume to the picture with the matrix in rows 0 to 3 of `b0/space3`, one block per light, made by the CPU. Our search doesn't recognise it, because the light's own place is in it.
 - *Inferred:* the right eye therefore gets the left eye's tiles. **That doesn't explain the dark patches (corrected 2026-12-28, static):** the lamps' places aren't moved either, so light and tiles fit each other.
 - **`lamps` alone isn't complete.** Lamps' places and shadow matrices are in two buffers that the CPU fills, relative to the unmoved camera, so lamp light and its shadows have no depth in the right eye. The cure (changed records for the right eye's own copy, `lamplight=1`), and another
-  suspect for the dark patches (row 1 of `DeferredLightingTilingClassifier*`, the group `tiles`), are in [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye". Both are built; neither has run.
+  suspect for the dark patches (row 1 of `DeferredLightingTilingClassifier*`, the group `tiles`), are in [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye". Both are built and ran without harm in r21 and r22; no dark patch was in view.
 - **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
 - With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
 
 ### Still wrong in the right eye after r19
 
-- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure is built and hasn't run: `hairlight` ("Third build"). No rule of the group `hair` reaches it.
-- **The debris** above, and at 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
+- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure is built: `hairlight` ("Third build"). It ran without harm in r21, but the hair was already equal in that light, so the cure isn't shown. No rule of the group `hair` reaches it.
+- **White splashes** in the running game, above. At 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
 
 ### Steps to get there
 
@@ -704,11 +767,11 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
 | P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0, **together with** changed lamp and shadow records for the right eye. For the dark squares, on its own: the group `tiles` | above | the run itself, with a lantern within 3 m; raw values of the decals' `b0/space4` | edges of lamp light on the deck shift like the deck; no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
 | P4 | **Submission under 0.44 ms.** The fourth build has the answers to test: 16 blocks at a time, and `tails=1`. *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this: its constants lie in system memory. **Probable cause then:** r19's threads took 2 blocks at a time, r16's 16; r20 shows that this is a small part of it (0.90 against 0.83 ms, "Why the reads were slow"). *Measured outside the game (28 December, RTX 5090, CPU reads of the card's memory, idle card, so only ratios count):* 2.94 MB on six threads took 6.6 ms with r16's loop, 13.0 with r19's, 7.2 with r19's at 16 at a time, 15.2 with 64-byte loads; the 330 KB that `tails=1` leaves took 0.2 ms, and all of it from cached memory 0.1 | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
-| P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
-| P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
+| P5 | **DLSS for each eye** (below) | **done** (live, r20 to r22): both succeed, equally sharp, also after a change of level | while turning | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
+| P6 | **Output for the monitor and screen depth** (below) | live in the lab (r22): two whole halves, HUD whole in both, `convergence` 3 and 0 | the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
-| P8 | **Frame rate** | 62.2 pairs at 1080p (r20); at 3840x2160 half side by side 56.4 with DLSS Performance and 50.7 with Quality (r22) | GPU load and `[times]` | 60 pairs a second, or 45 with frame generation at 2x (judgement) | 60 is missed at 3840x2160: "Sharing work between the eyes" |
-| P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | packaged and tested offline ("The mod Sternlight" below); installed nowhere | r20 and r21 first, then long runs with the package | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
+| P8 | **Frame rate** | 62.2 pairs at 1080p (r20); at 3840x2160 half side by side 56.4 with DLSS Performance and 50.7 with Quality (r22) | `[times]`; the card's load at 3840x2160 (1080p: 84 %, r23) | 60 pairs a second, or 45 with frame generation at 2x (judgement) | 60 is missed at 3840x2160: "Sharing work between the eyes" |
+| P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | packaged and tested offline ("The mod Sternlight" below); installed nowhere | a start of the package, then long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
 | P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
 
 **The test that decides P10.** One start with one eye (`anvil12-view`, r13's DLL, which has run cleanly in r18; only the rule list is new), photo mode, the same place on the ship, ray tracing off, marks off. Stop at the first Xid.
@@ -877,7 +940,7 @@ buffers, and one that gives each copy its own memory about 7.2 GB before those. 
 
 ## Sharing work between the eyes
 
-*Design, 29 December 2026. Nothing of it is built. Evidence: r20 and r22 (live), captured frames without ray tracing, shader listings.*
+*Design, 29 December 2026. Nothing of it is built. Evidence: r20, r22 and r23 (live), captured frames without ray tracing, shader listings.*
 
 **The resolution hardly matters, so most of the cost is work that doesn't depend on it, done twice** (measured, RTX 5090, photo mode, the ship):
 
@@ -888,7 +951,21 @@ buffers, and one that gives each copy its own memory about 7.2 GB before those. 
 | 2560x1440, 3840x2160 (r22, Quality) | 99.6 fps, 10.0 ms | 50.7 pairs, 19.7 ms | 9.7 ms |
 
 - Quality draws 3.6 times Performance's pixels and costs 1.0 ms more in 2D. Carried on to zero pixels, about 8.7 of Quality's 10.0 ms don't depend on the rendering resolution (calculated; it assumes a straight line).
-- **Not proved: that the card is the limit.** Nobody has measured its load in Resynced. The game's threads record everything twice as well, and a limit there would look the same. One hint for the card: 0.07 ms less work at submission didn't change 62.2 (r20). **Measure this first,** in a run that is due anyway: the card's load in 2D and 3D, and `[times]` once with the one-eye build. If the CPU is the limit, leaving out draws in the right list still helps there, but less can be said about how much.
+
+**Which side is the limit: mostly the card, but not alone** (*measured, r23, 29 December 2026, RTX 5090, 1920x1080 with DLSS Quality, photo mode, one place, nvidia-smi once a second for 15 s each*):
+
+| | frames | card's load | busy a frame | idle a frame | clock, power |
+|---|---|---|---|---|---|
+| 2D | 120.7 fps, 8.3 ms | 83 % | 6.9 ms | 1.4 ms | 2872 MHz, 239 W |
+| 3D, 0.065 m, nine groups, `lamplight=1` | 62.4 pairs, 16.0 ms | 84 % | 13.5 ms | 2.6 ms | 2872 MHz, 243 W |
+
+- "Load" is the share of time in which the card ran anything. The two columns after it are calculated from it.
+- So the card works 6.6 ms longer for the second eye, and waits 1.2 ms longer. Filling all of its waiting would give 74 pairs at most; only less work on the card gives more than that.
+- Our own work at submission is 1.0 ms a pair (0.13 finding, 0.78 reading, 0.11 moving and writing). It is about as long as the additional waiting, so it may be its cause (inferred). A change of 0.07 ms there didn't show in r20.
+- The clock stays at its top and the power is low for this card. That fits work that isn't pixel shading: culling, geometry, many small passes that wait for each other (inferred).
+- Not known: which thread of the game the card waits for, and the same figures at 3840x2160. `[times]` in the one-eye build would give the time of each pass, and nobody has run it in Resynced. **Take it before step 2 below is built.**
+
+**The CPU's part.** The game records about 10,900 to 13,100 calls a frame, and we record each a second time on the game's own threads (counted in three captures). 15 to 17 % of them belong to drawing into the light views. What a call costs hasn't been measured. At 0.1 to 0.3 microseconds (assumed) the second recording is 1 to 4 ms of thread time, spread over several threads, and leaving out the light views saves 0.2 to 0.6 ms of that. How much of it shortens a frame is unknown.
 
 **What is the same for both eyes.** A pass counts as independent if neither it nor anything it reads, directly or through other passes, depends on the moved camera (captured bindings and static shader reads, one frame; whole buffers, so it errs towards "dependent").
 
@@ -896,6 +973,7 @@ buffers, and one that gives each copy its own memory about 7.2 GB before those. 
 |---|---|---|---|
 | **Shadow maps:** sun cascades 3072x3072x4, the fog's sun map 3184x3184, others from 512 to 3196 | 191 to 230 of 518 to 690 draws, about a third (five captures) | their blocks hold the lights' own cameras, which we don't move (captured) | 0.8 to 1.0 ms. Mirage: 0.47 of 4.5 ms, 10 % (measured) |
 | Culling for those views | 50 to 64 dispatches with the same blocks, some of them drawing | the same, but it shares scratch buffers with the main view's culling | unknown; Mirage's 1.25 ms are for main view and shadows together |
+| **Particles** (`SplashGPUUpdate`, `…StateUpdate`, `…Spawn`, `…SpawnBirth`) | 3 to 7 dispatches in one list | they *do* read the eye's camera and depth, but **should** be the same for both: "White splashes in the right eye" | unknown, less one copy of 128 MB (0.1 to 0.3 ms). Done for the picture, not for the time |
 | **Cube maps** (blend, convolve, normalise) | 18 dispatches | independent | 0.1 to 0.3 ms (Mirage 0.12) |
 | **Sky tables, ocean waves, wind on grass, marks in the terrain** | some 60 dispatches | independent, except those that read row 0 or 57: `AerialPerspectiveSkyViewLUT`, `AerialPerspectiveCloudsIrradianceLUT`, `WaterComputeHeightsDetailedWaves`, `FoamGenerationShoreWavesAttenuation` | 0.1 to 0.4 ms (Mirage: sky and noise 0.19, simulation 0.08) |
 | **Skinning** | 17 dispatches | *nearly* the same, see below | small |
@@ -915,17 +993,21 @@ The right list leaves out the clears, discards and draws into such a map. Before
 - **Cost of the copies:** 75 MB for the cascades and about as much for all others, so 0.1 to 0.3 ms (calculated from the card's memory speed, not measured). It comes off the saving above. A map that isn't redrawn isn't copied.
 - **It switches live,** because the right eye's own map is always there: with the switch off, the next frame draws it again. No new start of the right eye, no lost DLSS history.
 
-### The first two steps
+### The first steps
+
+**Order (29 December 2026): particles first, then the sun's shadow maps, then cube maps.** Particles are the safest: buffers only, all in one list, no memory shared with other textures, and it removes a fault that shows. Shadow maps bring the most time. Cube maps are as safe, but their 0.1 to 0.3 ms are below the 2 % (0.3 to 0.4 ms) that a step has to show, so they can't prove themselves alone.
 
 | | What | Switch, empty at first | Taken only if | Goes back to drawing when |
 |---|---|---|---|---|
-| 1 | Shadow maps: the sun's cascades first, then the fog's sun map, then the others | `[eyes] share=shadows` | depth only, square, at least 512; every draw into it has a block with a camera that isn't the main one; drawn on the direct queue | a draw into it has the main camera, or no block that we know; another texture in the same memory is used in the same list |
-| 2 | Cube maps, then the independent sky and ocean passes | `[eyes] share=shadows,cubes` | every pass that writes the texture is on a list of names, made from the shader bank and the captures | any other pass writes it |
+| 1 | Particles: one simulation for both eyes, see "White splashes in the right eye" | `[eyes] share=splashes` | the four passes, the clear before them and the three buffers are found in one list, in the known order | anything there is different, or a pass between writes one of the buffers |
+| 2 | Shadow maps: the sun's cascades first, then the fog's sun map, then the others | `[eyes] share=shadows` | depth only, square, at least 512; every draw into it has a block with a camera that isn't the main one; drawn on the direct queue | a draw into it has the main camera, or no block that we know; another texture in the same memory is used in the same list |
+| 3 | Cube maps, then the independent sky and ocean passes | `[eyes] share=shadows,cubes` | every pass that writes the texture is on a list of names, made from the shader bank and the captures | any other pass writes it |
 
 - **Kill switch:** `share=` empty, live, for each step alone. Any doubt while running turns that map back to drawing for the rest of the run, with one line in the log.
 - **Proof before it counts:** `share_check=1` draws the right eye's map as today, compares it with the left's on the card and logs how many texels differ. A map with a difference is never shared. That also shows whether the culling before it really gives the same for both eyes. The first run in the game uses only this, so the picture can't change.
 - **Test program, in software first:** a light's view in a list that draws, reads and hands back; a map drawn over several lists; a map whose memory is used again. As cases that must fail: a map drawn with the main camera, a copy left out, a copy in the wrong order.
-- **Passes if** both eyes look as before (the pair's difference within its usual noise), no Xid, and a pair is at least 2 % faster, as milestone 10 asks.
+- **Passes if** both eyes look as before (the pair's difference within its usual noise), no Xid, and a pair is at least 2 % faster, as milestone 10 asks. Particles pass if no splash of the running game is in one eye only beyond what photo mode shows, and a pair isn't slower.
+- `share_check` for particles compares the three buffers after both simulations. At distance 0 it says whether they drift apart by themselves.
 - **After that:** row 65 and skinning, and the culling of the lights' views, once `[times]` says what they cost.
 
 ## Sharing ray-traced lighting between the eyes
