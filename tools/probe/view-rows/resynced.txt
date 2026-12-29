@@ -1,21 +1,47 @@
 # Black Flag Resynced: the rows of constant blocks that the sideways move may change (docs/ANVIL12_VIEW.md).
 # A shader that reads the block takes these rows for the camera (static, judged from the shader bank, 2026-12-27).
 #   group  space  declared bytes  rows  shaders
-# rows: the first row of a field; 2-7 any of them; 23+45 every 45th from 23. shaders: name patterns as probe-report prints them last,
-# * for every pipeline that binds the slot (space 1 only: the main camera's block is recognised by content too), or
-# "unnamed" for pipelines whose shaders aren't in the bank.
+# rows: the first row of a field; 2-7 any of them; 23+45 every 45th from 23. c0: a matrix to clip space starts there, which may carry an
+# object: the search by value can't find that, so only the rule says it. r22-85: rows of matrices that take a place relative to the camera, by the
+# rule alone too. Both in the second-eye build only. shaders: name patterns as probe-report prints
+# them last, * for every pipeline that binds the slot (space 1 only: the main camera's block is recognised by content too), "unnamed" for
+# pipelines whose shaders aren't in the bank, or "unnamed@26,54" for those of them that draw into targets of these formats (second-eye build only).
 main       1  5156   0,1,4,16,32,44,52,57,59,65,83                        *
 # The water tree splits triangles by their size on screen, with this view-projection, and merges them by their distance to row 0 of the
 # main block. Moved apart, the same triangle could split and merge every frame.
 main       3  552    0                                                    CbtClassifyWorldSpaceTriangleArea
+# Matrices that carry an object: a lamp's volume in its tiles, and rain and debris drawn into half-size targets with 4 samples.
+lamps      3  168    c0                                                   TiledZBinLightsRenderVolume*Shape*
+particles  4  512    c9                                                   unnamed@26,54
+# Hair in the second eye. Its shaders take a place relative to the camera, from row 0 of the main block, which moves, and ask the hair's own
+# shadow maps with matrices made for the unmoved one: r22-85 is 16 matrices of four rows, and each row's w gets (x, y, z) . right * distance.
+# Static: the same rows and the same sum in all variants (docs/ANVIL12_VIEW.md, "Hair too bright in the right eye"). hairlight is the
+# light on the hair, hairmask the hair's shadow on skin and clothes. Not run in the game yet; second-eye build only.
+hairlight  3  2668   r22-85                                               HairStrandsComputeLighting*
+hairmask   3  1404   r2-65                                                HairStrandsDrawShadowMask*
+hairmask   3  1788   r2-65                                                HairStrandsDrawLocalShadowMask*
+# Never moves: only written down when a frame is recorded ([eyes] record=).
+look       3  196    0                                                    MPHPrecomputeInstanceMVP*
+look       3  2668   22                                                   HairStrandsComputeLighting*
+look       4  32     0                                                    ClusteredDecalsCullCluster,ClusteredDecalsCullHighCluster
+look       4  48     0                                                    ClusteredDecalsCullZSection
+# Only the place from which the depth pyramid is asked: whether a thing counts as hidden, nothing else. Without them the right eye loses pieces
+# of things beside a nearer one (docs/ANVIL12_VIEW.md, "Pieces missing"). Row 7 or 6 holds the previous camera in the main pass and this frame's
+# in the second pass. mphdepth first and alone, then passdepth. Not run yet.
+mphdepth   4  23700  7                                                    MPHCullInstances*
+mphdepth   4  23684  6                                                    MPHCullClusters*
+# Not the NoOcclusion variants: they don't read row 77, and light views that hold the main camera there use only those.
+passdepth  5  1456   77                                                   IndexedInstanceCulling,IndexedInstanceCullingNoLOD*,IndexedInstanceCullingRiver*,IndexedInstanceCullingShadow*,IndexedInstanceCullingProjectors*,ClusteredInstanceCullingNoClusters*,ClusteredInstanceCullingNoLOD*,ClusteredInstanceCullingProjectors*
+passdepth  3  188    8                                                    TerrainPatch_OcclusionCulling
+# All of the culling's view: also the eye for the level of detail and the planes, which change how many clusters are drawn. r8 moved these and hung.
 mph        4  23700  7,166-197,230-261,294-325,424-615                    MPHCullInstances*
 mph        4  23684  6,165-196,229-260,293-324,423-614                    MPHCullClusters*
 mph        5  23108  193-224,257-288                                      MPHCullBVH*
 # The matrices of the micropolygon objects: the camera's place now, and in the previous frame for their motion. The matrices beside them have
-# no translation. Not run yet.
+# no translation. Move both with main: r18 (live) showed that mvpbefore removes the smear of masts and rail; mvpnow changes nothing that shows.
 mvpnow     3  196    4                                                    MPHPrecomputeInstanceMVP*
 mvpbefore  3  196    10                                                   MPHPrecomputeInstanceMVP*
-# The previous view, view to world. No shader in the bank reads it at a fixed row; unnamed ones may. Not run yet.
+# The previous view, view to world. No shader in the bank reads it at a fixed row; unnamed ones may. r18: no fault, no visible effect.
 before     1  5156   8                                                    *
 cull       2  15032  899                                                  CullInstancesBinary*
 cull       4  1080   12-27                                                CullPassBatches*Frustum*
@@ -26,6 +52,7 @@ light      3  2360   1                                                    Deferr
 light      3  6480   5,6                                                  VolumetricFog_*
 light      5  6316   1                                                    VolumetricFog_LightCullmask*
 light      7  112    0                                                    SunSkyModelClouds
+# Neither brings back hair that is missing at 0.4 m and more: a rectangle from the CPU cuts that (docs/ANVIL12_VIEW.md, "Hair").
 hair       3  17384  1-6                                                  HairStrandsCulling
 hair       3  17384  23+45                                                HairStrandsProcessGuide*,HairStrandsWriteGuides*WriteDensityData*
 # The state of these lives on from frame to frame: last, and one at a time.

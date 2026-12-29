@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | lab ! | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -333,6 +333,10 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
 
+**Known problems:**
+
+- **Enemy labels stay together, and HUD text stays flat:** The white countdown ring around a burning soldier's flame sits about 22 px off the flame.
+
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
@@ -364,7 +368,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | lab | Since Aegis dev.54. Measured on two citizens' labels near the middle of the screen, the quest marker with its distance, and the pointer to a target off the screen. An alerted enemy's "!", a soldier's label and labels at the screen's side are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54"; r4 |
+| Enemy labels stay together, and HUD text stays flat | lab | Since Aegis dev.54; health bars whole since dev.56, measured in fights at a fort. An alerted enemy's "!" is unseen, and so is a captain's shield with dev.56. | [STEREO.md](STEREO.md) "The labels with dev.54" and "The labels with dev.55"; [PORTS.md](PORTS.md); r4, r5, r6 |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -512,7 +516,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **DLSS Frame Generation:** Up to dev.21 it can drop to about 24 rendered fps in SDR where the game does 150 without it (r169). dev.23 fixes it: 45 rendered of 90 shown at 3840x1080 in SDR, 3D and HDR (RTX 5090, 2026-12-28, r223 to r225).
+- **DLSS Frame Generation:** In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected. dev.23, shipped to rayblaster on 2026-12-28, holds 45 rendered of 90 shown at 3840x1080 in SDR and 3D (RTX 5090); the scene of r169 wasn't repeated.
 
 <details><summary>Notes and evidence</summary>
 
@@ -627,7 +631,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | lab |  | [LUMIERE.md](LUMIERE.md), HDR on a desktop monitor; r134 to r139 |
 | HDR in a Quiver stream | lab |  | [LUMIERE.md](LUMIERE.md) "capture peaked at 999.375 nits"; r115 |
 | HDR in 3D | no | As Syndicate. | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Live HDR SBS results"; r104 |
-| Stereo 3D | lab | Off by default, called experimental. The minimap has its map in 3D from dev.19. Eagle Vision in 3D is unseen. | [LUMIERE.md](LUMIERE.md) "Full-width Rayblaster gameplay" and "The minimap in 3D"; r84, r93, r176 |
+| Stereo 3D | lab | Off by default, called experimental. The minimap shows the map in 3D since dev.19 (live, one place). | [LUMIERE.md](LUMIERE.md) "Full-width Rayblaster gameplay"; r84, r93 |
 | Full or half width, and 3D streams | lab |  | [LUMIERE.md](LUMIERE.md) "Full-width Rayblaster gameplay"; r84 |
 | 3D with FSR | built |  | [FSR.md](FSR.md), Gaslight and Lumière |
 | Markers and crosshair at their target's depth | no | The whole HUD lies flat. | static: src/ports/anvil11_stereo.cpp |
@@ -891,7 +895,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no | Lab build only, nothing shipped. Both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r16, live, 2026-12-28), at about 56 pairs a second at 1080p. In the right eye rain has no depth, edges are jagged and lamps leave square dark patches. No DLSS in 3D yet, and no output for a 3D display. | [STEREO_PLAN.md](STEREO_PLAN.md) "Playable on the Odyssey 3D"; r16 |
+| Stereo 3D | no | Lab build only, nothing shipped. Both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r19, live, 2026-12-28), at about 53 pairs a second at 1080p. The jagged edges are gone and rain has depth. In the right eye dark debris has no depth and the hair is too bright; whether lamps still leave dark patches is untested. DLSS for the right eye, the screen's distance and half side by side are built and tested offline only, never in the game. So are a cure for the hair and quicker reading of constants. | [STEREO_PLAN.md](STEREO_PLAN.md) "Playable on the Odyssey 3D"; r19 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -984,7 +988,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Measure the generated pictures of both eyes in Mirage (the check works in 2D only) | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Stereo 3D | Shadows | 5 | 5 | 5 | nobody | a mod that loads in the game |
-| Second eye in Resynced: motion vectors of fixed things, rain, lantern light, then DLSS per eye and output for the Odyssey 3D (STEREO_PLAN.md, P1 to P6) | Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
+| Second eye in Resynced: check the third build's reading of constants and the hair in the game, then the first runs with DLSS for each eye and half side by side on the Odyssey 3D (STEREO_PLAN.md, P1 to P6) | Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Check live: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
 | Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
@@ -1068,6 +1072,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Frame generation in HDR | Valhalla | 4 | 3 | 5 | nobody |  |
 | Add: Longer draw distance | Odyssey | 4 | 3 | 5 | nobody |  |
 | Add: NVIDIA Reflex | Valhalla | 4 | 3 | 5 | nobody |  |
+| Repeat r169's scene in Syndicate with dev.23 in SDR | Syndicate | 3 | 1 | 5 | nobody |  |
 | Check a 3D stream's full width per eye in Odyssey and Valhalla | Odyssey, Valhalla | 3 | 1 | 5 | nobody |  |
 | Find out: Cloth moves at the frame rate | Odyssey | 3 | 1 | 5 | nobody |  |
 | Find out: Cloth moves at the frame rate | Valhalla | 3 | 1 | 5 | nobody |  |
@@ -1098,6 +1103,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
+| Give the countdown ring of a burning soldier the depth of its flame in Odyssey (dev.57, test against r6's recording) | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |
@@ -1107,7 +1113,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Check live: Keys to switch it on and off | Odyssey | 2 | 1 | 3 | nobody |  |
 | Check live: Sharpening with FSR | Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check the base rate and multiplier in Quiver's HUD in a lab run | Origins | 2 | 1 | 3 | nobody |  |
-| Find an alerted enemy in Odyssey in 3D (a fort, not Athens) and look at its "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: Any resolution and refresh rate | Origins, Valhalla | 2 | 1 | 3 | nobody |  |
 | Find out: Faster title screen | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Find out: First-person bow aims with one eye | Odyssey | 2 | 1 | 3 | nobody |  |

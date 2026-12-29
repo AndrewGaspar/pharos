@@ -4,23 +4,25 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies during play since dev.5 ([Live render scale](GASLIGHT.md#live-render-scale), live, r88 to r91). Nothing at the DXGI/Win32 boundary makes the game pick its display mode again, so Gaslight asks through the game itself. On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
-Lumière 0.1.0-dev.19 and Gaslight 0.1.0-dev.23 (17b7d4a17c80, cd5cbe549791), 2026-12-28: dev.18 and dev.22 with Unity's minimap in 3D ([LUMIERE.md](LUMIERE.md), "The minimap in 3D"). In the code of both ports only that changed. One start each in every mode (lumiere r174 to r177, gaslight r222 to r225; same place and settings as the table below, nothing else running), rendered/shown fps with frame generation on for 30 s, then again after switching it off and on:
+Lumière 0.1.0-dev.19 (17b7d4a17c80) and Gaslight 0.1.0-dev.23 (cd5cbe549791), shipped to rayblaster on 2026-12-28 (not to the laptop, which keeps Gaslight dev.19, nor the Deck): dev.18 and dev.22 with Unity's minimap in 3D ([LUMIERE.md](LUMIERE.md), "The minimap in 3D"). In the code of both ports only that changed. Run on the RTX 5090 at 3840x1080 and 90 Hz with 2x: flat with and without HDR and in 3D without HDR, 45.0 rendered and 90.0 shown in both games, also after switching frame generation off and on live; no failed frame, no driver error. Unity's minimap shows the map in both eyes (seen in one place). Not run: Eagle Vision, 3D with HDR, other cards.
+
+One start each in every mode on 2026-12-28 (Syndicate r222 to r225, Unity r174 to r177; nothing else running), rendered/shown fps with frame generation on for 30 s, then for 20 s after switching it off and on:
 
 | | HDR, before | HDR, new | 3D, new | Flat SDR, new |
 |---|---|---|---|---|
 | Syndicate (dev.21, dev.23) | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 |
 | Unity (dev.16, dev.19) | 43.8/87.6, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 |
 
-With frame generation off every run held 90. No generated frame or upscale failed and the driver logged no error. Unity's minimap shows the city in both eyes. Eagle Vision, FSR's generator and window changes weren't checked.
+With frame generation off every run held 90. Flat SDR and 3D before are in the next table.
 
-Lumière 0.1.0-dev.18 and Gaslight 0.1.0-dev.22, 2026-12-28, not shipped (dev.19 and dev.23 took their place): in SDR and 3D a thread of its own shows the frames. RTX 5090, 3840x1080 at 90 Hz, 2x, DLSS, one start each, rendered/shown fps with frame generation on, then again after switching it off and on:
+Lumière 0.1.0-dev.18 and Gaslight 0.1.0-dev.22, 2026-12-28, not shipped (dev.19 and dev.23 were): in SDR and 3D a thread of its own shows the frames. RTX 5090, 3840x1080 at 90 Hz, 2x, DLSS, one start each, rendered/shown fps with frame generation on, then again after switching it off and on:
 
 | | Flat, before | Flat, new | 3D, before | 3D, new |
 |---|---|---|---|---|
 | Syndicate (dev.21, dev.22) | 45.0/90.0 | 45.0/90.0, 44.8/89.7 | 33.7/67.3, 33.9/67.7 | 45.0/90.0, 45.0/90.0 |
 | Unity (dev.16, dev.18) | 45.0/90.0 | 45.0/90.0 | 43.7/87.4, 43.6/87.2 | 45.0/90.0, 45.0/90.0 |
 
-The median gap between shown frames is 11.1 ms, the longest 17.3 (Syndicate) and 15.9 (Unity). Unity's live render scale 0.75 and 1 costs dev.16 its DLSS and frame generation until it is back at 0; dev.18 keeps both.
+The median gap between shown frames is 11.1 ms, the longest 17.3 (Syndicate) and 15.9 (Unity). Unity's live render scale 0.75 and 1 costs dev.16 its DLSS and frame generation until it is back at 0; dev.18 keeps both. HDR wasn't measured.
 
 Lumière 0.1.0-dev.16 and Gaslight 0.1.0-dev.19:
 
@@ -227,7 +229,11 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 - **The shipped DLL:** 7 launches with 3D at 3840x2160, no Xid. Standing still, the GPU needed 12.9 ms a frame at full size and 8.7 ms at half size, both with DLSS Quality.
 - **Not run:** half size with Frame Generation or FSR, night, riding, cutscenes.
 
-Aegis 0.1.0-dev.54 (1e09fa906ba0), shipped to both PCs on 2026-12-28 after one start in the game (r4, 15 minutes, no driver error): in 3D an enemy's shield, number and health bar share one depth, as do a marker and its distance and the letters of a word (STEREO.md, "The labels with dev.54"). Not seen: an alerted enemy's "!".
+Aegis 0.1.0-dev.56 (3ce39bb40d2b), shipped to both PCs on 2026-12-28 after one start in the game (r6, from the lab save at the fort, about 9 minutes, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55"). Measured in 1298 recorded pictures: the health bar is within 0.4 px of its shield or icon in 95 % of 1336 measurements, 4 are over 1.5 px (largest 3.4, not all explained); the number within 0.2 px in 95 % of 716. Not seen in this run: a captain's shield, an alerted enemy's "!". Known gap: the white countdown ring around a burning soldier's flame sits about 22 px off it; Aegis has no code for that mesh.
+
+Aegis 0.1.0-dev.55 (7e24f00eac52), 2026-12-28, one start in the game (r5, 1056 s at a fort, no driver error), not shipped: the red end of a hit enemy's health bar stays with its label in 3D, but the bar itself was torn from the shield in 65 of 358 labels.
+
+Aegis 0.1.0-dev.54 (1e09fa906ba0), shipped to both PCs on 2026-12-28 after one start in the game (r4, 15 minutes, no driver error): in 3D an enemy's shield and number share one depth, as do a marker and its distance and the letters of a word (STEREO.md, "The labels with dev.54"). The health bar can still be torn from the shield at a depth edge ("The labels with dev.55"). Not seen: an alerted enemy's "!".
 
 Pharos v44 (d3d11.dll a9430f98c6ad) and Aegis 0.1.0-dev.53 (4a29a2462cbf), 2026-12-28: with `[stereo] mode=auto` the game follows the display Quiver starts it for (`QUIVER_DISPLAY_*`, "Play on"), and Quiver is told why the picture is flat (docs/STEREO.md). Lab-checked on rayblaster at 3840x2160, one start each for a 3D and a 2D entry in both games. Not run from Quiver on HypXRland with the real games.
 

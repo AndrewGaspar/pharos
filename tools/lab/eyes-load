@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Judges the load runs of tools/lab/eyes-test (docs/STEREO_PLAN.md, milestones 1 and 3). Times are the CPU's, per frame.
 
-none: the test program alone. mono: the base loaded, 3D off. both: two lists. slow, delay, lock: deliberate faults; alone: the constants of a submission
-are left to one thread.
+none: the test program alone. mono: the base loaded, 3D off. both: two lists. tails: the GPU copies the constants that no rule can move. slow, delay, lock: deliberate faults; alone: the constants of a submission
+are left to one thread; cached: the test's upload memory made readable for the CPU ([eyes] cached=).
 The test records every frame four ways, one after the other: as asked ("recording"), with second lists switched off ("single"), and with
 these off but everything recorded twice by the test itself ("twice"), which is what two lists cost the driver without our work."""
 import re
@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 work, bad, threads = Path(sys.argv[1]), [], (1, 8)
-names = ("none", "mono", "slow", "both", "delay", "lock", "alone")
+names = ("none", "mono", "slow", "both", "tails", "cached", "delay", "lock", "alone")
 fields = "calls recording elapsed submitting copies copying copied single single_elapsed twice twice_elapsed".split()
 runs = {}
 for name in names:
@@ -43,6 +43,10 @@ for name in names:
         r = runs[name, t]
         extra = "" if name == "none" else f"; ours {ours(name, t):.0f} ns a call, {copying(name, t):.0f} ns a descriptor"
         print(f"  {name} {t}: recorded in {r['recording']:.2f} ms of thread time, {r['elapsed']:.2f} ms elapsed; submitted in {r['submitting']:.2f} ms{extra}")
+for name in ("both", "tails", "cached", "alone"):  # the base's own figures; 60 frames in a line, the quickest of all runs but for each one's first line
+    lines = [re.findall(r"constants, per frame: (\d+) us to find (\d+) blocks in (\d+) uses, (\d+) us to read them, (\d+) us to move and write (\d+)", (work / f"load-{name}-{t}{r}" / "anvil12-eyes.log").read_text(errors="replace")) for t in threads for r in "ab"]
+    find, blocks, uses, read, move, wrote = min((tuple(map(int, l)) for some in lines for l in some[1:]), key=lambda l: l[0] + l[3] + l[4])
+    print(f"  {name}: {find} us to find {blocks} blocks in {uses} uses, {read} us to read them, {move} us to move and write {wrote}: {(find + read + move) / 1000:.2f} ms a frame")
 print(f"  8 threads against one: with the base {scale('both', 'elapsed'):.1f} times as fast; the test recording both lists itself {scale('none', 'twice_elapsed'):.1f}")
 
 

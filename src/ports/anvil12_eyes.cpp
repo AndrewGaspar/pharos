@@ -62,6 +62,7 @@ extern "C" HRESULT WINAPI probe_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE
     static std::once_flag once;
     std::call_once(once, hook_swapchains);
     hook_device(device.Get());
+    dlss::follow();
   }
   return hr;
 }

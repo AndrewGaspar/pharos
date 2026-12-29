@@ -17,7 +17,7 @@ namespace anvil12::rows {
 namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
-std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest;
+std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
 std::unordered_set<std::string> g_known;
 
 // Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
@@ -40,12 +40,19 @@ std::vector<std::string> split(const std::string& text) {
   return parts;
 }
 
-bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-197,23+45
+bool spans(const std::string& text, Rule& rule) {
+  // 7,166-197,23+45,c0,r22-85
   std::istringstream parts(text);
   for (std::string part; std::getline(parts, part, ',');) {
     unsigned a{}, b{};
     char sign{}, rest{};
-    const int n = sscanf(part.c_str(), "%u%c%u%c", &a, &sign, &b, &rest);
+    if (sscanf(part.c_str(), "c%u%c", &a, &rest) == 1) {
+      rule.clips.push_back(a);
+      continue;
+    }
+    const bool relative = part.starts_with('r');
+    auto& out = relative ? rule.relatives : rule.spans;
+    const int n = sscanf(part.c_str() + relative, "%u%c%u%c", &a, &sign, &b, &rest);
     if (n == 1)
       out.push_back({a, a, 1});
     else if (n == 3 && sign == '-' && b >= a)
@@ -55,7 +62,7 @@ bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-19
     else
       return false;
   }
-  return !out.empty();
+  return !rule.spans.empty() || !rule.clips.empty() || !rule.relatives.empty();
 }
 std::vector<std::string> digests_in(const Pipeline& p) {
   std::vector<std::string> digests;
@@ -85,14 +92,19 @@ void read() {
       if (words >> key) g_known.insert(key);
       continue;
     }
-    if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule.spans)) continue;
-    if (key != "*" && key != "unnamed") rule.digest = key;
-    if (!(rule.bit = bit_of(rule.group))) ACO_LOG("shift: too many groups: %s never moves", rule.group.c_str());
+    if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule)) continue;
+    const auto targets = key.starts_with("unnamed@") ? key.substr(8) : "";
+    if (key != "*" && !key.starts_with("unnamed")) rule.digest = key;
+    if ((rule.look = rule.group == "look"))
+      ;
+    else if (!(rule.bit = bit_of(rule.group))) ACO_LOG("shift: too many groups: %s never moves", rule.group.c_str());
     const auto* kept = &g_rules.emplace_back(std::move(rule));
     if (key == "*")
       g_any.push_back(kept);
     else if (key == "unnamed")
       g_unnamed.push_back(kept);
+    else if (!targets.empty())
+      g_by_targets[targets].push_back(kept);
     else
       g_by_digest[key].push_back(kept), g_known.insert(key);
   }
@@ -104,25 +116,35 @@ void load() {
 }
 }  // namespace
 
-bool Rule::allows(UINT row) const {
-  for (const auto& s : spans)
-    if (row >= s.from && row <= s.to && (row - s.from) % s.step == 0) return true;
-  return false;
+static bool among(const std::vector<Rule::Span>& spans, UINT row) {
+  return std::any_of(spans.begin(), spans.end(), [&](const auto& s) { return row >= s.from && row <= s.to && (row - s.from) % s.step == 0; });
 }
+bool Rule::allows(UINT row) const { return among(spans, row); }
+bool Rule::relative(UINT row) const { return among(relatives, row); }
+bool Rule::moves(const camera::Field& f) const {
+  const UINT row = f.at / 4;
+  return f.kind == camera::Kind::clip ? clip(row) : f.kind == camera::Kind::relative ? relative(row) : allows(row);
+}
+bool Rule::clip(UINT row) const { return std::find(clips.begin(), clips.end(), row) != clips.end(); }
 bool Rule::ranges_over(UINT row, UINT count) const {
   for (const auto& s : spans)
     if (s.step == 1 && s.to > s.from && row <= s.to && row + count > s.from) return true;
   return false;
 }
-std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests) {
+bool named(const std::vector<std::string>& digests) {
+  load();
+  return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_known.contains(d); });
+}
+std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests, const std::string& formats) {
   load();
   auto found = g_any;
-  bool named = false;
-  for (const auto& digest : digests) {
-    named |= g_known.contains(digest);
-    if (auto i = g_by_digest.find(digest); i != g_by_digest.end()) found.insert(found.end(), i->second.begin(), i->second.end());
+  const auto add = [&](const std::vector<const Rule*>& more) { found.insert(found.end(), more.begin(), more.end()); };
+  for (const auto& digest : digests)
+    if (auto i = g_by_digest.find(digest); i != g_by_digest.end()) add(i->second);
+  if (!named(digests)) {
+    add(g_unnamed);
+    if (auto i = g_by_targets.find(formats); i != g_by_targets.end()) add(i->second);
   }
-  if (!named) found.insert(found.end(), g_unnamed.begin(), g_unnamed.end());
   return found;
 }
 void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) {
@@ -163,7 +185,7 @@ const Rule* mover(const std::vector<const Rule*>& rules, const std::vector<camer
   for (const auto& f : fields)
     if (at >= f.at && at < f.at + f.vectors * 4u)
       for (const auto* r : rules)
-        if (r->allows(f.at / 4)) return r;
+        if (r->moves(f)) return r;
   return nullptr;
 }
 bool coordinates_only(const char* who, const float* before, float* block, const std::vector<camera::Field>& fields,

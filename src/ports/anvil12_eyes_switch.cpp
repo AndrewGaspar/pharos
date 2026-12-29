@@ -17,6 +17,7 @@
 
 #include "core/kept.h"
 #include "core/log.h"
+#include "core/quiver.h"
 #include "ports/anvil12_eyes_hook.h"
 
 namespace anvil12::eyes {
@@ -45,11 +46,14 @@ Inside& mine() {
 }
 
 // ---------------------------------------------------------------- settings
-enum Show { left_eye, right_eye, middles };
+enum Show { left_eye, right_eye, middles, side_by_side };
 struct Wish {
   bool stereo{};
+  std::atomic<int> readers{99};
+  std::atomic<bool> tails{};
   Show show{};
-  unsigned compare{}, save{}, after = 300;
+  unsigned compare{}, save{}, record{}, after = 300;
+  std::atomic<double> convergence{};
   double spare_video = 1, spare_system = 6;  // GiB that must stay free
 };
 Wish g_wish;
@@ -59,7 +63,23 @@ bool g_from_start{};
 
 // ---------------------------------------------------------------- state
 enum class Phase { off, arming, on, closing } g_phase = Phase::off;
-unsigned g_since{}, g_refused{}, g_returns{}, g_fed_known{}, g_again{};
+unsigned g_since{}, g_returns{}, g_fed_known{}, g_again{}, g_returned_at{}, g_again_seen{};
+// Why there is no 3D, in words for the log and for the player. `passes`: it can end by itself, so it is tried again, every 600 frames.
+struct Reason {
+  aco::Flat flat;
+  bool passes{};
+};
+constexpr Reason kGenerated{{"the game's frame generation is on. Switch it off first", "frame-generation", "3D doesn't work with the game's frame generation. Turn it off in the game's options."}, true};
+constexpr Reason kUpscaler{{"DLSS is drawing, and the right eye has none. Use the game's own anti-aliasing, or dlss=1", "upscaler", "3D doesn't work with this upscaler. Choose the game's own anti-aliasing in its options."}, true};
+constexpr Reason kMemory{{"not enough memory would stay free", "memory", "There isn't enough free memory for 3D. A smaller picture or lower texture quality needs less."}};
+constexpr Reason kCopies{{"a copy couldn't be made. All were given back", "failed", "The second eye's picture couldn't be made."}};
+constexpr Reason kOldLists{{"for 600 frames some lists were older than the switch", "not-ready"}, true};
+constexpr Reason kReturns{{"lists without a second one keep coming", "not-ready"}, true};
+constexpr Reason kUnfinished{{"the GPU didn't finish copying the left eye's contents", "failed", "The second eye's picture couldn't be made."}};
+constexpr Reason kDlss{{"the right eye's DLSS doesn't work", "failed", "DLSS doesn't work for the second eye, so 3D is off."}};
+constexpr aco::Flat kOff{"3D is off", "off"}, kStarting{"starting", "not-ready"};
+const Reason* g_refused{};
+unsigned g_refused_at{};
 std::atomic<unsigned> g_without{}, g_lists_seen{}, g_generated{~0u}, g_other{~0u};
 std::mutex g_queues_lock;
 struct Owned {
@@ -126,17 +146,17 @@ void put(L* list, std::vector<D3D12_RESOURCE_BARRIER>& all) {
   all.clear();
 }
 
-bool all_idle() {  // with the gate closed
+bool all_idle(DWORD ms = 3000) {  // with the gate closed
   std::lock_guard guard(g_queues_lock);
   for (auto& q : g_queues) {
     if (!q.fence && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) return false;
     if (FAILED(q.queue->Signal(q.fence.Get(), ++q.value))) return false;
   }
-  const auto end = GetTickCount64() + 3000;  // for all of them together
+  const auto end = GetTickCount64() + ms;  // for all of them together
   for (auto& q : g_queues) {
     const auto now = GetTickCount64();
     if (!reached(q.fence.Get(), q.value, now < end ? DWORD(end - now) : 0)) {
-      ACO_LOG("eyes: queue %p isn't done%s: nothing is given back", static_cast<void*>(q.queue), lost() ? ", the device is lost" : " after 3 s");
+      ACO_LOG("eyes: queue %p isn't done after %lu ms%s: nothing is changed or given back", static_cast<void*>(q.queue), ms, lost() ? ", the device is lost" : "");
       return false;
     }
   }
@@ -174,9 +194,9 @@ void log_memory(const char* when) {
 bool fits() {
   const auto n = needed();
   const auto f = free_memory();
-  const double video = double(n.heaps + n.committed + n.reserved), system = double(n.constants);
-  ACO_LOG("eyes: 3D needs %.0f MiB of video memory (heaps %.0f, single %.0f, reserved %.0f) and %.0f MiB of system memory", video / MiB,
-          n.heaps / MiB, n.committed / MiB, n.reserved / MiB, system / MiB);
+  const double ngx = double(dlss::needed()), video = double(n.heaps + n.committed + n.reserved) + ngx, system = double(n.constants);
+  ACO_LOG("eyes: 3D needs %.0f MiB of video memory (heaps %.0f, single %.0f, reserved %.0f, DLSS about %.0f) and %.0f MiB of system memory", video / MiB,
+          n.heaps / MiB, n.committed / MiB, n.reserved / MiB, ngx / MiB, system / MiB);
   log_memory("before");
   if (!f.budget || !f.system) return ACO_LOG("eyes: 3D refused: free memory isn't known"), false;
   if (f.budget - f.used - video < g_wish.spare_video * GiB)
@@ -268,13 +288,17 @@ struct Reader {
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
   UINT64 size{};
   unsigned frame{}, save{};
+  double distance{};
+  bool settled{};  // that distance has been in use for a while: until then a history may hold the old one's pictures
   bool waiting{};
+  bool shown{};  // `left` is what the window gets, with both eyes in it
   ComPtr<ID3D12Resource> left, right;  // until the copy is done: the game doesn't know of it
 };
-auto& g_readers = aco::kept<std::array<Reader, 3>>();
+auto& g_readers = aco::kept<std::array<Reader, 4>>();
 auto& g_shower = aco::kept<Worker>();
 auto &g_spare = aco::kept<ComPtr<ID3D12Resource>>(), &g_shown = aco::kept<ComPtr<ID3D12Resource>>();
-unsigned g_saved{};
+unsigned g_saved{}, g_recorded{}, g_moved_at{};
+bool g_kept_odd{};  // a pair at distance 0 with pixels that differ clearly
 
 struct Colour {
   int c[3];
@@ -286,7 +310,7 @@ Colour colour(UINT v, DXGI_FORMAT f) {
 }
 void save(const Reader& r, bool right) {
   wchar_t name[64];
-  swprintf(name, 64, L"\\eyes-%u-%ls.ppm", r.frame, right ? L"right" : L"left");
+  swprintf(name, 64, L"\\eyes-%u-%ls.ppm", r.frame, r.shown ? L"shown" : right ? L"right" : L"left");
   const auto& f = r.at.Footprint;
   if (FILE* out = _wfopen((aco::out_dir() + name).c_str(), L"wb")) {
     fprintf(out, "P6 %u %u 255\n", f.Width, f.Height);
@@ -302,9 +326,15 @@ void save(const Reader& r, bool right) {
 }
 void look(Reader& r) {
   r.waiting = false, r.left.Reset(), r.right.Reset();
+  if (r.shown) return save(r, false);
   const auto& f = r.at.Footprint;
   UINT different = 0, left = f.Width, top = f.Height, right = 0, bottom = 0;
   int most = 0;
+  constexpr int clear = 10;
+  struct {
+    UINT n = 0, left = ~0u, top = ~0u, right = 0, bottom = 0, x = 0, y = 0;
+    Colour a{}, b{};
+  } odd;  // more than `clear`; x, y: the pixel that differs most
   for (UINT y = 0; y < f.Height; ++y) {
     const auto *a = reinterpret_cast<const UINT*>(r.mapped + UINT64(y) * f.RowPitch), *b = reinterpret_cast<const UINT*>(r.mapped + r.size + UINT64(y) * f.RowPitch);
     if (!memcmp(a, b, f.Width * 4)) continue;
@@ -312,15 +342,27 @@ void look(Reader& r) {
       if (a[x] == b[x]) continue;
       ++different, left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
       const auto p = colour(a[x], f.Format), q = colour(b[x], f.Format);
-      for (int i = 0; i < 3; ++i) most = std::max(most, std::abs(p.c[i] - q.c[i]));
+      int here = 0;
+      for (int i = 0; i < 3; ++i) here = std::max(here, std::abs(p.c[i] - q.c[i]));
+      if (here > clear) {
+        ++odd.n, odd.left = std::min(odd.left, x), odd.right = std::max(odd.right, x), odd.top = std::min(odd.top, y), odd.bottom = std::max(odd.bottom, y);
+        if (here > most) odd.x = x, odd.y = y, odd.a = p, odd.b = q;
+      }
+      most = std::max(most, here);
     }
   }
   if (different) ACO_LOG("eyes: frame %u: %u of %u pixels differ, by at most %d of 255, within %u,%u to %u,%u", r.frame, different, f.Width * f.Height, most, left, top, right, bottom);
   else ACO_LOG("eyes: frame %u: both eyes are equal, %u pixels", r.frame, f.Width * f.Height);
-  if (r.save) save(r, false), save(r, true);
+  if (odd.n)
+    ACO_LOG("eyes: frame %u, %.4f m: %u pixels differ by more than %d, within %u,%u to %u,%u; most at %u,%u: left %d,%d,%d, right %d,%d,%d", r.frame, r.distance, odd.n, clear, odd.left, odd.top,
+            odd.right, odd.bottom, odd.x, odd.y, odd.a.c[0], odd.a.c[1], odd.a.c[2], odd.b.c[0], odd.b.c[1], odd.b.c[2]);
+  const bool strange = odd.n && r.distance == 0 && r.settled && !g_kept_odd;
+  g_kept_odd |= strange;
+  if (strange) ACO_LOG("eyes: frame %u: this pair is saved, because the eyes stand in the same place", r.frame);
+  if (r.save || strange) save(r, false), save(r, true);
 }
-void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {
-  auto& r = g_readers[g_frame % 3];
+void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {  // without `right`: what is shown
+  auto& r = g_readers[right ? g_frame % 3 : 3];
   if (!r.worker.wait()) return;  // its memory is still being written
   if (r.waiting) look(r);
   const auto d = left->GetDesc();
@@ -345,17 +387,19 @@ void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep)
   auto* list = r.worker.open();
   if (!list) return;
   std::vector<D3D12_RESOURCE_BARRIER> b;
-  for (auto* x : {left, right}) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE));
+  for (auto* x : {left, right})
+    if (x) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE));
   put(list, b);
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < (right ? 2 : 1); ++i) {
     D3D12_TEXTURE_COPY_LOCATION to{r.memory.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{i ? right : left, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     to.PlacedFootprint = r.at, to.PlacedFootprint.Offset = i * size;
     real<&L::CopyTextureRegion>(list, &to, 0u, 0u, 0u, &from, nullptr);
   }
-  for (auto* x : {left, right}) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
+  for (auto* x : {left, right})
+    if (x) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
   put(list, b);
-  r.left = left, r.right = right;
-  r.waiting = r.worker.submit(queue), r.frame = g_frame, r.save = keep;
+  r.left = left, r.right = right, r.shown = !right;
+  r.waiting = r.worker.submit(queue), r.frame = g_frame, r.save = keep, r.distance = moving().distance, r.settled = g_frame - g_moved_at >= 60;
 }
 void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   const auto d = left->GetDesc();
@@ -387,24 +431,34 @@ void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   }
   g_shower.submit(queue);
 }
+ComPtr<ID3D12Resource> picture(IDXGISwapChain* chain) {
+  ComPtr<IDXGISwapChain3> c;
+  ComPtr<ID3D12Resource> left;
+  if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&c)))) c->GetBuffer(c->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&left));
+  return left;
+}
 void pictures(IDXGISwapChain* chain, Q* queue) {
   for (auto& r : g_readers)
     if (r.waiting && r.worker.done()) look(r);
   const bool keep = g_wish.save != g_saved;
   const bool compare = keep || (g_wish.compare && g_frame % g_wish.compare == 0);
   if (!compare && g_wish.show == left_eye) return;
-  ComPtr<IDXGISwapChain3> c;
-  ComPtr<ID3D12Resource> left;
-  if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&c))) || FAILED(c->GetBuffer(c->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&left)))) return;
+  const auto left = picture(chain);
+  if (!left) return;
   auto* right = twin_of(left.Get());
-  if (!right) return EYES_NOTE("the picture that is shown has no right eye's version");
+  if (!right) {
+    if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), nullptr);
+    return EYES_NOTE("the picture that is shown has no right eye's version");
+  }
   if (compare) read_back(queue, left.Get(), right, keep), g_saved = g_wish.save;
-  if (g_wish.show != left_eye) show(queue, left.Get(), right);
+  if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), right);
+  else if (g_wish.show != left_eye) show(queue, left.Get(), right);
+  if (keep && g_wish.show != left_eye) read_back(queue, left.Get(), nullptr, true);
 }
 
 // Before the picture's buffers go: the game waits for its own work, and ours comes after that.
 bool pictures_done() {
-  bool all = g_shower.wait();
+  bool all = g_shower.wait() && output::done();
   for (auto& r : g_readers)
     if (r.worker.wait()) r.left.Reset(), r.right.Reset();
     else all = false;
@@ -414,27 +468,29 @@ bool pictures_done() {
 }
 
 // ---------------------------------------------------------------- the switch
-void refuse(const char* why) {
-  ACO_LOG("eyes: 3D refused: %s", why);
-  g_refused = 1;
+void keep_off(const Reason& why) { g_refused = &why, g_refused_at = g_frame; }
+void refuse(const Reason& why) {
+  static const Reason* said;
+  if (std::exchange(said, &why) != &why || !why.passes) ACO_LOG("eyes: 3D refused: %s", why.flat.why);
+  keep_off(why);
 }
 bool recently(const std::atomic<unsigned>& frame) {
   const unsigned f = frame;
   return f != ~0u && g_frame - f < 30;
 }
 void turn_on() {
-  if (recently(g_generated)) return refuse("the game's frame generation is on. Switch it off first");
-  if (recently(g_other)) return refuse("DLSS is drawing, and the right eye has none yet. Use the game's own anti-aliasing");
+  if (recently(g_generated)) return refuse(kGenerated);
+  if (recently(g_other)) return refuse(kUpscaler);
   LARGE_INTEGER hz, a, b;
   QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&a);
   {
     ClosedGate gate;
     g_fed_known = g_fed, g_again = 0;
-    if (!fits()) return void(g_refused = 1);
+    if (!fits()) return keep_off(kMemory);
     if (!make_copies()) {
       drop_copies();
       log_memory("after the attempt");
-      return refuse("a copy couldn't be made. All were given back");
+      return refuse(kCopies);
     }
     g_without = 0, g_lists_seen = 0, g_since = g_frame;
     g_set.stereo = true;
@@ -444,8 +500,9 @@ void turn_on() {
   ACO_LOG("eyes: copies made in %.0f ms; waiting for a frame with second lists only", double(b.QuadPart - a.QuadPart) * 1000 / double(hz.QuadPart));
   log_memory("with the copies");
 }
-void turn_off(const char* why) {
+void turn_off(const char* why, const Reason* reason = nullptr) {
   ACO_LOG("eyes: 3D goes off: %s", why);
+  if (reason) keep_off(*reason);
   g_set.submit = false, g_set.stereo = false;
   g_phase = Phase::closing, g_since = g_frame;
 }
@@ -453,23 +510,24 @@ void step(Q* queue) {
   const unsigned without = g_without.exchange(0), lists = g_lists_seen.exchange(0);
   switch (g_phase) {
     case Phase::off:
+      if (g_refused && g_refused->passes && g_frame - g_refused_at >= 600) g_refused = nullptr, g_returns = 0;
       if (g_wish.stereo && !g_refused && g_frame > g_wish.after && queue) turn_on();
       break;
     case Phase::arming:
       if (!g_wish.stereo) return turn_off("switched off");
-      if (g_frame - g_since > 600) return g_refused = 1, turn_off("for 600 frames some lists were older than the switch");
+      if (g_frame - g_since > 600) return turn_off(kOldLists.flat.why, &kOldLists);
       if (g_frame - g_since < 3 || without || !lists) break;
       {
         ClosedGate gate;
         if (g_fed_known != g_fed) {  // the lists after this one know the new copies
           if (!all_idle()) break;
           g_fed_known = g_fed, g_since = g_frame;
-          if (!make_copies()) g_refused = 1, turn_off("a copy couldn't be made");
+          if (!make_copies()) turn_off("a copy couldn't be made", &kCopies);
           break;
         }
         if (!all_idle()) break;
         if (!copy_contents(queue)) {
-          if (std::exchange(g_unfinished, false)) g_refused = 1, turn_off("the GPU didn't finish copying the left eye's contents");
+          if (std::exchange(g_unfinished, false)) turn_off(kUnfinished.flat.why, &kUnfinished);
           break;
         }
         g_set.submit = true;
@@ -480,13 +538,16 @@ void step(Q* queue) {
       break;
     case Phase::on:
       if (!g_wish.stereo) return turn_off("switched off");
-      if (recently(g_generated)) return g_refused = 1, turn_off("the game's frame generation came on");
-      if (recently(g_other)) EYES_NOTE("DLSS draws, and the right eye has none yet");
+      if (recently(g_generated)) return turn_off("the game's frame generation came on", &kGenerated);
+      if (dlss::trouble()) return turn_off(dlss::trouble(), &kDlss);
+      if (recently(g_other)) EYES_NOTE("DLSS draws, and the right eye has none");
       if (without && !g_from_start) {
-        if (++g_returns > 5) return g_refused = 1, turn_off("lists without a second one keep coming");
+        if (g_frame - std::exchange(g_returned_at, g_frame.load()) > 600) g_returns = 0;
+        if (++g_returns > 5) return turn_off(kReturns.flat.why, &kReturns);
         ACO_LOG("eyes: %u lists without a second one in frame %u: the right eye starts again from the left one's contents", without, g_frame.load());
         g_set.submit = false, g_phase = Phase::arming, g_since = g_frame;
       } else if (g_fed_known != g_fed) {
+        if (g_frame - std::exchange(g_again_seen, g_frame.load()) > 600) g_again = 0;
         if (++g_again > 5) {
           g_fed_known = g_fed;
           EYES_NOTE("buffers filled from what the GPU writes keep coming: from here on they are shared until 3D is switched on again");
@@ -500,12 +561,27 @@ void step(Q* queue) {
       ClosedGate gate;
       if ((g_frame - g_since) % 600 == 599) ACO_LOG("eyes: 3D still isn't off after %u frames: a list is open, or the GPU isn't done", g_frame - g_since);
       if (!no_list_open() || !all_idle() || !pictures_done()) break;
+      dlss::give_back();
       drop_copies();
       g_phase = Phase::off;
       ACO_LOG("eyes: 3D is off, all copies given back");
       log_memory("after");
     }
   }
+}
+// What is wanted comes into use between two frames, once the GPU is done with all that was moved by the old distance and groups: such blocks are
+// written anew where they lie, and a loop's length or an address in a block that changes while it is read can hang the GPU.
+unsigned g_again_at{};
+void follow() {
+  auto want = published();
+  const auto now = moving();
+  if (want == now || g_frame < g_again_at) return;
+  if (g_set.fault == Settings::torn && want.distance != now.distance) want.groups = now.groups;
+  g_moved_at = g_frame;
+  if (!g_set.submit) return move_by(want);
+  ClosedGate gate;
+  if (g_set.fault != Settings::early && !all_idle(100)) return void(g_again_at = g_frame + 16);
+  move_by(want);
 }
 thread_local int t_presenting{};
 struct Presenting {
@@ -522,6 +598,7 @@ HRESULT WINAPI present1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXG
   Presenting scope(chain, flags);
   return real<&IDXGISwapChain1::Present1>(chain, sync, flags, p);
 }
+// If the GPU doesn't finish our copies, we keep the old buffers, so that nothing goes while it is read; the game's call then has to say what it makes of that.
 HRESULT WINAPI resize(IDXGISwapChain* chain, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
   pictures_done();
   return real<&IDXGISwapChain::ResizeBuffers>(chain, n, w, h, f, flags);
@@ -574,9 +651,10 @@ void read_settings(bool first) {
   if (!first && !CompareFileTime(&info.ftLastWriteTime, &g_read)) return;
   g_read = info.ftLastWriteTime;
   // All keys in one read: the file may be replaced at any time, and what belongs together must come from the same one.
-  static wchar_t lines[8192];
+  static wchar_t lines[8192], shared[4096];
   lines[GetPrivateProfileSectionW(L"eyes", lines, 8190, file.c_str())] = 0;
-  const auto text = [&](const wchar_t* key, const wchar_t* fallback = L"") {
+  shared[GetPrivateProfileSectionW(L"stereo", shared, 4094, file.c_str())] = 0;
+  const auto find = [&](const wchar_t* lines, const wchar_t* key, const wchar_t* fallback) {
     const auto plain = [](std::wstring_view v) {
       while (!v.empty() && v.front() <= L' ') v.remove_prefix(1);
       while (!v.empty() && v.back() <= L' ') v.remove_suffix(1);
@@ -587,37 +665,57 @@ void read_settings(bool first) {
       if (const auto* equals = wcschr(line, L'='); equals && !_stricmp(plain({line, size_t(equals - line)}).c_str(), name.c_str())) return plain(equals + 1);
     return plain(fallback);
   };
+  const auto text = [&](const wchar_t* key, const wchar_t* fallback = L"") { return find(lines, key, fallback); };
+  // [stereo] has the names and units that all our games share (dist/options/catalogue.toml). A key in [eyes] goes before.
+  const auto option = [&](const wchar_t* key, const wchar_t* fallback = L"") { return find(shared, key, fallback); };
   const bool before = g_wish.stereo;
-  g_wish.stereo = atoi(text(L"stereo").c_str());
-  g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str()));
+  const auto mode = option(L"mode"), wanted = text(L"stereo");
+  g_wish.stereo = !wanted.empty() ? atoi(wanted.c_str()) != 0 : mode == "sbs" || (mode == "auto" && output::told_3d());
+  g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str())), g_wish.record = unsigned(atoi(text(L"record").c_str()));
+  g_wish.readers = std::clamp(atoi(text(L"readers", L"99").c_str()), 0, 99);
+  g_wish.tails = atoi(text(L"tails").c_str()) != 0;
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
-  const auto how = text(L"show");
-  g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : left_eye;
+  const auto either = [&](const wchar_t* key, const wchar_t* fallback = L"") {
+    const auto own = text(key);
+    return own.empty() ? option(key, fallback) : own;
+  };
+  g_wish.convergence = std::max(0., atof(either(L"convergence").c_str()));
+  const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
+  g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;
+  output::g_difference = how == "diff", output::g_swap = atoi(either(L"swap").c_str()) != 0, output::g_pointer = either(L"cursor", L"depth") == "depth";
   const auto groups = text(L"groups");
-  const Moves moves{atof(text(L"distance").c_str()), rows::groups(groups)};
+  // `separation` is each eye's millimetres from the middle, `distance` the metres between the eyes. The left eye stays where the game's camera is.
+  const auto apart = text(L"distance");
+  const Moves moves{apart.empty() ? atof(option(L"separation").c_str()) * 2 / 1000 : atof(apart.c_str()), rows::groups(groups)};
   publish(moves);
   if (!first && groups != g_groups) {
     ACO_LOG("eyes: the groups that move are now %s", rows::names(moves.groups).c_str());
     rows::announce("eyes", groups);
   }
   g_groups = groups;
-  if (g_wish.stereo != before) g_refused = g_returns = 0;
+  if (g_wish.stereo != before) g_refused = nullptr, g_returns = 0;
   if (first) {
     g_set.on = atoi(text(L"enabled").c_str());
     g_set.check = atoi(text(L"check").c_str());
+    g_set.dlss = atoi(text(L"dlss").c_str());
+    g_set.shaders = atoi(text(L"shaders").c_str());
+    g_set.report = unsigned(std::max(atoi(text(L"report", L"512").c_str()), 1));
+    g_set.helpers = std::clamp(atoi(text(L"helpers", L"5").c_str()), 0, 15);
+    g_set.cached = _strtoui64(text(L"cached").c_str(), nullptr, 10);
+    move_by(moves);
     const auto off = text(L"off"), fault = text(L"fault");
     const std::pair<const char*, unsigned> kinds[] = {{"reserved", reserved}, {"placed", placed}, {"committed", committed}, {"constants", constants}, {"predication", predication},
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : Settings::none;
-    g_saved = g_wish.save;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : Settings::none;
+    g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
-  ACO_LOG("eyes: %s, 3D %s, distance %.4f, show %d, compare %u, save %u, off 0x%x, fault %d, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
-          moves.distance, int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault),
+  ACO_LOG("eyes: %s, 3D %s, DLSS for the right eye %s, distance %.4f, convergence %.2f, show %d, compare %u, save %u, off 0x%x, fault %d, helpers %d, cached %llu, tails %d, readers %d, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
+          g_set.dlss ? "on" : "off", moves.distance, g_wish.convergence.load(), int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault), g_set.helpers, (unsigned long long)g_set.cached, int(g_wish.tails), g_wish.readers.load(),
           groups.empty() ? "main" : groups.c_str());
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
@@ -636,6 +734,7 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
     Gate gate;
     std::lock_guard guard2(g_queues_lock);
     std::erase_if(g_queues, [&](const Owned& o) { return o.queue == p; });
+    tails::gone(static_cast<Q*>(p));
     for (auto& f : g_foreign)
       if (f == p) f = nullptr;
   }, queue);
@@ -648,6 +747,9 @@ bool foreign(Q* queue) {
 void submitted(Q*, UINT without) { g_without += without, ++g_lists_seen; }
 void other_code_drew() { g_other.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 bool switched_on() { return g_phase == Phase::on; }
+double convergence() { return g_wish.convergence; }
+bool gpu_tails() { return g_wish.tails; }
+int readers() { return g_wish.readers; }
 
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue) {
   ComPtr<Q> q;
@@ -664,6 +766,7 @@ void swapchain_made(IDXGISwapChain* chain, IUnknown* queue) {
 }
 void before_present(IDXGISwapChain* chain) {
   const unsigned frame = ++g_frame;
+  if (g_set.on) aco::quiver_init();  // connects only if Quiver has offered a channel
   if (frame % 16 == 0) read_settings(false);
   Q* queue{};
   {
@@ -671,7 +774,17 @@ void before_present(IDXGISwapChain* chain) {
     for (const auto& c : g_chains)
       if (c.chain == chain) queue = c.queue;
   }
-  if (g_phase == Phase::on && g_set.submit && queue) pictures(chain, queue);
+  if (g_phase == Phase::on && g_set.submit && queue) {
+    pictures(chain, queue);
+    if (g_recorded != g_wish.record) g_recorded = g_wish.record, record::ask();
+  }
+  // While the right eye starts again (new buffers, a load) the window stays a pair, with the left eye's picture in both halves: without
+  // its tag the display would change over twice.
+  if (g_wish.show != side_by_side) output::rest(kOff);
+  else if (const auto left = g_phase == Phase::arming && output::paired() && queue ? picture(chain) : nullptr) output::present(chain, queue, left.Get(), nullptr);
+  else if (g_phase != Phase::on || !g_set.submit) output::rest(!g_wish.stereo ? kOff : g_refused ? g_refused->flat : kStarting);
+  follow();  // after the pictures, which were drawn with the old distance
+  record::frame(queue);
   step(queue);
 }
 }  // namespace anvil12::eyes

@@ -3,8 +3,8 @@
 The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
-**State, 2026-12-28 (live, Resynced, lab, RTX 5090):** the group `main` moves the view: up to 0.5 m in photo mode, held for 36 s, ray tracing off, GPU marks off, no Xid (r15, r17). Near things shift
-with their distance. Above 0.1 m masts and rail smear, and moving rows 9 and 13 as well didn't change that ("First moved pictures"). Two earlier runs lost the GPU, r8 and r13; the cause of neither is
+**State, 2026-12-28 (live, Resynced, lab, RTX 5090):** the group `main` moves the view: up to 0.5 m in photo mode, held for 36 s, ray tracing off, GPU marks off, no Xid (r15, r17, r18). Near things shift
+with their distance. Alone it makes masts and rail smear; the group `mvpbefore` cures that ("The cure for the smear"), so move `main,mvpbefore,mvpnow`. Two earlier runs lost the GPU, r8 and r13; the cause of neither is
 proven ("What is known about r8 and r13"). A second eye has run since (r16, [STEREO_PLAN.md](STEREO_PLAN.md)). What else is said about a game here comes from Resynced's captured frames or from the
 shader files (static). Shadows has never run with this build.
 
@@ -59,12 +59,13 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 | Group | What | |
 |---|---|---|
 | `main` | the main camera's block, for every pipeline, and the water tree's matrix that belongs to it | the first step |
+| `mphdepth`, `passdepth` | only the place from which culling asks the depth pyramid: micropolygons; instances and terrain | first, one at a time. Not run yet |
 | `mph` | micropolygon culling, both blocks | must move together |
 | `cull`, `light`, `hair` | other culling, lights and fog, hair | confirmed by the shaders |
 | `water`, `splash` | keep state from frame to frame. `splash`: rows 251 and 288 of the main block | last, one at a time |
 | `unsure` | read like a camera, no value yet | only after a value confirms them |
-| `mvpnow`, `mvpbefore` | the camera's place for micropolygon objects' matrices: this frame's, and the previous one's for motion | not run |
-| `before` | row 8 of the main block: the previous view, view to world | not run; a guess |
+| `mvpnow`, `mvpbefore` | the camera's place for micropolygon objects' matrices: this frame's, and the previous one's for motion | move them with `main`: `mvpbefore` removes the smear, `mvpnow` changes nothing that shows (r18) |
+| `before` | row 8 of the main block: the previous view, view to world | off; ran without a fault in r18, no visible effect |
 | `materials` | rows 9 and 13 of the 512-byte blocks, for pipelines whose shaders aren't in the bank | off; ran without a fault in r17 with a list cut down to 38 shaders that write motion |
 
 **Offline checks** (`tools/lab/probe-test`; on a software driver unless `GPU=amd` or `GPU=nvidia` is set, and a card is refused until the same files have passed in software, `tools/lab/gpu-guard`):
@@ -132,11 +133,12 @@ run the passive probe about 4 minutes just before without a fault. The boot wasn
 | r14 | none, the unmodified game | none | nothing | Standard | five loads clean |
 | r15 | r13's DLL and settings | off | five loads at 0, then `main` at 0.01, 0.1, 0.5 and 0.379 m | Standard for the loads, off for the moves | clean; 0.5 m held for 36 s |
 | r17 | r13's DLL | off | `main` at 0.1 and 0.5 m; `main` with rows 9 and 13 at 0.01, 0.1 and 0.5 m | off | one load and all moves clean |
+| r18 | r13's DLL | off | `main` with and without `mvpbefore`, `mvpnow`, `before`, 0.01 to 0.5 m | off | two loads and all moves clean |
 
 - **r13: the marks are the main suspect, not proven.** They are the only setting that differs between r13 and r15. No load without marks has failed; the one load with marks did. That is one failure, so
   chance isn't excluded. The marks have been made cheaper since (one per list by default); that version hasn't run in the game.
 - **r8: `main` alone isn't enough to cause it**, at least with ray tracing off. r8 also moved finds in rows no shader reads as a camera, wrote whole rows, and had ray tracing on. Which of these did it is unknown.
-- **Still open:** the groups other than `main` and rows 9 and 13; `main` with ray tracing on; a move by more than 0.065 m while the world runs; longer times; the new marks.
+- **Still open:** the groups other than `main`, `mvpnow`, `mvpbefore`, `before` and rows 9 and 13; `main` with ray tracing on; a move by more than 0.065 m while the world runs; longer times; the new marks.
 
 ### First moved pictures (r15 and r17, live and measured, 2026-12-28)
 
@@ -155,17 +157,113 @@ Photo mode, 1920x1080, ray tracing off, DLSS, the game's motion blur as it was s
   shroud and 8 for the beam at 0.5 m.
 - **It doesn't fade:** it is still there after 23 s at rest. So it is a constant error, not one wrong previous frame. The first frames after a move weren't looked at.
 - **Not tested: rain.** The rules covered only draws that write motion vectors. The 34 blended draws at half resolution, probably the rain, weren't among them.
-- Edward's hair is missing at 0.379 and 0.5 m and there at 0.1 (r15). The group `hair` wasn't moved.
+- The sailor's hair is cut off at 0.379 m, gone at 0.5 m and whole at 0.1 (r15). Why: "Pieces missing beside a nearer thing, and hair" below.
 
-**Next candidates, not tested.** 24 indirect draws write the motion texture and have no 512-byte block, so r17 never reached them (captured). Their shaders aren't in the bank. Which of them draw masts and rail is unknown.
+### The cure for the smear: the micropolygon objects' matrices (r18, live and measured, 2026-12-28)
 
-- **Nine of them: the micropolygon objects' own matrices** (groups `mvpnow`, `mvpbefore`). `CS_MPHPrecomputeInstanceMVP` multiplies every object's place by this frame's and by the previous frame's view-projection.
-  - *Static:* its block, `b0/space3`, has this frame's matrix in rows 0 to 3 and camera position in rows 4 and 5 (high and low part), the previous ones in 6 to 9, 10 and 11. The matrices have no translation, so
-    only rows 4 and 10 have to move.
-  - *Captured (r17):* 256 bytes are bound; both positions are the camera's, 0.8 mm apart in height. This one dispatch reads the block, and only the nine draws read its result: no culling, occlusion or
-    shadow pass, no draw arguments.
-  - *Inferred:* their motion is the pixel's new place minus the unmoved previous matrix.
-- **The other 15** may take the previous camera from row 8 of the main block, view to world (group `before`). It is logged as "not listed and left". No shader in the bank reads it at a fixed row, so this is a guess.
+`CS_MPHPrecomputeInstanceMVP` multiplies every micropolygon object's place by this frame's and by the previous frame's view-projection. Its block has a camera position for each, and `main` alone doesn't move them.
+Moving the previous one (row 10, group `mvpbefore`) removes the smear. Same scene and settings as r17, 0.5 m, motion blur on (seen in the menu), two pictures per setting, edge widths in px as above:
+
+| Groups | Shroud | End of a beam |
+|---|---|---|
+| at rest | 3 | 5 |
+| `main` | 19 / 20 | 40 / 38 |
+| `main,mvpbefore` | 3.5 / 3.5 | 9 / 8 |
+| `main,mvpnow` | 19 / 18.5 | 41 / 42 |
+| `main,mvpbefore,mvpnow` | 4.5 / 3.5 | 10 / 9 |
+| `main,mvpbefore,mvpnow,before` | 3.5 / 3.5 | 9 / 9 |
+| `main,before` | 18 / 18.5 | 40 / 40 |
+
+- **The mark set before the run** was at most 5 px for the shroud and 8 for the beam, in both pictures. The shroud passes. The beam misses it by 1 to 2 px; where that rest comes from is unknown. By eye it is sharp.
+- **`mvpnow` and `before` change nothing that shows.** Move `mvpnow` together with `mvpbefore` all the same, so that both positions in the block belong to the same view. That is a choice, not a measured gain.
+- **Motion blur off** (in the menu; no blur pass is left in the capture): with `main` alone, ropes and beams have jagged edges at 0.1 and 0.5 m, as in r16. With `mvpbefore` and `mvpnow` they are clean at both.
+  `mvpbefore` alone wasn't tried with motion blur off. At 0.1 m the edge widths don't tell the settings apart, the pictures do.
+- **Why it works:** *static:* the block, `b0/space3`, has this frame's matrix in rows 0 to 3 and camera position in rows 4 and 5 (high and low part), the previous ones in 6 to 9, 10 and 11. The matrices have no
+  translation, so only rows 4 and 10 have to move. *Captured (r17):* 256 bytes are bound, one dispatch reads them, and only nine indirect draws that write motion read its result: no culling, occlusion or
+  shadow pass, no draw arguments. *Live:* the log confirms the rows, in 1 of 1 block a frame. That the draws turn the wrong previous place into a wrong motion vector is inferred.
+- **Still wrong: pieces of the cloth on the rail are missing at 0.5 m**, in every setting whose picture is sharp enough to tell. Not seen at 0.1 m. The cause is in the next section.
+
+15 more indirect draws write the motion texture without a 512-byte block. What they draw is unknown; nothing in these pictures points to them.
+
+### Pieces missing beside a nearer thing, and hair (offline, 2026-12-28)
+
+From r15's and r18's pictures, r18's captured frame and the shaders. No new run, and no cure has run yet.
+
+**The cloth: it isn't the culling's frustum or cone test but its test against the depth pyramid, which is asked from the unmoved camera.**
+
+- *Measured (r18, 0.5 m):* the cloth lies about 3.3 m away and shifts by 200 px, the sailor beside it about 2.3 m and 280 px. The missing pieces are whole in the picture at rest. A test that knows only the
+  unmoved camera (frustum, cone, size, level of detail) decides as at rest, so it can't remove them. The depth is drawn with the moved camera: where the pieces would be without the move, it holds the
+  sailor's back. Pieces that reach past his outline are there. The holes have the outlines of clusters, not of screen tiles.
+- *Static:* `MPHCullInstances*` and `MPHCullClusters*` project a thing's box with a matrix without translation and a camera position of their own: rows 7 and 8 (high and low part) for instances, 6 and 7 for
+  clusters. The group `main` doesn't reach them. `MPHCullBVH*` reads no depth.
+- *Captured:* two passes a frame. The main pass asks last frame's pyramid with the **previous** camera; `FixOpaquePass` asks again, with **this frame's** camera, for what was hidden, against the depth just
+  drawn. Both positions have to move. The variants for shadows don't read these rows (static).
+- *Expected at 0.065 m (calculated, 1080p):* only things that lie wholly in a strip of 85 / distance px beside a nearer thing: 26 px at the cloth, 85 px at 1 m. At 0.1 m nothing was seen missing.
+- **Shared or per eye?** In the game there is one set of lists. In the second-eye build each eye has its own copy of everything the GPU writes, lists and pyramids included, so culling already runs per eye;
+  only its constants are the left eye's. The holes are therefore in the right eye only. What the CPU culls is shared.
+
+| What moves | Rows (instances / clusters / tree) | What it can change |
+|---|---|---|
+| **Place for the depth test: group `mphdepth`** | 7 / 6 / none | Whether a thing is drawn now, asked again or left out. One entry a thing; loops over at most 17 x 17 texels |
+| Eye for size and level of detail (`mph`) | 166, 230, 294 / 165, 229, 293 / 193, 257 | **How many** clusters and tree nodes are taken: list lengths, dispatch sizes, perhaps which geometry is loaded. All three shaders must move together, or levels don't fit each other |
+| Planes (`mph`) | from 424 / from 423 / none | How many things pass |
+| Leaving out the cone test | none | More clusters. Doesn't help: the cone test isn't the cause |
+
+- *Static:* the cluster shaders write through `min(size - n, index)`, also in the variants of the second pass, and too long a list gives a draw of zero. So none of these should overflow a buffer. But r8 moved all of
+  them and hung, and its cause isn't known; `mphdepth` is the part that changes least.
+- **Safest: culling per eye, with only `mphdepth` moved.** One culling for both with a margin would need a pyramid that fits both eyes. The unmoved cone test can drop slivers at outlines (3.7 degrees at 1 m);
+  that can wait.
+- *Checked offline with the real code:* on the captured blocks it finds exactly these rows, the previous camera in the main pass and this frame's in the second, and changes two numbers in each (x and y).
+- **Three more passes ask a pyramid from an unmoved place.** `IndexedInstanceCulling*` and `ClusteredInstanceCulling*` (`b0/space5`, row 77) and `TerrainPatch_OcclusionCulling` (`b0/space3`, 188 bytes, row 8) are the
+  group `passdepth`: one entry a thing or patch. Only the variants that ask a pyramid are in it. *Captured:* all that do so with the main camera in row 77 use the main view's matrix; light views use the others. `HZBComputeDatabase` (`b0/space5`, 304 bytes, row 5, in `cull`) is copied to a buffer that the CPU can read (captured), so it may decide for both eyes: leave it.
+  `CullPassBatchesOcclusion` reads the main block and moves with `main`. The point clouds' test wasn't looked at.
+
+**Hair: a rectangle from the CPU cuts it, not the group `hair`.**
+
+- *Measured (r15, 0.379 m):* the sailor's hair ends in a straight vertical line at x = 502 of 1920; right of it the hair is there, left of it the head is bald. At 0.5 m all of it is gone, at 0.1 m it is whole.
+- *Captured (r18):* hair is drawn into a cut-out of the picture and then laid back. Its size and place come from the CPU: the viewport, `b0/space4` rows 10 to 13, the dispatch size. In one capture it begins at x = 501,
+  in the other at 532. It leaves about 105 to 120 px around the heads at 1080p.
+- **Not explained by that alone:** a second man, about 1.5 m away, is bald at 0.5 m well inside the cut-out. A rectangle of his own would explain it (inferred). The capture didn't record scissor rectangles; the probe does now (tested in software only).
+- *Static:* moving the group `hair` can't help. Its planes only choose cells of the density volume, and its other rows place that volume.
+- *Expected at 0.065 m (calculated):* the margin is used up only by hair nearer than about 0.8 m. **Leave `hair` out**; look at close-ups and cutscenes later.
+
+### Hair too bright in the right eye (offline, 2026-12-28)
+
+**The hair asks its own shadow maps at the wrong place.** The maps are drawn from the lights as at rest, but the lookup starts from the moved camera.
+
+- *Measured:* one eye shows it too (r18, 0.1 m): the sailor's hair is 1.3 to 1.4 times as bright in the first photo and 1.07 times in the second, where the ship lay differently. There the red-haired man's red goes from 9 to 19 of 255. Both are back at distance 0. Their skin and clothes stay within 2 %.
+  In r19's pairs the hair's red differs by 0.8 at 0.01 m and 5.6 at 0.065 m. By lantern light mostly red grows, by daylight all colours by 1.9 times.
+- *Static:* `HairStrandsComputeLighting*` subtracts row 0 of the main block from a strand's place, and `main` moves that row. Then it multiplies by matrices in `b0/space3` (2,816 bytes, rows 22 to 85, four a view) that expect a
+  place relative to the **unmoved** camera. They lead into the hair's depth and opacity maps, for the sun and for lamps. So the lookup is off by the whole distance, and 6.5 cm is a third of a head: strands count as lit that lie deep in the hair.
+- **Not the cause (static):** the highlight, whose view direction uses the moved row 0, as it should; the screen-space lookups, whose matrices are relative to the camera on both sides; the CPU's cut-out, which only cuts.
+- That these matrices are the whole effect is inferred: they serve sun and lamps alike, and the fault shows with both. No run has tested it.
+- **The cure is a new kind of rule,** built for the second-eye build and not yet run in the game: groups `hairlight` and `hairmask` (STEREO_PLAN.md, "Third build"). For each of those rows: `w += (x, y, z) . right * distance`. The search by value can't find them, because the camera isn't in them. The same matrices are in the two passes that draw the
+  hair's shadow on skin and clothes, `HairStrandsDrawShadowMask*` and `HairStrandsDrawLocalShadowMask*` (`b0/space3`, 1,536 and 1,792 bytes bound, rows 2 to 65), so that shadow is off by the same distance. Sign and layout are checked against the shaders (static); the captures hold the blocks' sizes, not these rows' values.
+- **Lamps too:** both shaders read lamps' places, and the hair's lighting also the matrices of their shadow maps, from buffers, relative to the camera (static). Rules for constant blocks don't reach these: in the right eye a lamp stands 6.5 cm beside
+  its place, and its shadows are off as much. If lantern light on hair is still too bright after the cure, this is next. The scene's own lighting does the same: next section.
+
+### Lamps light the right eye as if they stood beside their place (offline, 2026-12-28)
+
+**The group `lamps` can't be complete, and no rule for constant blocks makes it so.** It moves the tiles in which a lamp is looked for. The lamp's place and its shadow matrices are in two buffers that no group reaches. No run has tested any of this.
+
+- *Static:* all 40 pipelines in r18's frame that light the scene with lamps, and the three that make the lamps' shadow masks on it, work out a pixel's place relative to the **moved** camera (rows 87 to 90 of the main block, then without row 0).
+  They subtract it from the lamp's place in `t48/space1` (96 bytes a lamp) and multiply it by the shadow matrices in `t49/space1` (744 bytes), which are relative to the **unmoved** one.
+- *What it looks like (calculated):* at a given pixel and depth both eyes get the same result. So pools of lamp light, their edges and the shadows in them have no shift between the eyes and seem to lie far behind the deck they fall on.
+  At 0.065 m and 1080p they are off by 85 pixels divided by the distance in metres: 28 at 3 m.
+- **`lamps` alone is half a cure (calculated).** With `main` alone, tiles and light are both at the left eye's place, so they fit each other. With `lamps` the tiles move and the light doesn't: a strip of the same width can be cut off at one side of a lamp's reach, where it is weakest. Switch both on together.
+- **So the tiles don't explain the dark squares of r16.** *Static, a candidate:* `DeferredLightingTilingClassifier*` picks the sunlight shader of each square, "fully in shadow" among them. It goes from the view to the world with rows 1 to 3 of `b0/space3`, which stay unmoved unless
+  the group `light` is on, and it wasn't in r19. A square at a shadow's edge can then lose its sun or moonlight. Test: that one rule on and off at 0.065 m, at such a square.
+- *Captured:* the CPU fills both buffers. In every frame with ordinary work (eight runs, 21 pairs) two copies from upload memory lie side by side, N times 96 and N times 744 bytes, with the same N, 4 to 10. No shader in the bank writes records of either size. That these copies are the two buffers is inferred from the sizes.
+- **The cure:** the right eye already has its own copy of both, because they may be written by the GPU, but it is filled from the same source. Fill it from changed records instead, about 4 KB a frame. With `r` the camera's right and `d` the distance:
+
+| Record | Bytes | Change |
+|---|---|---|
+| lamp, 96 | 0, three numbers | `- r * d` |
+| shadow, 744 | six groups of 80 from 48, one per side of a cube: rows at +0, +16, +32, +48. The fifth, +64, stays | `w += (x, y, z) . r * d` |
+| shadow, 744 | rows at 528, 544, 560, 576 (the pattern a lamp throws) | the same; 592 to 623 stay |
+| shadow, 744 | six planes: direction at 624, 644, 664, 684, 704, 724, each with two numbers 12 bytes on | second number `+= first * (direction . r) * d` |
+
+  The hair's lighting reads the same two buffers, so this cures its lamps too. `t59` and `t60/space1` have the same record sizes for ray tracing's lights and weren't followed. Passes whose shaders aren't in the bank may read lamps as well.
 
 ## GPU time per pass
 
@@ -258,13 +356,14 @@ aren't cameras. Shadows has never run here, so its rows have no values behind th
 | `b0/space2`, `CullInstancesBinary*` | 15,032: 899 | 15,032: 899 | instance culling for shadows |
 | `b0/space2`, `LocalSkylightUpdateHQ*` | 3,312: 3, 22 | 3,984: 3; the second one unclear | local skylight |
 | `b0/space3`, `VolumetricFog_*` | 6,480: 5, 6 | 6,528: 5, 6 | fog volume |
+| `b0/space3`, `TerrainPatch_OcclusionCulling` | 188: 8 | not compared | terrain patches against the depth pyramid |
 | `b0/space3`, light tiling; `CbtComputeVertexPositions*`; `CbtClassify*` | 2,360: 1; 888: 2; 552: 0 | none of these shaders | lights, water |
 | `b0/space3`, hair | 17,384: planes 1 to 6 (`HairStrandsCulling`); 23 of each group of 45 (`HairStrandsProcessGuide*`, `HairStrandsWriteGuides*WriteDensityData*`); 27 of each group (`HairStrandsProcessDensityUseHZB`) may be the depth pyramid's camera. The simulation itself reads none of them | other layout, not resolved | hair |
 | `b0/space4`, `MPHCullInstances*` | 23,700: 7; arrays of 32 views from 166 (eye, high part), 230 (eye), 294 (depth plane), 424 (six planes a view) | 24,132: 7; arrays from 194, 258, 322, 451 | micropolygon culling |
 | `b0/space4`, `MPHCullClusters*` | 23,684: one row earlier: 6; 165, 229, 293, 423 | 24,116: 6; 193, 257, 321, 450 | micropolygon culling |
 | `b0/space4`, `CullPassBatches*Frustum*` | 1,080: planes 12 to 27. Not 28, 45, 62: how many planes there are. The view matrix in row 0 is there (r5) but no shader reads it | not compared | pass batch culling |
 | `b0/space5`, `MPHCullBVH*` | 23,108: arrays from 193 (eye), 257 (depth plane) | 23,092: the same | micropolygon culling |
-| `b0/space5`, `ClusteredInstanceCulling*` | 1,456: 0, planes from 2, 69, 77 | 928: 0, planes from 2, 36, 44 | instance culling |
+| `b0/space5`, `ClusteredInstanceCulling*`, `IndexedInstanceCulling*` | 1,456: 0, planes from 2, 69, 77 (the depth test's place) | 928: 0, planes from 2, 36, 44 | instance culling |
 | `b0/space5`, `VolumetricFog_LightCullmask*` | 6,316: 1 | 6,316: 1 | fog volume |
 | `b0/space5`, `SimulateRainDrops*` | 280: 1 | the same | rain |
 | `b0/space5`, `HZBCompute`, `HZBComputeDatabase` | 304: 5 (eye, high part). Not `HZBComputeShadow`: a shadow's view | the same layout expected, not compared | the depth pyramid's visibility test |
@@ -320,7 +419,7 @@ code moves only what the list above allows, whatever this table says.
 | `b0/space3`, 600 and 888 bytes, and others | water surface, waves around the camera, foam | **unknown**: grids that snap to the camera should be left |
 | Motion vectors: `b0/space1` rows 44 to 47 and 83 to 86, `upscalerpreprocess` | camera motion for DLSS, only where nothing was drawn (the sky); elsewhere it takes the motion texture (static) | follows: both frames' cameras move together |
 | `b0/space4` and `b0/space2`, 512 bytes, rows 9 and 13 | drawing materials. Row 9 is this view's view-projection: it equals row 32 of the main block of the same draw, in shadow maps too. Row 13 is the main camera's, even in shadow maps, probably the previous frame's (captured; the last part inferred). In 16 blended draws row 13 is another matrix, which the search can't recognise | **unknown**: moved in r17 without a fault and without a visible effect |
-| `b0/space3`, 256 bytes, `CS_MPHPrecomputeInstanceMVP` | the micropolygon objects' matrices, this frame's and the previous one's | **shift** rows 4 and 10; not tried |
+| `b0/space3`, 256 bytes, `CS_MPHPrecomputeInstanceMVP` | the micropolygon objects' matrices, this frame's and the previous one's | **shift** rows 4 and 10 (r18: row 10 removes the smear) |
 | `b0/space3`, 256 bytes, `tiledzbinlighting` | lights drawn as volumes into 160x90 tiles, ray tracing off (captured). Rows 0 to 3: the matrix from the light's volume to the picture (static) | **shift**, but the light's own transform is in it, so the search can't recognise it |
 | Written by compute from the above | draw arguments, tile lists | follow by themselves. The instance matrices for micropolygons were listed here by mistake: they have a block of their own, above |
 | `slSetConstants` (position, clip to previous clip) | DLSS | **leave** for now. Super Resolution is expected to work from the motion vectors; frame generation will need it |
