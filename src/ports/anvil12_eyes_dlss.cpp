@@ -52,7 +52,7 @@ struct Feature {
   std::vector<std::pair<const char*, int>> choices;
   NVSDK_NGX_Handle* right{};
   std::shared_ptr<std::atomic<bool>> sent;  // the list that `right` was made on has been submitted
-  unsigned last{};    // frame of its last evaluation
+  bool missed{};      // the left eye's has run without it since
   unsigned moves{};   // changes of distance and groups that it knows of
 };
 std::mutex g_lock;
@@ -164,8 +164,9 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
     other_code_drew();
     return result;
   }
-  if (!right || !params || NVSDK_NGX_FAILED(result) || g_trouble) return result;
   auto& f = at->second;
+  // Not by counting frames: a game can record one while another is presented.
+  if (!right || !params || NVSDK_NGX_FAILED(result) || g_trouble) return f.missed = true, result;
   // Made on a list that was begun again without being submitted: what it needs never reached the GPU.
   if (f.right && !*f.sent && f.sent.use_count() == 1) g_given_up.push_back(std::exchange(f.right, nullptr));
   aco::ngx::Params p(const_cast<NVSDK_NGX_Parameter*>(params));
@@ -187,16 +188,16 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
     own.emplace_back(name, texture);
     p.set(name, other);
   }
-  // Its history is worth nothing after a pause or a step to the side.
+  // Its history is worth nothing if the left eye's has gone on without it, or after a step to the side.
   const unsigned frame = g_frame, moves = moves_changed();
   int reset{};
   p.get(NVSDK_NGX_Parameter_Reset, &reset);
-  const bool again = fresh || frame - f.last > 1 || moves != f.moves;
+  const bool again = fresh || f.missed || moves != f.moves;
   if (again) p.set(NVSDK_NGX_Parameter_Reset, 1);
   const auto other = real_evaluate(right, g_set.fault == Settings::history ? handle : f.right, params, callback);
   if (again) p.set(NVSDK_NGX_Parameter_Reset, reset);
   for (auto& [name, texture] : own) p.set(name, texture);
-  f.last = frame, f.moves = moves;
+  f.missed = false, f.moves = moves;
   static unsigned count;
   const auto n = ++count;
   if (n <= 3 || n % 1800 == 0 || again || NVSDK_NGX_FAILED(other))
@@ -274,6 +275,20 @@ void follow() {
   });
 }
 const char* trouble() { return g_trouble; }
+UINT64 needed() {
+  if (!g_set.dlss) return 0;
+  std::lock_guard guard(g_lock);
+  UINT64 pixels = 0;
+  for (auto& [handle, f] : g_features) {
+    UINT64 size[2]{};
+    for (auto& [name, value] : f.numbers)
+      for (int i = 0; i < 2; ++i)
+        if (!strcmp(name, i ? NVSDK_NGX_Parameter_OutHeight : NVSDK_NGX_Parameter_OutWidth)) size[i] = value;
+    pixels += size[0] * size[1];
+  }
+  // NVIDIA's guide (310.9.16) gives up to 456 MB at 3840x2160 for the largest preset, 55 bytes a pixel; and 8 for the picture that is shifted.
+  return pixels * 64;
+}
 void give_back() {
   Alone alone(nullptr);
   std::lock_guard guard(g_lock);

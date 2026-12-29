@@ -4,6 +4,7 @@
 #include <smmintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -421,6 +422,22 @@ struct alignas(64) Block {  // the lookup needs only the first line of most
   std::vector<const Rule*> rules;  // of all groups
   std::vector<float> left, before;  // as the game wrote it, and as it was at the last write
   std::vector<UINT> rows;  // that are moved in the right eye's
+  // The CPU reads and writes the first `head` bytes, all that a rule can move. The rest, if any, is copied by the GPU: in `rest_frame` up to
+  // `rest_to`, on the queues of `rest_on`.
+  UINT head{}, rest_to{};
+  UINT64 first{};  // who used it first in this frame: see Learned
+  unsigned rest_frame{};
+  UINT rest_on{};
+  struct Rest {  // copies that may still be to come: where the first of them starts, and the last list with one on each queue
+    UINT from{~0u};
+    UINT64 by[tails::queues]{};
+    bool done() const {
+      for (int q = 0; q < tails::queues; ++q)
+        if (!tails::done(q, by[q])) return false;
+      return true;
+    }
+    void add(UINT at, int queue, UINT64 serial) { from = std::min(from, at), by[queue] = serial; }
+  } rest, later;  // later: those that start behind `rest`, once `head` has grown
   // This submission's too.
   bool changed{};
   UINT64 moved{};  // the groups of which something moved
@@ -434,7 +451,8 @@ __attribute__((target("sse4.1"))) void read_upload(float* to, const char* from, 
   auto* t = reinterpret_cast<__m128i*>(to);
   for (size_t i = 0; i < bytes / 16; ++i) _mm_storeu_si128(t + i, _mm_stream_load_si128(const_cast<__m128i*>(f + i)));
 }
-// The same into what was read the last time; false: it is still the same. Each line of the upload memory is read once.
+// The same into what was read the last time; false: it is still the same. For cached memory only: where a read crosses the bus, comparing
+// after each line may cost the overlap of the next reads. The build that did it there read three times as long in Resynced (r19 against r16).
 __attribute__((target("sse4.1"))) bool read_changes(float* to, const char* from, size_t bytes) {
   const auto* f = reinterpret_cast<const __m128i*>(from);
   auto* t = reinterpret_cast<__m128i*>(to);
@@ -570,6 +588,73 @@ void collect(size_t part) {
         if (const auto& c = u.heap->constants[u.at + j]; c.va && c.size) want(c.va, u, c.size, u.base + j);
     }
 }
+std::mutex g_moves_lock;
+Moves g_moves;  // as last published
+// Changes only between frames (move_by), so that all submissions of a frame move the same rows by the same distance.
+struct {
+  unsigned frame{~0u};
+  Moves moves;
+} g_moving;  // g_submitting
+// Bytes from a block's start that a field at one of the rule's rows can reach. The search looks at a few rows more than it finds.
+UINT reach(const Rule& rule, UINT size) {
+  constexpr UINT more = 8;
+  UINT rows = 0;
+  for (const auto& s : rule.spans) {
+    if (s.to >= size / 16) return size;
+    rows = std::max(rows, s.to + more);
+  }
+  for (const UINT c : rule.clips) rows = std::max(rows, c + more);
+  for (const auto& s : rule.relatives) {
+    if (s.to >= size / 16) return size;
+    rows = std::max(rows, s.to + 1);
+  }
+  return std::min(rows * 16, size);
+}
+std::atomic<UINT> g_late{};
+// A rule that joins after the GPU was told to copy its rows comes too late for that frame. From then on every block that is first used by the same
+// pipeline in the same place has these rows read by the CPU at once. Threads read this while one of them adds to it; what is lost comes again.
+struct Learned {
+  std::atomic<UINT64> keys[1024]{};
+  std::atomic<UINT> heads[1024]{};
+  std::atomic<bool> any{};
+  static UINT64 key(const Use& u, UINT base, UINT size) { return (mixed(UINT64(u.pipeline) << 4) ^ mixed((UINT64(u.space) << 40 | UINT64(base) << 32 | size) << 8)) | 1; }
+  UINT head(UINT64 key) const {
+    for (UINT i = key >> 54, n = 0; n < 1024; ++n, i = (i + 1) % 1024) {
+      const auto k = keys[i].load(std::memory_order_relaxed);
+      if (k == key) return heads[i].load(std::memory_order_relaxed);
+      if (!k) break;
+    }
+    return 0;
+  }
+  void add(UINT64 key, UINT head) {
+    static std::mutex lock;
+    std::lock_guard guard(lock);
+    for (UINT i = key >> 54, n = 0; n < 1024; ++n, i = (i + 1) % 1024) {
+      const auto k = keys[i].load(std::memory_order_relaxed);
+      if (k && k != key) continue;
+      heads[i].store(std::max(heads[i].load(std::memory_order_relaxed), head), std::memory_order_relaxed);
+      keys[i].store(key, std::memory_order_relaxed), any = true;
+      return;
+    }
+  }
+} g_learned;
+int g_rest_queue{-1};  // of this submission; -1: the CPU does everything
+UINT head_of(Block& b) {
+  const bool whole = g_rest_queue < 0 || !b.res->gpu_fills || g_set.check || record::blocks_now();
+  const auto need = [&](const Rule& r) { return r.in(g_moving.moves.groups) && !r.look ? (reach(r, b.wanted) + tails::page - 1) / tails::page * tails::page : 0; };
+  UINT head = b.main ? tails::page * 3 : 0;  // what tells the main view from another
+  for (auto* r : b.rules) head = std::max(head, need(*r));
+  for (auto* r : b.own) head = std::max(head, need(*r));
+  if (b.frame == g_moving.frame) head = std::max(head, b.head);  // only more, while the GPU may read it
+  if (g_learned.any.load(std::memory_order_relaxed)) head = std::max(head, g_learned.head(b.first));
+  if (head > b.rest.from) {
+    while (b.rest.from != ~0u && b.rest.done()) b.rest = std::exchange(b.later, {});
+    // The GPU may still be about to copy the game's rows over ours. Not if the content is new: before a game writes, it waits for the GPU.
+    // Else this rule has to wait, while the next copies start behind its rows already.
+    if (std::erase_if(b.own, [&](auto* r) { return need(*r) > b.rest.from && std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end(); })) ++g_late, g_learned.add(b.first, head);
+  }
+  return whole ? b.wanted : std::min(head, b.wanted);
+}
 void touch(const Want& w) {
   const auto& u = *w.use;
   const UINT64 va = w.va;
@@ -584,6 +669,7 @@ void touch(const Want& w) {
     if (b.ruled) b.own.clear(), b.ruled = false;
     auto* r = res_at(va);
     r = r && r->upload && r->cpu_right ? r : nullptr;
+    if (b.frame != g_moving.frame) b.first = g_rest_queue < 0 ? 0 : Learned::key(u, base, size);
     if (!b.va || r != b.res) b.va = va, b.res = r, b.size = 0, b.main = false, b.rules.clear(), b.left.clear();
     shard_of(va).touched.push_back(&b);
   }
@@ -606,6 +692,11 @@ void look_up(size_t shard) {
       touch(wants[i]);
     }
   }
+  for (auto* b : g_shards[shard].touched) {
+    if (!b->res) continue;
+    b->head = head_of(*b);
+    if (!b->head) b->frame = g_moving.frame, b->moves = g_moving.moves, b->size = 0, b->changed = false, b->left.clear(), b->rows.clear(), b->rules.clear();
+  }
 }
 // Threads that share the blocks of a submission with the one that submits: 2.4 MB in Resynced's frame. Waking them takes longer than most
 // submissions, so they are roused while the blocks are still being looked for, and stay awake, without sleeping, until all is written.
@@ -615,11 +706,14 @@ class Helpers {
   std::atomic<bool> awake_{}, open_{};
   std::atomic<size_t> next_{};
   size_t n_{}, at_once_{};
+  int most_{};
   void (*work_)(size_t){};
   bool roused_{};
   void take() {
+    _mm_mfence();  // what the game has written is read from the memory, not from a line that was fetched before
     for (size_t i; (i = next_.fetch_add(at_once_)) < n_;)
       for (size_t k = i; k < std::min(i + at_once_, n_); ++k) work_(k);
+    _mm_sfence();  // and what we have written is there before the GPU is told
   }
   static DWORD WINAPI run(void* p) {
     auto& h = *static_cast<Helpers*>(p);
@@ -632,8 +726,8 @@ class Helpers {
           YieldProcessor();
           continue;
         }
-        ++h.in_;  // first in, then a look whether the door is open: share() does it the other way round
-        if (h.open_) h.take();
+        // First in, then a look whether the door is open: share() does it the other way round.
+        if (h.in_.fetch_add(1) < h.most_ && h.open_) h.take();
         --h.in_;
         done = job;
       }
@@ -660,40 +754,35 @@ class Helpers {
   }
   void rest() { roused_ = awake_ = false; }
   // Doesn't wait for a helper that hasn't woken up: a game can keep every core busy. worth: whether the work is long enough to wake them.
-  void share(size_t n, bool worth, size_t at_once, void (*work)(size_t)) {
+  bool share(size_t n, bool worth, size_t at_once, void (*work)(size_t), int most = 99) {  // most: helpers at a time. True: they were asked
     if (worth && n > 1) rouse();
     if (!worth || n < 2 || !roused_) {
+      _mm_mfence();
       for (size_t i = 0; i < n; ++i) work(i);
-      return;
+      _mm_sfence();
+      return false;
     }
-    n_ = n, at_once_ = at_once, work_ = work, next_ = 0;
+    n_ = n, at_once_ = at_once, work_ = work, most_ = most, next_ = 0;
     ++job_;
     open_ = true;
     take();
     open_ = false;
     while (in_) YieldProcessor();
+    return true;
   }
 } g_helpers;
-std::mutex g_moves_lock;
-Moves g_moves;  // as last published
-// Changes only between frames (move_by), so that all submissions of a frame move the same rows by the same distance.
-struct {
-  unsigned frame{~0u};
-  Moves moves;
-} g_moving;  // g_submitting
 // A block can be bound again later in the frame, by a shader with rules of its own: which ones isn't known before. The GPU may be
 // reading what was submitted, so then rows are only added, and all others stay as they are (`again`). So does a block that lies there
 // unchanged since an earlier frame.
 bool copy_block(Block& b) {  // true: the right eye's must be written
   const bool new_rules = std::any_of(b.own.begin(), b.own.end(), [&](auto* r) { return std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end(); });
-  const bool alike = b.size && b.moves == g_moving.moves, known = !new_rules && b.size >= b.wanted && alike;
+  const bool alike = b.size && b.moves == g_moving.moves, known = !new_rules && b.size >= b.head && alike;
   // What was submitted in this frame can't have changed: the GPU may still read it.
   const bool submitted = b.frame == g_moving.frame;
   if (known && submitted) return false;
-  const UINT size = b.wanted;
+  const UINT size = b.head;
   const char* from = b.res->cpu_left + (b.va - b.res->va);
-  if (!submitted && b.size == size && size % 64 == 0) {  // nearly all blocks
-    if (!b.res->cached) _mm_mfence();
+  if (b.res->cached && !submitted && b.size == size && size % 64 == 0) {  // nearly all blocks
     const bool same = !read_changes(b.left.data(), from, size);
     b.frame = g_moving.frame;
     if (same && known) return false;
@@ -709,7 +798,6 @@ bool copy_block(Block& b) {  // true: the right eye's must be written
   if (!b.res->cached) {
     thread_local std::vector<float> read;
     read.resize(size / 4);
-    _mm_mfence();
     read_upload(read.data(), from, size);
     now = read.data();
   }
@@ -721,7 +809,7 @@ bool copy_block(Block& b) {  // true: the right eye's must be written
   else if (!same) b.rules.clear(), b.size = 0;
   for (auto* r : b.own)
     if (std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end()) b.rules.push_back(r);
-  if (size >= b.size) b.left.assign(now, now + size / 4), b.size = size;
+  if (size >= b.size || b.head < b.wanted) b.left.assign(now, now + size / 4), b.size = size;
   else std::copy_n(now, size / 4, b.left.begin());
   b.moves = g_moving.moves;
   return true;
@@ -777,6 +865,11 @@ void write_block(Block& b) {
                       r->group.c_str(), row);
           if (fit != camera::Clip::no) fields.push_back(f);
         }
+      for (auto* r : on)
+        for (const auto& s : r->relatives)
+          for (UINT row = s.from; row <= s.to && (row + 1) * 16 <= b.size; row += s.step)
+            if (camera::relative_at(data + row * 4) && std::none_of(fields.begin(), fields.end(), [&](const auto& o) { return row * 4 >= o.at && row * 4 < o.at + o.vectors * 4u; }))
+              fields.push_back({row * 4, camera::Kind::relative, 1, false});
       std::erase_if(fields, [&](const camera::Field& f) {  // moved already
         const auto n = std::count_if(b.rows.begin(), b.rows.end(), [&](UINT row) { return row >= f.at / 4 && row < f.at / 4 + f.vectors; });
         if (n && n < f.vectors)
@@ -789,7 +882,7 @@ void write_block(Block& b) {
       if (b.refused) fields.clear();
       for (const auto& f : fields)
         for (auto* r : on)
-          if (f.kind == camera::Kind::clip ? r->clip(f.at / 4) : r->allows(f.at / 4)) b.moved |= r->bit;
+          if (r->moves(f)) b.moved |= r->bit;
     }
   }
   std::vector<UINT> added;
@@ -805,7 +898,13 @@ void write_block(Block& b) {
 // Where a submission's time goes, logged every 512 frames ([eyes] report=).
 struct Spent {
   LONGLONG find, read, move;
-  UINT64 uses, blocks, written;
+  struct {
+    LONGLONG time;
+    UINT64 bytes, times;
+  } reads[2];  // by one thread, with helpers
+  UINT64 uses, blocks, written, submissions;
+  tails::Copied copied;
+  LONGLONG copy;
   UINT64 moved[64], refused, joined;  // blocks, by the bit of a group; joined: rows added to one that was submitted
   unsigned since, moved_since;  // moved_since: also the last change of what moves
 } g_spent;
@@ -823,6 +922,10 @@ void report() {
   const auto us = [&](LONGLONG t) { return double(t) * 1e6 / double(hz.QuadPart) / frames; };
   ACO_LOG("eyes: constants, per frame: %.0f us to find %.0f blocks in %.0f uses, %.0f us to read them, %.0f us to move and write %.0f", us(s.find),
           double(s.blocks) / frames, double(s.uses) / frames, us(s.read), us(s.move), double(s.written) / frames);
+  ACO_LOG("eyes: read, per frame: with up to %d helpers %.1f times, %.0f KB in %.0f us; by one thread %.1f times, %.0f KB in %.0f us", std::min(g_set.helpers, readers()),
+          double(s.reads[1].times) / frames, double(s.reads[1].bytes) / 1024 / frames, us(s.reads[1].time), double(s.reads[0].times) / frames, double(s.reads[0].bytes) / 1024 / frames, us(s.reads[0].time));
+  ACO_LOG("eyes: per frame: %.1f submissions; the GPU copies %.0f KB in %.0f pieces, %.0f us to list them, while others read; %u times a rule came too late since the last line", double(s.submissions) / frames,
+          double(s.copied.bytes) / 1024 / frames, double(s.copied.runs) / frames, us(s.copy), g_late.exchange(0));
   if (g_moving.moves.distance != 0) {
     std::string text;
     for (int i = 0; i < 64; ++i)
@@ -850,7 +953,38 @@ void write_down(UINT n, ID3D12CommandList* const* lists) {
     }
   }
 }
-void constants_for(UINT n, ID3D12CommandList* const* lists) {
+// What the CPU leaves out: first on the list for the GPU. If that can't be made, the CPU does it after all. One thread does this while the others read.
+ID3D12CommandList* copy_rest() {
+  const auto t = ticks();
+  const int q = g_rest_queue;
+  static std::vector<Block*> rest;
+  rest.clear();
+  for (auto* b : g_touched) {
+    if (b->rest_frame != g_moving.frame) b->rest_frame = g_moving.frame, b->rest_on = 0;
+    if (b->head >= b->wanted) continue;
+    if (b->rest_on >> q & 1 && b->rest_to >= b->wanted) continue;
+    if (b->rest_to < b->wanted) b->rest_on = 0;
+    b->rest_to = b->wanted, b->rest_on |= 1u << q;
+    const UINT64 at = b->va - b->res->va;
+    if (g_set.fault != Settings::rest) tails::add(q, b->res, at + b->head, at + b->wanted);
+    rest.push_back(b);
+  }
+  auto* list = tails::close(q, g_spent.copied);
+  if (list) {
+    for (auto* b : rest) (b->rest.from == ~0u || b->head <= b->rest.from ? b->rest : b->later).add(b->head, q, tails::serial(q));
+  } else if (g_set.fault != Settings::rest) {
+    for (auto* b : rest) {
+      const UINT64 at = b->va - b->res->va + b->head;
+      std::vector<float> data((b->wanted - b->head) / 4);
+      read_upload(data.data(), b->res->cpu_left + at, data.size() * 4);
+      memcpy(b->res->cpu_right.load(std::memory_order_relaxed) + at, data.data(), data.size() * 4);
+    }
+    if (!rest.empty()) EYES_NOTE("the GPU's copies of constants can't be listed: the CPU does it"), _mm_sfence();
+  }
+  g_spent.copy += ticks() - t;
+  return list;
+}
+ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lists) {  // to be submitted before them, if there is one
   std::lock_guard guard(g_submitting);
   const auto t0 = ticks();
   g_moving.frame = g_frame;
@@ -858,7 +992,8 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
   size_t uses = 0;
   for (UINT i = 0; i < n; ++i)
     if (auto* l = g_lists.find(lists[i]); l && l->active) uses += l->uses.size();
-  g_spent.uses += uses;
+  g_spent.uses += uses, ++g_spent.submissions;
+  g_rest_queue = uses && gpu_tails() ? tails::open(queue) : -1;
   const bool many = uses >= 256;
   if (many) g_helpers.rouse();
   for (auto& p : g_parts) p.uses.clear();
@@ -881,20 +1016,31 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
   // First all are read, because one of them holds the camera that the others are moved by.
   std::erase_if(g_touched, [](Block* b) { return !b->res; });
   UINT64 slow = 0, quick = 0;  // bytes
-  for (const auto* b : g_touched)
-    if (b->frame != g_moving.frame || b->size < b->wanted) (b->res->cached ? quick : slow) += b->wanted;
-  g_helpers.share(g_touched.size(), slow >= 16 << 10 || quick >= 256 << 10, slow ? 2 : 16, [](size_t i) {
-    if (i + 4 < g_touched.size()) {
-      const auto& b = *g_touched[i + 4];
+  static std::vector<Block*> read;
+  static ID3D12CommandList* first_list;
+  read.clear(), first_list = nullptr;
+  if (g_rest_queue >= 0) read.push_back(nullptr);  // stands for copy_rest()
+  for (auto* b : g_touched) {
+    if (!b->head) continue;
+    read.push_back(b);
+    if (b->frame != g_moving.frame || b->size < b->head) (b->res->cached ? quick : slow) += b->head;
+  }
+  // Over the bus a line of 64 bytes takes about as long as waking a helper.
+  const auto r0 = ticks();
+  const bool shared = g_helpers.share(read.size(), slow >= 2 << 10 || (g_rest_queue >= 0 && g_touched.size() >= 64) || quick >= 256 << 10, slow ? 1 : 16, [](size_t i) {
+    if (!read[i]) return void(first_list = copy_rest());
+    if (i + 4 < read.size()) {
+      const auto& b = *read[i + 4];
       _mm_prefetch(reinterpret_cast<const char*>(b.left.data()), _MM_HINT_T0);
       if (b.res->cached) _mm_prefetch(b.res->cpu_left + (b.va - b.res->va), _MM_HINT_T0);
     }
-    g_touched[i]->changed = copy_block(*g_touched[i]);
-  });
+    read[i]->changed = copy_block(*read[i]);
+  }, readers());
+  if (auto& r = g_spent.reads[shared]; slow + quick) r.time += ticks() - r0, r.bytes += slow + quick, ++r.times;
   static std::vector<Block*> changed;
   changed.clear();
-  for (auto* b : g_touched)
-    if (b->changed) changed.push_back(b);
+  for (auto* b : read)
+    if (b && b->changed) changed.push_back(b);
   UINT first = ~0u;  // of the main view's blocks, the one that is read first
   for (auto* b : changed)
     if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) g_camera = seen, first = b->order;
@@ -913,6 +1059,11 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
   if (g_submission % 256 == 0)
     for (auto& s : g_shards)
       if (std::erase_if(s.blocks, [](auto& x) { return g_frame - x.second.frame > 64; })) s.forget();
+  return first_list;
+}
+std::mutex& order_of(Q* queue) {  // two queues may share one: nothing in there waits for the other
+  static std::mutex locks[16];
+  return locks[UINT64(queue) / 64 * 0x9e3779b97f4a7c15ull >> 60];
 }
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
@@ -930,9 +1081,13 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     submitted(queue, without);
   }
   if (!twice) return real<&Q::ExecuteCommandLists>(queue, n, lists);
-  constants_for(n, lists);
+  // Another thread's lists on this queue may count on what ours copies, so they come after it.
+  auto& order = order_of(queue);
+  std::lock_guard guard(order);
+  auto* copies = constants_for(queue, n, lists);
   thread_local std::vector<ID3D12CommandList*> both;
   both.clear();
+  if (copies) both.push_back(copies);
   for (UINT i = 0; i < n; ++i) {
     both.push_back(lists[i]);
     if (auto* l = g_lists.find(lists[i]); l && l->active) both.push_back(l->right.Get());

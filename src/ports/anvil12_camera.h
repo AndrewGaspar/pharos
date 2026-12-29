@@ -46,6 +46,7 @@ enum class Kind : uint8_t {
   unproject,        // clip to world, a row per vec4
   unproject_columns,
   clip,             // the first row of a matrix to clip space, whatever it comes from: an object, or the world. Not found by value
+  relative,         // one row of a matrix that takes a place relative to the camera, which stays where the matrix was made for. Not found by value
 };
 struct Field {
   uint32_t at;
@@ -62,6 +63,8 @@ std::vector<Field> find(const float* block, size_t count, const Main& camera, co
 // other_depth: moved all the same, but its depth isn't the main projection's, so its width may not be either.
 enum class Clip { no, other_depth, yes };
 Clip clip_at(const float* matrix, const Main& camera);
+// Whether a row can be one of such a matrix: four ordinary numbers. A place in the block that isn't used can hold anything.
+bool relative_at(const float* row);
 // Moves each field as if the camera stood `distance` further along its right axis.
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance);
 // Whether a move of `distance` metres can make this of that. Not if either is no ordinary number: a small whole number such as

@@ -6,10 +6,15 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <tuple>
+#include <utility>
 
 #include "core/hyprland.h"
 #include "core/kept.h"
 #include "core/log.h"
+#include "core/quiver.h"
 #include "core/shown_display.h"
 #include "ports/anvil12_eyes_hook.h"
 #include "ports/bifrost_pack.h"
@@ -59,6 +64,8 @@ struct Packer {
 auto& g_packer = aco::kept<Packer>();
 aco::ShowGate g_gate;
 std::string g_tag, g_status;
+aco::FlatNotice g_notice;
+bool g_told{}, g_shown_3d{};
 HWND g_window{};
 const aco::Flat* g_fault{};
 aco::Shown g_seen;
@@ -70,6 +77,15 @@ void tag(const char* name) {
   g_tag = name;
   ACO_LOG("eyes: window tag %s", *name ? name : "taken away");
   aco::hypr_set_window_tag(name);
+}
+// Quiver: how the picture is packed, and why it is flat when 3D was asked for (as Origins' tell_layout). Nobody asked: nothing is said,
+// unless Quiver started the game for 3D.
+void tell(const aco::Flat* flat) {
+  if (flat && !strcmp(flat->code, "off") && !g_told && !aco::launch_display().for_3d()) return;
+  g_told = true, g_shown_3d |= !flat;
+  if (flat) flat = g_notice.step(flat, g_shown_3d || aco::launch_display().for_3d(), seconds());
+  else g_notice.step(nullptr, true, seconds());
+  aco::quiver_stereo_layout(flat ? "mono" : "hsbs", flat ? flat->code : nullptr, flat ? flat->text : nullptr);
 }
 void status(const std::string& text) {
   if (g_status == text) return;
@@ -108,7 +124,7 @@ bool ready(const D3D12_RESOURCE_DESC& d) {
   }
   return true;
 }
-bool draw(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
+bool draw(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource* right) {  // without `right` both halves get the left eye's
   auto& p = g_packer;
   auto& t = p.turns[p.value % p.turns.size()];
   const auto d = left->GetDesc();
@@ -118,13 +134,14 @@ bool draw(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource*
   const auto step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   const auto cpu = t.views->GetCPUDescriptorHandleForHeapStart();
   real<&D::CreateShaderResourceView>(dev, p.between.Get(), nullptr, cpu);
-  real<&D::CreateShaderResourceView>(dev, right, nullptr, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + step});
+  real<&D::CreateShaderResourceView>(dev, right ? right : p.between.Get(), nullptr, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + step});
   const auto target = t.target->GetCPUDescriptorHandleForHeapStart();
   real<&D::CreateRenderTargetView>(dev, left, nullptr, target);
   const auto change = [&](std::initializer_list<std::tuple<ID3D12Resource*, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATES>> all) {
     D3D12_RESOURCE_BARRIER b[3]{};
     UINT n = 0;
-    for (auto [r, from, to] : all) b[n++].Transition = {r, 0, from, to};
+    for (auto [r, from, to] : all)
+      if (r) b[n++].Transition = {r, 0, from, to};
     real<&L::ResourceBarrier>(l, n, b);
   };
   constexpr auto rest = D3D12_RESOURCE_STATE_PRESENT, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST, read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -153,6 +170,7 @@ void begin() {
     aco::hypr_start();
   });
 }
+bool paired() { return g_gate.state() == aco::ShowGate::State::pair; }
 void present(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   Alone alone(nullptr);
   begin();
@@ -162,7 +180,7 @@ void present(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resour
   const double now = seconds();
   const auto at = aco::shown_display();
   if (!g_looked || now - g_looked > .25 || !at.same_place(g_seen)) g_looked = now, g_seen = at, g_fault = aco::window_fault(g_window, unsigned(d.Width), d.Height, at);
-  static constexpr aco::Flat broken{"the pair can't be drawn", "failed"};
+  static constexpr aco::Flat broken{"the pair can't be drawn", "failed", "The pictures for two eyes couldn't be made."};
   const bool can = ready(d);
   const auto state = g_gate.step(at, can ? g_fault : &broken, can, now);
   tag(g_gate.tagged() && at.tags ? "stereo-hsbs" : "");
@@ -173,13 +191,18 @@ void present(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resour
              at.height);
   else snprintf(text, sizeof(text), "flat: %s", g_gate.why() ? g_gate.why()->why : broken.why);
   status(text);
+  if (static bool said; pair && !right && !std::exchange(said, true)) ACO_LOG("eyes: the window stays split while the right eye starts again, with one picture in both halves");
+  tell(pair ? nullptr : g_gate.why() ? g_gate.why() : &broken);
   if (!pair) aco::stereo_system_cursor(nullptr);
   else if (!draw(chain, queue, left, right)) EYES_NOTE("a pair couldn't be drawn: that frame is flat");
 }
-void rest() {  // no pair is shown for now
-  if (g_status.empty()) return;
-  tag(""), status("flat: 3D is off"), g_status.clear();
-  g_gate.reset(), g_looked = 0;
+void rest(const aco::Flat& why) {  // no pair is shown for now
+  Alone alone(nullptr);
+  tell(&why);
+  if (!g_told) return;
+  status(std::string("flat: ") + why.why);
+  if (!g_looked) return;
+  tag(""), g_gate.reset(), g_looked = 0;
   aco::stereo_system_cursor(nullptr);
 }
 bool done() {  // before the swapchain's buffers go
