@@ -106,7 +106,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab | built | no | no |
+| Stereo 3D | **yes** ! | **yes** | lab ! | lab | lab ! | built | no | no |
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
@@ -600,6 +600,10 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; HUD at full resolution; The game's own anti-aliasing steps aside; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Frame generation in 3D; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Highlights, paper white and HUD brightness; HDR in a Quiver stream; Stereo 3D; Full or half width, and 3D streams; The picture fills any screen; Any resolution and refresh rate; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Keys to switch it on and off; Settings in the Quiver panel; Skip intro videos; Frame recorder; Diagnostic views and switches.
 
+**Known problems:**
+
+- **Stereo 3D:** In 3D the minimap has no map: it is drawn with the world's camera instead of its own (dev.16 and dev.18; flat it is right, and Syndicate doesn't have the fault).
+
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
@@ -1052,6 +1056,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |
 | Check the start in 3D on an Odyssey 3D: flat splash and logos, then 3D without a doubled frame | Origins | 4 | 1 | 7 | nobody |  |
+| Give the map its own camera back when the game uploads it, as is done for the HUD (LUMIERE.md, "The minimap in 3D"), and look at it in one start | Unity | 4 | 1 | 7 | nobody |  |
 | Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
 | Check SDR and 3D on the present thread in the lab | Syndicate, Unity | 4 | 1 | 7 | nobody |  |

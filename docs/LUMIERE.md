@@ -238,6 +238,20 @@ A candidate motion source needs a completed writer, previous position or transfo
 scene mapping, and motion sign and scale measured against both controls. To use it with SR or
 FG, also verify a fresh write in AA Off and in each stereo eye.
 
+### The minimap in 3D
+
+In 3D the minimap shows no map, only a dark field with a horizon across it; its frame, arrow and icons are right (live, dev.16 and dev.18, 2026-12-28, 3840x1080,
+same spot as r116; flat it is right in both). The cause, from the captures of earlier runs:
+
+- The game draws the map after the scene, in 14 to 19 draws into a 256x256 RGBA8 target of its own, and then the HUD (r116 cap-001, r106 cap-001).
+- For the map it uploads another camera into the b2 already bound and doesn't bind it again: orthographic (row 13 is 0 0 0 1), straight down from 100 m, size
+  256x256, row 22 zero, unit exposure in row 35 (r76 cap-001 and eleven other flat captures).
+- In 3D our private copy of the world camera is bound in b2's place. `camera_uploaded` puts the game's buffer back only for the flat HUD camera. In the 3D
+  capture r104 cap-002 the HUD draws read the game's 608-byte buffer, and all 38 map draws, 19 in each eye, our 768-byte copies with the world's perspective.
+
+Syndicate has the same 256x256 pass but binds a buffer of its own for it, in 3D too (r116 cap-001: map 656 bytes, HUD then still 768), and its minimap looks the same
+flat and in 3D (dev.21 and dev.22). The fix, not built: put the game's buffer back for every uploaded camera the eyes can't use, that is also for an orthographic one.
+
 ### Stereo camera constants
 
 Unity's full 608-byte b2 uses the same transforms as Syndicate's 656-byte block. The r13, r16,
