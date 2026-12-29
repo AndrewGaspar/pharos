@@ -504,6 +504,50 @@ Today the left eye stands at the game's camera and the right one the whole dista
 
 **To build only if a run shows that it is needed:** (a) if an interface page is shifted, skip the shift in frames in which no block of the main camera moved; (b) if faces stand too far out, bring the screen nearer while a cutscene runs, which needs a signal for that; (c) if a film's right half is wrong, show the left eye's picture in both halves while neither DLSS nor the main camera is seen.
 
+#### Two starts for it (planned 2026-12-28, not run)
+
+**Start A** switches 3D on in the world, which has worked, and then goes through every menu with it. **Start B** has 3D on from the launch, as a player will have it, and holds the cutscene. B only if A was clean. Both: the build that r20 and r21 leave clean (`3f2c07d9` or its successor) with the
+groups they leave clean, 1920x1080, DLSS Quality, ray tracing and frame generation off, `show=left`, `convergence=0`, the limits of those runs: 18 minutes, no new step after minute 14.
+
+**How it is judged.** A lab screenshot shows the left eye only. So every page needs a pair from one frame (`save=N`), and `compare=60` runs all the time: "both eyes are equal" proves a flat page. While the right eye starts again there is no pair; take it after the next "3D is on". Five of these new starts are allowed until 600 frames pass without one; after that the log says that buffers "keep coming" and are shared, or 3D goes off (static: `anvil12_eyes_switch.cpp`). So wait 600 frames between two loads.
+
+**Stops both starts, at any step:** an Xid; the "DX12 Error" box or a lost device; no new line in the log for 20 s; somebody plays; less than 6 GiB of system memory left; "3D refused" for memory; "that was attempt 3"; a sign-in, store or account page. **Doesn't stop, but is written down:** a wrong picture in the right eye; one "3D goes off" that comes back by itself.
+If 3D goes off a second time in the same kind of step, leave that step out and go to the last one.
+
+**Buttons** (live, r14 to r19, unless marked). World: Start opens the pause menu (Resume, Load, Options, Quit to Memories, Quit to Desktop). Main menu: **Start opens the Store and System holds "Ubisoft Connect": press neither**; the list also has other games, so look before each A. The map's button is probably View (not tried).
+The opening mission has a clock: in r3 it ran out about 2.5 minutes after the world appeared. So stay in photo mode or a menu, not in the running world; whether the clock stops there isn't known.
+
+**Start A: menus and loads, about 13 minutes** (estimate from r14's times: 2.5 to the main menu, about 1.5 for each way out and back in)
+
+| | Step | Must be seen in both eyes | Stops or skips |
+|---|---|---|---|
+| 1 | Continue with 3D off; photo mode; `on` at distance 0, then 0.065 | as in r20 | as in r20 |
+| 2 | Photo mode: show and hide the panel, leave, open again | the panel at the same place in both eyes, the world with depth; no old picture after leaving | |
+| 3 | Pause menu | text at the same place; the dimmed, blurred ship behind it with the depth it had, or the same blur in both | a black or old right half: note it, go on |
+| 4 | Options, Video, one page down; back. Change nothing | text and the preview pictures equal. If all pixels are shifted alike, case (a) above is needed | |
+| 5 | Map: View once, then look | flat and equal | nothing opens: the save is before the point where the game teaches the map ([walkthrough](https://allthings.how/assassin-s-creed-black-flag-resynced-edward-kenway-walkthrough-prologue/)). Not tested then, no second try |
+| 6 | Quit to Memories: about 30 s of black, "Connecting online", an animation, Animus screen | black and text equal; the figure of Edward whole in both, flat or with depth. Log: how often the right eye started again; video memory falls | the first unload with 3D on: 10 s of rest and a look at log and kernel log before step 7 |
+| 7 | At the main menu 3D off, then on | "all copies given back", then on again within 20 s | doesn't go off within 30 s: stop, don't kill the game with work on the GPU |
+| 8 | Distance 0, Continue: **the first load with 3D on**, about 11 s | loading screen with Edward whole in both eyes; in the world "3D is on" again within 20 s; the pair as in step 1 at distance 0 | error box: the loss of r13 came here. It counts as "with 3D", not as "by 3D" |
+| 9 | 0.065 in the world; Quit and Continue again at 0.065 | the pair as in step 1; video memory within 0.5 GiB of the first time (my limit) | memory grows by the size of the copies: they aren't given back. No third load |
+| 10 | If before minute 12: pause menu, Load, the same save | as in 9 | |
+| 11 | 3D off, `finish` | memory as before 3D, but for what DLSS keeps | |
+
+**Start B: 3D from the launch, a cutscene, the benchmark, about 12 minutes** (estimate)
+
+| | Step | Must be seen in both eyes | Stops or skips |
+|---|---|---|---|
+| 1 | Launch with `stereo=1`, distance 0. Logos and films, the two message boxes | films equal, not black or old in the right half; 3D on at the Animus screen at the latest | 3D gives up during the films: off, on at the Animus screen, go on. Then `mode=auto` has to wait for the menu |
+| 2 | Animus screen at 0.065 | as in A6 | |
+| 3 | New Game, the difficulty page, hold Start. It overwrites the lab's autosave, so put the fixture `opening-ship` back afterwards | pages equal | a question about slots or accounts: look, no blind A. r3 had no older save, so this page may be new. Hold Start only when a picture shows the difficulty page: in the main menu it opens the Store |
+| 4 | **The cutscene:** begins about 20 s after that and lasts about 35 s (live, r3). A pair every 3 s | at rest: faces with depth, whole hair, nothing missing beside a near head. After each cut: no ghost of the last shot in one eye only. The explosion's blur on both | nothing: it can't be repeated without another New Game |
+| 5 | The world | as A1 | |
+| 6 | Quit to Memories; System, one down to **Benchmark**; a pair every 5 s | as the world, in places nobody has seen in 3D | the page asks for anything but a start: B. The game loses its device: nobody has run this page without our DLL, so nothing is known about whose fault it is |
+| 7 | Back, 3D off, `finish`, fixture back | the autosave's checksum is the fixture's | |
+
+**What must be built for them:** steps for `live3`, since its `on` asks for the world first, and `save` during films. **Not covered:** 3840x2160, `show=sbs`, HDR, ray tracing, films later in the story, cutscenes by day, shops. **Afterwards:** which of (a), (b), (c) above is needed.
+With at most five starts a day, r20, r21, P10, A and B fill one; r22 (3840x2160, not agreed) then waits for the next. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
+
 ### The first start with `dlss=1`
 
 Before it: the fourth build, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `convergence=0`, `tails=0`, `cached` absent, groups `main,mvpbefore,mvpnow`, the game's DLSS on Quality, its frame generation and ray tracing off, 1920x1080. Stop at the first Xid, lost device or refusal of the game. Each step needs the one before.
@@ -519,7 +563,7 @@ Before it: the fourth build, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `c
 | 7 | one at a time: `particles`, `lamps` with `lamplight=1`, `tiles`, `hairlight`, `hairmask`, `debris`, `mphdepth`, `passdepth` | rain has depth; light on the deck near a lamp shifts with the deck, and the log counts moved lamps with 0 copies left as they are; no dark squares; hair as bright as the left eye's; the dark chips shift; nothing disappears; the log counts moved blocks for each | that group off again |
 | 8 | `convergence=3` | both pictures 14 or 15 pixels to the side, the HUD unmoved | |
 | 9 | the game's DLSS to Performance and back | a new "the game's DLSS" line, the right eye's made anew, 3D stays on or comes back | |
-| 10 | pause menu, map, quit to the menu, load, with 3D on | the table above; a screenshot of each | |
+| 10 | pause menu, map, quit to the menu, load, with 3D on: two starts of their own, above | the table above; a pair of each | |
 | 11 | `show=sbs`, then 3840x2160 | "hsbs" in Quiver and the log, both halves; memory as below | |
 
 Steps 1 to 7 are the ones to get through; 8, 10 and 11 can each have a start of their own. Performance numbers are taken in steps 5, 6 and 11 only, under `quiver lab gpu`.
