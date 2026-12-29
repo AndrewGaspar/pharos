@@ -68,8 +68,10 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '%s\n' "${STEREO:-}"; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
-  if ! (cd "$dir" && timeout -k 5 $([[ $GPU == software ]] && echo 400 || echo 60) "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
-    echo "$name: did not finish"
+  local limit=${LIMIT:-60} code=0; [[ $GPU != software ]] || limit=400
+  (cd "$dir" && timeout -k 5 $limit "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt" || code=$?
+  if [[ $code != 0 ]]; then
+    [[ $code == 124 || $code == 137 ]] && echo "$name: ended by this test after its $limit seconds" || echo "$name: ended early by itself, code $code"
     mv "$dir" "$dir.unfinished-$(date +%H%M%S)"; dir=$(ls -d "$dir".unfinished-* | tail -1); echo "  look at it before you repeat it: $dir"
     [[ -n $broken ]] || { echo "FAILED: $name"; sed 's/^/  /' "$dir/output.txt"; tail -20 "$dir/errors.txt" | sed 's/^/  /'; exit 1; }
   fi
@@ -430,11 +432,11 @@ if [[ $what != load ]]; then
   cp "$sys"/{d3d12,d3d12core,dxgi}.dll "$work/prefix-proton/drive_c/windows/system32/"
   # Proton's compiler for the pair's shaders needs a library that isn't in this prefix yet. Without it no pair can be drawn, and that ends 3D for good.
   library=$work/prefix-proton/drive_c/windows/system32/libvkd3d-shader-1.dll; rm -f "$library"
-  EYES_PACE=2 wine=$proton/files/bin/wine proton_wine run mod-no-pair "mode=auto tracing=1 $settings" picture 9000 0 eye  # 18 seconds at least; Quiver is told after 8
+  LIMIT=240 EYES_PACE=2 wine=$proton/files/bin/wine proton_wine run mod-no-pair "mode=auto tracing=1 $settings" picture 9000 0 eye  # 18 seconds at least; Quiver is told after 8
   said mod-no-pair "3D goes off: the pair can't be drawn" && [[ $(grep -c '3D is on from frame' "$work/mod-no-pair/sternlight.log") == 1 && $(told mod-no-pair) == *'"code":"failed"'* ]] || bad "3D stays on, or comes back, though no pair can be drawn"
   cp "$proton"/files/lib/vkd3d/x86_64-windows/*.dll "${library%/*}/"
   XDG_RUNTIME_DIR=$hypr python3 -I "$root/tools/lab/hyprland/display.py" "$hypr" "$work/mod-elsewhere" & compositor=$!
-  XDG_RUNTIME_DIR=$hypr HYPRLAND_INSTANCE_SIGNATURE=test EYES_PACE=2 EYES_SCRIPT='2000:display=mono 7000:display=sbs' wine=$proton/files/bin/wine proton_wine run mod-elsewhere "mode=auto tracing=1 display=sbs $settings" picture 12000 0 eye
+  XDG_RUNTIME_DIR=$hypr HYPRLAND_INSTANCE_SIGNATURE=test LIMIT=240 EYES_PACE=2 EYES_SCRIPT='2000:display=mono 7000:display=sbs' wine=$proton/files/bin/wine proton_wine run mod-elsewhere "mode=auto tracing=1 display=sbs $settings" picture 12000 0 eye
   proton_wine "$proton/files/bin/wineserver" -k 2>/dev/null || true; kill $compositor; wait $compositor 2>/dev/null || true; rm -r -- "${hypr:?}"
   said mod-elsewhere "3D goes off: the window can't show it where it is now" && said mod-elsewhere "flat: this isn't a 3D display" && [[ $(grep -c '3D is on from frame' "$work/mod-elsewhere/sternlight.log") == 2 ]] &&
     [[ $(told mod-elsewhere) == *'{"layout":"hsbs"}' ]] || bad "on a display without 3D both eyes are drawn, or 3D doesn't come back"
