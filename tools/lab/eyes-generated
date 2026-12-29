@@ -64,7 +64,7 @@ for at, line in enumerate(open(o.run + "/shown.txt")):
     if pictures:
         _, f, i, c, _, _ = pictures[-1]
         after = (f, i + 1) if i and i < c else (f, 0) if i else None
-        if after and (n, index) == (f, 0) and short < o.short: short += 1
+        if after and (n, index) == (f, 0) != after and short < o.short: short += 1
         elif after and (n, index) != after: bad(f"picture {at}: {index} of frame {n} comes after {i} of frame {f}")
         if not i and index and (n, index) != (f + 1, 1): bad(f"picture {at}: {index} of frame {n} comes after the drawn frame {f}")
         if not i and not index and n == f: bad(f"picture {at}: frame {n} is shown twice")

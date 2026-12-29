@@ -623,7 +623,8 @@ int picture(UINT frames, double stand, const char* file) {
     for (int eye = 0; eye < 2; ++eye) {
       Told t;
       if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
-      seen_calls[eye] = t.calls;
+      // In the first frame in 3D the base doesn't know the lens yet: nothing is moved for the screen's distance, neither the picture nor what goes with it.
+      if (const bool first = !std::exchange(seen_calls[eye], t.calls); first && part > 0) continue;
       const auto f = camera_at(frame);
       const auto now = f.now.beside(eye ? apart : 0), before = f.before.beside(eye ? apart : 0);
       const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4]) {

@@ -168,10 +168,10 @@ frames() {
   # The program ends while pictures are still to be shown, without giving back the swapchain. In all runs before it was given back first.
   EYES_QUIT=2 run frames-quit "$on multiplier=4" picture 90 0 eye
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs enabled=1\ntarget_hz=1000' picture 160 0 eye
-  shown frames-mod --multiplier 1 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs' picture 160 0 eye
-  shown frames-mod-off --multiplier 1 || bad "the mod generates frames though its switch is off"
+  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye
+  shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
+  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs groups=main,own after=40' picture 160 0 eye
+  shown frames-mod-off --multiplier 1 && said frames-mod-off '3D is on from frame' || bad "the mod generates frames though its switch is off"
   run frames-2d "stereo=0 dlss=1 generate=1 multiplier=4" picture 120 0 eye
   shown frames-2d --multiplier 1 || bad "without 3D the pictures aren't the game's"
   if [[ $GPU == software ]]; then
