@@ -444,7 +444,7 @@ bool project(Binding& binding) {
 }
 
 bool stage_camera(ID3D11Resource* source, Shadow& shadow) {
-  if (stereo_camera::flat_hud_camera(shadow.camera, profile().cam.bytes)) return false;
+  if (stereo_camera::flat_camera(shadow.camera, profile().cam.bytes)) return false;
   if (!g_copies.has_room(kMaxCameraCopies)) {
     g_tracking_failed = true;
     return false;
@@ -1262,7 +1262,7 @@ void unmapped(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subre
   shadow->mapping = nullptr;
   shadow->projection_zoom = zoom;
   shadow->valid = true;
-  shadow->uploaded_flat = context == g_immediate && stereo_camera::flat_hud_camera(shadow->camera, profile().cam.bytes);
+  shadow->uploaded_flat = context == g_immediate && stereo_camera::flat_camera(shadow->camera, profile().cam.bytes);
 }
 
 void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource, const D3D11_BOX* box,
@@ -1289,7 +1289,7 @@ void updated(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subres
   shadow->binding.reset();
   if (shadow->valid) std::memcpy(shadow->camera.data(), data, profile().cam.bytes);
   shadow->uploaded_flat = shadow->valid && context == g_immediate &&
-                          stereo_camera::flat_hud_camera(shadow->camera, profile().cam.bytes);
+                          stereo_camera::flat_camera(shadow->camera, profile().cam.bytes);
 }
 
 void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT subresource) {
@@ -1304,7 +1304,7 @@ void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UIN
   if (!source) return;
 
   // WRITE_DISCARD leaves the game's resource bound. Restore it in stages where our private
-  // world camera for that exact resource would hide the HUD upload.
+  // world camera for that exact resource would hide the upload of the HUD's or the minimap's.
   constexpr std::array getters{&ID3D11DeviceContext::VSGetConstantBuffers, &ID3D11DeviceContext::PSGetConstantBuffers,
                                &ID3D11DeviceContext::CSGetConstantBuffers};
   constexpr std::array setters{&ID3D11DeviceContext::VSSetConstantBuffers, &ID3D11DeviceContext::PSSetConstantBuffers,
@@ -1334,7 +1334,7 @@ void camera_uploaded(ID3D11DeviceContext* context, ID3D11Resource* resource, UIN
   if (restored) {
     static std::atomic<unsigned> logged{0};
     if (logged.fetch_add(1, std::memory_order_relaxed) < 4)
-      ACO_LOG("stereo: restored native flat HUD camera in %u stage(s)", restored);
+      ACO_LOG("stereo: restored native HUD or map camera in %u stage(s)", restored);
   }
 }
 

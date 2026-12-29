@@ -1,7 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
+#include <utility>
 
 #include "ports/gaslight_stereo_camera.h"
 
@@ -35,6 +37,26 @@ bool flat_hud_camera(const Rows& camera, unsigned bytes) {
   for (unsigned i = 0; i < basis.size(); ++i)
     if (!equal(i + 2, basis[i])) return false;
   return true;
+}
+
+// The minimap's camera: orthographic, straight down. Unity uploads it into the current b2 without a rebind too (r76, r106;
+// r104 shows our world camera still bound in 3D). In 96 captures of both games no other camera is both. The shadow
+// cascades are orthographic but tilted, and stay out of this: they are bound anew.
+template <typename Rows>
+bool map_camera(const Rows& camera, unsigned bytes) {
+  constexpr std::array<std::pair<unsigned, Camera::value_type>, 4> rows{{
+      {1, {0, 0, -1, 0}}, {13, {0, 0, 0, 1}}, {22, {0, 0, 0, 0}}, {35, {1, 1, 0, 0}}}};
+  if (bytes != kUnityCameraBytes && bytes != sizeof(Camera)) return false;
+  for (const auto& [row, values] : rows)
+    for (unsigned i = 0; i < 4; ++i)
+      if (!(std::abs(camera[row][i] - values[i]) < 1e-4f)) return false;
+  return true;
+}
+
+// Cameras that no eye moves, and that the game may put in the place of the world's without a rebind.
+template <typename Rows>
+bool flat_camera(const Rows& camera, unsigned bytes) {
+  return flat_hud_camera(camera, bytes) || map_camera(camera, bytes);
 }
 
 // For column vectors, P' = S P. The inverse changes to P^-1 S^-1.
