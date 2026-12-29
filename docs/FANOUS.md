@@ -252,6 +252,11 @@ in a profile of its own that Play doesn't use, change options there, and read in
 *Second start,* about 5 minutes, 1280×720 in SDR and 3D at half width, `[debug] icons=1`: the game's menu must show Native again (the stand-in does this
 right), then the door's marker from three places. `icons` stays out of the first start: it is lab code, and the long walk should run what the package runs.
 
+**A script runs both starts** (28 December, local, not in the repository; only on the coordinator's word). It judges the first minute from the log's lines and switches the one-eye window on by itself if Mirage follows its window.
+It takes the game and its container down by itself at a new Xid, a lost device, a picture that stands still, is blank or missing, somebody playing on any of the three machines, no answer from rayblaster, the game ending itself, or when the time is up
+(19 minutes). In the world a standing picture is looked for once the mod's log has been silent for 15 seconds and at each step, while loading or in a menu after 75 seconds (the longest pause while loading was 42).
+Tested with made-up events and a dry run, not with the game.
+
 ### The one-eye window
 
 `[stereo] eye_window=1` (0 without it; only in `fanous.ini`, not on Quiver's page) is what Pharos does for a side-by-side stream, plus the mouse (`src/ports/fanous_window.cpp`). While full side by side
