@@ -164,14 +164,15 @@ if [[ $what != load ]]; then
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
   # A view whose handle lies among those of another heap belongs to its own heap.
   EYES_HEAPS=1 run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
-  if grep -q '^other heap' "$work/heaps/output.txt"; then
+  if grep -q 'other heap: ' "$work/heaps/output.txt"; then
     [[ $(left heaps) == "$(EYES_HEAPS=1 run heaps-plain none picture 100 0 eye >/dev/null; left heaps-plain)" ]] && all_equal heaps 90 || bad "a view is taken for one of another heap"
     if [[ $GPU == software ]]; then
       broken=1; EYES_HEAPS=1 run heaps-mixed 'stereo=1 from_start=1 distance=0 fault=heaps' picture 100 0 eye; broken=
       [[ -d $work/heaps-mixed ]] && all_equal heaps-mixed 90 && bad "nobody notices that a view is taken for one of another heap"
       rm -rf "$work"/heaps-mixed.unfinished-*
     fi
-  else echo "  no two heaps with overlapping handles here: not tested"; fi
+  elif [[ $GPU == software ]]; then bad "no two heaps with overlapping handles were found: the search for a view's heap isn't tested"
+  else echo "  no two heaps with overlapping handles with this driver: not tested"; fi
   # Two textures in the same memory, the older one written last: that one's content has to reach the right eye, when 3D comes on and when it starts again.
   EYES_OWNER=1 run owner-plain none picture 200 0 eye
   EYES_OWNER=1 EYES_NEW=100 run owner 'stereo=1 after=40 distance=0' picture 200 0 eye
