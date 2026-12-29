@@ -46,7 +46,7 @@ finish() {  # this prefix's Wine and this display with its helper, nothing else
 helpers_of_wine() {  # what still runs in this prefix: Wine's own helpers can outlive a server that was killed
   local p
   for p in $(pgrep -u "$UID"); do
-    [[ $p != "$BASHPID" && $p != $$ ]] && tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qxF "WINEPREFIX=$work/data/pfx" && kill -9 "$p" 2>/dev/null
+    [[ $p != "$BASHPID" && $p != $$ ]] && tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qxF -e "WINEPREFIX=$work/data/pfx" -e "WINEPREFIX=$work/data/pfx/" && kill -9 "$p" 2>/dev/null
   done
   return 0
 }
