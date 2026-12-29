@@ -45,7 +45,7 @@ Inside& mine() {
 }
 
 // ---------------------------------------------------------------- settings
-enum Show { left_eye, right_eye, middles };
+enum Show { left_eye, right_eye, middles, side_by_side };
 struct Wish {
   bool stereo{};
   Show show{};
@@ -272,9 +272,10 @@ struct Reader {
   double distance{};
   bool settled{};  // that distance has been in use for a while: until then a history may hold the old one's pictures
   bool waiting{};
+  bool shown{};  // `left` is what the window gets, with both eyes in it
   ComPtr<ID3D12Resource> left, right;  // until the copy is done: the game doesn't know of it
 };
-auto& g_readers = aco::kept<std::array<Reader, 3>>();
+auto& g_readers = aco::kept<std::array<Reader, 4>>();
 auto& g_shower = aco::kept<Worker>();
 auto &g_spare = aco::kept<ComPtr<ID3D12Resource>>(), &g_shown = aco::kept<ComPtr<ID3D12Resource>>();
 unsigned g_saved{}, g_recorded{}, g_moved_at{};
@@ -290,7 +291,7 @@ Colour colour(UINT v, DXGI_FORMAT f) {
 }
 void save(const Reader& r, bool right) {
   wchar_t name[64];
-  swprintf(name, 64, L"\\eyes-%u-%ls.ppm", r.frame, right ? L"right" : L"left");
+  swprintf(name, 64, L"\\eyes-%u-%ls.ppm", r.frame, r.shown ? L"shown" : right ? L"right" : L"left");
   const auto& f = r.at.Footprint;
   if (FILE* out = _wfopen((aco::out_dir() + name).c_str(), L"wb")) {
     fprintf(out, "P6 %u %u 255\n", f.Width, f.Height);
@@ -306,6 +307,7 @@ void save(const Reader& r, bool right) {
 }
 void look(Reader& r) {
   r.waiting = false, r.left.Reset(), r.right.Reset();
+  if (r.shown) return save(r, false);
   const auto& f = r.at.Footprint;
   UINT different = 0, left = f.Width, top = f.Height, right = 0, bottom = 0;
   int most = 0;
@@ -340,8 +342,8 @@ void look(Reader& r) {
   if (strange) ACO_LOG("eyes: frame %u: this pair is saved, because the eyes stand in the same place", r.frame);
   if (r.save || strange) save(r, false), save(r, true);
 }
-void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {
-  auto& r = g_readers[g_frame % 3];
+void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {  // without `right`: what is shown
+  auto& r = g_readers[right ? g_frame % 3 : 3];
   if (!r.worker.wait()) return;  // its memory is still being written
   if (r.waiting) look(r);
   const auto d = left->GetDesc();
@@ -366,16 +368,18 @@ void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep)
   auto* list = r.worker.open();
   if (!list) return;
   std::vector<D3D12_RESOURCE_BARRIER> b;
-  for (auto* x : {left, right}) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE));
+  for (auto* x : {left, right})
+    if (x) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE));
   put(list, b);
-  for (int i = 0; i < 2; ++i) {
+  for (int i = 0; i < (right ? 2 : 1); ++i) {
     D3D12_TEXTURE_COPY_LOCATION to{r.memory.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT}, from{i ? right : left, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     to.PlacedFootprint = r.at, to.PlacedFootprint.Offset = i * size;
     real<&L::CopyTextureRegion>(list, &to, 0u, 0u, 0u, &from, nullptr);
   }
-  for (auto* x : {left, right}) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
+  for (auto* x : {left, right})
+    if (x) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
   put(list, b);
-  r.left = left, r.right = right;
+  r.left = left, r.right = right, r.shown = !right;
   r.waiting = r.worker.submit(queue), r.frame = g_frame, r.save = keep, r.distance = moving().distance, r.settled = g_frame - g_moved_at >= 60;
 }
 void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
@@ -420,12 +424,14 @@ void pictures(IDXGISwapChain* chain, Q* queue) {
   auto* right = twin_of(left.Get());
   if (!right) return EYES_NOTE("the picture that is shown has no right eye's version");
   if (compare) read_back(queue, left.Get(), right, keep), g_saved = g_wish.save;
-  if (g_wish.show != left_eye) show(queue, left.Get(), right);
+  if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), right);
+  else if (g_wish.show != left_eye) show(queue, left.Get(), right);
+  if (keep && g_wish.show != left_eye) read_back(queue, left.Get(), nullptr, true);
 }
 
 // Before the picture's buffers go: the game waits for its own work, and ours comes after that.
 bool pictures_done() {
-  bool all = g_shower.wait();
+  bool all = g_shower.wait() && output::done();
   for (auto& r : g_readers)
     if (r.worker.wait()) r.left.Reset(), r.right.Reset();
     else all = false;
@@ -611,9 +617,10 @@ void read_settings(bool first) {
   if (!first && !CompareFileTime(&info.ftLastWriteTime, &g_read)) return;
   g_read = info.ftLastWriteTime;
   // All keys in one read: the file may be replaced at any time, and what belongs together must come from the same one.
-  static wchar_t lines[8192];
+  static wchar_t lines[8192], shared[4096];
   lines[GetPrivateProfileSectionW(L"eyes", lines, 8190, file.c_str())] = 0;
-  const auto text = [&](const wchar_t* key, const wchar_t* fallback = L"") {
+  shared[GetPrivateProfileSectionW(L"stereo", shared, 4094, file.c_str())] = 0;
+  const auto find = [&](const wchar_t* lines, const wchar_t* key, const wchar_t* fallback) {
     const auto plain = [](std::wstring_view v) {
       while (!v.empty() && v.front() <= L' ') v.remove_prefix(1);
       while (!v.empty() && v.back() <= L' ') v.remove_suffix(1);
@@ -624,16 +631,27 @@ void read_settings(bool first) {
       if (const auto* equals = wcschr(line, L'='); equals && !_stricmp(plain({line, size_t(equals - line)}).c_str(), name.c_str())) return plain(equals + 1);
     return plain(fallback);
   };
+  const auto text = [&](const wchar_t* key, const wchar_t* fallback = L"") { return find(lines, key, fallback); };
+  // [stereo] has the names and units that all our games share (dist/options/catalogue.toml). A key in [eyes] goes before.
+  const auto option = [&](const wchar_t* key, const wchar_t* fallback = L"") { return find(shared, key, fallback); };
   const bool before = g_wish.stereo;
-  g_wish.stereo = atoi(text(L"stereo").c_str());
+  const auto mode = option(L"mode"), wanted = text(L"stereo");
+  g_wish.stereo = !wanted.empty() ? atoi(wanted.c_str()) != 0 : mode == "sbs" || (mode == "auto" && output::told_3d());
   g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str())), g_wish.record = unsigned(atoi(text(L"record").c_str()));
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
-  g_wish.convergence = std::max(0., atof(text(L"convergence").c_str()));
-  const auto how = text(L"show");
-  g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : left_eye;
+  const auto either = [&](const wchar_t* key, const wchar_t* fallback = L"") {
+    const auto own = text(key);
+    return own.empty() ? option(key, fallback) : own;
+  };
+  g_wish.convergence = std::max(0., atof(either(L"convergence").c_str()));
+  const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
+  g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;
+  output::g_difference = how == "diff", output::g_swap = atoi(either(L"swap").c_str()) != 0, output::g_pointer = either(L"cursor", L"depth") == "depth";
   const auto groups = text(L"groups");
-  const Moves moves{atof(text(L"distance").c_str()), rows::groups(groups)};
+  // `separation` is each eye's millimetres from the middle, `distance` the metres between the eyes. The left eye stays where the game's camera is.
+  const auto apart = text(L"distance");
+  const Moves moves{apart.empty() ? atof(option(L"separation").c_str()) * 2 / 1000 : atof(apart.c_str()), rows::groups(groups)};
   publish(moves);
   if (!first && groups != g_groups) {
     ACO_LOG("eyes: the groups that move are now %s", rows::names(moves.groups).c_str());
@@ -720,6 +738,7 @@ void before_present(IDXGISwapChain* chain) {
     pictures(chain, queue);
     if (g_recorded != g_wish.record) g_recorded = g_wish.record, record::ask();
   }
+  if (g_phase != Phase::on || !g_set.submit || g_wish.show != side_by_side) output::rest();
   follow();  // after the pictures, which were drawn with the old distance
   record::frame(queue);
   step(queue);

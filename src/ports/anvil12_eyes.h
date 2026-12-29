@@ -261,6 +261,16 @@ const char* trouble();  // why the right eye has none though the left one's draw
 void give_back();       // with the gate closed and the GPU idle
 }  // namespace dlss
 
+// Both eyes in the game's picture, for a display that splits it: anvil12_eyes_output.cpp
+namespace output {
+extern std::atomic<bool> g_swap, g_difference, g_pointer;  // pointer: drawn into both eyes, at the depth of what is under it
+bool told_3d();  // Quiver has started the game for a display in 3D
+void begin();
+void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, ID3D12Resource* left, ID3D12Resource* right);
+void rest();
+bool done();
+}  // namespace output
+
 // The switch, anvil12_eyes_switch.cpp
 void before_present(IDXGISwapChain* chain);
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
