@@ -80,6 +80,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   echo "$name: $(tr -d '\r' < "$dir/output.txt" | grep -E '^(no mesh|resized|dropped|[0-9]+ new|left|FAILED|the other|eyes|no right|load)' | tr '\n' ' ')"
   # vkd3d-proton says it when an allocator is reset or released while a queue still runs its lists.
   if grep -a 'pending command list' "$dir/errors.txt" | head -3 | sed 's/^/  /' | grep .; then bad "$name: something was reset or released while the GPU used it"; fi
+  rm -f "$dir"/*.dll "$dir"/*.exe "$dir"/*.dxil  # some 70 MB for each run; its pictures stay for the comparisons
 }
 left() { sed -n 's/.*left \([0-9a-f]\{16\}\).*/\1/p' "$work/$1/output.txt"; }
 same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye" "${@:3}"; }  # as good as: rounding may turn single pixels
@@ -515,4 +516,4 @@ if [[ $what != picture ]]; then
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
 fi
 [[ $fail == 0 ]] || exit 1
-gpu_passed "${programs[@]}"; echo PASSED
+gpu_passed "${programs[@]}"; rm -f "$work"/*/eye; echo PASSED  # what failed keeps its pictures
