@@ -391,6 +391,14 @@ target_compile_definitions(fanous-fg-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX U
 target_compile_options(fanous-fg-test PRIVATE -Wall -Wno-unknown-pragmas)
 target_link_options(fanous-fg-test PRIVATE -static -static-libgcc -static-libstdc++)
 target_link_libraries(fanous-fg-test PRIVATE dxguid uuid advapi32 d3dcompiler_47)
+# Whether DLSS-G takes one eye squeezed to half its width (tools/lab/dlssg-shape-test); never packaged.
+add_executable(dlssg-shape-test EXCLUDE_FROM_ALL tools/probe/dlssg_shape_test.cpp src/dlss/ngx.cpp src/core/log.cpp)
+set_target_properties(dlssg-shape-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/dlssg-shape-test")
+target_include_directories(dlssg-shape-test PRIVATE src ${DLSS_SDK}/include)
+target_compile_definitions(dlssg-shape-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(dlssg-shape-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(dlssg-shape-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(dlssg-shape-test PRIVATE d3d12 dxgi dxguid uuid advapi32)
 # Fanous's HDR log lines on their own (tools/lab/fanous-hdr-test); never packaged.
 add_executable(fanous-hdr-test EXCLUDE_FROM_ALL tools/probe/fanous_hdr_test.cpp src/ports/fanous_hdr.cpp src/core/log.cpp)
 set_target_properties(fanous-hdr-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-hdr-test")

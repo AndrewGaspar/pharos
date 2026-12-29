@@ -46,6 +46,8 @@ __declspec(dllexport) ID3D12CommandQueue* standin_queue(ID3D12Device* device) {
   device->CreateCommandQueue(&d, IID_PPV_ARGS(&queue));
   return queue;
 }
+// Code of the game's that runs under the generator's.
+__declspec(dllexport) void standin_around(void (*inside)()) { inside(), ++g_calls; }
 __declspec(dllexport) unsigned standin_calls(const void** out) {
   memcpy(out, g_seen, sizeof(g_seen));
   return g_calls;

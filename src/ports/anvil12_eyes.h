@@ -41,8 +41,8 @@ struct Settings {
   // rewrite: a block that was submitted is written anew when another shader joins; early: distance and groups change while the GPU
   // may still read what was moved by the old ones; history: both eyes' DLSS share one;
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
-  // without a second one never end.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old } fault{};
+  // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays } fault{};
 };
 extern Settings g_set;
 
@@ -182,6 +182,8 @@ struct Pipeline {
   std::vector<const Rule*> rules;
   UINT64 spaces{};       // a bit for each b0/space that a rule names: most uses end there
   std::string shaders;   // digests
+  bool blurs{};          // the game's motion blur
+  bool rays{};           // asks for rays: Resynced has no ray tracing pipelines, only such compute shaders
 };
 struct Queries {
   ComPtr<ID3D12QueryHeap> right;  // visibility only
@@ -306,6 +308,7 @@ namespace framegen {
 void follow();   // before Streamline is loaded
 bool held();     // the game asked for it and didn't get it
 const char* maker();  // the frame generator that is calling us now, from the stack; null: none
+bool kept_off();      // nothing that asks NVIDIA's for frames gets past us
 }  // namespace framegen
 // Points an export at `to`, by a jump near the module; `original` gets what it was before that happens. Room for the jumps: `thunks`, null at first.
 bool replace_export(HMODULE module, const char* name, void* to, BYTE*& thunks, void** original = nullptr);
@@ -319,6 +322,10 @@ void begin();
 bool paired();  // the window shows a pair
 void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, ID3D12Resource* left, ID3D12Resource* right);  // right = null: the left eye's in both halves
 void rest(const aco::Flat& why);
+void look(IDXGISwapChain* chain);  // before 3D is on: whether this window could show a pair
+bool wanted();                     // it could, as last looked
+bool unwanted();                   // a pair is drawn, and for three seconds only another place or display could have shown it, or
+bool broken();                     // our own part of it failed
 bool done();
 }  // namespace output
 
@@ -331,7 +338,10 @@ void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
 void queue_made(ID3D12CommandQueue* queue, const D3D12_COMMAND_QUEUE_DESC& desc);
 bool foreign(ID3D12CommandQueue* queue);  // frame generation's: its lists aren't repeated
 void submitted(ID3D12CommandQueue* queue, UINT without_second);
-void rays_traced();      // the game builds what it traces rays against, once a frame
+void motion_blurred();   // the game's motion blur is recorded, once a frame
+unsigned last_blurred();  // the frame; ~0u: never
+void rays_traced();      // the game builds what it traces rays against, or traces them
+bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();
 bool no_list_open();     // for both eyes: anvil12_eyes_lists.cpp

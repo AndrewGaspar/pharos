@@ -1,10 +1,12 @@
 // The game's own DLSS frame generation while 3D is there (docs/STEREO_PLAN.md, "Frame generation in 3D"). It makes frames from one picture, and
 // that is the left eye's. So it is kept off, where the game asks NVIDIA's Streamline for it: slDLSSGSetOptions gets the game's options with the mode
 // "off", which is what the game itself sends for Off. From the start of the game to its end: turning it off while it runs has crashed the unmodified
-// game (r1, r7). FSR's and XeSS's generators aren't touched. Whoever's runs, 3D is refused as soon as its queue gets work (anvil12_eyes_switch.cpp).
+// game (r1, r7). FSR's and XeSS's generators aren't touched. 3D is refused as soon as a generator's queue gets work (anvil12_eyes_switch.cpp), but not for
+// NVIDIA's once the game has its switch from here: what its queue does then is no frame.
 #include <windows.h>
 #include <winternl.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <cwchar>
@@ -34,11 +36,13 @@ using Find = int(uint32_t feature, const char* name, void** out);
 constexpr uint32_t generation = 1000;
 Set* g_set_options{};
 Find* g_find{};
-std::atomic<bool> g_held{};
+std::atomic<bool> g_held{}, g_unknown{};  // the game asked and didn't get it; it sent options that aren't understood here and so went through
+std::atomic<bool> g_followed{};           // the game has its switch from here. If it never asks for it this way, nothing is held off
 
 int set_options(const sl::Viewport* view, const Options* asked) {
   const auto* known = asked && asked->base.type == options_id && asked->base.version >= 1 ? asked : nullptr;
   const bool wants = known && known->mode;
+  if (asked && !known && !g_unknown.exchange(true)) ACO_LOG("eyes: the game's options for DLSS frame generation have a form nobody knows here: they go through unchanged");
   if (g_held.exchange(wants) != wants)
     ACO_LOG("eyes: frame %u: %s", g_frame.load(), wants ? "the game asks for DLSS frame generation: it stays off, because it can't make frames for two eyes" : "the game doesn't ask for DLSS frame generation any more");
   if (!wants) return g_set_options(view, asked);
@@ -51,7 +55,7 @@ int set_options(const sl::Viewport* view, const Options* asked) {
 int find(uint32_t feature, const char* name, void** out) {
   const int result = g_find(feature, name, out);
   if (!result && feature == generation && name && out && *out && !strcmp(name, "slDLSSGSetOptions") && *out != reinterpret_cast<void*>(set_options)) {
-    g_set_options = reinterpret_cast<Set*>(*out), *out = reinterpret_cast<void*>(set_options);
+    g_set_options = reinterpret_cast<Set*>(*out), *out = reinterpret_cast<void*>(set_options), g_followed = true;
     static std::once_flag once;
     std::call_once(once, [] { ACO_LOG("eyes: the game's switch for DLSS frame generation is followed"); });
   }
@@ -84,6 +88,9 @@ void follow() {
   if (!watch || watch(0, loaded, nullptr, &cookie) < 0) ACO_LOG("eyes: no loader notification: the game's frame generation isn't held off");
 }
 bool held() { return g_held; }
+bool kept_off() { return g_followed && !g_unknown; }
+// The one that asks for the queue itself: the first on the stack after us, Direct3D, and Streamline, through which all of the game's calls go too. A
+// generator further down only has the game's own code running under it, and the game's queue must not be taken for its.
 const char* maker() {
   void* frames[32];
   const int n = RtlCaptureStackBackTrace(0, 32, frames, nullptr);
@@ -93,9 +100,17 @@ const char* maker() {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(frames[i]), &module) || !GetModuleFileNameW(module, path, MAX_PATH)) continue;
     const wchar_t* name = wcsrchr(path, L'\\');
     name = name ? name + 1 : path;
+    static const HMODULE us = [] {
+      HMODULE m{};
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&maker), &m);
+      return m;
+    }();
+    static constexpr const wchar_t* between[] = {L"d3d12.dll", L"d3d12core.dll", L"dxgi.dll", L"ntdll.dll", L"sl.interposer.dll", L"sl.common.dll"};
+    if (module == us || std::any_of(std::begin(between), std::end(between), [&](auto* b) { return !_wcsicmp(name, b); })) continue;
     if (!_wcsicmp(name, L"sl.dlss_g.dll") || !_wcsicmp(name, L"nvngx_dlssg.dll")) return "DLSS";
     if (!_wcsicmp(name, L"amd_fidelityfx_framegeneration_dx12.dll")) return "FSR";
     if (!_wcsicmp(name, L"libxess_fg.dll")) return "XeSS";
+    return nullptr;
   }
   return nullptr;
 }

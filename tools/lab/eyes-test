@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps temporal:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps temporal:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -55,7 +55,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   from=$(date '+%Y-%m-%d %H:%M:%S')
   rm -rf "$dir"; mkdir -p "$dir"
   cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$dir/"
-  cp "$streamline" "$dir/"; cp "$streamline" "$dir/amd_fidelityfx_framegeneration_dx12.dll"
+  cp "$streamline" "$dir/"; cp "$streamline" "$dir/amd_fidelityfx_framegeneration_dx12.dll"; cp "$streamline" "$dir/sl.dlss_g.dll"
   if [[ -n ${MOD:-} ]]; then  # the mod with the settings it ships, and those of this run in their place
     cp "$mod" "$dir/"; cp "$root/dist/sternlight.ini" "$dir/"; printf '%s\n' "${rules[@]}" > "$dir/sternlight-rows.txt"
     local one; for one in $set; do
@@ -68,8 +68,10 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '%s\n' "${STEREO:-}"; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
-  if ! (cd "$dir" && timeout -k 5 $([[ $GPU == software ]] && echo 400 || echo 60) "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
-    echo "$name: did not finish"
+  local limit=${LIMIT:-60} code=0; [[ $GPU != software ]] || limit=400
+  (cd "$dir" && timeout -k 5 $limit "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt" || code=$?
+  if [[ $code != 0 ]]; then
+    [[ $code == 124 || $code == 137 ]] && echo "$name: ended by this test after its $limit seconds" || echo "$name: ended early by itself, code $code"
     mv "$dir" "$dir.unfinished-$(date +%H%M%S)"; dir=$(ls -d "$dir".unfinished-* | tail -1); echo "  look at it before you repeat it: $dir"
     [[ -n $broken ]] || { echo "FAILED: $name"; sed 's/^/  /' "$dir/output.txt"; tail -20 "$dir/errors.txt" | sed 's/^/  /'; exit 1; }
   fi
@@ -78,6 +80,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   echo "$name: $(tr -d '\r' < "$dir/output.txt" | grep -E '^(no mesh|resized|dropped|[0-9]+ new|left|FAILED|the other|eyes|no right|load)' | tr '\n' ' ')"
   # vkd3d-proton says it when an allocator is reset or released while a queue still runs its lists.
   if grep -a 'pending command list' "$dir/errors.txt" | head -3 | sed 's/^/  /' | grep .; then bad "$name: something was reset or released while the GPU used it"; fi
+  rm -f "$dir"/*.dll "$dir"/*.exe "$dir"/*.dxil  # some 70 MB for each run; its pictures stay for the comparisons
 }
 left() { sed -n 's/.*left \([0-9a-f]\{16\}\).*/\1/p' "$work/$1/output.txt"; }
 same() { python3 -I "$root/tools/lab/eyes-same" "$work/$1/eye" "$work/$2/eye" "${@:3}"; }  # as good as: rounding may turn single pixels
@@ -367,12 +370,77 @@ if [[ $what != load ]]; then
   EYES_SCRIPT='150:save=1' run mod-3d "mode=auto tracing=1 $settings" picture 200 0 eye
   LEVELS=64 same mod-3d dlss-beside 5 && python3 -I "$root/tools/lab/eyes-packed" "$work/mod-3d" && [[ $(told mod-3d) == *'{"layout":"hsbs"}' ]] || bad "the mod started for a 3D display doesn't show both eyes"
   grep -q "320x360 for each eye. Sharper with 3840x2160" "$work/mod-3d/readouts.txt" || bad "Quiver isn't told the size for each eye"
+  grep -q 'Motion blur' "$work/mod-3d/readouts.txt" && bad "motion blur is seen where there is none"
+  # The game's motion blur is known by its pass; here another shader stands for it.
+  rules+=("watch motionblur $(number remember)")
+  run mod-blur "mode=auto tracing=1 $settings" picture 260 0 eye
+  LEVELS=64 same mod-blur dlss-beside-long 5 && said mod-blur "motion blur is on" && grep -q "in the game's options. Motion blur is on: try it off if edges look smeared\"" "$work/mod-blur/readouts.txt" || bad "Quiver isn't told that the game's motion blur is on"
+  rules=("$main" "$eye")
   EYES_GENERATE=1 run mod-generator "mode=auto tracing=1 $settings" picture 100 0 eye
   [[ $(grep -c 'mode 0, count 3' "$work/mod-generator/output.txt") == 4 ]] && grep -q "the mod keeps it off" "$work/mod-generator/readouts.txt" || bad "the mod doesn't keep the game's frame generation off, or doesn't say so"
   EYES_SCRIPT='100:stereo=0 130:stereo=1' run mod-switched "mode=auto tracing=1 $settings" picture 260 0 eye
   LEVELS=64 same mod-switched dlss-beside-long 10 || bad "the mod switched off and on again is wrong"
   run mod-rays "mode=auto $settings" picture 4000 0 eye
   [[ $(told mod-rays) == *'"code":"ray-tracing","text":"3D doesn'"'"'t work with ray tracing yet.'* ]] && ! said mod-rays '3D is on from frame' || bad "3D comes on with ray tracing, or Quiver isn't told why not: $(told mod-rays)"
+  # Ray tracing that begins while 3D is on, or while it starts: not one of its builds runs for the right eye, and each time it takes longer until 3D is
+  # tried again. The base counts frames from 1.
+  EYES_RAYS=150 run mod-rays-later "mode=auto $settings" picture 3000 0 eye
+  said mod-rays-later 'frame 15[01]: ray tracing begins: from here on only its own lists run' && said mod-rays-later "3D goes off: the game.s ray tracing came on" &&
+    [[ $(grep -c '3D is on from frame' "$work/mod-rays-later/sternlight.log") == 1 && $(told mod-rays-later) == *'"code":"ray-tracing"'* ]] || bad "3D doesn't stop at once when ray tracing begins"
+  ! said mod-rays-later 'ray tracing runs for the right eye' || bad "the right eye traces rays"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_RAYS=150 run mod-rays-fault "mode=auto fault=rays $settings" picture 300 0 eye; broken=
+    said mod-rays-fault 'ray tracing runs for the right eye' || bad "nobody notices rays of the right eye"
+  fi
+  EYES_RAYS=43 EYES_RAYS_END=53 run mod-rays-starting "mode=auto $settings" picture 300 0 eye
+  said mod-rays-starting 'copies made in' && said mod-rays-starting "3D goes off: the game.s ray tracing came on" && ! said mod-rays-starting '3D is on from frame' || bad "3D comes on though ray tracing began while it started"
+  EYES_RAYS=150 EYES_RAYS_END=160 run mod-rays-pause "mode=auto $settings" picture 900 0 eye
+  back=$(sed -n 's/.*3D is on from frame \([0-9]*\),.*/\1/p' "$work/mod-rays-pause/sternlight.log" | sed -n 2p)
+  [[ -n $back && $back -gt 740 && $back -lt 900 ]] || bad "after ray tracing 3D comes back too soon or not at all: ${back:-never}"
+  # Again and again: after the third time it isn't tried any more.
+  EYES_RAYS=150 EYES_RAYS_END=160 EYES_RAYS_EVERY=1500 run mod-rays-often "mode=auto $settings" picture 9000 0 eye
+  [[ $(grep -c '3D is on from frame' "$work/mod-rays-often/sternlight.log") == 3 && $(told mod-rays-often) == *'"code":"ray-tracing"'* ]] && said mod-rays-often 'ended it three times' || bad "ray tracing that comes and goes brings 3D back again and again"
+  # The game's own settings file says so already: 3D doesn't come on, though nothing is traced yet, and it does when the file changes.
+  mkdir -p "$work/mod-rays-set"; printf '[Feature]\r\ngi_mode=1\r\n' > "$work/game-on.ini"; printf '[Feature]\r\ngi_mode=0\r\n' > "$work/game-off.ini"
+  EYES_RAYS=100000 run mod-rays-set "mode=auto game_settings=Z:${work//\//\\\\}\\\\game-on.ini $settings" picture 300 0 eye
+  said mod-rays-set 'settings file says ray tracing is on' && ! said mod-rays-set 'copies made' || bad "3D comes on though the game is set to trace rays"
+  EYES_RAYS=100000 run mod-rays-unset "mode=auto game_settings=Z:${work//\//\\\\}\\\\game-off.ini $settings" picture 300 0 eye
+  said mod-rays-unset 'settings file says ray tracing is off' && said mod-rays-unset '3D is on from frame' || bad "3D doesn't come on though the game is set to trace no rays"
+  # Whose queue is it? One that the game makes while a generator's code is on the stack is the game's. NVIDIA's own is told apart, and while its
+  # generation is kept off, work there is no reason against 3D; for another's it is.
+  EYES_AROUND=1 run mod-queue-around "mode=auto tracing=1 $settings" picture 200 0 eye
+  ! said mod-queue-around "taken for frame generation's" && LEVELS=64 same mod-queue-around dlss-beside 5 || bad "a queue of the game's is taken for a frame generator's"
+  EYES_GENERATE=1 EYES_FSR=100 EYES_GENERATOR=sl.dlss_g.dll run mod-queue-nvidia "mode=auto tracing=1 $settings" picture 200 0 eye
+  said mod-queue-nvidia 'made by DLSS frame generation' && ! said mod-queue-nvidia '3D goes off' && LEVELS=64 same mod-queue-nvidia dlss-beside 5 || bad "3D stops for the queue of a frame generator that is kept off"
+  # The same queue, but the game never asked for its switch through the mod (or in a way that isn't seen): then nothing is held off.
+  EYES_STREAMLINE=1 EYES_FSR=100 EYES_GENERATOR=sl.dlss_g.dll run mod-queue-unheld "mode=auto tracing=1 $settings" picture 200 0 eye
+  said mod-queue-unheld 'made by DLSS frame generation' && ! said mod-queue-unheld 'generation is followed' && said mod-queue-unheld "3D goes off: the game.s frame generation came on" || bad "3D stays on with NVIDIA's frame generation, though its switch never came past the mod"
+  EYES_FSR=100 run mod-queue-other "mode=auto tracing=1 $settings" picture 200 0 eye
+  said mod-queue-other "3D goes off: the game.s frame generation came on" || bad "the mod's 3D doesn't stop for another frame generator"
+  # An upscaler that the right eye has no copy of begins while 3D is on.
+  EYES_OTHER=100 run mod-upscaler "mode=auto tracing=1 $settings" picture 3000 0 eye
+  said mod-upscaler '3D goes off: DLSS draws, and the right eye has none' && [[ $(told mod-upscaler) == *'"code":"upscaler","text":"3D doesn'"'"'t work with this upscaler. It comes back'* ]] || bad "3D stays on with an upscaler that draws for one eye only"
+  # A window that can't show a pair where it is: no second eye is drawn there. The compositor is a stand-in, and only Proton's Wine can reach its socket.
+  hypr=$(mktemp -d); mkdir -p "$work/mod-elsewhere"
+  # gamescope's Vulkan layer looks for its socket in the same folder as the mod looks for the compositor's.
+  for socket in "$XDG_RUNTIME_DIR/${GAMESCOPE_WAYLAND_DISPLAY:-gamescope-0}"; do [[ ! -S $socket ]] || ln -s "$socket" "$hypr/"; done
+  proton_wine() { WINEPREFIX=$work/prefix-proton WINESERVER=$proton/files/bin/wineserver "$@"; }
+  if [[ ! -e $work/prefix-proton/.eyes-test ]]; then
+    proton_wine "$proton/files/bin/wine" wineboot -i >/dev/null 2>&1
+    proton_wine "$proton/files/bin/wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11 /f >/dev/null
+    proton_wine "$proton/files/bin/wineserver" -w; touch "$work/prefix-proton/.eyes-test"
+  fi
+  cp "$sys"/{d3d12,d3d12core,dxgi}.dll "$work/prefix-proton/drive_c/windows/system32/"
+  # Proton's compiler for the pair's shaders needs a library that isn't in this prefix yet. Without it no pair can be drawn, and that ends 3D for good.
+  library=$work/prefix-proton/drive_c/windows/system32/libvkd3d-shader-1.dll; rm -f "$library"
+  LIMIT=240 EYES_PACE=2 wine=$proton/files/bin/wine proton_wine run mod-no-pair "mode=auto tracing=1 $settings" picture 9000 0 eye  # 18 seconds at least; Quiver is told after 8
+  said mod-no-pair "3D goes off: the pair can't be drawn" && [[ $(grep -c '3D is on from frame' "$work/mod-no-pair/sternlight.log") == 1 && $(told mod-no-pair) == *'"code":"failed"'* ]] || bad "3D stays on, or comes back, though no pair can be drawn"
+  cp "$proton"/files/lib/vkd3d/x86_64-windows/*.dll "${library%/*}/"
+  XDG_RUNTIME_DIR=$hypr python3 -I "$root/tools/lab/hyprland/display.py" "$hypr" "$work/mod-elsewhere" & compositor=$!
+  XDG_RUNTIME_DIR=$hypr HYPRLAND_INSTANCE_SIGNATURE=test LIMIT=240 EYES_PACE=2 EYES_SCRIPT='2000:display=mono 7000:display=sbs' wine=$proton/files/bin/wine proton_wine run mod-elsewhere "mode=auto tracing=1 display=sbs $settings" picture 12000 0 eye
+  proton_wine "$proton/files/bin/wineserver" -k 2>/dev/null || true; kill $compositor; wait $compositor 2>/dev/null || true; rm -r -- "${hypr:?}"
+  said mod-elsewhere "3D goes off: the window can't show it where it is now" && said mod-elsewhere "flat: this isn't a 3D display" && [[ $(grep -c '3D is on from frame' "$work/mod-elsewhere/sternlight.log") == 2 ]] &&
+    [[ $(told mod-elsewhere) == *'{"layout":"hsbs"}' ]] || bad "on a display without 3D both eyes are drawn, or 3D doesn't come back"
   unset MOD EYES_QUIVER EYES_INI EYES_DLSS QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_SIZE QUIVER_DISPLAY_EYE
   # The game's upload memory made readable for the CPU.
   run cached 'stereo=1 from_start=1 distance=0.1 cached=1048576' picture 200 0 eye
@@ -448,4 +516,4 @@ if [[ $what != picture ]]; then
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
 fi
 [[ $fail == 0 ]] || exit 1
-gpu_passed "${programs[@]}"; echo PASSED
+gpu_passed "${programs[@]}"; rm -f "$work"/*/eye; echo PASSED  # what failed keeps its pictures

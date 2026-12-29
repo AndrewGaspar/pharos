@@ -23,7 +23,7 @@ namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
-std::unordered_set<std::string> g_known;
+std::unordered_set<std::string> g_known, g_blur;
 
 // Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
 std::mutex g_names_lock;
@@ -97,6 +97,10 @@ void read() {
       if (words >> key) g_known.insert(key);
       continue;
     }
+    if (key == "watch") {
+      if (words >> list >> key && list == "motionblur") g_blur.insert(key);
+      continue;
+    }
     if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule)) continue;
     const auto targets = key.starts_with("unnamed@") ? key.substr(8) : "";
     if (key != "*" && !key.starts_with("unnamed")) rule.digest = key;
@@ -135,6 +139,10 @@ bool Rule::ranges_over(UINT row, UINT count) const {
   for (const auto& s : spans)
     if (s.step == 1 && s.to > s.from && row <= s.to && row + count > s.from) return true;
   return false;
+}
+bool blurs(const std::vector<std::string>& digests) {
+  load();
+  return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_blur.contains(d); });
 }
 bool named(const std::vector<std::string>& digests) {
   load();

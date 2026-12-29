@@ -24,6 +24,9 @@ debris     4  512    c9,c13                                               b565e3
 hairlight  3  2668   r22-85                                               HairStrandsComputeLighting*
 hairmask   3  1404   r2-65                                                HairStrandsDrawShadowMask*
 hairmask   3  1788   r2-65                                                HairStrandsDrawLocalShadowMask*
+# Moves nothing: the game's motion blur is on while this pass runs. Captured: once a frame in 12 frames of the world (r18: on in the menu), and not with it
+# off in the menu (1 frame, photo mode). It is also missing in two frames of a scene with another field of view, so its absence says nothing.
+watch motionblur CalculateBlurParams*
 # Never moves: only written down when a frame is recorded ([eyes] record=).
 look       3  196    0                                                    MPHPrecomputeInstanceMVP*
 look       3  2668   22                                                   HairStrandsComputeLighting*

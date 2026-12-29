@@ -80,7 +80,7 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(L* list, NVSDK_NGX_Feature
   if (++made == fails) return NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
   auto* f = new Feature;
   f->width = value<unsigned>(params, NVSDK_NGX_Parameter_OutWidth), f->height = value<unsigned>(params, NVSDK_NGX_Parameter_OutHeight);
-  if (id != NVSDK_NGX_Feature_SuperSampling || !f->width || !f->height || !value<int>(params, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags) || FAILED(list->GetDevice(IID_PPV_ARGS(&f->device))))
+  if ((id != NVSDK_NGX_Feature_SuperSampling && id != NVSDK_NGX_Feature_RayReconstruction) || !f->width || !f->height || !value<int>(params, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags) || FAILED(list->GetDevice(IID_PPV_ARGS(&f->device))))
     return delete f, NVSDK_NGX_Result_FAIL_InvalidParameter;
   auto* d = f->device.Get();
   std::ifstream file("temporal.dxil", std::ios::binary);

@@ -1,0 +1,55 @@
+#!/bin/bash
+# Does DLSS frame generation take one eye squeezed to half its width? tools/probe/dlssg_shape_test.cpp says what is compared; no game, no window.
+#   GPU=software|amd|nvidia tools/lab/dlssg-shape-test [CASE ...]     DIVIDE=<sizes by this much smaller>  PROTON=<Proton folder>
+#   tools/lab/dlssg-shape-test pack FOLDER                            all that a run on another machine needs; there: GPU=nvidia FOLDER/run
+# software and amd: a stand-in for DLSS-G, to prove the test itself. nvidia: DLSS-G from NVIDIA's SDK. That is the only new thing then, all else has
+# passed in software; it has to be allowed, takes the lab's GPU lock, and reads the kernel's log afterwards (tools/lab/gpu-guard).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+if [[ -d $here/files ]]; then files=$here/files; work=$here/work  # packed
+else
+  root=$(cd "$here/../.." && pwd); files=$root/build/ports/dlssg-shape-test/files; work=$root/build/dlssg-shape-test
+  if [[ -z ${SHAPE_INNER:-} ]]; then
+    dxc=$root/third_party/dxc-1.10.2611
+    [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
+    mkdir -p "$files"
+    for x in draw:dlssg_shape guide:dlssg_shape main:dlssg_shape_standin; do
+      out=${x%:*}; [[ $out != main ]] || out=standin
+      LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T cs_6_0 -E "${x%:*}" -Fo "$files/$out.dxil" "$root/tools/probe/${x#*:}.hlsl"
+    done
+    cp "$root/build/ports/dlssg-shape-test/dlssg-shape-test.exe" "$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel/nvngx_dlssg.dll" "$files/"
+    if [[ ${1:-} == pack ]]; then
+      [[ ! -e $2 ]] || { echo "FAILED: $2 is there already"; exit 1; }
+      mkdir -p "$2"; cp -r "$files" "$2/files"; cp "$0" "$2/run"; cp "$here/gpu-guard" "$2/"
+      cat "$files"/dlssg-shape-test.exe "$files"/*.dxil | sha256sum > "$2/passed-in-software"
+      grep -qxFf "$2/passed-in-software" "${XDG_CACHE_HOME:-$HOME/.cache}/ac-dlss-scratch/passed-in-software" || { echo "FAILED: these programs haven't passed in software"; rm -r -- "${2:?}"; exit 1; }
+      (cd "$2" && sha256sum run gpu-guard passed-in-software files/* > SHA256SUMS); echo "$2"; exit 0
+    fi
+  fi
+fi
+if [[ -z ${SHAPE_INNER:-} ]]; then
+  mkdir -p "$work"
+  # gamescope doesn't pass on the exit code: only the last lines of a complete run count. Under Proton the program needs a display, though it shows nothing.
+  SHAPE_INNER=1 nice "$here/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$here/$(basename "$0")" "$@" 2>&1 | { grep --line-buffered -aE '^(card|NGX|full|squeezed|shifted|wrong|no-motion|  |FAILED|DONE|gpu-guard)' || true; } | tee "$work/report.txt"
+  grep -qx DONE "$work/report.txt" && grep -q '^gpu-guard: .*no fault' "$work/report.txt" && ! grep -q '^FAILED' "$work/report.txt" || { echo "FAILED: the run didn't pass"; exit 1; }
+  exit 0
+fi
+source "$here/gpu-guard"; gpu_choose
+[[ ! -r $here/passed-in-software ]] || GPU_PASSED=$here/passed-in-software  # the list of the machine that packed this
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}
+programs=("$files"/dlssg-shape-test.exe "$files"/*.dxil); gpu_known "${programs[@]}"
+cd "$work"; cp "$files"/* .; rm -f ./*.ppm result.txt; mkdir -p data steam
+# As a game gets it, on every driver: Proton brings vkd3d-proton into the prefix, and on NVIDIA's also NGX.
+export STEAM_COMPAT_DATA_PATH=$work/data STEAM_COMPAT_CLIENT_INSTALL_PATH=$work/steam PROTON_LOG=0 WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe='
+export VKD3D_DEBUG=err VKD3D_SHADER_CACHE_PATH=0 DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none; unset WAYLAND_DISPLAY
+who=standin limit=600
+if [[ $GPU == nvidia ]]; then
+  who=dlssg limit=${SECONDS_MAX:-300}
+  export PROTON_ENABLE_NVAPI=1 DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA VKD3D_CONFIG=${VKD3D_CONFIG:-descriptor_heap}
+fi
+[[ -n ${DIVIDE:-} ]] || { [[ $GPU == software ]] && DIVIDE=4 || DIVIDE=1; }
+trap 'WINEPREFIX="$work/data/pfx" timeout 10 "$proton/files/bin/wineserver" -k 2>/dev/null || true' EXIT
+timeout -k 5 "$limit" "$proton/proton" run "$work/dlssg-shape-test.exe" "$who" "$DIVIDE" "$@" > output.txt 2> errors.txt || true
+tr -d '\r' < result.txt || true
+if grep -qax DONE <(tr -d '\r' < result.txt); then [[ $# -gt 0 ]] || gpu_passed "${programs[@]}"
+else echo "FAILED: it ended early; look at $work before you repeat it"; tail -5 errors.txt | sed 's/^/  /'; fi

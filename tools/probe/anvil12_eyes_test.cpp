@@ -214,14 +214,21 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   if (o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || !o.TiledResourcesTier) printf("FAILED: no ray queries or tiles on this card\n"), give_up();
   has_mesh = o7.MeshShaderTier != 0;  // vkd3d-proton hides them on the software driver
   if (!has_mesh) printf("no mesh shaders here: ordinary draws instead. ");
-  const D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
-  CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));
+  // EYES_AROUND=1: the game makes its queue in a function that a frame generator's library calls.
+  static const auto make = [] {
+    const D3D12_COMMAND_QUEUE_DESC d{D3D12_COMMAND_LIST_TYPE_DIRECT};
+    CHECK(dev->CreateCommandQueue(&d, IID_PPV_ARGS(&queue)));
+  };
+  if (getenv("EYES_AROUND")) reinterpret_cast<void (*)(void (*)())>(GetProcAddress(LoadLibraryW(L"amd_fidelityfx_framegeneration_dx12.dll"), "standin_around"))([] { make(); });
+  else make();
   const D3D12_COMMAND_QUEUE_DESC qd2{D3D12_COMMAND_LIST_TYPE_COMPUTE};
   CHECK(dev->CreateCommandQueue(&qd2, IID_PPV_ARGS(&other_queue)));
   WNDCLASSW wc{};
   wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"eyes-test";
   RegisterClassW(&wc);
   HWND window = CreateWindowW(wc.lpszClassName, L"eyes-test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+  // For a stand-in of the compositor (tools/lab/hyprland/display.py), which tells windows apart by their titles.
+  if (FILE* f = fopen("xid", "wb")) fprintf(f, "%llu", (unsigned long long)(uintptr_t)GetPropW(window, L"__wine_x11_whole_window")), fclose(f);
   ComPtr<IDXGIFactory2> factory;
   CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
   DXGI_SWAP_CHAIN_DESC1 sd{};
@@ -313,7 +320,7 @@ void flip(UINT frame) {
 }
 
 int picture(UINT frames, double stand, const char* file) {
-  auto cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
+  auto quiet = compute("quiet"), cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
   auto many = graphics("many", "plain", true), one = graphics("one", "plain", true), show = graphics("full", "show", false);
   auto mesh = has_mesh ? meshes() : nullptr;
 
@@ -479,6 +486,7 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_LEVELS=1: another quality level in frames 100, 130 and 160, as a game changes it: it waits for the GPU, gives the old feature back, and makes a new
   // one with a new texture for the result. The second level's result is smaller than the picture, as with Resynced's own "Performance".
   const bool levels = getenv("EYES_LEVELS");
+  const UINT other_kind = getenv("EYES_OTHER") ? UINT(atoi(getenv("EYES_OTHER"))) : ~0u;  // EYES_OTHER=N: from frame N on another upscaler, which the base knows no copy of
   UINT out_w = W, out_h = H;
   if (upscales) {
     HMODULE ngx = LoadLibraryW(L"_nvngx.dll");
@@ -576,11 +584,13 @@ int picture(UINT frames, double stand, const char* file) {
       printf("generator version %u: mode %u, count %u, the rest %s\n", UINT(version), mode, count, memcmp(got + 36, mine + 36, size - 36) || memcmp(got, mine, 24) ? "differs" : "is the same");
     }
   }
+  // EYES_STREAMLINE=1: Streamline is there, but the game doesn't ask it for the switch.
+  if (getenv("EYES_STREAMLINE") && !LoadLibraryW(L"sl.interposer.dll")) printf("FAILED: no Streamline\n"), give_up();
   // EYES_FSR=N: from frame N to N + 60 a frame generator of AMD's has work on a queue of its own.
   const UINT generates = number("EYES_FSR");
   ComPtr<ID3D12CommandQueue> generator;
   if (generates) {
-    HMODULE fsr = LoadLibraryW(L"amd_fidelityfx_framegeneration_dx12.dll");
+    HMODULE fsr = LoadLibraryA(getenv("EYES_GENERATOR") ? getenv("EYES_GENERATOR") : "amd_fidelityfx_framegeneration_dx12.dll");
     if (!fsr) printf("FAILED: no frame generator\n"), give_up();
     generator.Attach(reinterpret_cast<ID3D12CommandQueue* (*)(ID3D12Device*)>(GetProcAddress(fsr, "standin_queue"))(dev.Get()));
   }
@@ -601,7 +611,11 @@ int picture(UINT frames, double stand, const char* file) {
         ran.wait();
       }
     });
+  // EYES_PACE=N: a frame takes N milliseconds at least, for what the mod does by the clock.
+  const UINT pace = number("EYES_PACE");
+  const auto began = GetTickCount64();
   for (UINT frame = 0; frame < frames; ++frame) {
+    while (pace && GetTickCount64() - began < UINT64(frame) * pace) Sleep(1);
     const UINT slot = frame % in_flight;
     if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
@@ -733,6 +747,10 @@ int picture(UINT frames, double stand, const char* file) {
 
     // 1: compute.
     auto* l = first.open(slot);
+    // EYES_RAYS=N EYES_RAYS_END=M: after the first frame something is built for rays only from frame N until M (0: to the end).
+    static const UINT rays_from = number("EYES_RAYS"), rays_end = number("EYES_RAYS_END"), rays_every = number("EYES_RAYS_EVERY");
+    const UINT turn = rays_every ? frame % rays_every : frame;  // EYES_RAYS_EVERY=K: again in every K frames
+    const bool builds = !frame || (turn >= rays_from && (!rays_end || turn < rays_end));
     if (!frame) {
       l->BuildRaytracingAccelerationStructure(&bottom, 0, nullptr);
       done_writing(l);
@@ -758,7 +776,7 @@ int picture(UINT frames, double stand, const char* file) {
     cull_now(l, 48);
     done_writing(l);
     change(l, instances.Get(), uav, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    l->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
+    if (builds) l->BuildRaytracingAccelerationStructure(&top, 0, nullptr);
     done_writing(l, world.Get());
     change(l, instances.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, uav);
     change(l, seen.Get(), uav, read), change(l, args.Get(), uav, argument), change(l, predicate.Get(), uav, argument);
@@ -813,7 +831,7 @@ int picture(UINT frames, double stand, const char* file) {
     // The two pictures that share memory, each shown before the next one is made.
     alias(l, image[1].Get(), image[0].Get());
     l->DiscardResource(image[0].Get(), nullptr);
-    dispatch(l, shade.Get(), shade_table, 8, 5);
+    dispatch(l, builds ? shade.Get() : quiet.Get(), shade_table, 8, 5);
     change(l, fed.Get(), read, to);
     l->CopyBufferRegion(fed.Get(), 0, kept.Get(), 512, 256);
     change(l, fed.Get(), to, read);
@@ -875,7 +893,7 @@ int picture(UINT frames, double stand, const char* file) {
       l->SetGraphicsRootDescriptorTable(0, shown(base + show_table3));
       l->DrawInstanced(4, 1, 0, 0);
     }
-    const bool anew = levels && upscales && (frame == 100 || frame == 130 || frame == 160);
+    const bool anew = (levels && upscales && (frame == 100 || frame == 130 || frame == 160)) || frame == other_kind;
     if (anew) {
       for (UINT back_to = std::min(frame, UINT(in_flight)); back_to; --back_to) settled(frame - back_to);
       if (dlss) reinterpret_cast<NVSDK_NGX_Result (*)(NVSDK_NGX_Handle*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "NVSDK_NGX_D3D12_ReleaseFeature"))(std::exchange(dlss, nullptr));
@@ -886,7 +904,7 @@ int picture(UINT frames, double stand, const char* file) {
       auto& p = dlss_params;
       if (!dlss) {
         p.set(NVSDK_NGX_Parameter_OutWidth, out_w), p.set(NVSDK_NGX_Parameter_OutHeight, out_h), p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, 1);
-        if (NVSDK_NGX_FAILED(create_dlss(l, NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();
+        if (NVSDK_NGX_FAILED(create_dlss(l, frame >= other_kind ? NVSDK_NGX_Feature_RayReconstruction : NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();
         p.set(NVSDK_NGX_Parameter_OutWidth, 0u);  // what a feature was made from needn't be there later
       }
       change(l, colour.Get(), target, read), change(l, image[1].Get(), uav, read);
@@ -920,7 +938,7 @@ int picture(UINT frames, double stand, const char* file) {
     for (auto* r : {args.Get(), predicate.Get()}) change(l, r, to, argument), change(l, r, argument, uav);
     auto away = top;
     away.Inputs.NumDescs = 0;
-    l->BuildRaytracingAccelerationStructure(&away, 0, nullptr);
+    if (builds) l->BuildRaytracingAccelerationStructure(&away, 0, nullptr);
     done_writing(l, world.Get());
     change(l, colour.Get(), target, from);
     ComPtr<ID3D12Resource> screen;

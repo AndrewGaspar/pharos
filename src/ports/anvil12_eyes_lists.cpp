@@ -60,6 +60,7 @@ struct List {
   std::vector<Use> uses;
   std::vector<Sum> sums;
   ComPtr<ID3D12Resource> scratch;
+  bool rays{};               // builds for ray tracing or traces
   bool gbuffer{};            // draws into the five targets of the G-buffer
   std::vector<UINT> copies;  // of the motion texture, on request
   std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
@@ -153,11 +154,16 @@ void aim(List& l, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* targets) {
   const bool now = n == 5 && record::gbuffer(n, targets);
   if (now != l.gbuffer) l.gbuffer = now, l.stage[0].dirty = true;
 }
+void uses(List& l, const Pipeline* p) {
+  if (p && p->blurs) motion_blurred();
+  if (p && p->rays) l.rays = true, rays_traced();
+}
 void set_pipeline(List& l, ID3D12PipelineState* pipeline) {
   auto* p = pipeline_of(pipeline);
   if (p == l.pipeline) return;
   l.pipeline = p;
   l.stage[0].dirty = l.stage[1].dirty = true;
+  uses(l, p);
 }
 D3D12_GPU_DESCRIPTOR_HANDLE right_table(D3D12_GPU_DESCRIPTOR_HANDLE handle) {
   auto* h = heap_at_gpu(handle.ptr);
@@ -387,9 +393,9 @@ void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
   l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.lamps.clear();
-  l.gbuffer = false;
+  l.gbuffer = l.rays = false;
   l.stage[0] = l.stage[1] = {};
-  l.pipeline = pipeline_of(pipeline);
+  uses(l, l.pipeline = pipeline_of(pipeline));
   if (!g_set.stereo) return;
   auto* a = allocator_of(allocator, l.type);
   if (!a->right) return;
@@ -545,7 +551,10 @@ HRESULT WINAPI launch2(IUnknown* self, void* code, UINT x, UINT y, UINT z, UINT 
 using Structure = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC;
 using Written = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC;
 void WINAPI build(L4* self, const Structure* d, UINT n, const Written* w) {
-  if (!t_alone) rays_traced();
+  if (!t_alone) {
+    rays_traced();
+    if (auto* l = list_of(self)) l->rays = true;
+  }
   Both<&L4::BuildRaytracingAccelerationStructure, [](List& l, const Structure* d, UINT, const Written*) { structure(l, *d); }>::call(self, d, n, w);
 }
 std::mutex g_submitting;
@@ -1124,7 +1133,19 @@ std::mutex& order_of(Q* queue) {  // two queues may share one: nothing in there 
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
   Gate gate;
-  const bool once = foreign(queue), twice = g_set.stereo && g_set.submit && !once;
+  const bool once = foreign(queue);
+  // Without tracing=1 nothing that builds for ray tracing or traces may run for the right eye. It was recorded before it is sent, so this frame's
+  // first such list is already known here, and from it on this frame is the left eye's alone; step() then ends 3D.
+  bool rays = false;
+  for (UINT i = 0; i < n; ++i)
+    if (auto* l = g_lists.find(lists[i])) rays |= l->rays;
+  if (rays) rays_traced();
+  const bool twice = g_set.stereo && g_set.submit && !once && (g_set.fault == Settings::rays || !rays_kept_out());
+  if (twice && rays && !g_set.tracing) EYES_NOTE("a list with ray tracing runs for the right eye");
+  if (g_set.submit && !once && !twice) {
+    static std::atomic<unsigned> said{~0u};
+    if (const unsigned f = g_frame; said.exchange(f) != f) ACO_LOG("eyes: frame %u: ray tracing begins: from here on only its own lists run", f);
+  }
   {
     std::lock_guard guard(g_state_lock);
     for (UINT i = 0; i < n; ++i)
@@ -1414,10 +1435,11 @@ void hook_list(L* list) {
     ON(L4, ExecuteMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
     aco::hook_vtable(p.Get(), slot_of<&L4::BuildRaytracingAccelerationStructure>(), reinterpret_cast<void*>(build));
     ON(L4, CopyRaytracingAccelerationStructure, [](List& l, UINT64 to, UINT64 from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE m) {
+      l.rays = true, rays_traced();
       if (auto* r = res_at(to); r && r->written) real<&L4::CopyRaytracingAccelerationStructure>(right<L4>(l), right_va(to), right_va(from), m);
     });
     ON(L4, SetPipelineState1, [](List& l, ID3D12StateObject* s) {
-      l.pipeline = nullptr;
+      l.pipeline = nullptr, l.rays = true, rays_traced();
       EYES_NOTE("a state object's constants have no rules yet");
       real<&L4::SetPipelineState1>(right<L4>(l), s);
     });
