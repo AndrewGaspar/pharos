@@ -191,8 +191,8 @@ frames() {
     shown frames-carried-$n --multiplier 4 --gaps .25 && cameras frames-carried-$n 200 && [[ $(sed -n 's/.*the history began \([0-9]*\) times.*/\1/p' "$work/frames-carried-$n/output.txt") -le 4 ]] && in_window frames-carried-$n && ! said frames-carried-$n '3D goes off' || bad "with the game's own generator there from the start, the generated frames are wrong: $(readout frames-carried-$n)"
   done
   # Another swapchain on the way, from a generator's new queue.
-  EYES_ANEW=80 EYES_CARRY=2 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run frames-carried-anew "$on" picture 200 0 eye
-  shown frames-carried-anew --multiplier 4 --from 130 && in_window frames-carried-anew && ! said frames-carried-anew "still isn't off" && grep -q 'another swapchain, 0 references' "$work/frames-carried-anew/output.txt" ||
+  EYES_ANEW=80 EYES_CARRY=1 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run frames-carried-anew "$on" picture 200 0 eye
+  shown frames-carried-anew --multiplier 4 --from 130 && cameras frames-carried-anew 200 && in_window frames-carried-anew && ! said frames-carried-anew "still isn't off" && grep -q 'another swapchain, 0 references' "$work/frames-carried-anew/output.txt" ||
     bad "after another swapchain the generated frames are wrong, or the old one is held: $(readout frames-carried-anew)"
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
   EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye

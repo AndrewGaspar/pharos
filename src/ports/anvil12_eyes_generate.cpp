@@ -73,7 +73,7 @@ struct Constants {
   int from;
   float away;
 };
-struct Guides {  // one set for all frames: the game's queue writes a frame's only after the frame before was generated from it
+struct Guides {  // a set for each frame that isn't generated from yet: the game can have sent the next one by then, and on another queue than the swapchain's
   UINT width{}, height{};
   ComPtr<ID3D12Resource> motion[2], depth[2];
 };
@@ -94,20 +94,23 @@ struct Turn {  // of the views that one frame's two lists use. They aren't writt
   double aside{};
   // As the lists were sent. By the time the picture is presented, from another thread perhaps, the game can have begun the next frame.
   bool ready{}, viewed{};
+  unsigned frame{};
+  DWORD thread{};
   View view;
 };
-constexpr UINT turns = 8, views = 8;
+constexpr UINT turns = 8, views = 8, most_sets = 6;
 struct Converter {
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> state;
   ComPtr<ID3D12DescriptorHeap> heap;
   bool tried{};
-  std::shared_ptr<Guides> guides;
+  std::vector<std::shared_ptr<Guides>> sets;  // those that nobody else holds are free
   Turn all[turns];
   UINT64 number{};
 };
 std::mutex g_guides_lock;
 auto& g_converter = aco::kept<Converter>();
+unsigned g_twice{};  // rises while the game sends DLSS more than once between two presents. With g_guides_lock
 UINT64 g_done{};  // of the session's fence, as last looked. With g_guides_lock
 
 bool open_converter() {
@@ -382,14 +385,18 @@ struct Session {
     for (auto* h : {NVSDK_NGX_DLSSG_Parameter_InputBackbufferSubrectHeight, NVSDK_NGX_DLSSG_Parameter_OutputInterpolatedSubrectHeight}) p.set(h, shape.height);
   }
 
-  // The newest guides that were sent since the last present. `several`: more than one frame's, so they don't belong to this one for certain.
+  // The guides of the picture that is presented. The thread that sent the newest presents: they are this picture's, as in Resynced with its generator off
+  // (captured, r5 and r11). Another thread does: the game can have sent the next frame already, so if two frames' are there the older is this one's.
+  // `several`: that can't explain it, so they don't belong to this one for certain. The newest, to begin the history with.
   bool take(Turn& out, bool& several) {
     std::lock_guard guard(g_guides_lock);
-    const Turn* best{};
+    const Turn *oldest{}, *newest{};
     unsigned n = 0;
     for (auto& t : g_converter.all)
-      if (t.ready && t.number > taken) ++n, best = !best || t.number > best->number ? &t : best;
-    several = n > 1;
+      if (t.ready && t.number > taken) ++n, oldest = !oldest || t.number < oldest->number ? &t : oldest, newest = !newest || t.number > newest->number ? &t : newest;
+    const bool own = n && newest->thread == GetCurrentThreadId();
+    several = n > (own ? 1 : 2) || (n && g_twice > 2);
+    const Turn* best = several || own ? newest : oldest;
     if (!best) return false;
     out = *best, taken = best->number;
     return true;
@@ -397,14 +404,17 @@ struct Session {
   void sent_turns() {  // the fence's next value tells when the GPU has done with this frame's views. After all of the frame's lists
     bool any = false;
     std::lock_guard guard(g_guides_lock);
-    for (auto& t : g_converter.all) any |= t.sent && *t.sent && !t.value;
+    const auto over = [&](const Turn& t) { return t.ready && t.number <= taken && !t.value; };  // one that waits for its present stays
+    for (auto& t : g_converter.all) any |= over(t);
     if (any && SUCCEEDED(queue->Signal(fence.Get(), value + 1))) {
       ++value;
       for (auto& t : g_converter.all)
-        if (t.sent && *t.sent && !t.value) t.value = value;
+        if (over(t)) t.value = value;
     }
     g_done = fence->GetCompletedValue();
     if (g_done == ~0ull) g_done = 0;
+    for (auto& t : g_converter.all)
+      if (t.value && t.value <= g_done) t.guides.reset();
   }
 
   // Null: this frame's pictures are on their way to the present thread. Else why not, for the player; "": only for now.
@@ -651,7 +661,12 @@ void camera(const float* block) {
 void sent() {
   std::scoped_lock guard(g_guides_lock, g_camera_lock);
   for (auto& t : g_converter.all)
-    if (t.sent && *t.sent && !t.ready) t.viewed = g_viewed, t.view = g_view, t.ready = true;
+    if (t.sent && *t.sent && !t.ready) {
+      static unsigned last;
+      t.viewed = g_viewed, t.view = g_view, t.frame = g_frame, t.thread = GetCurrentThreadId(), t.ready = true;
+      if (std::exchange(last, t.frame) == t.frame) g_twice = std::min(g_twice + 2, 100u);
+      else if (g_twice) --g_twice;
+    }
 }
 
 void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset) {
@@ -690,18 +705,21 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
   std::lock_guard guard(g_guides_lock);
   auto& all = g_converter;
   if (!open_converter()) return EYES_NOTE("motion and depth can't be copied: no frames are generated");
-  if (!all.guides || all.guides->width != c.size[0] || all.guides->height != c.size[1]) {  // the old ones live as long as a list needs them
+  std::erase_if(all.sets, [&](const auto& g) { return g.use_count() == 1 && (g->width != c.size[0] || g->height != c.size[1]); });
+  auto free = std::find_if(all.sets.begin(), all.sets.end(), [&](const auto& g) { return g.use_count() == 1; });
+  if (free == all.sets.end()) {
+    if (all.sets.size() >= most_sets) return EYES_NOTE("the card is %u frames behind: one goes without generated pictures", most_sets);
     auto g = std::make_shared<Guides>();
     g->width = c.size[0], g->height = c.size[1];
     for (int eye = 0; eye < 2; ++eye) {
       g->motion[eye] = texture(c.size[0], c.size[1], DXGI_FORMAT_R16G16_FLOAT, true, readable), g->depth[eye] = texture(c.size[0], c.size[1], DXGI_FORMAT_R32_FLOAT, true, readable);
       if (!g->motion[eye] || !g->depth[eye]) return EYES_NOTE("no memory for motion and depth: no frames are generated");
     }
-    all.guides = std::move(g);
+    free = all.sets.insert(all.sets.end(), std::move(g));
   }
   auto* t = free_turn();
   if (!t) return EYES_NOTE("the card is %u frames behind: one goes without generated pictures", turns);
-  *t = {all.guides, std::make_shared<std::atomic<bool>>(false), ++all.number};
+  *t = {*free, std::make_shared<std::atomic<bool>>(false), ++all.number};
   t->jitter[0] = part(NVSDK_NGX_Parameter_Jitter_Offset_X, 0), t->jitter[1] = part(NVSDK_NGX_Parameter_Jitter_Offset_Y, 0);
   t->moves = moves_changed(), t->by = by, t->across = width, t->aside = moving().distance;
   t->reset = reset, t->jittered = flags & NVSDK_NGX_DLSS_Feature_Flags_MVJittered, t->inverted = inverted;
@@ -715,7 +733,7 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
     v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, v.Texture2D.MipLevels = 1;
     v.Format = read_as(md.Format), real<&D::CreateShaderResourceView>(dev, motion[eye], &v, cpu(0));
     v.Format = read_as(dd.Format), real<&D::CreateShaderResourceView>(dev, depth[eye], &v, cpu(1));
-    auto *m = all.guides->motion[eye].Get(), *z = all.guides->depth[eye].Get();
+    auto *m = t->guides->motion[eye].Get(), *z = t->guides->depth[eye].Get();
     real<&D::CreateUnorderedAccessView>(dev, m, nullptr, nullptr, cpu(2)), real<&D::CreateUnorderedAccessView>(dev, z, nullptr, nullptr, cpu(3));
     c.from = eye ? -moved : moved;  // the left eye's picture goes to the left, so each place shows what was to its right
     ID3D12DescriptorHeap* heaps[] = {all.heap.Get()};
@@ -757,8 +775,8 @@ UINT64 needed() {
   const auto s = g_set.generate && g_on ? session(nullptr) : nullptr;
   DXGI_SWAP_CHAIN_DESC d{};
   if (!s || FAILED(s->chain->GetDesc(&d))) return 0;
-  // Two sets of up to four pictures, motion and depth of both eyes; and NVIDIA's own part: its guide (Streamline 2.11.1) gives 725 MB at 3840x2160, 272 at 1920x1080.
-  return UINT64(d.BufferDesc.Width) * d.BufferDesc.Height * (2 * 4 * 4 + 2 * 8 + 130);
+  // Two sets of up to four pictures, four of motion and depth of both eyes (at most: they have the size that the game draws); and NVIDIA's own part: its guide (Streamline 2.11.1) gives 725 MB at 3840x2160, 272 at 1920x1080.
+  return UINT64(d.BufferDesc.Width) * d.BufferDesc.Height * (2 * 4 * 4 + 4 * 2 * 8 + 130);
 }
 bool settled() {
   const auto s = session(nullptr);
@@ -773,6 +791,6 @@ void give_back() {
   s->failed = nullptr;
   std::lock_guard guard(g_guides_lock);  // the GPU is idle, and no list with 3D is left
   for (auto& t : g_converter.all) t = {};
-  g_converter.guides.reset();
+  g_converter.sets.clear(), g_twice = 0;
 }
 }  // namespace anvil12::eyes::generate

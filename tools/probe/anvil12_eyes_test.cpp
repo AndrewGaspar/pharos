@@ -626,7 +626,7 @@ int picture(UINT frames, double stand, const char* file) {
     float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
     UINT calls, reset;
   };
-  double camera_off = 0;
+  double camera_off = 0, worst_camera = 0;
   UINT cameras = 0, begun_anew = 0;
   const auto check_cameras = [&](UINT frame) {
     static const auto told_of = reinterpret_cast<BOOL (*)(int, void*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "standin_told"));
@@ -666,6 +666,8 @@ int picture(UINT frames, double stand, const char* file) {
         camera_off = std::max({camera_off, std::abs(view[0] / view[3] - along(t.right)), std::abs(view[1] / view[3] - along(t.up)), std::abs(std::abs(view[2] / view[3]) - along(t.ahead))});
       }
       for (int i = 0; i < 3; ++i) camera_off = std::max(camera_off, std::abs(t.place[i] - now.eye[i]));
+      if (static int said = 0; camera_off > 0.0005 && said < 4)
+        ++said, printf("frame %u, eye %d: the camera is off by %.5f, at %.4f %.4f %.4f instead of %.4f %.4f %.4f\n", frame, eye, std::exchange(camera_off, 0), t.place[0], t.place[1], t.place[2], now.eye[0], now.eye[1], now.eye[2]), worst_camera = 1;
       camera_off = std::max({camera_off, std::abs(t.near_plane - .1), std::abs(t.shape - fy / fx), std::abs(std::tan(t.tall / 2) * fy - 1)});
       ++cameras;
     }
@@ -1307,6 +1309,7 @@ int picture(UINT frames, double stand, const char* file) {
     const auto presents = GetTickCount64();
     if (carrier) {  // the picture goes into the window's buffer on the other queue
       CHECK(queue->Signal(carry.ready.fence.Get(), ++carry.ready.value));
+      static const int how = atoi(getenv("EYES_CARRY"));
       const auto show_it = [&, i = frame % 3, n = carry.ready.value] {
         carry.ran[i].wait();
         CHECK(carry.memory[i]->Reset());
@@ -1329,7 +1332,7 @@ int picture(UINT frames, double stand, const char* file) {
         carry.thread.join();
         if (generated) check_cameras(frame - 1);
       }
-      if (atoi(getenv("EYES_CARRY")) == 2) carry.thread = std::thread(show_it);
+      if (how > 1) carry.thread = std::thread(show_it);
       else show_it();
     } else CHECK(chain->Present(0, 0));
     longest = std::max(longest, UINT(GetTickCount64() - presents));
@@ -1356,7 +1359,7 @@ int picture(UINT frames, double stand, const char* file) {
     const auto start = GetTickCount64();
     const auto left_over = chain.Reset();
     if (left_over) printf("FAILED: %lu references to the swapchain are left\n", left_over), give_up();
-    printf("eyes generated: the swapchain went in %u ms; %u cameras checked, off by at most %.5f\n", UINT(GetTickCount64() - start), cameras, camera_off);
+    printf("eyes generated: the swapchain went in %u ms; %u cameras checked, off by at most %.5f\n", UINT(GetTickCount64() - start), cameras, std::max(camera_off, worst_camera));
     shown::write("shown.txt");
   }
   CHECK(dev->GetDeviceRemovedReason());
