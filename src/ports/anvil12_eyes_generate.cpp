@@ -77,6 +77,10 @@ struct Guides {  // one set for all frames: the game's queue writes a frame's on
   UINT width{}, height{};
   ComPtr<ID3D12Resource> motion[2], depth[2];
 };
+using M = std::array<double, 16>;  // row vectors: a place times the matrix
+struct View {
+  M now{}, before{}, lens{};  // camera to world, this frame's and the last one's; camera to clip space, without jitter
+};
 struct Turn {  // of the views that one frame's two lists use. They aren't written anew before the GPU is done with them
   std::shared_ptr<Guides> guides;
   std::shared_ptr<std::atomic<bool>> sent;
@@ -88,6 +92,9 @@ struct Turn {  // of the views that one frame's two lists use. They aren't writt
   int by{};
   UINT across{};
   double aside{};
+  // As the lists were sent. By the time the picture is presented, from another thread perhaps, the game can have begun the next frame.
+  bool ready{}, viewed{};
+  View view;
 };
 constexpr UINT turns = 8, views = 8;
 struct Converter {
@@ -146,7 +153,6 @@ Turn* free_turn() {
 }
 
 // ---------------------------------------------------------------- camera
-using M = std::array<double, 16>;  // row vectors: a place times the matrix
 M times(const M& a, const M& b) {
   M m{};
   for (int r = 0; r < 4; ++r)
@@ -170,9 +176,6 @@ bool invert(M a, M& b) {
   }
   return true;
 }
-struct View {
-  M now{}, before{}, lens{};  // camera to world, this frame's and the last one's; camera to clip space, without jitter
-};
 std::mutex g_camera_lock;
 View g_view;
 bool g_viewed{};
@@ -385,7 +388,7 @@ struct Session {
     const Turn* best{};
     unsigned n = 0;
     for (auto& t : g_converter.all)
-      if (t.sent && *t.sent && t.number > taken) ++n, best = !best || t.number > best->number ? &t : best;
+      if (t.ready && t.number > taken) ++n, best = !best || t.number > best->number ? &t : best;
     several = n > 1;
     if (!best) return false;
     out = *best, taken = best->number;
@@ -414,14 +417,10 @@ struct Session {
     if (failed) return failed;
     if (!multiplier) return "off: it is off in the game's menu";
     if (pair.frame != g_frame || !pair.both) return "off: both eyes aren't shown now";
-    View view;
-    {
-      std::lock_guard guard(g_camera_lock);
-      if (!g_viewed) return "off: the game's camera isn't known";
-      view = g_view;
-    }
     if (!guided || !t.guides) return ++starved < 60 ? "" : "off: set the game's upscaler to DLSS";
     starved = 0;
+    if (!t.viewed) return "off: the game's camera isn't known";
+    const View& view = t.view;
     auto* picture = presenter->picture();
     if (!picture) return "";
     const auto d = picture->GetDesc();
@@ -647,6 +646,12 @@ void camera(const float* block) {
   v.lens[0] = main(0, 0), v.lens[5] = main(1, 1), v.lens[10] = own(2, 2), v.lens[11] = own(2, 3), v.lens[14] = own(3, 2);
   std::lock_guard guard(g_camera_lock);
   g_view = v, g_viewed = true;
+}
+
+void sent() {
+  std::scoped_lock guard(g_guides_lock, g_camera_lock);
+  for (auto& t : g_converter.all)
+    if (t.sent && *t.sent && !t.ready) t.viewed = g_viewed, t.view = g_view, t.ready = true;
 }
 
 void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset) {

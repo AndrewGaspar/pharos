@@ -373,6 +373,7 @@ void want(const Wish& wish);
 // Makes the swapchain by `make`, on a queue of our own if frames are to be generated for it.
 HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make);
 void camera(const float* block);  // the main view's constants, as the game wrote them
+void sent();                      // the lists of guides() were submitted: what the camera is now belongs to them
 // After both eyes' DLSS, on their lists: copies of motion and depth, moved to the side by as much as the pictures (`by` of `width` pixels).
 void guides(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset);
 bool resizing(IDXGISwapChain* chain);       // before the swapchain's buffers change; false: they can't

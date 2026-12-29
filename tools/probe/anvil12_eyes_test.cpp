@@ -203,6 +203,26 @@ ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n
   return h;
 }
 bool has_mesh{};
+HWND window;
+void make_chain() {
+  // EYES_CARRY: as with Streamline's generator there from the start: the window belongs to a queue of its own and has six buffers, and the game draws into
+  // others. 1: the game's own thread presents, as NVIDIA's guide says for a generator that is off; 2: one of the generator's.
+  if (getenv("EYES_CARRY")) {
+    HMODULE streamline = LoadLibraryW(L"sl.interposer.dll"), generator = LoadLibraryW(L"sl.dlss_g.dll");
+    void* set{};
+    if (!streamline || !generator || reinterpret_cast<int (*)(unsigned, const char*, void**)>(GetProcAddress(streamline, "slGetFeatureFunction"))(1000, "slDLSSGSetOptions", &set) || !set)
+      printf("FAILED: no Streamline\n"), give_up();
+    carrier.Attach(reinterpret_cast<ID3D12CommandQueue* (*)(ID3D12Device*)>(GetProcAddress(generator, "standin_queue"))(dev.Get()));
+  }
+  ComPtr<IDXGIFactory2> factory;
+  CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+  DXGI_SWAP_CHAIN_DESC1 sd{};
+  sd.Width = W, sd.Height = H, sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, sd.SampleDesc.Count = 1;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = carrier ? 6 : 3, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  ComPtr<IDXGISwapChain1> c;
+  CHECK(factory->CreateSwapChainForHwnd(carrier ? carrier.Get() : queue.Get(), window, &sd, nullptr, nullptr, &c));
+  CHECK(c.As(&chain));
+}
 void start(bool many_tables) {  // many_tables: four with constants for each draw, as Resynced's materials have
   if (getenv("EYES_SHOWN")) shown::watch();
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
@@ -227,26 +247,10 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   WNDCLASSW wc{};
   wc.lpfnWndProc = DefWindowProcW, wc.hInstance = GetModuleHandleW(nullptr), wc.lpszClassName = L"eyes-test";
   RegisterClassW(&wc);
-  HWND window = CreateWindowW(wc.lpszClassName, L"eyes-test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
+  window = CreateWindowW(wc.lpszClassName, L"eyes-test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
   // For a stand-in of the compositor (tools/lab/hyprland/display.py), which tells windows apart by their titles.
   if (FILE* f = fopen("xid", "wb")) fprintf(f, "%llu", (unsigned long long)(uintptr_t)GetPropW(window, L"__wine_x11_whole_window")), fclose(f);
-  // EYES_CARRY: as with Streamline's generator there from the start: the window belongs to a queue of its own and has six buffers, and the game draws into
-  // others. 1: the game's own thread presents, as NVIDIA's guide says for a generator that is off; 2: one of the generator's.
-  if (getenv("EYES_CARRY")) {
-    HMODULE streamline = LoadLibraryW(L"sl.interposer.dll"), generator = LoadLibraryW(L"sl.dlss_g.dll");
-    void* set{};
-    if (!streamline || !generator || reinterpret_cast<int (*)(unsigned, const char*, void**)>(GetProcAddress(streamline, "slGetFeatureFunction"))(1000, "slDLSSGSetOptions", &set) || !set)
-      printf("FAILED: no Streamline\n"), give_up();
-    carrier.Attach(reinterpret_cast<ID3D12CommandQueue* (*)(ID3D12Device*)>(GetProcAddress(generator, "standin_queue"))(dev.Get()));
-  }
-  ComPtr<IDXGIFactory2> factory;
-  CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
-  DXGI_SWAP_CHAIN_DESC1 sd{};
-  sd.Width = W, sd.Height = H, sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, sd.SampleDesc.Count = 1;
-  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = carrier ? 6 : 3, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-  ComPtr<IDXGISwapChain1> c;
-  CHECK(factory->CreateSwapChainForHwnd(carrier ? carrier.Get() : queue.Get(), window, &sd, nullptr, nullptr, &c));
-  CHECK(c.As(&chain));
+  make_chain();
 
   const D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 1, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 5, 1},
                                            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 6, 0, 0, 2}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 6, 0, 0, 8}};
@@ -623,7 +627,7 @@ int picture(UINT frames, double stand, const char* file) {
     UINT calls, reset;
   };
   double camera_off = 0;
-  UINT cameras = 0;
+  UINT cameras = 0, begun_anew = 0;
   const auto check_cameras = [&](UINT frame) {
     static const auto told_of = reinterpret_cast<BOOL (*)(int, void*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "standin_told"));
     static UINT seen_calls[2];
@@ -634,6 +638,11 @@ int picture(UINT frames, double stand, const char* file) {
       if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
       // In the first frame in 3D the base doesn't know the lens yet: nothing is moved for the screen's distance, neither the picture nor what goes with it.
       if (const bool first = !std::exchange(seen_calls[eye], t.calls); first && part > 0) continue;
+      // Presented by another thread, the game may have sent the next frame already. Then the history begins anew, and nothing generated is shown.
+      if (carrier && t.reset) {
+        begun_anew += !eye;
+        continue;
+      }
       const auto f = camera_at(frame);
       const auto now = f.now.beside(eye ? apart : 0), before = f.before.beside(eye ? apart : 0);
       const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4]) {
@@ -820,6 +829,16 @@ int picture(UINT frames, double stand, const char* file) {
       for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
       CHECK(chain->ResizeBuffers(3, frame == resizes ? W - 64 : W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0));
       ++resized;
+    }
+    // EYES_ANEW=N: another swapchain, and with EYES_CARRY another queue of the generator's, as Resynced does it when its generator is switched (captured).
+    if (frame && frame == number("EYES_ANEW")) {
+      if (carry.thread.joinable()) carry.thread.join();
+      for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
+      if (carrier)
+        for (auto& r : carry.ran) r.wait();
+      const auto left_over = chain.Reset();
+      printf("another swapchain, %lu references to the old one are left. ", left_over);
+      make_chain();
     }
     if (news && frame >= news && (frame - news) % 30 == 0 && fresh.size() < 2)  // buffers that nobody knew of
       fresh.push_back(committed(def, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST));
@@ -1308,12 +1327,15 @@ int picture(UINT frames, double stand, const char* file) {
         CHECK(chain->Present(0, 0));
         CHECK(carrier->Signal(carry.ran[i].fence.Get(), ++carry.ran[i].value));
       };
-      if (carry.thread.joinable()) carry.thread.join();
+      if (carry.thread.joinable()) {
+        carry.thread.join();
+        if (generated) check_cameras(frame - 1);
+      }
       if (atoi(getenv("EYES_CARRY")) == 2) carry.thread = std::thread(show_it);
       else show_it();
     } else CHECK(chain->Present(0, 0));
     longest = std::max(longest, UINT(GetTickCount64() - presents));
-    if (generated) check_cameras(frame);
+    if (generated && !carry.thread.joinable()) check_cameras(frame);
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.
     if (held) screen->AddRef(), kept_pictures += screen->Release() > 1;
@@ -1322,6 +1344,7 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_QUIT=1: the swapchain goes while pictures are still to be shown, as a game does it. 2: the program ends at once.
   if (generated && number("EYES_QUIT") == 2) fflush(stdout), ExitProcess(0);
   if (carry.thread.joinable()) carry.thread.join();
+  if (carrier && generated) printf("the history began %u times. ", begun_anew);
   if (sender.joinable()) sender.join();
   if (tied.fence) printf("the longest present took %u ms\n", longest);
   if (carrier)

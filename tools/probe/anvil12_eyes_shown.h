@@ -113,8 +113,8 @@ inline HRESULT WINAPI present(IDXGISwapChain* chain, UINT sync, UINT flags) {
 }
 inline HRESULT WINAPI make(IDXGIFactory2* f, IUnknown* on, HWND w, const DXGI_SWAP_CHAIN_DESC1* d, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* full, IDXGIOutput* only, IDXGISwapChain1** out) {
   const HRESULT hr = make_real(f, on, w, d, full, only, out);
-  if (FAILED(hr) || present_real) return hr;
-  if (FAILED(on->QueryInterface(IID_PPV_ARGS(&queue))) || FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) ||
+  if (FAILED(hr) || FAILED(on->QueryInterface(IID_PPV_ARGS(queue.ReleaseAndGetAddressOf()))) || present_real) return hr;
+  if ( FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) ||
       FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&memory))) ||
       FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, memory.Get(), nullptr, IID_PPV_ARGS(&list))) || FAILED(list->Close()) ||
       FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))

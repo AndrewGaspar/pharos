@@ -107,7 +107,9 @@ run, frame = Path(sys.argv[1]), int(sys.argv[2])
 head, got = (run / f"eyes-{frame}-right.ppm").read_bytes().split(b"\n", 1)
 w, h = map(int, head.split()[1:3])
 drawn = (run / "eye").read_bytes()[(frame // 20 - 1) * w * h * 4:frame // 20 * w * h * 4]
-rows = sum(got[y * w * 3 + x * 3:y * w * 3 + x * 3 + 3] != drawn[(y * w + x) * 4:(y * w + x) * 4 + 3] for y in range(h) for x in range(w))
+# In a run with generated frames the corner carries the frame's number.
+corner = lambda x, y: x < 32 and y < 48 and (run / "shown.txt").exists()
+rows = sum(not corner(x, y) and got[y * w * 3 + x * 3:y * w * 3 + x * 3 + 3] != drawn[(y * w + x) * 4:(y * w + x) * 4 + 3] for y in range(h) for x in range(w))
 print(f"  {run.name}: the window's right eye in frame {frame} differs from the drawn one in {rows} of {w * h} pixels")
 sys.exit(rows > 0)
 E
@@ -186,12 +188,16 @@ frames() {
   # from the game's thread or from another. Ours lies under it, takes the number of pictures from the game's menu, and its own queues aren't repeated.
   for n in 1 2; do
     EYES_CARRY=$n EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run frames-carried-$n "$on" picture 200 0 eye
-    shown frames-carried-$n --multiplier 4 --gaps .25 && in_window frames-carried-$n && ! said frames-carried-$n '3D goes off' || bad "with the game's own generator there from the start, the generated frames are wrong: $(readout frames-carried-$n)"
+    shown frames-carried-$n --multiplier 4 --gaps .25 && cameras frames-carried-$n 200 && [[ $(sed -n 's/.*the history began \([0-9]*\) times.*/\1/p' "$work/frames-carried-$n/output.txt") -le 4 ]] && in_window frames-carried-$n && ! said frames-carried-$n '3D goes off' || bad "with the game's own generator there from the start, the generated frames are wrong: $(readout frames-carried-$n)"
   done
+  # Another swapchain on the way, from a generator's new queue.
+  EYES_ANEW=80 EYES_CARRY=2 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run frames-carried-anew "$on" picture 200 0 eye
+  shown frames-carried-anew --multiplier 4 --from 130 && in_window frames-carried-anew && ! said frames-carried-anew "still isn't off" && grep -q 'another swapchain, 0 references' "$work/frames-carried-anew/output.txt" ||
+    bad "after another swapchain the generated frames are wrong, or the old one is held: $(readout frames-carried-anew)"
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye
+  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye
   shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs groups=main,own after=40' picture 160 0 eye
+  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs tracing=1 groups=main,own after=40' picture 160 0 eye
   shown frames-mod-off --multiplier 1 && said frames-mod-off '3D is on from frame' || bad "the mod generates frames though its switch is off"
   run frames-2d "stereo=0 dlss=1 generate=1 multiplier=4" picture 120 0 eye
   shown frames-2d --multiplier 1 || bad "without 3D the pictures aren't the game's"
@@ -277,10 +283,10 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
-  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so is chance: up to twelve tries.
+  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so is chance: up to 36 tries.
   overlap=  # the first try that had it
-  for try in {1..12}; do
-    EYES_HEAPS=$try run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
+  for n in {0..35}; do
+    try=$((n % 12 + 1)); EYES_HEAPS=$try run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
     if grep -q 'other heap: ' "$work/heaps/output.txt"; then overlap=$try; break; fi
   done
   if [[ -n $overlap ]]; then
@@ -288,7 +294,8 @@ if [[ $what != load ]]; then
     [[ $(left heaps) == "$(left heaps-plain)" ]] && all_equal heaps 90 || bad "a view is taken for one of another heap"
     if [[ $GPU == software ]]; then
       overlap=
-      for try in {1..12}; do
+      for n in {0..35}; do
+        try=$((n % 12 + 1))
         rm -rf "$work"/heaps-mixed.unfinished-*
         broken=1; EYES_HEAPS=$try run heaps-mixed 'stereo=1 from_start=1 distance=0 fault=heaps' picture 100 0 eye; broken=
         if grep -qs 'other heap: ' "$work"/heaps-mixed{,.unfinished-*}/output.txt; then overlap=$try; break; fi
@@ -628,6 +635,9 @@ if [[ $what != load ]]; then
     said mod-carried-$n 'made by DLSS frame generation' && ! said mod-carried-$n '3D goes off' && LEVELS=64 same mod-carried-$n dlss-beside 5 && in_window mod-carried-$n && python3 -I "$root/tools/lab/eyes-packed" "$work/mod-carried-$n" ||
       bad "with the game's frame generator there from the start, and kept off, the window doesn't get the right eye"
   done
+  # Another swapchain, from another queue of the generator's, while it is kept off.
+  EYES_ANEW=80 EYES_CARRY=2 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' run mod-carried-anew "mode=auto tracing=1 $settings" picture 200 0 eye
+  in_window mod-carried-anew && grep -q 'another swapchain, 0 references' "$work/mod-carried-anew/output.txt" || bad "another swapchain: the right eye doesn't come, or the old one is held"
   # The same without the cure: what watches for a right eye that stands still has to end 3D, to try again, and to stay off after the third time.
   EYES_CARRY=1 EYES_GENERATE=1 EYES_PACE=10 EYES_SCRIPT='150:save=1' still=1 run mod-carried-still "mode=auto tracing=1 fault=still $settings" picture 3600 0 eye
   in_window mod-carried-still && bad "the right eye doesn't stand still, so the run before shows nothing"

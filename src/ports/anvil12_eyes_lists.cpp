@@ -1283,6 +1283,7 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     if (auto* l = g_lists.find(lists[i]); l && l->active) {
       if (!l->copies.empty()) record::sent(queue, l->copies);
       for (auto& s : l->sent) *s = true;
+      if (g_set.generate && !l->sent.empty()) generate::sent();
     }
 }
 }  // namespace
