@@ -306,6 +306,8 @@ void changes(List& l, UINT n, const D3D12_RESOURCE_BARRIER* b) {
     } else if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
       if (!b[i].Aliasing.pResourceAfter) EYES_NOTE("an aliasing barrier that names nothing: what has the memory is a guess");
       if (auto* r = res_of(b[i].Aliasing.pResourceAfter)) l.changes.push_back({r, 0, takes_memory});
+    } else if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_UAV) {
+      has_memory(l, res_of(b[i].UAV.pResource));
     }
   }
 }

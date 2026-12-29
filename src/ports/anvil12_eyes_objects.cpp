@@ -296,6 +296,9 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
   g_descriptors.set(heap, h);
   static std::mutex lock;
   std::lock_guard guard(lock);
+  // vkd3d-proton gives a dying heap's handles to the next one before its Watch hears of it (its source): the old record must not be found any more.
+  for (int i = 0; i < g_heap_count; ++i)
+    if (auto* old = g_heaps[i].load(); old->live && (old->cpu == h->cpu || (h->gpu && old->gpu == h->gpu))) old->live = false;
   int at = -1;
   for (int i = 0; i < g_heap_count && at < 0; ++i)  // the place of one that is gone
     if (!g_heaps[i].load()->live) at = i;
