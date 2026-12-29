@@ -27,7 +27,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Syndicate | Gaslight | D3D11, engine code shared with Unity (anvil11) |
 | Unity | Lumière | D3D11, engine code shared with Syndicate (anvil11) |
 | Mirage | Fanous | D3D12, on Bifrost's renderer. Everything in the mod is off by default so far |
-| Shadows | Andon | D3D12, the newer engine it shares with Resynced. Starts through Quiver since 2026-12-28; no lab run yet |
+| Shadows | Andon | D3D12, the newer engine it shares with Resynced. Ran unmodified in the lab on 2026-12-29 (r4); no mod yet |
 | Black Flag Resynced | Sternlight | D3D12, the newer engine it shares with Shadows. The mod is packaged and installed nowhere; its lab build has drawn the second eye in the game (r16, r19) |
 
 ## The table
@@ -36,7 +36,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | built | on paper | game |
+| DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | built | game | game |
 | Quality modes and render scale during play | lab | lab | lab | lab | lab | built | ? | ? |
 | FSR 3.1 upscaling | **yes** | **yes** | lab | lab | built | on paper | on paper | on paper |
 | Sharpening with FSR | lab | lab | lab | built | built | built | on paper | on paper |
@@ -764,7 +764,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Shadows (Andon)
 
-1 built, 10 on paper, 37 no, 2 n/a, 17 ?.
+1 built, 1 game, 9 on paper, 37 no, 2 n/a, 17 ?.
 
 **Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
@@ -772,13 +772,13 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; The picture fills any screen; HUD in the middle 16:9; Any resolution and refresh rate; Camera distance; Learn More pages drawn for the phone; Faster title screen.
 
-**On paper, not seen working:** DLSS Super Resolution and DLAA; FSR 3.1 upscaling; Sharpening with FSR; DLSS Frame Generation; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Field of view; Works without an NVIDIA card.
+**On paper, not seen working:** FSR 3.1 upscaling; Sharpening with FSR; DLSS Frame Generation; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Field of view; Works without an NVIDIA card.
 
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
 | --- | --- | --- | --- |
-| DLSS Super Resolution and DLAA | on paper |  | [SHADOWS.md](SHADOWS.md) "DLSS, FSR, XeSS and the game's own TAA" |
+| DLSS Super Resolution and DLAA | game | Set in the game's menu with NVIDIA's library loaded; its render size hasn't been read. FSR, XeSS and its own TAA are on paper. | [SHADOWS.md](SHADOWS.md) "DLSS Quality was set"; r4 |
 | Quality modes and render scale during play | ? | The settings file has the modes. | [SHADOWS.md](SHADOWS.md) "Which keys apply without a restart is unknown" |
 | FSR 3.1 upscaling | on paper | FSR 3.1 generation. | [SHADOWS.md](SHADOWS.md) "FidelityFX (upscaling and frame generation)" |
 | Sharpening with FSR | on paper | A key in its settings file; whether it is for FSR only is unknown. | [SHADOWS.md](SHADOWS.md) "`sharpness_factor`" |
@@ -788,7 +788,7 @@ table in every game, with about the same experience. This page is written by `sc
 | The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
-| DLSS Frame Generation | on paper | Mirage's menu didn't offer DLSS's under Proton, so look at this first. | [SHADOWS.md](SHADOWS.md) "**Frame generation.** DLSS, FSR and XeSS" |
+| DLSS Frame Generation | on paper | Its menu offers DLSS and FSR under Proton (menus only, r4). Not switched on yet. | [SHADOWS.md](SHADOWS.md) "**Frame generation.** DLSS, FSR and XeSS" |
 | 2× to 6× and an automatic multiplier | no | Players report 4× through a driver override. | [SHADOWS.md](SHADOWS.md) "There is no multiplier for frame generation" |
 | Automatic frame-rate cap with frame generation | ? |  |  |
 | Evenly spaced generated frames | ? |  |  |
@@ -968,7 +968,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | --- | --- | --- | --- | --- | --- | --- |
 | Check live: DLSS Super Resolution and DLAA | Mirage | 5 | 1 | 9 | nobody |  |
 | Check live: The game's graphics settings in the Quiver panel | Mirage | 5 | 1 | 9 | nobody |  |
-| Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
+| Play it unmodified in the lab and fill in its column (9 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
 | Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |
 | Bring Bifrost's base up: load in the game, find its shaders, read its camera *(in progress: worktree-agent-aff5a547099b69fab)* | Mirage | 5 | 3 | 7 | nobody |  |
 | Check live: Works with the game's saved shaders | Mirage | 4 | 1 | 7 | nobody |  |

@@ -69,7 +69,7 @@ name = "Shadows"
 mod = "Andon"
 survey = true
 priority = true
-note = "D3D12, the newer engine it shares with Resynced. Starts through Quiver since 2026-12-28; no lab run yet"
+note = "D3D12, the newer engine it shares with Resynced. Ran unmodified in the lab on 2026-12-29 (r4); no mod yet"
 doing = "the agent on Shadows"
 
 [[game]]
@@ -128,7 +128,7 @@ valhalla = { state = "lab", evidence = 'PORTS.md "Run r19 showed scene differenc
 syndicate = { state = "person", evidence = '''GASLIGHT.md "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92''' }
 unity = { state = "lab", evidence = 'LUMIERE.md "SR results (measured)"; r23 to r60' }
 mirage = { state = "built", evidence = 'r12, r13, r31', note = "The game's own DLSS works; choosing the upscaler from Quiver is built, not run. Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26, r31)." }
-shadows = { state = "paper", evidence = '''SHADOWS.md "DLSS, FSR, XeSS and the game's own TAA"''' }
+shadows = { state = "native", evidence = 'SHADOWS.md "DLSS Quality was set"; r4', note = "Set in the game's menu with NVIDIA's library loaded; its render size hasn't been read. FSR, XeSS and its own TAA are on paper." }
 blackflag = { state = "native", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS runs through Streamline in the world"; r5', note = "Its menu also offers FSR, XeSS and its own TAA." }
 
 [[feature]]
@@ -299,7 +299,7 @@ valhalla = { state = "lab", evidence = 'PORTS.md "Run r16 loaded the Grantebridg
 syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 800 generated"', note = "Off by default, called experimental.", problem = "In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected. dev.23, shipped to rayblaster on 2026-12-28, holds 45 rendered of 90 shown at 3840x1080 in SDR and 3D (RTX 5090); the scene of r169 wasn't repeated.", todo = "Repeat r169's scene in Syndicate with dev.23 in SDR", value = 3, effort = 1 }
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
 mirage = { state = "lab", evidence = 'FANOUS.md "every multiplier reached 240 pictures a second"; r30, r33, r34, r38', note = "Shipped with 0.1.0-dev.3 for 2D in SDR, off by default. The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS." }
-shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
+shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Its menu offers DLSS and FSR under Proton (menus only, r4). Not switched on yet." }
 blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
 
 [[feature]]
