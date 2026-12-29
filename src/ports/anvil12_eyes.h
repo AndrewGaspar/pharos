@@ -45,7 +45,7 @@ struct Settings {
   // may still read what was moved by the old ones; history: both eyes' DLSS share one;
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner } fault{};
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps } fault{};
 };
 extern Settings g_set;
 
@@ -167,7 +167,7 @@ struct Descriptors {
   ID3D12DescriptorHeap* left{};
   ComPtr<ID3D12DescriptorHeap> right;  // none for samplers: both eyes use the game's
   UINT64 cpu{}, gpu{}, right_cpu{}, right_gpu{}, bytes{};
-  UINT step{};
+  UINT step{}, within{};  // within: the bits of a handle below a step
   std::vector<Constants> constants;  // per descriptor
   std::atomic<bool> live{true};
 };

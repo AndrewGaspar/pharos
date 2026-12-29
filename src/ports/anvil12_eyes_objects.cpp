@@ -285,6 +285,7 @@ void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DES
   auto* h = new Descriptors;
   h->desc = desc, h->left = heap, h->step = g_device->GetDescriptorHandleIncrementSize(desc.Type);
   h->bytes = UINT64(desc.NumDescriptors) * h->step;
+  h->within = h->step & (h->step - 1) || g_set.fault == Settings::near_heaps ? 0 : h->step - 1;
   const bool visible = desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
   h->cpu = heap->GetCPUDescriptorHandleForHeapStart().ptr;
   if (visible) h->gpu = heap->GetGPUDescriptorHandleForHeapStart().ptr;
@@ -605,9 +606,11 @@ UINT64 right_constants(UINT64 va) {
   }
   return r->written || r->cpu_right.load(std::memory_order_acquire) ? r->right_va + (va - r->va) : va;
 }
+// vkd3d-proton's handles for the CPU are no plain addresses. A heap of 512 views began at ...58009 and took up 16 KB of handles, and a depth view's handle,
+// ...5bbc0, lay among them (measured, 29 December 2026). What tells them apart is the place within a step: here 9 and 0.
 Descriptors* heap_at(UINT64 cpu) {
   thread_local Descriptors* last{};
-  return find_heap(last, [=](const Descriptors& h) { return cpu - h.cpu < h.bytes; });
+  return find_heap(last, [=](const Descriptors& h) { return cpu - h.cpu < h.bytes && !((cpu - h.cpu) & h.within); });
 }
 Descriptors* heap_at_gpu(UINT64 gpu) {
   thread_local Descriptors* last{};
