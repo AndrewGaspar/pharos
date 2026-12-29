@@ -1,0 +1,49 @@
+# Shadows: the rows of constant blocks that a sideways move may change (docs/ANVIL12_VIEW.md). The form is explained in resynced.txt, whose groups these are.
+# STATIC ONLY, 29 December 2026: the game has never run here, so no value stands behind any row. Each line was judged from Shadows' own shaders, beside the
+# line that ran in Resynced. A row moves only where the camera's place is found in it, except c and r rows, which go by the rule alone: those last.
+# The first captured frame decides (tools/lab/view-rows ... --capture): sizes as bound, shaders without a name, and which passes run at all.
+#   group  space  declared bytes  rows  shaders
+# As in Resynced, but no shader here takes row 1 as a place; there only the water did.
+main       1  4628   0,4,16,32,44,52,57,59,65,83                          *
+# By the rule alone: a lamp's volume in its tiles (the same block), and the hair's own shadow maps. The light on hair has them one row later, 23 to 86.
+lamps      3  168    c0                                                   TiledZBinLightsRenderVolume*Shape*
+hairlight  3  1876   r23-86                                               HairStrandsComputeLighting*
+hairmask   3  1404   r2-65                                                HairStrandsDrawShadowMask*
+hairmask   3  1788   r2-65                                                HairStrandsDrawLocalShadowMask*
+# Not here yet: Resynced's groups particles, debris and materials. They name shaders that aren't in the bank, by their targets' formats or by digest.
+watch motionblur CalculateBlurParams*
+# Only to save work: unlike Resynced's, these passes read no projection from any constant block, so both eyes should get nearly the same splashes by themselves.
+watch particles SplashGPUUpdate,SplashGPUStateUpdate,SplashGPUSpawn,SplashGPUSpawnBirth
+look       3  196    0                                                    MPHPrecomputeInstanceMVP*
+look       3  1876   23                                                   HairStrandsComputeLighting*
+look       4  32     0                                                    ClusteredDecalsCullCluster,ClusteredDecalsCullHighCluster
+look       4  48     0                                                    ClusteredDecalsCullZSection
+# Passes that only Shadows has, with matrices or planes whose view isn't known: screen reflections, terrain tiles, the light on traced reflections.
+look       6  284    0,4                                                  NewSSLR_Raytrace*,NewSSLR_TemporalSuperSampling*
+look       4  96     5                                                    NewSSLR_ComputeDownscaleSurfaces*
+look       2  1064   60                                                   TerrainClassifier*FrustumCulling
+look       3  3792   4                                                    RTGI_SpecularLighting*
+# The culling of small polygons reads no main block at all, so without these the right eye is culled as the left one.
+mphdepth   4  24132  7                                                    MPHCullInstances*
+mphdepth   4  24116  6                                                    MPHCullClusters*
+passdepth  5  928    44                                                   IndexedInstanceCulling,IndexedInstanceCullingNoLOD*,IndexedInstanceCullingRiver*,IndexedInstanceCullingProjectors*,ClusteredInstanceCulling,ClusteredInstanceCullingNoLOD*,ClusteredInstanceCullingNoClusters*,ClusteredInstanceCullingAnti,ClusteredInstanceCullingAntiNoLOD,ClusteredInstanceCullingProjectors*,ClusterCulling,ClusterCullingAnti,ClusterCullingNoTriangleCulling
+passdepth  3  188    8                                                    TerrainPatch_OcclusionCulling
+mph        4  24132  7,194-225,258-289,322-353,451-642                    MPHCullInstances*
+mph        4  24116  6,193-224,257-288,321-352,450-641                    MPHCullClusters*
+mph        5  23092  193-224,257-288                                      MPHCullBVH*
+mvpnow     3  196    4                                                    MPHPrecomputeInstanceMVP*
+mvpbefore  3  196    10                                                   MPHPrecomputeInstanceMVP*
+before     1  4628   8                                                    *
+cull       2  15032  899                                                  CullInstancesBinary*
+cull       4  544    12-27                                                CullPassBatches*Frustum*
+cull       5  304    5                                                    HZBCompute,HZBComputeDatabase
+cull       5  928    0,2-7,36,44                                          ClusteredInstanceCulling*,ClusterCulling*
+tiles      3  3208   1                                                    DeferredLightingTilingClassifier*
+# 61 and 23 are the rows that Resynced has at 22 and 0: five fields in the same order follow each of them.
+light      2  3984   3,61                                                 LocalSkylightUpdateHQ*
+light      3  6528   5,6                                                  VolumetricFog_*
+light      5  6316   1                                                    VolumetricFog_LightCullmask*
+light      7  512    23                                                   SunSkyModelClouds
+water      5  280    1                                                    SimulateRainDrops*
+# Read like a camera; Resynced's shaders of these names take row 251 (terrain).
+unsure     1  4628   254                                                  *

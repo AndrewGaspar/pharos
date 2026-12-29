@@ -801,7 +801,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no | The plan is STEREO_PLAN.md: each command list recorded once per eye. | [SHADOWS.md](SHADOWS.md) "**Stereo 3D, both eyes rendered**" |
+| Stereo 3D | no | The plan is STEREO_PLAN.md: each command list recorded once per eye. Which camera values to move is listed from its shaders (static); no frame of the game has been captured yet. | [SHADOWS.md](SHADOWS.md) "**Stereo 3D, both eyes rendered**" |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
