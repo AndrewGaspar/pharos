@@ -229,7 +229,7 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 - **The shipped DLL:** 7 launches with 3D at 3840x2160, no Xid. Standing still, the GPU needed 12.9 ms a frame at full size and 8.7 ms at half size, both with DLSS Quality.
 - **Not run:** half size with Frame Generation or FSR, night, riding, cutscenes.
 
-Aegis 0.1.0-dev.57, 2026-12-28, built, not run in the game: in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
+Aegis 0.1.0-dev.57 (620ed4f60c86), 2026-12-28, one start in the game on 2026-12-29 (r7, about 9 minutes in the world, no driver error, the first run with ntsync; the dot is right, the white ring was not seen): in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
 
 Aegis 0.1.0-dev.56 (3ce39bb40d2b), shipped to both PCs on 2026-12-28 after one start in the game (r6, from the lab save at the fort, about 9 minutes, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55"). Measured in 1298 recorded pictures: the health bar is within 0.4 px of its shield or icon in 95 % of 1336 measurements, 4 are over 1.5 px (two enemies' labels overlapping, compared with each other by the script; every label is whole in those pictures); the number within 0.2 px in 95 % of 716. Not seen in this run: a captain's shield, an alerted enemy's "!". Known gap: the ring and the dot that dev.57 moves.
 

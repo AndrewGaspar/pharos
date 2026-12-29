@@ -41,7 +41,7 @@ Made by the game in our labs or imported from our earlier ones. F = framework, R
 | Origins | `story-cyrene`, `story-krokodilopolis` | F, R | city streets (from the names) | not checked here |
 | Origins | `story-memphis-temple`, `story-faiyum-dionysias` | F, R | temples (from the names) | not checked here |
 | Odyssey | `odyssey-atlantis-bow` | F | rocky coast, open sea, islands far off, level 52 loadout | **no**: on rayblaster (aegis-entry r1, r2, 2026-12-28) the main menu had no Continue; use the shortcut below |
-| Odyssey | `odyssey-fort-nisaia` | F | the gate of the fort "Port of Nisaia", soldiers of level 48 and a captain close by, level 52 | loaded with Continue on aegis-entry r6 (rayblaster, 2026-12-28), in the world 2 min 25 s after the launch; saved on r5 the same day (also on the laptop). A minute of fighting without blocking is death; Space reloads |
+| Odyssey | `odyssey-fort-nisaia` | F | the gate of the fort "Port of Nisaia", soldiers of level 48 and a captain close by, level 52 | loaded with Continue on aegis-entry r6 and r7 (rayblaster, 2026-12-28 and 29), in the world 2 min 25 s after the launch; saved on r5 the same day (also on the laptop). A minute of fighting without blocking is death; Space reloads |
 | Odyssey | `akropolis-first-station` | F | Discovery Tour station with photo and caption | saved in the game (picture) |
 | Odyssey | `odyssey-tour-baseline` | F | before the built-in level 52 start; menu | saved at the menu (picture) |
 | Valhalla | `ravensthorpe-stereo-baseline` | F | autumn foliage by day; Continue lands in the longhouse interior (FSR.md) | yes |
