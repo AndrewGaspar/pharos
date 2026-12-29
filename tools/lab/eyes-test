@@ -401,8 +401,8 @@ E
   [[ $(grep -c 'mode 1, count 3, the rest is the same' "$work/generator/output.txt") == 4 ]] || bad "the game's frame generation is changed though nobody asked for that"
   EYES_GENERATE=1 run generator-held 'stereo=0 hold_generator=1' picture 40 0 eye
   [[ $(grep -c 'mode 0, count 3, the rest is the same' "$work/generator-held/output.txt") == 4 ]] && said generator-held 'the game asks for DLSS frame generation: it stays off' || bad "the game's frame generation isn't kept off"
-  EYES_FSR=100 run generator-other 'stereo=1 after=40 distance=0.1' picture 200 0 eye
-  run uninterrupted 'stereo=1 after=40 distance=0.1' picture 200 0 eye
+  EYES_FSR=100 run generator-other 'stereo=1 after=40 distance=0.1' picture 400 0 eye
+  run uninterrupted 'stereo=1 after=40 distance=0.1' picture 400 0 eye
   said generator-other 'made by FSR frame generation' && said generator-other '3D goes off: the game.s frame generation came on' && [[ $(grep -c '3D is on from frame' "$work/generator-other/anvil12-eyes.log") == 2 ]] && same generator-other uninterrupted 12 ||
     bad "3D doesn't stop for a frame generator, or doesn't come back after it"
   # One view that begins inside another: with and without the GPU's copies.
