@@ -276,7 +276,7 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   const int with = atoi(getenv("EYES_HEAPS"));
   static std::vector<ComPtr<ID3D12DescriptorHeap>> large, small;
   for (int i = 0; i < 14 * 9; ++i) {
-    if (i % 9 == 0) large.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64u << (i / 9 * with + with - 1) % 7, false));
+    if (i % 9 == 0) large.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64u << (i / 9 * with + with - 1) % 11, false));
     small.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1u << i % (3 + with), false));
     const auto at = small.back()->GetCPUDescriptorHandleForHeapStart().ptr;
     for (const auto& h : large)
