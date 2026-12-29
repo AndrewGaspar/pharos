@@ -132,6 +132,29 @@ static const float3 made_at = float3(10.5, 15, 4.4);
   history_out[0] = float4(made_at - own[20].xyz, 0);
   history_out[1] = abs(sin(length(made_at - own[21].xyz - float3(1, 0, 0)) * 8 + (made_at.x - own[21].x) * 4));
 }
+// EYES_LAMPS=1: a quad at each lamp's place, which its record gives relative to the camera, in a colour that every row and plane of its shadow
+// record has a part in: each makes a number of the place of an object, the same for every eye.
+struct Lit { float4 p : SV_Position; nointerpolation float3 c : C; };
+float of_shadow(uint lamp, uint at) { return asfloat(seen[lamp * 186 + at]); }
+Lit lit(uint v : SV_VertexID, uint n : SV_InstanceID) {
+  float3 p = history[n * 6].xyz + float3((v & 1) - .5, 0, (v >> 1) - .5) * .6, there = objects[3].at - scene[57].xyz;
+  Lit o;
+  o.p = float4(dot(scene[48], float4(p, 1)), dot(scene[49], float4(p, 1)), dot(scene[50], float4(p, 1)), dot(scene[51], float4(p, 1)));
+  float3 sum = 0;
+  uint k = 0;
+  for (uint group = 0; group < 7; ++group)
+    for (uint row = 0; row < 4; ++row, ++k) {
+      uint at = (group < 6 ? 12 + group * 20 : 132) + row * 4;
+      sum[k % 3] += of_shadow(n, at) * there.x + of_shadow(n, at + 1) * there.y + of_shadow(n, at + 2) * there.z + of_shadow(n, at + 3);
+    }
+  for (uint plane = 0; plane < 6; ++plane, ++k) {
+    uint at = 156 + plane * 5;
+    sum[k % 3] += (of_shadow(n, at) * there.x + of_shadow(n, at + 1) * there.y + of_shadow(n, at + 2) * there.z) * of_shadow(n, at + 3) + of_shadow(n, at + 4);
+  }
+  o.c = sin(sum) * .4 + .5;
+  return o;
+}
+float4 tinted(Lit i) : SV_Target { return float4(i.c, 1); }
 // The five targets of a G-buffer. The second holds motion in 12 bits for each direction: 0, but in one corner it hangs on where the eye stands.
 struct Targets { float4 a : SV_Target0, motion : SV_Target1, b : SV_Target2, c : SV_Target3, d : SV_Target4; };
 Targets gbuffer(F i) {

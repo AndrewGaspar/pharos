@@ -88,6 +88,10 @@ def main():
             if patterns != "*":
                 unnamed.add(space)
             continue
+        if digest := re.fullmatch(r"([0-9a-f]{32})\((\w+)\)", patterns):  # one shader that isn't in the bank
+            lines.append(f"{digest[1]} {group} {space} {size} {rows} {digest[2]}")
+            print(f"{group:<10}b0/space{space} {size:>6} {digest[2]}: by its digest, {bool(seen.get((digest[1], space)))} seen bound")
+            continue
         found, ran, wrong = 0, 0, set()
         for digest, own in sorted(names.items()):
             name = next((n for n in sorted(own) if any(fnmatch.fnmatchcase(n, p) for p in patterns.split(","))), None)

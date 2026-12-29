@@ -252,9 +252,9 @@ From r15's and r18's pictures, r18's captured frame and the shaders. No new run,
   At 0.065 m and 1080p they are off by 85 pixels divided by the distance in metres: 28 at 3 m.
 - **`lamps` alone is half a cure (calculated).** With `main` alone, tiles and light are both at the left eye's place, so they fit each other. With `lamps` the tiles move and the light doesn't: a strip of the same width can be cut off at one side of a lamp's reach, where it is weakest. Switch both on together.
 - **So the tiles don't explain the dark squares of r16.** *Static, a candidate:* `DeferredLightingTilingClassifier*` picks the sunlight shader of each square, "fully in shadow" among them. It goes from the view to the world with rows 1 to 3 of `b0/space3`, which stay unmoved unless
-  the group `light` is on, and it wasn't in r19. A square at a shadow's edge can then lose its sun or moonlight. Test: that one rule on and off at 0.065 m, at such a square.
+  the group `tiles` is on (part of `light` until the fourth second-eye build), and it wasn't in r19. A square at a shadow's edge can then lose its sun or moonlight. Test: that one rule on and off at 0.065 m, at such a square.
 - *Captured:* the CPU fills both buffers. In every frame with ordinary work (eight runs, 21 pairs) two copies from upload memory lie side by side, N times 96 and N times 744 bytes, with the same N, 4 to 10. No shader in the bank writes records of either size. That these copies are the two buffers is inferred from the sizes.
-- **The cure:** the right eye already has its own copy of both, because they may be written by the GPU, but it is filled from the same source. Fill it from changed records instead, about 4 KB a frame. With `r` the camera's right and `d` the distance:
+- **The cure:** the right eye already has its own copy of both, because they may be written by the GPU, but it is filled from the same source. Fill it from changed records instead, about 4 KB a frame. *Built and tested offline (2026-12-28), not run in the game:* `lamplight=1` in the second-eye build, off by default ([STEREO_PLAN.md](STEREO_PLAN.md), "Fourth build"). With `r` the camera's right and `d` the distance:
 
 | Record | Bytes | Change |
 |---|---|---|

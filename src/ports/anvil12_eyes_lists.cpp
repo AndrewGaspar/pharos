@@ -63,6 +63,7 @@ struct List {
   bool gbuffer{};            // draws into the five targets of the G-buffer
   std::vector<UINT> copies;  // of the motion texture, on request
   std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
+  std::vector<std::shared_ptr<lamps::Records>> lamps;
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -70,13 +71,15 @@ struct Allocator {
   // A game may release a list while the GPU works on it, or begin it again with another allocator, but may not reset or release the
   // allocator: what a list uses belongs to each allocator that it was recorded with.
   std::vector<ComPtr<ID3D12Resource>> kept;
+  std::vector<std::shared_ptr<lamps::Records>> lamps;
 };
 std::mutex g_kept_lock;
 unsigned g_kept{};  // by all allocators together, for the test program
 void let_go(Allocator& a) {
   std::vector<ComPtr<ID3D12Resource>> gone;
+  std::vector<std::shared_ptr<lamps::Records>> records;
   std::lock_guard guard(g_kept_lock);
-  gone.swap(a.kept);
+  gone.swap(a.kept), records.swap(a.lamps);
   g_kept -= unsigned(gone.size());
 }
 Map<List, 1 << 14> g_lists;
@@ -383,7 +386,7 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.lamps.clear();
   l.gbuffer = false;
   l.stage[0] = l.stage[1] = {};
   l.pipeline = pipeline_of(pipeline);
@@ -445,14 +448,7 @@ struct alignas(64) Block {  // the lookup needs only the first line of most
   bool again{};    // the GPU may be reading it already: rows are only added
   std::vector<const Rule*> own;
 };
-// Upload memory is slow to read a word at a time; these loads take a whole line.
-__attribute__((target("sse4.1"))) void read_upload(float* to, const char* from, size_t bytes) {
-  const auto* f = reinterpret_cast<const __m128i*>(from);
-  auto* t = reinterpret_cast<__m128i*>(to);
-  for (size_t i = 0; i < bytes / 16; ++i) _mm_storeu_si128(t + i, _mm_stream_load_si128(const_cast<__m128i*>(f + i)));
-}
-// The same into what was read the last time; false: it is still the same. For cached memory only: where a read crosses the bus, comparing
-// after each line may cost the overlap of the next reads. The build that did it there read three times as long in Resynced (r19 against r16).
+// The same into what was read the last time; false: it is still the same. For cached memory only.
 __attribute__((target("sse4.1"))) bool read_changes(float* to, const char* from, size_t bytes) {
   const auto* f = reinterpret_cast<const __m128i*>(from);
   auto* t = reinterpret_cast<__m128i*>(to);
@@ -488,7 +484,16 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   if (t_alone) return;
   Fault fault;
   feeds(to, from);
-  if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, source(from), b, n);
+  if (auto* l = list_of(self); l && l->active && writes_own(to, from)) {
+    if (auto records = lamps::on() ? lamps::take(to, a, from, b, n) : nullptr) {
+      real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, records->buffer.Get(), 0ull, n);
+      l->lamps.push_back(records);
+      std::lock_guard guard(g_kept_lock);
+      l->from->lamps.push_back(std::move(records));
+      return;
+    }
+    real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, source(from), b, n);
+  }
 }
 void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
   real<&L::CopyTextureRegion>(self, to, x, y, z, from, box);
@@ -922,10 +927,11 @@ void report() {
   const auto us = [&](LONGLONG t) { return double(t) * 1e6 / double(hz.QuadPart) / frames; };
   ACO_LOG("eyes: constants, per frame: %.0f us to find %.0f blocks in %.0f uses, %.0f us to read them, %.0f us to move and write %.0f", us(s.find),
           double(s.blocks) / frames, double(s.uses) / frames, us(s.read), us(s.move), double(s.written) / frames);
-  ACO_LOG("eyes: read, per frame: with up to %d helpers %.1f times, %.0f KB in %.0f us; by one thread %.1f times, %.0f KB in %.0f us", std::min(g_set.helpers, readers()),
+  ACO_LOG("eyes: read, per frame, %d blocks at a time: with up to %d helpers %.1f times, %.0f KB in %.0f us; by one thread %.1f times, %.0f KB in %.0f us", batch(), std::min(g_set.helpers, readers()),
           double(s.reads[1].times) / frames, double(s.reads[1].bytes) / 1024 / frames, us(s.reads[1].time), double(s.reads[0].times) / frames, double(s.reads[0].bytes) / 1024 / frames, us(s.reads[0].time));
   ACO_LOG("eyes: per frame: %.1f submissions; the GPU copies %.0f KB in %.0f pieces, %.0f us to list them, while others read; %u times a rule came too late since the last line", double(s.submissions) / frames,
           double(s.copied.bytes) / 1024 / frames, double(s.copied.runs) / frames, us(s.copy), g_late.exchange(0));
+  lamps::report(frames);
   if (g_moving.moves.distance != 0) {
     std::string text;
     for (int i = 0; i < 64; ++i)
@@ -951,6 +957,21 @@ void write_down(UINT n, ID3D12CommandList* const* lists) {
       if (!named && !(u.gbuffer && (u.space == camera::layout.space || u.space == 4))) continue;
       record::block(c.va, named ? "look" : "g-buffer", u.pipeline, u.space, b.left.data(), reinterpret_cast<const float*>(b.res->cpu_right.load() + (b.va - b.res->va)), c.size);
     }
+  }
+}
+// By address, as the card's memory is read best (a guess); and views that overlap show, which the GPU's copies can't take: a copy of what lies
+// behind the head of one would go over the moved rows of the next. None were found in five captured frames of Resynced.
+void in_order() {
+  static std::vector<std::pair<UINT64, Block*>> by;
+  by.clear();
+  for (auto* b : g_touched) by.push_back({b->va, b});
+  std::sort(by.begin(), by.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  Block* before{};
+  for (size_t i = 0; i < by.size(); ++i) {
+    auto* b = g_touched[i] = by[i].second;
+    if (before && before->va + before->wanted > b->va)
+      EYES_NOTE("constants at 0x%llx, %u bytes, reach into those at 0x%llx: with tails=1 the right eye's may be wrong", (unsigned long long)before->va, before->wanted, (unsigned long long)b->va);
+    if (!before || b->va + b->wanted > before->va + before->wanted) before = b;
   }
 }
 // What the CPU leaves out: first on the list for the GPU. If that can't be made, the CPU does it after all. One thread does this while the others read.
@@ -1019,15 +1040,15 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
   static std::vector<Block*> read;
   static ID3D12CommandList* first_list;
   read.clear(), first_list = nullptr;
+  in_order();
   if (g_rest_queue >= 0) read.push_back(nullptr);  // stands for copy_rest()
   for (auto* b : g_touched) {
     if (!b->head) continue;
     read.push_back(b);
     if (b->frame != g_moving.frame || b->size < b->head) (b->res->cached ? quick : slow) += b->head;
   }
-  // Over the bus a line of 64 bytes takes about as long as waking a helper.
   const auto r0 = ticks();
-  const bool shared = g_helpers.share(read.size(), slow >= 2 << 10 || (g_rest_queue >= 0 && g_touched.size() >= 64) || quick >= 256 << 10, slow ? 1 : 16, [](size_t i) {
+  const bool shared = g_helpers.share(read.size(), slow >= 2 << 10 || (g_rest_queue >= 0 && g_touched.size() >= 64) || quick >= 256 << 10, slow ? size_t(batch()) : 16, [](size_t i) {
     if (!read[i]) return void(first_list = copy_rest());
     if (i + 4 < read.size()) {
       const auto& b = *read[i + 4];
@@ -1053,6 +1074,17 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
     g_spent.refused += b->refused, g_spent.joined += b->again && b->moved;
   }
   g_helpers.rest();
+  static std::vector<lamps::Records*> records;
+  records.clear();
+  for (UINT i = 0; i < n; ++i)
+    if (auto* l = g_lists.find(lists[i]); l && l->active)
+      for (auto& r : l->lamps)
+        if (!std::exchange(r->filled, true)) records.push_back(r.get());  // a list may be submitted twice, and the GPU still read the first time's
+  if (!records.empty()) {
+    _mm_mfence();
+    lamps::fill(records, g_camera, g_moving.moves.lamplight ? g_moving.moves.distance : 0);
+    _mm_sfence();
+  }
   if (record::blocks_now()) write_down(n, lists);
   g_spent.find += t1 - t0, g_spent.read += t2 - t1, g_spent.move += ticks() - t2, g_spent.blocks += g_touched.size(), g_spent.written += changed.size();
   report();
@@ -1137,11 +1169,21 @@ void move_by(const Moves& moves) {
   std::lock_guard guard(g_submitting);
   if (g_moving.moves == moves) return;
   g_moving.moves = moves;
+  lamps::turn(moves.lamplight);
   g_apart = float(moves.distance), ++g_moves_changed;
   const unsigned frame = g_frame;
-  ACO_LOG("eyes: from frame %u on: %.4f m, groups %s", frame, moves.distance, rows::names(moves.groups).c_str());
+  ACO_LOG("eyes: from frame %u on: %.4f m, groups %s%s", frame, moves.distance, rows::names(moves.groups).c_str(), moves.lamplight ? ", and the light of lamps" : "");
   std::fill(std::begin(g_spent.moved), std::end(g_spent.moved), 0);
   g_spent.refused = g_spent.joined = 0, g_spent.moved_since = frame;
+}
+// The one place that reads what the CPU may only read slowly: the card's own memory over the bus, or memory written combined. 16 bytes at a time:
+// 32 and 64 took longer on the RTX 5090 (measured, 28 December 2026), though not on the laptop. How many blocks a thread takes: batch().
+__attribute__((target("sse4.1"))) void read_upload(void* to, const char* from, size_t bytes) {
+  const auto* f = reinterpret_cast<const __m128i*>(from);
+  auto* t = reinterpret_cast<__m128i*>(to);
+  const size_t n = bytes / 16;
+  for (size_t i = 0; i < n; ++i) _mm_storeu_si128(t + i, _mm_stream_load_si128(const_cast<__m128i*>(f + i)));
+  if (bytes % 16) memcpy(t + n, f + n, bytes % 16);
 }
 unsigned scratches() {
   std::lock_guard guard(g_kept_lock);

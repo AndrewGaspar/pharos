@@ -287,6 +287,8 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
 | `helpers` | 5 | threads that share the work at a submission (read once) |
 | `readers` | all | how many of the helpers may read the game's constants at a time. Live, to compare in one start |
+| `batch` | 16 | blocks a thread takes at a time when it reads them. Live: 1, 2, 16, 64 |
+| `lamplight` | 0 | 1: the right eye's lamps and their shadow matrices are moved to its camera. Live, meant to be on together with the group `lamps` |
 | `tails` | 0 | 1: the GPU copies the part of each constant block that no rule in use can move, and the CPU reads only the rest. Live |
 | `cached` | 0 | the exact size in bytes of a game heap for constants that the CPU should be able to read quickly (read once); see "Submission" below |
 | `report` | 512 | frames between two lines of figures in the log |
@@ -419,11 +421,11 @@ Built 2026-12-28 after r19. New parts are off by default, except the first two a
 - **`tails=1`** (can be switched while the game runs): the CPU reads and writes only the start of a block, as far as a rule that is on can move something. The GPU copies the rest from the game's block to the right eye's, in a small list of ours at the head of the same submission.
   *Counted in three captured frames:* with `main,mvpnow,mvpbefore,particles,lamps,mphdepth,passdepth` that is 336 to 343 KB in 311 to 326 blocks, of 2.4 MB in about 1,820. The game's heaps stay as they are. The right eye's copy now lies in the same kind of memory as the game's, 43 MiB of the card's own instead of the system's.
   - The GPU may still be about to copy a block when a shader with a rule for more of it comes along. Then that rule waits, and from the next frame on such blocks are read further at once. The log counts it ("came too late"). Each queue makes its own copies, and lists of another thread on the same queue wait their turn.
-  - *Tested in software:* the pictures are those without `tails`, to the bit; with a second queue that is held back; switched on and off while running; with groups switched; with a rule that joins late; Khronos's validation layer has nothing to say about the copies. With the copies left out the test fails. Not tested: what happens when the list of copies can't be made (the CPU then copies).
+  - *Tested in software:* the pictures are those without `tails`, to the bit; with a second queue that is held back; switched on and off while running; with groups switched; with a rule that joins late; Khronos's validation layer has nothing to say about the copies. With the copies left out the test fails. When the list can't be made the CPU copies: tested since the fourth build.
   - *Measured in software on the laptop,* where memory is ordinary, so only the overhead shows: finding, reading and moving together 0.35 ms a frame with it and 0.41 without. Listing the copies takes 0.16 ms of one thread, while the others read.
-- **Why the reads were slow: likely, not proven.** By a fit over the log's lines, r16 took 0.6 microseconds a block whether it had changed or not; r19 took 2.2 for an unchanged one and 1.0 for a changed one, and only the unchanged ones go through the comparison after each line.
+- **Why the reads were slow (corrected 2026-12-28):** r19's threads took 2 blocks at a time, r16's 16. The first version of this text blamed the comparison after each line; the figures from the RTX 5090 (P4 below) show that it matters little there. This build's threads took one at a time; the fourth takes 16.
   *Measured on the laptop's write-combined memory, without any GPU work:* r19's loop takes 2.2 times as long as r16's on one thread and 1.2 times on six. The game showed 3 times.
-  The offline test had missed it because its constants lay in the system's memory. It now takes the card's own where there is one; the laptop has none, so the figure for the RTX 5090 is still to come.
+  The offline test had missed it because its constants lay in the system's memory. It now takes the card's own where there is one; the laptop has none.
 - **`readers=N`** (live): how many helpers read at a time. The log now has submissions a frame, the bytes and time of reads with helpers and by one thread, and the GPU's copies.
 - **`hairlight`, `hairmask`:** a new kind of rule, `r22-85`: rows of matrices that take a place relative to the camera. Each row's w gets (x, y, z) . right * distance.
   *Checked (static):* all 48 lighting shaders and 36 of the 48 mask shaders in the bank read these rows as matrices of four; the other 12 don't read them. In the 24 of each kind whose sums I followed, a row's result is x*px + y*py + z*pz + w. In the lighting the place is the strand's minus row 0 of the main block, which we move to the right, so the sum has to grow by that amount; in the masks it comes from the depth picture, relative to the moved camera, with the same sign.
@@ -436,11 +438,30 @@ Built 2026-12-28 after r19. New parts are off by default, except the first two a
 |---|---|---|---|
 | it is switched off, or not ready yet | `off`, `not-ready` | none | - |
 | the game's frame generation or another upscaler draws | `frame-generation`, `upscaler` | yes | after 600 frames |
-| lists from before the switch keep coming | `not-ready` | none | after 600 frames |
+| lists from before the switch keep coming | `not-ready` | none | after 600 frames, twice; then `failed` with a sentence, until it is switched |
 | there isn't enough memory | `memory` | yes | when it is switched |
 | the copies, or the right eye's DLSS, fail | `failed` | yes | when it is switched |
 
 A sentence is sent only after its reason has lasted 5 s. If nobody asked for 3D, nothing is said.
+
+### Fourth build: reading in batches, lamps, two groups
+
+Built 2026-12-28. Everything that changes the picture is off by default. It has not run in the game, on an NVIDIA card or with NVIDIA's DLSS.
+`eyes-test picture` passes in software and once on the laptop's AMD card (20:04:33 to 20:11:24, no fault in the kernel's log; of the new parts only the lamps, moved and at distance 0, ran there; the fallback of `tails`, the refusals and the runs that must fail are software only), `probe-test` in software. DLL `3f2c07d9`.
+
+- **`batch=16`** (live): blocks a thread takes at a time. The loads stay 16 bytes wide, nothing is compared while reading, and there is one fence for each thread's share. All of that is one function and one key. The blocks are read in the order of their addresses, which is a guess and not measured.
+- **`tails` without its list (tested):** when the list for the GPU's copies can't be made the CPU copies the rest, and the log says so. *Tested in software:* always, and by turns every 16 frames; both give the pictures without `tails`, to the bit.
+- **Overlapping views** would let the GPU's copy of one block go over the moved rows of the next. None were found in five captured frames; the log now notes one.
+- **`lamplight=1`** (live, with the group `lamps`): the right eye's copies of the lamps' places and shadow matrices come from changed records, as in the table of [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye".
+  - *Inferred, from sizes in the captures:* which copies these are. So all of this has to be true, else the records go over unchanged and the log says why: the targets have exactly 49,152 and 380,928 bytes and are filled from their start; both copies come from the same upload memory, for the same number of lamps, one right behind the other, at multiples of 256; there is one such pair in a submission; every number to be changed is a plausible one.
+    *Checked against 16 captured frames:* it finds one pair in four, two in nine, no such copies in three, and nothing that isn't part of a pair.
+  - All nine frames with two pairs have ray tracing on, and nobody has followed the second pair, so nothing is moved then. One frame with ray tracing has a single pair, the lamps' own; there they would move, so with ray tracing lamps could jump. It stays off until P6 anyway.
+  - *Tested in software:* five lamps in records of the game's layout, each row and plane with a part in the picture. The right eye is that of a camera beside the left one, also when it is switched on while running. With it off, or with one row, one plane or the places left out, the test fails. Two pairs, and a record with a number that is none, are left alone.
+  - The camera is the last one seen: if the lamps are submitted before the main view's first block of a frame, it is the previous frame's direction. Not checked in the game.
+- **Group `tiles`:** the rule for `DeferredLightingTilingClassifier*` alone, taken out of `light`. It is the candidate for the dark squares.
+- **Group `debris`:** rows 9 and 13 of `b0/space4` for one solid draw without a name, chosen by its shader's digest. *Captured:* it draws into the G-buffer in a pass of its own, 2 to 8 times a frame, and is the only such draw whose matrix carries an object, so neither `main` nor the search moves it. Its matrices are those of transparent particle draws of the same frame.
+  **That it is the dark flying debris is inferred, and one thing doesn't fit:** it has the motion target bound, but at the chips' pixels r19's motion texture holds what is around them. In two captures it doesn't occur. The rule takes this shader out of the group `materials`.
+- **3D that can't start is given up after three attempts.** Each made all copies again (197 ms in r19), about every 10 s. Switching it off and on starts anew. *Tested in software.*
 
 ### Both eyes half the distance from the camera (design, not built)
 
@@ -484,7 +505,7 @@ Today the left eye stands at the game's camera and the right one the whole dista
 
 ### The first start with `dlss=1`
 
-Before it: build 3, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `convergence=0`, `tails=0`, `cached` absent, groups `main,mvpbefore,mvpnow`, the game's DLSS on Quality, its frame generation and ray tracing off, 1920x1080. Stop at the first Xid, lost device or refusal of the game. Each step needs the one before.
+Before it: the fourth build, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `convergence=0`, `tails=0`, `cached` absent, groups `main,mvpbefore,mvpnow`, the game's DLSS on Quality, its frame generation and ray tracing off, 1920x1080. Stop at the first Xid, lost device or refusal of the game. Each step needs the one before.
 
 | | Step | Must show | If not |
 |---|---|---|---|
@@ -492,9 +513,9 @@ Before it: build 3, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `convergenc
 | 2 | `stereo=1`, distance 0 | the memory line, about 2.7 GiB with DLSS; "DLSS #1: left ... Success, right ... Success", history begins anew **once** | 3D goes off by itself, the log says why |
 | 3 | 10 s at rest, `save` | the eyes differ by a few levels in water, sky and rain as in r16, no more; "begins anew" doesn't come again | it comes again and again: the history is lost, stop |
 | 4 | 3D off, on again | the copies' memory is back to within the DLSS feature: NGX may keep that one's | |
-| 5 | `readers` 99, 3, 1, then `tails=1`, 20 s each, at rest | reading at or below r16's 1.1 ms with `tails=0`; well below with `tails=1`; "came too late" 0 after the first line; the picture doesn't change | `tails=0` again, and the log's new lines |
+| 5 | `batch` 16, 64, 2, back to 16, then `readers` 99, 3, 1, then `tails=1`, 20 s each, at rest | reading at or below r16's 1.1 ms with `tails=0`; well below with `tails=1`; "came too late" 0 after the first line; the picture doesn't change | `tails=0` again, and the log's new lines |
 | 6 | 0.01 m, then 0.065 m, at rest and turning, `save`, `record` | the right eye as sharp as the left; motion of fixed things 0 as in r19 | |
-| 7 | one at a time: `particles`, `lamps`, `mphdepth`, `hairlight`, `hairmask`, `passdepth` | rain has depth; hair as bright as the left eye's; nothing disappears; the log counts moved blocks for each | that group off again |
+| 7 | one at a time: `particles`, `lamps` with `lamplight=1`, `tiles`, `hairlight`, `hairmask`, `debris`, `mphdepth`, `passdepth` | rain has depth; light on the deck near a lamp shifts with the deck, and the log counts moved lamps with 0 copies left as they are; no dark squares; hair as bright as the left eye's; the dark chips shift; nothing disappears; the log counts moved blocks for each | that group off again |
 | 8 | `convergence=3` | both pictures 14 or 15 pixels to the side, the HUD unmoved | |
 | 9 | the game's DLSS to Performance and back | a new "the game's DLSS" line, the right eye's made anew, 3D stays on or comes back | |
 | 10 | pause menu, map, quit to the menu, load, with 3D on | the table above; a screenshot of each | |
@@ -572,7 +593,7 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 ### Rain and debris: the particle draws
 
 **Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away the many white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred).
-The dark flying pieces still shift by 0 pixels in four of four places; which draw makes them isn't known.
+The dark flying pieces still shift by 0 pixels in four of four places. A candidate is in the group `debris` ("Fourth build"); it hasn't run.
 
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
 - *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
@@ -590,8 +611,8 @@ The dark flying pieces still shift by 0 pixels in four of four places; which dra
 - *Captured (r17):* lamps go through `TiledZBinLights…`: each light's volume is drawn into a 160x90 target. A frame at sea had a handful of such draws.
 - *Static:* the vertex shader takes the volume to the picture with the matrix in rows 0 to 3 of `b0/space3`, one block per light, made by the CPU. Our search doesn't recognise it, because the light's own place is in it.
 - *Inferred:* the right eye therefore gets the left eye's tiles. **That doesn't explain the dark patches (corrected 2026-12-28, static):** the lamps' places aren't moved either, so light and tiles fit each other.
-- **`lamps` alone isn't complete.** Lamps' places and shadow matrices are in two buffers that the CPU fills, relative to the unmoved camera, so lamp light and its shadows have no depth in the right eye. The cure (changed records for the right eye's own copy), and another
-  suspect for the dark patches (the group `light`, row 1 of `DeferredLightingTilingClassifier*`), are in [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye". Neither has run.
+- **`lamps` alone isn't complete.** Lamps' places and shadow matrices are in two buffers that the CPU fills, relative to the unmoved camera, so lamp light and its shadows have no depth in the right eye. The cure (changed records for the right eye's own copy, `lamplight=1`), and another
+  suspect for the dark patches (row 1 of `DeferredLightingTilingClassifier*`, the group `tiles`), are in [ANVIL12_VIEW.md](ANVIL12_VIEW.md), "Lamps light the right eye". Both are built; neither has run.
 - **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
 - With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
 
@@ -606,8 +627,8 @@ The dark flying pieces still shift by 0 pixels in four of four places; which dra
 |---|---|---|---|---|---|
 | P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, the clip-space rule for row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
-| P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0, **together with** changed lamp and shadow records for the right eye. For the dark squares, on its own: the classifier's rule in `light` | above | the run itself, with a lantern within 3 m; raw values of the decals' `b0/space4` | edges of lamp light on the deck shift like the deck; no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
-| P4 | **Submission under 0.44 ms.** Build 3 has the answer to test: `tails=1`, above. But its threads take one block at a time, probably the slow way: see the cause below. *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this: its constants lie in system memory. **Probable cause:** r19's threads took 2 blocks at a time, r16's 16. *Measured outside the game (28 December, RTX 5090, CPU reads of the card's memory, idle card, so only ratios count):* 2.94 MB on six threads took 6.6 ms with r16's loop, 13.0 with r19's, 7.2 with r19's at 16 at a time, 15.2 with 64-byte loads; the 330 KB that `tails=1` leaves took 0.2 ms, and all of it from cached memory 0.1 | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
+| P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0, **together with** changed lamp and shadow records for the right eye. For the dark squares, on its own: the group `tiles` | above | the run itself, with a lantern within 3 m; raw values of the decals' `b0/space4` | edges of lamp light on the deck shift like the deck; no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
+| P4 | **Submission under 0.44 ms.** The fourth build has the answers to test: 16 blocks at a time, and `tails=1`. *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this: its constants lie in system memory. **Probable cause:** r19's threads took 2 blocks at a time, r16's 16. *Measured outside the game (28 December, RTX 5090, CPU reads of the card's memory, idle card, so only ratios count):* 2.94 MB on six threads took 6.6 ms with r16's loop, 13.0 with r19's, 7.2 with r19's at 16 at a time, 15.2 with 64-byte loads; the 330 KB that `tails=1` leaves took 0.2 ms, and all of it from cached memory 0.1 | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
 | P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
 | P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
