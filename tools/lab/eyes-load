@@ -43,7 +43,7 @@ for name in names:
         r = runs[name, t]
         extra = "" if name == "none" else f"; ours {ours(name, t):.0f} ns a call, {copying(name, t):.0f} ns a descriptor"
         print(f"  {name} {t}: recorded in {r['recording']:.2f} ms of thread time, {r['elapsed']:.2f} ms elapsed; submitted in {r['submitting']:.2f} ms{extra}")
-for name in ("both", "tails", "cached", "alone"):  # the base's own figures; 60 frames in a line, the quickest of all runs but for each one's first line
+for name in ("both", "tails", "cached", "alone"):  # the base's own figures; 30 frames in a line, the quickest of all runs but for each one's first line
     lines = [re.findall(r"constants, per frame: (\d+) us to find (\d+) blocks in (\d+) uses, (\d+) us to read them, (\d+) us to move and write (\d+)", (work / f"load-{name}-{t}{r}" / "anvil12-eyes.log").read_text(errors="replace")) for t in threads for r in "ab"]
     find, blocks, uses, read, move, wrote = min((tuple(map(int, l)) for some in lines for l in some[1:]), key=lambda l: l[0] + l[3] + l[4])
     print(f"  {name}: {find} us to find {blocks} blocks in {uses} uses, {read} us to read them, {move} us to move and write {wrote}: {(find + read + move) / 1000:.2f} ms a frame")

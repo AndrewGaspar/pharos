@@ -9,7 +9,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   # gamescope doesn't pass on the exit code: only the last line of a complete run counts.
   shown=$(mktemp); trap 'rm -f "$shown"' EXIT
   EYES_TEST_INNER=1 "$(dirname "$0")/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; } | tee "$shown" || true
+    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|NOT JUDGED|^  ' || true; } | tee "$shown" || true
   grep -qx PASSED "$shown" && grep -q '^gpu-guard: .*no fault' "$shown" || { echo "FAILED: the run didn't pass"; exit 1; }
   exit 0
 fi
@@ -49,6 +49,14 @@ dll=${EYES_DLL:-$build/ports/anvil12-eyes/d3d12.dll}
 mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
 programs=("$dll" "$mod" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$streamline" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
+# The laptop's supply can hold all cores at 600 MHz (29 December 2026). What depends on time is then neither right nor wrong. The fastest core counts: the mean
+# also drops when cores have nothing to do.
+invalid=; clock() { while :; do awk '/^cpu MHz/ {s += $4; ++n; if ($4 > m) m = $4} END {printf "%.0f %.0f\n", m, s / n}' /proc/cpuinfo; sleep 1; done; }
+slowed() {  # the run's clock fell below 2 GHz
+  local least; least=$(sort -n "$work/$1/clock.txt" | head -1)
+  [[ ${least%% *} -lt 2000 ]] || return 1
+  echo "  INVALID: the processor's fastest core fell to ${least%% *} MHz (mean ${least#* }) during $1"; invalid+=" $1"
+}
 run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
   local name=$1 dir=$work/$1 set=$2 from faults; shift 2
   [[ -z $broken || $GPU == software ]] || return 0
@@ -63,13 +71,15 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     done
   elif [[ $set != none ]]; then
     [[ $set == *groups=* || -n ${NO_GROUPS:-} ]] || set+=' groups=main,own'
-    [[ $1 != load ]] || set+=" report=60 helpers=${HELPERS:-5}"
+    [[ $1 != load ]] || set+=" report=30 helpers=${HELPERS:-5}"
     cp "$dll" "$dir/"
     { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '%s\n' "${STEREO:-}"; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
   local limit=${LIMIT:-60} code=0; [[ $GPU != software ]] || limit=400
+  clock > "$dir/clock.txt" & local watch=$!
   (cd "$dir" && timeout -k 5 $limit "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt" || code=$?
+  kill $watch; wait $watch 2>/dev/null || true
   if [[ $code != 0 ]]; then
     [[ $code == 124 || $code == 137 ]] && echo "$name: ended by this test after its $limit seconds" || echo "$name: ended early by itself, code $code"
     mv "$dir" "$dir.unfinished-$(date +%H%M%S)"; dir=$(ls -d "$dir".unfinished-* | tail -1); echo "  look at it before you repeat it: $dir"
@@ -533,6 +543,8 @@ if [[ $what != picture ]]; then
     run "load-alone-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=alone' load $t 100
   done; done
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
+  for t in "$work"/load-*; do slowed "${t##*/}" || true; done
 fi
 [[ $fail == 0 ]] || exit 1
+[[ -z $invalid ]] || { echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"; exit 4; }
 gpu_passed "${programs[@]}"; rm -f "$work"/*/eye; echo PASSED  # what failed keeps its pictures
