@@ -268,14 +268,37 @@ with resizes, and at full width in HDR10 (it ran through; its pictures weren't m
 
 **r39, 3D at 3840×1080, one-eye window on from the start: wrong, ended at the title.** The title filled the left half of each eye; the rest was black. The game had made its picture 1920 wide before its window
 covered the display. After that the log has the swapchain at one eye 3840 wide, so 7680 in all, while the game went on drawing 1920.
-*Likely cause, inferred from the log:* the game asks DXGI for a picture as wide as its window (width 0). DXGI looks at the real window, which holds both eyes, and not at the width that the game was told.
-In r36 the window was switched on during play, and the game asked for 1920. So 3D isn't on the options page of dev.3 (the keys are still in `fanous.ini`).
+*Cause* (read from r40's log): the game was told 1920 and still asked DXGI for a picture 3840 wide, the whole window, which holds both eyes. In r36 the window was switched on during play, and the game asked for 1920.
+So 3D isn't on the options page of dev.3 (the keys are still in `fanous.ini`).
 
 **Not run in the game:** the shipped settings from a fresh start (generation on, Automatic), DLAA with 4×, a display that isn't gamescope's, HDR.
 
+## 0.1.0-dev.4 in the game: 3D from the start (r40)
+
+*Live, 29 December 2026* (DLL f5e3fa1dfc53, RTX 5090, GE-Proton11-12, nine minutes, normal quit, nothing in the kernel's log). dev.4 is dev.3 with master's newer frame generation code and one change: while the one-eye window is on
+and the window covers the display, a picture asked for as wide as the whole window, or with width 0, becomes one eye wide (`one_eye_picture` in `src/ports/fanous_window.cpp`).
+
+3840×1080 at 240 Hz, 1920×1080 per eye, DLSS Quality. Title, save list, world, inventory and system menu are round and whole in both eyes.
+
+| | shown/s | rendered/s | between two pictures: sd, worst | a rendered picture waits |
+|---|---|---|---|---|
+| 2× at 120 | 120 | 60 | 0.35 to 0.44, 13.7 ms | 21 ms |
+| 4× at 240 | 240 | 60 | 0.21 to 0.23, 6.7 ms | 26 ms |
+| 4× after quick changes 2, 4, 3, 4 | 240 | 60 | 0.22, 5.3 ms | 26 ms |
+| 4× after off and on again | 240 | 60 | 0.29, 7.9 ms | 26 ms |
+
+- The way into the world used mouse clicks in the menu and the save list, with the one-eye window on from the start. Both landed on their entries.
+- HDR: as in r39 the game's own list had the display in HDR, and the game switched its setting off.
+- *In the stand-in on the RTX 5090, the same DLL:* 3D at full width with changes and Automatic at 240 a second (4.17 to 4.19 ms apart, sd at most 0.11), 4× a quarter of the step apart in both eyes, `fanous-settings-test`. In 2D the same at 240 a second (sd at most 0.12), 3× and 4× a third and a quarter of the step apart, off and on again.
+  Half side by side at 3840×2160 with 4×: each eye is rendered and generated at 3840×2160 and then squeezed; places right in both eyes (−2.17 px of −8.69, distance between the eyes within 0.2 px of the camera's), the interface still. Its speed wasn't measured.
+- **Not run in the game:** dev.4 in 2D, half side by side with dev.4 (r37 ran it with dev.2 at 1280×720), Automatic in 3D, the map with dev.4, fights, a real 3D display.
+
 ## The next starts
 
-*What follows was written before r38 and r39. Done: Multi Frame Generation in 2D and the HDR log. Open: everything in 3D.*
+**30 December, before dev.4 ships** (two starts, on the coordinator's word): 1. 3D as on a half side by side display, 3840×2160, DLAA and then Quality: rendered rate, Automatic, memory, map, a mouse click in the
+menu, at most 15 minutes. 2. 2D from a fresh start with generation on Automatic, at most 6 minutes.
+
+*What follows was written before r38 and r39. Done: Multi Frame Generation in 2D and the HDR log. The 3D part was done with dev.4 (r40).*
 
 **0.1.0-dev.3** is dev.2 with the one-eye window on by default and the HDR log described under "HDR". Its next start checks that window from the beginning, and the script compares
 the title's emblem with the 2D picture instead of trusting the size.
@@ -332,7 +355,7 @@ them. DXVK, Wine and the mod keep the real window, and the monitor's own size is
 key is 1. Changed while the game runs, the window is told its size again.
 
 Checked offline (`tools/lab/fanous-window-test`, 28 December, in software) with a program that makes its picture as large as its window, on a display 1280 wide: without it the swapchain is 2560 wide, with
-it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **In Mirage it works when switched on during play (r36), but not from the start (r39, above).**
+it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **In Mirage it works when switched on during play (r36) and, since dev.4, from the start (r40; not with dev.3, r39).** The test has cases for that since: the window grows to the display's size, and the program asks for the whole window's width or for 0. They fail without dev.4's change (the one with 0 was run) and pass with it.
 The stand-in's picture wasn't looked at, only its sizes.
 
 ## Options

@@ -708,7 +708,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | lab | Measured in Mirage: 4.2 ms apart at 240 Hz in 2D (sd at most 0.30, worst 8.4), 11.1 ms in 3D at 90 Hz. | [FANOUS.md](FANOUS.md) "between two pictures: median, 99 %, worst", "every multiplier reached 240 pictures a second"; r30, r31, r34, r38 |
 | FSR frame generation | on paper | The only generator its menu offers under Proton. Not switched on yet. | menu, r1, r3 |
 | Frame generation in HDR | ? |  |  |
-| Frame generation in 3D | built | Seen in the lab at 1920x1080 per eye: 90 pictures a second from 45 rendered pairs, no fault visible in either eye. The generated pictures were measured only in a stand-in program. DLSS only; HDR10 works in the stand-in too. | [FANOUS.md](FANOUS.md) "In 3D each eye has a generator and a history of its own"; r31, r32 |
+| Frame generation in 3D | built | Seen in the lab at 1920x1080 per eye: 240 pictures a second from 60 rendered pairs at 4× (r40), no fault visible in either eye. The generated pictures were measured only in a stand-in program. DLSS only; HDR10 works in the stand-in too. | [FANOUS.md](FANOUS.md) "In 3D each eye has a generator and a history of its own"; r31, r32, r40 |
 | NVIDIA Reflex | on paper | The menu only says that low latency comes on with frame generation. Streamline's files weren't loaded in the world (r3). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Streamline (common, dlss, dlss_g, reflex, pcl)"; menu, r1 |
 | Frame-rate cap | on paper | A slider that starts at 30 fps. Its upper end wasn't noted. | menu, r1 |
 | HDR on the monitor | on paper | The game has its own HDR10 (static), but on a lab display in HDR it stayed in SDR and its menu had no entry for it (r34, r36). Wine and DXVK both report the display as HDR; the game drops its own setting. Fanous's 3D and frame generation take HDR10 in a stand-in program. | [FANOUS.md](FANOUS.md) "HDR: the game drops it"; r34, r36 |
@@ -716,7 +716,7 @@ table in every game, with about the same experience. This page is written by `sc
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
 | Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29 |
-| Full or half width, and 3D streams | built | Half width runs. Full width is drawn per eye, but squeezed, because the game takes its shape from the window. A one-eye window puts that right (seen in the lab, r36, switched on during play); switched on from the start the picture is wrong (r39), so dev.3 has no 3D on its page. | [FANOUS.md](FANOUS.md) "Full side by side needs the one-eye window"; r25, r26, r36 |
+| Full or half width, and 3D streams | built | Half and full width run. The game takes its shape from the window, so at full width it is told that its window is one eye wide. Right from the start since dev.4 (r40), wrong with dev.3 (r39). | [FANOUS.md](FANOUS.md) "Full side by side needs the one-eye window", "round and whole in both eyes"; r25, r26, r36, r40 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. Two draws make it up, and each can be moved by itself. The game's record of them doesn't hold the target's place. | [FANOUS.md](FANOUS.md) "The experiment ran in r35"; r7, r35 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
@@ -990,6 +990,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Frame generation for both eyes in Resynced: first the fix from r24 (the game's own held off, both eyes moving), then steps F1 to F4 (STEREO_PLAN.md) | Black Flag Resynced | 4 | 3 | 5 | nobody |  |
 | Check live: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
+| Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
 | Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: Automatic frame-rate cap with frame generation | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: Bigger crowds | Mirage | 3 | 1 | 5 | nobody |  |
@@ -1002,7 +1003,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: HDR in a Quiver stream | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: HDR in a Quiver stream | Mirage | 3 | 1 | 5 | nobody |  |
 | Find out: Highlights, paper white and HUD brightness | Mirage | 3 | 1 | 5 | nobody |  |
-| Start Mirage in 3D with the fix for the one-eye window from the start | Mirage | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
 | Add: Markers and crosshair at their target's depth | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
 | Add: Full or half width, and 3D streams | Black Flag Resynced | 3 | 2 | 4 | nobody |  |
