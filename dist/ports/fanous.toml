@@ -1,6 +1,6 @@
 id = "fanous"
 name = "Fanous"
-version = "0.1.0-dev.3"
+version = "0.1.0-dev.4"
 kind = "mod"
 description = "DLSS Multi Frame Generation and graphics settings for Assassin's Creed Mirage (development build), for play in SDR. Stereo 3D isn't ready yet. Everything is off until you turn it on."
 save_compatible = true

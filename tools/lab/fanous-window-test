@@ -23,10 +23,10 @@ rm -f "${sys:?}"/{d3d12,d3d12core,dxgi}.dll  # may be links into the Proton fold
 cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys/"
 bad=0
 run() {  # name, 3D mode, eye_window for each stretch of frames
-  local name=$1 mode=$2; shift 2
+  local name=$1 mode=$2; shift 2; local first=$1; [[ $1 != grow ]] || first=$2
   mkdir -p "$work/$name"; cd "$work/$name"; rm -f fanous.log output.txt errors.txt
   cp "$root/build/ports/fanous-window-test/fanous-window-test.exe" "$root/build/ports/fanous/d3d12.dll" .
-  sed "s/^mode=.*/mode=$mode/; s/^output=.*/output=sbs/; s/^eye_window=.*/eye_window=$1/" "$root/dist/fanous.ini" > fanous.ini
+  sed "s/^mode=.*/mode=$mode/; s/^output=.*/output=sbs/; s/^eye_window=.*/eye_window=$first/" "$root/dist/fanous.ini" > fanous.ini
   timeout 90 "$wine" fanous-window-test.exe "$@" > output.txt 2> errors.txt || true
   echo "$name:"; tr -d '\r' < output.txt | sed 's/^/  /'
   grep -q '^DONE' output.txt || { echo "FAILED: $name didn't finish"; tail -3 errors.txt; bad=1; }
@@ -41,6 +41,7 @@ run live sbs 0 1 0 1
 for i in 1 3; do is live $i "$wide"; done  # the fault that the window is there for
 for i in 2 4; do is live $i "$one"; done
 run start sbs 1 0; is start 1 "$one"; is start 2 "$wide"
+run grow sbs grow 1 0; is grow 1 "$one"; is grow 2 "$wide"
 run flat off 1; is flat 1 "${wide/2560/1280}"
 if grep -aE 'Fanous: .*window|iat:' "$work/flat/fanous.log"; then echo "WRONG: something of it runs in 2D"; bad=1; fi
 ((bad)) && echo FAILED || echo PASSED

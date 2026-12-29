@@ -1,7 +1,9 @@
 // A stand-in for Mirage that checks the one-eye window (tools/lab/fanous-window-test): a program that makes its picture as large as
 // its window, as Origins does. The display is two eyes wide. It prints what the "game" sees and how wide the swapchain really is
 // (GetSourceSize, which the mod doesn't touch), and rewrites fanous.ini while it runs.
-//   fanous-window-test.exe EYE_WINDOW...     one value for each stretch of frames; the first is there from the start
+//   fanous-window-test.exe [grow] EYE_WINDOW...     one value for each stretch of frames; the first is there from the start
+// grow: as Mirage does it (r39). Its window is one eye wide at first, then the display makes it as large as itself, and the program calls
+// ResizeBuffers(0, 0): as large as the window is.
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <windowsx.h>
@@ -34,10 +36,12 @@ int main(int argc, char** argv) {
   *wcsrchr(folder, L'\\') = 0;
   const std::wstring ini = std::wstring(folder) + L"\\fanous.ini";
   const int screen = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
+  const bool grow = argc > 1 && !strcmp(argv[1], "grow");
+  if (grow) --argc, ++argv;
   WNDCLASSW c{};
   c.lpfnWndProc = procedure, c.hInstance = GetModuleHandleW(nullptr), c.lpszClassName = L"fanous-window-test";
   RegisterClassW(&c);
-  const HWND window = CreateWindowW(c.lpszClassName, L"Mirage", WS_POPUP | WS_VISIBLE, 0, 0, screen, height, nullptr, nullptr, c.hInstance, nullptr);
+  const HWND window = CreateWindowW(c.lpszClassName, L"Mirage", WS_POPUP | WS_VISIBLE, 0, 0, grow ? screen / 2 : screen, height, nullptr, nullptr, c.hInstance, nullptr);
   for (int i = 0; i < 20; ++i) pump(), Sleep(20);
   const auto d3d12 = LoadLibraryW((std::wstring(folder) + L"\\d3d12.dll").c_str());
   const auto create = reinterpret_cast<decltype(&D3D12CreateDevice)>(GetProcAddress(d3d12, "D3D12CreateDevice"));
@@ -76,6 +80,7 @@ int main(int argc, char** argv) {
     CHECK(queue->Signal(fence.Get(), ++value));
     while (fence->GetCompletedValue() < value) Sleep(1);
   };
+  bool grown = false;
   for (int stretch = 1; stretch < argc; ++stretch) {
     if (stretch > 1) {
       Sleep(1100);  // for the file's time
@@ -83,10 +88,16 @@ int main(int argc, char** argv) {
     }
     for (int frame = 0; frame < 200; ++frame) {
       pump();
-      if (g_width && (g_width != w || g_height != hh)) {
-        w = g_width, hh = g_height;
+      if (grow && !grown && frame == 20) {
+        SetWindowPos(window, nullptr, 0, 0, screen, height, SWP_NOZORDER);
+        pump();
+      }
+      const bool now = grow && !grown && frame >= 20;
+      if (now || (g_width && (g_width != w || g_height != hh))) {
+        if (g_width) w = g_width, hh = g_height;
         wait();
-        CHECK(chain->ResizeBuffers(2, w, hh, DXGI_FORMAT_UNKNOWN, 0));
+        CHECK(chain->ResizeBuffers(2, now ? 0 : w, now ? 0 : hh, DXGI_FORMAT_UNKNOWN, 0));
+        grown = grown || now;
       }
       ComPtr<ID3D12Resource> buffer;
       CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)));

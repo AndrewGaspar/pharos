@@ -185,4 +185,12 @@ void watch(HWND window, UINT asked) {
           !g_on && width && LONG(asked) == width ? ". It follows its window: each eye would be the whole display wide ([stereo] eye_window=1)" : "");
   if (g_on) tell(window);
 }
+UINT one_eye_picture(HWND window, UINT asked) {
+  if (!g_on || !g_ready) return asked;
+  Inside inside;
+  const LONG width = covering(window);
+  if (!width || (asked && LONG(asked) != width)) return asked;
+  ACO_LOG("Fanous: the game asked for a picture %u wide (0: as its window) while its window holds both eyes: made %ld wide", asked, width / 2);
+  return UINT(width / 2);
+}
 }  // namespace fanous::window
