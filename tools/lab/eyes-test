@@ -151,17 +151,17 @@ if [[ $what != load ]]; then
   fi
 
   # 3D switched on while it runs. The base looks at its settings every 16 frames.
-  # The right eye that the base saved from the window's buffer in its frame 160, against the one that the program drew in that frame (its 159, the eighth
-  # it keeps).
-  in_window() { python3 -I - "$work/$1" <<'E'
+  # The right eye that the base saved from the window's buffer in its frame 160 (or $2, a multiple of 80), against the one that the program drew in that
+  # frame: it counts from 0 and keeps every 20th.
+  in_window() { python3 -I - "$work/$1" "${2:-160}" <<'E'
 import sys
 from pathlib import Path
-run = Path(sys.argv[1])
-head, got = (run / "eyes-160-right.ppm").read_bytes().split(b"\n", 1)
+run, frame = Path(sys.argv[1]), int(sys.argv[2])
+head, got = (run / f"eyes-{frame}-right.ppm").read_bytes().split(b"\n", 1)
 w, h = map(int, head.split()[1:3])
-drawn = (run / "eye").read_bytes()[7 * w * h * 4:8 * w * h * 4]
+drawn = (run / "eye").read_bytes()[(frame // 20 - 1) * w * h * 4:frame // 20 * w * h * 4]
 rows = sum(got[y * w * 3 + x * 3:y * w * 3 + x * 3 + 3] != drawn[(y * w + x) * 4:(y * w + x) * 4 + 3] for y in range(h) for x in range(w))
-print(f"  {run.name}: the window's right eye in frame 160 differs from the drawn one in {rows} of {w * h} pixels")
+print(f"  {run.name}: the window's right eye in frame {frame} differs from the drawn one in {rows} of {w * h} pixels")
 sys.exit(rows > 0)
 E
   }
@@ -479,11 +479,15 @@ E
     said mod-carried-$n 'made by DLSS frame generation' && ! said mod-carried-$n '3D goes off' && LEVELS=64 same mod-carried-$n dlss-beside 5 && in_window mod-carried-$n && python3 -I "$root/tools/lab/eyes-packed" "$work/mod-carried-$n" ||
       bad "with the game's frame generator there from the start, and kept off, the window doesn't get the right eye"
   done
-  # The same without the cure: what watches for a right eye that stands still has to end 3D, once, and to say so.
-  EYES_CARRY=1 EYES_GENERATE=1 EYES_SCRIPT='150:save=1' still=1 run mod-carried-still "mode=auto tracing=1 fault=still $settings" picture 5000 0 eye
+  # The same without the cure: what watches for a right eye that stands still has to end 3D, to try again, and to stay off after the third time.
+  EYES_CARRY=1 EYES_GENERATE=1 EYES_PACE=10 EYES_SCRIPT='150:save=1' still=1 run mod-carried-still "mode=auto tracing=1 fault=still $settings" picture 3600 0 eye
   in_window mod-carried-still && bad "the right eye doesn't stand still, so the run before shows nothing"
-  said mod-carried-still "3D goes off: the right eye's picture stands still" && [[ $(grep -c '3D is on from frame' "$work/mod-carried-still/sternlight.log") == 1 && $(told mod-carried-still) == *'"code":"failed","text":"The second eye'* ]] ||
+  said mod-carried-still "3D goes off: the right eye's picture stands still" && [[ $(grep -c '3D is on from frame' "$work/mod-carried-still/sternlight.log") == 3 && $(told mod-carried-still) == *'"code":"failed","text":"The second eye'*'is off. Turn 3D off'* ]] && said mod-carried-still 'time 3 of 3' ||
     bad "nobody notices that the right eye stands still: $(told mod-carried-still)"
+  # It stands still once only, as if the watch had been wrong: 3D comes back and stays.
+  EYES_CARRY=1 EYES_GENERATE=1 EYES_PACE=10 EYES_SCRIPT='1110:save=1' still=1 run mod-carried-once "mode=auto tracing=1 fault=once $settings" picture 1600 0 eye
+  [[ $(grep -c '3D is on from frame' "$work/mod-carried-once/sternlight.log") == 2 && $(grep -c '3D goes off' "$work/mod-carried-once/sternlight.log") == 1 && $(told mod-carried-once) == *'"code":"failed","text":"The second eye'*'tried again'*'{"layout":"hsbs"}' ]] && in_window mod-carried-once 1120 ||
+    bad "3D doesn't come back after the right eye stood still once: $(told mod-carried-once)"
   EYES_FSR=100 run mod-queue-other "mode=auto tracing=1 $settings" picture 200 0 eye
   said mod-queue-other "3D goes off: the game.s frame generation came on" || bad "the mod's 3D doesn't stop for another frame generator"
   # An upscaler that the right eye has no copy of begins while 3D is on.

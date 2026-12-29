@@ -81,12 +81,14 @@ constexpr Reason kGaveUp{{"it couldn't start in several attempts", "failed", "3D
 constexpr Reason kUnfinished{{"the GPU didn't finish copying the left eye's contents", "failed", "The second eye's picture couldn't be made. Turn 3D off and on again to try once more."}};
 constexpr Reason kDlss{{"the right eye's DLSS doesn't work", "failed", "DLSS doesn't work for the second eye. Turn 3D off and on again to try once more."}};
 constexpr Reason kNoPair{{"the pair can't be drawn", "failed", "The pictures for two eyes couldn't be made. Turn 3D off and on again to try once more."}};
-constexpr Reason kStill{{"the right eye's picture stands still while the left one's changes", "failed", "The second eye's picture stood still, so 3D is off. Turn 3D off and on again to try once more."}};
+constexpr Reason kStill{{"the right eye's picture stands still while the left one's changes", "failed", "The second eye's picture stood still. 3D is tried again in a moment."}, true};
+constexpr Reason kStillOften{{"the right eye's picture stood still three times. It isn't tried again until it is switched off and on", "failed", "The second eye's picture stood still, so 3D is off. Turn 3D off and on again to try once more."}};
 constexpr aco::Flat kOff{"3D is off", "off"};
 const Reason* g_refused{};
 unsigned g_refused_at{};
 // Attempts that made all copies and gave up again: each takes some 200 ms, and what stood in the way may last for hours.
 unsigned g_tries{};
+std::atomic<bool> g_noticed{};  // for a test: that the right eye stood still
 constexpr unsigned most_tries = 3;
 // How often ray tracing ended 3D. Loads and menus build nothing for it, so after each time it has to be quiet for longer before 3D is tried again.
 unsigned g_met_rays{};
@@ -453,7 +455,8 @@ void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
 // eye's version of its own, and all of them may stand still with different pictures.
 struct Watch {
   static constexpr UINT rows = 16, some = 4;  // so many rows of the left eye's have to change: a blinking sign doesn't count
-  static constexpr unsigned limit = 30;       // samples in a row: 120 frames
+  static constexpr unsigned limit = 30;       // samples in a row: 120 frames, and
+  static constexpr ULONGLONG least = 2000;    // ms: a menu can run at hundreds of frames a second
   using Rows = std::array<UINT64, rows>;
   struct Seen {
     ID3D12Resource* buffer;  // only to tell them apart
@@ -466,10 +469,14 @@ struct Watch {
   UINT64 size{}, width{};
   std::vector<Seen> seen;
   unsigned still{};
-  bool waiting{};
-  void forget() { seen.clear(), still = 0; }
+  ULONGLONG since{};
+  bool waiting{}, old{};  // old: the sample on its way is from before forget()
+  void forget() { seen.clear(), still = 0, old = waiting; }
+  bool stands() const { return still >= limit && GetTickCount64() - since >= least; }
   void judge() {
+    if (!waiting || !worker.done()) return;
     waiting = false;
+    if (std::exchange(old, false)) return left.Reset(), void(right.Reset());
     Seen now{left.Get()};
     for (UINT y = 0; y < rows; ++y)
       for (int eye = 0; eye < 2; ++eye) {
@@ -479,19 +486,16 @@ struct Watch {
         (eye ? now.right : now.left)[y] = h;
       }
     left.Reset(), right.Reset();
-    const auto old = std::find_if(seen.begin(), seen.end(), [&](const Seen& s) { return s.buffer == now.buffer; });
-    if (old == seen.end()) return seen.size() < 16 ? seen.push_back(now) : forget();
+    const auto last = std::find_if(seen.begin(), seen.end(), [&](const Seen& s) { return s.buffer == now.buffer; });
+    if (last == seen.end()) return seen.size() < 16 ? seen.push_back(now) : forget();
     UINT moved = 0;
-    for (UINT y = 0; y < rows; ++y) moved += old->left[y] != now.left[y];
-    if (old->right != now.right) still = 0;
-    else if (moved >= some) ++still;
-    *old = now;
+    for (UINT y = 0; y < rows; ++y) moved += last->left[y] != now.left[y];
+    if (last->right != now.right) still = 0;
+    else if (moved >= some && !still++) since = GetTickCount64();
+    *last = now;
   }
   void sample(Q* queue, ID3D12Resource* a, ID3D12Resource* b) {
-    if (waiting) {
-      if (!worker.done()) return;
-      judge();
-    }
+    if (waiting) return;
     auto d = a->GetDesc();
     if (d.Height < rows * 2) return;
     const UINT64 height = d.Height;
@@ -557,6 +561,7 @@ void pictures(IDXGISwapChain* chain, Q* queue) {
     if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), nullptr);
     return EYES_NOTE("the picture that is shown has no right eye's version");
   }
+  g_watch.judge();  // in every frame, so that the window's buffers are held no longer than needed
   if (g_wish.show != left_eye && g_frame % 4 == 0) g_watch.sample(queue, left.Get(), right);
   if (compare) read_back(queue, left.Get(), right, keep), g_saved = g_wish.save;
   if (g_wish.show == side_by_side) output::present(chain, queue, left.Get(), right);
@@ -619,6 +624,11 @@ void turn_off(const char* why, const Reason* reason = nullptr) {
   ACO_LOG("eyes: 3D goes off: %s", why);
   if (reason) keep_off(*reason);
   if (g_phase == Phase::on && g_frame - g_since > 3600) g_tries = 0;
+  if (reason == &kStill) {
+    g_noticed = true;
+    ACO_LOG("eyes: the right eye stood still, time %u of %u", ++g_tries, most_tries);
+    if (g_tries >= most_tries) refuse(kStillOften);
+  }
   if (reason == &kTraced && ++g_met_rays == most_tries) refuse(kTracedOften);
   if ((reason == &kReturns || reason == &kOldLists || reason == &kUpscaler) && ++g_tries == most_tries) {
     ACO_LOG("eyes: that was attempt %u: 3D isn't tried again until it is switched off and on", g_tries);
@@ -665,7 +675,7 @@ void step(Q* queue) {
       if (!g_wish.stereo) return turn_off("switched off");
       if (auto* why = in_the_way()) return turn_off(why == &kTraced ? "the game's ray tracing came on" : "the game's frame generation came on", why);
       if (dlss::trouble()) return turn_off(dlss::trouble(), &kDlss);
-      if (g_watch.still >= Watch::limit) return turn_off(kStill.flat.why, &kStill);
+      if (g_watch.stands()) return turn_off(kStill.flat.why, &kStill);
       if (recently(g_other)) {
         if (!g_from_start) return turn_off("DLSS draws, and the right eye has none", &kUpscaler);
         EYES_NOTE("DLSS draws, and the right eye has none");
@@ -870,7 +880,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "once" ? Settings::once : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
@@ -885,7 +895,7 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
   const bool other = maker || d.Priority >= D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
   std::lock_guard guard(g_queues_lock);
   g_queues.push_back({queue, d.Type, other, nullptr});
-  ACO_LOG("eyes: queue %p type %d priority %d%s", static_cast<void*>(queue), int(d.Type), int(d.Priority), other ? ": taken for frame generation's, not repeated" : "");
+  ACO_LOG("eyes: queue %p type %d priority %d%s", static_cast<void*>(queue), int(d.Type), int(d.Priority), !other ? "" : maker && !strcmp(maker, "DLSS") && g_set.hold_generator ? ": taken for frame generation's, repeated only while that is kept off" : ": taken for frame generation's, not repeated");
   if (maker) ACO_LOG("eyes: that queue is made by %s frame generation", maker);
   const auto keep = [&](auto& queues) {
     if (auto free = std::find(std::begin(queues), std::end(queues), nullptr); free != std::end(queues)) *free = queue;
@@ -905,14 +915,14 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
 bool foreign(Q* queue) {
   for (auto& f : g_foreign)
     if (f.load(std::memory_order_relaxed) == queue) {
-      const bool idle = g_set.fault != Settings::still && framegen::kept_off() && std::any_of(std::begin(g_nvidias), std::end(g_nvidias), [&](auto& q) { return q.load(std::memory_order_relaxed) == queue; });
+      const bool fault = g_set.fault == Settings::still || (g_set.fault == Settings::once && !g_noticed), idle = !fault && framegen::kept_off() && std::any_of(std::begin(g_nvidias), std::end(g_nvidias), [&](auto& q) { return q.load(std::memory_order_relaxed) == queue; });
       // Held off, it makes no frames, but Streamline still carries the game's finished picture through this queue into the window's buffer (captured, r11;
       // live, r24, where the right eye stood still because of that). So its lists are the game's, and are repeated.
       if (idle) {
         EYES_NOTE("NVIDIA's generator is kept off, but the finished picture comes through its queue: that is repeated for the right eye");
         return false;
       }
-      if (g_set.fault != Settings::still) g_generated = g_frame.load();
+      if (!fault) g_generated = g_frame.load();
       return true;
     }
   return false;
