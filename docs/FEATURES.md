@@ -895,7 +895,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.4, off by default, installed nowhere and never started as a package. In its lab build both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r19, live, 2026-12-28), at about 53 pairs a second at 1080p. The jagged edges are gone and rain has depth. In the right eye dark debris has no depth and the hair is too bright; whether lamps still leave dark patches is untested. DLSS for the right eye, the screen's distance and half side by side are built and tested offline only, never in the game. So are the refusal of ray tracing and the switch that keeps the game's frame generation off. So are cures for the hair and for lamp light, and quicker reading of constants. | [STEREO_PLAN.md](STEREO_PLAN.md) "The mod Sternlight"; r16, r19 |
+| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.4, off by default, installed nowhere and never started as a package. Its lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed"; r16, r19 to r23 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -993,7 +993,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Measure the generated pictures of both eyes in Mirage (the check works in 2D only) | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Stereo 3D | Shadows | 5 | 5 | 5 | nobody | a mod that loads in the game |
-| Second eye in Resynced: check the fourth build's reading of constants, lamp light and the hair in the game, then the first runs with DLSS for each eye and half side by side on the Odyssey 3D (STEREO_PLAN.md, P1 to P6) | Black Flag Resynced | 5 | 5 | 5 | nobody |  |
+| Second eye in Resynced: a run with share=splashes, then the time of each pass, then shared shadow maps; map and cutscenes in 3D; then the package on the Odyssey 3D (STEREO_PLAN.md, P6 to P9) | Black Flag Resynced | 5 | 5 | 5 | nobody |  |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Check live: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
 | Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |

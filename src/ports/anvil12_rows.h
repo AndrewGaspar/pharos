@@ -44,6 +44,11 @@ const std::vector<const Rule*>& of(const Pipeline* pipeline);
 // formats: of the targets that the pipeline draws into, "26,54", for rules that go by them (unnamed@26,54).
 std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests, const std::string& formats = "");
 bool blurs(const std::vector<std::string>& digests);  // one of them belongs to the game's motion blur ("watch motionblur")
+struct Slot {
+  UINT base, space;
+};
+// Where this compute shader writes, if it is a pass of the particles' simulation ("watch particles <digest> u0/space5,u0/space3"); else empty.
+std::vector<Slot> simulates(const std::vector<std::string>& digests);
 bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
 // found in groups that can run on into rows that aren't listed.

@@ -9,7 +9,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   # gamescope doesn't pass on the exit code: only the last line of a complete run counts.
   shown=$(mktemp); trap 'rm -f "$shown"' EXIT
   EYES_TEST_INNER=1 "$(dirname "$0")/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$0" "$@" 2>&1 |
-    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|^  ' || true; } | tee "$shown" || true
+    { grep --line-buffered -E '^[a-z0-9-]+: |FAILED|PASSED|NOT JUDGED|^  ' || true; } | tee "$shown" || true
   grep -qx PASSED "$shown" && grep -q '^gpu-guard: .*no fault' "$shown" || { echo "FAILED: the run didn't pass"; exit 1; }
   exit 0
 fi
@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps temporal:cs between:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -49,6 +49,14 @@ dll=${EYES_DLL:-$build/ports/anvil12-eyes/d3d12.dll}
 mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
 programs=("$dll" "$mod" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$streamline" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
+# The laptop's supply can hold all cores at 600 MHz (29 December 2026). What depends on time is then neither right nor wrong. The fastest core counts: the mean
+# also drops when cores have nothing to do.
+invalid=; clock() { while :; do awk '/^cpu MHz/ {s += $4; ++n; if ($4 > m) m = $4} END {printf "%.0f %.0f\n", m, s / n}' /proc/cpuinfo; sleep 1; done; }
+slowed() {  # the run's clock fell below 2 GHz
+  local least; least=$(sort -n "$work/$1/clock.txt" | head -1)
+  [[ ${least%% *} -lt 2000 ]] || return 1
+  echo "  INVALID: the processor's fastest core fell to ${least%% *} MHz (mean ${least#* }) during $1"; invalid+=" $1"
+}
 run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
   local name=$1 dir=$work/$1 set=$2 from faults; shift 2
   [[ -z $broken || $GPU == software ]] || return 0
@@ -69,7 +77,9 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
   local limit=${LIMIT:-60} code=0; [[ $GPU != software ]] || limit=400
+  clock > "$dir/clock.txt" & local watch=$!
   (cd "$dir" && timeout -k 5 $limit "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt" || code=$?
+  kill $watch; wait $watch 2>/dev/null || true
   if [[ $code != 0 ]]; then
     [[ $code == 124 || $code == 137 ]] && echo "$name: ended by this test after its $limit seconds" || echo "$name: ended early by itself, code $code"
     mv "$dir" "$dir.unfinished-$(date +%H%M%S)"; dir=$(ls -d "$dir".unfinished-* | tail -1); echo "  look at it before you repeat it: $dir"
@@ -92,7 +102,7 @@ all_equal() { read -r n of <<< "$(most "$1")"; [[ -n ${of:-} && $n == "$of" && $
 # is looked at (tools/probe/anvil12_eyes_shown.h). 48 ms for a frame: the software driver needs a part of that, and the gaps are measured.
 frames() {
   export EYES_SHOWN=1 EYES_DLSS=10 EYES_PACE=48 EYES_APART=0.1
-  shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; return $code; }
+  shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; [[ $code == 0 || -n $broken ]] || ! slowed "$name" || code=0; return $code; }
   cameras() { local n off; read -r n off <<< "$(sed -n 's/.*; \([0-9]*\) cameras checked, off by at most \([0-9.]*\).*/\1 \2/p' "$work/$1/output.txt")"; [[ -n ${off:-} && $n -ge $2 ]] && awk "BEGIN {exit !($off < 0.0005)}"; }
   readout() { sed -n 's/.*frame generation in 3D: \(.*[^\r]\)\r*$/\1/p' "$work/$1/"{anvil12-eyes,sternlight}.log 2>/dev/null | paste -sd'|'; }
   local on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1' n
@@ -144,6 +154,17 @@ frames() {
   shown frames-stops --short 1 --multiplier 4 --from 150 && [[ $(readout frames-stops) == *'now|on, 4x|off: DLSS Frame Generation has stopped|off|on, 4x' ]] && ! said frames-stops '3D goes off' || bad "a generator that fails on the way isn't left out and tried again: $(readout frames-stops)"
   EYES_NGX_MOST=1 run frames-most "$on multiplier=4" picture 120 0 eye
   shown frames-most --multiplier 2 || bad "more pictures are asked for than NVIDIA's library makes"
+  # Together with one simulation of splashes for both eyes: the eyes are the same with and without generated frames, also after 3D was off.
+  export EYES_PARTICLES=1
+  rules=("$main" "$eye" "watch particles $(number drop_update) u5/space0,u1/space0" "watch particles $(number drop_birth) u5/space0,u1/space0")
+  run frames-splashes-none "stereo=1 after=40 distance=0.1 dlss=1 show=sbs share=splashes report=50" picture 160 0 eye
+  run frames-splashes "$on multiplier=4 share=splashes report=50" picture 160 0 eye
+  shown frames-splashes --multiplier 4 || bad "with one simulation of splashes the generated frames are wrong"
+  [[ $(left frames-splashes) == "$(left frames-splashes-none)" ]] && same frames-splashes frames-splashes-none 0 || bad "generated frames change the eyes when the splashes are simulated once"
+  for n in frames-splashes frames-splashes-none; do said $n 'splashes, per frame: 4.0 passes run once for both eyes' || bad "$n: the simulation isn't shared"; done
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run frames-splashes-again "$on multiplier=4 share=splashes" picture 240 0 eye
+  shown frames-splashes-again --multiplier 4 --from 190 && said frames-splashes-again 'all copies given back' || bad "splashes and generated frames: wrong after 3D was off"
+  unset EYES_PARTICLES; rules=("$main" "$eye")
   # The program ends while pictures are still to be shown, without giving back the swapchain. In all runs before it was given back first.
   EYES_QUIT=2 run frames-quit "$on multiplier=4" picture 90 0 eye
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
@@ -164,7 +185,9 @@ frames() {
   unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
 }
 if [[ $what == frames ]]; then
-  frames; [[ $fail == 0 ]] && echo PASSED; exit $fail
+  frames; [[ $fail == 0 ]] || exit 1
+  [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
+  exit 0
 fi
 if [[ $what != load ]]; then
   # From the start: one buffer is only known to need a copy after its first use, so the right eye starts anew at frame 7 with the
@@ -333,6 +356,50 @@ if [[ $what != load ]]; then
     same lamps-odd lamps-odd-off 0 && said lamps-odd 'something that is no place' || bad "a record that holds no place isn't left alone"
   fi
   unset EYES_LAMPS
+  # Particles that are born by the depth of the eye that simulates them, as Resynced's splashes: one simulation for both eyes. Two threads record two sets.
+  export EYES_PARTICLES=1
+  drops=("watch particles $(number drop_update) u5/space0,u1/space0" "watch particles $(number drop_birth) u5/space0,u1/space0")
+  rules=("$main" "$eye" "${drops[@]}")
+  run drops-plain none picture 200 0 eye
+  run drops-beside none picture 200 0.1 eye
+  run drops-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same drops-off drops-beside 3 && bad "nobody notices that each eye has particles of its own"
+  run drops-still 'stereo=1 from_start=1 distance=0 share=splashes' picture 200 0 eye
+  [[ $(left drops-still) == "$(left drops-plain)" ]] && all_equal drops-still 190 || bad "one simulation for both eyes changes something at distance 0"
+  run drops 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
+  same drops drops-beside 3 || bad "the right eye's particles aren't the left one's, seen from beside"
+  [[ $(left drops) == "$(left drops-off)" ]] || bad "one simulation for both eyes changes the left one's"
+  said drops 'splashes, per frame: 4.0 passes run once for both eyes, 2.0 copies' || bad "the log doesn't say that the simulation is shared"
+  if [[ $GPU == software ]]; then
+    # Switched while it runs: on, all are the left eye's at once; off, each eye has its own again. The last pictures are 40 frames later.
+    EYES_SCRIPT='60:share=splashes' run drops-on 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+    same drops-on drops-beside 0 3 && bad "the particles were shared before they should"
+    same drops-on drops-beside 4 || bad "the simulation can't be shared while it runs"
+    EYES_SCRIPT='100:share=' run drops-over 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 200 0 eye
+    same drops-over drops-beside 3 2 || bad "the particles weren't shared before the switch"
+    same drops-over drops-beside 7 && bad "the simulation stays shared after it was switched off"
+    run drops-beside-long none picture 260 0.1 eye
+    EYES_SCRIPT='100:stereo=0 130:stereo=1' run drops-again 'stereo=1 after=40 distance=0.1 share=splashes' picture 260 0 eye
+    said drops-again 'all copies given back' && same drops-again drops-beside-long 9 || bad "3D switched on a second time: the particles are wrong"
+    # A pass that writes where no such buffer is runs for both eyes, and so does nothing but what it did before.
+    rules=("$main" "$eye" "${drops[0]/u1/u7}" "${drops[1]/u1/u7}")
+    run drops-unknown 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
+    same drops-unknown drops-off 0 && said drops-unknown 'writes to u7/space0, which is no buffer with a copy' && said drops-unknown 'splashes, per frame: 0.0 passes' ||
+      bad "a pass that can't be shared doesn't run for each eye"
+    # One pass shared and the next not: the second then goes on from what the first has left, in both eyes.
+    rules=("$main" "$eye" "${drops[0]}" "${drops[1]/u1/u7}")
+    run drops-half 'stereo=1 from_start=1 distance=0 share=splashes' picture 200 0 eye
+    [[ $(left drops-half) == "$(left drops-plain)" ]] && all_equal drops-half 190 || bad "a pass that isn't shared behind one that is: the eyes differ"
+    rules=("$main" "$eye" "${drops[@]}")
+    EYES_PARTICLES=2 run drops-anew 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 200 0 eye
+    said drops-anew 'no longer shared, because a view was written anew' || bad "a view that changes after the pass was recorded isn't noticed"
+    gpu_validated run drops-validated 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 60 0 eye || bad "the validated run with particles"
+    gpu_validated run drops-validated-off 'stereo=1 from_start=1 distance=0.1' picture 60 0 eye || bad "the validated run with particles, not shared"
+    kinds() { grep -aoE '^(VUID|UNASSIGNED|SYNC)-[A-Za-z0-9_-]+' "$work/$1/validation.txt" | sort -u; }
+    more=$(comm -23 <(kinds drops-validated) <(kinds drops-validated-off))
+    [[ -z $more ]] || bad "sharing the simulation brings messages of the validation layer:" $more
+  fi
+  unset EYES_PARTICLES; rules=("$main" "$eye")
   # A pair at distance 0 with pixels that clearly differ: counted, placed and saved once.
   if [[ $GPU == software ]]; then
     run odd 'stereo=1 from_start=1 distance=0 off=fed compare=20' picture 200 0 eye
@@ -602,6 +669,8 @@ if [[ $what != picture ]]; then
     run "load-alone-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=alone' load $t 100
   done; done
   python3 -I "$root/tools/lab/eyes-load" "$work" || fail=1
+  for t in "$work"/load-*; do slowed "${t##*/}" || true; done
 fi
 [[ $fail == 0 ]] || exit 1
+[[ -z $invalid ]] || { echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"; exit 4; }
 gpu_passed "${programs[@]}"; rm -f "$work"/*/eye; echo PASSED  # what failed keeps its pictures

@@ -65,6 +65,8 @@ struct List {
   std::vector<UINT> copies;  // of the motion texture, on request
   std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
   std::vector<std::shared_ptr<lamps::Records>> lamps;
+  particles::Shared shared;
+  bool predicated{};
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -105,6 +107,33 @@ List* list_of(const void* list) {
   if (l) last = list, found = l;
   return l;
 }
+// The GPU may use it until the allocator that the list was recorded with starts anew.
+void keep(List& l, const ComPtr<ID3D12Resource>& r) {
+  std::lock_guard guard(g_kept_lock);
+  auto& kept = l.from->kept;
+  if (std::find(kept.begin(), kept.end(), r) == kept.end()) kept.push_back(r), ++g_kept;
+}
+// What passes of the simulation have written on the left list alone goes to the right eye's buffers, on both lists.
+void settle(List& l) {
+  if (l.shared.pending.empty()) return;
+  keep(l, l.shared.room);
+  particles::settle(l.shared, l.left, l.right.Get());
+}
+void settle(const void* list) {
+  if (auto* l = list_of(list); l && l->active) settle(*l);
+}
+// Between two passes of the simulation: what only prepares the next one. Everything else counts as work that may read their results.
+template <auto M>
+constexpr bool prepares = false;
+template <> constexpr bool prepares<&L::SetDescriptorHeaps> = true;
+template <> constexpr bool prepares<&L::SetComputeRootSignature> = true;
+template <> constexpr bool prepares<&L::SetComputeRootDescriptorTable> = true;
+template <> constexpr bool prepares<&L::SetComputeRoot32BitConstant> = true;
+template <> constexpr bool prepares<&L::SetComputeRoot32BitConstants> = true;
+template <> constexpr bool prepares<&L::SetComputeRootConstantBufferView> = true;
+template <> constexpr bool prepares<&L::SetComputeRootShaderResourceView> = true;
+template <> constexpr bool prepares<&L::SetComputeRootUnorderedAccessView> = true;
+
 // ---------------------------------------------------------------- a call on both lists
 // It has the memory that it shares with others, from here on. On every list, 3D or not.
 void has_memory(List& l, const Res* r) {
@@ -141,6 +170,7 @@ struct Both;
 template <auto M, auto Mirror, class C, class R, class... X>
 struct Both<M, Mirror, R (C::*)(X...)> {
   static R WINAPI call(C* self, X... args) {
+    if constexpr (!prepares<M>) settle(self);
     if constexpr (std::is_void_v<R>) real<M>(self, args...);
     {
       Fault fault;
@@ -197,6 +227,35 @@ void set_pipeline(List& l, ID3D12PipelineState* pipeline) {
   l.pipeline = p;
   l.stage[0].dirty = l.stage[1].dirty = true;
   uses(l, p);
+}
+void WINAPI pipeline_set(L* self, ID3D12PipelineState* pipeline) {
+  auto* l = list_of(self);
+  if (l && !l->active) l = nullptr;
+  if (l && !l->shared.pending.empty())
+    if (auto* p = pipeline_of(pipeline); !p || p->simulates.empty()) settle(*l);
+  real<&L::SetPipelineState>(self, pipeline);
+  if (!l) return;
+  Fault fault;
+  set_pipeline(*l, pipeline), real<&L::SetPipelineState>(l->right.Get(), pipeline);
+}
+// Whether this is a pass of the simulation that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
+// can't be shared runs for both eyes, from what the ones before it have left.
+bool runs_once(List& l) {
+  const auto& s = l.stage[1];
+  if (l.pipeline && !l.pipeline->simulates.empty() && particles::on()) {
+    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass of the simulation on another kind of list, or under a condition: it runs for both eyes");
+    else if (particles::take(l.shared, *l.pipeline, *s.root, s.values)) return true;
+  }
+  settle(l);
+  return false;
+}
+void WINAPI dispatch(L* self, UINT x, UINT y, UINT z) {
+  auto* l = list_of(self);
+  const bool once = l && l->active && runs_once(*l);
+  real<&L::Dispatch>(self, x, y, z);
+  if (!l || !l->active || once) return;
+  Fault fault;
+  work(*l, true), real<&L::Dispatch>(l->right.Get(), x, y, z);
 }
 D3D12_GPU_DESCRIPTOR_HANDLE right_table(D3D12_GPU_DESCRIPTOR_HANDLE handle) {
   auto* h = heap_at_gpu(handle.ptr);
@@ -368,11 +427,7 @@ void add_up(List& l) {  // at the end of the right list, so nothing it sets matt
     if (FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&l.scratch))))
       return EYES_NOTE("no memory to add the counts of the eyes");
   }
-  {
-    std::lock_guard guard(g_kept_lock);
-    auto& kept = l.from->kept;
-    if (std::find(kept.begin(), kept.end(), l.scratch) == kept.end()) kept.push_back(l.scratch), ++g_kept;
-  }
+  keep(l, l.scratch);
   const auto change = [&](D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
     D3D12_RESOURCE_BARRIER b{};
     b.Transition = {l.scratch.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
@@ -428,7 +483,8 @@ void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
   l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.lamps.clear();
-  l.gbuffer = l.rays = false;
+  l.shared.pending.clear(), l.shared.seen.clear(), l.shared.room.Reset();
+  l.gbuffer = l.rays = l.predicated = false;
   l.stage[0] = l.stage[1] = {};
   uses(l, l.pipeline = pipeline_of(pipeline));
   if (!g_set.stereo) return;
@@ -508,6 +564,7 @@ __attribute__((target("sse4.1"))) bool read_changes(float* to, const char* from,
 }
 void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   if (t_alone) return real<&L::ResourceBarrier>(self, n, b);
+  if (auto* l = list_of(self); l && l->active && particles::touched(l->shared, n, b)) settle(*l);
   if (record::wanted())
     if (auto* l = list_of(self); l && l->active) {
       Gate gate;
@@ -521,6 +578,7 @@ void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   }
 }
 void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
+  settle(self);
   real<&L::CopyBufferRegion>(self, to, a, from, b, n);
   if (t_alone) return;
   Fault fault;
@@ -538,6 +596,7 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   }
 }
 void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
+  settle(self);
   real<&L::CopyTextureRegion>(self, to, x, y, z, from, box);
   if (t_alone) return;
   Fault fault;
@@ -549,6 +608,7 @@ void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x,
   }
 }
 void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
+  settle(self);
   real<&L::CopyResource>(self, to, from);
   if (t_alone) return;
   Fault fault;
@@ -557,6 +617,7 @@ void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
 }
 void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {
+  settle(self);
   real<&L::ResolveQueryData>(self, heap, type, first, count, to, offset);
   Fault fault;
   if (type == D3D12_QUERY_TYPE_OCCLUSION || type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) feeds(to, nullptr);
@@ -565,6 +626,7 @@ void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE typ
 HRESULT WINAPI close(L* self) {
   if (auto* l = list_of(self)) {
     if (l->active) {
+      settle(*l);
       if (!l->sums.empty()) add_up(*l);
       if (FAILED(real<&L::Close>(l->right.Get()))) l->active = false, EYES_NOTE("a second list can't be closed: only the left eye is drawn");
     }
@@ -986,6 +1048,7 @@ void report() {
   ACO_LOG("eyes: per frame: %.1f submissions; the GPU copies %.0f KB in %.0f pieces, %.0f us to list them, while others read; %u times a rule came too late since the last line", double(s.submissions) / frames,
           double(s.copied.bytes) / 1024 / frames, double(s.copied.runs) / frames, us(s.copy), g_late.exchange(0));
   lamps::report(frames);
+  particles::report(frames);
   if (g_moving.moves.distance != 0) {
     std::string text;
     for (int i = 0; i < 64; ++i)
@@ -1202,6 +1265,8 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   // Another thread's lists on this queue may count on what ours copies, so they come after it.
   auto& order = order_of(queue);
   std::lock_guard guard(order);
+  for (UINT i = 0; i < n; ++i)
+    if (auto* l = g_lists.find(lists[i]); l && l->active && !l->shared.seen.empty()) particles::check(queue, l->shared);
   auto* copies = constants_for(queue, n, lists);
   thread_local std::vector<ID3D12CommandList*> both;
   both.clear();
@@ -1220,6 +1285,7 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
 }
 }  // namespace
 Alone::Alone(L* list) {
+  if (list) settle(list);
   ++t_alone;
   if (auto* l = list ? list_of(list) : nullptr) list_ = l, active_ = std::exchange(l->active, false);
 }
@@ -1314,13 +1380,13 @@ void hook_list(L* list) {
 #define WORK(I, m, compute) ON(I, m, [](List& l, auto... a) { work(l, compute); real<&I::m>(right<I>(l), a...); })
   aco::hook_vtable(list, slot_of<&L::Close>(), reinterpret_cast<void*>(close));
   ON(L, ClearState, [](List& l, ID3D12PipelineState* p) {
-    l.stage[0] = l.stage[1] = {};
+    l.stage[0] = l.stage[1] = {}, l.predicated = false;
     set_pipeline(l, p);
     real<&L::ClearState>(l.right.Get(), p);
   });
   WORK(L, DrawInstanced, false);
   WORK(L, DrawIndexedInstanced, false);
-  WORK(L, Dispatch, true);
+  aco::hook_vtable(list, slot_of<&L::Dispatch>(), reinterpret_cast<void*>(dispatch));
   ON(L, ExecuteIndirect, [](List& l, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
     work(l, false), work(l, true);
     if (addresses_in(s)) EYES_NOTE("indirect arguments that carry addresses: the right eye gets the left one's");
@@ -1342,7 +1408,7 @@ void hook_list(L* list) {
   SAME(L, RSSetScissorRects);
   SAME(L, OMSetBlendFactor);
   SAME(L, OMSetStencilRef);
-  ON(L, SetPipelineState, [](List& l, ID3D12PipelineState* p) { set_pipeline(l, p), real<&L::SetPipelineState>(l.right.Get(), p); });
+  aco::hook_vtable(list, slot_of<&L::SetPipelineState>(), reinterpret_cast<void*>(pipeline_set));
   aco::hook_vtable(list, slot_of<&L::ResourceBarrier>(), reinterpret_cast<void*>(barrier));
   ON(L, ExecuteBundle, [](List& l, L* bundle) {
     auto* b = g_lists.find(bundle);
@@ -1378,7 +1444,7 @@ void hook_list(L* list) {
 #define ADDRESS(m) ON(L, m, [](List& l, UINT i, UINT64 va) { real<&L::m>(l.right.Get(), i, right_va(va)); })
   ADDRESS(SetComputeRootShaderResourceView);
   ADDRESS(SetGraphicsRootShaderResourceView);
-  ADDRESS(SetComputeRootUnorderedAccessView);
+  ON(L, SetComputeRootUnorderedAccessView, [](List& l, UINT i, UINT64 va) { bind(l, true, i, va), real<&L::SetComputeRootUnorderedAccessView>(l.right.Get(), i, right_va(va)); });
   ADDRESS(SetGraphicsRootUnorderedAccessView);
   ON(L, IASetIndexBuffer, [](List& l, const D3D12_INDEX_BUFFER_VIEW* v) {
     auto x = v ? *v : D3D12_INDEX_BUFFER_VIEW{};
@@ -1427,6 +1493,7 @@ void hook_list(L* list) {
   });
   aco::hook_vtable(list, slot_of<&L::ResolveQueryData>(), reinterpret_cast<void*>(resolve_queries));
   ON(L, SetPredication, [](List& l, ID3D12Resource* x, UINT64 at, D3D12_PREDICATION_OP op) {
+    l.predicated = x;
     real<&L::SetPredication>(l.right.Get(), x && !(g_set.off & predication) ? source(x) : x, at, op);
   });
 #undef ON
