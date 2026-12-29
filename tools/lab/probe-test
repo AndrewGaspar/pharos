@@ -123,7 +123,7 @@ first=$(stuck view-long-ends | sed -n 's/.*steps:   1: .* cs=//p')
 grep -q "steps: around: '0123' is no shader digest" "$work/view-long-around/out/anvil12-probe.log" || bad "a wrong digest is taken silently"
 if grep -q 'vendor 1002' "$work/view-long/output.txt"; then
   # AMD's driver shows a list's marks only when the list is over: they name the list, not the step.
-  grep -A3 'steps: no Present for' "$work/view-long/out/anvil12-probe.log" | grep -q 'steps: q1 submission [0-9]* .* list 2, .*: not begun' || bad "the marks don't name the long list"
+  grep -A3 'steps: no Present for' "$work/view-long/out/anvil12-probe.log" | grep -q 'steps: q1 submission [0-9]* .* list 2, .*: its first mark not reached' || bad "the marks don't name the long list"
 else
   [[ -n $long ]] && grep -A3 'steps: no Present for' "$work/view-long/out/anvil12-probe.log" | grep -q "steps:   [0-9]*: compute x1 compute .* cs=$long" || bad "the marks don't name the long dispatch"
   stuck view-long-around | grep -q 'not done from step [0-9]*, begun up to [0-9]*, what came before is done' || bad "the named list has no marks inside"
