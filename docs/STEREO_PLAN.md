@@ -367,19 +367,39 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 **Zero separation can't find everything.** With both eyes in one place, the left eye's data in the right eye's hands looks right. A wrong history or motion vector shows only at a distance, so each step below is also judged there.
 
-### Rows 9 and 13: probably two faults with one cause
+### The jagged edges: wrong motion vectors for fixed things
 
-- *Captured (`g-l1`, one frame at rest):* a 512-byte block, mostly at `b0/space4` and `b0/space2`, holds two matrices to clip space, at rows 9 and 13. 89 G-buffer draws and 36 blended draws at half resolution bind it at `b0/space4`. Neither row moves today.
-- *Captured:* **row 9 is this view's view-projection.** Wherever both were recognised it equals row 32 of the main block that the same draw binds, in shadow maps too.
-- *Captured:* row 13 is the main camera's view-projection, even in shadow map draws. In 16 of the 36 blended draws it is another matrix, not a camera in the world: probably "object to the previous picture" for things that move by themselves. That row 13 belongs to the previous frame is inferred; at rest the two frames are alike.
-- *Static:* TAA itself is sound. `TemporalAA` and `ReprojectHistory` go from depth to the previous picture through rows 79 to 82, 4 to 6 and 44 to 47 of the main block, and rows 4 and 44 move. Its own blocks, `b0/space2` (160 bytes) and `b0/space6` (48), are read as sizes, tile numbers and blend factors: no camera, nothing to move.
-  `TAAReprojectDepth` has a matrix of its own (`b0/space2`, 92 bytes, rows 0, 1 and 3) from this picture to the previous one. Without a turn it is the same for both eyes; while turning it is a little off.
-  Where a motion vector was drawn, TAA uses that instead of the camera.
-- *Inferred:* rain is placed with row 9, so it doesn't shift. Motion vectors are the pixel's new place minus the place by row 13; with row 13 unmoved they are off by the whole parallax. TAA then looks for near things in the wrong place and drops or smears its history. **DLSS would get the same wrong vectors.**
-- **The camera search misses the 16 blended draws**, since their row 13 holds no place in the world. A simpler rule covers every matrix to clip space, whatever object it carries: a step of `d` to the right takes `P00 * d` off the last number of its first row (`P00`: the projection's first number) and changes nothing else.
-  Checked with the captured matrices: the other three rows change by less than 0.000001 per metre.
-- *Against it:* the shaders that read the block are materials, which aren't in the bank, and some read rows 9 and 13 as whole numbers. Moving them has never been tried.
-- *The other explanation*, a history texture both eyes share, is unlikely: what the GPU writes has a copy, and the log named no texture that both write. It isn't excluded.
+*Rewritten 2026-12-28 after r17.* The first version blamed row 13 of the 512-byte block. r17 moved it, and nothing changed.
+
+- *Live (r17, one eye, DLSS, motion blur on by the passes that ran, build with rows 9 and 13 moved in 40 of 40 blocks):* at 0.1 m the fixed knots and ropes of the ship have jagged edges and blurred texture, as in r16's right eye. At 0.5 m they are streaked sideways. The sailor, the simulated ropes and the water are clean. With and without rows 9 and 13 the pictures differ no more than two pictures at rest do.
+- **Ruled out as the needed cause,** because r17 has one eye, one history and no TAA: a history shared by the eyes, the copying for the right eye, TAA's own passes and its small depth matrix.
+- *Ruled out for DLSS (static and captured):* `UpscalerPreprocessMotion` makes the motion texture. It uses the camera (rows 83 to 86 and 44 to 47, both moved) only where the depth is 0, the sky. Everywhere else it takes the vector that the G-buffer draws wrote. A camera cut noticed by the CPU would hurt the whole picture, not only fixed things.
+  "The previous camera moves one frame late" is ruled out too: the pictures were taken more than 600 frames after the change.
+- **So the wrong vector comes from the drawing of fixed things** (inferred). r16 had motion blur off and showed jagged edges, r17 had it on and showed streaks: one wrong vector fits both.
+- *Captured:* 24 indirect G-buffer draws, with up to 71 objects each, have no 512-byte block. They see the camera only in the main block; the four matrices in `b0/space0` are the sun's shadow cascades. Probably these draw the fixed things (inferred).
+
+Next candidates, in this order:
+
+1. **Row 8 of the main block, the previous camera's place and axes.** *Captured:* its place is the one at which row 44 has its centre, 0.8 mm from this frame's camera. It isn't on the list and the log says so (`place@128 not listed and left`), because none of the 3676 shaders in the bank that read the main block uses it (95 more couldn't be parsed). The material shaders aren't in the bank, and one of them may take the previous camera's place from it.
+2. **The 256-byte block at `b0/space4` of those draws.** Our search found no camera in it, but it wouldn't recognise "ship to the previous picture".
+3. **Previous places of objects in a buffer,** stored relative to the camera.
+
+**The capture that decides:** the second-eye build, at rest in photo mode, 0.065 m, TAA on, motion blur off. Copy the G-buffer's motion texture (the second of its five targets) after the last G-buffer draw, for both eyes, and with it the main block and the block at `b0/space4` of the 24 draws. At rest every fixed thing must have the vector 0.
+
+| Right eye's vector on a fixed thing | Then |
+|---|---|
+| Off by its parallax (28 pixels at 3 m) | The drawing is wrong. Switch on row 8 and copy again: 0 now means row 8; no change means candidate 2 or 3, and the shaders of those draws have to be read |
+| 0, like the left eye's | The drawing is right, and the fault lies behind it: TAA's passes or its history |
+
+Reading those shaders would settle it without a run: about 20 pipelines, whose shaders the DLL could write to disk when the game creates them (local only, never published).
+
+### Rain and debris: the particle draws
+
+- *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
+- *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. So the visible streaks are probably the 44 unnamed particle draws.
+- *Captured:* those take their camera from **row 9** of a 512-byte block, this view's view-projection.
+- **r17 says nothing about this.** Its list held only the G-buffer's shaders, and none of the 24 blocks of the particle draws was among the moved ones. In one eye it can't be seen either, because the rain falls on between two pictures.
+- Moving rows 9 and 13 did no harm in 40 blocks at 0.5 m. A group `particles` with row 9 is the next step. The search recognises row 9 in all of these blocks. In 16 of the draws it doesn't recognise row 13, but they write no motion vectors.
 
 ### The light clusters
 
@@ -392,7 +412,7 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 | | What | Known | Needs a run or capture | Passes if | Risk |
 |---|---|---|---|---|---|
-| P1 | **Rows 9 and 13 as two groups**, `now` and `before`, switched one at a time at 0.065 m. For the first look only a new rows file; the build with live groups is merged. Then the clip-space rule, for things that move by themselves | above | the run itself. One capture with TAA on and the camera moving settles which row is which | `now`: rain shifts. `before`: edges as smooth as the left eye's | A row read as a whole number could set a loop's length. The build leaves a block alone if a value can't be a coordinate. After aec6fd9c303bef63f's one-eye run of the same rows |
+| P1 | **Motion vectors of fixed things, and rain.** Two new groups, switched one at a time at 0.065 m: `before`, row 8 of the main block; `particles`, row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Row 8 may be the wrong candidate; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
 | P3 | **Light clusters:** the grids of lights (and decals) | static: the lights in `b0/space5` stand relative to the left eye (below) | one capture of that block's values, for the direction of its axes | no dark squares at the mast's lantern at 0.065 m | wrong places give missing or needless lights in a cell. Only coordinates change, no counts. A group of its own |
 | P4 | **Submission under 0.44 ms:** reading is two thirds of it | measured above | timers in the game | the log's three figures add up to less | none for the picture |
@@ -415,7 +435,7 @@ Players will use DLSS, so TAA is only the first check.
 - **Second way:** a second Streamline call for viewport 1, with constants and options of its own. Only if the first doesn't work; whether this Streamline takes a second viewport is unknown.
 - The jitter is the same in both eyes. History is reset for both at a cut, and for the right eye when it starts again.
 - The base refuses 3D today while DLSS draws. That refusal goes only when both evaluations are confirmed in the log.
-- **It depends on P1:** motion vectors that are wrong for TAA are wrong for DLSS.
+- **It depends on P1:** r17 showed the same fault with DLSS.
 - The game's own frame generation stays off: turning it off crashed the unmodified game (r1, r7). Ours, from Mirage, comes after P8.
 
 ### Output, screen depth and the display
