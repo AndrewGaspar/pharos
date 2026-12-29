@@ -13,6 +13,9 @@ ENGINE_NOTES.md). A LAUNCH is one start of the game and can be repeated alone:
   entry-2d   the same for the monitor's 2D entry: flat, 3D when it's switched on, flat again on auto                             about 3
   labels   Odyssey alone: from the title to the statue on the Akropolis by itself (the Atlantis shortcut, two fast travels), with the map, the
              tracked quest's marker and the bow's sight looked at on the way; then as hand for 12 minutes, for an enemy                  about 16
+  fort     Odyssey alone: from the title to Megara by itself, with a marker set on the fort at its harbour, about 320 m to the south-east, and
+             the climb down. Then as hand for 20 minutes; a line in OUT/do is done here: "ahead 40" runs 40 s towards the marker nearest the
+             middle of the picture, "sight", "dump 3 10", "travel X Y" (3840x2160 places on the map)                                  about 26
 Each also keeps the start-up pictures, up to the title screen (never the main menu: it shows the account's name). Of a frame it keeps
 the draws and, from both eyes, what is around the markers, whoever draws them; of `alert` also every whole picture, half as high.
 Then it writes report.txt: which draws an enemy's group or a pointer had and since when, and how far each part stands apart between
@@ -24,7 +27,7 @@ hang's fix, where --gate has the eight clean launches of hang-runs A with that f
 the profile the hang was found with. A new NVIDIA Xid
 or no Present for 3 s is a hang: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). The instance must be down,
 yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 and the save story-alexandria-port while this runs.
-  --game odyssey   labels, hand and entry-* in Odyssey (Aegis; --mod its package's files). Only labels knows a way through Odyssey's menus: when the log says "yours: into
+  --game odyssey   labels, fort, hand and entry-* in Odyssey (Aegis; --mod its package's files). Only labels and fort know a way through Odyssey's menus: when the log says "yours: into
                 the world", get there and create OUT/world. entry-3d then goes on as hand for 10 minutes, for an alerted enemy. Its instance needs the save
                 odyssey-atlantis-bow, file.aegis=install:aegis.ini and log_file=run:aegis.log. The hang's record isn't asked: it was Origins' head window
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
@@ -44,7 +47,7 @@ here = Path(__file__).resolve().parents[2]
 post = (-831, 3654, 238.5)  # the roof of the guard post near the save (pharos-head, r37 to r47)
 base = hang_record.person | {"stereo.eye_size": "window", "stereo.separation": "32.5",
         "stereo.convergence": "4", "stereo.markers": "1", "reflex.fps_limit": "60"}
-starts = {"alert": {}, "hand": {}, "labels": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"},
+starts = {"alert": {}, "hand": {}, "labels": {}, "fort": {}, "markers": {}, "window": {"head.mode": "miniature", "head.viewer": "eyes"},
           "entry-3d": {"stereo.mode": "auto", "stereo.output": "auto"}, "entry-2d": {"stereo.mode": "auto", "stereo.output": "auto"}}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/marker-look"), ("gate", "~/.cache/pharos-hang/out"),
@@ -58,8 +61,8 @@ W, H = map(int, a.size.split("x"))
 if a.game not in ("origins", "odyssey"): sys.exit(__doc__)
 origins = a.game == "origins"
 ref, port, save = ("ubisoft:3539", "pharos", "story-alexandria-port") if origins else ("ubisoft:5059", "aegis", "odyssey-atlantis-bow")
-if not origins and not set(a.launch) <= {"labels", "hand", "entry-3d", "entry-2d"}: sys.exit("in Odyssey only labels, hand, entry-3d and entry-2d")
-if origins and "labels" in a.launch: sys.exit("labels is Odyssey's")
+if not origins and not set(a.launch) <= {"labels", "fort", "hand", "entry-3d", "entry-2d"}: sys.exit("in Odyssey only labels, fort, hand, entry-3d and entry-2d")
+if origins and {"labels", "fort"} & set(a.launch): sys.exit("labels and fort are Odyssey's")
 # What quiverd's playon.rs (`tell`) sets for the two entries; QUIVER_DISPLAY_TRACKING comes with xr alone.
 told = {e: {"MODE": e[-2:], "STEREO": layout, "SIZE": f"{W}x{H}", "EYE": eye, "HZ": "165"}
         for e, layout, eye in (("entry-3d", "hsbs", f"{W // 2}x{H}"), ("entry-2d", "mono", f"{W}x{H}"))}
@@ -382,7 +385,7 @@ class Launch:
             code, text = sh(here / "tools/lab/dt", "--instance", I, "--story", timeout=330)
             self.check()
             if code: raise Stop(1, "not in the story: " + text.strip()[-300:])
-        elif self.name != "labels" or not self.shortcut(): self.yours("into the world", "world", 600)
+        elif self.name not in ("labels", "fort") or not self.shortcut(): self.yours("into the world", "world", 600)
         self.quiet = len(self.log())
         self.pause(3)
         self.worker = threading.Thread(target=self.cutter); self.worker.start()
@@ -423,10 +426,11 @@ class Launch:
         self.pause(6); return True
     def click(self, x, y, wait): self.mouse("mousemove", str(x * W // 3840), str(y * H // 2160), "sleep", ".4"); self.press(); self.pause(wait)
     def look(self, x, y=0): self.mouse("mousemove_relative", "--", str(x), str(y)); self.pause(.7)
-    def travel(self, what, x, y):
-        """Fast travel: on the open map the right button, held, on a synchronised point."""
+    def travel(self, what, x, y, mark=None):
+        """Fast travel: on the open map the right button, held, on a synchronised point. `mark`: first the left one, for a marker there."""
         if not self.until("the map", lambda c, s: "map" in s, 40, lambda: self.do("key", I, "m"), 15): return False
         self.pause(2); self.step = f"map before {what}"; self.dump(2, 10)
+        if mark: self.click(*mark, 1.5); self.step = "map with the marker"; self.dump()
         def hold():
             self.mouse("mousemove", str((x - 4) * W // 3840), str((y - 2) * H // 2160), "sleep", ".3", "mousemove", str(x * W // 3840), str(y * H // 2160), "sleep", ".6")
             self.press(3, 3)
@@ -442,12 +446,42 @@ class Launch:
         (to / f"{port}.ini").write_text("\n".join(lines))
         return to
     def yours(self, what, until, seconds):
-        for f in (until, "step"): (out / f).unlink(missing_ok=True)
+        for f in (until, "step", "do"): (out / f).unlink(missing_ok=True)
         self.note(f"yours: {what}, until {out / until} is there"); end = time.time() + seconds
         while not (out / until).exists():
             if time.time() > end: return self.note(f"!! nobody created {until}")
             if (out / "step").exists(): self.step = (out / "step").read_text().strip() or self.step
+            if (out / "do").exists():
+                words = (out / "do").read_text().split(); (out / "do").unlink(); self.asked(words)
             self.pause(.5)
+
+    def asked(self, words):  # one that fails is a note, as long as the game runs
+        verbs = {"ahead": self.ahead, "sight": self.sight, "dump": self.dump, "travel": lambda x, y: self.travel("the place asked for", x, y)}
+        try: verbs[words[0]](*map(int, words[1:])); self.note(f"done: {' '.join(words)}")
+        except (KeyError, IndexError, ValueError, TypeError) as e: self.note(f"!! not understood: {words} ({e})")
+        except Stop as e:
+            if self.over or e.code != 1 or '"exited"' in lab("status", I, "--json", timeout=20)[1]: raise
+            self.note(f"!! {' '.join(words)}: {e}")
+    def ahead(self, seconds):
+        """Runs towards the marker with a distance that is nearest the middle, looking again every 5 s; if none is in the picture, the
+        first one on a turn to the right. Which one it is, the pictures say: with a quest tracked there are two."""
+        def aim():
+            for _ in range(4):
+                x = min((g["at"][0] for g in self.dump()[0] if {"LABEL", "icon"} <= {q["name"].split()[2] for q in g["parts"]}), key=abs, default=None)
+                if x is None or abs(x) < .06: return x
+                self.look(int(x * 300))  # half a picture is about 30 degrees, and a turn about 3800
+            return x
+        end = time.time() + seconds
+        while time.time() < end:
+            turns = 0
+            while aim() is None:
+                if (turns := turns + 1) > 16: return self.note("!! ahead: no marker with a distance all round")
+                self.look(240)
+            self.mouse("keydown", "w", "sleep", "5", "keyup", "w"); self.pause(.3)
+    def sight(self, frames=3, every=10):
+        self.mouse("mousedown", "3")
+        try: self.pause(2); self.dump(frames, every)
+        finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
 
     def dump(self, frames=1, every=4, wait=True):
         with self.lock: want = self.frames + frames
@@ -533,14 +567,24 @@ class Launch:
         if origins: self.full_hud()
         self.yours("the rest", "end", 900 if origins else 600)
 
+    def leg(self, what, do):  # one that fails is a note: the start goes on, and what it missed can be done by hand
+        self.step = what
+        try: return do()
+        except Stop as e:
+            if self.over or e.code != 1 or '"exited"' in lab("status", I, "--json", timeout=20)[1]: raise
+            self.note(f"!! {what}: {e}")
+    def down(self):  # from what one stands on after a fast travel
+        hold = lambda key, t: self.mouse("keydown", "c", "keydown", key, "sleep", str(t), "keyup", key, "keyup", "c")
+        hold("w", 5); self.pause(1); hold("s", 6); self.pause(1)
+        self.until("the ground", lambda c, s: c.startswith("explore") and "climb" not in c, 40, lambda: hold("s", 4), 6)
+    def fort_(self):
+        """The map after the altar was recorded in aegis-entry r4: Megara's temple is synchronised. The fort isn't drawn on it; its place comes from a
+        published picture of the same map, by the coast around it. Not yet done in the game."""
+        if self.leg("first travel", lambda: self.travel("the altar", 214, 966)) and self.leg("second travel", lambda: self.travel("Megara", 971, 1173, (1108, 1236))):
+            self.leg("climbing down", self.down)
+        self.step = "fort"; self.yours("the rest (the marker is on the fort)", "end", 1200)
     def labels_(self):
-        def alive(): return '"exited"' not in lab("status", I, "--json", timeout=20)[1]
-        def leg(what, do):  # one that fails is a note: the start goes on, and what it missed can be done by hand
-            self.step = what
-            try: return do()
-            except Stop as e:
-                if self.over or e.code != 1 or not alive(): raise
-                self.note(f"!! {what}: {e}")
+        leg = self.leg
         def quest():
             """Once round, then back to where a marker had its distance under it. A turn is about 3800 (aegis-entry r2)."""
             marked = lambda found: any({"LABEL", "icon"} <= {q["name"].split()[2] for q in g["parts"]} for g in found)
@@ -552,17 +596,9 @@ class Launch:
             self.note(f"a marker with its distance: {'none' if seen is None else f'look {seen} of 16'}")
             if seen is None: return
             for x, y in ((0, 0), (60, 0), (60, 0), (-180, 0), (-60, 0), (120, 60), (0, -120)): self.look(x, y); self.step = f"quest marker {x} {y}"; self.dump()
-        def sight():
-            self.mouse("mousedown", "3")
-            try: self.pause(2); self.dump(3, 10)
-            finally: lab("exec", I, "--", "xdotool", "mouseup", "3")
-        def down():
-            hold = lambda key, t: self.mouse("keydown", "c", "keydown", key, "sleep", str(t), "keyup", key, "keyup", "c")
-            hold("w", 5); self.pause(1); hold("s", 6); self.pause(1)
-            self.until("the ground", lambda c, s: c.startswith("explore") and "climb" not in c, 40, lambda: hold("s", 4), 6)
         leg("at the start", self.dump); leg("quest at the start", quest)
         if leg("first travel", lambda: self.travel("the altar", 214, 966)) and leg("second travel", lambda: self.travel("the Akropolis", 1930, 1462)):
-            leg("quest", quest); leg("sight", sight); leg("climbing down", down)
+            leg("quest", quest); leg("sight", self.sight); leg("climbing down", self.down)
         self.step = "guard"; self.yours("the rest (guards stand on the Akropolis' square)", "end", 720)
 
     def expect(self, what, line, since=0):

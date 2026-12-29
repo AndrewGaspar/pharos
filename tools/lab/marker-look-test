@@ -7,7 +7,8 @@ It answers with the screens, waits and errors of aegis-entry r2 and r3 (2026-12-
   nomenu    the main menu never comes: by hand
   frozen    no Present, and it doesn't go on: 5, instance down
   exited    the game ends on the map: 1, instance down
-  playing   somebody starts a game: 3, instance down"""
+  playing   somebody starts a game: 3, instance down
+  fort      the way to Megara with the marker on the fort, then a line to do, one nobody understands, and one towards a marker out of the picture"""
 import json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 here = Path(__file__).resolve()
@@ -78,10 +79,12 @@ def quiver(root, case, args):
             if p == "main" and near(620, 972): plan("atlantis", (.8, "menu", menu), (0, "menu", menu))
             elif p == "atlantis" and near(2590, 1000): plan("sure", (.3, "menu", menu), (0, "confirm", ["confirm", "backdrop"] + menu))
             elif p == "heroes" and near(2290, 1150): plan("hero", (.3, "menu", menu + ["photo"]), (0, "confirm", ["confirm", "photo", "map_card"] + menu))
-            elif p == "map" and button == "3" and held >= 2.5 and near(*((214, 966) if st["maps"] == 1 else (1930, 1462))):
+            elif p == "map" and button == "3" and held >= 2.5 and near(*((214, 966) if st["maps"] == 1 else (971, 1173) if case == "fort" else (1930, 1462))):
                 if case == "slow" and not st["missed"]: st["missed"] = True
                 elif case != "stuck": plan("world", *loading); st["done"].append("travel")
+            elif p == "map" and button == "1" and near(1108, 1236): st["done"].append("mark")
             elif button == "3" and p == "world" and not held: st["done"].append("aim")
+        if "w" in x and "c" not in x: st["done"].append("run")
         if "c" in x and "keydown" in x: st["done"].append("down " + x[x.index("keydown", x.index("keydown") + 1) + 1])
         save()
     elif verb == "shot": pass
@@ -99,22 +102,29 @@ def run(case):
         quick = f"import runpy,sys,time;t,s=time.time,time.sleep;b=t();time.time=lambda:b+(t()-b)*{FAST};time.sleep=lambda x:s(x/{FAST});import threading;w=threading.Event.wait;" \
                 f"threading.Event.wait=lambda e,x=None:w(e,x and x/{FAST});sys.path.insert(0,{str(here.parent)!r});sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')"
         p = subprocess.Popen([sys.executable, "-c", quick, os.environ.get("LOOK", str(here.with_name("marker-look"))), "--game", "odyssey", "--instance", "fake", "--mod", str(d / "mod"), "--build", build, "--size", "640x360",
-                              "--out", str(out), "--gate", str(d / "gate"), "--free", str(d / "free"), "labels"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              "--out", str(out), "--gate", str(d / "gate"), "--free", str(d / "free"), "fort" if case == "fort" else "labels"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              env=os.environ | {"PATH": f"{d}/bin:{os.environ['PATH']}", "QUIVER_LAB_ROOT": str(root)})
         lines, hand = [], []
         for line in p.stdout:
             lines.append(line.rstrip())
             if any(l.startswith("## ") for l in lines): continue  # the report says it again
             if "yours: into the world" in line: hand.append("menu"); (out / "world").touch()
-            if "yours: the rest" in line: hand.append("rest"); (out / "end").touch()
+            if "yours: the rest" in line:
+                hand.append("rest")
+                if case == "fort": (out / "do").write_text("sight 2 5")
+                else: (out / "end").touch()
+            if case == "fort" and "done: sight" in line: (out / "do").write_text("jump")
+            if case == "fort" and "not understood" in line: (out / "do").write_text("ahead 30")
+            if case == "fort" and "done: ahead" in line: hand.append("ahead"); (out / "end").touch()
             if case == "playing" and "at the altar" in line: (d / "busy").touch()
         code = p.wait(); st = json.loads((root / "state.json").read_text()); text = "\n".join(lines); done = st["done"]
-        want = {"good": (0, ["rest"]), "slow": (0, ["rest"]), "stuck": (0, ["rest"]), "nomenu": (0, ["menu", "rest"]), "frozen": (5, []), "exited": (1, []), "playing": (3, [])}[case]
+        want = {"good": (0, ["rest"]), "slow": (0, ["rest"]), "stuck": (0, ["rest"]), "nomenu": (0, ["menu", "rest"]), "frozen": (5, []), "exited": (1, []), "playing": (3, []), "fort": (0, ["rest", "ahead"])}[case]
         faults = []
         if (code, hand) != want: faults.append(f"exit {code} and by hand {hand}, expected {want}")
         if st["up"] or "down" not in done: faults.append("the instance is up")
         travels = done.count("travel")
         if case in ("good", "slow") and (travels != 2 or "aim" not in done or "down s" not in done or "look 5 of 16" not in text): faults.append(f"the way: {done}")
+        if case == "fort" and (travels != 2 or not {"mark", "aim", "down s"} <= set(done) or "run" not in done or "no marker with a distance" in text): faults.append(f"the way: {done}")
         if case == "good" and "!!" in text.split("## labels")[0]: faults.append("notes of trouble in a good run")
         print(("ok     " if not faults else "FAILED ") + case, *faults, sep="  ")
         if faults or os.environ.get("SHOW"): print("\n".join("    " + l for l in text.split("\n### ")[0].splitlines()[:60]))
