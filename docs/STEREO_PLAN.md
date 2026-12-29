@@ -4,7 +4,7 @@ Decided 2026-12-27: stereo in every port is a really rendered second view, as in
 from depth is not a goal. This plan covers Shadows and Resynced, which are one renderer family
 ([SHADOWS.md](SHADOWS.md)). Differences in Resynced are from its own survey and marked **R**.
 
-No second eye has been drawn yet in either game; the shared base draws one in a test program (measured, offline). Mirage has one (live), through Bifrost; what it taught is in the design below.
+**Resynced has a second eye since 2026-12-28 (live, lab, r16)**, with faults; see "Playable on the Odyssey 3D". Shadows has none yet. Mirage has one (live), through Bifrost; what it taught is in the design below.
 Shadows doesn't start in the lab yet: it quits right after its licence token (live, r1 and r2), so Resynced goes first. **Captured** means seen in the one frame the probe logged in Resynced
 (its run r5, 2026-12-27: opening ship, night, rain, DLSS Quality 1280x720 to 1920x1080, ray tracing "Standard"); Shadows has not
 been run, so for Shadows it is only a strong hint. **Static** means read from the two games' shader banks and executables, or from
@@ -219,7 +219,7 @@ If the game uses a different random pattern per call, zero separation can differ
 
 ### Where it stands
 
-**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**: milestone 1's test there is open, and milestone 4 is prepared.
+**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). In Resynced it has run once (r16, below): milestone 4's strict test failed, milestone 5 was tried by eye, and milestone 1's test in the game is still open.
 
 **Changed after those tests** (2026-12-28): the copy's own texture states are followed (a restart of the right eye began from the states the copies were made in, not those they had); a wait that runs out of time gives nothing back, and 3D goes off if the left eye's contents weren't copied in 5 s; our copies of the picture hold what they read, and are waited for before the swapchain changes its size; a list's scratch memory for the counts stays until its allocator starts again; nothing of ours is given back at the end of the process.
 **On an AMD card the right eye was wrong until then**: buffers were looked up by 47 bits of their address, and AMD's driver on Linux gives addresses above that, so no buffer was found. The right eye traced the rays of the frame in which 3D came on, and shared every buffer that is bound by address. Now both eyes are right there too.
@@ -350,6 +350,94 @@ Stop at the first lost device, protection message or refusal, and report it.
 - Culling on the CPU for the game's own view. The right eye then misses a strip at the picture's edge. Bearable at first; a wider field of view for culling would solve it, and we haven't looked for a way.
 - Memory: the game used 6.4 GB in this frame, and the copies add up to 1.6 to 2.9 GB (estimate from the capture; the base logs its own figure). An 8 GB card can't hold that.
 - Resource calls of newer interfaces that the captured frames didn't show. The base counts unknown calls, by rule 4.
+
+## Playable on the Odyssey 3D
+
+The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3D (G90XF, 3840x2160, eye-tracked), started from Quiver, with DLSS. Written 2026-12-28 after r16.
+
+### What r16 showed
+
+*Live and measured, 2026-12-28*, RTX 5090, 1920x1080, build `e4668ba8264f`, only the group `main` moved, ray tracing and motion blur off, the game's TAA at Quality:
+
+- Both eyes are drawn at 0.01, 0.03 and 0.065 m, in photo mode and for about 40 s in the running game. Solid things, people and water shift with their distance, the sky doesn't. No Xid, no lost device.
+- About 56 pairs a second against about 120 pictures in 2D, both in photo mode: 2.1 times the frame time. What limits it wasn't measured. 2.6 GB more video memory.
+- **The strict test failed:** at distance 0 no pair was equal to the bit. Up to 3 % of the pixels differ, nearly all by 1 or 2 of 255, in sky, mist, water and rain. Cause open.
+- **Our work at submission takes about 1.5 ms a frame** (0.37 finding the blocks, 1.04 reading them, 0.10 moving). The limit is 0.44 ms, and the test program needs 0.3.
+- In the right eye only: rain and flying debris don't shift; edges are jagged and rope textures blurred, also at rest; lantern light has square dark patches.
+
+**Zero separation can't find everything.** With both eyes in one place, the left eye's data in the right eye's hands looks right. A wrong history or motion vector shows only at a distance, so each step below is also judged there.
+
+### Rows 9 and 13: probably two faults with one cause
+
+- *Captured (`g-l1`, one frame at rest):* a 512-byte block, mostly at `b0/space4` and `b0/space2`, holds two matrices to clip space, at rows 9 and 13. 89 G-buffer draws and 36 blended draws at half resolution bind it at `b0/space4`. Neither row moves today.
+- *Captured:* **row 9 is this view's view-projection.** Wherever both were recognised it equals row 32 of the main block that the same draw binds, in shadow maps too.
+- *Captured:* row 13 is the main camera's view-projection, even in shadow map draws. In 16 of the 36 blended draws it is another matrix, not a camera in the world: probably "object to the previous picture" for things that move by themselves. That row 13 belongs to the previous frame is inferred; at rest the two frames are alike.
+- *Static:* TAA itself is sound. `TemporalAA` and `ReprojectHistory` go from depth to the previous picture through rows 79 to 82, 4 to 6 and 44 to 47 of the main block, and rows 4 and 44 move. Its own blocks, `b0/space2` (160 bytes) and `b0/space6` (48), are read as sizes, tile numbers and blend factors: no camera, nothing to move.
+  `TAAReprojectDepth` has a matrix of its own (`b0/space2`, 92 bytes, rows 0, 1 and 3) from this picture to the previous one. Without a turn it is the same for both eyes; while turning it is a little off.
+  Where a motion vector was drawn, TAA uses that instead of the camera.
+- *Inferred:* rain is placed with row 9, so it doesn't shift. Motion vectors are the pixel's new place minus the place by row 13; with row 13 unmoved they are off by the whole parallax. TAA then looks for near things in the wrong place and drops or smears its history. **DLSS would get the same wrong vectors.**
+- **The camera search misses the 16 blended draws**, since their row 13 holds no place in the world. A simpler rule covers every matrix to clip space, whatever object it carries: a step of `d` to the right takes `P00 * d` off the last number of its first row (`P00`: the projection's first number) and changes nothing else.
+  Checked with the captured matrices: the other three rows change by less than 0.000001 per metre.
+- *Against it:* the shaders that read the block are materials, which aren't in the bank, and some read rows 9 and 13 as whole numbers. Moving them has never been tried.
+- *The other explanation*, a history texture both eyes share, is unlikely: what the GPU writes has a copy, and the log named no texture that both write. It isn't excluded.
+
+### The light clusters
+
+- *Static:* the shaders sort lights into a grid around the camera. `b0/space5` (16,384 bytes) has one row for each light: its place in xyz, relative to the camera, and its reach in w, negative for a cone. `b0/space3` (72 bytes) holds the size of the grid and its cells, and `b0/space4` how depth is divided: neither has to move.
+- *Captured (r11):* the version called "Omnidirectional" ran, whose grid reaches equally far in all six directions.
+- *Inferred:* the right eye looks its cell up from its own place, but the lights were sorted from the left eye's. At a cell's border a light is then missing, which gives square dark patches.
+- **To build:** in the right eye's copy, move each light's xyz against the eye's step. Our search can't find these rows, because the places are relative, so this needs a rule of a new kind. Whether the axes are the world's or the view's has to be read from values. How decals are sorted (`ClusteredDecalsCull*`) wasn't read yet.
+
+### Steps to get there
+
+| | What | Known | Needs a run or capture | Passes if | Risk |
+|---|---|---|---|---|---|
+| P1 | **Rows 9 and 13 as two groups**, `now` and `before`, switched one at a time at 0.065 m. For the first look only a new rows file; the build with live groups is merged. Then the clip-space rule, for things that move by themselves | above | the run itself. One capture with TAA on and the camera moving settles which row is which | `now`: rain shifts. `before`: edges as smooth as the left eye's | A row read as a whole number could set a loop's length. The build leaves a block alone if a value can't be a coordinate. After aec6fd9c303bef63f's one-eye run of the same rows |
+| P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
+| P3 | **Light clusters:** the grids of lights (and decals) | static: the lights in `b0/space5` stand relative to the left eye (below) | one capture of that block's values, for the direction of its axes | no dark squares at the mast's lantern at 0.065 m | wrong places give missing or needless lights in a cell. Only coordinates change, no counts. A group of its own |
+| P4 | **Submission under 0.44 ms:** reading is two thirds of it | measured above | timers in the game | the log's three figures add up to less | none for the picture |
+| P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
+| P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
+| P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
+| P8 | **Frame rate** | 56 pairs at 1080p | 3840x2160 with DLSS Performance and Quality, GPU load | 60 pairs a second, or 45 with frame generation at 2x (judgement) | the second eye may cost too much at this size: then share shadow maps and probes first (milestone 10) |
+| P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | the lab-only guard is in the code | long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
+
+P1 to P4 can share one start. After P5 and P6 the person can try it. Ray tracing stays off until then.
+**One wrong picture after a live change is acceptable** (coordinator, 2026-12-28): changes of distance or groups needn't be seamless. Writing over a block that the GPU may still be reading stays forbidden, because that can hang it.
+
+### DLSS for each eye
+
+Players will use DLSS, so TAA is only the first check.
+
+- **Captured:** Resynced calls Streamline once a frame, for viewport 0, with colour in, colour out, depth and motion vectors in the call. The HUD comes later.
+- **First way, taken from Mirage** (`bifrost_game_ngx.cpp`, live there): below Streamline, at the exports of `_nvngx.dll` (create, evaluate, release). Each DLSS feature of the game gets a second one with its own handle and history, evaluated on the right list with that eye's textures. The game's model and quality stay in use.
+  Streamline should end up there too (inferred, not seen in Resynced).
+- **Second way:** a second Streamline call for viewport 1, with constants and options of its own. Only if the first doesn't work; whether this Streamline takes a second viewport is unknown.
+- The jitter is the same in both eyes. History is reset for both at a cut, and for the right eye when it starts again.
+- The base refuses 3D today while DLSS draws. That refusal goes only when both evaluations are confirmed in the log.
+- **It depends on P1:** motion vectors that are wrong for TAA are wrong for DLSS.
+- The game's own frame generation stays off: turning it off crashed the unmodified game (r1, r7). Ours, from Mirage, comes after P8.
+
+### Output, screen depth and the display
+
+- **The monitor doesn't need a wider picture.** Origins sends it half side by side: the game's window is 3840x2160, each eye is squeezed to 1920x2160, and a window tag tells HypXRland to split it. For Resynced this means that our last step writes both eyes into the game's own back buffer. `show=middles` already does nearly that, but cuts instead of squeezing.
+- **Full width** (3840x1080 for a stream or glasses) needs a swapchain twice as wide or a one-eye window. It comes after P6.
+- **Screen depth.** Today everything lies behind the screen or on it, because the eyes look in parallel. First version: shift each eye's picture sideways by half the parallax of the chosen distance, after DLSS and before the HUD (`ComposeUICompute`), so that the HUD stays at the screen.
+  At 0.065 m and a screen at 3 m that is about 14 of 1920 pixels for each eye, and a strip as wide is lost at one side (calculated with r5's projection). Later: an off-centre projection, which loses nothing but needs rules for every matrix that contains one.
+
+### What comes over from our other ports
+
+| Part | From | For Resynced |
+|---|---|---|
+| Second DLSS feature per eye | Mirage, `bifrost_game_ngx.cpp` | take over; the lookup of the right eye's textures and list is ours |
+| Packing both eyes, swap, pointer at its depth | Mirage, `EyePack` in `bifrost_pack.*` | take over nearly as it is (Direct3D 12) |
+| Quiver's display variables | `core/launch_display.h` | take over; Origins and Odyssey obey it, Mirage only logs it |
+| Window tag, "3D on this display" | Origins, `stereo/show_gate.h`, `core/hyprland.*` | the rules yes; the calls around the swapchain are Direct3D 11 there and have to be written |
+| Option names: mode, separation, screen depth, swap | `dist/options/catalogue.toml` | the same names |
+| Full width, one-eye window | Mirage, `bifrost_present.cpp`, `fanous_window.cpp` | later. Mirage hasn't sent full width to a display yet either |
+| Frame generation in 3D, paced | Mirage, `bifrost_guides.cpp`, `bifrost_pacer.cpp` | later. It takes motion and depth from the DLSS call, so after P5 |
+| Scene without the HUD | Mirage draws it from its own interface pass | not reusable: Resynced composes its HUD in a compute pass |
+| Moving the camera's constants | none | Mirage has one camera block; ours are many, by rule |
 
 ## GPU cost
 
