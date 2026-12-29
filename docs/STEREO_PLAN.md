@@ -556,6 +556,36 @@ It runs what the person would get: `sternlight-0.1.0-dev.5`, which is dev.4 with
 **The steps are written** as commands of the lab script (r23 is start A, r24 start B) and were rehearsed on 2026-12-28 against a stand-in for the game: menus, loads, a new game, restored saves. The stand-in knows only what earlier runs showed; its Load page, map and benchmark are guesses. Each step refuses until somebody has looked at the picture before it, and a small program compares the two eyes of each pair: equal, all shifted alike, depth, right half black, right eye old. **New Game in start B** is allowed in the lab's clone on three conditions, which the script checks: the network setting is `quiver-only` right before the launch; the clone holds the fixture `opening-ship` before and again afterwards; the person's own saves have the same checksums before and after. No launch while a screen of the person's machine is awake. **Not covered:** 3840x2160, `show=sbs`, HDR, ray tracing, films later in the story, cutscenes by day, shops. **Afterwards:** which of (a), (b), (c) above is needed.
 The order, with at most five starts a day: r20, r21, r22 (3840x2160, the size the person will play at), start A, P10; on the next day start B and the start for new fixtures. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
 
+#### The starts of 30 December 2026 (planned, none run)
+
+Each on its own word from the coordinator, in this order.
+
+**1. Start B again (r25)**, with 0.1.0-dev.6, which repairs r24's still right eye, and the game's own frame generation at **4x** in the clone's ini, which is what the person uses. All steps as in the table above, and two more:
+
+| | Step | Must be seen | Stops |
+|---|---|---|---|
+| 1b | The log, right after the launch and again in the world | "NVIDIA's generator is kept off, but the finished picture comes through its queue: that is repeated for the right eye" | the line is missing in the world: the repair isn't at work. "3D goes off: the right eye's picture stands still while the left one's changes": the package has found the fault itself. It tries 3D again up to three times; this run ends at the first |
+| 2b | Right after the first screens: the pairs of the films, then eight pairs about 1 s apart at the Animus screen. The game's window has six buffers with frame generation set, so at least two of eight pairs come from the same one | the right eye changes wherever the left one does | two pairs whose left halves differ and whose right ones are equal byte for byte. The run ends there. Every later set of pairs is checked too |
+
+The check finds r24's fault in r24's own pictures: in the four pairs of its loading screen, and in those of its films and message boxes taken together. It finds none in r23's two loading screens, where the right eye was in order (measured, offline). A screen that hardly moves proves nothing, and the check says so.
+
+**2. P10**, with the time of each pass as its last step, frame generation off. It runs with `PROTON_NO_NTSYNC=1` as well, for the same reason as r24.
+
+**3. The lab build with frame generation in 3D (r26)**, the game's own at 4x in the ini and held off. It is F0 and F4 of the plan for frame generation in 3D, and the splash pairs. The virtual display runs at 240 Hz, because the build holds the game to the display's rate divided by the multiplier.
+
+| | Step | Must be seen | Stops or skips |
+|---|---|---|---|
+| 1 | The world, photo mode, our generation off, 3D on; 0, 0.01 and 0.065 m with nine groups | as in r23 | as in r23 |
+| 2 | The splashes in the running world: simulated for each eye, and once for both. Our generation stays off, so only the splashes change | spray at the same depth, and nothing hanging | takes about 55 of the mission's 120 s |
+| 3 | Quit to Memories and load again, which begins the 120 s anew | the pair as before | |
+| 4 | Our generation at 2x, 3x, 4x, 12 s each | the log's rate is the multiplier times the drawn pictures, within 0.15 | a wrong rate, or it doesn't come on: no higher one, and 3D goes on without it |
+| 5 | With 4x: eight pairs; the pause menu; quit to the main menu; a load | the right eye changes; pages equal | 3D goes off twice in the same kind of step |
+| 6 | Quit to Desktop with both on | the process ends by itself | still there after 60 s |
+
+Our swapchain then lies under Streamline's, which has not run anywhere yet. The saved pairs are the drawn pictures, and whether the generated ones look right on the monitor a lab screenshot can't settle: the log gives their pace, and the person's eye must give the rest.
+
+**Rehearsed** on 2026-12-29 against the stand-in for the game, which now has a window of six buffers with a still right eye as a fault. That shows that the steps fit together and that the check stops the run. It shows nothing about Streamline, the pace of generated pictures or the splashes: there the stand-in only repeats the log's words.
+
 ### The first start with `dlss=1`
 
 Before it: the fourth build, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `convergence=0`, `tails=0`, `cached` absent, groups `main,mvpbefore,mvpnow`, the game's DLSS on Quality, its frame generation and ray tracing off, 1920x1080. Stop at the first Xid, lost device or refusal of the game. Each step needs the one before.
