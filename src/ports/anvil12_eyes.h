@@ -415,7 +415,7 @@ void want(const Wish& wish);
 HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HRESULT(IUnknown*)>& make);
 void camera(const float* block);  // the main view's constants, as the game wrote them
 bool caught(ID3D12CommandQueue* queue, const std::shared_ptr<hud::Clean>& clean);  // its lists were submitted; true: a frame has it, and holds it as long as it is used
-void sent();                      // the lists of guides() were submitted: what the camera is now belongs to them
+void sent(ID3D12CommandQueue* queue, bool both);  // the lists of guides() were submitted there, just now: what the camera is now belongs to them. Not both: the left eye's alone
 // After both eyes' DLSS, on their lists: copies of motion and depth, moved to the side by as much as the pictures (`by` of `width` pixels).
 void guides(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, const NVSDK_NGX_Parameter* params, int flags, int by, UINT width, bool reset);
 bool resizing(IDXGISwapChain* chain);       // before the swapchain's buffers change; false: they can't

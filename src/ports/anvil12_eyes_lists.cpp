@@ -1306,7 +1306,15 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
       if (auto* l = g_lists.find(lists[i]); !l || !l->active) ++without;
     submitted(queue, without);
   }
-  if (!twice) return real<&Q::ExecuteCommandLists>(queue, n, lists);
+  if (!twice) {
+    real<&Q::ExecuteCommandLists>(queue, n, lists);
+    for (UINT i = 0; i < n; ++i)  // what was recorded for generated frames runs all the same, so it isn't free yet
+      if (auto* l = g_lists.find(lists[i]); l && g_set.generate && !l->sent.empty()) {
+        for (auto& s : l->sent) *s = true;
+        generate::sent(queue, false);
+      }
+    return;
+  }
   // Another thread's lists on this queue may count on what ours copies, so they come after it.
   auto& order = order_of(queue);
   std::lock_guard guard(order);
@@ -1326,7 +1334,7 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     if (auto* l = g_lists.find(lists[i]); l && l->active) {
       if (!l->copies.empty()) record::sent(queue, l->copies);
       for (auto& s : l->sent) *s = true;
-      if (g_set.generate && !l->sent.empty()) generate::sent();
+      if (g_set.generate && !l->sent.empty()) generate::sent(queue, true);
       for (auto& h : l->huds)
         if (hud::holds(h) && generate::caught(queue, h.clean)) {  // the frame holds it now; else the allocator goes on doing so
           std::lock_guard guard2(g_kept_lock);

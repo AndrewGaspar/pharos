@@ -68,7 +68,8 @@ struct View {
 struct Turn {  // of the views that one frame's two lists use. They aren't written anew before the GPU is done with them
   std::shared_ptr<Guides> guides;
   std::shared_ptr<std::atomic<bool>> sent;
-  UINT64 number{}, value{};  // value: of the session's fence, once the lists were sent
+  UINT64 number{}, value{};  // value: of the session's `fence`, once its picture was presented
+  ComPtr<ID3D12Fence> fence;
   float jitter[2]{};
   bool reset{}, jittered{}, inverted{};
   // As the frame was drawn: with the next one these can be others.
@@ -78,6 +79,7 @@ struct Turn {  // of the views that one frame's two lists use. They aren't writt
   double aside{};
   // As the lists were sent. By the time the picture is presented, from another thread perhaps, the game can have begun the next frame.
   bool ready{}, viewed{}, taken{};
+  bool unused{};  // sent for the left eye alone: no picture is made from it
   std::shared_ptr<hud::Clean> clean;  // null: the HUD's pass didn't run, or `twice`
   bool twice{};
   unsigned frame{};
@@ -92,12 +94,15 @@ struct Converter {
   bool tried{};
   std::vector<std::shared_ptr<Guides>> sets;  // those that nobody else holds are free
   Turn all[turns];
+  struct {
+    ComPtr<ID3D12Fence> fence;
+    UINT64 value{};
+  } ran[turns];  // one for each turn, on the queue that its lists were sent to. It outlives what the turn holds
   UINT64 number{};
 };
 std::mutex g_guides_lock;
 auto& g_converter = aco::kept<Converter>();
 unsigned g_twice{};  // rises while the game sends DLSS more than once between two presents. With g_guides_lock
-UINT64 g_done{};  // of the session's fence, as last looked. With g_guides_lock
 
 bool open_converter() {
   auto& c = g_converter;
@@ -118,10 +123,20 @@ DXGI_FORMAT read_as(DXGI_FORMAT f) {  // depth and motion textures are often mad
     default: return f;
   }
 }
+bool passed(ID3D12Fence* fence, UINT64 value) {
+  const UINT64 now = fence ? fence->GetCompletedValue() : 0;
+  return value && now != ~0ull && now >= value;
+}
+// The card is done with a turn's lists, and with ours that read what they made. Each by its own fence: DLSS can run on another queue than the swapchain's, and
+// another swapchain brings another session, whose fence begins at 0.
+bool finished(const Turn& t) {
+  const auto& ran = g_converter.ran[&t - g_converter.all];
+  return t.ready && passed(ran.fence.Get(), ran.value) && (t.unused || passed(t.fence.Get(), t.value));
+}
 Turn* free_turn() {
   for (auto& t : g_converter.all) {
     const bool dropped = t.sent && !*t.sent && t.sent.use_count() == 1;  // its list was begun again without being sent
-    if (!t.sent || dropped || (t.value && t.value <= g_done)) return &t;
+    if (!t.sent || dropped || finished(t)) return &t;
   }
   return nullptr;
 }
@@ -406,32 +421,30 @@ struct Session {
     const Turn *oldest{}, *newest{};
     unsigned n = 0;
     for (auto& t : g_converter.all)
-      if (t.ready && t.number > taken) ++n, oldest = !oldest || t.number < oldest->number ? &t : oldest, newest = !newest || t.number > newest->number ? &t : newest;
+      if (t.ready && !t.taken) ++n, oldest = !oldest || t.number < oldest->number ? &t : oldest, newest = !newest || t.number > newest->number ? &t : newest;
     const bool own = n && newest->thread == GetCurrentThreadId();
     several = n > (own ? 1 : 2) || (n && g_twice > 2);
     const Turn* best = several || own ? newest : oldest;
     if (!best) return false;
     taken = best->number;
-    for (auto& t : g_converter.all) t.taken |= t.number <= taken;
+    for (auto& t : g_converter.all) t.taken |= t.ready && t.number <= taken;
     out = *best;
     return true;
   }
   void sent_turns() {  // the fence's next value tells when the GPU has done with this frame's views. After all of the frame's lists
     bool any = false;
     std::lock_guard guard(g_guides_lock);
-    const auto over = [&](const Turn& t) { return t.ready && t.number <= taken && !t.value; };  // one that waits for its present stays
+    const auto over = [&](const Turn& t) { return t.taken && !t.unused && !t.value; };  // one that waits for its present stays
     for (auto& t : g_converter.all) any |= over(t);
     if (any && SUCCEEDED(queue->Signal(fence.Get(), value + 1))) {
       ++value;
       for (auto& t : g_converter.all)
-        if (over(t)) t.value = value;
+        if (over(t)) t.value = value, t.fence = fence;
     }
-    g_done = fence->GetCompletedValue();
-    if (g_done == ~0ull) g_done = 0;
     for (auto& t : g_converter.all)
-      if (t.value && t.value <= g_done) t.guides.reset(), t.clean.reset();
+      if (finished(t)) t.guides.reset(), t.clean.reset();
     for (auto& s : slots)  // at 2x eight of them are eight frames
-      if (s.value <= g_done) s.let_go();
+      if (passed(fence.Get(), s.value)) s.let_go();
   }
 
   bool ready_overlay() {
@@ -730,10 +743,16 @@ void camera(const float* block) {
   g_view = v, g_viewed = true;
 }
 
-void sent() {
+void sent(Q* queue, bool both) {
   std::scoped_lock guard(g_guides_lock, g_camera_lock);
   for (auto& t : g_converter.all)
     if (t.sent && *t.sent && !t.ready) {
+      auto& ran = g_converter.ran[&t - g_converter.all];
+      if (SUCCEEDED(queue->Signal(ran.fence.Get(), ran.value + 1))) ++ran.value;
+      if (!both) {
+        t.ready = t.taken = t.unused = true;
+        continue;
+      }
       static unsigned last;
       t.viewed = g_viewed, t.view = g_view, t.frame = g_frame, t.thread = GetCurrentThreadId(), t.ready = true;
       if (std::exchange(last, t.frame) == t.frame) g_twice = std::min(g_twice + 2, 100u);
@@ -809,6 +828,8 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
   }
   auto* t = free_turn();
   if (!t) return EYES_NOTE("the card is %u frames behind: one goes without generated pictures", turns);
+  auto& ran = all.ran[t - all.all];
+  if (!ran.fence && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ran.fence)))) return EYES_NOTE("no fence for motion and depth: no frames are generated");
   *t = {};
   t->guides = *free, t->sent = std::make_shared<std::atomic<bool>>(false), t->number = ++all.number;
   t->jitter[0] = part(NVSDK_NGX_Parameter_Jitter_Offset_X, 0), t->jitter[1] = part(NVSDK_NGX_Parameter_Jitter_Offset_Y, 0);
@@ -876,10 +897,10 @@ bool settled() {
 void give_back() {
   Alone alone(nullptr);
   g_limit = 0;
-  const auto s = session(nullptr);
-  if (!s) return;
-  if (!s->give_back()) return ACO_LOG("eyes: what the generated frames need stays: the card isn't done with it");
-  s->failed = nullptr;
+  if (const auto s = session(nullptr)) {
+    if (!s->give_back()) return ACO_LOG("eyes: what the generated frames need stays: the card isn't done with it");
+    s->failed = nullptr;
+  }
   std::lock_guard guard(g_guides_lock);  // the GPU is idle, and no list with 3D is left
   for (auto& t : g_converter.all) t = {};
   g_converter.sets.clear(), g_twice = 0;
