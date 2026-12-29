@@ -280,7 +280,10 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `compare` | 0 | every so many frames both pictures are compared, and the log says how many pixels differ and where |
 | `record` | 0 | a new number writes down one frame: see below |
 | `save` | 0 | a new number saves both pictures as `eyes-<frame>-left.ppm` and `-right.ppm` in the run folder |
-| `show` | left | `right`, or `middles`: the middle half of each eye side by side |
+| `show` | left | `right`; `middles`: the middle half of each eye side by side; `sbs`: both eyes, half the width each, for a display that splits the picture; `diff` |
+| `convergence` | 0 | metres to the screen. 0: the eyes look in parallel and the horizon lies on it. Needs `dlss=1` and DLSS |
+| `swap`, `cursor` | 0, `depth` | with `show=sbs`: the eyes change sides; `system` leaves the mouse pointer to the system |
+| `dlss` | 0 | 1 gives the right eye a DLSS of its own (read once) |
 | `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
 | `helpers` | 5 | threads that share the work at a submission (read once) |
 | `cached` | 0 | the exact size in bytes of a game heap for constants that the CPU should be able to read quickly (read once); see "Submission" below |
@@ -361,13 +364,15 @@ Stop at the first lost device, protection message or refusal, and report it.
 Built 2026-12-28, not yet run in a game. What each group should cure is in "Playable on the Odyssey 3D".
 
 - **New groups for Resynced** in `tools/probe/view-rows/resynced.txt`, all off until named in `groups`: `mvpnow` and `mvpbefore` (the compute pass that makes two matrices for each object; its result has a copy for each eye),
-  `before`, `lamps` and `particles`.
+  `before`, `lamps` and `particles`. *Live in the view build (r18, DLL 09b50d9f, one picture, not this build):* `mvpbefore` takes the smear off ropes and beams at 0.5 m; `mvpnow` and `before` change nothing visible.
+  Use `groups=main,mvpnow,mvpbefore`; `mvpnow` goes along for consistency. At 0.5 m pieces of the cloth on the rail were missing in every setting, not seen at 0.1 m; culling with the unmoved view is a guess.
 - **The clip-space rule.** `c0` in the rows column says that a matrix to clip space starts at row 0, whatever object it carries. The right eye gets `P00 * distance` off the last number of its first row. A matrix that isn't one, or with a number that isn't finite,
   is left alone and the log says so once a group. A row that the camera search has already moved isn't moved again. `unnamed@26,54` chooses pipelines without a name by the formats of their targets. The view build skips clip rules.
 - **A new distance or new groups while 3D runs** now wait until the GPU has finished everything, between two frames. If it doesn't finish within 100 ms, the old ones stay and it is tried again 16 frames later. This replaces "rows are only added" for live changes;
   within a frame a block that was submitted still only gets rows added.
 - **`record`** writes for one frame: the motion texture of both eyes after each time the G-buffer was drawn (raw, `eyes-<frame>-motion-left-<size>.rgba`), with count, place and size of the largest difference in the log; and `eyes-<frame>-blocks.txt`, the main camera's
-  block and `b0/space4` of G-buffer draws and of `ClusteredDecalsCull*`, as each eye gets them. At most 96 blocks and 12 textures.
+  block and `b0/space4` of G-buffer draws and of `ClusteredDecalsCull*`, as each eye gets them. At most 96 blocks and 24 textures. The log names the distance and groups of that frame, and counts the pixels that are still in the left eye and move in the right one: the measure
+  while the camera stands. Resynced never clears this texture (*captured*), so pixels that nothing was drawn on hold leftovers.
 - **The log** names, once each and at most 48 times, what only the left eye's copy fills, with name, size and format. A compared pair with pixels that differ by more than 10 gives their number, box and worst pixel, and the first such pair at distance 0 is saved.
   A listed field that is only partly inside its block is named too.
 
@@ -385,6 +390,23 @@ Built 2026-12-28, not yet run in a game. What each group should cure is in "Play
 - **`cached=45088768`** makes the game's heap of exactly that size in ordinary memory that the CPU reads quickly. The GPU then reads the left eye's constants across the bus, as it does the right eye's today. It changes a heap of the game, and the game would be told the changed properties if it asked,
   so it is off, waits for the review, and has never run in a game. If the driver refuses, the game's own request is made.
 - The test's limit of 200 ns a call on eight threads fails on the laptop, with this build and with the one before.
+
+### DLSS and the monitor (P5, P6)
+
+Built 2026-12-28 after that, off by default, not yet run in a game or with NVIDIA's DLSS.
+
+- **DLSS, `dlss=1`** (`anvil12_eyes_dlss.cpp`): as in Fanous, below Streamline at `_nvngx.dll`'s exports. The right eye's feature is made on its own list in the first frame that is submitted for both eyes, from the values the game made its own from.
+  It is evaluated with the right eye's textures and everything else as the game set it. Its history begins anew when it is made, after a frame without it, and after a change of distance or groups; when the game resets its own, both do.
+  What NGX makes or records gets no copies. If the right eye's can't be made or evaluated, 3D goes off and the log says why. Without the key 3D is refused while DLSS draws, as before. Ray Reconstruction isn't followed.
+- **Screen distance, `convergence`:** straight after both evaluations each picture is copied sideways by whole pixels, the left eye's to the left and the right eye's to the right, and the empty columns become black. *Captured (r5):* DLSS writes R453 at 1920x1080 and only full-size and interface
+  draws come after it, so the HUD should stay at the screen (inferred). Without DLSS it does nothing yet.
+- **Side by side, `show=sbs`** (`anvil12_eyes_output.cpp`): each eye is squeezed to half the width in the game's own back buffer, with Fanous's drawing. When the window shows a pair is decided by Origins' `show_gate.h`: the window gets the tag `stereo-hsbs`, and the pair appears once the compositor splits it.
+  Where no compositor can say, the setting decides. For the Odyssey 3D the game has to draw 3840x2160.
+- **`[stereo]`** in the same file takes the shared names: `mode` (`off`, `auto`, `sbs`), `separation` (millimetres from the middle, so 32.5 is 0.065 m), `convergence`, `swap`, `show`, `cursor`. A key in `[eyes]` goes before. `auto` means 3D if Quiver started the game for a 3D display.
+  The left eye stays at the game's camera; in Origins both move.
+- *Tested offline* with `eyes-test picture`, in software and once on the laptop's AMD card (18:50:33–18:55:37, no fault in the kernel's log): a stand-in for NGX that blends each picture with its last result. The right eye's result is that of a camera beside the left one; a shared history is noticed; switching off and on; both shifts by exactly 11 pixels; both halves of the shown picture; the swap;
+  `mode=auto` with three kinds of start; new swapchain buffers; Khronos's validation layer finds no wrong texture state.
+- *Not tested:* NVIDIA's DLSS, the window tag with a compositor, HDR, the pointer, Quiver's own notice about the layout (not sent), full width for a stream (it gets half).
 
 ## Playable on the Odyssey 3D
 

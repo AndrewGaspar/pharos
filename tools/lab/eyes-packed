@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Checks what the window gets with both eyes in it: eyes-packed [--swapped] RUN
+
+The run has saved one pair and the picture that was shown (save=). Each half of that has to be one eye's picture, every two pixels of a row made one."""
+import sys
+from pathlib import Path
+
+run, swapped = Path(sys.argv[-1]), sys.argv[1] == "--swapped"
+
+
+def picture(side):
+    files = sorted(run.glob(f"eyes-*-{side}.ppm"))
+    if len(files) != 1:
+        sys.exit(f"  {run.name}: {len(files)} saved pictures of {side}")
+    head, pixels = files[0].read_bytes().split(b"\n", 1)
+    return pixels, int(head.split()[1]), files[0].name.split("-")[1]
+
+
+(left, width, a), (right, _, b), (shown, _, c) = map(picture, ("left", "right", "shown"))
+if not a == b == c:
+    sys.exit("  the pictures are of different frames")
+if left == right:
+    sys.exit("  both eyes are the same, so this shows nothing")
+sides = (right, left) if swapped else (left, right)
+row, half, worst, apart = width * 3, width // 2 * 3, 0, 0
+for y in range(len(shown) // row):
+    for side, eye in enumerate(sides):
+        for x in range(half // 3):
+            for i in range(3):
+                at = y * row + x * 6 + i
+                got = shown[y * row + side * half + x * 3 + i]
+                worst = max(worst, abs(got - (eye[at] + eye[at + 3]) / 2))
+                apart = max(apart, abs(got - (sides[1 - side][at] + sides[1 - side][at + 3]) / 2))
+print(f"  {run.name}: frame {a}, each half is one eye's picture, by at most {worst:.1f} of 255; the other eye's by {apart:.1f}")
+sys.exit(worst > 2 or apart < 10)

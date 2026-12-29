@@ -27,7 +27,7 @@ for x in cull:cs shade:cs pattern:cs remember:cs once:cs later:cs paint:cs many:
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
 export VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
-unset WAYLAND_DISPLAY
+unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_MODE  # never this machine's own windows
 trap '"${wine}server" -k 2>/dev/null || true' EXIT
 if [[ ! -e $work/prefix/.eyes-test ]]; then
   "$wine" wineboot -i >/dev/null 2>&1
@@ -58,7 +58,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
     [[ $set == *groups=* || -n ${NO_GROUPS:-} ]] || set+=' groups=main,own'
     [[ $1 != load ]] || set+=" report=60 helpers=${HELPERS:-5}"
     cp "$dll" "$dir/"
-    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; } > "$dir/anvil12-eyes.ini"
+    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '%s\n' "${STEREO:-}"; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
   if ! (cd "$dir" && timeout -k 5 $([[ $GPU == software ]] && echo 400 || echo 60) "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
@@ -263,6 +263,28 @@ if [[ $what != load ]]; then
     [[ -z $wrong ]] || bad "with DLSS a texture isn't in the state the base says, or goes while it is used:" $wrong
   fi
   unset EYES_DLSS
+  # Both eyes in the picture, half the width each, with the names that all games share. Without a compositor that splits windows the setting decides.
+  shared() { printf '[stereo]\r\nmode=%s\r\nseparation=50\r\nconvergence=0\r\nswap=%s\r\n' "$1" "$2"; }
+  STEREO=$(shared sbs 0) EYES_SCRIPT='100:save=1' run side-by-side 'after=40' picture 200 0 eye
+  same side-by-side beside 5 || bad "the shared names don't set the same eyes"
+  python3 -I "$root/tools/lab/eyes-packed" "$work/side-by-side" || bad "the picture for the display isn't both eyes side by side"
+  said side-by-side '3D on this display: on, 320x360 for each eye' || bad "the log doesn't say what the display gets"
+  STEREO=$(shared sbs 1) EYES_SCRIPT='100:save=1' run swapped-sides 'after=40' picture 200 0 eye
+  python3 -I "$root/tools/lab/eyes-packed" --swapped "$work/swapped-sides" || bad "swap doesn't put the eyes on the other sides"
+  # mode=auto: only if Quiver has started the game for a display in 3D.
+  STEREO=$(shared auto 0) QUIVER_DISPLAY_STEREO=hsbs QUIVER_DISPLAY_SIZE=3840x2160 QUIVER_DISPLAY_EYE=1920x2160 run told-3d 'after=40' picture 100 0 eye
+  said told-3d '3D is on from frame' && said told-3d '(hsbs), 3840x2160, 1920x2160 for each eye' || bad "a start for a 3D display doesn't switch 3D on"
+  STEREO=$(shared auto 0) QUIVER_DISPLAY_STEREO=mono run told-2d 'after=40' picture 100 0 eye
+  said told-2d '3D is on from frame' && bad "a start for a 2D display switches 3D on"
+  STEREO=$(shared auto 0) run told-nothing 'after=40' picture 100 0 eye
+  said told-nothing '3D is on from frame' && bad "3D comes on though nobody asked for it"
+  EYES_RESIZE=60 run side-resized 'stereo=1 from_start=1 distance=0 show=sbs compare=1' picture 200 0 eye
+  [[ $(left side-resized) == "$(left plain)" ]] && all_equal side-resized 190 || bad "other swapchain buffers while the pair is drawn change the eyes"
+  if [[ $GPU == software ]]; then
+    EYES_RESIZE=50 gpu_validated run side-validated 'stereo=1 from_start=1 distance=0.1 show=sbs compare=1 save=1' picture 80 0 eye || bad "the validated run with both eyes in the picture"
+    wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/side-validated/validation.txt" | sort | uniq -c || true)
+    [[ -z $wrong ]] || bad "while the pair is drawn a texture isn't in the state the base says, or goes while it is used:" $wrong
+  fi
   # The game's upload memory made readable for the CPU.
   run cached 'stereo=1 from_start=1 distance=0.1 cached=1048576' picture 200 0 eye
   said cached 'are made readable for the CPU' || bad "the memory isn't made readable"
