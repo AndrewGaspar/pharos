@@ -249,7 +249,7 @@ def there():  # the same on another machine, for as long as this one finds that 
                           *(["--dry"] if a.dry else []), *a.launch])
     if not a.dry: command = f"quiver lab gpu --for {shlex.quote(I)} -- {command}"
     try:
-        code = subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
+        code = subprocess.run([*ssh, f"cd {far} && PATH=$HOME/.local/bin:$PATH XDG_RUNTIME_DIR=${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}} QUIVER_SOURCE={shlex.quote(os.environ['QUIVER_SOURCE'])} exec {command}"]).returncode
     except KeyboardInterrupt:
         sh(*ssh, f"rm -f {far}/free"); print(f"stopping on {a.on}: check `quiver --machine {a.on} lab list`"); return 1
     finally:
