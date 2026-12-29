@@ -2,7 +2,7 @@
 // that is the left eye's. So it is kept off, where the game asks NVIDIA's Streamline for it: slDLSSGSetOptions gets the game's options with the mode
 // "off", which is what the game itself sends for Off. From the start of the game to its end: turning it off while it runs has crashed the unmodified
 // game (r1, r7). FSR's and XeSS's generators aren't touched. 3D is refused as soon as a generator's queue gets work (anvil12_eyes_switch.cpp), but not for
-// NVIDIA's once the game has its switch from here: what its queue does then is no frame.
+// NVIDIA's once the game has its switch from here: its queue then makes no frames and only carries the finished picture.
 #include <windows.h>
 #include <winternl.h>
 

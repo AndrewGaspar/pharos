@@ -39,7 +39,7 @@ constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables 
 using L = ID3D12GraphicsCommandList;
 
 ComPtr<ID3D12Device5> dev;
-ComPtr<ID3D12CommandQueue> queue, other_queue;
+ComPtr<ID3D12CommandQueue> queue, other_queue, carrier;
 ComPtr<IDXGISwapChain3> chain;
 ComPtr<ID3D12RootSignature> root;
 ComPtr<ID3D12DescriptorHeap> visible, staging, rtvs, dsvs;
@@ -229,13 +229,22 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   HWND window = CreateWindowW(wc.lpszClassName, L"eyes-test", WS_POPUP, 0, 0, W, H, nullptr, nullptr, wc.hInstance, nullptr);
   // For a stand-in of the compositor (tools/lab/hyprland/display.py), which tells windows apart by their titles.
   if (FILE* f = fopen("xid", "wb")) fprintf(f, "%llu", (unsigned long long)(uintptr_t)GetPropW(window, L"__wine_x11_whole_window")), fclose(f);
+  // EYES_CARRY: as with Streamline's generator there from the start: the window belongs to a queue of its own and has six buffers, and the game draws into
+  // others. 1: the game's own thread presents, as NVIDIA's guide says for a generator that is off; 2: one of the generator's.
+  if (getenv("EYES_CARRY")) {
+    HMODULE streamline = LoadLibraryW(L"sl.interposer.dll"), generator = LoadLibraryW(L"sl.dlss_g.dll");
+    void* set{};
+    if (!streamline || !generator || reinterpret_cast<int (*)(unsigned, const char*, void**)>(GetProcAddress(streamline, "slGetFeatureFunction"))(1000, "slDLSSGSetOptions", &set) || !set)
+      printf("FAILED: no Streamline\n"), give_up();
+    carrier.Attach(reinterpret_cast<ID3D12CommandQueue* (*)(ID3D12Device*)>(GetProcAddress(generator, "standin_queue"))(dev.Get()));
+  }
   ComPtr<IDXGIFactory2> factory;
   CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
   DXGI_SWAP_CHAIN_DESC1 sd{};
   sd.Width = W, sd.Height = H, sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM, sd.SampleDesc.Count = 1;
-  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = 3, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, sd.BufferCount = carrier ? 6 : 3, sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   ComPtr<IDXGISwapChain1> c;
-  CHECK(factory->CreateSwapChainForHwnd(queue.Get(), window, &sd, nullptr, nullptr, &c));
+  CHECK(factory->CreateSwapChainForHwnd(carrier ? carrier.Get() : queue.Get(), window, &sd, nullptr, nullptr, &c));
   CHECK(c.As(&chain));
 
   const D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 1, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 5, 1},
@@ -650,6 +659,23 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_PACE=N: a frame takes N milliseconds at least, for what the mod does by the clock.
   const UINT pace = number("EYES_PACE");
   const auto began = GetTickCount64();
+  struct {
+    ComPtr<ID3D12Resource> drawn[3];
+    ComPtr<ID3D12CommandAllocator> memory[3];
+    ComPtr<ID3D12GraphicsCommandList> list;
+    Fence ready, ran[3];
+    std::thread thread;
+  } carry;
+  if (carrier) {
+    for (int i = 0; i < 3; ++i) {
+      carry.drawn[i] = committed(D3D12_HEAP_TYPE_DEFAULT, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_PRESENT);
+      CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&carry.memory[i])));
+      CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&carry.ran[i].fence)));
+    }
+    CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, carry.memory[0].Get(), nullptr, IID_PPV_ARGS(&carry.list)));
+    CHECK(carry.list->Close());
+    CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&carry.ready.fence)));
+  }
   for (UINT frame = 0; frame < frames; ++frame) {
     while (pace && GetTickCount64() - began < UINT64(frame) * pace) Sleep(1);
     const UINT slot = frame % in_flight;
@@ -992,7 +1018,8 @@ int picture(UINT frames, double stand, const char* file) {
     done_writing(l, world.Get());
     change(l, colour.Get(), target, from);
     ComPtr<ID3D12Resource> screen;
-    CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&screen)));
+    if (carrier) carry.ran[frame % 3].wait(), screen = carry.drawn[frame % 3];
+    else CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&screen)));
     change(l, screen.Get(), D3D12_RESOURCE_STATE_PRESENT, to);
     const auto size = screen->GetDesc();
     const D3D12_TEXTURE_COPY_LOCATION whole{screen.Get()}, picture{colour.Get()};
@@ -1045,12 +1072,38 @@ int picture(UINT frames, double stand, const char* file) {
       lifter = std::thread([&, n = barriers] { Sleep(400), barrier->Signal(n); });
     }
     if (generates && frame >= generates && frame < generates + 60) generator->ExecuteCommandLists(0, nullptr);
-    CHECK(chain->Present(0, 0));
+    if (carrier) {  // the picture goes into the window's buffer on the other queue
+      CHECK(queue->Signal(carry.ready.fence.Get(), ++carry.ready.value));
+      const auto show_it = [&, i = frame % 3, n = carry.ready.value] {
+        carry.ran[i].wait();
+        CHECK(carry.memory[i]->Reset());
+        CHECK(carry.list->Reset(carry.memory[i].Get(), nullptr));
+        ComPtr<ID3D12Resource> window;
+        CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&window)));
+        auto* c = carry.list.Get();
+        auto* drawn = carry.drawn[i].Get();
+        change(c, drawn, D3D12_RESOURCE_STATE_PRESENT, from), change(c, window.Get(), D3D12_RESOURCE_STATE_PRESENT, to);
+        c->CopyResource(window.Get(), drawn);
+        change(c, drawn, from, D3D12_RESOURCE_STATE_PRESENT), change(c, window.Get(), to, D3D12_RESOURCE_STATE_PRESENT);
+        CHECK(c->Close());
+        CHECK(carrier->Wait(carry.ready.fence.Get(), n));
+        ID3D12CommandList* one[]{c};
+        carrier->ExecuteCommandLists(1, one);
+        CHECK(chain->Present(0, 0));
+        CHECK(carrier->Signal(carry.ran[i].fence.Get(), ++carry.ran[i].value));
+      };
+      if (carry.thread.joinable()) carry.thread.join();
+      if (atoi(getenv("EYES_CARRY")) == 2) carry.thread = std::thread(show_it);
+      else show_it();
+    } else CHECK(chain->Present(0, 0));
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.
     if (held) screen->AddRef(), kept_pictures += screen->Release() > 1;
     if (!held) CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
   }
+  if (carry.thread.joinable()) carry.thread.join();
+  if (carrier)
+    for (auto& r : carry.ran) r.wait();
   for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
   if (opener.joinable()) opener.join();
   if (lifter.joinable()) lifter.join();
