@@ -256,7 +256,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | **yes** |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Pharos with the user's settings: DLSS preset M"; [README.md](../README.md) "Pharos results" |
 | Quality modes and render scale during play | lab |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Render scale (PixelDensity) while the game runs" |
 | FSR 3.1 upscaling | **yes** |  | [FSR.md](FSR.md) "that Origins' world map is clean while panning and zooming"; r94 |
-| DLSS 5 neural rendering | no | Research only, nothing has run. The game's inputs fit. | [DLSS5.md](DLSS5.md) "There is no public SDK." |
+| DLSS 5 neural rendering | no | Decided 2026-12-29: a private test may use the library from NVIDIA's RTX Remix, which is never shipped. Nothing has run. | [DLSS5.md](DLSS5.md) "a private test is decided" |
 | Sharpening with FSR | lab |  | [FSR.md](FSR.md) "FSR's RCAS pass" |
 | DLSS model choice | lab |  | [README.md](../README.md) "DLSS, preset M (DLSS 4.5)" |
 | Clean moving people and vehicles | lab | The game's own motion vectors. | [README.md](../README.md) "decodes the engine's packed" |
@@ -1042,7 +1042,9 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find the values of Mirage's Balanced, Performance and Ultra Performance: one start at 1920x1080, reading the menu | Mirage | 2 | 1 | 3 | nobody |  |
 | Add: Camera distance | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
 | Add: Cinematics without black bars | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
-| Add: DLSS 5 neural rendering | Origins, Odyssey, Valhalla, Syndicate, Unity, Mirage, Shadows, Black Flag Resynced | 3 | 4 | 2 | a decision | NVIDIA's SDK, which isn't public, or a decision to test with the library from RTX Remix |
+| Add: DLSS 5 neural rendering | Black Flag Resynced | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Mirage | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
 | Add: Head-tracked window | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
 | Add: Head-tracked window | Mirage | 3 | 4 | 2 | nobody |  |
 | Add: OpenXR headsets | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
@@ -1149,9 +1151,14 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Camera distance | Odyssey | 3 | 4 | 2 | nobody |  |
 | Add: Camera distance | Origins | 3 | 4 | 2 | nobody |  |
 | Add: Camera distance | Valhalla | 3 | 4 | 2 | nobody |  |
+| Add: DLSS 5 neural rendering | Odyssey | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Syndicate | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Unity | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Valhalla | 3 | 4 | 2 | nobody | the private test in Origins |
 | Add: Head-tracked window | Odyssey | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: Head-tracked window | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: OpenXR headsets | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-headset check in Origins |
+| a test program through the driver's NGX core, then a lab-only switch *(in progress: worktree-agent-ae1e99236c4f351e6)* | Origins | 3 | 4 | 2 | nobody |  |
 | Find the game's own words for the phone menus' English labels | Odyssey | 2 | 2 | 2 | nobody |  |
 | Add: Bigger crowds | Syndicate | 3 | 5 | 1 | nobody |  |
 | Add: Bigger crowds | Valhalla | 3 | 5 | 1 | nobody |  |
