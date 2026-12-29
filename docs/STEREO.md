@@ -839,7 +839,7 @@ frames every label is whole, and the script had compared two enemies' overlappin
 
 Both are drawn with the game's shader for shapes (vertex shader 071ebcc4), which also draws HUD panels and menus and which the mod left alone.
 
-**dev.57 moves both** (the dot seen in the game, the white ring only in the replay): told by their art, the ring takes the depth of its flame and the dot that of the surface under it; other shapes stay with the game.
+**dev.57 moves both** (both seen in the game: next paragraph): told by their art, the ring takes the depth of its flame and the dot that of the surface under it; other shapes stay with the game.
 It also takes a sprite's centre from its diagonal, so the first piece of a label stays whole when the camera tilts in a killing blow. In the replay of r6, with made-up
 depth edges, none of 234 rings and 1782 dots is off, and none of 2874 labels and 70170 texts is torn; r2 and r4 have no torn label and r5 6 of 2808 (lavapipe). The replay
 now tells two enemies who stand close together apart by the order of the draws; before, it counted them as one torn label.
@@ -854,10 +854,13 @@ world, several fights, two deaths and reloads, no driver error). Measured in the
 | Level number against its shield | 671 | 0.0 | 0.2 | 6 values in 3 frames, all at the HUD's prompt |
 
 The bar's pieces one by one, away from that prompt, are at 0.4 at the 95th percentile. The same script gives r6 2.5, because the two close enemies are in it.
-**The white countdown ring was not seen:** no soldier burned long enough. The red ring that flashes while the fire builds up is another draw, which the mod already
-moved: it stood on its flame within 0.1 px in the two frames measured. A captain's shield, crown and
+**The white countdown ring** came in a second start the same day (r8, 3.5 minutes in the world, no driver error), once the flame ability (key 2) set a soldier burning.
+It was in 11 recorded frames; in the 10 that could be measured it stood on its flame within 0.2 px of 1920 (median 0.0; about 22 in dev.56). Only frame 0089 of these
+pictures is left, the rest was deleted by mistake after measuring. The red ring that flashes while the fire builds up is another draw, which the mod already
+moved: it stood on its flame within 0.1 px in the two frames of r7 measured. A captain's shield, crown and
 number are whole in both eyes in the three frames looked at. The alerted "!" was not seen.
 ![The yellow dot on an enemy, left and right eye](img/aegis-dev57-dot.jpg)
+![The white ring around the flame, left and right eye](img/aegis-dev57-ring.jpg)
 
 `marker-look` didn't know the roles of ring and dot and lost the draw lists of 328 such frames; it keeps them now.
 
