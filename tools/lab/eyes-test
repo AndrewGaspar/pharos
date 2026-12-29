@@ -608,9 +608,9 @@ if [[ $what != load ]]; then
   EYES_DLSS=10 EYES_NGX_FAILS=2 run dlss-fails 'stereo=1 after=40 distance=0 dlss=1' picture 200 0 eye
   said dlss-fails "3D goes off: the right eye's DLSS can't be made" && said dlss-fails 'all copies given back' && [[ $(left dlss-fails) == "$(left dlss-plain)" ]] || bad "the right eye's DLSS can't be made, and the left one's picture suffers"
   # The game records a new DLSS, the right eye goes, and then the list is sent: for the left eye alone. So the right one's was never made and has to be made again.
-  EYES_DLSS=10 EYES_AHEAD=100 run dlss-ahead-beside none picture 260 0.1 eye
+  # Compared from picture 180 on: another new buffer in frame 130 makes the right eye start once more, and its history is young until then.
   EYES_DLSS=10 EYES_NEW=100 EYES_AHEAD=100 run dlss-ahead 'stereo=1 after=40 distance=0.1 dlss=1' picture 260 0 eye
-  said dlss-ahead 'the right eye starts again' && LEVELS=64 same dlss-ahead dlss-ahead-beside 5 && made_again dlss-ahead || bad "a DLSS that was made while the right eye went is used, though its list never ran"
+  said dlss-ahead 'the right eye starts again' && LEVELS=64 same dlss-ahead dlss-beside-long 8 && made_again dlss-ahead || bad "a DLSS that was made while the right eye went is used, though its list never ran"
   # The game's frame generation: kept off at Streamline, and whoever else's works after all makes 3D wait.
   EYES_GENERATE=1 run generator 'stereo=0' picture 40 0 eye
   [[ $(grep -c 'mode 1, count 3, the rest is the same' "$work/generator/output.txt") == 4 ]] || bad "the game's frame generation is changed though nobody asked for that"
@@ -735,7 +735,21 @@ if [[ $what != load ]]; then
   cp "$proton"/files/lib/vkd3d/x86_64-windows/*.dll "${library%/*}/"
   XDG_RUNTIME_DIR=$hypr python3 -I "$root/tools/lab/hyprland/display.py" "$hypr" "$work/mod-elsewhere" & compositor=$!
   XDG_RUNTIME_DIR=$hypr HYPRLAND_INSTANCE_SIGNATURE=test LIMIT=240 EYES_PACE=2 EYES_SCRIPT='2000:display=mono 7000:display=sbs' wine=$proton/files/bin/wine proton_wine run mod-elsewhere "mode=auto tracing=1 display=sbs $settings" picture 12000 0 eye
+  kill $compositor; wait $compositor 2>/dev/null || true; rm -r -- "$hypr/hypr"
+  # The preset "Odyssey 3D" as the game's Steam copy gets it: `sbs`, and not a word from Quiver. It begins on an ordinary monitor.
+  mkdir -p "$work/mod-preset"
+  XDG_RUNTIME_DIR=$hypr python3 -I "$root/tools/lab/hyprland/display.py" "$hypr" "$work/mod-preset" & compositor=$!
+  unset QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_SIZE QUIVER_DISPLAY_EYE
+  XDG_RUNTIME_DIR=$hypr HYPRLAND_INSTANCE_SIGNATURE=test LIMIT=240 EYES_PACE=2 EYES_SCRIPT='3000:display=sbs' wine=$proton/files/bin/wine proton_wine run mod-preset "mode=sbs tracing=1 display=mono $settings" picture 6000 0 eye
   proton_wine "$proton/files/bin/wineserver" -k 2>/dev/null || true; kill $compositor; wait $compositor 2>/dev/null || true; rm -r -- "${hypr:?}"
+  python3 -I - "$work/mod-preset/sternlight.log" <<'P' || bad "with mode=sbs the picture isn't flat on an ordinary monitor, or not in 3D on the other"
+import re, sys
+log = open(sys.argv[1], errors="replace").read()
+flat, on = log.find("flat: this isn't a 3D display"), [int(m[1]) for m in re.finditer(r"3D is on from frame (\d+)", log)]
+split = log.find("3D on this display: on, ")
+print(f"  mod-preset: 3D is on from frame {on}")
+sys.exit(not (0 < flat < log.find("3D is on from frame") < split and len(on) == 1 and on[0] >= 3000))
+P
   said mod-elsewhere "3D goes off: the window can't show it where it is now" && said mod-elsewhere "flat: this isn't a 3D display" && [[ $(grep -c '3D is on from frame' "$work/mod-elsewhere/sternlight.log") == 2 ]] &&
     [[ $(told mod-elsewhere) == *'{"layout":"hsbs"}' ]] || bad "on a display without 3D both eyes are drawn, or 3D doesn't come back"
   unset MOD EYES_QUIVER EYES_INI EYES_DLSS QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_SIZE QUIVER_DISPLAY_EYE

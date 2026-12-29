@@ -32,8 +32,9 @@ options = ["startup.width", "startup.height", "startup.ray_tracing", "startup.fr
 [[preset]]
 id = "odyssey-3d"
 label = "Odyssey 3D"
-help = "3D when Quiver starts the game for the 3D display, at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. DLSS stays as you set it in the game."
-set = { "stereo.mode" = "auto", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
+help = "3D at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. This turns 3D on for good, until you change Stereo 3D again; on an ordinary monitor the picture stays flat. DLSS stays as you set it in the game."
+# Not `auto`: Quiver gives the game's Steam copy no QUIVER_DISPLAY_*, and without that `auto` stays flat and says nothing.
+set = { "stereo.mode" = "sbs", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
 
 # ---------------------------------------------------------------- what differs in Black Flag Resynced
 
