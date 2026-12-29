@@ -4,7 +4,7 @@ Ubisoft product 1081, Steam app 3159330, `ACShadows.exe`, Anvil, Direct3D 12. It
 
 Each claim says how it was established. **Static**: read from the installed files on rayblaster on
 2026-12-27 (executable built 2026-08-13). **Public**: from a named public source, not checked by us.
-**Live**: seen in a lab run. The game has not been run for this survey yet, so nothing here is live.
+**Live**: seen in a lab run. The survey's own lab has not shown a picture of the game yet; what is live here came from runs that say so.
 
 ## Engine and its relatives (static)
 
@@ -115,7 +115,48 @@ Stereo is a really rendered second view, as in Origins (decided 2026-12-27). The
 [STEREO_PLAN.md](STEREO_PLAN.md): record each command list once per eye, as Bifrost does, starting with ray tracing
 limited to the Hideout and zero separation. It replaces this survey's first suggestion of a second eye built from depth.
 
-**First feature to build:** the passive Direct3D 12 probe that plan starts with. The skip-intros fix is built and waits for a live check.
+**First step:** the unmodified lab start below, then the passive Direct3D 12 probe, which is built (it runs in Resynced). The skip-intros fix is built and waits for a live check.
+
+## The second eye: what carries over from Resynced (static, 2026-12-29)
+
+Read from both games' shaders and executables. Shadows has no capture yet, so its list (`tools/probe/view-rows/shadows.txt`, 343 rules) is a set
+of candidates.
+
+**The same method and mostly the same places.** The main block's rows up to 91, the lamps' tiles, hair shadow masks, `MPHPrecomputeInstanceMVP`, the depth
+pyramid, terrain patches, rain, volumetric fog, `LightCullmask`, `MPHCullBVH` and the watch on motion blur. Each eye needs its own history for the
+same reason: `CS_Skinning` never binds the main block. DLSS goes through Streamline here too.
+
+**The same thing at another place.**
+
+| What | Shadows |
+|---|---|
+| Hair lighting | 1,876 bytes: rows 23 to 86 |
+| Instance culling | 928 bytes: rows 36 and 44 |
+| Local skylight | 3,984 bytes: rows 3 and 61 |
+| Clouds | 512 bytes: row 23 |
+| Light tiling (`DeferredLightingTilingClassifier*`) | 3,208 bytes: row 1 |
+| Micropolygon arrays | 28 rows later than in Resynced |
+
+**Different.**
+
+- **Splashes:** four bytes at `b0/space3`, so the fault that shows Resynced's splashes in one eye should not appear (inferred).
+- **Micropolygon culling** reads no main block; the group `mphdepth` matters more.
+- **Water:** none of Resynced's `Cbt` shaders.
+- **Hair block** `b0/space4`, 35,244 bytes: its rows are not resolved.
+- **Ray tracing:** `[Scalability_Custom] raytracing_mode` in the game's ini. No "off" was found; which mode costs least has to be seen.
+- **Streamline:** Shadows names `slSetTag`, not `slSetTagForFrame` or `slDLSSGGetState`. The squeezed eye for frame generation was shown only with NVIDIA's
+  library 310.9.16; Shadows ships 310.2.1.
+- **How the picture reaches the window:** with frame generation set, Resynced draws into a buffer of Streamline's, and the generator's own queue copies it into the window. A build that doesn't
+  repeat that queue leaves the right eye standing still (Resynced, live, r24). Shadows has the same generator, so expect it here; not checked.
+- **FSR:** its `amd_fidelityfx_dx12.dll` isn't known to `framegen::maker()`.
+
+**What a second-eye build for Shadows needs:** the game's name in `allowed()` (`anvil12_eyes.cpp`) and `read_games()` (`anvil12_eyes_switch.cpp`), the FSR library's name, and
+its own row list and package name (Andon).
+
+**Its next two lab starts.** The first is unmodified: a new game to the first free control, a save of its own, two clean loads, frame times, and which ray tracing
+mode is lowest. The second adds only the passive probe and captures single frames, which have to settle: the main block's size and rows; camera blocks
+without a name; hair, and what row 254 is; GPU addresses in indirect arguments; the memory that second copies need; queues, predication, render passes and resolves; Streamline's
+viewport and tags, and which queue writes the window's buffers; acceleration structures at the lowest mode.
 
 ## Shared with other ports
 
@@ -132,7 +173,7 @@ limited to the Hideout and zero separation. It replaces this survey's first sugg
 Instance `shadows` on rayblaster, 1920x1080@60, one pad, `net=quiver-only`, licensed through Quiver's bridge and
 Steam barrier. Its copies are reflinks (free space on `/home` did not change at the resolution `df` shows).
 The saves the tool copied in were moved aside inside the clone on 2026-12-27 (`drive_c/survey-aside`), after checking
-that the path and the files' inodes are the clone's. A reflink snapshot is in the instance's `survey-snapshot`.
+that the path and the files' inodes are the clone's, and out of its prefix on 2026-12-28. A reflink snapshot is in the instance's `survey-snapshot`.
 
 ## Not checked
 

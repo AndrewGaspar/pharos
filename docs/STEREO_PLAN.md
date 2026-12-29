@@ -5,7 +5,7 @@ from depth is not a goal. This plan covers Shadows and Resynced, which are one r
 ([SHADOWS.md](SHADOWS.md)). Differences in Resynced are from its own survey and marked **R**.
 
 **Resynced has a second eye since 2026-12-28 (live, lab, r16)**, with faults; see "Playable on the Odyssey 3D". Shadows has none yet. Mirage has one (live), through Bifrost; what it taught is in the design below.
-Shadows doesn't start in the lab yet: it quits right after its licence token (live, r1 and r2), so Resynced goes first. **Captured** means seen in the one frame the probe logged in Resynced
+Shadows has not shown a picture in the lab: it quit right after its licence token (live, r1 and r2, 27 December). Quiver has fixed that since; it hasn't been started in the lab again, so Resynced goes first. What carries over is in [SHADOWS.md](SHADOWS.md#the-second-eye-what-carries-over-from-resynced-static-2026-12-29). **Captured** means seen in the one frame the probe logged in Resynced
 (its run r5, 2026-12-27: opening ship, night, rain, DLSS Quality 1280x720 to 1920x1080, ray tracing "Standard"); Shadows has not
 been run, so for Shadows it is only a strong hint. **Static** means read from the two games' shader banks and executables, or from
 Bifrost's source. **Measured** is from our released ports. The rest is marked as expected or unknown.
