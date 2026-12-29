@@ -256,12 +256,14 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16 * table, false);
   rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  // EYES_HEAPS=1: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger ones.
+  // EYES_HEAPS=N: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger
+  // ones; each N tries it with others. No more than 14 large ones: each takes 120 MB on lavapipe whatever its size, and as much for the right eye (measured).
   if (!getenv("EYES_HEAPS")) return;
+  const int with = atoi(getenv("EYES_HEAPS"));
   static std::vector<ComPtr<ID3D12DescriptorHeap>> large, small;
-  for (int i = 0; i < 3600; ++i) {
-    if (i % 9 == 0) large.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64u << i / 9 % 7, false));
-    small.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1u << i % 4, false));
+  for (int i = 0; i < 14 * 9; ++i) {
+    if (i % 9 == 0) large.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64u << (i / 9 * with + with - 1) % 7, false));
+    small.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1u << i % (3 + with), false));
     const auto at = small.back()->GetCPUDescriptorHandleForHeapStart().ptr;
     for (const auto& h : large)
       if (at - h->GetCPUDescriptorHandleForHeapStart().ptr < h->GetDesc().NumDescriptors * step) {
