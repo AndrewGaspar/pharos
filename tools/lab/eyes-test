@@ -425,7 +425,8 @@ if [[ $what != load ]]; then
   [[ $(told mod-rays) == *'"code":"ray-tracing","text":"3D doesn'"'"'t work with ray tracing yet.'* ]] && ! said mod-rays '3D is on from frame' || bad "3D comes on with ray tracing, or Quiver isn't told why not: $(told mod-rays)"
   # Ray tracing that begins while 3D is on, or while it starts: not one of its builds runs for the right eye, and each time it takes longer until 3D is
   # tried again. The base counts frames from 1.
-  EYES_RAYS=150 run mod-rays-later "mode=auto $settings" picture 3000 0 eye
+  # Quiver hears of it 5 s later: 3000 frames were over after 4.9 s on the laptop's AMD card.
+  EYES_RAYS=150 run mod-rays-later "mode=auto $settings" picture 12000 0 eye
   said mod-rays-later 'frame 15[01]: ray tracing begins: from here on only its own lists run' && said mod-rays-later "3D goes off: the game.s ray tracing came on" &&
     [[ $(grep -c '3D is on from frame' "$work/mod-rays-later/sternlight.log") == 1 && $(told mod-rays-later) == *'"code":"ray-tracing"'* ]] || bad "3D doesn't stop at once when ray tracing begins"
   ! said mod-rays-later 'ray tracing runs for the right eye' || bad "the right eye traces rays"
