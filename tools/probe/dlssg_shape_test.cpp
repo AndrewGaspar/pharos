@@ -510,6 +510,7 @@ int main(int argc, char** argv) {
   const std::string who = argc > 1 ? argv[1] : "";
   if (who != "standin" && who != "dlssg") return puts("dlssg-shape-test.exe standin|dlssg [DIVIDE] [CASE ...]"), 2;
   standin = who == "standin";
+  freopen("result.txt", "w", stdout), setvbuf(stdout, nullptr, _IONBF, 0);  // Proton's launcher needn't pass a console on
   const UINT divide = argc > 2 ? UINT(std::max(atoi(argv[2]), 1)) : 1;
   open();
   if (!standin) {
