@@ -2,7 +2,7 @@
 
 Fanous (id `fanous`, until 27 December `mirage`) is the Direct3D 12 port in progress for `ACMirage.exe` and
 `ACMirage_plus.exe` (ubisoft:6100, patch 1.1.1). It builds from Bifrost's sources (`ANVIL12_SOURCES` in
-CMakeLists.txt) and adds `src/ports/fanous_settings.cpp` (the game's graphics settings). **Everything is off by default. Its options are described (below), but not offered to anyone yet.** Runs named rN
+CMakeLists.txt) and adds `src/ports/fanous_settings.cpp` (the game's graphics settings). **Everything is off by default.** 0.1.0-dev.3 is the first version that was shipped (29 December 2026, one PC): 2D in SDR, without 3D on its options page. Runs named rN
 are runs of the lab instance `mirage` on rayblaster (RTX 5090, GE-Proton11-12, 1280×720@60 unless stated, no network but
 Quiver's own). r30 to r35 (28 December 2026, Quiver r2739) ran one build, r30 to r34 with frame generation on. All six
 ran to their planned end; the kernel log, followed through each run, has no fault of the graphics card.
@@ -246,7 +246,36 @@ Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem);
 *In the stand-in on the RTX 5090, the same day:* `fanous-fg-test` passes in 2D, at half width (generated pictures halfway, the eyes' distance within 0.05 px of the camera's),
 with resizes, and at full width in HDR10 (it ran through; its pictures weren't measured). `fanous-settings-test` passes.
 
+## 0.1.0-dev.3 in the game: r38 and r39
+
+*Live, 29 December 2026* (DLL 827716ec9d2a, RTX 5090, GE-Proton11-12). Nothing in the kernel's log in either run.
+
+**r38, 2D at 2560×1440 and 240 Hz, DLSS Quality, eight minutes, normal quit:** every multiplier reached 240 pictures a second.
+
+| | shown/s | rendered/s | between two pictures: sd, worst | a rendered picture waits |
+|---|---|---|---|---|
+| 2× | 240 | 120 | 0.26 to 0.30, 7.0 ms | 11.4 ms |
+| 3× | 240 | 80 | 0.20 to 0.27, 7.4 ms | 15.6 ms |
+| 4× | 240 | 60 | 0.24 to 0.28, 8.4 ms | 19.7 ms |
+| Automatic (it chose 2×) | 240 | 120 | 0.25 to 0.26, 7.2 ms | 11.5 ms |
+
+- The median distance is 4.18 ms. The wait is counted from the end of the game's own work on a picture until it is shown.
+- With `target_hz=0` the target was the display's rate, 240, by itself. NVIDIA's library allows up to 4× in Mirage (6× in the stand-in).
+- It started with 4× on and loaded a save that way. Automatic went from 4× over 3× to 2×, to 120 Hz and back. Off and on again worked.
+- Place of the generated pictures (`verify=1`): the order was right, but little moved. One check at 3× gave 0.63 of the way instead of 0.67; at 2× and 4× nothing could be measured. The exact places are known from the stand-in only.
+- *In the stand-in on the RTX 5090, the same day:* changing the multiplier and Automatic at 240 a second, in 2D and at full width in 3D: 4.17 ms apart (sd at most 0.18). 4× in both eyes a quarter of the step
+  apart (−2.17 px of −8.69), the interface still. `fanous-settings-test` passes.
+
+**r39, 3D at 3840×1080, one-eye window on from the start: wrong, ended at the title.** The title filled the left half of each eye; the rest was black. The game had made its picture 1920 wide before its window
+covered the display. After that the log has the swapchain at one eye 3840 wide, so 7680 in all, while the game went on drawing 1920.
+*Likely cause, inferred from the log:* the game asks DXGI for a picture as wide as its window (width 0). DXGI looks at the real window, which holds both eyes, and not at the width that the game was told.
+In r36 the window was switched on during play, and the game asked for 1920. So 3D isn't on the options page of dev.3 (the keys are still in `fanous.ini`).
+
+**Not run in the game:** the shipped settings from a fresh start (generation on, Automatic), DLAA with 4×, a display that isn't gamescope's, HDR.
+
 ## The next starts
+
+*What follows was written before r38 and r39. Done: Multi Frame Generation in 2D and the HDR log. Open: everything in 3D.*
 
 **0.1.0-dev.3** is dev.2 with the one-eye window on by default and the HDR log described under "HDR". Its next start checks that window from the beginning, and the script compares
 the title's emblem with the 2D picture instead of trusting the size.
@@ -255,9 +284,9 @@ the title's emblem with the 2D picture instead of trusting the size.
 every generated picture, changes during play and a load with 4× on; then 3D at 2 × 1920×1080 with 2× at 120 and 4× at 240 pictures a second. Stand-in on the RTX 5090, 29 December, 2D (*measured*): the
 pictures of 3× and 4× lie a third and a quarter of the step apart (−2.90 and −2.17 px of −8.69), the interface stands still, and NVIDIA's library allows up to 6×. At 60 pictures a second 3× is even
 (16.7 ms, sd 0.4); **4× is not** (12.5 ms three times, then 29 to 34): the present thread counts a rendered frame as at most 50 ms, and 15 a second take 67. That only matters below 20 rendered pictures a second.
-Changing the multiplier, Automatic and 3D in the stand-in haven't been measured yet (`fanous-fg-test … count` and `… auto`, judged by `fanous-fg-pace`).
+Changing the multiplier, Automatic and 3D in the stand-in were measured afterwards (`fanous-fg-test … count` and `… auto`, judged by `fanous-fg-pace`; results above).
 
-`fanous-window-test` and `fanous-hdr-test` pass on dev.3's DLL (in software, 29 December). `fanous-settings-test` ran with dev.2 only.
+`fanous-window-test` and `fanous-hdr-test` pass on dev.3's DLL (in software, 29 December). `fanous-settings-test` passes too (RTX 5090).
 
 **Fanous has no Reflex** (*static*), and the ACMirage.ini that Mirage wrote in the lab has no key for it. What Fanous does for the delay: its own cap holds the game back after a picture is handed over, before the next one starts.
 
@@ -303,7 +332,7 @@ them. DXVK, Wine and the mod keep the real window, and the monitor's own size is
 key is 1. Changed while the game runs, the window is told its size again.
 
 Checked offline (`tools/lab/fanous-window-test`, 28 December, in software) with a program that makes its picture as large as its window, on a display 1280 wide: without it the swapchain is 2560 wide, with
-it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **It works in Mirage** (r36, switched on during play). Set from the start, it was only run in the stand-in.
+it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **In Mirage it works when switched on during play (r36), but not from the start (r39, above).**
 The stand-in's picture wasn't looked at, only its sizes.
 
 ## Options
@@ -508,6 +537,9 @@ the list appears. The start script reads the file right after writing it and rig
 | the list has flags 0 although DXGI said G2084 P2020 at that moment | the game asks something else than the code above: read how it walks through the outputs |
 | the display's flags are 2 | exclusive fullscreen (`WindowMode=3`) would do |
 | the flags have bit 0 and `HDREnabled` still goes to 0 | the check looks at another display, or something else switches it off |
+
+**r39 showed the last row** (*live*): 1.2 s after the start the game's list had its display with flags 3, so HDR on, and about 10 s after the start `HDREnabled` was 0 in the file. The swapchain was `R8G8B8A8`
+in sRGB. So the list isn't made too early. Which of the two in that row it is, isn't known.
 
 *The log lines before dev.3:* with `[debug] settings=1`, `HDREnabled` in the file and in the game's settings, `DXVK_HDR`, whether Wine
 says that its display is in HDR, and DXVK's answer to `GetDesc1`; again whenever `HDREnabled` changes (`src/ports/fanous_hdr.cpp`). The answer to
