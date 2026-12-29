@@ -173,7 +173,8 @@ viewport and tags, and which queue writes the window's buffers; acceleration str
 Instance `shadows` on rayblaster, 1920x1080@60, one pad, `net=quiver-only`, licensed through Quiver's bridge and
 Steam barrier. Its copies are reflinks (free space on `/home` did not change at the resolution `df` shows).
 The saves the tool copied in were moved aside inside the clone on 2026-12-27 (`drive_c/survey-aside`), after checking
-that the path and the files' inodes are the clone's, and out of its prefix on 2026-12-28. A reflink snapshot is in the instance's `survey-snapshot`.
+that the path and the files' inodes are the clone's, and out of its prefix on 2026-12-28.
+Since 2026-12-29 it sets `DXVK_ENABLE_NVAPI=1` and `PROTON_ENABLE_NVAPI=1`, as Resynced's instance does, so that the game can offer DLSS; r1 and r2 ran without them. A reflink snapshot is in the instance's `survey-snapshot`.
 
 ## Not checked
 
