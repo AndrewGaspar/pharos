@@ -579,8 +579,8 @@ class Launch:
         self.until("the ground", lambda c, s: c.startswith("explore") and "climb" not in c, 40, lambda: hold("s", 4), 6)
     def fort_(self):
         """The map after the altar was recorded in aegis-entry r4: Megara's temple is synchronised. The fort isn't drawn on it; its place comes from a
-        published picture of the same map, by the coast around it. Not yet done in the game."""
-        if self.leg("first travel", lambda: self.travel("the altar", 214, 966)) and self.leg("second travel", lambda: self.travel("Megara", 971, 1173, (1108, 1236))):
+        published picture of the same map, by the coast around it. Done in the game once (Aegis r5), with the Megara click and the climb down by hand."""
+        if self.leg("first travel", lambda: self.travel("the altar", 214, 966)) and self.leg("second travel", lambda: self.travel("Megara", 998, 1170, (1108, 1236))):
             self.leg("climbing down", self.down)
         self.step = "fort"; self.yours("the rest (the marker is on the fort)", "end", 900)
     def labels_(self):

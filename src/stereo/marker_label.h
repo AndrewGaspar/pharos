@@ -72,7 +72,7 @@ inline MarkerRole odyssey_art(bool two_colors, const D3D11_TEXTURE2D_DESC& atlas
   return bar ? MarkerRole::Bar : MarkerRole::Ordinary;
 }
 
-// Odyssey's order differs: an enemy's health bar, its shield (two layers), the number; a marker's distance, then its icon.
+// Odyssey's order differs: an enemy's health bar, a captain's name, the shield (two layers), the number; a marker's distance, then its icon.
 // So whatever is drawn first in a group finds its depth, and the rest takes that, each part from the one before it. The
 // shader hands it on only between parts at the same distance on the icon plane and close together on the screen.
 struct OdysseyGroup {
@@ -82,7 +82,7 @@ struct OdysseyGroup {
   static constexpr float kAlone = 1, kReticle = 2, kHudIcon = 4, kHudText = 5, kPart = 6, kText = 7;
   enum class Last { Nothing, Icon, Bar, Badge, Logo, Text } last = Last::Nothing;
   Anchor lead = Anchor::None;  // the buffer with the last part's depth; the next part writes the other one
-  bool enemy = false;          // a shield has been drawn: icons and texts after it may belong to it
+  bool enemy = false;          // a shield or a flame has been drawn: icons and texts after it may belong to it
 
   Step part(bool follows, float mode, Last now) {
     const Anchor from = follows ? lead : Anchor::None;
@@ -107,8 +107,13 @@ struct OdysseyGroup {
       case MarkerRole::Label:
         return last == Last::Logo ? Step{Anchor::None, lead, false, kAlone} : part(true, kText, Last::Text);
       case MarkerRole::Bar: return enemy = false, part(last == Last::Bar, kPart, Last::Bar);
-      case MarkerRole::Badge: return enemy = true, part(last == Last::Bar || last == Last::Badge, kPart, Last::Badge);
-      default: return part(enemy || last == Last::Text, kPart, Last::Icon);
+      case MarkerRole::Badge: {  // a captain's name stands between bar and shield; the text before another enemy's shield is a number
+        const bool named = last == Last::Text && !enemy;
+        return enemy = true, part(last == Last::Bar || last == Last::Badge || named, kPart, Last::Badge);
+      }
+      default:
+        if (last == Last::Bar) enemy = true;  // a burning enemy has a flame, in five layers, instead of the shield
+        return part(enemy || last == Last::Text, kPart, Last::Icon);
     }
   }
 };

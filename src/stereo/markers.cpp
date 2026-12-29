@@ -150,12 +150,29 @@ float2 textOrigin(Vertex vs[3], float2 a, float2 b, float2 c, float2 centre) {
 }
 #endif
 [maxvertexcount(3)]
-void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
+void main(triangle Vertex vs[3],
+#if defined(CHAIN) && defined(LOGO)
+          uint first : SV_PrimitiveID,
+#endif
+          inout TriangleStream<OUTPUT> outStream) {
   float2 a = vs[0].p.xy/vs[0].p.w, b = vs[1].p.xy/vs[1].p.w, c = vs[2].p.xy/vs[2].p.w;
 #if defined(HEAD) || defined(CHAIN)
   // An icon is two triangles and 62 empty ones at its corner. They draw nothing, and what lies behind
   // the corner must not lead the text.
-  if (abs((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)) < 1e-9) return;
+  if (abs((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)) < 1e-9) {
+#if defined(CHAIN) && defined(LOGO)
+    // A sprite whose first triangle is empty has no size at all, like the lost or the full part of an enemy's health
+    // bar. The part after it still belongs to the one before it: hand that one's record on.
+    if (first == 0 && scale.w == 6 && Anchors[0].w > 0)
+      [unroll] for (uint e=0;e<3;e++) {
+        Recorded rec;
+        rec.vertex = vs[0];  // a point, which draws nothing
+        rec.anchor = Anchors[e];
+        outStream.Append(rec);
+      }
+#endif
+    return;
+  }
 #endif
   float2 centre = (min(a,min(b,c)) + max(a,max(b,c)))*0.5;
   float nativeInvZ = 3.0/(vs[0].p.w+vs[1].p.w+vs[2].p.w);
@@ -308,13 +325,14 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   if (stays && hud) invZ = scale.z;
   uint parts;
   Anchors.GetDimensions(parts);
-  // From about w 2 on the game keeps labels at one size on the screen; nearer ones grow.
+  // From about w 2 on the game keeps labels at one size on the screen; nearer ones grow. The sign above a shield is the
+  // furthest part: 0.103 above the number (recorded), and up to 0.02 more from the number's origin.
   float closest = 1e20, size = hud ? 1 : max(1,2*nativeInvZ);
   [loop] for (uint m=0;m<parts && scale.w >= 4;m+=3) {
     float4 anchor = Anchors[m];
     if (anchor.w <= 0) break;
     float2 apart = abs(mono-anchor.xy);
-    bool beside = all(apart < float2(0.07,0.1)*size) || (scale.w == 5 && all(apart < float2(0.15,0.06)));
+    bool beside = all(apart < float2(0.07,0.13)*size) || (scale.w == 5 && all(apart < float2(0.15,0.06)));
     if (beside && abs(nativeInvZ*anchor.w-1) < 0.005 && dot(apart,apart) < closest) {
       closest = dot(apart,apart); invZ = anchor.z; stays = false;
     }
