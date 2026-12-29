@@ -71,6 +71,8 @@ HWND g_window{};
 const aco::Flat* g_fault{};
 aco::Shown g_seen;
 double g_looked{};
+bool g_wanted{}, g_broken{};
+double g_unwanted{-1};  // since when a pair couldn't be shown, and only another place or display would help
 
 double seconds() { return double(GetTickCount64()) / 1000; }
 void tag(const char* name) {
@@ -101,6 +103,17 @@ void readouts(const std::string& shown) {
   if (last != shown) quiver_readout(aco::quiver_sdk(), "stereo.shown", (last = shown).c_str());
   if (const int now = framegen::held(); g_set.hold_generator && std::exchange(held, now) != now)
     quiver_readout(aco::quiver_sdk(), "fg.stereo", now ? "off: the game's own can't make frames for two eyes, so the mod keeps it off" : "off");
+}
+// Whether the game's motion blur is on: its pass has run in each of the last 120 frames. A loading screen or a menu has none either, so "off" is never said.
+bool blurred() {
+  static unsigned frames;
+  static bool on;
+  const unsigned last = last_blurred();
+  if ((last != ~0u && g_frame - last < 4) == on) return frames = 0, on;
+  if (++frames < 120) return on;
+  on = !on, frames = 0;
+  ACO_LOG("eyes: frame %u: the game's motion blur %s", g_frame.load(), on ? "is on" : "doesn't run any more");
+  return on;
 }
 bool wait(UINT64 value, DWORD ms) {
   if (!g_packer.fence) return true;
@@ -169,6 +182,14 @@ bool draw(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resource*
   t.value = ++p.value;
   return true;
 }
+// The display that the window is on, and in g_fault what is wrong with its place there.
+aco::Shown where(IDXGISwapChain* chain, unsigned width, unsigned height, double now) {
+  DXGI_SWAP_CHAIN_DESC s{};
+  if (SUCCEEDED(chain->GetDesc(&s)) && s.OutputWindow != g_window) aco::hypr_watch_window(g_window = s.OutputWindow), g_gate.reset(), g_looked = 0, g_tag.clear();
+  const auto at = aco::shown_display();
+  if (!g_looked || now - g_looked > .25 || !at.same_place(g_seen)) g_looked = now, g_seen = at, g_fault = aco::window_fault(g_window, width, height, at);
+  return at;
+}
 }  // namespace
 
 bool told_3d() { return aco::launch_display().auto_stereo() == 1; }
@@ -185,14 +206,14 @@ void present(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resour
   Alone alone(nullptr);
   begin();
   const auto d = left->GetDesc();
-  DXGI_SWAP_CHAIN_DESC s{};
-  if (SUCCEEDED(chain->GetDesc(&s)) && s.OutputWindow != g_window) aco::hypr_watch_window(g_window = s.OutputWindow), g_gate.reset(), g_looked = 0, g_tag.clear();
   const double now = seconds();
-  const auto at = aco::shown_display();
-  if (!g_looked || now - g_looked > .25 || !at.same_place(g_seen)) g_looked = now, g_seen = at, g_fault = aco::window_fault(g_window, unsigned(d.Width), d.Height, at);
+  const auto at = where(chain, unsigned(d.Width), d.Height, now);
   static constexpr aco::Flat broken{"the pair can't be drawn", "failed", "The pictures for two eyes couldn't be made."};
   const bool can = ready(d);
+  g_broken = !can;
   const auto state = g_gate.step(at, can ? g_fault : &broken, can, now);
+  if (can && g_gate.wants_frames()) g_unwanted = -1;
+  else if (g_unwanted < 0) g_unwanted = now;
   tag(g_gate.tagged() && at.tags ? "stereo-hsbs" : "");
   const bool pair = can && state == aco::ShowGate::State::pair;
   char text[256];
@@ -205,6 +226,7 @@ void present(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resour
     std::string shown = std::to_string(UINT(d.Width) / 2) + "x" + std::to_string(d.Height) + " for each eye";
     if (at.width && at.height && (d.Width < UINT(at.width) || d.Height < UINT(at.height)))
       shown += ". Sharper with " + std::to_string(at.width) + "x" + std::to_string(at.height) + " in the game's options";
+    if (blurred()) shown += ". Motion blur is on: try it off if edges look smeared";
     readouts(shown);
   } else {
     const auto* why = g_gate.why() ? g_gate.why() : &broken;
@@ -225,6 +247,28 @@ void rest(const aco::Flat& why) {  // no pair is shown for now
   tag(""), g_gate.reset(), g_looked = 0;
   aco::stereo_system_cursor(nullptr);
 }
+// 3D is wanted and not on: nothing is drawn, only looked whether this window could show a pair.
+void look(IDXGISwapChain* chain) {
+  Alone alone(nullptr);
+  begin();
+  DXGI_SWAP_CHAIN_DESC s{};
+  if (FAILED(chain->GetDesc(&s))) return;
+  const double now = seconds();
+  const auto at = where(chain, s.BufferDesc.Width, s.BufferDesc.Height, now);
+  if (g_gate.tagged()) g_gate.reset();
+  g_gate.step(at, g_fault, false, now);
+  g_wanted = g_gate.wants_frames(), g_unwanted = -1;
+  static constexpr aco::Flat starting{"starting", "not-ready"};
+  const auto* why = g_wanted || !g_gate.why() ? &starting : g_gate.why();
+  if (g_gate.tagged()) g_gate.reset();  // nobody splits windows here: the first pair is shown at once
+  tag(""), tell(why);
+  status(std::string("flat: ") + why->why);
+  readouts(std::string("flat: ") + (why->text ? why->text : why->why));
+  aco::stereo_system_cursor(nullptr);
+}
+bool wanted() { return g_wanted; }
+bool broken() { return g_broken; }
+bool unwanted() { return g_unwanted >= 0 && seconds() - g_unwanted > 3; }
 bool done() {  // before the swapchain's buffers go
   if (!wait(g_packer.value, 3000)) return false;
   for (auto& t : g_packer.turns) t.left.Reset(), t.right.Reset();

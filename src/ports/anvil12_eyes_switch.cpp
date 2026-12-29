@@ -69,23 +69,28 @@ struct Reason {
   aco::Flat flat;
   bool passes{};
 };
-constexpr Reason kGenerated{{"the game's frame generation is on. Switch it off first", "frame-generation", "3D doesn't work with the game's frame generation. Turn it off in the game's options."}, true};
-constexpr Reason kUpscaler{{"DLSS is drawing, and the right eye has none. Use the game's own anti-aliasing, or dlss=1", "upscaler", "3D doesn't work with this upscaler. Choose the game's own anti-aliasing in its options."}, true};
-constexpr Reason kTraced{{"ray tracing is on, and nobody has seen it in 3D yet. Switch it off, or tracing=1", "ray-tracing", "3D doesn't work with ray tracing yet. Turn it off in the game's options."}, true};
-constexpr Reason kMemory{{"not enough memory would stay free", "memory", "There isn't enough free memory for 3D. A smaller picture or lower texture quality needs less."}};
-constexpr Reason kCopies{{"a copy couldn't be made. All were given back", "failed", "The second eye's picture couldn't be made."}};
+constexpr Reason kGenerated{{"the game's frame generation is on. Switch it off first", "frame-generation", "3D doesn't work with the game's frame generation. Set it to Off on Quiver's page and start the game again."}, true};
+constexpr Reason kUpscaler{{"DLSS is drawing, and the right eye has none. Use the game's own anti-aliasing, or dlss=1", "upscaler", "3D doesn't work with this upscaler. It comes back with DLSS or the game's own anti-aliasing."}, true};
+constexpr Reason kTraced{{"ray tracing is on, and nobody has seen it in 3D yet. Switch it off, or tracing=1", "ray-tracing", "3D doesn't work with ray tracing yet. Set it to Off on Quiver's page and start the game again."}, true};
+constexpr Reason kTracedOften{{"ray tracing ended it three times. It isn't tried again until it is switched off and on", "ray-tracing", "3D doesn't work with ray tracing yet. Set it to Off on Quiver's page and start the game again."}};
+constexpr Reason kMemory{{"not enough memory would stay free", "memory", "There isn't enough free memory for 3D. Choose a smaller picture or lower texture quality, then turn 3D off and on again."}};
+constexpr Reason kCopies{{"a copy couldn't be made. All were given back", "failed", "The second eye's picture couldn't be made. Turn 3D off and on again to try once more."}};
 constexpr Reason kOldLists{{"for 600 frames some lists were older than the switch", "not-ready"}, true};
 constexpr Reason kReturns{{"lists without a second one keep coming", "not-ready"}, true};
 constexpr Reason kGaveUp{{"it couldn't start in several attempts", "failed", "3D couldn't start here. Turn it off and on again to try once more."}};
-constexpr Reason kUnfinished{{"the GPU didn't finish copying the left eye's contents", "failed", "The second eye's picture couldn't be made."}};
-constexpr Reason kDlss{{"the right eye's DLSS doesn't work", "failed", "DLSS doesn't work for the second eye, so 3D is off."}};
-constexpr aco::Flat kOff{"3D is off", "off"}, kStarting{"starting", "not-ready"};
+constexpr Reason kUnfinished{{"the GPU didn't finish copying the left eye's contents", "failed", "The second eye's picture couldn't be made. Turn 3D off and on again to try once more."}};
+constexpr Reason kDlss{{"the right eye's DLSS doesn't work", "failed", "DLSS doesn't work for the second eye. Turn 3D off and on again to try once more."}};
+constexpr Reason kNoPair{{"the pair can't be drawn", "failed", "The pictures for two eyes couldn't be made. Turn 3D off and on again to try once more."}};
+constexpr aco::Flat kOff{"3D is off", "off"};
 const Reason* g_refused{};
 unsigned g_refused_at{};
 // Attempts that made all copies and gave up again: each takes some 200 ms, and what stood in the way may last for hours.
 unsigned g_tries{};
 constexpr unsigned most_tries = 3;
-std::atomic<unsigned> g_without{}, g_lists_seen{}, g_generated{~0u}, g_other{~0u}, g_traced{~0u};
+// How often ray tracing ended 3D. Loads and menus build nothing for it, so after each time it has to be quiet for longer before 3D is tried again.
+unsigned g_met_rays{};
+bool g_rays_asked{};  // the game's own settings file says that ray tracing is on
+std::atomic<unsigned> g_without{}, g_lists_seen{}, g_generated{~0u}, g_other{~0u}, g_traced{~0u}, g_blurred{~0u};
 std::mutex g_queues_lock;
 struct Owned {
   Q* queue;
@@ -96,7 +101,7 @@ struct Owned {
 };
 // Nothing here is given back when the process ends: nobody waits for the GPU then.
 auto& g_queues = aco::kept<std::vector<Owned>>();
-std::atomic<Q*> g_foreign[16];
+std::atomic<Q*> g_foreign[16], g_nvidias[16];  // frame generators' queues; those of NVIDIA's are in both
 struct Chain {
   IDXGISwapChain* chain;
   Q* queue;
@@ -486,11 +491,12 @@ bool recently(const std::atomic<unsigned>& frame) {
 // What the player can switch off in the game's menu, if it is on now.
 const Reason* in_the_way() {
   if (recently(g_generated)) return &kGenerated;
-  if (!g_set.tracing && recently(g_traced)) return &kTraced;
+  if (rays_kept_out()) return &kTraced;
   return nullptr;
 }
+bool rays_quiet() { return g_set.tracing || g_traced == ~0u || g_frame - g_traced >= (g_met_rays ? 300u << g_met_rays : 30u); }
 void turn_on() {
-  if (auto* why = in_the_way()) return refuse(*why);
+  if (auto* why = rays_quiet() ? in_the_way() : &kTraced) return refuse(*why);
   if (recently(g_other)) return refuse(kUpscaler);
   LARGE_INTEGER hz, a, b;
   QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&a);
@@ -515,7 +521,8 @@ void turn_off(const char* why, const Reason* reason = nullptr) {
   ACO_LOG("eyes: 3D goes off: %s", why);
   if (reason) keep_off(*reason);
   if (g_phase == Phase::on && g_frame - g_since > 3600) g_tries = 0;
-  if ((reason == &kReturns || reason == &kOldLists) && ++g_tries == most_tries) {
+  if (reason == &kTraced && ++g_met_rays == most_tries) refuse(kTracedOften);
+  if ((reason == &kReturns || reason == &kOldLists || reason == &kUpscaler) && ++g_tries == most_tries) {
     ACO_LOG("eyes: that was attempt %u: 3D isn't tried again until it is switched off and on", g_tries);
     keep_off(kGaveUp);
   }
@@ -527,11 +534,13 @@ void step(Q* queue) {
   switch (g_phase) {
     case Phase::off:
       if (g_refused && g_refused->passes && g_frame - g_refused_at >= 600) g_refused = nullptr, g_returns = 0;
-      if ((g_refused == &kGenerated || g_refused == &kTraced) && g_frame - g_refused_at >= 60 && !in_the_way()) g_refused = nullptr;
-      if (g_wish.stereo && !g_refused && g_frame > g_wish.after && queue) turn_on();
+      if ((g_refused == &kGenerated || g_refused == &kTraced) && g_frame - g_refused_at >= 60 && !in_the_way() && rays_quiet()) g_refused = nullptr;
+      // Not while the window is where no pair can be shown: two eyes would be drawn for a flat picture.
+      if (g_wish.stereo && !g_refused && g_frame > g_wish.after && queue && (g_wish.show != side_by_side || output::wanted())) turn_on();
       break;
     case Phase::arming:
       if (!g_wish.stereo) return turn_off("switched off");
+      if (auto* why = in_the_way()) return turn_off(why == &kTraced ? "the game's ray tracing came on" : "the game's frame generation came on", why);
       if (g_frame - g_since > 600) return turn_off(kOldLists.flat.why, &kOldLists);
       if (g_frame - g_since < 3 || without || !lists) break;
       {
@@ -557,7 +566,11 @@ void step(Q* queue) {
       if (!g_wish.stereo) return turn_off("switched off");
       if (auto* why = in_the_way()) return turn_off(why == &kTraced ? "the game's ray tracing came on" : "the game's frame generation came on", why);
       if (dlss::trouble()) return turn_off(dlss::trouble(), &kDlss);
-      if (recently(g_other)) EYES_NOTE("DLSS draws, and the right eye has none");
+      if (recently(g_other)) {
+        if (!g_from_start) return turn_off("DLSS draws, and the right eye has none", &kUpscaler);
+        EYES_NOTE("DLSS draws, and the right eye has none");
+      }
+      if (g_wish.show == side_by_side && output::unwanted()) return output::broken() ? turn_off(kNoPair.flat.why, &kNoPair) : turn_off("the window can't show it where it is now");
       if (without && !g_from_start) {
         if (g_frame - std::exchange(g_returned_at, g_frame.load()) > 600) g_returns = 0;
         if (++g_returns > 5) return turn_off(kReturns.flat.why, &kReturns);
@@ -661,7 +674,34 @@ ClosedGate::~ClosedGate() {
   g_closing.unlock();
 }
 
+// Whether the game is set to trace rays, from its own settings file, which is only read. So 3D doesn't come on in the main menu, where nothing is traced
+// yet, only to go off again in the first load. When the game writes the file isn't known: a change in its menu may show there only at its end.
+void read_games() {
+  static const std::wstring file = [] {
+    wchar_t other[MAX_PATH]{}, exe[MAX_PATH]{};
+    if (GetPrivateProfileStringW(L"eyes", L"game_settings", L"", other, MAX_PATH, (aco::module_dir() + L"\\" EYES_FILE L".ini").c_str())) return std::wstring(other);  // for tests
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const wchar_t* name = wcsrchr(exe, L'\\');
+    if (!name || _wcsicmp(name + 1, L"ACBlackFlag.exe")) return std::wstring();
+    using Folder = HRESULT(WINAPI*)(const GUID&, DWORD, HANDLE, wchar_t**);
+    constexpr GUID documents{0xFDD39AD0, 0x238F, 0x46AF, {0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7}};
+    const auto folder = reinterpret_cast<Folder>(GetProcAddress(LoadLibraryW(L"shell32.dll"), "SHGetKnownFolderPath"));
+    wchar_t* path{};
+    if (!folder || FAILED(folder(documents, 0, nullptr, &path))) return std::wstring();
+    const auto found = std::wstring(path) + L"\\Assassin's Creed Black Flag Resynced\\ACBlackFlag.ini";
+    CoTaskMemFree(path);
+    return found;
+  }();
+  static FILETIME read{};
+  WIN32_FILE_ATTRIBUTE_DATA info{};
+  if (file.empty() || !GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &info) || !CompareFileTime(&info.ftLastWriteTime, &read)) return;
+  read = info.ftLastWriteTime;
+  const int mode = int(GetPrivateProfileIntW(L"Feature", L"gi_mode", -1, file.c_str()));
+  g_rays_asked = mode > 0;
+  ACO_LOG("eyes: the game's settings file says ray tracing is %s", mode < 0 ? "not known" : mode ? "on" : "off");
+}
 void read_settings(bool first) {
+  if (g_set.on && !g_set.tracing && packaged) read_games();
   const auto file = aco::module_dir() + L"\\" EYES_FILE L".ini";
   WIN32_FILE_ATTRIBUTE_DATA info{};
   GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &info);
@@ -712,7 +752,7 @@ void read_settings(bool first) {
     rows::announce("eyes", groups);
   }
   g_groups = groups;
-  if (g_wish.stereo != before) g_refused = nullptr, g_returns = g_tries = 0;
+  if (g_wish.stereo != before) g_refused = nullptr, g_returns = g_tries = g_met_rays = 0;
   if (first) {
     // The mod's hooks can only come with the device. Without 3D at the start there are none, and it needs a new start.
     g_set.on = packaged ? g_wish.stereo : atoi(text(L"enabled").c_str());
@@ -730,7 +770,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
@@ -747,28 +787,36 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
   g_queues.push_back({queue, d.Type, other, nullptr});
   ACO_LOG("eyes: queue %p type %d priority %d%s", static_cast<void*>(queue), int(d.Type), int(d.Priority), other ? ": taken for frame generation's, not repeated" : "");
   if (maker) ACO_LOG("eyes: that queue is made by %s frame generation", maker);
-  if (other)
-    for (auto& f : g_foreign)
-      if (!f) {
-        f = queue;
-        break;
-      }
+  const auto keep = [&](auto& queues) {
+    if (auto free = std::find(std::begin(queues), std::end(queues), nullptr); free != std::end(queues)) *free = queue;
+  };
+  if (other) keep(g_foreign);
+  if (maker && !strcmp(maker, "DLSS")) keep(g_nvidias);
   watch(queue, [](void* p) {
     Gate gate;
     std::lock_guard guard2(g_queues_lock);
     std::erase_if(g_queues, [&](const Owned& o) { return o.queue == p; });
     tails::gone(static_cast<Q*>(p));
-    for (auto& f : g_foreign)
-      if (f == p) f = nullptr;
+    for (auto* all : {&g_foreign, &g_nvidias})
+      for (auto& f : *all)
+        if (f == p) f = nullptr;
   }, queue);
 }
 bool foreign(Q* queue) {
   for (auto& f : g_foreign)
-    if (f.load(std::memory_order_relaxed) == queue) return g_generated = g_frame.load(), true;
+    if (f.load(std::memory_order_relaxed) == queue) {
+      const bool idle = framegen::kept_off() && std::any_of(std::begin(g_nvidias), std::end(g_nvidias), [&](auto& q) { return q.load(std::memory_order_relaxed) == queue; });
+      if (!idle) g_generated = g_frame.load();
+      return true;
+    }
   return false;
 }
 void submitted(Q*, UINT without) { g_without += without + (g_set.fault == Settings::old), ++g_lists_seen; }
+void motion_blurred() { g_blurred.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+unsigned last_blurred() { return g_blurred; }
 void rays_traced() { g_traced.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+// Asked before each submission: the build is recorded before its list is sent, so not even its first frame runs for the right eye.
+bool rays_kept_out() { return !g_set.tracing && (g_rays_asked || recently(g_traced)); }
 void other_code_drew() { g_other.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 bool switched_on() { return g_phase == Phase::on; }
 double convergence() { return g_wish.convergence; }
@@ -799,15 +847,19 @@ void before_present(IDXGISwapChain* chain) {
     for (const auto& c : g_chains)
       if (c.chain == chain) queue = c.queue;
   }
-  if (g_phase == Phase::on && g_set.submit && queue) {
+  const bool stopped = g_phase == Phase::on && rays_kept_out();  // part of this frame ran for the left eye only, and step() ends 3D
+  if (g_phase == Phase::on && g_set.submit && queue && !stopped) {
     pictures(chain, queue);
     if (g_recorded != g_wish.record) g_recorded = g_wish.record, record::ask();
   }
   // While the right eye starts again (new buffers, a load) the window stays a pair, with the left eye's picture in both halves: without
   // its tag the display would change over twice.
   if (g_wish.show != side_by_side) output::rest(kOff);
-  else if (const auto left = g_phase == Phase::arming && output::paired() && queue ? picture(chain) : nullptr) output::present(chain, queue, left.Get(), nullptr);
-  else if (g_phase != Phase::on || !g_set.submit) output::rest(!g_wish.stereo ? kOff : g_refused ? g_refused->flat : kStarting);
+  else if (const auto left = (g_phase == Phase::arming || stopped) && output::paired() && queue ? picture(chain) : nullptr) output::present(chain, queue, left.Get(), nullptr);
+  else if (g_phase != Phase::on || !g_set.submit) {
+    if (g_wish.stereo && !g_refused) output::look(chain);
+    else output::rest(g_wish.stereo ? g_refused->flat : kOff);
+  }
   follow();  // after the pictures, which were drawn with the old distance
   record::frame(queue);
   step(queue);

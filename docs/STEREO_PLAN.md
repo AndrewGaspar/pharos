@@ -437,13 +437,15 @@ Built 2026-12-28 after r19. New parts are off by default, except the first two a
 | 3D is flat because | Code | Sentence | Tried again |
 |---|---|---|---|
 | it is switched off, or not ready yet | `off`, `not-ready` | none | - |
-| the game's frame generation draws, or its ray tracing is on (since the mod's build) | `frame-generation`, `ray-tracing` | yes | 30 frames after it stops, at the earliest 60 after the refusal |
-| another upscaler draws | `upscaler` | yes | after 600 frames |
+| the game's frame generation draws (since the mod's build) | `frame-generation` | yes | 30 frames after it stops, at the earliest 60 after the refusal |
+| its ray tracing is on (since the mod's build) | `ray-tracing` | yes | "The mod Sternlight" below |
+| another upscaler draws, also one that begins in 3D (since dev.2) | `upscaler` | yes | after 600 frames; after three times when it is switched |
+| the window is where no pair can be shown (since dev.2) | as the display says | as in Origins | when it could be shown |
 | lists from before the switch keep coming | `not-ready` | none | after 600 frames, twice; then `failed` with a sentence, until it is switched |
 | there isn't enough memory | `memory` | yes | when it is switched |
-| the copies, or the right eye's DLSS, fail | `failed` | yes | when it is switched |
+| the copies, the pair's picture or the right eye's DLSS fail | `failed` | yes | when it is switched |
 
-A sentence is sent only after its reason has lasted 5 s. If nobody asked for 3D, nothing is said.
+Each sentence says how 3D comes back. A sentence is sent only after its reason has lasted 5 s. If nobody asked for 3D, nothing is said.
 
 ### Fourth build: reading in batches, lamps, two groups
 
@@ -722,7 +724,7 @@ Players will use DLSS, so TAA is only the first check.
 
 ### The mod Sternlight
 
-Packaged 2026-12-28 as 0.1.0-dev.1 for product 66088 (`scripts/package-port blackflag GAME_INSTALL`). **It has never run in the game and is installed nowhere.** It is the lab's second-eye build compiled a second time: same sources, other file names (`sternlight.ini`, `sternlight.log`, `sternlight-rows.txt`), other defaults, and no lab-only guard. The lab's own build keeps the guard.
+Packaged 2026-12-28 for product 66088 (`scripts/package-port blackflag GAME_INSTALL`): 0.1.0-dev.1, and after its review 0.1.0-dev.2. **Neither has run in the game, and neither is installed anywhere.** It is the lab's second-eye build compiled a second time: same sources, other file names (`sternlight.ini`, `sternlight.log`, `sternlight-rows.txt`), other defaults, and no lab-only guard. The lab's own build keeps the guard.
 
 - **Without 3D it does nothing.** 3D is off by default. If `[stereo] mode` is `off`, or `auto` and Quiver hasn't started the game for a 3D display, no call is hooked and no thread is started: the DLL reads its two files, writes a short log and passes every call on.
   *Tested offline* for `off`, `off` changed while running, `auto` without Quiver's variables, and `auto` for a 2D display: the picture is the same to the bit and Quiver is told nothing.
@@ -736,18 +738,25 @@ Packaged 2026-12-28 as 0.1.0-dev.1 for product 66088 (`scripts/package-port blac
 |---|---|---|
 | Frame Generation | **handled:** kept off for the whole start, whatever the menu says (next part) | - |
 | DLSS, every quality level | **handled:** the right eye gets a new DLSS when the game makes one. The mod changes no render size | - |
-| Ray tracing | **told, not handled:** no 3D while it is on, and Quiver says "3D doesn't work with ray tracing yet. Turn it off in the game's options." 3D comes on by itself when it is off | "Ray tracing at startup" |
+| Ray tracing | **told, not handled:** no 3D while it is on, and Quiver says "3D doesn't work with ray tracing yet. Set it to Off on Quiver's page and start the game again." | "Ray tracing at startup" |
 | Output size other than the display's | **told:** if the window doesn't fill the display or has another shape, the picture stays flat and Quiver says why. The same shape but smaller works; the line "3D on this display" then names the sharper size | "Picture width / height at startup" |
 | Windowed, borderless, fullscreen | nothing to do as long as the window fills the display; else told as above | - |
-| Motion blur | works on each eye's own picture and motion (inferred). **Not looked at in 3D.** It is in the binary save, not in the ini, so we neither read nor change it | - |
+| Motion blur | works on each eye's own picture and motion (inferred). **Not looked at in 3D with both eyes.** It is in the binary save, not in the ini, so we don't change it. **Told** when it is on (since dev.2): Quiver's line "3D on this display" then ends with "Motion blur is on: try it off if edges look smeared" | - |
 
 The options in the last column are Quiver's: it writes the game's `ACBlackFlag.ini` before a start and can take the change back. None has a value unless the person chooses one, or the preset **"Odyssey 3D"**: `auto`, 3840x2160, ray tracing and Frame Generation off. The keys are those that the lab has written for each run, and the game obeyed (live). Through Quiver they haven't been written yet.
 The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, so without the preset or two changes in the menu 3D will stay flat and say so.
 
-- **Ray tracing is recognised** by the structures it builds: one a frame with "Standard" (captured, r5), none with it off (live, r16 and r19). `[eyes] tracing=1` lifts the refusal, for the lab.
+- **Ray tracing is recognised** by three signs, and `[eyes] tracing=1` lifts the refusal, for the lab:
+  - the game's `ACBlackFlag.ini` has `gi_mode` above 0. It is only read, again whenever it changes, so 3D doesn't come on in the main menu before the first load would end it. *Unknown:* when the game writes the file after a change in its menu. If only at its end, 3D stays off until the next start, which is what the sentence says;
+  - a list builds or copies a structure to trace against: one a frame with "Standard" (captured, r5), none with it off (live, r16 and r19);
+  - a list uses a shader that asks for rays, by the compiler's flag in the shader (Resynced traces only from compute shaders, static), or a ray tracing pipeline. *Checked:* 37 of the game's 6,050 captured shaders have the flag, exactly those that ask for rays; none of them ran in the four captured frames with ray tracing off. With it on they and the builds are missing in two of eleven frames (r11, frames 6 and 7), so a pause does happen.
+- **No list with ray tracing runs for the right eye** (dev.2; in dev.1 the first frame did). A list is recorded before it is sent, so when the first one is sent it is known; from there on the frame is the left eye's alone, and 3D goes off at its end, also while 3D is just starting. It comes back after 30 quiet frames at first, then after 600 and 1200, and after the third time only when 3D is switched off and on.
+  *Tested in software:* ray tracing that begins in 3D, while 3D starts, that pauses and returns, that comes again and again, and that only the ini announces. With the stop left out on purpose, the log's own check notices it.
+- **A window that can't show a pair where it is** (a 2D display, wrong shape, not split) costs one eye only: after three seconds 3D goes off and all copies are given back, and it comes on when the window could show a pair. In dev.1 both eyes went on being drawn. *Tested in software* with a stand-in for HypXRland's socket that changes the display to 2D and back, not with a real one.
+- **Motion blur is recognised by its pass** (`watch motionblur` in the row list). *Captured:* it ran once a frame in all 12 frames of the world with the option on, and not in the one frame with it off. It is also missing in two frames of a scene with another field of view, so its absence says nothing, and Quiver is never told "off". "On" needs the pass in each of 120 frames. *Unknown:* whether something else in the game uses the same pass with the option off.
 - **DLSS levels:** *tested offline with a stand-in for NGX,* 3D staying on: three changes, each with a new feature and a new texture for the result, once at 70 % of the picture's size, as the game's own "Performance" does. The right eye is that of a camera beside the left one after each, and its history begins anew each time. If the new feature can't be made, 3D goes off and the left eye is as without the mod.
   The game probably makes its heaps anew too when the level changes; then the right eye starts again, which is tested on its own. Not tested: NVIDIA's DLSS. Whether there is room for the second eye is checked when 3D comes on, not again at a change to a higher level: beside 5.2 GiB more at 3840x2160 with Quality (calculated above) that matters only below 24 GB.
-- *Tested offline* (`eyes-test picture`, in software, 28 December 2026; not on a graphics card yet): the package's DLL with its shipped file, started for a 3D display: both halves, the layout and the readouts told to a stand-in for Quiver; off and on again; ray tracing refused.
+- *Tested offline* (`eyes-test picture`, in software, 28 December 2026; not on a graphics card yet): the package's DLL with its shipped file, started for a 3D display: both halves, the layout and the readouts told to a stand-in for Quiver; off and on again; and since dev.2 all that is said above.
 
 ### Frame generation in 3D
 
@@ -756,6 +765,8 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 - Streamline's `slGetFeatureFunction` hands out `slDLSSGSetOptions`; the mod's stands in front. It passes the game's options on with one change: the mode is "off", what the game itself sends for Off. Everything else about Streamline stays. So no DLSS-G queue, no presenting thread of its own, no picture between ours.
 - It holds **from the start of the game to its end,** also while 3D is switched off in between or refused, because turning DLSS-G off while it runs crashed the unmodified game (r1, r7). The menu goes on saying "DLSS 4x"; Quiver's line "Frame Generation in 3D" says that the mod keeps it off.
 - **Second layer:** a queue made by `sl.dlss_g.dll`, FSR's or XeSS's generator, recognised by the caller, or by its high priority as before. When such a queue gets work, 3D goes off or doesn't come on, with a sentence for the player. FSR's and XeSS's generators aren't held off, only recognised.
+  Since dev.2 the generator must ask for the queue itself: only our own code, Direct3D and Streamline's `sl.interposer.dll` and `sl.common.dll` may stand between. One further down the stack no longer counts, so a queue that the game makes under it stays the game's. And work on NVIDIA's queue is no reason against 3D while the mod keeps its generator off. *Tested in software,* each with a stand-in.
+  A queue that is known by its priority alone is still a generator's: the game's own had priority 0 in every log so far.
 - *Tested offline* with stand-ins for Streamline and for FSR's library: options of versions 1, 3, 5 and an unknown one arrive with only the mode changed; the game's own copy is untouched; 3D goes off when a generator's queue works and comes back after it. **Not seen in the game:** that it asks through this function (NVIDIA's header does), that it accepts being off, and the names on the stack. The log says "the game's switch for DLSS frame generation is followed" if the first is so.
 
 **Design for both eyes (not built).** The base is Fanous's: one DLSS-G feature with its own history for each eye, a pair shown only when both are ready, and a present thread that spaces the pairs evenly (FANOUS.md, "Frame generation"; live in Mirage, r31).

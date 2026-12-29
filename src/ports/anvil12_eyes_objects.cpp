@@ -175,12 +175,21 @@ void keep_shaders(const std::vector<D3D12_SHADER_BYTECODE>& shaders) {
       fwrite(s.pShaderBytecode, 1, s.BytecodeLength, f), fclose(f);
   }
 }
+// What the compiler says of a shader beside its code: whether it asks for rays by itself (RayQuery).
+bool asks_rays(const D3D12_SHADER_BYTECODE& code) {
+  const auto* at = static_cast<const BYTE*>(code.pShaderBytecode);
+  const auto number = [&](size_t where) { UINT v; return memcpy(&v, at + where, 4), v; };
+  if (!at || code.BytecodeLength < 32 || memcmp(at, "DXBC", 4)) return false;
+  for (UINT i = 0, n = number(28); i < n && 36 + i * 4 <= code.BytecodeLength; ++i)
+    if (const size_t part = number(32 + i * 4); part + 16 <= code.BytecodeLength && !memcmp(at + part, "SFI0", 4)) return number(part + 8) & 0x100000;  // D3D_SHADER_REQUIRES_RAYTRACING_TIER_1_1
+  return false;
+}
 void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shaders, const std::string& formats = "") {
   auto* p = new Pipeline;
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests, formats);
+  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
   for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
   for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);

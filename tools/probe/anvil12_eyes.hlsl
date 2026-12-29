@@ -71,6 +71,8 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   if (id.y == 3) c.b += asfloat(seen[id.x]) * .4;
   image_out[id.xy] = float4(c, 1);
 }
+// In its place in frames without ray tracing.
+[numthreads(8, 8, 1)] void quiet(uint3 id : SV_DispatchThreadID) { image_out[id.xy] = float4(frac(view_clip(objects[2].at).xy), history[id.x].x, 1); }
 // Something else in the same memory.
 [numthreads(8, 8, 1)] void pattern(uint3 id : SV_DispatchThreadID) {
   image_out[id.xy] = float4(((id.x ^ id.y) & 4) ? .9 : .1, frac(view_clip(objects[2].at).x), 0, 1);

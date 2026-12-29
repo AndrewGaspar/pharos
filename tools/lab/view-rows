@@ -16,7 +16,7 @@ from pathlib import Path
 def rules(path):
     for number, line in enumerate(Path(path).read_text().splitlines(), 1):
         fields = line.split("#")[0].split()
-        if not fields:
+        if not fields or fields[0] == "watch":
             continue
         if len(fields) != 5 or not re.fullmatch(r"(r?\d+([-+]\d+)?|c\d+)(,(r?\d+([-+]\d+)?|c\d+))*", fields[3]):
             sys.exit(f"{path}:{number}: not a rule: {line}")
@@ -24,6 +24,14 @@ def rules(path):
         if shaders == "*" and space != "1":
             sys.exit(f"{path}:{number}: only the main camera's block may be moved for every pipeline")
         yield group, int(space), int(size), rows, shaders
+
+
+def watched(path):
+    """watch NAME PATTERNS: passes that move nothing, but tell the second-eye build something about the game's settings"""
+    for line in Path(path).read_text().splitlines():
+        fields = line.split("#")[0].split()
+        if fields and fields[0] == "watch":
+            yield fields[1], fields[2].split(",")
 
 
 def shaders_of(path):
@@ -109,6 +117,11 @@ def main():
         print(f"{group:<10}b0/space{space} {size:>6} {patterns}: {found} shaders, {ran} seen bound" + ("" if found else "  <- NONE"))
         for name, *sizes in sorted(wrong):
             print(f"{'':<10}left out, bound with {sizes}: {name}")
+    for what, patterns in watched(args.rules):
+        found = sorted(d for d, own in names.items() if any(fnmatch.fnmatchcase(n, p) for n in own for p in patterns))
+        bad += not found
+        print(f"{'watch':<10}{what}: {len(found)} shaders" + ("" if found else "  <- NONE"))
+        lines += [f"watch {what} {d}" for d in found]
     # What has a name isn't "unnamed", whatever slots it declares: a slot can stay bound for a pipeline that doesn't read it.
     known = sorted(names) if unnamed else []
     lines += [f"known {d}" for d in known]
