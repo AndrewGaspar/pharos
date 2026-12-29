@@ -11,7 +11,7 @@ args=("$root/src/stereo/markers.cpp")
 if [[ ${2:-} ]]; then
   python3 - "$2" > "$out/frames.txt" <<'PY'
 import json, pathlib, sys
-kinds = {"8040438b60d002e2": 0, "c2d0ef4d50bd3bcf": 0, "76b57ce1598793e5": 1, "0970382431fed6e6": 2, "d0a1f52991574ea0": 2, "ec4421bb1ac101d3": 2}
+kinds = {"8040438b60d002e2": 0, "c2d0ef4d50bd3bcf": 0, "76b57ce1598793e5": 1, "0970382431fed6e6": 2, "d0a1f52991574ea0": 2, "ec4421bb1ac101d3": 2, "071ebcc4dbc6e377": 3}
 for f in sorted(pathlib.Path(sys.argv[1]).glob("[0-9]*.json")):
     print("frame"); w = 2.5
     for d in json.loads(f.read_text())["draws"]:

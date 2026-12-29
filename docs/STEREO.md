@@ -816,7 +816,7 @@ pointer's distance at most 0.5 from its icon (868), a suspicious soldier's sign 
 - A burning soldier has a flame in five layers instead of the shield, and it didn't follow the bar.
 - A sign above the shield is 0.103 above the number, and the limit was 0.1.
 
-**dev.56 closes these** (not run in the game): an empty sprite hands on the record of the part before it, a shield follows a captain's name, a flame the bar, and the limit is
+**dev.56 closes these** (seen in the game: next paragraphs): an empty sprite hands on the record of the part before it, a shield follows a captain's name, a flame the bar, and the limit is
 0.13. The replay now keeps the empty draws and uses each text's recorded origin where there is one (r4, r5). Labels torn, with made-up depth edges through them, so far more
 often than in the game (six looks at each frame, lavapipe; the last row on AMD for r5 too):
 
@@ -828,6 +828,21 @@ often than in the game (six looks at each frame, lavapipe; the last row on AMD f
 
 r2 has none of 624 with dev.56. A traced one of r5's 12 is a single frame of a fast turn in which the game draws the bar and the name over it with different cameras
 (w 1.807 and 1.841). Not seen in r5: a red "!", and enemies past w 2.8, so the far labels are still checked only without the game.
+
+**The labels with dev.56** (live, 3ce39bb40d2b, aegis-entry r6 on rayblaster, 3840x2160, 2026-12-28: two fights at the Port of Nisaia from the lab save
+`odyssey-fort-nisaia`, up to four soldiers at once, some burning; 1298 recorded frames, no driver error, measured as with dev.55). The health bar stands 0.1 pixels of
+1920 in the median and 0.4 at the 95th percentile from its shield (1336 measured), the number 0.0 and 0.2 (716). Four measured bars were over 1.5; in the pictures of these
+frames every label is whole, and the script had compared two enemies' overlapping labels. Two things didn't move with the enemy, in this and every earlier version:
+
+- The white countdown ring around a burning soldier's flame, about 22 pixels off it (39 frames).
+- The yellow dot on the enemy the player fights, about 8 pixels off the body under it (one frame measured, visible in four looked at).
+
+Both are drawn with the game's shader for shapes (vertex shader 071ebcc4), which also draws HUD panels and menus and which the mod left alone.
+
+**dev.57 moves both** (not run in the game): told by their art, the ring takes the depth of its flame and the dot that of the surface under it; other shapes stay with the game.
+It also takes a sprite's centre from its diagonal, so the first piece of a label stays whole when the camera tilts in a killing blow. In the replay of r6, with made-up
+depth edges, none of 234 rings and 1782 dots is off, and none of 2874 labels and 70170 texts is torn; r2 and r4 have no torn label and r5 6 of 2808 (lavapipe). The replay
+now tells two enemies who stand close together apart by the order of the draws; before, it counted them as one torn label.
 
 **Odyssey lays its texts out in x and z.** No text of r3 had an `origin`: the shader looked for it in x and y, as in Origins, where Odyssey's letters
 have no area, and then each letter decided for itself again (r3; the vertex shaders 09703824 and d0a1f529 scale the atlas by the local x and z).

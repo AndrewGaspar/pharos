@@ -209,7 +209,9 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 - **The shipped DLL:** 7 launches with 3D at 3840x2160, no Xid. Standing still, the GPU needed 12.9 ms a frame at full size and 8.7 ms at half size, both with DLSS Quality.
 - **Not run:** half size with Frame Generation or FSR, night, riding, cutscenes.
 
-Aegis 0.1.0-dev.56, 2026-12-28, built, not run in the game: in 3D the whole health bar, a captain's shield and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55").
+Aegis 0.1.0-dev.57, 2026-12-28, built, not run in the game: in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
+
+Aegis 0.1.0-dev.56 (3ce39bb40d2b), 2026-12-28, one start in the game (r6, about 9 minutes at a fort, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label. A captain's shield, which it also ties to its label, was not seen.
 
 Aegis 0.1.0-dev.55 (7e24f00eac52), 2026-12-28, one start in the game (r5, 1056 s at a fort, no driver error), not shipped: the red end of a hit enemy's health bar stays with its label in 3D, but the bar itself was torn from the shield in 65 of 358 labels.
 

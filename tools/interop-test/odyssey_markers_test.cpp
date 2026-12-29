@@ -141,7 +141,13 @@ void run(std::vector<Draw>& draws, const Targets& t, int eye, ID3D11ShaderResour
     const float ox = known ? d.at[0] : left + (right - left) * origin;
     if (known) oy = d.at[1];
     for (const Box& b : d.boxes) {
-      const float at[3][2] = {{b.l, b.b}, {b.r, b.b}, {b.l, b.t}};
+      float at[3][2] = {{b.l, b.b}, {b.r, b.b}, {b.l, b.t}};
+      // The two halves of a sprite under a tilted camera have different bounds and share the diagonal.
+      if (const Box &p = d.boxes[0], &q = d.boxes.back(); d.kind != kRich && d.boxes.size() == 2 && p.b != q.b) {
+        const float lean = (q.b - p.b) * (p.t - p.b) / (p.r - p.l) * H * H / W / W;  // what a turn moves the upper corners by
+        const float half[3][2] = {{p.r, q.b}, {p.l, p.t}, {&b == &p ? p.l + lean : q.r - lean, &b == &p ? p.b : q.t}};
+        std::memcpy(at, half, sizeof(at));
+      }
       for (auto& q : at) in.push_back({{(q[0] + native) * d.w, q[1] * d.w, 0, d.w}, {(q[0] - ox) * 40, upright ? 0 : (q[1] - oy) * 20, upright ? (q[1] - oy) * 20 : 0}});
     }
     // The game draws an icon as two triangles and many empty ones at its corner.
@@ -196,7 +202,7 @@ std::vector<Box> text(float x, float y, int letters, float step = .014f) {  // a
   return r;
 }
 // The sizes and places of the recording (aegis-entry r2). `health` shortens the bar's filling.
-MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask);
+MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask, bool shape = false);
 void enemy(std::vector<Draw>& to, int group, float x, float y, float w, float health = 1, bool bar = true, bool alert = false,
            bool named = false, bool burning = false) {
   const float under = named ? .116f : .063f;
@@ -211,6 +217,14 @@ void enemy(std::vector<Draw>& to, int group, float x, float y, float w, float he
   if (named) to.push_back({kRich, MarkerRole::Label, text(x + .003f, y - .077f, 8, .0085f), w, group});
   if (burning) {
     for (int i = 0; i < 5; ++i) to.push_back({kTwoColors, MarkerRole::Icon, i == 1 ? quad(x, y - .019f, .0415f, .074f) : quad(x, y - .019f, .018f, .032f), w, group});
+    // The countdown ring around it is a mesh of thin pieces; then a sign above.
+    std::vector<Box> ring;
+    for (int i = 0; i < 360; ++i) {
+      const float at = i * 6.2831853f / 360, cx = x + .02f * std::cos(at), cy = y - .019f + .036f * std::sin(at);
+      ring.push_back({cx - .0006f, cy - .004f, cx + .0006f, cy + .004f});
+    }
+    to.push_back({kTwoColors, MarkerRole::Ring, ring, w, group});
+    to.push_back({kTwoColors, MarkerRole::Icon, quad(x, y + .048f, .02f, .034f), w, group});
     return;
   }
   for (int i = 0; i < 2; ++i) to.push_back({kTwoColors, MarkerRole::Badge, quad(x, y, .0283f, .0504f), w, group});
@@ -221,13 +235,14 @@ void enemy(std::vector<Draw>& to, int group, float x, float y, float w, float he
   to.push_back({kRich, MarkerRole::Label, text(x, y, 1, .02f), w, group});
 }
 
-MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask) {
+MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask, bool shape) {
   auto desc = [](const std::string& s) {
     D3D11_TEXTURE2D_DESC d{};
     unsigned f = 0;
     if (std::sscanf(s.c_str(), "%ux%u:%u", &d.Width, &d.Height, &f) == 3) d.Format = DXGI_FORMAT(f);
     return d;
   };
+  if (shape) return aco::odyssey_shape(desc(atlas), desc(mask));
   return kind == kRich ? MarkerRole::Label : aco::odyssey_art(kind == kTwoColors, desc(atlas), desc(mask));
 }
 
@@ -251,6 +266,9 @@ int main(int argc, char** argv) {
   check("spread bars", role_of(kTwoColors, "4x4:91", "32x16:77") == MarkerRole::Reticle);
   check("quest icon", role_of(kTwoColors, "4x4:91", "64x64:98") == MarkerRole::Icon);
   check("pointer", role_of(kSprite, "128x128:77", "16x16:71") == MarkerRole::Ordinary && role_of(kSprite, "64x64:98", "16x16:71") == MarkerRole::Bracket);
+  check("countdown ring", role_of(kTwoColors, "512x64:98", "16x16:71", true) == MarkerRole::Ring);
+  check("the fought enemy's dot", role_of(kTwoColors, "4x4:91", "32x32:98", true) == MarkerRole::Dot);
+  check("other shapes", role_of(kTwoColors, "1024x1024:98", "128x128:98", true) == MarkerRole::Ordinary && role_of(kTwoColors, "1024x128:95", "16x16:71", true) == MarkerRole::Ordinary);
   check("location icon", role_of(kSprite, "64x64:98", "128x128:71") == MarkerRole::Logo);
 
   auto edge = [](float at, float before, float after) {
@@ -274,6 +292,19 @@ int main(int argc, char** argv) {
                 spread(label, 0) < kPixel / 50, spread(label, 0) / kPixel);
         }
       }
+  // A camera that tilts, as in a killing blow (recorded at the fort, r6): surfaces end at any height through the first part.
+  for (int eye : {-1, 1})
+    for (int row = 0; row < 24; ++row) {
+      const float x = .37f, y = .33f, cut = y - .075f + row * 2.f / H / 2;
+      std::vector<float> px(W * H);
+      for (UINT i = 0; i < W * H; ++i) px[i] = kNear / (1 - (i / W + .5f) / H * 2 < cut ? 3 : 60);
+      std::vector<Draw> label;
+      enemy(label, 0, x, y, 1.97f, .6f, true, false, false, row & 1);
+      for (auto& d : label)
+        if (d.kind != kRich && d.boxes.size() == 2) d.boxes[1].b += .01f, d.boxes[1].t += .01f;
+      run(label, {}, eye, texture(px).Get());
+      check("a label under a tilted camera moves as one", spread(label, 0) < kPixel / 50, spread(label, 0) / kPixel);
+    }
   int torn_before = 0, looks = 0;
   for (int at_origin : {0, 1, 2})
   for (int eye : {-1, 1})
@@ -375,6 +406,7 @@ int main(int argc, char** argv) {
     std::string word;
     std::vector<Draw> frame;
     int frames = 0, enemies = 0, before = 0, markers = 0, markers_before = 0, texts = 0, torn = 0, torn_texts = 0;
+    int rings = 0, rings_off = 0, dots = 0, dots_off = 0;
     auto finish = [&] {
       if (frame.empty()) return;
       ++frames;
@@ -385,6 +417,12 @@ int main(int argc, char** argv) {
       for (auto& d : frame)
         if (d.role == MarkerRole::Badge && !d.screen) shield = d.group;
       auto mid = [](const Draw& d) { if (d.boxes.empty()) return F4{9, 9, 0, 0}; Box m = d.boxes[0]; for (auto& q : d.boxes) m = {std::min(m.l, q.l), std::min(m.b, q.b), std::max(m.r, q.r), std::max(m.t, q.t)}; return F4{(m.l + m.r) / 2, (m.b + m.t) / 2, 0, 0}; };
+      // Two enemies can stand so close that only the order tells their labels apart: each begins with its bar.
+      std::vector<int> label(frame.size());
+      for (size_t i = 0, n = 0; i < frame.size(); ++i) {
+        if (frame[i].role == MarkerRole::Bar && !frame[i].screen && (!i || frame[i - 1].role != MarkerRole::Bar)) ++n;
+        label[i] = int(n);
+      }
       int quest = 0;
       for (auto& d : frame)
         if (!d.screen && d.kind == kTwoColors && d.role == MarkerRole::Icon && d.w < 10) quest = d.group;
@@ -392,13 +430,14 @@ int main(int argc, char** argv) {
         if (!lead) continue;
         const Draw s = frame[lead - 1];
         for (auto& d : frame)
-          if (!d.screen && (lead == shield || d.group != shield) && (lead == shield || d.role != MarkerRole::Badge) && std::fabs(d.w / s.w - 1) < .002f && std::fabs(mid(d).x - mid(s).x) < .08f && std::fabs(mid(d).y - mid(s).y) < .15f) d.group = lead;
+          if (!d.screen && label[&d - &frame[0]] == label[lead - 1] && (lead == shield || d.group != shield) && (lead == shield || d.role != MarkerRole::Badge) && std::fabs(d.w / s.w - 1) < .002f && std::fabs(mid(d).x - mid(s).x) < .08f && std::fabs(mid(d).y - mid(s).y) < .15f) d.group = lead;
       }
       for (int look = 0; look < 6; ++look) {
         const int eye = look & 1 ? 1 : -1;
         origin = look / 2 / 2.f;
         const F4 m = shield ? mid(frame[shield - 1]) : F4{};
-        auto depth = edge(shield ? m.x + (look / 2 - 1) * .03f : .1f * look - .3f, 3, 40);
+        const float edge_at = shield ? m.x + (look / 2 - 1) * .03f : .1f * look - .3f;
+        auto depth = edge(edge_at, 3, 40);
         Targets t;  // some at random, and one where the quest is
         for (; t.count < 40; ++t.count) t.points[t.count] = {2.f * std::rand() / RAND_MAX - 1, 2.f * std::rand() / RAND_MAX - 1, .1f * std::rand() / RAND_MAX, 0};
         if (quest) t.points[t.count++] = {mid(frame[quest - 1]).x, mid(frame[quest - 1]).y - .01f, 1 / 6537.f, 0};
@@ -409,6 +448,20 @@ int main(int argc, char** argv) {
         }
         run(frame, t, eye, depth.Get());
         if (shield) ++enemies, torn += spread(frame, shield) > kPixel / 10;
+        for (size_t i = 1; i < frame.size(); ++i) {
+          const Draw &d = frame[i], *flame = nullptr;
+          if (d.role == MarkerRole::Dot && !d.screen) {
+            const F4 at = mid(d);
+            const float want = kM00 * kEye * eye * (1 / d.w - 1 / ((at.x < edge_at) ? 3.f : 40.f));
+            ++dots, dots_off += std::fabs(at.x - edge_at) > .03f && std::fabs(d.dx[0] - want) > kPixel;
+          }
+          if (d.role != MarkerRole::Ring || d.screen) continue;
+          for (size_t j = 0; j < i; ++j)
+            if (frame[j].role == MarkerRole::Icon && !frame[j].screen && !frame[j].dx.empty()) flame = &frame[j];
+          float off = 0;
+          for (float x : d.dx) off = std::max(off, flame ? std::fabs(x - flame->dx[0]) : 1e3f);
+          ++rings, rings_off += off > kPixel / 10;
+        }
         if (quest) ++markers, check("recorded marker", spread(frame, quest) < kPixel / 10, spread(frame, quest) / kPixel);
         for (auto& d : frame)
           if (d.kind == kRich) {
@@ -426,8 +479,10 @@ int main(int argc, char** argv) {
       Draw d{};
       rec >> kind >> d.w >> screen >> atlas >> mask >> d.at[0] >> d.at[1] >> n;
       if (d.at[0] > 90) d.at[0] = NAN;
-      d.kind = Kind(kind), d.screen = screen, d.role = role_of(d.kind, atlas, mask), d.boxes.resize(n);
+      const bool shape = kind == 3;
+      d.kind = shape ? kTwoColors : Kind(kind), d.screen = screen, d.role = role_of(d.kind, atlas, mask, shape), d.boxes.resize(n);
       for (auto& q : d.boxes) rec >> q.l >> q.b >> q.r >> q.t;
+      if (shape && d.role == MarkerRole::Ordinary) continue;  // a panel or a menu, which the game draws itself
       std::erase_if(d.boxes, [](const Box& q) { return (q.r - q.l) * (q.t - q.b) < 2e-9f; });  // the shader drops them, they draw nothing
       frame.push_back(d);
     }
@@ -436,6 +491,9 @@ int main(int argc, char** argv) {
                 markers_before, markers, texts);
     // In a fast turn the game draws a bar and the name over it with different cameras, for a frame: 1 of 1,129 at the fort (r5).
     std::printf("now %d enemy labels and %d texts torn\n", torn, torn_texts);
+    std::printf("%d of %d countdown rings off their flame, %d of %d dots off the enemy\n", rings_off, rings, dots_off, dots);
+    check("recorded rings", !rings_off, float(rings_off));
+    check("recorded dots", !dots_off, float(dots_off));
     check("recorded enemies", torn <= enemies / 200, float(torn));
     check("recorded texts are whole", torn_texts <= texts / 2000, float(torn_texts));
     check("a recording", frames > 0);
