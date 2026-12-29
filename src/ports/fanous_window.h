@@ -8,4 +8,7 @@ namespace fanous::window {
 void configure();  // reads the key: when the device is made, and when fanous.ini has changed
 // The game's window has a swapchain of full width, for which the game asked for this width (0: its window's).
 void watch(HWND window, UINT asked);
+// The width of the picture that the game means when it asks DXGI for `asked`. DXGI takes 0 as the window's real width, which is two
+// eyes; the game was told one. A width of the whole window means one eye as well while the one-eye window is on.
+UINT one_eye_picture(HWND window, UINT asked);
 }  // namespace fanous::window

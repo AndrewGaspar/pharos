@@ -6,6 +6,9 @@
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_present.h"
 #include "ports/bifrost_scene.h"
+#if defined(PORT_MIRAGE)
+#include "ports/fanous_window.h"
+#endif
 
 namespace bifrost::wide {
 namespace {
@@ -72,6 +75,9 @@ bool requested() {
   return enabled;
 }
 UINT width(HWND window, UINT game_width) {
+#if defined(PORT_MIRAGE)
+  game_width = fanous::window::one_eye_picture(window, game_width);
+#endif
   if (!game_width) {
     RECT bounds{};
     if (!GetClientRect(window, &bounds) || bounds.right <= bounds.left) return 0;

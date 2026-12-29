@@ -4,6 +4,7 @@
 # that reached the swapchain.
 # DLSS runs on no other card, so nothing tries this in software first: it only starts when you ask for that card.
 #   GPU=nvidia tools/lab/fanous-fg-test NAME FRAMES KEEP MODE [section.key=value ...]     PROTON=<Proton folder>  WIDTH=<display width>
+#   SIZE=4k WIDTH=3840 HEIGHT=2160: a stand-in that draws 3840x2160 (the target fanous-fg-test-4k)
 set -euo pipefail
 if [[ -z ${FG_TEST_INNER:-} ]]; then
   [[ ${GPU:-} == nvidia ]] || { echo "FAILED: this needs an NVIDIA card: GPU=nvidia, if that is allowed now"; exit 2; }
@@ -15,7 +16,7 @@ name=$1 frames=$2 keep=$3 mode=$4; shift 4
 hdr=0 hdr_flags=(); [[ $mode == hdr* ]] && { hdr=1; hdr_flags=(--hdr-enabled --hdr-debug-force-support); }
 work=$build/fanous-fg-test; dir=$work/$name; [[ -n ${KEEP:-} ]] || rm -rf "$dir"; rm -f "$dir/result.txt" "$dir/fanous.log" "$dir/cleaned"; mkdir -p "$dir" "$work/data" "$work/steam"
 sdk=$root/third_party/DLSS-310.9.16/lib/Windows_x86_64/rel
-cp "$build/ports/fanous-fg-test/fanous-fg-test.exe" "$build/ports/fanous/d3d12.dll" "$root/dist/fanous.ini" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$dir/"
+cp "$build/ports/fanous-fg-test${SIZE:+-$SIZE}/fanous-fg-test.exe" "$build/ports/fanous/d3d12.dll" "$root/dist/fanous.ini" "$sdk/nvngx_dlss.dll" "$sdk/nvngx_dlssg.dll" "$dir/"
 python3 - "$dir/fanous.ini" fg.enabled=1 "$@" <<'P'
 import configparser, sys
 c = configparser.ConfigParser(); c.optionxform = str; c.read(sys.argv[1])
@@ -30,7 +31,7 @@ env -u WAYLAND_DISPLAY -u DISPLAY STEAM_COMPAT_DATA_PATH="$work/data" STEAM_COMP
   WINEDLLOVERRIDES='d3d12=n,b;mscoree,mshtml,winemenubuilder.exe=' PROTON_ENABLE_NVAPI=1 PROTON_LOG=0 \
   DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA VKD3D_CONFIG="${VKD3D_CONFIG:-descriptor_heap}" DXVK_LOG_PATH=none \
   QUIVER_LAB="${QUIVER_LAB:-}" ENABLE_GAMESCOPE_WSI="$hdr" DXVK_HDR="$hdr" \
-  nice -n 10 gamescope --backend headless ${hdr_flags[@]+"${hdr_flags[@]}"} -W "${WIDTH:-1280}" -H 720 -r "${HZ:-120}" -- \
+  nice -n 10 gamescope --backend headless ${hdr_flags[@]+"${hdr_flags[@]}"} -W "${WIDTH:-1280}" -H "${HEIGHT:-720}" -r "${HZ:-120}" -- \
   "$proton/proton" run "$dir/fanous-fg-test.exe" "$frames" "$keep" "$mode" > output.txt 2> errors.txt &
 display=$!
 finish() {  # this prefix's Wine and this display with its helper, nothing else

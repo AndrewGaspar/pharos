@@ -1,7 +1,9 @@
 // A stand-in for Mirage that checks the one-eye window (tools/lab/fanous-window-test): a program that makes its picture as large as
 // its window, as Origins does. The display is two eyes wide. It prints what the "game" sees and how wide the swapchain really is
 // (GetSourceSize, which the mod doesn't touch), and rewrites fanous.ini while it runs.
-//   fanous-window-test.exe EYE_WINDOW...     one value for each stretch of frames; the first is there from the start
+//   fanous-window-test.exe [grow|growfull] EYE_WINDOW...     one value for each stretch of frames; the first is there from the start
+// growfull: as Mirage does it (r39, r40). Its window is one eye wide at first, then the display makes it as large as itself, and the
+// program asks for a picture as wide as the whole window, although it was told half. grow: the same with ResizeBuffers(0, 0), "as large as the window".
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <windowsx.h>
@@ -17,10 +19,11 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 UINT g_width, g_height;  // that the window told
-int g_mouse = -1;
+int g_mouse = -1, g_click = -1;
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
   if (message == WM_SIZE && w != SIZE_MINIMIZED) g_width = LOWORD(l), g_height = HIWORD(l);
   if (message == WM_MOUSEMOVE) g_mouse = GET_X_LPARAM(l);
+  if (message == WM_LBUTTONDOWN) g_click = GET_X_LPARAM(l);
   return DefWindowProcW(window, message, w, l);
 }
 void pump() {
@@ -34,10 +37,12 @@ int main(int argc, char** argv) {
   *wcsrchr(folder, L'\\') = 0;
   const std::wstring ini = std::wstring(folder) + L"\\fanous.ini";
   const int screen = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
+  const bool full = argc > 1 && !strcmp(argv[1], "growfull"), grow = full || (argc > 1 && !strcmp(argv[1], "grow"));
+  if (grow) --argc, ++argv;
   WNDCLASSW c{};
   c.lpfnWndProc = procedure, c.hInstance = GetModuleHandleW(nullptr), c.lpszClassName = L"fanous-window-test";
   RegisterClassW(&c);
-  const HWND window = CreateWindowW(c.lpszClassName, L"Mirage", WS_POPUP | WS_VISIBLE, 0, 0, screen, height, nullptr, nullptr, c.hInstance, nullptr);
+  const HWND window = CreateWindowW(c.lpszClassName, L"Mirage", WS_POPUP | WS_VISIBLE, 0, 0, grow ? screen / 2 : screen, height, nullptr, nullptr, c.hInstance, nullptr);
   for (int i = 0; i < 20; ++i) pump(), Sleep(20);
   const auto d3d12 = LoadLibraryW((std::wstring(folder) + L"\\d3d12.dll").c_str());
   const auto create = reinterpret_cast<decltype(&D3D12CreateDevice)>(GetProcAddress(d3d12, "D3D12CreateDevice"));
@@ -76,6 +81,7 @@ int main(int argc, char** argv) {
     CHECK(queue->Signal(fence.Get(), ++value));
     while (fence->GetCompletedValue() < value) Sleep(1);
   };
+  bool grown = false;
   for (int stretch = 1; stretch < argc; ++stretch) {
     if (stretch > 1) {
       Sleep(1100);  // for the file's time
@@ -83,10 +89,16 @@ int main(int argc, char** argv) {
     }
     for (int frame = 0; frame < 200; ++frame) {
       pump();
-      if (g_width && (g_width != w || g_height != hh)) {
-        w = g_width, hh = g_height;
+      if (grow && !grown && frame == 20) {
+        SetWindowPos(window, nullptr, 0, 0, screen, height, SWP_NOZORDER);
+        pump();
+      }
+      const bool now = grow && !grown && frame >= 20;
+      if (now || (g_width && (g_width != w || g_height != hh))) {
+        if (g_width) w = g_width, hh = g_height;
         wait();
-        CHECK(chain->ResizeBuffers(2, w, hh, DXGI_FORMAT_UNKNOWN, 0));
+        CHECK(chain->ResizeBuffers(2, !now ? w : full ? UINT(screen) : 0, !now ? hh : full ? UINT(height) : 0, DXGI_FORMAT_UNKNOWN, 0));
+        grown = grown || now;
       }
       ComPtr<ID3D12Resource> buffer;
       CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)));
@@ -119,11 +131,23 @@ int main(int argc, char** argv) {
     POINT in{LONG(screen * 3 / 4), 10}, out{LONG(screen / 4), 10};
     ScreenToClient(window, &in), ClientToScreen(window, &out);
     SendMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(screen * 3 / 4, 10));
+    const int moved = g_mouse;
+    // A click as the mouse makes it, through Wine's input: where the message says it is, and where the program finds the pointer itself.
+    SetForegroundWindow(window);
+    SetCursorPos(screen * 3 / 4, 10);
+    INPUT click[2]{};
+    click[0].type = click[1].type = INPUT_MOUSE;
+    click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN, click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    g_click = -1;
+    SendInput(2, click, sizeof(INPUT));
+    for (int i = 0; i < 10 && g_click < 0; ++i) pump(), Sleep(20);
+    POINT at{};
+    GetCursorPos(&at), ScreenToClient(window, &at);
     DEVMODEW mode{};
     mode.dmSize = sizeof(mode), mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT, mode.dmPelsWidth = 12345, mode.dmPelsHeight = 7;
     const LONG changed = ChangeDisplaySettingsExW(nullptr, &mode, nullptr, CDS_FULLSCREEN, nullptr);
-    printf("eye_window=%s: screen %d, client %ld, window %ld, picture %u, swapchain %u, pointer in %ld out %ld moved %d, mode change %ld\n",
-           argv[stretch], GetSystemMetrics(SM_CXSCREEN), client.right, outer.right - outer.left, w, real, in.x, out.x, g_mouse, changed);
+    printf("eye_window=%s: screen %d, client %ld, window %ld, picture %u, swapchain %u, pointer in %ld out %ld moved %d, click %d found at %ld, mode change %ld\n",
+           argv[stretch], GetSystemMetrics(SM_CXSCREEN), client.right, outer.right - outer.left, w, real, in.x, out.x, moved, g_click, at.x, changed);
     fflush(stdout);
   }
   wait();
