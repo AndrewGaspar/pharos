@@ -508,7 +508,9 @@ Today the left eye stands at the game's camera and the right one the whole dista
 
 **To build only if a run shows that it is needed:** (a) if an interface page is shifted, skip the shift in frames in which no block of the main camera moved; (b) if faces stand too far out, bring the screen nearer while a cutscene runs, which needs a signal for that; (c) if a film's right half is wrong, show the left eye's picture in both halves while neither DLSS nor the main camera is seen.
 
-#### Two starts for it (planned 2026-12-28, not run)
+#### Two starts for it (planned 2026-12-28; start A run on 2026-12-29, start B not)
+
+**Start A was r23 and ended clean:** "What r23 showed" below. The map stays open.
 
 **Start A** switches 3D on in the world, which has worked, and then goes through every menu with it. **Start B** has 3D on from the launch, as a player will have it, and holds the cutscene. B only if A was clean. Both: the build that r20 and r21 leave clean (`3f2c07d9` or its successor) with the
 groups they leave clean, 1920x1080, DLSS Quality, ray tracing and frame generation off, `show=left`, `convergence=0`, the limits of those runs: 18 minutes, no new step after minute 14.
@@ -624,9 +626,31 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 - **Half side by side works** (r22): two whole halves, the HUD whole in both, `convergence` 3 and 0. 3D came on again after DLSS had changed its level in the same start. The views at the two levels differ, so the two rates aren't an exact pair.
 - **Once in each start the right eye began again by itself,** for 0.14 to 0.18 s. 3D never went off by itself.
 - **White splashes in one eye only,** in the running game: the part below.
-- **Not tested:** menus, map, loads and cutscenes in 3D; frame generation with 3D; the monitor itself; a long run; the package.
+- **Not tested in these three:** menus, map, loads and cutscenes in 3D (menus and loads: r23 below); frame generation with 3D; the monitor itself; a long run; the package.
 
 **dev.3's lab build** (1dd7c4ca) passed the load test on the RTX 5090 (01:12 to 01:14): no fault, no Xid. Submission costs 0.99 and 0.90 ms more, as with 3f2c07d9 (1.00 and 0.92); the plan's limit is 0.44.
+
+### What r23 showed
+
+*Live and measured, 29 December 2026, 01:19 to 01:32, RTX 5090, dev.3's lab build 1dd7c4ca, on the ship in the rain, 1920x1080, DLSS Quality, ray tracing and the game's frame generation off.* What the package gives since dev.4: nine groups, `lamplight=1`, `show=sbs`, `convergence=4`, 0.065 m; also `hold_generator=1`, `tracing=0`. One start, 12 minutes, a clean end, no Xid. This was start A of "Two starts for it".
+
+| Step with 3D on | Seen |
+|---|---|
+| Pause menu | text the same in both eyes, the blurred ship behind it with depth |
+| Options (Video, first page) and the list of saves | the options equal to the eye in a pair (0.00 % of the picture differs clearly); the list looked at in the split picture only |
+| Quit to Memories, twice | black, "Connecting online" and the animation equal; Edward on the Animus screen whole in both, with depth |
+| Main menu | text and pictures equal, Edward blurred behind it with depth |
+| Three loads: Continue twice, once through the pause menu | the world with depth and HUD each time, 3D on again at the first look |
+| 3D off and on in the main menu | off in 0.06 s, copies made again in 0.17 s |
+| Quit to Desktop | the process was gone after about 2 s, exit code 0, no crash file found |
+
+- **3D never went off by itself.** The right eye started again seven times: at Options, at each quit to Memories, and once, twice and once in the three loads. Each time it was gone for 0.09 to 0.16 s; the window stayed split. At most two of them fell within 600 frames, and five are allowed.
+- **Memory doesn't grow with the loads:** 6,757, 7,962 and 7,884 MiB of video memory in 3D right after the three loads, 7,581 before the first one.
+- **Fault: the loading screen's first moment.** While Edward appears there, half of him or more is dark in the right eye, with an edge like a shadow's, and lit in the left one. In both loads whose loading screen was compared (frames 64832 and 77200), a quarter to half a second after the right eye had started again. About two seconds later both eyes were the same. The cause isn't known. The one frame whose lamps went over unmoved isn't it: that was in one of the two loads only.
+- **White splashes in the right eye only** are there again, in all three pairs of the running game: "White splashes in the right eye" below.
+- **The map wasn't tested:** View opens the pause menu at this point of the story.
+- **For the next script:** in the list of saves A must be held (a ring around the button means that), and then a question follows.
+- **Not tested:** cutscenes; the panel of photo mode (the button showed none); a page of Options further down; frame generation with 3D; the monitor itself; the package; a run longer than 12 minutes.
 
 ### The jagged edges: wrong motion vectors for fixed things
 
@@ -769,7 +793,7 @@ The dark flying pieces shifted by 0 pixels in four of four places. **With the gr
 | P4 | **Submission under 0.44 ms.** The fourth build has the answers to test: 16 blocks at a time, and `tails=1`. *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this: its constants lie in system memory. **Probable cause then:** r19's threads took 2 blocks at a time, r16's 16; r20 shows that this is a small part of it (0.90 against 0.83 ms, "Why the reads were slow"). *Measured outside the game (28 December, RTX 5090, CPU reads of the card's memory, idle card, so only ratios count):* 2.94 MB on six threads took 6.6 ms with r16's loop, 13.0 with r19's, 7.2 with r19's at 16 at a time, 15.2 with 64-byte loads; the 330 KB that `tails=1` leaves took 0.2 ms, and all of it from cached memory 0.1 | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
 | P5 | **DLSS for each eye** (below) | **done** (live, r20 to r22): both succeed, equally sharp, also after a change of level | while turning | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
 | P6 | **Output for the monitor and screen depth** (below) | live in the lab (r22): two whole halves, HUD whole in both, `convergence` 3 and 0 | the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
-| P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
+| P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes; menus, three loads and Quit to Desktop with 3D on (r23, one fault: Edward half dark in the right eye as the loading screen appears) | map, cutscenes (start B) | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
 | P8 | **Frame rate** | 62.2 pairs at 1080p (r20); at 3840x2160 half side by side 56.4 with DLSS Performance and 50.7 with Quality (r22) | `[times]`; the card's load at 3840x2160 (1080p: 84 %, r23) | 60 pairs a second, or 45 with frame generation at 2x (judgement) | 60 is missed at 3840x2160: "Sharing work between the eyes" |
 | P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | packaged and tested offline ("The mod Sternlight" below); installed nowhere | a start of the package, then long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
 | P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
