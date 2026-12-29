@@ -240,7 +240,30 @@ From r15's and r18's pictures, r18's captured frame and the shaders. No new run,
 - **The cure is a new kind of rule,** built for the second-eye build and not yet run in the game: groups `hairlight` and `hairmask` (STEREO_PLAN.md, "Third build"). For each of those rows: `w += (x, y, z) . right * distance`. The search by value can't find them, because the camera isn't in them. The same matrices are in the two passes that draw the
   hair's shadow on skin and clothes, `HairStrandsDrawShadowMask*` and `HairStrandsDrawLocalShadowMask*` (`b0/space3`, 1,536 and 1,792 bytes bound, rows 2 to 65), so that shadow is off by the same distance. Sign and layout are checked against the shaders (static); the captures hold the blocks' sizes, not these rows' values.
 - **Lamps too:** both shaders read lamps' places, and the hair's lighting also the matrices of their shadow maps, from buffers, relative to the camera (static). Rules for constant blocks don't reach these: in the right eye a lamp stands 6.5 cm beside
-  its place, and its shadows are off as much. If lantern light on hair is still too bright after the cure, this is next. Whether the scene's own lighting does the same wasn't checked.
+  its place, and its shadows are off as much. If lantern light on hair is still too bright after the cure, this is next. The scene's own lighting does the same: next section.
+
+### Lamps light the right eye as if they stood beside their place (offline, 2026-12-28)
+
+**The group `lamps` can't be complete, and no rule for constant blocks makes it so.** It moves the tiles in which a lamp is looked for. The lamp's place and its shadow matrices are in two buffers that no group reaches. No run has tested any of this.
+
+- *Static:* all 40 pipelines in r18's frame that light the scene with lamps, and the three that make the lamps' shadow masks on it, work out a pixel's place relative to the **moved** camera (rows 87 to 90 of the main block, then without row 0).
+  They subtract it from the lamp's place in `t48/space1` (96 bytes a lamp) and multiply it by the shadow matrices in `t49/space1` (744 bytes), which are relative to the **unmoved** one.
+- *What it looks like (calculated):* at a given pixel and depth both eyes get the same result. So pools of lamp light, their edges and the shadows in them have no shift between the eyes and seem to lie far behind the deck they fall on.
+  At 0.065 m and 1080p they are off by 85 pixels divided by the distance in metres: 28 at 3 m.
+- **`lamps` alone is half a cure (calculated).** With `main` alone, tiles and light are both at the left eye's place, so they fit each other. With `lamps` the tiles move and the light doesn't: a strip of the same width can be cut off at one side of a lamp's reach, where it is weakest. Switch both on together.
+- **So the tiles don't explain the dark squares of r16.** *Static, a candidate:* `DeferredLightingTilingClassifier*` picks the sunlight shader of each square, "fully in shadow" among them. It goes from the view to the world with rows 1 to 3 of `b0/space3`, which stay unmoved unless
+  the group `light` is on, and it wasn't in r19. A square at a shadow's edge can then lose its sun or moonlight. Test: that one rule on and off at 0.065 m, at such a square.
+- *Captured:* the CPU fills both buffers. In every frame with ordinary work (eight runs, 21 pairs) two copies from upload memory lie side by side, N times 96 and N times 744 bytes, with the same N, 4 to 10. No shader in the bank writes records of either size. That these copies are the two buffers is inferred from the sizes.
+- **The cure:** the right eye already has its own copy of both, because they may be written by the GPU, but it is filled from the same source. Fill it from changed records instead, about 4 KB a frame. With `r` the camera's right and `d` the distance:
+
+| Record | Bytes | Change |
+|---|---|---|
+| lamp, 96 | 0, three numbers | `- r * d` |
+| shadow, 744 | six groups of 80 from 48, one per side of a cube: rows at +0, +16, +32, +48. The fifth, +64, stays | `w += (x, y, z) . r * d` |
+| shadow, 744 | rows at 528, 544, 560, 576 (the pattern a lamp throws) | the same; 592 to 623 stay |
+| shadow, 744 | six planes: direction at 624, 644, 664, 684, 704, 724, each with two numbers 12 bytes on | second number `+= first * (direction . r) * d` |
+
+  The hair's lighting reads the same two buffers, so this cures its lamps too. `t59` and `t60/space1` have the same record sizes for ray tracing's lights and weren't followed. Passes whose shaders aren't in the bank may read lamps as well.
 
 ## GPU time per pass
 
