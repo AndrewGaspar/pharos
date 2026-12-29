@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Assemble a lab overlay and its installable Quiver package.
 set -euo pipefail
-if [[ $# != 2 ]]; then echo "usage: $0 odyssey|odyssey-probe|valhalla|syndicate|unity|mirage GAME_INSTALL" >&2; exit 2; fi
+if [[ $# != 2 ]]; then
+  echo "usage: $0 odyssey|odyssey-probe|valhalla|syndicate|unity|mirage|blackflag GAME_INSTALL" >&2
+  echo "  blackflag also takes, instead of the install, the list that tools/lab/port-shaders --all has made from it" >&2
+  exit 2
+fi
 case $1 in
   odyssey) target=aegis; proxy=d3d11;;
   odyssey-probe) target=aegis-probe; proxy=d3d11;;
@@ -9,7 +13,8 @@ case $1 in
   syndicate) target=gaslight; proxy=d3d11;;
   unity) target=lumiere; proxy=d3d11;;
   mirage) target=fanous; proxy=d3d12;;
-  *) echo "expected odyssey, odyssey-probe, valhalla, syndicate, unity or mirage" >&2; exit 2;;
+  blackflag) target=sternlight; proxy=d3d12;;
+  *) echo "expected odyssey, odyssey-probe, valhalla, syndicate, unity, mirage or blackflag" >&2; exit 2;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 "$root/scripts/features" --check
@@ -28,6 +33,23 @@ if [[ $target == gaslight || $target == lumiere ]]; then
   rm -rf "$pkg"
   mkdir -p "$pkg/files"
   cp "$out/$proxy.dll" "$out/$target.ini" "$out/nvngx_dlss.dll" "$out/nvngx_dlssg.dll" "$pkg/files/"
+  cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
+  "$root/scripts/options" "$target" > "$pkg/quiver-options.toml"
+  echo "$pkg"
+  echo "$out"
+  exit 0
+fi
+if [[ $target == sternlight ]]; then
+  # Which rows of which shaders move with the right eye. Neither this nor the list of names goes into the repository.
+  names=$2
+  if [[ -d $2 ]]; then names=$out/names.tsv; "$root/tools/lab/port-shaders" resynced --all "$2" "$names"; fi
+  "$root/tools/lab/view-rows" "$root/tools/probe/view-rows/resynced.txt" "$names" "$out/sternlight-rows.txt"
+  rm -f "$out/names.tsv"
+  cp "$root/dist/$target.ini" "$out/"
+  pkg=$build/ports/$target/package
+  rm -rf "$pkg"
+  mkdir -p "$pkg/files"
+  cp "$out/$proxy.dll" "$out/$target.ini" "$out/sternlight-rows.txt" "$pkg/files/"
   cp "$root/dist/ports/$target.toml" "$pkg/quiver-mod.toml"
   "$root/scripts/options" "$target" > "$pkg/quiver-options.toml"
   echo "$pkg"

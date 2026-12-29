@@ -1,0 +1,107 @@
+# Sternlight, for Black Flag Resynced. The options it shares with other ports are in catalogue.toml, whose header explains
+# this file.
+#
+# NOT INSTALLED ANYWHERE YET: nobody has seen this page or the mod outside the lab. docs/STEREO_PLAN.md, "The mod Sternlight",
+# says what has been seen of each part.
+
+surface = "sternlight"
+title = "Sternlight"
+has = ["stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show"]
+
+[words]
+game = "Black Flag Resynced"
+settings = "ACBlackFlag.ini"
+
+[file.ini]
+path = "sternlight.ini"
+format = "ini"
+owner = "quiver"
+reload = "poll"
+
+# The game's own settings, which Quiver writes before a start, and only those that have a value here.
+[file.startup]
+path = "Assassin's Creed Black Flag Resynced/ACBlackFlag.ini"
+root = "docs"
+format = "ini"
+owner = "program"
+
+[[page]]
+id = "stereo"
+options = ["startup.width", "startup.height", "startup.ray_tracing", "startup.frame_generation"]
+
+[[preset]]
+id = "odyssey-3d"
+label = "Odyssey 3D"
+help = "3D when Quiver starts the game for the 3D display, at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. DLSS stays as you set it in the game."
+set = { "stereo.mode" = "auto", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
+
+# ---------------------------------------------------------------- what differs in Black Flag Resynced
+
+[option."stereo.mode"]
+why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet"
+note = "Needs the game's ray tracing off, and keeps its Frame Generation off."
+apply = "restart"
+
+[option."stereo.convergence"]
+why = "The pictures are shifted right after DLSS, which keeps the HUD at the screen"
+note = "Works while the game uses DLSS."
+
+# ---------------------------------------------------------------- this game only
+
+[option."startup.width"]
+file = "startup"
+section = "Display"
+key = "FullscreenWidth"
+type = "int"
+label = "Picture width at startup"
+help = "The game's own resolution (ACBlackFlag.ini FullscreenWidth). In 3D each eye gets half of it, so use your display's full width."
+unit = "px"
+min = 1280
+max = 7680
+apply = "restart"
+
+[option."startup.height"]
+file = "startup"
+section = "Display"
+key = "FullscreenHeight"
+type = "int"
+label = "Picture height at startup"
+help = "The game's own resolution (ACBlackFlag.ini FullscreenHeight)."
+unit = "px"
+min = 720
+max = 4320
+apply = "restart"
+
+[option."startup.ray_tracing"]
+file = "startup"
+section = "Feature"
+key = "gi_mode"
+type = "enum"
+label = "Ray tracing at startup"
+help = "Ray Tracing in the game's menu (ACBlackFlag.ini gi_mode). 3D needs it off for now."
+values = [{ value = "0", label = "Off" }, { value = "1", label = "Standard" }, { value = "2", label = "Extended" }]
+apply = "restart"
+
+[option."startup.frame_generation"]
+file = "startup"
+section = "Feature"
+key = "frame_generation_type"
+type = "enum"
+label = "The game's Frame Generation at startup"
+help = "Frame Generation in the game's menu (ACBlackFlag.ini frame_generation_type). It doesn't work in 3D yet."
+values = [{ value = "0", label = "Off" }, { value = "1", label = "DLSS" }]
+apply = "restart"
+
+[metric."stereo.shown"]
+kind = "text"
+label = "3D on this display"
+help = "The resolution for each eye, or why the picture is flat."
+group = "Stereo 3D"
+level = "basic"
+
+[metric."fg.stereo"]
+kind = "text"
+label = "Frame Generation in 3D"
+help = "Whether frames are generated in Stereo 3D, and if not, why."
+group = "Frame generation"
+level = "basic"

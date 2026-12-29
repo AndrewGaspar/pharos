@@ -1,7 +1,9 @@
 // A stand-in for NVIDIA's sl.interposer.dll in the probe's offline test: the four functions the probe
 // wraps, with nothing behind them. Each remembers what it was called with, and returns a value of its
 // own, so the test program can tell that calls arrive unchanged and results come back.
-#include <windows.h>
+// In the second eye's test it also is the generator: slDLSSGSetOptions remembers the options it gets. And under the name of AMD's library it makes a
+// queue, as that one does.
+#include <d3d12.h>
 
 #include "ports/anvil12_streamline_types.h"
 
@@ -16,6 +18,8 @@ int seen(int result, const void* a, const void* b, const void* c, const void* d,
   return result;
 }
 const void* number(size_t n) { return reinterpret_cast<const void*>(n); }
+char g_options[120];
+int set_options(const sl::Viewport*, const void* options) { return memcpy(g_options, options, sizeof(g_options)), 103; }
 }  // namespace
 extern "C" {
 __declspec(dllexport) int slSetConstants(const sl::Constants* v, const sl::Token* t, const sl::Viewport* w) {
@@ -29,6 +33,18 @@ __declspec(dllexport) int slSetTagForFrame(const sl::Token* f, const sl::Viewpor
 }
 __declspec(dllexport) int slEvaluateFeature(uint32_t feature, const sl::Token* f, const sl::Base* const* in, uint32_t n, void* list) {
   return seen(0, number(feature), f, in, number(n), list);
+}
+__declspec(dllexport) int slGetFeatureFunction(uint32_t feature, const char* name, void** out) {
+  const bool known = feature == 1000 && !strcmp(name, "slDLSSGSetOptions");
+  if (known) *out = reinterpret_cast<void*>(set_options);
+  return known ? 0 : 7;
+}
+__declspec(dllexport) const void* standin_options() { return g_options; }
+__declspec(dllexport) ID3D12CommandQueue* standin_queue(ID3D12Device* device) {
+  const D3D12_COMMAND_QUEUE_DESC d{};
+  ID3D12CommandQueue* queue{};
+  device->CreateCommandQueue(&d, IID_PPV_ARGS(&queue));
+  return queue;
 }
 __declspec(dllexport) unsigned standin_calls(const void** out) {
   memcpy(out, g_seen, sizeof(g_seen));

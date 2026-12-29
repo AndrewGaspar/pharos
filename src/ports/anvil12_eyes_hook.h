@@ -7,6 +7,13 @@
 #include "ports/anvil12_newer.h"
 
 namespace anvil12::eyes {
+#ifdef EYES_PACKAGE  // the mod Sternlight
+#define EYES_FILE L"sternlight"
+inline constexpr bool packaged = true;
+#else  // the lab's build
+#define EYES_FILE L"anvil12-eyes"
+inline constexpr bool packaged = false;
+#endif
 // The runtime's own method: calls the base makes go past its hooks.
 template <class S>
 struct Plain;

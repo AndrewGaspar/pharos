@@ -1,5 +1,6 @@
-// The d3d12.dll of the shared base for a second eye (anvil12_eyes.h). It hooks only in its own test program, and in Resynced
-// when that runs in the lab and anvil12-eyes.ini says enabled=1. 3D is off until the ini says stereo=1.
+// The d3d12.dll of the shared base for a second eye (anvil12_eyes.h), in two builds. The lab's, anvil12-eyes, hooks only in its own test program, and
+// in Resynced when that runs in the lab and anvil12-eyes.ini says enabled=1; 3D is off until the ini says stereo=1. The mod's, sternlight, works
+// in Resynced everywhere, but only in a start for which 3D is wanted ([stereo] mode). In any other it passes the calls on and touches nothing.
 #include <dxgi1_4.h>
 
 #include <filesystem>
@@ -17,12 +18,12 @@ HMODULE system_library(const wchar_t* dll) {
   auto module = LoadLibraryW((std::wstring(dir) + L"\\" + dll).c_str());
   return module == reinterpret_cast<HMODULE>(&__ImageBase) ? nullptr : module;
 }
-bool allowed() {  // its test program anywhere; Resynced in the lab only
+bool allowed() {  // its test program anywhere; Resynced in the lab, and with the mod everywhere
   wchar_t path[MAX_PATH];
   if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return false;
   const auto exe = std::filesystem::path(path).filename().wstring();
   if (!_wcsicmp(exe.c_str(), L"anvil12-eyes-test.exe")) return true;
-  if (!GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0)) return false;
+  if (!packaged && !GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0)) return false;
   return !_wcsicmp(exe.c_str(), L"ACBlackFlag.exe") || !_wcsicmp(exe.c_str(), L"ACBlackFlag_plus.exe");
 }
 }  // namespace
@@ -49,8 +50,13 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
   if (reason != DLL_PROCESS_ATTACH) return TRUE;
   DisableThreadLibraryCalls(module);
   if (!allowed()) return TRUE;
-  aco::log_init(L"anvil12-eyes.log");
+  aco::log_init(EYES_FILE L".log");
+#ifdef PORT_VERSION
+  ACO_LOG("Sternlight " PORT_VERSION);
+#endif
   read_settings(true);
+  if (g_set.on) framegen::follow();
+  else ACO_LOG("eyes: 3D isn't wanted in this start: every call is passed on, and nothing of the game is touched");
   return TRUE;
 }
 extern "C" HRESULT WINAPI probe_D3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL level, REFIID iid, void** out) {

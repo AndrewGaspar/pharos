@@ -16,6 +16,38 @@
 #include "ports/anvil12_eyes_hook.h"
 
 namespace anvil12::eyes {
+// Export addresses are 32-bit offsets from the module, so they lead to a jump within 4 GiB above it. (As in bifrost_game_ngx.cpp.)
+bool replace_export(HMODULE module, const char* name, void* to, BYTE*& thunks, void** original) {
+  auto* base = reinterpret_cast<BYTE*>(module);
+  const auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const auto dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+  if (!dir.VirtualAddress) return false;
+  const auto* exports = reinterpret_cast<IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
+  const auto* names = reinterpret_cast<DWORD*>(base + exports->AddressOfNames);
+  const auto* ordinals = reinterpret_cast<WORD*>(base + exports->AddressOfNameOrdinals);
+  auto* functions = reinterpret_cast<DWORD*>(base + exports->AddressOfFunctions);
+  for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
+    if (strcmp(reinterpret_cast<const char*>(base + names[i]), name)) continue;
+    DWORD& entry = functions[ordinals[i]];
+    if (entry >= dir.VirtualAddress && entry < dir.VirtualAddress + dir.Size) return false;  // forwarded
+    if (!thunks) {
+      for (UINT64 offset = (nt->OptionalHeader.SizeOfImage + 0xffffull) & ~0xffffull; offset < 0xf0000000ull && !thunks; offset += 0x10000)
+        thunks = static_cast<BYTE*>(VirtualAlloc(base + offset, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+      if (!thunks) return false;
+    }
+    BYTE jump[]{0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};  // mov rax, to; jmp rax
+    memcpy(jump + 2, &to, sizeof(to));
+    memcpy(thunks, jump, sizeof(jump));
+    if (original) *original = base + entry;
+    DWORD old{};
+    if (!VirtualProtect(&entry, sizeof(entry), PAGE_READWRITE, &old)) return false;
+    entry = DWORD(thunks - base);
+    VirtualProtect(&entry, sizeof(entry), old, &old);
+    thunks += 16;
+    return true;
+  }
+  return false;
+}
 namespace dlss {
 namespace {
 using L = ID3D12GraphicsCommandList;
@@ -220,37 +252,6 @@ NVSDK_NGX_Result release(NVSDK_NGX_Handle* handle) {
   return real_release(handle);
 }
 
-// Points an export at `to`. Export addresses are 32-bit offsets from the module, so they lead to a jump within 4 GiB above it. (As in bifrost_game_ngx.cpp.)
-bool replace_export(HMODULE module, const char* name, void* to, BYTE*& thunks) {
-  auto* base = reinterpret_cast<BYTE*>(module);
-  const auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-  const auto dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-  if (!dir.VirtualAddress) return false;
-  const auto* exports = reinterpret_cast<IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
-  const auto* names = reinterpret_cast<DWORD*>(base + exports->AddressOfNames);
-  const auto* ordinals = reinterpret_cast<WORD*>(base + exports->AddressOfNameOrdinals);
-  auto* functions = reinterpret_cast<DWORD*>(base + exports->AddressOfFunctions);
-  for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
-    if (strcmp(reinterpret_cast<const char*>(base + names[i]), name)) continue;
-    DWORD& entry = functions[ordinals[i]];
-    if (entry >= dir.VirtualAddress && entry < dir.VirtualAddress + dir.Size) return false;  // forwarded
-    if (!thunks) {
-      for (UINT64 offset = (nt->OptionalHeader.SizeOfImage + 0xffffull) & ~0xffffull; offset < 0xf0000000ull && !thunks; offset += 0x10000)
-        thunks = static_cast<BYTE*>(VirtualAlloc(base + offset, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-      if (!thunks) return false;
-    }
-    BYTE jump[]{0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};  // mov rax, to; jmp rax
-    memcpy(jump + 2, &to, sizeof(to));
-    memcpy(thunks, jump, sizeof(jump));
-    DWORD old{};
-    if (!VirtualProtect(&entry, sizeof(entry), PAGE_READWRITE, &old)) return false;
-    entry = DWORD(thunks - base);
-    VirtualProtect(&entry, sizeof(entry), old, &old);
-    thunks += 16;
-    return true;
-  }
-  return false;
-}
 }  // namespace
 
 void follow() {

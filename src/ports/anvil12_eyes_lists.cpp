@@ -541,6 +541,13 @@ HRESULT WINAPI launch2(IUnknown* self, void* code, UINT x, UINT y, UINT z, UINT 
   if (!t_alone) other_code_drew();
   return aco::orig<decltype(launch2)>(self, launch_slot2)(self, code, x, y, z, shared, p, n, raw, m);
 }
+// Seen also while 3D is off: with ray tracing it may not come on.
+using Structure = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC;
+using Written = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC;
+void WINAPI build(L4* self, const Structure* d, UINT n, const Written* w) {
+  if (!t_alone) rays_traced();
+  Both<&L4::BuildRaytracingAccelerationStructure, [](List& l, const Structure* d, UINT, const Written*) { structure(l, *d); }>::call(self, d, n, w);
+}
 std::mutex g_submitting;
 camera::Main g_camera;
 // For who records while another thread submits.
@@ -960,7 +967,9 @@ void write_down(UINT n, ID3D12CommandList* const* lists) {
   }
 }
 // By address, as the card's memory is read best (a guess); and views that overlap show, which the GPU's copies can't take: a copy of what lies
-// behind the head of one would go over the moved rows of the next. None were found in five captured frames of Resynced.
+// behind the head of one would go over the moved rows of the next, and so would the CPU's. So each byte goes with the view that begins last: the
+// one before ends there, and what it had beyond the other's end goes with the other. A row that only the first one's shader moves stays as it is
+// if it lies in the second. Only views of one submission are compared. None were found in five captured frames of Resynced.
 void in_order() {
   static std::vector<std::pair<UINT64, Block*>> by;
   by.clear();
@@ -969,9 +978,18 @@ void in_order() {
   Block* before{};
   for (size_t i = 0; i < by.size(); ++i) {
     auto* b = g_touched[i] = by[i].second;
-    if (before && before->va + before->wanted > b->va)
-      EYES_NOTE("constants at 0x%llx, %u bytes, reach into those at 0x%llx: with tails=1 the right eye's may be wrong", (unsigned long long)before->va, before->wanted, (unsigned long long)b->va);
-    if (!before || b->va + b->wanted > before->va + before->wanted) before = b;
+    if (before && before->va + before->wanted > b->va) {
+      EYES_NOTE("constants at 0x%llx, %u bytes, reach into those at 0x%llx: the first of them ends where the second begins", (unsigned long long)before->va, before->wanted, (unsigned long long)b->va);
+      const UINT64 end = before->va + before->wanted;
+      before->wanted = UINT(b->va - before->va), before->head = std::min(before->head, before->wanted);
+      if (before->size > before->wanted) before->left.resize(before->wanted / 4), before->size = before->wanted;  // it was read whole in an earlier frame
+      if (end > b->va + b->wanted) {
+        const bool all = b->head == b->wanted;
+        b->wanted = UINT(end - b->va);
+        if (all) b->head = b->wanted;
+      }
+    }
+    before = b;
   }
 }
 // What the CPU leaves out: first on the list for the GPU. If that can't be made, the CPU does it after all. One thread does this while the others read.
@@ -1041,7 +1059,8 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
   static ID3D12CommandList* first_list;
   read.clear(), first_list = nullptr;
   in_order();
-  if (g_rest_queue >= 0) read.push_back(nullptr);  // stands for copy_rest()
+  // The first share stands for copy_rest(), and for nothing else: the thread that takes it would read the blocks behind it last.
+  if (g_rest_queue >= 0) read.assign(size_t(std::max(batch(), 16)), nullptr);
   for (auto* b : g_touched) {
     if (!b->head) continue;
     read.push_back(b);
@@ -1049,7 +1068,10 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
   }
   const auto r0 = ticks();
   const bool shared = g_helpers.share(read.size(), slow >= 2 << 10 || (g_rest_queue >= 0 && g_touched.size() >= 64) || quick >= 256 << 10, slow ? size_t(batch()) : 16, [](size_t i) {
-    if (!read[i]) return void(first_list = copy_rest());
+    if (!read[i]) {
+      if (!i) first_list = copy_rest();
+      return;
+    }
     if (i + 4 < read.size()) {
       const auto& b = *read[i + 4];
       _mm_prefetch(reinterpret_cast<const char*>(b.left.data()), _MM_HINT_T0);
@@ -1074,12 +1096,14 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
     g_spent.refused += b->refused, g_spent.joined += b->again && b->moved;
   }
   g_helpers.rest();
+  // A list may be submitted a second time without being recorded again, while the GPU still reads the first time's. So its records are filled once: the
+  // right eye then has the first time's lamps, though the game may have written others since. Resynced's captured frames have no such list.
   static std::vector<lamps::Records*> records;
   records.clear();
   for (UINT i = 0; i < n; ++i)
     if (auto* l = g_lists.find(lists[i]); l && l->active)
       for (auto& r : l->lamps)
-        if (!std::exchange(r->filled, true)) records.push_back(r.get());  // a list may be submitted twice, and the GPU still read the first time's
+        if (!std::exchange(r->filled, true)) records.push_back(r.get());
   if (!records.empty()) {
     _mm_mfence();
     lamps::fill(records, g_camera, g_moving.moves.lamplight ? g_moving.moves.distance : 0);
@@ -1388,7 +1412,7 @@ void hook_list(L* list) {
     SAME(L4, EndRenderPass);
     ON(L4, InitializeMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
     ON(L4, ExecuteMetaCommand, [](List&, auto...) { EYES_NOTE("meta commands aren't repeated"); });
-    ON(L4, BuildRaytracingAccelerationStructure, [](List& l, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC* d, UINT, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC*) { structure(l, *d); });
+    aco::hook_vtable(p.Get(), slot_of<&L4::BuildRaytracingAccelerationStructure>(), reinterpret_cast<void*>(build));
     ON(L4, CopyRaytracingAccelerationStructure, [](List& l, UINT64 to, UINT64 from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE m) {
       if (auto* r = res_at(to); r && r->written) real<&L4::CopyRaytracingAccelerationStructure>(right<L4>(l), right_va(to), right_va(from), m);
     });

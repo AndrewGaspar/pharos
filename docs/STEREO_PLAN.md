@@ -437,7 +437,8 @@ Built 2026-12-28 after r19. New parts are off by default, except the first two a
 | 3D is flat because | Code | Sentence | Tried again |
 |---|---|---|---|
 | it is switched off, or not ready yet | `off`, `not-ready` | none | - |
-| the game's frame generation or another upscaler draws | `frame-generation`, `upscaler` | yes | after 600 frames |
+| the game's frame generation draws, or its ray tracing is on (since the mod's build) | `frame-generation`, `ray-tracing` | yes | 30 frames after it stops, at the earliest 60 after the refusal |
+| another upscaler draws | `upscaler` | yes | after 600 frames |
 | lists from before the switch keep coming | `not-ready` | none | after 600 frames, twice; then `failed` with a sentence, until it is switched |
 | there isn't enough memory | `memory` | yes | when it is switched |
 | the copies, or the right eye's DLSS, fail | `failed` | yes | when it is switched |
@@ -678,7 +679,7 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 | P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
 | P8 | **Frame rate** | 56 pairs at 1080p | 3840x2160 with DLSS Performance and Quality, GPU load | 60 pairs a second, or 45 with frame generation at 2x (judgement) | the second eye may cost too much at this size: then share shadow maps and probes first (milestone 10) |
-| P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | the lab-only guard is in the code | long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
+| P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | packaged and tested offline ("The mod Sternlight" below); installed nowhere | r20 and r21 first, then long runs with the package | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
 | P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
 
 **The test that decides P10.** One start with one eye (`anvil12-view`, r13's DLL, which has run cleanly in r18; only the rule list is new), photo mode, the same place on the ship, ray tracing off, marks off. Stop at the first Xid.
@@ -710,7 +711,7 @@ Players will use DLSS, so TAA is only the first check.
 - The jitter is the same in both eyes. History is reset for both at a cut, and for the right eye when it starts again.
 - The base refuses 3D today while DLSS draws. That refusal goes only when both evaluations are confirmed in the log.
 - **It depends on P1:** r17 showed the same fault with DLSS.
-- The game's own frame generation stays off: turning it off crashed the unmodified game (r1, r7). Ours, from Mirage, comes after P8.
+- The game's own frame generation stays off in a start with 3D: the mod sees to that ("Frame generation in 3D" below). Ours, from Mirage, comes after P8.
 
 ### Output, screen depth and the display
 
@@ -718,6 +719,71 @@ Players will use DLSS, so TAA is only the first check.
 - **Full width** (3840x1080 for a stream or glasses) needs a swapchain twice as wide or a one-eye window. It comes after P6.
 - **Screen depth.** Today everything lies behind the screen or on it, because the eyes look in parallel. First version: shift each eye's picture sideways by half the parallax of the chosen distance, after DLSS and before the HUD (`ComposeUICompute`), so that the HUD stays at the screen.
   At 0.065 m and a screen at 3 m that is about 14 of 1920 pixels for each eye, and a strip as wide is lost at one side (calculated with r5's projection). Later: an off-centre projection, which loses nothing but needs rules for every matrix that contains one.
+
+### The mod Sternlight
+
+Packaged 2026-12-28 as 0.1.0-dev.1 for product 66088 (`scripts/package-port blackflag GAME_INSTALL`). **It has never run in the game and is installed nowhere.** It is the lab's second-eye build compiled a second time: same sources, other file names (`sternlight.ini`, `sternlight.log`, `sternlight-rows.txt`), other defaults, and no lab-only guard. The lab's own build keeps the guard.
+
+- **Without 3D it does nothing.** 3D is off by default. If `[stereo] mode` is `off`, or `auto` and Quiver hasn't started the game for a 3D display, no call is hooked and no thread is started: the DLL reads its two files, writes a short log and passes every call on.
+  *Tested offline* for `off`, `off` changed while running, `auto` without Quiver's variables, and `auto` for a 2D display: the picture is the same to the bit and Quiver is told nothing.
+  The price: switching from Off to On needs a new start. On to Off works at once, and back on again too.
+- **`auto`** follows only Quiver's display variables. A start without them counts as 2D, also on a 3D display.
+- **Shipped:** groups `main,mvpnow,mvpbefore,particles` (all seen in r19), 65 mm between the eyes, screen at 4 m as in the other games, half side by side, the right eye's DLSS on. **DLSS for the right eye, the screen's distance and side by side have run offline only;** r20 to r22 have to show them. Lamp light, the GPU's copies, hair and debris are off until r21.
+
+**What stands in the way of 3D, and who handles it**
+
+| Setting of the game | Without touching its settings file | Otherwise |
+|---|---|---|
+| Frame Generation | **handled:** kept off for the whole start, whatever the menu says (next part) | - |
+| DLSS, every quality level | **handled:** the right eye gets a new DLSS when the game makes one. The mod changes no render size | - |
+| Ray tracing | **told, not handled:** no 3D while it is on, and Quiver says "3D doesn't work with ray tracing yet. Turn it off in the game's options." 3D comes on by itself when it is off | "Ray tracing at startup" |
+| Output size other than the display's | **told:** if the window doesn't fill the display or has another shape, the picture stays flat and Quiver says why. The same shape but smaller works; the line "3D on this display" then names the sharper size | "Picture width / height at startup" |
+| Windowed, borderless, fullscreen | nothing to do as long as the window fills the display; else told as above | - |
+| Motion blur | works on each eye's own picture and motion (inferred). **Not looked at in 3D.** It is in the binary save, not in the ini, so we neither read nor change it | - |
+
+The options in the last column are Quiver's: it writes the game's `ACBlackFlag.ini` before a start and can take the change back. None has a value unless the person chooses one, or the preset **"Odyssey 3D"**: `auto`, 3840x2160, ray tracing and Frame Generation off. The keys are those that the lab has written for each run, and the game obeyed (live). Through Quiver they haven't been written yet.
+The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, so without the preset or two changes in the menu 3D will stay flat and say so.
+
+- **Ray tracing is recognised** by the structures it builds: one a frame with "Standard" (captured, r5), none with it off (live, r16 and r19). `[eyes] tracing=1` lifts the refusal, for the lab.
+- **DLSS levels:** *tested offline with a stand-in for NGX,* 3D staying on: three changes, each with a new feature and a new texture for the result, once at 70 % of the picture's size, as the game's own "Performance" does. The right eye is that of a camera beside the left one after each, and its history begins anew each time. If the new feature can't be made, 3D goes off and the left eye is as without the mod.
+  The game probably makes its heaps anew too when the level changes; then the right eye starts again, which is tested on its own. Not tested: NVIDIA's DLSS. Whether there is room for the second eye is checked when 3D comes on, not again at a change to a higher level: beside 5.2 GiB more at 3840x2160 with Quality (calculated above) that matters only below 24 GB.
+- *Tested offline* (`eyes-test picture`, in software, 28 December 2026; not on a graphics card yet): the package's DLL with its shipped file, started for a 3D display: both halves, the layout and the readouts told to a stand-in for Quiver; off and on again; ray tracing refused.
+
+### Frame generation in 3D
+
+**Now: kept off.** The game's generator makes frames from one picture, the left eye's, and from a back buffer in which our pair already stands. In a start with 3D the mod therefore answers for the game's switch (`anvil12_eyes_framegen.cpp`):
+
+- Streamline's `slGetFeatureFunction` hands out `slDLSSGSetOptions`; the mod's stands in front. It passes the game's options on with one change: the mode is "off", what the game itself sends for Off. Everything else about Streamline stays. So no DLSS-G queue, no presenting thread of its own, no picture between ours.
+- It holds **from the start of the game to its end,** also while 3D is switched off in between or refused, because turning DLSS-G off while it runs crashed the unmodified game (r1, r7). The menu goes on saying "DLSS 4x"; Quiver's line "Frame Generation in 3D" says that the mod keeps it off.
+- **Second layer:** a queue made by `sl.dlss_g.dll`, FSR's or XeSS's generator, recognised by the caller, or by its high priority as before. When such a queue gets work, 3D goes off or doesn't come on, with a sentence for the player. FSR's and XeSS's generators aren't held off, only recognised.
+- *Tested offline* with stand-ins for Streamline and for FSR's library: options of versions 1, 3, 5 and an unknown one arrive with only the mode changed; the game's own copy is untouched; 3D goes off when a generator's queue works and comes back after it. **Not seen in the game:** that it asks through this function (NVIDIA's header does), that it accepts being off, and the names on the stack. The log says "the game's switch for DLSS frame generation is followed" if the first is so.
+
+**Design for both eyes (not built).** The base is Fanous's: one DLSS-G feature with its own history for each eye, a pair shown only when both are ready, and a present thread that spaces the pairs evenly (FANOUS.md, "Frame generation"; live in Mirage, r31).
+
+| | In Mirage | In Resynced |
+|---|---|---|
+| Motion, depth, jitter | copied from each eye's DLSS call | the same place, `anvil12_eyes_dlss.cpp`, which already has both eyes' textures. The game tags another motion texture for its own generator (captured, r11); whether it does so with the generator held off is unknown, so we don't count on it |
+| Camera | the upscaler's constants, moved per eye | the main block that the base reads each frame, moved by the eye's distance |
+| Picture without the HUD | drawn a second time from the interface pass | the input of `ComposeUICompute`, copied on both eyes' lists before that dispatch |
+| Screen distance | an off-centre projection | the picture is shifted after DLSS, so motion and depth have to be shifted by the same share of their width in the copy, or generated edges are off by as much: 21 of 3840 pixels for a screen at 4 m (calculated) |
+| Finished picture | full width | **squeezed first, then generated:** each eye 1920x2160. Half the pixels to generate, hold and copy. The render size stays full |
+| Swapchain | Fanous's, under the game | ours sits under Streamline's, at the factory of DXVK. That works only while the game's DLSS-G is held off, or two present threads would meet |
+| Holding the game back | target rate / multiplier | the same, before the game's present; its own limiter stays free |
+
+- **Cost:** *measured in Mirage (r31):* 1.7 to 2.1 ms for both eyes at 1920x1080 each, 2x. 1920x2160 has twice the pixels, so about 3.5 to 4 ms at 2x (calculated, if it grows with the pixels); unsqueezed twice that.
+- **Whether DLSS-G takes a picture squeezed to half its width,** with motion and depth in the drawn shape, is the first thing to find out: sizes and motion scale are separate parameters, but nothing says that the shapes may differ. If not: generate at full width, or squeeze motion and depth as well.
+- **The person's controls:** the port gets the shared options `fg.enabled` and `fg.multiplier`, needing a start as in Fanous. Reading the multiplier from the game's menu instead is possible, since its call comes past us; it would make the menu work in 3D as it does in 2D. My recommendation is to follow the menu, and to keep the shared options for the lab.
+- **Shared code:** `bifrost_pacer.cpp` and the session in `bifrost_present.cpp` lean on the frame tracking of Valhalla and Mirage. A cut behind a small interface (pictures, guides, camera, "is this a pair") would touch both, and nothing of it may be merged before both have run. So first a session of Sternlight's own with the same NGX calls, and the pacer's timing taken over; the common part follows when Shadows needs it too.
+
+| Step | What | Passes if |
+|---|---|---|
+| F0 | in r22 or later, frame generation on in the menu, 3D wanted | the log says "followed" and "it stays off"; no queue of priority 100; no crash in the options; Quiver's line is right |
+| F1 | the copies per eye (motion, depth, picture without HUD) in the test program | they are the eye's own, shifted alike; validation is silent |
+| F2 | two DLSS-G features on the test scene, an NVIDIA card, squeezed and not | a generated edge lies halfway in each eye; distance between the eyes as rendered |
+| F3 | present thread under a stand-in for Streamline's swapchain | even spacing, resize, off and on, exit |
+| F4 | the game, 2x, then 3x and 4x | as in Mirage's r31, plus the pause menu, map, loading and quitting |
+
+F2 to F4 come after P8, because P8 says which multiplier is needed at all.
 
 ### What comes over from our other ports
 

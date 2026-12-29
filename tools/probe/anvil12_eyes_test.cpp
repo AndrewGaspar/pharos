@@ -21,6 +21,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "anvil12_scene.h"
@@ -291,7 +292,7 @@ void script(UINT frame) {
     if (colon != step.npos && equals != step.npos && UINT(atoi(step.c_str())) == frame) {
       char file[MAX_PATH]{};
       GetModuleFileNameA(nullptr, file, MAX_PATH);
-      strcpy(strrchr(file, '\\') + 1, "anvil12-eyes.ini");
+      strcpy(strrchr(file, '\\') + 1, getenv("EYES_INI") ? getenv("EYES_INI") : "anvil12-eyes.ini");
       WritePrivateProfileStringA("eyes", step.substr(colon + 1, equals - colon - 1).c_str(), step.substr(equals + 1).c_str(), file);
     }
     at = end + 1;
@@ -475,6 +476,10 @@ int picture(UINT frames, double stand, const char* file) {
   aco::ngx::Params dlss_params;
   NVSDK_NGX_Handle* dlss{};
   ComPtr<ID3D12Resource> upscaled;
+  // EYES_LEVELS=1: another quality level in frames 100, 130 and 160, as a game changes it: it waits for the GPU, gives the old feature back, and makes a new
+  // one with a new texture for the result. The second level's result is smaller than the picture, as with Resynced's own "Performance".
+  const bool levels = getenv("EYES_LEVELS");
+  UINT out_w = W, out_h = H;
   if (upscales) {
     HMODULE ngx = LoadLibraryW(L"_nvngx.dll");
     if (!ngx) printf("FAILED: no _nvngx.dll\n"), give_up();
@@ -550,6 +555,36 @@ int picture(UINT frames, double stand, const char* file) {
   const UINT behind = number("EYES_BEHIND");
   UINT64 owed = 0;
   std::atomic<bool> stop{};
+  // EYES_GENERATE=1: the game asks Streamline for frames at 4x (anvil12_streamline_standin.cpp). What the generator gets is printed.
+  if (getenv("EYES_GENERATE")) {
+    HMODULE streamline = LoadLibraryW(L"sl.interposer.dll");
+    void* set{};
+    if (!streamline || reinterpret_cast<int (*)(unsigned, const char*, void**)>(GetProcAddress(streamline, "slGetFeatureFunction"))(1000, "slDLSSGSetOptions", &set) || !set)
+      printf("FAILED: no Streamline\n"), give_up();
+    for (UINT64 version : {1, 3, 5, 9}) {
+      const unsigned char id[16]{0xcb, 0xf1, 0xc5, 0xfa, 0xfd, 0x2d, 0x36, 0x4f, 0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5};
+      alignas(8) unsigned char mine[120], before[120];
+      for (int i = 0; i < 120; ++i) mine[i] = BYTE(i);
+      memset(mine, 0, 8), memcpy(mine + 8, id, 16), memcpy(mine + 24, &version, 8);
+      const UINT on = 1, more = 3;
+      memcpy(mine + 32, &on, 4), memcpy(mine + 36, &more, 4), memcpy(before, mine, 120);
+      if (reinterpret_cast<int (*)(const void*, const void*)>(set)(nullptr, mine) != 103 || memcmp(mine, before, 120)) printf("FAILED: the call to the generator isn't the game's any more\n"), give_up();
+      const auto* got = static_cast<const unsigned char*>(reinterpret_cast<const void* (*)()>(GetProcAddress(streamline, "standin_options"))());
+      UINT mode, count;
+      memcpy(&mode, got + 32, 4), memcpy(&count, got + 36, 4);
+      const size_t size = version == 1 ? 104 : version == 3 ? 112 : 120;
+      printf("generator version %u: mode %u, count %u, the rest %s\n", UINT(version), mode, count, memcmp(got + 36, mine + 36, size - 36) || memcmp(got, mine, 24) ? "differs" : "is the same");
+    }
+  }
+  // EYES_FSR=N: from frame N to N + 60 a frame generator of AMD's has work on a queue of its own.
+  const UINT generates = number("EYES_FSR");
+  ComPtr<ID3D12CommandQueue> generator;
+  if (generates) {
+    HMODULE fsr = LoadLibraryW(L"amd_fidelityfx_framegeneration_dx12.dll");
+    if (!fsr) printf("FAILED: no frame generator\n"), give_up();
+    generator.Attach(reinterpret_cast<ID3D12CommandQueue* (*)(ID3D12Device*)>(GetProcAddress(fsr, "standin_queue"))(dev.Get()));
+  }
+  const UINT own_at = getenv("EYES_OVERLAP") ? 4864 : 5376;  // a view that begins inside the one before it
   if (flips)
     busy = std::thread([&] {
       ComPtr<ID3D12CommandAllocator> memory;
@@ -651,11 +686,11 @@ int picture(UINT frames, double stand, const char* file) {
       const UINT whole[4] = {3, 1, 4, 1};  // no matrix: such a row must stay
       memcpy(own + 112, whole, sizeof(whole));
     }
-    memcpy(mapped + at + 5376, own, sizeof(own));
+    memcpy(mapped + at + own_at, own, sizeof(own));
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + at, scene_size}, b{upload->GetGPUVirtualAddress() + at + 5376, 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + at, scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at, 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -840,25 +875,36 @@ int picture(UINT frames, double stand, const char* file) {
       l->SetGraphicsRootDescriptorTable(0, shown(base + show_table3));
       l->DrawInstanced(4, 1, 0, 0);
     }
+    const bool anew = levels && upscales && (frame == 100 || frame == 130 || frame == 160);
+    if (anew) {
+      for (UINT back_to = std::min(frame, UINT(in_flight)); back_to; --back_to) settled(frame - back_to);
+      if (dlss) reinterpret_cast<NVSDK_NGX_Result (*)(NVSDK_NGX_Handle*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "NVSDK_NGX_D3D12_ReleaseFeature"))(std::exchange(dlss, nullptr));
+      out_w = frame == 130 ? W * 7 / 10 & ~7u : W, out_h = frame == 130 ? H * 7 / 10 & ~7u : H;
+      upscaled = committed(def, texture(out_w, out_h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), uav);
+    }
     if (upscales && frame >= upscales_from) {
       auto& p = dlss_params;
       if (!dlss) {
-        p.set(NVSDK_NGX_Parameter_OutWidth, W), p.set(NVSDK_NGX_Parameter_OutHeight, H), p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, 1);
+        p.set(NVSDK_NGX_Parameter_OutWidth, out_w), p.set(NVSDK_NGX_Parameter_OutHeight, out_h), p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, 1);
         if (NVSDK_NGX_FAILED(create_dlss(l, NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();
         p.set(NVSDK_NGX_Parameter_OutWidth, 0u);  // what a feature was made from needn't be there later
       }
       change(l, colour.Get(), target, read), change(l, image[1].Get(), uav, read);
       p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, image[1].Get()), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
-      p.set(NVSDK_NGX_Parameter_Reset, frame == upscales_from ? 1 : 0);
+      const int fresh_start = frame == upscales_from || anew;
+      p.set(NVSDK_NGX_Parameter_Reset, fresh_start);
       if (NVSDK_NGX_FAILED(evaluate_dlss(l, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
       ID3D12Resource* held{};
       int reset = -1;
       if (!p.get(NVSDK_NGX_Parameter_Output, &held) || held != upscaled.Get() || !p.get(NVSDK_NGX_Parameter_Color, &held) || held != colour.Get() || !p.get(NVSDK_NGX_Parameter_Reset, &reset) ||
-          reset != (frame == upscales_from))
+          reset != fresh_start)
         printf("FAILED: DLSS's parameters aren't the game's any more\n"), give_up();
       change(l, image[1].Get(), read, uav);
       change(l, colour.Get(), read, to), change(l, upscaled.Get(), uav, from);
-      l->CopyResource(colour.Get(), upscaled.Get());
+      {
+        const D3D12_TEXTURE_COPY_LOCATION t{colour.Get()}, f{upscaled.Get()};
+        l->CopyTextureRegion(&t, 0, 0, 0, &f, nullptr);
+      }
       change(l, colour.Get(), to, target), change(l, upscaled.Get(), from, uav);
       ID3D12DescriptorHeap* h[] = {visible.Get()};
       l->SetDescriptorHeaps(1, h), l->SetComputeRootSignature(root.Get());
@@ -930,6 +976,7 @@ int picture(UINT frames, double stand, const char* file) {
       if (lifter.joinable()) lifter.join();
       lifter = std::thread([&, n = barriers] { Sleep(400), barrier->Signal(n); });
     }
+    if (generates && frame >= generates && frame < generates + 60) generator->ExecuteCommandLists(0, nullptr);
     CHECK(chain->Present(0, 0));
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.
@@ -1145,7 +1192,7 @@ void quiver() {
   SetEnvironmentVariableW(L"QUIVER_MODS_PIPE", name);
   std::thread([] {
     ConnectNamedPipe(pipe, nullptr);
-    FILE* out = fopen("quiver.txt", "wb");
+    FILE *out = fopen("quiver.txt", "wb"), *lines = fopen("readouts.txt", "wb");
     const auto read = [](void* to, DWORD n) {
       for (DWORD got = 0; n; n -= got, to = static_cast<char*>(to) + got)
         if (!ReadFile(pipe, to, n, &got, nullptr) || !got) return false;
@@ -1156,11 +1203,25 @@ void quiver() {
       body.resize(size);
       if (!read(body.data(), size)) break;
       if (body.find("\"t\":\"hello\"") != body.npos) {
-        const std::string welcome = R"({"t":"welcome","proto":3,"caps":["options"],"values":{}})";
+        const std::string welcome = R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})";
         const UINT n = UINT(welcome.size());
         DWORD done;
         WriteFile(pipe, &n, 4, &done, nullptr), WriteFile(pipe, welcome.data(), n, &done, nullptr);
       }
+      if (body.find("\"t\":\"metrics\"") != body.npos) {  // every one is accepted
+        std::string ids;
+        static int given;
+        for (size_t at = 0; (at = body.find("{\"id\":\"", at)) != body.npos;) {
+          at += 6;
+          ids += (ids.empty() ? "" : ",") + body.substr(at, body.find('"', at + 1) + 1 - at) + ":" + std::to_string(given++);
+        }
+        const std::string answer = R"({"t":"metrics_ok","ids":{)" + ids + "}}";
+        fprintf(lines, "%s\n", answer.c_str()), fflush(lines);
+        const UINT n = UINT(answer.size());
+        DWORD done;
+        WriteFile(pipe, &n, 4, &done, nullptr), WriteFile(pipe, answer.data(), n, &done, nullptr);
+      }
+      if (body.find("for each eye") != body.npos || body.find("keeps it off") != body.npos || body.find("flat: ") != body.npos) fprintf(lines, "%s\n", body.c_str()), fflush(lines);
       if (body.find("\"t\":\"stereo\"") != body.npos || body.find("\"t\":\"hello\"") != body.npos) fprintf(out, "%s\n", body.c_str()), fflush(out);
     }
   }).detach();

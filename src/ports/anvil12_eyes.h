@@ -27,6 +27,8 @@ enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8,
 struct Settings {
   bool on{}, check{};         // check: name rows that hold the camera and aren't listed
   bool dlss{};                // follow the game's DLSS calls, for one of the right eye's own
+  bool tracing{};             // 3D also while the game traces rays. The mod refuses that until somebody has seen it
+  bool hold_generator{};      // the game's DLSS frame generation is kept off: anvil12_eyes_framegen.cpp
   bool shaders{};             // write the G-buffer's shaders that have no name beside the log, as the game brings them. Local use only
   unsigned report = 512;      // frames from one line about the constants to the next
   int helpers = 5;            // threads that help with a submission's constants
@@ -299,6 +301,14 @@ void fill(const std::vector<Records*>& all, const camera::Main& camera, double d
 void report(double frames);
 void forget();  // with the GPU idle
 }  // namespace lamps
+// The game's DLSS frame generation, held off: anvil12_eyes_framegen.cpp
+namespace framegen {
+void follow();   // before Streamline is loaded
+bool held();     // the game asked for it and didn't get it
+const char* maker();  // the frame generator that is calling us now, from the stack; null: none
+}  // namespace framegen
+// Points an export at `to`, by a jump near the module; `original` gets what it was before that happens. Room for the jumps: `thunks`, null at first.
+bool replace_export(HMODULE module, const char* name, void* to, BYTE*& thunks, void** original = nullptr);
 void read_upload(void* to, const char* from, size_t bytes);  // what the CPU may only read slowly
 
 // Both eyes in the game's picture, for a display that splits it: anvil12_eyes_output.cpp
@@ -321,6 +331,7 @@ void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
 void queue_made(ID3D12CommandQueue* queue, const D3D12_COMMAND_QUEUE_DESC& desc);
 bool foreign(ID3D12CommandQueue* queue);  // frame generation's: its lists aren't repeated
 void submitted(ID3D12CommandQueue* queue, UINT without_second);
+void rays_traced();      // the game builds what it traces rays against, once a frame
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();
 bool no_list_open();     // for both eyes: anvil12_eyes_lists.cpp

@@ -317,9 +317,17 @@ set_target_properties(anvil12-view PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-view/lib")
 target_compile_definitions(anvil12-view PRIVATE ANVIL12_VIEW)
 # The shared base for a rendered second eye in Shadows and Resynced (docs/STEREO_PLAN.md). It turns on in its test program, and in Resynced in the lab.
-add_library(anvil12-eyes SHARED EXCLUDE_FROM_ALL src/ports/anvil12_eyes.cpp src/ports/anvil12_eyes_objects.cpp
-  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_eyes_switch.cpp src/ports/anvil12_eyes_record.cpp src/ports/anvil12_eyes_dlss.cpp src/ports/anvil12_eyes_output.cpp src/ports/anvil12_eyes_tails.cpp src/ports/anvil12_eyes_lamps.cpp src/ports/bifrost_pack.cpp
+set(ANVIL12_EYES_SOURCES src/ports/anvil12_eyes.cpp src/ports/anvil12_eyes_objects.cpp
+  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_eyes_switch.cpp src/ports/anvil12_eyes_record.cpp src/ports/anvil12_eyes_dlss.cpp src/ports/anvil12_eyes_framegen.cpp src/ports/anvil12_eyes_output.cpp src/ports/anvil12_eyes_tails.cpp src/ports/anvil12_eyes_lamps.cpp src/ports/bifrost_pack.cpp
   src/stereo/system_cursor.cpp src/core/hyprland.cpp src/core/unix_env.cpp src/core/shown_display.cpp src/core/quiver.cpp src/dlss/ngx.cpp src/ports/anvil12_camera.cpp src/ports/anvil12_rows.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_eyes.def)
+add_library(anvil12-eyes SHARED EXCLUDE_FROM_ALL ${ANVIL12_EYES_SOURCES})
+# The same as the mod Sternlight for Black Flag Resynced: also outside the lab, with file names and defaults of its own (scripts/package-port blackflag).
+add_library(sternlight SHARED EXCLUDE_FROM_ALL ${ANVIL12_EYES_SOURCES})
+set_target_properties(sternlight PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/sternlight"
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/sternlight/lib")
+target_compile_definitions(sternlight PRIVATE EYES_PACKAGE)
+port_version(sternlight sternlight)
 set_target_properties(anvil12-eyes PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes/lib")
@@ -340,9 +348,11 @@ add_executable(anvil12-eyes-test EXCLUDE_FROM_ALL tools/probe/anvil12_eyes_test.
 set_target_properties(anvil12-eyes-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes-test")
 target_link_libraries(anvil12-eyes-test PRIVATE d3d12 dxgi advapi32)
-target_compile_definitions(anvil12-eyes PRIVATE PORT_NAME="sternlight")
-target_link_libraries(anvil12-eyes PRIVATE synchronization advapi32 ws2_32 user32 gdi32)
-target_include_directories(anvil12-eyes PRIVATE ${DLSS_SDK}/include)
+foreach(target anvil12-eyes sternlight)
+  target_compile_definitions(${target} PRIVATE PORT_NAME="sternlight")
+  target_link_libraries(${target} PRIVATE synchronization advapi32 ws2_32 user32 gdi32)
+  target_include_directories(${target} PRIVATE ${DLSS_SDK}/include)
+endforeach()
 # A stand-in for the NVIDIA driver's NGX in that test: it blends each picture with the last one, which is what a history is.
 add_library(anvil12-ngx-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_ngx_standin.cpp)
 set_target_properties(anvil12-ngx-standin PROPERTIES OUTPUT_NAME _nvngx PREFIX ""
@@ -358,7 +368,8 @@ set_target_properties(anvil12-streamline-standin PROPERTIES OUTPUT_NAME sl.inter
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test/lib")
 add_dependencies(anvil12-probe-test anvil12-streamline-standin)
-foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-eyes-test anvil12-streamline-standin anvil12-ngx-standin)
+add_dependencies(anvil12-eyes-test anvil12-streamline-standin)
+foreach(target anvil12-probe anvil12-view anvil12-eyes sternlight anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-eyes-test anvil12-streamline-standin anvil12-ngx-standin)
   target_include_directories(${target} PRIVATE src)
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
   target_compile_options(${target} PRIVATE -Wall -Wno-unknown-pragmas)
