@@ -512,7 +512,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **DLSS Frame Generation:** In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected.
+- **DLSS Frame Generation:** In SDR it can drop to about 24 rendered fps where the game does 150 without it (r169). HDR isn't affected. dev.22 and dev.23 fix it (45 rendered of 90 shown at 3840x1080 in SDR and 3D, RTX 5090, 2026-12-28), not shipped yet.
 
 <details><summary>Notes and evidence</summary>
 
@@ -531,7 +531,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Frame Generation | lab | Off by default, called experimental. | [GASLIGHT.md](GASLIGHT.md) "Rayblaster r105 measured 800 generated" |
 | 2× to 6× and an automatic multiplier | lab |  | [PORTS.md](PORTS.md) "Automatic with a 234 Hz target holds 78 rendered + 156 generated"; r105, r172 |
 | Automatic frame-rate cap with frame generation | lab |  | [PORTS.md](PORTS.md) "Checked in Syndicate too (r172" |
-| Evenly spaced generated frames | lab | In HDR. SDR does it too from dev.22, checked only without a game (FRAME_GENERATION.md). | [ANVIL11_HDR.md](ANVIL11_HDR.md) "The present thread shows the generated frame, waits half an interval"; r151, r162 |
+| Evenly spaced generated frames | lab | In HDR. SDR and 3D do it too from dev.22 (PORTS.md, lab runs of 2026-12-28; not shipped yet). | [ANVIL11_HDR.md](ANVIL11_HDR.md) "The present thread shows the generated frame, waits half an interval"; r151, r162 |
 | FSR frame generation | lab |  | [FSR.md](FSR.md) "60.1 presents/s: 600 generated and 600 real"; r11 |
 | Frame generation in HDR | lab |  | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Frame generation on a desktop HDR monitor"; r151, r162 |
 | Frame generation in 3D | lab |  | [GASLIGHT.md](GASLIGHT.md) "Full-width stereo on Rayblaster"; r126, r127 |
@@ -621,7 +621,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Frame Generation | **yes** | Off by default, called experimental. | [FRAME_GENERATION.md](FRAME_GENERATION.md) "A user's Unity session (5120x1440"; r84, r93 |
 | 2× to 6× and an automatic multiplier | lab |  | [FRAME_GENERATION.md](FRAME_GENERATION.md) "steady 78.0 afterwards"; r163 |
 | Automatic frame-rate cap with frame generation | lab | The fix for a player's tab-out; a real tab-out on a monitor wasn't tried. | [FRAME_GENERATION.md](FRAME_GENERATION.md) "back at 78 rendered (234 shown) 7 s after"; r163 |
-| Evenly spaced generated frames | lab | In HDR. SDR does it too from dev.18, checked only without a game (FRAME_GENERATION.md). | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Unity at 2560×1440, 120 Hz, Quality (r154, r155)" |
+| Evenly spaced generated frames | lab | In HDR. SDR and 3D do it too from dev.18 (PORTS.md, lab runs of 2026-12-28; not shipped yet). | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Unity at 2560×1440, 120 Hz, Quality (r154, r155)" |
 | FSR frame generation | built |  | [LUMIERE.md](LUMIERE.md) "FSR 3.1 (built, not run in Unity)" |
 | Frame generation in HDR | lab |  | [ANVIL11_HDR.md](ANVIL11_HDR.md) "Unity at 2560×1440, 120 Hz, Quality (r154, r155)" |
 | Frame generation in 3D | lab |  | [LUMIERE.md](LUMIERE.md) "Full-width Rayblaster gameplay"; r84, r93 |
@@ -1050,8 +1050,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 
 | Item | Games | Value | Effort | Score | Needs | Blocked by |
 | --- | --- | --- | --- | --- | --- | --- |
+| HDR with dev.23 against dev.21, then ship | Syndicate | 5 | 1 | 9 | nobody |  |
 | Play in 3D with frame generation: are the repeats gone, and does the rate return to 45 after a hitch? | Origins | 5 | 1 | 9 | the person's eyes |  |
-| Check dev.22 in the lab, SDR and 3D: the present thread, now the default, shows the frames, so the game's thread isn't held | Syndicate | 5 | 2 | 8 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Odyssey | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Origins | 5 | 3 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Valhalla | 5 | 3 | 7 | nobody |  |
@@ -1059,7 +1059,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | One start of dev.19 in 3D: the minimap in both eyes | Unity | 4 | 1 | 7 | nobody |  |
 | Try the head-tracked window on the real 3D display | Origins | 4 | 1 | 7 | the person's eyes |  |
 | Check Origins and Valhalla at 32:9 and 16:10: bars in cutscenes, where the HUD sits, menus, holes at the edges | Origins, Valhalla | 4 | 1 | 7 | nobody |  |
-| Check SDR and 3D on the present thread in the lab | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
 | Check that the mouse aims and clicks where it points at a reduced render scale | Syndicate, Unity | 4 | 1 | 7 | nobody |  |
 | Find out whether Valhalla outputs HDR and whether the upscaler survives it | Valhalla | 4 | 1 | 7 | nobody |  |
 | Look at HDR frame generation on a real HDR monitor | Syndicate, Unity | 4 | 1 | 7 | the person's eyes |  |
