@@ -516,7 +516,7 @@ groups they leave clean, 1920x1080, DLSS Quality, ray tracing and frame generati
 If 3D goes off a second time in the same kind of step, leave that step out and go to the last one.
 
 **Buttons** (live, r14 to r19, unless marked). World: Start opens the pause menu (Resume, Load, Options, Quit to Memories, Quit to Desktop). Main menu: **Start opens the Store and System holds "Ubisoft Connect": press neither**; the list also has other games, so look before each A. The map's button is probably View (not tried).
-The opening mission has a clock: in r3 it ran out about 2.5 minutes after the world appeared. So stay in photo mode or a menu, not in the running world; whether the clock stops there isn't known.
+The opening mission has a clock: in r3 it ran out about 2.5 minutes after the world appeared. So stay in photo mode or a menu, not in the running world. Photo mode probably stops the clock: r19 stayed about five minutes, mostly in it, and no failure page came. For the pause menu it isn't known.
 
 **Start A: menus and loads, about 13 minutes** (estimate from r14's times: 2.5 to the main menu, about 1.5 for each way out and back in)
 
@@ -546,8 +546,8 @@ The opening mission has a clock: in r3 it ran out about 2.5 minutes after the wo
 | 6 | Quit to Memories; System, one down to **Benchmark**; a pair every 5 s | as the world, in places nobody has seen in 3D | the page asks for anything but a start: B. The game loses its device: nobody has run this page without our DLL, so nothing is known about whose fault it is |
 | 7 | Back, 3D off, `finish`, fixture back | the autosave's checksum is the fixture's | |
 
-**What must be built for them:** steps for `live3`, since its `on` asks for the world first, and `save` during films. **Not covered:** 3840x2160, `show=sbs`, HDR, ray tracing, films later in the story, cutscenes by day, shops. **Afterwards:** which of (a), (b), (c) above is needed.
-With at most five starts a day, r20, r21, P10, A and B fill one; r22 (3840x2160, not agreed) then waits for the next. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
+**The steps are written** as commands of the lab script (r23 is start A, r24 start B) and were rehearsed on 2026-12-28 against a stand-in for the game: menus, loads, a new game, restored saves. The stand-in knows only what earlier runs showed; its Load page, map and benchmark are guesses. Each step refuses until somebody has looked at the picture before it, and a small program compares the two eyes of each pair: equal, all shifted alike, depth, right half black, right eye old. **New Game in start B** is allowed in the lab's clone on three conditions, which the script checks: the network setting is `quiver-only` right before the launch; the clone holds the fixture `opening-ship` before and again afterwards; the person's own saves have the same checksums before and after. No launch while a screen of the person's machine is awake. **Not covered:** 3840x2160, `show=sbs`, HDR, ray tracing, films later in the story, cutscenes by day, shops. **Afterwards:** which of (a), (b), (c) above is needed.
+The order, with at most five starts a day: r20, r21, r22 (3840x2160, the size the person will play at), start A, P10; on the next day start B and the start for new fixtures. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
 
 ### The first start with `dlss=1`
 
