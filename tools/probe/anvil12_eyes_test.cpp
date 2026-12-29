@@ -256,6 +256,20 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16 * table, false);
   rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  // EYES_HEAPS=1: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger ones.
+  if (!getenv("EYES_HEAPS")) return;
+  static std::vector<ComPtr<ID3D12DescriptorHeap>> large, small;
+  for (int i = 0; i < 3000; ++i) {
+    if (i % 100 == 0) large.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 512, false));
+    small.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false));
+    const auto at = small.back()->GetCPUDescriptorHandleForHeapStart().ptr;
+    for (const auto& h : large)
+      if (at - h->GetCPUDescriptorHandleForHeapStart().ptr < 512 * step) {
+        printf("other heap: a depth view's handle lies among its handles, found with %d heaps\n", i + 1);
+        dsvs = small.back();
+        return;
+      }
+  }
 }
 D3D12_CPU_DESCRIPTOR_HANDLE place(ID3D12DescriptorHeap* h, UINT i) { return {h->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * step}; }
 D3D12_GPU_DESCRIPTOR_HANDLE shown(UINT t) { return {visible->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(t) * table * step}; }
