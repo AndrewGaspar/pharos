@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | lab ! | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -332,6 +332,10 @@ table in every game, with about the same experience. This page is written by `sc
 **Unknown:** Highlights, paper white and HUD brightness; HDR in a Quiver stream; HDR in 3D; First-person bow aims with one eye; Cloth moves at the frame rate; Faster title screen.
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
+
+**Known problems:**
+
+- **Enemy labels stay together, and HUD text stays flat:** In dev.54 a far enemy's health bar, or a hit one's with its red end, can still leave the shield at a depth edge, by up to 12 pixels of 1920. dev.55 fixes it, checked only without the game.
 
 <details><summary>Notes and evidence</summary>
 
@@ -1099,6 +1103,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
+| Find an alerted enemy in Odyssey in 3D (a fort, not Athens) and look at its "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |
@@ -1108,7 +1113,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Check live: Keys to switch it on and off | Odyssey | 2 | 1 | 3 | nobody |  |
 | Check live: Sharpening with FSR | Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check the base rate and multiplier in Quiver's HUD in a lab run | Origins | 2 | 1 | 3 | nobody |  |
-| Find an alerted enemy in Odyssey in 3D (a fort, not Athens) and look at its "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: Any resolution and refresh rate | Origins, Valhalla | 2 | 1 | 3 | nobody |  |
 | Find out: Faster title screen | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Find out: First-person bow aims with one eye | Odyssey | 2 | 1 | 3 | nobody |  |

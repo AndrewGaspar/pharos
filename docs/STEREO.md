@@ -778,7 +778,8 @@ differs from its neighbour's, in pixels of 1920:
 | Parts | Measured | Apart, median | Apart, most |
 |---|---|---|---|
 | Enemy: shield and number | 60 of 60 frames | 0.0 | 0.1 |
-| Enemy: shield and health bar | 60 of 60 frames | 0.1 | 1.2 (one frame) |
+| Enemy: shield and the bar's frame | 60 of 60 frames | 0.1 | 1.2 (one frame) |
+| Enemy: shield and the bar's red end | 56 of 60 frames | 0.1 | 2.7 (above 0.6 in 3 frames) |
 | Quest marker in the world: icon and distance | 325 | 0.0 | 0.1 |
 
 - With dev.53 the bar stood 10 to 11 pixels off its shield in each eye, that is about 21 apart, and the number about 10 off in the middle.
@@ -793,6 +794,16 @@ differs from its neighbour's, in pixels of 1920:
 - Every rich text now has an `origin` in the dump. It is the bottom, middle or top of the text at its left, middle or right end, and for some HUD texts outside them.
 
 Not seen: an alerted enemy's "!", a soldier's label, and a label at the side of the screen or across a depth edge.
+
+**dev.54 still has two gaps in an enemy's label; dev.55 closes them** (found by replaying r4's triangles in `odyssey_markers_test`, 2026-12-28; dev.55 is
+not run in the game). In r4 the parts mostly agreed because each found the same depth, not because each followed the one before:
+
+- The red end of the bar, there after a hit, is a sprite of its own (atlas 16x16 BC1, mask 128x16 BC4) that dev.54 doesn't know as part of the bar. It
+  finds its own depth, and the bar's frame and the shield after it start again with theirs. At a depth edge they can stand 11.7 pixels of 1920 apart.
+- Parts count as close together within a distance that shrinks with the label's own distance on the icon plane (w). But the game keeps labels at one size on the
+  screen from about w 2 on: bar and shield are 0.063 apart at w 2.1 (r2) and at 3.8 (r4), where dev.54 allows 0.053. So past w 3.2 the shield doesn't follow the bar.
+
+With dev.54's rules 264 of the replay's 52435 checks fail. With both changes none does, on r4, on r2 and on made-up labels up to w 9.5 (lavapipe).
 
 **Odyssey lays its texts out in x and z.** No text of r3 had an `origin`: the shader looked for it in x and y, as in Origins, where Odyssey's letters
 have no area, and then each letter decided for itself again (r3; the vertex shaders 09703824 and d0a1f529 scale the atlas by the local x and z).

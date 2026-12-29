@@ -66,8 +66,9 @@ inline MarkerRole odyssey_art(bool two_colors, const D3D11_TEXTURE2D_DESC& atlas
   if ((bracket || page(atlas, 16, 16, DXGI_FORMAT_BC3_UNORM_SRGB)) && page(mask, 128, 128, DXGI_FORMAT_BC1_UNORM))
     return MarkerRole::Logo;
   if (bracket) return MarkerRole::Bracket;
-  const bool bar = (page(atlas, 128, 128, DXGI_FORMAT_BC3_UNORM) || page(atlas, 4, 256, DXGI_FORMAT_BC3_UNORM)) &&
-                   (page(mask, 256, 256, DXGI_FORMAT_BC7_UNORM) || page(mask, 512, 512, DXGI_FORMAT_BC4_UNORM));
+  const bool lost = page(atlas, 16, 16, DXGI_FORMAT_BC1_UNORM) && page(mask, 128, 16, DXGI_FORMAT_BC4_UNORM);  // the red end after a hit
+  const bool bar = lost || ((page(atlas, 128, 128, DXGI_FORMAT_BC3_UNORM) || page(atlas, 4, 256, DXGI_FORMAT_BC3_UNORM)) &&
+                            (page(mask, 256, 256, DXGI_FORMAT_BC7_UNORM) || page(mask, 512, 512, DXGI_FORMAT_BC4_UNORM)));
   return bar ? MarkerRole::Bar : MarkerRole::Ordinary;
 }
 

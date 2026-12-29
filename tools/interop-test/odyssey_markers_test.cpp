@@ -191,10 +191,12 @@ std::vector<Box> text(float x, float y, int letters, float step = .014f) {  // a
   return r;
 }
 // The sizes and places of the recording (aegis-entry r2). `health` shortens the bar's filling.
+MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask);
 void enemy(std::vector<Draw>& to, int group, float x, float y, float w, float health = 1, bool bar = true, bool alert = false) {
   if (bar) {
     to.push_back({kSprite, MarkerRole::Bar, quad(x, y - .063f, .0444f, .0062f), w, group});
     to.push_back({kSprite, MarkerRole::Bar, quad(x - .0435f * (1 - health), y - .063f, .0435f * health, .0047f), w, group});
+    if (health < 1) to.push_back({kSprite, role_of(kSprite, "16x16:71", "128x16:80"), quad(x + .0435f * health, y - .063f, .0435f * (1 - health), .0047f), w, group});  // the red end (r4)
     to.push_back({kSprite, MarkerRole::Bar, quad(x, y - .063f, .0488f, .0115f), w, group});
   }
   for (int i = 0; i < 2; ++i) to.push_back({kTwoColors, MarkerRole::Badge, quad(x, y, .0283f, .0504f), w, group});
@@ -204,7 +206,7 @@ void enemy(std::vector<Draw>& to, int group, float x, float y, float w, float he
   to.push_back({kRich, MarkerRole::Label, text(x, y, 1, .02f), w, group});
 }
 
-aco::MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask) {
+MarkerRole role_of(Kind kind, const std::string& atlas, const std::string& mask) {
   auto desc = [](const std::string& s) {
     D3D11_TEXTURE2D_DESC d{};
     unsigned f = 0;
@@ -228,7 +230,8 @@ int main(int argc, char** argv) {
 
   // The art as recorded.
   check("bar", role_of(kSprite, "128x128:77", "256x256:98") == MarkerRole::Bar && role_of(kSprite, "4x256:77", "256x256:98") == MarkerRole::Bar &&
-                   role_of(kSprite, "128x128:77", "512x512:80") == MarkerRole::Bar);
+                   role_of(kSprite, "128x128:77", "512x512:80") == MarkerRole::Bar &&
+                   role_of(kSprite, "16x16:71", "128x16:80") == MarkerRole::Bar);
   check("shield or dot", role_of(kTwoColors, "4x4:91", "128x128:98") == MarkerRole::Badge);
   check("spread bars", role_of(kTwoColors, "4x4:91", "32x16:77") == MarkerRole::Reticle);
   check("quest icon", role_of(kTwoColors, "4x4:91", "64x64:98") == MarkerRole::Icon);
@@ -240,6 +243,19 @@ int main(int argc, char** argv) {
     for (UINT i = 0; i < W * H; ++i) px[i] = kNear / ((i % W + .5f) / W * 2 - 1 < at ? before : after);
     return texture(px);
   };
+  // Labels far away: the game keeps them at one size on the screen (recorded at w 2.1 and 3.8). A surface ends between the bar and the shield.
+  for (int eye : {-1, 1})
+    for (float w : {2.1f, 3.1f, 3.8f, 6.f, 9.5f})
+      for (float cut : {-.055f, -.03f, .01f}) {
+        const float x = .1f, y = .24f;
+        std::vector<float> px(W * H);
+        for (UINT i = 0; i < W * H; ++i) px[i] = kNear / (1 - (i / W + .5f) / H * 2 < y + cut ? 12 : 60);
+        auto depth = texture(px);
+        std::vector<Draw> label;
+        enemy(label, 0, x, y, w, .6f, true, true);
+        run(label, {}, eye, depth.Get());
+        check("a far enemy's label moves as one", spread(label, 0) < kPixel / 50, spread(label, 0) / kPixel);
+      }
   int torn_before = 0, looks = 0;
   for (int at_origin : {0, 1, 2})
   for (int eye : {-1, 1})
@@ -387,6 +403,7 @@ int main(int argc, char** argv) {
       rec >> kind >> d.w >> screen >> atlas >> mask >> n;
       d.kind = Kind(kind), d.screen = screen, d.role = role_of(d.kind, atlas, mask), d.boxes.resize(n);
       for (auto& q : d.boxes) rec >> q.l >> q.b >> q.r >> q.t;
+      std::erase_if(d.boxes, [](const Box& q) { return (q.r - q.l) * (q.t - q.b) < 2e-9f; });  // the shader drops them, they draw nothing
       frame.push_back(d);
     }
     finish();

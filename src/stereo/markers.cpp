@@ -308,7 +308,8 @@ void main(triangle Vertex vs[3], inout TriangleStream<OUTPUT> outStream) {
   if (stays && hud) invZ = scale.z;
   uint parts;
   Anchors.GetDimensions(parts);
-  float closest = 1e20, size = hud ? 1 : 2*nativeInvZ;
+  // From about w 2 on the game keeps labels at one size on the screen; nearer ones grow.
+  float closest = 1e20, size = hud ? 1 : max(1,2*nativeInvZ);
   [loop] for (uint m=0;m<parts && scale.w >= 4;m+=3) {
     float4 anchor = Anchors[m];
     if (anchor.w <= 0) break;
