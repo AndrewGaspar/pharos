@@ -253,13 +253,24 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
-  # A view whose handle lies among those of another heap belongs to its own heap.
-  EYES_HEAPS=1 run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
-  if grep -q 'other heap: ' "$work/heaps/output.txt"; then
-    [[ $(left heaps) == "$(EYES_HEAPS=1 run heaps-plain none picture 100 0 eye >/dev/null; left heaps-plain)" ]] && all_equal heaps 90 || bad "a view is taken for one of another heap"
+  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so is chance: up to twelve tries.
+  overlap=  # the first try that had it
+  for try in {1..12}; do
+    EYES_HEAPS=$try run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
+    if grep -q 'other heap: ' "$work/heaps/output.txt"; then overlap=$try; break; fi
+  done
+  if [[ -n $overlap ]]; then
+    EYES_HEAPS=$overlap run heaps-plain none picture 100 0 eye
+    [[ $(left heaps) == "$(left heaps-plain)" ]] && all_equal heaps 90 || bad "a view is taken for one of another heap"
     if [[ $GPU == software ]]; then
-      broken=1; EYES_HEAPS=1 run heaps-mixed 'stereo=1 from_start=1 distance=0 fault=heaps' picture 100 0 eye; broken=
-      [[ -d $work/heaps-mixed ]] && all_equal heaps-mixed 90 && bad "nobody notices that a view is taken for one of another heap"
+      overlap=
+      for try in {1..12}; do
+        rm -rf "$work"/heaps-mixed.unfinished-*
+        broken=1; EYES_HEAPS=$try run heaps-mixed 'stereo=1 from_start=1 distance=0 fault=heaps' picture 100 0 eye; broken=
+        if grep -qs 'other heap: ' "$work"/heaps-mixed{,.unfinished-*}/output.txt; then overlap=$try; break; fi
+      done
+      [[ -n $overlap ]] || bad "the old search for a view's heap wasn't tried: no overlap in these runs"
+      [[ -n $overlap && -d $work/heaps-mixed ]] && all_equal heaps-mixed 90 && bad "nobody notices that a view is taken for one of another heap"
       rm -rf "$work"/heaps-mixed.unfinished-*
     fi
   elif [[ $GPU == software ]]; then bad "no two heaps with overlapping handles were found: the search for a view's heap isn't tested"
