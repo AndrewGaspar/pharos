@@ -176,6 +176,15 @@ void main(triangle Vertex vs[3],
 #endif
   float2 centre = (min(a,min(b,c)) + max(a,max(b,c)))*0.5;
   float nativeInvZ = 3.0/(vs[0].p.w+vs[1].p.w+vs[2].p.w);
+#if defined(CHAIN) && !defined(RICH)
+  // A sprite is a rectangle cut along its diagonal. The middle of that is its centre for both halves, also when the
+  // camera tilts in a killing blow; the middle of their bounds isn't, and they could end up at two depths.
+  uint2 view;
+  Depth.GetDimensions(view.x,view.y);
+  float2 ab = (b-a)*view, bc = (c-b)*view, ca = (a-c)*view;
+  float3 side = float3(dot(ab,ab),dot(bc,bc),dot(ca,ca));
+  centre = side.x >= max(side.y,side.z) ? (a+b)*0.5 : side.y >= side.z ? (b+c)*0.5 : (c+a)*0.5;
+#endif
 #if defined(CHAIN) && defined(RICH)
   if (scale.w == 5 || scale.w == 7) centre = textOrigin(vs,a,b,c,centre);  // all letters decide as one
 #endif
@@ -236,6 +245,8 @@ void main(triangle Vertex vs[3],
   }
   bool alone = scale.w == 1;
   [loop] for (uint t=0; t<numTargets && alone; ++t) {
+#elif defined(CHAIN)
+  [loop] for (uint t=0; t<numTargets && !reticle && !hud && !sighting && scale.w != 8; ++t) {
 #else
   [loop] for (uint t=0; t<numTargets && !reticle && !hud && !sighting; ++t) {
 #endif
@@ -589,7 +600,8 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   // label font has two vertex permutations with Origins' rich text outputs.
   const bool sprite = title::origins ? hash == 0x12b61097a3a0b0e7ULL
                                      : hash == 0x8040438b60d002e2ULL || hash == 0xc2d0ef4d50bd3bcfULL;
-  const bool two_colors = !title::origins && hash == 0x76b57ce1598793e5ULL;
+  const bool shape = !title::origins && hash == 0x071ebcc4dbc6e377ULL;  // the same outputs for any mesh
+  const bool two_colors = shape || (!title::origins && hash == 0x76b57ce1598793e5ULL);
   const bool rich_vs = title::origins ? hash == 0x6d0fb2ea896797e3ULL || hash == 0xf4b81a7a619bd7b3ULL
                                       : hash == 0xec4421bb1ac101d3ULL || hash == 0x0970382431fed6e6ULL ||
                                             hash == 0xd0a1f52991574ea0ULL;
@@ -643,6 +655,7 @@ MarkerDraw markers_begin(ID3D11DeviceContext* ctx, ShaderClass shader) {
   // camera, where the same materials also draw the compass and the panels.
   // The camera decides which role applies (cam_bind_marker).
   if (!title::origins && !rich && !plain) role = odyssey_art(two_colors, atlas, texture_at(ctx, first_atlas + 1));
+  if (shape && (role = odyssey_shape(atlas, texture_at(ctx, first_atlas + 1))) == MarkerRole::Ordinary) return MarkerDraw::Game;
   ComPtr<ID3D11Texture2D> aim_source;
   D3D11_BOX center{};
   if (reticle && aim_pixel && aim_view) {

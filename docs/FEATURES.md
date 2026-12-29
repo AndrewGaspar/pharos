@@ -335,7 +335,7 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Known problems:**
 
-- **Enemy labels stay together, and HUD text stays flat:** The white countdown ring around a burning soldier's flame sits about 22 px off the flame.
+- **Enemy labels stay together, and HUD text stays flat:** In dev.56 a burning soldier's countdown ring stands about 22 pixels of 1920 off its flame, and the yellow dot on the enemy the player fights about 8 off the body. dev.57 fixes both, checked only without the game.
 
 <details><summary>Notes and evidence</summary>
 
@@ -368,7 +368,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | lab | Since Aegis dev.54; health bars whole since dev.56, measured in fights at a fort. An alerted enemy's "!" is unseen, and so is a captain's shield with dev.56. | [STEREO.md](STEREO.md) "The labels with dev.54" and "The labels with dev.55"; [PORTS.md](PORTS.md); r4, r5, r6 |
+| Enemy labels stay together, and HUD text stays flat | lab | Shield, number, health bar and flame move as one since Aegis dev.56 (measured in two fights at a fort). An alerted enemy's "!", a captain's shield with dev.56 and a label past w 3 are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54" to "The labels with dev.56"; r4, r5, r6 |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -1103,7 +1103,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| Give the countdown ring of a burning soldier the depth of its flame in Odyssey (dev.57, test against r6's recording) | Odyssey | 2 | 1 | 3 | nobody |  |
+| One start of Aegis dev.57 from the lab fixture odyssey-fort-nisaia: the countdown ring and the yellow dot in a fight, and an alerted enemy's "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |

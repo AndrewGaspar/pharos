@@ -23,8 +23,9 @@ inline bool marker_leads_text(bool badge, bool background, const D3D11_TEXTURE2D
 // What a UI draw is. Icon and Text (Origins) are the world's other icons, bars and key
 // plates, and the ordinary text beside them: Ordinary on the flat HUD. Level (Origins) is the font in an
 // enemy's badge: the number, and the "!" of an alerted enemy.
-// Bar (Odyssey) is a piece of an enemy's health bar; Icon there is art of the shader that also draws the shield.
-enum class MarkerRole { Ordinary, Bracket, Logo, Badge, Label, Reticle, Icon, Text, Level, Bar };
+// Bar (Odyssey) is a piece of an enemy's health bar; Icon there is art of the shader that also draws the shield. Ring is
+// the countdown around a burning enemy's flame, Dot the yellow one on the enemy the player fights.
+enum class MarkerRole { Ordinary, Bracket, Logo, Badge, Label, Reticle, Icon, Text, Level, Bar, Ring, Dot };
 
 // Whose depth a UI draw in the world takes, from the draws before it in its pass. The game draws one
 // widget after another: an enemy's badge, number, icon, "!", health bar, then a prompt's key plate and its text.
@@ -72,14 +73,22 @@ inline MarkerRole odyssey_art(bool two_colors, const D3D11_TEXTURE2D_DESC& atlas
   return bar ? MarkerRole::Bar : MarkerRole::Ordinary;
 }
 
+// Odyssey's shader for shapes (071ebcc4) also draws HUD panels and menus: only these two are markers.
+inline MarkerRole odyssey_shape(const D3D11_TEXTURE2D_DESC& atlas, const D3D11_TEXTURE2D_DESC& mask) {
+  if (page(atlas, 512, 64, DXGI_FORMAT_BC7_UNORM) && page(mask, 16, 16, DXGI_FORMAT_BC1_UNORM)) return MarkerRole::Ring;
+  if (page(atlas, 4, 4, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) && page(mask, 32, 32, DXGI_FORMAT_BC7_UNORM)) return MarkerRole::Dot;
+  return MarkerRole::Ordinary;
+}
+
 // Odyssey's order differs: an enemy's health bar, a captain's name, the shield (two layers), the number; a marker's distance, then its icon.
 // So whatever is drawn first in a group finds its depth, and the rest takes that, each part from the one before it. The
 // shader hands it on only between parts at the same distance on the icon plane and close together on the screen.
 struct OdysseyGroup {
   using Anchor = MarkerGroup::Anchor;
   using Step = MarkerGroup::Step;
-  // The shader's modes: on its own (or a location icon's label), the crosshair, a part on the flat HUD, a part in the world.
-  static constexpr float kAlone = 1, kReticle = 2, kHudIcon = 4, kHudText = 5, kPart = 6, kText = 7;
+  // The shader's modes: on its own (or a location icon's label), the crosshair, a part on the flat HUD, a part in the
+  // world, and what lies on the surface under it, whichever marker is near.
+  static constexpr float kAlone = 1, kReticle = 2, kHudIcon = 4, kHudText = 5, kPart = 6, kText = 7, kSurface = 8;
   enum class Last { Nothing, Icon, Bar, Badge, Logo, Text } last = Last::Nothing;
   Anchor lead = Anchor::None;  // the buffer with the last part's depth; the next part writes the other one
   bool enemy = false;          // a shield or a flame has been drawn: icons and texts after it may belong to it
@@ -92,6 +101,9 @@ struct OdysseyGroup {
   }
   Step next(MarkerRole role, bool screen) {
     constexpr Step stay{Anchor::None, Anchor::None, true};
+    // Neither is part of the chain: the ring only takes the flame's depth, the dot lies on what it covers.
+    if (role == MarkerRole::Ring) return !screen && enemy && last == Last::Icon ? Step{Anchor::None, lead, false, kPart} : stay;
+    if (role == MarkerRole::Dot) return screen ? stay : Step{Anchor::None, Anchor::None, false, kSurface};
     if (screen) {
       // The bow's sight. Its art is also in the HUD's corners, where the shader leaves it.
       if (role == MarkerRole::Reticle || role == MarkerRole::Badge) return *this = {}, Step{Anchor::None, Anchor::None, false, kReticle};
