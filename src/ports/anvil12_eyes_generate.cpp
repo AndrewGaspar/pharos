@@ -415,6 +415,8 @@ struct Session {
     if (g_done == ~0ull) g_done = 0;
     for (auto& t : g_converter.all)
       if (t.value && t.value <= g_done) t.guides.reset();
+    for (auto& s : slots)  // at 2x eight of them are eight frames
+      if (s.value <= g_done) s.guides.reset();
   }
 
   // Null: this frame's pictures are on their way to the present thread. Else why not, for the player; "": only for now.

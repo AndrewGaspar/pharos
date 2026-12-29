@@ -129,6 +129,7 @@ frames() {
   for n in 2 3 4; do
     run "frames-${n}x" "$on multiplier=$n" picture 160 0 eye
     shown "frames-${n}x" --multiplier $n --gaps .25 || bad "at ${n}x the pictures come in the wrong order or at uneven times"
+    ! said "frames-${n}x" 'frames behind' || bad "at ${n}x the textures for motion and depth run out"
     [[ $(left "frames-${n}x") == "$(left frames-none)" ]] || bad "generated frames at ${n}x change the eyes"
     cameras "frames-${n}x" 200 || bad "the generator is told of a wrong camera at ${n}x"
   done
