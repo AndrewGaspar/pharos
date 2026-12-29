@@ -229,6 +229,19 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 - **The shipped DLL:** 7 launches with 3D at 3840x2160, no Xid. Standing still, the GPU needed 12.9 ms a frame at full size and 8.7 ms at half size, both with DLSS Quality.
 - **Not run:** half size with Frame Generation or FSR, night, riding, cutscenes.
 
+Fanous 0.1.0-dev.3 (827716ec9d2a), the first version of Mirage's port, shipped to rayblaster on 2026-12-29 in a profile of its own ("Fanous"; the untouched game stays the default), for 2D in SDR. DLSS Multi Frame Generation in the game (r38, RTX 5090, 2560x1440 at 240 Hz, DLSS Quality, 8 minutes, normal quit, no driver error), measured at the presents:
+
+| | shown/s | rendered/s | gap between pictures, sd | worst gap |
+|---|---|---|---|---|
+| 2x | 240 | 120 | 0.26 to 0.30 ms | 7.0 ms |
+| 3x | 240 | 80 | 0.20 to 0.27 ms | 7.4 ms |
+| 4x | 240 | 60 | 0.24 to 0.28 ms | 8.4 ms |
+| Automatic (chose 2x) | 240 | 120 | 0.25 ms | 7.2 ms |
+
+- Changing the multiplier and switching generation off and on worked during play. The order of the generated pictures was right; little moved during those checks, so their exact places are known from the stand-in program only.
+- **Not in this version:** 3D. With the one-eye window on from the start, the title filled only the left half of each eye (r39, ended at the title); the 3D options are off Quiver's page.
+- **Not run:** the shipped settings from a fresh start (Automatic was switched on during play), HDR (the profile's own settings copy has it off), DLAA with 4x, a real display, fights, long sessions.
+
 Aegis 0.1.0-dev.57 (620ed4f60c86), shipped to both PCs on 2026-12-29 after two starts in the game on 2026-12-29 (r7 and r8, about 13 minutes in the world, no driver error, the first runs with ntsync; dot and ring are right): in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
 
 Aegis 0.1.0-dev.56 (3ce39bb40d2b), shipped to both PCs on 2026-12-28 after one start in the game (r6, from the lab save at the fort, about 9 minutes, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55"). Measured in 1298 recorded pictures: the health bar is within 0.4 px of its shield or icon in 95 % of 1336 measurements, 4 are over 1.5 px (two enemies' labels overlapping, compared with each other by the script; every label is whole in those pictures); the number within 0.2 px in 95 % of 716. Not seen in this run: a captain's shield, an alerted enemy's "!". Known gap: the ring and the dot that dev.57 moves.
