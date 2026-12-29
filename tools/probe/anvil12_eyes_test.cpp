@@ -584,6 +584,8 @@ int picture(UINT frames, double stand, const char* file) {
       printf("generator version %u: mode %u, count %u, the rest %s\n", UINT(version), mode, count, memcmp(got + 36, mine + 36, size - 36) || memcmp(got, mine, 24) ? "differs" : "is the same");
     }
   }
+  // EYES_STREAMLINE=1: Streamline is there, but the game doesn't ask it for the switch.
+  if (getenv("EYES_STREAMLINE") && !LoadLibraryW(L"sl.interposer.dll")) printf("FAILED: no Streamline\n"), give_up();
   // EYES_FSR=N: from frame N to N + 60 a frame generator of AMD's has work on a queue of its own.
   const UINT generates = number("EYES_FSR");
   ComPtr<ID3D12CommandQueue> generator;
@@ -609,7 +611,11 @@ int picture(UINT frames, double stand, const char* file) {
         ran.wait();
       }
     });
+  // EYES_PACE=N: a frame takes N milliseconds at least, for what the mod does by the clock.
+  const UINT pace = number("EYES_PACE");
+  const auto began = GetTickCount64();
   for (UINT frame = 0; frame < frames; ++frame) {
+    while (pace && GetTickCount64() - began < UINT64(frame) * pace) Sleep(1);
     const UINT slot = frame % in_flight;
     if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);

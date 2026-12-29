@@ -2,7 +2,7 @@
 // that is the left eye's. So it is kept off, where the game asks NVIDIA's Streamline for it: slDLSSGSetOptions gets the game's options with the mode
 // "off", which is what the game itself sends for Off. From the start of the game to its end: turning it off while it runs has crashed the unmodified
 // game (r1, r7). FSR's and XeSS's generators aren't touched. 3D is refused as soon as a generator's queue gets work (anvil12_eyes_switch.cpp), but not for
-// NVIDIA's while it is kept off here: what its queue does then is no frame.
+// NVIDIA's once the game has its switch from here: what its queue does then is no frame.
 #include <windows.h>
 #include <winternl.h>
 
@@ -37,6 +37,7 @@ constexpr uint32_t generation = 1000;
 Set* g_set_options{};
 Find* g_find{};
 std::atomic<bool> g_held{}, g_unknown{};  // the game asked and didn't get it; it sent options that aren't understood here and so went through
+std::atomic<bool> g_followed{};           // the game has its switch from here. If it never asks for it this way, nothing is held off
 
 int set_options(const sl::Viewport* view, const Options* asked) {
   const auto* known = asked && asked->base.type == options_id && asked->base.version >= 1 ? asked : nullptr;
@@ -54,7 +55,7 @@ int set_options(const sl::Viewport* view, const Options* asked) {
 int find(uint32_t feature, const char* name, void** out) {
   const int result = g_find(feature, name, out);
   if (!result && feature == generation && name && out && *out && !strcmp(name, "slDLSSGSetOptions") && *out != reinterpret_cast<void*>(set_options)) {
-    g_set_options = reinterpret_cast<Set*>(*out), *out = reinterpret_cast<void*>(set_options);
+    g_set_options = reinterpret_cast<Set*>(*out), *out = reinterpret_cast<void*>(set_options), g_followed = true;
     static std::once_flag once;
     std::call_once(once, [] { ACO_LOG("eyes: the game's switch for DLSS frame generation is followed"); });
   }
@@ -87,7 +88,7 @@ void follow() {
   if (!watch || watch(0, loaded, nullptr, &cookie) < 0) ACO_LOG("eyes: no loader notification: the game's frame generation isn't held off");
 }
 bool held() { return g_held; }
-bool kept_off() { return g_find && !g_unknown; }
+bool kept_off() { return g_followed && !g_unknown; }
 // The one that asks for the queue itself: the first on the stack after us, Direct3D, and Streamline, through which all of the game's calls go too. A
 // generator further down only has the game's own code running under it, and the game's queue must not be taken for its.
 const char* maker() {
