@@ -62,6 +62,10 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   c.r += frac(fog);
   c.g += frac(length(objects[3].at - own[5].xyz) * 3) * .5;
   c.b += history[id.x].x * .1;
+  // A map around the objects, asked with the place relative to the eye: rows 22 to 24.
+  float4 there = float4(objects[3].at - scene[57].xyz, 1);
+  c.b += .4 * saturate(dot(own[22], there)) * saturate(dot(own[23], there) + dot(own[24], there));
+  c.r = c.r * .8 + scene[300].x * .1 + own[30].x * .1;  // far behind all that can move, and new in every frame
   c.g += kept[id.y % 32].x * .3 + kept[32 + id.y % 32].x * .2;
   // The last frame's, although this list fills it anew. A value colours four pixels, so that its rounding can't turn a whole row.
   if (id.y == 3) c.b += asfloat(seen[id.x]) * .4;

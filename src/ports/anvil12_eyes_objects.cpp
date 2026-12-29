@@ -570,21 +570,24 @@ UINT64 right_constants(UINT64 va) {
     static std::mutex lock;
     std::lock_guard guard(lock);
     if (!r->cpu_right) {
-      const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_UPLOAD};
+      // Where the game's lies, or else in the system's memory; of the custom kind, because the GPU may not write to an ordinary upload heap.
+      const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
+                                        r->properties.MemoryPoolPreference == D3D12_MEMORY_POOL_L1 ? D3D12_MEMORY_POOL_L1 : D3D12_MEMORY_POOL_L0},
+          upload{D3D12_HEAP_TYPE_UPLOAD};
       const D3D12_RANGE nothing{};
       void *a{}, *b{};
       auto desc = r->desc;
       desc.Flags = D3D12_RESOURCE_FLAG_NONE;
       ComPtr<ID3D12Resource> right;
-      if (FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                   nullptr, IID_PPV_ARGS(&right))) ||
+      r->gpu_fills = SUCCEEDED(real<&D::CreateCommittedResource>(g_device.Get(), &where, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&right)));
+      if ((!r->gpu_fills && FAILED(real<&D::CreateCommittedResource>(g_device.Get(), &upload, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&right)))) ||
           FAILED(right->Map(0, &nothing, &b)) || FAILED(r->left->Map(0, nullptr, &a))) {
         EYES_NOTE("no second upload buffer: the right eye gets the left one's constants");
         return va;
       }
       // Where the game's lies decides how long reading it takes: system memory, or (pool 2) the card's.
-      ACO_LOG("eyes: constants in a buffer of %llu bytes, heap type %d, page %d, pool %d", (unsigned long long)r->size, int(r->properties.Type),
-              int(r->properties.CPUPageProperty), int(r->properties.MemoryPoolPreference));
+      ACO_LOG("eyes: constants in a buffer of %llu bytes, heap type %d, page %d, pool %d; the copy %s", (unsigned long long)r->size, int(r->properties.Type),
+              int(r->properties.CPUPageProperty), int(r->properties.MemoryPoolPreference), r->gpu_fills ? "in the same kind" : "in an ordinary upload heap");
       r->right_va = right->GetGPUVirtualAddress(), r->cpu_left = static_cast<char*>(a);
       r->right = right;
       r->cpu_right.store(static_cast<char*>(b), std::memory_order_release);
@@ -646,7 +649,7 @@ Need needed() {
           if (auto* r = res_at(c.va); r && r->upload && (blocks.empty() || blocks.back() != r)) blocks.push_back(r);
   std::sort(blocks.begin(), blocks.end());
   blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
-  for (auto* r : blocks) n.constants += r->size;
+  for (auto* r : blocks) (r->properties.MemoryPoolPreference == D3D12_MEMORY_POOL_L1 ? n.committed : n.constants) += r->size;
   return n;
 }
 bool make_copies() {
@@ -677,6 +680,7 @@ bool make_copies() {
 }
 void drop_copies() {
   g_set.copies = false;
+  tails::forget();
   forget_blocks();
   for (auto* r : all_resources()) {
     r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();

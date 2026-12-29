@@ -37,8 +37,9 @@ struct Settings {
   unsigned off{};
   // A deliberate fault, to prove that a test notices: of speed; torn: distance and groups change one after the other;
   // rewrite: a block that was submitted is written anew when another shader joins; early: distance and groups change while the GPU
-  // may still read what was moved by the old ones; history: both eyes' DLSS share one.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history } fault{};
+  // may still read what was moved by the old ones; history: both eyes' DLSS share one;
+  // rest: what the GPU is to copy of the constants stays as it was.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest } fault{};
 };
 extern Settings g_set;
 
@@ -119,6 +120,7 @@ struct Res {
   bool cached{};               // `upload`, and the CPU can read it quickly: made so by us
   std::atomic<bool> told{};    // the log has said that only the left eye fills it
   std::atomic<bool> gone{};
+  bool gpu_fills{};            // the right eye's constants lie where the GPU may copy to
   const char* cpu_left{};
   std::atomic<char*> cpu_right{};
   // How it was made, for a copy that is made later.
@@ -223,7 +225,7 @@ bool make_copies();  // of everything there is, with the gate closed; false: som
 void drop_copies();
 std::vector<Res*> all_resources();
 struct Need {
-  UINT64 heaps{}, committed{}, reserved{}, constants{};  // constants: in system memory
+  UINT64 heaps{}, committed{}, reserved{}, constants{};  // constants: in system memory; those in the card's own count as committed
 };
 Need needed();
 
@@ -258,9 +260,26 @@ int screen_shift(UINT width);  // pixels, for each eye
 // The right eye's DLSS, anvil12_eyes_dlss.cpp
 namespace dlss {
 void follow();          // after the first device, before the game looks for NGX
+UINT64 needed();         // bytes, about: a second feature for each of the game's
 const char* trouble();  // why the right eye has none though the left one's draws; nullptr: all is well
 void give_back();       // with the gate closed and the GPU idle
 }  // namespace dlss
+
+// The GPU copies what no rule can move, anvil12_eyes_tails.cpp. All with the submission's locks held.
+namespace tails {
+constexpr int queues = 4;  // that read constants
+constexpr UINT page = 256;  // constant views start and end at multiples of this
+struct Copied {
+  UINT64 runs{}, bytes{};
+};
+int open(ID3D12CommandQueue* queue);  // -1: not this time. Else the number to use below
+void add(int queue, Res* res, UINT64 from, UINT64 to);
+ID3D12CommandList* close(int queue, Copied& copied);  // to be submitted before those that read the copies; nullptr: it failed, or nothing was added
+UINT64 serial(int queue);             // of the last list that was closed
+bool done(int queue, UINT64 serial);  // the GPU has run it
+void gone(ID3D12CommandQueue* queue);
+void forget();                        // with the GPU idle
+}  // namespace tails
 
 // Both eyes in the game's picture, for a display that splits it: anvil12_eyes_output.cpp
 namespace output {
@@ -274,6 +293,7 @@ bool done();
 }  // namespace output
 
 // The switch, anvil12_eyes_switch.cpp
+bool gpu_tails();  // [eyes] tails=
 int readers();  // helpers that may read the game's constants at a time
 void before_present(IDXGISwapChain* chain);
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);

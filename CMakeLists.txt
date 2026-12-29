@@ -318,7 +318,7 @@ set_target_properties(anvil12-view PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
 target_compile_definitions(anvil12-view PRIVATE ANVIL12_VIEW)
 # The shared base for a rendered second eye in Shadows and Resynced (docs/STEREO_PLAN.md). It turns on in its test program, and in Resynced in the lab.
 add_library(anvil12-eyes SHARED EXCLUDE_FROM_ALL src/ports/anvil12_eyes.cpp src/ports/anvil12_eyes_objects.cpp
-  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_eyes_switch.cpp src/ports/anvil12_eyes_record.cpp src/ports/anvil12_eyes_dlss.cpp src/ports/anvil12_eyes_output.cpp src/ports/bifrost_pack.cpp
+  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_eyes_switch.cpp src/ports/anvil12_eyes_record.cpp src/ports/anvil12_eyes_dlss.cpp src/ports/anvil12_eyes_output.cpp src/ports/anvil12_eyes_tails.cpp src/ports/bifrost_pack.cpp
   src/stereo/system_cursor.cpp src/core/hyprland.cpp src/core/unix_env.cpp src/core/shown_display.cpp src/core/quiver.cpp src/dlss/ngx.cpp src/ports/anvil12_camera.cpp src/ports/anvil12_rows.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_eyes.def)
 set_target_properties(anvil12-eyes PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes"

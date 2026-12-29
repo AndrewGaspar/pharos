@@ -186,8 +186,8 @@ if [[ $what != load ]]; then
   # What a rule alone can say: matrices to clip space that carry an object, for pipelines without a name by what they draw into; and a compute
   # pass whose result later draws read. The same matrix found by the search too must move once. Each group is switched off once.
   export EYES_MORE=1
-  every=main,own,lamps,mvpnow,mvpbefore
-  rules=("$main" "$eye" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade look 5 512 0 shade")
+  every=main,own,lamps,mvpnow,mvpbefore,hairlight
+  rules=("$main" "$eye" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade look 5 512 0 shade" "$shade hairlight 5 512 r22-25 shade")
   run more-plain none picture 200 0 eye
   run more-beside none picture 200 0.1 eye
   run more-still "stereo=1 from_start=1 distance=0 groups=$every" picture 200 0 eye
@@ -202,11 +202,13 @@ if [[ $what != load ]]; then
   said more 'a shared one .planted picture, a texture 64x36x1, format 28' || bad "the log doesn't name what only the left eye fills"
   python3 -I "$root/tools/lab/eyes-recorded" "$work/more" || bad "the recorded frame isn't what was drawn"
   if [[ $GPU == software ]]; then
-    for part in lamps mvpnow mvpbefore; do
+    for part in lamps mvpnow mvpbefore hairlight; do
       groups=$(tr , '\n' <<< "$every" | grep -vx "$part" | paste -sd,)
       run "more-without-$part" "stereo=1 from_start=1 distance=0.1 groups=$groups" picture 200 0 eye
       same "more-without-$part" more-beside 3 && bad "nobody notices that $part doesn't move"
     done
+    run more-tails "stereo=1 from_start=1 distance=0.1 tails=1 groups=$every" picture 200 0 eye
+    same more-tails more 0 || bad "with the GPU's copies of constants the new kinds of rules do something else"
     kept=("${rules[@]}"); rules=("${rules[@]/unnamed@28/unnamed@24}")
     run more-others "stereo=1 from_start=1 distance=0.1 groups=$every" picture 200 0 eye
     same more-others more-beside 3 && bad "a rule for other targets moves something"
@@ -303,6 +305,35 @@ if [[ $what != load ]]; then
   run cached 'stereo=1 from_start=1 distance=0.1 cached=1048576' picture 200 0 eye
   said cached 'are made readable for the CPU' || bad "the memory isn't made readable"
   [[ $(left cached) == "$(left moved)" ]] && same cached beside 3 || bad "readable upload memory changes the eyes"
+  # What no rule can move is copied by the GPU, and the CPU reads only the rest.
+  run tails 'stereo=1 from_start=1 distance=0.1 tails=1 report=50' picture 200 0 eye
+  [[ $(left tails) == "$(left moved)" ]] && same tails moved 0 || bad "the GPU's copies of constants change the eyes"
+  grep -qE 'the GPU copies [1-9][0-9]* KB' "$work/tails/anvil12-eyes.log" || bad "the GPU copies nothing, so this shows nothing"
+  run tails-still 'stereo=1 from_start=1 distance=0 tails=1' picture 200 0 eye
+  [[ $(left tails-still) == "$(left plain)" ]] && all_equal tails-still 190 || bad "with the GPU's copies of constants the eyes differ"
+  EYES_LATE=60 run tails-late 'stereo=1 from_start=1 distance=0 tails=1' picture 200 0 eye
+  [[ $(left tails-late) == "$(left plain)" ]] && all_equal tails-late 190 || bad "the GPU's copies of constants come too late on a busy card"
+  EYES_SCRIPT='60:tails=1 100:tails=0 140:tails=1' run tails-switched 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same tails-switched beside 3 || bad "letting the GPU copy constants, or not, while it runs changes the right eye"
+  EYES_SCRIPT='100:groups=main 180:groups=main,own' run tails-groups 'stereo=1 after=40 distance=0.1 tails=1' picture 260 0 eye
+  same tails-groups beside-long 10 || bad "with the GPU's copies a group of rules switched on again is wrong"
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run tails-again 'stereo=1 after=40 distance=0.1 tails=1' picture 260 0 eye
+  same tails-again beside-long 9 || bad "switched on a second time with the GPU's copies, the right eye is wrong"
+  EYES_FLIP=1 run tails-flipped 'stereo=1 from_start=1 distance=0.1 tails=1' picture 600 0 eye
+  mixed tails-flipped && bad "with the GPU's copies a frame has the distance of one setting and the groups of another"
+  # A rule that joins after the GPU was told to copy its row: it waits, and nothing else changes.
+  rules=("$main" "$eye" "$joined own 5 512 24 later")
+  EYES_HOLD=1 run tails-joined 'stereo=1 from_start=1 distance=0.1 tails=1 report=50' picture 200 0 eye
+  same tails-joined beside 3 || bad "a rule that came after the GPU's copies changes what an earlier submission reads"
+  grep -qE '[1-9][0-9]* times a rule came too late' "$work/tails-joined/anvil12-eyes.log" || bad "no rule came too late, so the run before shows nothing"
+  rules=("$main" "$eye")
+  if [[ $GPU == software ]]; then
+    broken=1; run tails-missing 'stereo=1 from_start=1 distance=0.1 tails=1 fault=rest' picture 200 0 eye; broken=
+    same tails-missing beside 3 && bad "nobody notices that the GPU's copies are missing"
+    EYES_NEW=40 gpu_validated run tails-validated 'stereo=1 from_start=1 distance=0.1 tails=1' picture 80 0 eye || bad "the validated run with the GPU's copies"
+    wrong=$(grep -aoE '^(VUID-vkCmdCopyBuffer[-A-Za-z0-9]*|VUID-vk(ResetCommandPool|BeginCommandBuffer|DestroyCommandPool|FreeMemory|DestroyBuffer)[-A-Za-z0-9]*)' "$work/tails-validated/validation.txt" | sort | uniq -c || true)
+    [[ -z $wrong ]] || bad "the GPU's copies of constants aren't valid:" $wrong
+  fi
   for shown in right middles; do
     run "shown-$shown" "stereo=1 after=40 distance=0 show=$shown" picture 200 0 eye
     all_equal "shown-$shown" 100 || bad "showing $shown disturbs the eyes"
@@ -325,6 +356,7 @@ if [[ $what != picture ]]; then
     run "load-cached-$t$round" "stereo=1 from_start=1 distance=0.1 cached=$((8 << 20))" load $t 100
     run "load-mono-$t$round" 'stereo=0' load $t 100
     run "load-slow-$t$round" 'stereo=0 fault=delay' load $t 100
+    run "load-tails-$t$round" 'stereo=1 from_start=1 distance=0.1 tails=1' load $t 100
     run "load-both-$t$round" 'stereo=1 from_start=1 distance=0.1' load $t 100
     run "load-delay-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=delay' load $t 100
     run "load-lock-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=lock' load $t 100

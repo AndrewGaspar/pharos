@@ -59,8 +59,15 @@ D3D12_RESOURCE_DESC texture(UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS 
 }
 ComPtr<ID3D12Resource> committed(D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& d, D3D12_RESOURCE_STATES state) {
   D3D12_HEAP_PROPERTIES hp{type};
-  // Resynced's memory for uploads is of the custom kind.
-  if (type == D3D12_HEAP_TYPE_UPLOAD) hp = {D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE, D3D12_MEMORY_POOL_L0};
+  // Resynced's memory for uploads is of the custom kind, in the card's own memory: there the CPU reads across the bus. Where the two are one
+  // there is no such pool, and times taken there say nothing about it.
+  static const D3D12_MEMORY_POOL pool = [] {
+    D3D12_FEATURE_DATA_ARCHITECTURE a{};
+    dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &a, sizeof(a));
+    printf("constants in %s memory\n", a.UMA ? "the system's" : "the card's own");
+    return a.UMA ? D3D12_MEMORY_POOL_L0 : D3D12_MEMORY_POOL_L1;
+  }();
+  if (type == D3D12_HEAP_TYPE_UPLOAD) hp = {D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE, pool};
   ComPtr<ID3D12Resource> r;
   CHECK(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r)));
   return r;
@@ -609,6 +616,8 @@ int picture(UINT frames, double stand, const char* file) {
     memcpy(mapped + at, block.v.data(), scene_size);
     const auto here = camera_at(frame).now, there = here.beside(stand);
     float own[32 * 4]{};
+    // Read far behind the rows that move.
+    own[120] = frozen ? .5f : float(frame % 5) / 4, reinterpret_cast<float*>(mapped + at)[1200] = frozen ? .5f : float(frame % 3) / 2;
     const UINT loops = frozen ? 40 : 40 + frame % 7;
     memcpy(own, &loops, 4);
     for (int i = 0; i < 3; ++i) own[12 + i] = own[16 + i] = float(here.eye[i]), own[20 + i] = float(there.eye[i]);
@@ -618,6 +627,15 @@ int picture(UINT frames, double stand, const char* file) {
     own[43] = 3e5f;
     if (more) {
       const auto f = camera_at(frame);
+      // Made for this eye's place, as an engine does; the fourth row isn't in use, and holds what can't be moved.
+      const double map[3][3] = {{1.9, .4, -.3}, {-.2, 1.1, .6}, {.5, -.7, 1.3}};
+      for (int r = 0; r < 3; ++r) {
+        double w = r ? .3 : .5;
+        for (int i = 0; i < 3; ++i) own[88 + r * 4 + i] = float(map[r][i]), w += map[r][i] * (there.eye[i] - objects[3].at[i]);
+        own[91 + r * 4] = float(w);
+      }
+      const UINT nothing[4] = {0xffc00000, 0x7f800000, 7, 0};
+      memcpy(own + 100, nothing, 16);
       const M to_clip = lens(fx, fy, f.jx, f.jy) * there.to_view(), object{{{1.1, 0, 0, 12.6}, {0, 1, 0, 14}, {0, 0, .6, 4.1}, {0, 0, 0, 1}}}, all = to_clip * object;
       const auto before = f.before.beside(stand);
       for (int i = 0; i < 16; ++i) own[48 + i] = float(all.m[i / 4][i % 4]), own[64 + i] = float(to_clip.m[i / 4][i % 4]);

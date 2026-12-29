@@ -50,6 +50,7 @@ enum Show { left_eye, right_eye, middles, side_by_side };
 struct Wish {
   bool stereo{};
   std::atomic<int> readers{99};
+  std::atomic<bool> tails{};
   Show show{};
   unsigned compare{}, save{}, record{}, after = 300;
   std::atomic<double> convergence{};
@@ -193,9 +194,9 @@ void log_memory(const char* when) {
 bool fits() {
   const auto n = needed();
   const auto f = free_memory();
-  const double video = double(n.heaps + n.committed + n.reserved), system = double(n.constants);
-  ACO_LOG("eyes: 3D needs %.0f MiB of video memory (heaps %.0f, single %.0f, reserved %.0f) and %.0f MiB of system memory", video / MiB,
-          n.heaps / MiB, n.committed / MiB, n.reserved / MiB, system / MiB);
+  const double ngx = double(dlss::needed()), video = double(n.heaps + n.committed + n.reserved) + ngx, system = double(n.constants);
+  ACO_LOG("eyes: 3D needs %.0f MiB of video memory (heaps %.0f, single %.0f, reserved %.0f, DLSS about %.0f) and %.0f MiB of system memory", video / MiB,
+          n.heaps / MiB, n.committed / MiB, n.reserved / MiB, ngx / MiB, system / MiB);
   log_memory("before");
   if (!f.budget || !f.system) return ACO_LOG("eyes: 3D refused: free memory isn't known"), false;
   if (f.budget - f.used - video < g_wish.spare_video * GiB)
@@ -597,6 +598,7 @@ HRESULT WINAPI present1(IDXGISwapChain1* chain, UINT sync, UINT flags, const DXG
   Presenting scope(chain, flags);
   return real<&IDXGISwapChain1::Present1>(chain, sync, flags, p);
 }
+// If the GPU doesn't finish our copies, we keep the old buffers, so that nothing goes while it is read; the game's call then has to say what it makes of that.
 HRESULT WINAPI resize(IDXGISwapChain* chain, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
   pictures_done();
   return real<&IDXGISwapChain::ResizeBuffers>(chain, n, w, h, f, flags);
@@ -671,6 +673,7 @@ void read_settings(bool first) {
   g_wish.stereo = !wanted.empty() ? atoi(wanted.c_str()) != 0 : mode == "sbs" || (mode == "auto" && output::told_3d());
   g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str())), g_wish.record = unsigned(atoi(text(L"record").c_str()));
   g_wish.readers = std::clamp(atoi(text(L"readers", L"99").c_str()), 0, 99);
+  g_wish.tails = atoi(text(L"tails").c_str()) != 0;
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
   const auto either = [&](const wchar_t* key, const wchar_t* fallback = L"") {
@@ -706,13 +709,13 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
-  ACO_LOG("eyes: %s, 3D %s, DLSS for the right eye %s, distance %.4f, convergence %.2f, show %d, compare %u, save %u, off 0x%x, fault %d, helpers %d, cached %llu, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
-          g_set.dlss ? "on" : "off", moves.distance, g_wish.convergence.load(), int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault), g_set.helpers, (unsigned long long)g_set.cached,
+  ACO_LOG("eyes: %s, 3D %s, DLSS for the right eye %s, distance %.4f, convergence %.2f, show %d, compare %u, save %u, off 0x%x, fault %d, helpers %d, cached %llu, tails %d, readers %d, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
+          g_set.dlss ? "on" : "off", moves.distance, g_wish.convergence.load(), int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault), g_set.helpers, (unsigned long long)g_set.cached, int(g_wish.tails), g_wish.readers.load(),
           groups.empty() ? "main" : groups.c_str());
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
@@ -731,6 +734,7 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
     Gate gate;
     std::lock_guard guard2(g_queues_lock);
     std::erase_if(g_queues, [&](const Owned& o) { return o.queue == p; });
+    tails::gone(static_cast<Q*>(p));
     for (auto& f : g_foreign)
       if (f == p) f = nullptr;
   }, queue);
@@ -744,6 +748,7 @@ void submitted(Q*, UINT without) { g_without += without, ++g_lists_seen; }
 void other_code_drew() { g_other.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 bool switched_on() { return g_phase == Phase::on; }
 double convergence() { return g_wish.convergence; }
+bool gpu_tails() { return g_wish.tails; }
 int readers() { return g_wish.readers; }
 
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue) {

@@ -287,6 +287,7 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
 | `helpers` | 5 | threads that share the work at a submission (read once) |
 | `readers` | all | how many of the helpers may read the game's constants at a time. Live, to compare in one start |
+| `tails` | 0 | 1: the GPU copies the part of each constant block that no rule in use can move, and the CPU reads only the rest. Live |
 | `cached` | 0 | the exact size in bytes of a game heap for constants that the CPU should be able to read quickly (read once); see "Submission" below |
 | `report` | 512 | frames between two lines of figures in the log |
 | `shaders` | 0 | 1 writes the shaders of G-buffer pipelines without a name to `shaders/` in the run folder (read once). Game assets: never commit or publish them |
@@ -407,7 +408,114 @@ Built 2026-12-28 after that, off by default, not yet run in a game or with NVIDI
   The left eye stays at the game's camera; in Origins both move.
 - *Tested offline* with `eyes-test picture`, in software and once on the laptop's AMD card (18:50:33–18:55:37, no fault in the kernel's log): a stand-in for NGX that blends each picture with its last result. The right eye's result is that of a camera beside the left one; a shared history is noticed; switching off and on; both shifts by exactly 11 pixels; both halves of the shown picture; the swap;
   `mode=auto` with three kinds of start; new swapchain buffers; Khronos's validation layer finds no wrong texture state.
-- *Not tested:* NVIDIA's DLSS, the window tag with a compositor, HDR, the pointer, Quiver's own notice about the layout (not sent), full width for a stream (it gets half).
+- *Not tested:* NVIDIA's DLSS, the window tag with a compositor, HDR, the pointer, full width for a stream (it gets half).
+
+### Third build: the slow reads, hair, Quiver's notice
+
+Built 2026-12-28 after r19. New parts are off by default, except the first two and Quiver's notice. `eyes-test picture` passes in software and once on the laptop's AMD card (19:33:43 to 19:40:12, no fault in the kernel's log). It has not run in the game, on an NVIDIA card or with NVIDIA's DLSS.
+
+- **Reading a block whole, then comparing it.** r19's build compared after each 64 bytes that it read.
+- **One memory fence for each thread's share** instead of one per block.
+- **`tails=1`** (can be switched while the game runs): the CPU reads and writes only the start of a block, as far as a rule that is on can move something. The GPU copies the rest from the game's block to the right eye's, in a small list of ours at the head of the same submission.
+  *Counted in three captured frames:* with `main,mvpnow,mvpbefore,particles,lamps,mphdepth,passdepth` that is 336 to 343 KB in 311 to 326 blocks, of 2.4 MB in about 1,820. The game's heaps stay as they are. The right eye's copy now lies in the same kind of memory as the game's, 43 MiB of the card's own instead of the system's.
+  - The GPU may still be about to copy a block when a shader with a rule for more of it comes along. Then that rule waits, and from the next frame on such blocks are read further at once. The log counts it ("came too late"). Each queue makes its own copies, and lists of another thread on the same queue wait their turn.
+  - *Tested in software:* the pictures are those without `tails`, to the bit; with a second queue that is held back; switched on and off while running; with groups switched; with a rule that joins late; Khronos's validation layer has nothing to say about the copies. With the copies left out the test fails. Not tested: what happens when the list of copies can't be made (the CPU then copies).
+  - *Measured in software on the laptop,* where memory is ordinary, so only the overhead shows: finding, reading and moving together 0.35 ms a frame with it and 0.41 without. Listing the copies takes 0.16 ms of one thread, while the others read.
+- **Why the reads were slow: likely, not proven.** By a fit over the log's lines, r16 took 0.6 microseconds a block whether it had changed or not; r19 took 2.2 for an unchanged one and 1.0 for a changed one, and only the unchanged ones go through the comparison after each line.
+  *Measured on the laptop's write-combined memory, without any GPU work:* r19's loop takes 2.2 times as long as r16's on one thread and 1.2 times on six. The game showed 3 times.
+  The offline test had missed it because its constants lay in the system's memory. It now takes the card's own where there is one; the laptop has none, so the figure for the RTX 5090 is still to come.
+- **`readers=N`** (live): how many helpers read at a time. The log now has submissions a frame, the bytes and time of reads with helpers and by one thread, and the GPU's copies.
+- **`hairlight`, `hairmask`:** a new kind of rule, `r22-85`: rows of matrices that take a place relative to the camera. Each row's w gets (x, y, z) . right * distance.
+  *Checked (static):* in all 24 lighting shaders and all 24 mask shaders that read them, a row's result is x*px + y*py + z*pz + w. In the lighting the place is the strand's minus row 0 of the main block, which we move to the right, so the sum has to grow by that amount; in the masks it comes from the depth picture, relative to the moved camera, with the same sign.
+  *Captured:* the three blocks are bound with the expected sizes. The captures don't hold these rows' values, so the numbers weren't checked; `record=` now writes the lighting's block for both eyes. The offline test asks a map from both eyes and notices when the rule is off.
+- **`mphdepth`, `passdepth`** come with the rule list and can be switched live. What culling writes, and the depth pyramids it asks, are written by the GPU and so have a copy for the right eye. r19's log names what only the left eye fills: copies into large texture atlases and one of about 1 MB into a buffer; none is known to be culling's.
+- **The right eye's DLSS history** begins anew only if the left eye's was evaluated without it. Before, a game that records one frame ahead could have reset it again and again. The memory check now counts the right eye's DLSS.
+- **Quiver is told the layout and why it is flat,** through the SDK as in Origins: `hsbs`, or `mono` with a code and a sentence. *Tested* with a stand-in for Quiver's end of the pipe, not with Quiver.
+
+| 3D is flat because | Code | Sentence | Tried again |
+|---|---|---|---|
+| it is switched off, or not ready yet | `off`, `not-ready` | none | - |
+| the game's frame generation or another upscaler draws | `frame-generation`, `upscaler` | yes | after 600 frames |
+| lists from before the switch keep coming | `not-ready` | none | after 600 frames |
+| there isn't enough memory | `memory` | yes | when it is switched |
+| the copies, or the right eye's DLSS, fail | `failed` | yes | when it is switched |
+
+A sentence is sent only after its reason has lasted 5 s. If nobody asked for 3D, nothing is said.
+
+### Both eyes half the distance from the camera (design, not built)
+
+Today the left eye stands at the game's camera and the right one the whole distance beside it. Origins puts each eye 32.5 mm from the middle.
+
+**It is possible.** The left eye's lists are the game's own, and they read the game's own blocks, so there are two ways:
+
+1. **The left eye gets moved copies too.** A second buffer beside the right eye's, a second descriptor heap with the same content except for the constants, and the game's own list has to bind that heap and its tables instead of the game's. All rules are applied twice, with minus and plus half the distance.
+2. **The moved rows are written into the game's blocks.** No heap and no table changes. But a block that stays for several frames would have to be written while the GPU may read it, which is forbidden here, and the game's next partial write would mix with ours. Not recommended.
+
+| Cost of way 1 | Estimate |
+|---|---|
+| Reading the constants | none: the same bytes serve both |
+| Moving and writing | twice today's 0.11 ms a frame (measured, r19), on several threads |
+| The GPU's copies with `tails` | twice |
+| Memory | 43 MiB more for constants, and one more descriptor heap for each of the game's |
+| Work for each recorded call | one more lookup and call for each table and heap on the left list; not measured |
+| Safety | the left eye is no longer the game's own picture. "The left eye is equal to the bit" stops being a test at any distance but 0 |
+
+**What it brings:** the CPU culls for the game's camera, so today the right eye lacks a strip as wide as the whole distance at its right edge; then each eye would lack half of it on its own outer side. The crosshair would point between the eyes instead of from the left one. **What it doesn't bring:** rows that no rule reaches are wrong by half as much, but in both eyes.
+
+**Recommendation: not now.** At 65 mm the strip is one or two hundredths of the picture's width at 3 m, the depth is the same, and the unmoved left eye is what every check stands on. Decide it after the person has seen P6 on the monitor.
+
+### Menus, map, loading, cutscenes (P7)
+
+**Known.** All captures show the world of one scene on a ship; none has a menu, map, film or loading screen. Screenshots of r14 show what comes before the world: the logo, message boxes on black, the Animus menu with a figure in 3D, a loading screen with Edward standing in a 3D space, a long black "Connecting online", and an animation.
+*Live:* in the world compass and quest marker sit at the screen's depth (r16). r19 loaded once with 3D off. No load has ever run with 3D on.
+
+**Rule: the window's layout never depends on the content.** The pair stays while 3D is on. Where nothing in the picture moves with the camera both halves are the same, which looks flat, at the screen. That needs no detection and no flicker of the monitor's mode.
+
+| | What must happen | How it does | Unknown |
+|---|---|---|---|
+| Menu over the world | the world behind it keeps its depth, text at the screen | the interface is drawn after the shift | whether the blurred background is made for each eye |
+| Full-screen menu, shop, map | flat at the screen; a 3D figure may have depth | no main camera in its blocks: nothing moves. A figure drawn with one moves | whether DLSS draws there. If it does, and the page is in its picture, the page is shifted too: it then lies behind the screen, by the same amount everywhere |
+| Loading screen | the pair stays; the figure may have depth | new buffers start the right eye again: until then both halves show the left eye's picture. Five such starts are allowed; the count begins anew after 600 quiet frames | how many a load needs. When they are used up, new buffers are shared from then on; lists without a second one turn 3D off, and it is tried again |
+| Film | flat at the screen | no DLSS, so no shift; both eyes copy the same picture | whether its texture is filled for both eyes. If not, the right half is black or old |
+| Cutscene in the world | as in the world; no ghost at a cut | the game's own reset of DLSS goes to both eyes | faces close to the camera can stand far out of the screen; `convergence` is fixed |
+| Leaving to the menu and loading another save | memory comes back and is taken again | the copies follow the game's resources | the memory check runs only when 3D is switched on, not when a new area needs more |
+
+**To build only if a run shows that it is needed:** (a) if an interface page is shifted, skip the shift in frames in which no block of the main camera moved; (b) if faces stand too far out, bring the screen nearer while a cutscene runs, which needs a signal for that; (c) if a film's right half is wrong, show the left eye's picture in both halves while neither DLSS nor the main camera is seen.
+
+### The first start with `dlss=1`
+
+Before it: build 3, `enabled=1`, `dlss=1`, `stereo=0`, `distance=0`, `convergence=0`, `tails=0`, `cached` absent, groups `main,mvpbefore,mvpnow`, the game's DLSS on Quality, its frame generation and ray tracing off, 1920x1080. Stop at the first Xid, lost device or refusal of the game. Each step needs the one before.
+
+| | Step | Must show | If not |
+|---|---|---|---|
+| 1 | 3D off, into the world | "the game's DLSS calls are followed"; "the game's DLSS 1280x720 -> 1920x1080"; the picture as without the DLL | without the second line stop: Streamline got its functions earlier, and 3D would be refused |
+| 2 | `stereo=1`, distance 0 | the memory line, about 2.7 GiB with DLSS; "DLSS #1: left ... Success, right ... Success", history begins anew **once** | 3D goes off by itself, the log says why |
+| 3 | 10 s at rest, `save` | the eyes differ by a few levels in water, sky and rain as in r16, no more; "begins anew" doesn't come again | it comes again and again: the history is lost, stop |
+| 4 | 3D off, on again | the copies' memory is back to within the DLSS feature: NGX may keep that one's | |
+| 5 | `readers` 99, 3, 1, then `tails=1`, 20 s each, at rest | reading at or below r16's 1.1 ms with `tails=0`; well below with `tails=1`; "came too late" 0 after the first line; the picture doesn't change | `tails=0` again, and the log's new lines |
+| 6 | 0.01 m, then 0.065 m, at rest and turning, `save`, `record` | the right eye as sharp as the left; motion of fixed things 0 as in r19 | |
+| 7 | one at a time: `particles`, `lamps`, `mphdepth`, `hairlight`, `hairmask`, `passdepth` | rain has depth; hair as bright as the left eye's; nothing disappears; the log counts moved blocks for each | that group off again |
+| 8 | `convergence=3` | both pictures 14 or 15 pixels to the side, the HUD unmoved | |
+| 9 | the game's DLSS to Performance and back | a new "the game's DLSS" line, the right eye's made anew, 3D stays on or comes back | |
+| 10 | pause menu, map, quit to the menu, load, with 3D on | the table above; a screenshot of each | |
+| 11 | `show=sbs`, then 3840x2160 | "hsbs" in Quiver and the log, both halves; memory as below | |
+
+Steps 1 to 7 are the ones to get through; 8, 10 and 11 can each have a start of their own. Performance numbers are taken in steps 5, 6 and 11 only, under `quiver lab gpu`.
+
+**Memory at 3840x2160 (calculated, not measured).** From the captured heaps at 1920x1080 with DLSS Quality, 1,346 MiB: 603 grow with the size that is drawn, 12 with the output, 731 stay. The same sum met the DLL's own figure at 1080p within 2 %. DLSS itself from NVIDIA's guide (310.9.16), for its largest preset.
+
+| MiB | Quality, 2560x1440 | The game's "Performance", 1344x756 | True Performance, 1920x1080 |
+|---|---|---|---|
+| Heaps | 3,190 | 1,440 | 2,140 |
+| Reserved buffers | 1,206 | 1,206 | 1,206 |
+| Single textures, the shown pictures, constants | 360 | 330 | 360 |
+| The right eye's DLSS | 456 | 225 | 456 |
+| **More for the second eye** | **5,200** | **3,200** | **4,150** |
+| The whole game with it, about | 12,600 | 8,600 | 10,500 |
+
+- The game's own "Performance" isn't NVIDIA's: *captured at 1080p (r11)* it draws 672x378, lets DLSS make 1344x756, and enlarges that itself. The middle column assumes the same at 3840x2160.
+- One heap of 115 MiB holds a 2560x1440 picture at every setting captured; if it follows the output, 350 MiB more.
+- Fits a card with 32 GB, or 24. With 16 GB Quality leaves little room beside a desktop. The laptop's 8 GB are too few.
 
 ## Playable on the Odyssey 3D
 
@@ -487,7 +595,7 @@ The dark flying pieces still shift by 0 pixels in four of four places; which dra
 
 ### Still wrong in the right eye after r19
 
-- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure needs a new kind of rule. No rule of the group `hair` reaches it.
+- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure is built and hasn't run: `hairlight` ("Third build"). No rule of the group `hair` reaches it.
 - **The debris** above, and at 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
 
 ### Steps to get there
@@ -497,7 +605,7 @@ The dark flying pieces still shift by 0 pixels in four of four places; which dra
 | P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, the clip-space rule for row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
 | P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0 | above | the run itself; raw values of the decals' `b0/space4` | no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
-| P4 | **Submission under 0.44 ms.** *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this. The cause is open | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
+| P4 | **Submission under 0.44 ms.** Build 3 has the answer to test: `tails=1`, above. *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this. The cause is open | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
 | P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
 | P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |

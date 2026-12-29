@@ -40,8 +40,8 @@ std::vector<std::string> split(const std::string& text) {
   return parts;
 }
 
-bool spans(const std::string& text, Rule& rule) {  // 7,166-197,23+45,c0
-  auto& out = rule.spans;
+bool spans(const std::string& text, Rule& rule) {
+  // 7,166-197,23+45,c0,r22-85
   std::istringstream parts(text);
   for (std::string part; std::getline(parts, part, ',');) {
     unsigned a{}, b{};
@@ -50,7 +50,9 @@ bool spans(const std::string& text, Rule& rule) {  // 7,166-197,23+45,c0
       rule.clips.push_back(a);
       continue;
     }
-    const int n = sscanf(part.c_str(), "%u%c%u%c", &a, &sign, &b, &rest);
+    const bool relative = part.starts_with('r');
+    auto& out = relative ? rule.relatives : rule.spans;
+    const int n = sscanf(part.c_str() + relative, "%u%c%u%c", &a, &sign, &b, &rest);
     if (n == 1)
       out.push_back({a, a, 1});
     else if (n == 3 && sign == '-' && b >= a)
@@ -60,7 +62,7 @@ bool spans(const std::string& text, Rule& rule) {  // 7,166-197,23+45,c0
     else
       return false;
   }
-  return !out.empty() || !rule.clips.empty();
+  return !rule.spans.empty() || !rule.clips.empty() || !rule.relatives.empty();
 }
 std::vector<std::string> digests_in(const Pipeline& p) {
   std::vector<std::string> digests;
@@ -114,10 +116,14 @@ void load() {
 }
 }  // namespace
 
-bool Rule::allows(UINT row) const {
-  for (const auto& s : spans)
-    if (row >= s.from && row <= s.to && (row - s.from) % s.step == 0) return true;
-  return false;
+static bool among(const std::vector<Rule::Span>& spans, UINT row) {
+  return std::any_of(spans.begin(), spans.end(), [&](const auto& s) { return row >= s.from && row <= s.to && (row - s.from) % s.step == 0; });
+}
+bool Rule::allows(UINT row) const { return among(spans, row); }
+bool Rule::relative(UINT row) const { return among(relatives, row); }
+bool Rule::moves(const camera::Field& f) const {
+  const UINT row = f.at / 4;
+  return f.kind == camera::Kind::clip ? clip(row) : f.kind == camera::Kind::relative ? relative(row) : allows(row);
 }
 bool Rule::clip(UINT row) const { return std::find(clips.begin(), clips.end(), row) != clips.end(); }
 bool Rule::ranges_over(UINT row, UINT count) const {
@@ -179,7 +185,7 @@ const Rule* mover(const std::vector<const Rule*>& rules, const std::vector<camer
   for (const auto& f : fields)
     if (at >= f.at && at < f.at + f.vectors * 4u)
       for (const auto* r : rules)
-        if (f.kind == camera::Kind::clip ? r->clip(f.at / 4) : r->allows(f.at / 4)) return r;
+        if (r->moves(f)) return r;
   return nullptr;
 }
 bool coordinates_only(const char* who, const float* before, float* block, const std::vector<camera::Field>& fields,

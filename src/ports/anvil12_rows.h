@@ -27,7 +27,8 @@ struct Rule {
     UINT from, to, step;
   };
   std::vector<Span> spans;
-  std::vector<UINT> clips;  // c0: a matrix to clip space starts there, and may carry an object. Not found by value: camera::add_clip
+  std::vector<UINT> clips;  // c0: a matrix to clip space starts there, and may carry an object. Not found by value: camera::clip_at
+  std::vector<Span> relatives;  // r22-85: rows of matrices that take a place relative to the camera. Not found by value: camera::relative_at
   bool look{};  // the group `look` never moves: such blocks are only written down when asked for (anvil12_eyes_record.cpp)
   bool allows(UINT row) const;                // a field that starts there
   bool ranges_over(UINT row, UINT count) const;  // any of these rows is in a range: each is then judged by itself
@@ -35,6 +36,8 @@ struct Rule {
   bool fits(UINT bound) const { return !bound || bound == (size + 255) / 256 * 256; }
   bool in(Groups groups) const { return groups.bits & bit; }
   bool clip(UINT row) const;
+  bool relative(UINT row) const;
+  bool moves(const camera::Field& field) const;  // one that was moved because of this rule, or could have been
 };
 // The rules for what a pipeline reads. Never freed. The list is read at the first call.
 const std::vector<const Rule*>& of(const Pipeline* pipeline);
