@@ -11,6 +11,12 @@ main       3  552    0                                                    CbtCla
 mph        4  23700  7,166-197,230-261,294-325,424-615                    MPHCullInstances*
 mph        4  23684  6,165-196,229-260,293-324,423-614                    MPHCullClusters*
 mph        5  23108  193-224,257-288                                      MPHCullBVH*
+# The matrices of the micropolygon objects: the camera's place now, and in the previous frame for their motion. The matrices beside them have
+# no translation. Not run yet.
+mvpnow     3  196    4                                                    MPHPrecomputeInstanceMVP*
+mvpbefore  3  196    10                                                   MPHPrecomputeInstanceMVP*
+# The previous view, view to world. No shader in the bank reads it at a fixed row; unnamed ones may. Not run yet.
+before     1  5156   8                                                    *
 cull       2  15032  899                                                  CullInstancesBinary*
 cull       4  1080   12-27                                                CullPassBatches*Frustum*
 cull       5  304    5                                                    HZBCompute,HZBComputeDatabase
@@ -32,7 +38,8 @@ unsure     2  256    1                                                    CullPo
 unsure     3  17384  27+45                                                HairStrandsProcessDensityUseHZB*
 unsure     4  256    0                                                    SunFlareOcclusion*,TAAClassificationCullTiles*
 unsure     5  256    0                                                    ClusteredDecalsCullHighCluster*
-# Can't be judged: a camera's place stands there, and the shaders aren't in the bank.
+# The shaders aren't in the bank. Row 9 of the 512-byte blocks is this view's matrix, row 13 the main camera's, probably the previous frame's.
+# r17 moved both for 38 shaders that write motion: no fault, no visible effect.
 materials  2  512    9,13                                                 unnamed
 materials  4  512    9,13                                                 unnamed
 materials  5  512    4,12                                                 unnamed
