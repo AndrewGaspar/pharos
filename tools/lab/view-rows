@@ -27,7 +27,8 @@ def rules(path):
 
 
 def watched(path):
-    """watch NAME PATTERNS: passes that move nothing, but tell the second-eye build something about the game's settings"""
+    """watch NAME PATTERNS: passes that move nothing, but tell the second-eye build something about the game's settings, or run once for both
+    eyes ("particles": then each digest is followed by the places it writes to)"""
     for line in Path(path).read_text().splitlines():
         fields = line.split("#")[0].split()
         if fields and fields[0] == "watch":
@@ -35,14 +36,15 @@ def watched(path):
 
 
 def shaders_of(path):
-    """digest -> {name}, and the constant slots it declares"""
-    names, slots = defaultdict(set), defaultdict(set)
+    """digest -> {name}, the constant slots it declares, and where it writes"""
+    names, slots, writes = defaultdict(set), defaultdict(set), {}
     for line in open(path, encoding="utf-8"):
         digest, _, rest = line.rstrip("\n").split("\t", 2)
         name, _, bindings = rest.partition(",")
         names[digest].add(name.strip())
         slots[digest].update(int(s) for s in re.findall(r"\bb0/space(\d+)", bindings))
-    return names, slots
+        writes[digest] = re.findall(r"\bu\d+\S*", bindings)
+    return names, slots, writes
 
 
 def bound(path):
@@ -83,7 +85,7 @@ def main():
     parser.add_argument("output")
     parser.add_argument("--capture", nargs="*", default=[])
     args = parser.parse_args()
-    names, slots = shaders_of(args.shaders)
+    names, slots, writes = shaders_of(args.shaders)
     seen = defaultdict(set)
     for path in args.capture:
         for key, found in bound(path).items():
@@ -121,6 +123,12 @@ def main():
         found = sorted(d for d, own in names.items() if any(fnmatch.fnmatchcase(n, p) for n in own for p in patterns))
         bad += not found
         print(f"{'watch':<10}{what}: {len(found)} shaders" + ("" if found else "  <- NONE"))
+        if what == "particles":
+            odd = [d for d in found if not writes[d] or not all(re.fullmatch(r"u\d+/space\d+", w) for w in writes[d])]
+            if odd:
+                sys.exit(f"{args.rules}: watch particles: where these write isn't known: {' '.join(odd)}")
+            lines += [f"watch {what} {d} {','.join(writes[d])}" for d in found]
+            continue
         lines += [f"watch {what} {d}" for d in found]
     # What has a name isn't "unnamed", whatever slots it declares: a slot can stay bound for a pipeline that doesn't read it.
     known = sorted(names) if unnamed else []

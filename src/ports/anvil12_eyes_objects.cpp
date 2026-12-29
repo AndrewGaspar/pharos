@@ -189,7 +189,7 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
+  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->simulates = rows::simulates(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
   for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
   for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
@@ -252,7 +252,7 @@ void add_root(ID3D12RootSignature* object, const void* bytes, SIZE_T size) {
     return EYES_NOTE("a root signature can't be read: its constants stay where they are");
   for (UINT i = 0; i < d->Desc_1_1.NumParameters; ++i) {
     const auto& p = d->Desc_1_1.pParameters[i];
-    Root::Param param{p.ParameterType, p.Descriptor.ShaderRegister, p.Descriptor.RegisterSpace, {}};
+    Root::Param param{p.ParameterType, p.Descriptor.ShaderRegister, p.Descriptor.RegisterSpace, {}, {}};
     if (p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
       UINT next = 0;
       for (UINT k = 0; k < p.DescriptorTable.NumDescriptorRanges; ++k) {
@@ -260,6 +260,7 @@ void add_root(ID3D12RootSignature* object, const void* bytes, SIZE_T size) {
         const UINT at = r.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND ? next : r.OffsetInDescriptorsFromTableStart;
         next = at + r.NumDescriptors;
         if (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) param.constants.push_back({r.BaseShaderRegister, r.RegisterSpace, r.NumDescriptors, at});
+        if (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV) param.writes.push_back({r.BaseShaderRegister, r.RegisterSpace, r.NumDescriptors, at});
       }
     }
     root->params.push_back(std::move(param));
@@ -691,6 +692,7 @@ void drop_copies() {
   g_set.copies = false;
   tails::forget();
   lamps::forget();
+  particles::forget();
   forget_blocks();
   for (auto* r : all_resources()) {
     r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();

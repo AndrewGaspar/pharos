@@ -170,6 +170,52 @@ Targets gbuffer(F i) {
   o.motion = float4(m.x >> 4, (m.x & 15) << 4 | m.y >> 8, m.y & 255, 255) / 255;
   return o;
 }
+// EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
+// rule moves (own, rows 12 to 15), and live for some frames. So each eye would have others.
+[numthreads(8, 8, 1)] void depths(uint3 id : SV_DispatchThreadID) {  // a fence before a wall: metres along the ray, in 16 bits
+  float2 ndc = (id.xy + .5) / float2(64, 36) * float2(2, -2) + float2(-1, 1);
+  float3 v = float3(ndc.x / scene[28].x, ndc.y / scene[29].y, -1), eye = scene[57].xyz;
+  float3 ray = normalize(float3(dot(scene[4].xyz, v), dot(scene[5].xyz, v), dot(scene[6].xyz, v)));
+  float t = (14 - eye.y) / ray.y;
+  if (frac((eye.x + ray.x * t) * 2) > .5) t = (8 - eye.y) / ray.y;
+  uint far = uint(clamp(t, 0, 31) * 2048);
+  image_out[id.xy] = float4(far >> 8, far & 255, 0, 255) / 255;
+}
+float depth_at(uint2 at) {
+  uint2 d = uint2(image.Load(int3(at, 0)).xy * 255 + .5);
+  return (d.x << 8 | d.y) / 2048.;
+}
+[numthreads(64, 1, 1)] void drop_clear(uint3 id : SV_DispatchThreadID) { args_out.Store(id.x * 4, small.y); }
+[numthreads(64, 1, 1)] void drop_update(uint3 id : SV_DispatchThreadID) {
+  float4 p = history_out[id.x];
+  if (p.w <= 0) return;
+  p.w -= 1, p.z -= .01;
+  float3 there = p.xyz - own[15].xyz, v = there.x * own[12].xyz + there.y * own[13].xyz + there.z * own[14].xyz;
+  float2 ndc = float2(v.x * scene[28].x, v.y * scene[29].y) / -v.z;
+  int2 at = int2((ndc * float2(.5, -.5) + .5) * float2(64, 36));
+  if (all(at >= 0) && at.x < 64 && at.y < 36 && length(there) > depth_at(at)) p.x += .1;  // it hits something
+  history_out[id.x] = p;
+  args_out.InterlockedAdd(0, p.w > 0 ? 1 : 0);
+}
+[numthreads(8, 1, 1)] void drop_birth(uint3 id : SV_DispatchThreadID) {
+  uint n = (small.x * 8 + id.x) * 2654435761u;
+  uint2 at = uint2(n >> 8 & 63, (n >> 16) % 36);
+  float2 ndc = (at + .5) / float2(64, 36) * float2(2, -2) + float2(-1, 1);
+  float3 v = float3(ndc.x / scene[28].x, ndc.y / scene[29].y, -1);
+  float3 ray = normalize(float3(dot(own[12].xyz, v), dot(own[13].xyz, v), dot(own[14].xyz, v)));
+  history_out[(small.x * 8 + id.x) % 256] = float4(own[15].xyz + ray * (depth_at(at) - .2), 24);
+  args_out.InterlockedAdd(4, 1);
+}
+[numthreads(64, 1, 1)] void drop_light(uint3 id : SV_DispatchThreadID) {  // what the draw takes from the counters, whose memory is used again
+  visible_out[id.x] = history_out[id.x].w > 0 ? 1 + args_out.Load(0) + args_out.Load(4) : 0;
+}
+P drop(uint v : SV_VertexID, uint i : SV_InstanceID) {
+  float2 q = float2(v & 1, v >> 1);
+  P o;
+  o.p = seen[i] ? view_clip(history[i].xyz + float3((q.x - .5) * .3, 0, (q.y - .5) * .3)) : float4(2, 2, 0, 1);
+  o.uv = float2(frac(seen[i] / 16.), 0), o.n = i + small.x;
+  return o;
+}
 // What the stand-in for DLSS runs (anvil12_ngx_standin.cpp), with a root signature of its own.
 Texture2D<float4> new_picture : register(t0), motion_picture : register(t1);
 RWTexture2D<float4> result_out : register(u0), result_history : register(u1);
