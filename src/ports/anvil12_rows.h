@@ -27,15 +27,20 @@ struct Rule {
     UINT from, to, step;
   };
   std::vector<Span> spans;
+  std::vector<UINT> clips;  // c0: a matrix to clip space starts there, and may carry an object. Not found by value: camera::add_clip
+  bool look{};  // the group `look` never moves: such blocks are only written down when asked for (anvil12_eyes_record.cpp)
   bool allows(UINT row) const;                // a field that starts there
   bool ranges_over(UINT row, UINT count) const;  // any of these rows is in a range: each is then judged by itself
   // A block is bound with its size rounded up; 0 is a root constant buffer, which has none. Anything else is another layout.
   bool fits(UINT bound) const { return !bound || bound == (size + 255) / 256 * 256; }
   bool in(Groups groups) const { return groups.bits & bit; }
+  bool clip(UINT row) const;
 };
 // The rules for what a pipeline reads. Never freed. The list is read at the first call.
 const std::vector<const Rule*>& of(const Pipeline* pipeline);
-std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests);
+// formats: of the targets that the pipeline draws into, "26,54", for rules that go by them (unnamed@26,54).
+std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests, const std::string& formats = "");
+bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
 // found in groups that can run on into rows that aren't listed.
 void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std::vector<camera::Field>& move, std::vector<camera::Field>& stay);

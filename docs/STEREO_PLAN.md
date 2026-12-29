@@ -278,9 +278,14 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `groups` | `main` | which groups of `anvil12-rows.txt` move, as `main,cull`; `none` moves nothing. Live, like `distance` |
 | `after` | 300 | frames before 3D may come on |
 | `compare` | 0 | every so many frames both pictures are compared, and the log says how many pixels differ and where |
+| `record` | 0 | a new number writes down one frame: see below |
 | `save` | 0 | a new number saves both pictures as `eyes-<frame>-left.ppm` and `-right.ppm` in the run folder |
 | `show` | left | `right`, or `middles`: the middle half of each eye side by side |
 | `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
+| `helpers` | 5 | threads that share the work at a submission (read once) |
+| `cached` | 0 | the exact size in bytes of a game heap for constants that the CPU should be able to read quickly (read once); see "Submission" below |
+| `report` | 512 | frames between two lines of figures in the log |
+| `shaders` | 0 | 1 writes the shaders of G-buffer pipelines without a name to `shaders/` in the run folder (read once). Game assets: never commit or publish them |
 | `check` | 0 | name rows that hold the camera and aren't listed (slow; read once) |
 | `off`, `fault`, `from_start` | none | for tests that must fail, and for the test program (read once) |
 
@@ -350,6 +355,36 @@ Stop at the first lost device, protection message or refusal, and report it.
 - Culling on the CPU for the game's own view. The right eye then misses a strip at the picture's edge. Bearable at first; a wider field of view for culling would solve it, and we haven't looked for a way.
 - Memory: the game used 6.4 GB in this frame, and the copies add up to 1.6 to 2.9 GB (estimate from the capture; the base logs its own figure). An 8 GB card can't hold that.
 - Resource calls of newer interfaces that the captured frames didn't show. The base counts unknown calls, by rule 4.
+
+### The build after r16
+
+Built 2026-12-28, not yet run in a game. What each group should cure is in "Playable on the Odyssey 3D".
+
+- **New groups for Resynced** in `tools/probe/view-rows/resynced.txt`, all off until named in `groups`: `mvpnow` and `mvpbefore` (the compute pass that makes two matrices for each object; its result has a copy for each eye),
+  `before`, `lamps` and `particles`.
+- **The clip-space rule.** `c0` in the rows column says that a matrix to clip space starts at row 0, whatever object it carries. The right eye gets `P00 * distance` off the last number of its first row. A matrix that isn't one, or with a number that isn't finite,
+  is left alone and the log says so once a group. A row that the camera search has already moved isn't moved again. `unnamed@26,54` chooses pipelines without a name by the formats of their targets. The view build skips clip rules.
+- **A new distance or new groups while 3D runs** now wait until the GPU has finished everything, between two frames. If it doesn't finish within 100 ms, the old ones stay and it is tried again 16 frames later. This replaces "rows are only added" for live changes;
+  within a frame a block that was submitted still only gets rows added.
+- **`record`** writes for one frame: the motion texture of both eyes after each time the G-buffer was drawn (raw, `eyes-<frame>-motion-left-<size>.rgba`), with count, place and size of the largest difference in the log; and `eyes-<frame>-blocks.txt`, the main camera's
+  block and `b0/space4` of G-buffer draws and of `ClusteredDecalsCull*`, as each eye gets them. At most 96 blocks and 12 textures.
+- **The log** names, once each and at most 48 times, what only the left eye's copy fills, with name, size and format. A compared pair with pixels that differ by more than 10 gives their number, box and worst pixel, and the first such pair at distance 0 is saved.
+  A listed field that is only partly inside its block is named too.
+
+**Submission.** The test now has more of the game in it: 1,614 blocks a frame with the captured sizes, 6,610 uses (about 7,750 in the game), and 1,051 blocks that change. *Measured 2026-12-28* on the laptop, idle but for the test, software driver, `ONLY=... tools/lab/eyes-test load`, the quickest of 16 stretches of 60 frames or more:
+
+| Microseconds a frame | Find | Read | Move and write | Together |
+|---|---|---|---|---|
+| The build before (`2497dd13`), 3 helpers | 192 | 209 | 166 | 567 |
+| This build, 5 helpers | 86 | 194 | 114 | 394 |
+| The same with `cached` | 84 | 129 | 112 | 325 |
+
+- Finding is now shared by the helpers too, without a lock: each address belongs to one of eight parts, and each part to one thread at a time. The helpers stay awake from the start of a submission to its end.
+- **This doesn't show that the game gets under 0.44 ms.** Resynced keeps its constants in the graphics card's own memory (*live*, its log: heap type 4, page 2, pool 2, 45,088,768 bytes), where a read by the CPU crosses the bus. The test's memory is ordinary. In the game reading took 1.1 ms,
+  and nearly half of the bytes are the main camera's own blocks, which have to be read. My estimate is that more threads alone won't be enough.
+- **`cached=45088768`** makes the game's heap of exactly that size in ordinary memory that the CPU reads quickly. The GPU then reads the left eye's constants across the bus, as it does the right eye's today. It changes a heap of the game, and the game would be told the changed properties if it asked,
+  so it is off, waits for the review, and has never run in a game. If the driver refuses, the game's own request is made.
+- The test's limit of 200 ns a call on eight threads fails on the laptop, with this build and with the one before.
 
 ## Playable on the Odyssey 3D
 

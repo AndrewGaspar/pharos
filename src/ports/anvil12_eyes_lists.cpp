@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
@@ -26,6 +28,7 @@ struct Use {  // constants that a piece of work reads: a range of a table, or an
   Descriptors* heap;
   UINT64 at;  // place in the heap, or the address
   UINT base, space, count;
+  bool gbuffer;
 };
 struct Stage {
   Root* root{};
@@ -56,6 +59,9 @@ struct List {
   std::vector<Use> uses;
   std::vector<Sum> sums;
   ComPtr<ID3D12Resource> scratch;
+  bool gbuffer{};            // draws into the five targets of the G-buffer
+  std::vector<UINT> copies;  // of the motion texture, on request
+  std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -120,10 +126,10 @@ void work(List& l, bool compute) {
   for (size_t i = 0; i < s.values.size(); ++i) {
     const auto& p = s.root->params[i];
     if (!s.values[i]) continue;
-    if (p.type == D3D12_ROOT_PARAMETER_TYPE_CBV) l.uses.push_back({l.pipeline, nullptr, s.values[i], p.base, p.space, 1});
+    if (p.type == D3D12_ROOT_PARAMETER_TYPE_CBV) l.uses.push_back({l.pipeline, nullptr, s.values[i], p.base, p.space, 1, l.gbuffer && !compute});
     if (p.constants.empty()) continue;
     if (auto* h = heap_at_gpu(s.values[i]))
-      for (const auto& c : p.constants) l.uses.push_back({l.pipeline, h, (s.values[i] - h->gpu) / h->step + c.offset, c.base, c.space, c.count});
+      for (const auto& c : p.constants) l.uses.push_back({l.pipeline, h, (s.values[i] - h->gpu) / h->step + c.offset, c.base, c.space, c.count, l.gbuffer && !compute});
   }
 }
 void set_root(List& l, bool compute, ID3D12RootSignature* signature) {
@@ -138,6 +144,10 @@ void bind(List& l, bool compute, UINT index, UINT64 value) {
   if (index >= s.values.size() || s.values[index] == value) return;
   s.values[index] = value;
   s.dirty |= s.root->params[index].type == D3D12_ROOT_PARAMETER_TYPE_CBV || !s.root->params[index].constants.empty();
+}
+void aim(List& l, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* targets) {
+  const bool now = n == 5 && record::gbuffer(n, targets);
+  if (now != l.gbuffer) l.gbuffer = now, l.stage[0].dirty = true;
 }
 void set_pipeline(List& l, ID3D12PipelineState* pipeline) {
   auto* p = pipeline_of(pipeline);
@@ -166,7 +176,12 @@ UINT64 right_root_constants(List& l, bool compute, UINT index, UINT64 va) {
 bool writes_own(ID3D12Resource* to, ID3D12Resource* from) {
   if (twin_of(to)) return true;
   auto* r = res_of(to);
-  if (from && twin_of(from) && r && !r->cpu) EYES_NOTE("a copy from a resource with a right eye's version into a shared one: only the left eye's arrives");
+  if (from && twin_of(from) && r && !r->cpu && !r->told.load(std::memory_order_relaxed) && !r->told.exchange(true)) {
+    static std::atomic<unsigned> logged;
+    if (const unsigned n = logged++; n < 48)
+      ACO_LOG("eyes: only the left eye's arrives: a copy from [%s] into a shared one [%s]", described(*res_of(from)).c_str(), described(*r).c_str());
+    else if (n == 48) ACO_LOG("eyes: more such copies aren't named");
+  }
   return false;
 }
 ID3D12Resource* source(ID3D12Resource* r) {
@@ -367,7 +382,8 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear();
+  l.gbuffer = false;
   l.stage[0] = l.stage[1] = {};
   l.pipeline = pipeline_of(pipeline);
   if (!g_set.stereo) return;
@@ -388,19 +404,24 @@ HRESULT WINAPI reset(L* self, A* allocator, ID3D12PipelineState* pipeline) {
 // ---------------------------------------------------------------- submission
 // A block of constants. A frame is submitted in several parts, on two queues, and each knows only its own pipelines: what one
 // of them has moved must stay moved while the content is the same, because the GPU may not have read it yet.
-struct Block {
+struct alignas(64) Block {  // the lookup needs only the first line of most
   Res* res{};
   UINT64 va{};
+  // This submission's.
+  UINT64 serial{};
+  const Pipeline* last{};  // that used it, and in which space: a table is often read by many draws, one after the other
+  UINT last_space{};
+  UINT order{};  // of its first use in the submission
+  UINT wanted{};
   UINT size{};
   bool main{};  // bound where the main camera is
+  bool ruled{};  // `own` isn't empty
   unsigned frame{};  // copied or compared last
   Moves moves;  // what it was moved by
   std::vector<const Rule*> rules;  // of all groups
   std::vector<float> left, before;  // as the game wrote it, and as it was at the last write
   std::vector<UINT> rows;  // that are moved in the right eye's
-  // This submission's.
-  UINT64 serial{};
-  UINT wanted{};
+  // This submission's too.
   bool changed{};
   UINT64 moved{};  // the groups of which something moved
   bool refused{};  // it would have changed something that is no coordinate
@@ -413,7 +434,30 @@ __attribute__((target("sse4.1"))) void read_upload(float* to, const char* from, 
   auto* t = reinterpret_cast<__m128i*>(to);
   for (size_t i = 0; i < bytes / 16; ++i) _mm_storeu_si128(t + i, _mm_stream_load_si128(const_cast<__m128i*>(f + i)));
 }
+// The same into what was read the last time; false: it is still the same. Each line of the upload memory is read once.
+__attribute__((target("sse4.1"))) bool read_changes(float* to, const char* from, size_t bytes) {
+  const auto* f = reinterpret_cast<const __m128i*>(from);
+  auto* t = reinterpret_cast<__m128i*>(to);
+  bool changed = false;
+  for (size_t i = 0; i < bytes / 16; i += 4) {  // blocks are 256 bytes, or several times that
+    __m128i now[4], other = _mm_setzero_si128();
+    for (int k = 0; k < 4; ++k) now[k] = _mm_stream_load_si128(const_cast<__m128i*>(f + i + k));
+    if (!changed) {
+      for (int k = 0; k < 4; ++k) other = _mm_or_si128(other, _mm_xor_si128(now[k], _mm_loadu_si128(t + i + k)));
+      if (_mm_testz_si128(other, other)) continue;
+      changed = true;
+    }
+    for (int k = 0; k < 4; ++k) _mm_storeu_si128(t + i + k, now[k]);
+  }
+  return changed;
+}
 void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
+  if (t_alone) return real<&L::ResourceBarrier>(self, n, b);
+  if (record::wanted())
+    if (auto* l = list_of(self); l && l->active) {
+      Gate gate;
+      record::before(self, l->right.Get(), n, b, l->copies);
+    }
   real<&L::ResourceBarrier>(self, n, b);
   Fault fault;
   if (auto* l = list_of(self)) {
@@ -423,12 +467,14 @@ void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
 }
 void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
   real<&L::CopyBufferRegion>(self, to, a, from, b, n);
+  if (t_alone) return;
   Fault fault;
   feeds(to, from);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, source(from), b, n);
 }
 void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
   real<&L::CopyTextureRegion>(self, to, x, y, z, from, box);
+  if (t_alone) return;
   Fault fault;
   feeds(to->pResource, from->pResource);
   if (auto* l = list_of(self); l && l->active && writes_own(to->pResource, from->pResource)) {
@@ -438,6 +484,7 @@ void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x,
 }
 void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   real<&L::CopyResource>(self, to, from);
+  if (t_alone) return;
   Fault fault;
   feeds(to, from);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
@@ -464,79 +511,164 @@ constexpr GUID extended[] = {{0x77a86b09, 0x2bea, 0x4801, {0xb8, 0x9a, 0x37, 0x6
                              {0xd53b0028, 0xafb4, 0x4b65, {0xa4, 0xf1, 0x7b, 0x0d, 0xaa, 0xa6, 0x5b, 0x4f}}};
 constexpr size_t launch_slot = 4, launch_slot2 = 5;
 HRESULT WINAPI launch(IUnknown* self, void* code, UINT x, UINT y, UINT z, const void* p, UINT n) {
-  other_code_drew();
+  if (!t_alone) other_code_drew();
   return aco::orig<decltype(launch)>(self, launch_slot)(self, code, x, y, z, p, n);
 }
 HRESULT WINAPI launch2(IUnknown* self, void* code, UINT x, UINT y, UINT z, UINT shared, const void* p, UINT n, const void* raw, UINT m) {
-  other_code_drew();
+  if (!t_alone) other_code_drew();
   return aco::orig<decltype(launch2)>(self, launch_slot2)(self, code, x, y, z, shared, p, n, raw, m);
 }
 std::mutex g_submitting;
 camera::Main g_camera;
-std::unordered_map<UINT64, Block> g_blocks;
+// For who records while another thread submits.
+std::atomic<float> g_across{}, g_apart{};  // the projection's first number; metres between the eyes
+std::atomic<unsigned> g_moves_changed{};
 std::vector<Block*> g_touched;
 UINT64 g_submission{};
 
-void touch(UINT64 va, UINT size, const Use& u, UINT base) {
-  if (!va || !size) return;
-  auto& b = g_blocks[va];
+// The lookup of a submission's blocks is shared too, without a lock: each address belongs to one of the shards, and a shard to one thread at a time.
+struct Want {  // a constant view that a submission reads
+  UINT64 va;
+  const Use* use;
+  UINT size, base;
+  UINT order;  // of all in its part
+};
+constexpr UINT shards = 8;
+struct alignas(64) Shard {
+  std::unordered_map<UINT64, Block> blocks;  // which stay in place
+  std::vector<Block*> touched;
+  // The blocks of the last lookups. Whoever removes some from `blocks` empties this.
+  struct Known {
+    UINT64 va;
+    Block* block;
+  } known[2048]{};
+  void forget() { std::fill(std::begin(known), std::end(known), Known{}); }
+} g_shards[shards];
+UINT64 mixed(UINT64 va) { return (va >> 8) * 0x9e3779b97f4a7c15ull; }
+Shard& shard_of(UINT64 va) { return g_shards[mixed(va) >> 61]; }
+Shard::Known& known_at(UINT64 va) { return shard_of(va).known[mixed(va) >> 50 & 2047]; }
+struct Part {  // some of the submission's uses, in order, and what they read
+  std::vector<std::pair<const Use*, const Use*>> uses;
+  std::vector<Want> wants[shards];
+};
+std::vector<Part> g_parts(8);
+void collect(size_t part) {
+  auto& p = g_parts[part];
+  for (auto& w : p.wants) w.clear();
+  UINT order = UINT(part) << 24;
+  const auto want = [&](UINT64 va, const Use& u, UINT size, UINT base) { p.wants[mixed(va) >> 61].push_back({va, &u, size, base, order++}); };
+  for (const auto& [first, last] : p.uses)
+    for (const auto* use = first; use != last; ++use) {
+      const auto& u = *use;
+      // Descriptors lie all over the memory: what comes a few steps later is fetched ahead.
+      if (last - use > 12 && use[12].heap && use[12].at < use[12].heap->constants.size()) _mm_prefetch(reinterpret_cast<const char*>(&use[12].heap->constants[use[12].at]), _MM_HINT_T0);
+      if (!u.heap) {
+        if (auto* r = rule_at(u.pipeline, u.base, u.space); r && u.at) want(u.at, u, r->size, u.base);
+        continue;
+      }
+      for (UINT j = 0; j < u.count && u.at + j < u.heap->constants.size(); ++j)
+        if (const auto& c = u.heap->constants[u.at + j]; c.va && c.size) want(c.va, u, c.size, u.base + j);
+    }
+}
+void touch(const Want& w) {
+  const auto& u = *w.use;
+  const UINT64 va = w.va;
+  const UINT size = w.size, base = w.base;
+  auto& known = known_at(va);
+  if (known.va != va || !known.block) known = {va, &shard_of(va).blocks[va]};
+  auto& b = *known.block;
+  const bool cares = u.pipeline && !base && (u.space >= 64 || u.pipeline->spaces >> u.space & 1);  // it can have a rule for this
+  if (b.serial == g_submission && size <= b.wanted && (!cares || (b.last == u.pipeline && b.last_space == u.space)) && (b.main || base != camera::layout.base || u.space != camera::layout.space)) return;
   if (b.serial != g_submission) {
-    b.serial = g_submission, b.wanted = 0, b.own.clear();
+    b.serial = g_submission, b.wanted = 0, b.last_space = ~0u, b.order = w.order;
+    if (b.ruled) b.own.clear(), b.ruled = false;
     auto* r = res_at(va);
     r = r && r->upload && r->cpu_right ? r : nullptr;
     if (!b.va || r != b.res) b.va = va, b.res = r, b.size = 0, b.main = false, b.rules.clear(), b.left.clear();
-    g_touched.push_back(&b);
+    shard_of(va).touched.push_back(&b);
   }
   if (!b.res) return;
   b.wanted = UINT(std::min<UINT64>(std::max(b.wanted, size), b.res->va + b.res->size - va)) & ~15u;
   b.main |= base == camera::layout.base && u.space == camera::layout.space;
-  if (u.pipeline && !base)
+  if (cares) b.last = u.pipeline, b.last_space = u.space;
+  if (cares)
     for (auto* r : u.pipeline->rules)
-      if (r->space == u.space && r->fits(size) && std::find(b.own.begin(), b.own.end(), r) == b.own.end()) b.own.push_back(r);
+      if (r->space == u.space && r->fits(size) && std::find(b.own.begin(), b.own.end(), r) == b.own.end()) b.own.push_back(r), b.ruled = true;
 }
-// Three threads that share the blocks of a submission with the one that submits: 2.4 MB in Resynced's frame.
+void look_up(size_t shard) {
+  g_shards[shard].touched.clear();
+  for (UINT part = 0; part < g_parts.size(); ++part) {
+    const auto& wants = g_parts[part].wants[shard];
+    for (size_t i = 0, all = wants.size(); i < all; ++i) {
+      if (i + 16 < all) _mm_prefetch(reinterpret_cast<const char*>(&known_at(wants[i + 16].va)), _MM_HINT_T0);
+      if (i + 6 < all)
+        if (const auto& k = known_at(wants[i + 6].va); k.va == wants[i + 6].va && k.block) _mm_prefetch(reinterpret_cast<const char*>(k.block), _MM_HINT_T0);
+      touch(wants[i]);
+    }
+  }
+}
+// Threads that share the blocks of a submission with the one that submits: 2.4 MB in Resynced's frame. Waking them takes longer than most
+// submissions, so they are roused while the blocks are still being looked for, and stay awake, without sleeping, until all is written.
 class Helpers {
-  static constexpr int count = 3;
-  std::atomic<unsigned> round_{};
+  std::atomic<unsigned> round_{}, job_{};
   std::atomic<int> in_{};
-  std::atomic<bool> open_{};
+  std::atomic<bool> awake_{}, open_{};
   std::atomic<size_t> next_{};
-  size_t n_{};
+  size_t n_{}, at_once_{};
   void (*work_)(size_t){};
+  bool roused_{};
   void take() {
-    for (size_t i; (i = next_.fetch_add(16)) < n_;)
-      for (size_t k = i; k < std::min(i + 16, n_); ++k) work_(k);
+    for (size_t i; (i = next_.fetch_add(at_once_)) < n_;)
+      for (size_t k = i; k < std::min(i + at_once_, n_); ++k) work_(k);
   }
   static DWORD WINAPI run(void* p) {
     auto& h = *static_cast<Helpers*>(p);
-    for (unsigned seen = 0;;) {
+    for (unsigned seen = 0, done = 0;;) {
       while (h.round_.load() == seen) WaitOnAddress(&h.round_, &seen, sizeof(seen), INFINITE);
       seen = h.round_.load();
-      ++h.in_;  // first in, then a look whether the door is open: share() does it the other way round
-      if (h.open_) h.take();
-      --h.in_;
+      while (h.awake_) {
+        const unsigned job = h.job_;
+        if (job == done || !h.open_) {
+          YieldProcessor();
+          continue;
+        }
+        ++h.in_;  // first in, then a look whether the door is open: share() does it the other way round
+        if (h.open_) h.take();
+        --h.in_;
+        done = job;
+      }
     }
   }
-
- public:
-  // Doesn't wait for a helper that hasn't woken up: a game can keep every core busy.
-  void share(size_t n, void (*work)(size_t)) {
-    static const bool started = [this] {
-      for (int i = 0; i < count; ++i) {
+  bool started() {
+    static const bool all = [this] {
+      for (int i = 0; i < g_set.helpers; ++i) {
         HANDLE t = CreateThread(nullptr, 0, run, this, 0, nullptr);
         if (!t) return false;
         CloseHandle(t);
       }
-      return true;
+      return g_set.helpers > 0;
     }();
-    if (n < 64 || !started || g_set.fault == Settings::alone) {
+    return all && g_set.fault != Settings::alone;
+  }
+
+ public:
+  void rouse() {
+    if (roused_ || !started()) return;
+    roused_ = awake_ = true;
+    ++round_;
+    WakeByAddressAll(&round_);
+  }
+  void rest() { roused_ = awake_ = false; }
+  // Doesn't wait for a helper that hasn't woken up: a game can keep every core busy. worth: whether the work is long enough to wake them.
+  void share(size_t n, bool worth, size_t at_once, void (*work)(size_t)) {
+    if (worth && n > 1) rouse();
+    if (!worth || n < 2 || !roused_) {
       for (size_t i = 0; i < n; ++i) work(i);
       return;
     }
-    n_ = n, work_ = work, next_ = 0;
+    n_ = n, at_once_ = at_once, work_ = work, next_ = 0;
+    ++job_;
     open_ = true;
-    ++round_;
-    WakeByAddressAll(&round_);
     take();
     open_ = false;
     while (in_) YieldProcessor();
@@ -544,7 +676,7 @@ class Helpers {
 } g_helpers;
 std::mutex g_moves_lock;
 Moves g_moves;  // as last published
-// Taken once a frame, so that all of its submissions move the same rows by the same distance.
+// Changes only between frames (move_by), so that all submissions of a frame move the same rows by the same distance.
 struct {
   unsigned frame{~0u};
   Moves moves;
@@ -559,11 +691,29 @@ bool copy_block(Block& b) {  // true: the right eye's must be written
   const bool submitted = b.frame == g_moving.frame;
   if (known && submitted) return false;
   const UINT size = b.wanted;
-  thread_local std::vector<float> now;
-  now.resize(size / 4);
-  _mm_mfence();
-  read_upload(now.data(), b.res->cpu_left + (b.va - b.res->va), size);
-  const bool same = b.size && !memcmp(now.data(), b.left.data(), std::min(b.size, size));
+  const char* from = b.res->cpu_left + (b.va - b.res->va);
+  if (!submitted && b.size == size && size % 64 == 0) {  // nearly all blocks
+    if (!b.res->cached) _mm_mfence();
+    const bool same = !read_changes(b.left.data(), from, size);
+    b.frame = g_moving.frame;
+    if (same && known) return false;
+    b.again = alike && same && g_set.fault != Settings::rewrite;
+    if (b.again) b.before = b.left;
+    else if (!same) b.rules.clear();
+    for (auto* r : b.own)
+      if (std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end()) b.rules.push_back(r);
+    b.moves = g_moving.moves;
+    return true;
+  }
+  const auto* now = reinterpret_cast<const float*>(from);
+  if (!b.res->cached) {
+    thread_local std::vector<float> read;
+    read.resize(size / 4);
+    _mm_mfence();
+    read_upload(read.data(), from, size);
+    now = read.data();
+  }
+  const bool same = b.size && !memcmp(now, b.left.data(), std::min(b.size, size));
   b.frame = g_moving.frame;
   if (same && known) return false;
   b.again = alike && (same || submitted) && g_set.fault != Settings::rewrite;
@@ -571,20 +721,25 @@ bool copy_block(Block& b) {  // true: the right eye's must be written
   else if (!same) b.rules.clear(), b.size = 0;
   for (auto* r : b.own)
     if (std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end()) b.rules.push_back(r);
-  if (size >= b.size) b.left = now, b.size = size;
-  else std::copy(now.begin(), now.end(), b.left.begin());
+  if (size >= b.size) b.left.assign(now, now + size / 4), b.size = size;
+  else std::copy_n(now, size / 4, b.left.begin());
   b.moves = g_moving.moves;
   return true;
 }
 void write_block(Block& b) {
-  thread_local std::vector<float> moved;
-  moved = b.left;
-  auto* data = moved.data();
   b.moved = 0, b.refused = false;
   thread_local std::vector<const Rule*> on;
   on.clear();
   for (auto* r : b.rules)
     if (r->in(b.moves.groups)) on.push_back(r);
+  if (!b.again && on.empty() && !g_set.check) {  // most blocks
+    b.rows.clear();
+    memcpy(b.res->cpu_right.load(std::memory_order_relaxed) + (b.va - b.res->va), b.left.data(), b.size);
+    return;
+  }
+  thread_local std::vector<float> moved;
+  moved = b.left;
+  auto* data = moved.data();
   // Rows that aren't as they were at the last write are new.
   const auto stays = [&](UINT row) { return b.again && (row + 1) * 4 <= b.before.size() && !memcmp(&b.left[row * 4], &b.before[row * 4], 16); };
   if (b.again) std::erase_if(b.rows, [&](UINT row) { return !stays(row); });
@@ -609,8 +764,24 @@ void write_block(Block& b) {
         if (camera::describe(all) != camera::describe(fields))
           EYES_NOTE("a block of %u bytes: only at listed rows [%s], in the whole block [%s]", b.size, camera::describe(fields).c_str(), camera::describe(all).c_str());
       }
+      // Matrices to clip space that can carry an object: a rule alone says where. Not where the search has found the camera's own.
+      for (auto* r : on)
+        for (const UINT row : r->clips) {
+          const camera::Field f{row * 4, camera::Kind::clip, 1, false};
+          if ((row + 4) * 16 > b.size || std::any_of(fields.begin(), fields.end(), [&](const auto& o) { return f.at >= o.at && f.at < o.at + o.vectors * 4u; })) continue;
+          const auto fit = camera::clip_at(data + f.at, g_camera);
+          static std::atomic<UINT64> told[2];  // the groups that the log has said it of
+          if (fit != camera::Clip::yes)
+            if (auto& t = told[fit == camera::Clip::no]; !(t.load(std::memory_order_relaxed) & r->bit) && !(t.fetch_or(r->bit) & r->bit))
+              ACO_LOG(fit == camera::Clip::no ? "eyes: %s, row %u: no matrix to clip space, left alone. Said once" : "eyes: %s, row %u: moved, but its depth isn't the main projection's. Said once",
+                      r->group.c_str(), row);
+          if (fit != camera::Clip::no) fields.push_back(f);
+        }
       std::erase_if(fields, [&](const camera::Field& f) {  // moved already
-        return std::any_of(b.rows.begin(), b.rows.end(), [&](UINT row) { return row >= f.at / 4 && row < f.at / 4 + f.vectors; });
+        const auto n = std::count_if(b.rows.begin(), b.rows.end(), [&](UINT row) { return row >= f.at / 4 && row < f.at / 4 + f.vectors; });
+        if (n && n < f.vectors)
+          EYES_NOTE("%s in a block of %u bytes: %d of its rows were moved before by another rule, so the rest stays", camera::describe({f}).c_str(), b.size, int(n));
+        return n != 0;
       });
       camera::move(data, fields, g_camera, b.moves.distance);
       // Else the right eye gets the block as the game wrote it; if that was submitted already, only without the rows that came now.
@@ -618,7 +789,7 @@ void write_block(Block& b) {
       if (b.refused) fields.clear();
       for (const auto& f : fields)
         for (auto* r : on)
-          if (r->allows(f.at / 4)) b.moved |= r->bit;
+          if (f.kind == camera::Kind::clip ? r->clip(f.at / 4) : r->allows(f.at / 4)) b.moved |= r->bit;
     }
   }
   std::vector<UINT> added;
@@ -631,7 +802,7 @@ void write_block(Block& b) {
       if (!stays(row) || std::find(added.begin(), added.end(), row) != added.end()) memcpy(to + row * 16, data + row * 4, 16);
   b.rows.insert(b.rows.end(), added.begin(), added.end());
 }
-// Where a submission's time goes, logged every 512 frames.
+// Where a submission's time goes, logged every 512 frames ([eyes] report=).
 struct Spent {
   LONGLONG find, read, move;
   UINT64 uses, blocks, written;
@@ -646,7 +817,7 @@ LONGLONG ticks() {
 void report() {
   auto& s = g_spent;
   const unsigned frames = g_frame - s.since;
-  if (frames < 512) return;
+  if (frames < g_set.report) return;
   LARGE_INTEGER hz;
   QueryPerformanceFrequency(&hz);
   const auto us = [&](LONGLONG t) { return double(t) * 1e6 / double(hz.QuadPart) / frames; };
@@ -661,60 +832,90 @@ void report() {
   }
   s = {}, s.since = s.moved_since = g_frame;
 }
-void constants_for(UINT n, ID3D12CommandList* const* lists) {
-  std::lock_guard guard(g_submitting);
-  const auto t0 = ticks();
-  if (const unsigned frame = g_frame; g_moving.frame != frame) {
-    const auto before = g_moving;
-    g_moving = {frame, published()};
-    if (!(g_moving.moves == before.moves)) {
-      ACO_LOG("eyes: from frame %u on: %.4f m, groups %s", frame, g_moving.moves.distance, rows::names(g_moving.moves.groups).c_str());
-      std::fill(std::begin(g_spent.moved), std::end(g_spent.moved), 0);
-      g_spent.refused = g_spent.joined = 0, g_spent.moved_since = frame;
-    }
-  }
-  ++g_submission;
-  g_touched.clear();
+// What this frame's work reads, for [eyes] record=: the main camera's block and b0/space4 of what draws the G-buffer, and what the group `look` names.
+void write_down(UINT n, ID3D12CommandList* const* lists) {
   for (UINT i = 0; i < n; ++i) {
     auto* l = g_lists.find(lists[i]);
     if (!l || !l->active) continue;
-    g_spent.uses += l->uses.size();
     for (const auto& u : l->uses) {
-      if (!u.heap) {
-        if (auto* r = rule_at(u.pipeline, u.base, u.space)) touch(u.at, r->size, u, u.base);
-        continue;
-      }
-      for (UINT k = 0; k < u.count && u.at + k < u.heap->constants.size(); ++k) {
-        const auto& c = u.heap->constants[u.at + k];
-        touch(c.va, c.size, u, u.base + k);
-      }
+      if (u.base || !u.heap || u.at >= u.heap->constants.size()) continue;
+      const auto& c = u.heap->constants[u.at];
+      const auto& blocks = shard_of(c.va).blocks;
+      const auto found = blocks.find(c.va);
+      if (!c.size || found == blocks.end() || !found->second.res || found->second.size < c.size) continue;
+      const auto& b = found->second;
+      const bool named = u.pipeline && std::any_of(u.pipeline->rules.begin(), u.pipeline->rules.end(), [&](auto* r) { return r->look && r->space == u.space && r->fits(c.size); });
+      if (!named && !(u.gbuffer && (u.space == camera::layout.space || u.space == 4))) continue;
+      record::block(c.va, named ? "look" : "g-buffer", u.pipeline, u.space, b.left.data(), reinterpret_cast<const float*>(b.res->cpu_right.load() + (b.va - b.res->va)), c.size);
     }
   }
+}
+void constants_for(UINT n, ID3D12CommandList* const* lists) {
+  std::lock_guard guard(g_submitting);
+  const auto t0 = ticks();
+  g_moving.frame = g_frame;
+  ++g_submission;
+  size_t uses = 0;
+  for (UINT i = 0; i < n; ++i)
+    if (auto* l = g_lists.find(lists[i]); l && l->active) uses += l->uses.size();
+  g_spent.uses += uses;
+  const bool many = uses >= 256;
+  if (many) g_helpers.rouse();
+  for (auto& p : g_parts) p.uses.clear();
+  size_t given = 0;
+  for (UINT i = 0; i < n; ++i) {
+    auto* l = g_lists.find(lists[i]);
+    if (!l || !l->active) continue;
+    for (const Use *at = l->uses.data(), *end = at + l->uses.size(); at != end;) {
+      const size_t part = given * g_parts.size() / uses, until = ((part + 1) * uses + g_parts.size() - 1) / g_parts.size();
+      const auto* to = at + std::min<size_t>(size_t(end - at), until - given);
+      g_parts[part].uses.push_back({at, to});
+      given += size_t(to - at), at = to;
+    }
+  }
+  g_helpers.share(g_parts.size(), many, 1, collect);
+  g_helpers.share(shards, many, 1, look_up);
+  g_touched.clear();
+  for (const auto& s : g_shards) g_touched.insert(g_touched.end(), s.touched.begin(), s.touched.end());
   const auto t1 = ticks();
   // First all are read, because one of them holds the camera that the others are moved by.
   std::erase_if(g_touched, [](Block* b) { return !b->res; });
-  g_helpers.share(g_touched.size(), [](size_t i) { g_touched[i]->changed = copy_block(*g_touched[i]); });
+  UINT64 slow = 0, quick = 0;  // bytes
+  for (const auto* b : g_touched)
+    if (b->frame != g_moving.frame || b->size < b->wanted) (b->res->cached ? quick : slow) += b->wanted;
+  g_helpers.share(g_touched.size(), slow >= 16 << 10 || quick >= 256 << 10, slow ? 2 : 16, [](size_t i) {
+    if (i + 4 < g_touched.size()) {
+      const auto& b = *g_touched[i + 4];
+      _mm_prefetch(reinterpret_cast<const char*>(b.left.data()), _MM_HINT_T0);
+      if (b.res->cached) _mm_prefetch(b.res->cpu_left + (b.va - b.res->va), _MM_HINT_T0);
+    }
+    g_touched[i]->changed = copy_block(*g_touched[i]);
+  });
   static std::vector<Block*> changed;
   changed.clear();
   for (auto* b : g_touched)
     if (b->changed) changed.push_back(b);
+  UINT first = ~0u;  // of the main view's blocks, the one that is read first
   for (auto* b : changed)
-    if (camera::Main seen; b->main && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) {
-      g_camera = seen, g_camera.known = true;
-      break;
-    }
+    if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) g_camera = seen, first = b->order;
+  if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
   const auto t2 = ticks();
-  g_helpers.share(changed.size(), [](size_t i) { write_block(*changed[i]); });
+  g_helpers.share(changed.size(), changed.size() >= 64, 16, [](size_t i) { write_block(*changed[i]); });
   for (const auto* b : changed) {
     for (auto bits = b->moved; bits; bits &= bits - 1) ++g_spent.moved[std::countr_zero(bits)];
     g_spent.refused += b->refused, g_spent.joined += b->again && b->moved;
   }
+  g_helpers.rest();
+  if (record::blocks_now()) write_down(n, lists);
   g_spent.find += t1 - t0, g_spent.read += t2 - t1, g_spent.move += ticks() - t2, g_spent.blocks += g_touched.size(), g_spent.written += changed.size();
   report();
-  if (g_submission % 256 == 0) std::erase_if(g_blocks, [](auto& x) { return g_frame - x.second.frame > 64; });
+  if (g_submission % 256 == 0)
+    for (auto& s : g_shards)
+      if (std::erase_if(s.blocks, [](auto& x) { return g_frame - x.second.frame > 64; })) s.forget();
 }
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
+  if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
   Gate gate;
   const bool once = foreign(queue), twice = g_set.stereo && g_set.submit && !once;
   {
@@ -738,19 +939,54 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     else EYES_NOTE("a list without a second one is submitted");
   }
   real<&Q::ExecuteCommandLists>(queue, UINT(both.size()), both.data());
+  for (UINT i = 0; i < n; ++i)
+    if (auto* l = g_lists.find(lists[i]); l && l->active) {
+      if (!l->copies.empty()) record::sent(queue, l->copies);
+      for (auto& s : l->sent) *s = true;
+    }
 }
 }  // namespace
+Alone::Alone(L* list) {
+  ++t_alone;
+  if (auto* l = list ? list_of(list) : nullptr) list_ = l, active_ = std::exchange(l->active, false);
+}
+Alone::~Alone() {
+  --t_alone;
+  if (list_) static_cast<List*>(list_)->active = active_;
+}
+L* second_of(L* list) {
+  auto* l = list_of(list);
+  return l && l->active && g_set.submit ? l->right.Get() : nullptr;
+}
+void sends(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
+  if (auto* l = list_of(left)) l->sent.push_back(sent);
+}
+unsigned moves_changed() { return g_moves_changed; }
+int screen_shift(UINT width) {
+  const double metres = convergence();
+  return metres > 0 ? int(std::lround(g_across * g_apart / metres * width / 4)) : 0;
+}
 void publish(const Moves& moves) {
-  if (g_set.fault == Settings::torn) {  // as if they were two settings
-    { std::lock_guard guard(g_moves_lock); g_moves.distance = moves.distance; }
-    Sleep(20);
-  }
   std::lock_guard guard(g_moves_lock);
   g_moves = moves;
 }
 Moves published() {
   std::lock_guard guard(g_moves_lock);
   return g_moves;
+}
+Moves moving() {
+  std::lock_guard guard(g_submitting);
+  return g_moving.moves;
+}
+void move_by(const Moves& moves) {
+  std::lock_guard guard(g_submitting);
+  if (g_moving.moves == moves) return;
+  g_moving.moves = moves;
+  g_apart = float(moves.distance), ++g_moves_changed;
+  const unsigned frame = g_frame;
+  ACO_LOG("eyes: from frame %u on: %.4f m, groups %s", frame, moves.distance, rows::names(moves.groups).c_str());
+  std::fill(std::begin(g_spent.moved), std::end(g_spent.moved), 0);
+  g_spent.refused = g_spent.joined = 0, g_spent.moved_since = frame;
 }
 unsigned scratches() {
   std::lock_guard guard(g_kept_lock);
@@ -759,7 +995,7 @@ unsigned scratches() {
 
 void forget_blocks() {
   std::lock_guard guard(g_submitting);
-  g_blocks.clear();
+  for (auto& s : g_shards) s.blocks.clear(), s.forget();
 }
 bool no_list_open() {
   std::lock_guard guard(g_every_lock);
@@ -880,6 +1116,9 @@ void hook_list(L* list) {
     D3D12_CPU_DESCRIPTOR_HANDLE own[8]{}, depth{};
     for (UINT i = 0; rt && i < (single ? std::min(n, 1u) : std::min(n, 8u)); ++i) own[i] = right_of(rt[i]);
     if (ds) depth = right_of(*ds);
+    D3D12_CPU_DESCRIPTOR_HANDLE each[8]{};  // `single`: one handle for a range of descriptors
+    for (UINT i = 0; rt && i < std::min(n, 8u); ++i) each[i] = single ? D3D12_CPU_DESCRIPTOR_HANDLE{rt[0].ptr + i * g_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)} : rt[i];
+    aim(l, n, each);
     real<&L::OMSetRenderTargets>(l.right.Get(), n, rt ? own : nullptr, single, ds ? &depth : nullptr);
   });
   ON(L, ClearDepthStencilView, [](List& l, D3D12_CPU_DESCRIPTOR_HANDLE h, D3D12_CLEAR_FLAGS f, FLOAT z, UINT8 s, UINT n, const D3D12_RECT* r) {
@@ -939,6 +1178,9 @@ void hook_list(L* list) {
           else own[i].EndingAccess.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_PRESERVE;
         }
       }
+      D3D12_CPU_DESCRIPTOR_HANDLE each[8]{};
+      for (UINT i = 0; i < n && i < 8; ++i) each[i] = rt[i].cpuDescriptor;
+      aim(l, n, each);
       if (ds) depth = *ds, depth.cpuDescriptor = right_of(ds->cpuDescriptor);
       if (ds && !right_has(ds->cpuDescriptor)) {
         depth.DepthBeginningAccess.Type = depth.StencilBeginningAccess.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS;

@@ -16,6 +16,7 @@ Settings g_set;
 ComPtr<ID3D12Device>& g_device = aco::kept<ComPtr<ID3D12Device>>();
 std::atomic<unsigned> g_frame{};
 std::atomic<UINT64> g_activations{};
+thread_local int t_alone{};
 namespace {
 using D = ID3D12Device;
 Map<Res, 1 << 18> g_resources;
@@ -100,6 +101,7 @@ struct How {
   D3D12_HEAP_FLAGS flags{};
   Memory* memory{};
   UINT64 at{};
+  bool cached{};
 };
 Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
   auto* r = new Res;
@@ -112,6 +114,7 @@ Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES st
   r->upload = how.properties.Type == D3D12_HEAP_TYPE_UPLOAD || (custom && page >= D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE);
   r->cpu = how.properties.Type == D3D12_HEAP_TYPE_READBACK || (custom && page == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK);
   r->writable = (r->desc.Flags & gpu_writes) && !r->upload && !r->cpu;
+  r->cached = how.cached;
   r->activated = ++g_activations;
   if (r->writable && r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) r->state = {UINT(state)};
   if (r->memory) {
@@ -157,15 +160,33 @@ std::string digest(const D3D12_SHADER_BYTECODE& code) {
     }
   return text;
 }
-void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shaders) {
+std::string formats_of(const DXGI_FORMAT* f, UINT n) {  // 28,28,29,28,26
+  std::string text;
+  for (UINT i = 0; i < n; ++i) text += (i ? "," : "") + std::to_string(int(f[i]));
+  return text;
+}
+void keep_shaders(const std::vector<D3D12_SHADER_BYTECODE>& shaders) {
+  const auto folder = aco::out_dir() + L"\\shaders";
+  CreateDirectoryW(folder.c_str(), nullptr);
+  for (const auto& s : shaders) {
+    const auto name = digest(s);
+    if (name.empty()) continue;
+    if (FILE* f = _wfopen((folder + L"\\" + std::wstring(name.begin(), name.end()) + L".dxil").c_str(), L"wb"))
+      fwrite(s.pShaderBytecode, 1, s.BytecodeLength, f), fclose(f);
+  }
+}
+void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shaders, const std::string& formats = "") {
   auto* p = new Pipeline;
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests);
+  p->rules = rows::of_shaders(digests, formats);
+  for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
+  for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
+  if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
   if (!g_pipelines.set(object, p)) EYES_NOTE("too many pipelines");
 }
-std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_DESC& d) {
+std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_DESC& d, std::string& formats) {
   std::vector<D3D12_SHADER_BYTECODE> shaders;
   const auto* at = static_cast<const BYTE*>(d.pPipelineStateSubobjectStream);
   const auto* end = at + d.SizeInBytes;
@@ -189,7 +210,12 @@ std::vector<D3D12_SHADER_BYTECODE> shaders_in(const D3D12_PIPELINE_STATE_STREAM_
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: size = sizeof(D3D12_DEPTH_STENCIL_DESC); break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: size = sizeof(D3D12_DEPTH_STENCIL_DESC1); break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: size = sizeof(D3D12_INPUT_LAYOUT_DESC), align = 8; break;
-      case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: size = sizeof(D3D12_RT_FORMAT_ARRAY); break;
+      case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: {
+        size = sizeof(D3D12_RT_FORMAT_ARRAY);
+        const auto& f = *reinterpret_cast<const D3D12_RT_FORMAT_ARRAY*>(at + sizeof(T));
+        formats = formats_of(f.RTFormats, std::min(f.NumRenderTargets, 8u));
+        break;
+      }
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: size = sizeof(DXGI_SAMPLE_DESC); break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: size = sizeof(D3D12_CACHED_PIPELINE_STATE), align = 8; break;
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING: size = sizeof(D3D12_VIEW_INSTANCING_DESC), align = 8; break;
@@ -245,6 +271,7 @@ Descriptors* find_heap(Descriptors*& last, In in) {
 }
 bool second_heap(Descriptors& h);
 void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DESC& desc) {
+  if (t_alone) return;
   auto* h = new Descriptors;
   h->desc = desc, h->left = heap, h->step = g_device->GetDescriptorHandleIncrementSize(desc.Type);
   h->bytes = UINT64(desc.NumDescriptors) * h->step;
@@ -345,6 +372,7 @@ void right_block(const Constants& c, D3D12_CPU_DESCRIPTOR_HANDLE at) {
 }
 template <class Desc>
 void made_view(View::Kind kind, ID3D12Resource* r, ID3D12Resource* counter, const Desc* d, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+  if (t_alone) return;
   auto* v = view_of(kind, r, counter, d, sizeof(Desc));
   set_constants(to, {UINT64(v), 0, true});
   if (const auto at = right_of(to); at.ptr != to.ptr) right_view(*v, at);
@@ -359,7 +387,7 @@ bool second_heap(Descriptors& h) {
 void add_library(ID3D12PipelineLibrary* library) {
   EYES_AFTER(library, ID3D12PipelineLibrary, LoadGraphicsPipeline,
              [](ID3D12PipelineLibrary*, HRESULT hr, LPCWSTR, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID, void** out) {
-               if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS});
+               if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS}, formats_of(d->RTVFormats, std::min(d->NumRenderTargets, 8u)));
              });
   EYES_AFTER(library, ID3D12PipelineLibrary, LoadComputePipeline,
              [](ID3D12PipelineLibrary*, HRESULT hr, LPCWSTR, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID, void** out) {
@@ -369,11 +397,58 @@ void add_library(ID3D12PipelineLibrary* library) {
   if (SUCCEEDED(library->QueryInterface(IID_PPV_ARGS(&newer))))
     EYES_AFTER(newer.Get(), ID3D12PipelineLibrary1, LoadPipeline,
                [](ID3D12PipelineLibrary1*, HRESULT hr, LPCWSTR, const D3D12_PIPELINE_STATE_STREAM_DESC* d, REFIID, void** out) {
-                 if (auto* p = made<void>(hr, out)) add_pipeline(p, shaders_in(*d));
+                 std::string formats;
+                 if (auto* p = made<void>(hr, out)) {
+                   const auto shaders = shaders_in(*d, formats);
+                   add_pipeline(p, shaders, formats);
+                 }
                });
 }
 
-// ---------------------------------------------------------------- settings
+// ---------------------------------------------------------------- memory for constants
+// Resynced keeps its constants in the card's memory, written combined (its log: heap type 4, page 2, pool 2). The CPU writes there quickly, but each read goes over the
+// bus, and every submission has to read them. [eyes] cached=<bytes> asks for ordinary memory of the system instead, for custom heaps and buffers of exactly that
+// size: the right eye's constants always lie there. Off by default: it changes the game's own memory, so the left eye's shaders read it over the bus.
+bool cached_memory(D3D12_HEAP_PROPERTIES& p, UINT64 size) {
+  if (!g_set.cached || size != g_set.cached || p.Type != D3D12_HEAP_TYPE_CUSTOM || p.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE) return false;
+  ACO_LOG("eyes: %llu bytes of upload memory (pool %d) are made readable for the CPU, in the system's memory", (unsigned long long)size, int(p.MemoryPoolPreference));
+  p.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, p.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+  return true;
+}
+HRESULT WINAPI create_committed(D* self, const D3D12_HEAP_PROPERTIES* memory, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* d, D3D12_RESOURCE_STATES state,
+                                const D3D12_CLEAR_VALUE* clear, REFIID id, void** out) {
+  auto other = memory ? *memory : D3D12_HEAP_PROPERTIES{};
+  bool cached = memory && d && d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && cached_memory(other, d->Width);
+  auto hr = real<&D::CreateCommittedResource>(self, cached ? &other : memory, flags, d, state, clear, id, out);
+  if (cached && FAILED(hr)) {
+    EYES_NOTE("no such memory (0x%08lx): the game gets what it asked for", hr);
+    cached = false, hr = real<&D::CreateCommittedResource>(self, memory, flags, d, state, clear, id, out);
+  }
+  Gate gate;
+  Fault fault;
+  if (t_alone) return hr;
+  if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {committed, *memory, flags, nullptr, 0, cached}, state, clear);
+  return hr;
+}
+HRESULT WINAPI create_heap(D* self, const D3D12_HEAP_DESC* d, REFIID id, void** out) {
+  auto other = d ? *d : D3D12_HEAP_DESC{};
+  bool cached = d && cached_memory(other.Properties, d->SizeInBytes);
+  auto hr = real<&D::CreateHeap>(self, cached ? &other : d, id, out);
+  if (cached && FAILED(hr)) {
+    EYES_NOTE("no such memory (0x%08lx): the game gets what it asked for", hr);
+    cached = false, hr = real<&D::CreateHeap>(self, d, id, out);
+  }
+  Gate gate;
+  Fault fault;
+  if (t_alone) return hr;
+  if (auto* h = made<ID3D12Heap>(hr, out)) {
+    auto* m = new Memory;
+    m->desc = *d, m->cached = cached;
+    g_memory.set(h, m);
+    watch(h, [](void* p) { static_cast<Memory*>(p)->right.Reset(); }, m);
+  }
+  return hr;
+}
 }  // namespace
 
 void watch(ID3D12Object* object, void (*gone)(void*), void* record) {
@@ -391,6 +466,24 @@ void note(std::atomic<unsigned>& count, const char* fmt, ...) {
   ACO_LOG("eyes: note: %s", text);
 }
 
+const View* view_at(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+  UINT left;
+  auto* c = constants_at(handle, left);
+  return c && c->view ? reinterpret_cast<const View*>(c->va) : nullptr;
+}
+std::string described(const Res& r) {
+  static const GUID wide_name = {0x4cca5fd8, 0x921f, 0x42c8, {0x85, 0x66, 0x70, 0xca, 0xf2, 0xa9, 0xb7, 0x41}};  // WKPDID_D3DDebugObjectNameW: SetName's
+  char name[128]{}, text[256];
+  UINT size = sizeof(name) - 1;
+  wchar_t wide[64]{};
+  UINT wide_size = sizeof(wide) - 2;
+  if (!r.gone && SUCCEEDED(r.left->GetPrivateData(wide_name, &wide_size, wide))) snprintf(name, sizeof(name), "%ls", wide);
+  else if (r.gone || FAILED(r.left->GetPrivateData(WKPDID_D3DDebugObjectName, &size, name))) strcpy(name, "no name");
+  const auto& d = r.desc;
+  if (r.va) snprintf(text, sizeof(text), "%s, a buffer of %llu bytes, flags 0x%x, heap type %d", name, (unsigned long long)d.Width, unsigned(d.Flags), int(r.properties.Type));
+  else snprintf(text, sizeof(text), "%s, a texture %llux%ux%u, format %d, %u mips, flags 0x%x", name, (unsigned long long)d.Width, d.Height, d.DepthOrArraySize, int(d.Format), d.MipLevels, unsigned(d.Flags));
+  return text;
+}
 Res* res_of(ID3D12Resource* resource) {
   if (!resource) return nullptr;
   if (auto* r = g_resources.find(resource)) return r;
@@ -606,29 +699,20 @@ void hook_device(D* device) {
       if (auto* q = made<ID3D12CommandQueue>(hr, out)) hook_queue(q), queue_made(q, *d);
     });
     ON(CreateCommandList, [](D*, HRESULT hr, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator* a, ID3D12PipelineState* p, REFIID, void** out) {
-      if (auto* l = made<ID3D12GraphicsCommandList>(hr, out)) hook_list(l), created_list(l, a, p, true);
+      if (auto* l = made<ID3D12GraphicsCommandList>(hr, out); l && !t_alone) hook_list(l), created_list(l, a, p, true);
     });
-    ON(CreateCommittedResource, [](D*, HRESULT hr, const D3D12_HEAP_PROPERTIES* memory, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* d,
-                                   D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID, void** out) {
-      if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {committed, *memory, flags}, state, clear);
-    });
-    ON(CreateHeap, [](D*, HRESULT hr, const D3D12_HEAP_DESC* d, REFIID, void** out) {
-      if (auto* h = made<ID3D12Heap>(hr, out)) {
-        auto* m = new Memory;
-        m->desc = *d;
-        g_memory.set(h, m);
-        watch(h, [](void* p) { static_cast<Memory*>(p)->right.Reset(); }, m);
-      }
-    });
+    aco::hook_vtable(device, slot_of<&D::CreateCommittedResource>(), reinterpret_cast<void*>(create_committed));
+    aco::hook_vtable(device, slot_of<&D::CreateHeap>(), reinterpret_cast<void*>(create_heap));
     ON(CreatePlacedResource, [](D*, HRESULT hr, ID3D12Heap* heap, UINT64 at, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES state,
                                 const D3D12_CLEAR_VALUE* clear, REFIID, void** out) {
+      if (t_alone) return;
       auto* r = made<ID3D12Resource>(hr, out);
       auto* m = g_memory.find(heap);
-      if (r) add_resource(r, {placed, m ? m->desc.Properties : default_memory(), D3D12_HEAP_FLAG_NONE, m, at}, state, clear);
+      if (r) add_resource(r, {placed, m ? m->desc.Properties : default_memory(), D3D12_HEAP_FLAG_NONE, m, at, m && m->cached}, state, clear);
     });
     ON(CreateReservedResource, [](D*, HRESULT hr, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID,
                                   void** out) {
-      if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {reserved, default_memory()}, state, clear);
+      if (auto* r = made<ID3D12Resource>(hr, out); r && !t_alone) add_resource(r, {reserved, default_memory()}, state, clear);
     });
     ON(CreateDescriptorHeap, [](D*, HRESULT hr, const D3D12_DESCRIPTOR_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12DescriptorHeap>(hr, out)) add_descriptors(h, *d);
@@ -654,7 +738,7 @@ void hook_device(D* device) {
       if (auto* r = made<ID3D12RootSignature>(hr, out)) add_root(r, bytes, n);
     });
     ON(CreateGraphicsPipelineState, [](D*, HRESULT hr, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* d, REFIID, void** out) {
-      if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS});
+      if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->VS, d->PS, d->DS, d->HS, d->GS}, formats_of(d->RTVFormats, std::min(d->NumRenderTargets, 8u)));
     });
     ON(CreateComputePipelineState, [](D*, HRESULT hr, const D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID, void** out) {
       if (auto* p = made<void>(hr, out)) add_pipeline(p, {d->CS});
@@ -715,7 +799,11 @@ void hook_device(D* device) {
     ComPtr<ID3D12Device2> d2;
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d2))))
       EYES_AFTER(d2.Get(), ID3D12Device2, CreatePipelineState, [](ID3D12Device2*, HRESULT hr, const D3D12_PIPELINE_STATE_STREAM_DESC* d, REFIID, void** out) {
-        if (auto* p = made<void>(hr, out)) add_pipeline(p, shaders_in(*d));
+        std::string formats;
+        if (auto* p = made<void>(hr, out)) {
+          const auto shaders = shaders_in(*d, formats);
+          add_pipeline(p, shaders, formats);
+        }
       });
     ComPtr<ID3D12Device4> d4;
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d4)))) {
