@@ -716,7 +716,7 @@ table in every game, with about the same experience. This page is written by `sc
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
 | Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29 |
-| Full or half width, and 3D streams | built | Half width runs. Full width is drawn per eye, but squeezed, because the game takes its shape from the window. A one-eye window puts that right (seen in the lab, r36, switched on during play); it is off by default. | [FANOUS.md](FANOUS.md) "Full side by side needs the one-eye window"; r25, r26, r36 |
+| Full or half width, and 3D streams | built | Half width runs. Full width is drawn per eye, but squeezed, because the game takes its shape from the window. A one-eye window puts that right (seen in the lab, r36, switched on during play); it is on by default since dev.3, which has not run yet. | [FANOUS.md](FANOUS.md) "Full side by side needs the one-eye window"; r25, r26, r36 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. Two draws make it up, and each can be moved by itself. The game's record of them doesn't hold the target's place. | [FANOUS.md](FANOUS.md) "The experiment ran in r35"; r7, r35 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
@@ -1004,7 +1004,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: HDR in a Quiver stream | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: HDR in a Quiver stream | Mirage | 3 | 1 | 5 | nobody |  |
 | Find out: Highlights, paper white and HUD brightness | Mirage | 3 | 1 | 5 | nobody |  |
-| Start Mirage with the one-eye window on from the beginning, then make it the default | Mirage | 3 | 1 | 5 | nobody |  |
+| Start Mirage with dev.3: the one-eye window on from the beginning | Mirage | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
 | Add: Markers and crosshair at their target's depth | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
 | Add: Full or half width, and 3D streams | Black Flag Resynced | 3 | 2 | 4 | nobody |  |
@@ -1017,8 +1017,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
-| Find the condition by which Mirage drops its HDR setting at the start, although the display's answer is right | Mirage | 3 | 3 | 3 | nobody |  |
-| Read the scene's depth behind Mirage's markers and move their two draws to it | Mirage | 3 | 3 | 3 | nobody |  |
+| Build the design in FANOUS.md, first in the stand-in: read the depth behind the marker and shift its draw | Mirage | 3 | 3 | 3 | nobody |  |
+| See in the log of dev.3 why Mirage's own list of displays has no HDR | Mirage | 3 | 3 | 3 | nobody |  |
 | Add: Keys to switch it on and off | Shadows, Black Flag Resynced | 2 | 1 | 3 | nobody | a mod that loads in the game |
 | Check live: Keys to switch it on and off | Mirage | 2 | 1 | 3 | nobody |  |
 | Check live: Sharpening with FSR | Mirage | 2 | 1 | 3 | nobody |  |

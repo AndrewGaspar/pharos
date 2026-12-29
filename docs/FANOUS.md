@@ -248,7 +248,10 @@ with resizes, and at full width in HDR10 (it ran through; its pictures weren't m
 
 ## The next starts
 
-The starts run 0.1.0-dev.2, which is dev.1 with the fixed search for a descriptor's heap (`bifrost_ranges.h`); options and `fanous.ini` are the same. Tested without a game on
+**0.1.0-dev.3** is dev.2 with the one-eye window on by default and the HDR log described under "HDR". Its next start checks that window from the beginning, and the script compares
+the title's emblem with the 2D picture instead of trusting the size.
+
+0.1.0-dev.2 is dev.1 with the fixed search for a descriptor's heap (`bifrost_ranges.h`); options and `fanous.ini` are the same. Tested without a game on
 29 December, in software: `bifrost-ranges-test`, `fanous-window-test` and `fanous-hdr-test` pass. `fanous-fg-test` and `fanous-settings-test` on the RTX 5090 as well.
 The fix ran in Mirage (r36, r37); it still has to run in Valhalla before it is merged. **Both starts below are done** (above); the plan stays for what they were meant to show.
 
@@ -284,7 +287,7 @@ Tested with made-up events and a dry run, not with the game.
 
 ### The one-eye window
 
-`[stereo] eye_window=1` (0 without it; only in `fanous.ini`, not on Quiver's page) is what Pharos does for a side-by-side stream, plus the mouse (`src/ports/fanous_window.cpp`). While full side by side
+`[stereo] eye_window=1` (**the default since 0.1.0-dev.3**; only in `fanous.ini`, not on Quiver's page, because full side by side is wrong without it) is what Pharos does for a side-by-side stream, plus the mouse (`src/ports/fanous_window.cpp`). While full side by side
 is on and the game's window covers its monitor, the game itself reads half the window's width, WM_SIZE says half, mouse positions are halved, and changes of the display's mode are answered without making
 them. DXVK, Wine and the mod keep the real window, and the monitor's own size is left alone: Pharos found that faking it squeezes the picture. It hooks Wine's user32, not the game, and only once the
 key is 1. Changed while the game runs, the window is told its size again.
@@ -372,14 +375,36 @@ the game nor in the stand-in, whose icons have such a matrix now.
 The marker is drawn at the character's depth, so this place is probably on the line to the door but too near, and gives the place on
 screen, not yet the depth. The rest, in this order:
 
-1. At the door from r7 and from two other places: does the place land on the marker, and at what distance (`w`)?
-2. If `w` is the door's distance after all, shift the draw by the difference and be done.
-3. Else read the scene's depth at that point of the screen, from the copy that frame generation already makes of DLSS's depth for each eye: one point per
+1. Done (r37): the place lands on the marker, always 2.5 m from the camera. So it needs the scene's depth, and the design below replaces steps 3 and 4.
+3. Read the scene's depth at that point of the screen, from the copy that frame generation already makes of DLSS's depth for each eye: one point per
    marker in a small compute pass, read on the CPU two frames later. This also puts an icon seen through a wall at the wall, as in Valhalla. Without frame generation
    the copy has to be made for this alone.
 4. Shift the viewport for draws with the scene's camera, in each eye by half the difference, and let it glide so that a passing branch doesn't make it jump.
 
 Step 3 needs a card to try, first in the stand-in. The game's icon controllers (below) stay out of it, because of the protected code near them.
+
+### Design: the marker at its target's depth
+
+*Not built.* Numbers from r35 and r37, one door, one card. By the picture the door is about 8.4 m away (3.7 px away from the viewer where the marker at 2.37 m is 4.9 px towards them).
+
+1. **Which draws.** Interface draws that use the scene's camera block (its address is known when the draw is recorded). Not by number: an off-screen arrow takes number 0 and the marker becomes 1.
+2. **Where to look.** The marker's place from its object record, as `[debug] icons=1` reads it, projected with the scene's camera. It is only known when the lists are submitted, after DLSS's call was
+   recorded, so each frame looks where the last frame's markers were.
+3. **How to read the depth.** The depth that Mirage gives DLSS was logged as `R32_FLOAT` (format 41). Such a texture can be copied in part: 5×5 texels per marker into a readback
+   buffer at the DLSS call, with a barrier to COPY_SOURCE and back, and the nearest of them counts. No shader, no descriptor, and it doesn't need frame generation. Read two or three frames later.
+4. **What to keep.** Not the depth but the target's place in the world: camera + ray × depth. A marker belongs to the kept target that it covers on screen, within a few pixels. So the
+   late reading stays right while the camera moves, and the distance for the shift comes from the present camera.
+5. **The shift.** As in the experiment, by the viewport, for that draw only: in each eye half the difference between the disparity at the target's distance and at the marker's own (2.5 m from the camera).
+   The first reading is taken at once, later changes glide over about 0.2 s, so that somebody walking past doesn't make the marker jump.
+6. **When not to shift.** No reading yet; sky; a place at the edge of the screen. There the marker is an arrow's companion, its target isn't on screen, and the depth behind it means nothing (Origins had that fault).
+   Seen only at the right edge, at 0.94 of the width, so the margin has to be found. Marker and arrow then stay together as the game draws them.
+7. **Groups.** The marker and the white dot had places 6 cm apart at the door. Places within 10 cm share one target, else they come apart in depth.
+
+A marker seen through a wall lands on the wall, as in Valhalla. The switch is the shared `stereo.markers`, off until it was seen in the game.
+
+*To test first in the stand-in* (its icons have such records): boards at 6, 9 and 14 m with a marker each, right disparity within 0.5 px, standing and turning; a marker at the edge doesn't move; a board passing in front
+moves it smoothly; no message from the validation layer about the barriers. *Then one start in Mirage:* the door from three places, a person walking past, one far target. *Not known:* enemies' markers and
+objectives far away, whether every marker uses the scene's camera, and the depth's state at the DLSS call.
 
 **Correction:** this file said that Mirage draws many icons with one indirect draw, so that no draw could be told apart. That was a
 misreading of the same frame. The interface has 15 indirect draws there, and the compute pass that writes their arguments
@@ -441,8 +466,8 @@ half of it. **The game's samplers have no texture bias** (`MipLODBias` 0) at Nat
 
 ## HDR
 
-**Frame generation and 3D in HDR10 are built and checked in the stand-in program. Mirage itself stayed in SDR on a lab display in HDR (r34),
-and why isn't known.**
+**Frame generation and 3D in HDR10 are built and checked in the stand-in program. Mirage itself stayed in SDR on a lab display in HDR (r34, r36):
+it finds its display not in HDR and switches its own setting off. Why it finds that isn't known.**
 
 *Live, r34* (1920×1080@60, `display.hdr=on`, `HDREnabled=1` in ACMirage.ini, 2D with frame generation):
 
@@ -453,7 +478,28 @@ and why isn't known.**
 - Fanous neither answers nor changes the game's question about the display, `IDXGIOutput6::GetDesc1` (static). Whether the game got the wrong
   answer, or dropped `HDREnabled` when it read the file, wasn't logged.
 
-**The next start logs what decides it:** with `[debug] settings=1`, `HDREnabled` in the file and in the game's settings, `DXVK_HDR`, whether Wine
+**What Mirage checks** (*static*, 29 December, ACMirage.exe 1.1.1, ordinary code only):
+
+1. It reads `HDREnabled` from ACMirage.ini into its settings (0x387a6b9), without a condition of its own.
+2. It keeps a list of displays with an HDR byte each (made at 0x3c169b0). Bit 0: `IDXGIOutput6::GetDesc1` said G2084 P2020 **when the list was made**. Bit 1: NVAPI
+   (`NvAPI_DISP_GetDisplayIdByDisplayName`, `NvAPI_Disp_GetHdrCapabilities`) says that the display takes HDR10. Bit 2: AMD's FreeSync 2.
+3. When it makes the swapchain (0x3c19de0) it looks up its display in that list (0x3c14660). Borderless and windowed need bit 0. Exclusive fullscreen takes any of the three. If the
+   answer is no, it sets `HDREnabled` and `Freesync2Enabled` to 0 and saves the file.
+
+That fits r36, where the file was written 6 ms after the swapchain's size was logged, with 0. The mod's own question 0.1 s later got the right answer. So either the list was made while the
+answer was still another one, or the game looked at another display. Windows' HDR switch and `QueryDisplayConfig` play no part in this check. **Not known: which of the two it is.**
+
+**With `[debug] settings=1` dev.3 logs it,** without a hook: a thread reads the game's list and the file every 5 ms from the start of the game, says when either changes, and asks DXGI itself at the moment
+the list appears. The start script reads the file right after writing it and right before the launch.
+
+| dev.3's log says | Then |
+|---|---|
+| the list has flags 0 and DXGI said something else than G2084 P2020 at that moment | too early: Proton or gamescope has the answer later. See what the game does when the list is made again |
+| the list has flags 0 although DXGI said G2084 P2020 at that moment | the game asks something else than the code above: read how it walks through the outputs |
+| the display's flags are 2 | exclusive fullscreen (`WindowMode=3`) would do |
+| the flags have bit 0 and `HDREnabled` still goes to 0 | the check looks at another display, or something else switches it off |
+
+*The log lines before dev.3:* with `[debug] settings=1`, `HDREnabled` in the file and in the game's settings, `DXVK_HDR`, whether Wine
 says that its display is in HDR, and DXVK's answer to `GetDesc1`; again whenever `HDREnabled` changes (`src/ports/fanous_hdr.cpp`). The answer to
 `CheckColorSpaceSupport` isn't logged: that would need the game's swapchain, in code shared with Bifrost.
 

@@ -197,6 +197,7 @@ void scale_preinit() {
     if (const auto value = settle(s, S.applied[i], now))
       S.written += WritePrivateProfileStringW(L"Graphics", s.game, value->c_str(), game_ini().c_str()) != FALSE;
   }
+  if (option(L"debug", L"settings", 0)) fanous::watch_hdr(game_ini());
 }
 
 // Where the saved record keeps HDREnabled (docs/FANOUS.md, "HDR").
