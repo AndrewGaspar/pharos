@@ -1,0 +1,152 @@
+# DLSS 5 (3D-Guided Neural Rendering) in Origins
+
+Status, 2026-12-29: **a private test is decided and being prepared. Nothing of DLSS 5 has run here yet, in a test
+program or in a game, and Pharos has no code for it.** The person who owns this project decided on 2026-12-29 that the
+library from NVIDIA's RTX Remix may be used for a private test with Origins, although the licence doesn't clearly allow
+it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a release or a
+package. A check that refuses us is reported, not got round.
+
+How each point was established: **documented** (NVIDIA's pages, repositories or staff), **static** (files read here,
+nothing run), **reported** (third parties, not checked here), **inferred** (our conclusion, untested).
+
+## What it is
+
+| Point | Finding | Established |
+| --- | --- | --- |
+| What it does | Repaints a finished frame with a neural network: light, materials, skin, hair. One frame in, one frame out. It is separate from super resolution, ray reconstruction and frame generation, and can be combined with them | documented ([launch article](https://www.nvidia.com/en-us/geforce/news/dlss-5-3d-guided-neural-rendering/)) |
+| Names | "DLSS NR" in the interfaces: Streamline feature 1004 `kFeatureDLSS_NR`, plugin `sl.dlss_nr`, library `nvngx_dlssnr.dll` | documented (Streamline 2.14.16 header and changelog) |
+| Place in the frame | "The final rendering stage". RTX Remix gives it the tone-mapped picture and speaks of its "LDR-domain processing" | documented (article; [Remix source](https://github.com/NVIDIAGameWorks/dxvk-remix/blob/main/src/dxvk/rtx_render/rtx_dlss_neural_rendering.h)) |
+| Inputs | Article: colour and motion vectors. Remix passes colour, motion, depth, a control mask, jitter and a history reset. Which of them are compulsory isn't stated | documented |
+| Output | A picture. Remix creates the feature with one size, the display size, and gives the size of each buffer separately | documented (Remix source) |
+| Controls | Intensity, structure, tone, three models (A, B, C), automatic character mask with its own strength, a mask per pixel. Remix's defaults: 1.0, 0.7, 0.3, A, on, 0.5 | documented (Remix source) |
+| Cards | GeForce RTX 50 and RTX Spark; RTX 40 is promised | documented for RTX 50, reported for RTX 40 |
+| Driver | 616.64 (Windows) for the first game, 616.92 for RTX Remix 1.6 | documented |
+| Time | At 4K, first model: 7.9 ms on an RTX 5090, 22.1 ms on a 5070. Newer model: 3.8 and 12.0 ms. NVIDIA gives no milliseconds | reported (TechSpot, read in search results only) |
+| Memory | NVIDIA says its October model needs 20 % less at 4K, without an absolute figure | documented; the amount is unknown |
+| APIs | The library is called through NGX: Vulkan in Remix. It exports a full set of functions for Direct3D 11, Direct3D 12, Vulkan and CUDA. That an export exists doesn't prove that it works | Vulkan documented, the exports static |
+
+## How it can be had
+
+- **There is no public SDK.** NVIDIA's moderator, 2026-11-09: "The DLSS 5 SDK is not available for public access yet.
+  There is no evaluation license or otherwise preview related release available. Current DLSS 5 solutions are in close
+  cooperation with developer partners only"
+  ([thread](https://forums.developer.nvidia.com/t/official-dlss-5-neural-rendering-plugin-access-for-unreal-engine-5-8-2/382731)).
+  On 2026-11-20 the same person doubted "it will be another year of wait". Nothing newer was found up to 2026-12-29.
+- **The public SDKs leave it out** (static): no NR file in the trees of Streamline 2.14.16 or DLSS 310.9.16, and no NR
+  definition in the DLSS headers we fetch. Streamline's changelog and header name the feature.
+- **RTX Remix has it** (documented, static). Remix 1.6.1 (2026-10-23) is a public NVIDIA release. We downloaded it from
+  NVIDIA's GitHub page, checked it against the checksum there, kept `nvngx_dlssnr.dll` and the licences outside the
+  repository and deleted the rest. The library: 266,424,944 bytes, SHA-256
+  `2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f`. Its embedded signature names NVIDIA Corporation
+  (DigiCert), and the file's Authenticode hash is the one in that signature; the certificate chain wasn't checked.
+- **The headers are not to be had.** Remix's own code is MIT and shows every call, but the headers it includes
+  (`nvsdk_ngx_defs_dlssnr.h` and the helpers) are in a separate build package, `rtx-remix-ngx_sdk_dlnr` version 2. Its
+  server answered 403 "Request blocked", for that and every other package tried. We count that as a refusal and left it.
+- **A game on rayblaster has it** (static): Hogwarts Legacy ships the same file (same SHA-256) with Streamline.
+- **Licence.** Remix lists the NVIDIA RTX SDKs licence for its SDK parts, "if and when made available to you under this
+  license". Whether that lets another program use the library taken out of Remix isn't said, and the moderator's answer
+  came after that Remix release. The licence also forbids reverse engineering and getting round technical limits.
+
+## The check on the caller
+
+Reported by several of the projects below; NVIDIA documents nothing about it. The library accepts calls only from a
+module whose path contains `nvngx.dll`, which is the driver's NGX core (`_nvngx.dll`). Anyone else gets `PlatformError`,
+0xBAD00002. So there are two ways in:
+
+- **Through the driver's core**, as RTX Remix does and as Pharos does for super resolution and frame generation. The
+  program gives the core its own identity and the library's folder; the core checks the signature and calls the library.
+  Nothing is got round. **This is the only way we use**, under Pharos's own application number, never Remix's.
+- **Past the core**, straight into the library. That works only with a helper named to look like the core, or by faking
+  the module's name in memory. We don't do that.
+
+Two things could still stop the clean way:
+
+**It was refused once on Windows** (reported,
+[thread](https://forums.developer.nvidia.com/t/dlss-neural-rendering-d3d12-requirements-succeed-scratch-returns-platformerror-with-the-public-sdk-and-an-own-custom-project/386937),
+unanswered): public SDK, own project ID, Direct3D 12, the same 310.9.16, driver 621.01, RTX 5060 Ti. The question for the
+requirements succeeded, the one for the scratch buffer's size returned `PlatformError`, and the developer stopped there
+without trying to create the feature. The two projects below that go this way report success; in the files we read they
+don't ask for that size.
+
+**Proton.** addon-dlssnr-linux reports that on Proton the way through the core fails with `OutOfDate` (0xBAD0000C), and blames the NGX updater, which doesn't run there; a second Linux project repeats it. They
+used an older library (310.8) and, for the first, driver 610.57.04. We have 310.9.16 and 620.85.02. We found no report of
+310.9.16 through the core under Proton, good or bad.
+
+## Prior art
+
+Many open projects exist, and most of them take the way past the core. Read on 2026-12-29, source or README; nothing of
+theirs was run. "Ours to follow" means only that its way in is clean; code is copied only where the licence allows it.
+
+| Project | Licence | API | Way in | For us |
+| --- | --- | --- | --- | --- |
+| [RTX Remix](https://github.com/NVIDIAGameWorks/dxvk-remix) | MIT | Vulkan | the core, as Remix | the reference |
+| [Q2RTX-MOD](https://github.com/mstewart248/Q2RTX-MOD) | unclear (mixed) | Vulkan, Direct3D 12 | the core, with its own project ID and the signed 310.9.16. Until November it used a helper; its author then changed it to Remix's way | **ours to follow.** Vulkan reported working on Windows; its Direct3D 12 code says "not yet confirmed on hardware" |
+| [d2r-engine](https://github.com/5andr0/d2r-engine) | AGPL-3.0 | Direct3D 12, Vulkan | the core, through NVIDIA's own loader, with its own project ID and the signed library | **ours to follow** (Windows only; its author calls the path working, no figures) |
+| [addon-dlssnr-linux](https://github.com/NapXDD/addon-dlssnr-linux) | GPL-3.0 | Direct3D 12 | helper named like the core | left out. Useful: runs under Proton on an RTX 5070 |
+| [dlss5-linux](https://github.com/pantsoftime/dlss5-linux) | unclear | several | installer for others' tools and "a leaked NVIDIA runtime", in its own words | left out. Useful: 4.9 to 6.3 ms at 3840x1440 under Proton |
+| [DLSS5VKLayer](https://github.com/bmitch87/DLSS5VKLayer), [OpenRemix](https://github.com/OpenRenderCollective/OpenRemix), [UnityDLSSNR](https://github.com/Kuan-Mi/UnityDLSSNR) | AGPL-3.0, Apache-2.0, MIT | Vulkan, Vulkan, Direct3D 12 | fake the module's name in memory | left out |
+| [DLSS5ForUE5](https://github.com/praveenkumarappu/DLSS5ForUE5) | MIT | Direct3D 12 | straight into the library, from a folder with `nvngx` in its name | left out |
+| [neural-upstream](https://github.com/matiasLombo/neural-upstream), [video2dlssnr](https://github.com/DaniilSokolyuk/video2dlssnr), [DLSS5-Reshade-AIO](https://github.com/kibblerz/DLSS5-Reshade-AIO), [ComfyUI-DLSS5-NR-Linux](https://github.com/kos94ok/ComfyUI-DLSS5-NR-Linux) | MIT, MIT, Apache-2.0, MIT | several | helper or file named like the core; the first also rebuilds the library for RTX 40 | left out |
+| [dlss5-bridge](https://github.com/NIGos/dlss5-bridge) | MIT | Direct3D 11 to 12 | none of its own: copies a Direct3D 11 game's DLSS inputs to a private Direct3D 12 device for a closed add-on | the bridge idea is the one our frame generation has; it can also change the driver's loader in memory, which we leave out |
+
+Also left out, unread: patchers, signature repairers, one-click installers of the leaked library, and ports of the
+extracted network to AMD, Intel or Apple.
+
+**Nobody we found calls it through the core on Direct3D 11.** Ours would be the first try, so a refusal there says
+nothing about Direct3D 12.
+
+What they add to the call (reported, and consistent between Q2RTX-MOD, d2r-engine and Remix):
+
+- NGX feature 18. The parameter block must be the core's *capability* block; a freshly allocated one fails with
+  `UnableToInitializeFeature` (addon-dlssnr-linux). Pharos allocates a fresh one for super resolution.
+- Parameters start with `DLSSNR.`: `Width`, `Height`, `Hint.Render.Preset` at creation; `Color`, `Output`, `Depth`,
+  `MVec`, `ControlMask`, a `…SubrectBaseX/BaseY/Width/Height` for each, `MVecScaleX/Y`, `DepthInverted`, `Reset`,
+  `Enabled`, `Intensity`, `LocalStructureStrength`, `LocalToneStrength`, `Style`, `UseAutoMask`, `MaskBlendMode`,
+  `SkinStructureStrength` and `UICorrection` per frame.
+- Preset 2 is the light, fast network, which Remix always uses; 1 is the full one; 0 is the library's choice.
+- The picture should be sRGB-encoded, as in an SDR game. Fed linear colour, it swung between red and washed-out blue.
+- The library itself states the card it needs: architecture 0x1B0, RTX 50. NGX can be asked for that before anything is
+  created, which makes a good first question for the test.
+
+## Our machines (static)
+
+Both have driver 620.85.02, above the minimum. Its NGX core for Proton (`_nvngx.dll`) already contains the names
+`dlssnr` and `DLSSNR.Available`; the driver brings no NR library. The driver's NGX updater also names `dlssnr`, but it is
+off by default and what it would fetch is unknown. GE-Proton11-12 has dxvk-nvapi 0.9.3, which knows the NR driver settings.
+
+Under Proton, DLSS 5 is **reported** to run on RTX 50 cards, through community tools. A crash in the calls it needs on
+vkd3d-proton was traced by its reporters to ReShade, not to Proton
+([dxvk-nvapi 393](https://github.com/jp7677/dxvk-nvapi/issues/393)). Nobody has checked it here.
+
+## Fit with Origins
+
+| Input | In Pharos today |
+| --- | --- |
+| Tone-mapped picture without the HUD | yes: Origins tone-maps before its TAA, so the output of DLSS super resolution is already that, at display size |
+| Motion vectors | yes, render size, in parts of the screen; the scale turns them into pixels, as for DLSS |
+| Depth | yes, render size, reversed; the call has a switch for that |
+| Jitter, reset | yes |
+| Mask per pixel | no. The automatic mask may do for a first test |
+
+The place would be between super resolution and the HUD, so the HUD stays untouched (inferred). Stereo would need one
+history and the full cost per eye. Our HDR output would need a second look, because Remix handles bright areas specially.
+
+Three routes, none tried:
+
+1. **NGX on Direct3D 11**, as Pharos calls super resolution. The simplest, if the exports work.
+2. **NGX on Direct3D 12** beside the game, as our frame generation does. This border is solved; it costs copies.
+3. **NGX on Vulkan** on DXVK's device, which is what Remix does on Windows. Our Vulkan route for frame generation never
+   wrote its picture under Proton (FRAME_GENERATION.md, "Vulkan route"), so this is the riskiest.
+
+## Next steps
+
+1. A stand-in program, without the game: ask NGX what the feature needs, create it, evaluate a still picture with motion
+   and depth, save on and off, measure time and memory. Always through the driver's core and under our own number;
+   route 1, then 2. Stop at any refusal by caller, identity, signature or card. An `OutOfDate` under Proton would end the
+   clean way for now, and be the finding.
+2. A switch in Pharos, off by default and for the lab only: super resolution's output goes through DLSS 5 before the HUD.
+   It isn't built into any package.
+3. If both routes are refused: Hogwarts Legacy, unmodified, with its "Neural Rendering" option on and off, shows whether
+   card, driver and Proton can do it at all.
+4. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
+   separate decision.

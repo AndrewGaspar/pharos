@@ -39,6 +39,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | **yes** | lab | lab | **yes** | lab | built | game | game |
 | Quality modes and render scale during play | lab | lab | lab | lab | lab | built | ? | ? |
 | FSR 3.1 upscaling | **yes** | **yes** | lab | lab | built | on paper | on paper | on paper |
+| DLSS 5 neural rendering | no | no | no | no | no | no | no | no |
 | Sharpening with FSR | lab | lab | lab | built | built | built | on paper | on paper |
 | DLSS model choice | lab | built | lab | built | built | ? | no | no |
 | Clean moving people and vehicles | lab | lab | lab | no | no | ? | ? | ? |
@@ -50,6 +51,7 @@ table in every game, with about the same experience. This page is written by `sc
 - **DLSS Super Resolution and DLAA:** NVIDIA's upscaler, or its anti-aliasing at full resolution, in place of the game's own. Options: `upscaler.enabled`, `upscaler.backend`.
 - **Quality modes and render scale during play:** Quality, Balanced, Performance or an exact scale, applied while the game runs. Options: `upscaler.quality`, `upscaler.render_scale`.
 - **FSR 3.1 upscaling:** AMD's upscaler and native anti-aliasing, for cards without DLSS, chosen by itself. Options: `upscaler.fsr_fp16`. Uses the options of: DLSS Super Resolution and DLAA.
+- **DLSS 5 neural rendering:** NVIDIA's network that repaints light, skin and materials in the finished picture. RTX 50 cards.
 - **Sharpening with FSR:** A slider for FSR's sharpening pass. DLSS has no sharpening option in any mod. Options: `upscaler.fsr_sharpness`, `upscaler.sharpness`.
 - **DLSS model choice:** Pick the DLSS model (preset) during play. Options: `upscaler.preset`.
 - **Clean moving people and vehicles:** The upscaler and frame generation know how each object moves, so walkers and carriages don't smear.
@@ -230,9 +232,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Origins (Pharos)
 
-9 **yes**, 32 lab, 1 built, 2 game, 14 no, 2 n/a, 7 ?.
+9 **yes**, 32 lab, 1 built, 2 game, 15 no, 2 n/a, 7 ?.
 
-**Missing:** Camera distance; Field of view; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Learn More pages drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone.
+**Missing:** DLSS 5 neural rendering; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Learn More pages drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone.
 
 **Built, not checked:** Base frame rate and multiplier in Quiver's HUD.
 
@@ -254,6 +256,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | **yes** |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Pharos with the user's settings: DLSS preset M"; [README.md](../README.md) "Pharos results" |
 | Quality modes and render scale during play | lab |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Render scale (PixelDensity) while the game runs" |
 | FSR 3.1 upscaling | **yes** |  | [FSR.md](FSR.md) "that Origins' world map is clean while panning and zooming"; r94 |
+| DLSS 5 neural rendering | no | Decided 2026-12-29: a private test may use the library from NVIDIA's RTX Remix, which is never shipped. Nothing has run. | [DLSS5.md](DLSS5.md) "a private test is decided" |
 | Sharpening with FSR | lab |  | [FSR.md](FSR.md) "FSR's RCAS pass" |
 | DLSS model choice | lab |  | [README.md](../README.md) "DLSS, preset M (DLSS 4.5)" |
 | Clean moving people and vehicles | lab | The game's own motion vectors. | [README.md](../README.md) "decodes the engine's packed" |
@@ -323,9 +326,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Odyssey (Aegis)
 
-11 **yes**, 28 lab, 6 built, 3 game, 10 no, 3 n/a, 6 ?.
+11 **yes**, 28 lab, 6 built, 3 game, 11 no, 3 n/a, 6 ?.
 
-**Missing:** Frame generation in 3D; Head-tracked window; OpenXR headsets; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Longer draw distance; Bigger crowds; Steam Deck presets; Teleport in the lab.
+**Missing:** DLSS 5 neural rendering; Frame generation in 3D; Head-tracked window; OpenXR headsets; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Longer draw distance; Bigger crowds; Steam Deck presets; Teleport in the lab.
 
 **Built, not checked:** DLSS model choice; Full or half width, and 3D streams; 3D with FSR; Keys to switch it on and off; Base frame rate and multiplier in Quiver's HUD; Diagnostic views and switches.
 
@@ -340,6 +343,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | lab | The person's phone sessions ran it too, but the docs quote no verdict on it. | [PORTS.md](PORTS.md) "Run r10 saw eight jitter positions"; r105 |
 | Quality modes and render scale during play | lab |  | [PORTS.md](PORTS.md) "gave renders of 854×480, 1280×720, 742×418 and 640×360"; r105 |
 | FSR 3.1 upscaling | **yes** |  | [FSR.md](FSR.md) "reported that Odyssey no longer boils"; r32 |
+| DLSS 5 neural rendering | no |  |  |
 | Sharpening with FSR | lab |  | [FSR.md](FSR.md), Aegis verification; r32 |
 | DLSS model choice | built | No run in the docs names a preset change in Odyssey. | static: shared with Origins |
 | Clean moving people and vehicles | lab | The game's own motion vectors. | [PORTS.md](PORTS.md), Aegis; static: the Origins renderer |
@@ -409,9 +413,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Valhalla (Bifrost)
 
-25 lab, 2 built, 25 no, 2 n/a, 13 ?.
+25 lab, 2 built, 26 no, 2 n/a, 13 ?.
 
-**Missing:** Frame generation in HDR; Frame generation in 3D; NVIDIA Reflex; Frame-rate cap; Head-tracked window; OpenXR headsets; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Learn More pages drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
+**Missing:** DLSS 5 neural rendering; Frame generation in HDR; Frame generation in 3D; NVIDIA Reflex; Frame-rate cap; Head-tracked window; OpenXR headsets; Camera distance; Field of view; The game's graphics settings in the Quiver panel; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Learn More pages drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
 **Built, not checked:** Full or half width, and 3D streams; 3D with FSR.
 
@@ -431,6 +435,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | lab |  | [PORTS.md](PORTS.md) "Run r19 showed scene differences on Eivor"; r18, r74 |
 | Quality modes and render scale during play | lab |  | [PORTS.md](PORTS.md) "Render scale"; r74, r75, r78 |
 | FSR 3.1 upscaling | lab | AMD's signed library, so no 16-bit switch. No real AMD card has run it. | [FSR.md](FSR.md) "The AMD path was simulated with a DXVK vendor"; r83 to r86 |
+| DLSS 5 neural rendering | no |  |  |
 | Sharpening with FSR | lab |  | [FSR.md](FSR.md), Bifrost verification; r84 |
 | DLSS model choice | lab |  | [PORTS.md](PORTS.md) "The DLSS preset can also change during play"; r43 |
 | Clean moving people and vehicles | lab |  | [PORTS.md](PORTS.md) "decodes packed motion to previous-minus-current UV coordinates" |
@@ -500,9 +505,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Syndicate (Gaslight)
 
-3 **yes**, 26 lab, 5 built, 2 game, 24 no, 4 n/a, 3 ?.
+3 **yes**, 26 lab, 5 built, 2 game, 25 no, 4 n/a, 3 ?.
 
-**Missing:** Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
+**Missing:** DLSS 5 neural rendering; Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
 **Built, not checked:** Sharpening with FSR; DLSS model choice; 3D with FSR; Base frame rate and multiplier in Quiver's HUD; Works without an NVIDIA card.
 
@@ -521,6 +526,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | **yes** |  | [GASLIGHT.md](GASLIGHT.md) "the person's run: rayblaster, 5120×1440@240 exclusive fullscreen"; r88 to r92 |
 | Quality modes and render scale during play | lab | In HDR the scale is read at the start of the game. | [GASLIGHT.md](GASLIGHT.md) "Live render scale"; r88 to r91 |
 | FSR 3.1 upscaling | lab | SDR only. On a simulated AMD card the game's own picture was corrupt (r12). | [FSR.md](FSR.md) "Verification (Gaslight, framework RTX 5070 Laptop, lab, 2026-12-12)"; r11, r13, r15 |
+| DLSS 5 neural rendering | no |  |  |
 | Sharpening with FSR | built | Listed as not verified by eye. | [FSR.md](FSR.md) "not compared visually" |
 | DLSS model choice | built | No run in the docs names a preset change in Syndicate. | static: read during play ([GASLIGHT.md](GASLIGHT.md), options) |
 | Clean moving people and vehicles | no | Motion comes from the camera and depth only. | [GASLIGHT.md](GASLIGHT.md) "artefacts (soft detail, occasional short trails" |
@@ -590,9 +596,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Unity (Lumière)
 
-1 **yes**, 26 lab, 7 built, 1 game, 25 no, 4 n/a, 3 ?.
+1 **yes**, 26 lab, 7 built, 1 game, 26 no, 4 n/a, 3 ?.
 
-**Missing:** Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; HUD in the middle 16:9; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
+**Missing:** DLSS 5 neural rendering; Clean moving people and vehicles; Sharp textures at low render scales; HDR in 3D; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; HUD in the middle 16:9; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
 **Built, not checked:** FSR 3.1 upscaling; Sharpening with FSR; DLSS model choice; FSR frame generation; 3D with FSR; Base frame rate and multiplier in Quiver's HUD; Works without an NVIDIA card.
 
@@ -607,6 +613,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | lab |  | [LUMIERE.md](LUMIERE.md) "SR results (measured)"; r23 to r60 |
 | Quality modes and render scale during play | lab | In HDR the scale is read at the start of the game. | [LUMIERE.md](LUMIERE.md) "a live DLSS"; r44, r45, r54 |
 | FSR 3.1 upscaling | built | The runs to do are listed in FSR.md. | [LUMIERE.md](LUMIERE.md) "FSR 3.1 (built, not run in Unity)" |
+| DLSS 5 neural rendering | no |  |  |
 | Sharpening with FSR | built |  | static: shared with Syndicate |
 | DLSS model choice | built | No run in the docs names a preset change in Unity. | static: shared with Syndicate |
 | Clean moving people and vehicles | no | Motion comes from the camera and depth only. | [LUMIERE.md](LUMIERE.md) "Motion inputs" |
@@ -676,9 +683,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Mirage (Fanous)
 
-4 lab, 13 built, 9 on paper, 23 no, 2 n/a, 16 ?.
+4 lab, 13 built, 9 on paper, 24 no, 2 n/a, 16 ?.
 
-**Missing:** Sharp textures at low render scales; HDR in 3D; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Settings in the Quiver panel; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
+**Missing:** DLSS 5 neural rendering; Sharp textures at low render scales; HDR in 3D; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Settings in the Quiver panel; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
 **Built, not checked:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Automatic frame-rate cap with frame generation; Frame generation in 3D; Stereo 3D; Full or half width, and 3D streams; The game's graphics settings in the Quiver panel; Keys to switch it on and off; Skip intro videos; Works with the game's saved shaders; Frame recorder; Diagnostic views and switches.
 
@@ -695,6 +702,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | built | The game's own DLSS works; choosing the upscaler from Quiver is built, not run. Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26, r31). | r12, r13, r31 |
 | Quality modes and render scale during play | built | Native and Quality were seen working. The game's menu has three lower levels, but which value stands for which isn't known, so they aren't offered. The resolution scale is greyed out with DLSS on. Setting it from Quiver, for the next start, works in the lab (r36, r37); the game's menu doesn't show it. | [FANOUS.md](FANOUS.md) "half size where a third was expected"; r12, r26, r31, r35 |
 | FSR 3.1 upscaling | on paper | Its menu offers FSR 3. | menu, r1 |
+| DLSS 5 neural rendering | no |  |  |
 | Sharpening with FSR | built | One strength slider. Whether it acts with every upscaler is open. Setting it from Quiver, for the next start, is built, not run. | menu, r1; static: the sharpening keys in ACMirage.ini |
 | DLSS model choice | ? |  |  |
 | Clean moving people and vehicles | ? |  |  |
@@ -764,9 +772,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Shadows (Andon)
 
-1 built, 1 game, 9 on paper, 37 no, 2 n/a, 17 ?.
+1 built, 1 game, 9 on paper, 38 no, 2 n/a, 17 ?.
 
-**Missing:** DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS 5 neural rendering; DLSS model choice; 2× to 6× and an automatic multiplier; Frame generation in 3D; HDR in 3D; Stereo 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Cinematics without black bars; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
 **Built, not checked:** Skip intro videos.
 
@@ -781,6 +789,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | game | Set in the game's menu with NVIDIA's library loaded; its render size hasn't been read. FSR, XeSS and its own TAA are on paper. | [SHADOWS.md](SHADOWS.md) "DLSS Quality was set"; r4 |
 | Quality modes and render scale during play | ? | The settings file has the modes. | [SHADOWS.md](SHADOWS.md) "Which keys apply without a restart is unknown" |
 | FSR 3.1 upscaling | on paper | FSR 3.1 generation. | [SHADOWS.md](SHADOWS.md) "FidelityFX (upscaling and frame generation)" |
+| DLSS 5 neural rendering | no |  | static: no neural rendering library in its folder |
 | Sharpening with FSR | on paper | A key in its settings file; whether it is for FSR only is unknown. | [SHADOWS.md](SHADOWS.md) "`sharpness_factor`" |
 | DLSS model choice | no |  | [SHADOWS.md](SHADOWS.md) "There is no multiplier for frame generation and no DLSS preset" |
 | Clean moving people and vehicles | ? |  |  |
@@ -850,9 +859,9 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Black Flag Resynced (Sternlight)
 
-3 built, 2 game, 14 on paper, 33 no, 2 n/a, 13 ?.
+3 built, 2 game, 14 on paper, 34 no, 2 n/a, 13 ?.
 
-**Missing:** DLSS model choice; HDR in 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
+**Missing:** DLSS 5 neural rendering; DLSS model choice; HDR in 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
 **Built, not checked:** Frame generation in 3D; Stereo 3D; Skip intro videos.
 
@@ -871,6 +880,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | game | Its menu also offers FSR, XeSS and its own TAA. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "DLSS runs through Streamline in the world"; r5 |
 | Quality modes and render scale during play | ? | The settings file has the modes and an exact scale. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "many need a restart or a checkpoint reload" |
 | FSR 3.1 upscaling | on paper | Which FSR runs on an NVIDIA card is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "ships, 4.0.3 library" |
+| DLSS 5 neural rendering | no |  | static: no neural rendering library in its folder |
 | Sharpening with FSR | on paper | As Shadows. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`sharpness_factor`" |
 | DLSS model choice | no |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "DLSS model preset choice \| missing"; menus only, r1 |
 | Clean moving people and vehicles | ? |  |  |
@@ -1032,6 +1042,9 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find the values of Mirage's Balanced, Performance and Ultra Performance: one start at 1920x1080, reading the menu | Mirage | 2 | 1 | 3 | nobody |  |
 | Add: Camera distance | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
 | Add: Cinematics without black bars | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
+| Add: DLSS 5 neural rendering | Black Flag Resynced | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Mirage | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
 | Add: Head-tracked window | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
 | Add: Head-tracked window | Mirage | 3 | 4 | 2 | nobody |  |
 | Add: OpenXR headsets | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
@@ -1138,9 +1151,14 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Camera distance | Odyssey | 3 | 4 | 2 | nobody |  |
 | Add: Camera distance | Origins | 3 | 4 | 2 | nobody |  |
 | Add: Camera distance | Valhalla | 3 | 4 | 2 | nobody |  |
+| Add: DLSS 5 neural rendering | Odyssey | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Syndicate | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Unity | 3 | 4 | 2 | nobody | the private test in Origins |
+| Add: DLSS 5 neural rendering | Valhalla | 3 | 4 | 2 | nobody | the private test in Origins |
 | Add: Head-tracked window | Odyssey | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: Head-tracked window | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: OpenXR headsets | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-headset check in Origins |
+| a test program through the driver's NGX core, then a lab-only switch *(in progress: worktree-agent-ae1e99236c4f351e6)* | Origins | 3 | 4 | 2 | nobody |  |
 | Find the game's own words for the phone menus' English labels | Odyssey | 2 | 2 | 2 | nobody |  |
 | Add: Bigger crowds | Syndicate | 3 | 5 | 1 | nobody |  |
 | Add: Bigger crowds | Valhalla | 3 | 5 | 1 | nobody |  |
