@@ -114,4 +114,4 @@ The save stands on the ship before "Take the wheel". Only the first three rows h
 
 **New Game+** is in the main menu too. What it asks for isn't in Ubisoft's [patch notes](https://news.ubisoft.com/en-us/article/5Z1RxwznM6CcrkSEVoibmh); not tried.
 
-**To get fixtures:** one start of the unmodified game from `opening-ship`: win the battle, and after each autosave that lands in a new place stop the game and save the fixture. The battle has been tried only for its memory use, so give up after 12 minutes.
+**To get fixtures** (agreed, for the day after start A, daylight included): one start of the unmodified game from `opening-ship`. First the benchmark, to see which places it shows and that it runs by itself; then win the battle, and after each autosave that lands in a new place stop the game and save the fixture. The battle has been tried only for its memory use, so give up after 12 minutes.
