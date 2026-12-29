@@ -46,7 +46,8 @@ eye="$shade own 5 512 5 shade"
 rules=("$main" "$eye")
 broken=  # a run that is meant to be wrong may also crash: never on a card
 dll=${EYES_DLL:-$build/ports/anvil12-eyes/d3d12.dll}
-programs=("$dll" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
+mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
+programs=("$dll" "$mod" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$streamline" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
   local name=$1 dir=$work/$1 set=$2 from faults; shift 2
@@ -54,7 +55,13 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   from=$(date '+%Y-%m-%d %H:%M:%S')
   rm -rf "$dir"; mkdir -p "$dir"
   cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$dir/"
-  if [[ $set != none ]]; then
+  cp "$streamline" "$dir/"; cp "$streamline" "$dir/amd_fidelityfx_framegeneration_dx12.dll"
+  if [[ -n ${MOD:-} ]]; then  # the mod with the settings it ships, and those of this run in their place
+    cp "$mod" "$dir/"; cp "$root/dist/sternlight.ini" "$dir/"; printf '%s\n' "${rules[@]}" > "$dir/sternlight-rows.txt"
+    local one; for one in $set; do
+      if grep -q "^${one%%=*}=" "$dir/sternlight.ini"; then sed -i "s/^${one%%=*}=.*/$one/" "$dir/sternlight.ini"; else echo "$one" >> "$dir/sternlight.ini"; fi
+    done
+  elif [[ $set != none ]]; then
     [[ $set == *groups=* || -n ${NO_GROUPS:-} ]] || set+=' groups=main,own'
     [[ $1 != load ]] || set+=" report=60 helpers=${HELPERS:-5}"
     cp "$dll" "$dir/"
@@ -130,7 +137,7 @@ if [[ $what != load ]]; then
   fi
 
   # 3D switched on while it runs. The base looks at its settings every 16 frames.
-  said() { grep -q "$2" "$work/$1/anvil12-eyes.log"; }
+  said() { grep -qs "$2" "$work/$1/"{anvil12-eyes,sternlight}.log; }
   run switched-still 'stereo=1 after=40 distance=0 compare=20' picture 200 0 eye
   [[ $(left switched-still) == "$(left plain)" ]] || bad "switching 3D on changes the left eye"
   all_equal switched-still 100 || bad "switched on: the eyes differ although they stand in the same place"
@@ -322,6 +329,51 @@ if [[ $what != load ]]; then
     wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/side-validated/validation.txt" | sort | uniq -c || true)
     [[ -z $wrong ]] || bad "while the pair is drawn a texture isn't in the state the base says, or goes while it is used:" $wrong
   fi
+  # Another quality level in the game's menu, three times, with 3D on: a new feature, another texture for its result, once a smaller one.
+  EYES_DLSS=10 EYES_LEVELS=1 run levels-beside none picture 200 0.1 eye
+  EYES_DLSS=10 EYES_LEVELS=1 run levels 'stereo=1 after=40 distance=0.1 dlss=1' picture 200 0 eye
+  LEVELS=64 same levels levels-beside 5 && [[ $(grep -c 'history begins anew' "$work/levels/anvil12-eyes.log") == 4 ]] || bad "another quality level of DLSS makes the right eye wrong"
+  [[ $(grep -c '3D goes off\|starts again' "$work/levels/anvil12-eyes.log") == 0 ]] || bad "another quality level of DLSS interrupts 3D"
+  # The right eye's can't be made: 3D goes off and the game goes on as without it.
+  EYES_DLSS=10 EYES_NGX_FAILS=2 run dlss-fails 'stereo=1 after=40 distance=0 dlss=1' picture 200 0 eye
+  said dlss-fails "3D goes off: the right eye's DLSS can't be made" && said dlss-fails 'all copies given back' && [[ $(left dlss-fails) == "$(left dlss-plain)" ]] || bad "the right eye's DLSS can't be made, and the left one's picture suffers"
+  # The game's frame generation: kept off at Streamline, and whoever else's works after all makes 3D wait.
+  EYES_GENERATE=1 run generator 'stereo=0' picture 40 0 eye
+  [[ $(grep -c 'mode 1, count 3, the rest is the same' "$work/generator/output.txt") == 4 ]] || bad "the game's frame generation is changed though nobody asked for that"
+  EYES_GENERATE=1 run generator-held 'stereo=0 hold_generator=1' picture 40 0 eye
+  [[ $(grep -c 'mode 0, count 3, the rest is the same' "$work/generator-held/output.txt") == 4 ]] && said generator-held 'the game asks for DLSS frame generation: it stays off' || bad "the game's frame generation isn't kept off"
+  EYES_FSR=100 run generator-other 'stereo=1 after=40 distance=0.1' picture 400 0 eye
+  run uninterrupted 'stereo=1 after=40 distance=0.1' picture 400 0 eye
+  said generator-other 'made by FSR frame generation' && said generator-other '3D goes off: the game.s frame generation came on' && [[ $(grep -c '3D is on from frame' "$work/generator-other/anvil12-eyes.log") == 2 ]] && same generator-other uninterrupted 12 ||
+    bad "3D doesn't stop for a frame generator, or doesn't come back after it"
+  # One view that begins inside another: with and without the GPU's copies.
+  EYES_OVERLAP=1 run overlap-beside none picture 200 0.1 eye
+  for tails in 0 1; do
+    EYES_OVERLAP=1 run "overlap-$tails" "stereo=1 from_start=1 distance=0.1 tails=$tails" picture 200 0 eye
+    said "overlap-$tails" 'reach into those at' && same "overlap-$tails" overlap-beside 3 || bad "constants that overlap are wrong in the right eye (tails=$tails)"
+  done
+  # The mod as it is packaged. In a start without 3D it leaves no trace; with it, everything above works from its own file.
+  export MOD=1 EYES_QUIVER=1 EYES_INI=sternlight.ini EYES_DLSS=10
+  settings='groups=main,own after=40 separation=50 convergence=0'
+  untouched() {
+    [[ $(left "$1") == "$(left dlss-plain)" ]] && grep -q 'no right eye' "$work/$1/output.txt" && said "$1" "3D isn't wanted in this start" && [[ ! -s $work/$1/quiver.txt && $(grep -c . "$work/$1/sternlight.log") -le 5 ]] ||
+      bad "the mod does something in a start without 3D: $1"
+  }
+  run mod-off '' picture 200 0 eye; untouched mod-off
+  EYES_SCRIPT='60:stereo=1' run mod-off-later '' picture 200 0 eye; untouched mod-off-later
+  run mod-untold 'mode=auto' picture 200 0 eye; untouched mod-untold
+  QUIVER_DISPLAY_STEREO=mono run mod-2d 'mode=auto' picture 200 0 eye; untouched mod-2d
+  export QUIVER_DISPLAY_STEREO=hsbs QUIVER_DISPLAY_SIZE=3840x2160 QUIVER_DISPLAY_EYE=1920x2160
+  EYES_SCRIPT='150:save=1' run mod-3d "mode=auto tracing=1 $settings" picture 200 0 eye
+  LEVELS=64 same mod-3d dlss-beside 5 && python3 -I "$root/tools/lab/eyes-packed" "$work/mod-3d" && [[ $(told mod-3d) == *'{"layout":"hsbs"}' ]] || bad "the mod started for a 3D display doesn't show both eyes"
+  grep -q "320x360 for each eye. Sharper with 3840x2160" "$work/mod-3d/readouts.txt" || bad "Quiver isn't told the size for each eye"
+  EYES_GENERATE=1 run mod-generator "mode=auto tracing=1 $settings" picture 100 0 eye
+  [[ $(grep -c 'mode 0, count 3' "$work/mod-generator/output.txt") == 4 ]] && grep -q "the mod keeps it off" "$work/mod-generator/readouts.txt" || bad "the mod doesn't keep the game's frame generation off, or doesn't say so"
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run mod-switched "mode=auto tracing=1 $settings" picture 260 0 eye
+  LEVELS=64 same mod-switched dlss-beside-long 10 || bad "the mod switched off and on again is wrong"
+  run mod-rays "mode=auto $settings" picture 4000 0 eye
+  [[ $(told mod-rays) == *'"code":"ray-tracing","text":"3D doesn'"'"'t work with ray tracing yet.'* ]] && ! said mod-rays '3D is on from frame' || bad "3D comes on with ray tracing, or Quiver isn't told why not: $(told mod-rays)"
+  unset MOD EYES_QUIVER EYES_INI EYES_DLSS QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_SIZE QUIVER_DISPLAY_EYE
   # The game's upload memory made readable for the CPU.
   run cached 'stereo=1 from_start=1 distance=0.1 cached=1048576' picture 200 0 eye
   said cached 'are made readable for the CPU' || bad "the memory isn't made readable"

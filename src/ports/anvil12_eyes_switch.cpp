@@ -71,6 +71,7 @@ struct Reason {
 };
 constexpr Reason kGenerated{{"the game's frame generation is on. Switch it off first", "frame-generation", "3D doesn't work with the game's frame generation. Turn it off in the game's options."}, true};
 constexpr Reason kUpscaler{{"DLSS is drawing, and the right eye has none. Use the game's own anti-aliasing, or dlss=1", "upscaler", "3D doesn't work with this upscaler. Choose the game's own anti-aliasing in its options."}, true};
+constexpr Reason kTraced{{"ray tracing is on, and nobody has seen it in 3D yet. Switch it off, or tracing=1", "ray-tracing", "3D doesn't work with ray tracing yet. Turn it off in the game's options."}, true};
 constexpr Reason kMemory{{"not enough memory would stay free", "memory", "There isn't enough free memory for 3D. A smaller picture or lower texture quality needs less."}};
 constexpr Reason kCopies{{"a copy couldn't be made. All were given back", "failed", "The second eye's picture couldn't be made."}};
 constexpr Reason kOldLists{{"for 600 frames some lists were older than the switch", "not-ready"}, true};
@@ -84,7 +85,7 @@ unsigned g_refused_at{};
 // Attempts that made all copies and gave up again: each takes some 200 ms, and what stood in the way may last for hours.
 unsigned g_tries{};
 constexpr unsigned most_tries = 3;
-std::atomic<unsigned> g_without{}, g_lists_seen{}, g_generated{~0u}, g_other{~0u};
+std::atomic<unsigned> g_without{}, g_lists_seen{}, g_generated{~0u}, g_other{~0u}, g_traced{~0u};
 std::mutex g_queues_lock;
 struct Owned {
   Q* queue;
@@ -482,8 +483,14 @@ bool recently(const std::atomic<unsigned>& frame) {
   const unsigned f = frame;
   return f != ~0u && g_frame - f < 30;
 }
+// What the player can switch off in the game's menu, if it is on now.
+const Reason* in_the_way() {
+  if (recently(g_generated)) return &kGenerated;
+  if (!g_set.tracing && recently(g_traced)) return &kTraced;
+  return nullptr;
+}
 void turn_on() {
-  if (recently(g_generated)) return refuse(kGenerated);
+  if (auto* why = in_the_way()) return refuse(*why);
   if (recently(g_other)) return refuse(kUpscaler);
   LARGE_INTEGER hz, a, b;
   QueryPerformanceFrequency(&hz), QueryPerformanceCounter(&a);
@@ -520,6 +527,7 @@ void step(Q* queue) {
   switch (g_phase) {
     case Phase::off:
       if (g_refused && g_refused->passes && g_frame - g_refused_at >= 600) g_refused = nullptr, g_returns = 0;
+      if ((g_refused == &kGenerated || g_refused == &kTraced) && g_frame - g_refused_at >= 60 && !in_the_way()) g_refused = nullptr;
       if (g_wish.stereo && !g_refused && g_frame > g_wish.after && queue) turn_on();
       break;
     case Phase::arming:
@@ -547,7 +555,7 @@ void step(Q* queue) {
       break;
     case Phase::on:
       if (!g_wish.stereo) return turn_off("switched off");
-      if (recently(g_generated)) return turn_off("the game's frame generation came on", &kGenerated);
+      if (auto* why = in_the_way()) return turn_off(why == &kTraced ? "the game's ray tracing came on" : "the game's frame generation came on", why);
       if (dlss::trouble()) return turn_off(dlss::trouble(), &kDlss);
       if (recently(g_other)) EYES_NOTE("DLSS draws, and the right eye has none");
       if (without && !g_from_start) {
@@ -654,7 +662,7 @@ ClosedGate::~ClosedGate() {
 }
 
 void read_settings(bool first) {
-  const auto file = aco::module_dir() + L"\\anvil12-eyes.ini";
+  const auto file = aco::module_dir() + L"\\" EYES_FILE L".ini";
   WIN32_FILE_ATTRIBUTE_DATA info{};
   GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &info);
   if (!first && !CompareFileTime(&info.ftLastWriteTime, &g_read)) return;
@@ -706,9 +714,12 @@ void read_settings(bool first) {
   g_groups = groups;
   if (g_wish.stereo != before) g_refused = nullptr, g_returns = g_tries = 0;
   if (first) {
-    g_set.on = atoi(text(L"enabled").c_str());
+    // The mod's hooks can only come with the device. Without 3D at the start there are none, and it needs a new start.
+    g_set.on = packaged ? g_wish.stereo : atoi(text(L"enabled").c_str());
     g_set.check = atoi(text(L"check").c_str());
-    g_set.dlss = atoi(text(L"dlss").c_str());
+    g_set.dlss = atoi(text(L"dlss", packaged ? L"1" : L"0").c_str());
+    g_set.tracing = atoi(text(L"tracing", packaged ? L"0" : L"1").c_str());
+    g_set.hold_generator = atoi(text(L"hold_generator", packaged ? L"1" : L"0").c_str());
     g_set.shaders = atoi(text(L"shaders").c_str());
     g_set.report = unsigned(std::max(atoi(text(L"report", L"512").c_str()), 1));
     g_set.helpers = std::clamp(atoi(text(L"helpers", L"5").c_str()), 0, 15);
@@ -730,10 +741,12 @@ void read_settings(bool first) {
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
   // Resynced's own queues have priority 0; frame generation at 2x brings two of priority 100 (captured, r11).
-  const bool other = d.Priority >= D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+  const char* maker = framegen::maker();
+  const bool other = maker || d.Priority >= D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
   std::lock_guard guard(g_queues_lock);
   g_queues.push_back({queue, d.Type, other, nullptr});
   ACO_LOG("eyes: queue %p type %d priority %d%s", static_cast<void*>(queue), int(d.Type), int(d.Priority), other ? ": taken for frame generation's, not repeated" : "");
+  if (maker) ACO_LOG("eyes: that queue is made by %s frame generation", maker);
   if (other)
     for (auto& f : g_foreign)
       if (!f) {
@@ -755,6 +768,7 @@ bool foreign(Q* queue) {
   return false;
 }
 void submitted(Q*, UINT without) { g_without += without + (g_set.fault == Settings::old), ++g_lists_seen; }
+void rays_traced() { g_traced.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 void other_code_drew() { g_other.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 bool switched_on() { return g_phase == Phase::on; }
 double convergence() { return g_wish.convergence; }

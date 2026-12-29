@@ -13,6 +13,11 @@
 
 #include "core/log.h"
 
+#ifdef EYES_PACKAGE
+#define ROWS_FILE "sternlight-rows.txt"
+#else
+#define ROWS_FILE "anvil12-rows.txt"
+#endif
 namespace anvil12::rows {
 namespace {
 std::deque<Rule> g_rules;
@@ -75,9 +80,9 @@ std::vector<std::string> digests_in(const Pipeline& p) {
   return digests;
 }
 void read() {
-  const auto path = aco::module_dir() + L"\\anvil12-rows.txt";
+  const auto path = aco::module_dir() + L"\\" ROWS_FILE;
   FILE* file = _wfopen(path.c_str(), L"rb");
-  if (!file) return ACO_LOG("shift: no anvil12-rows.txt beside the DLL: nothing will move");
+  if (!file) return ACO_LOG("shift: no " ROWS_FILE " beside the DLL: nothing will move");
   std::string text;
   char buffer[4096];
   while (const size_t n = fread(buffer, 1, sizeof(buffer), file)) text.append(buffer, n);

@@ -4,7 +4,9 @@
 #include <nvsdk_ngx_defs.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -72,6 +74,10 @@ EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_DestroyParameters(NVSDK_NGX_Parameter* p
   return NVSDK_NGX_Result_Success;
 }
 EXPORT NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(L* list, NVSDK_NGX_Feature id, NVSDK_NGX_Parameter* params, NVSDK_NGX_Handle** out) {
+  // EYES_NGX_FAILS=N: the Nth feature can't be made.
+  static const int fails = getenv("EYES_NGX_FAILS") ? atoi(getenv("EYES_NGX_FAILS")) : 0;
+  static std::atomic<int> made;
+  if (++made == fails) return NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
   auto* f = new Feature;
   f->width = value<unsigned>(params, NVSDK_NGX_Parameter_OutWidth), f->height = value<unsigned>(params, NVSDK_NGX_Parameter_OutHeight);
   if (id != NVSDK_NGX_Feature_SuperSampling || !f->width || !f->height || !value<int>(params, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags) || FAILED(list->GetDevice(IID_PPV_ARGS(&f->device))))

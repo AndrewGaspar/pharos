@@ -76,9 +76,9 @@ doing = "the agent on Shadows"
 id = "blackflag"
 name = "Black Flag Resynced"
 mod = "Sternlight"
-survey = true
+options = ["dist/options/sternlight.toml"]
 priority = true
-note = "D3D12, the newer engine it shares with Shadows. Runs in the lab, into the world, and accepts the logging probe (r5)"
+note = "D3D12, the newer engine it shares with Shadows. The mod is packaged and installed nowhere; its lab build has drawn the second eye in the game (r16, r19)"
 doing = "the agent on Black Flag"
 
 [[group]]
@@ -407,7 +407,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Full-width stereo on Raybl
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93' }
 mirage = { state = "built", evidence = 'FANOUS.md "In 3D each eye has a generator and a history of its own"; r31, r32', note = "Seen in the lab at 1920x1080 per eye: 90 pictures a second from 45 rendered pairs, no fault visible in either eye. The generated pictures were measured only in a stand-in program. DLSS only; HDR10 works in the stand-in too.", todo = "Measure the generated pictures of both eyes in Mirage (the check works in 2D only)", value = 4, effort = 2 }
 shadows = { state = "missing" }
-blackflag = { state = "missing" }
+blackflag = { state = "missing", evidence = 'STEREO_PLAN.md "Now: kept off."', note = "In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says, and Quiver says so (tested with stand-ins, not in the game). Frames for both eyes are designed, not built.", todo = "Frame generation for both eyes in Resynced: first a run that shows the game's own stays off, then steps F1 to F4 (STEREO_PLAN.md)" }
 
 # ---- Latency and frame rate ----------------------------------------------------------------------------
 
@@ -524,7 +524,7 @@ id = "stereo"
 group = "threed"
 name = "Stereo 3D"
 what = "The game drawn for each eye, with depth and pop-out settings. The standard in every game is a second view that is really rendered, never one guessed from depth (the person's decision, 2026-12-27)."
-keys = ["stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show", "stereo.effects"]
+keys = ["stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show", "stereo.effects", "startup.*"]
 value = 4
 effort = 5
 origins = { state = "person", evidence = 'STEREO.md "the person played Origins v40 in 3D this way on 2026-12-27"; r73, r74', note = "Experimental. Played streamed to glasses on the Deck; what they thought of the depth isn't recorded. The picture stays flat, and the options say why, while the display can't show the window in 3D; Quiver is told too, and which display it started the game for counts for \"On stereo displays\" (the entry was seen in the lab, v44; what depends on HypXRland was tested without the game).", todo = "Check the start in 3D on an Odyssey 3D: flat splash and logos, then 3D without a doubled frame", problem = "A purple-white flash in one eye was seen once in Alexandria; it didn't come back after v18, and its cause isn't known." }
@@ -534,7 +534,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Native stereo in the lab";
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93', note = "Off by default, called experimental. The minimap shows the map in 3D since dev.19 (live, one place)." }
 mirage = { state = "built", evidence = 'FANOUS.md "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29', note = "Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090.", todo = "Draw Mirage's shadow maps, sky and reflection cubes once for both eyes in 3D (about 0.9 ms of 11, FANOUS.md)", value = 3, effort = 4 }
 shadows = { state = "missing", evidence = 'SHADOWS.md "**Stereo 3D, both eyes rendered**"', note = "The plan is STEREO_PLAN.md: each command list recorded once per eye.", value = 5, effort = 5 }
-blackflag = { state = "missing", evidence = 'STEREO_PLAN.md "Playable on the Odyssey 3D"; r19', note = "Lab build only, nothing shipped. Both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r19, live, 2026-12-28), at about 53 pairs a second at 1080p. The jagged edges are gone and rain has depth. In the right eye dark debris has no depth and the hair is too bright; whether lamps still leave dark patches is untested. DLSS for the right eye, the screen's distance and half side by side are built and tested offline only, never in the game. So are cures for the hair and for lamp light, and quicker reading of constants.", todo = "Second eye in Resynced: check the fourth build's reading of constants, lamp light and the hair in the game, then the first runs with DLSS for each eye and half side by side on the Odyssey 3D (STEREO_PLAN.md, P1 to P6)", value = 5, effort = 5, with = "shadows" }
+blackflag = { state = "built", evidence = 'STEREO_PLAN.md "The mod Sternlight"; r16, r19', note = "Packaged as Sternlight 0.1.0-dev.1, off by default, installed nowhere and never started as a package. In its lab build both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r19, live, 2026-12-28), at about 53 pairs a second at 1080p. The jagged edges are gone and rain has depth. In the right eye dark debris has no depth and the hair is too bright; whether lamps still leave dark patches is untested. DLSS for the right eye, the screen's distance and half side by side are built and tested offline only, never in the game. So are the refusal of ray tracing and the switch that keeps the game's frame generation off. So are cures for the hair and for lamp light, and quicker reading of constants.", todo = "Second eye in Resynced: check the fourth build's reading of constants, lamp light and the hair in the game, then the first runs with DLSS for each eye and half side by side on the Odyssey 3D (STEREO_PLAN.md, P1 to P6)", value = 5, effort = 5, with = "shadows" }
 
 [[feature]]
 id = "stereo-pack"

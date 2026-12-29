@@ -15,6 +15,7 @@
 #include "core/kept.h"
 #include "core/log.h"
 #include "core/quiver.h"
+#include "core/quiver_mod.h"
 #include "core/shown_display.h"
 #include "ports/anvil12_eyes_hook.h"
 #include "ports/bifrost_pack.h"
@@ -91,6 +92,15 @@ void status(const std::string& text) {
   if (g_status == text) return;
   g_status = text;
   ACO_LOG("eyes: 3D on this display: %s", text.c_str());
+}
+// The lines on Quiver's page and in its HUD: the only place for what the player should know while the window does show a pair.
+void readouts(const std::string& shown) {
+  static std::string last;
+  static int held = -1;
+  if (!aco::quiver_sdk_opened()) return;
+  if (last != shown) quiver_readout(aco::quiver_sdk(), "stereo.shown", (last = shown).c_str());
+  if (const int now = framegen::held(); g_set.hold_generator && std::exchange(held, now) != now)
+    quiver_readout(aco::quiver_sdk(), "fg.stereo", now ? "off: the game's own can't make frames for two eyes, so the mod keeps it off" : "off");
 }
 bool wait(UINT64 value, DWORD ms) {
   if (!g_packer.fence) return true;
@@ -191,6 +201,15 @@ void present(IDXGISwapChain* chain, Q* queue, ID3D12Resource* left, ID3D12Resour
              at.height);
   else snprintf(text, sizeof(text), "flat: %s", g_gate.why() ? g_gate.why()->why : broken.why);
   status(text);
+  if (pair) {
+    std::string shown = std::to_string(UINT(d.Width) / 2) + "x" + std::to_string(d.Height) + " for each eye";
+    if (at.width && at.height && (d.Width < UINT(at.width) || d.Height < UINT(at.height)))
+      shown += ". Sharper with " + std::to_string(at.width) + "x" + std::to_string(at.height) + " in the game's options";
+    readouts(shown);
+  } else {
+    const auto* why = g_gate.why() ? g_gate.why() : &broken;
+    readouts(std::string("flat: ") + (why->text ? why->text : why->why));
+  }
   if (static bool said; pair && !right && !std::exchange(said, true)) ACO_LOG("eyes: the window stays split while the right eye starts again, with one picture in both halves");
   tell(pair ? nullptr : g_gate.why() ? g_gate.why() : &broken);
   if (!pair) aco::stereo_system_cursor(nullptr);
@@ -201,6 +220,7 @@ void rest(const aco::Flat& why) {  // no pair is shown for now
   tell(&why);
   if (!g_told) return;
   status(std::string("flat: ") + why.why);
+  readouts(std::string("flat: ") + (why.text ? why.text : why.why));
   if (!g_looked) return;
   tag(""), g_gate.reset(), g_looked = 0;
   aco::stereo_system_cursor(nullptr);
