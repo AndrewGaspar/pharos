@@ -22,6 +22,8 @@ void wait_until(int64_t us);
 class Presenter {
  public:
   static constexpr unsigned most = 3;  // generated pictures between two drawn ones
+  // The state that drawn halves are in while nobody writes them. Our queue copies from them as they are: the game's can still read them meanwhile.
+  static constexpr auto drawn_rest = D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE);
   // What one of the game's frames shows: its generated pictures in order, then the drawn one. Each as two halves side by side.
   struct Job {
     UINT sync{}, flags{};

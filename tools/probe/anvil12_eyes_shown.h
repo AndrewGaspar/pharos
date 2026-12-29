@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <mutex>
 #include <vector>
@@ -18,6 +19,10 @@ struct Picture {
   unsigned char number[2][3], mark[2][3];  // of the left and the right half
   unsigned long long hash[2];              // without the rows that number and mark are in
   unsigned moved[2], torn[2];              // pixels in the colours that the stand-in for the generator marks mistakes with
+  // EYES_HUD: how many pixels among the marks (rows 96 to 113) are in the HUD's green or in the red of what is drawn later, how many are nearly so, and where
+  // the first one is; how many of the generator's pattern (anvil12_eyes.hlsl, `between`) are wrong; and a part of one row.
+  unsigned marks[2][7];
+  unsigned char row[2][600];
 };
 constexpr unsigned top = 48;  // rows
 inline std::vector<Picture> all;
@@ -104,6 +109,26 @@ inline HRESULT WINAPI present(IDXGISwapChain* chain, UINT sync, UINT flags) {
         out.moved[h] += c == 0xffff00, out.torn[h] += c == 0xff00ff;  // cyan, magenta
       }
     }
+    if (half < 260) continue;
+    auto& m = out.marks[h];
+    m[2] = m[5] = ~0u;
+    for (UINT y = 96; y < 114; ++y)
+      for (UINT i = 0; i < half; ++i) {
+        const auto* c = at + UINT64(y) * f.Footprint.RowPitch + i * 4;
+        const int r = c[0], g = c[1], b = c[2];
+        for (int green = 0; green < 2; ++green) {
+          const int own = green ? g : r, other = green ? r : g;
+          if (own == 255 && !other && !b) ++m[green * 3], m[green * 3 + 2] = std::min(m[green * 3 + 2], i);
+          m[green * 3 + 1] += own - other > 100;
+        }
+      }
+    if (out.mark[h][0] == 255)
+      for (UINT y = 34; y < 46; ++y)
+        for (UINT i = 16; i < 32; ++i) {
+          const auto* c = at + UINT64(y) * f.Footprint.RowPitch + i * 4;
+          m[6] += c[0] != BYTE(i * 7 + y * 13 + out.mark[h][1] / 16 * 5) || c[1] != BYTE(i * 3 + y * 29) || c[2] != BYTE(i * 11 + y);
+        }
+    for (UINT i = 0; i < 200; ++i) memcpy(out.row[h] + i * 3, at + 220 * f.Footprint.RowPitch + (60 + i) * 4, 3);
   }
   back->Unmap(0, nullptr);
   all.push_back(out);
@@ -139,5 +164,14 @@ inline void write(const char* file) {
     fprintf(f, "\n");
   }
   fclose(f);
+  if (!getenv("EYES_HUD")) return;
+  f = fopen("hud.txt", "wb");
+  FILE* rows = fopen("hud.rows", "wb");
+  for (const auto& p : all) {
+    for (const auto& m : p.marks)
+      for (const unsigned v : m) fprintf(f, "%d ", int(v));
+    fprintf(f, "\n"), fwrite(p.row, 1, sizeof(p.row), rows);
+  }
+  fclose(f), fclose(rows);
 }
 }  // namespace shown

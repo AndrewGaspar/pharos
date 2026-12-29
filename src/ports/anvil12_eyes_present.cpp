@@ -249,13 +249,15 @@ int64_t Presenter::show(const Job& job, ID3D12Resource* const (&halves)[2], D3D1
   auto* shown = swap_buffer();
   auto* list = shown ? begin() : nullptr;
   if (!list) return lost();
-  change(list, {halves[0], halves[1]}, state, from), change(list, {shown}, rest, to);
+  if (state != drawn_rest) change(list, {halves[0], halves[1]}, state, from);
+  change(list, {shown}, rest, to);
   const UINT half = UINT(shown->GetDesc().Width) / 2;
   for (UINT i = 0; i < 2; ++i) {
     const D3D12_TEXTURE_COPY_LOCATION t{shown}, s{halves[i]};
     real<&L::CopyTextureRegion>(list, &t, i * half, 0u, 0u, &s, nullptr);
   }
-  change(list, {halves[0], halves[1]}, from, state), change(list, {shown}, to, rest);
+  if (state != drawn_rest) change(list, {halves[0], halves[1]}, from, state);
+  change(list, {shown}, to, rest);
   if (!submit()) return lost();
   const int64_t call = now_us();
   const HRESULT hr = real<&IDXGISwapChain::Present>(chain_, job.sync, job.flags);
@@ -307,7 +309,7 @@ void Presenter::run(const Job& job, HANDLE event) {
   if (!job.count) produced_ = 0;  // the history began anew
   if (shown && step > 0) hold(now_us(), before + step);
   reached(job.fence, job.real_ready, 100, event);
-  last_real_ = show(job, job.real, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, job.real_ready, false);
+  last_real_ = show(job, job.real, drawn_rest, job.real_ready, false);
   {
     std::lock_guard guard(record_);
     set_read_[job.set] = shown_value_;

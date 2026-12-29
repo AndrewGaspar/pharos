@@ -268,7 +268,7 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   visible = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables * table, true);
   staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32 * table, false);
-  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
+  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 11, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   // EYES_HEAPS=N: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger
   // ones; each N tries it with others. No more than 14 large ones: each takes 120 MB on lavapipe whatever its size, and as much for the right eye (measured).
@@ -443,7 +443,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -551,6 +551,23 @@ int picture(UINT frames, double stand, const char* file) {
       uavs(scrap_table + s, 1, scrap[s].Get(), 0, 64);
       srv(drop_table + s, 1, particles[s].Get(), 16, before_them[s], drop_count), srv(drop_table + s, 3, lights_of[s].Get(), 4, 0, drop_count);
     }
+  }
+
+  // EYES_HUD=1: a HUD in a picture of its own, a compute pass that puts it over the scene, as Resynced's, and four small quads drawn into the window after that.
+  // 2: the same passes with nothing in the HUD and no quads. 3: as 1, but neither pass nor HUD nor quads in frames 80 to 109. 4: as 1, and from frame 80 on a
+  // view of the pass is written anew after it was recorded. 5: as 1, and the pass runs twice in frames 80 to 109.
+  const int hud = getenv("EYES_HUD") ? atoi(getenv("EYES_HUD")) : 0;
+  ComPtr<ID3D12Resource> hud_layer, hud_scene, hud_final;
+  ComPtr<ID3D12PipelineState> compose, stamp;
+  D3D12_CPU_DESCRIPTOR_HANDLE hud_views[3]{};  // of the HUD, the result, and the window's picture
+  if (hud) {
+    compose = compute("compose"), stamp = compute("stamp");
+    const auto plain = [&](D3D12_RESOURCE_FLAGS f, D3D12_RESOURCE_STATES s) { return committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, f), s); };
+    hud_layer = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET), hud_scene = plain(D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    hud_final = plain(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, uav);
+    for (UINT i = 0; i < 3; ++i) hud_views[i] = {rtv.ptr + SIZE_T(8 + i) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
+    dev->CreateRenderTargetView(hud_layer.Get(), nullptr, hud_views[0]), dev->CreateRenderTargetView(hud_final.Get(), nullptr, hud_views[1]);
+    srv(hud_table, 0, hud_layer.Get(), 0, 0, 0), srv(hud_table, 1, hud_scene.Get(), 0, 0, 0), srv(hud_table, 2, hud_scene.Get(), 0, 0, 0), uavs(hud_table, 0, hud_final.Get(), 0, 0);
   }
 
   // EYES_DLSS=N: from frame N on the picture goes through "DLSS" (anvil12_ngx_standin.cpp), called as Streamline calls the driver's.
@@ -888,6 +905,7 @@ int picture(UINT frames, double stand, const char* file) {
     // Read far behind the rows that move.
     own[120] = frozen ? .5f : float(frame % 5) / 4, reinterpret_cast<float*>(mapped + at)[1200] = frozen ? .5f : float(frame % 3) / 2;
     const UINT loops = frozen ? 40 : 40 + frame % 7;
+    own[124] = 1;  // brightness, for `compose`
     memcpy(own, &loops, 4);
     for (int i = 0; i < 3; ++i) own[12 + i] = own[16 + i] = float(here.eye[i]), own[20 + i] = float(there.eye[i]);
     // Rows 8 to 11, which no shader reads: found as a clip-to-world matrix whose far point is the eye, times so much that a step of the
@@ -1233,7 +1251,10 @@ int picture(UINT frames, double stand, const char* file) {
     const auto size = screen->GetDesc();
     const D3D12_TEXTURE_COPY_LOCATION whole{screen.Get()}, picture{colour.Get()};
     const D3D12_BOX box{0, 0, 0, UINT(size.Width), size.Height, 1};
-    l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
+    const bool composes = hud && !(hud == 3 && frame >= 80 && frame < 110);
+    const D3D12_TEXTURE_COPY_LOCATION before_hud{hud_scene.Get()};
+    if (composes) l->CopyResource(hud_scene.Get(), colour.Get());
+    else l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
     if (generated) {  // three numbers with a period of 16 frames, so that what lies between two of them is known; black below
       const UINT64 place_of = UINT64(frame % 16) * number_pitch * number_h;
       const UINT text = (frame % 16) << 4 | (frame + 8) % 16 << 12 | (frame + 4) % 16 << 20;
@@ -1241,7 +1262,38 @@ int picture(UINT frames, double stand, const char* file) {
         for (UINT x = 0; x < number_w; ++x) reinterpret_cast<UINT*>(number_at + place_of + y * number_pitch)[x] = 0xff000000 | (y < 32 ? text : 0);
       D3D12_TEXTURE_COPY_LOCATION f{numbers.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
       f.PlacedFootprint = {place_of, {DXGI_FORMAT_R8G8B8A8_UNORM, number_w, number_h, 1, number_pitch}};
-      l->CopyTextureRegion(&whole, 0, 0, 0, &f, nullptr);
+      l->CopyTextureRegion(composes ? &before_hud : &whole, 0, 0, 0, &f, nullptr);
+    }
+    if (composes) {
+      const auto rect = [&](UINT view, std::array<float, 4> colour, LONG x, LONG y, LONG w, LONG h) {
+        const D3D12_RECT r{x, y, x + w, y + h};
+        l->ClearRenderTargetView(hud_views[view], colour.data(), 1, &r);
+      };
+      constexpr float nothing[4]{};
+      l->ClearRenderTargetView(hud_views[0], nothing, 0, nullptr);
+      if (hud != 2) {
+        rect(0, {0, 1, 0, 1}, 300 + frame % 8 * 8, 100, 20, 10);
+        rect(0, {.25f, .1f, .05f, .5f}, 200, 210, 80, 20), rect(0, {.2f, .2f, .1f, 0}, 320, 210, 80, 20), rect(0, {1, .5f, 0, 1}, 440, 210, 40, 20);
+      }
+      change(l, hud_layer.Get(), target, read), change(l, hud_scene.Get(), to, read);
+      const UINT numbers_of[4]{1, frame % 16 * 16};
+      l->SetComputeRoot32BitConstants(1, 4, numbers_of, 0), l->SetGraphicsRootDescriptorTable(0, shown(base + hud_table));
+      dispatch(l, compose.Get(), hud_table, W / 8, H / 8), done_writing(l);
+      if (hud == 5 && frame >= 80 && frame < 110) l->Dispatch(W / 8, H / 8, 1), done_writing(l);
+      l->SetPipelineState(stamp.Get()), l->Dispatch(1, 1, 1);  // nothing is bound again: not here, and not for the draw
+      change(l, hud_final.Get(), uav, target);
+      const D3D12_VIEWPORT v{616, 60, 16, 16, 0, 1};
+      l->OMSetRenderTargets(1, &hud_views[1], FALSE, nullptr), l->RSSetViewports(1, &v), l->SetPipelineState(show.Get()), l->DrawInstanced(4, 1, 0, 0);
+      change(l, hud_final.Get(), target, from), change(l, hud_layer.Get(), read, target), change(l, hud_scene.Get(), read, to);
+      const D3D12_TEXTURE_COPY_LOCATION f{hud_final.Get()};
+      l->CopyTextureRegion(&whole, 0, 0, 0, &f, &box);
+      change(l, hud_final.Get(), from, uav);
+      if (hud != 2) {
+        change(l, screen.Get(), to, target);
+        dev->CreateRenderTargetView(screen.Get(), nullptr, hud_views[2]);
+        for (LONG i = 0; i < 4; ++i) rect(2, {1, 0, 0, 1}, 420 + 40 * i + frame % 4 * 8, 100, 20, 10);
+        change(l, screen.Get(), target, to);
+      }
     }
     change(l, screen.Get(), to, D3D12_RESOURCE_STATE_PRESENT);
     CHECK(l->Close());
@@ -1260,6 +1312,11 @@ int picture(UINT frames, double stand, const char* file) {
       uavs(simulate_table2, 5, particles[1].Get(), 16, drop_count);
       dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + simulate_table2) * table + 13), place(staging.Get(), simulate_table2 * table + 13), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       uavs(simulate_table2, 5, particles[1].Get(), 16, drop_count, before_them[1]);
+    }
+    if (hud == 4 && frame >= 80) {
+      srv(hud_table, 3, kept.Get(), 16, 0, 32);
+      dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + hud_table) * table + 5), place(staging.Get(), hud_table * table + 5), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      srv(hud_table, 3, nullptr, 16, 0, 1);
     }
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();

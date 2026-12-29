@@ -54,6 +54,8 @@ struct List {
   bool active{};  // recorded for both eyes since its Reset
   D3D12_COMMAND_LIST_TYPE type{};
   Pipeline* pipeline{};
+  ID3D12PipelineState* object{};     // the pipeline itself
+  ID3D12DescriptorHeap* heaps[2]{};  // the game's, as it set them
   Stage stage[2];  // graphics, compute
   std::atomic<bool> open{};
   std::vector<Change> changes;  // on every list, 3D or not
@@ -66,6 +68,7 @@ struct List {
   std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
   std::vector<std::shared_ptr<lamps::Records>> lamps;
   particles::Shared shared;
+  std::vector<hud::Caught> huds;
   bool predicated{};
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
@@ -75,14 +78,16 @@ struct Allocator {
   // allocator: what a list uses belongs to each allocator that it was recorded with.
   std::vector<ComPtr<ID3D12Resource>> kept;
   std::vector<std::shared_ptr<lamps::Records>> lamps;
+  std::vector<std::shared_ptr<void>> held;
 };
 std::mutex g_kept_lock;
 unsigned g_kept{};  // by all allocators together, for the test program
 void let_go(Allocator& a) {
   std::vector<ComPtr<ID3D12Resource>> gone;
   std::vector<std::shared_ptr<lamps::Records>> records;
+  std::vector<std::shared_ptr<void>> held;
   std::lock_guard guard(g_kept_lock);
-  gone.swap(a.kept), records.swap(a.lamps);
+  gone.swap(a.kept), records.swap(a.lamps), held.swap(a.held);
   g_kept -= unsigned(gone.size());
 }
 Map<List, 1 << 14> g_lists;
@@ -223,6 +228,7 @@ void uses(List& l, const Pipeline* p) {
 }
 void set_pipeline(List& l, ID3D12PipelineState* pipeline) {
   auto* p = pipeline_of(pipeline);
+  l.object = pipeline;
   if (p == l.pipeline) return;
   l.pipeline = p;
   l.stage[0].dirty = l.stage[1].dirty = true;
@@ -249,6 +255,46 @@ bool runs_once(List& l) {
   settle(l);
   return false;
 }
+D3D12_GPU_DESCRIPTOR_HANDLE right_table(D3D12_GPU_DESCRIPTOR_HANDLE handle) {
+  auto* h = heap_at_gpu(handle.ptr);
+  return h && h->right_gpu ? D3D12_GPU_DESCRIPTOR_HANDLE{h->right_gpu + (handle.ptr - h->gpu)} : handle;
+}
+void set_heaps(List& l, UINT n, ID3D12DescriptorHeap* const* heaps) {  // on the right list
+  ID3D12DescriptorHeap* own[2]{};
+  for (UINT i = 0; i < n && i < 2; ++i) {
+    auto* h = descriptors_of(heaps[i]);
+    own[i] = h && h->right ? h->right.Get() : heaps[i];
+  }
+  real<&L::SetDescriptorHeaps>(l.right.Get(), n, own);
+}
+// The game's pass that puts the HUD over the scene was recorded on both lists just now: the same without the HUD, for frame generation.
+void catch_scene(List& l, UINT x, UINT y, UINT z) {
+  const auto& s = l.stage[1];
+  if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root || !l.object || !l.heaps[0]) return EYES_NOTE("the HUD's pass on another kind of list, or under a condition: generated pictures move the HUD too");
+  hud::Pass pass{l.left, l.right.Get(), s.root, &s.values, nullptr, x, y, z};
+  for (auto* h : l.heaps)
+    if (const auto* d = h ? descriptors_of(h) : nullptr; d && d->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) pass.samplers = h;
+  hud::Caught caught;
+  if (!hud::take(pass, caught)) return;
+  {
+    std::lock_guard guard(g_kept_lock);
+    l.from->held.push_back(caught.clean), l.from->held.push_back(caught.room);
+  }
+  l.huds.push_back(std::move(caught));
+  // All as the game left it: only tables hang on the heaps, and what else is bound wasn't touched.
+  UINT n = l.heaps[1] ? 2 : 1;
+  real<&L::SetDescriptorHeaps>(l.left, n, l.heaps), set_heaps(l, n, l.heaps);
+  real<&L::SetPipelineState>(l.left, l.object), real<&L::SetPipelineState>(l.right.Get(), l.object);
+  for (int compute = 0; compute < 2; ++compute)
+    for (size_t i = 0; i < l.stage[compute].values.size(); ++i) {
+      const D3D12_GPU_DESCRIPTOR_HANDLE h{l.stage[compute].values[i]};
+      if (!h.ptr || l.stage[compute].root->params[i].type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) continue;
+      const auto* in = heap_at_gpu(h.ptr);  // one from a heap that is no longer set can't be used by the game either
+      if (!in || (in->left != l.heaps[0] && in->left != l.heaps[1])) continue;
+      if (compute) real<&L::SetComputeRootDescriptorTable>(l.left, UINT(i), h), real<&L::SetComputeRootDescriptorTable>(l.right.Get(), UINT(i), right_table(h));
+      else real<&L::SetGraphicsRootDescriptorTable>(l.left, UINT(i), h), real<&L::SetGraphicsRootDescriptorTable>(l.right.Get(), UINT(i), right_table(h));
+    }
+}
 void WINAPI dispatch(L* self, UINT x, UINT y, UINT z) {
   auto* l = list_of(self);
   const bool once = l && l->active && runs_once(*l);
@@ -256,10 +302,7 @@ void WINAPI dispatch(L* self, UINT x, UINT y, UINT z) {
   if (!l || !l->active || once) return;
   Fault fault;
   work(*l, true), real<&L::Dispatch>(l->right.Get(), x, y, z);
-}
-D3D12_GPU_DESCRIPTOR_HANDLE right_table(D3D12_GPU_DESCRIPTOR_HANDLE handle) {
-  auto* h = heap_at_gpu(handle.ptr);
-  return h && h->right_gpu ? D3D12_GPU_DESCRIPTOR_HANDLE{h->right_gpu + (handle.ptr - h->gpu)} : handle;
+  if (l->pipeline && l->pipeline->composes && hud::wanted()) catch_scene(*l, x, y, z);
 }
 // A root constant view gives no size. It is the right eye's own only if a rule names its place, which has one.
 const Rule* rule_at(const Pipeline* p, UINT base, UINT space) {
@@ -484,11 +527,11 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.lamps.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.lamps.clear(), l.huds.clear();
   l.shared.pending.clear(), l.shared.seen.clear(), l.shared.room.Reset();
   l.gbuffer = l.rays = l.predicated = false;
-  l.stage[0] = l.stage[1] = {};
-  uses(l, l.pipeline = pipeline_of(pipeline));
+  l.stage[0] = l.stage[1] = {}, l.heaps[0] = l.heaps[1] = nullptr;
+  uses(l, l.pipeline = pipeline_of(l.object = pipeline));
   if (!g_set.stereo) return;
   auto* a = allocator_of(allocator, l.type);
   if (!a->right) return;
@@ -1284,6 +1327,12 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
       if (!l->copies.empty()) record::sent(queue, l->copies);
       for (auto& s : l->sent) *s = true;
       if (g_set.generate && !l->sent.empty()) generate::sent();
+      for (auto& h : l->huds)
+        if (hud::holds(h) && generate::caught(queue, h.clean)) {  // the frame holds it now; else the allocator goes on doing so
+          std::lock_guard guard2(g_kept_lock);
+          std::erase(l->from->held, h.clean);
+          h.clean.reset();
+        }
     }
 }
 }  // namespace
@@ -1383,7 +1432,7 @@ void hook_list(L* list) {
 #define WORK(I, m, compute) ON(I, m, [](List& l, auto... a) { work(l, compute); real<&I::m>(right<I>(l), a...); })
   aco::hook_vtable(list, slot_of<&L::Close>(), reinterpret_cast<void*>(close));
   ON(L, ClearState, [](List& l, ID3D12PipelineState* p) {
-    l.stage[0] = l.stage[1] = {}, l.predicated = false;
+    l.stage[0] = l.stage[1] = {}, l.predicated = false, l.heaps[0] = l.heaps[1] = nullptr;
     set_pipeline(l, p);
     real<&L::ClearState>(l.right.Get(), p);
   });
@@ -1419,12 +1468,8 @@ void hook_list(L* list) {
     else EYES_NOTE("a bundle without a second one");
   });
   ON(L, SetDescriptorHeaps, [](List& l, UINT n, ID3D12DescriptorHeap* const* heaps) {
-    ID3D12DescriptorHeap* own[2]{};
-    for (UINT i = 0; i < n && i < 2; ++i) {
-      auto* h = descriptors_of(heaps[i]);
-      own[i] = h && h->right ? h->right.Get() : heaps[i];
-    }
-    real<&L::SetDescriptorHeaps>(l.right.Get(), n, own);
+    for (UINT i = 0; i < 2; ++i) l.heaps[i] = i < n ? heaps[i] : nullptr;
+    set_heaps(l, n, heaps);
   });
   ON(L, SetComputeRootSignature, [](List& l, ID3D12RootSignature* s) { set_root(l, true, s), real<&L::SetComputeRootSignature>(l.right.Get(), s); });
   ON(L, SetGraphicsRootSignature, [](List& l, ID3D12RootSignature* s) { set_root(l, false, s), real<&L::SetGraphicsRootSignature>(l.right.Get(), s); });

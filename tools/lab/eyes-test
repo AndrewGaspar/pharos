@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|hud] [build dir]        PROTON=<Proton folder>  WINE=<wine>
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +14,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|hud) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs; do
+for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -117,12 +117,61 @@ E
 
 # Generated frames for both eyes, with stand-ins for NVIDIA's generator and the game's menu: `frames` runs these alone. Every picture that is really presented
 # is looked at (tools/probe/anvil12_eyes_shown.h). 48 ms for a frame: the software driver needs a part of that, and the gaps are measured.
-frames() {
+generated() {  # for frames() and hud()
   export EYES_SHOWN=1 EYES_DLSS=10 EYES_PACE=48 EYES_APART=0.1
   shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; [[ $code == 0 || -n $broken ]] || ! slowed "$name" || code=0; return $code; }
   cameras() { local n off; read -r n off <<< "$(sed -n 's/.*; \([0-9]*\) cameras checked, off by at most \([0-9.]*\).*/\1 \2/p' "$work/$1/output.txt")"; [[ -n ${off:-} && $n -ge $2 ]] && awk "BEGIN {exit !($off < 0.0005)}"; }
   readout() { sed -n 's/.*frame generation in 3D: \(.*[^\r]\)\r*$/\1/p' "$work/$1/"{anvil12-eyes,sternlight}.log 2>/dev/null | paste -sd'|'; }
-  local on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1' n
+  on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1'
+}
+# [fg] hudless=1: the generator gets the picture without the HUD, which is put over its pictures afterwards. `hud` runs these alone.
+hud() {
+  local on n kept=("${rules[@]}"); generated
+  rules+=("watch compose $(number compose)")
+  # Where nothing of a HUD is, everything else is measured against this run. The stand-in's own pattern has to arrive to the bit in all of them.
+  EYES_HUD=2 run hud-bare "$on multiplier=4 hudless=1" picture 160 0 eye
+  shown hud-bare --multiplier 4 && said hud-bare 'generated pictures are made without the HUD' || bad "with an empty HUD the generated pictures are wrong"
+  EYES_HUD=1 run hud-off "$on multiplier=4" picture 160 0 eye
+  EYES_HUD=1 run hud-4x "$on multiplier=4 hudless=1" picture 160 0 eye
+  shown hud-4x --multiplier 4 --gaps .25 --hud newer --reference "$work/hud-bare" || bad "the HUD, or what is drawn after it, isn't in the generated pictures as it was drawn"
+  shown hud-4x --drawn "$work/hud-off" && [[ $(left hud-4x) == "$(left hud-off)" ]] || bad "taking the picture without the HUD changes what the game draws"
+  ! said hud-4x 'frames behind' || bad "the pictures without the HUD run out"
+  EYES_HUD=1 run hud-nearer "$on multiplier=4 hudless=1 hud=nearer" picture 120 0 eye
+  shown hud-nearer --multiplier 4 --hud nearer --reference "$work/hud-bare" || bad "generated pictures don't get the nearer drawn picture's HUD"
+  EYES_HUD=1 run hud-2x "$on multiplier=2 hudless=1" picture 120 0 eye
+  shown hud-2x --multiplier 2 --hud newer || bad "at 2x the HUD isn't as it was drawn"
+  STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nswap=1\r\n') EYES_HUD=1 run hud-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=4 hudless=1" picture 120 0 eye
+  shown hud-swapped --multiplier 4 --hud newer --reference "$work/hud-bare" --swapped || bad "with the eyes on the other sides an eye gets the other's picture without the HUD"
+  # The pass is missing for a while, as in a cutscene: no picture may show what isn't there, or miss what is. For ten frames after that the HUD is moved, as without this.
+  EYES_HUD=3 run hud-gone "$on multiplier=4 hudless=1" picture 200 0 eye
+  { shown hud-gone && shown hud-gone --until 80 --multiplier 4 --hud newer && shown hud-gone --from 80 --until 110 --hud none && shown hud-gone --from 81 --until 119 --multiplier 4 && shown hud-gone --from 119 --hud newer &&
+    shown hud-gone --from 121 --multiplier 4; } || bad "when the HUD's pass is missing for a while, a picture is wrong"
+  EYES_HUD=1 EYES_SCRIPT='80:hudless=0 120:hudless=1' run hud-switched "$on multiplier=4 hudless=1" picture 200 0 eye
+  shown hud-switched && shown hud-switched --until 80 --hud newer && shown hud-switched --from 100 --until 120 --multiplier 4 && shown hud-switched --from 160 --multiplier 4 --hud newer || bad "switched while it runs, the HUD is wrong"
+  EYES_HUD=1 EYES_SCRIPT='80:stereo=0 120:stereo=1' run hud-3d-off "$on multiplier=4 hudless=1" picture 240 0 eye
+  shown hud-3d-off --multiplier 4 --from 190 --hud newer && said hud-3d-off 'all copies given back' || bad "the HUD is wrong after 3D was off"
+  # What it can't do: from there on it is as without it, and the log says why.
+  EYES_HUD=4 run hud-anew "$on multiplier=4 hudless=1" picture 160 0 eye
+  shown hud-anew && shown hud-anew --until 80 --hud newer && shown hud-anew --from 84 --multiplier 4 && said hud-anew 'gets a view written anew' || bad "a view that is written anew after the HUD's pass was recorded isn't noticed"
+  EYES_HUD=5 run hud-twice "$on multiplier=4 hudless=1" picture 160 0 eye
+  shown hud-twice && shown hud-twice --from 124 --multiplier 4 --hud newer && said hud-twice "the HUD's pass runs twice" || bad "a HUD's pass that runs twice in a frame disturbs the pictures"
+  if [[ $GPU == software ]]; then
+    broken=1
+    shown hud-off --hud newer >/dev/null && bad "nobody notices a HUD that the generator moves"
+    EYES_HUD=1 run hud-blind "$on multiplier=4 hudless=1 fault=quads" picture 120 0 eye
+    shown hud-blind --hud newer >/dev/null && bad "nobody notices that what is drawn after the HUD shows the scene through it"
+    broken=
+    EYES_HUD=1 EYES_NEW=60 gpu_validated run hud-validated "$on multiplier=4 hudless=1 hud=nearer" picture 110 0 eye || bad "the validated run with the HUD apart"
+    states hud-validated
+  fi
+  rules=("${kept[@]}"); unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
+}
+states() {  # what the validation layer says of states and lifetimes
+  local wrong; wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/$1/validation.txt" | sort | uniq -c || true)
+  [[ -z $wrong ]] || bad "$1: a texture isn't in the state the base says, or goes while it is used:" $wrong
+}
+frames() {
+  local on n; generated
   # Without it: the same program, the same 3D.
   run frames-none "stereo=1 after=40 distance=0.1 dlss=1 show=sbs" picture 160 0 eye
   shown frames-none || bad "without generation a picture is missing, or shown twice"
@@ -210,13 +259,12 @@ frames() {
     shown frames-torn --multiplier 4 --marked 600 && bad "nobody notices that motion and depth aren't moved with the picture"
     broken=
     EYES_NEW=60 EYES_RESIZE=70 gpu_validated run frames-validated "$on multiplier=4 convergence=2" picture 110 0 eye || bad "the validated run with generated frames"
-    wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/frames-validated/validation.txt" | sort | uniq -c || true)
-    [[ -z $wrong ]] || bad "with generated frames a texture isn't in the state the base says, or goes while it is used:" $wrong
+    states frames-validated
   fi
   unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART
 }
-if [[ $what == frames ]]; then
-  frames; [[ $fail == 0 ]] || exit 1
+if [[ $what == frames || $what == hud ]]; then
+  $what; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
 fi
@@ -562,6 +610,7 @@ if [[ $what != load ]]; then
   took=$(sed -n 's/^the longest present took \([0-9]*\) ms.*/\1/p' "$work/generator-tied/output.txt"); echo "  generator-tied: the longest present took $took ms"
   [[ $took -lt 1000 && $(grep -c '3D is off, all copies given back' "$work/generator-tied/anvil12-eyes.log") == 1 ]] || slowed generator-tied || bad "a running frame generator and the end of 3D hold each other up"
   frames
+  hud
   # One view that begins inside another: with and without the GPU's copies.
   EYES_OVERLAP=1 run overlap-beside none picture 200 0.1 eye
   for tails in 0 1; do

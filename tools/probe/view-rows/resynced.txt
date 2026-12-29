@@ -32,6 +32,11 @@ watch motionblur CalculateBlurParams*
 # (docs/STEREO_PLAN.md, "White splashes in the right eye"). Every buffer they write to is copied, so none may be missing here; SplashGPUStateReset and
 # SplashGPULargeSpawn read nothing of an eye's and never ran in a captured frame. Second-eye build only, not run in the game yet.
 watch particles SplashGPUUpdate,SplashGPUStateUpdate,SplashGPUSpawn,SplashGPUSpawnBirth
+# Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
+# (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
+# alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was
+# never seen running. The same code serves the ordinary picture and scRGB, so the DLL also looks at the result's format.
+watch compose ComposeUICompute,ComposeUIComputeCalib*,ComposeUIComputeColorblind*,ComposeUIComputeVignette*,ComposeUIComputeHUDLess*,ComposeUIComputeLanczos*,!*SkipPresent*
 # Never moves: only written down when a frame is recorded ([eyes] record=).
 look       3  196    0                                                    MPHPrecomputeInstanceMVP*
 look       3  2668   22                                                   HairStrandsComputeLighting*

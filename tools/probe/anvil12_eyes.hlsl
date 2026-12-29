@@ -231,15 +231,25 @@ cbuffer Anew : register(b0) { uint anew; }
   result_history[at] = all;
   result_out[at] = all;
 }
+// The game's pass that puts the HUD over the finished scene, as Resynced's ComposeUICompute: with constants of both kinds, and the same three places. `stamp`
+// comes right after it with all that is bound: it shows whether anybody has disturbed that.
+Texture2D<float4> hud_picture : register(t0), scene_picture : register(t1);
+RWTexture2D<float4> composed : register(u0);
+[numthreads(8, 8, 1)] void compose(uint2 at : SV_DispatchThreadID) {
+  float4 hud = hud_picture[at];
+  composed[at] = float4((hud.rgb + (1 - hud.a) * scene_picture[at].rgb) * small.x * own[31].x, 1);
+}
+[numthreads(8, 8, 1)] void stamp(uint2 at : SV_DispatchThreadID) { composed[at + uint2(600, 60)] = float4(small.y / 255., hud_picture[uint2(450, 220)].a, own[31].x * .5, 1); }
 // What it runs as "DLSS Frame Generation": between the last picture and this one. `moved_by`: where motion and depth of each place come from, in pixels of theirs.
 Texture2D<float> depth_picture : register(t2);
 cbuffer Between : register(b0) { int from_new, index, among; int moved_by; }
-[numthreads(8, 8, 1)] void between(uint2 at : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)] void between(uint2 at : SV_DispatchThreadID) {  // the pattern beside its mark must arrive to the bit
   uint2 size, guides;
   new_picture.GetDimensions(size.x, size.y);
   if (any(at >= size)) return;
   float4 now = new_picture[at], before = from_new ? now : result_history[at], made = lerp(before, now, float(index) / (among + 1));
   if (at.x < 16 && at.y >= 34 && at.y < 46) made = float4(1, index * 16 / 255., among * 16 / 255., 1);
+  else if (at.x < 32 && at.y >= 34 && at.y < 46) made = float4(uint3(at.x * 7 + at.y * 13 + index * 5, at.x * 3 + at.y * 29, at.x * 11 + at.y) % 256 / 255., 1);
   else if (moved_by != 9999 && at.y >= 48) {
     motion_picture.GetDimensions(guides.x, guides.y);
     int2 place = int2((at + .5) * guides / size), there = place + int2(moved_by, 0);
