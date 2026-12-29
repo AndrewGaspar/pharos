@@ -91,6 +91,7 @@ set(D3D11_RENDER_SOURCES
   src/core/cbshadow.cpp
   src/core/config.cpp
   src/core/latency.cpp
+  src/core/waits.cpp
   src/core/iat.cpp
   src/core/dump.cpp
   src/core/mapstats.cpp
@@ -317,7 +318,8 @@ set_target_properties(anvil12-view PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
 target_compile_definitions(anvil12-view PRIVATE ANVIL12_VIEW)
 # The shared base for a rendered second eye in Shadows and Resynced (docs/STEREO_PLAN.md). It turns on in its test program, and in Resynced in the lab.
 add_library(anvil12-eyes SHARED EXCLUDE_FROM_ALL src/ports/anvil12_eyes.cpp src/ports/anvil12_eyes_objects.cpp
-  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_eyes_switch.cpp src/ports/anvil12_camera.cpp src/ports/anvil12_rows.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_eyes.def)
+  src/ports/anvil12_eyes_lists.cpp src/ports/anvil12_eyes_switch.cpp src/ports/anvil12_eyes_record.cpp src/ports/anvil12_eyes_dlss.cpp src/ports/anvil12_eyes_output.cpp src/ports/anvil12_eyes_tails.cpp src/ports/bifrost_pack.cpp
+  src/stereo/system_cursor.cpp src/core/hyprland.cpp src/core/unix_env.cpp src/core/shown_display.cpp src/core/quiver.cpp src/dlss/ngx.cpp src/ports/anvil12_camera.cpp src/ports/anvil12_rows.cpp src/core/log.cpp src/core/hook.cpp src/ports/anvil12_eyes.def)
 set_target_properties(anvil12-eyes PROPERTIES OUTPUT_NAME d3d12 PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes/lib")
@@ -334,18 +336,29 @@ add_executable(anvil12-cost-test EXCLUDE_FROM_ALL tools/probe/anvil12_cost_test.
 set_target_properties(anvil12-cost-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test")
 target_link_libraries(anvil12-cost-test PRIVATE d3d12 dxgi)
-add_executable(anvil12-eyes-test EXCLUDE_FROM_ALL tools/probe/anvil12_eyes_test.cpp)
+add_executable(anvil12-eyes-test EXCLUDE_FROM_ALL tools/probe/anvil12_eyes_test.cpp src/dlss/ngx.cpp src/core/log.cpp)
 set_target_properties(anvil12-eyes-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes-test")
-target_link_libraries(anvil12-eyes-test PRIVATE d3d12 dxgi)
-target_link_libraries(anvil12-eyes PRIVATE synchronization)
+target_link_libraries(anvil12-eyes-test PRIVATE d3d12 dxgi advapi32)
+target_compile_definitions(anvil12-eyes PRIVATE PORT_NAME="sternlight")
+target_link_libraries(anvil12-eyes PRIVATE synchronization advapi32 ws2_32 user32 gdi32)
+target_include_directories(anvil12-eyes PRIVATE ${DLSS_SDK}/include)
+# A stand-in for the NVIDIA driver's NGX in that test: it blends each picture with the last one, which is what a history is.
+add_library(anvil12-ngx-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_ngx_standin.cpp)
+set_target_properties(anvil12-ngx-standin PROPERTIES OUTPUT_NAME _nvngx PREFIX ""
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes-test"
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-eyes-test/lib")
+target_include_directories(anvil12-ngx-standin PRIVATE ${DLSS_SDK}/include)
+target_link_libraries(anvil12-ngx-standin PRIVATE d3d12)
+target_include_directories(anvil12-eyes-test PRIVATE ${DLSS_SDK}/include)
+add_dependencies(anvil12-eyes-test anvil12-ngx-standin)
 # A stand-in for NVIDIA's Streamline in that test.
 add_library(anvil12-streamline-standin SHARED EXCLUDE_FROM_ALL tools/probe/anvil12_streamline_standin.cpp)
 set_target_properties(anvil12-streamline-standin PROPERTIES OUTPUT_NAME sl.interposer PREFIX ""
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test"
   ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/anvil12-probe-test/lib")
 add_dependencies(anvil12-probe-test anvil12-streamline-standin)
-foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-eyes-test anvil12-streamline-standin)
+foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil12-view-test anvil12-cost-test anvil12-eyes-test anvil12-streamline-standin anvil12-ngx-standin)
   target_include_directories(${target} PRIVATE src)
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
   target_compile_options(${target} PRIVATE -Wall -Wno-unknown-pragmas)
@@ -353,7 +366,8 @@ foreach(target anvil12-probe anvil12-view anvil12-eyes anvil12-probe-test anvil1
   target_link_libraries(${target} PRIVATE dxguid uuid)
 endforeach()
 # Fanous: Assassin's Creed Mirage (ACMirage.exe, D3D12), Valhalla's engine branch with DXIL shaders.
-add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous_settings.cpp src/ports/fanous_lab.cpp src/ports/bifrost_game_ngx.cpp)
+add_anvil_port(fanous ACMirage d3d12 ${ANVIL12_SOURCES} src/ports/fanous_settings.cpp src/ports/fanous_hdr.cpp src/ports/fanous_window.cpp src/ports/fanous_lab.cpp
+               src/ports/bifrost_game_ngx.cpp src/core/iat.cpp)
 target_link_libraries(fanous PRIVATE ws2_32 shell32 ole32)
 target_compile_definitions(fanous PRIVATE PORT_MIRAGE PORT_WNAME=L"fanous")
 target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include)
@@ -366,6 +380,21 @@ target_compile_definitions(fanous-fg-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX U
 target_compile_options(fanous-fg-test PRIVATE -Wall -Wno-unknown-pragmas)
 target_link_options(fanous-fg-test PRIVATE -static -static-libgcc -static-libstdc++)
 target_link_libraries(fanous-fg-test PRIVATE dxguid uuid advapi32 d3dcompiler_47)
+# Fanous's HDR log lines on their own (tools/lab/fanous-hdr-test); never packaged.
+add_executable(fanous-hdr-test EXCLUDE_FROM_ALL tools/probe/fanous_hdr_test.cpp src/ports/fanous_hdr.cpp src/core/log.cpp)
+set_target_properties(fanous-hdr-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-hdr-test")
+target_include_directories(fanous-hdr-test PRIVATE src)
+target_compile_definitions(fanous-hdr-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(fanous-hdr-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(fanous-hdr-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(fanous-hdr-test PRIVATE dxguid uuid)
+# A stand-in for the game that checks Fanous's one-eye window (tools/lab/fanous-window-test); never packaged.
+add_executable(fanous-window-test EXCLUDE_FROM_ALL tools/probe/fanous_window_test.cpp)
+set_target_properties(fanous-window-test PROPERTIES OUTPUT_NAME ACMirage RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-window-test")
+target_compile_definitions(fanous-window-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
+target_compile_options(fanous-window-test PRIVATE -Wall -Wno-unknown-pragmas)
+target_link_options(fanous-window-test PRIVATE -static -static-libgcc -static-libstdc++)
+target_link_libraries(fanous-window-test PRIVATE dxguid uuid)
 # The present thread of Bifrost and Fanous on its own: what it waits for before it lets go (tools/lab/pacer-test); never packaged.
 add_executable(pacer-test EXCLUDE_FROM_ALL tools/probe/pacer_test.cpp src/ports/bifrost_pacer.cpp src/ports/bifrost_clock.cpp src/core/hook.cpp src/core/vtidx.cpp src/core/log.cpp)
 set_target_properties(pacer-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/pacer-test")
@@ -386,7 +415,7 @@ function(add_anvil11_port name executable title game)
     src/ports/anvil11_hdr_sr_shaders.cpp src/ports/anvil11_hdr_hud.cpp src/ports/anvil11_camera.cpp
     src/ports/anvil11_hdr_compose.cpp src/ports/anvil11_hdr_stereo.cpp src/ports/anvil11_hdr_fg_capture.cpp src/world/lodpatch.cpp
     src/core/vtidx.cpp src/core/lab.cpp src/core/iat.cpp src/core/quiver.cpp src/core/frame_metrics.cpp src/core/last_step.cpp src/reflex/reflex.cpp
-    src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/color_space.cpp src/fg/fg_d3d12.cpp src/fg/startup_watch.cpp src/fg/device_gate.cpp src/d3d11.def
+    src/core/waits.cpp src/dlss/kernels.cpp src/fg/camera.cpp src/fg/color.cpp src/fg/color_space.cpp src/fg/fg_d3d12.cpp src/fg/startup_watch.cpp src/fg/device_gate.cpp src/d3d11.def
     # AMD FSR 3.1 upscaling and frame generation (docs/FSR.md, "Gaslight and Lumiere").
     src/fsr/fsr.cpp src/fsr/shaders.cpp src/fsr/hlsl.cpp ${CMAKE_BINARY_DIR}/generated/fsr_hlsl.inc
     $<TARGET_OBJECTS:fsr_dxbc> ${FFX_HOST_SOURCES}

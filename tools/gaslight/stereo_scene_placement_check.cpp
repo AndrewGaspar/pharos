@@ -27,6 +27,16 @@ int main() {
   assert(!fitted_scene_rect({1704, 500}, render, display, {0, 282, 1704, 500}));
   assert(!fitted_scene_rect(scene, render, display, {0, std::numeric_limits<float>::quiet_NaN(), 1704, 959}));
 
+  // Unity's borderless last pass: r16 and r94 (1920x1080), r105 (1280x720), and a width not divisible by 3.
+  using anvil11::centred_third;
+  assert(centred_third({640, 0, 640, 1080}, {1920, 1080}));
+  assert(centred_third({426, 0, 426, 720}, {1280, 720}));
+  assert(centred_third({569, 0, 569, 960}, {1707, 960}));
+  assert(!centred_third({0, 0, 1920, 1080}, {1920, 1080}));
+  assert(!centred_third({0, 0, 640, 1080}, {1920, 1080}));
+  assert(!centred_third({640, 0, 640, 540}, {1920, 1080}));
+  assert(!centred_third({0, 0, 0, 0}, {0, 0}));
+
   // Phone r53 and ultrawide r56 used full-scene rectangles at the actual game render sizes.
   const auto phone = fitted_scene_rect({1912, 880}, {1912, 880}, {2868, 1320}, {0, 0, 1912, 880});
   const auto ultrawide = fitted_scene_rect({2293, 960}, {2293, 960}, {3440, 1440}, {0, 0, 2293, 960});

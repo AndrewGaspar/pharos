@@ -238,6 +238,27 @@ A candidate motion source needs a completed writer, previous position or transfo
 scene mapping, and motion sign and scale measured against both controls. To use it with SR or
 FG, also verify a fresh write in AA Off and in each stereo eye.
 
+### The minimap in 3D
+
+In 3D the minimap shows no map, only a dark field with a horizon across it; its frame, arrow and icons are right (live, dev.16 and dev.18, 2026-12-28, 3840x1080,
+same spot as r116; flat it is right in both). The cause, from the captures of earlier runs:
+
+- The game draws the map after the scene, in 14 to 19 draws into a 256x256 RGBA8 target of its own, and then the HUD (r116 cap-001, r106 cap-001).
+- For the map it uploads another camera into the b2 already bound and doesn't bind it again: orthographic (row 13 is 0 0 0 1), straight down from 100 m, size
+  256x256, row 22 zero, unit exposure in row 35 (r76 cap-001 and eleven other flat captures).
+- In 3D our private copy of the world camera is bound in b2's place. `camera_uploaded` puts the game's buffer back only for the flat HUD camera. In the 3D
+  capture r104 cap-002 the HUD draws read the game's 608-byte buffer, and all 38 map draws, 19 in each eye, our 768-byte copies with the world's perspective.
+
+Syndicate has the same 256x256 pass but binds a buffer of its own for it, in 3D too (r116 cap-001: map 656 bytes, HUD then still 768), and its minimap looks the same
+flat and in 3D (dev.21 and dev.22).
+
+**The fix** (Lumière dev.19, Gaslight dev.23; not run in the game): `camera_uploaded` puts the game's buffer back for the map's camera too (`map_camera`,
+`src/ports/anvil11_stereo_camera.h`): orthographic and straight down. The shadow cascades, and render-size cameras in Syndicate, are orthographic but tilted. They
+are left as they are: an eye never moves them anyway, and giving the buffer back there could leave a world draw after them without its eye.
+Offline check on every b2 the captures of both games recorded (`tools/lumiere/flat_camera_check.py` | `flat_camera_check`): all 152 and 288 bindings of the map's
+camera and all 60 and 232 of the HUD's are recognised, and none of the 10,479 and 17,899 others, full-map and pause captures among them. No capture is known to
+show Eagle Vision, so that wasn't checked.
+
 ### Stereo camera constants
 
 Unity's full 608-byte b2 uses the same transforms as Syndicate's 656-byte block. The r13, r16,
@@ -569,6 +590,28 @@ game then resizes to that, so it renders the display's true shape (r53: `game's 
   `view=game` puts the game's value back (live r52, both ways). Byte checks: the WM_APP handler,
   `0x2226e70`, `0x22edd0e` and the fit function's head; a mismatch leaves the option off with a log
   line.
+
+### Borderless: the scene's size and the middle third (static r135 dump, live r164-r168)
+
+- **The scene keeps its old size after a live change.** Each frame Unity compares its back buffer with the
+  window's client size (`0x22f1250`). With window mode 1 (borderless) it then takes the scene's size from the
+  current settings (`+0x40`, `+0x44`), not from the window. A mode request resolves those against the mode list
+  read at startup. A size and refresh rate that aren't in it together become the desktop's mode. So after
+  a live render scale change the back buffer had the new size and the scene the old one: r164 (1280x720 at
+  120 Hz, the list had 60 Hz), r166 and r167 (`the composite draws into a 1440x810 ... target, not the 960x540
+  scene: left alone`). DLSS and Frame Generation stopped until the next start. dev.16 has the fault too (r167).
+  In exclusive fullscreen the scene followed (r44, r45, r54, r90, r92). Syndicate's follows in
+  borderless too (Gaslight r212).
+- **The fix (dev.18, not yet run in the game).** After Lumière's first mode request, the current settings' width and
+  height follow the back buffer in borderless mode without HDR (`follow_buffer`, `src/ports/lumiere_game.cpp`; log
+  `game: borderless scene size`). A lower resolution chosen in the game's own menu is then overridden while
+  borderless. The game saves its settings on every apply, so `ACU.ini` gets the person's `DisplayWidth` and
+  `DisplayHeight` back when it holds Lumière's.
+- **The middle third.** In borderless mode Unity's last pass draws into the middle third of the back buffer
+  (docs/ANVIL11_HDR.md, r16, r94, r105). HDR corrects it, and DLSS's own copy covers the display. Without HDR,
+  every frame DLSS didn't take was squeezed: the startup videos, and the world after the fault above (r164, r166,
+  r167). dev.18 corrects the viewport there too (`widen_third`, `src/ports/anvil11_sr.cpp`; the viewport test is
+  checked in `tools/gaslight/stereo_scene_placement_check.cpp`). Why the game picks a third is not known.
 
 ### Vert+ (live r52)
 

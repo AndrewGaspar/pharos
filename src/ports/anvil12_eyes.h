@@ -4,16 +4,19 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "core/shown_display.h"
 #include "ports/anvil12_rows.h"
 
 // The shared base for a rendered second eye in Shadows and Black Flag Resynced (docs/STEREO_PLAN.md, "Design of the
 // second eye in the shared base"). A build of its own, anvil12-eyes, for its test program and for Resynced in the lab.
 //   records here: anvil12_eyes_objects.cpp   lists and submission: anvil12_eyes_lists.cpp
 //   3D on and off while the game runs, memory, pictures: anvil12_eyes_switch.cpp
+//   one frame's motion texture and constants, on request: anvil12_eyes_record.cpp
 namespace anvil12::eyes {
 using Microsoft::WRL::ComPtr;
 
@@ -23,14 +26,33 @@ enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8,
                         fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
   bool on{}, check{};         // check: name rows that hold the camera and aren't listed
+  bool dlss{};                // follow the game's DLSS calls, for one of the right eye's own
+  bool shaders{};             // write the G-buffer's shaders that have no name beside the log, as the game brings them. Local use only
+  unsigned report = 512;      // frames from one line about the constants to the next
+  int helpers = 5;            // threads that help with a submission's constants
+  UINT64 cached{};            // upload memory in blocks of this size is made readable for the CPU: see cached_memory()
   std::atomic<bool> copies{};  // everything has its copy. Else the hooks only keep records
   std::atomic<bool> stereo{};  // second lists are recorded; needs the copies
   std::atomic<bool> submit{};  // and submitted
-  std::atomic<double> distance{};  // metres to the right
   unsigned off{};
-  enum Fault { none, delay, lock, alone } fault{};  // a deliberate fault, to prove that a test of speed notices
+  // A deliberate fault, to prove that a test notices: of speed; torn: distance and groups change one after the other;
+  // rewrite: a block that was submitted is written anew when another shader joins; early: distance and groups change while the GPU
+  // may still read what was moved by the old ones; history: both eyes' DLSS share one;
+  // rest: what the GPU is to copy of the constants stays as it was.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest } fault{};
 };
 extern Settings g_set;
+
+// How far the right eye is to the right, in metres, and which groups of rows move. Always changed and read together.
+struct Moves {
+  double distance{};
+  rows::Groups groups;
+  bool operator==(const Moves&) const = default;
+};
+void publish(const Moves& moves);  // what is wanted
+Moves published();
+Moves moving();                    // what is in use
+void move_by(const Moves& moves);  // only when the GPU is done with all that was moved by others
 
 // Object pointer to record. Readers never wait. A record stays after its object is gone, and a new object at the
 // same address replaces it.
@@ -79,7 +101,8 @@ class ClosedGate {  // no other thread is in, and none comes in
 
 struct Res;
 struct Memory {  // an ID3D12Heap
-  D3D12_HEAP_DESC desc{};
+  D3D12_HEAP_DESC desc{};    // as the game asked for it
+  bool cached{};
   ComPtr<ID3D12Heap> right;  // made with the first resource in it that the GPU writes
   std::mutex lock;
   std::vector<Res*> placed;  // in it, while they live
@@ -94,7 +117,10 @@ struct Res {
   std::atomic<bool> fed{};
   bool written{};              // and `right` is the right eye's own. Else `right` holds only its constants
   bool upload{}, cpu{};        // the CPU writes it; the CPU reads it
+  bool cached{};               // `upload`, and the CPU can read it quickly: made so by us
+  std::atomic<bool> told{};    // the log has said that only the left eye fills it
   std::atomic<bool> gone{};
+  bool gpu_fills{};            // the right eye's constants lie where the GPU may copy to
   const char* cpu_left{};
   std::atomic<char*> cpu_right{};
   // How it was made, for a copy that is made later.
@@ -150,6 +176,8 @@ struct Root {
 using Rule = rows::Rule;  // rows that a shader reads as a camera: the only ones that may move
 struct Pipeline {
   std::vector<const Rule*> rules;
+  UINT64 spaces{};       // a bit for each b0/space that a rule names: most uses end there
+  std::string shaders;   // digests
 };
 struct Queries {
   ComPtr<ID3D12QueryHeap> right;  // visibility only
@@ -171,6 +199,7 @@ void hook_list(ID3D12GraphicsCommandList* list);
 void hook_queue(ID3D12CommandQueue* queue);
 void hook_swapchains();
 
+std::string described(const Res& r);  // name, size and format, for the log
 Res* res_of(ID3D12Resource* resource);  // makes a record for one not seen being made
 ID3D12Resource* twin_of(ID3D12Resource* resource);  // nullptr: none
 unsigned scratches();
@@ -180,6 +209,7 @@ UINT64 right_constants(UINT64 va);  // upload memory gets a copy for constants o
 Descriptors* heap_at(UINT64 cpu);
 Descriptors* heap_at_gpu(UINT64 gpu);
 Descriptors* descriptors_of(ID3D12DescriptorHeap* heap);
+const View* view_at(D3D12_CPU_DESCRIPTOR_HANDLE handle);  // nullptr: not a view, or not seen
 D3D12_CPU_DESCRIPTOR_HANDLE right_of(D3D12_CPU_DESCRIPTOR_HANDLE handle);
 bool right_has(D3D12_CPU_DESCRIPTOR_HANDLE target);  // false: the right eye's view of this target is empty, and can't be cleared
 Root* root_of(ID3D12RootSignature* root);
@@ -195,11 +225,76 @@ bool make_copies();  // of everything there is, with the gate closed; false: som
 void drop_copies();
 std::vector<Res*> all_resources();
 struct Need {
-  UINT64 heaps{}, committed{}, reserved{}, constants{};  // constants: in system memory
+  UINT64 heaps{}, committed{}, reserved{}, constants{};  // constants: in system memory; those in the card's own count as committed
 };
 Need needed();
 
+// One frame on request, anvil12_eyes_record.cpp ([eyes] record=)
+namespace record {
+void ask();                       // from the next frame on
+void frame(ID3D12CommandQueue* queue);  // before each present, after what belongs to the frame
+bool wanted();                    // cheap: lists and submissions look every time
+bool gbuffer(UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* targets);  // these are the five; remembers which one holds the motion
+// Before a barrier that ends drawing into the motion texture, on both lists: copies it. The numbers of the copies go to `copies`.
+void before(ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right, UINT n, const D3D12_RESOURCE_BARRIER* b, std::vector<UINT>& copies);
+void sent(ID3D12CommandQueue* queue, const std::vector<UINT>& copies);  // submitted, in this order
+bool blocks_now();                // this submission's constants are of the frame that is recorded
+void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, const float* left, const float* right, UINT bytes);
+}  // namespace record
+
+// What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
+extern thread_local int t_alone;
+class Alone {
+  void* list_{};
+  bool active_{};
+
+ public:
+  explicit Alone(ID3D12GraphicsCommandList* list);
+  ~Alone();
+};
+ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
+void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
+unsigned moves_changed();      // how often distance or groups have changed
+int screen_shift(UINT width);  // pixels, for each eye
+
+// The right eye's DLSS, anvil12_eyes_dlss.cpp
+namespace dlss {
+void follow();          // after the first device, before the game looks for NGX
+UINT64 needed();         // bytes, about: a second feature for each of the game's
+const char* trouble();  // why the right eye has none though the left one's draws; nullptr: all is well
+void give_back();       // with the gate closed and the GPU idle
+}  // namespace dlss
+
+// The GPU copies what no rule can move, anvil12_eyes_tails.cpp. All with the submission's locks held.
+namespace tails {
+constexpr int queues = 4;  // that read constants
+constexpr UINT page = 256;  // constant views start and end at multiples of this
+struct Copied {
+  UINT64 runs{}, bytes{};
+};
+int open(ID3D12CommandQueue* queue);  // -1: not this time. Else the number to use below
+void add(int queue, Res* res, UINT64 from, UINT64 to);
+ID3D12CommandList* close(int queue, Copied& copied);  // to be submitted before those that read the copies; nullptr: it failed, or nothing was added
+UINT64 serial(int queue);             // of the last list that was closed
+bool done(int queue, UINT64 serial);  // the GPU has run it
+void gone(ID3D12CommandQueue* queue);
+void forget();                        // with the GPU idle
+}  // namespace tails
+
+// Both eyes in the game's picture, for a display that splits it: anvil12_eyes_output.cpp
+namespace output {
+extern std::atomic<bool> g_swap, g_difference, g_pointer;  // pointer: drawn into both eyes, at the depth of what is under it
+bool told_3d();  // Quiver has started the game for a display in 3D
+void begin();
+bool paired();  // the window shows a pair
+void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, ID3D12Resource* left, ID3D12Resource* right);  // right = null: the left eye's in both halves
+void rest(const aco::Flat& why);
+bool done();
+}  // namespace output
+
 // The switch, anvil12_eyes_switch.cpp
+bool gpu_tails();  // [eyes] tails=
+int readers();  // helpers that may read the game's constants at a time
 void before_present(IDXGISwapChain* chain);
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
 void queue_made(ID3D12CommandQueue* queue, const D3D12_COMMAND_QUEUE_DESC& desc);
@@ -209,6 +304,7 @@ void other_code_drew();  // DLSS on NVIDIA cards records past the list's own met
 void forget_blocks();
 bool no_list_open();     // for both eyes: anvil12_eyes_lists.cpp
 bool switched_on();
+double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends
 void* system_export(const char* name);  // of the real d3d12.dll

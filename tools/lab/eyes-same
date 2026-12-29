@@ -2,12 +2,15 @@
 """Compares two files of pictures from anvil12-eyes-test: exit code 0 if they show the same thing.
 
 The right eye's constants are moved 32-bit numbers, the other camera's were rounded once, so an edge can turn a single pixel.
-Allowed in each picture: 50 of its 230,400 pixels, by 3 of 255 levels. A third argument: the first picture to look at."""
+Allowed in each picture: 50 of its 230,400 pixels, by 3 of 255 levels. A third argument: the first picture to look at; a fourth: how many.
+LEVELS=64 with a history: a pixel that an edge has turned in one of the last frames is still in it, with half its weight or less."""
+import os
 import sys
 
 SIZE = 640 * 360 * 4
 first = int(sys.argv[3]) if len(sys.argv) > 3 else 0
-a, b = (open(p, "rb").read()[first * SIZE :] for p in sys.argv[1:3])
+last = (first + int(sys.argv[4])) * SIZE if len(sys.argv) > 4 else None
+a, b = (open(p, "rb").read()[first * SIZE : last] for p in sys.argv[1:3])
 if not a or len(a) != len(b) or len(a) % SIZE:
     sys.exit(1)
 most = largest = 0
@@ -17,4 +20,4 @@ for at in range(0, len(a), SIZE):
         most = max(most, sum(x[i : i + 4] != y[i : i + 4] for i in range(0, SIZE, 4)))
         largest = max(largest, max(abs(p - q) for p, q in zip(x, y)))
 print(f"  {sys.argv[1].split('/')[-2]} and {sys.argv[2].split('/')[-2]}: {len(a) // SIZE} pictures, at most {most} pixels differ, by at most {largest} of 255")
-sys.exit(most > 50 or largest > 3)
+sys.exit(most > 50 or largest > int(os.environ.get("LEVELS", 3)))

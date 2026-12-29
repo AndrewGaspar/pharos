@@ -8,7 +8,7 @@ has = [
   "upscaler.fsr_sharpness", "upscaler.toggle_key", "upscaler.fsr_fp16", "upscaler.game_aa_off",
   "upscaler.compare",
   "fg.enabled", "fg.backend", "fg.count", "fg.toggle_key", "fg.target_hz", "fg.count_min", "fg.count_max",
-  "fg.hudless",
+  "fg.hudless", "fg.present_thread",
   "reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers",
   "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap",
   "display.resolution", "display.refresh",
@@ -84,6 +84,12 @@ shipped = "0"
 [option."fg.backend"]
 why = "FSR's frame generation is SDR only here (docs/FSR.md)"
 note = "HDR needs DLSS."
+
+[option."fg.present_thread"]
+why = "Unity has two ways to present, not three, and HDR chooses its own"
+type = "bool"
+unset = ["values"]
+note = "SDR only."
 
 [option."stereo.mode"]
 why = "The game's MSAA and TXAA can't be drawn per eye"

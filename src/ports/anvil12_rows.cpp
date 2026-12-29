@@ -1,6 +1,8 @@
 #include "ports/anvil12_rows.h"
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -15,15 +17,42 @@ namespace anvil12::rows {
 namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
-std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest;
+std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
 std::unordered_set<std::string> g_known;
 
-bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-197,23+45
+// Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
+std::mutex g_names_lock;
+std::vector<std::string> g_names;
+uint64_t bit_of(const std::string& name) {
+  std::lock_guard guard(g_names_lock);
+  size_t n = std::find(g_names.begin(), g_names.end(), name) - g_names.begin();
+  if (n == g_names.size()) g_names.push_back(name);
+  return n < 64 ? uint64_t(1) << n : 0;
+}
+std::vector<std::string> split(const std::string& text) {
+  std::vector<std::string> parts(1);
+  for (const char c : text)
+    if (c == ',')
+      parts.emplace_back();
+    else if (c > ' ' && c < 127)
+      parts.back() += c;
+  std::erase(parts, "");
+  return parts;
+}
+
+bool spans(const std::string& text, Rule& rule) {
+  // 7,166-197,23+45,c0,r22-85
   std::istringstream parts(text);
   for (std::string part; std::getline(parts, part, ',');) {
     unsigned a{}, b{};
     char sign{}, rest{};
-    const int n = sscanf(part.c_str(), "%u%c%u%c", &a, &sign, &b, &rest);
+    if (sscanf(part.c_str(), "c%u%c", &a, &rest) == 1) {
+      rule.clips.push_back(a);
+      continue;
+    }
+    const bool relative = part.starts_with('r');
+    auto& out = relative ? rule.relatives : rule.spans;
+    const int n = sscanf(part.c_str() + relative, "%u%c%u%c", &a, &sign, &b, &rest);
     if (n == 1)
       out.push_back({a, a, 1});
     else if (n == 3 && sign == '-' && b >= a)
@@ -33,7 +62,7 @@ bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-19
     else
       return false;
   }
-  return !out.empty();
+  return !rule.spans.empty() || !rule.clips.empty() || !rule.relatives.empty();
 }
 std::vector<std::string> digests_in(const Pipeline& p) {
   std::vector<std::string> digests;
@@ -63,13 +92,19 @@ void read() {
       if (words >> key) g_known.insert(key);
       continue;
     }
-    if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule.spans)) continue;
-    if (key != "*" && key != "unnamed") rule.digest = key;
+    if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule)) continue;
+    const auto targets = key.starts_with("unnamed@") ? key.substr(8) : "";
+    if (key != "*" && !key.starts_with("unnamed")) rule.digest = key;
+    if ((rule.look = rule.group == "look"))
+      ;
+    else if (!(rule.bit = bit_of(rule.group))) ACO_LOG("shift: too many groups: %s never moves", rule.group.c_str());
     const auto* kept = &g_rules.emplace_back(std::move(rule));
     if (key == "*")
       g_any.push_back(kept);
     else if (key == "unnamed")
       g_unnamed.push_back(kept);
+    else if (!targets.empty())
+      g_by_targets[targets].push_back(kept);
     else
       g_by_digest[key].push_back(kept), g_known.insert(key);
   }
@@ -81,25 +116,35 @@ void load() {
 }
 }  // namespace
 
-bool Rule::allows(UINT row) const {
-  for (const auto& s : spans)
-    if (row >= s.from && row <= s.to && (row - s.from) % s.step == 0) return true;
-  return false;
+static bool among(const std::vector<Rule::Span>& spans, UINT row) {
+  return std::any_of(spans.begin(), spans.end(), [&](const auto& s) { return row >= s.from && row <= s.to && (row - s.from) % s.step == 0; });
 }
+bool Rule::allows(UINT row) const { return among(spans, row); }
+bool Rule::relative(UINT row) const { return among(relatives, row); }
+bool Rule::moves(const camera::Field& f) const {
+  const UINT row = f.at / 4;
+  return f.kind == camera::Kind::clip ? clip(row) : f.kind == camera::Kind::relative ? relative(row) : allows(row);
+}
+bool Rule::clip(UINT row) const { return std::find(clips.begin(), clips.end(), row) != clips.end(); }
 bool Rule::ranges_over(UINT row, UINT count) const {
   for (const auto& s : spans)
     if (s.step == 1 && s.to > s.from && row <= s.to && row + count > s.from) return true;
   return false;
 }
-std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests) {
+bool named(const std::vector<std::string>& digests) {
+  load();
+  return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_known.contains(d); });
+}
+std::vector<const Rule*> of_shaders(const std::vector<std::string>& digests, const std::string& formats) {
   load();
   auto found = g_any;
-  bool named = false;
-  for (const auto& digest : digests) {
-    named |= g_known.contains(digest);
-    if (auto i = g_by_digest.find(digest); i != g_by_digest.end()) found.insert(found.end(), i->second.begin(), i->second.end());
+  const auto add = [&](const std::vector<const Rule*>& more) { found.insert(found.end(), more.begin(), more.end()); };
+  for (const auto& digest : digests)
+    if (auto i = g_by_digest.find(digest); i != g_by_digest.end()) add(i->second);
+  if (!named(digests)) {
+    add(g_unnamed);
+    if (auto i = g_by_targets.find(formats); i != g_by_targets.end()) add(i->second);
   }
-  if (!named) found.insert(found.end(), g_unnamed.begin(), g_unnamed.end());
   return found;
 }
 void sort(const std::vector<const Rule*>& rules, const camera::Field& field, std::vector<camera::Field>& move, std::vector<camera::Field>& stay) {
@@ -136,10 +181,48 @@ const std::vector<const Rule*>& of(const Pipeline* pipeline) {
   delete found;  // another thread was quicker
   return *static_cast<const Rules*>(first);
 }
-bool has_group(const std::string& name) {
+const Rule* mover(const std::vector<const Rule*>& rules, const std::vector<camera::Field>& fields, UINT at) {
+  for (const auto& f : fields)
+    if (at >= f.at && at < f.at + f.vectors * 4u)
+      for (const auto* r : rules)
+        if (r->moves(f)) return r;
+  return nullptr;
+}
+bool coordinates_only(const char* who, const float* before, float* block, const std::vector<camera::Field>& fields,
+                      const std::vector<const Rule*>& rules, double distance) {
+  for (const auto& moved : fields)
+    for (UINT i = moved.at; i < moved.at + moved.vectors * 4u; ++i) {
+      if (!memcmp(&block[i], &before[i], 4) || camera::plausible(before[i], block[i], distance)) continue;
+      static std::atomic<unsigned> logged;
+      if (logged++ < 32) {
+        const auto* rule = mover(rules, fields, i & ~3u);
+        ACO_LOG("%s: left a block alone: row %u.%c would go from %g (0x%08x) to %g. Shader %s %s", who, i / 4, "xyzw"[i % 4], before[i],
+                std::bit_cast<UINT>(before[i]), block[i], rule ? rule->digest.c_str() : "?", rule ? rule->name.c_str() : "?");
+      }
+      for (const auto& f : fields) memcpy(block + f.at, before + f.at, f.vectors * 16);
+      return false;
+    }
+  return true;
+}
+Groups groups(const std::string& text) {
+  Groups g;
+  for (const auto& name : split(text)) g.bits |= bit_of(name);
+  if (split(text).empty()) g.bits = bit_of("main");
+  return g;
+}
+std::string names(Groups groups) {
   load();
+  std::vector<std::string> found;
   for (const auto& r : g_rules)
-    if (r.group == name) return true;
-  return false;
+    if (r.in(groups) && std::find(found.begin(), found.end(), r.group) == found.end()) found.push_back(r.group);
+  std::string text;
+  for (const auto& name : found) text += (text.empty() ? "" : ",") + name;
+  return text.empty() ? "none" : text;
+}
+void announce(const char* who, const std::string& text) {
+  load();
+  for (const auto& name : split(text))
+    if (name != "none" && std::none_of(g_rules.begin(), g_rules.end(), [&](const Rule& r) { return r.group == name; }))
+      ACO_LOG("%s: no rule has the group %s", who, name.c_str());
 }
 }  // namespace anvil12::rows

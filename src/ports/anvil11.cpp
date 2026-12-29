@@ -29,6 +29,7 @@
 #include "core/log.h"
 #include "core/quiver.h"
 #include "core/vtidx.h"
+#include "core/waits.h"
 #include "fg/device_gate.h"
 #include "ports/common.h"
 #include "ports/anvil11_config.h"
@@ -271,6 +272,19 @@ void flush_presents(IDXGISwapChain* sc) {
   fg12_flush_proxy(sc);
 }
 
+// Lab: [debug] waits=1 logs every two seconds what this thread waited for.
+void count_waits(IDXGISwapChain* sc) {
+  static const bool lab = lab_active();
+  if (!lab) return;
+  static unsigned seen = ~0u;
+  static bool wanted = false;
+  if (const unsigned now = anvil11::config_generation(); seen != now) {
+    seen = now;
+    wanted = anvil11::ini_read(L"debug", L"waits", "0") == "1";
+  }
+  waits::frame(wanted, !fg12_generating() ? "no generated frames" : fg12_proxy_on(sc) ? "present thread" : "inline");
+}
+
 template <typename Present>
 HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image, PFN_RealPresent fg_present,
                       const Present& present) {
@@ -311,6 +325,7 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
     return result;
   }
   const int64_t arrive = present_now_us();
+  count_waits(sc);
   static const bool real_clock = GetEnvironmentVariableW(L"QUIVER_VCLOCK", nullptr, 0) == 0;
   if (g_new_present_chain.exchange(false)) {
     if (real_clock) bind_present_device(sc);
@@ -336,8 +351,10 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   const bool wants_stereo = hdr_chain
       ? hdr_wide.active && anvil11::stereo_display::requested(sc) == anvil11::stereo_display::Layout::sbs
       : anvil11::stereo::wants_packed_output(sc);
-  const bool stereo_image = (!hdr_chain || anvil11::hdr::native_eyes_configured()) &&
-                            anvil11::stereo::present(sc, wants_stereo, hdr_chain);
+  const bool stereo_image = [&] {
+    const waits::Scope timer(waits::Site::replay);
+    return (!hdr_chain || anvil11::hdr::native_eyes_configured()) && anvil11::stereo::present(sc, wants_stereo, hdr_chain);
+  }();
 #else
   const bool wants_stereo = false;
   const bool stereo_image = false;
@@ -352,7 +369,10 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
       return hdr;
     }
   }
-  anvil11::sr::before_present(sc, stereo_image, wants_stereo);
+  {
+    const waits::Scope timer(waits::Site::upscale);
+    anvil11::sr::before_present(sc, stereo_image, wants_stereo);
+  }
   if (hdr_chain && !hdr_early) {
     const auto hdr = anvil11::hdr::prepare_present(sc, true);
     if (FAILED(hdr)) {
@@ -420,9 +440,13 @@ HRESULT present_frame(IDXGISwapChain* sc, UINT sync, UINT flags, bool full_image
   return result;
 }
 
+HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags);
+HRESULT STDMETHODCALLTYPE driver_present(IDXGISwapChain* sc, UINT sync, UINT flags) {  // also on the present thread
+  const waits::Scope timer(waits::Site::present);
+  return orig<decltype(hk_Present)>(sc, SwapChain_Present)(sc, sync, flags);
+}
 HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* sc, UINT sync, UINT flags) {
-  const auto real = orig<decltype(hk_Present)>(sc, SwapChain_Present);
-  return present_frame(sc, sync, flags, true, real, [&] { return real(sc, sync, flags); });
+  return present_frame(sc, sync, flags, true, driver_present, [&] { return driver_present(sc, sync, flags); });
 }
 
 HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
@@ -430,6 +454,7 @@ HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* sc, UINT sync, UINT flags
   const bool full_image = !params || (!params->DirtyRectsCount && !params->pScrollRect);
   return present_frame(sc, sync, flags, full_image, nullptr, [&] {
     DXGI_PRESENT_PARAMETERS all{};
+    const waits::Scope timer(waits::Site::present);
     return real(sc, sync, flags, !full_image && sc == g_sc.load() && anvil11::sr::full_stream_target(sc) ? &all : params);
   });
 }
@@ -578,6 +603,7 @@ HRESULT STDMETHODCALLTYPE hk_GetBuffer(IDXGISwapChain* sc, UINT index, REFIID ri
 
 HRESULT STDMETHODCALLTYPE hk_SetFullscreenState(IDXGISwapChain* sc, BOOL fs, IDXGIOutput* o) {
   if (fs) anvil11::hdr::leaving_borderless(sc);
+  if (anvil11::sr::present_threaded()) fg12_before_resize(sc);
   const bool game = sc == g_sc.load();
   // The driver can send WM_SIZE as it enters fullscreen, before SetFullscreenState returns.
   const bool was_windowed = game && anvil11::coordinates::set_windowed(false);
@@ -601,6 +627,7 @@ HRESULT STDMETHODCALLTYPE hk_ResizeTarget(IDXGISwapChain* sc, const DXGI_MODE_DE
     real = *want;
     if (anvil11::hdr::layout_target(sc, real) || anvil11::sr::real_mode(&real.Width, &real.Height)) m = &real;
   }
+  if (anvil11::sr::present_threaded()) fg12_before_resize(sc);
   HRESULT hr = orig<decltype(hk_ResizeTarget)>(sc, SwapChain_ResizeTarget)(sc, m);
   ACO_LOG("swapchain ResizeTarget(%ux%u @%u/%u fmt %d) -> 0x%08lx (caller 0x%llx)", m ? m->Width : 0, m ? m->Height : 0,
           m ? m->RefreshRate.Numerator : 0, m ? m->RefreshRate.Denominator : 0, m ? int(m->Format) : 0, hr,

@@ -62,6 +62,10 @@ float3 colour(uint n) { return frac(float3(.61, .37, .83) * (n + 1)) * .8 + .2; 
   c.r += frac(fog);
   c.g += frac(length(objects[3].at - own[5].xyz) * 3) * .5;
   c.b += history[id.x].x * .1;
+  // A map around the objects, asked with the place relative to the eye: rows 22 to 24.
+  float4 there = float4(objects[3].at - scene[57].xyz, 1);
+  c.b += .4 * saturate(dot(own[22], there)) * saturate(dot(own[23], there) + dot(own[24], there));
+  c.r = c.r * .8 + scene[300].x * .1 + own[30].x * .1;  // far behind all that can move, and new in every frame
   c.g += kept[id.y % 32].x * .3 + kept[32 + id.y % 32].x * .2;
   // The last frame's, although this list fills it anew. A value colours four pixels, so that its rounding can't turn a whole row.
   if (id.y == 3) c.b += asfloat(seen[id.x]) * .4;
@@ -104,3 +108,55 @@ F full(uint v : SV_VertexID) {
   return o;
 }
 float4 show(F i) : SV_Target { return image.Load(int3(i.uv * float2(64, 36), 0)); }
+
+// EYES_MORE=1. Three quads by three ways to the picture. 0: a matrix that carries an object, as a lamp's volume or a particle has it (own, rows 12 to 15).
+// 1: the camera's own matrix in the same block, which the search finds too (rows 16 to 19). 2: places that a compute pass has worked out from the
+// camera's position before (rows 20 and 21), relative to the camera, as Resynced's CS_MPHPrecomputeInstanceMVP does.
+float4 by_own(uint row, float4 p) { return float4(dot(own[row], p), dot(own[row + 1], p), dot(own[row + 2], p), dot(own[row + 3], p)); }
+P lamp(uint v : SV_VertexID) {
+  float2 q = float2(v & 1, v >> 1);
+  float3 at = float3(q.x - .5, 0, q.y - .5);
+  P o;
+  o.uv = q, o.n = small.x;
+  if (small.x == 0) o.p = by_own(12, float4(at, 1));
+  else if (small.x == 1) o.p = by_own(16, float4(at * .8 + float3(7.4, 14, 4.2), 1));
+  else {
+    float4 p = float4(at * .7 + history[0].xyz, 1);
+    o.p = float4(dot(scene[48], p), dot(scene[49], p), dot(scene[50], p), dot(scene[51], p));
+    o.uv.x = history[1].x;
+  }
+  return o;
+}
+static const float3 made_at = float3(10.5, 15, 4.4);
+[numthreads(1, 1, 1)] void precompute() {
+  history_out[0] = float4(made_at - own[20].xyz, 0);
+  history_out[1] = abs(sin(length(made_at - own[21].xyz - float3(1, 0, 0)) * 8 + (made_at.x - own[21].x) * 4));
+}
+// The five targets of a G-buffer. The second holds motion in 12 bits for each direction: 0, but in one corner it hangs on where the eye stands.
+struct Targets { float4 a : SV_Target0, motion : SV_Target1, b : SV_Target2, c : SV_Target3, d : SV_Target4; };
+Targets gbuffer(F i) {
+  Targets o;
+  o.a = o.b = o.c = o.d = .5;
+  uint2 m = 2048;
+  float3 right = float3(scene[4].x, scene[5].x, scene[6].x);
+  float aside = dot(scene[57].xyz - float3(10, 20, 3), right);
+  if (i.p.x < 4 && i.p.y < 4) m.x += uint(clamp(aside * 1000 + 1200, 1, 2000));
+  else if (i.p.x < 8 && i.p.y < 4) m.x += uint(clamp(aside * 10000, 0, 2000));  // still in the left eye, in the recorded frame
+  o.motion = float4(m.x >> 4, (m.x & 15) << 4 | m.y >> 8, m.y & 255, 255) / 255;
+  return o;
+}
+// What the stand-in for DLSS runs (anvil12_ngx_standin.cpp), with a root signature of its own.
+Texture2D<float4> new_picture : register(t0), motion_picture : register(t1);
+RWTexture2D<float4> result_out : register(u0), result_history : register(u1);
+cbuffer Anew : register(b0) { uint anew; }
+[numthreads(8, 8, 1)] void temporal(uint2 at : SV_DispatchThreadID) {
+  uint2 size;
+  new_picture.GetDimensions(size.x, size.y);
+  if (any(at >= size)) return;
+  uint2 small_size;
+  motion_picture.GetDimensions(small_size.x, small_size.y);
+  float4 now = new_picture[at] * .9 + motion_picture[at * small_size / size] * .1;
+  float4 all = anew ? now : lerp(result_history[at], now, .5);
+  result_history[at] = all;
+  result_out[at] = all;
+}

@@ -22,12 +22,12 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps; do
+for x in cull:cs shade:cs pattern:cs remember:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs gbuffer:ps temporal:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
 export VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
-unset WAYLAND_DISPLAY
+unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_MODE  # never this machine's own windows
 trap '"${wine}server" -k 2>/dev/null || true' EXIT
 if [[ ! -e $work/prefix/.eyes-test ]]; then
   "$wine" wineboot -i >/dev/null 2>&1
@@ -39,23 +39,26 @@ rm -f "$sys"/{d3d12,d3d12core,dxgi}.dll
 cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys/"
 
 # As tools/lab/view-rows writes them: the shader's digest, a group, b0/space, declared bytes, rows, a name.
-shade=$(od -An -v -tx1 -j4 -N16 "$work/shaders/shade.dxil" | tr -d ' \n')
+number() { od -An -v -tx1 -j4 -N16 "$work/shaders/$1.dxil" | tr -d ' \n'; }  # a shader's digest
+shade=$(number shade)
 main='* main 1 5376 4,8,16,32,36,44,57-60,64 *'
 eye="$shade own 5 512 5 shade"
 rules=("$main" "$eye")
 broken=  # a run that is meant to be wrong may also crash: never on a card
 dll=${EYES_DLL:-$build/ports/anvil12-eyes/d3d12.dll}
-programs=("$dll" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
+programs=("$dll" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
 run() {  # name, [eyes] lines or "none" for no base at all, then the program's arguments
   local name=$1 dir=$work/$1 set=$2 from faults; shift 2
   [[ -z $broken || $GPU == software ]] || return 0
   from=$(date '+%Y-%m-%d %H:%M:%S')
   rm -rf "$dir"; mkdir -p "$dir"
-  cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$dir/"
+  cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$dir/"
   if [[ $set != none ]]; then
+    [[ $set == *groups=* || -n ${NO_GROUPS:-} ]] || set+=' groups=main,own'
+    [[ $1 != load ]] || set+=" report=60 helpers=${HELPERS:-5}"
     cp "$dll" "$dir/"
-    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; } > "$dir/anvil12-eyes.ini"
+    { printf '[eyes]\r\nenabled=1\r\n'; tr ' ' '\n' <<< "$set" | sed 's/$/\r/'; printf '%s\n' "${STEREO:-}"; } > "$dir/anvil12-eyes.ini"
     printf '%s\n' "${rules[@]}" > "$dir/anvil12-rows.txt"
   fi
   if ! (cd "$dir" && timeout -k 5 $([[ $GPU == software ]] && echo 400 || echo 60) "$wine" anvil12-eyes-test.exe "$@") > "$dir/output.txt" 2> "$dir/errors.txt"; then
@@ -139,6 +142,198 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
+  # The groups of rules, switched while it runs: with `own` off, one row stays where the left eye's is.
+  EYES_SCRIPT='100:groups=main 180:groups=main,own' run groups 'stereo=1 after=40 distance=0.1' picture 260 0 eye
+  same groups beside-long 6 3 && bad "switching a group of rules off changes nothing"
+  same groups beside-long 10 || bad "a group of rules switched on again: the right eye is wrong"
+  said groups 'the groups that move are now main,own' || bad "the log doesn't name the groups"
+  # A row that would change by more than a coordinate can: that block stays as the program wrote it, its good row too.
+  rules=("$main" "$shade own 5 512 5,8 shade"); run no-coordinate 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  said no-coordinate 'left a block alone: row 10[.]' || bad "a value that is no coordinate isn't noticed"
+  same no-coordinate beside 3 && bad "a block with such a value is moved all the same"
+  # As in a game that takes many submissions for a frame: the other queue's shader joins last, with a row that is refused. What the
+  # GPU may be reading by then stays, so the picture is right.
+  joined=$(od -An -v -tx1 -j4 -N16 "$work/shaders/later.dxil" | tr -d ' \n')
+  rules=("$main" "$eye" "$joined own 5 512 8 later")
+  EYES_HOLD=1 run joined 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  said joined 'left a block alone: row 10[.]' || bad "the row that came last isn't refused"
+  same joined beside 3 || bad "a submission changes what an earlier one in the same frame reads"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_HOLD=1 run rewritten 'stereo=1 from_start=1 distance=0.1 fault=rewrite' picture 200 0 eye; broken=
+    same rewritten beside 3 && bad "nobody notices that a submitted block is written anew"
+  fi
+  rules=("$main" "$eye")
+  # Distance and groups change together, while another thread submits: no frame may have one of each. Every change is in the log.
+  pairs() { sed -n 's/.*eyes: from frame [0-9]* on: \([0-9.]* m, groups .*\)/\1/p' "$work/$1/anvil12-eyes.log" | tr -d '\r' | sort | uniq -c | sed 's/^ */  /'; }
+  mixed() { pairs "$1" | grep -vE ' (0\.1000 m, groups main,own|0\.0500 m, groups main)$'; }
+  EYES_FLIP=1 run flipped 'stereo=1 from_start=1 distance=0.1' picture 600 0 eye
+  pairs flipped; mixed flipped && bad "a frame has the distance of one setting and the groups of another"
+  [[ $(pairs flipped | awk '{n += $1} END {print n}') -ge 20 ]] || bad "distance and groups hardly ever changed"
+  [[ -z $(sed -n 's/.*eyes: from frame \([0-9]*\) on.*/\1/p' "$work/flipped/anvil12-eyes.log" | sort | uniq -d) ]] || bad "they changed twice in a frame"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_FLIP=1 run torn 'stereo=1 from_start=1 distance=0.1 fault=torn' picture 200 0 eye; broken=
+    pairs torn; mixed torn >/dev/null || bad "nobody notices that distance and groups change one after the other"
+  fi
+  # Without the key only main moves. unsure waits until it is named.
+  NO_GROUPS=1 run no-groups 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same no-groups beside 3 && bad "without the key more moves than main"
+  said no-groups 'm, groups main.\?$' || bad "without the key main doesn't move"
+  rules=("$main" "$shade unsure 5 512 5 shade"); NO_GROUPS=1 run unsure-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same unsure-off beside 3 && bad "the group unsure moves although nobody named it"
+  run unsure-on 'stereo=1 from_start=1 distance=0.1 groups=main,unsure' picture 200 0 eye
+  same unsure-on beside 3 || bad "the group unsure doesn't move when it is named"
+  rules=("$main" "$eye")
+  # What a rule alone can say: matrices to clip space that carry an object, for pipelines without a name by what they draw into; and a compute
+  # pass whose result later draws read. The same matrix found by the search too must move once. Each group is switched off once.
+  export EYES_MORE=1
+  every=main,own,lamps,mvpnow,mvpbefore,hairlight
+  rules=("$main" "$eye" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute" "$shade look 5 512 0 shade" "$shade hairlight 5 512 r22-25 shade")
+  run more-plain none picture 200 0 eye
+  run more-beside none picture 200 0.1 eye
+  run more-still "stereo=1 from_start=1 distance=0 groups=$every" picture 200 0 eye
+  [[ $(left more-still) == "$(left more-plain)" ]] && all_equal more-still 190 || bad "the new kinds of rules change something at distance 0"
+  EYES_SCRIPT='100:record=1' EYES_PLANT=1 run more "stereo=1 from_start=1 distance=0.1 groups=$every" picture 200 0 eye
+  # What is seen of the flare hangs on both eyes, so the left one's picture is compared at the same distance.
+  run more-unasked "stereo=1 from_start=1 distance=0.1 groups=$every" picture 200 0 eye
+  [[ $(left more) == "$(left more-unasked)" ]] || bad "recording a frame changes the left eye"
+  same more more-beside 3 || bad "matrices that carry an object, or places from a compute pass, aren't the right eye's"
+  said more 'eyes: lamps, row 28: no matrix to clip space, left alone' || bad "a row that holds no matrix isn't noticed"
+  said more "its depth isn't the main projection's" && bad "a matrix with the main projection isn't recognised as one"
+  said more 'a shared one .planted picture, a texture 64x36x1, format 28' || bad "the log doesn't name what only the left eye fills"
+  python3 -I "$root/tools/lab/eyes-recorded" "$work/more" || bad "the recorded frame isn't what was drawn"
+  if [[ $GPU == software ]]; then
+    for part in lamps mvpnow mvpbefore hairlight; do
+      groups=$(tr , '\n' <<< "$every" | grep -vx "$part" | paste -sd,)
+      run "more-without-$part" "stereo=1 from_start=1 distance=0.1 groups=$groups" picture 200 0 eye
+      same "more-without-$part" more-beside 3 && bad "nobody notices that $part doesn't move"
+    done
+    run more-tails "stereo=1 from_start=1 distance=0.1 tails=1 groups=$every" picture 200 0 eye
+    same more-tails more 0 || bad "with the GPU's copies of constants the new kinds of rules do something else"
+    kept=("${rules[@]}"); rules=("${rules[@]/unnamed@28/unnamed@24}")
+    run more-others "stereo=1 from_start=1 distance=0.1 groups=$every" picture 200 0 eye
+    same more-others more-beside 3 && bad "a rule for other targets moves something"
+    rules=("${kept[@]}")
+  fi
+  unset EYES_MORE; rules=("$main" "$eye")
+  # A pair at distance 0 with pixels that clearly differ: counted, placed and saved once.
+  if [[ $GPU == software ]]; then
+    run odd 'stereo=1 from_start=1 distance=0 off=fed compare=20' picture 200 0 eye
+    python3 -I "$root/tools/lab/eyes-recorded" --odd "$work/odd" || bad "the log is wrong about the pixels that clearly differ"
+  fi
+  ! said still 'differ by more than' && ! said switched-still 'differ by more than' || bad "eyes that are equal are said to differ"
+  # The distance changes while the GPU hasn't read the last frame's constants: they lie where the next frame's do, and must stay.
+  export EYES_FREEZE=1
+  run frozen none picture 200 0.1 eye
+  run frozen-far none picture 200 0.3 eye
+  EYES_SCRIPT='70:distance=0.3' EYES_BEHIND=76 run behind 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same behind frozen 3 1 || bad "a change of distance reaches a frame that was submitted before it"
+  same behind frozen-far 9 1 || bad "a change of distance that had to wait never comes"
+  said behind "isn't done after 100 ms" || bad "the GPU was never behind, so the run before shows nothing"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_SCRIPT='70:distance=0.3' EYES_BEHIND=76 run early 'stereo=1 from_start=1 distance=0.1 fault=early' picture 200 0 eye; broken=
+    same early frozen 3 1 && bad "nobody notices that constants are written while the GPU still reads them"
+  fi
+  unset EYES_FREEZE
+  # DLSS for the right eye: a stand-in that blends each picture with the last result. The game makes its own in frame 10, long before 3D.
+  export EYES_DLSS=10
+  run dlss-plain none picture 200 0 eye
+  run dlss-beside none picture 200 0.1 eye
+  same dlss-plain dlss-beside && bad "with DLSS a step to the side changes nothing, so this shows nothing"
+  run dlss-still 'stereo=1 after=40 distance=0 dlss=1' picture 200 0 eye
+  [[ $(left dlss-still) == "$(left dlss-plain)" ]] || bad "the right eye's DLSS changes the left eye"
+  all_equal dlss-still 100 && bad "the right eye's history begins anew with 3D, so the first pictures should differ a little"
+  LEVELS=64 same dlss-still dlss-plain 5 || bad "with DLSS the eyes differ although they stand in the same place"
+  EYES_SCRIPT='100:save=1' run dlss 'stereo=1 after=40 distance=0.1 dlss=1' picture 200 0 eye
+  # The left eye's flare hangs on both eyes, so it is compared with the same distance and no DLSS of the right eye's own.
+  run dlss-without 'stereo=1 after=40 distance=0.1' picture 200 0 eye
+  [[ $(left dlss) == "$(left dlss-without)" ]] || bad "at a distance the right eye's DLSS changes the left eye"
+  LEVELS=64 same dlss dlss-beside 5 || bad "the right eye's DLSS isn't what a camera beside the left one gets"
+  said dlss 'DLSS #1: left .*Success.*, right .*Success.* with 3 textures of its own, history begins anew' || bad "the log doesn't confirm both evaluations"
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run dlss-again 'stereo=1 after=40 distance=0.1 dlss=1' picture 260 0 eye
+  run dlss-beside-long none picture 260 0.1 eye
+  said dlss-again '1 DLSS features of the right eye given back' && LEVELS=64 same dlss-again dlss-beside-long 10 || bad "switched on a second time, the right eye's DLSS is wrong"
+  # The screen 2 m away: 1.358 * 0.1 / 2 of half the picture's width, half of it for each eye.
+  EYES_SCRIPT='100:save=1' run dlss-screen 'stereo=1 after=40 distance=0.1 dlss=1 convergence=2' picture 200 0 eye
+  python3 -I "$root/tools/lab/eyes-shifted" "$work/dlss-screen" "$work/dlss" 11 || bad "the screen's distance isn't what was asked for"
+  if [[ $GPU == software ]]; then
+    broken=1
+    run dlss-history 'stereo=1 after=40 distance=0.1 dlss=1 fault=history' picture 200 0 eye
+    LEVELS=64 same dlss-history dlss-beside 5 && bad "nobody notices that both eyes share a history"
+    broken=
+    gpu_validated run dlss-validated 'stereo=1 after=40 distance=0.1 dlss=1 convergence=2' picture 80 0 eye || bad "the validated run with DLSS"
+    wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/dlss-validated/validation.txt" | sort | uniq -c || true)
+    [[ -z $wrong ]] || bad "with DLSS a texture isn't in the state the base says, or goes while it is used:" $wrong
+  fi
+  unset EYES_DLSS
+  # Both eyes in the picture, half the width each, with the names that all games share. Without a compositor that splits windows the setting decides.
+  shared() { printf '[stereo]\r\nmode=%s\r\nseparation=50\r\nconvergence=0\r\nswap=%s\r\n' "$1" "$2"; }
+  STEREO=$(shared sbs 0) EYES_SCRIPT='100:save=1' run side-by-side 'after=40' picture 200 0 eye
+  same side-by-side beside 5 || bad "the shared names don't set the same eyes"
+  python3 -I "$root/tools/lab/eyes-packed" "$work/side-by-side" || bad "the picture for the display isn't both eyes side by side"
+  said side-by-side '3D on this display: on, 320x360 for each eye' || bad "the log doesn't say what the display gets"
+  STEREO=$(shared sbs 1) EYES_SCRIPT='100:save=1' run swapped-sides 'after=40' picture 200 0 eye
+  python3 -I "$root/tools/lab/eyes-packed" --swapped "$work/swapped-sides" || bad "swap doesn't put the eyes on the other sides"
+  # mode=auto: only if Quiver has started the game for a display in 3D.
+  STEREO=$(shared auto 0) QUIVER_DISPLAY_STEREO=hsbs QUIVER_DISPLAY_SIZE=3840x2160 QUIVER_DISPLAY_EYE=1920x2160 run told-3d 'after=40' picture 100 0 eye
+  said told-3d '3D is on from frame' && said told-3d '(hsbs), 3840x2160, 1920x2160 for each eye' || bad "a start for a 3D display doesn't switch 3D on"
+  STEREO=$(shared auto 0) QUIVER_DISPLAY_STEREO=mono run told-2d 'after=40' picture 100 0 eye
+  said told-2d '3D is on from frame' && bad "a start for a 2D display switches 3D on"
+  STEREO=$(shared auto 0) run told-nothing 'after=40' picture 100 0 eye
+  said told-nothing '3D is on from frame' && bad "3D comes on though nobody asked for it"
+  EYES_RESIZE=60 run side-resized 'stereo=1 from_start=1 distance=0 show=sbs compare=1' picture 200 0 eye
+  [[ $(left side-resized) == "$(left plain)" ]] && all_equal side-resized 190 || bad "other swapchain buffers while the pair is drawn change the eyes"
+  # Buffers that are new start the right eye again: the window stays a pair, with one picture in both halves. Quiver hears of the pair, once.
+  export EYES_QUIVER=1
+  told() { tr -d '\r' < "$work/$1/quiver.txt" | grep '"stereo"' | sed 's/"t":"stereo",//' | tr -d '\n'; }
+  EYES_NEW=100 run side-new 'stereo=1 after=40 distance=0.1 show=sbs' picture 260 0 eye
+  said side-new 'the right eye starts again' && said side-new 'one picture in both halves' || bad "nothing starts again, so this shows nothing"
+  [[ $(told side-new) == *'{"layout":"hsbs"}' && $(told side-new | grep -o hsbs | wc -l) == 1 ]] || bad "Quiver isn't told of the pair, or more than once: $(told side-new)"
+  [[ $(grep -c 'flat: ' "$work/side-new/anvil12-eyes.log") -le 1 ]] || bad "the window goes flat while the right eye starts again"
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run side-again 'stereo=1 after=40 distance=0.1 show=sbs' picture 260 0 eye
+  [[ $(told side-again) == *'{"layout":"hsbs"}{"layout":"mono","code":"off","text":""}'*'{"layout":"hsbs"}' || $(told side-again) == *'{"layout":"hsbs"}{"layout":"mono","code":"off"}'*'{"layout":"hsbs"}' ]] || bad "Quiver isn't told that 3D was switched off: $(told side-again)"
+  run side-refused 'stereo=1 after=40 distance=0.1 show=sbs spare_video=9999' picture 4000 0 eye
+  [[ $(told side-refused) == *'"layout":"mono","code":"memory","text":"There isn'"'"'t enough free memory for 3D.'* ]] || bad "Quiver isn't told why there is no 3D: $(told side-refused)"
+  run side-unasked 'show=left' picture 100 0 eye
+  [[ -z $(told side-unasked) ]] || bad "Quiver is told something though nobody asked for 3D: $(told side-unasked)"
+  unset EYES_QUIVER
+  if [[ $GPU == software ]]; then
+    EYES_NEW=40 EYES_RESIZE=50 gpu_validated run side-validated 'stereo=1 from_start=1 distance=0.1 show=sbs compare=1 save=1' picture 80 0 eye || bad "the validated run with both eyes in the picture"
+    wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/side-validated/validation.txt" | sort | uniq -c || true)
+    [[ -z $wrong ]] || bad "while the pair is drawn a texture isn't in the state the base says, or goes while it is used:" $wrong
+  fi
+  # The game's upload memory made readable for the CPU.
+  run cached 'stereo=1 from_start=1 distance=0.1 cached=1048576' picture 200 0 eye
+  said cached 'are made readable for the CPU' || bad "the memory isn't made readable"
+  [[ $(left cached) == "$(left moved)" ]] && same cached beside 3 || bad "readable upload memory changes the eyes"
+  # What no rule can move is copied by the GPU, and the CPU reads only the rest.
+  run tails 'stereo=1 from_start=1 distance=0.1 tails=1 report=50' picture 200 0 eye
+  [[ $(left tails) == "$(left moved)" ]] && same tails moved 0 || bad "the GPU's copies of constants change the eyes"
+  grep -qE 'the GPU copies [1-9][0-9]* KB' "$work/tails/anvil12-eyes.log" || bad "the GPU copies nothing, so this shows nothing"
+  run tails-still 'stereo=1 from_start=1 distance=0 tails=1' picture 200 0 eye
+  [[ $(left tails-still) == "$(left plain)" ]] && all_equal tails-still 190 || bad "with the GPU's copies of constants the eyes differ"
+  EYES_LATE=60 run tails-late 'stereo=1 from_start=1 distance=0 tails=1' picture 200 0 eye
+  [[ $(left tails-late) == "$(left plain)" ]] && all_equal tails-late 190 || bad "the GPU's copies of constants come too late on a busy card"
+  EYES_SCRIPT='60:tails=1 100:tails=0 140:tails=1' run tails-switched 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same tails-switched beside 3 || bad "letting the GPU copy constants, or not, while it runs changes the right eye"
+  EYES_SCRIPT='100:groups=main 180:groups=main,own' run tails-groups 'stereo=1 after=40 distance=0.1 tails=1' picture 260 0 eye
+  same tails-groups beside-long 10 || bad "with the GPU's copies a group of rules switched on again is wrong"
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run tails-again 'stereo=1 after=40 distance=0.1 tails=1' picture 260 0 eye
+  same tails-again beside-long 9 || bad "switched on a second time with the GPU's copies, the right eye is wrong"
+  EYES_FLIP=1 run tails-flipped 'stereo=1 from_start=1 distance=0.1 tails=1' picture 600 0 eye
+  mixed tails-flipped && bad "with the GPU's copies a frame has the distance of one setting and the groups of another"
+  # A rule that joins after the GPU was told to copy its row: it waits, and nothing else changes.
+  rules=("$main" "$eye" "$joined own 5 512 24 later")
+  EYES_HOLD=1 run tails-joined 'stereo=1 from_start=1 distance=0.1 tails=1 report=50' picture 200 0 eye
+  same tails-joined beside 3 || bad "a rule that came after the GPU's copies changes what an earlier submission reads"
+  grep -qE '[1-9][0-9]* times a rule came too late' "$work/tails-joined/anvil12-eyes.log" || bad "no rule came too late, so the run before shows nothing"
+  rules=("$main" "$eye")
+  if [[ $GPU == software ]]; then
+    broken=1; run tails-missing 'stereo=1 from_start=1 distance=0.1 tails=1 fault=rest' picture 200 0 eye; broken=
+    same tails-missing beside 3 && bad "nobody notices that the GPU's copies are missing"
+    EYES_NEW=40 gpu_validated run tails-validated 'stereo=1 from_start=1 distance=0.1 tails=1' picture 80 0 eye || bad "the validated run with the GPU's copies"
+    wrong=$(grep -aoE '^(VUID-vkCmdCopyBuffer[-A-Za-z0-9]*|VUID-vk(ResetCommandPool|BeginCommandBuffer|DestroyCommandPool|FreeMemory|DestroyBuffer)[-A-Za-z0-9]*)' "$work/tails-validated/validation.txt" | sort | uniq -c || true)
+    [[ -z $wrong ]] || bad "the GPU's copies of constants aren't valid:" $wrong
+  fi
   for shown in right middles; do
     run "shown-$shown" "stereo=1 after=40 distance=0 show=$shown" picture 200 0 eye
     all_equal "shown-$shown" 100 || bad "showing $shown disturbs the eyes"
@@ -151,11 +346,17 @@ if [[ $what != load ]]; then
   broken=1; run switched-empty 'stereo=1 after=40 distance=0 off=contents' picture 200 0 eye; broken=
   [[ $GPU == software ]] && all_equal switched-empty 100 && bad "nobody notices that the left eye's contents weren't copied"
 fi
+if [[ -n ${ONLY:-} ]]; then  # ONLY="stereo=1 from_start=1 distance=0.1 ..." with load: that case alone, eight times, for the base's own figures. No verdict
+  for i in 1 2 3 4 5 6 7 8; do run "only-$i" "$ONLY" load 1 ${FRAMES:-200} > /dev/null; sed -n 's/.*eyes: constants, per frame: /  /p' "$work/only-$i/anvil12-eyes.log" | tail -2; done | sort | uniq
+  echo "FAILED: only measured, nothing judged"; exit 1
+fi
 if [[ $what != picture ]]; then
   for round in a b; do for t in 1 8; do  # twice, taking turns: something else may be using the machine
     run "load-none-$t$round" none load $t 100
+    run "load-cached-$t$round" "stereo=1 from_start=1 distance=0.1 cached=$((8 << 20))" load $t 100
     run "load-mono-$t$round" 'stereo=0' load $t 100
     run "load-slow-$t$round" 'stereo=0 fault=delay' load $t 100
+    run "load-tails-$t$round" 'stereo=1 from_start=1 distance=0.1 tails=1' load $t 100
     run "load-both-$t$round" 'stereo=1 from_start=1 distance=0.1' load $t 100
     run "load-delay-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=delay' load $t 100
     run "load-lock-$t$round" 'stereo=1 from_start=1 distance=0.1 fault=lock' load $t 100

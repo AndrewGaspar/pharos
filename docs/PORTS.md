@@ -4,6 +4,17 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies during play since dev.5 ([Live render scale](GASLIGHT.md#live-render-scale), live, r88 to r91). Nothing at the DXGI/Win32 boundary makes the game pick its display mode again, so Gaslight asks through the game itself. On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
+Lumière 0.1.0-dev.19 and Gaslight 0.1.0-dev.23 (17b7d4a17c80, cd5cbe549791), 2026-12-28, built, not run in the game: dev.18 and dev.22 with Unity's minimap in 3D ([LUMIERE.md](LUMIERE.md), "The minimap in 3D"). In the code of both ports only that changed.
+
+Lumière 0.1.0-dev.18 and Gaslight 0.1.0-dev.22, 2026-12-28, not shipped yet: in SDR and 3D a thread of its own shows the frames. RTX 5090, 3840x1080 at 90 Hz, 2x, DLSS, one start each, rendered/shown fps with frame generation on, then again after switching it off and on:
+
+| | Flat, before | Flat, new | 3D, before | 3D, new |
+|---|---|---|---|---|
+| Syndicate (dev.21, dev.22) | 45.0/90.0 | 45.0/90.0, 44.8/89.7 | 33.7/67.3, 33.9/67.7 | 45.0/90.0, 45.0/90.0 |
+| Unity (dev.16, dev.18) | 45.0/90.0 | 45.0/90.0 | 43.7/87.4, 43.6/87.2 | 45.0/90.0, 45.0/90.0 |
+
+The median gap between shown frames is 11.1 ms, the longest 17.3 (Syndicate) and 15.9 (Unity). Unity's live render scale 0.75 and 1 costs dev.16 its DLSS and frame generation until it is back at 0; dev.18 keeps both. HDR wasn't measured.
+
 Lumière 0.1.0-dev.16 and Gaslight 0.1.0-dev.19:
 
 - **Camera distance and field of view** (`[camera] distance`, `fov`, a new Camera page; live). They scale the game's own camera curve, before its collision checks. 100 % is the game's camera. See [LUMIERE.md](LUMIERE.md#camera-distance).
@@ -13,7 +24,7 @@ Lumière 0.1.0-dev.15 and Gaslight 0.1.0-dev.18:
 - **Frame generation recovers quickly after tabbing out or loading.** The automatic cap on rendered frames climbed back from 30 fps at 1-4 % per second. It now takes about 7 seconds (Unity at 5120x1440, 3x, simulated slump, r163). A hitch of a second or two no longer lowers it.
 - **The cap stays 2.5 % below the refresh rate** once the display has held frames back there, instead of swinging between 72 and 80 rendered fps at 3x on 240 Hz.
 - Checked in Syndicate too (r172, 5120x1440 HDR, DLSS Quality): Automatic with a 234 Hz target holds 78 rendered + 156 generated.
-- Known: Gaslight's frame generation in **SDR** can drop to about 24 rendered fps where the game does 150 without it (dev.16 build, r169). Not new, not fixed; HDR isn't affected.
+- Known: Gaslight's frame generation in **SDR** can drop to about 24 rendered fps where the game does 150 without it (dev.16 build, r169). Not new, not fixed; HDR isn't affected. The likely cause is the inline hold described in [FRAME_GENERATION.md](FRAME_GENERATION.md), "Inline presents double the frame time".
 - See [FRAME_GENERATION.md](FRAME_GENERATION.md), "Recovery of the automatic cap".
 
 Gaslight 0.1.0-dev.17 and Lumière 0.1.0-dev.14:
@@ -211,7 +222,7 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 
 Aegis 0.1.0-dev.57, 2026-12-28, built, not run in the game: in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
 
-Aegis 0.1.0-dev.56 (3ce39bb40d2b), 2026-12-28, one start in the game (r6, about 9 minutes at a fort, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label. A captain's shield, which it also ties to its label, was not seen.
+Aegis 0.1.0-dev.56 (3ce39bb40d2b), shipped to both PCs on 2026-12-28 after one start in the game (r6, from the lab save at the fort, about 9 minutes, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55"). Measured in 1298 recorded pictures: the health bar is within 0.4 px of its shield or icon in 95 % of 1336 measurements, 4 are over 1.5 px (two enemies' labels overlapping, compared with each other by the script; every label is whole in those pictures); the number within 0.2 px in 95 % of 716. Not seen in this run: a captain's shield, an alerted enemy's "!". Known gap: the ring and the dot that dev.57 moves.
 
 Aegis 0.1.0-dev.55 (7e24f00eac52), 2026-12-28, one start in the game (r5, 1056 s at a fort, no driver error), not shipped: the red end of a hit enemy's health bar stays with its label in 3D, but the bar itself was torn from the shield in 65 of 358 labels.
 
@@ -231,9 +242,11 @@ Aegis 0.1.0-dev.51: the options have the names and descriptions shared by all po
 - **As before:** 3D starts at the next launch. Choosing it while the game runs stops frame generation until the restart, even if it is set back to off.
 - **Not checked:** the phone screens, FSR, HDR, 3x and 4x, the Reflex change, a real 3D display.
 
+Gaslight 0.1.0-dev.22 and Lumière 0.1.0-dev.18 (not shipped, not run in a game): without HDR, flat and in 3D, Frame Generation no longer holds the game's thread between two shown frames. "Present thread" (`[fg] present_thread`, on, at the next start) is in the options; off is the old way. Measured without a game on an RTX 5070 Laptop, 11 ms of work per frame, 2x at 90 Hz: 45 rendered fps in 3D instead of about 30, and 45 flat instead of 35 ([FRAME_GENERATION.md](FRAME_GENERATION.md), "Inline presents double the frame time").
+
 Gaslight 0.1.0-dev.21 (2026-12-27; dev.20 was never shipped, its changes are in here): starting Frame Generation can no longer freeze the game. On a start without NVIDIA's shader cache (after a driver update, say), pressing A at the title could freeze dev.19 for good (docs/FRAME_GENERATION.md, "A start that doesn't end"). Frame Generation now starts during the logos, and its state is on the options page. 3D without HDR works on a 3840x1080 side-by-side display, where Syndicate picked 2560x1080 and stayed flat. The options have the names and descriptions shared by all ports: "Custom render scale" is now "Render scale" (`upscaler.render_scale`; still `[upscaler] scale` in the ini), and Native (`quality=native`) replaces `dlaa`, which still works. A value saved under an old name is kept (checked outside the game, not with this mod installed in Quiver). One hitch no longer holds the frame generation cap 2.5 % below the refresh.
 - **Live on rayblaster (RTX 5090), shader cache off, Frame Generation on:** 14 starts, 9 in HDR at 2560x1440 and 5 without, none froze. Five of them (r204, r206, r207, r208, r211) held the new early start back and met the moment that froze dev.19: the game's new device waited 5.0 to 6.5 s, then 0.8 s, and the game went on. With the early start (r209, r210) nothing waited.
-- **r212, 3D at 3840x1080, 90 Hz, no HDR:** both eyes drawn at 1920x1080 and different, standing, walking and in a street with a carriage and pedestrians, DLSS off and on. About 33 rendered, 66 shown, where the same place without 3D runs at 90 (r214): the GPU is at 29 % and no thread is busy, so frames wait for something not yet found.
+- **r212, 3D at 3840x1080, 90 Hz, no HDR:** both eyes drawn at 1920x1080 and different, standing, walking and in a street with a carriage and pedestrians, DLSS off and on. About 33 rendered, 66 shown, with the GPU at 29 % and no thread busy (the busiest at 32 % of a core), because inline Frame Generation holds the game's thread for half of every frame ([FRAME_GENERATION.md](FRAME_GENERATION.md), "Inline presents double the frame time"). The same place ran at 90 rendered with 3D and Frame Generation both off (r214). dev.22 is meant to fix it.
 - **dev.20 on framework (RTX 5070 Laptop, 1280x720@60):** `quality=dlaa` from the ini renders at full size; render scale, Quality, DLSS and 3x switch live (r82). 2x held 30 rendered, 60 shown for three minutes and was back within 6 s of a forced hitch (r84, under the GPU lock).
 - **Not checked:** a fight or a dense crowd in 3D, 3D in HDR at 90 Hz, a real 3D display, FSR.
 
