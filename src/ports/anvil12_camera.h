@@ -25,6 +25,8 @@ struct Main {
   Vec eye{}, right{};                // this frame
   Vec eye_before{}, right_before{};  // the previous one
   bool known{};
+  // Of the main projection: clip x = across * view x; clip z = deep * view z + near_by, with clip w = -view z.
+  double across{}, deep{}, near_by{};
 };
 // How far apart two positions, or two axes, can be and still count as the same: what 32 bits leave.
 double slack(const Vec& eye);
@@ -43,6 +45,7 @@ enum class Kind : uint8_t {
   split,            // the position in two vec4s, a coarse part and the rest: the coarse part moves
   unproject,        // clip to world, a row per vec4
   unproject_columns,
+  clip,             // the first row of a matrix to clip space, whatever it comes from: an object, or the world. Not found by value
 };
 struct Field {
   uint32_t at;
@@ -54,6 +57,11 @@ struct Field {
 std::vector<Field> find(const float* block, size_t count, const Main& camera);
 // The same, only for what starts at one of these vec4s, in rising order. Much quicker for a block with a few listed rows.
 std::vector<Field> find(const float* block, size_t count, const Main& camera, const std::vector<uint32_t>& starts);
+// A matrix to clip space, a row per vec4, starts at this float. It may carry an object, whose place the camera's can't be told from:
+// only the caller knows that it is one. no: not all numbers, or no perspective (then a step moves it by something else).
+// other_depth: moved all the same, but its depth isn't the main projection's, so its width may not be either.
+enum class Clip { no, other_depth, yes };
+Clip clip_at(const float* matrix, const Main& camera);
 // Moves each field as if the camera stood `distance` further along its right axis.
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance);
 // Whether a move of `distance` metres can make this of that. Not if either is no ordinary number: a small whole number such as

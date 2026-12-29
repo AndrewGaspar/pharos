@@ -100,6 +100,7 @@ View read(const float* v, size_t count, Main& out) {
     out.right[i] = now(0, i), out.eye[i] = now(3, i);
     out.right_before[i] = before(0, i), out.eye_before[i] = before(3, i);
   }
+  out.across = main(0, 0), out.deep = main(2, 2), out.near_by = main(3, 2);
   out.known = true;
   return View::main;
 }
@@ -142,6 +143,18 @@ std::vector<Field> find(const float* block, size_t count, const Main& camera, co
   return look(block, count, camera, next(0), next);
 }
 
+Clip clip_at(const float* m, const Main& camera) {
+  if (!camera.known || !shapes::finite(m, 16)) return Clip::no;
+  const auto size = [](const float* r) { return std::abs(double(r[0])) + std::abs(double(r[1])) + std::abs(double(r[2])); };
+  if (!(size(m) > 0) || !(size(m + 4) > 0) || !(size(m + 12) > 0)) return Clip::no;
+  // Depth and w both come from the same view z, whatever object is in the matrix: this sum leaves the projection's constant.
+  const auto sum = [&](int i) { return m[8 + i] + camera.deep * m[12 + i]; };
+  const double close = 1e-6 * std::max(1., size(m + 12)) + 1e-6 * std::abs(camera.near_by);
+  const bool alike = std::abs(sum(0)) < close && std::abs(sum(1)) < close && std::abs(sum(2)) < close &&
+                     std::abs(sum(3) - camera.near_by) < 1e-2 * std::abs(camera.near_by) + 1e-6 * std::abs(m[15]);
+  return alike ? Clip::yes : Clip::other_depth;
+}
+
 void move(float* block, const std::vector<Field>& fields, const Main& camera, double distance) {
   for (const auto& f : fields) {
     const Vec& right = f.before ? camera.right_before : camera.right;
@@ -172,12 +185,15 @@ void move(float* block, const std::vector<Field>& fields, const Main& camera, do
         for (int c = 0; c < 4; ++c)
           for (int r = 0; r < 3; ++r) add(v[c * 4 + r], d[r] * v[c * 4 + 3]);
         break;
+      case Kind::clip:  // in the view everything goes `distance` to the left, and only clip x depends on that
+        add(v[3], -camera.across * distance);
+        break;
     }
   }
 }
 
 std::string describe(const std::vector<Field>& fields) {
-  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "split", "unproject", "unproject-t"};
+  static const char* const names[] = {"rows", "columns", "place", "point", "opposite", "split", "unproject", "unproject-t", "clip"};
   std::string text;
   for (const auto& f : fields)
     text += (text.empty() ? "" : " ") + std::string(names[int(f.kind)]) + (f.before ? "'" : "") + "@" + std::to_string(f.at * 4);

@@ -143,13 +143,18 @@ D3D12_BLEND_DESC opaque() {
   d.RenderTarget[0].RenderTargetWriteMask = 15;
   return d;
 }
-ComPtr<ID3D12PipelineState> graphics(const char* vertex, const char* pixel, bool depth) {
+constexpr DXGI_FORMAT gbuffer_formats[5] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT};
+ComPtr<ID3D12PipelineState> graphics(const char* vertex, const char* pixel, bool depth, bool five = false) {
   const auto vs = code(vertex), ps = code(pixel);
   D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
   d.pRootSignature = root.Get(), d.VS = {vs.data(), vs.size()}, d.PS = {ps.data(), ps.size()};
   d.BlendState = opaque(), d.SampleMask = ~0u, d.RasterizerState = solid(), d.DepthStencilState = depth_test(depth);
   d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, d.NumRenderTargets = 1;
   d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM, d.DSVFormat = DXGI_FORMAT_D32_FLOAT, d.SampleDesc.Count = 1;
+  if (five) {
+    d.NumRenderTargets = 5, d.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    std::copy_n(gbuffer_formats, 5, d.RTVFormats);
+  }
   ComPtr<ID3D12PipelineState> p;
   CHECK(dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&p)));
   return p;
@@ -187,7 +192,8 @@ ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n
   return h;
 }
 bool has_mesh{};
-void start() {
+void start(bool many_tables) {  // many_tables: four with constants for each draw, as Resynced's materials have
+
   CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
   D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
@@ -217,17 +223,21 @@ void start() {
 
   const D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 1, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 5, 1},
                                            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 6, 0, 0, 2}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 6, 0, 0, 8}};
-  D3D12_ROOT_PARAMETER p[3]{};
+  const D3D12_DESCRIPTOR_RANGE others[3][2] = {{{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 2, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 3, 1}},
+                                               {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 4, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 6, 1}},
+                                               {{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 7, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 8, 1}}};
+  D3D12_ROOT_PARAMETER p[6]{};
+  for (int i = 0; i < 3; ++i) p[3 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[3 + i].DescriptorTable = {2, others[i]};
   p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[0].DescriptorTable = {4, ranges};
   p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, p[1].Constants = {1, 0, 4};
   p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, p[2].Descriptor = {6, 0};
-  const D3D12_ROOT_SIGNATURE_DESC rd{3, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+  const D3D12_ROOT_SIGNATURE_DESC rd{many_tables ? 6u : 3u, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
   ComPtr<ID3DBlob> blob;
   CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   visible = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables * table, true);
   staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16 * table, false);
-  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
+  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }
 D3D12_CPU_DESCRIPTOR_HANDLE place(ID3D12DescriptorHeap* h, UINT i) { return {h->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * step}; }
@@ -255,7 +265,9 @@ struct Lists {
     return list.Get();
   }
 };
+bool frozen{};  // EYES_FREEZE=1: the camera stands, and every frame writes the same constants to the same place
 Frame camera_at(UINT frame) {
+  if (frozen) frame = 5;
   const auto at = [](int n) { return Camera{.06 * std::sin(n * .11), .03 * std::cos(n * .07), {10, 20, 3}}; };
   return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2)};
 }
@@ -382,7 +394,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -419,6 +431,22 @@ int picture(UINT frames, double stand, const char* file) {
   const auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart(), dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
   dev->CreateRenderTargetView(colour.Get(), nullptr, rtv);
   dev->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+
+  // EYES_MORE=1: matrices that carry an object, a compute pass that works places out for later draws, and a G-buffer with motion in it.
+  // EYES_PLANT=1: a picture that both eyes share is filled from one that each has.
+  const bool more = getenv("EYES_MORE"), plant = getenv("EYES_PLANT");
+  auto lamp = graphics("lamp", "plain", false), five = graphics("full", "gbuffer", false, true), precompute = compute("precompute");
+  auto places = committed(def, buffer(64, true), uav);
+  srv(lamp_table, 1, places.Get(), 16, 0, 4), uavs(precompute_table, 5, places.Get(), 16, 4);
+  ComPtr<ID3D12Resource> five_targets[5], shared_picture;
+  D3D12_CPU_DESCRIPTOR_HANDLE five_views[5];
+  for (UINT i = 0; i < 5; ++i) {
+    five_targets[i] = committed(def, texture(64, 36, gbuffer_formats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    five_views[i] = {rtv.ptr + SIZE_T(i + 1) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
+    dev->CreateRenderTargetView(five_targets[i].Get(), nullptr, five_views[i]);
+  }
+  shared_picture = committed(def, texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
+  CHECK(shared_picture->SetName(L"planted picture"));
 
   Lists first, last, out, worker[workers], async;
   async.make(D3D12_COMMAND_LIST_TYPE_COMPUTE);
@@ -479,6 +507,10 @@ int picture(UINT frames, double stand, const char* file) {
   UINT64 barriers = 0;
   std::thread lifter, busy;
   const bool flips = getenv("EYES_FLIP"), holds = getenv("EYES_HOLD");
+  // EYES_BEHIND=N: from frame N on, for ten frames, the GPU begins with a frame only when the next one is submitted too.
+  frozen = getenv("EYES_FREEZE");
+  const UINT behind = number("EYES_BEHIND");
+  UINT64 owed = 0;
   std::atomic<bool> stop{};
   if (flips)
     busy = std::thread([&] {
@@ -549,18 +581,27 @@ int picture(UINT frames, double stand, const char* file) {
     }
 
     // Constants. Blocks change place from frame to frame, and what lay there before stays in the rows nobody writes.
-    const UINT at = (frame % 16) * 8192;
+    const UINT at = frozen ? 0 : (frame % 16) * 8192;
     const auto block = scene(camera_at(frame), stand);
     memcpy(mapped + at, block.v.data(), scene_size);
     const auto here = camera_at(frame).now, there = here.beside(stand);
     float own[32 * 4]{};
-    const UINT loops = 40 + frame % 7;
+    const UINT loops = frozen ? 40 : 40 + frame % 7;
     memcpy(own, &loops, 4);
     for (int i = 0; i < 3; ++i) own[12 + i] = own[16 + i] = float(here.eye[i]), own[20 + i] = float(there.eye[i]);
     // Rows 8 to 11, which no shader reads: found as a clip-to-world matrix whose far point is the eye, times so much that a step of the
     // camera changes it by more than a coordinate can.
     for (int i = 0; i < 3; ++i) own[40 + i] = float(here.eye[i] * 3e5);
     own[43] = 3e5f;
+    if (more) {
+      const auto f = camera_at(frame);
+      const M to_clip = lens(fx, fy, f.jx, f.jy) * there.to_view(), object{{{1.1, 0, 0, 12.6}, {0, 1, 0, 14}, {0, 0, .6, 4.1}, {0, 0, 0, 1}}}, all = to_clip * object;
+      const auto before = f.before.beside(stand);
+      for (int i = 0; i < 16; ++i) own[48 + i] = float(all.m[i / 4][i % 4]), own[64 + i] = float(to_clip.m[i / 4][i % 4]);
+      for (int i = 0; i < 3; ++i) own[80 + i] = float(there.eye[i]), own[84 + i] = float(before.eye[i]);
+      const UINT whole[4] = {3, 1, 4, 1};  // no matrix: such a row must stay
+      memcpy(own + 112, whole, sizeof(whole));
+    }
     memcpy(mapped + at + 5376, own, sizeof(own));
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
@@ -674,6 +715,34 @@ int picture(UINT frames, double stand, const char* file) {
     l->DiscardResource(image[1].Get(), nullptr);
     dispatch(l, pattern.Get(), pattern_table, 8, 5);
     put(image[1].Get(), show_table2, 200);
+    if (more) {
+      dispatch(l, precompute.Get(), precompute_table, 1, 1);
+      change(l, places.Get(), uav, read);
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(lamp.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + lamp_table));
+      for (UINT i = 0; i < 3; ++i) l->SetGraphicsRoot32BitConstant(1, i, 0), l->DrawInstanced(4, 1, 0, 0);
+      change(l, places.Get(), read, uav);
+      // Drawn into three times, as Resynced does it: something else, the motion, and after its last use something else again.
+      auto* motion = five_targets[1].Get();
+      const float white[4] = {1, 1, 1, 1};
+      const D3D12_VIEWPORT part{0, 0, 64, 36, 0, 1};
+      l->OMSetRenderTargets(5, five_views, FALSE, nullptr);
+      l->ClearRenderTargetView(five_views[1], white, 0, nullptr);
+      change(l, motion, target, read), change(l, motion, read, target);
+      l->RSSetViewports(1, &part);
+      l->SetPipelineState(five.Get());
+      l->DrawInstanced(4, 1, 0, 0);
+      change(l, motion, target, read), change(l, motion, read, target);
+      l->ClearRenderTargetView(five_views[1], white, 0, nullptr);
+      l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    }
+    if (plant) {
+      change(l, image[1].Get(), uav, from);
+      l->CopyResource(shared_picture.Get(), image[1].Get());
+      change(l, image[1].Get(), from, uav);
+    }
     {
       const D3D12_VIEWPORT v{400, H - 90.f, 160, 90, 0, 1};
       l->RSSetViewports(1, &v);
@@ -723,7 +792,8 @@ int picture(UINT frames, double stand, const char* file) {
     CHECK(c->Close());
     // As in Resynced: a few on their own, many together, then the other queue's, and it goes on when that is done.
     // EYES_HOLD=1: the GPU begins with the frame when all of it is submitted, so every submission is still unread when the next one comes.
-    if (holds) CHECK(queue->Wait(barrier.Get(), ++barriers));
+    const bool lags = behind && frame >= behind && frame < behind + 10;
+    if (holds || lags) CHECK(queue->Wait(barrier.Get(), ++barriers));
     CHECK(queue->Wait(turns.Get(), frame * 2));
     queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
@@ -737,6 +807,8 @@ int picture(UINT frames, double stand, const char* file) {
     other_queue->ExecuteCommandLists(1, theirs);
     CHECK(other_queue->Signal(turns.Get(), frame * 2 + 2));
     if (holds) CHECK(barrier->Signal(barriers));
+    if (owed) CHECK(barrier->Signal(owed));
+    owed = lags ? barriers : 0;
     // Before a resize the present queue is held back right after the game's own work, so that the base's copies are surely not done.
     const bool held = resizes && (frame + 1 == resizes || frame + 1 == resizes + 20);
     if (held) {
@@ -791,17 +863,24 @@ int load(UINT threads, UINT frames) {
   const D3D12_COMMAND_SIGNATURE_DESC csd{sizeof(D3D12_DISPATCH_ARGUMENTS), 1, &ad, 0};
   ComPtr<ID3D12CommandSignature> signature;
   CHECK(dev->CreateCommandSignature(&csd, nullptr, IID_PPV_ARGS(&signature)));
-  // 1,664 blocks of constants, 2.4 MB, in as many tables.
-  constexpr UINT blocks = 1664;
-  const auto block_at = [](UINT64 i) { return i < 205 ? i * 5376ull : 205 * 5376ull + (i - 205) * 768ull; };
+  // 1,614 blocks of constants, 2.3 MB, as in a captured frame (g-l1): the main camera's, and 1,409 others from 256 bytes to 55 KB. In as many tables.
+  constexpr std::pair<UINT, UINT> kinds_of_block[] = {{5376, 205}, {256, 1006}, {512, 247}, {23296, 9}, {23808, 7}, {14592, 5}, {55296, 1}, {6400, 7}, {14848, 3}, {1024, 39}, {1536, 22}, {8448, 3}, {24576, 2},
+                                                      {1280, 18}, {17408, 1}, {768, 39}};
+  std::vector<std::pair<UINT64, UINT>> layout;  // place and size
+  UINT64 end = 0;
+  for (const auto& [size, n] : kinds_of_block)
+    for (UINT i = 0; i < n; ++i) layout.push_back({end, size}), end += size;
+  const UINT blocks = UINT(layout.size());
+  const auto block_at = [&](UINT64 i) { return layout[i].first; };
   for (UINT i = 0; i < blocks; ++i) {
-    const UINT size = i < 205 ? 5376 : 768;
+    const UINT size = layout[i].second;
     const UINT64 at = block_at(i);
     if (i < 205) memcpy(mapped + at, scene(camera_at(0), 0).v.data(), scene_size);
     const D3D12_CONSTANT_BUFFER_VIEW_DESC c{upload->GetGPUVirtualAddress() + at, size};
     dev->CreateConstantBufferView(&c, place(visible.Get(), i * table));
     // With each a small one: about 1,000 tables are read in a frame, and all blocks are to be among them.
-    const D3D12_CONSTANT_BUFFER_VIEW_DESC d{upload->GetGPUVirtualAddress() + block_at(205 + i * 1459ull / blocks), 768};
+    const UINT64 other = 205 + i * (blocks - 205ull) / blocks;
+    const D3D12_CONSTANT_BUFFER_VIEW_DESC d{upload->GetGPUVirtualAddress() + block_at(other), layout[other].second};
     dev->CreateConstantBufferView(&d, place(visible.Get(), i * table + 1));
     for (UINT k = 0; k < 6; ++k) {
       D3D12_SHADER_RESOURCE_VIEW_DESC s{};
@@ -832,7 +911,7 @@ int load(UINT threads, UINT frames) {
     for (UINT r = 0; r < rounds; ++r) {
       const auto of = [&](UINT total) { const UINT p = part(total); return p * (r + 1) / rounds - p * r / rounds; };
       for (UINT i = 0, k = of(1156); i < k; ++i, ++c) l->SetPipelineState(cs[(i + r) % kinds_of_state].Get());
-      for (UINT i = 0, k = of(2761); i < k; ++i, ++c) l->SetComputeRootDescriptorTable(0, shown((2761 * n / lists + r * 2 + i) % blocks));
+      for (UINT i = 0, k = of(2761); i < k; ++i, ++c) l->SetComputeRootDescriptorTable(UINT(std::array{0, 3, 4, 5}[(r * 2 + i) % 4]), shown((2761 * n / lists + r * 2 + i) % blocks));
       for (UINT i = 0, k = of(1400); i < k; ++i, ++c) l->SetComputeRoot32BitConstant(1, i, 0);
       for (UINT i = 0, k = of(4413); i < k; ++i, ++c) {
         auto* t = things[n * 8 + i / 2 % 8].Get();
@@ -851,7 +930,7 @@ int load(UINT threads, UINT frames) {
     calls += c;
   };
   // What the engine does besides: r11's frame copies 33,764 descriptors one by one, and makes a constant view for each block.
-  constexpr UINT copies = 33764, room = blocks * table;
+  const UINT copies = 33764, room = blocks * table;
   for (UINT i = 0; i < 16 * table; ++i) {
     D3D12_SHADER_RESOURCE_VIEW_DESC s{};
     s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, s.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, s.Buffer = {0, 16, 16, D3D12_BUFFER_SRV_FLAG_NONE};
@@ -920,11 +999,11 @@ int load(UINT threads, UINT frames) {
       for (const auto& t : times) first = std::min(first, t[0]), last = std::max(last, t[1]), busy += t[1] - t[0];
       if (frame >= warm) part[k].busy.push_back(ms(busy)), part[k].elapsed.push_back(ms(last - first));
     }
-    // New constants for every frame, as an engine writes them after recording. Not timed.
+    // New constants for every frame, as an engine writes them after recording: about 1,060 of the 1,700 that a frame reads change. Not timed.
     const auto now_seen = scene(camera_at(frame), 0);
     for (UINT i = 0; i < blocks; ++i) {
       if (i < 205) memcpy(mapped + block_at(i), now_seen.v.data(), scene_size);
-      else memcpy(mapped + block_at(i), &frame, sizeof(frame));
+      else if (i % 5 < 3) memcpy(mapped + block_at(i), &frame, sizeof(frame));
     }
     std::vector<ID3D12CommandList*> raw;
     for (UINT i = 0; i < lists; ++i) raw.push_back(all[i].list.Get());
@@ -947,7 +1026,7 @@ int load(UINT threads, UINT frames) {
 
 int main(int argc, char** argv) {
   const std::string what = argc > 1 ? argv[1] : "";
-  start();
+  start(what == "load");
   int result = 1;
   if (what == "picture" && argc == 5) result = picture(UINT(atoi(argv[2])), atof(argv[3]), argv[4]);
   else if (what == "load" && argc == 4) result = load(UINT(atoi(argv[2])), UINT(atoi(argv[3])));

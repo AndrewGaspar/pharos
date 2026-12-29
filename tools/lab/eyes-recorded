@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Checks what the second-eye base has recorded of one frame of anvil12-eyes-test (tools/lab/eyes-test) against its log.
+
+  eyes-recorded RUN        the motion texture: 0 but in the corner of 8x4 pixels, where the eyes differ; and the constants
+  eyes-recorded --odd RUN  the pair that was saved because its pixels clearly differ at distance 0
+The motion is decoded here a second time, from the shader's own steps, so that a mistake in the base's decoder shows."""
+import math
+import re
+import sys
+from pathlib import Path
+
+odd = sys.argv[1] == "--odd"
+run = Path(sys.argv[-1])
+log = (run / "anvil12-eyes.log").read_text(errors="replace")
+
+
+def need(ok, what):
+    if not ok:
+        sys.exit(f"  {run.name}: {what}")
+
+
+if odd:
+    pairs = sorted(run.glob("eyes-*-left.ppm"))
+    need(len(pairs) == 1, f"{len(pairs)} pairs saved instead of one")
+    frame = pairs[0].name.split("-")[1]
+    line = re.search(rf"frame {frame}, 0\.0000 m: (\d+) pixels differ by more than 10, within (\d+),(\d+) to (\d+),(\d+); most at (\d+),(\d+)", log)
+    need(line, "no line for the pair")
+    n, left, top, right, bottom, x, y = map(int, line.groups())
+    sides = []
+    for side in ("left", "right"):
+        head, pixels = (run / f"eyes-{frame}-{side}.ppm").read_bytes().split(b"\n", 1)
+        width = int(head.split()[1])
+        sides.append(pixels)
+    far = {i // 3: max(abs(a - b) for a, b in zip(sides[0][i : i + 3], sides[1][i : i + 3])) for i in range(0, len(sides[0]), 3) if sides[0][i : i + 3] != sides[1][i : i + 3]}
+    seen = [i for i, d in far.items() if d > 10]
+    box = min(i % width for i in seen), min(i // width for i in seen), max(i % width for i in seen), max(i // width for i in seen)
+    need(len(seen) == n and box == (left, top, right, bottom), f"counted {len(seen)} in {box}, the log says {n} in {(left, top, right, bottom)}")
+    need(far[y * width + x] == max(far.values()), "the log's pixel isn't the one that differs most")
+    print(f"  {run.name}: {n} pixels clearly differ, as the log says")
+    sys.exit()
+
+
+def vector(p):
+    r, g, b = (c / 255 for c in p[:3])
+    g *= 15.9375
+    out = []
+    for v in (r * 4080 + math.floor(g), (g - math.floor(g)) * 4096 + b * 255):
+        x = max(-1, min(1, v / 2047.5 - 1))
+        out.append((x > 0) * 2 - 1 if x == 0 else math.copysign(0.2 * 2 ** (4 * math.log2(abs(x))), x))
+    return out
+
+
+files = [next(run.glob(f"eyes-*-motion-{side}-64x36.rgba"), None) for side in ("left", "right")]
+need(all(files), "no motion textures")
+eyes = [[vector(f.read_bytes()[i * 4 : i * 4 + 4]) for i in range(64 * 36)] for f in files]
+apart = [math.hypot((a[0] - b[0]) * 64, (a[1] - b[1]) * 36) for a, b in zip(*eyes)]
+corner = {y * 64 + x for y in range(4) for x in range(8)}
+need({i for i, d in enumerate(apart) if d > 0.05} == corner, "the eyes' motion differs elsewhere than where it was planted")
+need(all(math.hypot(v[0] * 64, v[1] * 36) < 0.05 for eye in eyes for i, v in enumerate(eye) if i not in corner), "motion where there is none")
+line = re.search(r"motion in frame \d+: (\d+) of 2304 pixels differ .* within (\d+),(\d+) to (\d+),(\d+); most at \d+,\d+ by ([\d.]+)", log)
+need(line and list(map(int, line.groups()[:5])) == [32, 0, 0, 7, 3] and abs(float(line[6]) - max(apart)) < 0.02, f"the log says {line and line[0]}, here it is {max(apart):.2f}")
+need(re.search(r"motion texture was copied 2 times", log), "not copied after each time it was drawn into")
+
+blocks = re.split(r"^(?=block )", next(run.glob("eyes-*-blocks.txt")).read_text(), flags=re.M)[1:]
+main = [b for b in blocks if "b0/space1 5376 bytes, g-buffer" in b]
+need(len(main) == 1 and any("b0/space5 512 bytes, look" in b for b in blocks), "the main block of the G-buffer's draw, or the block that `look` names, is missing")
+row = re.search(r"^ *57  (\S+) (\S+) (\S+) .*right: (\S+) (\S+) (\S+)", main[0], re.M)
+need(row, "the right eye's position isn't recorded as another one")
+step = math.dist([float(x) for x in row.groups()[:3]], [float(x) for x in row.groups()[3:]])
+need(abs(step - 0.1) < 1e-4, f"the eyes stand {step} m apart in the recorded blocks")
+print(f"  {run.name}: motion differs in the 32 planted pixels, by at most {max(apart):.2f}; {len(blocks)} blocks, eyes {step:.4f} m apart")

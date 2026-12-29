@@ -49,7 +49,7 @@ enum Show { left_eye, right_eye, middles };
 struct Wish {
   bool stereo{};
   Show show{};
-  unsigned compare{}, save{}, after = 300;
+  unsigned compare{}, save{}, record{}, after = 300;
   double spare_video = 1, spare_system = 6;  // GiB that must stay free
 };
 Wish g_wish;
@@ -126,17 +126,17 @@ void put(L* list, std::vector<D3D12_RESOURCE_BARRIER>& all) {
   all.clear();
 }
 
-bool all_idle() {  // with the gate closed
+bool all_idle(DWORD ms = 3000) {  // with the gate closed
   std::lock_guard guard(g_queues_lock);
   for (auto& q : g_queues) {
     if (!q.fence && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) return false;
     if (FAILED(q.queue->Signal(q.fence.Get(), ++q.value))) return false;
   }
-  const auto end = GetTickCount64() + 3000;  // for all of them together
+  const auto end = GetTickCount64() + ms;  // for all of them together
   for (auto& q : g_queues) {
     const auto now = GetTickCount64();
     if (!reached(q.fence.Get(), q.value, now < end ? DWORD(end - now) : 0)) {
-      ACO_LOG("eyes: queue %p isn't done%s: nothing is given back", static_cast<void*>(q.queue), lost() ? ", the device is lost" : " after 3 s");
+      ACO_LOG("eyes: queue %p isn't done after %lu ms%s: nothing is changed or given back", static_cast<void*>(q.queue), ms, lost() ? ", the device is lost" : "");
       return false;
     }
   }
@@ -268,13 +268,15 @@ struct Reader {
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT at{};
   UINT64 size{};
   unsigned frame{}, save{};
+  double distance{};
   bool waiting{};
   ComPtr<ID3D12Resource> left, right;  // until the copy is done: the game doesn't know of it
 };
 auto& g_readers = aco::kept<std::array<Reader, 3>>();
 auto& g_shower = aco::kept<Worker>();
 auto &g_spare = aco::kept<ComPtr<ID3D12Resource>>(), &g_shown = aco::kept<ComPtr<ID3D12Resource>>();
-unsigned g_saved{};
+unsigned g_saved{}, g_recorded{};
+bool g_kept_odd{};  // a pair at distance 0 with pixels that differ clearly
 
 struct Colour {
   int c[3];
@@ -305,6 +307,11 @@ void look(Reader& r) {
   const auto& f = r.at.Footprint;
   UINT different = 0, left = f.Width, top = f.Height, right = 0, bottom = 0;
   int most = 0;
+  constexpr int clear = 10;
+  struct {
+    UINT n = 0, left = ~0u, top = ~0u, right = 0, bottom = 0, x = 0, y = 0;
+    Colour a{}, b{};
+  } odd;  // more than `clear`; x, y: the pixel that differs most
   for (UINT y = 0; y < f.Height; ++y) {
     const auto *a = reinterpret_cast<const UINT*>(r.mapped + UINT64(y) * f.RowPitch), *b = reinterpret_cast<const UINT*>(r.mapped + r.size + UINT64(y) * f.RowPitch);
     if (!memcmp(a, b, f.Width * 4)) continue;
@@ -312,12 +319,24 @@ void look(Reader& r) {
       if (a[x] == b[x]) continue;
       ++different, left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
       const auto p = colour(a[x], f.Format), q = colour(b[x], f.Format);
-      for (int i = 0; i < 3; ++i) most = std::max(most, std::abs(p.c[i] - q.c[i]));
+      int here = 0;
+      for (int i = 0; i < 3; ++i) here = std::max(here, std::abs(p.c[i] - q.c[i]));
+      if (here > clear) {
+        ++odd.n, odd.left = std::min(odd.left, x), odd.right = std::max(odd.right, x), odd.top = std::min(odd.top, y), odd.bottom = std::max(odd.bottom, y);
+        if (here > most) odd.x = x, odd.y = y, odd.a = p, odd.b = q;
+      }
+      most = std::max(most, here);
     }
   }
   if (different) ACO_LOG("eyes: frame %u: %u of %u pixels differ, by at most %d of 255, within %u,%u to %u,%u", r.frame, different, f.Width * f.Height, most, left, top, right, bottom);
   else ACO_LOG("eyes: frame %u: both eyes are equal, %u pixels", r.frame, f.Width * f.Height);
-  if (r.save) save(r, false), save(r, true);
+  if (odd.n)
+    ACO_LOG("eyes: frame %u, %.4f m: %u pixels differ by more than %d, within %u,%u to %u,%u; most at %u,%u: left %d,%d,%d, right %d,%d,%d", r.frame, r.distance, odd.n, clear, odd.left, odd.top,
+            odd.right, odd.bottom, odd.x, odd.y, odd.a.c[0], odd.a.c[1], odd.a.c[2], odd.b.c[0], odd.b.c[1], odd.b.c[2]);
+  const bool strange = odd.n && r.distance == 0 && !g_kept_odd;
+  g_kept_odd |= strange;
+  if (strange) ACO_LOG("eyes: frame %u: this pair is saved, because the eyes stand in the same place", r.frame);
+  if (r.save || strange) save(r, false), save(r, true);
 }
 void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep) {
   auto& r = g_readers[g_frame % 3];
@@ -355,7 +374,7 @@ void read_back(Q* queue, ID3D12Resource* left, ID3D12Resource* right, bool keep)
   for (auto* x : {left, right}) b.push_back(change(x, 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT));
   put(list, b);
   r.left = left, r.right = right;
-  r.waiting = r.worker.submit(queue), r.frame = g_frame, r.save = keep;
+  r.waiting = r.worker.submit(queue), r.frame = g_frame, r.save = keep, r.distance = moving().distance;
 }
 void show(Q* queue, ID3D12Resource* left, ID3D12Resource* right) {
   const auto d = left->GetDesc();
@@ -507,6 +526,19 @@ void step(Q* queue) {
     }
   }
 }
+// What is wanted comes into use between two frames, once the GPU is done with all that was moved by the old distance and groups: such blocks are
+// written anew where they lie, and a loop's length or an address in a block that changes while it is read can hang the GPU.
+unsigned g_again_at{};
+void follow() {
+  auto want = published();
+  const auto now = moving();
+  if (want == now || g_frame < g_again_at) return;
+  if (g_set.fault == Settings::torn && want.distance != now.distance) want.groups = now.groups;
+  if (!g_set.submit) return move_by(want);
+  ClosedGate gate;
+  if (g_set.fault != Settings::early && !all_idle(100)) return void(g_again_at = g_frame + 16);
+  move_by(want);
+}
 thread_local int t_presenting{};
 struct Presenting {
   Presenting(IDXGISwapChain* chain, UINT flags) {
@@ -589,7 +621,7 @@ void read_settings(bool first) {
   };
   const bool before = g_wish.stereo;
   g_wish.stereo = atoi(text(L"stereo").c_str());
-  g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str()));
+  g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str())), g_wish.record = unsigned(atoi(text(L"record").c_str()));
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
   const auto how = text(L"show");
@@ -606,18 +638,23 @@ void read_settings(bool first) {
   if (first) {
     g_set.on = atoi(text(L"enabled").c_str());
     g_set.check = atoi(text(L"check").c_str());
+    g_set.shaders = atoi(text(L"shaders").c_str());
+    g_set.report = unsigned(std::max(atoi(text(L"report", L"512").c_str()), 1));
+    g_set.helpers = std::clamp(atoi(text(L"helpers", L"5").c_str()), 0, 15);
+    g_set.cached = _strtoui64(text(L"cached").c_str(), nullptr, 10);
+    move_by(moves);
     const auto off = text(L"off"), fault = text(L"fault");
     const std::pair<const char*, unsigned> kinds[] = {{"reserved", reserved}, {"placed", placed}, {"committed", committed}, {"constants", constants}, {"predication", predication},
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : Settings::none;
-    g_saved = g_wish.save;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : Settings::none;
+    g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
-  ACO_LOG("eyes: %s, 3D %s, distance %.4f, show %d, compare %u, save %u, off 0x%x, fault %d, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
-          moves.distance, int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault),
+  ACO_LOG("eyes: %s, 3D %s, distance %.4f, show %d, compare %u, save %u, off 0x%x, fault %d, helpers %d, cached %llu, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
+          moves.distance, int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault), g_set.helpers, (unsigned long long)g_set.cached,
           groups.empty() ? "main" : groups.c_str());
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
@@ -671,7 +708,12 @@ void before_present(IDXGISwapChain* chain) {
     for (const auto& c : g_chains)
       if (c.chain == chain) queue = c.queue;
   }
-  if (g_phase == Phase::on && g_set.submit && queue) pictures(chain, queue);
+  follow();
+  if (g_phase == Phase::on && g_set.submit && queue) {
+    pictures(chain, queue);
+    if (g_recorded != g_wish.record) g_recorded = g_wish.record, record::ask();
+  }
+  record::frame(queue);
   step(queue);
 }
 }  // namespace anvil12::eyes
