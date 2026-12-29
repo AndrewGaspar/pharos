@@ -1,0 +1,18 @@
+#!/bin/bash
+# Checks that a descriptor's heap is found (src/ports/bifrost_ranges.h; Valhalla's and Mirage's 3D) with the handles vkd3d-proton gives. No game, no window,
+# software driver only (tools/lab/gpu-guard).
+#   tools/lab/bifrost-ranges-test [folder with another bifrost_ranges.h, whose errors are counted]        PROTON=<Proton folder>  WINE=<wine>
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); work=$root/build/bifrost-ranges-test
+if [[ -z ${RANGES_TEST_INNER:-} ]]; then
+  mkdir -p "$work/src/ports"; cp "${1:-$root/src/ports}/bifrost_ranges.h" "$work/src/ports/"
+  x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -DWIN32_LEAN_AND_MEAN -DNOMINMAX ${1:+-DBEFORE} -I"$work/src" "$root/tools/probe/bifrost_ranges_test.cpp" -o "$work/test.exe" -static -ld3d12 -ldxguid
+  GPU=software RANGES_TEST_INNER=1 exec "$(dirname "$0")/gpu-guard" "$0"
+fi
+source "$(dirname "$0")/gpu-guard"; gpu_choose
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}; wine=${WINE:-wine}
+export WINEPREFIX=$work/prefix WINEDEBUG=-all VKD3D_DEBUG=err VKD3D_SHADER_CACHE_PATH=0 DXVK_LOG_PATH=none
+export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
+mkdir -p "$WINEPREFIX"; trap '"${wine}server" -k 2>/dev/null || true' EXIT
+cd "$work"; cp -f "$proton"/files/lib/wine/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$proton/files/lib/wine/dxvk/x86_64-windows/dxgi.dll" .
+timeout 120 "$wine" test.exe
