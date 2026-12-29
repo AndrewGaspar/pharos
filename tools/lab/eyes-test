@@ -280,8 +280,22 @@ if [[ $what != load ]]; then
   said told-nothing '3D is on from frame' && bad "3D comes on though nobody asked for it"
   EYES_RESIZE=60 run side-resized 'stereo=1 from_start=1 distance=0 show=sbs compare=1' picture 200 0 eye
   [[ $(left side-resized) == "$(left plain)" ]] && all_equal side-resized 190 || bad "other swapchain buffers while the pair is drawn change the eyes"
+  # Buffers that are new start the right eye again: the window stays a pair, with one picture in both halves. Quiver hears of the pair, once.
+  export EYES_QUIVER=1
+  told() { tr -d '\r' < "$work/$1/quiver.txt" | grep '"stereo"' | sed 's/"t":"stereo",//' | tr -d '\n'; }
+  EYES_NEW=100 run side-new 'stereo=1 after=40 distance=0.1 show=sbs' picture 260 0 eye
+  said side-new 'the right eye starts again' && said side-new 'one picture in both halves' || bad "nothing starts again, so this shows nothing"
+  [[ $(told side-new) == *'{"layout":"hsbs"}' && $(told side-new | grep -o hsbs | wc -l) == 1 ]] || bad "Quiver isn't told of the pair, or more than once: $(told side-new)"
+  [[ $(grep -c 'flat: ' "$work/side-new/anvil12-eyes.log") -le 1 ]] || bad "the window goes flat while the right eye starts again"
+  EYES_SCRIPT='100:stereo=0 130:stereo=1' run side-again 'stereo=1 after=40 distance=0.1 show=sbs' picture 260 0 eye
+  [[ $(told side-again) == *'{"layout":"hsbs"}{"layout":"mono","code":"off","text":""}'*'{"layout":"hsbs"}' || $(told side-again) == *'{"layout":"hsbs"}{"layout":"mono","code":"off"}'*'{"layout":"hsbs"}' ]] || bad "Quiver isn't told that 3D was switched off: $(told side-again)"
+  run side-refused 'stereo=1 after=40 distance=0.1 show=sbs spare_video=9999' picture 4000 0 eye
+  [[ $(told side-refused) == *'"layout":"mono","code":"memory","text":"There isn'"'"'t enough free memory for 3D.'* ]] || bad "Quiver isn't told why there is no 3D: $(told side-refused)"
+  run side-unasked 'show=left' picture 100 0 eye
+  [[ -z $(told side-unasked) ]] || bad "Quiver is told something though nobody asked for 3D: $(told side-unasked)"
+  unset EYES_QUIVER
   if [[ $GPU == software ]]; then
-    EYES_RESIZE=50 gpu_validated run side-validated 'stereo=1 from_start=1 distance=0.1 show=sbs compare=1 save=1' picture 80 0 eye || bad "the validated run with both eyes in the picture"
+    EYES_NEW=40 EYES_RESIZE=50 gpu_validated run side-validated 'stereo=1 from_start=1 distance=0.1 show=sbs compare=1 save=1' picture 80 0 eye || bad "the validated run with both eyes in the picture"
     wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/side-validated/validation.txt" | sort | uniq -c || true)
     [[ -z $wrong ]] || bad "while the pair is drawn a texture isn't in the state the base says, or goes while it is used:" $wrong
   fi

@@ -286,6 +286,7 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `dlss` | 0 | 1 gives the right eye a DLSS of its own (read once) |
 | `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
 | `helpers` | 5 | threads that share the work at a submission (read once) |
+| `readers` | all | how many of the helpers may read the game's constants at a time. Live, to compare in one start |
 | `cached` | 0 | the exact size in bytes of a game heap for constants that the CPU should be able to read quickly (read once); see "Submission" below |
 | `report` | 512 | frames between two lines of figures in the log |
 | `shaders` | 0 | 1 writes the shaders of G-buffer pipelines without a name to `shaders/` in the run folder (read once). Game assets: never commit or publish them |

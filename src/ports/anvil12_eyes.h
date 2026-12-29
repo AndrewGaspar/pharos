@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/shown_display.h"
 #include "ports/anvil12_rows.h"
 
 // The shared base for a rendered second eye in Shadows and Black Flag Resynced (docs/STEREO_PLAN.md, "Design of the
@@ -266,12 +267,14 @@ namespace output {
 extern std::atomic<bool> g_swap, g_difference, g_pointer;  // pointer: drawn into both eyes, at the depth of what is under it
 bool told_3d();  // Quiver has started the game for a display in 3D
 void begin();
-void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, ID3D12Resource* left, ID3D12Resource* right);
-void rest();
+bool paired();  // the window shows a pair
+void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, ID3D12Resource* left, ID3D12Resource* right);  // right = null: the left eye's in both halves
+void rest(const aco::Flat& why);
 bool done();
 }  // namespace output
 
 // The switch, anvil12_eyes_switch.cpp
+int readers();  // helpers that may read the game's constants at a time
 void before_present(IDXGISwapChain* chain);
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
 void queue_made(ID3D12CommandQueue* queue, const D3D12_COMMAND_QUEUE_DESC& desc);

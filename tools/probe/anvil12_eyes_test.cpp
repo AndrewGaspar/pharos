@@ -1070,7 +1070,36 @@ int load(UINT threads, UINT frames) {
 }
 }  // namespace
 
+// EYES_QUIVER=1: Quiver's end of the SDK's pipe (core/quiver_mod.h). What the mod says about the stereo layout goes to quiver.txt.
+void quiver() {
+  static constexpr wchar_t name[] = L"\\\\.\\pipe\\eyes-test";
+  static HANDLE pipe = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
+  if (pipe == INVALID_HANDLE_VALUE) printf("FAILED: no pipe\n"), give_up();
+  SetEnvironmentVariableW(L"QUIVER_MODS_PIPE", name);
+  std::thread([] {
+    ConnectNamedPipe(pipe, nullptr);
+    FILE* out = fopen("quiver.txt", "wb");
+    const auto read = [](void* to, DWORD n) {
+      for (DWORD got = 0; n; n -= got, to = static_cast<char*>(to) + got)
+        if (!ReadFile(pipe, to, n, &got, nullptr) || !got) return false;
+      return true;
+    };
+    UINT size = 0;
+    for (std::string body; read(&size, 4) && size < 1 << 20;) {
+      body.resize(size);
+      if (!read(body.data(), size)) break;
+      if (body.find("\"t\":\"hello\"") != body.npos) {
+        const std::string welcome = R"({"t":"welcome","proto":3,"caps":["options"],"values":{}})";
+        const UINT n = UINT(welcome.size());
+        DWORD done;
+        WriteFile(pipe, &n, 4, &done, nullptr), WriteFile(pipe, welcome.data(), n, &done, nullptr);
+      }
+      if (body.find("\"t\":\"stereo\"") != body.npos || body.find("\"t\":\"hello\"") != body.npos) fprintf(out, "%s\n", body.c_str()), fflush(out);
+    }
+  }).detach();
+}
 int main(int argc, char** argv) {
+  if (getenv("EYES_QUIVER")) quiver();
   const std::string what = argc > 1 ? argv[1] : "";
   start(what == "load");
   int result = 1;
