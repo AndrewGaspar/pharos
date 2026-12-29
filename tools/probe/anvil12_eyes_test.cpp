@@ -778,6 +778,10 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_PACE=N: a frame takes N milliseconds at least, for what the mod does by the clock.
   const UINT pace = number("EYES_PACE");
   const auto began = GetTickCount64();
+  Fence tied;
+  std::thread sender;
+  UINT longest = 0;
+  if (getenv("EYES_TIED")) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&tied.fence)));
   struct {
     ComPtr<ID3D12Resource> drawn[3];
     ComPtr<ID3D12CommandAllocator> memory[3];
@@ -1271,7 +1275,19 @@ int picture(UINT frames, double stand, const char* file) {
       if (lifter.joinable()) lifter.join();
       lifter = std::thread([&, n = barriers] { Sleep(400), barrier->Signal(n); });
     }
-    if (generates && frame >= generates && frame < generates + 60) generator->ExecuteCommandLists(0, nullptr);
+    if (generates && frame >= generates && frame < generates + 60) {
+      // EYES_TIED=1: the game's queue waits for what a thread of the generator's sends only while the game presents (captured in Resynced with generation on).
+      if (tied.fence) {
+        if (sender.joinable()) sender.join();
+        CHECK(queue->Wait(tied.fence.Get(), ++tied.value));
+        sender = std::thread([&, n = tied.value] {
+          Sleep(5);
+          generator->ExecuteCommandLists(0, nullptr);
+          CHECK(generator->Signal(tied.fence.Get(), n));
+        });
+      } else generator->ExecuteCommandLists(0, nullptr);
+    }
+    const auto presents = GetTickCount64();
     if (carrier) {  // the picture goes into the window's buffer on the other queue
       CHECK(queue->Signal(carry.ready.fence.Get(), ++carry.ready.value));
       const auto show_it = [&, i = frame % 3, n = carry.ready.value] {
@@ -1296,6 +1312,7 @@ int picture(UINT frames, double stand, const char* file) {
       if (atoi(getenv("EYES_CARRY")) == 2) carry.thread = std::thread(show_it);
       else show_it();
     } else CHECK(chain->Present(0, 0));
+    longest = std::max(longest, UINT(GetTickCount64() - presents));
     if (generated) check_cameras(frame);
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.
@@ -1305,6 +1322,8 @@ int picture(UINT frames, double stand, const char* file) {
   // EYES_QUIT=1: the swapchain goes while pictures are still to be shown, as a game does it. 2: the program ends at once.
   if (generated && number("EYES_QUIT") == 2) fflush(stdout), ExitProcess(0);
   if (carry.thread.joinable()) carry.thread.join();
+  if (sender.joinable()) sender.join();
+  if (tied.fence) printf("the longest present took %u ms\n", longest);
   if (carrier)
     for (auto& r : carry.ran) r.wait();
   for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
