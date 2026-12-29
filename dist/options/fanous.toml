@@ -10,7 +10,6 @@ has = [
   "upscaler.backend", "upscaler.quality",
   "fg.enabled", "fg.count", "fg.toggle_key", "fg.auto_cap", "fg.target_hz", "fg.count_min", "fg.count_max", "fg.hudless",
   "fg.present_thread",
-  "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show",
   "graphics.window_mode", "graphics.environment", "graphics.texture", "graphics.shadow", "graphics.vsync",
   "graphics.reflection",
 ]
@@ -76,11 +75,10 @@ key = "limit"
 why = "Two ways to present, not three, as in Valhalla"
 type = "bool"
 unset = ["values"]
-note = "Frame Generation in Stereo 3D needs it."
 
-[option."stereo.mode"]
-why = "Mirage sets up its second eye when it starts"
-apply = "restart"
+# 3D isn't offered: at full width with the one-eye window on from the start the picture has the wrong shape (r39, docs/FANOUS.md).
+# To bring it back: "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap" and "stereo.show" in `has`,
+# [option."stereo.mode"] with why = "Mirage sets up its second eye when it starts" and apply = "restart", and the metric "fg.stereo".
 
 [option."graphics.window_mode"]
 why = "Mirage reads it when it starts, and it needs no note about HDR"
@@ -171,9 +169,3 @@ values = [{ value = "game", label = "Use the game's setting" }, { value = "0", l
 help = "Motion Blur in the game's menu (ACMirage.ini MotionBlur)."
 apply = "live"
 
-[metric."fg.stereo"]
-kind = "text"
-label = "Frame Generation in 3D"
-help = "Whether frames are generated in Stereo 3D, and if not, why."
-group = "Frame generation"
-level = "basic"

@@ -46,7 +46,7 @@ groups=main
 and over three times the usual, the distance goes back to 0** and stays there until the setting changes. That can't help once the GPU hangs. 60 presents after a change, the log says what moved for each rule, what
 was found in rows that aren't listed and left, how many blocks couldn't be read, and how long the search took.
 
-**The list.** `tools/probe/view-rows/resynced.txt` holds the rules by shader name; Shadows has none yet. Join them with the game's shaders and put the result beside the DLL (keep it and the
+**The list.** `tools/probe/view-rows/resynced.txt` holds the rules by shader name; `shadows.txt` holds Shadows' 343, read from its shaders only (static, 2026-12-29): no capture has confirmed a row. Join them with the game's shaders and put the result beside the DLL (keep it and the
 shader names out of the repository):
 
 ```sh
@@ -352,21 +352,21 @@ aren't cameras. Shadows has never run here, so its rows have no values behind th
 
 | Block | Resynced: declared size, rows | Shadows: declared size, rows | Read by |
 |---|---|---|---|
-| `b0/space1`, main | 5,156: 0, 1, 4, 16, 32, 44, 52, 57, 59, 83 (first row of each field), 65 (x, y only), 251, 288 | 4,628: 0, 4, 16, 32, 44, 52, 57, 59, 83. No shader takes row 1 as a point. 251 and 288 have other uses: **don't move** | most passes |
+| `b0/space1`, main | 5,156: 0, 1, 4, 16, 32, 44, 52, 57, 59, 83 (first row of each field), 65 (x, y only), 251, 288 | 4,628: 0, 4, 16, 32, 44, 52, 57, 59, 83. 65 (x, y only) in terrain shaders only. No shader takes row 1 as a point. 251 and 288 have other uses: **don't move** | most passes |
 | `b0/space2`, `CullInstancesBinary*` | 15,032: 899 | 15,032: 899 | instance culling for shadows |
-| `b0/space2`, `LocalSkylightUpdateHQ*` | 3,312: 3, 22 | 3,984: 3; the second one unclear | local skylight |
+| `b0/space2`, `LocalSkylightUpdateHQ*` | 3,312: 3, 22 | 3,984: 3, 61 | local skylight |
 | `b0/space3`, `VolumetricFog_*` | 6,480: 5, 6 | 6,528: 5, 6 | fog volume |
-| `b0/space3`, `TerrainPatch_OcclusionCulling` | 188: 8 | not compared | terrain patches against the depth pyramid |
+| `b0/space3`, `TerrainPatch_OcclusionCulling` | 188: 8 | 188: 8, the same | terrain patches against the depth pyramid |
 | `b0/space3`, light tiling; `CbtComputeVertexPositions*`; `CbtClassify*` | 2,360: 1; 888: 2; 552: 0 | none of these shaders | lights, water |
 | `b0/space3`, hair | 17,384: planes 1 to 6 (`HairStrandsCulling`); 23 of each group of 45 (`HairStrandsProcessGuide*`, `HairStrandsWriteGuides*WriteDensityData*`); 27 of each group (`HairStrandsProcessDensityUseHZB`) may be the depth pyramid's camera. The simulation itself reads none of them | other layout, not resolved | hair |
 | `b0/space4`, `MPHCullInstances*` | 23,700: 7; arrays of 32 views from 166 (eye, high part), 230 (eye), 294 (depth plane), 424 (six planes a view) | 24,132: 7; arrays from 194, 258, 322, 451 | micropolygon culling |
 | `b0/space4`, `MPHCullClusters*` | 23,684: one row earlier: 6; 165, 229, 293, 423 | 24,116: 6; 193, 257, 321, 450 | micropolygon culling |
-| `b0/space4`, `CullPassBatches*Frustum*` | 1,080: planes 12 to 27. Not 28, 45, 62: how many planes there are. The view matrix in row 0 is there (r5) but no shader reads it | not compared | pass batch culling |
+| `b0/space4`, `CullPassBatches*Frustum*` | 1,080: planes 12 to 27. Not 28, 45, 62: how many planes there are. The view matrix in row 0 is there (r5) but no shader reads it | 544: planes 12 to 27 | pass batch culling |
 | `b0/space5`, `MPHCullBVH*` | 23,108: arrays from 193 (eye), 257 (depth plane) | 23,092: the same | micropolygon culling |
 | `b0/space5`, `ClusteredInstanceCulling*`, `IndexedInstanceCulling*` | 1,456: 0, planes from 2, 69, 77 (the depth test's place) | 928: 0, planes from 2, 36, 44 | instance culling |
 | `b0/space5`, `VolumetricFog_LightCullmask*` | 6,316: 1 | 6,316: 1 | fog volume |
 | `b0/space5`, `SimulateRainDrops*` | 280: 1 | the same | rain |
-| `b0/space5`, `HZBCompute`, `HZBComputeDatabase` | 304: 5 (eye, high part). Not `HZBComputeShadow`: a shadow's view | the same layout expected, not compared | the depth pyramid's visibility test |
+| `b0/space5`, `HZBCompute`, `HZBComputeDatabase` | 304: 5 (eye, high part). Not `HZBComputeShadow`: a shadow's view | 304: 5, the same | the depth pyramid's visibility test |
 
 In the arrays only the views that stand at the main eye move: 0 and 10 in r8. In front of them are 5 views of seven rows each in Resynced and 9 in Shadows, which is why Shadows' arrays start 28 rows later.
 

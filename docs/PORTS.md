@@ -229,7 +229,20 @@ Pharos v43 (2026-12-28, d3d11.dll a088577ab737): with the head window on, the li
 - **The shipped DLL:** 7 launches with 3D at 3840x2160, no Xid. Standing still, the GPU needed 12.9 ms a frame at full size and 8.7 ms at half size, both with DLSS Quality.
 - **Not run:** half size with Frame Generation or FSR, night, riding, cutscenes.
 
-Aegis 0.1.0-dev.57, 2026-12-28, built, not run in the game: in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
+Fanous 0.1.0-dev.3 (827716ec9d2a), the first version of Mirage's port, shipped to rayblaster on 2026-12-29 in a profile of its own ("Fanous"; the untouched game stays the default), for 2D in SDR. DLSS Multi Frame Generation in the game (r38, RTX 5090, 2560x1440 at 240 Hz, DLSS Quality, 8 minutes, normal quit, no driver error), measured at the presents:
+
+| | shown/s | rendered/s | gap between pictures, sd | worst gap |
+|---|---|---|---|---|
+| 2x | 240 | 120 | 0.26 to 0.30 ms | 7.0 ms |
+| 3x | 240 | 80 | 0.20 to 0.27 ms | 7.4 ms |
+| 4x | 240 | 60 | 0.24 to 0.28 ms | 8.4 ms |
+| Automatic (chose 2x) | 240 | 120 | 0.25 ms | 7.2 ms |
+
+- Changing the multiplier and switching generation off and on worked during play. The order of the generated pictures was right; little moved during those checks, so their exact places are known from the stand-in program only.
+- **Not in this version:** 3D. With the one-eye window on from the start, the title filled only the left half of each eye (r39, ended at the title); the 3D options are off Quiver's page.
+- **Not run:** the shipped settings from a fresh start (Automatic was switched on during play), HDR (the profile's own settings copy has it off), DLAA with 4x, a real display, fights, long sessions.
+
+Aegis 0.1.0-dev.57 (620ed4f60c86), shipped to both PCs on 2026-12-29 after two starts in the game on 2026-12-29 (r7 and r8, about 13 minutes in the world, no driver error, the first runs with ntsync; dot and ring are right): in 3D the countdown ring around a burning soldier's flame and the yellow dot on the enemy the player fights follow that enemy (STEREO.md, "The labels with dev.56").
 
 Aegis 0.1.0-dev.56 (3ce39bb40d2b), shipped to both PCs on 2026-12-28 after one start in the game (r6, from the lab save at the fort, about 9 minutes, no driver error): in 3D the whole health bar and a burning soldier's flame stay with their label (STEREO.md, "The labels with dev.55"). Measured in 1298 recorded pictures: the health bar is within 0.4 px of its shield or icon in 95 % of 1336 measurements, 4 are over 1.5 px (two enemies' labels overlapping, compared with each other by the script; every label is whole in those pictures); the number within 0.2 px in 95 % of 716. Not seen in this run: a captain's shield, an alerted enemy's "!". Known gap: the ring and the dot that dev.57 moves.
 
@@ -268,7 +281,7 @@ Bifrost 0.1.0-dev.11: Valhalla runs about twice as fast in 2D, and about nine ti
 
 - **The two eyes agree** (r1): in fast turns at zero separation, 0 of 16 pictures were faulty with DLSS and 0 of 10 with TAA.
 - **The build:** from d6ea81c. Its code and data are byte for byte those of the DLL that ran, except for the version number and the build time.
-- **Known problem, not new:** Valhalla can end itself before the main menu with frame generation on, which is the default (10 of 12 lab starts in 2D; dev.9 and dev.10 as shipped too). With frame generation off it didn't happen in the 3 starts counted. See "Known problem" under Bifrost below.
+- **Known problem, not new:** Valhalla can end itself before the main menu with frame generation on, which is the default (10 of 12 lab starts in 2D; dev.9 and dev.10 as shipped too). With frame generation off it didn't happen in the 3 starts counted on 27 December, but once on 29 December with a build that isn't shipped. See "Known problem" under Bifrost below.
 - **Not checked:** dev.10's own speed in this comparison (the "before" build is a later one), speed without the mod, speed with frame generation, laptop graphics cards, 3D at full width, FSR, HDR, a real 3D display.
 
 Bifrost 0.1.0-dev.10: the options have the names and descriptions shared by all ports, and rarely needed ones are marked advanced. "Hold the frame rate to the target" is now "Automatic frame rate cap" (`fg.auto_cap`; still `[fg] limit` in the ini); a value saved under its old name is kept (checked outside the game, not with this mod installed in Quiver). Rendering is meant to be unchanged: the shared renderer files were touched for Mirage only. Live on framework (RTX 5070 Laptop, 1280x720@60, Fornburg):
@@ -750,8 +763,13 @@ Counted on rayblaster on 2026-12-27 (live, instance `bifrost-check`, 1280x720@60
 | No mod, one of the three held to 30 fps | 3 | 0 |
 | 3D (no frames are generated there) | 2 | 0 |
 | 28 December, r29: the next build, 3D at half width, frame generation off at the start | 1 | 0 |
+| 29 December, r31: a build with the new search for a descriptor's heap (below), frame generation off | 1 | 1 |
 
-The game ends itself on purpose (static: the function it stops in does nothing else), 58 to 78 s after the start notice, always in the same way, and none of the mod's code is on that thread's call chain. The reason is unknown. It isn't investigated further, because it may be the game's copy protection: nobody follows it in the game's code or tries variants to see which gets through. The laptop's lab had the same settings, save, display mode and driver version; its runs r86 and r87 generated frames for minutes with DLSS. What differed was the graphics card, the lab image, the install path and the render scale. In the runs counted here it didn't happen with frame generation off. In r29 frame generation was also switched on in the world, for 19 s. It generated nothing (the readout stayed at 1.00x), because it has to be on when the game starts, so that run says nothing about this problem.
+The game ends itself on purpose (static: the function it stops in does nothing else), 58 to 78 s after the start notice, always in the same way, and none of the mod's code is on that thread's call chain. The reason is unknown. It isn't investigated further, because it may be the game's copy protection: nobody follows it in the game's code or tries variants to see which gets through. The laptop's lab had the same settings, save, display mode and driver version; its runs r86 and r87 generated frames for minutes with DLSS. What differed was the graphics card, the lab image, the install path and the render scale. In the runs counted on 27 and 28 December it didn't happen with frame generation off. In r29 frame generation was also switched on in the world, for 19 s. It generated nothing (the readout stayed at 1.00x), because it has to be on when the game starts, so that run says nothing about this problem.
+
+*What was seen on 29 December* (live, two starts, network closed as always in the lab). At the title both showed "Online Service Error. Failed to retrieve save game information from the server. [0x20101903]". r30 (3D at half width) was left at that box until its time was up and then ended by us; no fault. In r31 (2D) the box was dismissed with Space, "Checking for add-ons" stayed on the screen, and 50 s later, about two minutes after the first frame, the game had ended itself, without a message on the screen or in Bifrost's log. Nobody looked at where or why it ended. So with frame generation off it can happen too, at least with that build; the shipped version wasn't run for comparison.
+
+**No new version of Bifrost ships until its run in the game is through.** The source has had a new search for a descriptor's heap since 29 December (`bifrost_ranges.h`: a descriptor is looked up in its own heap). Mirage runs with it (Fanous 0.1.0-dev.3). Valhalla's world hasn't been seen with it, neither in 2D nor in 3D. The versions of Bifrost shipped so far were built before and don't have it.
 
 For a command inventory, set `[stereo] trace=1` before launch and create `capture-stereo` in the run directory. The next captured frame logs its queue submissions, camera ranges, query operations, aliasing barriers and resource-state changes. The renderer consumes the trigger after one capture.
 

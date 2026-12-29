@@ -169,7 +169,7 @@ void tell(HWND window) {
 }  // namespace
 
 void configure() {
-  const bool want = bifrost::option(L"stereo", L"eye_window", 0) != 0 && bifrost::wide::requested();
+  const bool want = bifrost::option(L"stereo", L"eye_window", 1) != 0 && bifrost::wide::requested();
   if (want == g_on) return;
   if (want) install();
   if (!g_ready) return;
@@ -181,8 +181,8 @@ void watch(HWND window, UINT asked) {
   g_window = window;
   Inside inside;
   const LONG width = covering(window);
-  ACO_LOG("Fanous: the game asked for a picture %u wide; its window is %s, %ld wide%s", asked, width ? "the whole display" : "not the whole display", width,
-          width && LONG(asked) == width ? ". It follows its window: each eye would be the whole display wide ([stereo] eye_window=1)" : "");
+  ACO_LOG("Fanous: the game asked for a picture %u wide; its window is %s, %ld wide (one-eye window %s)%s", asked, width ? "the whole display" : "not the whole display", width, g_on ? "on" : "off",
+          !g_on && width && LONG(asked) == width ? ". It follows its window: each eye would be the whole display wide ([stereo] eye_window=1)" : "");
   if (g_on) tell(window);
 }
 }  // namespace fanous::window

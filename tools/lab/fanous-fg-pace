@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Judges fanous-fg-test's modes count and auto: for each phase, how many pictures were rendered and shown and how evenly.
+  tools/lab/fanous-fg-pace DIR TARGET_HZ        ends with 1 if a phase isn't right
+Right: the expected multiplier within 5 %, the target rate within 3 %, 99 of 100 pictures no more than 1.6 times as far apart as they
+should be. A phase's start isn't judged: 2 s after a change by hand (the ini is read once a second), 9 s with Automatic, which steps after 2 to 3 s."""
+import bisect, statistics, sys
+from pathlib import Path
+
+folder, target = Path(sys.argv[1]), float(sys.argv[2])
+rows = lambda name: [line.split('\t') for line in (folder / name).read_text().splitlines() if line]
+shown, frames = [float(r[1]) for r in rows('presents.tsv')], [float(r[0]) for r in rows('frames.tsv')]
+phases = [(name, int(expect), float(a), float(b)) for name, expect, a, b in rows('phases.tsv')]
+wrong = 0
+for name, expect, begin, end in phases:
+    begin += 9000 if end - begin > 9000 else 2000
+    part = lambda times: times[bisect.bisect_left(times, begin):bisect.bisect_left(times, end)]
+    s, f = part(shown), part(frames)
+    if len(s) < 50 or len(f) < 10:
+        print(f'{name:12} WRONG: only {len(s)} pictures from {len(f)} frames'); wrong += 1; continue
+    gaps = sorted(b - a for a, b in zip(s, s[1:]))
+    seconds, p99 = (end - begin) / 1000, gaps[int(.99 * len(gaps))]
+    ratio, rate = len(s) / len(f), len(s) / seconds
+    bad = []
+    if abs(ratio - expect) > .05 * expect: bad.append(f'multiplier, expected {expect}')
+    if expect > 1 and abs(rate - target) > .03 * target: bad.append(f'rate, expected {target:.0f}')
+    if expect > 1 and p99 > 1600 / target: bad.append('gaps')
+    print(f'{name:12} shown {rate:6.1f}/s from {len(f) / seconds:6.1f}/s = {ratio:.2f}x, apart median {statistics.median(gaps):.2f} '
+          f'sd {statistics.pstdev(gaps):.2f} 99 % {p99:.2f} worst {gaps[-1]:.2f} ms  {"WRONG: " + ", ".join(bad) if bad else "right"}')
+    wrong += bool(bad)
+print(f'{len(phases) - wrong} of {len(phases)} phases right')
+sys.exit(1 if wrong or not phases else 0)

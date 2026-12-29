@@ -25,6 +25,8 @@ bool active() {
     wchar_t path[MAX_PATH];
     if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return false;
     auto exe = fs::path(path).filename().wstring();
+    // The port's own stand-ins for the game too, fanous-fg-test.exe for one: under the game's name they look like somebody playing it.
+    if (exe.starts_with(L"" PORT_NAME "-") && exe.ends_with(L"-test.exe")) return true;
     return !_wcsicmp(exe.c_str(), PORT_EXE L".exe") || !_wcsicmp(exe.c_str(), PORT_EXE L"_plus.exe");
   }();
   return matches;

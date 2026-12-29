@@ -200,14 +200,14 @@ void descriptors(ID3D12Device* dev, ID3D12DescriptorHeap* heap, const D3D12_DESC
   if (FAILED(heap->SetPrivateDataInterface(twin_tag, right.Get()))) return;
   auto* token = new Lifetime;
   if (SUCCEEDED(heap->SetPrivateDataInterface(addresses_tag, token))) {
-    auto size = UINT64(d.NumDescriptors) * dev->GetDescriptorHandleIncrementSize(d.Type);
+    const UINT64 step = dev->GetDescriptorHandleIncrementSize(d.Type), size = d.NumDescriptors * step;
     token->cpu = heap->GetCPUDescriptorHandleForHeapStart().ptr;
     token->right_cpu = right->GetCPUDescriptorHandleForHeapStart().ptr;
-    cpu.add(token->cpu, size, token->right_cpu);
+    cpu.add(token->cpu, size, token->right_cpu, step);
     if (d.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
       token->gpu = heap->GetGPUDescriptorHandleForHeapStart().ptr;
       token->right_gpu = right->GetGPUDescriptorHandleForHeapStart().ptr;
-      gpu.add(token->gpu, size, token->right_gpu);
+      gpu.add(token->gpu, size, token->right_gpu, step);
     }
   }
   token->Release();

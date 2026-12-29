@@ -348,7 +348,7 @@ HRESULT WINAPI create_heap(ID3D12Device* dev, const D3D12_DESCRIPTOR_HEAP_DESC* 
     auto bytes = UINT64(desc->NumDescriptors) * dev->GetDescriptorHandleIncrementSize(desc->Type);
     auto* views = new HeapViews(start, desc->NumDescriptors, dev->GetDescriptorHandleIncrementSize(desc->Type));
     if (views->first && SUCCEEDED(heap->SetPrivateDataInterface(heap_tag, views)))
-      heaps.add(start, bytes, {views->first, views->stride});
+      heaps.add(start, bytes, {views->first, views->stride}, views->stride);
     views->Release();
   }
   return hr;

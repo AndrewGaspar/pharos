@@ -9,6 +9,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -315,7 +316,24 @@ int main(int argc, char** argv) {
   auto rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false);
   auto dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   const UINT step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  const auto cpu = staging->GetCPUDescriptorHandleForHeapStart();
+  auto cpu = staging->GetCPUDescriptorHandleForHeapStart();
+  // PROBE_HEAPS=N: the views lie in a large heap, behind the start of a depth view's heap that is among the large one's handles. With vkd3d-proton that
+  // happens by chance, with small heaps beside larger ones; each N tries it with others. No more than 14 large ones: each takes 120 MB on lavapipe.
+  static std::vector<ComPtr<ID3D12DescriptorHeap>> large, small;
+  const int with = getenv("PROBE_HEAPS") ? atoi(getenv("PROBE_HEAPS")) : 0;
+  for (int i = 0; with && i < 14 * 9; ++i) {
+    if (i % 9 == 0) large.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64u << (i / 9 * with + with - 1) % 7, false));
+    small.push_back(descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1u << i % (3 + with), false));
+    const auto at = small.back()->GetCPUDescriptorHandleForHeapStart().ptr;
+    const auto over = std::find_if(large.begin(), large.end(), [&](auto& h) {
+      return at - h->GetCPUDescriptorHandleForHeapStart().ptr < (UINT64(h->GetDesc().NumDescriptors) - 1 - staging->GetDesc().NumDescriptors) * step;
+    });
+    if (over == large.end()) continue;
+    const auto start = (*over)->GetCPUDescriptorHandleForHeapStart().ptr;
+    cpu.ptr = start + ((at - start) / step + 1) * step;
+    printf("other heap: a depth view's handle lies among its %u handles, found with %d heaps\n", (*over)->GetDesc().NumDescriptors, i + 1);
+    break;
+  }
   dev->CreateShaderResourceView(image.Get(), nullptr, cpu);
   D3D12_SHADER_RESOURCE_VIEW_DESC offsets{};
   offsets.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, offsets.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;

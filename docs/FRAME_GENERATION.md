@@ -758,6 +758,18 @@ CPU work standing in for the game, 1920x1080 per eye, on an RTX 5070 Laptop (GE-
 - Other programs were compiling on the laptop meanwhile, and another agent's game-free test may have used the GPU.
   With the test under `nice`, 3D at 2x with the present thread fell to 35 fps in one such run, inline to 20 to 22.
 
+*The same test on an RTX 5090* (rayblaster, 2026-12-29, under the lab's GPU lock with nothing else running, GE-Proton11-12 with ntsync, 20 s
+each, mean of the last 16 s from the test's log). Rendered fps, no failed frame:
+
+| | Cap | Inline | Present thread |
+|---|---|---|---|
+| Flat, 2x, 90 Hz | 45 | 32.7 | 45.0 |
+| 3D, 2x, 90 Hz | 45 | 27.5 | 45.0 |
+| Flat, 3x, 240 Hz | 80 | 19.8 | 80.0 |
+| 3D, 3x, 240 Hz | 80 | 18.6 | 80.0 |
+
+The hidden display (gamescope 3.17.0) crashed on its way out in all nine runs, one of them a first try; the test's logs are whole.
+
 **In the games** (live, RTX 5090, 3840x1080 at 90 Hz, 2x, 2026-12-28; [PORTS.md](PORTS.md), Gaslight dev.21 to dev.23 and Lumière
 dev.16 to dev.19): Syndicate in 3D went from 33.7 to 45.0 rendered fps and Unity from 43.7 to 45.0, both flat and in HDR hold 45.0, and
 switching Frame Generation off and on while playing works. Not checked: window and resolution changes, FSR's generator, and 3x.

@@ -62,10 +62,10 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DLSS Frame Generation | **yes** | lab | lab ! | lab ! | **yes** | built | on paper | on paper ! |
-| 2× to 6× and an automatic multiplier | lab | lab | lab | lab | lab | built | no | on paper |
+| DLSS Frame Generation | **yes** | lab | lab ! | lab ! | **yes** | lab | on paper | on paper ! |
+| 2× to 6× and an automatic multiplier | lab | lab | lab | lab | lab | lab | no | on paper |
 | Automatic frame-rate cap with frame generation | **yes** | lab | lab | lab | lab | built | ? | ? |
-| Evenly spaced generated frames | lab | lab | lab | lab | lab | built | ? | ? |
+| Evenly spaced generated frames | lab | lab | lab | lab | lab | lab | ? | ? |
 | FSR frame generation | lab | lab | lab | lab | built | on paper | on paper | on paper |
 | Frame generation in HDR | lab | lab | no | lab | lab | ? | ? | ? |
 | Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | built |
@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy labels stay together, and HUD text stays flat | lab | lab ! | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -333,10 +333,6 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
 
-**Known problems:**
-
-- **Enemy labels stay together, and HUD text stays flat:** In dev.56 a burning soldier's countdown ring stands about 22 pixels of 1920 off its flame, and the yellow dot on the enemy the player fights about 8 off the body. dev.57 fixes both, checked only without the game.
-
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
@@ -368,7 +364,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | lab | Shield, number, health bar and flame move as one since Aegis dev.56 (measured in two fights at a fort). An alerted enemy's "!", a captain's shield with dev.56 and a label past w 3 are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54" to "The labels with dev.56"; r4, r5, r6 |
+| Enemy labels stay together, and HUD text stays flat | lab | Shield, number, health bar and flame move as one since Aegis dev.56, a burning soldier's countdown ring and the yellow dot on the fought enemy since dev.57 (measured in fights at a fort). A captain's shield is whole with dev.57 (three frames). An alerted enemy's "!" and a label past w 3 are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54" to "The labels with dev.56"; r4, r5, r6, r7, r8 |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -680,24 +676,24 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Mirage (Fanous)
 
-1 lab, 16 built, 9 on paper, 23 no, 2 n/a, 16 ?.
+4 lab, 13 built, 9 on paper, 23 no, 2 n/a, 16 ?.
 
 **Missing:** Sharp textures at low render scales; HDR in 3D; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Settings in the Quiver panel; Steam Deck presets; The lab knows when the game is in the world; Teleport in the lab.
 
-**Built, not checked:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in 3D; Stereo 3D; Full or half width, and 3D streams; The game's graphics settings in the Quiver panel; Keys to switch it on and off; Skip intro videos; Works with the game's saved shaders; Frame recorder; Diagnostic views and switches.
+**Built, not checked:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Automatic frame-rate cap with frame generation; Frame generation in 3D; Stereo 3D; Full or half width, and 3D streams; The game's graphics settings in the Quiver panel; Keys to switch it on and off; Skip intro videos; Works with the game's saved shaders; Frame recorder; Diagnostic views and switches.
 
 **Unknown:** DLSS model choice; Clean moving people and vehicles; HUD at full resolution; Fire and smoke at full detail; Frame generation in HDR; Highlights, paper white and HUD brightness; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Camera distance; Cloth moves at the frame rate; Longer draw distance; Bigger crowds; Learn More pages drawn for the phone; Faster title screen.
 
 **On paper, not seen working:** FSR 3.1 upscaling; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; The picture fills any screen; HUD in the middle 16:9; Field of view; Works without an NVIDIA card.
 
-**Seen only in the lab:** Base frame rate and multiplier in Quiver's HUD.
+**Seen only in the lab:** DLSS Frame Generation; 2× to 6× and an automatic multiplier; Evenly spaced generated frames; Base frame rate and multiplier in Quiver's HUD.
 
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
 | --- | --- | --- | --- |
 | DLSS Super Resolution and DLAA | built | The game's own DLSS works; choosing the upscaler from Quiver is built, not run. Version 310.1.0. Native (DLAA) was seen in the world with the mod off (r13) and in 3D (r12). Quality ran in 3D at full width (r26, r31). | r12, r13, r31 |
-| Quality modes and render scale during play | built | Native and Quality were seen working. The game's menu has three lower levels, but which value stands for which isn't known, so they aren't offered. The resolution scale is greyed out with DLSS on. Setting it from Quiver, for the next start, is built, not run. | [FANOUS.md](FANOUS.md) "half size where a third was expected"; r12, r26, r31, r35 |
+| Quality modes and render scale during play | built | Native and Quality were seen working. The game's menu has three lower levels, but which value stands for which isn't known, so they aren't offered. The resolution scale is greyed out with DLSS on. Setting it from Quiver, for the next start, works in the lab (r36, r37); the game's menu doesn't show it. | [FANOUS.md](FANOUS.md) "half size where a third was expected"; r12, r26, r31, r35 |
 | FSR 3.1 upscaling | on paper | Its menu offers FSR 3. | menu, r1 |
 | Sharpening with FSR | built | One strength slider. Whether it acts with every upscaler is open. Setting it from Quiver, for the next start, is built, not run. | menu, r1; static: the sharpening keys in ACMirage.ini |
 | DLSS model choice | ? |  |  |
@@ -706,21 +702,21 @@ table in every game, with about the same experience. This page is written by `sc
 | The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
 | Sharp textures at low render scales | no | The bias is 0 at Native and at half size, where NVIDIA advises -1 or less. Whether the shaders add one wasn't checked. | [FANOUS.md](FANOUS.md) "samplers have no texture bias"; r32, r35 |
 | Fire and smoke at full detail | ? |  |  |
-| DLSS Frame Generation | built | Seen working in the lab, not shipped. 60 pictures a second from 30, evenly spaced, generated pictures halfway between their neighbours (measured in 2D). The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS. | [FANOUS.md](FANOUS.md) "It runs in Mirage, 2× in 2D and in 3D"; r30, r33, r34 |
-| 2× to 6× and an automatic multiplier | built | 2× seen in Mirage (r30 to r34). | [FANOUS.md](FANOUS.md) "3× and 4× ran only in a stand-in" |
+| DLSS Frame Generation | lab | Shipped with 0.1.0-dev.3 for 2D in SDR, off by default. The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS. | [FANOUS.md](FANOUS.md) "every multiplier reached 240 pictures a second"; r30, r33, r34, r38 |
+| 2× to 6× and an automatic multiplier | lab | 2×, 3×, 4× and Automatic at 240 pictures a second in 2D. NVIDIA's library allows up to 4× in Mirage. The place of the generated pictures was measured in a stand-in program only, apart from one check at 3×. | [FANOUS.md](FANOUS.md) "every multiplier reached 240 pictures a second"; r38 |
 | Automatic frame-rate cap with frame generation | built | Bifrost's simpler rule. Holds 45 rendered pairs on a 90 Hz lab display. | [FANOUS.md](FANOUS.md) "90 from 45"; r31 |
-| Evenly spaced generated frames | built | Measured in Mirage: 11.1 ms apart in 3D at 90 Hz, 99 % within 12.6 ms. | [FANOUS.md](FANOUS.md) "between two pictures: median, 99 %, worst"; r30, r31, r34 |
+| Evenly spaced generated frames | lab | Measured in Mirage: 4.2 ms apart at 240 Hz in 2D (sd at most 0.30, worst 8.4), 11.1 ms in 3D at 90 Hz. | [FANOUS.md](FANOUS.md) "between two pictures: median, 99 %, worst", "every multiplier reached 240 pictures a second"; r30, r31, r34, r38 |
 | FSR frame generation | on paper | The only generator its menu offers under Proton. Not switched on yet. | menu, r1, r3 |
 | Frame generation in HDR | ? |  |  |
 | Frame generation in 3D | built | Seen in the lab at 1920x1080 per eye: 90 pictures a second from 45 rendered pairs, no fault visible in either eye. The generated pictures were measured only in a stand-in program. DLSS only; HDR10 works in the stand-in too. | [FANOUS.md](FANOUS.md) "In 3D each eye has a generator and a history of its own"; r31, r32 |
 | NVIDIA Reflex | on paper | The menu only says that low latency comes on with frame generation. Streamline's files weren't loaded in the world (r3). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Streamline (common, dlss, dlss_g, reflex, pcl)"; menu, r1 |
 | Frame-rate cap | on paper | A slider that starts at 30 fps. Its upper end wasn't noted. | menu, r1 |
-| HDR on the monitor | on paper | The game has its own HDR10 (static), but on a lab display in HDR it stayed in SDR and its menu had no entry for it (r34). The cause isn't known. Fanous's 3D and frame generation take HDR10 in a stand-in program. | [FANOUS.md](FANOUS.md) "Mirage itself stayed in SDR on a lab display in HDR (r34)" |
+| HDR on the monitor | on paper | The game has its own HDR10 (static), but on a lab display in HDR it stayed in SDR and its menu had no entry for it (r34, r36). Wine and DXVK both report the display as HDR; the game drops its own setting. Fanous's 3D and frame generation take HDR10 in a stand-in program. | [FANOUS.md](FANOUS.md) "HDR: the game drops it"; r34, r36 |
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
 | Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29 |
-| Full or half width, and 3D streams | built | Half width runs. Full width is drawn per eye, but was squeezed to 1920x1080 on its way out. A one-eye window is built and passes in a stand-in, off by default, not run in Mirage. | [FANOUS.md](FANOUS.md) "Full width hasn't reached a display yet"; r25, r26 |
+| Full or half width, and 3D streams | built | Half width runs. Full width is drawn per eye, but squeezed, because the game takes its shape from the window. A one-eye window puts that right (seen in the lab, r36, switched on during play); switched on from the start the picture is wrong (r39), so dev.3 has no 3D on its page. | [FANOUS.md](FANOUS.md) "Full side by side needs the one-eye window"; r25, r26, r36 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. Two draws make it up, and each can be moved by itself. The game's record of them doesn't hold the target's place. | [FANOUS.md](FANOUS.md) "The experiment ran in r35"; r7, r35 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |
@@ -735,7 +731,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Any resolution and refresh rate | ? |  |  |
 | Camera distance | ? |  |  |
 | Field of view | on paper | A slider in percent, at 100 by default. Its range wasn't noted. | menu, r1 |
-| The game's graphics settings in the Quiver panel | built | Clouds, water, reflections, depth of field and motion blur change during play, seen in the lab (r33), not shipped. The others need a restart, by the game's own rule or because their place in memory isn't known; writing those from Quiver hasn't run in the game. | [FANOUS.md](FANOUS.md) "read in the game"; r33 |
+| The game's graphics settings in the Quiver panel | built | Clouds, water, reflections, depth of field and motion blur change during play, seen in the lab (r33), not shipped. The others need a restart, by the game's own rule or because their place in memory isn't known; writing one of those from Quiver worked in the lab (r36, r37). | [FANOUS.md](FANOUS.md) "read in the game"; r33 |
 | Cloth moves at the frame rate | ? |  |  |
 | Longer draw distance | ? |  |  |
 | Bigger crowds | ? | The crowd density key in ACMirage.ini has a single level, so changing it does nothing (static). | [FANOUS.md](FANOUS.md) "have a single level" |
@@ -805,7 +801,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | ? |  |  |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no | The plan is STEREO_PLAN.md: each command list recorded once per eye. | [SHADOWS.md](SHADOWS.md) "**Stereo 3D, both eyes rendered**" |
+| Stereo 3D | no | The plan is STEREO_PLAN.md: each command list recorded once per eye. Which camera values to move is listed from its shaders (static); no frame of the game has been captured yet. | [SHADOWS.md](SHADOWS.md) "**Stereo 3D, both eyes rendered**" |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -888,14 +884,14 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
 | Frame generation in HDR | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame generation with HDR \| unknown" |
-| Frame generation in 3D | built | Tested in software with stand-ins only: 2x to 4x from the game's menu, a history for each eye, even gaps, held to the display's rate, Reflex told. No option for it yet. In a start with 3D the mod keeps the game's own DLSS generator off (not seen in the game either). The HUD goes through the generator with the picture. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: built, off by default, never run in the game" |
+| Frame generation in 3D | built | Tested in software with stand-ins only: 2x to 4x from the game's menu, a history for each eye, even gaps, held to the display's rate, Reflex told. No option for it yet. In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says (seen in the game, r24); its copy into the window then left the right eye standing still, cured in dev.6 and not yet run in the game. The HUD goes through the generator with the picture. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: built, off by default, never run in the game" |
 | NVIDIA Reflex | on paper | NVIDIA's library loads; the video menu shows no choice for it (r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`slReflexSetOptions`" |
 | Frame-rate cap | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame rate cap \| ships" |
 | HDR on the monitor | on paper | Players reported the switch turning itself back off on SteamOS in July. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HDR \| ships; under Proton unknown" |
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.6, off by default, installed nowhere; as a package started once in the lab (dev.5, r24), where the right eye stood still, cured in dev.6 and not yet run in the game. Its lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed"; r16, r19 to r23 |
+| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.6, off by default, installed nowhere; as a package started once in the lab (dev.5, r24), where the right eye stood still, cured in dev.6 and not yet run in the game. Its lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r24 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -957,14 +953,14 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | --- | --- | --- | --- |
 | 1 | Check live: DLSS Super Resolution and DLAA | Mirage | 9 |
 | 2 | Check live: The game's graphics settings in the Quiver panel | Mirage | 9 |
-| 3 | Check live: Evenly spaced generated frames | Mirage | 7 |
-| 4 | Check live: Works with the game's saved shaders | Mirage | 7 |
-| 5 | Find out: Clean moving people and vehicles | Black Flag Resynced | 7 |
-| 6 | Find out: Clean moving people and vehicles | Mirage | 7 |
-| 7 | Find out: Evenly spaced generated frames | Black Flag Resynced | 7 |
-| 8 | Find out: Frame generation in HDR | Black Flag Resynced | 7 |
-| 9 | Find out: Frame generation in HDR | Mirage | 7 |
-| 10 | Find out: HUD at full resolution | Mirage | 7 |
+| 3 | Check live: Works with the game's saved shaders | Mirage | 7 |
+| 4 | Find out: Clean moving people and vehicles | Black Flag Resynced | 7 |
+| 5 | Find out: Clean moving people and vehicles | Mirage | 7 |
+| 6 | Find out: Evenly spaced generated frames | Black Flag Resynced | 7 |
+| 7 | Find out: Frame generation in HDR | Black Flag Resynced | 7 |
+| 8 | Find out: Frame generation in HDR | Mirage | 7 |
+| 9 | Find out: HUD at full resolution | Mirage | 7 |
+| 10 | Find out: Longer draw distance | Mirage | 7 |
 
 ### Mirage, Shadows, Black Flag Resynced
 
@@ -973,10 +969,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Check live: DLSS Super Resolution and DLAA | Mirage | 5 | 1 | 9 | nobody |  |
 | Check live: The game's graphics settings in the Quiver panel | Mirage | 5 | 1 | 9 | nobody |  |
 | Play it unmodified in the lab and fill in its column (10 features on paper, 17 unknown) *(in progress: the agent on Shadows)* | Shadows | 5 | 1 | 9 | nobody |  |
-| Start Fanous from its package, change its options on Quiver's page, then ship a first version | Mirage | 5 | 1 | 9 | nobody | the coordinator's yes to a first version |
 | Load a mod that only passes Direct3D 12 through and logs one frame (STEREO_PLAN.md, step 2) | Shadows, Black Flag Resynced | 5 | 2 | 8 | nobody | a go, after the unmodified runs |
 | Bring Bifrost's base up: load in the game, find its shaders, read its camera *(in progress: worktree-agent-aff5a547099b69fab)* | Mirage | 5 | 3 | 7 | nobody |  |
-| Check live: Evenly spaced generated frames | Mirage | 4 | 1 | 7 | nobody |  |
 | Check live: Works with the game's saved shaders | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Clean moving people and vehicles | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Clean moving people and vehicles | Mirage | 4 | 1 | 7 | nobody |  |
@@ -996,7 +990,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Second eye in Resynced: a run with share=splashes, then the time of each pass, then shared shadow maps; map and cutscenes in 3D; then the package on the Odyssey 3D (STEREO_PLAN.md, P6 to P9) | Black Flag Resynced | 5 | 5 | 5 | nobody |  |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Check live: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
-| Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
 | Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: Automatic frame-rate cap with frame generation | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: Bigger crowds | Mirage | 3 | 1 | 5 | nobody |  |
@@ -1009,6 +1002,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: HDR in a Quiver stream | Black Flag Resynced | 3 | 1 | 5 | nobody |  |
 | Find out: HDR in a Quiver stream | Mirage | 3 | 1 | 5 | nobody |  |
 | Find out: Highlights, paper white and HUD brightness | Mirage | 3 | 1 | 5 | nobody |  |
+| Start Mirage in 3D with the fix for the one-eye window from the start | Mirage | 3 | 1 | 5 | nobody |  |
 | Add: Longer draw distance | Shadows | 4 | 4 | 4 | nobody | a mod that loads in the game |
 | Add: Markers and crosshair at their target's depth | Black Flag Resynced | 4 | 4 | 4 | nobody |  |
 | Add: Full or half width, and 3D streams | Black Flag Resynced | 3 | 2 | 4 | nobody |  |
@@ -1017,12 +1011,12 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Give Mirage's textures the bias that DLSS needs below Native, and compare pictures | Mirage | 3 | 2 | 4 | nobody |  |
-| Log what Mirage is told about the display and whether it keeps its HDR setting, in one start | Mirage | 3 | 2 | 4 | nobody |  |
 | Add an automatic frame generation multiplier | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
-| Read the scene's depth behind Mirage's markers and move their two draws to it | Mirage | 3 | 3 | 3 | nobody |  |
+| Build the design in FANOUS.md, first in the stand-in: read the depth behind the marker and shift its draw | Mirage | 3 | 3 | 3 | nobody |  |
+| Find what switches HDR off in Mirage although its own list of displays has it (r39) | Mirage | 3 | 3 | 3 | nobody |  |
 | Add: Keys to switch it on and off | Shadows, Black Flag Resynced | 2 | 1 | 3 | nobody | a mod that loads in the game |
 | Check live: Keys to switch it on and off | Mirage | 2 | 1 | 3 | nobody |  |
 | Check live: Sharpening with FSR | Mirage | 2 | 1 | 3 | nobody |  |
@@ -1036,7 +1030,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Learn More pages drawn for the phone | Black Flag Resynced | 2 | 1 | 3 | nobody |  |
 | Find out: Learn More pages drawn for the phone | Mirage | 2 | 1 | 3 | nobody |  |
 | Find the values of Mirage's Balanced, Performance and Ultra Performance: one start at 1920x1080, reading the menu | Mirage | 2 | 1 | 3 | nobody |  |
-| Measure 3× and 4× in Mirage | Mirage | 2 | 1 | 3 | nobody |  |
 | Add: Camera distance | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
 | Add: Cinematics without black bars | Shadows | 3 | 4 | 2 | nobody | a mod that loads in the game |
 | Add: Head-tracked window | Black Flag Resynced | 3 | 4 | 2 | nobody |  |
@@ -1124,7 +1117,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| One start of Aegis dev.57 from the lab fixture odyssey-fort-nisaia: the countdown ring and the yellow dot in a fight, and an alerted enemy's "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |
@@ -1139,6 +1131,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: First-person bow aims with one eye | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: HDR in 3D | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: HDR in 3D | Valhalla | 2 | 1 | 3 | nobody |  |
+| From the lab fixture odyssey-fort-nisaia, along with another check: an alerted enemy's "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Try pushing the stick hard on a real phone | Odyssey | 2 | 1 | 3 | the person's eyes |  |
 | Try the games' own HDR together with 3D | Origins | 2 | 1 | 3 | nobody |  |
 | Add: Bigger crowds | Odyssey | 3 | 4 | 2 | nobody |  |
