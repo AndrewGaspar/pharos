@@ -4,16 +4,23 @@ Aegis is the Odyssey D3D11 port. Bifrost is the Valhalla D3D12 port. Both have i
 
 Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development build (`scripts/package-port syndicate <install>`, which writes `build/ports/gaslight/package` with `nvngx_dlss.dll`). How it renders at a lower size, its jitter, motion vectors, HUD handling and measured image quality are in [GASLIGHT.md](GASLIGHT.md#dlss-super-resolution). The render scale applies during play since dev.5 ([Live render scale](GASLIGHT.md#live-render-scale), live, r88 to r91). Nothing at the DXGI/Win32 boundary makes the game pick its display mode again, so Gaslight asks through the game itself. On desktops of an unusual shape (a phone's 2868×1320, 32:9) the game quits at startup when every common-aspect mode is shown under 720 lines, so Gaslight raises small scales there and logs it ([Smallest render size](GASLIGHT.md#smallest-render-size), measured).
 
-Lumière 0.1.0-dev.19 and Gaslight 0.1.0-dev.23 (17b7d4a17c80, cd5cbe549791), 2026-12-28, built, not run in the game: dev.18 and dev.22 with Unity's minimap in 3D ([LUMIERE.md](LUMIERE.md), "The minimap in 3D"). In the code of both ports only that changed.
+Lumière 0.1.0-dev.19 and Gaslight 0.1.0-dev.23 (17b7d4a17c80, cd5cbe549791), 2026-12-28: dev.18 and dev.22 with Unity's minimap in 3D ([LUMIERE.md](LUMIERE.md), "The minimap in 3D"). In the code of both ports only that changed. One start each in every mode (lumiere r174 to r177, gaslight r222 to r225; same place and settings as the table below, nothing else running), rendered/shown fps with frame generation on for 30 s, then again after switching it off and on:
 
-Lumière 0.1.0-dev.18 and Gaslight 0.1.0-dev.22, 2026-12-28, not shipped yet: in SDR and 3D a thread of its own shows the frames. RTX 5090, 3840x1080 at 90 Hz, 2x, DLSS, one start each, rendered/shown fps with frame generation on, then again after switching it off and on:
+| | HDR, before | HDR, new | 3D, new | Flat SDR, new |
+|---|---|---|---|---|
+| Syndicate (dev.21, dev.23) | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 |
+| Unity (dev.16, dev.19) | 43.8/87.6, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 |
+
+With frame generation off every run held 90. No generated frame or upscale failed and the driver logged no error. Unity's minimap shows the city in both eyes. Eagle Vision, FSR's generator and window changes weren't checked.
+
+Lumière 0.1.0-dev.18 and Gaslight 0.1.0-dev.22, 2026-12-28, not shipped (dev.19 and dev.23 took their place): in SDR and 3D a thread of its own shows the frames. RTX 5090, 3840x1080 at 90 Hz, 2x, DLSS, one start each, rendered/shown fps with frame generation on, then again after switching it off and on:
 
 | | Flat, before | Flat, new | 3D, before | 3D, new |
 |---|---|---|---|---|
 | Syndicate (dev.21, dev.22) | 45.0/90.0 | 45.0/90.0, 44.8/89.7 | 33.7/67.3, 33.9/67.7 | 45.0/90.0, 45.0/90.0 |
 | Unity (dev.16, dev.18) | 45.0/90.0 | 45.0/90.0 | 43.7/87.4, 43.6/87.2 | 45.0/90.0, 45.0/90.0 |
 
-The median gap between shown frames is 11.1 ms, the longest 17.3 (Syndicate) and 15.9 (Unity). Unity's live render scale 0.75 and 1 costs dev.16 its DLSS and frame generation until it is back at 0; dev.18 keeps both. HDR wasn't measured.
+The median gap between shown frames is 11.1 ms, the longest 17.3 (Syndicate) and 15.9 (Unity). Unity's live render scale 0.75 and 1 costs dev.16 its DLSS and frame generation until it is back at 0; dev.18 keeps both.
 
 Lumière 0.1.0-dev.16 and Gaslight 0.1.0-dev.19:
 

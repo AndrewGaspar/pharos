@@ -758,8 +758,9 @@ CPU work standing in for the game, 1920x1080 per eye, on an RTX 5070 Laptop (GE-
 - Other programs were compiling on the laptop meanwhile, and another agent's game-free test may have used the GPU.
   With the test under `nice`, 3D at 2x with the present thread fell to 35 fps in one such run, inline to 20 to 22.
 
-**Not run in a game yet**, and not checked at all: window and resolution changes, FSR's generator, and Frame
-Generation switched on and off with the present thread in these two ports.
+**In the games** (live, RTX 5090, 3840x1080 at 90 Hz, 2x, 2026-12-28; [PORTS.md](PORTS.md), Gaslight dev.21 to dev.23 and Lumière
+dev.16 to dev.19): Syndicate in 3D went from 33.7 to 45.0 rendered fps and Unity from 43.7 to 45.0, both flat and in HDR hold 45.0, and
+switching Frame Generation off and on while playing works. Not checked: window and resolution changes, FSR's generator, and 3x.
 
 ### A start that doesn't end (2026-12-27)
 
