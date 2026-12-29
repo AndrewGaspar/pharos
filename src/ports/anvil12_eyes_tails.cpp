@@ -137,7 +137,7 @@ ID3D12CommandList* close(int queue, Copied& copied) {
   auto& q = g.of[queue];
   const bool any = std::any_of(q.pages.begin(), q.pages.end(), [](const Pages& p) { return p.low < p.high; });
   if (!any) return nullptr;
-  if (!fresh(q)) {
+  if (g_set.fault == Settings::nolist || (g_set.fault == Settings::seldom && g_frame / 16 % 2) || !fresh(q)) {
     for (auto& p : q.pages) std::fill(p.bits.begin(), p.bits.end(), 0), p.low = ~size_t{0}, p.high = 0;
     return nullptr;
   }

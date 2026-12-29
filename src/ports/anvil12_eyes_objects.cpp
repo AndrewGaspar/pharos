@@ -681,6 +681,7 @@ bool make_copies() {
 void drop_copies() {
   g_set.copies = false;
   tails::forget();
+  lamps::forget();
   forget_blocks();
   for (auto* r : all_resources()) {
     r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();

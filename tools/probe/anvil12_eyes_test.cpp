@@ -403,7 +403,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -454,6 +454,14 @@ int picture(UINT frames, double stand, const char* file) {
     five_views[i] = {rtv.ptr + SIZE_T(i + 1) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
     dev->CreateRenderTargetView(five_targets[i].Get(), nullptr, five_views[i]);
   }
+  // EYES_LAMPS=1: lamps whose places and shadow matrices the CPU writes relative to the camera, and copies bring to the GPU, with the sizes and in the
+  // order of Resynced's. 2: a second such pair, as with ray tracing. 3: one record holds what is no place.
+  const int lights = getenv("EYES_LAMPS") ? atoi(getenv("EYES_LAMPS")) : 0;
+  constexpr UINT lamp_count = 5, lamp_size = 96, shadow_size = 744;
+  auto light = graphics("lit", "tinted", false);
+  ComPtr<ID3D12Resource> lamp_places[2], lamp_shadows[2];
+  for (int i = 0; i < 2; ++i) lamp_places[i] = committed(def, buffer(512 * lamp_size, true), D3D12_RESOURCE_STATE_COPY_DEST), lamp_shadows[i] = committed(def, buffer(512 * shadow_size, true), D3D12_RESOURCE_STATE_COPY_DEST);
+  srv(light_table, 1, lamp_places[0].Get(), 16, 0, 512 * lamp_size / 16), srv(light_table, 3, lamp_shadows[0].Get(), 4, 0, 512 * shadow_size / 4);
   shared_picture = committed(def, texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
   CHECK(shared_picture->SetName(L"planted picture"));
 
@@ -660,6 +668,34 @@ int picture(UINT frames, double stand, const char* file) {
       dispatch(l, cull.Get(), cull_table, 1, 1);
     };
 
+    const UINT lamps_at = 720896 + (frame % 16) * 8192, shadows_at = lamps_at + 512;
+    if (lights) {
+      const auto record = [&](UINT i, UINT size) { return std::vector<float>(size / 4, float(i) + .25f); };
+      for (UINT i = 0; i < lamp_count; ++i) {
+        auto p = record(i, lamp_size), s = record(i, shadow_size);
+        const double at[3] = {8.5 + i * .8, 14.5, 2.2 + i * .3};
+        for (int k = 0; k < 3; ++k) p[k] = float(at[k] - there.eye[k]);
+        const auto relative = [&](float* row, int n) {  // what it makes of a place in the world is the same for every eye
+          double w = .1 * n;
+          for (int k = 0; k < 3; ++k) row[k] = float(((n * 7 + k * 5 + int(i)) % 11 - 5) * .21), w += row[k] * (there.eye[k] - at[k]);
+          return w;
+        };
+        int n = 0;
+        for (int group = 0; group < 7; ++group)
+          for (int row = 0; row < 4; ++row, ++n) {
+            float* r = &s[(group < 6 ? 12 + group * 20 : 132) + row * 4];
+            r[3] = float(relative(r, n));
+          }
+        for (int plane = 0; plane < 6; ++plane, ++n) {
+          float* r = &s[156 + plane * 5];
+          r[3] = .5f + .25f * plane;
+          r[4] = float((relative(r, n) - .1 * n) * r[3] + .1 * n);
+        }
+        if (lights == 3 && i == 3) s[141] = NAN;
+        memcpy(mapped + lamps_at + i * lamp_size, p.data(), lamp_size), memcpy(mapped + shadows_at + i * shadow_size, s.data(), shadow_size);
+      }
+    }
+
     // 1: compute.
     auto* l = first.open(slot);
     if (!frame) {
@@ -678,6 +714,11 @@ int picture(UINT frames, double stand, const char* file) {
       dispatch(l, once.Get(), once_table, 1, 1), dispatch(l, paint.Get(), old_table, 8, 5);
       done_writing(l);
       change(l, old_image.Get(), uav, read);
+    }
+    for (int i = 0; i < (lights == 2 ? 2 : lights ? 1 : 0); ++i) {
+      l->CopyBufferRegion(lamp_shadows[i].Get(), 0, upload.Get(), shadows_at, lamp_count * shadow_size);
+      l->CopyBufferRegion(lamp_places[i].Get(), 0, upload.Get(), lamps_at, lamp_count * lamp_size);
+      change(l, lamp_shadows[i].Get(), to, read), change(l, lamp_places[i].Get(), to, read);
     }
     cull_now(l, 48);
     done_writing(l);
@@ -778,6 +819,14 @@ int picture(UINT frames, double stand, const char* file) {
       change(l, motion, target, read), change(l, motion, read, target);
       l->ClearRenderTargetView(five_views[1], white, 0, nullptr);
       l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    }
+    if (lights) {
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(light.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + light_table));
+      l->DrawInstanced(4, lamp_count, 0, 0);
+      for (int i = 0; i < (lights == 2 ? 2 : 1); ++i) change(l, lamp_shadows[i].Get(), read, to), change(l, lamp_places[i].Get(), read, to);
     }
     if (plant) {
       change(l, image[1].Get(), uav, from);

@@ -38,8 +38,9 @@ struct Settings {
   // A deliberate fault, to prove that a test notices: of speed; torn: distance and groups change one after the other;
   // rewrite: a block that was submitted is written anew when another shader joins; early: distance and groups change while the GPU
   // may still read what was moved by the old ones; history: both eyes' DLSS share one;
-  // rest: what the GPU is to copy of the constants stays as it was.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest } fault{};
+  // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
+  // without a second one never end.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old } fault{};
 };
 extern Settings g_set;
 
@@ -47,6 +48,7 @@ extern Settings g_set;
 struct Moves {
   double distance{};
   rows::Groups groups;
+  bool lamplight{};  // and the lamps' places and shadow matrices, which no row holds: anvil12_eyes_lamps.cpp
   bool operator==(const Moves&) const = default;
 };
 void publish(const Moves& moves);  // what is wanted
@@ -281,6 +283,24 @@ void gone(ID3D12CommandQueue* queue);
 void forget();                        // with the GPU idle
 }  // namespace tails
 
+// Records of lamps for the right eye's camera, anvil12_eyes_lamps.cpp
+namespace lamps {
+struct Records {  // of one copy that a list of the game makes; ours goes to the right eye's buffer
+  ComPtr<ID3D12Resource> buffer;
+  char* cpu{};
+  Res* from{};
+  UINT64 first{}, bytes{};
+  bool shadows{}, filled{};
+};
+void turn(bool on);
+bool on();
+std::shared_ptr<Records> take(ID3D12Resource* to, UINT64 at, ID3D12Resource* from, UINT64 first, UINT64 bytes);  // nullptr: it is something else
+void fill(const std::vector<Records*>& all, const camera::Main& camera, double distance);  // just before they are submitted
+void report(double frames);
+void forget();  // with the GPU idle
+}  // namespace lamps
+void read_upload(void* to, const char* from, size_t bytes);  // what the CPU may only read slowly
+
 // Both eyes in the game's picture, for a display that splits it: anvil12_eyes_output.cpp
 namespace output {
 extern std::atomic<bool> g_swap, g_difference, g_pointer;  // pointer: drawn into both eyes, at the depth of what is under it
@@ -295,6 +315,7 @@ bool done();
 // The switch, anvil12_eyes_switch.cpp
 bool gpu_tails();  // [eyes] tails=
 int readers();  // helpers that may read the game's constants at a time
+int batch();    // blocks that a thread takes at a time when it reads them
 void before_present(IDXGISwapChain* chain);
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
 void queue_made(ID3D12CommandQueue* queue, const D3D12_COMMAND_QUEUE_DESC& desc);
