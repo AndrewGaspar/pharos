@@ -62,7 +62,7 @@ right-eye copy in Mirage only (static).
 | Denoisers: NRD, A-trous, MSD | Own histories and constants | |
 | Reflections, ambient occlusion | Own histories (`SSSLR_*`, `GTAOTemporalResult`) | |
 | Fog, clouds, sky | Own fog volume and cloud history; moved camera copies | Cloud shadows, sky tables |
-| Water, particles, hair, skinning, wind, snow | Own drawing | Simulation |
+| Water, particles, hair, skinning, wind, snow | Own drawing | Simulation; skinning only with a condition ("Sharing work between the eyes") |
 | TAA, DLSS, FSR, XeSS | Own history: a second viewport or context | |
 | Interface | Depth for markers and cursor, as in our other ports | Its textures |
 | **R** only | Three upscale histories each for GI and reflections, previous reflection lighting, sky and cloud view history, shadow visibility pyramid, more TAA stages, forward and G-buffer cube map passes | Radiance caches |
@@ -641,7 +641,7 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 
 ### Rain and debris: the particle draws
 
-**Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away the many white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred).
+**Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away most of the white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred). Some are left, for another reason: "White splashes in the right eye" below.
 The dark flying pieces still shift by 0 pixels in four of four places. A candidate is in the group `debris` ("Fourth build"); it hasn't run.
 
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
@@ -650,6 +650,32 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 - **To build:** the clip-space rule (below, "Lantern light") for row 9 of these draws, chosen by their shaders. It fits both kinds.
 - *Ruled out (live, r16's log):* a picture that both eyes share. Everything the GPU writes, so also the half-size target of the rain, had a copy for the right eye; the log would have named a failure.
 - **r17 says nothing about this.** Its list held only the G-buffer's shaders, and none of the 24 blocks of the particle draws was among the moved ones. In one eye it can't be seen either, because the rain falls on between two pictures. It needs the second-eye build.
+
+### White splashes in the right eye
+
+**The draw isn't found, but it doesn't stand at the wrong place.** Seen on Edward's vest and gun, in the right eye only, in the running game (r20; r21 with all nine groups again). From saved pairs, looked at on 29 December 2026.
+
+| Splashes that only one eye has, 0.065 m | right only | left only |
+|---|---|---|
+| photo mode (r20 `cure`; r21's pairs) | 0 to 3 | 0 to 4 |
+| running game, r20 `world` | 43 of 73 | 6 of 29 |
+| running game, r20 `slow`, two pairs | 23 of 56; 14 | 6 of 28; 12 |
+| running game, r21 `world` | 23 | 20 |
+
+- *Measured:* with the world stopped, splashes shift with the things they sit on. In r20's `world` only 3 of the 23 that both eyes have are near a shift of 0. The surplus ones are whole and sharp, sit on the right eye's own surface, and have no partner in the left picture between -200 and +300 pixels.
+- *Measured, so ruled out:* wrong motion vectors that make DLSS drop its history. At all 43 the vectors of both eyes agree (middle error 0.00 pixels). Rain streaks, as short-lived, are equally bright in both eyes.
+- *Captured:* the game's named passes `SpawnRainSplashes`, `SimulateSplashes` and `RenderRainSplashes` ran in none of 15 captured frames, though splashes are in the picture. So they probably come from the unnamed particle draws (640x360, 4 samples, the group `particles`); which one isn't known, their shaders aren't in the bank.
+- **What is left (inferred):** a splash is born only while time runs, and the births differ between the eyes: either their data differ, or the birth asks the eye's own depth picture.
+- **What decides it, without another start:** in a run that is due anyway, two pairs in the *running* game with 3D on at distance 0. No such pair exists; those at 0 so far are photo mode. If the surplus stays, the data or their order differ; if it goes, the birth depends on the view. In the same run `shaders=1` for the unnamed particle shaders (local only), and `record=1` once.
+
+### Why the right eye's DLSS history began anew by itself
+
+*Live, r20's log (frame 59466, no setting changed), with captures and shader listings.* **It shouldn't have.**
+
+- The trigger was ours. Three buffers of 1,152,136 bytes were filled by copies from the 304 MB buffer that holds skinned geometry. The rule "a buffer filled from something the GPU writes needs a copy of its own" (`feeds()`) then started the right eye again as a whole: 735 resources, 2,374 MiB, and DLSS from nothing.
+- Only `CS_Skinning` writes that buffer, in 17 variants (captured, three frames), and none of the 86 in the bank reads the camera's block (static). No captured pass reads the three small buffers.
+- Buffers of like sizes set it off in other runs too (over all logs: 1,161,488 bytes 24 times, 1,152,136 bytes 18 times, 1,031,064 bytes 10 times). So it can come at any time in play.
+- **Cure, to build:** (a) a buffer that is filled only from the skinning buffer stays shared, so nothing starts again: one condition, and first. If a shader that draws ever reads it, the right eye gets the left's data, which should be the same but for the case under "Skinning isn't simply the same" below. (b) For all others: give the new buffer its copy and its views alone, and keep DLSS's history.
 
 ### Lantern light
 
@@ -681,7 +707,7 @@ The dark flying pieces still shift by 0 pixels in four of four places. A candida
 | P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
 | P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
-| P8 | **Frame rate** | 56 pairs at 1080p | 3840x2160 with DLSS Performance and Quality, GPU load | 60 pairs a second, or 45 with frame generation at 2x (judgement) | the second eye may cost too much at this size: then share shadow maps and probes first (milestone 10) |
+| P8 | **Frame rate** | 62.2 pairs at 1080p (r20); at 3840x2160 half side by side 56.4 with DLSS Performance and 50.7 with Quality (r22) | GPU load and `[times]` | 60 pairs a second, or 45 with frame generation at 2x (judgement) | 60 is missed at 3840x2160: "Sharing work between the eyes" |
 | P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | packaged and tested offline ("The mod Sternlight" below); installed nowhere | r20 and r21 first, then long runs with the package | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
 | P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
 
@@ -725,13 +751,13 @@ Players will use DLSS, so TAA is only the first check.
 
 ### The mod Sternlight
 
-Packaged 2026-12-28 for product 66088 (`scripts/package-port blackflag GAME_INSTALL`): 0.1.0-dev.1, and after its reviews 0.1.0-dev.2 and 0.1.0-dev.3. **None has run in the game, and none is installed anywhere.** It is the lab's second-eye build compiled a second time: same sources, other file names (`sternlight.ini`, `sternlight.log`, `sternlight-rows.txt`), other defaults, and no lab-only guard. The lab's own build keeps the guard.
+Packaged 2026-12-28 for product 66088 (`scripts/package-port blackflag GAME_INSTALL`): 0.1.0-dev.1, and after its reviews 0.1.0-dev.2 and 0.1.0-dev.3. 0.1.0-dev.4 (29 December 2026) is dev.3's own DLL with other defaults, so **its log says "Sternlight 0.1.0-dev.3"**. **None has run in the game, and none is installed anywhere.** It is the lab's second-eye build compiled a second time: same sources, other file names (`sternlight.ini`, `sternlight.log`, `sternlight-rows.txt`), other defaults, and no lab-only guard. The lab's own build keeps the guard.
 
 - **Without 3D it does nothing.** 3D is off by default. If `[stereo] mode` is `off`, or `auto` and Quiver hasn't started the game for a 3D display, no call is hooked and no thread is started: the DLL reads its two files, writes a short log and passes every call on.
   *Tested offline* for `off`, `off` changed while running, `auto` without Quiver's variables, and `auto` for a 2D display: the picture is the same to the bit and Quiver is told nothing.
   The price: switching from Off to On needs a new start. On to Off works at once, and back on again too.
 - **`auto`** follows only Quiver's display variables. A start without them counts as 2D, also on a 3D display.
-- **Shipped:** groups `main,mvpnow,mvpbefore,particles` (all seen in r19), 65 mm between the eyes, screen at 4 m as in the other games, half side by side, the right eye's DLSS on. **DLSS for the right eye, the screen's distance and side by side have run offline only;** r20 to r22 have to show them. Lamp light, the GPU's copies, hair and debris are off until r21.
+- **Shipped since dev.4:** groups `main,mvpnow,mvpbefore,particles,lamps,tiles,hairlight,hairmask,debris` and `lamplight=1` (all together in the game in r21 and r22; up to dev.3 only the first four), 65 mm between the eyes, screen at 4 m as in the other games, half side by side, the right eye's DLSS on. The GPU's copies (`tails`) stay off. DLSS for the right eye and half side by side have run in the game as the lab build (r20 to r22), not yet as this package.
 
 **What stands in the way of 3D, and who handles it**
 
@@ -786,8 +812,22 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 | Holding the game back | target rate / multiplier | the same, before the game's present; its own limiter stays free |
 
 - **Cost:** *measured in Mirage (r31):* 1.7 to 2.1 ms for both eyes at 1920x1080 each, 2x. 1920x2160 has twice the pixels, so about 3.5 to 4 ms at 2x (calculated, if it grows with the pixels); unsqueezed twice that.
-- **Whether DLSS-G takes a picture squeezed to half its width,** with motion and depth in the drawn shape, is the first thing to find out: sizes and motion scale are separate parameters, and NVIDIA's guide neither allows nor forbids another shape. If not: generate at full width, or squeeze motion and depth as well.
-  **The test for it is ready, but hasn't run with DLSS-G** (`tools/lab/dlssg-shape-test`; no game, no window): a small traced scene for two eyes, each with a feature of its own, and for every generated picture the same scene as it really is at that moment. Told are the difference, how far edges lie beside their place, and the time on the card. Thirteen cases: full width; squeezed with motion and depth at five sizes; the camera's shape told as the picture's; 4x; both eyes in one texture; the shift for the screen's distance with and without motion and depth; and two that have to go wrong. *Checked in software* at a quarter of the size with a stand-in that moves the picture along the motion: each case comes out as it has to. That proves the test, and says nothing about DLSS-G. The library is the SDK's 310.9.16; the game ships 310.6.0.
+  *Measured on the test scene (29 December 2026, RTX 5090, no game):* 1.7 ms for both eyes for each generated picture in the fastest cases, 1.8 ms at 4x, so about 5.3 ms for its three. **Not settled:** nearly equal cases took up to 8.7 ms, probably because the card clocks down between such short bursts (its clock wasn't recorded). The game has to show it.
+- **DLSS-G takes a picture squeezed to half its width,** with motion and depth in the drawn shape (*measured, 29 December 2026, RTX 5090, library 310.9.16, a test scene, no game; 0 Xid*). NVIDIA's guide neither allows nor forbids it.
+
+  | Two eyes, a feature for each | Edges beside their place: middle, nine of ten | Difference from the truth, of 255 |
+  |---|---|---|
+  | full width, 3840x2160 | 0.07, 0.21 pixels | 0.25 |
+  | **squeezed, 1920x2160,** motion and depth 2560x1440 | 0.04, 0.13 | 0.34 |
+  | squeezed, motion and depth from 1280x720 to 3840x2160, or 1280x1440 | 0.04, 0.12 to 0.14 | 0.32 to 0.35 |
+  | squeezed, 4x | 0.03 to 0.04, 0.12 to 0.13 | 0.33 |
+  | squeezed, shifted for the screen's distance, motion and depth shifted too | 0.04, 0.12 to 0.13 | 0.34 |
+  | the same, motion and depth not shifted | 0.04, 0.13 to 0.15 | 0.42 and 0.48 |
+  | wrong scale of the motion (meant to fail) | 0.12 to 0.13, 0.39 | 0.66 |
+  | no motion at all (meant to fail) | 0.07, 0.30 | 0.59 |
+
+  Its own look at the picture makes up for much, so the last two are worse but not broken; the test's word RIGHT says little there. 3x wasn't run; the card allows up to 5 pictures between two. One texture for both eyes works as well. A scene of plain boxes says nothing about hair, rain or the HUD.
+  The test (`tools/lab/dlssg-shape-test`; no game, no window): a small traced scene for two eyes, each with a feature of its own, and for every generated picture the same scene as it really is at that moment. Told are the difference, how far edges lie beside their place, and the time on the card. Thirteen cases: full width; squeezed with motion and depth at five sizes; the camera's shape told as the picture's; 4x; both eyes in one texture; the shift for the screen's distance with and without motion and depth; and two that have to go wrong. *Checked in software* at a quarter of the size with a stand-in that moves the picture along the motion: each case comes out as it has to. That proves the test, and says nothing about DLSS-G. The library is the SDK's 310.9.16; the game ships 310.6.0.
 - **The person's controls:** the port gets the shared options `fg.enabled` and `fg.multiplier`, needing a start as in Fanous. Reading the multiplier from the game's menu instead is possible, since its call comes past us; it would make the menu work in 3D as it does in 2D. My recommendation is to follow the menu, and to keep the shared options for the lab.
 - **Shared code:** `bifrost_pacer.cpp` and the session in `bifrost_present.cpp` lean on the frame tracking of Valhalla and Mirage. A cut behind a small interface (pictures, guides, camera, "is this a pair") would touch both, and nothing of it may be merged before both have run. So first a session of Sternlight's own with the same NGX calls, and the pacer's timing taken over; the common part follows when Shadows needs it too.
 
@@ -795,7 +835,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 |---|---|---|
 | F0 | in r22 or later, frame generation on in the menu, 3D wanted | the log says "followed" and "it stays off"; no queue of priority 100; no crash in the options; Quiver's line is right |
 | F1 | the copies per eye (motion, depth, picture without HUD) in the test program | they are the eye's own, shifted alike; validation is silent |
-| F2 | two DLSS-G features on the test scene, an NVIDIA card, squeezed and not | a generated edge lies halfway in each eye; distance between the eyes as rendered |
+| F2 | two DLSS-G features on the test scene, an NVIDIA card, squeezed and not (**done,** 29 December 2026, above) | a generated edge lies halfway in each eye; distance between the eyes as rendered |
 | F3 | present thread under a stand-in for Streamline's swapchain | even spacing, resize, off and on, exit |
 | F4 | the game, 2x, then 3x and 4x | as in Mirage's r31, plus the pause menu, map, loading and quitting |
 
@@ -821,7 +861,8 @@ F2 to F4 come after P8, because P8 says which multiplier is needed at all.
 |---|---|---|
 | B, everything twice | about 2 to 2.2 times one eye | measured in family: Odyssey kept 0.45 of its frame rate on an RTX 5090 at 1280x720; Origins 50.6 of 97 fps at 2560x1600, not GPU-bound |
 | B in Mirage, everything twice | 1.55 times one eye at 1280x720, half width; about 1.7 times at 1920x1080 per eye (89 against 150 fps) | measured by its agent in the game, RTX 5090. Resolution hardly matters, so much of it looks like fixed work done twice. Shadow maps are its guess, not measured |
-| B, with shadows, probes, simulation and ray-tracing structures shared | 1 + the view-dependent share of the frame | the share is unmeasured |
+| B in Resynced, everything twice | 1.93 times one eye at 1080p; at 3840x2160 1.96 times with DLSS Quality and Performance | measured, r20 and r22, RTX 5090, photo mode |
+| B, with shadows, probes, simulation and ray-tracing structures shared | about 1.8 to 1.9 times one eye | estimate, "Sharing work between the eyes" |
 | A | similar to B with sharing | expected |
 | C | 1 | by design, not useful for play |
 
@@ -833,6 +874,59 @@ Video memory: every GPU-written resource twice. In Resynced's captured frame the
 plus 0.1 GB outside them. Twenty reserved buffers come on top: 1.3 GB of address space, of which we don't know how much has memory behind it. The resources themselves add up to 7.1 GB, because the game places
 many in the same memory. So a second eye that repeats the game's placement needs about 1.6 GB more, or up to 2.9 GB with full copies of the reserved
 buffers, and one that gives each copy its own memory about 7.2 GB before those. The game itself used 6.4 GB. **The shared base should repeat the placement.**
+
+## Sharing work between the eyes
+
+*Design, 29 December 2026. Nothing of it is built. Evidence: r20 and r22 (live), captured frames without ray tracing, shader listings.*
+
+**The resolution hardly matters, so most of the cost is work that doesn't depend on it, done twice** (measured, RTX 5090, photo mode, the ship):
+
+| Rendered, shown | 2D | 3D | the second eye adds |
+|---|---|---|---|
+| 1280x720, 1920x1080 (r20) | 120.3 fps, 8.3 ms | 62.2 pairs, 16.1 ms | 7.8 ms |
+| 1344x756, 3840x2160 (r22, Performance) | 110.3 fps, 9.1 ms | 56.4 pairs, 17.7 ms | 8.7 ms |
+| 2560x1440, 3840x2160 (r22, Quality) | 99.6 fps, 10.0 ms | 50.7 pairs, 19.7 ms | 9.7 ms |
+
+- Quality draws 3.6 times Performance's pixels and costs 1.0 ms more in 2D. Carried on to zero pixels, about 8.7 of Quality's 10.0 ms don't depend on the rendering resolution (calculated; it assumes a straight line).
+- **Not proved: that the card is the limit.** Nobody has measured its load in Resynced. The game's threads record everything twice as well, and a limit there would look the same. One hint for the card: 0.07 ms less work at submission didn't change 62.2 (r20). **Measure this first,** in a run that is due anyway: the card's load in 2D and 3D, and `[times]` once with the one-eye build. If the CPU is the limit, leaving out draws in the right list still helps there, but less can be said about how much.
+
+**What is the same for both eyes.** A pass counts as independent if neither it nor anything it reads, directly or through other passes, depends on the moved camera (captured bindings and static shader reads, one frame; whole buffers, so it errs towards "dependent").
+
+| Work | In one frame | Evidence | Saves in the second eye (estimate) |
+|---|---|---|---|
+| **Shadow maps:** sun cascades 3072x3072x4, the fog's sun map 3184x3184, others from 512 to 3196 | 191 to 230 of 518 to 690 draws, about a third (five captures) | their blocks hold the lights' own cameras, which we don't move (captured) | 0.8 to 1.0 ms. Mirage: 0.47 of 4.5 ms, 10 % (measured) |
+| Culling for those views | 50 to 64 dispatches with the same blocks, some of them drawing | the same, but it shares scratch buffers with the main view's culling | unknown; Mirage's 1.25 ms are for main view and shadows together |
+| **Cube maps** (blend, convolve, normalise) | 18 dispatches | independent | 0.1 to 0.3 ms (Mirage 0.12) |
+| **Sky tables, ocean waves, wind on grass, marks in the terrain** | some 60 dispatches | independent, except those that read row 0 or 57: `AerialPerspectiveSkyViewLUT`, `AerialPerspectiveCloudsIrradianceLUT`, `WaterComputeHeightsDetailedWaves`, `FoamGenerationShoreWavesAttenuation` | 0.1 to 0.4 ms (Mirage: sky and noise 0.19, simulation 0.08) |
+| **Skinning** | 17 dispatches | *nearly* the same, see below | small |
+| Light probes (`GIUpdateCascades*`) | 6 dispatches | depend on the eye through lists that the GPU makes | leave |
+| Hair's light maps, rain drops, water around the camera | | read the eye's rows or depth | leave |
+
+Together perhaps 1 to 1.7 ms of 19.7 (scaled from Mirage's table by the frame time; Resynced's own passes have never been timed). That is 53 to 55 pairs instead of 50.7. **So sharing helps, but by itself it doesn't reach 60 at Quality.** The large remainder is probably culling and geometry of the main view, which each eye needs.
+
+**Skinning isn't simply the same** (static). Each variant looks up which level of detail its object uses, in the same 16-byte record of the instance table that `CS_UpdateAndCullLODInstances` writes, and skips the object if that isn't its own. That choice is fed by `CS_CullInstancesBinary`, which reads row 65 of the main block, and we move that row. There it only sets the centre around which distant ground bends down; the distance itself comes from another block that stays. So the levels are practically equal in both eyes, but an object right at a limit could differ, and shared skin would then be missing in one eye. Cure: don't move row 65 for this one shader. That both eyes then choose the same is expected, not proved.
+
+### How: leave out the drawing, copy the result
+
+The right list leaves out the clears, discards and draws into such a map. Before that right list runs, a short list of ours copies the left eye's finished map into the right eye's own.
+
+- **Why not one shared map:** the cascades are read by the pyramid pass and handed back for drawing within one list, so at the left list's end the map isn't in the state in which the right list reads it (captured). And maps from 512 to 1024 share their memory with screen-sized textures, so the left eye's content can be gone before the right one reads it. With a copy each eye's map keeps its own place and state, and no view changes.
+- **Why the copy is possible:** in three captured frames no other texture in a map's memory is used in the list that draws it, and all are drawn on the direct queue.
+- **Cost of the copies:** 75 MB for the cascades and about as much for all others, so 0.1 to 0.3 ms (calculated from the card's memory speed, not measured). It comes off the saving above. A map that isn't redrawn isn't copied.
+- **It switches live,** because the right eye's own map is always there: with the switch off, the next frame draws it again. No new start of the right eye, no lost DLSS history.
+
+### The first two steps
+
+| | What | Switch, empty at first | Taken only if | Goes back to drawing when |
+|---|---|---|---|---|
+| 1 | Shadow maps: the sun's cascades first, then the fog's sun map, then the others | `[eyes] share=shadows` | depth only, square, at least 512; every draw into it has a block with a camera that isn't the main one; drawn on the direct queue | a draw into it has the main camera, or no block that we know; another texture in the same memory is used in the same list |
+| 2 | Cube maps, then the independent sky and ocean passes | `[eyes] share=shadows,cubes` | every pass that writes the texture is on a list of names, made from the shader bank and the captures | any other pass writes it |
+
+- **Kill switch:** `share=` empty, live, for each step alone. Any doubt while running turns that map back to drawing for the rest of the run, with one line in the log.
+- **Proof before it counts:** `share_check=1` draws the right eye's map as today, compares it with the left's on the card and logs how many texels differ. A map with a difference is never shared. That also shows whether the culling before it really gives the same for both eyes. The first run in the game uses only this, so the picture can't change.
+- **Test program, in software first:** a light's view in a list that draws, reads and hands back; a map drawn over several lists; a map whose memory is used again. As cases that must fail: a map drawn with the main camera, a copy left out, a copy in the wrong order.
+- **Passes if** both eyes look as before (the pair's difference within its usual noise), no Xid, and a pair is at least 2 % faster, as milestone 10 asks.
+- **After that:** row 65 and skinning, and the culling of the lights' views, once `[times]` says what they cost.
 
 ## Sharing ray-traced lighting between the eyes
 
