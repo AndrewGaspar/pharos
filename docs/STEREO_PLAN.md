@@ -588,6 +588,8 @@ r26 runs only after a clean r25. Clean means: no Xid, no freeze, a right eye tha
 
 **Later, after these: one start on ntsync.** All starts so far ran on fsync, held there with `PROTON_NO_NTSYNC=1` so that they can be compared. Quiver's new containers have `/dev/ntsync`, so the person's own game will probably use it (not checked). The same package and steps as r25, without that variable, up to the running world and Quit to Desktop; the game's log must say ntsync. It shows whether the second eye, the pace and quitting are the same there.
 
+**When the line to the lab machine drops** (it did twice on 29 December): a guard on that machine itself watches the game. It switches 3D off and takes the game down if somebody plays there, if the laptop has said nothing for 180 s, at an Xid or when memory runs low; in the last two cases at once, without 3D off. The steps wait for the line and press nothing meanwhile. Rehearsed with the stand-in for all three starts; how fast the real game switches 3D off is not known before r25.
+
 **Rehearsed** on 2026-12-29 against the stand-in for the game, which now has a window of six buffers with a still right eye as a fault. That shows that the steps fit together and that the check stops the run. It shows nothing about Streamline, the pace of generated pictures or the splashes: there the stand-in only repeats the log's words.
 
 ### The first start with `dlss=1`
