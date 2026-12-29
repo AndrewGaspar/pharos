@@ -856,7 +856,7 @@ void guides(L* left, L* right, const NVSDK_NGX_Parameter* params, int flags, int
     real<&L::Dispatch>(list, (c.size[0] + 7) / 8, (c.size[1] + 7) / 8, 1u);
     change(list, {m, z}, writes, readable);
   }
-  sends(left, t->sent);
+  sends_turn(left, t->sent);
 }
 
 bool resizing(IDXGISwapChain* chain) {

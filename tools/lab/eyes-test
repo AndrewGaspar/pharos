@@ -117,6 +117,7 @@ E
 
 # Generated frames for both eyes, with stand-ins for NVIDIA's generator and the game's menu: `frames` runs these alone. Every picture that is really presented
 # is looked at (tools/probe/anvil12_eyes_shown.h). 48 ms for a frame: the software driver needs a part of that, and the gaps are measured.
+made_again() { local n; n=$(grep -c "the right eye's DLSS: Success" "$work/$1/anvil12-eyes.log") || true; echo "  $1: the right eye's DLSS was made $n times"; [[ $n == 3 ]]; }  # with EYES_AHEAD: for the first one, on the list that ran for the left eye alone, and anew
 generated() {  # for frames() and hud()
   export EYES_SHOWN=1 EYES_DLSS=10 EYES_PACE=48 EYES_APART=0.1
   shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; [[ $code == 0 || -n $broken ]] || ! slowed "$name" || code=0; return $code; }
@@ -212,6 +213,8 @@ frames() {
   # A load: the right eye starts again for new buffers; and frames without DLSS, as in a menu.
   EYES_NEW=80 run frames-again "$on multiplier=4" picture 200 0 eye
   said frames-again 'the right eye starts again' && shown frames-again --multiplier 4 --from 150 || bad "after the right eye has started again the generated frames are wrong"
+  EYES_NEW=80 EYES_AHEAD=80 run frames-ahead "$on multiplier=4" picture 200 0 eye
+  said frames-ahead 'the right eye starts again' && shown frames-ahead --multiplier 4 --from 150 && made_again frames-ahead || bad "a DLSS that was made while the right eye went is used, though its list never ran"
   EYES_PAUSE=80 run frames-paused "$on multiplier=4" picture 160 0 eye
   shown frames-paused --multiplier 1 --from 80 --until 110 && shown frames-paused --multiplier 4 --from 112 || bad "frames without DLSS disturb the generated ones"
   # What can go wrong: 3D stays, and the player is told.
@@ -250,8 +253,11 @@ frames() {
   EYES_RAYS=80 EYES_RAYS_END=90 run frames-rays "$on multiplier=4 tracing=0" picture 160 0 eye
   shown frames-rays && shown frames-rays --until 78 --multiplier 4 && shown frames-rays --from 82 --until 90 --multiplier 1 && ! said frames-rays 'frames behind' || bad "ray tracing that begins disturbs the generated frames"
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000' picture 160 0 eye
+  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=0' picture 160 0 eye
   shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
+  # As on Quiver's page: its own multiplier, live, with the game's own generation off in the menu.
+  EYES_SCRIPT='100:fg.multiplier=3' MOD=1 EYES_INI=sternlight.ini run frames-mod-own 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=2' picture 160 0 eye
+  shown frames-mod-own --multiplier 2 --from 60 --until 99 && shown frames-mod-own --multiplier 3 --from 120 && [[ $(readout frames-mod-own) == *'on, 2x|on, 3x' ]] || bad "the mod doesn't follow the multiplier of its own settings: $(readout frames-mod-own)"
   EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs tracing=1 groups=main,own after=40' picture 160 0 eye
   shown frames-mod-off --multiplier 1 && said frames-mod-off '3D is on from frame' || bad "the mod generates frames though its switch is off"
   run frames-2d "stereo=0 dlss=1 generate=1 multiplier=4" picture 120 0 eye
@@ -601,6 +607,10 @@ if [[ $what != load ]]; then
   # The right eye's can't be made: 3D goes off and the game goes on as without it.
   EYES_DLSS=10 EYES_NGX_FAILS=2 run dlss-fails 'stereo=1 after=40 distance=0 dlss=1' picture 200 0 eye
   said dlss-fails "3D goes off: the right eye's DLSS can't be made" && said dlss-fails 'all copies given back' && [[ $(left dlss-fails) == "$(left dlss-plain)" ]] || bad "the right eye's DLSS can't be made, and the left one's picture suffers"
+  # The game records a new DLSS, the right eye goes, and then the list is sent: for the left eye alone. So the right one's was never made and has to be made again.
+  EYES_DLSS=10 EYES_AHEAD=100 run dlss-ahead-beside none picture 260 0.1 eye
+  EYES_DLSS=10 EYES_NEW=100 EYES_AHEAD=100 run dlss-ahead 'stereo=1 after=40 distance=0.1 dlss=1' picture 260 0 eye
+  said dlss-ahead 'the right eye starts again' && LEVELS=64 same dlss-ahead dlss-ahead-beside 5 && made_again dlss-ahead || bad "a DLSS that was made while the right eye went is used, though its list never ran"
   # The game's frame generation: kept off at Streamline, and whoever else's works after all makes 3D wait.
   EYES_GENERATE=1 run generator 'stereo=0' picture 40 0 eye
   [[ $(grep -c 'mode 1, count 3, the rest is the same' "$work/generator/output.txt") == 4 ]] || bad "the game's frame generation is changed though nobody asked for that"

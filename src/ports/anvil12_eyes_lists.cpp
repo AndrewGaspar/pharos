@@ -65,7 +65,8 @@ struct List {
   bool rays{};               // builds for ray tracing or traces
   bool gbuffer{};            // draws into the five targets of the G-buffer
   std::vector<UINT> copies;  // of the motion texture, on request
-  std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
+  std::vector<std::shared_ptr<std::atomic<bool>>> sent;   // set when the second list is submitted
+  std::vector<std::shared_ptr<std::atomic<bool>>> turns;  // of generated frames: set when this one is submitted, with the second or without
   std::vector<std::shared_ptr<lamps::Records>> lamps;
   particles::Shared shared;
   std::vector<hud::Caught> huds;
@@ -527,7 +528,7 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.lamps.clear(), l.huds.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear();
   l.shared.pending.clear(), l.shared.seen.clear(), l.shared.room.Reset();
   l.gbuffer = l.rays = l.predicated = false;
   l.stage[0] = l.stage[1] = {}, l.heaps[0] = l.heaps[1] = nullptr;
@@ -1308,9 +1309,12 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   }
   if (!twice) {
     real<&Q::ExecuteCommandLists>(queue, n, lists);
-    for (UINT i = 0; i < n; ++i)  // what was recorded for generated frames runs all the same, so it isn't free yet
-      if (auto* l = g_lists.find(lists[i]); l && g_set.generate && !l->sent.empty()) {
-        for (auto& s : l->sent) *s = true;
+    if (!g_set.dlss) return;
+    for (UINT i = 0; i < n; ++i)
+      if (auto* l = g_lists.find(lists[i])) {
+        l->sent.clear();  // a DLSS made on the second list was never made on the card: nobody holds the mark any more, so another is made
+        if (l->turns.empty()) continue;
+        for (auto& s : l->turns) *s = true;  // what was recorded for generated frames on this one runs all the same, so it isn't free yet
         generate::sent(queue, false);
       }
     return;
@@ -1334,7 +1338,8 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     if (auto* l = g_lists.find(lists[i]); l && l->active) {
       if (!l->copies.empty()) record::sent(queue, l->copies);
       for (auto& s : l->sent) *s = true;
-      if (g_set.generate && !l->sent.empty()) generate::sent(queue, true);
+      for (auto& s : l->turns) *s = true;
+      if (!l->turns.empty()) generate::sent(queue, true);
       for (auto& h : l->huds)
         if (hud::holds(h) && generate::caught(queue, h.clean)) {  // the frame holds it now; else the allocator goes on doing so
           std::lock_guard guard2(g_kept_lock);
@@ -1359,6 +1364,9 @@ L* second_of(L* list) {
 }
 void sends(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
   if (auto* l = list_of(left)) l->sent.push_back(sent);
+}
+void sends_turn(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
+  if (auto* l = list_of(left)) l->turns.push_back(sent);
 }
 unsigned moves_changed() { return g_moves_changed; }
 int screen_shift(UINT width) {

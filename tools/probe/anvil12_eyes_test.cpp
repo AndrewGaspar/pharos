@@ -319,7 +319,7 @@ Frame camera_at(UINT frame) {
   return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2)};
 }
 
-// EYES_SCRIPT="60:stereo=0 120:stereo=1": what to write to the base's settings in which frame.
+// EYES_SCRIPT="60:stereo=0 120:fg.multiplier=3": what to write to the base's settings in which frame, in [eyes] or the section before the point.
 void script(UINT frame) {
   static const std::string all = getenv("EYES_SCRIPT") ? getenv("EYES_SCRIPT") : "";
   for (size_t at = 0; at < all.size();) {
@@ -330,7 +330,9 @@ void script(UINT frame) {
       char file[MAX_PATH]{};
       GetModuleFileNameA(nullptr, file, MAX_PATH);
       strcpy(strrchr(file, '\\') + 1, getenv("EYES_INI") ? getenv("EYES_INI") : "anvil12-eyes.ini");
-      WritePrivateProfileStringA("eyes", step.substr(colon + 1, equals - colon - 1).c_str(), step.substr(equals + 1).c_str(), file);
+      const auto name = step.substr(colon + 1, equals - colon - 1);
+      const auto point = name.find('.');
+      WritePrivateProfileStringA(point == name.npos ? "eyes" : name.substr(0, point).c_str(), name.substr(point == name.npos ? 0 : point + 1).c_str(), step.substr(equals + 1).c_str(), file);
     }
     at = end + 1;
   }
@@ -742,6 +744,11 @@ int picture(UINT frames, double stand, const char* file) {
   // frames N and N + 30: the base makes copies of them and starts the right eye again.
   const auto number = [](const char* name) { return getenv(name) ? UINT(atoi(getenv(name))) : 0u; };
   const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW"), drops = number("EYES_DROP");
+  // EYES_AHEAD=N: before the present of frame N the game already records a list with a new DLSS, and submits it after that present. With EYES_NEW=N the right
+  // eye goes in between, so the list runs for the left one alone. From the next frame on the game uses that DLSS.
+  const UINT ahead = number("EYES_AHEAD");
+  ComPtr<ID3D12CommandAllocator> ahead_memory;
+  ComPtr<L> ahead_list;
   auto alive = module ? reinterpret_cast<UINT(WINAPI*)()>(GetProcAddress(module, "EyesScratches")) : nullptr;
   UINT resized = 0, kept_pictures = 0;
   std::vector<ComPtr<ID3D12Resource>> fresh;
@@ -1364,6 +1371,22 @@ int picture(UINT frames, double stand, const char* file) {
         });
       } else generator->ExecuteCommandLists(0, nullptr);
     }
+    if (ahead && frame == ahead) {
+      CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&ahead_memory)));
+      CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, ahead_memory.Get(), nullptr, IID_PPV_ARGS(&ahead_list)));
+      auto* a = ahead_list.Get();
+      auto* moves = generated ? motion.Get() : image[1].Get();
+      auto& p = dlss_params;
+      p.set(NVSDK_NGX_Parameter_OutWidth, out_w);
+      if (NVSDK_NGX_FAILED(create_dlss(a, NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();  // the old one stays: the GPU may be using it
+      p.set(NVSDK_NGX_Parameter_OutWidth, 0u), p.set(NVSDK_NGX_Parameter_Reset, 1);
+      change(a, colour.Get(), target, read), change(a, moves, uav, read);
+      if (generated) change(a, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
+      if (NVSDK_NGX_FAILED(evaluate_dlss(a, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
+      if (generated) change(a, depth.Get(), read, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+      change(a, colour.Get(), read, target), change(a, moves, read, uav);
+      CHECK(a->Close());
+    }
     const auto presents = GetTickCount64();
     if (carrier) {  // the picture goes into the window's buffer on the other queue
       CHECK(queue->Signal(carry.ready.fence.Get(), ++carry.ready.value));
@@ -1394,6 +1417,10 @@ int picture(UINT frames, double stand, const char* file) {
       else show_it();
     } else CHECK(chain->Present(0, 0));
     longest = std::max(longest, UINT(GetTickCount64() - presents));
+    if (ahead && frame == ahead) {
+      ID3D12CommandList* one[]{ahead_list.Get()};
+      queue->ExecuteCommandLists(1, one);
+    }
     if (generated && !carry.thread.joinable()) check_cameras(frame);
     // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
     // reference is ours.

@@ -274,6 +274,7 @@ class Alone {
 };
 ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
 void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
+void sends_turn(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // when it is, with its second one or without
 unsigned moves_changed();      // how often distance or groups have changed
 int screen_shift(UINT width);  // pixels, for each eye
 
@@ -398,7 +399,7 @@ bool wanted();
 // Records the pass once more without the HUD, on both lists. Afterwards heaps, pipeline and tables are ours, and the caller puts the game's back. False:
 // it can't be done here, and nothing was recorded. Both `clean` and `room` must live until the lists have run.
 bool take(const Pass& pass, Caught& out);
-bool holds(const Caught& caught);  // just before the lists are submitted: the game's descriptors are still what they were
+bool holds(const Caught& caught);  // as the lists were just submitted: the game's descriptors are still what they were at the recording
 void forget();                     // with the GPU idle
 }  // namespace hud
 // Frame generation for both eyes, with NVIDIA's generator and our own present thread: anvil12_eyes_generate.cpp. Without g_set.generate nothing of it runs.
