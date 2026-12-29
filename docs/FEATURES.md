@@ -716,7 +716,7 @@ table in every game, with about the same experience. This page is written by `sc
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
 | Stereo 3D | built | Both eyes are rendered, with DLSS Native or Quality or the game's TAA. Seen in one quarter by day and at dusk: standing, turning, walking, running, climbing, the map. At zero separation 1 of 299 moving stills differed, by a small patch (r29). 88 to 95 fps at 1920x1080 per eye with DLSS Native on an RTX 5090. | [FANOUS.md](FANOUS.md) "both eyes are rendered and upscaled, each by its own DLSS"; r12, r20, r25, r29 |
-| Full or half width, and 3D streams | built | Half width and full width per eye (3840x1080) both run. | [FANOUS.md](FANOUS.md) "3840×1080, 3D, DLSS Native"; r25, r26 |
+| Full or half width, and 3D streams | built | Half width runs. Full width is drawn per eye, but was squeezed to 1920x1080 on its way out. A one-eye window is built and passes in a stand-in, off by default, not run in Mirage. | [FANOUS.md](FANOUS.md) "Full width hasn't reached a display yet"; r25, r26 |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no | The marker shows at the character's depth, not at its target's. Two draws make it up, and each can be moved by itself. The game's record of them doesn't hold the target's place. | [FANOUS.md](FANOUS.md) "The experiment ran in r35"; r7, r35 |
 | Enemy labels stay together, and HUD text stays flat | no |  |  |

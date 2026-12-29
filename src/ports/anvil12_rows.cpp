@@ -1,6 +1,8 @@
 #include "ports/anvil12_rows.h"
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -17,6 +19,26 @@ std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest;
 std::unordered_set<std::string> g_known;
+
+// Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
+std::mutex g_names_lock;
+std::vector<std::string> g_names;
+uint64_t bit_of(const std::string& name) {
+  std::lock_guard guard(g_names_lock);
+  size_t n = std::find(g_names.begin(), g_names.end(), name) - g_names.begin();
+  if (n == g_names.size()) g_names.push_back(name);
+  return n < 64 ? uint64_t(1) << n : 0;
+}
+std::vector<std::string> split(const std::string& text) {
+  std::vector<std::string> parts(1);
+  for (const char c : text)
+    if (c == ',')
+      parts.emplace_back();
+    else if (c > ' ' && c < 127)
+      parts.back() += c;
+  std::erase(parts, "");
+  return parts;
+}
 
 bool spans(const std::string& text, std::vector<Rule::Span>& out) {  // 7,166-197,23+45
   std::istringstream parts(text);
@@ -65,6 +87,7 @@ void read() {
     }
     if (!(words >> rule.group >> rule.space >> rule.size >> list >> rule.name) || !spans(list, rule.spans)) continue;
     if (key != "*" && key != "unnamed") rule.digest = key;
+    if (!(rule.bit = bit_of(rule.group))) ACO_LOG("shift: too many groups: %s never moves", rule.group.c_str());
     const auto* kept = &g_rules.emplace_back(std::move(rule));
     if (key == "*")
       g_any.push_back(kept);
@@ -136,10 +159,48 @@ const std::vector<const Rule*>& of(const Pipeline* pipeline) {
   delete found;  // another thread was quicker
   return *static_cast<const Rules*>(first);
 }
-bool has_group(const std::string& name) {
+const Rule* mover(const std::vector<const Rule*>& rules, const std::vector<camera::Field>& fields, UINT at) {
+  for (const auto& f : fields)
+    if (at >= f.at && at < f.at + f.vectors * 4u)
+      for (const auto* r : rules)
+        if (r->allows(f.at / 4)) return r;
+  return nullptr;
+}
+bool coordinates_only(const char* who, const float* before, float* block, const std::vector<camera::Field>& fields,
+                      const std::vector<const Rule*>& rules, double distance) {
+  for (const auto& moved : fields)
+    for (UINT i = moved.at; i < moved.at + moved.vectors * 4u; ++i) {
+      if (!memcmp(&block[i], &before[i], 4) || camera::plausible(before[i], block[i], distance)) continue;
+      static std::atomic<unsigned> logged;
+      if (logged++ < 32) {
+        const auto* rule = mover(rules, fields, i & ~3u);
+        ACO_LOG("%s: left a block alone: row %u.%c would go from %g (0x%08x) to %g. Shader %s %s", who, i / 4, "xyzw"[i % 4], before[i],
+                std::bit_cast<UINT>(before[i]), block[i], rule ? rule->digest.c_str() : "?", rule ? rule->name.c_str() : "?");
+      }
+      for (const auto& f : fields) memcpy(block + f.at, before + f.at, f.vectors * 16);
+      return false;
+    }
+  return true;
+}
+Groups groups(const std::string& text) {
+  Groups g;
+  for (const auto& name : split(text)) g.bits |= bit_of(name);
+  if (split(text).empty()) g.bits = bit_of("main");
+  return g;
+}
+std::string names(Groups groups) {
   load();
+  std::vector<std::string> found;
   for (const auto& r : g_rules)
-    if (r.group == name) return true;
-  return false;
+    if (r.in(groups) && std::find(found.begin(), found.end(), r.group) == found.end()) found.push_back(r.group);
+  std::string text;
+  for (const auto& name : found) text += (text.empty() ? "" : ",") + name;
+  return text.empty() ? "none" : text;
+}
+void announce(const char* who, const std::string& text) {
+  load();
+  for (const auto& name : split(text))
+    if (name != "none" && std::none_of(g_rules.begin(), g_rules.end(), [&](const Rule& r) { return r.group == name; }))
+      ACO_LOG("%s: no rule has the group %s", who, name.c_str());
 }
 }  // namespace anvil12::rows

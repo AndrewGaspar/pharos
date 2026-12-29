@@ -118,7 +118,9 @@ Limits and faults:
 - Seen: one quarter by day and at dusk; standing, turning fast, walking, running, climbing, swinging; the map; DLSS
   Native, Quality and half size (r35), and TAA. Not checked: water, interiors, cutscenes, HDR, and Eagle Vision (its button was pressed
   in r32, but the picture doesn't show the effect).
-- Exact captures of a full-width run are 1920×1080, not 3840×1080 (r31), so the width that reaches a display wasn't confirmed there.
+- **Full width hasn't reached a display yet.** In r25, r26 and r31 each eye was drawn at 1920×1080 into a buffer 3840 wide, but the lab's display
+  was 1920×1080, so the swapchain that left the game was 1920×1080 too (Sight's log): the picture was squeezed to half width on its way
+  out. This file used to call these runs 3840×1080. What the next one needs is under "The next starts".
 
 ## Frame rate
 
@@ -126,15 +128,15 @@ Limits and faults:
 
 | | standing | walking and turning | worst frame |
 |---|---|---|---|
-| 3840×1080, 3D, DLSS Native (r25) | 88–90 fps | 88–95 fps | 19 ms |
-| 3840×1080, 3D, DLSS Quality (r26) | 98–99 fps | 96–108 fps | one of 68 ms |
+| 2 × 1920×1080, 3D, DLSS Native (r25) | 88–90 fps | 88–95 fps | 19 ms |
+| 2 × 1920×1080, 3D, DLSS Quality (r26) | 98–99 fps | 96–108 fps | one of 68 ms |
 | 1920×1080, 2D, DLSS Native (r27) | 148–152 fps | 140–149 fps | 27 ms |
 | 1280×720 half width, 3D, DLSS Native (r24) | 100–101 fps | | 13 ms |
 | the same with TAA (r23) | 102–103 fps | | 15 ms |
 | the same before the changes below (r22) | 13.3 fps | | 108 ms |
 | 1280×720, 2D (r21) | 154–157 fps | | 11 ms |
 
-So 90 pairs a second aren't held steadily at full width: Native needs 11.1 to 11.4 ms, and Quality's worst frames miss it.
+The first two rows drew full width per eye, but showed it squeezed into 1920×1080 (above). So 90 pairs a second aren't held steadily at full width: Native needs 11.1 to 11.4 ms, and Quality's worst frames miss it.
 In 3D the GPU works nearly the whole frame. Resolution matters little: Quality at full width costs about as much as half width.
 
 Where the GPU's time goes in 2D: *measured, r28* (the view build's `[times]`, docs/ANVIL12_VIEW.md; 1280×720, DLSS Native, the same
@@ -223,10 +225,49 @@ measured.
 Not seen in Mirage yet: 3× and 4×, cuts and cutscenes, HDR, a run longer than nine minutes, and any card but the RTX 5090.
 Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem); Mirage didn't in five starts.
 
+## The next starts
+
+For the first package, 0.1.0-dev.1: everything in it is off or "Use the game's setting" (all 30 options compared with `fanous.ini`), and Quiver's lint passes.
+**One start is enough for the package,** also for an option that waits for a restart, if it is chosen before the start. A second, short one shows what
+happens to it when it is changed back, and is for the door's marker. Not on a day that has already used up Mirage's five.
+
+**What the lab can't show: Quiver's Options page itself.** A lab run gets no option values from it (the lab's brief). So first, without a start, install the package
+in a profile of its own that Play doesn't use, change options there, and read in `quiver mods 6100 plan` what Quiver would write. Those lines go into the lab's
+`fanous.ini`, and changes during play go through `quiver lab set`. The page beside the running game is seen only in the person's own trial.
+
+*First start,* 15 to 18 minutes. `display=3840x1080@60+hdr+fs`, `env.QUIVER_DISPLAY_STEREO=sbs`; ACMirage.ini 1920×1080 and `HDREnabled=1`; `fanous.ini`:
+3D on with `output=auto`, frame generation on, `[debug] settings=1`, and `[game] quality=quality` while ACMirage.ini still says Native.
+
+1. In the first minute, read the log and Sight's: the HDR lines, the size of the swapchain, each eye's size. Right is 3840×1080 out and 1920×1080 per eye.
+   The log says how wide a picture the game asked for ("the game asked for a picture"). If Mirage follows its window, each eye is 3840 wide in a swapchain of 7680. Then switch on the one-eye
+   window without leaving the game: `quiver lab set <instance> 'fanous:[stereo]eye_window=1'`, and the size must become the right one by itself. If it doesn't, one more start with the key set from the beginning.
+2. An exact picture: two whole eyes, each 1920 wide, and round things round.
+3. Live options, one each way and back: clouds, separation, frame generation's cap.
+4. The waiting option: the log must say that one setting was written before the game read them, and the game's menu must show Quality. **The mod has never
+   done this in the game:** in r30 to r35 it wrote none, and the values in those runs came from the lab's own edits to ACMirage.ini. Then `quality=game`
+   during play: the log must say "at the next start", and nothing else may change.
+5. A walk that ends more than ten minutes after the first frame (the longest run so far was nine): frame rate, memory and the kernel's log at the start and the end.
+6. A normal quit from the menu.
+
+*Second start,* about 5 minutes, 1280×720 in SDR and 3D at half width, `[debug] icons=1`: the game's menu must show Native again (the stand-in does this
+right), then the door's marker from three places. `icons` stays out of the first start: it is lab code, and the long walk should run what the package runs.
+
+### The one-eye window
+
+`[stereo] eye_window=1` (0 without it; only in `fanous.ini`, not on Quiver's page) is what Pharos does for a side-by-side stream, plus the mouse (`src/ports/fanous_window.cpp`). While full side by side
+is on and the game's window covers its monitor, the game itself reads half the window's width, WM_SIZE says half, mouse positions are halved, and changes of the display's mode are answered without making
+them. DXVK, Wine and the mod keep the real window, and the monitor's own size is left alone: Pharos found that faking it squeezes the picture. It hooks Wine's user32, not the game, and only once the
+key is 1. Changed while the game runs, the window is told its size again.
+
+Checked offline (`tools/lab/fanous-window-test`, 28 December, in software) with a program that makes its picture as large as its window, on a display 1280 wide: without it the swapchain is 2560 wide, with
+it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **Not run in Mirage.** Open there: whether Mirage follows its window at all,
+whether its protection accepts the hook in user32, whether it asks from its own code (else it still sees the whole window), and whether it reads mouse messages before its window gets them.
+The stand-in's picture wasn't looked at, only its sizes.
+
 ## Options
 
 `dist/options/fanous.toml` describes them, with the names and texts that all ports share. **None has been changed on Quiver's own page
-yet;** the lab wrote the same keys into `fanous.ini`. "Next start" means that the mod writes `ACMirage.ini` before the game reads it. "Use the game's setting" is
+yet;** the lab wrote the keys that work live, 3D and frame generation into `fanous.ini`. "Next start" means that the mod writes `ACMirage.ini` before the game reads it. "Use the game's setting" is
 the default everywhere and puts back what the player had; the mod keeps that in `fanous-game.ini`.
 
 | Options | Takes effect | What is known |
@@ -235,7 +276,7 @@ the default everywhere and puts back what the player had; the mod keeps that in 
 | Stereo 3D: mode, side-by-side format | next start | live, r7 to r29 |
 | Frame Generation: on | next start | live, r30 to r34 |
 | its multiplier, cap, target, key, steady HUD | live | 2×, the cap and off and on again: live, r30 to r34. 4×, target and key: stand-in only |
-| Upscaler | next start | DLSS and TAA are 1 and 0 (live); XeSS and FSR as 2 and 3 follow the menu's order, unverified |
+| Upscaler | next start | not yet written by the mod in the game, as all that wait for the next start. DLSS and TAA are 1 and 0 (live); XeSS and FSR as 2 and 3 follow the menu's order, unverified |
 | Quality mode | next start | Native and Quality are 0 and 1 (live, r12, r26, r31). Value 4, which should be Ultra Performance by the menu's order, gave half size where a third was expected (r35, 640×360 to 1280×720): either the order is another one or the game goes no lower. So the three lower levels aren't offered |
 | Sharpening | next start | the menu shows 60 % for 0.6 (live, r1) |
 | World Details (`graphics.environment`), Clutter, Shadows, Environment and Character Textures | next start, the game's own rule | see below |
@@ -294,9 +335,22 @@ and the depth is still missing. The plan was made from one recorded frame (r18),
 
 ![The marker, left and right eye: with draw 0 moved, then unmoved, r35](img/fanous-door-marker-r35.jpg)
 
-Next, in this order: read the scene's depth behind the marker in the depth buffer that DLSS gets, as Valhalla's markers do (that also
-answers icons seen through walls), with the marker's place on screen from its object's own rows, which the log doesn't print yet. The
-game's icon controllers (below) stay out of it, because of the protected code near them.
+**Where the marker's place is** (*static*, from `VS_WaterZPrePass` in the bank, a vertex shader with the same bindings): the record's first row holds two row
+numbers. `.w` leads to the bounds, which are empty here (the radius is the half-float 0xffff, "none"). **`.y` leads to the object's world matrix**, three rows
+with its place in `.w`. The experiment read only the first. `[debug] icons=1` now logs this place too, and where it lands on screen; not run yet, neither in
+the game nor in the stand-in, whose icons have such a matrix now.
+
+The marker is drawn at the character's depth, so this place is probably on the line to the door but too near, and gives the place on
+screen, not yet the depth. The rest, in this order:
+
+1. At the door from r7 and from two other places: does the place land on the marker, and at what distance (`w`)?
+2. If `w` is the door's distance after all, shift the draw by the difference and be done.
+3. Else read the scene's depth at that point of the screen, from the copy that frame generation already makes of DLSS's depth for each eye: one point per
+   marker in a small compute pass, read on the CPU two frames later. This also puts an icon seen through a wall at the wall, as in Valhalla. Without frame generation
+   the copy has to be made for this alone.
+4. Shift the viewport for draws with the scene's camera, in each eye by half the difference, and let it glide so that a passing branch doesn't make it jump.
+
+Step 3 needs a card to try, first in the stand-in. The game's icon controllers (below) stay out of it, because of the protected code near them.
 
 **Correction:** this file said that Mirage draws many icons with one indirect draw, so that no draw could be told apart. That was a
 misreading of the same frame. The interface has 15 indirect draws there, and the compute pass that writes their arguments
@@ -370,9 +424,21 @@ and why isn't known.**
 - Fanous neither answers nor changes the game's question about the display, `IDXGIOutput6::GetDesc1` (static). Whether the game got the wrong
   answer, or dropped `HDREnabled` when it read the file, wasn't logged.
 
-What one more start needs: a log line with the answer to `GetDesc1` (colour space and luminance) and to `CheckColorSpaceSupport`, and
-`[debug] settings=1` to see `HDREnabled` in the live record, with everything else in the mod off. If the answer is already `G2084 P2020`, the reason is
-in the game or its settings, not in the lab.
+**The next start logs what decides it:** with `[debug] settings=1`, `HDREnabled` in the file and in the game's settings, `DXVK_HDR`, whether Wine
+says that its display is in HDR, and DXVK's answer to `GetDesc1`; again whenever `HDREnabled` changes (`src/ports/fanous_hdr.cpp`). The answer to
+`CheckColorSpaceSupport` isn't logged: that would need the game's swapchain, in code shared with Bifrost.
+
+*Static:* GE-Proton's DXVK gives the answer that Mirage wants only if two things agree: `DXVK_HDR` isn't off, and Wine reports the display as
+being in HDR (GE-Proton's patch `dxgi-respect-output-hdr-state`; DXVK itself goes by `DXVK_HDR` alone). *Tested without the game*, in software
+(`tools/lab/fanous-hdr-test`): in a headless gamescope with HDR forced on, GE-Proton11-12's Wine and DXVK answer `G2084 P2020`, 1499 nits; without HDR,
+sRGB. With another Wine the same DXVK answered sRGB although `DXVK_HDR` was 1. So a display like the lab's can give the right answer, which makes
+the game or its settings the likelier reason; r34 itself logged neither.
+
+| The next start says | Then |
+|---|---|
+| the display isn't in HDR, or the answer isn't `G2084 P2020` | the lab or Proton: nothing to do in Fanous |
+| the answer is right, `HDREnabled` is 1 in the file and 0 in the game's settings | the game drops it when it reads the file: look for the condition there |
+| the answer is right and both are 1, but the swapchain is sRGB | the game decides against it later: its swapchain code is next |
 
 The plan came first; its second table says what each part needed. What Mirage does by itself (*static*: the interface and upscaler shaders
 in `ShaderDataDX12.bin`, and the swapchain code of ACMirage.exe 1.1.1):

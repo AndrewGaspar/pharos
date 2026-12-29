@@ -1,0 +1,47 @@
+#!/bin/bash
+# Checks Fanous's one-eye window ([stereo] eye_window) without Mirage: a stand-in that makes its picture as large as its window
+# (tools/probe/fanous_window_test.cpp), with the built Fanous, in a headless gamescope two eyes wide that forces windows to its size,
+# as Quiver's display does for a side-by-side stream. Software driver only (tools/lab/gpu-guard).
+#   tools/lab/fanous-window-test     PROTON=<Proton folder>  WINE=<wine, else Proton's own>
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); work=$root/build/fanous-window-test
+if [[ -z ${WINDOW_TEST_INNER:-} ]]; then
+  export GPU=software WINDOW_TEST_INNER=1; mkdir -p "$work"
+  "$(dirname "$0")/gpu-guard" gamescope --backend headless --force-windows-fullscreen -W 1280 -H 360 -w 1280 -h 360 -- "$0" 2>&1 | tee "$work/output.txt" |
+    grep -E '^(  |[a-z]+:|WRONG|FAILED|PASSED|gpu-guard)' || true
+  # gamescope doesn't pass on the exit code.
+  grep -q '^PASSED' "$work/output.txt"; exit
+fi
+source "$(dirname "$0")/gpu-guard"; gpu_choose
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}; wine=${WINE:-$proton/files/bin/wine}; lib=$proton/files/lib/wine
+export WINEPREFIX=$work/prefix WINEDEBUG=-all VKD3D_DEBUG=err VKD3D_LOG_FILE= VKD3D_SHADER_CACHE_PATH=0 DXVK_LOG_PATH=none DXVK_LOG_LEVEL=error
+export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe=" QUIVER_DISPLAY_STEREO=
+unset WAYLAND_DISPLAY; mkdir -p "$WINEPREFIX"; trap '"$(dirname "$wine")/wineserver" -k 2>/dev/null || true' EXIT
+[[ -e $WINEPREFIX/.made ]] || { "$wine" wineboot -i > /dev/null 2>&1; "$(dirname "$wine")/wineserver" -w; touch "$WINEPREFIX/.made"; }
+sys=$WINEPREFIX/drive_c/windows/system32
+rm -f "${sys:?}"/{d3d12,d3d12core,dxgi}.dll  # may be links into the Proton folder
+cp "$lib"/vkd3d-proton/x86_64-windows/{d3d12,d3d12core}.dll "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys/"
+bad=0
+run() {  # name, 3D mode, eye_window for each stretch of frames
+  local name=$1 mode=$2; shift 2
+  mkdir -p "$work/$name"; cd "$work/$name"; rm -f fanous.log output.txt errors.txt
+  cp "$root/build/ports/fanous-window-test/ACMirage.exe" "$root/build/ports/fanous/d3d12.dll" .
+  sed "s/^mode=.*/mode=$mode/; s/^output=.*/output=sbs/; s/^eye_window=.*/eye_window=$1/" "$root/dist/fanous.ini" > fanous.ini
+  timeout 90 "$wine" ACMirage.exe "$@" > output.txt 2> errors.txt || true
+  echo "$name:"; tr -d '\r' < output.txt | sed 's/^/  /'
+  grep -q '^DONE' output.txt || { echo "FAILED: $name didn't finish"; tail -3 errors.txt; bad=1; }
+}
+is() {
+  local line; line=$(tr -d '\r' < "$work/$1/output.txt" | grep '^eye_window' | sed -n "$2p")
+  [[ $line == *"$3" ]] || { echo "WRONG: $1, stretch $2: not $3"; bad=1; }
+}
+one='screen 1280, client 640, window 640, picture 640, swapchain 1280, pointer in 480 out 640 moved 480, mode change 0'
+wide='screen 1280, client 1280, window 1280, picture 1280, swapchain 2560, pointer in 960 out 320 moved 960, mode change -2'
+run live sbs 0 1 0 1
+for i in 1 3; do is live $i "$wide"; done  # the fault that the window is there for
+for i in 2 4; do is live $i "$one"; done
+run start sbs 1 0; is start 1 "$one"; is start 2 "$wide"
+run flat off 1; is flat 1 "${wide/2560/1280}"
+if grep -aE 'Fanous: .*window|iat:' "$work/flat/fanous.log"; then echo "WRONG: something of it runs in 2D"; bad=1; fi
+((bad)) && echo FAILED || echo PASSED
+exit $bad

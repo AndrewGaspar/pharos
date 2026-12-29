@@ -277,6 +277,19 @@ void script(UINT frame) {
   }
 }
 
+// EYES_FLIP=1: every 16th frame (as often as the base looks) the settings file is replaced as a whole, by turns with one and another distance and groups, while a
+// second thread submits all the time: so the first submission of a frame can come while the base reads the file.
+void flip(UINT frame) {
+  char file[MAX_PATH]{};
+  GetModuleFileNameA(nullptr, file, MAX_PATH);
+  strcpy(strrchr(file, '\\') + 1, "anvil12-eyes.ini");
+  const std::string next = std::string(file) + ".new";
+  FILE* f = fopen(next.c_str(), "wb");
+  fprintf(f, "[eyes]\r\nenabled=1\r\nstereo=1\r\nfrom_start=1\r\n%s\r\n", frame / 16 % 2 ? "distance=0.05\r\ngroups=main" : "distance=0.1\r\ngroups=main,own");
+  fclose(f);
+  MoveFileExA(next.c_str(), file, MOVEFILE_REPLACE_EXISTING);
+}
+
 int picture(UINT frames, double stand, const char* file) {
   auto cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
   auto many = graphics("many", "plain", true), one = graphics("one", "plain", true), show = graphics("full", "show", false);
@@ -464,12 +477,31 @@ int picture(UINT frames, double stand, const char* file) {
   ComPtr<ID3D12Fence> barrier;
   CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&barrier)));
   UINT64 barriers = 0;
-  std::thread lifter;
+  std::thread lifter, busy;
+  const bool flips = getenv("EYES_FLIP"), holds = getenv("EYES_HOLD");
+  std::atomic<bool> stop{};
+  if (flips)
+    busy = std::thread([&] {
+      ComPtr<ID3D12CommandAllocator> memory;
+      ComPtr<ID3D12GraphicsCommandList> empty;
+      CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&memory)));
+      CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, memory.Get(), nullptr, IID_PPV_ARGS(&empty)));
+      CHECK(empty->Close());
+      Fence ran;
+      CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ran.fence)));
+      while (!stop) {
+        ID3D12CommandList* one[]{empty.Get()};
+        queue->ExecuteCommandLists(1, one);
+        CHECK(queue->Signal(ran.fence.Get(), ++ran.value));
+        ran.wait();
+      }
+    });
   for (UINT frame = 0; frame < frames; ++frame) {
     const UINT slot = frame % in_flight;
     if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
     script(frame);
+    if (flips && frame % 16 == 7) flip(frame);
     // The swapchain gets other buffers, at another size and 20 frames later at the first one again. As a game does it: when its own
     // work is done. What the base copies from the pictures comes after that (see `held`), and is the base's to wait for.
     if (resizes && (frame == resizes || frame == resizes + 20)) {
@@ -525,6 +557,10 @@ int picture(UINT frames, double stand, const char* file) {
     const UINT loops = 40 + frame % 7;
     memcpy(own, &loops, 4);
     for (int i = 0; i < 3; ++i) own[12 + i] = own[16 + i] = float(here.eye[i]), own[20 + i] = float(there.eye[i]);
+    // Rows 8 to 11, which no shader reads: found as a clip-to-world matrix whose far point is the eye, times so much that a step of the
+    // camera changes it by more than a coordinate can.
+    for (int i = 0; i < 3; ++i) own[40 + i] = float(here.eye[i] * 3e5);
+    own[43] = 3e5f;
     memcpy(mapped + at + 5376, own, sizeof(own));
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
@@ -686,6 +722,8 @@ int picture(UINT frames, double stand, const char* file) {
     dispatch(c, later.Get(), once_table, 1, 1);
     CHECK(c->Close());
     // As in Resynced: a few on their own, many together, then the other queue's, and it goes on when that is done.
+    // EYES_HOLD=1: the GPU begins with the frame when all of it is submitted, so every submission is still unread when the next one comes.
+    if (holds) CHECK(queue->Wait(barrier.Get(), ++barriers));
     CHECK(queue->Wait(turns.Get(), frame * 2));
     queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
@@ -698,6 +736,7 @@ int picture(UINT frames, double stand, const char* file) {
     ID3D12CommandList* theirs[] = {c};
     other_queue->ExecuteCommandLists(1, theirs);
     CHECK(other_queue->Signal(turns.Get(), frame * 2 + 2));
+    if (holds) CHECK(barrier->Signal(barriers));
     // Before a resize the present queue is held back right after the game's own work, so that the base's copies are surely not done.
     const bool held = resizes && (frame + 1 == resizes || frame + 1 == resizes + 20);
     if (held) {
@@ -715,6 +754,8 @@ int picture(UINT frames, double stand, const char* file) {
   for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
   if (opener.joinable()) opener.join();
   if (lifter.joinable()) lifter.join();
+  stop = true;
+  if (busy.joinable()) busy.join();
   CHECK(dev->GetDeviceRemovedReason());
   if (resizes) printf("resized %u times, %u pictures held for it. ", resized, kept_pictures);
   if (news) printf("%zu new buffers. ", fresh.size());

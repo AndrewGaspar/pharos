@@ -562,6 +562,12 @@ int main(int argc, char** argv) {
     const float places[3][3]{{frames * .06f - .8f, -6, 2.1f}, {frames * .06f + .9f, -9, 1.2f}, {frames * .06f - .3f, -14, 3.6f}};
     for (UINT i = 0; i < 3; ++i) {
       word(4096 + 16 * (8 + 2 * objects[i]) + 12, 100 + 2 * i);
+      // Its world matrix, half a metre beside the bounds' centre so that the log can't mix them up. Only the log reads it.
+      word(4096 + 16 * (8 + 2 * objects[i]) + 4, 110 + 3 * i);
+      for (UINT k = 0; k < 3; ++k) {
+        const float turned[4]{k == 0 ? 1.f : 0.f, k == 1 ? 1.f : 0.f, k == 2 ? 1.f : 0.f, places[i][k] + (k == 0 ? .5f : 0.f)};
+        memcpy(at + 4096 + 16 * (110 + 3 * i + k), turned, 16);
+      }
       place(4096 + 16 * (100 + 2 * i), places[i][0], places[i][1], places[i][2], 0x3c00);  // radius 1 as a half
       place(4096 + 16 * (101 + 2 * i), .5f, .25f, .125f, 0);
       printf("icon %u object %u at %.3f %.3f %.3f\n", i, objects[i], places[i][0], places[i][1], places[i][2]);
