@@ -217,8 +217,9 @@ bool fits() {
 }
 
 // ---------------------------------------------------------------- the left eye's contents
-bool has_memory(const Res& r, std::vector<std::pair<const Res*, UINT64>>& sizes) {  // of those that share it, the last to take it
-  if (!r.memory) return true;
+// Who has the memory now instead of it: of those that share it, one that was used later. nullptr: it has it itself.
+const Res* covered(const Res& r, std::vector<std::pair<const Res*, UINT64>>& sizes) {
+  if (!r.memory) return nullptr;
   const auto size = [&](const Res* x) {
     if (x->va) return x->size;
     for (auto& [at, n] : sizes)
@@ -227,8 +228,8 @@ bool has_memory(const Res& r, std::vector<std::pair<const Res*, UINT64>>& sizes)
   };
   const UINT64 end = r.at + size(&r);
   for (auto* o : r.memory->placed)
-    if (o != &r && !o->gone && o->activated > r.activated && o->at < end && r.at < o->at + size(o)) return false;
-  return true;
+    if (o != &r && !o->gone && o->activated > r.activated && o->at < end && r.at < o->at + size(o)) return o;
+  return nullptr;
 }
 auto& g_worker = aco::kept<Worker>();
 bool g_unfinished{};  // the contents were sent, and the GPU didn't finish them in time
@@ -237,7 +238,7 @@ bool copy_contents(Q* queue) {
   if (!list) return false;
   std::vector<D3D12_RESOURCE_BARRIER> before, after, others;
   std::vector<Res*> copied;
-  UINT hidden = 0, built = 0;
+  UINT hidden = 0, built = 0, maps = 0;
   double bytes = 0;
   std::vector<Memory*> seen;
   std::vector<std::pair<const Res*, UINT64>> sizes;
@@ -248,8 +249,13 @@ bool copy_contents(Q* queue) {
   for (auto* r : all) {
     if (!r->written) continue;
     if (r->memory != last) last = r->memory, sizes.clear();
-    const bool here = has_memory(*r, sizes) && !(g_set.off & contents);
+    const Res* other = covered(*r, sizes);
+    const bool here = !other && !(g_set.off & contents);
     hidden += !here;
+    // Shadow maps are square. If the right eye's shadows are wrong after this, one of these should have been copied.
+    if (other && !r->gone && (r->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) && r->desc.Width == r->desc.Height && ++maps <= 12)
+      ACO_LOG("eyes: a square depth map isn't copied: %s, used last as %llu; its memory has %s, used last as %llu", described(*r).c_str(), (unsigned long long)r->activated, described(*other).c_str(),
+              (unsigned long long)other->activated);
     if (r->structure) {  // it can't be copied by its bytes; the game builds what it traces against every frame
       ++built;
       continue;
@@ -285,8 +291,8 @@ bool copy_contents(Q* queue) {
   if (!g_worker.submit(queue) || !g_worker.wait()) return g_unfinished = true, false;
   for (auto* r : all)
     if (r->written) r->right_state = r->state;
-  ACO_LOG("eyes: %zu resources copied from the left eye, %.0f MiB; %u share memory that another one has now, %u acceleration structures wait to be built", copied.size(),
-          bytes / MiB, hidden, built);
+  ACO_LOG("eyes: %zu resources copied from the left eye, %.0f MiB; %u share memory that another one has now (%u of them square depth maps), %u acceleration structures wait to be built", copied.size(),
+          bytes / MiB, hidden, maps, built);
   return true;
 }
 
@@ -770,7 +776,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;

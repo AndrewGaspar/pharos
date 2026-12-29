@@ -106,6 +106,36 @@ List* list_of(const void* list) {
   return l;
 }
 // ---------------------------------------------------------------- a call on both lists
+// It has the memory that it shares with others, from here on. On every list, 3D or not.
+void has_memory(List& l, const Res* r) {
+  if (!r || !r->memory || g_set.fault == Settings::owner || (!l.changes.empty() && l.changes.back().state == takes_memory && l.changes.back().res == r)) return;
+  l.changes.push_back({const_cast<Res*>(r), 0, takes_memory});
+}
+void copied_into(L* self, ID3D12Resource* to) {
+  if (auto* r = res_of(to); r && r->memory)
+    if (auto* l = list_of(self)) has_memory(*l, r);
+}
+const Res* cleared(D3D12_CPU_DESCRIPTOR_HANDLE target) {
+  const auto* v = view_at(target);
+  return v ? v->res : nullptr;
+}
+const Res* cleared(ID3D12Resource* r) { return res_of(r); }
+template <class T, class... X>
+const Res* cleared(D3D12_GPU_DESCRIPTOR_HANDLE, T, ID3D12Resource* r, X...) { return res_of(r); }
+template <class T, class... X>
+const Res* cleared(T target, X...) { return cleared(target); }
+template <auto M>
+constexpr bool clears = false;
+template <>
+constexpr bool clears<&L::DiscardResource> = true;
+template <>
+constexpr bool clears<&L::ClearRenderTargetView> = true;
+template <>
+constexpr bool clears<&L::ClearDepthStencilView> = true;
+template <>
+constexpr bool clears<&L::ClearUnorderedAccessViewUint> = true;
+template <>
+constexpr bool clears<&L::ClearUnorderedAccessViewFloat> = true;
 template <auto M, auto Mirror, class S = decltype(M)>
 struct Both;
 template <auto M, auto Mirror, class C, class R, class... X>
@@ -114,7 +144,10 @@ struct Both<M, Mirror, R (C::*)(X...)> {
     if constexpr (std::is_void_v<R>) real<M>(self, args...);
     {
       Fault fault;
-      if (auto* l = list_of(self); l && l->active) Mirror(*l, args...);
+      auto* l = list_of(self);
+      if constexpr (clears<M>)
+        if (l) has_memory(*l, cleared(args...));
+      if (l && l->active) Mirror(*l, args...);
     }
     if constexpr (!std::is_void_v<R>) return real<M>(self, args...);
   }
@@ -208,7 +241,9 @@ void changes(List& l, UINT n, const D3D12_RESOURCE_BARRIER* b) {
     if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
       const auto& t = b[i].Transition;
       if (b[i].Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) continue;
-      if (auto* r = res_of(t.pResource); r && !r->state.empty()) l.changes.push_back({r, t.Subresource, UINT(t.StateAfter)});
+      auto* r = res_of(t.pResource);
+      if (r && !r->state.empty()) l.changes.push_back({r, t.Subresource, UINT(t.StateAfter)});
+      has_memory(l, r);
     } else if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
       if (!b[i].Aliasing.pResourceAfter) EYES_NOTE("an aliasing barrier that names nothing: what has the memory is a guess");
       if (auto* r = res_of(b[i].Aliasing.pResourceAfter)) l.changes.push_back({r, 0, takes_memory});
@@ -490,6 +525,7 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   if (t_alone) return;
   Fault fault;
   feeds(to, from);
+  copied_into(self, to);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) {
     if (auto records = lamps::on() ? lamps::take(to, a, from, b, n) : nullptr) {
       real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, records->buffer.Get(), 0ull, n);
@@ -506,6 +542,7 @@ void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x,
   if (t_alone) return;
   Fault fault;
   feeds(to->pResource, from->pResource);
+  copied_into(self, to->pResource);
   if (auto* l = list_of(self); l && l->active && writes_own(to->pResource, from->pResource)) {
     const auto t = at(*to), f = at(*from);
     real<&L::CopyTextureRegion>(l->right.Get(), &t, x, y, z, &f, box);
@@ -516,6 +553,7 @@ void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   if (t_alone) return;
   Fault fault;
   feeds(to, from);
+  copied_into(self, to);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
 }
 void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {

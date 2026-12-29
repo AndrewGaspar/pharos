@@ -473,6 +473,26 @@ int picture(UINT frames, double stand, const char* file) {
   shared_picture = committed(def, texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
   CHECK(shared_picture->SetName(L"planted picture"));
 
+  // EYES_OWNER=1: two textures in the same memory, the older one written last (frame 20; the newer one in frame 10), from then on only read, and the aliasing
+  // barriers name nobody, as Resynced's. The right eye has to get the older one's content.
+  const bool owners = getenv("EYES_OWNER");
+  ComPtr<ID3D12Heap> targets_heap;
+  ComPtr<ID3D12Resource> older, newer_one, unused_map;  // and a square depth map there that nobody uses: the log has to name it
+  D3D12_CPU_DESCRIPTOR_HANDLE pair_views[2]{};
+  if (owners) {
+    const D3D12_HEAP_DESC th{1 << 20, {D3D12_HEAP_TYPE_DEFAULT}, 0, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES};
+    CHECK(dev->CreateHeap(&th, IID_PPV_ARGS(&targets_heap)));
+    const auto a = texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), b = texture(16, 16, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    const auto map_desc = texture(64, 64, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    CHECK(dev->CreatePlacedResource(targets_heap.Get(), 0, &map_desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr, IID_PPV_ARGS(&unused_map)));
+    CHECK(dev->CreatePlacedResource(targets_heap.Get(), 0, &a, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&older)));
+    CHECK(dev->CreatePlacedResource(targets_heap.Get(), 0, &b, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&newer_one)));
+    for (UINT i = 0; i < 2; ++i) {
+      pair_views[i] = {rtv.ptr + SIZE_T(6 + i) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
+      dev->CreateRenderTargetView(i ? newer_one.Get() : older.Get(), nullptr, pair_views[i]);
+    }
+  }
+
   // EYES_DLSS=N: from frame N on the picture goes through "DLSS" (anvil12_ngx_standin.cpp), called as Streamline calls the driver's.
   const bool upscales = getenv("EYES_DLSS");
   const UINT upscales_from = upscales ? UINT(atoi(getenv("EYES_DLSS"))) : 0;
@@ -892,6 +912,20 @@ int picture(UINT frames, double stand, const char* file) {
       l->SetPipelineState(show.Get());
       l->SetGraphicsRootDescriptorTable(0, shown(base + show_table3));
       l->DrawInstanced(4, 1, 0, 0);
+    }
+    if (owners && (frame == 10 || frame == 20)) {
+      auto* r = frame == 10 ? newer_one.Get() : older.Get();
+      const float tint[4] = {frame == 10 ? 1.f : .2f, .8f, .4f, 1};
+      alias(l, nullptr, nullptr);
+      l->DiscardResource(r, nullptr);
+      l->ClearRenderTargetView(pair_views[frame == 10], tint, 0, nullptr);
+      if (frame == 20) change(l, r, target, from);
+    }
+    if (owners && frame > 20) {
+      const D3D12_TEXTURE_COPY_LOCATION t{colour.Get()}, f{older.Get()};
+      change(l, colour.Get(), target, to);
+      l->CopyTextureRegion(&t, 300, 40, 0, &f, nullptr);
+      change(l, colour.Get(), to, target);
     }
     const bool anew = (levels && upscales && (frame == 100 || frame == 130 || frame == 160)) || frame == other_kind;
     if (anew) {

@@ -152,6 +152,15 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
+  # Two textures in the same memory, the older one written last: that one's content has to reach the right eye, when 3D comes on and when it starts again.
+  EYES_OWNER=1 run owner-plain none picture 200 0 eye
+  EYES_OWNER=1 EYES_NEW=100 run owner 'stereo=1 after=40 distance=0' picture 200 0 eye
+  [[ $(left owner) == "$(left owner-plain)" ]] && all_equal owner 90 || bad "of two textures in the same memory the wrong one reaches the right eye"
+  said owner "a square depth map isn't copied: no name, a texture 64x64x1, format 40, .*; its memory has no name, a texture 64x36x1" || bad "the log doesn't name a depth map that is left out"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_OWNER=1 run owner-newest 'stereo=1 after=40 distance=0 fault=owner' picture 200 0 eye; broken=
+    all_equal owner-newest 90 && bad "nobody notices that the newest of two textures in the same memory is copied, not the last one used"
+  fi
   # The groups of rules, switched while it runs: with `own` off, one row stays where the left eye's is.
   EYES_SCRIPT='100:groups=main 180:groups=main,own' run groups 'stereo=1 after=40 distance=0.1' picture 260 0 eye
   same groups beside-long 6 3 && bad "switching a group of rules off changes nothing"

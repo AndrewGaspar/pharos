@@ -42,7 +42,7 @@ struct Settings {
   // may still read what was moved by the old ones; history: both eyes' DLSS share one;
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays } fault{};
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner } fault{};
 };
 extern Settings g_set;
 
@@ -138,7 +138,9 @@ struct Res {
   // A texture's state after all that was submitted: one for all parts, or one for each. A buffer's ends with each submission.
   std::vector<UINT> state;
   std::vector<UINT> right_state;  // the copy's: the right eye's lists aren't submitted all the time
-  UINT64 activated{};   // of those that share memory the last one has the content
+  // Of those that share memory the last one has the content. Resynced's aliasing barriers name nobody (captured), so every barrier for a resource counts, and
+  // each discard, clear and copy into it: only the one that has the memory may be used.
+  UINT64 activated{};
   ID3D12Resource* twin() const { return written ? right.Get() : nullptr; }
 };
 struct View {
