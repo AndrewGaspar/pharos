@@ -398,10 +398,11 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 ### Rain and debris: the particle draws
 
 - *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
-- *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. So the visible streaks are probably the 44 unnamed particle draws.
-- *Captured:* those take their camera from **row 9** of a 512-byte block, this view's view-projection.
-- **r17 says nothing about this.** Its list held only the G-buffer's shaders, and none of the 24 blocks of the particle draws was among the moved ones. In one eye it can't be seen either, because the rain falls on between two pictures.
-- Moving rows 9 and 13 did no harm in 40 blocks at 0.5 m. A group `particles` with row 9 is the next step. The search recognises row 9 in all of these blocks. In 16 of the draws it doesn't recognise row 13, but they write no motion vectors.
+- *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
+- *Captured (r17):* those 44 draws have a matrix to the picture in **row 9** of a 512-byte block. In 20 it is the camera's own. **In 24 it carries an object too,** and our search skips those, because it only accepts matrices with the camera at their centre.
+- **To build:** the clip-space rule (below, "Lantern light") for row 9 of these draws, chosen by their shaders. It fits both kinds.
+- *Ruled out (live, r16's log):* a picture that both eyes share. Everything the GPU writes, so also the half-size target of the rain, had a copy for the right eye; the log would have named a failure.
+- **r17 says nothing about this.** Its list held only the G-buffer's shaders, and none of the 24 blocks of the particle draws was among the moved ones. In one eye it can't be seen either, because the rain falls on between two pictures. It needs the second-eye build.
 
 ### Lantern light
 
@@ -410,14 +411,14 @@ Reading those shaders would settle it without a run: about 20 pipelines, whose s
 - *Captured (r17):* lamps go through `TiledZBinLights…`: each light's volume is drawn into a 160x90 target. A frame at sea had a handful of such draws.
 - *Static:* the vertex shader takes the volume to the picture with the matrix in rows 0 to 3 of `b0/space3`, one block per light, made by the CPU. Our search doesn't recognise it, because the light's own place is in it.
 - *Inferred:* the right eye therefore gets the left eye's tiles. Where a light's tiles end too early, it is missing: square dark patches.
-- **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for the row 0 of these shaders.
+- **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
 - With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
 
 ### Steps to get there
 
 | | What | Known | Needs a run or capture | Passes if | Risk |
 |---|---|---|---|---|---|
-| P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
+| P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, the clip-space rule for row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
 | P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0 | above | the run itself; raw values of the decals' `b0/space4` | no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
 | P4 | **Submission under 0.44 ms:** reading is two thirds of it | measured above | timers in the game | the log's three figures add up to less | none for the picture |
