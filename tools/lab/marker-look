@@ -31,6 +31,7 @@ yours, net=quiver-only, without a graphics profile; it gets display=<size>@165 a
                 the world", get there and create OUT/world. entry-3d then goes on as hand for 10 minutes, for an alerted enemy. Its instance needs the save
                 odyssey-atlantis-bow, file.aegis=install:aegis.ini and log_file=run:aegis.log. The hang's record isn't asked: it was Origins' head window
   --mod DIR (build/mod)   the package to look at; it must have the verb uidump
+  --save NAME      another lab save than these
   --instance NAME (pharos-hang)   --out DIR (build/marker-look)
   --gate DIR (~/.cache/pharos-hang/out)   --free CMD (~/.cache/ac-dlss-scratch/free-to-launch)   --dry   check, launch nothing
   --beat FILE   ask no --free: somebody else says every 30 s that nobody plays by touching FILE
@@ -51,7 +52,7 @@ starts = {"alert": {}, "hand": {}, "labels": {}, "fort": {}, "markers": {}, "win
           "entry-3d": {"stereo.mode": "auto", "stereo.output": "auto"}, "entry-2d": {"stereo.mode": "auto", "stereo.output": "auto"}}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/marker-look"), ("gate", "~/.cache/pharos-hang/out"),
-                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("size", "3840x2160"), ("game", "origins"), ("build", hang_record.build)):
+                      ("free", "~/.cache/ac-dlss-scratch/free-to-launch"), ("beat", ""), ("on", ""), ("report", ""), ("save", ""), ("size", "3840x2160"), ("game", "origins"), ("build", hang_record.build)):
     p.add_argument("--" + name, default=str(default))
 p.add_argument("--dry", action="store_true"); p.add_argument("launch", nargs="*")
 if {"-h", "--help"} & set(sys.argv): sys.exit(__doc__)
@@ -61,6 +62,7 @@ W, H = map(int, a.size.split("x"))
 if a.game not in ("origins", "odyssey"): sys.exit(__doc__)
 origins = a.game == "origins"
 ref, port, save = ("ubisoft:3539", "pharos", "story-alexandria-port") if origins else ("ubisoft:5059", "aegis", "odyssey-atlantis-bow")
+save = a.save or save  # with hand: odyssey-fort-nisaia stands at the gate of a fort full of soldiers (Continue in the main menu)
 if not origins and not set(a.launch) <= {"labels", "fort", "hand", "entry-3d", "entry-2d"}: sys.exit("in Odyssey only labels, fort, hand, entry-3d and entry-2d")
 if origins and {"labels", "fort"} & set(a.launch): sys.exit("labels and fort are Odyssey's")
 # What quiverd's playon.rs (`tell`) sets for the two entries; QUIVER_DISPLAY_TRACKING comes with xr alone.
