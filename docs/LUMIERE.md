@@ -240,7 +240,7 @@ FG, also verify a fresh write in AA Off and in each stereo eye.
 
 ### The minimap in 3D
 
-In 3D the minimap shows no map, only a dark field with a horizon across it; its frame, arrow and icons are right (live, dev.16 and dev.18, 2026-12-28, 3840x1080,
+Up to dev.18 the minimap showed no map in 3D, only a dark field with a horizon across it; its frame, arrow and icons were right (live, dev.16 and dev.18, 2026-12-28, 3840x1080,
 same spot as r116; flat it is right in both). The cause, from the captures of earlier runs:
 
 - The game draws the map after the scene, in 14 to 19 draws into a 256x256 RGBA8 target of its own, and then the HUD (r116 cap-001, r106 cap-001).
@@ -252,7 +252,7 @@ same spot as r116; flat it is right in both). The cause, from the captures of ea
 Syndicate has the same 256x256 pass but binds a buffer of its own for it, in 3D too (r116 cap-001: map 656 bytes, HUD then still 768), and its minimap looks the same
 flat and in 3D (dev.21 and dev.22).
 
-**The fix** (Lumière dev.19, Gaslight dev.23; live in Unity on 2026-12-28, one place): `camera_uploaded` puts the game's buffer back for the map's camera too (`map_camera`,
+**The fix** (Lumière dev.19, Gaslight dev.23; live in Unity on 2026-12-28, r176, one place: the whole map in both eyes): `camera_uploaded` puts the game's buffer back for the map's camera too (`map_camera`,
 `src/ports/anvil11_stereo_camera.h`): orthographic and straight down. The shadow cascades, and render-size cameras in Syndicate, are orthographic but tilted. They
 are left as they are: an eye never moves them anyway, and giving the buffer back there could leave a world draw after them without its eye.
 Offline check on every b2 the captures of both games recorded (`tools/lumiere/flat_camera_check.py` | `flat_camera_check`): all 152 and 288 bindings of the map's

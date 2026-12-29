@@ -6,6 +6,15 @@ Gaslight, the Syndicate D3D11 port, has DLSS Super Resolution in its development
 
 Lumière 0.1.0-dev.19 (17b7d4a17c80) and Gaslight 0.1.0-dev.23 (cd5cbe549791), shipped to rayblaster on 2026-12-28 (not to the laptop, which keeps Gaslight dev.19, nor the Deck): dev.18 and dev.22 with Unity's minimap in 3D ([LUMIERE.md](LUMIERE.md), "The minimap in 3D"). In the code of both ports only that changed. Run on the RTX 5090 at 3840x1080 and 90 Hz with 2x: flat with and without HDR and in 3D without HDR, 45.0 rendered and 90.0 shown in both games, also after switching frame generation off and on live; no failed frame, no driver error. Unity's minimap shows the map in both eyes (seen in one place). Not run: Eagle Vision, 3D with HDR, other cards.
 
+One start each in every mode on 2026-12-28 (Syndicate r222 to r225, Unity r174 to r177; nothing else running), rendered/shown fps with frame generation on for 30 s, then for 20 s after switching it off and on:
+
+| | HDR, before | HDR, new | 3D, new | Flat SDR, new |
+|---|---|---|---|---|
+| Syndicate (dev.21, dev.23) | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 |
+| Unity (dev.16, dev.19) | 43.8/87.6, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 | 45.0/90.0, 45.0/90.0 |
+
+With frame generation off every run held 90. Flat SDR and 3D before are in the next table.
+
 Lumière 0.1.0-dev.18 and Gaslight 0.1.0-dev.22, 2026-12-28, not shipped (dev.19 and dev.23 were): in SDR and 3D a thread of its own shows the frames. RTX 5090, 3840x1080 at 90 Hz, 2x, DLSS, one start each, rendered/shown fps with frame generation on, then again after switching it off and on:
 
 | | Flat, before | Flat, new | 3D, before | 3D, new |
