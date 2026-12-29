@@ -891,7 +891,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | no | Lab builds only, nothing shipped, and no moved picture yet. A build that moves the view hung the card at 0.5 m (r8). Its successor lost the device while loading, before any move, with our GPU marks on (r13); whether the marks, the game or the driver did it isn't known. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "no stereo names in the executable, no public mention"; r8, r13 |
+| Stereo 3D | no | Lab build only, nothing shipped. Both eyes are drawn at up to 0.065 m, in photo mode and in the running game (r16, live, 2026-12-28), at about 56 pairs a second at 1080p. In the right eye rain has no depth, edges are jagged and lamps leave square dark patches. No DLSS in 3D yet, and no output for a 3D display. | [STEREO_PLAN.md](STEREO_PLAN.md) "Playable on the Odyssey 3D"; r16 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -983,7 +983,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Measure the generated pictures of both eyes in Mirage (the check works in 2D only) | Mirage | 4 | 2 | 6 | nobody |  |
-| Add: Stereo 3D | Shadows, Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
+| Add: Stereo 3D | Shadows | 5 | 5 | 5 | nobody | a mod that loads in the game |
+| Second eye in Resynced: rows 9 and 13, light clusters, then DLSS per eye and output for the Odyssey 3D (STEREO_PLAN.md, P1 to P6) | Black Flag Resynced | 5 | 5 | 5 | nobody | a mod that loads in the game |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
 | Check live: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
 | Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
