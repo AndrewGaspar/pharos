@@ -1,4 +1,5 @@
 #pragma once
+#include <wrl/client.h>
 #include <d3d11.h>
 #include <dxgi.h>
 
@@ -26,6 +27,8 @@ namespace aco { struct FgInputs; struct FgSceneRegion; }
 //    of its 2x MSAA target with scaled viewports, so the HUD is drawn sharp at D.
 namespace anvil11::hdr { struct FgMotion; struct RenderLayout; }
 namespace anvil11::sr {
+// The size of the back buffer the game has now, without HDR (false: none yet, or HDR owns it).
+bool game_buffer_size(unsigned* width, unsigned* height);
 #ifdef ANVIL11_STEREO_REPLAY
 bool stereo_native_frame();
 float stereo_projection_zoom();
@@ -106,6 +109,11 @@ void swapchain_created(IDXGISwapChain* sc);
 // The game's ResizeBuffers: returns true when handled here (the result in *hr).
 bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags, HRESULT* hr);
 bool get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out);
+// [fg] present_thread=1, read at start: SDR frames, flat and 3D, are drawn into a texture of ours, and the
+// present thread shows them. The game's thread then doesn't wait between a generated and a rendered frame.
+bool present_threaded();
+// What our finished frames are drawn into: the swapchain's buffer, or the present thread's texture.
+Microsoft::WRL::ComPtr<ID3D11Texture2D> present_target(IDXGISwapChain* sc);
 void adjust_desc(IDXGISwapChain* sc, UINT* w, UINT* h);
 // Display modes: while SR renders below the display size, the game is shown every mode scaled by
 // the render scale, so it picks the render size as its resolution and sizes its targets from it.
