@@ -736,24 +736,35 @@ The dark flying pieces shifted by 0 pixels in four of four places. **With the gr
 
 **Moving rows 6 and 7 is not the cure.** Each eye would then have its splashes on the right surface, but at the same place *in the picture*, so on different spots of the surface. They would seem to float at the screen's depth.
 
-**Cure, to build: one simulation for both eyes** (`[eyes] share=splashes`, live, empty at first).
+**Cure, built on 29 December 2026, not run in the game: one simulation for both eyes** (`[eyes] share=splashes`, live, off by default; `src/ports/anvil12_eyes_particles.cpp`).
 
-1. In the left list, right after `SplashGPUSpawnBirth`, copy three buffers into the right eye's: the particles (128 MB), the counters (320 KB) and the events (128 KB).
-2. In the right list leave out those four passes, and the clear of the counters before them. All are in one list (captured), and each right list runs directly after its left one (static, our code), so the copy is in time.
+1. The right list leaves the four passes out. Everything else in it stays, also the clear of the counters before them.
+2. Right after the last pass the left list copies what the passes wrote into a buffer of ours, and the right list, which the card runs next, takes it from there into the right eye's own buffers. Four buffers: particles (128 MB), counters (320 KB), events (128 KB) and a fourth that only `SplashGPUUpdate` writes (`u4/space1`; found when building, static).
 3. Everything after that stays per eye: `SplashGPUPrepareRender…`, sorting, lighting, drawing.
 
-- Cost: one copy of 128 MB, about 0.1 to 0.3 ms (calculated), less what the four passes cost, which nobody has timed. If it is too much, copy only the part in use.
-- Goes back to two simulations if one of the passes, the list or a buffer isn't as expected; one line in the log.
-- *Test in software first:* particles born at random places in the picture, in front of an edge. Without the switch the test must find unmatched ones, with it none.
+- **Which passes, and where they write,** the row list says (`watch particles`, made by `tools/lab/view-rows` from the shaders' names). `SplashGPUStateReset` and `SplashGPULargeSpawn` read nothing of an eye's (static) and stay with both.
+- **Why through a buffer of ours:** the counters lie in memory that something else takes over later in the same list, and the right list clears its own counters first. So a copy straight into the right eye's buffers would come too early for one and too late for the other. It also means that the left list never names the right eye's buffers, which may be gone while it still waits.
+- **"Right after"** means before the next work of any other kind: another pipeline, a draw, a copy, a clear, a barrier that changes one of these buffers or hands memory over, the end of the list. Only what prepares the next pass may come between.
+- **Threads:** Resynced records its lists on many threads. The left list and its right one are always recorded by the same call, so what is left out and what is copied is decided and kept per list, and nothing depends on another thread. On the queue each right list runs directly after its left one.
+- **When it doesn't share:** each pass is judged for itself. If one place it writes to isn't a buffer with a copy, or the list isn't a direct one, or a condition (predication) is on, or there is no memory, the pass runs for both eyes, from what the passes before it have left, and the log says so once. Just before the lists are sent the views are looked up again. If one was written anew since, or the passes come on a second queue, sharing ends for the run: at most that one frame has particles from the wrong buffer.
+- **Cost:** two copies of 129 MB, 0.2 to 0.35 ms on the RTX 5090 (calculated), less what the four passes cost, which nobody has timed; and 144 MB of video memory. If it is too much, copy only the part in use.
+- **Checked in software** (`tools/lab/eyes-test`, `drops-*`): particles born, and bouncing, by the depth that the simulating eye sees of a fence before a wall, with a camera that no rule moves. Two sets, recorded by two threads at once, one in tiles, both with counters whose memory is taken over in the same list.
+  - Planted fault: without the switch the right eye has particles of its own; up to 36,706 of 230,400 pixels differ from the left eye's particles seen from beside. With it at most 8 pixels, by 1 of 255. The left eye doesn't change in either case.
+  - Also: at distance 0 both eyes are equal in all frames; on and off while it runs; 3D off and on again; a pass that can't be shared, alone and behind one that is; a view written anew. The Vulkan validation layer says nothing that it doesn't say without the switch.
+  - Three faults put into the code by hand were found: a copy that comes only when the list ends, one record for all lists instead of one each, a copy from the wrong place. **Not found by it:** a transition barrier that isn't waited for. The driver doesn't check the states of buffers, so that part rests on reading the code.
+  - Once on the laptop's AMD card too (29 December 2026, all of `eyes-test picture`, no fault in the kernel's log); of the splash cases only the plain ones run there. Without the switch up to 49,085 pixels differ, with it none; at distance 0 both eyes are equal in 194 of 194 frames.
+  - Not measured: what the added checks in the recording calls cost the game's threads.
 - The rain simulation takes new drops from a table through one shared counter, so the order of the GPU's threads decides, and the two eyes' drops can drift apart (static). Not seen so far. The same cure would fit.
 
-**What one run in the running game has to show** (no new build needed; `finish` and photo mode don't help):
+**What one run in the running game has to show.** `./live3 splash GROUPS` takes all of it at one place in about 40 to 55 s; it needs a build that knows the key and a row list made since. Photo mode doesn't help: the simulation stands still there.
 
 | | Take | If this is the cause | If not |
 |---|---|---|---|
 | 1 | two pairs at distance 0, at least 10 s after 3D came on | no surplus in either eye: camera and depth are the same | a surplus stays: the two simulations drift apart by themselves. The same cure helps |
 | 2 | two pairs at 0.065 m, same place | the surplus is back, beside left edges | |
-| 3 | the 520-byte block of `SplashGPUSpawnBirth` in the same frame, written down by a `look` rule (one line in the row list) | row 7 is the left camera in both eyes | |
+| 3 | the 520-byte block of `SplashGPUSpawnBirth` in the same frame, written down by a `look` rule | row 7 is the left camera in both eyes | |
+| 4 | the same with `share=splashes`, 7 s later | no surplus; the log says 3 or more passes run once and 1 copy a frame | the surplus stays though the log says so: the cause is another one |
+| 5 | the same with `share=` again | the surplus is back | |
 
 ### Why the right eye's DLSS history began anew by itself
 
@@ -987,7 +998,7 @@ buffers, and one that gives each copy its own memory about 7.2 GB before those. 
 - So the card works 6.6 ms longer for the second eye, and waits 1.2 ms longer. Filling all of its waiting would give 74 pairs at most; only less work on the card gives more than that.
 - Our own work at submission is 1.0 ms a pair (0.13 finding, 0.78 reading, 0.11 moving and writing). It is about as long as the additional waiting, so it may be its cause (inferred). A change of 0.07 ms there didn't show in r20.
 - The clock stays at its top and the power is low for this card. That fits work that isn't pixel shading: culling, geometry, many small passes that wait for each other (inferred).
-- Not known: which thread of the game the card waits for, and the same figures at 3840x2160. `[times]` in the one-eye build would give the time of each pass, and nobody has run it in Resynced. **Take it before step 2 below is built.**
+- Not known: which thread of the game the card waits for, and the same figures at 3840x2160. `[times]` in the one-eye build would give the time of each pass, and nobody has run it in Resynced. **It is agreed as the last step of P10's start, before step 2 below is built.**
 
 **The CPU's part.** The game records about 10,900 to 13,100 calls a frame, and we record each a second time on the game's own threads (counted in three captures). 15 to 17 % of them belong to drawing into the light views. What a call costs hasn't been measured. At 0.1 to 0.3 microseconds (assumed) the second recording is 1 to 4 ms of thread time, spread over several threads, and leaving out the light views saves 0.2 to 0.6 ms of that. How much of it shortens a frame is unknown.
 
@@ -1023,7 +1034,7 @@ The right list leaves out the clears, discards and draws into such a map. Before
 
 | | What | Switch, empty at first | Taken only if | Goes back to drawing when |
 |---|---|---|---|---|
-| 1 | Particles: one simulation for both eyes, see "White splashes in the right eye" | `[eyes] share=splashes` | the four passes, the clear before them and the three buffers are found in one list, in the known order | anything there is different, or a pass between writes one of the buffers |
+| 1 | Particles: one simulation for both eyes, see "White splashes in the right eye" | `[eyes] share=splashes` | built, not run in the game: every place that a pass writes to is a buffer with a copy | a pass isn't as expected; for the whole run if a view changes after recording |
 | 2 | Shadow maps: the sun's cascades first, then the fog's sun map, then the others | `[eyes] share=shadows` | depth only, square, at least 512; every draw into it has a block with a camera that isn't the main one; drawn on the direct queue | a draw into it has the main camera, or no block that we know; another texture in the same memory is used in the same list |
 | 3 | Cube maps, then the independent sky and ocean passes | `[eyes] share=shadows,cubes` | every pass that writes the texture is on a list of names, made from the shader bank and the captures | any other pass writes it |
 
@@ -1031,7 +1042,7 @@ The right list leaves out the clears, discards and draws into such a map. Before
 - **Proof before it counts:** `share_check=1` draws the right eye's map as today, compares it with the left's on the card and logs how many texels differ. A map with a difference is never shared. That also shows whether the culling before it really gives the same for both eyes. The first run in the game uses only this, so the picture can't change.
 - **Test program, in software first:** a light's view in a list that draws, reads and hands back; a map drawn over several lists; a map whose memory is used again. As cases that must fail: a map drawn with the main camera, a copy left out, a copy in the wrong order.
 - **Passes if** both eyes look as before (the pair's difference within its usual noise), no Xid, and a pair is at least 2 % faster, as milestone 10 asks. Particles pass if no splash of the running game is in one eye only beyond what photo mode shows, and a pair isn't slower.
-- `share_check` for particles compares the three buffers after both simulations. At distance 0 it says whether they drift apart by themselves.
+- Particles have no `share_check`: their two simulations are known to differ, so there is nothing to compare. The pair at distance 0 says whether they drift apart by themselves.
 - **After that:** row 65 and skinning, and the culling of the lights' views, once `[times]` says what they cost.
 
 ## Sharing ray-traced lighting between the eyes

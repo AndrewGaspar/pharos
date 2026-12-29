@@ -253,7 +253,7 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   visible = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables * table, true);
-  staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16 * table, false);
+  staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32 * table, false);
   rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }
@@ -411,7 +411,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -419,10 +419,10 @@ int picture(UINT frames, double stand, const char* file) {
     else d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, d.Buffer = {first, n, stride, D3D12_BUFFER_SRV_FLAG_NONE};
     dev->CreateShaderResourceView(r, &d, place(staging.Get(), t * table + 2 + i));
   };
-  const auto uavs = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT n) {
+  const auto uavs = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT n, UINT64 first = 0) {
     D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
     if (!n) d.Format = DXGI_FORMAT_R8G8B8A8_UNORM, d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    else d.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, d.Buffer.NumElements = n, d.Buffer.StructureByteStride = stride;
+    else d.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, d.Buffer.FirstElement = first, d.Buffer.NumElements = n, d.Buffer.StructureByteStride = stride;
     if (n && !stride) d.Format = DXGI_FORMAT_R32_TYPELESS, d.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     dev->CreateUnorderedAccessView(r, nullptr, &d, place(staging.Get(), t * table + 8 + i));
   };
@@ -472,6 +472,33 @@ int picture(UINT frames, double stand, const char* file) {
   srv(light_table, 1, lamp_places[0].Get(), 16, 0, 512 * lamp_size / 16), srv(light_table, 3, lamp_shadows[0].Get(), 4, 0, 512 * shadow_size / 4);
   shared_picture = committed(def, texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
   CHECK(shared_picture->SetName(L"planted picture"));
+
+  // EYES_PARTICLES=1: two sets of particles, simulated by the lists of two workers at once, with what Resynced's have: tiles, a clear of the counters
+  // before, and memory that something else takes over behind them. The camera that simulates is always the left eye's: with STAND this is what one
+  // simulation for both eyes looks like from beside. 2: from frame 100 on a view is written anew after the pass that uses it was recorded.
+  const int drops_of = getenv("EYES_PARTICLES") ? atoi(getenv("EYES_PARTICLES")) : 0;
+  constexpr UINT drop_count = 256, before_them[2] = {0, 32};  // the second set's view doesn't begin where the buffer does
+  auto depths = compute("depths"), drop_clear = compute("drop_clear"), drop_update = compute("drop_update"), drop_birth = compute("drop_birth"), drop_light = compute("drop_light");
+  auto drop = graphics("drop", "plain", false);
+  ComPtr<ID3D12Resource> depth_picture, particles[2], counters[2], scrap[2], lights_of[2];
+  if (drops_of) {
+    depth_picture = committed(def, small, uav);
+    uavs(depth_table, 4, depth_picture.Get(), 0, 0);
+    const auto drops_desc = buffer(65536, true), counters_desc = buffer(256, true);
+    CHECK(dev->CreateReservedResource(&drops_desc, read, nullptr, IID_PPV_ARGS(&particles[0])));
+    const UINT drops_tile = 7;
+    queue->UpdateTileMappings(particles[0].Get(), 1, &origin, &region, buffers.Get(), 1, nullptr, &drops_tile, &tile_count, D3D12_TILE_MAPPING_FLAG_NONE);
+    particles[1] = committed(def, buffer((drop_count + 32) * 16, true), read);
+    for (UINT s = 0; s < 2; ++s) {
+      CHECK(dev->CreatePlacedResource(buffers.Get(), 327680 + s * 65536, &counters_desc, uav, nullptr, IID_PPV_ARGS(&counters[s])));
+      CHECK(dev->CreatePlacedResource(buffers.Get(), 327680 + s * 65536, &counters_desc, uav, nullptr, IID_PPV_ARGS(&scrap[s])));
+      lights_of[s] = committed(def, buffer(drop_count * 4, true), uav);
+      srv(simulate_table + s, 2, depth_picture.Get(), 0, 0, 0), uavs(simulate_table + s, 5, particles[s].Get(), 16, drop_count, before_them[s]);
+      uavs(simulate_table + s, 1, counters[s].Get(), 0, 64), uavs(simulate_table + s, 0, lights_of[s].Get(), 4, drop_count);
+      uavs(scrap_table + s, 1, scrap[s].Get(), 0, 64);
+      srv(drop_table + s, 1, particles[s].Get(), 16, before_them[s], drop_count), srv(drop_table + s, 3, lights_of[s].Get(), 4, 0, drop_count);
+    }
+  }
 
   // EYES_DLSS=N: from frame N on the picture goes through "DLSS" (anvil12_ngx_standin.cpp), called as Streamline calls the driver's.
   const bool upscales = getenv("EYES_DLSS");
@@ -700,11 +727,17 @@ int picture(UINT frames, double stand, const char* file) {
       const UINT whole[4] = {3, 1, 4, 1};  // no matrix: such a row must stay
       memcpy(own + 112, whole, sizeof(whole));
     }
+    const UINT simulates_at = 851968 + (frame % 16) * 8192;
+    if (drops_of) {
+      const auto theirs = scene(camera_at(frame), 0);
+      memcpy(mapped + simulates_at, theirs.v.data(), scene_size);
+      for (int r = 0; r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
+    }
     memcpy(mapped + at + own_at, own, sizeof(own));
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + at, scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at, 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + (t >= depth_table && t < scrap_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at, 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -773,6 +806,15 @@ int picture(UINT frames, double stand, const char* file) {
       l->CopyBufferRegion(lamp_places[i].Get(), 0, upload.Get(), lamps_at, lamp_count * lamp_size);
       change(l, lamp_shadows[i].Get(), to, read), change(l, lamp_places[i].Get(), to, read);
     }
+    if (drops_of) {
+      for (UINT s = 0; !frame && s < 2; ++s) {
+        change(l, particles[s].Get(), read, to);
+        l->CopyBufferRegion(particles[s].Get(), before_them[s] * 16, upload.Get(), zeros, drop_count * 16);
+        change(l, particles[s].Get(), to, read);
+      }
+      dispatch(l, depths.Get(), depth_table, 8, 5);
+      change(l, depth_picture.Get(), uav, read);
+    }
     cull_now(l, 48);
     done_writing(l);
     change(l, instances.Get(), uav, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -797,6 +839,24 @@ int picture(UINT frames, double stand, const char* file) {
       threads.emplace_back([&, w] {
         auto* g = worker[w].open(slot);
         graphics_state(g);
+        if (drops_of && w < 2) {
+          const auto simulate = [&](ID3D12PipelineState* p, UINT t, UINT x, UINT number, UINT value) {
+            const UINT c[2] = {number, value};
+            g->SetComputeRoot32BitConstants(1, 2, c, 0);
+            dispatch(g, p, t + w, x, 1);
+          };
+          alias(g, scrap[w].Get(), counters[w].Get());
+          change(g, particles[w].Get(), read, uav);
+          simulate(drop_clear.Get(), simulate_table, 1, 0, 0), done_writing(g);
+          simulate(drop_update.Get(), simulate_table, drop_count / 64, 0, 0), done_writing(g, particles[w].Get());
+          simulate(drop_birth.Get(), simulate_table, 1, frame + w * 7, 0);
+          if (w) change(g, particles[w].Get(), uav, read), change(g, particles[w].Get(), read, uav);  // no other work before the barrier
+          else done_writing(g);
+          simulate(drop_light.Get(), simulate_table, drop_count / 64, 0, 0);
+          alias(g, counters[w].Get(), scrap[w].Get());
+          simulate(drop_clear.Get(), scrap_table, 1, 0, 9);
+          change(g, particles[w].Get(), uav, read), change(g, lights_of[w].Get(), uav, read);
+        }
         g->SetPipelineState(one.Get());
         for (UINT i = 48 + w; i < 60; i += workers) g->SetGraphicsRoot32BitConstant(1, i, 0), g->DrawInstanced(4, 1, 0, 0);
         CHECK(g->Close());
@@ -881,6 +941,17 @@ int picture(UINT frames, double stand, const char* file) {
       l->DrawInstanced(4, lamp_count, 0, 0);
       for (int i = 0; i < (lights == 2 ? 2 : 1); ++i) change(l, lamp_shadows[i].Get(), read, to), change(l, lamp_places[i].Get(), read, to);
     }
+    if (drops_of) {
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(drop.Get());
+      for (UINT s = 0; s < 2; ++s) {
+        l->SetGraphicsRootDescriptorTable(0, shown(base + drop_table + s)), l->SetGraphicsRoot32BitConstant(1, s * 11, 0);
+        l->DrawInstanced(4, drop_count, 0, 0);
+        change(l, lights_of[s].Get(), read, uav);
+      }
+      change(l, depth_picture.Get(), read, uav);
+    }
     if (plant) {
       change(l, image[1].Get(), uav, from);
       l->CopyResource(shared_picture.Get(), image[1].Get());
@@ -961,6 +1032,11 @@ int picture(UINT frames, double stand, const char* file) {
     change(l, colour.Get(), from, target);
     CHECK(l->Close());
 
+    if (drops_of == 2 && frame >= 100) {
+      uavs(simulate_table2, 5, particles[1].Get(), 16, drop_count);
+      dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + simulate_table2) * table + 13), place(staging.Get(), simulate_table2 * table + 13), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      uavs(simulate_table2, 5, particles[1].Get(), 16, drop_count, before_them[1]);
+    }
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();
     all[workers + 1] = last.list.Get(), all[workers + 2] = out.list.Get();

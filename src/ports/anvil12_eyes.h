@@ -174,6 +174,7 @@ struct Root {
     D3D12_ROOT_PARAMETER_TYPE type{};
     UINT base{}, space{};
     std::vector<ConstantRange> constants;
+    std::vector<ConstantRange> writes;  // unordered access views
   };
   std::vector<Param> params;
 };
@@ -184,6 +185,7 @@ struct Pipeline {
   std::string shaders;   // digests
   bool blurs{};          // the game's motion blur
   bool rays{};           // asks for rays: Resynced has no ray tracing pipelines, only such compute shaders
+  std::vector<rows::Slot> simulates;  // where it writes, if it is a pass of the particles' simulation that both eyes may share
 };
 struct Queries {
   ComPtr<ID3D12QueryHeap> right;  // visibility only
@@ -303,6 +305,33 @@ void fill(const std::vector<Records*>& all, const camera::Main& camera, double d
 void report(double frames);
 void forget();  // with the GPU idle
 }  // namespace lamps
+
+// One simulation of particles for both eyes ([eyes] share=splashes), anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
+// the thread that records it.
+namespace particles {
+struct Range {
+  Res* res;
+  UINT64 from, to;
+};
+struct Shared {  // by one list since its Reset
+  struct Seen {  // the view that a pass wrote through, when it was recorded
+    const Descriptors* heap;
+    UINT64 at;
+    Range range;
+  };
+  std::vector<Range> pending;    // written by the left list alone, and not in the right eye's buffers yet
+  std::vector<Seen> seen;
+  ComPtr<ID3D12Resource> room;  // large enough for `pending`
+};
+void turn(const std::string& share);
+bool on();
+bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // true: the right list leaves this pass out
+bool touched(const Shared& s, UINT n, const D3D12_RESOURCE_BARRIER* b);  // by one of these barriers, so settle() has to come first
+void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // the caller keeps `room` until the GPU is done
+void check(ID3D12CommandQueue* queue, const Shared& s);  // just before both lists are submitted
+void report(double frames);
+void forget();
+}  // namespace particles
 // The game's DLSS frame generation, held off: anvil12_eyes_framegen.cpp
 namespace framegen {
 void follow();   // before Streamline is loaded

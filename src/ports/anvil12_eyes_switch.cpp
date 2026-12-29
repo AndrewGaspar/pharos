@@ -732,6 +732,7 @@ void read_settings(bool first) {
   g_wish.readers = std::clamp(atoi(text(L"readers", L"99").c_str()), 0, 99);
   g_wish.batch = std::clamp(atoi(text(L"batch", L"16").c_str()), 1, 1024);
   g_wish.tails = atoi(text(L"tails").c_str()) != 0;
+  particles::turn(text(L"share"));
   g_wish.after = unsigned(atoi(text(L"after", L"300").c_str()));
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
   const auto either = [&](const wchar_t* key, const wchar_t* fallback = L"") {
