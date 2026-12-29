@@ -82,7 +82,10 @@ The same ship at night, 1920x1080. No protection message, real saves unchanged, 
   timeout) and nothing moved on screen any more. The unmodified game went through the same steps for over two minutes without a fault (r9), so the hang comes with the build. Which block caused it is unknown
   ([ANVIL12_VIEW.md](ANVIL12_VIEW.md)).
 - **A second device loss, without a move (r13, 2026-12-28).** The view build with GPU marks, distance 0: 0x887A0005 while the save was loading, no Xid. r12, with the passive probe, had just run the same scene for
-  about 4 minutes. Marks, game and driver are all still possible causes ([ANVIL12_VIEW.md](ANVIL12_VIEW.md), "First real hang with marks").
+  about 4 minutes. The same DLL with marks off then loaded five times without a fault (r15), as did the unmodified game (r14). The marks are the main suspect, not proven
+  ([ANVIL12_VIEW.md](ANVIL12_VIEW.md), "What is known about r8 and r13").
+- **The view moves (r15, r17, r18, 2026-12-28).** With ray tracing off: up to 0.5 m in photo mode, real parallax, no Xid. With only the main camera's block moved, masts and rail smear; moving the camera
+  positions of the micropolygon objects' matrices too removes that (r18). At 0.5 m pieces of a cloth are missing ([ANVIL12_VIEW.md](ANVIL12_VIEW.md), "The cure for the smear").
 - **Photo mode is a test bench.** Both sticks open it, Y hides the panel, holding B leaves. The world stands still and keeps being drawn: two pictures differ by 0 px in the median, 3 at most. Its camera
   slides along its own right axis: one short push moved it 0.379 m, with under 0.02 mm in any other direction (camera positions from two captures). That predicts a shift of 494 px divided by the depth in metres.
 - **Ray tracing changes in the world, without a restart.** `gi_mode` is 0 Off, 1 Standard, 2 Extended. Frame times of the unmodified game (r10, `quiver lab gpu`, photo mode, DLSS Quality, 30 s each,

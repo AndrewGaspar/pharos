@@ -9,12 +9,6 @@ main       1  5156   0,1,4,16,32,44,52,57,59,65,83                        *
 # The water tree splits triangles by their size on screen, with this view-projection, and merges them by their distance to row 0 of the
 # main block. Moved apart, the same triangle could split and merge every frame.
 main       3  552    0                                                    CbtClassifyWorldSpaceTriangleArea
-# Candidates for the jagged edges in the right eye (docs/STEREO_PLAN.md), each a group of its own. This camera's place and the previous one's,
-# from which a compute pass makes two matrices for each object that later G-buffer draws read.
-mvpnow     3  196    4                                                    MPHPrecomputeInstanceMVP*
-mvpbefore  3  196    10                                                   MPHPrecomputeInstanceMVP*
-# The previous camera's place and axes. No shader in the bank reads it; the materials' aren't there.
-before     1  5156   8                                                    *
 # Matrices that carry an object: a lamp's volume in its tiles, and rain and debris drawn into half-size targets with 4 samples.
 lamps      3  168    c0                                                   TiledZBinLightsRenderVolume*Shape*
 particles  4  512    c9                                                   unnamed@26,54
@@ -22,9 +16,24 @@ particles  4  512    c9                                                   unname
 look       3  196    0                                                    MPHPrecomputeInstanceMVP*
 look       4  32     0                                                    ClusteredDecalsCullCluster,ClusteredDecalsCullHighCluster
 look       4  48     0                                                    ClusteredDecalsCullZSection
+# Only the place from which the depth pyramid is asked: whether a thing counts as hidden, nothing else. Without them the right eye loses pieces
+# of things beside a nearer one (docs/ANVIL12_VIEW.md, "Pieces missing"). Row 7 or 6 holds the previous camera in the main pass and this frame's
+# in the second pass. mphdepth first and alone, then passdepth. Not run yet.
+mphdepth   4  23700  7                                                    MPHCullInstances*
+mphdepth   4  23684  6                                                    MPHCullClusters*
+# Not the NoOcclusion variants: they don't read row 77, and light views that hold the main camera there use only those.
+passdepth  5  1456   77                                                   IndexedInstanceCulling,IndexedInstanceCullingNoLOD*,IndexedInstanceCullingRiver*,IndexedInstanceCullingShadow*,IndexedInstanceCullingProjectors*,ClusteredInstanceCullingNoClusters*,ClusteredInstanceCullingNoLOD*,ClusteredInstanceCullingProjectors*
+passdepth  3  188    8                                                    TerrainPatch_OcclusionCulling
+# All of the culling's view: also the eye for the level of detail and the planes, which change how many clusters are drawn. r8 moved these and hung.
 mph        4  23700  7,166-197,230-261,294-325,424-615                    MPHCullInstances*
 mph        4  23684  6,165-196,229-260,293-324,423-614                    MPHCullClusters*
 mph        5  23108  193-224,257-288                                      MPHCullBVH*
+# The matrices of the micropolygon objects: the camera's place now, and in the previous frame for their motion. The matrices beside them have
+# no translation. Move both with main: r18 (live) showed that mvpbefore removes the smear of masts and rail; mvpnow changes nothing that shows.
+mvpnow     3  196    4                                                    MPHPrecomputeInstanceMVP*
+mvpbefore  3  196    10                                                   MPHPrecomputeInstanceMVP*
+# The previous view, view to world. No shader in the bank reads it at a fixed row; unnamed ones may. r18: no fault, no visible effect.
+before     1  5156   8                                                    *
 cull       2  15032  899                                                  CullInstancesBinary*
 cull       4  1080   12-27                                                CullPassBatches*Frustum*
 cull       5  304    5                                                    HZBCompute,HZBComputeDatabase
@@ -34,6 +43,7 @@ light      3  2360   1                                                    Deferr
 light      3  6480   5,6                                                  VolumetricFog_*
 light      5  6316   1                                                    VolumetricFog_LightCullmask*
 light      7  112    0                                                    SunSkyModelClouds
+# Neither brings back hair that is missing at 0.4 m and more: a rectangle from the CPU cuts that (docs/ANVIL12_VIEW.md, "Hair").
 hair       3  17384  1-6                                                  HairStrandsCulling
 hair       3  17384  23+45                                                HairStrandsProcessGuide*,HairStrandsWriteGuides*WriteDensityData*
 # The state of these lives on from frame to frame: last, and one at a time.
@@ -46,7 +56,8 @@ unsure     2  256    1                                                    CullPo
 unsure     3  17384  27+45                                                HairStrandsProcessDensityUseHZB*
 unsure     4  256    0                                                    SunFlareOcclusion*,TAAClassificationCullTiles*
 unsure     5  256    0                                                    ClusteredDecalsCullHighCluster*
-# Can't be judged: a camera's place stands there, and the shaders aren't in the bank.
+# The shaders aren't in the bank. Row 9 of the 512-byte blocks is this view's matrix, row 13 the main camera's, probably the previous frame's.
+# r17 moved both for 38 shaders that write motion: no fault, no visible effect.
 materials  2  512    9,13                                                 unnamed
 materials  4  512    9,13                                                 unnamed
 materials  5  512    4,12                                                 unnamed

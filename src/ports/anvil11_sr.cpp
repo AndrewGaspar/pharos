@@ -151,6 +151,7 @@ std::atomic<uint64_t> g_frame{0};  // Presents so far: the index of the frame be
 // The scene's render size (the main camera's row 32 is 1 / it): the back buffer's render size, or the
 // part of it the game draws its scene in (Chain::sw, sh).
 std::atomic<UINT> g_rw{0}, g_rh{0};
+std::atomic<uint64_t> g_buffer_size{0};  // the game's back buffer, width << 32 | height (game_buffer_size)
 std::atomic<UINT> g_dw{0}, g_dh{0};  // the real mode of the last scaled one the game asked for or was asked to switch to (display_size)
 
 bool main_view(const Cam& c) {
@@ -3116,9 +3117,8 @@ DXGI_FORMAT back_buffer_view_format(DXGI_FORMAT format) {
 }
 
 void restore_real_back_buffer(IDXGISwapChain* sc, Chain& chain) {
-  if (FAILED(reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0,
-                                                                            IID_PPV_ARGS(&chain.real_bb))))
-    return;
+  chain.real_bb = present_target(sc);
+  if (!chain.real_bb) return;
   D3D11_TEXTURE2D_DESC desc{};
   chain.real_bb->GetDesc(&desc);
   D3D11_RENDER_TARGET_VIEW_DESC view{};
@@ -3156,9 +3156,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
   const bool owns_hdr_layout = hdr_owner && hdr_owner->owns_layout;
   g_hdr_layout = owns_hdr_layout;
   if (hdr_owner && hdr_owner->logical) C.real_bb = hdr_owner->logical;
-  else
-    reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, __uuidof(ID3D11Texture2D),
-                                                                      reinterpret_cast<void**>(C.real_bb.GetAddressOf()));
+  else C.real_bb = present_target(sc);
   g_wide_owner.store(nullptr);
   const bool desktop = !aco::display_hint_sbs();
   // Full width is a startup option, but stereo mode is live. Give the game a stable private
@@ -3238,6 +3236,7 @@ void setup_chain(IDXGISwapChain* sc, const char* why, Size req = {}, Size carrie
     g_applied_client = C.desktop_eye_srv ? Size{C.dw, C.dh} : surface;
     g_applied_render = {C.rw, C.rh};
   }
+  g_buffer_size = uint64_t(C.rw) << 32 | C.rh;
   C.sw = C.rw;
   C.sh = C.rh;
   C.ow = C.dw;
@@ -3360,6 +3359,7 @@ void swapchain_created(IDXGISwapChain* sc) {
     if (!owner.owns_layout && SUCCEEDED(reinterpret_cast<GetDescFn>(original(sc, SwapChain_GetDesc))(sc, &d))) {
       carrier = carrier_for(sc, d.OutputWindow);
       if (carrier.w && Size{d.BufferDesc.Width, d.BufferDesc.Height} != carrier) {
+        if (present_threaded()) fg12_drop_proxy(sc);
         auto hr = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers))(sc, 0, carrier.w, carrier.h,
                                                                                    DXGI_FORMAT_UNKNOWN, d.Flags);
         ACO_LOG("stereo: prepare %ux%u stream buffers, hr=0x%08lx", carrier.w, carrier.h, hr);
@@ -3411,6 +3411,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
   C.virt_tex.Reset();
   C.virt = false;
   release_sized();
+  if (present_threaded()) fg12_drop_proxy(sc);
   // The game asks for the size of the display mode it picked: a scaled one maps back to the real.
   UINT dw = w, dh = h;
   const bool mapped = w && h && real_of(w, h, &dw, &dh);
@@ -3453,7 +3454,7 @@ bool resize_buffers(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, U
           *hr);
   if (FAILED(*hr) && old.sc) {
     if (had_carrier) {
-      reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&old.carrier));
+      old.carrier = present_target(sc);
       if (old.carrier && old.desktop_eye_srv)
         g_dev->CreateRenderTargetView(old.carrier.Get(), nullptr, &old.desktop_carrier_rtv);
     } else {
@@ -3721,6 +3722,23 @@ void client_size(UINT w, UINT h, UINT* cw, UINT* ch) {
 
 bool packed_stream_client(UINT w, UINT h) { return w && h && stream_carrier() == Size{w, h}; }
 
+bool present_threaded() {
+  static const bool on = [] {
+    const bool wanted = ini_read(L"fg", L"present_thread", "1") != "0" && !hdr::configured();
+    if (wanted) ACO_LOG("fg: SDR frames go through the present thread ([fg] present_thread)");
+    return wanted;
+  }();
+  return on;
+}
+
+// What our finished frames are drawn into: the swapchain's buffer, or the present thread's texture.
+ComPtr<ID3D11Texture2D> present_target(IDXGISwapChain* sc) {
+  ComPtr<ID3D11Texture2D> out;
+  if (present_threaded()) out.Attach(fg12_ensure_proxy(sc));
+  if (!out) reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer))(sc, 0, IID_PPV_ARGS(&out));
+  return out;
+}
+
 bool real_mode(UINT* w, UINT* h) {
   if (!g_display_configured || !w || !h) return false;
   return real_of(*w, *h, w, h);
@@ -3730,7 +3748,7 @@ bool get_buffer(IDXGISwapChain* sc, UINT index, REFIID riid, void** out) {
   if (!g_installed) return false;
   std::lock_guard lk(g_mu);
   if (sc != C.sc || index != 0 || !out) return false;
-  auto* buffer = C.virt ? C.virt_tex.Get() : (C.carrier || C.desktop_eye_srv) ? C.real_bb.Get() : nullptr;
+  auto* buffer = C.virt ? C.virt_tex.Get() : (C.carrier || C.desktop_eye_srv || present_threaded()) ? C.real_bb.Get() : nullptr;
   return buffer && SUCCEEDED(buffer->QueryInterface(riid, out));
 }
 
@@ -3871,9 +3889,8 @@ bool full_stream_visible(IDXGISwapChain* sc) {
 
 // The game's private eye remains valid while only the compositor's buffer is resized.
 static bool bind_desktop_carrier(IDXGISwapChain* sc) {
-  const auto buffer = reinterpret_cast<GetBufferFn>(original(sc, SwapChain_GetBuffer));
-  ComPtr<ID3D11Texture2D> carrier;
-  if (FAILED(buffer(sc, 0, IID_PPV_ARGS(&carrier)))) return false;
+  ComPtr<ID3D11Texture2D> carrier = present_target(sc);
+  if (!carrier) return false;
   D3D11_TEXTURE2D_DESC desc{};
   carrier->GetDesc(&desc);
   if (desc.Height != C.dh || desc.Format != C.fmt || desc.SampleDesc.Count != 1 ||
@@ -3895,8 +3912,10 @@ static void resize_desktop_carrier(IDXGISwapChain* sc, Size size) {
   const auto resize = reinterpret_cast<ResizeFn>(original(sc, SwapChain_ResizeBuffers));
   C.desktop_carrier_rtv.Reset();
   C.carrier.Reset();
+  if (present_threaded()) fg12_drop_proxy(sc);
   const HRESULT hr = resize(sc, 0, size.w, size.h, DXGI_FORMAT_UNKNOWN, before.Flags);
   if (!bind_desktop_carrier(sc) && SUCCEEDED(hr)) {
+    if (present_threaded()) fg12_drop_proxy(sc);
     resize(sc, 0, before.BufferDesc.Width, before.BufferDesc.Height, DXGI_FORMAT_UNKNOWN, before.Flags);
     if (!bind_desktop_carrier(sc)) return;
   }
@@ -4804,6 +4823,54 @@ const void* filter_update(ID3D11DeviceContext* ctx, ID3D11Resource* r, const D3D
   return scratch;
 }
 
+bool game_buffer_size(unsigned* width, unsigned* height) {
+  const uint64_t size = g_buffer_size.load();
+  if (!size || g_hdr_layout.load()) return false;
+  *width = unsigned(size >> 32);
+  *height = unsigned(size);
+  return true;
+}
+
+// Unity's last pass (composite or copy) into the middle third of the game's back buffer: the whole
+// buffer for this draw, or the 16:9 rectangle in it for a video of another shape. HDR has its own
+// (anvil11_hdr_runtime.cpp, correct_unity_final_copy), which runs first. Returns the game's viewport.
+std::optional<D3D11_VIEWPORT> widen_third(ID3D11DeviceContext* c) {
+  D3D11_VIEWPORT game{};
+  UINT count = 0;
+  c->RSGetViewports(&count, nullptr);
+  if (count != 1) return {};
+  c->RSGetViewports(&count, &game);
+  ComPtr<ID3D11RenderTargetView> rt;
+  c->OMGetRenderTargets(1, &rt, nullptr);
+  const auto target = texture(rt.Get());
+  std::lock_guard lk(g_mu);
+  if (!target || (target.Get() != C.virt_tex.Get() && target.Get() != C.real_bb.Get())) return {};
+  D3D11_TEXTURE2D_DESC desc{};
+  target->GetDesc(&desc);
+  if (!centred_third({game.TopLeftX, game.TopLeftY, game.Width, game.Height}, {desc.Width, desc.Height})) return {};
+  D3D11_VIEWPORT whole{0, 0, float(desc.Width), float(desc.Height), game.MinDepth, game.MaxDepth};
+  ComPtr<ID3D11ShaderResourceView> input;
+  c->PSGetShaderResources(0, 1, &input);
+  if (const auto source = texture(input.Get())) {
+    D3D11_TEXTURE2D_DESC src{};
+    source->GetDesc(&src);
+    // Only a 1920x1080 video in a buffer of another shape needs bars; the scene has the buffer's shape.
+    if (src.Width == 1920 && src.Height == 1080 && !aspect_near(desc.Width, desc.Height, 16.0 / 9)) {
+      const auto fit = fit_movie(desc.Width, desc.Height, src.Width, src.Height);
+      whole.TopLeftX = fit.x;
+      whole.TopLeftY = fit.y;
+      whole.Width = fit.width;
+      whole.Height = fit.height;
+    }
+  }
+  set_vp(c, 1, &whole);
+  static std::atomic<int> logs{0};
+  if (logs.fetch_add(1) < 2)
+    ACO_LOG("sr: Unity's last pass drew into the middle third of its %ux%u back buffer: %.0fx%.0f@%.0f,%.0f instead",
+            desc.Width, desc.Height, whole.Width, whole.Height, whole.TopLeftX, whole.TopLeftY);
+  return game;
+}
+
 bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   const bool native_replay = native_fg_stereo() && t_eye == 1 && aco::g_rec_replaying;
   if (!g_installed || (t_internal && !native_replay)) return false;
@@ -4811,7 +4878,9 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
   const bool observe_hdr = g_hdr_eval.load();
   const bool observe_fg = !g_hdr_layout.load() && fg::capture_enabled() && !fg12_bootstrapping();
   const bool movie_quad = !native_replay && profile().movie_vs && ctx == g_imm && n == 4 && !start;
-  if (!routing && !observe_fg && !movie_quad && !observe_hdr) return false;
+  const bool last_pass = !native_replay && profile().scene_fit && ctx == g_imm && n <= 6 && !start &&
+                         !g_hdr_layout.load();
+  if (!routing && !observe_fg && !movie_quad && !observe_hdr && !last_pass) return false;
   ID3D11PixelShader* ps = nullptr;
   ctx->PSGetShader(&ps, nullptr, nullptr);
   Role role = role_of(ps);
@@ -4821,6 +4890,15 @@ bool draw(ID3D11DeviceContext* ctx, UINT n, UINT start) {
     return false;
   }
   if (role == kMovie) return movie_quad && draw_movie(ctx, n, start);
+  if (last_pass && (role == kComposite || role == kCopy)) {
+    if (const auto game = widen_third(ctx)) {
+      const bool ours = routing || observe_fg;
+      if (!ours || !(role == kComposite ? composite(ctx, n, start) : final_copy(ctx, n, start)))
+        draw_orig(ctx, n, start);
+      set_vp(ctx, 1, &*game);
+      return true;
+    }
+  }
   if (!routing && !observe_fg) return false;
   switch (role) {
     case kLinearDepth: {

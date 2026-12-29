@@ -15,6 +15,7 @@
 #include "core/iat.h"
 #include "core/last_step.h"
 #include "core/log.h"
+#include "core/waits.h"
 #include "reflex/nvapi_min.h"
 
 namespace aco {
@@ -174,6 +175,7 @@ SleepResult sleep_with_watchdog(DWORD timeout_ms) {
   S.dev->AddRef();
   sleeper.device.store(S.dev, std::memory_order_release);
   SetEvent(sleeper.req);
+  const waits::Scope timer(waits::Site::reflex);
   S.sleep_pending = WaitForSingleObject(sleeper.done, timeout_ms) != WAIT_OBJECT_0;
   return S.sleep_pending ? SleepResult::overrun : SleepResult::ok;
 }
@@ -425,6 +427,7 @@ void cpu_limit(const ReflexOptions& options) {
     S.cap_next = 0;
     return;
   }
+  const waits::Scope timer(waits::Site::reflex);
   int64_t interval = static_cast<int64_t>(1e6 / limit);
   int64_t now = now_us();
   if (!S.cap_next || now - S.cap_next > interval) S.cap_next = now;

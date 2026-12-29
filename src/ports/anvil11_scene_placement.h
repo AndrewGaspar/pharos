@@ -24,6 +24,13 @@ inline bool fitted_scene_extent(SceneExtent scene, SceneExtent render) {
          scene.width > render.width / 2 && scene.height > render.height / 2;
 }
 
+// Unity draws its last pass into the middle third of its back buffer in borderless mode, for the
+// startup videos and the world alike (docs/LUMIERE.md, "The middle third"). Integer thirds, full height.
+inline bool centred_third(SceneRect viewport, SceneExtent target) {
+  const float third = float(target.width / 3);
+  return third > 0 && target.height && same_scene_rect(viewport, {third, 0, third, float(target.height)}, 1.0f);
+}
+
 // Unity places its fitted scene either across the whole back buffer (Stretching=1), or in
 // a centred, scene-sized viewport (Stretching=0). Leave other placements to the game's copy.
 inline std::optional<SceneRect> fitted_scene_rect(SceneExtent scene, SceneExtent render,

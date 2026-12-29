@@ -1,6 +1,6 @@
 // Exercise the actual scRGB/PQ conversion command lists and the packed RGB10 intermediate.
 // x86_64-w64-mingw32-g++ -std=c++20 -O2 -Isrc -static tools/interop-test/fg_hdr_test.cpp \
-//   src/fg/color.cpp src/dlss/kernels.cpp src/core/{hook,vtidx,log}.cpp -ld3d11 -ldxguid -o fg_hdr_test.exe
+//   src/fg/color.cpp src/fg/color_space.cpp src/dlss/kernels.cpp src/core/{hook,vtidx,log}.cpp -ld3d11 -ldxguid -o fg_hdr_test.exe
 #include "fg/color.h"
 #include "core/log.h"
 

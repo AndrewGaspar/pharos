@@ -425,40 +425,100 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 **Zero separation can't find everything.** With both eyes in one place, the left eye's data in the right eye's hands looks right. A wrong history or motion vector shows only at a distance, so each step below is also judged there.
 
-### Rows 9 and 13: probably two faults with one cause
+### The jagged edges: wrong motion vectors for fixed things
 
-- *Captured (`g-l1`, one frame at rest):* a 512-byte block, mostly at `b0/space4` and `b0/space2`, holds two matrices to clip space, at rows 9 and 13. 89 G-buffer draws and 36 blended draws at half resolution bind it at `b0/space4`. Neither row moves today.
-- *Captured:* **row 9 is this view's view-projection.** Wherever both were recognised it equals row 32 of the main block that the same draw binds, in shadow maps too.
-- *Captured:* row 13 is the main camera's view-projection, even in shadow map draws. In 16 of the 36 blended draws it is another matrix, not a camera in the world: probably "object to the previous picture" for things that move by themselves. That row 13 belongs to the previous frame is inferred; at rest the two frames are alike.
-- *Static:* TAA itself is sound. `TemporalAA` and `ReprojectHistory` go from depth to the previous picture through rows 79 to 82, 4 to 6 and 44 to 47 of the main block, and rows 4 and 44 move. Its own blocks, `b0/space2` (160 bytes) and `b0/space6` (48), are read as sizes, tile numbers and blend factors: no camera, nothing to move.
-  `TAAReprojectDepth` has a matrix of its own (`b0/space2`, 92 bytes, rows 0, 1 and 3) from this picture to the previous one. Without a turn it is the same for both eyes; while turning it is a little off.
-  Where a motion vector was drawn, TAA uses that instead of the camera.
-- *Inferred:* rain is placed with row 9, so it doesn't shift. Motion vectors are the pixel's new place minus the place by row 13; with row 13 unmoved they are off by the whole parallax. TAA then looks for near things in the wrong place and drops or smears its history. **DLSS would get the same wrong vectors.**
-- **The camera search misses the 16 blended draws**, since their row 13 holds no place in the world. A simpler rule covers every matrix to clip space, whatever object it carries: a step of `d` to the right takes `P00 * d` off the last number of its first row (`P00`: the projection's first number) and changes nothing else.
-  Checked with the captured matrices: the other three rows change by less than 0.000001 per metre.
-- *Against it:* the shaders that read the block are materials, which aren't in the bank, and some read rows 9 and 13 as whole numbers. Moving them has never been tried.
-- *The other explanation*, a history texture both eyes share, is unlikely: what the GPU writes has a copy, and the log named no texture that both write. It isn't excluded.
+**Solved: row 10 of `MPHPrecomputeInstanceMVP`,** the previous camera's place, group `mvpbefore`.
 
-### The light clusters
+- *Live (r18, one eye, 0.5 m):* `main` alone smears the fixed ropes and masts, `main,mvpbefore` leaves them sharp. `mvpnow` (row 4) or `before` alone change nothing. We move both rows, because they belong together.
+- *Measured (r19, both eyes, at rest, 0.065 m, TAA, motion blur off):* where the left eye's motion is 0, the right eye's was wrong in 42.6 % of that area with `main`, by 17.8 pixels in the median, and only on fixed parts of the ship.
+  With `main,mvpbefore,mvpnow` it is 0.8 %: outlines against the sky, which nothing draws, and about 0.07 pixels on the water.
 
-- *Static:* the shaders sort lights into a grid around the camera. `b0/space5` (16,384 bytes) has one row for each light: its place in xyz, relative to the camera, and its reach in w, negative for a cone. `b0/space3` (72 bytes) holds the size of the grid and its cells, and `b0/space4` how depth is divided: neither has to move.
-- *Captured (r11):* the version called "Omnidirectional" ran, whose grid reaches equally far in all six directions.
-- *Inferred:* the right eye looks its cell up from its own place, but the lights were sorted from the left eye's. At a cell's border a light is then missing, which gives square dark patches.
-- **To build:** in the right eye's copy, move each light's xyz against the eye's step. Our search can't find these rows, because the places are relative, so this needs a rule of a new kind. Whether the axes are the world's or the view's has to be read from values. How decals are sorted (`ClusteredDecalsCull*`) wasn't read yet.
+What follows is how it was found.
+
+*Rewritten 2026-12-28 after r17.* The first version blamed row 13 of the 512-byte block. r17 moved it, and nothing changed.
+
+- *Live (r17, one eye, DLSS, motion blur on by the passes that ran, build with rows 9 and 13 moved in 40 of 40 blocks):* at 0.1 m the fixed knots and ropes of the ship have jagged edges and blurred texture, as in r16's right eye. At 0.5 m they are streaked sideways. The sailor, the simulated ropes and the water are clean. With and without rows 9 and 13 the pictures differ no more than two pictures at rest do.
+- **Ruled out as the needed cause,** because r17 has one eye, one history and no TAA: a history shared by the eyes, the copying for the right eye, TAA's own passes and its small depth matrix.
+- *Ruled out for DLSS (static and captured):* `UpscalerPreprocessMotion` makes the motion texture. It uses the camera (rows 83 to 86 and 44 to 47, both moved) only where the depth is 0, the sky. Everywhere else it takes the vector that the G-buffer draws wrote. A camera cut noticed by the CPU would hurt the whole picture, not only fixed things.
+  "The previous camera moves one frame late" is ruled out too: the pictures were taken more than 600 frames after the change.
+- **So the wrong vector comes from the drawing of fixed things** (inferred). r16 had motion blur off and showed jagged edges, r17 had it on and showed streaks: one wrong vector fits both.
+- *Captured:* 24 indirect G-buffer draws, with up to 71 objects each, have no 512-byte block. They see the camera only in the main block; the four matrices in `b0/space0` are the sun's shadow cascades. Probably these draw the fixed things (inferred).
+
+Next candidates, in this order:
+
+1. **`CS_MPHPrecomputeInstanceMVP`, `b0/space3`, rows 4 and 10** (found by the agent of the one-eye build, checked here). *Static:* it calculates two matrices for each object of the GPU-driven geometry: to this picture, with the camera's place in row 4, and to the previous one, with row 10. *Captured:* row 4 is this frame's camera place, row 10 the previous frame's, both found by our search.
+   Neither is on the list, so the right eye calculates with the left eye's place. Nine of the 24 draws read the result. They draw by material from a visibility buffer whose shapes do move (inferred), so texture and motion vector no longer fit the shape.
+2. **Row 8 of the main block, the previous camera's place and axes.** *Captured:* its place is the one at which row 44 has its centre, 0.8 mm from this frame's camera. It isn't on the list and the log says so (`place@128 not listed and left`), because none of the 3676 shaders in the bank that read the main block uses it (95 more couldn't be parsed). The material shaders aren't in the bank, and one of them may take the previous camera's place from it.
+3. **The 256-byte block at `b0/space4` of those draws.** Our search found no camera in it, but it wouldn't recognise "ship to the previous picture".
+4. **Previous places of objects in a buffer,** stored relative to the camera.
+
+**The capture that decides:** the second-eye build, at rest in photo mode, 0.065 m, TAA on, motion blur off. Copy the G-buffer's motion texture (the second of its five targets) after the last G-buffer draw, for both eyes, and with it the main block and the block at `b0/space4` of the 24 draws. At rest every fixed thing must have the vector 0.
+
+| Right eye's vector on a fixed thing | Then |
+|---|---|
+| Off by its parallax (28 pixels at 3 m) | The drawing is wrong. Switch on candidate 1 and copy again, then candidate 2. The one that brings the vector to 0 was the cause. If neither does, it is 3 or 4, and the shaders of those draws have to be read |
+| 0, like the left eye's | The drawing is right, and the fault lies behind it: TAA's passes or its history |
+
+Reading those shaders would settle it without a run: about 20 pipelines, whose shaders the DLL could write to disk when the game creates them (local only, never published).
+
+### Rain and debris: the particle draws
+
+**Rain is solved, the dark debris isn't** (*live, r19, 0.065 m*). With `particles` 82 blocks a frame move and near streaks shift by up to about 45 pixels. It also takes away the many white splashes that only the right eye had: they had stayed at the left eye's place while the rail and Edward moved, so nothing hid them any more (inferred).
+The dark flying pieces still shift by 0 pixels in four of four places; which draw makes them isn't known.
+
+- *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
+- *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
+- *Captured (r17):* those 44 draws have a matrix to the picture in **row 9** of a 512-byte block. In 20 it is the camera's own. **In 24 it carries an object too,** and our search skips those, because it only accepts matrices with the camera at their centre.
+- **To build:** the clip-space rule (below, "Lantern light") for row 9 of these draws, chosen by their shaders. It fits both kinds.
+- *Ruled out (live, r16's log):* a picture that both eyes share. Everything the GPU writes, so also the half-size target of the rain, had a copy for the right eye; the log would have named a failure.
+- **r17 says nothing about this.** Its list held only the G-buffer's shaders, and none of the 24 blocks of the particle draws was among the moved ones. In one eye it can't be seen either, because the rain falls on between two pictures. It needs the second-eye build.
+
+### Lantern light
+
+*Live, r19:* the group `lamps` moves about five matrices a frame, all accepted, and does no harm at 0.065 m. **Whether it cures the dark patches is open:** no near lantern was in view.
+
+*Corrected 2026-12-28.* The first version blamed the light clusters. **They don't run without ray tracing:** r17 has no `ClusteredLightsCull*` pass, and r16 had ray tracing off too.
+
+- *Captured (r17):* lamps go through `TiledZBinLights…`: each light's volume is drawn into a 160x90 target. A frame at sea had a handful of such draws.
+- *Static:* the vertex shader takes the volume to the picture with the matrix in rows 0 to 3 of `b0/space3`, one block per light, made by the CPU. Our search doesn't recognise it, because the light's own place is in it.
+- *Inferred:* the right eye therefore gets the left eye's tiles. Where a light's tiles end too early, it is missing: square dark patches.
+- **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
+- With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
+
+### Still wrong in the right eye after r19
+
+- **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure needs a new kind of rule. No rule of the group `hair` reaches it.
+- **The debris** above, and at 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
 
 ### Steps to get there
 
 | | What | Known | Needs a run or capture | Passes if | Risk |
 |---|---|---|---|---|---|
-| P1 | **Rows 9 and 13 as two groups**, `now` and `before`, switched one at a time at 0.065 m. For the first look only a new rows file; the build with live groups is merged. Then the clip-space rule, for things that move by themselves | above | the run itself. One capture with TAA on and the camera moving settles which row is which | `now`: rain shifts. `before`: edges as smooth as the left eye's | A row read as a whole number could set a loop's length. The build leaves a block alone if a value can't be a coordinate. After aec6fd9c303bef63f's one-eye run of the same rows |
+| P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, the clip-space rule for row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
 | P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
-| P3 | **Light clusters:** the grids of lights (and decals) | static: the lights in `b0/space5` stand relative to the left eye (below) | one capture of that block's values, for the direction of its axes | no dark squares at the mast's lantern at 0.065 m | wrong places give missing or needless lights in a cell. Only coordinates change, no counts. A group of its own |
-| P4 | **Submission under 0.44 ms:** reading is two thirds of it | measured above | timers in the game | the log's three figures add up to less | none for the picture |
+| P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0 | above | the run itself; raw values of the decals' `b0/space4` | no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
+| P4 | **Submission under 0.44 ms.** *Measured in the game (r19, DLL 39b378ea):* 3.4 ms a frame, and 1.5 in r16. Finding the blocks fell from 0.37 to 0.15 ms, but **reading them rose from 1.05 to 3.1 ms** with a quarter more blocks (2,145). On the RTX 5090 the offline test says 0.46 ms, so it doesn't show this. The cause is open | the figures of r16 and r19 | timers in the game | the log's three figures add up to less | none for the picture |
 | P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
 | P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
 | P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
 | P8 | **Frame rate** | 56 pairs at 1080p | 3840x2160 with DLSS Performance and Quality, GPU load | 60 pairs a second, or 45 with frame generation at 2x (judgement) | the second eye may cost too much at this size: then share shadow maps and probes first (milestone 10) |
 | P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | the lab-only guard is in the code | long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
+| P10 | **Pieces missing beside a nearer thing** (right eye only): group `mphdepth`, the place from which micropolygon culling asks the depth pyramid. Then, on its own, `passdepth` (instances, terrain). Not the group `hair` | offline: ANVIL12_VIEW.md, "Pieces missing" | the test below | the cloth on the rail is whole at 0.5 m | changes only what is drawn (static). r8 moved these rows among many others and hung |
+
+**The test that decides P10.** One start with one eye (`anvil12-view`, r13's DLL, which has run cleanly in r18; only the rule list is new), photo mode, the same place on the ship, ray tracing off, marks off. Stop at the first Xid.
+Prepared and rehearsed against a fake game; not run.
+
+| | Groups, distance | Passes if |
+|---|---|---|
+| 1 | `main`, 0.065 m | the hair is brighter than at rest, the back beside it isn't. It shows the fault, not a cure |
+| 2 | `main,mvpbefore,mvpnow`, 0.5 m | the holes are there (r18: 4.5 to 6.7 % of the cloth's patches gone, none at 0.1 m). If not, steps 3 and 4 say nothing |
+| 3 | with `mphdepth`, 0.01 m | exactly rows 7 and 6 move, in every block of both shaders |
+| 4 | with `mphdepth`, 0.5 m | the cloth is whole, shifted by about 200 px. If holes stay, the cause is another one: capture that frame |
+| 5 | with `mphdepth`, 0.065 m | nothing is lost; the hair is as in step 1 |
+| 6 | without `mphdepth`, 0.2 and 0.3 m | the hair's straight cut stays at the same x while the head moves: the rectangle is fixed |
+| 7 | with `mphdepth,passdepth`, 0.01 and 0.5 m | nothing is lost that was there in step 4 |
+
+After that the same groups in the second-eye build at 0.065 m, right eye against left, at something within 1 m of the camera. r13's DLL doesn't record scissor rectangles, so the second man's own rectangle stays open until a newer DLL captures a frame.
 
 P1 to P4 can share one start. After P5 and P6 the person can try it. Ray tracing stays off until then.
 **One wrong picture after a live change is acceptable** (coordinator, 2026-12-28): changes of distance or groups needn't be seamless. Writing over a block that the GPU may still be reading stays forbidden, because that can hang it.
@@ -473,7 +533,7 @@ Players will use DLSS, so TAA is only the first check.
 - **Second way:** a second Streamline call for viewport 1, with constants and options of its own. Only if the first doesn't work; whether this Streamline takes a second viewport is unknown.
 - The jitter is the same in both eyes. History is reset for both at a cut, and for the right eye when it starts again.
 - The base refuses 3D today while DLSS draws. That refusal goes only when both evaluations are confirmed in the log.
-- **It depends on P1:** motion vectors that are wrong for TAA are wrong for DLSS.
+- **It depends on P1:** r17 showed the same fault with DLSS.
 - The game's own frame generation stays off: turning it off crashed the unmodified game (r1, r7). Ours, from Mirage, comes after P8.
 
 ### Output, screen depth and the display

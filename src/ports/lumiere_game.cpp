@@ -349,6 +349,46 @@ void view_frame() {
   }
 }
 
+// In borderless mode Unity draws its scene at the current settings' width and height, not at its
+// back buffer's size (0x22f1250, static). After a request of ours those come from the mode list it
+// read at startup, or are the desktop's when size and refresh rate aren't in it, so the scene kept
+// its old size and DLSS stopped (live r164-r167). They follow the back buffer from our first request
+// on. ACU.ini keeps the person's resolution: the game writes its settings there on every apply.
+struct FollowBuffer {
+  bool on = false;
+  int ini_w = 0, ini_h = 0;    // the person's, read before our first request
+  int w = 0, h = 0;            // what we wrote to the settings last
+  uint64_t check = 0;
+} g_follow;
+
+int ini_size(const wchar_t* key) {
+  const std::wstring ini = acu_ini();
+  return ini.empty() ? 0 : int(GetPrivateProfileIntW(L"Graphics", key, 0, ini.c_str()));
+}
+
+void follow_buffer(uint64_t frame) {
+  unsigned w = 0, h = 0;
+  if (!g_follow.on || geti(g_settings, kWindowMode) != 1 || !anvil11::sr::game_buffer_size(&w, &h) || !w || !h) return;
+  if (geti(g_settings, kWidth) != int(w) || geti(g_settings, kHeight) != int(h)) {
+    ACO_LOG("game: borderless scene size %dx%d -> %ux%u (the back buffer's)", geti(g_settings, kWidth),
+            geti(g_settings, kHeight), w, h);
+    puti(g_settings, kWidth, int(w));
+    puti(g_settings, kHeight, int(h));
+    g_follow.w = int(w);
+    g_follow.h = int(h);
+    g_follow.check = frame + 60;
+  }
+  if (frame < g_follow.check || g_follow.ini_w <= 0 || g_follow.ini_h <= 0) return;
+  g_follow.check = frame + 300;
+  const int iw = ini_size(L"DisplayWidth"), ih = ini_size(L"DisplayHeight");
+  if (iw != g_follow.w || ih != g_follow.h || (iw == g_follow.ini_w && ih == g_follow.ini_h)) return;
+  const std::wstring ini = acu_ini();
+  WritePrivateProfileStringW(L"Graphics", L"DisplayWidth", std::to_wstring(g_follow.ini_w).c_str(), ini.c_str());
+  WritePrivateProfileStringW(L"Graphics", L"DisplayHeight", std::to_wstring(g_follow.ini_h).c_str(), ini.c_str());
+  ACO_LOG("game: ACU.ini keeps DisplayWidth/Height %dx%d (the game had saved %dx%d)", g_follow.ini_w, g_follow.ini_h,
+          iw, ih);
+}
+
 void present_impl(uint64_t frame, bool disable_native_aa) {
   // The game has read ACU.ini and applied its mode, and nothing of its own is pending.
   if (frame < 120 || busy()) return;
@@ -356,6 +396,7 @@ void present_impl(uint64_t frame, bool disable_native_aa) {
     g_mode_sync = false;
     for (int off : {0x14, kModeIndex, 0x1c, kWidth, kHeight, kRefresh}) puti(g_settings, off, geti(g_applied, off));
   }
+  follow_buffer(frame);
   if (geti(g_settings, kModeIndex) < 0) return;
   // While the game's AA is off for DLSS, ACU.ini keeps the person's choice: the game rewrites the
   // file from its settings object when its menus apply something, and that object has AA off.
@@ -442,6 +483,11 @@ bool init() {
 
 bool request_mode(unsigned w, unsigned h, unsigned refresh) {
   if (!g_ok || busy()) return false;
+  if (!g_follow.on) {
+    g_follow.ini_w = ini_size(L"DisplayWidth");
+    g_follow.ini_h = ini_size(L"DisplayHeight");
+    g_follow.on = true;
+  }
   puti(g_applied, kWidth, int(w));
   puti(g_applied, kHeight, int(h));
   if (refresh) puti(g_applied, kRefresh, int(refresh));
