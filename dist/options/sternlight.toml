@@ -6,7 +6,7 @@
 
 surface = "sternlight"
 title = "Sternlight"
-has = ["stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show"]
+has = ["fg.enabled", "fg.count", "stereo.mode", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.show"]
 
 [words]
 game = "Black Flag Resynced"
@@ -36,6 +36,18 @@ help = "3D when Quiver starts the game for the 3D display, at 3840×2160 (1920×
 set = { "stereo.mode" = "auto", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
 
 # ---------------------------------------------------------------- what differs in Black Flag Resynced
+
+[option."fg.enabled"]
+why = "Only for 3D: without it the mod does nothing. Its thread and queue are made when the game starts. New here, so off until chosen"
+note = "In Stereo 3D only; needs DLSS, an RTX 40 or 50 graphics card, and the game's dynamic resolution off, because each change of size interrupts it."
+apply = "restart"
+shipped = "0"
+
+[option."fg.count"]
+why = "The ini calls it `multiplier`. The mod makes at most 4×, and has no automatic choice yet. 2× and 4× have run in the game (r26), 3× only in software"
+key = "multiplier"
+help = "Frames shown for each rendered frame, in both eyes. 3× and 4× need an RTX 50 graphics card. 3× hasn't been tried in the game yet."
+drop_values = ["5", "6", "auto"]
 
 [option."stereo.mode"]
 why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet"
@@ -88,7 +100,7 @@ section = "Feature"
 key = "frame_generation_type"
 type = "enum"
 label = "The game's Frame Generation at startup"
-help = "Frame Generation in the game's menu (ACBlackFlag.ini frame_generation_type). It doesn't work in 3D yet."
+help = "Frame Generation in the game's menu (ACBlackFlag.ini frame_generation_type). 3D uses this mod's own Frame Generation instead."
 values = [{ value = "0", label = "Off" }, { value = "1", label = "DLSS" }]
 apply = "restart"
 

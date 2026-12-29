@@ -62,13 +62,13 @@ table in every game, with about the same experience. This page is written by `sc
 
 | Feature | Origins | Odyssey | Valhalla | Syndicate | Unity | Mirage | Shadows | Black Flag Resynced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| DLSS Frame Generation | **yes** | lab | lab ! | lab ! | **yes** | lab | on paper | on paper ! |
-| 2× to 6× and an automatic multiplier | lab | lab | lab | lab | lab | lab | no | on paper |
+| DLSS Frame Generation | **yes** | lab | lab ! | lab ! | **yes** | lab | on paper | lab ! |
+| 2× to 6× and an automatic multiplier | lab | lab | lab | lab | lab | lab | no | lab |
 | Automatic frame-rate cap with frame generation | **yes** | lab | lab | lab | lab | built | ? | ? |
 | Evenly spaced generated frames | lab | lab | lab | lab | lab | lab | ? | ? |
 | FSR frame generation | lab | lab | lab | lab | built | on paper | on paper | on paper |
 | Frame generation in HDR | lab | lab | no | lab | lab | ? | ? | ? |
-| Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | built |
+| Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | lab |
 
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
@@ -850,15 +850,17 @@ table in every game, with about the same experience. This page is written by `sc
 
 ### Black Flag Resynced (Sternlight)
 
-3 built, 2 game, 14 on paper, 33 no, 2 n/a, 13 ?.
+3 lab, 2 built, 2 game, 12 on paper, 33 no, 2 n/a, 13 ?.
 
 **Missing:** DLSS model choice; HDR in 3D; Full or half width, and 3D streams; 3D with FSR; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; Head-tracked window; OpenXR headsets; 3D startup artwork; Camera distance; The game's graphics settings in the Quiver panel; Cloth moves at the frame rate; Bigger crowds; Touch controls that follow the game; The game takes the phone's shape; Tap to walk; Running and climbing by touch; The map under your fingers; Pinch to widen the view; Conversations drawn for the phone; Menus drawn for the phone; Startup and loading screens for the phone; HUD drawn for the phone; Keys to switch it on and off; Settings in the Quiver panel; Base frame rate and multiplier in Quiver's HUD; Steam Deck presets; Works with the game's saved shaders; The lab knows when the game is in the world; Teleport in the lab; Frame recorder; Diagnostic views and switches.
 
-**Built, not checked:** Frame generation in 3D; Stereo 3D; Skip intro videos.
+**Built, not checked:** Stereo 3D; Skip intro videos.
 
 **Unknown:** Quality modes and render scale during play; Clean moving people and vehicles; Sharp textures at low render scales; Fire and smoke at full detail; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; Frame generation in HDR; HDR in a Quiver stream; First-person bow aims with one eye; Cinematics without black bars; Any resolution and refresh rate; Learn More pages drawn for the phone; Faster title screen.
 
-**On paper, not seen working:** FSR 3.1 upscaling; Sharpening with FSR; DLSS Frame Generation; 2× to 6× and an automatic multiplier; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Highlights, paper white and HUD brightness; The picture fills any screen; HUD in the middle 16:9; Field of view; Longer draw distance; Works without an NVIDIA card.
+**On paper, not seen working:** FSR 3.1 upscaling; Sharpening with FSR; FSR frame generation; NVIDIA Reflex; Frame-rate cap; HDR on the monitor; Highlights, paper white and HUD brightness; The picture fills any screen; HUD in the middle 16:9; Field of view; Longer draw distance; Works without an NVIDIA card.
+
+**Seen only in the lab:** DLSS Frame Generation; 2× to 6× and an automatic multiplier; Frame generation in 3D.
 
 **Known problems:**
 
@@ -878,13 +880,13 @@ table in every game, with about the same experience. This page is written by `sc
 | The game's own anti-aliasing steps aside | n/a | The game offers its own TAA as one of its upscalers, so nothing has to step aside. |  |
 | Sharp textures at low render scales | ? |  |  |
 | Fire and smoke at full detail | ? |  |  |
-| DLSS Frame Generation | on paper | Seen in its menu under Proton and applied. Not confirmed that it generates frames. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "DLSS Frame Generation \| ships, to 6x"; menus only, r1 |
-| 2× to 6× and an automatic multiplier | on paper | Its menu offers 2× to 6× for DLSS, fixed counts only (menus only, r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`frame_generation_interpolation_count`" |
+| DLSS Frame Generation | lab | The mod's own works in 3D only, off by default. In 2D the game has its own, to 6x in its menu (r1); whether that generates frames under Proton isn't confirmed. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
+| 2× to 6× and an automatic multiplier | lab | In 3D the mod's page offers 2× to 4×; 3× hasn't run in the game yet. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
 | Automatic frame-rate cap with frame generation | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
 | Frame generation in HDR | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame generation with HDR \| unknown" |
-| Frame generation in 3D | built | Tested in software with stand-ins only: 2x to 4x from the game's menu, a history for each eye, even gaps, held to the display's rate, Reflex told. No option for it yet. In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says (seen in the game, r24); its copy into the window then left the right eye standing still, cured in dev.6 and not yet run in the game. The HUD goes through the generator with the picture, unless [fg] hudless=1 keeps it apart (off by default, tested in software only). | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: built, off by default, never run in the game" |
+| Frame generation in 3D | lab | Seen in the lab at 3840x2160, DLSS Quality, on an RTX 5090: 76 pictures a second at 2x and 125 to 151 at 4x, for both eyes, nothing about a card in the kernel's log. 3x and a start with the game's own generation off are tested in software only. Off by default; the page has the switch and 2x to 4x. While turning at 2x thin edges have a fringe and the compass shows its marks twice: the HUD goes through the generator with the picture, unless [fg] hudless=1 keeps it apart (off, tested in software only). Dynamic resolution interrupts it at each change of size. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: has run in the game"; r26 |
 | NVIDIA Reflex | on paper | NVIDIA's library loads; the video menu shows no choice for it (r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`slReflexSetOptions`" |
 | Frame-rate cap | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame rate cap \| ships" |
 | HDR on the monitor | on paper | Players reported the switch turning itself back off on SteamOS in July. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HDR \| ships; under Proton unknown" |
@@ -981,7 +983,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Quality modes and render scale during play | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Sharp textures at low render scales | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
-| First run of frame generation for both eyes in Resynced: the game's own stays off, then 2x, 3x and 4x (STEREO_PLAN.md, F0 and F4) | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
+| Next start in Resynced: hudless=1 against 0 while turning, 3x, and the game's own generation off in the menu | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
@@ -1011,7 +1013,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: The lab knows when the game is in the world | Mirage | 3 | 2 | 4 | nobody |  |
 | Add: The lab knows when the game is in the world | Shadows, Black Flag Resynced | 3 | 2 | 4 | nobody | a mod that loads in the game |
 | Give Mirage's textures the bias that DLSS needs below Native, and compare pictures | Mirage | 3 | 2 | 4 | nobody |  |
-| Add an automatic frame generation multiplier | Black Flag Resynced | 3 | 3 | 3 | nobody | a mod that loads in the game |
+| Add an automatic frame generation multiplier for 3D | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: 2× to 6× and an automatic multiplier | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |
 | Add: Cloth moves at the frame rate | Black Flag Resynced | 3 | 3 | 3 | nobody |  |
 | Add: Cloth moves at the frame rate | Shadows | 3 | 3 | 3 | nobody | a mod that loads in the game |

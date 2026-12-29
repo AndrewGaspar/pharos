@@ -300,7 +300,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Rayblaster r105 measured 8
 unity = { state = "person", evidence = '''FRAME_GENERATION.md "A user's Unity session (5120x1440"; r84, r93''', note = "Off by default, called experimental." }
 mirage = { state = "lab", evidence = 'FANOUS.md "every multiplier reached 240 pictures a second"; r30, r33, r34, r38', note = "Shipped with 0.1.0-dev.3 for 2D in SDR, off by default. The game leaves DLSS's generator out of its menu itself (r8), so this is Bifrost's own. Needs the game's upscaler on DLSS." }
 shadows = { state = "paper", evidence = 'SHADOWS.md "**Frame generation.** DLSS, FSR and XeSS"', note = "Mirage's menu didn't offer DLSS's under Proton, so look at this first." }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "DLSS Frame Generation | ships, to 6x"; menus only, r1', note = "Seen in its menu under Proton and applied. Not confirmed that it generates frames.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
+blackflag = { state = "lab", evidence = 'STEREO_PLAN.md "For both eyes: has run in the game"; r26', note = "The mod's own works in 3D only, off by default. In 2D the game has its own, to 6x in its menu (r1); whether that generates frames under Proton isn't confirmed.", problem = "The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)" }
 
 [[feature]]
 id = "fg-multi"
@@ -318,7 +318,7 @@ syndicate = { state = "lab", evidence = 'PORTS.md "Automatic with a 234 Hz targe
 unity = { state = "lab", evidence = 'FRAME_GENERATION.md "steady 78.0 afterwards"; r163' }
 mirage = { state = "lab", evidence = 'FANOUS.md "every multiplier reached 240 pictures a second"; r38', note = "2×, 3×, 4× and Automatic at 240 pictures a second in 2D. NVIDIA's library allows up to 4× in Mirage. The place of the generated pictures was measured in a stand-in program only, apart from one check at 3×." }
 shadows = { state = "missing", evidence = 'SHADOWS.md "There is no multiplier for frame generation"', note = "Players report 4× through a driver override.", effort = 3 }
-blackflag = { state = "paper", evidence = 'BLACK_FLAG_RESYNCED.md "`frame_generation_interpolation_count`"', note = "Its menu offers 2× to 6× for DLSS, fixed counts only (menus only, r1).", todo = "Add an automatic frame generation multiplier", value = 3, effort = 3, blocked = "a mod that loads in the game" }
+blackflag = { state = "lab", evidence = 'STEREO_PLAN.md "For both eyes: has run in the game"; r26', note = "In 3D the mod's page offers 2× to 4×; 3× hasn't run in the game yet. The game's own menu offers 2× to 6× for 2D, fixed counts only (menus only, r1).", todo = "Add an automatic frame generation multiplier for 3D", value = 3, effort = 3 }
 
 [[feature]]
 id = "fg-cap"
@@ -407,7 +407,7 @@ syndicate = { state = "lab", evidence = 'GASLIGHT.md "Full-width stereo on Raybl
 unity = { state = "lab", evidence = 'LUMIERE.md "Full-width Rayblaster gameplay"; r84, r93' }
 mirage = { state = "built", evidence = 'FANOUS.md "In 3D each eye has a generator and a history of its own"; r31, r32, r40', note = "Seen in the lab at 1920x1080 per eye: 240 pictures a second from 60 rendered pairs at 4× (r40), no fault visible in either eye. The generated pictures were measured only in a stand-in program. DLSS only; HDR10 works in the stand-in too.", todo = "Measure the generated pictures of both eyes in Mirage (the check works in 2D only)", value = 4, effort = 2 }
 shadows = { state = "missing" }
-blackflag = { state = "built", evidence = 'STEREO_PLAN.md "For both eyes: built, off by default, never run in the game"', note = "Tested in software with stand-ins only: 2x to 4x from the game's menu, a history for each eye, even gaps, held to the display's rate, Reflex told. No option for it yet. In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says (seen in the game, r24); its copy into the window then left the right eye standing still, cured in dev.6 and not yet run in the game. The HUD goes through the generator with the picture, unless [fg] hudless=1 keeps it apart (off by default, tested in software only).", todo = "First run of frame generation for both eyes in Resynced: the game's own stays off, then 2x, 3x and 4x (STEREO_PLAN.md, F0 and F4)" }
+blackflag = { state = "lab", evidence = 'STEREO_PLAN.md "For both eyes: has run in the game"; r26', note = "Seen in the lab at 3840x2160, DLSS Quality, on an RTX 5090: 76 pictures a second at 2x and 125 to 151 at 4x, for both eyes, nothing about a card in the kernel's log. 3x and a start with the game's own generation off are tested in software only. Off by default; the page has the switch and 2x to 4x. While turning at 2x thin edges have a fringe and the compass shows its marks twice: the HUD goes through the generator with the picture, unless [fg] hudless=1 keeps it apart (off, tested in software only). Dynamic resolution interrupts it at each change of size.", todo = "Next start in Resynced: hudless=1 against 0 while turning, 3x, and the game's own generation off in the menu" }
 
 # ---- Latency and frame rate ----------------------------------------------------------------------------
 
