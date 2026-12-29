@@ -4,7 +4,7 @@ Decided 2026-12-27: stereo in every port is a really rendered second view, as in
 from depth is not a goal. This plan covers Shadows and Resynced, which are one renderer family
 ([SHADOWS.md](SHADOWS.md)). Differences in Resynced are from its own survey and marked **R**.
 
-No second eye has been drawn yet in either game; the shared base draws one in a test program (measured, offline). Mirage has one (live), through Bifrost; what it taught is in the design below.
+**Resynced has a second eye since 2026-12-28 (live, lab, r16)**, with faults; see "Playable on the Odyssey 3D". Shadows has none yet. Mirage has one (live), through Bifrost; what it taught is in the design below.
 Shadows doesn't start in the lab yet: it quits right after its licence token (live, r1 and r2), so Resynced goes first. **Captured** means seen in the one frame the probe logged in Resynced
 (its run r5, 2026-12-27: opening ship, night, rain, DLSS Quality 1280x720 to 1920x1080, ray tracing "Standard"); Shadows has not
 been run, so for Shadows it is only a strong hint. **Static** means read from the two games' shader banks and executables, or from
@@ -219,7 +219,7 @@ If the game uses a different random pattern per call, zero separation can differ
 
 ### Where it stands
 
-**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). **Nothing of it has run in a game**: milestone 1's test there is open, and milestone 4 is prepared.
+**Milestones 1 to 3 pass offline** (measured 2026-12-27, laptop, RTX 5070, vkd3d-proton under Wine). In Resynced it has run once (r16, below): milestone 4's strict test failed, milestone 5 was tried by eye, and milestone 1's test in the game is still open.
 
 **Changed after those tests** (2026-12-28): the copy's own texture states are followed (a restart of the right eye began from the states the copies were made in, not those they had); a wait that runs out of time gives nothing back, and 3D goes off if the left eye's contents weren't copied in 5 s; our copies of the picture hold what they read, and are waited for before the swapchain changes its size; a list's scratch memory for the counts stays until its allocator starts again; nothing of ours is given back at the end of the process.
 **On an AMD card the right eye was wrong until then**: buffers were looked up by 47 bits of their address, and AMD's driver on Linux gives addresses above that, so no buffer was found. The right eye traced the rays of the frame in which 3D came on, and shared every buffer that is bound by address. Now both eyes are right there too.
@@ -275,6 +275,7 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `enabled` | 0 | the hooks; read once, at the start |
 | `stereo` | 0 | 3D. Can be switched in the world |
 | `distance` | 0 | metres |
+| `groups` | `main` | which groups of `anvil12-rows.txt` move, as `main,cull`; `none` moves nothing. Live, like `distance` |
 | `after` | 300 | frames before 3D may come on |
 | `compare` | 0 | every so many frames both pictures are compared, and the log says how many pixels differ and where |
 | `save` | 0 | a new number saves both pictures as `eyes-<frame>-left.ppm` and `-right.ppm` in the run folder |
@@ -282,6 +283,15 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `spare_video`, `spare_system` | 1, 6 | GiB that must stay free, else 3D is refused |
 | `check` | 0 | name rows that hold the camera and aren't listed (slow; read once) |
 | `off`, `fault`, `from_start` | none | for tests that must fail, and for the test program (read once) |
+
+**Groups and coordinates.** Both are the view build's (docs/ANVIL12_VIEW.md) and share its code in `anvil12_rows.cpp`; without the key only `main` moves. Distance and groups are read from
+the file at once and published together, and a frame takes them once, before its first submission; the log names the frame and both ("from frame N on"). After a change every block is written again when it is
+next used. A block may be bound again later in the frame by a shader with rules of its own, which can't be known before, and the GPU may be reading what was submitted. So then rows are only added:
+no byte that an earlier submission's shaders move, or that the game left alone, is written again. If a moved value can't be a coordinate, before or after,
+the right eye gets the whole block as the game wrote it, or, if it was submitted already, stays without the rows that came now, and the log names row, values and shader (the first 32). While `distance` isn't 0, the log says every 512 frames how many blocks each group moved
+how many were left alone, and to how many rows were added after their first use. Tested offline with `tools/lab/eyes-test picture` (28 December, in software and on the AMD GPU): a group switched off and on while it runs, a block with a value that is
+no coordinate, and `unsure` with and without being named. Each has a picture that must differ and, except the block left alone, one that must be equal. Also: the settings file replaced every 16 frames while a second thread submits (every change in the log must be a pair that was written, and at most one a frame),
+and a frame whose last submission brings a rule that is refused for a block that the GPU hasn't read yet. Both have a deliberate fault that the test must notice, in software only. Not yet run in a game.
 
 Switched on, the base works out what the copies need, logs free video and system memory, and refuses if too little would stay free. Then it makes the copies, records both eyes until a
 whole frame has second lists only (the right ones aren't submitted yet), waits for the GPU, copies the left eye's contents over, and starts. Memory is logged before, with the copies, in 3D and after.
@@ -340,6 +350,120 @@ Stop at the first lost device, protection message or refusal, and report it.
 - Culling on the CPU for the game's own view. The right eye then misses a strip at the picture's edge. Bearable at first; a wider field of view for culling would solve it, and we haven't looked for a way.
 - Memory: the game used 6.4 GB in this frame, and the copies add up to 1.6 to 2.9 GB (estimate from the capture; the base logs its own figure). An 8 GB card can't hold that.
 - Resource calls of newer interfaces that the captured frames didn't show. The base counts unknown calls, by rule 4.
+
+## Playable on the Odyssey 3D
+
+The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3D (G90XF, 3840x2160, eye-tracked), started from Quiver, with DLSS. Written 2026-12-28 after r16.
+
+### What r16 showed
+
+*Live and measured, 2026-12-28*, RTX 5090, 1920x1080, build `e4668ba8264f`, only the group `main` moved, ray tracing and motion blur off, the game's TAA at Quality:
+
+- Both eyes are drawn at 0.01, 0.03 and 0.065 m, in photo mode and for about 40 s in the running game. Solid things, people and water shift with their distance, the sky doesn't. No Xid, no lost device.
+- About 56 pairs a second against about 120 pictures in 2D, both in photo mode: 2.1 times the frame time. What limits it wasn't measured. 2.6 GB more video memory.
+- **The strict test failed:** at distance 0 no pair was equal to the bit. Up to 3 % of the pixels differ, nearly all by 1 or 2 of 255, in sky, mist, water and rain. Cause open.
+- **Our work at submission takes about 1.5 ms a frame** (0.37 finding the blocks, 1.04 reading them, 0.10 moving). The limit is 0.44 ms, and the test program needs 0.3.
+- In the right eye only: rain and flying debris don't shift; edges are jagged and rope textures blurred, also at rest; lantern light has square dark patches.
+
+**Zero separation can't find everything.** With both eyes in one place, the left eye's data in the right eye's hands looks right. A wrong history or motion vector shows only at a distance, so each step below is also judged there.
+
+### The jagged edges: wrong motion vectors for fixed things
+
+*Rewritten 2026-12-28 after r17.* The first version blamed row 13 of the 512-byte block. r17 moved it, and nothing changed.
+
+- *Live (r17, one eye, DLSS, motion blur on by the passes that ran, build with rows 9 and 13 moved in 40 of 40 blocks):* at 0.1 m the fixed knots and ropes of the ship have jagged edges and blurred texture, as in r16's right eye. At 0.5 m they are streaked sideways. The sailor, the simulated ropes and the water are clean. With and without rows 9 and 13 the pictures differ no more than two pictures at rest do.
+- **Ruled out as the needed cause,** because r17 has one eye, one history and no TAA: a history shared by the eyes, the copying for the right eye, TAA's own passes and its small depth matrix.
+- *Ruled out for DLSS (static and captured):* `UpscalerPreprocessMotion` makes the motion texture. It uses the camera (rows 83 to 86 and 44 to 47, both moved) only where the depth is 0, the sky. Everywhere else it takes the vector that the G-buffer draws wrote. A camera cut noticed by the CPU would hurt the whole picture, not only fixed things.
+  "The previous camera moves one frame late" is ruled out too: the pictures were taken more than 600 frames after the change.
+- **So the wrong vector comes from the drawing of fixed things** (inferred). r16 had motion blur off and showed jagged edges, r17 had it on and showed streaks: one wrong vector fits both.
+- *Captured:* 24 indirect G-buffer draws, with up to 71 objects each, have no 512-byte block. They see the camera only in the main block; the four matrices in `b0/space0` are the sun's shadow cascades. Probably these draw the fixed things (inferred).
+
+Next candidates, in this order:
+
+1. **`CS_MPHPrecomputeInstanceMVP`, `b0/space3`, rows 4 and 10** (found by the agent of the one-eye build, checked here). *Static:* it calculates two matrices for each object of the GPU-driven geometry: to this picture, with the camera's place in row 4, and to the previous one, with row 10. *Captured:* row 4 is this frame's camera place, row 10 the previous frame's, both found by our search.
+   Neither is on the list, so the right eye calculates with the left eye's place. Nine of the 24 draws read the result. They draw by material from a visibility buffer whose shapes do move (inferred), so texture and motion vector no longer fit the shape.
+2. **Row 8 of the main block, the previous camera's place and axes.** *Captured:* its place is the one at which row 44 has its centre, 0.8 mm from this frame's camera. It isn't on the list and the log says so (`place@128 not listed and left`), because none of the 3676 shaders in the bank that read the main block uses it (95 more couldn't be parsed). The material shaders aren't in the bank, and one of them may take the previous camera's place from it.
+3. **The 256-byte block at `b0/space4` of those draws.** Our search found no camera in it, but it wouldn't recognise "ship to the previous picture".
+4. **Previous places of objects in a buffer,** stored relative to the camera.
+
+**The capture that decides:** the second-eye build, at rest in photo mode, 0.065 m, TAA on, motion blur off. Copy the G-buffer's motion texture (the second of its five targets) after the last G-buffer draw, for both eyes, and with it the main block and the block at `b0/space4` of the 24 draws. At rest every fixed thing must have the vector 0.
+
+| Right eye's vector on a fixed thing | Then |
+|---|---|
+| Off by its parallax (28 pixels at 3 m) | The drawing is wrong. Switch on candidate 1 and copy again, then candidate 2. The one that brings the vector to 0 was the cause. If neither does, it is 3 or 4, and the shaders of those draws have to be read |
+| 0, like the left eye's | The drawing is right, and the fault lies behind it: TAA's passes or its history |
+
+Reading those shaders would settle it without a run: about 20 pipelines, whose shaders the DLL could write to disk when the game creates them (local only, never published).
+
+### Rain and debris: the particle draws
+
+- *Measured in r16's pairs:* at 0.01, 0.03 and 0.065 m every rain streak has a shift of exactly 0 pixels. What does shift there is rope.
+- *Static:* the game's own rain shaders (`DrawRainDrops…`, `DrawRainFlurry3D`) place a drop with row 32 of the main block, which moves. Drops drawn by them should have shifted. So the visible streaks probably come from the 44 unnamed particle draws (inferred). Which draw makes which streak isn't known.
+- *Captured (r17):* those 44 draws have a matrix to the picture in **row 9** of a 512-byte block. In 20 it is the camera's own. **In 24 it carries an object too,** and our search skips those, because it only accepts matrices with the camera at their centre.
+- **To build:** the clip-space rule (below, "Lantern light") for row 9 of these draws, chosen by their shaders. It fits both kinds.
+- *Ruled out (live, r16's log):* a picture that both eyes share. Everything the GPU writes, so also the half-size target of the rain, had a copy for the right eye; the log would have named a failure.
+- **r17 says nothing about this.** Its list held only the G-buffer's shaders, and none of the 24 blocks of the particle draws was among the moved ones. In one eye it can't be seen either, because the rain falls on between two pictures. It needs the second-eye build.
+
+### Lantern light
+
+*Corrected 2026-12-28.* The first version blamed the light clusters. **They don't run without ray tracing:** r17 has no `ClusteredLightsCull*` pass, and r16 had ray tracing off too.
+
+- *Captured (r17):* lamps go through `TiledZBinLights…`: each light's volume is drawn into a 160x90 target. A frame at sea had a handful of such draws.
+- *Static:* the vertex shader takes the volume to the picture with the matrix in rows 0 to 3 of `b0/space3`, one block per light, made by the CPU. Our search doesn't recognise it, because the light's own place is in it.
+- *Inferred:* the right eye therefore gets the left eye's tiles. Where a light's tiles end too early, it is missing: square dark patches.
+- **To build:** a rule for matrices to clip space that carry an object. A step of `d` to the right takes `P00 * d` off the last number of the first row (`P00`: the projection's first number) and changes nothing else. Checked with captured camera matrices: the other rows change by less than 0.000001 per metre. It is used only for named rows of named shaders: row 0 here, row 9 of the particle draws.
+- With ray tracing on the clusters do run. Their lights in `b0/space5` stand relative to the camera (static) and need a rule of their own then. Decals (`ClusteredDecalsCull*`) run in both cases; `b0/space4` rows 0 to 2 are probably world to view, which needs raw values.
+
+### Steps to get there
+
+| | What | Known | Needs a run or capture | Passes if | Risk |
+|---|---|---|---|---|---|
+| P1 | **Motion vectors of fixed things, and rain.** Three new groups, switched one at a time at 0.065 m: `mvp`, rows 4 and 10 of `MPHPrecomputeInstanceMVP`; `before`, row 8 of the main block; `particles`, the clip-space rule for row 9 of the particle draws' 512-byte block. The motion texture of both eyes is compared | above | the capture above | `mvp` or `before`: vectors of fixed things are 0 in both eyes, edges as smooth as the left eye's. `particles`: near streaks shift | Both may be wrong; the capture then says where to look. Nobody knows what else the material shaders do with row 8 |
+| P2 | **Log lines:** name, size and format of a resource that only the left eye fills; place and number of pixels that differ by more than 10, and that pair saved once | static: both places in the code | no | the test program with a planted case of each | none for the game |
+| P3 | **Lantern light:** the clip-space rule for `TiledZBinLightsRenderVolume*`, `b0/space3`, row 0 | above | the run itself; raw values of the decals' `b0/space4` | no dark squares at the mast's lantern at 0.065 m | wrong tiles: missing or needless light. A group of its own |
+| P4 | **Submission under 0.44 ms:** reading is two thirds of it | measured above | timers in the game | the log's three figures add up to less | none for the picture |
+| P5 | **DLSS for each eye** (below) | live in Mirage | one start with DLSS on | two evaluations a frame, each with result 0; the right eye as sharp as the left at rest and while turning | wrong states or a second feature the library refuses. 3D then goes off, as today |
+| P6 | **Output for the monitor and screen depth** (below) | live in Origins and Mirage | a start in the lab, then the person's screen | each eye 1920x2160 in a 3840x2160 window; the log names display and layout | a split window with a flat picture, or the reverse |
+| P7 | **HUD, menus, loading, map, cutscenes** | live: compass and quest marker sit at the screen's depth in both eyes | everything else | nothing black or doubled in one eye; 3D stays on through a load | loading makes new buffers, and each batch starts the right eye again |
+| P8 | **Frame rate** | 56 pairs at 1080p | 3840x2160 with DLSS Performance and Quality, GPU load | 60 pairs a second, or 45 with frame generation at 2x (judgement) | the second eye may cost too much at this size: then share shadow maps and probes first (milestone 10) |
+| P9 | **Mod Sternlight:** options page, `mode=auto`, an hour of play including the ship and a town | the lab-only guard is in the code | long runs | no lost device, video memory level | the noise at distance 0 and the unmoved groups `cull` and `mph` |
+
+P1 to P4 can share one start. After P5 and P6 the person can try it. Ray tracing stays off until then.
+**One wrong picture after a live change is acceptable** (coordinator, 2026-12-28): changes of distance or groups needn't be seamless. Writing over a block that the GPU may still be reading stays forbidden, because that can hang it.
+
+### DLSS for each eye
+
+Players will use DLSS, so TAA is only the first check.
+
+- **Captured:** Resynced calls Streamline once a frame, for viewport 0, with colour in, colour out, depth and motion vectors in the call. The HUD comes later.
+- **First way, taken from Mirage** (`bifrost_game_ngx.cpp`, live there): below Streamline, at the exports of `_nvngx.dll` (create, evaluate, release). Each DLSS feature of the game gets a second one with its own handle and history, evaluated on the right list with that eye's textures. The game's model and quality stay in use.
+  Streamline should end up there too (inferred, not seen in Resynced).
+- **Second way:** a second Streamline call for viewport 1, with constants and options of its own. Only if the first doesn't work; whether this Streamline takes a second viewport is unknown.
+- The jitter is the same in both eyes. History is reset for both at a cut, and for the right eye when it starts again.
+- The base refuses 3D today while DLSS draws. That refusal goes only when both evaluations are confirmed in the log.
+- **It depends on P1:** r17 showed the same fault with DLSS.
+- The game's own frame generation stays off: turning it off crashed the unmodified game (r1, r7). Ours, from Mirage, comes after P8.
+
+### Output, screen depth and the display
+
+- **The monitor doesn't need a wider picture.** Origins sends it half side by side: the game's window is 3840x2160, each eye is squeezed to 1920x2160, and a window tag tells HypXRland to split it. For Resynced this means that our last step writes both eyes into the game's own back buffer. `show=middles` already does nearly that, but cuts instead of squeezing.
+- **Full width** (3840x1080 for a stream or glasses) needs a swapchain twice as wide or a one-eye window. It comes after P6.
+- **Screen depth.** Today everything lies behind the screen or on it, because the eyes look in parallel. First version: shift each eye's picture sideways by half the parallax of the chosen distance, after DLSS and before the HUD (`ComposeUICompute`), so that the HUD stays at the screen.
+  At 0.065 m and a screen at 3 m that is about 14 of 1920 pixels for each eye, and a strip as wide is lost at one side (calculated with r5's projection). Later: an off-centre projection, which loses nothing but needs rules for every matrix that contains one.
+
+### What comes over from our other ports
+
+| Part | From | For Resynced |
+|---|---|---|
+| Second DLSS feature per eye | Mirage, `bifrost_game_ngx.cpp` | take over; the lookup of the right eye's textures and list is ours |
+| Packing both eyes, swap, pointer at its depth | Mirage, `EyePack` in `bifrost_pack.*` | take over nearly as it is (Direct3D 12) |
+| Quiver's display variables | `core/launch_display.h` | take over; Origins and Odyssey obey it, Mirage only logs it |
+| Window tag, "3D on this display" | Origins, `stereo/show_gate.h`, `core/hyprland.*` | the rules yes; the calls around the swapchain are Direct3D 11 there and have to be written |
+| Option names: mode, separation, screen depth, swap | `dist/options/catalogue.toml` | the same names |
+| Full width, one-eye window | Mirage, `bifrost_present.cpp`, `fanous_window.cpp` | later. Mirage hasn't sent full width to a display yet either |
+| Frame generation in 3D, paced | Mirage, `bifrost_guides.cpp`, `bifrost_pacer.cpp` | later. It takes motion and depth from the DLSS call, so after P5 |
+| Scene without the HUD | Mirage draws it from its own interface pass | not reusable: Resynced composes its HUD in a compute pass |
+| Moving the camera's constants | none | Mirage has one camera block; ours are many, by rule |
 
 ## GPU cost
 

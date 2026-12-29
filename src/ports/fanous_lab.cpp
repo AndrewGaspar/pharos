@@ -23,6 +23,8 @@ struct Bounds {
   bool found{};
   UINT object{};
   float centre[3]{}, radius{}, half[3]{};
+  bool placed{};
+  float place[3]{};  // of its world matrix
   bool operator==(const Bounds&) const = default;
 };
 struct Draw {
@@ -71,9 +73,16 @@ Bounds find(const Objects& of, int slot) {
   const auto view = words(of.view, view_bytes);
   if (batch.empty() || view.empty()) return b;
   b.object = batch[0] + UINT(slot) - batch[2];
+  // Its first row: .y leads to its world matrix, three rows with the place in .w (as VS_WaterZPrePass reads it), .w to its bounds.
   const auto row = [&](UINT n) { return read_constants(of.records + UINT64(n) * 16, 16); };
   const auto record = row(view[19 * 4 + 1] + (2 * b.object & 0x3ffffffe));
   if (record.empty()) return b;
+  b.placed = true;
+  for (UINT i = 0; i < 3 && b.placed; ++i) {
+    const auto matrix = row(bits(record[1]) + i);
+    b.placed = !matrix.empty() && std::isfinite(matrix[3]);
+    if (b.placed) b.place[i] = matrix[3];
+  }
   const auto centre = row(bits(record[3])), half = row(bits(record[3]) + 1);
   if (centre.empty() || half.empty()) return b;
   memcpy(b.centre, centre.data(), 12);
@@ -167,6 +176,11 @@ void submitted(UINT count, ID3D12CommandList* const* lists, const float (*world_
             d.index, d.slot < 0 ? "direct" : "indirect", d.slot, d.vs, d.ps, d.camera, b.object, b.centre[0], b.centre[1], b.centre[2],
             b.half[0], b.half[1], b.half[2], b.radius, at[0], at[1], at[2], in_scene[0], in_scene[1], in_scene[2],
             !b.found ? "nothing" : b == d.then ? "the same" : d.then.found ? "another" : "nothing yet");
+    if (!b.placed) continue;
+    float place[3]{}, place_in_scene[3]{};
+    project(own, b.place, place), project(scene, b.place, place_in_scene);
+    ACO_LOG("icons: draw %d place %.3f %.3f %.3f own camera %.1f %.1f w %.3f scene camera %.1f %.1f w %.3f", d.index, b.place[0], b.place[1],
+            b.place[2], place[0], place[1], place[2], place_in_scene[0], place_in_scene[1], place_in_scene[2]);
   }
 }
 void sampler(float bias, const char* from) {

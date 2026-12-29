@@ -25,6 +25,9 @@
 #include "core/quiver_mod.h"
 #include "ports/bifrost_resources.h"
 #include "world/marker_targets.h"
+#if defined(PORT_MIRAGE)
+#include "ports/fanous_window.h"
+#endif
 #include "stereo/system_cursor.h"
 #include "ports/bifrost_wide.h"
 #include "core/vtidx.h"
@@ -1350,6 +1353,9 @@ HRESULT create_chain(IUnknown* device, HWND hwnd, Desc* d, UINT* w, Chain** out,
   creating_swapchain = false;
   if (SUCCEEDED(hr) && *out) {
     if (full) wide::attach(*out, hwnd, pacer != nullptr);
+#if defined(PORT_MIRAGE)
+    if (full) fanous::window::watch(hwnd, *w);
+#endif
     attach(device, *out, std::move(pacer));
     // Quiver's SDK (inert outside Quiver): the stereo layout, and every present for its HUD.
     static std::once_flag sdk;

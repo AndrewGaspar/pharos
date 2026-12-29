@@ -1,0 +1,29 @@
+#!/bin/bash
+# Checks the log lines about HDR (src/ports/fanous_hdr.cpp) without Mirage: DXVK's answer about the display, in a headless gamescope
+# in SDR and with HDR forced on. Software driver only (tools/lab/gpu-guard).
+#   tools/lab/fanous-hdr-test        PROTON=<Proton folder>  WINE=<wine, else Proton's own>
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd); work=$root/build/fanous-hdr-test
+if [[ -z ${HDR_TEST_INNER:-} ]]; then
+  export GPU=software HDR_TEST_INNER
+  for HDR_TEST_INNER in 0 1; do
+    flags=(); [[ $HDR_TEST_INNER == 0 ]] || flags=(--hdr-enabled --hdr-debug-force-support)
+    rm -rf "$work/$HDR_TEST_INNER"; mkdir -p "$work/$HDR_TEST_INNER"
+    "$(dirname "$0")/gpu-guard" gamescope --backend headless ${flags[@]+"${flags[@]}"} -W 640 -H 360 -- "$0" > "$work/$HDR_TEST_INNER/output.txt" 2>&1 || { tail -5 "$work/$HDR_TEST_INNER/output.txt"; exit 1; }
+    echo "HDR $HDR_TEST_INNER:"; cut -c22- "$work/$HDR_TEST_INNER/fanous.log" | grep 'Fanous: HDR'
+  done
+  bad=0
+  says() { grep -qa "$2" "$work/$1/fanous.log" || { echo "WRONG: with HDR $1 no line says: $2"; bad=1; }; }
+  says 0 'not the G2084 P2020'; says 1 'G2084 P2020, as Mirage wants it'
+  [[ $(grep -ca 'HDREnabled is' "$work/1/fanous.log") == 2 ]] || { echo "WRONG: not one line per change"; bad=1; }
+  ((bad)) && echo FAILED || echo PASSED
+  exit $bad
+fi
+source "$(dirname "$0")/gpu-guard"; gpu_choose
+proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x86_64}; wine=${WINE:-$proton/files/bin/wine}
+export WINEPREFIX=$work/prefix WINEDEBUG=-all DXVK_LOG_PATH=none DXVK_HDR=$HDR_TEST_INNER WINEDLLOVERRIDES="dxgi=n,b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe="
+unset DISABLE_GAMESCOPE_WSI; export ENABLE_GAMESCOPE_WSI=$HDR_TEST_INNER
+mkdir -p "$WINEPREFIX"; trap '"$(dirname "$wine")/wineserver" -k 2>/dev/null || true' EXIT
+cd "$work/$HDR_TEST_INNER"
+cp "$root/build/ports/fanous-hdr-test/fanous-hdr-test.exe" "$proton/files/lib/wine/dxvk/x86_64-windows/dxgi.dll" .
+timeout 60 "$wine" fanous-hdr-test.exe

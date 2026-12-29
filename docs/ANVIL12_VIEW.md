@@ -3,11 +3,10 @@
 The smallest experiment that decides the stereo route: move the game's view sideways by a set distance in **one** picture. No second
 eye yet. It is the first part of the shared base for a second eye in both games ([STEREO_PLAN.md](STEREO_PLAN.md)).
 
-**State, 2026-12-28:** built, passes its offline test. **Loaded in Resynced once (r8): four minutes at distance 0 without trouble; at 0.5 m with every find moved, the GPU hung
-within seconds** (Xid 109, live). The cause isn't known; the unmodified game passed the same steps (r9). Since then the build moves only listed rows; that version was in the game once (r13,
-2026-12-28) and the device was lost at distance 0, while a save was loading ("First real hang with marks"). **No moved picture exists yet.**
-See "The hang, and which rows may move". What else is said about a game here comes from
-Resynced's one captured frame (r5: ship, night, ray tracing "Standard") or from the shader files (static).
+**State, 2026-12-28 (live, Resynced, lab, RTX 5090):** the group `main` moves the view: up to 0.5 m in photo mode, held for 36 s, ray tracing off, GPU marks off, no Xid (r15, r17). Near things shift
+with their distance. Above 0.1 m masts and rail smear, and moving rows 9 and 13 as well didn't change that ("First moved pictures"). Two earlier runs lost the GPU, r8 and r13; the cause of neither is
+proven ("What is known about r8 and r13"). A second eye has run since (r16, [STEREO_PLAN.md](STEREO_PLAN.md)). What else is said about a game here comes from Resynced's captured frames or from the
+shader files (static). Shadows has never run with this build.
 
 ## How it works
 
@@ -64,7 +63,9 @@ It fails if a rule finds no shader that declares its slot. With captures it also
 | `cull`, `light`, `hair` | other culling, lights and fog, hair | confirmed by the shaders |
 | `water`, `splash` | keep state from frame to frame. `splash`: rows 251 and 288 of the main block | last, one at a time |
 | `unsure` | read like a camera, no value yet | only after a value confirms them |
-| `materials` | rows that can't be judged, for pipelines whose shaders aren't in the bank | off; its own switch |
+| `mvpnow`, `mvpbefore` | the camera's place for micropolygon objects' matrices: this frame's, and the previous one's for motion | not run |
+| `before` | row 8 of the main block: the previous view, view to world | not run; a guess |
+| `materials` | rows 9 and 13 of the 512-byte blocks, for pipelines whose shaders aren't in the bank | off; ran without a fault in r17 with a list cut down to 38 shaders that write motion |
 
 **Offline checks** (`tools/lab/probe-test`; on a software driver unless `GPU=amd` or `GPU=nvidia` is set, and a card is refused until the same files have passed in software, `tools/lab/gpu-guard`):
 
@@ -120,7 +121,51 @@ run the passive probe about 4 minutes just before without a fault. The boot wasn
   against none in eight is too few to call it.
 - **How it showed:** only as a white picture with a small box, "DX12 Error 0x887A0005", and in our own log. A guard has to look for that box, not only for an Xid. rayblaster's kernel journal keeps about an hour, so the
   log is followed live now; for r13 the lines from 13:12 to 13:23 were saved from it afterwards: nothing from NVIDIA's driver.
-- **Next, not run:** the same DLL and settings with marks off, five loads. A loss clears the marks; five clean loads don't convict them: a loss in one load of ten gets through five of them 59 times in 100.
+- **Done since (r15):** the same DLL and settings with marks off. Five loads clean; see the next section.
+
+### What is known about r8 and r13
+
+| Run | Build | Marks | Moved | Ray tracing | Result (live) |
+|---|---|---|---|---|---|
+| r8 | view build before the row list | none yet | every find, whole 16-byte rows, 0.5 m | on | Xid 109 seven seconds after the move |
+| r13 | view build with the row list | on | nothing, distance 0 | Standard | 0x887A0005 while loading a save, no Xid |
+| r14 | none, the unmodified game | none | nothing | Standard | five loads clean |
+| r15 | r13's DLL and settings | off | five loads at 0, then `main` at 0.01, 0.1, 0.5 and 0.379 m | Standard for the loads, off for the moves | clean; 0.5 m held for 36 s |
+| r17 | r13's DLL | off | `main` at 0.1 and 0.5 m; `main` with rows 9 and 13 at 0.01, 0.1 and 0.5 m | off | one load and all moves clean |
+
+- **r13: the marks are the main suspect, not proven.** They are the only setting that differs between r13 and r15. No load without marks has failed; the one load with marks did. That is one failure, so
+  chance isn't excluded. The marks have been made cheaper since (one per list by default); that version hasn't run in the game.
+- **r8: `main` alone isn't enough to cause it**, at least with ray tracing off. r8 also moved finds in rows no shader reads as a camera, wrote whole rows, and had ray tracing on. Which of these did it is unknown.
+- **Still open:** the groups other than `main` and rows 9 and 13; `main` with ray tracing on; a move by more than 0.065 m while the world runs; longer times; the new marks.
+
+### First moved pictures (r15 and r17, live and measured, 2026-12-28)
+
+Photo mode, 1920x1080, ray tracing off, DLSS, the game's motion blur as it was set, rain at night on the ship. One picture per setting, in r17 about 23 s after each change.
+
+- **Real parallax:** in r15 a shroud about 4 m away shifts by 31 px at 0.1 m, 121 at 0.379 and 161 at 0.5. Ships far off shift by a few pixels.
+- **Masts and rail smear along the shift.** Width of an edge from 10 to 90 % of its step, r17:
+
+  | Edge | at rest | 0.1 m, `main` | 0.1 m, with rows 9 and 13 | 0.5 m, `main` | 0.5 m, with rows 9 and 13 |
+  |---|---|---|---|---|---|
+  | shroud | 2.5 px | 3.5 | 3.5 | 22.5 | 19 |
+  | end of a beam | 5 px | 6 | 5 | 40 | 40 |
+  | thin rope (control) | 3 px | 4 | 4 | 9 | 11 |
+
+- **Rows 9 and 13 don't cure it.** The log confirms that exactly these two rows moved, in 40 of 40 blocks (38 at `b0/space4`, 2 at `b0/space2`). The mark set before the run was at most 5 px for the
+  shroud and 8 for the beam at 0.5 m.
+- **It doesn't fade:** it is still there after 23 s at rest. So it is a constant error, not one wrong previous frame. The first frames after a move weren't looked at.
+- **Not tested: rain.** The rules covered only draws that write motion vectors. The 34 blended draws at half resolution, probably the rain, weren't among them.
+- Edward's hair is missing at 0.379 and 0.5 m and there at 0.1 (r15). The group `hair` wasn't moved.
+
+**Next candidates, not tested.** 24 indirect draws write the motion texture and have no 512-byte block, so r17 never reached them (captured). Their shaders aren't in the bank. Which of them draw masts and rail is unknown.
+
+- **Nine of them: the micropolygon objects' own matrices** (groups `mvpnow`, `mvpbefore`). `CS_MPHPrecomputeInstanceMVP` multiplies every object's place by this frame's and by the previous frame's view-projection.
+  - *Static:* its block, `b0/space3`, has this frame's matrix in rows 0 to 3 and camera position in rows 4 and 5 (high and low part), the previous ones in 6 to 9, 10 and 11. The matrices have no translation, so
+    only rows 4 and 10 have to move.
+  - *Captured (r17):* 256 bytes are bound; both positions are the camera's, 0.8 mm apart in height. This one dispatch reads the block, and only the nine draws read its result: no culling, occlusion or
+    shadow pass, no draw arguments.
+  - *Inferred:* their motion is the pixel's new place minus the unmoved previous matrix.
+- **The other 15** may take the previous camera from row 8 of the main block, view to world (group `before`). It is logged as "not listed and left". No shader in the bank reads it at a fixed row, so this is a guess.
 
 ## GPU time per pass
 
@@ -268,13 +313,16 @@ code moves only what the list above allows, whatever this table says.
 | `b0/space5`, 304 bytes, no `b0/space1` | the depth pyramid's visibility test (`hierarchicalvisibility`), 31 items | **shift**, the same high part (static, from Shadows). Making the pyramid itself: **leave** |
 | `b0/space2`, 15 KB; `b0/space5`, 1,456 bytes | instance culling (`cullinstances`, `instanceculling`): planes and positions | **shift** expected (static, from Shadows) |
 | `b0/space3`, 188 bytes, no `b0/space1` | terrain patch occlusion culling | **unknown** |
-| `b0/space3`, 72 bytes | clusters of lights and decals | **unknown**: may be made for the camera on the CPU |
+| `b0/space3`, 72 bytes | clusters of lights and decals. The lights' ran only with ray tracing on (captures of r15 and r17) | **leave**: the size of the grid (static). The lights' places are in `b0/space5`, see [STEREO_PLAN.md](STEREO_PLAN.md) |
 | `b0/space0`, 23.4 KB, one for the whole frame | declared in 38 of the frame's 127 shader files: lights, shadow masks, water, GI | **unknown**: probably light lists and shadow matrices |
 | `b0/space1` plus small blocks | ambient occlusion, screen reflections, sun shadow mask, screen-space shadows, GI rays from the screen | **shift** by `b0/space1`; their own blocks **unknown** |
 | `b0/space2`, 2,848 bytes; `b0/space3`, 6,480; `b0/space4`, 1,064 | clouds, fog volume, sky in the distance | **unknown** |
 | `b0/space3`, 600 and 888 bytes, and others | water surface, waves around the camera, foam | **unknown**: grids that snap to the camera should be left |
-| Motion vectors: `b0/space1` rows 44 to 56, `upscalerpreprocess` | camera motion for DLSS | follows: both frames' cameras move together |
-| Written by compute from the above | instance matrices for micropolygons, draw arguments, tile lists | follow by themselves |
+| Motion vectors: `b0/space1` rows 44 to 47 and 83 to 86, `upscalerpreprocess` | camera motion for DLSS, only where nothing was drawn (the sky); elsewhere it takes the motion texture (static) | follows: both frames' cameras move together |
+| `b0/space4` and `b0/space2`, 512 bytes, rows 9 and 13 | drawing materials. Row 9 is this view's view-projection: it equals row 32 of the main block of the same draw, in shadow maps too. Row 13 is the main camera's, even in shadow maps, probably the previous frame's (captured; the last part inferred). In 16 blended draws row 13 is another matrix, which the search can't recognise | **unknown**: moved in r17 without a fault and without a visible effect |
+| `b0/space3`, 256 bytes, `CS_MPHPrecomputeInstanceMVP` | the micropolygon objects' matrices, this frame's and the previous one's | **shift** rows 4 and 10; not tried |
+| `b0/space3`, 256 bytes, `tiledzbinlighting` | lights drawn as volumes into 160x90 tiles, ray tracing off (captured). Rows 0 to 3: the matrix from the light's volume to the picture (static) | **shift**, but the light's own transform is in it, so the search can't recognise it |
+| Written by compute from the above | draw arguments, tile lists | follow by themselves. The instance matrices for micropolygons were listed here by mistake: they have a block of their own, above |
 | `slSetConstants` (position, clip to previous clip) | DLSS | **leave** for now. Super Resolution is expected to work from the motion vectors; frame generation will need it |
 | World-space work: probes and probe rays, cube maps, skinning, hair, cloth, simulation, sky tables | | **leave** |
 | Exposure, bloom, tone mapping | | **leave**: no camera seen |
