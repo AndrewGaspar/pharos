@@ -227,6 +227,10 @@ Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem);
 
 ## The next starts
 
+The starts run 0.1.0-dev.2, which is dev.1 with the fixed search for a descriptor's heap (`bifrost_ranges.h`); options and `fanous.ini` are the same. Tested without a game on
+29 December, in software: `bifrost-ranges-test`, `fanous-window-test` and `fanous-hdr-test` pass. `fanous-fg-test` and `fanous-settings-test` need an NVIDIA card and weren't run on dev.2.
+The fix itself has to run in Mirage and in Valhalla before it is merged.
+
 For the first package, 0.1.0-dev.1: everything in it is off or "Use the game's setting" (all 30 options compared with `fanous.ini`), and Quiver's lint passes.
 **One start is enough for the package,** also for an option that waits for a restart, if it is chosen before the start. A second, short one shows what
 happens to it when it is changed back, and is for the door's marker. Not on a day that has already used up Mirage's five.
