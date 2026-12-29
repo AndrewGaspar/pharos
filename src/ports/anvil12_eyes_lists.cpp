@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <utility>
 
 #include "core/log.h"
 #include "ports/anvil12_eyes_hook.h"
@@ -59,6 +61,7 @@ struct List {
   ComPtr<ID3D12Resource> scratch;
   bool gbuffer{};            // draws into the five targets of the G-buffer
   std::vector<UINT> copies;  // of the motion texture, on request
+  std::vector<std::shared_ptr<std::atomic<bool>>> sent;  // set when the second list is submitted
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -379,7 +382,7 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear();
   l.gbuffer = false;
   l.stage[0] = l.stage[1] = {};
   l.pipeline = pipeline_of(pipeline);
@@ -449,6 +452,7 @@ __attribute__((target("sse4.1"))) bool read_changes(float* to, const char* from,
   return changed;
 }
 void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
+  if (t_alone) return real<&L::ResourceBarrier>(self, n, b);
   if (record::wanted())
     if (auto* l = list_of(self); l && l->active) {
       Gate gate;
@@ -463,12 +467,14 @@ void WINAPI barrier(L* self, UINT n, const D3D12_RESOURCE_BARRIER* b) {
 }
 void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
   real<&L::CopyBufferRegion>(self, to, a, from, b, n);
+  if (t_alone) return;
   Fault fault;
   feeds(to, from);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, source(from), b, n);
 }
 void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
   real<&L::CopyTextureRegion>(self, to, x, y, z, from, box);
+  if (t_alone) return;
   Fault fault;
   feeds(to->pResource, from->pResource);
   if (auto* l = list_of(self); l && l->active && writes_own(to->pResource, from->pResource)) {
@@ -478,6 +484,7 @@ void WINAPI copy_texture(L* self, const D3D12_TEXTURE_COPY_LOCATION* to, UINT x,
 }
 void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   real<&L::CopyResource>(self, to, from);
+  if (t_alone) return;
   Fault fault;
   feeds(to, from);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
@@ -504,15 +511,18 @@ constexpr GUID extended[] = {{0x77a86b09, 0x2bea, 0x4801, {0xb8, 0x9a, 0x37, 0x6
                              {0xd53b0028, 0xafb4, 0x4b65, {0xa4, 0xf1, 0x7b, 0x0d, 0xaa, 0xa6, 0x5b, 0x4f}}};
 constexpr size_t launch_slot = 4, launch_slot2 = 5;
 HRESULT WINAPI launch(IUnknown* self, void* code, UINT x, UINT y, UINT z, const void* p, UINT n) {
-  other_code_drew();
+  if (!t_alone) other_code_drew();
   return aco::orig<decltype(launch)>(self, launch_slot)(self, code, x, y, z, p, n);
 }
 HRESULT WINAPI launch2(IUnknown* self, void* code, UINT x, UINT y, UINT z, UINT shared, const void* p, UINT n, const void* raw, UINT m) {
-  other_code_drew();
+  if (!t_alone) other_code_drew();
   return aco::orig<decltype(launch2)>(self, launch_slot2)(self, code, x, y, z, shared, p, n, raw, m);
 }
 std::mutex g_submitting;
 camera::Main g_camera;
+// For who records while another thread submits.
+std::atomic<float> g_across{}, g_apart{};  // the projection's first number; metres between the eyes
+std::atomic<unsigned> g_moves_changed{};
 std::vector<Block*> g_touched;
 UINT64 g_submission{};
 
@@ -521,6 +531,7 @@ struct Want {  // a constant view that a submission reads
   UINT64 va;
   const Use* use;
   UINT size, base;
+  UINT order;  // of all in its part
 };
 constexpr UINT shards = 8;
 struct alignas(64) Shard {
@@ -544,7 +555,8 @@ std::vector<Part> g_parts(8);
 void collect(size_t part) {
   auto& p = g_parts[part];
   for (auto& w : p.wants) w.clear();
-  const auto want = [&](UINT64 va, const Use& u, UINT size, UINT base) { p.wants[mixed(va) >> 61].push_back({va, &u, size, base}); };
+  UINT order = UINT(part) << 24;
+  const auto want = [&](UINT64 va, const Use& u, UINT size, UINT base) { p.wants[mixed(va) >> 61].push_back({va, &u, size, base, order++}); };
   for (const auto& [first, last] : p.uses)
     for (const auto* use = first; use != last; ++use) {
       const auto& u = *use;
@@ -558,7 +570,7 @@ void collect(size_t part) {
         if (const auto& c = u.heap->constants[u.at + j]; c.va && c.size) want(c.va, u, c.size, u.base + j);
     }
 }
-void touch(const Want& w, UINT order) {
+void touch(const Want& w) {
   const auto& u = *w.use;
   const UINT64 va = w.va;
   const UINT size = w.size, base = w.base;
@@ -568,7 +580,7 @@ void touch(const Want& w, UINT order) {
   const bool cares = u.pipeline && !base && (u.space >= 64 || u.pipeline->spaces >> u.space & 1);  // it can have a rule for this
   if (b.serial == g_submission && size <= b.wanted && (!cares || (b.last == u.pipeline && b.last_space == u.space)) && (b.main || base != camera::layout.base || u.space != camera::layout.space)) return;
   if (b.serial != g_submission) {
-    b.serial = g_submission, b.wanted = 0, b.last_space = ~0u, b.order = order;
+    b.serial = g_submission, b.wanted = 0, b.last_space = ~0u, b.order = w.order;
     if (b.ruled) b.own.clear(), b.ruled = false;
     auto* r = res_at(va);
     r = r && r->upload && r->cpu_right ? r : nullptr;
@@ -591,7 +603,7 @@ void look_up(size_t shard) {
       if (i + 16 < all) _mm_prefetch(reinterpret_cast<const char*>(&known_at(wants[i + 16].va)), _MM_HINT_T0);
       if (i + 6 < all)
         if (const auto& k = known_at(wants[i + 6].va); k.va == wants[i + 6].va && k.block) _mm_prefetch(reinterpret_cast<const char*>(k.block), _MM_HINT_T0);
-      touch(wants[i], UINT(part << 24 | std::min<size_t>(i, 0xffffff)));
+      touch(wants[i]);
     }
   }
 }
@@ -886,6 +898,7 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
   UINT first = ~0u;  // of the main view's blocks, the one that is read first
   for (auto* b : changed)
     if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) g_camera = seen, first = b->order;
+  if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
   const auto t2 = ticks();
   g_helpers.share(changed.size(), changed.size() >= 64, 16, [](size_t i) { write_block(*changed[i]); });
@@ -902,6 +915,7 @@ void constants_for(UINT n, ID3D12CommandList* const* lists) {
       if (std::erase_if(s.blocks, [](auto& x) { return g_frame - x.second.frame > 64; })) s.forget();
 }
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
+  if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
   Gate gate;
   const bool once = foreign(queue), twice = g_set.stereo && g_set.submit && !once;
   {
@@ -926,9 +940,32 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   }
   real<&Q::ExecuteCommandLists>(queue, UINT(both.size()), both.data());
   for (UINT i = 0; i < n; ++i)
-    if (auto* l = g_lists.find(lists[i]); l && l->active && !l->copies.empty()) record::sent(queue, l->copies);
+    if (auto* l = g_lists.find(lists[i]); l && l->active) {
+      if (!l->copies.empty()) record::sent(queue, l->copies);
+      for (auto& s : l->sent) *s = true;
+    }
 }
 }  // namespace
+Alone::Alone(L* list) {
+  ++t_alone;
+  if (auto* l = list ? list_of(list) : nullptr) list_ = l, active_ = std::exchange(l->active, false);
+}
+Alone::~Alone() {
+  --t_alone;
+  if (list_) static_cast<List*>(list_)->active = active_;
+}
+L* second_of(L* list) {
+  auto* l = list_of(list);
+  return l && l->active && g_set.submit ? l->right.Get() : nullptr;
+}
+void sends(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
+  if (auto* l = list_of(left)) l->sent.push_back(sent);
+}
+unsigned moves_changed() { return g_moves_changed; }
+int screen_shift(UINT width) {
+  const double metres = convergence();
+  return metres > 0 ? int(std::lround(g_across * g_apart / metres * width / 4)) : 0;
+}
 void publish(const Moves& moves) {
   std::lock_guard guard(g_moves_lock);
   g_moves = moves;
@@ -945,6 +982,7 @@ void move_by(const Moves& moves) {
   std::lock_guard guard(g_submitting);
   if (g_moving.moves == moves) return;
   g_moving.moves = moves;
+  g_apart = float(moves.distance), ++g_moves_changed;
   const unsigned frame = g_frame;
   ACO_LOG("eyes: from frame %u on: %.4f m, groups %s", frame, moves.distance, rows::names(moves.groups).c_str());
   std::fill(std::begin(g_spent.moved), std::end(g_spent.moved), 0);

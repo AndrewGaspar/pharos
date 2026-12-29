@@ -59,6 +59,8 @@ need({i for i, d in enumerate(apart) if d > 0.05} == corner, "the eyes' motion d
 need(all(math.hypot(v[0] * 64, v[1] * 36) < 0.05 for eye in eyes for i, v in enumerate(eye) if i not in corner), "motion where there is none")
 line = re.search(r"motion in frame \d+: (\d+) of 2304 pixels differ .* within (\d+),(\d+) to (\d+),(\d+); most at \d+,\d+ by ([\d.]+)", log)
 need(line and list(map(int, line.groups()[:5])) == [32, 0, 0, 7, 3] and abs(float(line[6]) - max(apart)) < 0.02, f"the log says {line and line[0]}, here it is {max(apart):.2f}")
+only = sum(math.hypot(a[0] * 64, a[1] * 36) < 0.05 <= math.hypot(b[0] * 64, b[1] * 36) for a, b in zip(*eyes))
+need(only == 16 and re.search(r"still in the left eye, moving in the right: 16 pixels, at 0\.1000 m, groups main,", log), f"{only} pixels are still in the left eye only, or the log says something else")
 need(re.search(r"motion texture was copied 2 times", log), "not copied after each time it was drawn into")
 
 blocks = re.split(r"^(?=block )", next(run.glob("eyes-*-blocks.txt")).read_text(), flags=re.M)[1:]

@@ -4,6 +4,7 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@ enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8,
                         fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
   bool on{}, check{};         // check: name rows that hold the camera and aren't listed
+  bool dlss{};                // follow the game's DLSS calls, for one of the right eye's own
   bool shaders{};             // write the G-buffer's shaders that have no name beside the log, as the game brings them. Local use only
   unsigned report = 512;      // frames from one line about the constants to the next
   int helpers = 5;            // threads that help with a submission's constants
@@ -34,8 +36,8 @@ struct Settings {
   unsigned off{};
   // A deliberate fault, to prove that a test notices: of speed; torn: distance and groups change one after the other;
   // rewrite: a block that was submitted is written anew when another shader joins; early: distance and groups change while the GPU
-  // may still read what was moved by the old ones.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early } fault{};
+  // may still read what was moved by the old ones; history: both eyes' DLSS share one.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history } fault{};
 };
 extern Settings g_set;
 
@@ -237,6 +239,28 @@ bool blocks_now();                // this submission's constants are of the fram
 void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, const float* left, const float* right, UINT bytes);
 }  // namespace record
 
+// What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
+extern thread_local int t_alone;
+class Alone {
+  void* list_{};
+  bool active_{};
+
+ public:
+  explicit Alone(ID3D12GraphicsCommandList* list);
+  ~Alone();
+};
+ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
+void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
+unsigned moves_changed();      // how often distance or groups have changed
+int screen_shift(UINT width);  // pixels, for each eye
+
+// The right eye's DLSS, anvil12_eyes_dlss.cpp
+namespace dlss {
+void follow();          // after the first device, before the game looks for NGX
+const char* trouble();  // why the right eye has none though the left one's draws; nullptr: all is well
+void give_back();       // with the gate closed and the GPU idle
+}  // namespace dlss
+
 // The switch, anvil12_eyes_switch.cpp
 void before_present(IDXGISwapChain* chain);
 void swapchain_made(IDXGISwapChain* chain, IUnknown* queue);
@@ -247,6 +271,7 @@ void other_code_drew();  // DLSS on NVIDIA cards records past the list's own met
 void forget_blocks();
 bool no_list_open();     // for both eyes: anvil12_eyes_lists.cpp
 bool switched_on();
+double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends
 void* system_export(const char* name);  // of the real d3d12.dll

@@ -135,7 +135,24 @@ Targets gbuffer(F i) {
   o.a = o.b = o.c = o.d = .5;
   uint2 m = 2048;
   float3 right = float3(scene[4].x, scene[5].x, scene[6].x);
-  if (i.p.x < 8 && i.p.y < 4) m.x += uint(clamp(dot(scene[57].xyz - float3(10, 20, 3), right) * 1000 + 1200, 1, 2000));
+  float aside = dot(scene[57].xyz - float3(10, 20, 3), right);
+  if (i.p.x < 4 && i.p.y < 4) m.x += uint(clamp(aside * 1000 + 1200, 1, 2000));
+  else if (i.p.x < 8 && i.p.y < 4) m.x += uint(clamp(aside * 10000, 0, 2000));  // still in the left eye, in the recorded frame
   o.motion = float4(m.x >> 4, (m.x & 15) << 4 | m.y >> 8, m.y & 255, 255) / 255;
   return o;
+}
+// What the stand-in for DLSS runs (anvil12_ngx_standin.cpp), with a root signature of its own.
+Texture2D<float4> new_picture : register(t0), motion_picture : register(t1);
+RWTexture2D<float4> result_out : register(u0), result_history : register(u1);
+cbuffer Anew : register(b0) { uint anew; }
+[numthreads(8, 8, 1)] void temporal(uint2 at : SV_DispatchThreadID) {
+  uint2 size;
+  new_picture.GetDimensions(size.x, size.y);
+  if (any(at >= size)) return;
+  uint2 small_size;
+  motion_picture.GetDimensions(small_size.x, small_size.y);
+  float4 now = new_picture[at] * .9 + motion_picture[at * small_size / size] * .1;
+  float4 all = anew ? now : lerp(result_history[at], now, .5);
+  result_history[at] = all;
+  result_out[at] = all;
 }

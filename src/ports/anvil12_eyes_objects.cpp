@@ -16,6 +16,7 @@ Settings g_set;
 ComPtr<ID3D12Device>& g_device = aco::kept<ComPtr<ID3D12Device>>();
 std::atomic<unsigned> g_frame{};
 std::atomic<UINT64> g_activations{};
+thread_local int t_alone{};
 namespace {
 using D = ID3D12Device;
 Map<Res, 1 << 18> g_resources;
@@ -270,6 +271,7 @@ Descriptors* find_heap(Descriptors*& last, In in) {
 }
 bool second_heap(Descriptors& h);
 void add_descriptors(ID3D12DescriptorHeap* heap, const D3D12_DESCRIPTOR_HEAP_DESC& desc) {
+  if (t_alone) return;
   auto* h = new Descriptors;
   h->desc = desc, h->left = heap, h->step = g_device->GetDescriptorHandleIncrementSize(desc.Type);
   h->bytes = UINT64(desc.NumDescriptors) * h->step;
@@ -370,6 +372,7 @@ void right_block(const Constants& c, D3D12_CPU_DESCRIPTOR_HANDLE at) {
 }
 template <class Desc>
 void made_view(View::Kind kind, ID3D12Resource* r, ID3D12Resource* counter, const Desc* d, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+  if (t_alone) return;
   auto* v = view_of(kind, r, counter, d, sizeof(Desc));
   set_constants(to, {UINT64(v), 0, true});
   if (const auto at = right_of(to); at.ptr != to.ptr) right_view(*v, at);
@@ -423,6 +426,7 @@ HRESULT WINAPI create_committed(D* self, const D3D12_HEAP_PROPERTIES* memory, D3
   }
   Gate gate;
   Fault fault;
+  if (t_alone) return hr;
   if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {committed, *memory, flags, nullptr, 0, cached}, state, clear);
   return hr;
 }
@@ -436,6 +440,7 @@ HRESULT WINAPI create_heap(D* self, const D3D12_HEAP_DESC* d, REFIID id, void** 
   }
   Gate gate;
   Fault fault;
+  if (t_alone) return hr;
   if (auto* h = made<ID3D12Heap>(hr, out)) {
     auto* m = new Memory;
     m->desc = *d, m->cached = cached;
@@ -694,19 +699,20 @@ void hook_device(D* device) {
       if (auto* q = made<ID3D12CommandQueue>(hr, out)) hook_queue(q), queue_made(q, *d);
     });
     ON(CreateCommandList, [](D*, HRESULT hr, UINT, D3D12_COMMAND_LIST_TYPE, ID3D12CommandAllocator* a, ID3D12PipelineState* p, REFIID, void** out) {
-      if (auto* l = made<ID3D12GraphicsCommandList>(hr, out)) hook_list(l), created_list(l, a, p, true);
+      if (auto* l = made<ID3D12GraphicsCommandList>(hr, out); l && !t_alone) hook_list(l), created_list(l, a, p, true);
     });
     aco::hook_vtable(device, slot_of<&D::CreateCommittedResource>(), reinterpret_cast<void*>(create_committed));
     aco::hook_vtable(device, slot_of<&D::CreateHeap>(), reinterpret_cast<void*>(create_heap));
     ON(CreatePlacedResource, [](D*, HRESULT hr, ID3D12Heap* heap, UINT64 at, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES state,
                                 const D3D12_CLEAR_VALUE* clear, REFIID, void** out) {
+      if (t_alone) return;
       auto* r = made<ID3D12Resource>(hr, out);
       auto* m = g_memory.find(heap);
       if (r) add_resource(r, {placed, m ? m->desc.Properties : default_memory(), D3D12_HEAP_FLAG_NONE, m, at, m && m->cached}, state, clear);
     });
     ON(CreateReservedResource, [](D*, HRESULT hr, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID,
                                   void** out) {
-      if (auto* r = made<ID3D12Resource>(hr, out)) add_resource(r, {reserved, default_memory()}, state, clear);
+      if (auto* r = made<ID3D12Resource>(hr, out); r && !t_alone) add_resource(r, {reserved, default_memory()}, state, clear);
     });
     ON(CreateDescriptorHeap, [](D*, HRESULT hr, const D3D12_DESCRIPTOR_HEAP_DESC* d, REFIID, void** out) {
       if (auto* h = made<ID3D12DescriptorHeap>(hr, out)) add_descriptors(h, *d);

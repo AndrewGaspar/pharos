@@ -16,7 +16,7 @@ using D = ID3D12Device;
 using L = ID3D12GraphicsCommandList;
 using Q = ID3D12CommandQueue;
 constexpr DXGI_FORMAT targets[5] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT};
-constexpr size_t most_copies = 12, most_blocks = 96;
+constexpr size_t most_copies = 24, most_blocks = 96;
 
 struct Copy {
   ComPtr<ID3D12Resource> memory;
@@ -44,6 +44,7 @@ struct Mark {
 };
 UINT64 g_value{};
 unsigned g_from{}, g_order{};
+Moves g_moves;  // of the frame
 std::vector<Block> g_blocks;
 
 struct Vector {
@@ -68,7 +69,7 @@ void look(const Copy& c) {
       if (v > most) most = v, x = at_x, y = at_y;
     }
   } apart, still[2];
-  UINT left = f.Width, top = f.Height, right = 0, bottom = 0;
+  UINT left = f.Width, top = f.Height, right = 0, bottom = 0, only_right = 0;
   const auto at = [&](int eye, UINT x, UINT y) {
     const auto v = decoded(c.mapped + eye * c.size + UINT64(y) * f.RowPitch + x * 4);
     return Vector{v.x * float(f.Width), v.y * float(f.Height)};
@@ -77,6 +78,7 @@ void look(const Copy& c) {
     for (UINT x = 0; x < f.Width; ++x) {
       const Vector v[2] = {at(0, x, y), at(1, x, y)};
       for (int eye = 0; eye < 2; ++eye) still[eye].add(std::hypot(v[eye].x, v[eye].y), x, y);
+      only_right += std::hypot(v[0].x, v[0].y) < .05 && std::hypot(v[1].x, v[1].y) >= .05;
       const auto before = apart.n;
       apart.add(std::hypot(v[1].x - v[0].x, v[1].y - v[0].y), x, y);
       if (apart.n != before) left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
@@ -89,8 +91,10 @@ void look(const Copy& c) {
   } else {
     ACO_LOG("eyes: motion in frame %u: the same in both eyes, %u pixels", c.frame, all);
   }
-  ACO_LOG("eyes: motion that isn't 0: left %u pixels, at most %.2f at %u,%u; right %u pixels, at most %.2f at %u,%u. At rest all of it should be 0", still[0].n, still[0].most,
+  ACO_LOG("eyes: motion that isn't 0: left %u pixels, at most %.2f at %u,%u; right %u pixels, at most %.2f at %u,%u. Pixels that nothing was drawn on hold leftovers", still[0].n, still[0].most,
           still[0].x, still[0].y, still[1].n, still[1].most, still[1].x, still[1].y);
+  // The left eye is the measure: with the camera at rest, what stands still in it has to stand still in the right one too.
+  ACO_LOG("eyes: still in the left eye, moving in the right: %u pixels, at %.4f m, groups %s", only_right, g_moves.distance, rows::names(g_moves.groups).c_str());
   for (int eye = 0; eye < 2; ++eye) {
     wchar_t name[96];
     swprintf(name, 96, L"\\eyes-%u-motion-%ls-%ux%u.rgba", c.frame, eye ? L"right" : L"left", f.Width, f.Height);
@@ -133,12 +137,15 @@ void ask() {
   if (g_phase != Phase::idle) return ACO_LOG("eyes: a frame is being recorded already");
   g_from = g_frame + 1, g_order = 0, g_queue = nullptr, g_signalled = false;
   g_phase = Phase::recording;
-  ACO_LOG("eyes: frame %u will be recorded", g_from);
 }
 void frame(Q* queue) {
   if (g_phase.load(std::memory_order_relaxed) == Phase::idle) return;
   std::lock_guard guard(g_lock);
   if (g_phase == Phase::recording) {
+    if (g_frame == g_from) {  // it begins now, and what it moves by stays the same until its end
+      g_moves = moving();
+      ACO_LOG("eyes: frame %u is recorded: %.4f m, groups %s", g_from, g_moves.distance, rows::names(g_moves.groups).c_str());
+    }
     if (g_frame <= g_from) return;  // g_frame has just been counted up: that frame's work is submitted
     g_phase = Phase::waiting;
     if (!g_fence && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence)))) return;

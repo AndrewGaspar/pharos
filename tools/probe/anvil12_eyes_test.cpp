@@ -7,6 +7,7 @@
 // the other one's version sees the wrong thing even if both stand in the same place.
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <nvsdk_ngx_defs.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "anvil12_scene.h"
+#include "dlss/ngx.h"
 #include "give_up.h"
 
 using Microsoft::WRL::ComPtr;
@@ -448,6 +450,27 @@ int picture(UINT frames, double stand, const char* file) {
   shared_picture = committed(def, texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COPY_DEST);
   CHECK(shared_picture->SetName(L"planted picture"));
 
+  // EYES_DLSS=N: from frame N on the picture goes through "DLSS" (anvil12_ngx_standin.cpp), called as Streamline calls the driver's.
+  const bool upscales = getenv("EYES_DLSS");
+  const UINT upscales_from = upscales ? UINT(atoi(getenv("EYES_DLSS"))) : 0;
+  using Create = NVSDK_NGX_Result (*)(L*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
+  using Evaluate = NVSDK_NGX_Result (*)(L*, const NVSDK_NGX_Handle*, const NVSDK_NGX_Parameter*, void*);
+  Create create_dlss{};
+  Evaluate evaluate_dlss{};
+  aco::ngx::Params dlss_params;
+  NVSDK_NGX_Handle* dlss{};
+  ComPtr<ID3D12Resource> upscaled;
+  if (upscales) {
+    HMODULE ngx = LoadLibraryW(L"_nvngx.dll");
+    if (!ngx) printf("FAILED: no _nvngx.dll\n"), give_up();
+    create_dlss = reinterpret_cast<Create>(GetProcAddress(ngx, "NVSDK_NGX_D3D12_CreateFeature"));
+    evaluate_dlss = reinterpret_cast<Evaluate>(GetProcAddress(ngx, "NVSDK_NGX_D3D12_EvaluateFeature"));
+    NVSDK_NGX_Parameter* raw{};
+    reinterpret_cast<NVSDK_NGX_Result (*)(NVSDK_NGX_Parameter**)>(GetProcAddress(ngx, "NVSDK_NGX_D3D12_AllocateParameters"))(&raw);
+    dlss_params = aco::ngx::Params(raw);
+    upscaled = committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), uav);
+  }
+
   Lists first, last, out, worker[workers], async;
   async.make(D3D12_COMMAND_LIST_TYPE_COMPUTE);
   ComPtr<ID3D12Fence> turns;
@@ -749,6 +772,29 @@ int picture(UINT frames, double stand, const char* file) {
       l->SetPipelineState(show.Get());
       l->SetGraphicsRootDescriptorTable(0, shown(base + show_table3));
       l->DrawInstanced(4, 1, 0, 0);
+    }
+    if (upscales && frame >= upscales_from) {
+      auto& p = dlss_params;
+      if (!dlss) {
+        p.set(NVSDK_NGX_Parameter_OutWidth, W), p.set(NVSDK_NGX_Parameter_OutHeight, H), p.set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, 1);
+        if (NVSDK_NGX_FAILED(create_dlss(l, NVSDK_NGX_Feature_SuperSampling, p.get(), &dlss))) printf("FAILED: no DLSS\n"), give_up();
+        p.set(NVSDK_NGX_Parameter_OutWidth, 0u);  // what a feature was made from needn't be there later
+      }
+      change(l, colour.Get(), target, read), change(l, image[1].Get(), uav, read);
+      p.set(NVSDK_NGX_Parameter_Color, colour.Get()), p.set(NVSDK_NGX_Parameter_MotionVectors, image[1].Get()), p.set(NVSDK_NGX_Parameter_Output, upscaled.Get());
+      p.set(NVSDK_NGX_Parameter_Reset, frame == upscales_from ? 1 : 0);
+      if (NVSDK_NGX_FAILED(evaluate_dlss(l, dlss, p.get(), nullptr))) printf("FAILED: DLSS\n"), give_up();
+      ID3D12Resource* held{};
+      int reset = -1;
+      if (!p.get(NVSDK_NGX_Parameter_Output, &held) || held != upscaled.Get() || !p.get(NVSDK_NGX_Parameter_Color, &held) || held != colour.Get() || !p.get(NVSDK_NGX_Parameter_Reset, &reset) ||
+          reset != (frame == upscales_from))
+        printf("FAILED: DLSS's parameters aren't the game's any more\n"), give_up();
+      change(l, image[1].Get(), read, uav);
+      change(l, colour.Get(), read, to), change(l, upscaled.Get(), uav, from);
+      l->CopyResource(colour.Get(), upscaled.Get());
+      change(l, colour.Get(), to, target), change(l, upscaled.Get(), from, uav);
+      ID3D12DescriptorHeap* h[] = {visible.Get()};
+      l->SetDescriptorHeaps(1, h), l->SetComputeRootSignature(root.Get());
     }
     // What the next frame needs, then other things over all that was used.
     change(l, reserved.Get(), read, uav);
