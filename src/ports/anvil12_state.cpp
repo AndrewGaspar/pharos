@@ -66,14 +66,17 @@ struct HeapIndex {
   DescriptorHeap* find(UINT64 handle, UINT& index) const {
     const auto* all = entries.load(std::memory_order_acquire);
     if (!all) return nullptr;
-    auto i = std::upper_bound(all->begin(), all->end(), handle, before);
-    if (i == all->begin()) return nullptr;
-    const auto& e = *std::prev(i);
-    if (!e.heap->views || !e.heap->stride) return nullptr;
-    const UINT64 n = (handle - e.start) / e.heap->stride;
-    if (n >= e.heap->desc.NumDescriptors) return nullptr;
-    index = UINT(n);
-    return e.heap;
+    // vkd3d-proton's CPU handles are no plain addresses: a heap's can span more than its memory, and another heap can lie in that tail. The place
+    // within a step tells them apart (its handles begin at the object's address + log2 of their number). So the nearest start need not be the right one.
+    for (auto i = std::upper_bound(all->begin(), all->end(), handle, before); i != all->begin();) {
+      const auto& e = *--i;
+      if (!e.heap->views || !e.heap->stride) continue;
+      const UINT64 n = (handle - e.start) / e.heap->stride;
+      if (n >= e.heap->desc.NumDescriptors || n * e.heap->stride != handle - e.start) continue;
+      index = UINT(n);
+      return e.heap;
+    }
+    return nullptr;
   }
   static bool before(UINT64 handle, const Entry& e) { return handle < e.start; }
 };
