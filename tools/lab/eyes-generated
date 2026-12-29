@@ -109,9 +109,6 @@ if o.hud:
     compared = moving = exact = asked = spare = 0
     own = {p[1]: [(m[1], m[4]), (m[8], m[11])] for p, m in zip(read(o.scene, bad), marks(o.scene)) if not p[2]}  # of the scene, by frame and half
     seen = {tuple(p[1:4]): r for p, r in zip(pictures, row)}
-    def cut(f, h, x, wanted):  # where the HUD's light goes beyond white in one of the two pixels that this one was squeezed from, the sum isn't the plain one: then not in the drawn picture either
-        a, b = seen.get((f, 0, 0)), other.get((f, 0, 0))
-        return a is None or b is None or abs(a[h * 600 + x] - wanted(b[(h ^ o.swapped) * 600 + x])) > 2
     for at, (_, f, i, c, halves, _) in enumerate(pictures):
         if not o.first <= f < o.until: continue
         shows = f - 1 if i and o.hud == "nearer" and 2 * i < c + 1 else f
@@ -128,11 +125,17 @@ if o.hud:
             mine, bare = [r[s * 600:s * 600 + 600] for r, s in ((row[at], h), (other[f, i, c], h ^ o.swapped))]
             layers = [((0, 0, 0), 0, 0)] * 200  # as anvil12_eyes_test.cpp draws them: colour, how much it covers, tolerance
             for begin, end, *layer in ((40, 80, (64, 25.5, 13), .5, 2), (100, 140, (51, 51, 25.5), 0, 2), (160, 180, (255, 128, 0), 1, 0)): layers[begin:end] = [layer] * (end - begin)
+            # What is drawn is the game's (`--drawn` compares it). A generated picture has to be the drawn one plus the change of the scene behind the HUD: so it is right too where the HUD's light was cut off
+            # at white before two pixels became one.
+            drawn, scene = seen.get((shows, 0, 0)), other.get((shows, 0, 0))
+            if drawn is None or scene is None: bad(f"frame {shows}: no drawn picture to compare"); continue
+            drawn, scene = drawn[h * 600:h * 600 + 600], scene[(h ^ o.swapped) * 600:(h ^ o.swapped) * 600 + 600]
             for x, (colour, covers, tolerance) in enumerate(layers):
                 for k in range(3):
-                    plain = lambda v: colour[k] + (1 - covers) * v
-                    wanted = plain(bare[x * 3 + k])
-                    if abs(mine[x * 3 + k] - wanted) <= tolerance or tolerance and (not i or any(cut(g, h, x * 3 + k, plain) for g in (f - 1, f))): continue
+                    now = bare[x * 3 + k]
+                    wanted = drawn[x * 3 + k] + (1 - covers) * (now - scene[x * 3 + k]) if tolerance else colour[k] if covers else now
+                    wanted = min(255, max(0, wanted))
+                    if abs(mine[x * 3 + k] - wanted) <= tolerance: continue
                     bad(f"picture {at}, {i} of frame {f}, half {h}: at {60 + x} it is {tuple(mine[x * 3:x * 3 + 3])}, not {wanted:.0f} in channel {k}"); break
                 else: continue
                 break
