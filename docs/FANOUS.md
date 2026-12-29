@@ -257,7 +257,9 @@ pictures of 3× and 4× lie a third and a quarter of the step apart (−2.90 and
 (16.7 ms, sd 0.4); **4× is not** (12.5 ms three times, then 29 to 34): the present thread counts a rendered frame as at most 50 ms, and 15 a second take 67. That only matters below 20 rendered pictures a second.
 Changing the multiplier, Automatic and 3D in the stand-in haven't been measured yet (`fanous-fg-test … count` and `… auto`, judged by `fanous-fg-pace`).
 
-**Fanous has no Reflex, and Mirage's ACMirage.ini has no key for it** (*static, live*). What Fanous does for the delay: its own cap holds the game back after a picture is handed over, before the next one starts.
+`fanous-window-test` and `fanous-hdr-test` pass on dev.3's DLL (in software, 29 December). `fanous-settings-test` ran with dev.2 only.
+
+**Fanous has no Reflex** (*static*), and the ACMirage.ini that Mirage wrote in the lab has no key for it. What Fanous does for the delay: its own cap holds the game back after a picture is handed over, before the next one starts.
 
 0.1.0-dev.2 is dev.1 with the fixed search for a descriptor's heap (`bifrost_ranges.h`); options and `fanous.ini` are the same. Tested without a game on
 29 December, in software: `bifrost-ranges-test`, `fanous-window-test` and `fanous-hdr-test` pass. `fanous-fg-test` and `fanous-settings-test` on the RTX 5090 as well.
