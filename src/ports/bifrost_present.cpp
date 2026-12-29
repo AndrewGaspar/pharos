@@ -326,12 +326,12 @@ class Session final : public IUnknown {
         if (!begin()) return DXGI_ERROR_DEVICE_RESET;
         break;
       }
-      bool sample = check && i == (generated_count + 1) / 2;
+      bool sample = check && i == 1 + frame_id / 60 % generated_count;
       if (sample) verifier.finish(list.Get(), sets[0].generated[0][0].Get(), sets[0].real[0].Get());
       if (insert) copy_to_buffer(bb.Get(), sets[0].generated[0][0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       if (!submit()) return DXGI_ERROR_DEVICE_RESET;
       slots[current].scene[0] = scene;
-      if (sample && wait_for(submitted)) verifier.report();
+      if (sample && wait_for(submitted)) verifier.report(i, generated_count + 1);
       reset_history = false;
       if (insert) {
         pace(chain);
@@ -576,7 +576,7 @@ class Session final : public IUnknown {
         break;
       }
       if (i == 1) pacer->stamp(list.Get(), stamp, 1);
-      const bool sample = check && i == (generated_count + 1) / 2;
+      const bool sample = check && i == 1 + frame_id / 60 % generated_count;
       if (sample) verifier.finish(list.Get(), set.generated[i - 1][0].Get(), set.real[0].Get());
       if (!submit()) {
         hr = DXGI_ERROR_DEVICE_RESET;
@@ -586,7 +586,7 @@ class Session final : public IUnknown {
       slots[current].scene[1] = frame.eyes[1];
       job.ready[i - 1] = submitted;
       ++done;
-      if (sample && wait_for(submitted)) verifier.report();
+      if (sample && wait_for(submitted)) verifier.report(i, generated_count + 1);
       if (i < generated_count && !begin()) {
         hr = DXGI_ERROR_DEVICE_RESET;
         return true;
@@ -778,6 +778,7 @@ class Session final : public IUnknown {
       }
       hudless = option(L"fg", L"hudless", 1) && !option(L"upscaler", L"compare", 0);
       limit = option(L"fg", L"limit", 1) != 0;
+      verify = option(L"fg", L"verify", 0) != 0;
       if (driver_limit) configure_rate();
     }
     scale_guard();

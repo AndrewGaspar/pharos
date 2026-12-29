@@ -385,7 +385,7 @@ target_include_directories(fanous SYSTEM PRIVATE ${FFX_API_DX12}/ffx-api/include
 port_version(fanous fanous)
 # A stand-in for the game that checks Fanous's frame generation (tools/lab/fanous-fg-test); never packaged.
 add_executable(fanous-fg-test EXCLUDE_FROM_ALL tools/probe/fanous_fg_test.cpp src/dlss/ngx.cpp src/core/log.cpp)
-set_target_properties(fanous-fg-test PROPERTIES OUTPUT_NAME ACMirage RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-fg-test")
+set_target_properties(fanous-fg-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-fg-test")
 target_include_directories(fanous-fg-test PRIVATE src ${DLSS_SDK}/include)
 target_compile_definitions(fanous-fg-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
 target_compile_options(fanous-fg-test PRIVATE -Wall -Wno-unknown-pragmas)
@@ -409,7 +409,7 @@ target_link_options(fanous-hdr-test PRIVATE -static -static-libgcc -static-libst
 target_link_libraries(fanous-hdr-test PRIVATE dxguid uuid)
 # A stand-in for the game that checks Fanous's one-eye window (tools/lab/fanous-window-test); never packaged.
 add_executable(fanous-window-test EXCLUDE_FROM_ALL tools/probe/fanous_window_test.cpp)
-set_target_properties(fanous-window-test PROPERTIES OUTPUT_NAME ACMirage RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-window-test")
+set_target_properties(fanous-window-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ports/fanous-window-test")
 target_compile_definitions(fanous-window-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE __USE_MINGW_ANSI_STDIO=1)
 target_compile_options(fanous-window-test PRIVATE -Wall -Wno-unknown-pragmas)
 target_link_options(fanous-window-test PRIVATE -static -static-libgcc -static-libstdc++)

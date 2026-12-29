@@ -8,7 +8,7 @@ class VerifyFrames {
  public:
   bool begin(ID3D12GraphicsCommandList* list, ID3D12Resource* previous);
   void finish(ID3D12GraphicsCommandList* list, ID3D12Resource* generated, ID3D12Resource* current);
-  void report();
+  void report(unsigned index, unsigned multiplier);  // which generated picture it was: 1 to multiplier - 1
 
  private:
   void copy(ID3D12GraphicsCommandList* list, ID3D12Resource* image, D3D12_RESOURCE_STATES state, unsigned index);

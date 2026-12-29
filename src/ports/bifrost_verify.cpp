@@ -50,7 +50,7 @@ void VerifyFrames::finish(ID3D12GraphicsCommandList* list, ID3D12Resource* gener
   copy(list, generated, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1);
   copy(list, current, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 2);
 }
-void VerifyFrames::report() {
+void VerifyFrames::report(unsigned index, unsigned multiplier) {
   BYTE* data{};
   D3D12_RANGE range{0, SIZE_T(3 * stride)}, written{};
   if (FAILED(buffer->Map(0, &range, reinterpret_cast<void**>(&data)))) return;
@@ -71,7 +71,7 @@ void VerifyFrames::report() {
         }
       }
   buffer->Unmap(0, &written);
-  ACO_LOG("Bifrost: FG pixels |gen-prev| %.2f |gen-cur| %.2f |prev-cur| %.2f, moving %.1f%%, strictly between %.1f%%",
-          gp / samples, gc / samples, pc / samples, 100.0 * moving / samples, moving ? 100.0 * between / moving : 0.0);
+  ACO_LOG("Bifrost: FG pixels %u/%u |gen-prev| %.2f |gen-cur| %.2f |prev-cur| %.2f, moving %.1f%%, strictly between %.1f%%",
+          index, multiplier, gp / samples, gc / samples, pc / samples, 100.0 * moving / samples, moving ? 100.0 * between / moving : 0.0);
 }
 }  // namespace bifrost

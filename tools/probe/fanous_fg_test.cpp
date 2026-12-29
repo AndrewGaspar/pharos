@@ -2,11 +2,13 @@
 // passes sideways, upscaled by real DLSS calls and finished by an interface pass, as Mirage does it. The mod recognises
 // its two passes by the signatures this program writes into shaders.tsv. Everything the swapchain is given is kept, so
 // that a script can measure where the boards are in rendered and generated pictures.
-//   ACMirage.exe FRAMES KEEP [flat|walk|switch|resize|upscale|hdr|hdrswitch|hdrwrong|icons]   KEEP: how many of the last presents are written as p<number>.ppm, 0: only timed
+//   fanous-fg-test.exe FRAMES KEEP [flat|walk|switch|resize|upscale|hdr|hdrswitch|hdrwrong|icons|count|auto]   KEEP: how many of the last presents are written as p<number>.ppm, 0: only timed
 //   hdr: an HDR10 swapchain, the scene in PQ as Mirage has it. hdrswitch: between SDR and HDR every 90 frames. hdrwrong: hdr with a
 //   maximum luminance that the interface pass doesn't use, to see that the checker notices a wrong copy without the interface.
 //   icons: three magenta icons in the interface, each an indirect draw whose arguments a compute pass writes from lists in upload memory,
 //   as Mirage's are. For [debug] icons=1 (src/ports/fanous_lab.cpp).
+//   count: the multiplier changes every 5 s while frames are shown, then generation goes off and on again.  auto: [fg] count=auto, and the
+//   program's own work per frame changes every 12 s. Both write phases.tsv for tools/lab/fanous-fg-pace and end by themselves.
 //   upscale: 960x540 with a jittered camera to 1280x720, as a game with DLSS Quality.
 //   resize: the swapchain is resized every 60 frames and released at the end.  flat: every 40th frame is drawn without DLSS's scene, like a menu. switch: frame generation goes off and on by its ini
 #include <d3d12.h>
@@ -23,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -61,6 +64,12 @@ using Index = UINT(WINAPI*)(IDXGISwapChain3*);
 Present real_present;
 GetBuffer real_buffer;
 Index real_index;
+// Modes count and auto: what holds for a while. `expect` is the multiplier that has to come out, 1: no generation.
+struct Phase { const char* name; const char* count; const char* enabled; double work_ms; int expect; };
+constexpr Phase count_phases[]{{"2x", "2", "1", 0, 2}, {"3x", "3", "1", 0, 3}, {"4x", "4", "1", 0, 4}, {"back to 2x", "2", "1", 0, 2},
+                               {"4x again", "4", "1", 0, 4}, {"off", "4", "0", 6, 1}, {"on again", "4", "1", 0, 4}};
+// For 240 pictures a second: 120, 80 or 60 rendered ones. The work allows about 330, 70, 105 and 330.
+constexpr Phase auto_phases[]{{"light", "auto", "1", 3, 2}, {"heavy", "auto", "1", 14, 4}, {"middling", "auto", "1", 9.3, 3}, {"light again", "auto", "1", 3, 2}};
 struct Shown { double at; std::vector<BYTE> pixels; UINT w, h; };
 std::vector<Shown> shown;
 std::atomic<int> keep_from{INT_MAX};
@@ -611,9 +620,28 @@ int main(int argc, char** argv) {
   const auto evaluate = ngx_export<Evaluate>("NVSDK_NGX_D3D12_EvaluateFeature");
   double x = 0, last_x = 0, blue = 1, last_blue = 1;
   std::ofstream truth("truth.tsv");
+  const bool by_time = mode == "count" || mode == "auto";
+  const Phase* phases = mode == "auto" ? auto_phases : count_phases;
+  const int phase_count = mode == "auto" ? int(std::size(auto_phases)) : int(std::size(count_phases));
+  int phase = -1;
+  double phase_end = 0;
+  std::vector<double> game_frames;
+  std::ofstream phase_list;
+  if (by_time) phase_list.open("phases.tsv"), phase_list.precision(12);
   for (int n = 0; n < frames; ++n) {
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    if (by_time) {
+      if (now_ms() >= phase_end) {
+        if (++phase == phase_count) break;
+        ini("fg", "count", phases[phase].count), ini("fg", "enabled", phases[phase].enabled);
+        const double begin = now_ms();
+        phase_end = begin + (mode == "auto" ? 12000 : 5000);
+        phase_list << phases[phase].name << '\t' << phases[phase].expect << '\t' << begin << '\t' << phase_end << '\n';
+      }
+      for (const double end = now_ms() + phases[phase].work_ms; now_ms() < end;) YieldProcessor();
+      game_frames.push_back(now_ms());
+    }
     if (keep && n == frames - keep / 2) keep_from = int(shown.size());
     if (mode == "switch" && n == frames / 3) ini("fg", "enabled", "0");
     if (mode == "switch" && n == 2 * frames / 3) ini("fg", "enabled", "1");
@@ -754,7 +782,14 @@ int main(int argc, char** argv) {
   }
   Sleep(500);
   const auto count = shown.size();
+  if (by_time) {
+    phase_list.close();
+    std::ofstream list("frames.tsv");
+    list.precision(12);
+    for (const double at : game_frames) list << at << '\n';
+  }
   std::ofstream times("presents.tsv");
+  times.precision(12);
   for (size_t i = 0; i < count; ++i) {
     times << i << '\t' << shown[i].at << '\t' << (shown[i].pixels.empty() ? 0 : 1) << '\n';
     if (shown[i].pixels.empty()) continue;

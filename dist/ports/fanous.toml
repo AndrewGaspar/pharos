@@ -2,7 +2,7 @@ id = "fanous"
 name = "Fanous"
 version = "0.1.0-dev.3"
 kind = "mod"
-description = "Assassin's Creed Mirage: a native D3D12 port in progress. Everything is off by default."
+description = "DLSS Multi Frame Generation, stereoscopic rendering and live graphics settings for Assassin's Creed Mirage (development build). Everything is off until you turn it on."
 save_compatible = true
 products = [6100]
 

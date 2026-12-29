@@ -1,7 +1,7 @@
 // A stand-in for Mirage that checks the one-eye window (tools/lab/fanous-window-test): a program that makes its picture as large as
 // its window, as Origins does. The display is two eyes wide. It prints what the "game" sees and how wide the swapchain really is
 // (GetSourceSize, which the mod doesn't touch), and rewrites fanous.ini while it runs.
-//   ACMirage.exe EYE_WINDOW...     one value for each stretch of frames; the first is there from the start
+//   fanous-window-test.exe EYE_WINDOW...     one value for each stretch of frames; the first is there from the start
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <windowsx.h>

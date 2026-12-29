@@ -251,6 +251,14 @@ with resizes, and at full width in HDR10 (it ran through; its pictures weren't m
 **0.1.0-dev.3** is dev.2 with the one-eye window on by default and the HDR log described under "HDR". Its next start checks that window from the beginning, and the script compares
 the title's emblem with the 2D picture instead of trusting the size.
 
+*Multi Frame Generation is the next start's main subject,* in two parts because 3D waits for a restart: 2D at 2560×1440 and 240 Hz with 2×, 3×, 4× and Automatic while walking, `verify=1` for the place of
+every generated picture, changes during play and a load with 4× on; then 3D at 2 × 1920×1080 with 2× at 120 and 4× at 240 pictures a second. Stand-in on the RTX 5090, 29 December, 2D (*measured*): the
+pictures of 3× and 4× lie a third and a quarter of the step apart (−2.90 and −2.17 px of −8.69), the interface stands still, and NVIDIA's library allows up to 6×. At 60 pictures a second 3× is even
+(16.7 ms, sd 0.4); **4× is not** (12.5 ms three times, then 29 to 34): the present thread counts a rendered frame as at most 50 ms, and 15 a second take 67. That only matters below 20 rendered pictures a second.
+Changing the multiplier, Automatic and 3D in the stand-in haven't been measured yet (`fanous-fg-test … count` and `… auto`, judged by `fanous-fg-pace`).
+
+**Fanous has no Reflex, and Mirage's ACMirage.ini has no key for it** (*static, live*). What Fanous does for the delay: its own cap holds the game back after a picture is handed over, before the next one starts.
+
 0.1.0-dev.2 is dev.1 with the fixed search for a descriptor's heap (`bifrost_ranges.h`); options and `fanous.ini` are the same. Tested without a game on
 29 December, in software: `bifrost-ranges-test`, `fanous-window-test` and `fanous-hdr-test` pass. `fanous-fg-test` and `fanous-settings-test` on the RTX 5090 as well.
 The fix ran in Mirage (r36, r37); it still has to run in Valhalla before it is merged. **Both starts below are done** (above); the plan stays for what they were meant to show.

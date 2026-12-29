@@ -25,9 +25,9 @@ bad=0
 run() {  # name, 3D mode, eye_window for each stretch of frames
   local name=$1 mode=$2; shift 2
   mkdir -p "$work/$name"; cd "$work/$name"; rm -f fanous.log output.txt errors.txt
-  cp "$root/build/ports/fanous-window-test/ACMirage.exe" "$root/build/ports/fanous/d3d12.dll" .
+  cp "$root/build/ports/fanous-window-test/fanous-window-test.exe" "$root/build/ports/fanous/d3d12.dll" .
   sed "s/^mode=.*/mode=$mode/; s/^output=.*/output=sbs/; s/^eye_window=.*/eye_window=$1/" "$root/dist/fanous.ini" > fanous.ini
-  timeout 90 "$wine" ACMirage.exe "$@" > output.txt 2> errors.txt || true
+  timeout 90 "$wine" fanous-window-test.exe "$@" > output.txt 2> errors.txt || true
   echo "$name:"; tr -d '\r' < output.txt | sed 's/^/  /'
   grep -q '^DONE' output.txt || { echo "FAILED: $name didn't finish"; tail -3 errors.txt; bad=1; }
 }
