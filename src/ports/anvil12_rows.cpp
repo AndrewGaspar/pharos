@@ -185,7 +185,7 @@ bool coordinates_only(const char* who, const float* before, float* block, const 
 Groups groups(const std::string& text) {
   Groups g;
   for (const auto& name : split(text)) g.bits |= bit_of(name);
-  if (split(text).empty()) g.bits = ~(bit_of("unsure") | bit_of("materials"));
+  if (split(text).empty()) g.bits = bit_of("main");
   return g;
 }
 std::string names(Groups groups) {

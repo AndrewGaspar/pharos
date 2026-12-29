@@ -14,7 +14,7 @@ struct Groups {
   uint64_t bits{};
   bool operator==(const Groups&) const = default;
 };
-// "main,cull". Empty: all but the two that hold what couldn't be judged, `unsure` and `materials`.
+// "main,cull". Empty: main alone, so that a forgotten setting moves the least.
 Groups groups(const std::string& names);
 std::string names(Groups groups);  // of those that the list has. Reads the list
 void announce(const char* who, const std::string& names);  // logs those that the list hasn't

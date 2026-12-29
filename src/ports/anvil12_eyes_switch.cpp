@@ -475,7 +475,7 @@ void step(Q* queue) {
         g_set.submit = true;
       }
       g_phase = Phase::on;
-      ACO_LOG("eyes: 3D is on from frame %u, %.4f m apart", g_frame + 1, double(g_set.distance));
+      ACO_LOG("eyes: 3D is on from frame %u, %.4f m apart", g_frame + 1, published().distance);
       log_memory("in 3D");
       break;
     case Phase::on:
@@ -573,12 +573,19 @@ void read_settings(bool first) {
   GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &info);
   if (!first && !CompareFileTime(&info.ftLastWriteTime, &g_read)) return;
   g_read = info.ftLastWriteTime;
+  // All keys in one read: the file may be replaced at any time, and what belongs together must come from the same one.
+  static wchar_t lines[8192];
+  lines[GetPrivateProfileSectionW(L"eyes", lines, 8190, file.c_str())] = 0;
   const auto text = [&](const wchar_t* key, const wchar_t* fallback = L"") {
-    wchar_t v[512]{};
-    GetPrivateProfileStringW(L"eyes", key, fallback, v, 512, file.c_str());
-    std::string narrow;
-    for (const wchar_t* c = v; *c; ++c) narrow += char(*c);
-    return narrow;
+    const auto plain = [](std::wstring_view v) {
+      while (!v.empty() && v.front() <= L' ') v.remove_prefix(1);
+      while (!v.empty() && v.back() <= L' ') v.remove_suffix(1);
+      return std::string(v.begin(), v.end());
+    };
+    const auto name = plain(key);
+    for (const wchar_t* line = lines; *line; line += wcslen(line) + 1)
+      if (const auto* equals = wcschr(line, L'='); equals && !_stricmp(plain({line, size_t(equals - line)}).c_str(), name.c_str())) return plain(equals + 1);
+    return plain(fallback);
   };
   const bool before = g_wish.stereo;
   g_wish.stereo = atoi(text(L"stereo").c_str());
@@ -587,11 +594,11 @@ void read_settings(bool first) {
   g_wish.spare_video = atof(text(L"spare_video", L"1").c_str()), g_wish.spare_system = atof(text(L"spare_system", L"6").c_str());
   const auto how = text(L"show");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : left_eye;
-  g_set.distance = atof(text(L"distance").c_str());
   const auto groups = text(L"groups");
-  g_set.groups = rows::groups(groups).bits;
+  const Moves moves{atof(text(L"distance").c_str()), rows::groups(groups)};
+  publish(moves);
   if (!first && groups != g_groups) {
-    ACO_LOG("eyes: the groups that move are now %s", rows::names({g_set.groups}).c_str());
+    ACO_LOG("eyes: the groups that move are now %s", rows::names(moves.groups).c_str());
     rows::announce("eyes", groups);
   }
   g_groups = groups;
@@ -604,14 +611,14 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : Settings::none;
     g_saved = g_wish.save;
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
   ACO_LOG("eyes: %s, 3D %s, distance %.4f, show %d, compare %u, save %u, off 0x%x, fault %d, groups %s", g_set.on ? "loaded" : "switched off", g_wish.stereo ? "wanted" : "off",
-          double(g_set.distance), int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault),
-          groups.empty() ? "all but unsure and materials" : groups.c_str());
+          moves.distance, int(g_wish.show), g_wish.compare, g_wish.save, g_set.off, int(g_set.fault),
+          groups.empty() ? "main" : groups.c_str());
 }
 void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
   // Resynced's own queues have priority 0; frame generation at 2x brings two of priority 100 (captured, r11).

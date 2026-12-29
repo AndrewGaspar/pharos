@@ -275,7 +275,7 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `enabled` | 0 | the hooks; read once, at the start |
 | `stereo` | 0 | 3D. Can be switched in the world |
 | `distance` | 0 | metres |
-| `groups` | all but `unsure` and `materials` | which groups of `anvil12-rows.txt` move, as `main,cull`; `none` moves nothing. Live, like `distance` |
+| `groups` | `main` | which groups of `anvil12-rows.txt` move, as `main,cull`; `none` moves nothing. Live, like `distance` |
 | `after` | 300 | frames before 3D may come on |
 | `compare` | 0 | every so many frames both pictures are compared, and the log says how many pixels differ and where |
 | `save` | 0 | a new number saves both pictures as `eyes-<frame>-left.ppm` and `-right.ppm` in the run folder |
@@ -284,11 +284,14 @@ On a card it takes the lab's GPU lock, reads the kernel's log after every progra
 | `check` | 0 | name rows that hold the camera and aren't listed (slow; read once) |
 | `off`, `fault`, `from_start` | none | for tests that must fail, and for the test program (read once) |
 
-**Groups and coordinates.** Both are the view build's (docs/ANVIL12_VIEW.md) and share its code in `anvil12_rows.cpp`; the defaults differ, since the view build moves `main` alone. A frame
-moves one choice of groups by one distance; a change waits for the next frame, and then every block is written again when it is next used. If a moved value can't be a coordinate, before or after,
-the right eye gets the whole block as the game wrote it, and the log names row, values and shader (the first 32). While `distance` isn't 0, the log says every 512 frames how many blocks each group moved
-and how many were left alone. Tested offline with `tools/lab/eyes-test picture` (28 December, in software and on the AMD GPU): a group switched off and on while it runs, a block with a value that is
-no coordinate, and `unsure` with and without being named. Each has a picture that must differ and, except the block left alone, one that must be equal. Not yet run in a game.
+**Groups and coordinates.** Both are the view build's (docs/ANVIL12_VIEW.md) and share its code in `anvil12_rows.cpp`; without the key only `main` moves. Distance and groups are read from
+the file at once and published together, and a frame takes them once, before its first submission; the log names the frame and both ("from frame N on"). After a change every block is written again when it is
+next used. A block may be bound again later in the frame by a shader with rules of its own, which can't be known before, and the GPU may be reading what was submitted. So then rows are only added:
+no byte that an earlier submission's shaders move, or that the game left alone, is written again. If a moved value can't be a coordinate, before or after,
+the right eye gets the whole block as the game wrote it, or, if it was submitted already, stays without the rows that came now, and the log names row, values and shader (the first 32). While `distance` isn't 0, the log says every 512 frames how many blocks each group moved
+how many were left alone, and to how many rows were added after their first use. Tested offline with `tools/lab/eyes-test picture` (28 December, in software and on the AMD GPU): a group switched off and on while it runs, a block with a value that is
+no coordinate, and `unsure` with and without being named. Each has a picture that must differ and, except the block left alone, one that must be equal. Also: the settings file replaced every 16 frames while a second thread submits (every change in the log must be a pair that was written, and at most one a frame),
+and a frame whose last submission brings a rule that is refused for a block that the GPU hasn't read yet. Both have a deliberate fault that the test must notice, in software only. Not yet run in a game.
 
 Switched on, the base works out what the copies need, logs free video and system memory, and refuses if too little would stay free. Then it makes the copies, records both eyes until a
 whole frame has second lists only (the right ones aren't submitted yet), waits for the GPU, copies the left eye's contents over, and starts. Memory is logged before, with the copies, in 3D and after.

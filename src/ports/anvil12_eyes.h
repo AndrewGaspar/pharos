@@ -26,12 +26,21 @@ struct Settings {
   std::atomic<bool> copies{};  // everything has its copy. Else the hooks only keep records
   std::atomic<bool> stereo{};  // second lists are recorded; needs the copies
   std::atomic<bool> submit{};  // and submitted
-  std::atomic<double> distance{};  // metres to the right
-  std::atomic<UINT64> groups{};    // rows::Groups: which rules may move
   unsigned off{};
-  enum Fault { none, delay, lock, alone } fault{};  // a deliberate fault, to prove that a test of speed notices
+  // A deliberate fault, to prove that a test notices: of speed; torn: distance and groups are published one after the other;
+  // rewrite: a block that was submitted is written anew when another shader joins.
+  enum Fault { none, delay, lock, alone, torn, rewrite } fault{};
 };
 extern Settings g_set;
+
+// How far the right eye is to the right, in metres, and which groups of rows move. Always changed and read together.
+struct Moves {
+  double distance{};
+  rows::Groups groups;
+  bool operator==(const Moves&) const = default;
+};
+void publish(const Moves& moves);
+Moves published();
 
 // Object pointer to record. Readers never wait. A record stays after its object is gone, and a new object at the
 // same address replaces it.
