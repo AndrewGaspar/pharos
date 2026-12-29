@@ -703,7 +703,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 - **Ray tracing is recognised** by the structures it builds: one a frame with "Standard" (captured, r5), none with it off (live, r16 and r19). `[eyes] tracing=1` lifts the refusal, for the lab.
 - **DLSS levels:** *tested offline with a stand-in for NGX,* 3D staying on: three changes, each with a new feature and a new texture for the result, once at 70 % of the picture's size, as the game's own "Performance" does. The right eye is that of a camera beside the left one after each, and its history begins anew each time. If the new feature can't be made, 3D goes off and the left eye is as without the mod.
   The game probably makes its heaps anew too when the level changes; then the right eye starts again, which is tested on its own. Not tested: NVIDIA's DLSS. Whether there is room for the second eye is checked when 3D comes on, not again at a change to a higher level: beside 5.2 GiB more at 3840x2160 with Quality (calculated above) that matters only below 24 GB.
-- *Tested offline* (`eyes-test picture`): the package's DLL with its shipped file, started for a 3D display: both halves, the layout and the readouts told to a stand-in for Quiver; off and on again; ray tracing refused.
+- *Tested offline* (`eyes-test picture`, in software, 28 December 2026; not on a graphics card yet): the package's DLL with its shipped file, started for a 3D display: both halves, the layout and the readouts told to a stand-in for Quiver; off and on again; ray tracing refused.
 
 ### Frame generation in 3D
 

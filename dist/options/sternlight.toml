@@ -39,7 +39,7 @@ set = { "stereo.mode" = "auto", "startup.width" = 3840, "startup.height" = 2160,
 
 [option."stereo.mode"]
 why = "The mod does nothing at all in a start without 3D, so 3D can't come on later. The game has settings that 3D doesn't work with yet"
-note = "Turn the game's ray tracing off. Its Frame Generation stays off while the game runs with 3D. DLSS works as set in the game."
+note = "Needs the game's ray tracing off, and keeps its Frame Generation off."
 apply = "restart"
 
 [option."stereo.convergence"]
