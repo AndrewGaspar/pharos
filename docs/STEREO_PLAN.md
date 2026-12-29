@@ -728,6 +728,8 @@ The dark flying pieces shifted by 0 pixels in four of four places. **With the gr
   - Planted fault: without the switch the right eye has particles of its own; up to 36,706 of 230,400 pixels differ from the left eye's particles seen from beside. With it at most 8 pixels, by 1 of 255. The left eye doesn't change in either case.
   - Also: at distance 0 both eyes are equal in all frames; on and off while it runs; 3D off and on again; a pass that can't be shared, alone and behind one that is; a view written anew. The Vulkan validation layer says nothing that it doesn't say without the switch.
   - Three faults put into the code by hand were found: a copy that comes only when the list ends, one record for all lists instead of one each, a copy from the wrong place. **Not found by it:** a transition barrier that isn't waited for. The driver doesn't check the states of buffers, so that part rests on reading the code.
+  - Once on the laptop's AMD card too (29 December 2026, all of `eyes-test picture`, no fault in the kernel's log); of the splash cases only the plain ones run there. Without the switch up to 49,085 pixels differ, with it none; at distance 0 both eyes are equal in 194 of 194 frames.
+  - Not measured: what the added checks in the recording calls cost the game's threads.
 - The rain simulation takes new drops from a table through one shared counter, so the order of the GPU's threads decides, and the two eyes' drops can drift apart (static). Not seen so far. The same cure would fit.
 
 **What one run in the running game has to show.** `./live3 splash GROUPS` takes all of it at one place in about 40 to 55 s; it needs a build that knows the key and a row list made since. Photo mode doesn't help: the simulation stands still there.
