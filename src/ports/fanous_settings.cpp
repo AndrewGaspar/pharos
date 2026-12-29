@@ -19,6 +19,7 @@
 #include "ports/bifrost_scale.h"
 #include "ports/fanous_hdr.h"
 #include "ports/fanous_records.h"
+#include "ports/fanous_window.h"
 
 namespace bifrost {
 namespace {
@@ -229,6 +230,7 @@ void scale_poll() {
   if (!GetFileAttributesExW(own.c_str(), GetFileExInfoStandard, &file) || !CompareFileTime(&file.ftLastWriteTime, &S.seen))
     return;
   S.seen = file.ftLastWriteTime;
+  fanous::window::configure();
   bool apply = false;
   for (size_t i = 0; i < count; ++i) {
     const auto& s = settings[i];

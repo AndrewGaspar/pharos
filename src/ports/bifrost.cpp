@@ -23,6 +23,7 @@
 #include "ports/bifrost_scale.h"
 #if defined(PORT_MIRAGE)
 #include "ports/bifrost_game_ngx.h"
+#include "ports/fanous_window.h"
 #endif
 #include "ports/common.h"
 
@@ -469,6 +470,7 @@ extern "C" HRESULT WINAPI bifrost_create(IUnknown* adapter, D3D_FEATURE_LEVEL le
       bifrost::observe_adapter(dev.Get());
 #if defined(PORT_MIRAGE)
       bifrost::observe_game_ngx();
+      fanous::window::configure();
 #endif
       hook_vtable(dev.Get(), port::create_root, reinterpret_cast<void*>(root_signature));
       hook_vtable(dev.Get(), port::graphics_pso, reinterpret_cast<void*>(graphics));

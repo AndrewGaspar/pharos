@@ -239,8 +239,8 @@ in a profile of its own that Play doesn't use, change options there, and read in
 3D on with `output=auto`, frame generation on, `[debug] settings=1`, and `[game] quality=quality` while ACMirage.ini still says Native.
 
 1. In the first minute, read the log and Sight's: the HDR lines, the size of the swapchain, each eye's size. Right is 3840×1080 out and 1920×1080 per eye.
-   **Fanous has no "one-eye window" as Pharos has** (docs/STEREO.md, "A side-by-side stream"): if Mirage follows its window, each eye becomes 3840 wide in a swapchain of 7680. Then
-   that is the finding, and the window comes next in the code.
+   The log says how wide a picture the game asked for ("the game asked for a picture"). If Mirage follows its window, each eye is 3840 wide in a swapchain of 7680. Then switch on the one-eye
+   window without leaving the game: `quiver lab set <instance> 'fanous:[stereo]eye_window=1'`, and the size must become the right one by itself. If it doesn't, one more start with the key set from the beginning.
 2. An exact picture: two whole eyes, each 1920 wide, and round things round.
 3. Live options, one each way and back: clouds, separation, frame generation's cap.
 4. The waiting option: the log must say that one setting was written before the game read them, and the game's menu must show Quality. **The mod has never
@@ -251,6 +251,18 @@ in a profile of its own that Play doesn't use, change options there, and read in
 
 *Second start,* about 5 minutes, 1280×720 in SDR and 3D at half width, `[debug] icons=1`: the game's menu must show Native again (the stand-in does this
 right), then the door's marker from three places. `icons` stays out of the first start: it is lab code, and the long walk should run what the package runs.
+
+### The one-eye window
+
+`[stereo] eye_window=1` (0 without it; only in `fanous.ini`, not on Quiver's page) is what Pharos does for a side-by-side stream, plus the mouse (`src/ports/fanous_window.cpp`). While full side by side
+is on and the game's window covers its monitor, the game itself reads half the window's width, WM_SIZE says half, mouse positions are halved, and changes of the display's mode are answered without making
+them. DXVK, Wine and the mod keep the real window, and the monitor's own size is left alone: Pharos found that faking it squeezes the picture. It hooks Wine's user32, not the game, and only once the
+key is 1. Changed while the game runs, the window is told its size again.
+
+Checked offline (`tools/lab/fanous-window-test`, 28 December, in software) with a program that makes its picture as large as its window, on a display 1280 wide: without it the swapchain is 2560 wide, with
+it 1280 and each eye 640; switched twice each way while it runs, and set from the start. In 2D the key does nothing. **Not run in Mirage.** Open there: whether Mirage follows its window at all,
+whether its protection accepts the hook in user32, whether it asks from its own code (else it still sees the whole window), and whether it reads mouse messages before its window gets them.
+The stand-in's picture wasn't looked at, only its sizes.
 
 ## Options
 
