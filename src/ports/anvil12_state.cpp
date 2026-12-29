@@ -14,10 +14,12 @@
 #include <unordered_set>
 #include <utility>
 
+#include "core/kept.h"
 #include "core/log.h"
 #include "ports/anvil12_out.h"
 #include "ports/anvil12_streamline.h"
 #ifdef ANVIL12_VIEW
+#include "ports/anvil12_steps.h"
 #include "ports/anvil12_times.h"
 #endif
 
@@ -42,7 +44,7 @@ void attach_record(ID3D12Object* object, T* record) {
   object->SetPrivateData(record_key, sizeof(record), &record);
 }
 
-ComPtr<ID3D12Device> g_device;  // kept: record->object may be gone at any time
+auto& g_device = aco::kept<ComPtr<ID3D12Device>>();  // held: record->object may be gone at any time
 std::shared_mutex g_buffers_lock;
 std::multimap<UINT64, Resource*> g_buffers;
 UINT64 g_largest_buffer{};
@@ -728,6 +730,7 @@ void presented(const std::string& what) {
   if (g_follower) g_follower->present();
 #ifdef ANVIL12_VIEW
   if (times::g_on) times::present();
+  if (steps::g_on) steps::present();
 #endif
   if (g_capturing) {
     event("PRESENT %s thread=%lu", what.c_str(), GetCurrentThreadId());

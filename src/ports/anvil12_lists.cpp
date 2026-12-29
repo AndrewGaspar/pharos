@@ -30,15 +30,26 @@ WORK(ID3D12GraphicsCommandList6, DispatchMesh);
 #endif
 #undef FOLLOW
 #ifdef ANVIL12_VIEW
+void did(ID3D12CommandList* list, times::Work what) {
+  times::work(list, what);
+  if (steps::g_on) steps::work(list, what);
+}
+void set(L* list, ID3D12PipelineState* p) {
+  times::pipeline(list, p);
+  if (steps::g_on) steps::pipeline(list, pipeline_of(p));
+}
 #define TIMED(I, m, ...) \
   template <>            \
   constexpr auto timed<&I::m> = [](I* list __VA_OPT__(, ) __VA_ARGS__)
 #define WORK(I, m, kind) \
   template <>            \
-  constexpr auto timed<&I::m> = [](I* list, auto&&...) { times::work(list, times::Work::kind); }
-TIMED(L, SetPipelineState, ID3D12PipelineState* p) { times::pipeline(list, p); };
-TIMED(L, ClearState, ID3D12PipelineState* p) { times::pipeline(list, p); };
-TIMED(L, Close) { times::close(list); };
+  constexpr auto timed<&I::m> = [](I* list, auto&&...) { did(list, times::Work::kind); }
+TIMED(L, SetPipelineState, ID3D12PipelineState* p) { set(list, p); };
+TIMED(L, ClearState, ID3D12PipelineState* p) { set(list, p); };
+TIMED(L, Close) {
+  times::close(list);
+  if (steps::g_on) steps::close(list);
+};
 TIMED(L, OMSetRenderTargets, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, WINBOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE* ds) {
   if (!times::g_phase.load(std::memory_order_relaxed)) return;
   std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> views;
@@ -46,7 +57,10 @@ TIMED(L, OMSetRenderTargets, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, WINB
   if (ds) views.push_back(*ds);
   times::targets(list, views);
 };
-TIMED(L, ExecuteIndirect, auto&&...) { times::indirect(list); };
+TIMED(L, ExecuteIndirect, auto&&...) {
+  times::indirect(list);
+  if (steps::g_on) steps::indirect(list);
+};
 WORK(L, Dispatch, compute);
 WORK(L, DrawInstanced, graphics);
 WORK(L, DrawIndexedInstanced, graphics);
@@ -60,10 +74,11 @@ WORK(L, ClearRenderTargetView, copy);
 WORK(L, ClearUnorderedAccessViewUint, copy);
 WORK(L, ClearUnorderedAccessViewFloat, copy);
 WORK(ID3D12GraphicsCommandList1, ResolveSubresourceRegion, copy);
-TIMED(ID3D12GraphicsCommandList4, SetPipelineState1, ID3D12StateObject*) { times::pipeline(list, nullptr); };
+TIMED(ID3D12GraphicsCommandList4, SetPipelineState1, ID3D12StateObject*) { set(list, nullptr); };
 WORK(ID3D12GraphicsCommandList4, DispatchRays, compute);
 TIMED(ID3D12GraphicsCommandList4, BeginRenderPass, UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* rt,
       const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* ds, D3D12_RENDER_PASS_FLAGS) {
+  if (steps::g_on) steps::work(list, times::Work::graphics);
   if (!times::g_phase.load(std::memory_order_relaxed)) return;
   std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> views;
   for (UINT i = 0; rt && i < n; ++i) views.push_back(rt[i].cpuDescriptor);
@@ -229,6 +244,7 @@ HRESULT WINAPI reset(L* self, ID3D12CommandAllocator* allocator, ID3D12PipelineS
 #ifdef ANVIL12_VIEW
   if (SUCCEEDED(hr) && !t_inside && g_follower) g_follower->pipeline(self, pipeline_of(pipeline));
   if (SUCCEEDED(hr) && !t_inside && times::g_on) times::begin(self, pipeline);
+  if (SUCCEEDED(hr) && !t_inside && steps::g_on) steps::begin(self), steps::pipeline(self, pipeline_of(pipeline));
 #endif
   if (SUCCEEDED(hr) && !t_inside && recording()) {
     start(self);

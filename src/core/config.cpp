@@ -15,6 +15,7 @@
 #include <sstream>
 
 #include "core/lab.h"
+#include "core/hyprland.h"
 #include "core/log.h"
 
 
@@ -202,8 +203,9 @@ Config load() {
   c.stereo_eye_size = read_str(L"eye_size", "window", L"stereo");
   // Origins generates frames for both eyes (fg12_present_pair). Odyssey's stereo presents its own
   // composition without Frame Generation, for the whole session: mode=auto blocks it only when the
-  // display is a stereo one when the game creates its swapchain (config_block_fg, from stereo).
-  if (!title::origins && c.stereo_mode == "sbs") g_fg_blocked = true;
+  // display is a stereo one when the game creates its swapchain (config_block_fg, from stereo),
+  // or Quiver has said by now that it is.
+  if (!title::origins && (c.stereo_mode == "sbs" || (c.stereo_mode == "auto" && launch_display().auto_stereo() == 1))) g_fg_blocked = true;
   if (g_fg_blocked) c.fg_mode = "off";
   c.stereo_separation = read_float(L"separation", 32.5f, L"stereo");
   c.stereo_convergence = read_float(L"convergence", 4.0f, L"stereo");

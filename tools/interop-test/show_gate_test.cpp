@@ -1,10 +1,12 @@
 // When 3D starts and stops on a display (src/stereo/show_gate.h). Native:
 //   g++ -std=c++20 -I src tools/interop-test/show_gate_test.cpp -o /tmp/show_gate_test && /tmp/show_gate_test
+#include "core/launch_display.h"
 #include "stereo/show_gate.h"
 
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 
 using namespace aco;
@@ -20,7 +22,7 @@ static void check(const char* what, bool ok) {
 struct Run {
   ShowGate gate;
   Shown at;
-  const char* fault = nullptr;
+  const Flat* fault = nullptr;
   bool whole = true;
   double now = 0;
   int changes = 0;
@@ -37,8 +39,9 @@ struct Run {
     for (const double end = now + seconds; now < end;) step();
     return gate.state();
   }
-  bool says(const char* s) const { return gate.why() && strstr(gate.why(), s); }
+  bool says(const char* s) const { return gate.why() && strstr(gate.why()->why, s); }
 };
+static constexpr Flat kMisplaced{"misplaced", "wrong-monitor", "Misplaced."};
 static Run on(Panel p, bool tags = true) {
   Run r;
   r.at.panel = p;
@@ -75,15 +78,15 @@ int main() {
   }
   {
     Run r = on(Panel::switching);
-    r.fault = "misplaced";
+    r.fault = &kMisplaced;
     check("a misplaced window: flat, says why", r.run(5) == State::flat && r.says("misplaced"));
     r.fault = nullptr;
     r.run(2);
     check("put right: 3D", r.gate.state() == State::pair);
-    for (int i = 0; i < 200; ++i) r.fault = i % 2 ? "misplaced" : nullptr, r.run(.3);
+    for (int i = 0; i < 200; ++i) r.fault = i % 2 ? &kMisplaced : nullptr, r.run(.3);
     check("a fault that comes and goes changes nothing", r.changes == 2);
     r.changes = 0;
-    for (int i = 0; i < 40; ++i) r.fault = i % 2 ? "misplaced" : nullptr, r.run(4);
+    for (int i = 0; i < 40; ++i) r.fault = i % 2 ? &kMisplaced : nullptr, r.run(4);
     printf("       %d changes in 160 s of a fault every other 4 s\n", r.changes);
     check("no toggling back and forth", r.changes <= 4);
   }
@@ -114,8 +117,8 @@ int main() {
       Shown at = on(Panel::switching).at;
       at.place = 1, at.places = 2;
       at.surface_x = x, at.surface_y = y, at.surface_w = sw, at.surface_h = sh;
-      const char* f = place_fault(g, w, h, at);
-      return std::string(f ? f : "");
+      const Flat* f = place_fault(g, w, h, at);
+      return std::string(f ? f->why : "");
     };
     const GameWindow wide{5120, 1440, 0, 2, 1920, 1080, 1920, 1080, true}, own{3840, 2160, 1, 2, 1920, 1080, 1920, 1080, true};
     const GameWindow twin{3840, 2160, 0, 2, 1920, 1080, 1920, 1080, true}, window{3840, 2160, 1, 2, 3840, 2160, 1920, 1080, false};
@@ -137,6 +140,44 @@ int main() {
     check("4:3 has bars at the sides", says({3840, 2160, 1, 2, 1600, 1200, 1600, 1200, true}, 1600, 1200, 0, 0, 3840, 2160).find("narrower") != std::string::npos);
     check("21:9 has them above and below", says({3840, 2160, 1, 2, 2560, 1080, 2560, 1080, true}, 2560, 1080, 0, 0, 3840, 2160).empty());
     check("place not told", says(own, 1920, 1080, 0, 0, 0, 0).empty());
+  }
+  {
+    // Quiver's codes (its sdk/quiver_mod.h, 3.7) and one sentence of at most 200 characters.
+    const auto is = [](const Flat& f, const char* code) { return !strcmp(f.code, code) && (f.text ? strlen(f.text) <= 200 : !strcmp(code, "not-ready")); };
+    check("wrong-monitor", is(kOtherMonitor, "wrong-monitor") && is(kNot3D, "wrong-monitor"));
+    check("not-filling", is(kOutside, "not-filling") && is(kNotFilling, "not-filling") && is(kOtherShape, "not-filling") && is(kNarrow, "not-filling"));
+    check("not-ready", is(kWaiting, "not-ready") && is(kSettling, "not-ready") && is(kNoPair, "not-ready") && is(kAsking, "not-ready"));
+    check("a code of our own needs words", is(kNotSplit, "not-split") && kNotSplit.text);
+    FlatNotice n;
+    const auto code = [&](const Flat* f, double t, bool expected = true) { const Flat* s = n.step(f, expected, t); return std::string(s ? s->code : "") + (s && s->text ? "+" : ""); };
+    check("starting: at once, without words", code(&kNoPair, 0) == "not-ready");
+    check("a fault: not at once", code(&kOtherShape, 1) == "not-ready" && code(&kOtherShape, 5.9) == "not-ready");
+    check("then with its words", code(&kOtherShape, 6.1) == "not-filling+");
+    check("another one starts anew", code(&kOtherMonitor, 7) == "not-ready" && code(&kOtherMonitor, 12.1) == "wrong-monitor+");
+    check("always on, on a 2D monitor: no notice", code(&kNot3D, 20, false) == "not-ready" && code(&kNot3D, 60, false) == "not-ready" && code(&kOtherMonitor, 70, false) == "not-ready");
+    check("other reasons are told all the same", code(&kNotFilling, 80, false) == "not-ready" && code(&kNotFilling, 86, false) == "not-filling+");
+    check("3D: nothing", code(nullptr, 13).empty() && code(&kOtherMonitor, 14) == "not-ready");
+  }
+  {
+    using L = LaunchDisplay::Layout;
+    const auto read = [](std::map<std::string, std::string> v) {
+      return read_launch_display([&](const char* n) { const auto i = v.find(n); return i == v.end() ? std::string() : i->second; });
+    };
+    // What Quiver's test says it sends (quiverd/src/playon.rs, what_the_game_is_told_of_its_display).
+    const auto two = read({{"QUIVER_DISPLAY_EYE", "5120x1440"}, {"QUIVER_DISPLAY_HZ", "240"}, {"QUIVER_DISPLAY_MODE", "2d"}, {"QUIVER_DISPLAY_SIZE", "5120x1440"}, {"QUIVER_DISPLAY_STEREO", "mono"}});
+    check("a 2D launch", two.layout == L::mono && !two.for_3d() && two.auto_stereo() == 0 && two.width == 5120 && two.eye_width == 5120 && two.hz == 240);
+    const auto three = read({{"QUIVER_DISPLAY_EYE", "1920x2160"}, {"QUIVER_DISPLAY_HZ", "165"}, {"QUIVER_DISPLAY_MODE", "3d"}, {"QUIVER_DISPLAY_SIZE", "3840x2160"}, {"QUIVER_DISPLAY_STEREO", "hsbs"}});
+    check("a 3D launch", three.layout == L::hsbs && three.for_3d() && three.auto_stereo() == 1 && three.width == 3840 && three.eye_width == 1920 && three.eye_height == 2160);
+    const auto xr = read({{"QUIVER_DISPLAY_MODE", "xr"}, {"QUIVER_DISPLAY_STEREO", "hsbs"}, {"QUIVER_DISPLAY_TRACKING", "eyes"}, {"QUIVER_DISPLAY_HZ", "164.98"}});
+    check("an XR launch", xr.layout == L::hsbs && xr.tracking == "eyes" && xr.hz > 164.97 && !xr.width);
+    const auto stream = read({{"QUIVER_DISPLAY_STEREO", "sbs"}});
+    check("a stream", stream.layout == L::sbs && stream.auto_stereo() == 1);
+    const auto none = read({});
+    check("not told: the compositor is asked", !none.told() && !none.for_3d() && none.auto_stereo() == -1 && none.odd.empty());
+    const auto odd = read({{"QUIVER_DISPLAY_STEREO", "htab"}, {"QUIVER_DISPLAY_SIZE", "3840x"}, {"QUIVER_DISPLAY_EYE", "-1x5"}, {"QUIVER_DISPLAY_HZ", "fast"}});
+    check("words it doesn't know", odd.odd == "htab" && odd.auto_stereo() == -1 && !odd.told() && !odd.hz && !odd.eye_width);
+    check("the person's own mono over a 3D launch", read({{"QUIVER_DISPLAY_MODE", "3d"}, {"QUIVER_DISPLAY_STEREO", "mono"}}).auto_stereo() == 0);
+    check("a mode alone", read({{"QUIVER_DISPLAY_MODE", "2d"}}).auto_stereo() == 0 && read({{"QUIVER_DISPLAY_MODE", "3d"}}).auto_stereo() == 1);
   }
   puts(failed ? "FAILED" : "all passed");
   return failed != 0;

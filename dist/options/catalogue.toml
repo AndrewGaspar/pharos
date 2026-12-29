@@ -97,7 +97,7 @@ options = ["hdr.desktop", "hdr.highlights", "hdr.hud_white", "hdr.paper_white", 
 id = "graphics"
 title = "Graphics"
 options = ["graphics.environment", "graphics.texture", "graphics.shadow", "graphics.ssao",
-           "graphics.antialiasing", "graphics.bloom", "graphics.vsync"]
+           "graphics.antialiasing", "graphics.bloom", "graphics.vsync", "graphics.reflection"]
 
 [[page]]
 id = "camera"
@@ -711,6 +711,14 @@ values = [
   { value = "0", label = "Off" },
   { value = "1", label = "On" },
 ]
+apply = "live"
+shipped = "game"
+
+[option."graphics.reflection"]
+type = "enum"
+label = "Reflection quality"
+help = "The game's reflections."
+values = [{ value = "game", label = "Use the game's setting" }]
 apply = "live"
 shipped = "game"
 

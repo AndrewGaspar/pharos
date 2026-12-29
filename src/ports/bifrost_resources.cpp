@@ -21,16 +21,20 @@
 #include "ports/bifrost_composite.h"
 #include "ports/bifrost_replay.h"
 #include "ports/bifrost_eye.h"
+#include "ports/bifrost_guides.h"
 #include "ports/bifrost_dual.h"
 #include "ports/bifrost_lists.h"
 #include "ports/bifrost_markers.h"
 #include "ports/bifrost_ranges.h"
 #include "ports/bifrost_timing.h"
+#if defined(PORT_MIRAGE)
+#include "ports/fanous_lab.h"
+#endif
 
 using aco::orig;
 using Microsoft::WRL::ComPtr;
 namespace port {
-extern const size_t make_dsv, set_ctable, set_croot, topology, viewports, scissors;
+extern const size_t dispatch, make_dsv, set_ctable, set_croot, topology, viewports, scissors;
 extern const size_t create_heap, make_srv, make_uav, make_cbv, make_rtv, copy_ranges, copy_simple, set_heaps,
     set_gtable, set_groot, set_targets, draw, draw_indexed, indirect, clear_state;
 }  // namespace port
@@ -92,6 +96,7 @@ struct View {
   UINT height{};
   DXGI_FORMAT format{};
   char kind{};
+  UINT first{};  // a buffer's view: where it begins, in bytes (srv() only)
 };
 // What each descriptor shows, one array per heap. The game may not read or copy a descriptor while another thread
 // writes it, so the arrays need no lock either.
@@ -155,6 +160,10 @@ T get(Obj* o, REFGUID key) {
 struct ListState final : IUnknown {
   std::atomic<ULONG> refs{1};
   Bindings bindings;
+#if defined(PORT_MIRAGE)
+  UINT64 compute_roots[16]{};  // only followed while icons::on()
+  ID3D12RootSignature* compute_signature{};
+#endif
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
     if (!out) return E_POINTER;
     *out = nullptr;
@@ -170,22 +179,23 @@ struct ListState final : IUnknown {
     return n;
   }
 };
-Bindings& bound(ID3D12GraphicsCommandList* list) {
-  timing::Scope timed(timing::Site::state);
+ListState* state_of(ID3D12GraphicsCommandList* list) {
   IUnknown* held{};
   UINT size = sizeof(held);
   if (SUCCEEDED(list->GetPrivateData(list_tag, &size, &held)) && held) {
     held->Release();  // the list keeps it
-    return static_cast<ListState*>(held)->bindings;
+    return static_cast<ListState*>(held);
   }
   auto* fresh = new ListState;
-  if (FAILED(list->SetPrivateDataInterface(list_tag, fresh))) {
-    thread_local Bindings lost;
-    fresh->Release();
-    return lost = {};
-  }
+  const bool kept = SUCCEEDED(list->SetPrivateDataInterface(list_tag, fresh));
   fresh->Release();
-  return fresh->bindings;
+  return kept ? fresh : nullptr;
+}
+Bindings& bound(ID3D12GraphicsCommandList* list) {
+  timing::Scope timed(timing::Site::state);
+  if (auto* state = state_of(list)) return state->bindings;
+  thread_local Bindings lost;
+  return lost = {};
 }
 template <class Desc>
 Layout ranges(const Desc& desc) {
@@ -219,6 +229,20 @@ View describe(ID3D12Resource* res, DXGI_FORMAT format, char kind) {
   auto d = res->GetDesc();
   return {reinterpret_cast<UINT64>(res), d.Width, d.Height, format == DXGI_FORMAT_UNKNOWN ? d.Format : format, kind};
 }
+#if defined(PORT_MIRAGE)
+// Buffers only, and only the views the interface's argument pass uses. `height` holds the bytes per element.
+View describe_buffer(ID3D12Resource* res, const D3D12_SHADER_RESOURCE_VIEW_DESC& d) {
+  const auto& b = d.Buffer;
+  const UINT step = b.StructureByteStride                          ? b.StructureByteStride
+                    : d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ||
+                            d.Format == DXGI_FORMAT_R32G32B32A32_UINT ? 16
+                                                                   : 4;
+  auto view = describe(res, d.Format, 't');
+  view.first = UINT(b.FirstElement * step);
+  view.height = step;
+  return view;
+}
+#endif
 void write_descriptor(D3D12_CPU_DESCRIPTOR_HANDLE dest, const View& v) {
   if (auto* view = slot_at(dest.ptr)) *view = v;
 }
@@ -227,6 +251,10 @@ void WINAPI srv(ID3D12Device* dev, ID3D12Resource* res, const D3D12_SHADER_RESOU
   timing::Scope timed(timing::Site::views);
   orig<decltype(srv)>(dev, port::make_srv)(dev, res, desc, dest);
   write_descriptor(dest, describe(res, desc ? desc->Format : DXGI_FORMAT_UNKNOWN, 't'));
+#if defined(PORT_MIRAGE)
+  if (icons::on() && res && desc && desc->ViewDimension == D3D12_SRV_DIMENSION_BUFFER)
+    write_descriptor(dest, describe_buffer(res, *desc));
+#endif
   if (dual::game_call()) {
     auto h = dual::other(dest);
     if (h.ptr != dest.ptr) {
@@ -456,6 +484,10 @@ void WINAPI compute_table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DES
   timing::Scope timed(timing::Site::tables);
   orig<decltype(compute_table)>(list, port::set_ctable)(list, i, h);
   auto& st = bound(list);
+#if defined(PORT_MIRAGE)
+  if (icons::on() && i < 16)
+    if (auto* state = state_of(list)) state->compute_roots[i] = h.ptr;
+#endif
   note_camera(list, st, true, i, h);
   if (auto* r = dual::list(list)) compute_table(r, i, dual::other(h));
 }
@@ -464,6 +496,13 @@ void WINAPI compute_root(ID3D12GraphicsCommandList* list, ID3D12RootSignature* s
   auto& st = bound(list);
   st.compute_eye = eye::root_index(sig);
   st.compute_camera = get<ID3D12RootSignature, Layout>(sig, layout_tag).pass.cbv;
+#if defined(PORT_MIRAGE)
+  if (icons::on())
+    if (auto* state = state_of(list); state && state->compute_signature != sig) {
+      std::fill(std::begin(state->compute_roots), std::end(state->compute_roots), 0);
+      state->compute_signature = sig;
+    }
+#endif
   if (auto* r = dual::list(list)) compute_root(r, sig);
 }
 void WINAPI table(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) {
@@ -544,6 +583,9 @@ bool scene_taa(std::string_view detail) {
 }
 // Mirage: DLSS, XeSS and FSR all follow this pass, which reads the scene's camera.
 constexpr std::string_view upscale_inputs = "CS/upscaleutils.hlsl/CS_GeneralUpscalePreprocess";
+#if defined(PORT_MIRAGE)
+constexpr std::string_view interface_arguments = "FillBatchInstanceBufferClusteredIndexedNoCulling,";
+#endif
 bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw) {
   const auto st = bound(list);  // a copy: drawing can bind something else
   replay::draw(list);
@@ -675,15 +717,27 @@ bool inspect(ID3D12GraphicsCommandList* list, const std::function<void()>& draw)
       }
     }
   }
-  if (e->role == "PS/uicompositing.hlsl/PS_ShadePixel" && e->detail.starts_with("CompositeTextureInvSrcAlpha,")) {
+  // The interface pass has one shader for SDR and others for HDR and its calibration page.
+  if (e->role == "PS/uicompositing.hlsl/PS_ShadePixel" && e->detail.starts_with("CompositeTextureInvSrcAlpha")) {
+    const bool sdr = e->detail.starts_with("CompositeTextureInvSrcAlpha,"),
+               hdr10 = e->detail.starts_with("CompositeTextureInvSrcAlphaHDR,") ||
+                       e->detail.starts_with("CompositeTextureInvSrcAlphaHDRGameDVR,");
     auto scene = view_at(address(st, st.pass.resources.srv, 1)),
          out = view_at(st.draw.targets[0].ptr);
+#if defined(PORT_MIRAGE)
+    if (icons::on())
+      if (const auto over = view_at(address(st, st.pass.resources.srv, 0)); over && over->kind == 't')
+        icons::layer(over->id, UINT(over->width), over->height, dual::enabled() && !dual::list(list) ? 1 : 0);
+#endif
     if (scene && out) {
       record_composite(list, scene->id, out->id);
       if (scene->kind == 't') {
         auto* native = reinterpret_cast<ID3D12Resource*>(scene->id);
         guard.unlock();
-        if (composite(list, native, st.draw.pso, st.signature, st.roots, st.graphics_eye, st.graphics_eye_address,
+        if (guides::wanted() && out->kind == 'r' && (sdr || hdr10))
+          guides::picture(list, st.draw, UINT(scene->width), scene->height, UINT(out->width), out->height, out->format,
+                          dual::enabled() && !dual::list(list) ? 1 : 0, hdr10);
+        if (sdr && composite(list, native, st.draw.pso, st.signature, st.roots, st.graphics_eye, st.graphics_eye_address,
                       draw))
           return true;
         guard.lock();
@@ -716,10 +770,42 @@ T eye_arg(T value) {
   return value;
 }
 ID3D12Resource* eye_arg(ID3D12Resource* value) { return dual::other(value); }
+#if defined(PORT_MIRAGE)
+// Lab: numbers a draw into the interface, and moves the one that [debug] icon_draw names while `draw` runs.
+void interface_draw(ID3D12GraphicsCommandList* list, int slot, const std::function<void()>& draw) {
+  const auto& st = bound(list);
+  const auto* to = st.draw.num_targets == 1 ? view_at(st.draw.targets[0].ptr) : nullptr;
+  const int eye = dual::enabled() && !dual::list(list) ? 1 : 0;
+  if (!to || !icons::draws_into(to->id, eye)) return draw();
+  const auto shaders = get<ID3D12PipelineState, HudShaders>(st.draw.pso, hud_tag);
+  const auto* camera = view_at(address(st, st.graphics_camera, 0));
+  const int index = icons::draw(list, eye, slot, shaders.vs, shaders.ps, camera && camera->kind == 'b' ? camera->id : 0);
+  const float by = icons::shift(index, eye);
+  if (!by || !st.draw.viewport_count) return draw();
+  auto set = orig<decltype(viewports)>(list, port::viewports);
+  auto moved = st.draw;
+  for (UINT i = 0; i < moved.viewport_count; ++i) moved.viewports[i].TopLeftX += by;
+  set(list, moved.viewport_count, moved.viewports);
+  draw();
+  set(list, st.draw.viewport_count, st.draw.viewports);
+}
+int argument_slot(UINT, UINT, UINT, UINT) { return -1; }
+int argument_slot(UINT, UINT, UINT, INT, UINT) { return -1; }
+int argument_slot(ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64 offset, ID3D12Resource*, UINT64) {
+  return int(offset / sizeof(D3D12_DRAW_INDEXED_ARGUMENTS));
+}
+#endif
 template <const size_t& slot, typename... Args>
 void WINAPI submit(ID3D12GraphicsCommandList* list, Args... args) {
   timing::Scope timed(timing::Site::draws);
   auto draw = [&] { orig<decltype(submit<slot, Args...>)>(list, slot)(list, args...); };
+#if defined(PORT_MIRAGE)
+  if (icons::on()) {
+    if (!inspect(list, draw)) interface_draw(list, argument_slot(args...), draw);
+    if (auto* r = dual::list(list)) submit<slot, Args...>(r, eye_arg(args)...);
+    return;
+  }
+#endif
   if (!inspect(list, draw)) draw();
   if (auto* r = dual::list(list)) submit<slot, Args...>(r, eye_arg(args)...);
 }
@@ -733,11 +819,40 @@ struct CameraSource {
   UINT64 view{};
   UINT bytes{}, width{}, height{};
 };
+static void WINAPI dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) {
+  inspect_dispatch(list, x, y);
+  orig<decltype(dispatch)>(list, port::dispatch)(list, x, y, z);
+}
 void inspect_dispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y) {
 #if defined(PORT_MIRAGE)  // Valhalla has its camera from TAA
-  if (!dual::enabled()) return;
+  if (!dual::enabled() && !guides::wanted()) return;
   timing::Scope timed(timing::Site::dispatch_state);
   auto& st = bound(list);
+  if (icons::on() && st.pass.entry && st.pass.entry->detail.starts_with(interface_arguments)) {
+    auto* state = state_of(list);
+    const auto layout = state ? get<ID3D12RootSignature, Layout>(state->compute_signature, layout_tag) : Layout{};
+    if (!state) return;
+    auto at = st;
+    std::copy(std::begin(state->compute_roots), std::end(state->compute_roots), at.roots);
+    const auto constants = [&](const Slot& slot) {
+      const auto* v = view_at(address(at, slot, 0));
+      return v && v->kind == 'b' ? v->id : 0;
+    };
+    const auto buffer = [&](const Slot& slot, UINT i, UINT* step) -> UINT64 {
+      const auto* v = view_at(address(at, slot, i));
+      if (!v || v->kind != 't') return 0;
+      if (step) *step = v->height;
+      return reinterpret_cast<ID3D12Resource*>(v->id)->GetGPUVirtualAddress() + v->first;
+    };
+    icons::Objects of;
+    of.count = constants(layout.material.cbv);
+    of.view = constants(layout.temporal.cbv);
+    of.records = buffer(layout.temporal.srv, 0, nullptr);
+    of.batches = buffer(layout.material.srv, 0, &of.batch_stride);
+    of.elements = buffer(layout.material.srv, 1, &of.element_stride);
+    icons::objects(list, of);
+    return;
+  }
   if (!st.pass.entry || st.pass.entry->role != upscale_inputs) return;
   // The game fills the block after recording this, so read_dispatch_camera reads it at submission. The block
   // leaves the picture size at 0 here (row 52), so it comes from the 16x16 groups: rounded up to a multiple of 16.
@@ -772,6 +887,7 @@ void read_dispatch_camera(ID3D12Object* list) {
   memcpy(info.camera.clip_to_view, camera.data() + 69 * 4, sizeof(info.camera.clip_to_view));
   memcpy(info.camera.prev_view_proj, camera.data() + 38 * 4, sizeof(info.camera.prev_view_proj));
   memcpy(info.world_to_clip, camera.data() + 30 * 4, sizeof(info.world_to_clip));
+  for (int i = 0; i < 3; ++i) info.previous_right[i] = camera[(10 + i) * 4];
   info.camera.valid = true;
   ComPtr<ID3D12GraphicsCommandList> commands;
   if (FAILED(list->QueryInterface(IID_PPV_ARGS(&commands)))) return;
@@ -791,6 +907,14 @@ void tag_hud(ID3D12Device* dev, ID3D12PipelineState* pso, const D3D12_GRAPHICS_P
       pso->SetPrivateData(pass_tag, sizeof(pass), &pass);
     }
   }
+#if defined(PORT_MIRAGE)
+  if (icons::on() && d.VS.BytecodeLength >= 20 && d.PS.BytecodeLength >= 20) {
+    HudShaders ids{};
+    memcpy(&ids.vs, static_cast<const BYTE*>(d.VS.pShaderBytecode) + 4, 8);
+    memcpy(&ids.ps, static_cast<const BYTE*>(d.PS.pShaderBytecode) + 4, 8);
+    pso->SetPrivateData(hud_tag, sizeof(ids), &ids);
+  }
+#endif
   if (!trace_hud() || d.NumRenderTargets != 1 || !d.BlendState.RenderTarget[0].BlendEnable ||
       d.VS.BytecodeLength < 20 || d.PS.BytecodeLength < 20)
     return;
@@ -846,11 +970,23 @@ void read_layout(ID3D12RootSignature* root, const D3D12_VERSIONED_ROOT_SIGNATURE
   else if (d.Version == D3D_ROOT_SIGNATURE_VERSION_1_1)
     l = ranges(d.Desc_1_1);
   root->SetPrivateData(layout_tag, sizeof(l), &l);
+#if defined(PORT_MIRAGE)
+  if (!icons::on()) return;
+  const auto note = [](const auto& desc) {
+    for (UINT i = 0; i < desc.NumStaticSamplers; ++i) icons::sampler(desc.pStaticSamplers[i].MipLODBias, "a root signature");
+  };
+  if (d.Version == D3D_ROOT_SIGNATURE_VERSION_1_0) note(d.Desc_1_0);
+  if (d.Version == D3D_ROOT_SIGNATURE_VERSION_1_1) note(d.Desc_1_1);
+#endif
 }
 void tag_inputs(ID3D12PipelineState* pso, ID3D12RootSignature* root, port::Entry& e) {
   bool taa = e.role == "PS/temporalaa.hlsl/PS_TemporalAA";
   if (!taa && !e.role.starts_with("PS/convertlinearz.") && !e.role.starts_with("PS/uicompositing.") &&
-      e.role != upscale_inputs)
+      e.role != upscale_inputs
+#if defined(PORT_MIRAGE)
+      && !(icons::on() && e.detail.starts_with(interface_arguments))
+#endif
+  )
     return;
   auto l = get<ID3D12RootSignature, Layout>(root, layout_tag);
   Pass pass{l.pass, taa ? l.temporal : l.composite, &e};
@@ -869,6 +1005,9 @@ void reset_inputs(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso) {
 }
 void observe_descriptors(ID3D12Device* dev) {
   observe_uploads(dev);
+#if defined(PORT_MIRAGE)
+  icons::observe_samplers(dev);
+#endif
 #define HOOK(slot, fn) aco::hook_vtable(dev, port::slot, reinterpret_cast<void*>(fn))
   if (dual::enabled()) HOOK(make_dsv, dsv);
   HOOK(make_cbv, cbv);
@@ -882,12 +1021,13 @@ void observe_descriptors(ID3D12Device* dev) {
 }
 void observe_commands(ID3D12GraphicsCommandList* list) {
 #define HOOK(slot, ...) aco::hook_vtable(list, port::slot, reinterpret_cast<void*>(__VA_ARGS__))
-  if (eye::enabled() || replay::tracking()) {
+  if (eye::enabled() || replay::tracking() || guides::wanted()) {
     HOOK(set_ctable, compute_table);
     HOOK(set_croot, compute_root);
     replay::observe(list);
   }
   dual::install(list);
+  if (guides::wanted() && !dual::enabled()) HOOK(dispatch, dispatch);  // 3D has its own, which calls inspect_dispatch
   HOOK(topology, topology);
   HOOK(viewports, viewports);
   HOOK(scissors, scissors);

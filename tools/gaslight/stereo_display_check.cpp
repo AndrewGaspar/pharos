@@ -10,7 +10,7 @@
 
 using namespace anvil11::stereo_display;
 namespace {
-std::string metadata;
+std::string metadata, reason;
 int display = 0;
 bool hint = false;
 HWND watched = nullptr;
@@ -37,12 +37,13 @@ ULONG STDMETHODCALLTYPE unref(ID3D11Texture2D*) { return 1; }
 namespace aco {
 SlotEntry g_slots[kMaxSlots][kMaxVtblsPerSlot]{};
 int hypr_display_stereo() { return hint ? 1 : display; }
+bool hypr_available() { return false; }
 bool display_hint_sbs() { return hint; }
 bool stereo_output_full(const std::string& value) { return value=="sbs" || (hint && value=="auto"); }
 void hypr_watch_window(HWND hwnd) { watched=hwnd; }
 void hypr_set_window_tag(const std::string&) {}
 void quiver_init() {}
-void quiver_stereo_layout(const char* value) { metadata=value; }
+void quiver_stereo_layout(const char* value,const char* code,const char*) { metadata=value; reason=code?code:""; }
 }  // namespace aco
 int main() {
   HWND hwnd=CreateWindowExW(0,L"STATIC",L"Fixture",WS_OVERLAPPEDWINDOW | WS_VISIBLE,4,4,320,200,nullptr,nullptr,nullptr,nullptr);
@@ -55,14 +56,14 @@ int main() {
   auto start=[&] { begin(sc,0,true); };
   auto done=[&](HRESULT hr=S_OK) { finish(sc,0,hr); };
   auto pack=[&](Layout l) { packed(sc,l,&a.api,&b.api,&out.api); };
-  start(); done(); expect(metadata=="mono"&&requested(sc)==Layout::mono,"default mono");
+  start(); done(); expect(metadata=="mono"&&reason=="off"&&requested(sc)==Layout::mono,"default mono");
   configure("off","sbs");
   expect(desktop_full_configured() && !desktop_full_requested(),"full output configured for a later live enable");
   configure("auto","auto");
   expect(watched==hwnd && requested(sc)==Layout::mono,"auto uses the matched window");
-  display=1; start(); done(); expect(requested(sc)==Layout::hsbs && metadata=="mono","display without pair");
+  display=1; start(); done(); expect(requested(sc)==Layout::hsbs && metadata=="mono" && reason=="not-ready","display without pair");
   start(); pack(Layout::hsbs); expect(metadata=="mono","no advert before Present"); done();
-  expect(metadata=="hsbs","presented native pair");
+  expect(metadata=="hsbs"&&reason.empty(),"presented native pair");
   begin(sc,DXGI_PRESENT_TEST,true); finish(sc,DXGI_PRESENT_TEST,S_OK); expect(metadata=="hsbs","test Present");
   start(); done(DXGI_ERROR_WAS_STILL_DRAWING); expect(metadata=="hsbs","preceding image retained");
   start();done();expect(metadata=="mono","next native mono");
@@ -70,7 +71,7 @@ int main() {
   start();packed(sc,Layout::hsbs,&a.api,&b.api,&other.api);done();expect(metadata=="mono","offscreen output");
   start();pack(Layout::hsbs);invalidate(sc);done();expect(metadata=="mono","resized during composition");
   start();pack(Layout::hsbs);done(DXGI_STATUS_OCCLUDED);expect(metadata=="mono","occluded Present");
-  start();pack(Layout::hsbs);display=0;done();expect(metadata=="mono","window moved to mono");
+  start();pack(Layout::hsbs);display=0;done();expect(metadata=="mono"&&reason.empty(),"window moved to mono");
   out.width=2560; start();mirrored_stream(sc,&a.api,&out.api);done();expect(metadata=="mono","mirrored desktop stays mono");
   out.width=1280;
   hint=true; configure("auto","auto");start();expect(requested(sc)==Layout::sbs,"stereo stream requests full width");

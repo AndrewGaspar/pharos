@@ -1,7 +1,6 @@
 #pragma once
-// What the game's window is shown on: the one place that knows. Today it asks HypXRland (core/hyprland.h) and reads
-// Quiver's display hint. When Quiver tells the game which display it was started for, and its layout and size, that
-// goes into shown_display() and nothing else changes.
+// What the game's window is shown on: the one place that knows. HypXRland says where the window is (core/hyprland.h);
+// until it has, the size is that of the display Quiver started the game for (core/launch_display.h).
 
 struct HWND__;
 
@@ -18,7 +17,7 @@ struct Shown {
   bool asked = false;         // somebody was asked; unknown may still become known
   bool tags = false;          // the compositor splits the windows we tag, and no others
   bool split = false;         // it splits this one now
-  int width = 0, height = 0;  // the monitor's pixels (one eye's on a side-by-side output)
+  int width = 0, height = 0;  // the monitor's pixels (one eye's on a side-by-side output); while unknown, Quiver's word
   double hz = 0;
   int place = -1, places = 0;  // which monitor from the left in X's layout, of how many
   char name[64] = {};
@@ -33,6 +32,20 @@ struct Shown {
 
 Shown shown_display();
 
+// Why the window shows the game's own flat picture: `why` for the options page and pharos.log; for Quiver's notice a
+// `code` (quiver_set_stereo_layout_reason in quiver_mod.h; "not-ready" and "off" show nothing) and a sentence.
+struct Flat {
+  const char* why;
+  const char* code;
+  const char* text = nullptr;
+};
+inline constexpr Flat kOtherMonitor{"the game thinks it's on another monitor", "wrong-monitor", "The game takes another monitor for its own, so its picture doesn't fit this one."};
+inline constexpr Flat kNot3D{"this isn't a 3D display", "wrong-monitor", "The game's window is on a display without 3D."};
+inline constexpr Flat kOutside{"part of the game's window is outside the display", "not-filling", "Part of the game's window is outside the display."};
+inline constexpr Flat kNotFilling{"the game's window doesn't fill the display", "not-filling", "The game's window doesn't fill the display."};
+inline constexpr Flat kOtherShape{"the window's shape isn't the picture's", "not-filling", "The game's window has another shape than its picture."};
+inline constexpr Flat kNarrow{"the game's size is narrower than the display", "not-filling", "The game's size is narrower than the display. Choose the display's own size in the game's options."};
+
 // The same window as the game sees it through Win32.
 struct GameWindow {
   int own_w = 0, own_h = 0;        // its monitor's own size (0 = not known)
@@ -44,34 +57,34 @@ struct GameWindow {
 
 // Why the window can't show a stereo pair where it is now, or null. The compositor splits the window's surface in the
 // middle, so the middle of the game's picture has to be there. `width` x `height` is the swapchain's buffer.
-inline const char* place_fault(const GameWindow& g, int width, int height, const Shown& at) {
+inline const Flat* place_fault(const GameWindow& g, int width, int height, const Shown& at) {
   if (!at.tags || !at.width || !at.height) return nullptr;
   const auto apart = [](int a, int b, int by) { return a - b > by || b - a > by; };
   // Two monitors of one size differ only in this. It does no harm to a picture that needs no enlarging and fills the monitor.
   const bool whole = width == at.width && height == at.height && at.surface_x == 0 && at.surface_y == 0 && at.surface_w == width && at.surface_h == height;
-  if (g.place >= 0 && at.place >= 0 && g.places == at.places && g.place != at.place && !whole) return "the game thinks it's on another monitor";
+  if (g.place >= 0 && at.place >= 0 && g.places == at.places && g.place != at.place && !whole) return &kOtherMonitor;
   if (g.own_w && g.own_h && (apart(g.own_w, at.width, 2) || apart(g.own_h, at.height, 2)))
-    return "the game thinks it's on another monitor";
+    return &kOtherMonitor;
   if (at.surface_w && at.surface_h) {
     // A window that sticks out a little is split right, only cut.
     if (at.surface_x * 10 < -at.surface_w || at.surface_y * 10 < -at.surface_h ||
         (at.surface_x + at.surface_w - at.width) * 10 > at.surface_w || (at.surface_y + at.surface_h - at.height) * 10 > at.surface_h)
-      return "part of the game's window is outside the display";
+      return &kOutside;
     if (g.covers && (apart(at.surface_w, at.width, 4) || apart(at.surface_h, at.height, 4)))  // whole logical pixels, scaled
-      return "the game's window doesn't fill the display";
+      return &kNotFilling;
   }
   if (width && height && g.client_w > 0 && g.client_h > 0) {
     const double shape = double(g.client_w) * height / (double(g.client_h) * width);
-    if (shape < .97 || shape > 1.03) return "the window's shape isn't the picture's";
+    if (shape < .97 || shape > 1.03) return &kOtherShape;
   }
   // Wine keeps a mode's shape. Bars above and below leave the middle where it is; bars at the sides are part of an
   // eye's half.
   if (g.covers && g.own_w && g.own_h && g.mode_w && g.mode_h && double(g.mode_w) * g.own_h < .97 * g.mode_h * g.own_w)
-    return "the game's size is narrower than the display";
+    return &kNarrow;
   return nullptr;
 }
 
 // The same for a real window, with what was compared in the log.
-const char* window_fault(HWND__* hwnd, unsigned width, unsigned height, const Shown& at);
+const Flat* window_fault(HWND__* hwnd, unsigned width, unsigned height, const Shown& at);
 
 }  // namespace aco

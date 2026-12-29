@@ -558,7 +558,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     config_reload();
     const auto& cfg = config();
     display_hint_log(cfg.stereo_mode, cfg.stereo_output);
-    if (cfg.stereo_mode == "auto" || cfg.stereo_mode == "sbs")
+    if (cfg.stereo_mode == "sbs" || (cfg.stereo_mode == "auto" && launch_display().auto_stereo() != 0))
       start_stereo_splash(inst, cfg.stereo_mode == "sbs", cfg.stereo_swap);
     else
       start_splash_watch(inst);

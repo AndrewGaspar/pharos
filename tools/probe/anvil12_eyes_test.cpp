@@ -23,13 +23,14 @@
 #include <vector>
 
 #include "anvil12_scene.h"
+#include "give_up.h"
 
 using Microsoft::WRL::ComPtr;
 namespace {
 #define CHECK(x)                                                                                         \
   do {                                                                                                   \
     const HRESULT hr_ = (x);                                                                             \
-    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), fflush(stdout), exit(1); \
+    if (FAILED(hr_)) printf("FAILED 0x%08lx line %d: %s\n", hr_, __LINE__, #x), give_up();               \
   } while (0)
 constexpr UINT W = 640, H = 360, in_flight = 2, workers = 8, table = 16, tables = 8192, object_count = 64;
 using L = ID3D12GraphicsCommandList;
@@ -96,14 +97,14 @@ struct Fence {
     if (fence->GetCompletedValue() >= value) return;
     HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     CHECK(fence->SetEventOnCompletion(value, e));
-    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), fflush(stdout), exit(1);
+    if (WaitForSingleObject(e, 20000) != WAIT_OBJECT_0) printf("FAILED: the GPU did not finish\n"), give_up();
     CloseHandle(e);
   }
 };
 std::string code(const char* name) {
   std::ifstream f(std::string(name) + ".dxil", std::ios::binary);
   std::string s{std::istreambuf_iterator<char>(f), {}};
-  if (s.empty()) printf("FAILED: no %s.dxil\n", name), exit(1);
+  if (s.empty()) printf("FAILED: no %s.dxil\n", name), give_up();
   return s;
 }
 ComPtr<ID3D12PipelineState> compute(const char* name) {
@@ -185,13 +186,18 @@ ComPtr<ID3D12DescriptorHeap> descriptors(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT n
   CHECK(dev->CreateDescriptorHeap(&d, IID_PPV_ARGS(&h)));
   return h;
 }
+bool has_mesh{};
 void start() {
-  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)));
+  CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5{};
   D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
   dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof(o5));
   dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof(o7));
-  if (o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || !o7.MeshShaderTier) printf("FAILED: no ray queries or mesh shaders on this card\n"), exit(1);
+  D3D12_FEATURE_DATA_D3D12_OPTIONS o{};
+  dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof(o));
+  if (o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 || !o.TiledResourcesTier) printf("FAILED: no ray queries or tiles on this card\n"), give_up();
+  has_mesh = o7.MeshShaderTier != 0;  // vkd3d-proton hides them on the software driver
+  if (!has_mesh) printf("no mesh shaders here: ordinary draws instead. ");
   const D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));
   const D3D12_COMMAND_QUEUE_DESC qd2{D3D12_COMMAND_LIST_TYPE_COMPUTE};
@@ -274,7 +280,7 @@ void script(UINT frame) {
 int picture(UINT frames, double stand, const char* file) {
   auto cull = compute("cull"), shade = from_library("shade"), once = compute("once"), later = compute("later"), paint = compute("paint"), pattern = compute("pattern"), remember = compute("remember");
   auto many = graphics("many", "plain", true), one = graphics("one", "plain", true), show = graphics("full", "show", false);
-  auto mesh = meshes();
+  auto mesh = has_mesh ? meshes() : nullptr;
 
   // Two pictures in the same memory, the list of visible objects in a third place of the same heaps.
   const auto small = texture(64, 36, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -409,6 +415,20 @@ int picture(UINT frames, double stand, const char* file) {
   for (auto& w : worker) w.make();
   Fence done[in_flight];
   for (auto& f : done) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f.fence)));
+  // `done` is the first queue's alone. The other queue's list of a frame can still be waiting then, with its allocator, its tables
+  // and what it writes: nothing of a frame may be reset or released before this too (Xid 109 at the end of a run, 28 December 2026).
+  UINT waited = 0;
+  const auto settled = [&](UINT frame) {
+    done[frame % in_flight].wait();
+    Fence theirs{turns, UINT64(frame) * 2 + 2};
+    waited += turns->GetCompletedValue() < theirs.value;
+    theirs.wait();
+  };
+  // EYES_LATE=MS holds the other queue back that long after each frame, so that a missing wait shows in every run.
+  const int late = getenv("EYES_LATE") ? atoi(getenv("EYES_LATE")) : 0;
+  ComPtr<ID3D12Fence> gate;
+  CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)));
+  std::thread opener;
 
   using Right = ID3D12Resource*(WINAPI*)(ID3D12Resource*);
   auto* module = own_dll();
@@ -434,16 +454,67 @@ int picture(UINT frames, double stand, const char* file) {
   constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
   constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;  // the same bit as for predication
 
+  // EYES_RESIZE=N: other swapchain buffers in frame N. EYES_NEW=N: two buffers filled from what the GPU writes, first used in
+  // frames N and N + 30: the base makes copies of them and starts the right eye again.
+  const auto number = [](const char* name) { return getenv(name) ? UINT(atoi(getenv(name))) : 0u; };
+  const UINT resizes = number("EYES_RESIZE"), news = number("EYES_NEW"), drops = number("EYES_DROP");
+  auto alive = module ? reinterpret_cast<UINT(WINAPI*)()>(GetProcAddress(module, "EyesScratches")) : nullptr;
+  UINT resized = 0, kept_pictures = 0;
+  std::vector<ComPtr<ID3D12Resource>> fresh;
+  ComPtr<ID3D12Fence> barrier;
+  CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&barrier)));
+  UINT64 barriers = 0;
+  std::thread lifter;
   for (UINT frame = 0; frame < frames; ++frame) {
     const UINT slot = frame % in_flight;
-    done[slot].wait();
+    if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
     script(frame);
+    // The swapchain gets other buffers, at another size and 20 frames later at the first one again. As a game does it: when its own
+    // work is done. What the base copies from the pictures comes after that (see `held`), and is the base's to wait for.
+    if (resizes && (frame == resizes || frame == resizes + 20)) {
+      for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
+      CHECK(chain->ResizeBuffers(3, frame == resizes ? W - 64 : W, H, DXGI_FORMAT_R8G8B8A8_UNORM, 0));
+      ++resized;
+    }
+    if (news && frame >= news && (frame - news) % 30 == 0 && fresh.size() < 2)  // buffers that nobody knew of
+      fresh.push_back(committed(def, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST));
     right = on && on() ? right_of(colour.Get()) : nullptr;
     had[slot] = right != nullptr;
     const bool flare = frame >= in_flight && counted[slot * 2];  // what the CPU learns two frames late
     flares += flare;
     if (frame >= in_flight) most = std::max(most, UINT(counted[slot * 2 + 1]));
+
+    // EYES_DROP=N: a list that resolves a query runs, is begun again with another allocator, never sent, and released, and that
+    // allocator starts anew, all while the GPU hasn't done the first run. What the base added for it must stay until the first
+    // allocator starts anew. (vkd3d-proton keeps such a buffer by itself, so this asks the base what it holds.)
+    if (drops && frame == drops && alive && right) {
+      ComPtr<ID3D12CommandAllocator> one, two;
+      ComPtr<ID3D12GraphicsCommandList> l;
+      for (auto** a : {one.GetAddressOf(), two.GetAddressOf()}) CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(a)));
+      const UINT before = alive();
+      const auto resolve = [&] {
+        l->ResolveQueryData(visibility.Get(), D3D12_QUERY_TYPE_OCCLUSION, (slot ^ 1) * 2, 2, counts.Get(), 2048);
+        CHECK(l->Close());
+      };
+      CHECK(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, one.Get(), nullptr, IID_PPV_ARGS(&l)));
+      resolve();
+      CHECK(queue->Wait(barrier.Get(), ++barriers));
+      ID3D12CommandList* lists[]{l.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      CHECK(l->Reset(two.Get(), nullptr));
+      resolve();
+      l.Reset();
+      CHECK(two->Reset());
+      const UINT during = alive();
+      CHECK(barrier->Signal(barriers));
+      Fence ran;
+      CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ran.fence)));
+      CHECK(queue->Signal(ran.fence.Get(), ran.value = 1));
+      ran.wait();
+      CHECK(one->Reset());
+      printf("dropped list: %d of its buffers held while it ran, %d after. ", int(during - before), int(alive() - before));
+    }
 
     // Constants. Blocks change place from frame to frame, and what lay there before stays in the rows nobody writes.
     const UINT at = (frame % 16) * 8192;
@@ -541,9 +612,10 @@ int picture(UINT frames, double stand, const char* file) {
     l->SetGraphicsRoot32BitConstant(1, 63, 0);
     l->DrawInstanced(4, 1, 0, 0);
     l->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    l->SetPipelineState(mesh.Get());
+    if (mesh) l->SetPipelineState(mesh.Get());
     l->SetGraphicsRoot32BitConstant(1, 12, 0);
-    l->DispatchMesh(3, 1, 1);
+    if (mesh) l->DispatchMesh(3, 1, 1);
+    else l->DrawInstanced(4, 3, 0, 0);
     // The two pictures that share memory, each shown before the next one is made.
     alias(l, image[1].Get(), image[0].Get());
     l->DiscardResource(image[0].Get(), nullptr);
@@ -551,6 +623,7 @@ int picture(UINT frames, double stand, const char* file) {
     change(l, fed.Get(), read, to);
     l->CopyBufferRegion(fed.Get(), 0, kept.Get(), 512, 256);
     change(l, fed.Get(), to, read);
+    for (auto& f : fresh) l->CopyBufferRegion(f.Get(), 0, kept.Get(), 512, 256), change(l, f.Get(), to, read), change(l, f.Get(), read, to);
     const auto put = [&](ID3D12Resource* r, UINT t, float x) {
       change(l, r, uav, read);
       const D3D12_VIEWPORT v{x, H - 90.f, 160, 90, 0, 1};
@@ -589,7 +662,10 @@ int picture(UINT frames, double stand, const char* file) {
     ComPtr<ID3D12Resource> screen;
     CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&screen)));
     change(l, screen.Get(), D3D12_RESOURCE_STATE_PRESENT, to);
-    l->CopyResource(screen.Get(), colour.Get());
+    const auto size = screen->GetDesc();
+    const D3D12_TEXTURE_COPY_LOCATION whole{screen.Get()}, picture{colour.Get()};
+    const D3D12_BOX box{0, 0, 0, UINT(size.Width), size.Height, 1};
+    l->CopyTextureRegion(&whole, 0, 0, 0, &picture, &box);
     change(l, screen.Get(), to, D3D12_RESOURCE_STATE_PRESENT);
     CHECK(l->Close());
 
@@ -614,16 +690,37 @@ int picture(UINT frames, double stand, const char* file) {
     queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
     CHECK(other_queue->Wait(turns.Get(), frame * 2 + 1));
+    if (late) {
+      CHECK(other_queue->Wait(gate.Get(), frame + 1));
+      if (opener.joinable()) opener.join();
+      opener = std::thread([&, frame] { Sleep(late), gate->Signal(frame + 1); });
+    }
     ID3D12CommandList* theirs[] = {c};
     other_queue->ExecuteCommandLists(1, theirs);
     CHECK(other_queue->Signal(turns.Get(), frame * 2 + 2));
+    // Before a resize the present queue is held back right after the game's own work, so that the base's copies are surely not done.
+    const bool held = resizes && (frame + 1 == resizes || frame + 1 == resizes + 20);
+    if (held) {
+      CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
+      CHECK(queue->Wait(barrier.Get(), ++barriers));
+      if (lifter.joinable()) lifter.join();
+      lifter = std::thread([&, n = barriers] { Sleep(400), barrier->Signal(n); });
+    }
     CHECK(chain->Present(0, 0));
-    CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
+    // What the base still copies from it must hold: vkd3d-proton's swapchain waits for the queue by itself, others may not. One
+    // reference is ours.
+    if (held) screen->AddRef(), kept_pictures += screen->Release() > 1;
+    if (!held) CHECK(queue->Signal(done[slot].fence.Get(), ++done[slot].value));
   }
-  for (UINT i = 0; i < in_flight; ++i) done[(frames + i) % in_flight].wait(), look(frames - in_flight + i);
+  for (UINT i = 0; i < in_flight; ++i) settled(frames - in_flight + i), look(frames - in_flight + i);
+  if (opener.joinable()) opener.join();
+  if (lifter.joinable()) lifter.join();
   CHECK(dev->GetDeviceRemovedReason());
+  if (resizes) printf("resized %u times, %u pictures held for it. ", resized, kept_pictures);
+  if (news) printf("%zu new buffers. ", fresh.size());
   fclose(saved);
   printf("left %016llx, %u frames, thing behind the wall seen in %u of them, at most %u pixels counted for the flare\n", hash, frames, flares, most);
+  if (late) printf("the other queue was still busy %u times when the first was done\n", waited);
   if (compared) printf("eyes equal in %u of %u frames, at most %u pixels differ\n", same, compared, worst);
   else printf("no right eye\n");
   return 0;

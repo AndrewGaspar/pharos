@@ -3,6 +3,7 @@
 #include <wrl/client.h>
 
 #include "dlss/upscaler.h"
+#include "ports/bifrost_clock.h"
 
 namespace bifrost {
 struct DrawState {
@@ -24,6 +25,9 @@ struct FrameInfo {
   float jitter[2]{};
   float world_to_clip[4][4]{};
   aco::FgCamera camera{};
+  float previous_right[3]{};  // the previous view's right axis (eye_camera), only where the game's DLSS is followed
+  // How the generator has to read motion and depth. Bifrost's own extraction makes these defaults.
+  bool motion_jittered{}, depth_inverted = true;
 };
 struct Scene {
   FrameInfo info;

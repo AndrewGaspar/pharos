@@ -2,9 +2,10 @@
 
 Fanous (id `fanous`, until 27 December `mirage`) is the Direct3D 12 port in progress for `ACMirage.exe` and
 `ACMirage_plus.exe` (ubisoft:6100, patch 1.1.1). It builds from Bifrost's sources (`ANVIL12_SOURCES` in
-CMakeLists.txt) and adds `src/ports/fanous.cpp`. **Everything is off by default and no option is offered in Quiver yet.** Runs named rN
-are runs of the lab instance `mirage` on rayblaster (RTX 5090, GE-Proton11-12, 1280×720@60, no network but
-Quiver's own).
+CMakeLists.txt) and adds `src/ports/fanous_settings.cpp` (the game's graphics settings). **Everything is off by default. Its options are described (below), but not offered to anyone yet.** Runs named rN
+are runs of the lab instance `mirage` on rayblaster (RTX 5090, GE-Proton11-12, 1280×720@60 unless stated, no network but
+Quiver's own). r30 to r35 (28 December 2026, Quiver r2739) ran one build, r30 to r34 with frame generation on. All six
+ran to their planned end; the kernel log, followed through each run, has no fault of the graphics card.
 
 ## What Mirage shares with Valhalla
 
@@ -66,7 +67,8 @@ video memory. Ten fast turns at zero separation, where both eyes must be equal, 
 ![Left eye, right eye and difference before the fix, r14](img/mirage-shared-buffers-r14.jpg)
 
 The likely mechanism is that the right eye's commands clear a buffer while the left eye still reads it; that order wasn't
-observed directly. The copies are made for Mirage only (`PORT_MIRAGE`): Valhalla isn't checked. In the lab the log names everything the
+observed directly. Valhalla's 3D makes the copies too, since it keeps such buffers as well (at least ten, about 450 MB; live,
+r1 of the shared-code check). That part is written but hasn't run there yet, and nobody has seen the flicker in Valhalla. In the lab the log names everything the
 GPU writes that both eyes share (`both eyes write one ...`); in r16 there was nothing left.
 
 *Live, r18:* the probe captured one frame in the world: one graphics queue, one submission, no ray tracing. The only
@@ -112,10 +114,11 @@ Limits and faults:
   4,020 blocks without a match, no colour fault. Explained as a fading object right at the camera, by the control below;
   that same view wasn't found again.
 - The interaction marker on the door sits about 4 px too near: it shows at the character's depth, not at the door's.
-  Bifrost recognises a marker by its own draw. Mirage draws many icons with one indirect draw (r18) and its interface
-  shaders have no names in the bank, so that can't work here. Idea: set the depth per icon in the draw's instance data.
+  See "Markers at their target's depth" for the plan.
 - Seen: one quarter by day and at dusk; standing, turning fast, walking, running, climbing, swinging; the map; DLSS
-  Native and Quality, and TAA. Not checked: water, interiors, cutscenes, Eagle Vision, HDR.
+  Native, Quality and half size (r35), and TAA. Not checked: water, interiors, cutscenes, HDR, and Eagle Vision (its button was pressed
+  in r32, but the picture doesn't show the effect).
+- Exact captures of a full-width run are 1920×1080, not 3840×1080 (r31), so the width that reaches a display wasn't confirmed there.
 
 ## Frame rate
 
@@ -159,10 +162,267 @@ per frame, behind one lock. That took 34 ms of each submission and held up the r
 about 5 µs with the waiting (r19). List state in private data and the lock around the descriptor record cost less here than in the
 test program (docs/PORTS.md, `[debug] timing`).
 
+## Frame generation
+
+**It runs in Mirage, 2× in 2D and in 3D** (r30 to r34). It is NVIDIA's DLSS Frame Generation, 2× to 4×; 3× and 4× ran only in a stand-in
+program. It is off by default and starts only if `[fg] enabled=1` is set when the game starts; after that it can be switched live.
+
+*Live and measured in Mirage* (RTX 5090, walking and turning by day in Harbiyah; intervals over 1,200 pictures per row):
+
+| | pictures a second | between two pictures: median, 99 %, worst | generator |
+|---|---|---|---|
+| 2D, 1280×720, DLSS Native (r30) | 60 from 30 | 16.7, 18.0, 30.5 ms | 0.9 ms |
+| 2D, 1920×1080, DLSS Native (r34) | 60 from 30 | 16.7, 18.7, 33.2 ms | 1.0 to 1.3 ms |
+| 3D, 1920×1080 per eye, DLSS Quality, 90 Hz display (r31) | 90 from 45 | 11.1, 12.6, 13.9 ms | 1.7 to 2.1 ms for both eyes |
+
+- Rendered and generated pictures alternate without a break in all three rows, and no run dropped a picture. Late pictures came mostly
+  while the game loaded, around menus and size changes, and with `verify` on.
+- **The generated pictures in 2D are right by measurement** (r33, `[fg] verify=1`, 215 checks): while the camera moves, 72 to 100 % of the
+  changed pixels lie strictly between their two neighbours, about halfway (0.44 and 0.56 of a distance of 0.99).
+- **In 3D they are right by eye, not by measurement:** `verify` doesn't work in 3D. Five pictures taken while walking and turning show no
+  tear, ghost or doubled edge in either eye, and the distances between the eyes are in the range seen with it off (−2 to +1 px in the
+  same place). Whether a given picture was a generated one isn't recorded; every second one is.
+- The map, the pause screen, off and on again three times, and the game's own Quit to Desktop work (r32, 3D). The game ended with exit
+  code 0 within 4 s.
+- **Changing the size works with it on** (r30, r33, r34): Windowed, Fullscreen and back, and at 1920×1080 a real change to 1600×900 and
+  back. The swapchain resized without waiting, and the generator was made again each time. A smaller Resolution in Borderless changes only
+  the size the game renders at. The interface pass then scales the scene, so frames are generated with the interface in them.
+
+![Frame generation in 3D while walking, r31](img/fanous-fg-3d-r31.jpg)
+
+How it works (*static*, `src/ports/bifrost_guides.cpp`, `bifrost_present.cpp`, `bifrost_pacer.cpp`):
+
+- Motion, depth and jitter come from the game's own DLSS call, once per eye, so **the game's upscaler must be DLSS** (DLAA too).
+  The camera comes from the upscaler's constants, moved to each eye and without its jitter.
+- The picture without the interface is drawn a second time from the interface pass's own scene input, so the interface stands still.
+- In 3D each eye has a generator and a history of its own. A generated pair is shown only when both eyes have one. A frame drawn for
+  one eye (menus, loading) is shown alone to both, and both histories start again after it.
+- Bifrost's present thread shows the pairs at equal distances, and the game is held to the target rate divided by the multiplier:
+  45 pairs for 90 Hz.
+- Quiver's readout `fg.stereo` ("Frame Generation in 3D") and the log say "on", or why it is off.
+
+Limits: DLSS only; in HDR only HDR10 (see HDR below); not in 3D with `present_thread=0`. If the interface pass scales the scene, frames are generated with
+the interface in them.
+
+*Measured in the stand-in* (`tools/lab/fanous-fg-test` and `fanous-fg-check`, RTX 5070 Laptop, GE-Proton11-12, 27 December 2026):
+a scene of boards at 6, 9 and 14 m that the camera passes sideways, with real DLSS calls. Every picture that reached the swapchain is
+measured.
+
+| | result |
+|---|---|
+| place of the boards, 2×, each eye | halfway between the rendered ones: −4.35 px per picture for −8.69 rendered; the board that moves by itself too |
+| 4× | a quarter each: −2.17 px |
+| distance between the eyes, generated and rendered pictures together | −4.73, −7.89, −10.08 px; by the camera −4.71, −7.85, −10.09 |
+| 960×540 with jitter to 1280×720 per eye | halfway as well; distance between the eyes within 0.3 px |
+| the interface | no pixel moves in any of 24 pictures |
+| pace, full width (2×1280×720) at 90 Hz | 90.2 pictures a second from 45.2 rendered pairs, 11.1 ms apart (sd 0.9 to 1.4) |
+| cost of generating | 1.5 ms in 2D, 3.1 ms for both eyes |
+| 3D without frame generation, half and full width | every picture rendered, distance between the eyes as above |
+| menu frames in between, off and on again, resize, closing the swapchain | nothing lost or hung; generation comes back |
+
+Not seen in Mirage yet: 3× and 4×, cuts and cutscenes, HDR, a run longer than nine minutes, and any card but the RTX 5090.
+Valhalla can end itself with frame generation on (docs/PORTS.md, Known problem); Mirage didn't in five starts.
+
+## Options
+
+`dist/options/fanous.toml` describes them, with the names and texts that all ports share. **None has been changed on Quiver's own page
+yet;** the lab wrote the same keys into `fanous.ini`. "Next start" means that the mod writes `ACMirage.ini` before the game reads it. "Use the game's setting" is
+the default everywhere and puts back what the player had; the mod keeps that in `fanous-game.ini`.
+
+| Options | Takes effect | What is known |
+|---|---|---|
+| Stereo 3D: eye separation, screen distance, swap eyes, eyes shown | live | live, r7 to r29, from `fanous.ini` |
+| Stereo 3D: mode, side-by-side format | next start | live, r7 to r29 |
+| Frame Generation: on | next start | live, r30 to r34 |
+| its multiplier, cap, target, key, steady HUD | live | 2×, the cap and off and on again: live, r30 to r34. 4×, target and key: stand-in only |
+| Upscaler | next start | DLSS and TAA are 1 and 0 (live); XeSS and FSR as 2 and 3 follow the menu's order, unverified |
+| Quality mode | next start | Native and Quality are 0 and 1 (live, r12, r26, r31). Value 4, which should be Ultra Performance by the menu's order, gave half size where a third was expected (r35, 640×360 to 1280×720): either the order is another one or the game goes no lower. So the three lower levels aren't offered |
+| Sharpening | next start | the menu shows 60 % for 0.6 (live, r1) |
+| World Details (`graphics.environment`), Clutter, Shadows, Environment and Character Textures | next start, the game's own rule | see below |
+| Clouds, Water, Reflections, Depth of Field, Motion Blur | live, through the game's own menu code | live, r33: the game's menu shows each new level, and "Use the game's setting" brings the old one back |
+| VSync, Window Mode | next start | 0 is off, 2 is Borderless (live, r1); Windowed as 1 and Fullscreen as 3 are read from the code, unverified. In the game's menu all three work, in 2D with frame generation on (r30, r33, r34) |
+
+**The game holds 23 quality settings in a table** (*static*, ACMirage.exe 1.1.1): name, number of levels, and whether a new level
+waits for a restart. Its own setter limits a value to the number of levels. The code around it is Valhalla's, so Bifrost's way works
+here too: set the live record, then ask for the menu's Apply. `src/ports/fanous_records.h` compares the code before use, and
+`fanous_settings.cpp` compares the table's names, levels and restarts; if anything differs, all changes wait for the next start.
+`tools/lab/fanous-settings-test` checks the first part on the executable and the ini handling in the stand-in.
+
+| Levels | Settings in the game's menu, and the level it showed in r1 | Not in its menu, only in `fanous.ini` |
+|---|---|---|
+| 5 | World Details 4 = Ultra High, Shadows 4 = Ultra High, Environment Textures 4 = Ultra High | Character (restart) |
+| 4 | Clutter Density 3 = Very High, Volumetric Clouds 3 = Ultra High | Rain, SSAO, Tessellation, AdaptiveQuality (in the menu, but only 0 = Off is known) |
+| 3 | Water 2 = High, Character Textures 2 = High, Depth of Field 2 = High | Antialiasing, Fog, TextureFiltering |
+| 2 | Screen Space Reflections 1 = On, Motion Blur 1 = On | Bloom, Terrain |
+
+`CrowdDensity`, `Culling` and `Lighting` have a single level: changing them does nothing.
+
+*Live, r33:* the names of the live settings' levels, read in the game's menu after the mod had set them:
+
+| | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| Volumetric Clouds | Medium | High | Very High | Ultra High |
+| Water | Low | Medium | High | |
+| Screen Space Reflections | Off | On | | |
+| Depth of Field | Off | Low | High | |
+| Motion Blur | Off | On | | |
+
+The names of the settings that wait for a restart are the usual Low, Medium, High; only the level in use was read (r1).
+
+**Leave `ssao=0` alone.** Set during play, it takes away all light that isn't direct: 91 % of the picture was black (r33). `game` brought it
+back. What it does from the start wasn't tried. `fog=0` and `bloom=0` did no visible harm. None of the three is offered as an option.
+
+With `[debug] settings=1` the log also prints the saved record, which shows where VSync, the upscaler, HDR, the frame limit and the
+field of view are kept: the next step to changing those live.
+
+Missing against the other ports: Reflex, a frame rate cap, camera distance, field of view (`FOVScale` in the ini), HDR, texture bias, and
+DLSS's model.
+
+## Markers at their target's depth: the plan
+
+**The experiment ran in r35: the marker can be moved by itself, but its record doesn't say where its target is.** So the shift works
+and the depth is still missing. The plan was made from one recorded frame (r18), the game's shader bank and the executable.
+
+*Live, r35* (3D at half width, at the door from r7, one picture for each of 18 draws):
+
+- Draw 0 is the marker's icon and draw 1 the dot under it. Each moves alone: 20 px in the right eye, 10 in the half-width picture.
+  They are the only draws with the scene's camera; the rest of the interface has a flat one. Draws 6 to 9 are the quest texts and
+  the button beside them.
+- Unmoved, the marker sits 4.9 px towards the viewer and the door 3.7 px away from them, at 640 px per eye. So it has to move by about 8.6 px here.
+- **The object's bounds are empty.** All 4,220 records of indirect draws have the centre 0, 0, 0 and the same radius of −131,008. They were
+  the same when recorded and when submitted, so it isn't a matter of timing.
+
+![The marker, left and right eye: with draw 0 moved, then unmoved, r35](img/fanous-door-marker-r35.jpg)
+
+Next, in this order: read the scene's depth behind the marker in the depth buffer that DLSS gets, as Valhalla's markers do (that also
+answers icons seen through walls), with the marker's place on screen from its object's own rows, which the log doesn't print yet. The
+game's icon controllers (below) stay out of it, because of the protected code near them.
+
+**Correction:** this file said that Mirage draws many icons with one indirect draw, so that no draw could be told apart. That was a
+misreading of the same frame. The interface has 15 indirect draws there, and the compute pass that writes their arguments
+(`FillBatchInstanceBufferClusteredIndexedNoCulling`) always writes an instance count of 1. So each is one object, and depth can be
+set per draw. Whether the door's marker was on screen in that frame isn't known, nor whether one object can hold several icons.
+
+What the frame shows (*static*):
+
+- Two of the 15 draws use the scene's camera block, 13 the interface's own. Three more draws are direct, with vertex buffers of their own.
+- Every object has a record in the game's large instance buffer (`t0/space2`). Its place is the pass's `b0/space2` [19].y + 2 × the
+  object's number. The first row's .w leads to the object's bounds: centre, radius, half size. The culling pass compares that centre
+  with the camera's position, so it is in the space of that camera. If the marker's centre is in the world, that is its target.
+- That buffer, the constants and the lists of batches are all in upload memory: the mod can read them on the CPU, without a readback.
+- The interface's vertex shaders aren't in the bank, and their outputs are unknown.
+
+**How to move one icon: shift the viewport for its draw,** in each eye by half the disparity of the target's distance, and set it
+back afterwards. An icon has a single depth, so a sideways shift is all it needs. This needs no shader, descriptor or copy of
+the instance buffer. Bifrost's way in Valhalla, a geometry shader, would need the outputs of each vertex shader, and Mirage's
+shaders are DXIL while Bifrost compiles DXBC. Giving the right eye its own instance records would mean a second buffer of 407 MB,
+because records are found by their row in it.
+
+What can go wrong:
+
+- The game may fill the instance buffer after it has recorded the draw. Then the mod would use the last frame's distance for that object.
+- Valhalla's shader also reads the scene's depth, so that an icon shown through a wall sits at the wall. A viewport can't do that.
+  The first version would put such an icon behind the wall, which is uncomfortable to look at; it needs an answer before shipping.
+- An icon near the screen's edge is cut a few pixels earlier in one eye.
+
+**The cheapest experiment: one start of the game, 3D, at the door from r7.** Its two switches are
+built (`src/ports/fanous_lab.cpp`), only in the lab. `icons` is read at the start of the game, the other two live:
+
+1. `[debug] icons=1` logs each interface draw once a second: its shaders, camera block, the object's bounds, and whether the
+   record was the same when the draw was recorded and when it was submitted. Where the centre lands is given through both cameras.
+   This needs 3D or frame generation: in plain 2D the compute pass isn't followed.
+2. `[debug] icon_draw=N` shifts draw N by `icon_shift` px (20) in the right eye. Step through the draws with a picture each: the one that moves
+   the marker is the marker's.
+3. From three places, compare the marker's place on screen with its centre through the scene camera.
+
+| Result | Then |
+|---|---|
+| The marker moves alone, and its centre lands on it within 2 px from all three places | build it as above |
+| It moves alone, but the centre isn't in the world | take the position from the game's icon controllers, below |
+| Other icons move with it | one object holds several: back to a shader |
+| No draw moves it | it is one of the direct draws, or in another list |
+
+**Second source for positions** (*static*): Bifrost takes marker positions from Valhalla's icon controllers, four tables of functions
+with the position in slot 28. Mirage has six tables of the same shape, 0x118 apart from 0x4954890, and the functions next to that slot
+match Valhalla's in order. Two of the six position functions are ordinary code (0x202da20 and 0x202db80, the first an entity's place).
+The other four jump into the protected part of the executable. Those weren't followed. Bifrost only swaps the pointer in the table, but
+whether the protection watches these tables isn't known, so this comes second and starts with the two ordinary ones.
+
+*Measured in the stand-in* (28 December 2026, `QUIVER_LAB=1 tools/lab/fanous-fg-test NAME 400 4 icons debug.icons=1 …`, three icons drawn
+as in the r18 frame): the log gives each icon's right centre, size and distance. With `icon_draw=1` only that icon moves, by 20.0 px in
+the right eye, and with `icon_shift=-40` by -40.0 px; the left eye and the other two stay. The same with frame generation on.
+
+The same switch logs two more things. *Live, r32 and r35:* the interface is drawn at the display's size for each eye, also when DLSS renders at
+half of it. **The game's samplers have no texture bias** (`MipLODBias` 0) at Native and at half size (640×360 to 1280×720), while NVIDIA advises
+−1 or less there. So textures are probably softer than they need to be below Native, unless the shaders add a bias; that wasn't checked.
+
+## HDR
+
+**Frame generation and 3D in HDR10 are built and checked in the stand-in program. Mirage itself stayed in SDR on a lab display in HDR (r34),
+and why isn't known.**
+
+*Live, r34* (1920×1080@60, `display.hdr=on`, `HDREnabled=1` in ACMirage.ini, 2D with frame generation):
+
+- The display was offered: gamescope reported HDR output on and HDR formats exposed to the game, and Proton got
+  `PROTON_ENABLE_HDR=1`, which GE-Proton turns into `DXVK_HDR=1` (read in its script). Unity makes an HDR swapchain in the same lab.
+- The game made an `R8G8B8A8_UNORM` swapchain in sRGB, and its Screen page, scrolled to the end, has no HDR entry. This file used to say that the
+  menu lists HDR (r1); on this page it doesn't.
+- Fanous neither answers nor changes the game's question about the display, `IDXGIOutput6::GetDesc1` (static). Whether the game got the wrong
+  answer, or dropped `HDREnabled` when it read the file, wasn't logged.
+
+What one more start needs: a log line with the answer to `GetDesc1` (colour space and luminance) and to `CheckColorSpaceSupport`, and
+`[debug] settings=1` to see `HDREnabled` in the live record, with everything else in the mod off. If the answer is already `G2084 P2020`, the reason is
+in the game or its settings, not in the lab.
+
+The plan came first; its second table says what each part needed. What Mirage does by itself (*static*: the interface and upscaler shaders
+in `ShaderDataDX12.bin`, and the swapchain code of ACMirage.exe 1.1.1):
+
+- **HDR10, not scRGB.** With `HDREnabled` the swapchain is `R10G10B10A2_UNORM` with the colour space `RGB_FULL_G2084_NONE_P2020`; in
+  SDR it is `R8G8B8A8_UNORM`. The FP16 scRGB form exists, but its switch is set only for one of the game's own frame generators.
+- **It is offered only if the display is in HDR.** The game asks `IDXGIOutput6::GetDesc1` and wants `G2084 P2020` there. If
+  `SetColorSpace1` isn't supported or fails, it turns HDR off again.
+- **The finished scene is already PQ when the interface pass reads it.** That pass decodes it to nits, rolls off what is above 90 % of
+  the maximum luminance (its constant `b0,space4` .w), encodes it again, and puts the interface on top through a 3D table from sRGB
+  to PQ. So the interface's brightness is the game's own choice, and there is no gamma or contrast step as in SDR.
+- The pass is a different shader in HDR (`CompositeTextureInvSrcAlphaHDR`), another one on the calibration page (`…HDRCalib`).
+- In SDR the pass ends with contrast and gamma from the same two constants as Valhalla's.
+
+What that means for Fanous:
+
+| Part | In HDR before | What it needs | Checked by |
+|---|---|---|---|
+| Finding the interface pass | looks for the SDR shader's name only, so no 3D pair would count as finished | accept the pass's other forms | stand-in |
+| Putting the eyes side by side | copies values as they are, right for PQ; half width mixes neighbours in PQ, as games' own scalers do | the mod's pointer ring is 1.0, which is 10,000 nits: draw it at 200 | stand-in; the pointer in Valhalla |
+| Knowing that it is HDR | the format alone, which also fits 10-bit SDR | follow `SetColorSpace1` on the swapchain | stand-in |
+| DLSS frame generation | told that the picture is SDR in 2D, refused in 3D | say HDR for PQ in `R10G10B10A2`, which is NVIDIA's required form, so nothing has to be converted | stand-in |
+| Picture without the interface | SDR's contrast and gamma | the same roll-off as the interface pass, else highlights differ between the two pictures | stand-in |
+| scRGB | would be passed on as SDR | say why it is off. Mirage reaches it only with its own generator on | reading |
+| FSR frame generation | takes 10-bit as SDR | off in HDR | reading |
+| The options | `HDREnabled` isn't offered | an option for the next start, once the game has shown that it takes it. Its place in the live record is known (+0x14a) | the game |
+
+All rows but the last are done. *Measured in the stand-in* (28 December 2026, `fanous-fg-test … hdr`, an HDR10 swapchain in a headless
+gamescope with HDR forced on, pictures read back in PQ):
+
+- 2×, in 2D and in 3D at half and full width: the boards are halfway in the generated pictures (−4.34 px per picture for −8.69
+  rendered), the distance between the eyes is the rendered one (−4.73 px; by the camera −4.71), no interface pixel moves, and
+  generated and rendered pictures are equally bright, highlights that the roll-off touches too (0.5 of 255 at most).
+- Switching between SDR and HDR10 every 90 frames, in 2D and 3D: a new generator each time, nothing lost or hung.
+- Generating takes as long as in SDR: 3.1 ms for both eyes at 1280×720 each.
+- SDR in 3D gives the same numbers as before the change.
+- *Not shown:* that the roll-off in the copy without the interface matters. With a wrong maximum luminance for the copy alone
+  (`hdrwrong`) the pictures stayed the same, so this check can't tell whether the copy is right.
+- Some runs first showed pictures out of order. The test program had read them before the graphics card was done; it now waits for
+  every queue, and twelve runs in a row were in order (nine in HDR, three in SDR, 3D).
+
+Only the game can show: that it starts in HDR under Proton at all (Quiver's lab has HDR displays through its own compositor), that DLSS
+runs before the roll-off as in SDR, and how it looks. The lab run, in this order: HDR in 2D without frame generation, the log's
+swapchain format and interface pass; 3D; frame generation in 2D, then in 3D, each with an exact HDR capture; switching HDR in the menu
+while playing.
+
 ## What the game ships
 
 *Main menu, r1:* TAA, DLSS, XeSS and FSR 3 with five quality levels; frame generation with only AMD FSR 3 and
-Disabled in the list; field of view; a frame limit; HDR. *Static:* DLSS 310.1.0, DLSS frame generation 310.2.1, XeSS 2.0.1,
+Disabled in the list; field of view; a frame limit. *Static:* DLSS 310.1.0, DLSS frame generation 310.2.1, XeSS 2.0.1,
 FidelityFX, and Tobii's game library, which wasn't loaded at the menu (r1). DLSS frame
 generation isn't in the list although NGX tells the game that it is available (live, r8: 1, "Success"), and Streamline's
 files, which the game ships, weren't loaded at the start, the title or in the world (r8). So the game leaves it out itself.
@@ -172,7 +432,7 @@ files, which the game ships, weren't loaded at the start, the title or in the wo
 `net=quiver-only` before the first launch: Mirage has its own cloud saves. With it, Continue and Load Game are
 greyed out until the instance has its own save (r3). Fixture `mirage-harbiyah-day`: the Valley of Memory start,
 in Harbiyah by day (saved in r3, loaded in r4). To get in: Space at "Press any key", Space at "Online Service Error", wait for the
-add-on check, then Load Game.
+add-on check, then Load Game. *Live, r32:* without the 46 videos that `dist/ports/mirage-skip-intros` removes, the game starts as usual.
 
 ```sh
 scripts/package-port mirage "/path/to/Assassin's Creed Mirage"

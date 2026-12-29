@@ -490,6 +490,7 @@ void prepare_output(ID3D12Resource* native, Scene& scene) {
       return;
     }
   }
+  retire(output);  // with its display buffer: lists in flight may still draw from both
   if (FAILED(make_texture(dev.Get(), size.width, size.height, DXGI_FORMAT_R8G8B8A8_UNORM,
                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, read_state, output.ReleaseAndGetAddressOf())))
     return;

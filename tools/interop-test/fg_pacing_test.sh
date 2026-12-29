@@ -11,7 +11,7 @@ if [[ $1 == build ]]; then
   dlss=$(echo third_party/DLSS-*/include) vulkan=$(echo third_party/Vulkan-Headers-*/include) ffx=$(echo third_party/FidelityFX-SDK-1*/sdk/include)
   nice x86_64-w64-mingw32-g++ -std=gnu++20 -O2 -static -DANVIL11_FG -DFFX_GCC -DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN \
     -D__USE_MINGW_ANSI_STDIO=1 -Isrc -I"$dlss" -I"$vulkan" -I"$ffx" tools/interop-test/fg_pacing_test.cpp \
-    src/fg/{fg_d3d12,camera,color,startup_watch,device_gate}.cpp src/dlss/{kernels,ngx}.cpp src/core/{hook,vtidx,log,iat,waits}.cpp \
+    src/fg/{fg_d3d12,camera,color,color_space,startup_watch,device_gate}.cpp src/dlss/{kernels,ngx}.cpp src/core/{hook,vtidx,log,iat,waits}.cpp \
     -ld3d11 -ldxgi -ldxguid -luuid -lole32 -luser32 -lgdi32 -o "$out/fg_pacing_test.exe"
   cp third_party/DLSS-*/lib/Windows_x86_64/rel/nvngx_dlssg.dll "$out/"
   exit

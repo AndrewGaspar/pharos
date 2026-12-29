@@ -40,7 +40,7 @@ Made by the game in our labs or imported from our earlier ones. F = framework, R
 | Origins | `story-siwa` | F, R | village, temple avenue | yes (ENGINE_NOTES) |
 | Origins | `story-cyrene`, `story-krokodilopolis` | F, R | city streets (from the names) | not checked here |
 | Origins | `story-memphis-temple`, `story-faiyum-dionysias` | F, R | temples (from the names) | not checked here |
-| Odyssey | `odyssey-atlantis-bow` | F | rocky coast, open sea, islands far off, level 52 loadout | saved in the game (picture) |
+| Odyssey | `odyssey-atlantis-bow` | F | rocky coast, open sea, islands far off, level 52 loadout | **no**: on rayblaster (aegis-entry r1, r2, 2026-12-28) the main menu had no Continue; use the shortcut below |
 | Odyssey | `akropolis-first-station` | F | Discovery Tour station with photo and caption | saved in the game (picture) |
 | Odyssey | `odyssey-tour-baseline` | F | before the built-in level 52 start; menu | saved at the menu (picture) |
 | Valhalla | `ravensthorpe-stereo-baseline` | F | autumn foliage by day; Continue lands in the longhouse interior (FSR.md) | yes |
@@ -75,7 +75,8 @@ The games' own starting points, each to be saved once with `lab fixture save`:
 - **Resynced:** no shortcut found. Its Skip Time button switches between day and night outside
   combat ([Ubisoft](https://news.ubisoft.com/en-us/article/gz5OxDe3cnPasLRvCLLup/assassins-creed-black-flag-resynced-deep-dive-expanding-on-the-original)), so one place can give two fixtures.
 - **Odyssey:** The Fate of Atlantis in the main menu creates a level 52 save (seen live:
-  `odyssey-atlantis-bow` was made that way).
+  `odyssey-atlantis-bow` was made that way). From the title it takes about 90 s: The Fate of Atlantis, Shortcut, Space, the hero, Space
+  (aegis-entry r1, r2). The map then has fast travel points in Athens: hold the right button on one.
 - **Origins, Valhalla:** guides describe a level 45 start for The Curse of the Pharaohs and a new
   save for Dawn of Ragnarök. They disagree on the conditions; not tried in the lab.
 - **Origins:** `quiver lab teleport` also covers places in the Discovery Tour without any save.

@@ -107,7 +107,7 @@ struct Res {
   D3D12_RESOURCE_DESC desc{};
   // A texture's state after all that was submitted: one for all parts, or one for each. A buffer's ends with each submission.
   std::vector<UINT> state;
-  UINT right_state{};   // what its copy was made in
+  std::vector<UINT> right_state;  // the copy's: the right eye's lists aren't submitted all the time
   UINT64 activated{};   // of those that share memory the last one has the content
   ID3D12Resource* twin() const { return written ? right.Get() : nullptr; }
 };
@@ -173,6 +173,7 @@ void hook_swapchains();
 
 Res* res_of(ID3D12Resource* resource);  // makes a record for one not seen being made
 ID3D12Resource* twin_of(ID3D12Resource* resource);  // nullptr: none
+unsigned scratches();
 Res* res_at(UINT64 va);
 UINT64 right_va(UINT64 va);         // the same address where the GPU writes nothing
 UINT64 right_constants(UINT64 va);  // upload memory gets a copy for constants only
@@ -211,7 +212,7 @@ bool switched_on();
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends
 void* system_export(const char* name);  // of the real d3d12.dll
-extern ComPtr<ID3D12Device> g_device;
+extern ComPtr<ID3D12Device>& g_device;
 extern std::atomic<unsigned> g_frame;
 extern std::atomic<UINT64> g_activations;  // counts who took shared memory last
 }  // namespace anvil12::eyes

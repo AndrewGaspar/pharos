@@ -86,6 +86,7 @@ extern const size_t make_rtv = offsetof(ID3D12DeviceVtbl, CreateRenderTargetView
 extern const size_t make_uav = offsetof(ID3D12DeviceVtbl, CreateUnorderedAccessView) / sizeof(void*);
 extern const size_t make_srv = offsetof(ID3D12DeviceVtbl, CreateShaderResourceView) / sizeof(void*);
 extern const size_t make_dsv = offsetof(ID3D12DeviceVtbl, CreateDepthStencilView) / sizeof(void*);
+extern const size_t make_sampler = offsetof(ID3D12DeviceVtbl, CreateSampler) / sizeof(void*);
 extern const size_t make_cbv = offsetof(ID3D12DeviceVtbl, CreateConstantBufferView) / sizeof(void*);
 extern const size_t create_heap = offsetof(ID3D12DeviceVtbl, CreateDescriptorHeap) / sizeof(void*);
 }  // namespace port

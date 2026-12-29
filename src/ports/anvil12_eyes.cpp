@@ -70,6 +70,8 @@ extern "C" ID3D12Resource* WINAPI probe_EyesRight(ID3D12Resource* left) { return
 // Second lists on or off, for lists that begin after this. Only if 3D was on at the start.
 extern "C" void WINAPI probe_EyesStereo(BOOL on) { g_set.stereo = on && g_set.copies; }
 extern "C" BOOL WINAPI probe_EyesOn() { return switched_on(); }
+// How many buffers for adding up the counts of the eyes the allocators hold, for the test program.
+extern "C" UINT WINAPI probe_EyesScratches() { return scratches(); }
 #define FORWARD(name, signature, args)                                               \
   extern "C" HRESULT WINAPI probe_##name signature {                                 \
     static auto fn = reinterpret_cast<decltype(&name)>(system_export(#name));        \

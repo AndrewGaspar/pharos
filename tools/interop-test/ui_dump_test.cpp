@@ -48,7 +48,14 @@ ComPtr<ID3DBlob> compile(const char* s, const char* target) {
   }
   return code;
 }
-std::string read(const char* name) { std::ifstream f(name, std::ios::binary); std::stringstream s; s << f.rdbuf(); return s.str(); }
+std::string read(const char* name) {  // lavapipe's zeros may be negative
+  std::ifstream f(name, std::ios::binary);
+  std::stringstream s;
+  s << f.rdbuf();
+  std::string r = s.str();
+  for (size_t at; (at = r.find("-0.00000")) != std::string::npos;) r.erase(at, 1);
+  return r;
+}
 size_t count(const std::string& s, const std::string& what) {
   size_t n = 0;
   for (size_t at = 0; (at = s.find(what, at)) != std::string::npos; ++at) ++n;
@@ -78,6 +85,10 @@ int main() {
   auto odd = vertex(R"(struct O{float4 uv:TEXCOORD0;float4 col:COLOR0;float4 p:SV_Position;};
     O main(uint v:SV_VertexID){O o;float2 c=float2(v==1||v==2||v==4,v==2||v==4||v==5);
     o.p=float4(float2(.5,.5)+c*.25,.5,1)*2;o.uv=0;o.col=1;return o;})", 0x2222);
+  // A text of one letter whose place in the text says that the origin stands at (-0.4, 0.1).
+  auto rich = vertex(R"(struct O{float4 p:SV_Position;float4 uv:TEXCOORD0;float4 local:TEXCOORD1;};
+    O main(uint v:SV_VertexID){O o;float2 c=float2(v==1||v==2||v==4,v==2||v==4||v==5);
+    float2 at=float2(-.25,.25)+c*.25;o.p=float4(at,.5,1)*3;o.uv=0;float2 l=(at-float2(-.4,.1))*float2(30,-20);o.local=float4(l.x,0,l.y,8);return o;})", 0x4444);
   auto pb = compile("float4 main(float4 p:SV_Position):SV_Target{return 1;}", "ps_5_0");
   ComPtr<ID3D11PixelShader> ps;
   dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps);
@@ -133,6 +144,8 @@ int main() {
     draw("DrawInstancedIndirect", "\"0\",0", ShaderClass::UiPlain, [&] { ctx->DrawInstancedIndirect(args.Get(), 0); });
     ctx->VSSetShader(odd.Get(), nullptr, 0);
     draw("Draw", "6,0", ShaderClass::None, [&] { ctx->Draw(6, 0); });
+    ctx->VSSetShader(rich.Get(), nullptr, 0);
+    draw("Draw", "6,0", ShaderClass::UiRichText, [&] { ctx->Draw(6, 0); });
     ComPtr<ID3D11CommandList> list;
     ctx->FinishCommandList(FALSE, &list);
     imm->ExecuteCommandList(list.Get(), FALSE);
@@ -157,27 +170,28 @@ int main() {
   verb({"5", "2"}, ok);
   check(!ok, "every 2 presents is refused");
   frame();
-  check(!ui_dumping() && lit() == 3 * 64, "without a dump: three quads of 8x8");
+  check(!ui_dumping() && lit() == 4 * 64, "without a dump: four quads of 8x8");
   ok = true;
   verb({"2", "6"}, ok);
   int recorded = 0;
   for (int i = 0; i < 16; ++i) {
     recorded += ui_dumping();
     frame();
-    check(lit() == 3 * 64, "the picture is the game's");
+    check(lit() == 4 * 64, "the picture is the game's");
   }
   check(ok && recorded == 2, "two frames are written");
   check(verb({}, ok) == "{\"left\":0,\"written\":2}", "and the verb says so");
   for (const char* name : {"uidump/0000.json", "uidump/0001.json"}) {
     const std::string j = read(name);
-    check(count(j, "\"vs\"") == 3, "three draws");
+    check(count(j, "\"vs\"") == 4, "four draws");
     check(count(j, "\"role\":3,\"record\":1,\"read\":0,\"skip\":false") == 1 && count(j, "\"marker\"") == 1, "what the marker did");
-    check(count(j, "null,\"128x128:77@") == 3, "the texture");
+    check(count(j, "null,\"128x128:77@") == 4, "the texture");
     check(count(j, "[-0.50000,-0.25000,-0.25000,0.00000,4.0000]") == 4, "the first quad, in both UI draws");
     check(count(j, "[0.00000,-0.25000,0.25000,0.00000,4.0000]") == 2, "the second instance, in one");
     check(count(j, "[0.50000,0.50000,0.75000,0.75000,2.0000]") == 2, "a draw by a shader nothing knows");
+    check(count(j, "[-0.25000,0.25000,0.00000,0.50000,3.0000]],\"origin\":[-0.40000,0.10000],\"plane\":\"xz\"}") == 1 && count(j, "origin") == 1, "a text's origin");
     check(count(j, "],\"targets\":[[1.00,2.00,3.00],[-4.00,5.00,6.00]]}") == 1, "the game's markers");
-    check(count(j, ".0000]") == 8, "and no other triangle");
+    check(count(j, ".0000]") == 10, "and no other triangle");
   }
   printf("%d checks, %d failed\n", checks, bad);
   return bad != 0;

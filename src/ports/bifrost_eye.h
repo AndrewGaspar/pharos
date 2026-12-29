@@ -21,4 +21,6 @@ void refresh();
 bool right_depth_eye();
 UINT64 marker_buffer(ID3D12GraphicsCommandList* list, UINT64 eye_camera, MarkerKind kind, const MarkerDepth& depth);
 void prepare(UINT count, ID3D12CommandList* const* lists, const FrameInfo* frame, int eye);
+// Moves the camera of a frame both eyes were rendered from to where prepare() last put that eye.
+void move_camera(FrameInfo& frame, int eye);
 }  // namespace bifrost::eye

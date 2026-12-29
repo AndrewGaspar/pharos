@@ -114,7 +114,11 @@ eight launches with three rounds each, no Xid. In six of the eight the log names
 to Options the context's own copy for the light tiles (`ab47b9209d4c0b68`, `2a06afd367972f4a`) was another shader's block, and
 the old way would have given them loops of 131 thousand to 151 million turns. That is the moment of last night's hang. The descriptor heaps were on in all
 eight, so they alone don't bring the hang at this rate. What this leaves open: the old build wasn't run again that morning, and the setup had
-changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hung in only one of two launches; and only the menus were run, not the world.
+changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hung in only one of two launches; and only the menus were run that time, not the world.
+
+In the world (*live*, `tools/lab/world-look`, build bc8f8d0c, the same day, 3840x2160, 18 minutes) it ran clean too. There the fault came with Options in the *pause* menu:
+in the first two openings, for at least 19 frames in a row at the second (the log then stops naming them), the old way would have read another shader's block, with a count of about -1,004 million (a float's bits;
+what the shaders do with a negative one wasn't looked up). So the old build could meet it at any opening of Options, not only from the main menu.
 
 - **A fault of ours that can do this: the light tiles' constants could be another shader's** (*static*; *test* `written_test.cpp`
   for the choice itself; *live* that it was wrong in six of eight launches, above; no hang has been tied to it directly). For the window's corrections `camera.cpp` copies the whole constant buffer of the light shaders,
@@ -162,11 +166,26 @@ changed (a fresh boot, Quiver r2726 with a new preload); the old build itself hu
   in the run. In the trial's log no resize followed 13.826, and Present took 0.6 to 2.2 ms until the stall 31 s later. So a
   constantly changing swapchain is unlikely to be the cause. DXVK's own log from the trial doesn't exist, so this isn't ruled
   out there.
-- **What clean runs of A, A0 and H would not cover: a window of another size than its swapchain.** The person's log of the next
-  session shows it (*live* log, once): before a focus change the game had been told a window of 1280x2160 (WM_SIZE) while its swapchain
-  was 1920x1080; after it the game ran at 3840x2160 by itself, and ten rounds of Options there, with the head window off and after
-  a fresh boot, didn't hang. In the lab the window, the display and the swapchain are all 1920x1080, so a clean A says nothing about
-  that mismatch. No run makes it on purpose yet.
+- **A window of another size than its swapchain: seen only for 0.13 s, and not in the hang** (*live* logs of the person's two sessions).
+  In the session after the hang the game was told a window of 1280x2160 while its swapchain was 1920x1080. That was in the middle of a change of size:
+  0.13 s later the swapchain was rebuilt at 3840x2160, and ten rounds of Options there, with the head window off, didn't hang. (These notes used to
+  read as if that state had lasted.) In the session that hung, the last size the game was told is 1920x1080, its swapchain's, half a minute before the Xid.
+  - `hang-runs S` has the same short mismatch (*live*, v43, build a088577a, Quiver r2734): it resizes the window two seconds before each opening
+    of Options and again while they are open. Three launches with three rounds each ran without an Xid. 15 of the 18 resizes took, each with
+    window and swapchain apart for 0.14 to 0.16 s; the other three changed nothing, so 7 of the 9 openings came after a resize.
+    The sizes agreed again at every click, so Options opened during a mismatch is untested.
+  - **A mismatch that lasts can be made with HypXRland and a stand-in** (*live*, 2026-12-28, its isolated compositor in a container, AMD 890M, GE-Proton11-12;
+    a small D3D11 program without Pharos that never resizes its 1920x1080 swapchain): made fullscreen or tiled by the compositor, its window stayed at
+    3840x2160 or 3786x2106 for as long as it was left there, and the picture filled the panel. DXVK's log shows why: it makes its Vulkan
+    swapchain the window's size and stretches the game's buffer into it. So there the mismatch touches the last copy to the screen and none of the game's own passes.
+  - The light tiles were not part of that test. Neither they nor the head window read the window's size (*static*; only the
+    check that may turn 3D off and the drawn mouse pointer do). A stand-in for them would need the game's shaders, its deferred contexts and the
+    camera blocks Pharos knows its frame by, and on an AMD GPU it could say nothing about an Xid.
+  - The way to test it in the game itself, not tried in Origins: lab verb `display virt 1920 1080` first, which hides the window's
+    real size from the game, then the resize from outside to 1280x2160. `display` must go on saying client 1280x2160 and buffer 1920x1080, and DXVK's
+    log "Buffer size: 1280x2160". The game may still follow the display's own change of mode.
+- `tools/lab/world-look` checks the same rule in the world: one launch on a story save, with menus, a ride and an indoor hall, and the
+  counters, frame rate and pictures of each step.
 
 ## Known limits
 
