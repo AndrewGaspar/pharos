@@ -539,17 +539,19 @@ The opening mission has a clock: in r3 it ran out about 2.5 minutes after the wo
 | 10 | If before minute 12: pause menu, Load, the same save | as in 9 | |
 | 11 | 3D off, `finish` | memory as before 3D, but for what DLSS keeps | |
 
-**Start B: 3D from the launch, a cutscene, the benchmark, about 12 minutes** (estimate)
+**Start B: the package itself, 3D from the launch, a cutscene, the benchmark, about 13 minutes** (estimate from r23's times; changed on 29 December 2026. **r24 ended in step 3:** the right eye stood still, see "What r24 showed". To be repeated with the fix)
+
+It runs what the person would get: `sternlight-0.1.0-dev.5`, which is dev.4 with two repairs in the second eye (where the right eye's views are written when descriptor heaps' ranges overlap, and who has shared memory when the right eye starts). Its own DLL, ini and row list are copied into the lab's clone, with `mode=auto` and the display variables that Quiver sets for "Play on" a 3D display (`QUIVER_DISPLAY_MODE=3d`, `_STEREO=hsbs`, `_SIZE`, `_EYE`, `_HZ`). Nothing else in the ini differs. The DLL has never run on an RTX 5090, so a load run of its own comes first, without the game. `PROTON_NO_NTSYNC=1` keeps the clone on fsync, as r14 to r23 were (their game logs say so): since 29 December Quiver's new lab containers have `/dev/ntsync`.
 
 | | Step | Must be seen in both eyes | Stops or skips |
 |---|---|---|---|
-| 1 | Launch with `stereo=1`, distance 0. Logos and films, the two message boxes | films equal, not black or old in the right half; 3D on at the Animus screen at the latest | 3D gives up during the films: off, on at the Animus screen, go on. Then `mode=auto` has to wait for the menu |
-| 2 | Animus screen at 0.065 | as in A6 | |
-| 3 | New Game, the difficulty page, hold Start. It overwrites the lab's autosave, so put the fixture `opening-ship` back afterwards | pages equal | a question about slots or accounts: look, no blind A. r3 had no older save, so this page may be new. Hold Start only when a picture shows the difficulty page: in the main menu it opens the Store |
-| 4 | **The cutscene:** begins about 20 s after that and lasts about 35 s (live, r3). A pair every 3 s | at rest: faces with depth, whole hair, nothing missing beside a near head. After each cut: no ghost of the last shot in one eye only. The explosion's blur on both | nothing: it can't be repeated without another New Game |
-| 5 | The world | as A1 | |
-| 6 | Quit to Memories; System, one down to **Benchmark**; a pair every 5 s | as the world, in places nobody has seen in 3D | the page asks for anything but a start: B. The game loses its device: nobody has run this page without our DLL, so nothing is known about whose fault it is |
-| 7 | Back, 3D off, `finish`, fixture back | the autosave's checksum is the fixture's | |
+| 1 | The game's frame generation at 2x in the clone's ini, before the launch. Not through its menu: switching it off there crashed the unmodified game | the log says "the game asks for DLSS frame generation: it stays off" | it isn't held off, or the game asks in a way we don't follow: the run ends there |
+| 2 | Launch, logos and films, the two message boxes, the Animus screen | "loaded, 3D wanted"; films equal, not black or old in the right half; 3D on at the Animus screen at the latest | 3D isn't wanted: `auto` wasn't taken, and the package has no hooks. The run ends |
+| 3 | Continue, 20 s in the running world, one pair; Quit to Memories | loading screen: Edward lit alike. Written down for each pair: the frames since the right eye last began; for each new start: the square depth maps that weren't copied, as dev.5's log names them | |
+| 4 | New Game, the difficulty page, hold Start. It overwrites the lab's autosave, so the fixture `opening-ship` is put back afterwards | pages equal | a question about slots or accounts: look, no blind A. r3 had no older save, so this page may be new. Hold Start only when a picture shows the difficulty page: in the main menu it opens the Store |
+| 5 | **The cutscene:** begins about 20 s after that and lasts about 35 s (live, r3). A pair every 3 s, until the player has control | at rest: faces with depth, whole hair, nothing missing beside a near head. After each cut: no ghost of the last shot in one eye only. The explosion's blur on both | nothing: it can't be repeated without another New Game |
+| 6 | If before minute 10: Quit to Memories; System, one down to **Benchmark**; a pair every 5 s | as the world, in places nobody has seen in 3D | the page asks for anything but a start: B. The game loses its device: nobody has run this page without our DLL, so nothing is known about whose fault it is |
+| 7 | Quit to Desktop with 3D on; the fixture, the ini and lab.toml back | the process ends by itself; the autosave's checksum is the fixture's | still there after 60 s: stop |
 
 **The steps are written** as commands of the lab script (r23 is start A, r24 start B) and were rehearsed on 2026-12-28 against a stand-in for the game: menus, loads, a new game, restored saves. The stand-in knows only what earlier runs showed; its Load page, map and benchmark are guesses. Each step refuses until somebody has looked at the picture before it, and a small program compares the two eyes of each pair: equal, all shifted alike, depth, right half black, right eye old. **New Game in start B** is allowed in the lab's clone on three conditions, which the script checks: the network setting is `quiver-only` right before the launch; the clone holds the fixture `opening-ship` before and again afterwards; the person's own saves have the same checksums before and after. No launch while a screen of the person's machine is awake. **Not covered:** 3840x2160, `show=sbs`, HDR, ray tracing, films later in the story, cutscenes by day, shops. **Afterwards:** which of (a), (b), (c) above is needed.
 The order, with at most five starts a day: r20, r21, r22 (3840x2160, the size the person will play at), start A, P10; on the next day start B and the start for new fixtures. Where to find other places than the ship: [LAB_SAVES.md](LAB_SAVES.md), "Resynced".
@@ -646,11 +648,53 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 - **3D never went off by itself.** The right eye started again seven times: at Options, at each quit to Memories, and once, twice and once in the three loads. Each time it was gone for 0.09 to 0.16 s; the window stayed split. At most two of them fell within 600 frames, and five are allowed.
 - **Memory doesn't grow with the loads:** 6,757, 7,962 and 7,884 MiB of video memory in 3D right after the three loads, 7,581 before the first one.
-- **Fault: the loading screen's first moment.** While Edward appears there, half of him or more is dark in the right eye, with an edge like a shadow's, and lit in the left one. In both loads whose loading screen was compared (frames 64832 and 77200), a quarter to half a second after the right eye had started again. About two seconds later both eyes were the same. The cause isn't known. The one frame whose lamps went over unmoved isn't it: that was in one of the two loads only.
+- **Fault: the loading screen's first moment.** While Edward appears there, half of him or more is dark in the right eye, with an edge like a shadow's, and lit in the left one. In both loads whose loading screen was compared (frames 64832 and 77200), a quarter to half a second after the right eye had started again. About two seconds later both eyes were the same. The one frame whose lamps went over unmoved isn't it: that was in one of the two loads only.
+  **Probable cause (not proved):** the right eye starts again with the wrong content in a lamp's shadow map. The background is equally bright in both eyes, so it isn't the exposure, and lamps were moved in practically every frame, so it isn't their records (both read from r23's pictures and log).
+  - *Static:* when the right eye starts again, `copy_contents` leaves out what "shares memory that another one has now". Who has it is told by the order of creation and by aliasing barriers that name a resource. *Captured:* the game's never name one (506 of 506 and 450 of 450 in two frames). So the newest always counts as the owner.
+  - *Captured, eleven frames:* 341 to 457 resources a frame are written and share memory. 71 to 133 of them wrote there last and still count as overwritten, 1 to 6 square depth maps (512 to 3184) among them. Such a map isn't copied, or a newer resource's copy goes over it. Most are drawn again in the next frame, then it does no harm.
+  - *Captured:* the game keeps lamps' shadows over frames: `VS_CopyStaticShadow` copies from a 1024x1024 map that isn't drawn in that frame. In the captures nothing newer lies over those. The loading screen was never captured.
+  - Against certainty: the third load's screen began without a new start and shows no such peak in the pixel counts, but its first count may come up to 60 frames in, where the other two had nearly recovered.
+  - Cure (not built): go by the last use (discard, clear, target, copy), and log each depth map that is left out.
 - **White splashes in the right eye only** are there again, in all three pairs of the running game: "White splashes in the right eye" below.
 - **The map wasn't tested:** View opens the pause menu at this point of the story.
 - **For the next script:** in the list of saves A must be held (a ring around the button means that), and then a question follows.
 - **Not tested:** cutscenes; the panel of photo mode (the button showed none); a page of Options further down; frame generation with 3D; the monitor itself; the package; a run longer than 12 minutes.
+
+### What r24 showed: with the game's frame generation set, the right eye stands still
+
+*Live, 29 December 2026, 08:27 to 08:31, RTX 5090, the package `sternlight-0.1.0-dev.5` (DLL f0f02aa2), 1920x1080, DLSS Quality, ray tracing off, the game's frame generation at 2x in its settings file before the launch.* Start B, ended after 4 minutes: the cutscene and the benchmark were left out, because the right eye would have shown nothing. No Xid, no lost device. **Until fix 1 below is in, Sternlight can't be used with frame generation set in the game.** It has to be off before the start; switching it off in the running game crashed the unmodified one (r1, r7).
+
+![The Animus screen in the left half, the first warning page still in the right half](img/sternlight-frozen-right-eye-r24.jpg)
+
+**What worked:** `mode=auto` took Quiver's display variables ("Quiver started this for a display in 3d (hsbs), 1920x1080, 960x1080 for each eye, 60 Hz"). 3D was on from frame 305. The game asked for generation at frames 306 and 462, and the mode was held at "off". Quit to Desktop with 3D on: gone after 2 s. The start ran on fsync, with `PROTON_NO_NTSYNC=1` (`/dev/ntsync` was in the container).
+
+**The fault.** The right eye kept the health warning, one of the first pages, through both message boxes, the Animus screen and the main menu. In the load and at the pause menu it started again three times, and each time got one new picture that then stood still.
+
+**The cause:**
+- *Captured (r11):* with generation at 2x the window has six buffers. The game draws into a buffer of Streamline's; then the generator's own direct queue (priority 100) copies the picture into the window's (`frame-8`, `frame-9`: `copy R23187 < R22297`). Without generation it has three, and the game's queue draws into them itself (frames 2 and 4).
+- *NVIDIA's guide (ProgrammingGuideDLSS_G.md, 2.14.16, section 18):* as long as DLSS-G is **loaded**, the game renders off-screen, and when it is switched off there still is "the extra copy from the off-screen buffer to the back buffer". Holding the mode at "off" doesn't change the path.
+- *Static:* the mod doesn't repeat what runs on that queue (`foreign`, `execute`). So the window's buffer gets its new picture for the left eye only. The right eye's version of it is written in `copy_contents` alone, when the right eye starts again.
+- *Live (r24):* both queues of priority 100 were made by `sl.dlss_g`; r23 had none. The 14 right eyes saved in r24 are byte for byte the same whenever they belong to the same start of the right eye and their frame numbers leave the same remainder by six: 4240, 15040 and 17008; 7968 and 10896; 19072, 19168 and 19264; 19552, 19600 and 20848. The left eyes all differ. Six buffers, each with one old picture. At the pause menu the right half even held a small copy of the whole split picture: what had last been shown in that buffer.
+- r23 had generation off. That the package is right with generation off and 3D from the launch hasn't been shown yet.
+
+**Why no check of ours saw it:**
+- Work on a generator's queue used to end 3D. While the generator is held off, NVIDIA's queue is exempt (since dev.2), because "what its queue does then is no frame". That was wrong.
+- In the offline tests the held generator only remembers its options, and its queue gets empty lists. It has no swapchain between the game and the window.
+- The package compares the eyes only when `compare` is set, and then writes figures that nothing judges.
+- r11's captures showed the copy, but nobody had asked what it means for the right eye while the generator is held off.
+
+**Two fixes (being built by the second eye's author, 29 December; not in dev.5):**
+1. **Cause:** while the generator is held off, NVIDIA's queue counts as one of the game's, and its lists also run for the right eye, in the same submission and so behind the same fences. NVIDIA's own advice is another way: unload the feature (`slSetFeatureLoaded`) and make the swapchain anew. The game may not expect that, so it is only the fallback. The same exemption stood in the way of our own generation: its swapchain lies under Streamline's, and it refuses to run on a generator's queue, so with 2x to 4x set at the start it would never have run.
+2. **Safety net:** a few rows of both eyes are read back every few frames and compared with the last sample of the same window buffer, before the split picture is written there. If the left eye keeps changing and the right one never does, the log says so, 3D goes off, Quiver shows a sentence, and 3D isn't tried again until it is switched off and on. A new start of the right eye begins the count anew and doesn't count as a change.
+
+**The software case:** a stand-in for Streamline with a swapchain of its own. The test program draws into its buffer, its queue of priority 100 copies into the real one, with 2x asked for from the first frame and held off. Presents come from the game's thread, as the guide says for "off", and in a second run from another. It must fail with dev.5 and pass with fix 1; with fix 1 switched off the safety net must end 3D.
+
+**Not answered by r24:**
+- **Dark Edward on the loading screen:** the right eye was an old picture there, so it can't be judged.
+- **Depth maps left out:** 1, 130, 173 and 268 square ones at the four starts of the right eye, none of those named "used last as 0". In all, 236, 748, 1,532 and 2,098 resources shared memory that another one had; r23 had 2,146 to 2,858 at its nine. Whether one of those maps was still needed isn't known.
+- **Menus in 3D from the start, a cutscene, the benchmark.**
+
+The load run before it (dev.5 on the RTX 5090, without the game) ended without a fault or an Xid; submission +0.98 and +0.93 ms.
 
 ### The jagged edges: wrong motion vectors for fixed things
 
@@ -890,7 +934,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 
 **Now: kept off.** The game's generator makes frames from one picture, the left eye's, and from a back buffer in which our pair already stands. In a start with 3D the mod therefore answers for the game's switch (`anvil12_eyes_framegen.cpp`):
 
-- Streamline's `slGetFeatureFunction` hands out `slDLSSGSetOptions`; the mod's stands in front. It passes the game's options on with one change: the mode is "off", what the game itself sends for Off. Everything else about Streamline stays. So no DLSS-G queue, no presenting thread of its own, no picture between ours.
+- Streamline's `slGetFeatureFunction` hands out `slDLSSGSetOptions`; the mod's stands in front. It passes the game's options on with one change: the mode is "off", what the game itself sends for Off. Everything else about Streamline stays. **That isn't enough (r24):** with generation set, `sl.dlss_g` is loaded all the same, its queues exist, and it copies every picture into the window. The right eye then stands still ("What r24 showed").
 - It holds **from the start of the game to its end,** also while 3D is switched off in between or refused, because turning DLSS-G off while it runs crashed the unmodified game (r1, r7). The menu goes on saying "DLSS 4x"; Quiver's line "Frame Generation in 3D" says that the mod keeps it off.
 - **Second layer:** a queue made by `sl.dlss_g.dll`, FSR's or XeSS's generator, recognised by the caller, or by its high priority as before. When such a queue gets work, 3D goes off or doesn't come on, with a sentence for the player. FSR's and XeSS's generators aren't held off, only recognised.
   Since dev.2 the generator must ask for the queue itself: only our own code, Direct3D and Streamline's `sl.interposer.dll` and `sl.common.dll` may stand between. One further down the stack no longer counts, so a queue that the game makes under it stays the game's. And work on NVIDIA's queue is no reason against 3D while the mod keeps its generator off. That holds only once the game has got its switch from the mod (dev.3; in dev.2 it was enough that the mod was ready to give it). If the game gets it another way, work on that queue ends 3D. *Tested in software,* each with a stand-in.

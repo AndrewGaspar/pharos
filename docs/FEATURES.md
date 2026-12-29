@@ -110,7 +110,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | **yes** | built | built | lab | lab | built | no | no |
 | 3D with FSR | lab | built | built | built | built | no | no | no |
 | Markers and crosshair at their target's depth | lab | lab | lab | no | no | no | no | no |
-| Enemy labels stay together, and HUD text stays flat | lab | lab ! | ? | no | no | no | no | no |
+| Enemy labels stay together, and HUD text stays flat | lab | lab | ? | no | no | no | no | no |
 | Mouse cursor at depth | lab | lab | lab | no | no | no | no | no |
 | First-person bow aims with one eye | lab | ? | lab | n/a | n/a | ? | ? | ? |
 | Head-tracked window | lab ! | no | no | no | no | no | no | no |
@@ -333,10 +333,6 @@ table in every game, with about the same experience. This page is written by `sc
 
 **Seen only in the lab:** DLSS Super Resolution and DLAA; Quality modes and render scale during play; Sharpening with FSR; Clean moving people and vehicles; HUD at full resolution; Sharp textures at low render scales; Fire and smoke at full detail; DLSS Frame Generation; 2× to 6× and an automatic multiplier; Automatic frame-rate cap with frame generation; Evenly spaced generated frames; FSR frame generation; Frame generation in HDR; NVIDIA Reflex; Frame-rate cap; Markers and crosshair at their target's depth; Enemy labels stay together, and HUD text stays flat; Mouse cursor at depth; 3D startup artwork; Cinematics without black bars; HUD in the middle 16:9; Running and climbing by touch; The map under your fingers; HUD drawn for the phone; Settings in the Quiver panel; Skip intro videos; The lab knows when the game is in the world; Frame recorder.
 
-**Known problems:**
-
-- **Enemy labels stay together, and HUD text stays flat:** In dev.56 a burning soldier's countdown ring stands about 22 pixels of 1920 off its flame, and the yellow dot on the enemy the player fights about 8 off the body. dev.57 fixes both, checked only without the game.
-
 <details><summary>Notes and evidence</summary>
 
 | Feature | State | Notes | Evidence |
@@ -368,7 +364,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Full or half width, and 3D streams | built | Origins' code. Full width itself ran in r24. | [STEREO.md](STEREO.md) "Neither port is checked in a stream" |
 | 3D with FSR | built |  | [FSR.md](FSR.md) "Not run live with FSR on Odyssey" |
 | Markers and crosshair at their target's depth | lab |  | [PORTS.md](PORTS.md) "Discovery Tour icons, the aimed marker and its label"; r8, r9 |
-| Enemy labels stay together, and HUD text stays flat | lab | Shield, number, health bar and flame move as one since Aegis dev.56 (measured in two fights at a fort). An alerted enemy's "!", a captain's shield with dev.56 and a label past w 3 are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54" to "The labels with dev.56"; r4, r5, r6 |
+| Enemy labels stay together, and HUD text stays flat | lab | Shield, number, health bar and flame move as one since Aegis dev.56, a burning soldier's countdown ring and the yellow dot on the fought enemy since dev.57 (measured in fights at a fort). A captain's shield is whole with dev.57 (three frames). An alerted enemy's "!" and a label past w 3 are unseen. | [STEREO.md](STEREO.md) "The labels with dev.54" to "The labels with dev.56"; r4, r5, r6, r7, r8 |
 | Mouse cursor at depth | lab | Its cost was fixed in dev.7. | [STEREO.md](STEREO.md) "at every indirect draw (CPU, the largest)" |
 | First-person bow aims with one eye | ? | Nobody recorded whether any of its bows aims in first person. |  |
 | Head-tracked window | no |  |  |
@@ -888,14 +884,14 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
 | Frame generation in HDR | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame generation with HDR \| unknown" |
-| Frame generation in 3D | no | In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says, and Quiver says so (tested with stand-ins, not in the game). Frames for both eyes are designed, not built. | [STEREO_PLAN.md](STEREO_PLAN.md) "Now: kept off." |
+| Frame generation in 3D | no | In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says (seen in the game, r24), but its copy into the window then leaves the right eye standing still. Quiver's sentence about it is tested with stand-ins only. Frames for both eyes are designed, not built. | [STEREO_PLAN.md](STEREO_PLAN.md) "Now: kept off." |
 | NVIDIA Reflex | on paper | NVIDIA's library loads; the video menu shows no choice for it (r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`slReflexSetOptions`" |
 | Frame-rate cap | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame rate cap \| ships" |
 | HDR on the monitor | on paper | Players reported the switch turning itself back off on SteamOS in July. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HDR \| ships; under Proton unknown" |
 | Highlights, paper white and HUD brightness | on paper | Names only; which sliders it shows is unknown. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`HDRExposure` are names in the executable" |
 | HDR in a Quiver stream | ? |  |  |
 | HDR in 3D | no |  |  |
-| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.4, off by default, installed nowhere and never started as a package. Its lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed"; r16, r19 to r23 |
+| Stereo 3D | built | Packaged as Sternlight 0.1.0-dev.5, off by default, installed nowhere. In its first start as a package (r24, 2026-12-29) 3D came on, but with the game's frame generation set to 2x the right eye stood still: Streamline copies the picture into the window past the mod, also while the generator is held off. The cause is known; the fix is being built. Its lab build draws both eyes at 0.065 m, each with its own DLSS, in photo mode and in the running game (live, RTX 5090, 2026-12-29): 62 pairs a second at 1080p, and at 3840x2160 half side by side 56 with DLSS Performance and 51 with Quality. The jagged edges are gone; rain and debris have depth. In the running game some white splashes are in one eye only: the cause is very probably found, and a cure is built, off by default and not run in the game ([eyes] share=splashes). Menus, three loads and Quit to Desktop work in 3D (r23), but for a moment of the loading screen Edward is half dark in the right eye. Not tested in 3D: map, cutscenes, the monitor itself, a long run. Refusing ray tracing and keeping the game's frame generation off are tested with stand-ins only. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r20 to r22 showed", "What r23 showed", "What r24 showed"; r16, r19 to r24 |
 | Full or half width, and 3D streams | no |  |  |
 | 3D with FSR | no |  |  |
 | Markers and crosshair at their target's depth | no |  |  |
@@ -994,7 +990,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Stereo 3D | Shadows | 5 | 5 | 5 | nobody | a mod that loads in the game |
 | Second eye in Resynced: a run with share=splashes, then the time of each pass, then shared shadow maps; map and cutscenes in 3D; then the package on the Odyssey 3D (STEREO_PLAN.md, P6 to P9) | Black Flag Resynced | 5 | 5 | 5 | nobody |  |
 | Add: Works with the game's saved shaders | Shadows, Black Flag Resynced | 4 | 3 | 5 | nobody | a mod that loads in the game |
-| Frame generation for both eyes in Resynced: first a run that shows the game's own stays off, then steps F1 to F4 (STEREO_PLAN.md) | Black Flag Resynced | 4 | 3 | 5 | nobody |  |
+| Frame generation for both eyes in Resynced: first the fix from r24 (the game's own held off, both eyes moving), then steps F1 to F4 (STEREO_PLAN.md) | Black Flag Resynced | 4 | 3 | 5 | nobody |  |
 | Check live: Automatic frame-rate cap with frame generation | Mirage | 3 | 1 | 5 | nobody |  |
 | Check live: Full or half width, and 3D streams | Mirage | 3 | 1 | 5 | nobody |  |
 | Check the skip-intros fixes live in Mirage, Shadows and Black Flag Resynced | Mirage, Shadows, Black Flag Resynced | 3 | 1 | 5 | nobody |  |
@@ -1124,7 +1120,6 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: OpenXR headsets | Odyssey | 3 | 3 | 3 | nobody | the real-headset check in Origins |
 | Add: The lab knows when the game is in the world | Valhalla | 3 | 3 | 3 | nobody |  |
 | Quality changes during play in HDR | Syndicate, Unity | 3 | 3 | 3 | nobody |  |
-| One start of Aegis dev.57 from the lab fixture odyssey-fort-nisaia: the countdown ring and the yellow dot in a fight, and an alerted enemy's "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Capture an enemy's level badge in 3D in Valhalla and check its number | Valhalla | 2 | 1 | 3 | nobody |  |
 | Check live: 3D with FSR | Odyssey, Valhalla, Syndicate, Unity | 2 | 1 | 3 | nobody |  |
 | Check live: Base frame rate and multiplier in Quiver's HUD | Odyssey | 2 | 1 | 3 | nobody |  |
@@ -1139,6 +1134,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: First-person bow aims with one eye | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: HDR in 3D | Odyssey | 2 | 1 | 3 | nobody |  |
 | Find out: HDR in 3D | Valhalla | 2 | 1 | 3 | nobody |  |
+| From the lab fixture odyssey-fort-nisaia, along with another check: an alerted enemy's "!" in both eyes | Odyssey | 2 | 1 | 3 | nobody |  |
 | Try pushing the stick hard on a real phone | Odyssey | 2 | 1 | 3 | the person's eyes |  |
 | Try the games' own HDR together with 3D | Origins | 2 | 1 | 3 | nobody |  |
 | Add: Bigger crowds | Odyssey | 3 | 4 | 2 | nobody |  |

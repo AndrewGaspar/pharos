@@ -88,14 +88,14 @@ def sh(*c, timeout=120):
 def lab(*c, timeout=120): return sh("quiver", "lab", *c, timeout=timeout)
 
 # ---- What a frame's draws say ------------------------------------------------------------------------------------
-roles = ["-", "frame", "logo", "BADGE", "LABEL", "crosshair", "icon", "text", "LABEL", "bar"]  # MarkerRole (src/stereo/marker_label.h); "?" = the markers weren't asked
+roles = ["-", "frame", "logo", "BADGE", "LABEL", "crosshair", "icon", "text", "LABEL", "bar", "ring", "dot"]  # MarkerRole (src/stereo/marker_label.h); "?" = the markers weren't asked
 def art(d): return re.sub("@.*", "", d["tex"][1] or "none")  # slot 70
 def box(d):
     t = d["tri"]
     return min(q[0] for q in t), min(q[1] for q in t), max(q[2] for q in t), max(q[3] for q in t)
 def middle(d): b = box(d); return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
 def flat(d): return abs(d["tri"][0][4] - 2.5) < 5e-5  # the game's HUD, exactly there; icons in the world come close to it
-def role(d): return roles[d["marker"]["role"]] if d.get("marker") and d["marker"]["role"] >= 0 else "?"
+def role(d): return (roles[r] if (r := d["marker"]["role"]) < len(roles) else f"role {r}") if d.get("marker") and d["marker"]["role"] >= 0 else "?"
 def name(d):
     m = d.get("marker")
     seen = art(d) if role(d) != "?" else "+".join(re.sub("@.*", "", t) for t in d["tex"] if t) or "none"  # a shader nothing knows: any slot
@@ -342,8 +342,9 @@ class Launch:
             last = self.ended.is_set()
             for f in sorted(source.glob("*.json")) if source.exists() else []:
                 try: time.sleep(.05); j, found = keep_frame(source, f.stem, self.dir, int(f.stem), self.step, self.name not in ("markers", "window"))
-                except Exception as e: say(f"frame {f.stem}: {type(e).__name__}: {e}"); found, j = [], {"targets": []}
-                f.unlink()
+                except Exception as e:  # its draws stay, for later
+                    say(f"frame {f.stem}: {type(e).__name__}: {e}"); found, j = [], {"targets": []}; f.replace(self.dir / f"{f.stem}.failed.json")
+                f.unlink(missing_ok=True)
                 with self.lock: self.frames += 1; self.found = found; self.targets = j["targets"]
             if last: return
             time.sleep(.1)
