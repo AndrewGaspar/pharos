@@ -786,7 +786,6 @@ int picture(UINT frames, double stand, const char* file) {
     });
   // EYES_PACE=N: a frame takes N milliseconds at least, for what the mod does by the clock.
   const UINT pace = number("EYES_PACE");
-  const auto began = GetTickCount64();
   Fence tied;
   std::thread sender;
   UINT longest = 0;
@@ -809,14 +808,13 @@ int picture(UINT frames, double stand, const char* file) {
     CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&carry.ready.fence)));
   }
   for (UINT frame = 0; frame < frames; ++frame) {
-    if (generated && pace) {  // from the last frame's begin, so that a slow one isn't made up for: the gaps are measured
+    if (pace) {  // from the last frame's begin, so that a slow one isn't made up for: the gaps are measured
       static long long next, hz;
       LARGE_INTEGER t;
       if (!hz) QueryPerformanceFrequency(&t), hz = t.QuadPart;
       while (QueryPerformanceCounter(&t), t.QuadPart < next) Sleep(1);
       next = t.QuadPart + hz * pace / 1000;
     }
-    while (!generated && pace && GetTickCount64() - began < UINT64(frame) * pace) Sleep(1);
     const UINT slot = frame % in_flight;
     if (frame >= in_flight) settled(frame - in_flight);
     if (frame >= in_flight) look(frame - in_flight);
