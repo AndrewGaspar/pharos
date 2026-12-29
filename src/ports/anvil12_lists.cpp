@@ -311,7 +311,9 @@ void hook_list(ID3D12GraphicsCommandList* list) {
   ON(L, RSSetViewports, [](R& r, UINT n, const D3D12_VIEWPORT* v) {
     if (n && v) r.line("viewport n%u %g,%g %gx%g z%g-%g", n, v->TopLeftX, v->TopLeftY, v->Width, v->Height, v->MinDepth, v->MaxDepth);
   });
-  ON(L, RSSetScissorRects, [](R&, UINT, const D3D12_RECT*) {});
+  ON(L, RSSetScissorRects, [](R& r, UINT n, const D3D12_RECT* v) {
+    if (n && v) r.line("scissor n%u %ld,%ld-%ld,%ld", n, v->left, v->top, v->right, v->bottom);
+  });
   ON(L, OMSetBlendFactor, [](R&, const FLOAT*) {});
   ON(L, OMSetStencilRef, [](R&, UINT) {});
   ON(L, SetPipelineState, [](R& r, ID3D12PipelineState* p) {
