@@ -181,6 +181,8 @@ Config load() {
   c.head.viewer = read_str(L"viewer", "fixed", L"head");
   c.head.openxr_on_nvidia = read_switch(L"openxr_on_nvidia", false, L"head");
   sscanf(read_str(L"at", "", L"head").c_str(), "%f,%f,%f", &c.head.at[0], &c.head.at[1], &c.head.at[2]);
+  sscanf(read_str(L"centre", "", L"head").c_str(), "%f,%f,%f", &c.head.centre[0], &c.head.centre[1], &c.head.centre[2]);
+  c.head.recentre = read_str(L"recentre", "keep", L"head");
   sscanf(read_str(L"sway", "", L"head").c_str(), "%f,%f,%f", &c.head.sway[0], &c.head.sway[1], &c.head.sway[2]);
   c.head.period = read_float(L"period", 6, L"head");
   c.head.ipd = std::clamp(read_float(L"ipd", 63, L"head"), 0.f, 100.f);
@@ -188,6 +190,7 @@ Config load() {
   c.head.distance = std::clamp(read_float(L"distance", 600, L"head"), 100.f, 10000.f);
   c.head.depth = std::clamp(read_float(L"depth", .38f, L"head"), 0.f, 1.f);
   c.head.motion = std::clamp(read_float(L"motion", 1, L"head"), 0.f, 2.f);
+  c.head.aim = read_str(L"aim", "hold", L"head");
   c.head.reach = std::clamp(read_float(L"reach", 200, L"head"), 0.f, 1000.f);
   c.openxr.display = read_str(L"display", "auto", L"openxr");
   c.openxr.width = std::clamp(read_float(L"width", 0, L"openxr"), 0.f, 20.f);
@@ -220,6 +223,7 @@ Config load() {
   c.display_follow = read_switch(L"follow", !title::origins, L"touch");
   c.display_portrait = read_str(L"portrait", "box", L"touch");  // tested on Odyssey only
   c.display_dialog = read_str(L"dialog_portrait", "pan", L"touch");
+  c.display_move_to_shown = read_switch(L"move_to_shown", true, L"display");
   c.display_cinematic_bars = read_str(L"cinematic_bars", "game", L"display");
   c.display_ui_area = read_str(L"ui_area", "game", L"display");
   c.display_window_mode = read_str(L"window_mode", "borderless", L"touch");
@@ -319,7 +323,7 @@ bool same(const Config& a, const Config& b) {
          a.stereo_mode == b.stereo_mode && a.stereo_output == b.stereo_output && a.stereo_eye_size == b.stereo_eye_size && a.stereo_separation == b.stereo_separation &&
          a.stereo_convergence == b.stereo_convergence && a.stereo_show == b.stereo_show &&
          a.stereo_diff_gain == b.stereo_diff_gain && a.stereo_swap == b.stereo_swap && a.stereo_skip == b.stereo_skip && a.stereo_effects == b.stereo_effects && a.stereo_round_blur == b.stereo_round_blur && a.stereo_cursor == b.stereo_cursor &&
-         a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_portrait == b.display_portrait && a.display_dialog == b.display_dialog && a.display_cinematic_bars == b.display_cinematic_bars && a.display_ui_area == b.display_ui_area && a.display_window_mode == b.display_window_mode &&
+         a.stereo_aim_eye == b.stereo_aim_eye && a.stereo_markers == b.stereo_markers && a.display_follow == b.display_follow && a.display_move_to_shown == b.display_move_to_shown && a.display_portrait == b.display_portrait && a.display_dialog == b.display_dialog && a.display_cinematic_bars == b.display_cinematic_bars && a.display_ui_area == b.display_ui_area && a.display_window_mode == b.display_window_mode &&
          a.touch_walk_to == b.touch_walk_to && a.touch_walk_parkour == b.touch_walk_parkour && a.touch_stick_run == b.touch_stick_run && a.touch_map == b.touch_map && a.touch_map_zoom_out == b.touch_map_zoom_out && a.touch_dialog_pan_scale == b.touch_dialog_pan_scale &&
          a.touch_dialog_cards == b.touch_dialog_cards && a.touch_menu_cards == b.touch_menu_cards && a.touch_learn_more_cards == b.touch_learn_more_cards && a.touch_viewport_grace_ms == b.touch_viewport_grace_ms &&
          a.touch_fov == b.touch_fov && a.touch_hud == b.touch_hud && a.touch_portrait_shadows == b.touch_portrait_shadows &&

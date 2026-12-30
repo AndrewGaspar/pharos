@@ -1365,6 +1365,9 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
       } else {
         MainView& mv = cs->main;
         mv.valid = true;
+        // The flat HUD: a camera of its own at the origin, with everything on a plane 2.5 m ahead (Origins). It lies on
+        // the glass: moved like the scene it stood in front of it, by a distance that follows the viewer's head.
+        const bool flat_hud = title::origins && !src[kEyePos].x && !src[kEyePos].y && !src[kEyePos].z;
         memcpy(mv.vp, src + kViewProj, sizeof(mv.vp));
         memcpy(mv.vpp, src + kViewProjPrev, sizeof(mv.vpp));
         float m00 = src[kProj].x;
@@ -1382,7 +1385,7 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
             auto& marker = cs->marker[e];
             marker.z = cs->marker_screen ? g_scene_z : src[kClipToView + 2];
             marker.w = cs->marker_screen ? g_scene_w : src[kClipToView + 3];
-            marker.scale = {m00 * offset(e, m00), scene_m00 * offset(e, scene_m00),
+            marker.scale = {flat_hud ? 0 : m00 * offset(e, m00), scene_m00 * offset(e, scene_m00),
                             geometry.convergence > 0 ? 1.0f / geometry.convergence : 0.0f, cs->marker_screen ? 0.0f : 1.0f};
           }
         }
@@ -1399,8 +1402,11 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
         note_main(src, mv);
         memcpy(l, src, size);
         memcpy(r, src, size);
-        transform_pass(l, mv.eye[0], offset(0, m00));
-        transform_pass(r, mv.eye[1], offset(1, m00));
+        if (flat_hud) mv.eye[0] = mv.eye[1] = {};
+        else {
+          transform_pass(l, mv.eye[0], offset(0, m00));
+          transform_pass(r, mv.eye[1], offset(1, m00));
+        }
         st_pass_main.fetch_add(1, std::memory_order_relaxed);
       }
     } else {
@@ -1657,6 +1663,11 @@ void look_at_blur(ID3D11DeviceContext* ctx, CamStage st, uint64_t hash, const ey
     memcpy(v, block + pass.offset + i * 16, sizeof(v));
     n += snprintf(text + n, sizeof(text) - n, " [%g %g %g %g]", v[0], v[1], v[2], v[3]);
   }
+  if (float focus; eye_blur::has_focus(pass) && eye_blur::focus_of(block, bytes, &focus) && n < int(sizeof(text)) - 80) {
+    float b;
+    memcpy(&b, block + eye_blur::focus_offset + 4, sizeof(b));
+    snprintf(text + n, sizeof(text) - n, ", sharp at %.2f m, %.1f pixels at infinity", focus, std::fabs(b));
+  }
   ACO_LOG("%s", text);
 }
 }  // namespace
@@ -1709,7 +1720,7 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
   if (!nb) return;
   thread_local std::vector<uint8_t> lb[CamFx::kMax], rb[CamFx::kMax];
   UINT poff[CamFx::kMax], pbytes[CamFx::kMax];
-  bool use[CamFx::kMax] = {}, seen[CamFx::kMax] = {};
+  bool use[CamFx::kMax] = {}, seen[CamFx::kMax] = {}, halved[CamFx::kMax] = {};
   std::vector<Chunk::RigSlot> fields[CamFx::kMax];
   bool imm = ctx == g_imm;
   auto* immediate_eye_data = imm && stereo_eye() ? rb : lb;
@@ -1758,19 +1769,22 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
       if (cloud == Pass::Far && weather && bd.sl->slot == 6) rig::clouds::record_far(weather, lb[i].data(), bytes);
       if (const eye_blur::Pass* blur = bd.sl->blur) {
         seen[i] = true;
+        bool refocused = false;
+        if (HeadView head; eye_blur::has_focus(*blur) && (stereo_head_view(mv.pos, &head) || stereo_newest_head_view(&head)))
+          refocused = eye_blur::move_focus(lb[i].data(), bytes, head.back) && eye_blur::move_focus(rb[i].data(), bytes, head.back);
         // Only a picture with half the pixels in a row: the view keeps the window's shape.
-        if (blur->watch || !config().stereo_round_blur || stereo_eye_size() != EyeSize::width || !mv.m00 ||
-            !eye_blur::half_as_wide(bd.blurred.w, bd.blurred.h, std::fabs(mv.m11 / mv.m00)))
-          continue;
-        if (!eye_blur::plausible(*blur, lb[i].data(), bytes, bd.blurred.w, bd.blurred.h)) {
+        const bool wide = blur->count && !blur->watch && config().stereo_round_blur && stereo_eye_size() == EyeSize::width && mv.m00 &&
+                          eye_blur::half_as_wide(bd.blurred.w, bd.blurred.h, std::fabs(mv.m11 / mv.m00));
+        if (!wide && !refocused) continue;
+        if (wide && !eye_blur::plausible(*blur, lb[i].data(), bytes, bd.blurred.w, bd.blurred.h)) {
           static std::atomic<int> logged{0};
           if (logged.fetch_add(1) < 10)
             ACO_LOG("stereo: blur %016llx, %ux%u: steps of more than 64 pixels, not its block, left alone", static_cast<unsigned long long>(fs.hash),
                     bd.blurred.w, bd.blurred.h);
           continue;
         }
-        if (!eye_blur::halve(*blur, lb[i].data(), bytes) || !eye_blur::halve(*blur, rb[i].data(), bytes))
-          continue;
+        if (wide && (!eye_blur::halve(*blur, lb[i].data(), bytes) || !eye_blur::halve(*blur, rb[i].data(), bytes))) continue;
+        halved[i] = wide;
       }
       const bool lighting = bd.sl->group == kGrRigLighting;
       Chunk::LightingSlot tiles{};
@@ -1831,7 +1845,7 @@ void cam_effect_begin(ID3D11DeviceContext* ctx, CamStage st, ID3D11DeviceChild* 
   }
   for (int i = 0; i < nb; ++i) {
     const Bound& bd = bound[i];
-    if (static const bool lab = lab_active(); lab && seen[i]) look_at_blur(ctx, st, fs.hash, *bd.sl->blur, bd.blurred, lb[i].data(), pbytes[i], use[i]);
+    if (static const bool lab = lab_active(); lab && seen[i]) look_at_blur(ctx, st, fs.hash, *bd.sl->blur, bd.blurred, lb[i].data(), pbytes[i], halved[i]);
     if (!use[i]) {
       bd.b->Release();
       continue;
@@ -2109,6 +2123,7 @@ void cam_on_present(bool stereo_on) {
   bool zoom = zoom_seen.exchange(false);
   int bias = 0;
   if (title::origins && stereo_on && zoom && camera_at_player_head()) {
+    g_aim_seen.store(GetTickCount64(), std::memory_order_relaxed);  // the Predator Bow's view through its sight
     const auto& eye = config().stereo_aim_eye;
     bias = eye == "left" ? 1 : eye == "right" ? -1 : 0;
   }

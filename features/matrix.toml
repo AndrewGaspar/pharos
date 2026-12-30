@@ -688,7 +688,7 @@ keys = ["head.*"]
 needs = "stereo"
 value = 3
 effort = 4
-origins = { state = "lab", evidence = 'HEAD_WINDOW.md "Checked live"', note = "Off by default; simulated eyes only.", problem = "Glaring white patches in dark interiors when leaning.", todo = "Try the head-tracked window on the real 3D display", who = "eyes", value = 4, effort = 1 }
+origins = { state = "lab", evidence = 'HEAD_WINDOW.md "Checked live"', note = "Off by default. Played on the real 3D display with eye tracking (30 December 2026, v45): works, with faults in HUD, texts, focus and reticles; the cures are built and not run yet.", problem = "Glaring white patches in dark interiors when leaning; close-ups in cutscenes are framed off away from the middle.", todo = "Lab run of the cures, then the same session again", who = "unattended", value = 4, effort = 1 }
 odyssey = { state = "missing", blocked = "the real-display check in Origins" }
 valhalla = { state = "missing", blocked = "the real-display check in Origins", effort = 5 }
 syndicate = { state = "missing", blocked = "the real-display check in Origins" }

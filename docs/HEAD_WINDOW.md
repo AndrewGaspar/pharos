@@ -20,6 +20,9 @@ Everything below names how it was established: *test* (offline), *static* (read 
   picture eases to the real one when the page appears (*test*: the page's reader under Proton). The options show which
   ("Window view follows").
 - `motion`, `reach`, `depth`: the share of the movement used, its limit, and the share of the eye distance used.
+- `aim`: `hold` (default) lets the movement sideways and up fade out over 0.3 s while a bow is drawn or Senu searches, and back in
+  afterwards; `move` doesn't. Below, "While aiming".
+- `centre`, `recentre` (`viewer=eyes`): where the viewer sits. Below, "The viewer's place".
 
 ## How it works
 
@@ -49,6 +52,31 @@ where the drawn picture shows the same point; the crosshair follows the game's o
 hits ([STEREO.md](STEREO.md)).
 
 **Zoom:** life-size narrows its window by the game's lens over the normal one (45° vertical), so aiming still zooms.
+
+**While aiming** (`aim=hold`; built on 30 December 2026, *test* only, not run in the game yet). A player with eye tracking found the
+bow's reticle and Senu's rings hard to find: they sat 10 to 25 cm beside the display's middle, and the reticle follows the game's line of
+sight, which such a head sees far from the middle. Without movement sideways and up the middle of the picture is that line at every
+depth (`head_window_test.cpp`), so the reticle, what lies under it and the blur around it are in the middle. The distance from the
+display still counts: letting go of it would zoom the picture each time. The signs, looked for once a Present:
+
+- *A bow is drawn:* the spread bars beside its dot, a 32x16 texture. In the recorded draw lists of six runs they appear only at the middle and
+  only then; the dot's own 32x32 texture also makes key plates. The Predator Bow: the view through its sight that `stereo.aim_eye` uses.
+- *Senu searches:* the game's camera is more than 18 m from the player, and its lens is narrower than 0.8 of the normal one. In a player's log
+  the lens was 0.65 of its usual width during the search and unchanged in free flight (*live*, one session), so free flight keeps the
+  movement. A cutscene with a narrow lens far from the player would hold still, too.
+
+**The viewer's place** (`viewer=eyes`; built on 30 December 2026, *test* only). Without it the game's own framing is seen from in front of the
+display's middle at `distance`; who sits elsewhere sees everything shifted for good. `[openxr] recenter_key` (F8) or `recentre=here` ("Middle of the
+window view" in Sight) takes the mean place of the eyes over half a second in which they are tracked throughout (`SeatFinder`, `eye_page_test.cpp`),
+gives up after five seconds, says so in `pharos.log` and saves the place as `centre`. `recentre=middle` goes back. Seen from a place beside
+the middle the picture is then no longer exactly the one a real window would show.
+
+**Depth of field** (built on 30 December 2026, *test* only). The window draws from another place than the game's camera: a viewer 750 to 800 mm away
+with `distance=600` moves it 0.9 to 1.25 m back, and faces in a cutscene's close-ups were out of focus while wide shots were sharp (a player's
+pictures). The engine's blur radius is `|a/z + b|` pixels, so it is sharp at `-a/b` metres (*static*, all eight shaders of Origins). `src/stereo/eye_blur.h` adds the camera's
+movement along its line of sight to that distance and keeps `b`, the blur at infinity. With the game's shaders a spot of light on a face at 1.5 m
+is 4.6 pixels wide in the game, 8.7 drawn from 1.02 m farther back and 4.6 with the cure; the background stays 18.8 (`tools/lab/eye-blur-test`). It is
+applied where stereo makes its copies for each eye, so not in 2D.
 
 **The map** is drawn without the window (`"skipped":"the map"`).
 
@@ -195,10 +223,11 @@ what the shaders do with a negative one wasn't looked up). So the old build coul
   .85 leaves gaps between the boxes from about 14.5 m away (the normal edge is at .74; 150 mm sideways reaches
   1.10), and there the shader uses the open sky's light. The gaps are computed; that they cause the patches is
   inferred, since no fix has been tried. The code that places the boxes wasn't found.
-- **2D is not corrected.** The constants above and the icons are only corrected in stereo. In 2D, leaning shows the
+- **2D is not corrected.** The constants above, the focus of the depth of field and the icons are only corrected in stereo. In 2D, leaning shows the
   repeated clouds and blocky light, and icons slide.
-- **Some labels tear.** Text that isn't attached to an icon (such as "Assist Rebels") is placed letter by letter on
-  the surface behind it, so it splits where it crosses an edge. Stereo does this slightly without the window.
+- **Close-ups in cutscenes are framed off** for a viewer away from the middle: the glass stays 4 m from the game's camera, and a face at 1.5 m
+  stands far in front of it, so it moves with the head. The glass could follow the depth of field's focus; the mod knows that only
+  one picture after a cut, so it isn't done yet. In the lab the log says the focus (`sharp at`).
 - **Walls.** Nothing stops the camera from entering geometry. In 96 leaning views at six places, one direction at one
   place showed it: with Bayek pressed against a rock, the centred view was already partly inside it and leaning left
   in miniature went right in (*live*). Most of the places were not narrow, so this undercounts tight rooms.
@@ -207,6 +236,6 @@ what the shaders do with a negative one wasn't looked up). So the old build coul
   2026-12-27, in its own sample). The tracker's own log gives its zone for this monitor: 20 cm to each side at 50 cm
   from the screen, 45 cm at 90 cm, 48 cm at 130 cm, and nothing beyond that. The view then stays put, as described above. `reach=200` ends the effect just before
   that; for more effect with less leaning, raise `motion` (up to 2; above 1 it no longer matches a real window).
-- **Not run:** a cutscene, the Predator Bow, enemy markers, and the sensor rig with these changes.
+- **Not run in the lab:** a cutscene, the Predator Bow, enemy markers, and the sensor rig with these changes.
 - An untracked icon floating above something takes the depth behind it, and icons pinned to the screen's edge stay there.
 - The zoom's 45° reference is fixed: a field-of-view setting other than 100 % changes life-size's scale.

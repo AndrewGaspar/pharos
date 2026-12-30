@@ -600,7 +600,9 @@ void stereo_on_present(IDXGISwapChain* sc, PFN_GetBuffer real_get_buffer) {
   const Config& cfg = config();
   rig::poll();
   S.real_get_buffer = real_get_buffer;
-  if (cfg.stereo_mode != "off") hypr_start();
+  const bool follow = title::origins && cfg.display_move_to_shown && cfg.head.viewer != "openxr" && sc != S.wide_sc;
+  if (cfg.stereo_mode != "off" || follow) hypr_start();
+  if (DXGI_SWAP_CHAIN_DESC d{}; follow && SUCCEEDED(sc->GetDesc(&d))) move_to_shown(d.OutputWindow, d.BufferDesc.Width, d.BufferDesc.Height, now_ms() / 1000);
   bool display_stereo = auto_stereo() == 1;
   bool stereo_display = cfg.stereo_mode == "sbs" || (cfg.stereo_mode == "auto" && display_stereo);
   bool wide = sc == S.wide_sc;

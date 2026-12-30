@@ -92,6 +92,27 @@ int main() {
   if (!rig::shift_lighting_tiles(tiles, rig::LightingField::DeferredTiles, .1f, .2f, {1, 0, .5f})) ++bad, std::puts("FAIL light tiles");
   near("light tile plane", tiles[0][3], 2 + .6f - .4f);
   near("light tile ray", tiles[rig::lighting_ray_register][0], .7f);
+  // While the player aims: no movement sideways or up is left after 0.3 s, and the middle is the game's own line of sight at
+  // every depth, for the middle of the eyes. Leaning back stays.
+  {
+    aco::head::AimHold hold;
+    near("not aiming", hold.step(false, 100), 1);
+    float last = 1;
+    for (int i = 1; i <= 30; ++i) {
+      const float left = hold.step(true, 100 + i * .01);
+      if (left > last || last - left > .06f) ++bad, std::puts("FAIL the hold jumps");
+      last = left;
+    }
+    near("held after 0.3 s", last, 0, 1e-4f), near("half back", hold.step(false, 100.45), .5f, 1e-3f), near("back", hold.step(false, 100.7), 1);
+    near("aiming after a pause", hold.step(true, 200), 0);
+    s.aside = 0;
+    w = look_through(s, lens, at(.18f, .05f, .78f));
+    for (float far_off : {1.f, 3.f, 40.f, 4000.f}) {
+      const Vec3 d = lands(s, w, {0, 0, far_off}, 0);
+      near("aim x", d.x, 0), near("aim y", d.y, 0);
+    }
+    if (!(w.offset.z > .3f)) ++bad, std::puts("FAIL leaning back is lost");
+  }
   std::puts(bad ? "FAILED" : "ok");
   return bad != 0;
 }

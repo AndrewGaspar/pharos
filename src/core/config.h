@@ -33,8 +33,11 @@ struct HeadConfig {
   std::string mode = "off";      // off | miniature (the game's framing, the glass at [stereo] convergence) | life-size
   std::string viewer = "fixed";  // fixed (at) | sway (around at) | eyes | openxr
   bool openxr_on_nvidia = false;
+  float centre[3] = {};         // viewer=eyes: where the viewer sits, mm; z 0 = in front of the middle, at `distance`
+  std::string recentre = "keep";  // keep | here | middle: done once when it changes, and Pharos sets it back
   float at[3] = {0, 0, 600}, sway[3] = {100, 40, 60};
   float period = 6, ipd = 63;
+  std::string aim = "hold";  // hold (sideways and up, while a bow is drawn or Senu searches) | move
   float screen_width = 597, distance = 600;  // the picture on the display; the viewer who sees the game's framing
   float depth = .38f, motion = 1, reach = 200;
   bool operator==(const HeadConfig&) const = default;
@@ -173,6 +176,7 @@ struct Config {
   std::string display_window_mode = "borderless";
   // [display] cinematic_bars: game | fill (a window that isn't 16:9: the game's bars around a cinematic's
   // 16:9 shot are removed and the scene it renders under them shows; world/cinefill.h)
+  bool display_move_to_shown = true;  // [display] move_to_shown: a fullscreen game follows its window to the monitor it is shown on (core/shown_display.h)
   std::string display_cinematic_bars = "game";
   // [display] ui_area: game (ACOdyssey.ini's own WideAspectStretchedHUDMode) | full (the HUD to the
   // window's edges) | 16:9 (the HUD in the centred 16:9 box of a wider window); written into the game's
