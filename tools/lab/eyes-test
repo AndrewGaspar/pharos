@@ -236,11 +236,13 @@ frames() {
   [[ $(grep -c '^generator .* made: 320x360, motion 640x360, format 28, 3 between' "$work/frames-4x/output.txt") == 2 ]] || bad "not one generator for each eye, of its size"
   # The camera stands: a generated picture is the drawn one, on each side. With a screen 2 m away motion and depth have to move by 11 pixels, as the picture does.
   EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-still "$on multiplier=4 convergence=2" picture 120 0 eye
-  shown frames-still --multiplier 4 --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
+  shown frames-still --multiplier 4 || bad "with a standing camera at 4x a picture is missing or in the wrong place"
+  shown frames-still --marked 600 && cameras frames-still 100 || bad "motion, depth or camera don't belong to the picture that is moved for the screen's distance"
   EYES_FREEZE=1 run frames-frozen "$on multiplier=3" picture 140 0 eye  # DLSS's history comes to rest first
   shown frames-frozen --multiplier 3 --from 90 --still || bad "a generated picture isn't its eye's, or not on its eye's side"
   STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nconvergence=2\r\nswap=1\r\n') EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=2" picture 120 0 eye
-  shown frames-swapped --multiplier 2 --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
+  shown frames-swapped --multiplier 2 || bad "with the eyes on the other sides a picture is missing or in the wrong place"
+  shown frames-swapped --marked 600 && cameras frames-swapped 100 || bad "with the eyes on the other sides a generator gets the wrong half"
   # The game's own menu decides, and the game's own call to Reflex carries the time that a frame has to take. Its generator gets no work.
   EYES_MENU='20:2 90:4 130:0' EYES_REFLEX=1 run frames-menu "$on" picture 160 0 eye
   { shown frames-menu --multiplier 2 --until 90 && shown frames-menu --multiplier 4 --from 92 --until 130 && shown frames-menu --multiplier 1 --from 131; } || bad "the game's menu doesn't decide how many pictures are generated"
