@@ -61,7 +61,7 @@ watch exposure UpdateExposure
 # for the right eye. In the person's session of 30 December each such copy made the right eye start again, 12 times in 39 minutes.
 watch same SkinningCompute*
 # Moves nothing: the drawing of the interface itself. Written down for some frames in a row with [eyes] interface_keep=1 and interface=N
-# (docs/STEREO_PLAN.md, "Markers at the depth of their target"). Second-eye build only.
+# (docs/STEREO_PLAN.md, "Markers at their target's depth"). Second-eye build only.
 watch interface PhoenixVS*
 # Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
