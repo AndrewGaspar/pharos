@@ -187,6 +187,33 @@ Targets solid_pixel(P i) {
   o.a = plain(i), o.b = o.c = o.d = .5, o.motion = 1;
   return o;
 }
+// EYES_PLANTS=1: plants as Resynced lays them out on the ground, in clusters. Each cluster takes a slot from a list of free ones on the card (args_out: how
+// many are taken, then the list), and its plants go there (history_out, four a slot). The CPU reads back which slot it got (predicate_out), draws by that
+// number, and gives the slot back by it. Which cluster gets which slot depends on whose thread comes first. So that this differs for the two eyes on every
+// card and driver, and not by chance, the place of the eye turns the order here.
+static const uint slots = 16;
+[numthreads(16, 1, 1)] void plant_start(uint3 id : SV_DispatchThreadID) { args_out.Store(4 + id.x * 4, id.x), history_out[id.x] = 0; }
+[numthreads(8, 1, 1)] void plant(uint3 id : SV_DispatchThreadID) {
+  uint c = (id.x + uint(scene[57].x * 40 + 4000)) % 8, taken, slot;
+  args_out.InterlockedAdd(0, 1, taken);
+  args_out.InterlockedExchange(4 + taken % slots * 4, 0xffffffff, slot);
+  predicate_out.Store(c * 4, slot);
+  if (slot < slots)
+    for (uint k = 0; k <= c % 4; ++k) history_out[slot * 4 + k] = float4(8.4 + c * .5, 12, 1.2 + k * .5 + small.x % 3 * .15, 1);
+}
+[numthreads(1, 1, 1)] void plant_gone() {  // this slot is free again
+  uint taken;
+  args_out.InterlockedAdd(0, 0xffffffff, taken);
+  args_out.Store((taken - 1) % slots * 4 + 4, small.x);
+}
+P planted(uint v : SV_VertexID, uint i : SV_InstanceID) {
+  float2 q = float2(v & 1, v >> 1);
+  const float4 at = history[small.x * 4 + i];
+  P o;
+  o.p = at.w ? view_clip(at.xyz + float3((q.x - .5) * .35, 0, (q.y - .5) * .4)) : float4(2, 2, 0, 1);
+  o.uv = float2(q.y, 0), o.n = small.y;
+  return o;
+}
 // EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
 // rule moves (own, rows 12 to 15), and live for some frames. So each eye would have others.
 [numthreads(8, 8, 1)] void depths(uint3 id : SV_DispatchThreadID) {  // a fence before a wall: metres along the ray, in 16 bits

@@ -47,8 +47,13 @@ bool blurs(const std::vector<std::string>& digests);  // one of them belongs to 
 struct Slot {
   UINT base, space;
 };
-// Where this compute shader writes, if it is a pass of the particles' simulation ("watch particles <digest> u0/space5,u0/space3"); else empty.
-std::vector<Slot> simulates(const std::vector<std::string>& digests);
+// Where this compute shader writes, if it is a pass that may run once for both eyes: of the particles' simulation ("watch particles <digest>
+// u0/space5,u0/space3"), or one that lays out plants ("watch plants <digest> ..."); else empty.
+struct Once {
+  std::vector<Slot> writes;
+  bool plants{};
+};
+Once once(const std::vector<std::string>& digests);
 bool composes(const std::vector<std::string>& digests);  // this compute shader puts the HUD over the finished scene ("watch compose")
 bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are

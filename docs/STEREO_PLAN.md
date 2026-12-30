@@ -944,6 +944,26 @@ DLSS's parameters can still name a texture that the game has released. Such name
 - **Edward's hair is lit more brightly,** by lantern light in photo mode and by daylight in the running game (*measured:* 16, 13, 9 against 11, 11, 8 of 255). It grows with the distance and is there with `main` alone. The cause: the hair asks its shadow maps from the moved camera with matrices of the unmoved one (static; ANVIL12_VIEW.md, "Hair too bright"). The cure is built: `hairlight` ("Third build"). It ran without harm in r21, but the hair was already equal in that light, so the cure isn't shown. No rule of the group `hair` reaches it.
 - **White splashes** in the running game, above. At 0.5 m missing pieces of the cloth on the rail (r18, not seen at 0.065 m).
 
+### Missing plants in the right eye
+
+**Seen by the person** (*live, dev.8, 30 December 2026, 0.065 m*): much of the ground's grass and some ferns are missing in the right eye. What is there has the right depth; trees, shrubs and flowers are whole. At that point the right eye had got fresh copies of everything 3.5 minutes before, with a cutscene and a newly loaded place since.
+
+**Probable cause** (*static, from the shaders; not seen running*):
+
+- `ProcessScatteringOutput` lays plants out in clusters. Each cluster takes a slot of a large table from a list of free ones on the card, in the order in which the threads come. It writes the slot's number, the count and the bounds to a buffer that the CPU seems to read back (inferred). `InstanceStorageDeallocate` puts slots back by numbers from the CPU.
+- Both passes run once for each eye, but the CPU only sees the left eye's numbers. If the threads come in another order in the right eye, the game draws cluster A by its number and finds cluster B there: with A's count and bounds. Slots given back by the wrong number come on top.
+- So it can already go wrong with the first clusters after a fresh copy; it needs no slow drift.
+
+**The cure:** `[eyes] share=plants`. Both passes run once, on the left list, and the right eye's buffers get what the left ones hold after them, as with the splashes. The table has 209,780,736 bytes, and which part a pass writes is only known on the card, so all of it is copied. The log says in how many frames that happens and how long it takes on the card. Copying the whole table doesn't mix up the eyes: `MPHAddGPUIRInstances`, which also writes there in every eye, puts each instance back in its own place (static).
+Tests: `eyes-test`, the cases `plants-*`, where the eye's place decides the order. Not run in the game yet.
+
+**The same pattern elsewhere** (static, all compute shaders in the bank that take a number from a counter on the card): no other free list whose numbers go back through the CPU was found. Two suspects for another reason, a state of their own that lives on from frame to frame in each eye. Nobody has reported either:
+
+| | What | What a pair of pictures would show |
+|---|---|---|
+| Rain | `SimulateRainDrops`, `SpawnRainSplashes`, `InitializeRainDrops`: new drops take random numbers from a counter on the card, so the order of the threads decides which drop gets which. The drops' pass runs in nearly every captured frame. In r19 near streaks were shifted as they should be, so they agree at least for a while | after some minutes of rain: single near streaks, or splashes on the deck, that one eye has and the other doesn't. Good: the same ones in both, near ones further apart |
+| Foam on water | `WaterVolumetricFoam_Generate`, `…_Simulate`: particles that live on, with places taken by a counter | clumps of foam or spray at the bow and at breaking waves that only one eye has, or of another shape |
+
 ### Steps to get there
 
 | | What | Known | Needs a run or capture | Passes if | Risk |

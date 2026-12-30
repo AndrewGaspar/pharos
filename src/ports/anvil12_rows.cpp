@@ -24,7 +24,7 @@ std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
 std::unordered_set<std::string> g_known, g_blur, g_compose;
-std::unordered_map<std::string, std::vector<Slot>> g_simulates;
+std::unordered_map<std::string, Once> g_once;
 
 // Numbers for the groups' names, in the order they are first heard of: a setting can name one before the list is read.
 std::mutex g_names_lock;
@@ -102,7 +102,7 @@ void read() {
       if (!(words >> list >> key)) continue;
       if (list == "motionblur") g_blur.insert(key);
       if (list == "compose") g_compose.insert(key);
-      if (std::string where; list == "particles" && words >> where) {
+      if (std::string where; (list == "particles" || list == "plants") && words >> where) {
         std::vector<Slot> slots;
         for (const auto& s : split(where)) {
           Slot slot{};
@@ -114,7 +114,7 @@ void read() {
           slots.push_back(slot);
         }
         if (slots.empty()) ACO_LOG("shift: no list of what the shader %s writes: %s", key.c_str(), where.c_str());
-        else g_simulates[key] = slots;
+        else g_once[key] = {slots, list == "plants"};
       }
       continue;
     }
@@ -161,11 +161,11 @@ bool blurs(const std::vector<std::string>& digests) {
   load();
   return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_blur.contains(d); });
 }
-std::vector<Slot> simulates(const std::vector<std::string>& digests) {
+Once once(const std::vector<std::string>& digests) {
   load();
   if (digests.size() != 1) return {};
-  auto i = g_simulates.find(digests[0]);
-  return i != g_simulates.end() ? i->second : std::vector<Slot>{};
+  auto i = g_once.find(digests[0]);
+  return i != g_once.end() ? i->second : Once{};
 }
 bool composes(const std::vector<std::string>& digests) {
   load();

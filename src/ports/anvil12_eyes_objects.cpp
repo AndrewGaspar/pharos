@@ -190,7 +190,7 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->simulates = rows::simulates(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
+  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->once = rows::once(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
   for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
   for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);

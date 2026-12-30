@@ -241,18 +241,19 @@ void WINAPI pipeline_set(L* self, ID3D12PipelineState* pipeline) {
   auto* l = list_of(self);
   if (l && !l->active) l = nullptr;
   if (l && !l->shared.pending.empty())
-    if (auto* p = pipeline_of(pipeline); !p || p->simulates.empty()) settle(*l);
+    if (auto* p = pipeline_of(pipeline); !p || p->once.writes.empty()) settle(*l);
   real<&L::SetPipelineState>(self, pipeline);
   if (!l) return;
   Fault fault;
   set_pipeline(*l, pipeline), real<&L::SetPipelineState>(l->right.Get(), pipeline);
 }
-// Whether this is a pass of the simulation that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
+// Whether this is a pass, of the simulation or of the plants, that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
 // can't be shared runs for both eyes, from what the ones before it have left.
 bool runs_once(List& l) {
   const auto& s = l.stage[1];
-  if (l.pipeline && !l.pipeline->simulates.empty() && particles::on()) {
-    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass of the simulation on another kind of list, or under a condition: it runs for both eyes");
+  if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.plants)) {
+    if (l.shared.plants != l.pipeline->once.plants) settle(l);
+    if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
     else if (particles::take(l.shared, *l.pipeline, *s.root, s.values)) return true;
   }
   settle(l);
@@ -335,6 +336,17 @@ bool writes_own(ID3D12Resource* to, ID3D12Resource* from) {
 ID3D12Resource* source(ID3D12Resource* r) {
   auto* t = twin_of(r);
   return t ? t : r;
+}
+void WINAPI execute_indirect(L* self, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
+  auto* l = list_of(self);
+  const bool once = l && l->active && runs_once(*l);
+  real<&L::ExecuteIndirect>(self, s, max, args, a, count, c);
+  if (!l || !l->active || once) return;
+  Fault fault;
+  work(*l, false), work(*l, true);
+  if (addresses_in(s)) EYES_NOTE("indirect arguments that carry addresses: the right eye gets the left one's");
+  const bool own = !(g_set.off & indirect);
+  real<&L::ExecuteIndirect>(l->right.Get(), s, max, own ? source(args) : args, a, own && count ? source(count) : count, c);
 }
 D3D12_TEXTURE_COPY_LOCATION at(const D3D12_TEXTURE_COPY_LOCATION& l) {
   auto x = l;
@@ -1460,12 +1472,7 @@ void hook_list(L* list) {
   WORK(L, DrawInstanced, false);
   WORK(L, DrawIndexedInstanced, false);
   aco::hook_vtable(list, slot_of<&L::Dispatch>(), reinterpret_cast<void*>(dispatch));
-  ON(L, ExecuteIndirect, [](List& l, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
-    work(l, false), work(l, true);
-    if (addresses_in(s)) EYES_NOTE("indirect arguments that carry addresses: the right eye gets the left one's");
-    const bool own = !(g_set.off & indirect);
-    real<&L::ExecuteIndirect>(l.right.Get(), s, max, own ? source(args) : args, a, own && count ? source(count) : count, c);
-  });
+  aco::hook_vtable(list, slot_of<&L::ExecuteIndirect>(), reinterpret_cast<void*>(execute_indirect));
   aco::hook_vtable(list, slot_of<&L::CopyBufferRegion>(), reinterpret_cast<void*>(copy_buffer));
   aco::hook_vtable(list, slot_of<&L::CopyTextureRegion>(), reinterpret_cast<void*>(copy_texture));
   aco::hook_vtable(list, slot_of<&L::CopyResource>(), reinterpret_cast<void*>(copy_whole));

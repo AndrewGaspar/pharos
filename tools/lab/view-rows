@@ -28,7 +28,7 @@ def rules(path):
 
 def watched(path):
     """watch NAME PATTERNS: passes that move nothing, but tell the second-eye build something about the game's settings, or run once for both
-    eyes ("particles": then each digest is followed by the places it writes to)"""
+    eyes ("particles", "plants": then each digest is followed by the places it writes to)"""
     for line in Path(path).read_text().splitlines():
         fields = line.split("#")[0].split()
         if fields and fields[0] == "watch":
@@ -125,10 +125,10 @@ def main():
         found = sorted(d for d, own in names.items() if named(own, patterns) and not named(own, without))
         bad += not found
         print(f"{'watch':<10}{what}: {len(found)} shaders" + ("" if found else "  <- NONE"))
-        if what == "particles":
+        if what in ("particles", "plants"):
             odd = [d for d in found if not writes[d] or not all(re.fullmatch(r"u\d+/space\d+", w) for w in writes[d])]
             if odd:
-                sys.exit(f"{args.rules}: watch particles: where these write isn't known: {' '.join(odd)}")
+                sys.exit(f"{args.rules}: watch {what}: where these write isn't known: {' '.join(odd)}")
             lines += [f"watch {what} {d} {','.join(writes[d])}" for d in found]
             continue
         lines += [f"watch {what} {d}" for d in found]

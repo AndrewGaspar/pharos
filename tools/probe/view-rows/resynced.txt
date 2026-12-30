@@ -38,6 +38,10 @@ watch motionblur CalculateBlurParams*
 # (docs/STEREO_PLAN.md, "White splashes in the right eye"). Every buffer they write to is copied, so none may be missing here; SplashGPUStateReset and
 # SplashGPULargeSpawn read nothing of an eye's and never ran in a captured frame. Second-eye build only, not run in the game yet.
 watch particles SplashGPUUpdate,SplashGPUStateUpdate,SplashGPUSpawn,SplashGPUSpawnBirth
+# Moves nothing: the layout of plants on the ground. Each cluster of them takes a slot of a large buffer from a list of free ones on the card, in the order
+# in which the threads come, and the CPU then draws by the left eye's slots and gives them back by its numbers. If the right eye hands them out in another
+# order, it lacks plants. With [eyes] share=plants both passes run once for both eyes. Static, from the shaders; not seen running yet.
+watch plants ProcessScatteringOutput,InstanceStorageDeallocate
 # Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
 # alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was

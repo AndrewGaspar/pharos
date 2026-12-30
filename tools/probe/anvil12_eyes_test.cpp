@@ -470,7 +470,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -565,6 +565,23 @@ int picture(UINT frames, double stand, const char* file) {
       pair_views[i] = {rtv.ptr + SIZE_T(6 + i) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
       dev->CreateRenderTargetView(i ? newer_one.Get() : older.Get(), nullptr, pair_views[i]);
     }
+  }
+
+  // EYES_PLANTS=1: every 20 frames eight clusters of plants are laid out elsewhere. Four frames later the CPU knows their slots, draws them and gives the old
+  // ones' slots back.
+  const bool plants = getenv("EYES_PLANTS");
+  constexpr UINT clusters = 8, plant_slots = 16, relaid = 20, known = 4;
+  static_assert(known > in_flight);
+  ComPtr<ID3D12PipelineState> plant_start, plant_lay, plant_gone, planted;
+  ComPtr<ID3D12Resource> plant_free, plant_result, plant_store, plant_back;
+  UINT plant_now[clusters]{}, plant_name = ~0u;  // the slots that are drawn, and the number of their layout
+  const UINT* plant_read{};
+  if (plants) {
+    plant_start = compute("plant_start"), plant_lay = compute("plant"), plant_gone = compute("plant_gone"), planted = graphics("planted", "plain", false);
+    plant_free = committed(def, buffer(256, true), uav), plant_result = committed(def, buffer(256, true), uav), plant_store = committed(def, buffer(plant_slots * 4 * 16, true), uav);
+    plant_back = committed(D3D12_HEAP_TYPE_READBACK, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST), plant_read = map<UINT>(plant_back.Get());
+    uavs(plant_table, 1, plant_free.Get(), 0, 64), uavs(plant_table, 2, plant_result.Get(), 0, 64), uavs(plant_table, 5, plant_store.Get(), 16, plant_slots * 4);
+    srv(planted_table, 1, plant_store.Get(), 16, 0, plant_slots * 4);
   }
 
   // EYES_PARTICLES=1: two sets of particles, simulated by the lists of two workers at once, with what Resynced's have: tiles, a clear of the counters
@@ -1087,6 +1104,19 @@ int picture(UINT frames, double stand, const char* file) {
       l->CopyBufferRegion(lamp_places[i].Get(), 0, upload.Get(), lamps_at, lamp_count * lamp_size);
       change(l, lamp_shadows[i].Get(), to, read), change(l, lamp_places[i].Get(), to, read);
     }
+    if (plants) {
+      const auto lay = [&](ID3D12PipelineState* p, UINT value) { l->SetComputeRoot32BitConstant(1, value, 0), dispatch(l, p, plant_table, 1, 1), done_writing(l); };
+      if (!frame) lay(plant_start.Get(), 0);
+      if (frame % relaid == known) {
+        for (UINT c = 0; plant_name != ~0u && c < clusters; ++c) lay(plant_gone.Get(), plant_now[c]);
+        memcpy(plant_now, plant_read, sizeof(plant_now)), plant_name = frame / relaid;
+      }
+      if (frame % relaid == 0) {
+        lay(plant_lay.Get(), frame / relaid);
+        change(l, plant_result.Get(), uav, from), l->CopyBufferRegion(plant_back.Get(), 0, plant_result.Get(), 0, sizeof(plant_now)), change(l, plant_result.Get(), from, uav);
+      }
+      change(l, plant_store.Get(), uav, read);
+    }
     if (drops_of) {
       for (UINT s = 0; !frame && s < 2; ++s) {
         change(l, particles[s].Get(), read, to);
@@ -1229,6 +1259,17 @@ int picture(UINT frames, double stand, const char* file) {
       l->SetGraphicsRootDescriptorTable(0, shown(base + light_table));
       l->DrawInstanced(4, lamp_count, 0, 0);
       for (int i = 0; i < (lights == 2 ? 2 : 1); ++i) change(l, lamp_shadows[i].Get(), read, to), change(l, lamp_places[i].Get(), read, to);
+    }
+    if (plants) {
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(planted.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + planted_table));
+      for (UINT c = 0; plant_name != ~0u && c < clusters; ++c) {
+        const UINT constants[2] = {plant_now[c], plant_name * clusters + c};
+        l->SetGraphicsRoot32BitConstants(1, 2, constants, 0), l->DrawInstanced(4, 1 + c % 4, 0, 0);
+      }
+      change(l, plant_store.Get(), read, uav);
     }
     if (drops_of) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
