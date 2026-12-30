@@ -256,7 +256,7 @@ table in every game, with about the same experience. This page is written by `sc
 | DLSS Super Resolution and DLAA | **yes** |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Pharos with the user's settings: DLSS preset M"; [README.md](../README.md) "Pharos results" |
 | Quality modes and render scale during play | lab |  | [ENGINE_NOTES.md](ENGINE_NOTES.md) "Render scale (PixelDensity) while the game runs" |
 | FSR 3.1 upscaling | **yes** |  | [FSR.md](FSR.md) "that Origins' world map is clean while panning and zooming"; r94 |
-| DLSS 5 neural rendering | no | Private test with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-29 in a test program on an RTX 5090: works on Direct3D 12 (4K in 4 ms, light network), refused on Direct3D 11, which the game uses. Not in the game yet. | [DLSS5.md](DLSS5.md) "Direct3D 12: works." |
+| DLSS 5 neural rendering | no | Private test with the library from NVIDIA's RTX Remix, which is never shipped. Measured 2026-12-29 in a test program on an RTX 5090: works on Direct3D 12 (4K in 4 ms, light network), refused on Direct3D 11, which the game uses. A lab-only switch goes over Direct3D 12; tested on an AMD card with a stand-in for NVIDIA's part. Not in the game yet. | [DLSS5.md](DLSS5.md) "Direct3D 12: works." |
 | Sharpening with FSR | lab |  | [FSR.md](FSR.md) "FSR's RCAS pass" |
 | DLSS model choice | lab |  | [README.md](../README.md) "DLSS, preset M (DLSS 4.5)" |
 | Clean moving people and vehicles | lab | The game's own motion vectors. | [README.md](../README.md) "decodes the engine's packed" |
@@ -1161,7 +1161,7 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Add: Head-tracked window | Odyssey | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: Head-tracked window | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-display check in Origins |
 | Add: OpenXR headsets | Syndicate, Unity | 3 | 4 | 2 | nobody | the real-headset check in Origins |
-| the lab-only switch over the Direct3D 12 bridge of frame generation, then on and off in the lab *(in progress: worktree-agent-ae1e99236c4f351e6)* | Origins | 3 | 4 | 2 | nobody |  |
+| the bridge on an RTX 50 card, the right input for the network, then on and off in the lab *(in progress: worktree-agent-ae1e99236c4f351e6)* | Origins | 3 | 4 | 2 | nobody |  |
 | Find the game's own words for the phone menus' English labels | Odyssey | 2 | 2 | 2 | nobody |  |
 | Add: Bigger crowds | Syndicate | 3 | 5 | 1 | nobody |  |
 | Add: Bigger crowds | Valhalla | 3 | 5 | 1 | nobody |  |

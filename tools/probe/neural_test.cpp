@@ -1,6 +1,8 @@
 // Does DLSS 5 run through the driver's NGX core, under Pharos's own application number? docs/DLSS5.md, "Next steps". No game, no window: a picture from
 // files (tools/lab/neural-picture), a still one and one that moves sideways, with motion and depth. Run by tools/lab/neural-test.
 //   neural-test.exe standin|nvidia 11|12 [preset]       the Direct3D it uses
+//   neural-test.exe standin|nvidia bridge [preset]      Direct3D 12 for a picture of Direct3D 11, as in Pharos (src/neural/bridge.h), with the time of each way
+//   neural-test.exe standin|nvidia input [preset]       Direct3D 12: is it what we feed it that shifts the colours? One picture, fed in several ways
 // `standin`: _nvngx.dll beside this program (neural_ngx_standin.cpp) instead of the driver's. It proves this test, on a software driver.
 // Every refusal ends the run with the step and the library's own words. Nothing is tried another way then.
 #include <d3d11_4.h>
@@ -20,6 +22,8 @@
 #include <vector>
 
 #include "give_up.h"
+#include "core/log.h"
+#include "neural/bridge.h"
 #include "neural/neural.h"
 
 using Microsoft::WRL::ComPtr;
@@ -120,7 +124,8 @@ nr::Frame<Resource> frame(const ComPtr<Resource> (&t)[4], bool reset) {
   f.depth_inverted = true, f.reset = reset;
   return f;
 }
-constexpr DXGI_FORMAT formats[4] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+DXGI_FORMAT formats[4] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+UINT pixel(int what) { return formats[what] == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4; }  // bytes
 UINT wide(int what) { return what == 0 || what == 3 ? in.width : in.guide_width; }
 UINT tall(int what) { return what == 0 || what == 3 ? in.height : in.guide_height; }
 constexpr float mark[4] = {1, 0, 1, 1};
@@ -273,13 +278,6 @@ struct D3D12 : Backend {
     CHECK(dev->CreateCommandAllocator(q.Type, IID_PPV_ARGS(&allocator)));
     CHECK(dev->CreateCommandList(0, q.Type, allocator.Get(), nullptr, IID_PPV_ARGS(&list))), CHECK(list->Close());
     CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
-    for (int i = 0; i < 4; ++i) {
-      D3D12_RESOURCE_DESC d{};
-      d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, d.Width = wide(i), d.Height = tall(i), d.DepthOrArraySize = d.MipLevels = 1, d.Format = formats[i], d.SampleDesc.Count = 1;
-      d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-      const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_DEFAULT};
-      CHECK(dev->CreateCommittedResource(&where, D3D12_HEAP_FLAG_NONE, &d, resting(i), nullptr, IID_PPV_ARGS(&t[i])));
-    }
     const D3D12_QUERY_HEAP_DESC h{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
     CHECK(dev->CreateQueryHeap(&h, IID_PPV_ARGS(&clocks)));
     stamps = buffer(16, D3D12_HEAP_TYPE_READBACK);
@@ -287,8 +285,19 @@ struct D3D12 : Backend {
     CHECK(dev->CreateDescriptorHeap(&v, IID_PPV_ARGS(&seen)));
     v.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     CHECK(dev->CreateDescriptorHeap(&v, IID_PPV_ARGS(&unseen)));
-    for (auto* x : {seen.Get(), unseen.Get()}) dev->CreateUnorderedAccessView(t[3].Get(), nullptr, nullptr, x->GetCPUDescriptorHandleForHeapStart());
+    textures();
     ngx_init(api, dev.Get());
+  }
+  void textures() {  // as `formats` says now; nothing may be running
+    for (int i = 0; i < 4; ++i) {
+      D3D12_RESOURCE_DESC d{};
+      d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, d.Width = wide(i), d.Height = tall(i), d.DepthOrArraySize = d.MipLevels = 1, d.Format = formats[i], d.SampleDesc.Count = 1;
+      d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      const D3D12_HEAP_PROPERTIES where{D3D12_HEAP_TYPE_DEFAULT};
+      t[i].Reset();
+      CHECK(dev->CreateCommittedResource(&where, D3D12_HEAP_FLAG_NONE, &d, resting(i), nullptr, IID_PPV_ARGS(&t[i])));
+    }
+    for (auto* x : {seen.Get(), unseen.Get()}) dev->CreateUnorderedAccessView(t[3].Get(), nullptr, nullptr, x->GetCPUDescriptorHandleForHeapStart());
   }
   void begin() { CHECK(allocator->Reset()), CHECK(list->Reset(allocator.Get(), nullptr)); }
   void finish() {
@@ -305,7 +314,7 @@ struct D3D12 : Backend {
     x.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
     list->ResourceBarrier(1, &x);
   }
-  static UINT pitch(int what) { return (wide(what) * 4 + 255) & ~255u; }
+  static UINT pitch(int what) { return (wide(what) * pixel(what) + 255) & ~255u; }
   static D3D12_TEXTURE_COPY_LOCATION rows(ID3D12Resource* b, int what) {
     D3D12_TEXTURE_COPY_LOCATION l{};
     l.pResource = b, l.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, l.PlacedFootprint.Footprint = {formats[what], wide(what), tall(what), 1, pitch(what)};
@@ -320,7 +329,7 @@ struct D3D12 : Backend {
     copy = buffer(UINT64(pitch(what)) * tall(what), D3D12_HEAP_TYPE_UPLOAD);
     char* m;
     CHECK(copy->Map(0, nullptr, reinterpret_cast<void**>(&m)));
-    for (size_t y = 0, row = size_t(wide(what)) * 4; y < tall(what); ++y) memcpy(m + y * pitch(what), &b[y * row], row);
+    for (size_t y = 0, row = size_t(wide(what)) * pixel(what); y < tall(what); ++y) memcpy(m + y * pitch(what), &b[y * row], row);
     copy->Unmap(0, nullptr);
     begin();
     change(t[what].Get(), resting(what), D3D12_RESOURCE_STATE_COPY_DEST);
@@ -372,8 +381,8 @@ struct D3D12 : Backend {
     finish();
     const char* m;
     CHECK(copy->Map(0, nullptr, const_cast<void**>(reinterpret_cast<const void**>(&m))));
-    Bytes all(picture.size());
-    for (size_t y = 0, row = size_t(in.width) * 4; y < in.height; ++y) memcpy(&all[y * row], m + y * pitch(3), row);
+    Bytes all(size_t(in.width) * in.height * pixel(3));
+    for (size_t y = 0, row = size_t(in.width) * pixel(3); y < in.height; ++y) memcpy(&all[y * row], m + y * pitch(3), row);
     copy->Unmap(0, nullptr);
     return all;
   }
@@ -395,11 +404,226 @@ bool judge(const char* name, const Bytes& before, const Bytes& after) {
   std::ofstream(std::string(name) + ".rgba", std::ios::binary).write(reinterpret_cast<const char*>(after.data()), std::streamsize(after.size()));
   return double(untouched) < .01 * n && changed;
 }
+
+// ---- `bridge`: the picture is Direct3D 11's, the network runs on Direct3D 12. ----
+int over_the_bridge(const nr::Look& look, bool fences) {
+  D3D11 game;
+  game.start();  // with NGX on Direct3D 11 as well, as in the game
+  ComPtr<ID3D12Device> d12;
+  CHECK(D3D12CreateDevice(game.adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d12)));
+  ngx_init("D3D12", d12.Get());
+  auto* bridge = new nr::Bridge;  // its thread goes on until the process ends
+  const char* const replaced = "NOTE: THE FENCES ARE REPLACED by waiting on the processor: this run says nothing about the real bridge's fences or its times";
+  if (!fences) bridge->replace_fences(), puts(replaced);
+  // The game's depth has a type that isn't fixed, as Origins' has.
+  ComPtr<ID3D11Texture2D> depth11;
+  D3D11_TEXTURE2D_DESC d;
+  game.t[1]->GetDesc(&d);
+  d.Format = DXGI_FORMAT_R32_TYPELESS, d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL;
+  CHECK(game.dev->CreateTexture2D(&d, nullptr, &depth11));
+  game.upload(1, depth), game.ctx->CopyResource(depth11.Get(), game.t[1].Get());
+  const auto refused = [&](const Bytes& before) {
+    printf("REFUSED at: %s: %s (0x%08x)\n", bridge->refused(), why(bridge->why()), unsigned(bridge->why()));
+    if (before.empty()) give_up();
+    // The game goes on with its own picture.
+    game.ctx->CopyResource(game.t[3].Get(), game.t[0].Get());
+    puts(game.result() == before ? "the picture is as it was" : "FAILED: the picture isn't as it was");
+    give_up();
+  };
+  if (!bridge->start(game.dev.Get(), d12.Get(), core)) refused(Bytes());
+  const auto run = [&](const Bytes& p, bool reset, int eye, float pixels, nr::Feed feed = {}) {
+    game.upload(0, p);
+    static float was = -1;
+    if (was != pixels) game.upload(2, motion(pixels)), was = pixels;
+    nr::Frame11 f;
+    f.picture = game.t[0].Get(), f.depth = depth11.Get(), f.motion = game.t[2].Get(), f.guide_width = in.guide_width, f.guide_height = in.guide_height;
+    f.motion_x = float(in.guide_width), f.motion_y = float(in.guide_height), f.depth_inverted = true, f.reset = reset, f.eye = eye, f.feed = feed;
+    if (!bridge->run(game.ctx.Get(), f, look)) refused(p);
+    game.ctx->CopyResource(game.t[3].Get(), game.t[0].Get());
+  };
+  // The stand-in's picture is known to the last bit: the upper left quarter twice. A picture of the frame before would show.
+  const auto wrong = [&](const Bytes& p, const Bytes& got, int off = 0) {
+    size_t bad = 0;
+    for (UINT y = 0; y < in.height; ++y)
+      for (UINT x = 0; x < in.width; ++x) {
+        const bool twice = x >= in.width / 2 && y >= in.height / 2 && x < in.width / 2 * 2 && y < in.height / 2 * 2;
+        const size_t from = (size_t(twice ? y - in.height / 2 : y) * in.width + (twice ? x - in.width / 2 : x)) * 4;
+        int most = 0;
+        for (size_t c = 0; c < 4; ++c) most = std::max(most, std::abs(int(p[from + c]) - int(got[(size_t(y) * in.width + x) * 4 + c])));
+        bad += most > off;
+      }
+    return bad;
+  };
+  bool good = true;
+  const auto say = [&](const char* name) {
+    game.wait();
+    const auto t = bridge->times();
+    printf("time %s: DLSS 5 %.2f ms; copies there %.3f, way there %.3f, way back %.3f, copy back %.3f; the call on the processor %.2f ms (%u frames, the ways from %u)\n", name, t.network, t.copy_in, t.there,
+           t.back, t.copy_out, t.cpu, t.frames, t.comparable);
+  };
+  // Each frame is looked at: every one must be this frame's, none an older one.
+  Bytes p = picture;
+  for (UINT i = 0; i < moving_frames; ++i) {
+    p = shifted(picture, in.width, in.height, UINT(std::lround(double(i * step) * in.width / in.guide_width)));
+    run(p, i == 0, 0, i ? -float(step) : 0);
+    const Bytes got = game.result();
+    if (const size_t bad = standin ? wrong(p, got) : 0) printf("FAILED: frame %u: %zu pixels are wrong\n", i, bad), give_up();
+    if (i + 1 == moving_frames) good &= judge("moving", p, got);
+  }
+  (void)bridge->times();
+  // Without a look in between: the times. The whole of it too, against the same frames without the bridge: Direct3D 11 may move a copy past a time stamp.
+  const auto whole = [&](auto&& frame) {
+    game.wait();
+    const double t = now();
+    for (UINT i = 0; i < 64; ++i) frame(i);
+    game.wait();
+    return (now() - t) / 64;
+  };
+  const double without = whole([&](UINT) { game.upload(0, picture), game.ctx->CopyResource(game.t[3].Get(), game.t[0].Get()); });
+  const double with = whole([&](UINT i) { run(picture, i == 0, 0, 0); });
+  printf("time of a whole frame: %.2f ms with the bridge, %.2f without\n", with, without);
+  say("one picture");
+  good &= judge("still", picture, game.result());
+  printf("memory: the library says %.0f MB\n", double(bridge->memory()) / 1048576);
+  for (UINT i = 0; i < 32; ++i) run(picture, i == 0, 0, 0), run(p, i == 0, 1, 0);
+  say("two eyes");
+  if (standin) {
+    const auto seen = reinterpret_cast<void(__cdecl*)(unsigned, unsigned*, unsigned*)>(reinterpret_cast<void*>(GetProcAddress(core, "neural_standin_seen")));
+    unsigned frames[2]{}, resets[2]{};
+    for (int k = 0; k < 2; ++k) seen(unsigned(k + 1), &frames[k], &resets[k]);
+    printf("eyes: %u frames with %u resets, %u with %u\n", frames[0], resets[0], frames[1], resets[1]);
+    if (frames[0] != moving_frames + 64 + 32 || resets[0] != 3 || frames[1] != 32 || resets[1] != 1 || wrong(p, game.result())) printf("FAILED: the eyes don't have a history each\n"), good = false;
+  }
+  // The other ways to hand it over: the picture must come through them unhurt.
+  for (const auto as : {nr::Feed::code, nr::Feed::light}) {
+    const char* name = as == nr::Feed::code ? "floats" : "linear";
+    for (UINT i = 0; i < 6; ++i) {
+      p = shifted(picture, in.width, in.height, i * 8);
+      run(p, i == 0, 0, 0, {as, true, true});
+      if (const size_t bad = standin ? wrong(p, game.result(), as == nr::Feed::light) : 0) printf("FAILED: %s, frame %u: %zu pixels are wrong\n", name, i, bad), give_up();
+    }
+    (void)bridge->times();
+    for (UINT i = 0; i < 48; ++i) run(picture, i == 0, 0, 0, {as, true, true});
+    say(name);
+    good &= judge(name, picture, game.result());
+  }
+  if (standin) {
+    const auto seen = reinterpret_cast<void(__cdecl*)(unsigned, unsigned*, unsigned*)>(reinterpret_cast<void*>(GetProcAddress(core, "neural_standin_seen")));
+    unsigned a[2], b[2];
+    seen(1, &a[0], &a[1]);
+    for (UINT i = 0; i < 5; ++i) run(picture, false, 0, 0, {nr::Feed::bytes, false, false});
+    seen(1, &b[0], &b[1]);
+    if (b[0] - a[0] != 5 || b[1] - a[1] != 5 || wrong(picture, game.result())) printf("FAILED: without history and depth\n"), good = false;
+  }
+  if (!fences) puts(replaced);
+  puts(good ? "DONE" : "FAILED: a picture wasn't written or didn't change");
+  return good ? 0 : 1;
+}
+
+// ---- `input`: the same picture, fed in several ways, each with a feature of its own. ----
+float bright(float v) { return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); }      // sRGB code to light
+float code(float v) { return v <= .0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - .055f; }  // and back
+unsigned short to_half(float v) {
+  if (!(v > 0)) return 0;
+  int e;
+  const float m = std::frexp(std::min(v, 65504.f), &e);
+  if (e + 14 < 1) return static_cast<unsigned short>(std::lround(std::ldexp(v, 24)));
+  return static_cast<unsigned short>((UINT(e + 14) << 10) + UINT(std::lround((m * 2 - 1) * 1024)));
+}
+float from_half(unsigned short h) {
+  const int e = h >> 10 & 31, m = h & 1023;
+  const float v = e ? std::ldexp(1 + float(m) / 1024, e - 15) : std::ldexp(float(m), -24);
+  return h & 0x8000 ? -v : v;
+}
+int what_we_feed(D3D12& b, Params& p, const nr::Look& usual) {
+  struct Case {
+    const char* name;
+    bool floats, light, every_reset, no_depth;
+    float exposure;
+    nr::Look look;
+  };
+  auto off = usual, no_tone = usual, no_structure = usual;
+  off.intensity = 0, no_tone.tone = 0, no_structure.structure = 0;
+  const Case cases[] = {
+      {"usual", false, false, false, false, 1, usual},           // as the switch does it: finished SDR picture, 8 bits, sRGB code
+      {"again", false, false, false, false, 1, usual},           // does the same thing come out twice?
+      {"reset-always", false, false, true, false, 1, usual},     // without history nothing can drift
+      {"floats", true, false, false, false, 1, usual},           // sRGB code in 16-bit floats, as RTX Remix
+      {"linear", true, true, false, false, 1, usual},            // light instead of code: what we would see if the encoding were wrong
+      {"half-exposure", false, false, false, false, .5f, usual},  // half the light: does it pull towards a brightness of its own?
+      {"all-far", false, false, false, true, 1, usual},          // depth 0 everywhere: is it our made-up depth?
+      {"intensity-0", false, false, false, false, 1, off},       // must give back what went in, or we misunderstand range or format
+      {"tone-0", false, false, false, false, 1, no_tone},
+      {"structure-0", false, false, false, false, 1, no_structure},
+  };
+  constexpr UINT frames = 120;
+  bool good = true;
+  std::ofstream curve("curve.csv");
+  curve << "case,frame,r,g,b\n";
+  for (const auto& c : cases) {
+    formats[0] = formats[3] = c.floats ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+    b.textures();
+    Bytes before = picture;
+    if (c.exposure != 1)
+      for (size_t i = 0; i < before.size(); ++i) if (i % 4 != 3) before[i] = static_cast<unsigned char>(std::lround(255 * code(c.exposure * bright(float(before[i]) / 255))));
+    Bytes fed = before;
+    if (c.floats) {
+      unsigned short table[256], one = to_half(1);
+      for (int i = 0; i < 256; ++i) table[i] = to_half(c.light ? bright(float(i) / 255) : float(i) / 255);
+      fed.resize(before.size() * 2);
+      for (size_t i = 0; i < before.size(); ++i) memcpy(&fed[i * 2], i % 4 == 3 ? &one : &table[before[i]], 2);
+    }
+    b.upload(0, fed), b.upload(1, c.no_depth ? Bytes(depth.size()) : depth), b.upload(2, motion(0)), b.clear();
+    nr::set_create(p, in.width, in.height, c.look);
+    NVSDK_NGX_Handle* h{};
+    const auto made = b.create(p, &h);
+    if (NVSDK_NGX_FAILED(made) || !h) printf("%s\n", c.name), must(made, "create"), give_up();
+    const auto back = [&](const Bytes& raw) {  // to 8-bit code again
+      if (!c.floats) return raw;
+      Bytes all(raw.size() / 2);
+      for (size_t i = 0; i < all.size(); ++i) {
+        unsigned short v;
+        memcpy(&v, &raw[i * 2], 2);
+        const float f = std::clamp(from_half(v), 0.f, 1.f);
+        all[i] = static_cast<unsigned char>(std::lround(255 * (c.light ? code(f) : f)));
+      }
+      return all;
+    };
+    const auto mean = [&](const Bytes& all, double (&m)[3]) {
+      size_t n = 0;
+      m[0] = m[1] = m[2] = 0;
+      for (UINT y = 0; y < in.height; y += 4) for (UINT x = 0; x < in.width; x += 4, ++n) for (int k = 0; k < 3; ++k) m[k] += all[(size_t(y) * in.width + x) * 4 + size_t(k)];
+      for (double& v : m) v /= double(n);
+    };
+    double was[3], now3[3];
+    mean(before, was);
+    printf("feed %s: goes in with %.1f %.1f %.1f; change at frame", c.name, was[0], was[1], was[2]);
+    Bytes last;
+    for (UINT i = 0; i < frames; ++i) {
+      const auto r = b.evaluate(p, h, c.every_reset || i == 0, c.look);
+      if (NVSDK_NGX_FAILED(r)) printf("\n%s, frame %u\n", c.name, i), must(r, "evaluate");
+      const Bytes raw = b.result();
+      last = c.floats && i + 1 < frames && i % 8 ? Bytes() : back(raw);  // the conversion is slow
+      if (last.empty()) continue;
+      mean(last, now3);
+      curve << c.name << ',' << i << ',' << now3[0] - was[0] << ',' << now3[1] - was[1] << ',' << now3[2] - was[2] << '\n';
+      if (i == 0 || i == 8 || i == 32 || i + 1 == frames) printf(" %u: %+.1f %+.1f %+.1f;", i, now3[0] - was[0], now3[1] - was[1], now3[2] - was[2]);
+    }
+    puts("");
+    patience = 15000;
+    const bool changed = judge(c.name, before, last);
+    good &= changed || !c.look.intensity;
+    b.release(h);
+  }
+  puts(good ? "DONE" : "FAILED: a picture wasn't written or didn't change");
+  return good ? 0 : 1;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 3) return printf("FAILED: standin|nvidia 11|12 [preset]\n"), 2;
   freopen("result.txt", "w", stdout);
+  aco::log_init(L"bridge.log");
   setvbuf(stdout, nullptr, _IONBF, 0);
   standin = !strcmp(argv[1], "standin");
   nr::Look look;
@@ -420,9 +644,17 @@ int main(int argc, char** argv) {
   if (ours != standin || library == standin) printf("FAILED: %s\n", standin ? "NVIDIA's library is here, or the core isn't the stand-in" : "no library, or the core isn't the driver's"), give_up();
   GetModuleFileNameW(core, path, MAX_PATH);
   printf("NGX core: %ls\n", path);
+  const bool feed = !strcmp(argv[2], "input");
+  const bool nofence = !strcmp(argv[2], "bridge-nofence");  // the stand-in only: see Bridge::replace_fences
+  if (nofence && !standin) printf("FAILED: the fences are only replaced with the stand-in\n"), give_up();
+  if (nofence || !strcmp(argv[2], "bridge")) {
+    const int code = over_the_bridge(look, !nofence);
+    fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), UINT(code));
+  }
   D3D11 on11;
   D3D12 on12;
-  Backend& b = strcmp(argv[2], "12") ? static_cast<Backend&>(on11) : on12;
+  Backend& b = !feed && strcmp(argv[2], "12") ? static_cast<Backend&>(on11) : on12;
   b.start();
 
   NVSDK_NGX_Parameter* raw{};
@@ -434,6 +666,11 @@ int main(int argc, char** argv) {
   p.get("DLSSNR.MinDriverVersionMajor", &major), p.get("DLSSNR.MinDriverVersionMinor", &minor);
   printf("DLSS 5: available=%d, needs a newer driver=%d (from %u.%u), its first answer %s (0x%08x)\n", available, old_driver, major, minor, why(NVSDK_NGX_Result(first)), unsigned(first));
   if (available == 0) printf("REFUSED at: available\n"), give_up();
+  if (feed) {
+    const int code = what_we_feed(on12, p, look);
+    fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), UINT(code));
+  }
 
   const auto before = used(b.adapter.Get());
   nr::set_create(p, in.width, in.height, look);

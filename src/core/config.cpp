@@ -290,6 +290,10 @@ Config load() {
   c.neural.structure = read_float(L"structure", 0.7f, L"neural");
   c.neural.auto_mask = read_switch(L"auto_mask", true, L"neural");
   c.neural.skin = read_float(L"skin", 0.5f, L"neural");
+  const std::string feed = read_str(L"feed", "bytes", L"neural");
+  c.neural.feed = feed == "light" ? 2 : feed == "code" ? 1 : 0;
+  c.neural.history = read_switch(L"history", true, L"neural");
+  c.neural.depth = read_switch(L"depth", true, L"neural");
 #endif
   c.cloth_mode = read_str(L"mode", "game", L"cloth");
   c.cloth_scale = read_float(L"scale", 1.0f, L"cloth");

@@ -1,6 +1,7 @@
 #pragma once
 // DLSS 5 on the finished picture of the upscaler, before the HUD is drawn over it. An experiment: only in builds with -DPHAROS_NEURAL=ON, which no
-// package is made with, only in the Quiver lab, and only with [neural] enabled=1. docs/DLSS5.md
+// package is made with, only in the Quiver lab, and only with [neural] enabled=1. It runs on frame generation's Direct3D 12 device (neural/bridge.h), so
+// [fg] mode=d3d12 is needed; generated frames themselves may be off. docs/DLSS5.md
 #include <d3d11.h>
 
 namespace aco {
@@ -12,9 +13,9 @@ struct NeuralInputs {
   float motion_x = 0, motion_y = 0;  // times the motion texture = pixels of the guides
   float jitter_x = 0, jitter_y = 0;
   bool reset = false;
-  int eye = 0;
+  int eye = 0;  // each has its own history
 };
-// On the immediate context, with NGX running. True if the picture was replaced. After the first refusal it stays off until the game ends.
+// On the immediate context. True if the picture was replaced. After the first refusal it stays off until the game ends.
 bool neural_pass(ID3D11Device* dev, ID3D11DeviceContext* ctx, const NeuralInputs& in);
 
 }  // namespace aco

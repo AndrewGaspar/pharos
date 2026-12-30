@@ -15,6 +15,7 @@ gpu_faults() {
     grep -iE 'NVRM: Xid|amdgpu.*(page fault|PROTECTION_FAULT|timeout|reset|wedged|coredump|\*ERROR\*)'
 }
 gpu_choose() {
+  [[ -n ${TEST_DRIVER:-} && -r ${TEST_DRIVER:-} ]] || { echo "FAILED: no driver is named; start it through gpu-guard"; exit 2; }  # else Vulkan would offer every card
   export VK_DRIVER_FILES=$TEST_DRIVER
   [[ $GPU != software ]] || export DISABLE_GAMESCOPE_WSI=1 LD_LIBRARY_PATH=$TEST_LIBS
 }

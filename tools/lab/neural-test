@@ -1,9 +1,11 @@
 #!/bin/bash
 # Does DLSS 5 run through the driver's NGX core? tools/probe/neural_test.cpp says what is tried; no game, no window. docs/DLSS5.md
-#   GPU=software|amd|nvidia tools/lab/neural-test PICTURE [11] [12]     SIZE=<of the picture, 1280x720>  SHARE=<depth and motion, 0.667>  PRESET=<2>
-#   tools/lab/neural-test pack FOLDER PICTURE                           all that a run on another machine needs; there: GPU=nvidia FOLDER/run [11] [12]
+#   GPU=software|amd|nvidia tools/lab/neural-test PICTURE [11] [12] [bridge] [bridge-nofence] [input]     SIZE=<of the picture, 1280x720>  SHARE=<depth and motion, 0.667>  PRESET=<2>
+#   tools/lab/neural-test pack FOLDER PICTURE                           all that a run on another machine needs; there: GPU=nvidia FOLDER/run [11] [12] [bridge] [input]
 # software and amd: a stand-in for NVIDIA's NGX core, to prove the test itself. nvidia: the driver's core and NVIDIA's own library, NR_LIBRARY, which is
 # never in this repository or in a package. It has to be allowed, takes the lab's GPU lock, and reads the kernel's log afterwards (tools/lab/gpu-guard).
+# bridge: the picture is Direct3D 11's and the network runs on Direct3D 12, as in Pharos, with the time of each way. input: one picture fed in several ways.
+# bridge-nofence: the same without the two fences between the Directs, for the software driver, which can't share them; no test of the fences or the times.
 # A refusal ends that Direct3D's run; it isn't got round.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -35,7 +37,7 @@ size=${SIZE:-1280x720}
 if [[ -z ${NEURAL_INNER:-} ]]; then
   mkdir -p "$work"
   # gamescope doesn't pass on the exit code: only the last lines count. Under Proton the program needs a display, though it shows nothing.
-  NEURAL_INNER=1 nice "$here/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$here/$(basename "$0")" "$@" 2>&1 | { grep --line-buffered -aE '^(==|DLSS|NGX|card|what|capab|create|the first|picture|time|memory|release|evaluate|still|style|moving|  ngx\||REFUSED|FAILED|DONE|PASSED|  |gpu-guard)' || true; } | tee "$work/report.txt"
+  NEURAL_INNER=1 nice "$here/gpu-guard" gamescope --backend headless -W 640 -H 360 -- "$here/$(basename "$0")" "$@" 2>&1 | { grep --line-buffered -aE '^(==|NOTE|DLSS|NGX|card|what|capab|create|the first|the picture|feed|eyes|picture|time|memory|release|evaluate|still|style|moving|  ngx\||REFUSED|FAILED|DONE|PASSED|  |gpu-guard)' || true; } | tee "$work/report.txt"
   grep -qx PASSED "$work/report.txt" && grep -q '^gpu-guard: .*no fault' "$work/report.txt" || { echo "FAILED: the run didn't pass"; exit 1; }
   exit 0
 fi
@@ -63,6 +65,7 @@ once() {  # NAME API: one run in its own folder; true if it came to its end
   timeout -k 5 "$limit" "$proton/proton" run "$dir/neural-test.exe" "$who" "$2" "${PRESET:-2}" > output.txt 2> errors.txt || true
   tr -d '\r' < result.txt || true
   rm -f nvngx_dlssnr.dll  # a link; NVIDIA's file stays where it was
+  tr -d '\r' < bridge.log 2>/dev/null | sed -n 's/^.*\] neural: /  bridge: /p' || true
   if grep -qax DONE <(tr -d '\r' < result.txt); then "$picture" look "$dir" | sed 's/^/  /'; return 0; fi
   if grep -qa '^REFUSED' result.txt; then echo "  the logs of NGX, if any, are in $dir"; return 1; else echo "FAILED: it ended early; look at $dir before you repeat it"; tail -5 errors.txt | sed 's/^/  /'; fi
   return 2
@@ -78,7 +81,7 @@ if [[ $who == standin && $good == 1 ]]; then  # the test must also notice what g
   for step in start available create evaluate; do
     export NEURAL_REFUSES=$step
     if once "refuses-$step" "${1:-11}" > "$work/refuses-$step.txt"; then echo "FAILED: it didn't notice that '$step' was refused"; good=0
-    elif ! grep -q '^REFUSED at' "$work/refuses-$step.txt"; then echo "FAILED: '$step' ended in another way than refused"; good=0
+    elif grep -q '^FAILED' "$work/refuses-$step.txt" || ! grep -q '^REFUSED at' "$work/refuses-$step.txt"; then echo "FAILED: '$step' ended in another way than refused"; good=0
     else echo "== refused at '$step': $(grep -a '^REFUSED' "$work/refuses-$step.txt")"; fi
   done
   [[ $good == 0 || $GPU != software ]] || gpu_passed "$files/neural-test.exe"

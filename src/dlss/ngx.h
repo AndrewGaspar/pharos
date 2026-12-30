@@ -51,9 +51,8 @@ bool initialized();
 bool dlss_available();
 
 Params alloc_params();
-Params capability_params();  // with what the core knows of each feature; destroy_params as well
 void destroy_params(Params& p);
-NVSDK_NGX_Handle* create_feature(ID3D11DeviceContext* ctx, NVSDK_NGX_Feature feature, Params& p, NVSDK_NGX_Result* result = nullptr);
+NVSDK_NGX_Handle* create_feature(ID3D11DeviceContext* ctx, NVSDK_NGX_Feature feature, Params& p);
 NVSDK_NGX_Result evaluate(ID3D11DeviceContext* ctx, NVSDK_NGX_Handle* h, Params& p);
 void release_feature(NVSDK_NGX_Handle* h);
 

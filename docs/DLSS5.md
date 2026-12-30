@@ -2,7 +2,8 @@
 
 Status, 2026-12-29: **DLSS 5 runs through NVIDIA's own driver core under Proton on Direct3D 12, in our test program on an
 RTX 5090. On Direct3D 11, which Origins uses, it is refused.** It has not run in a game yet. Pharos has a switch that only a
-special build contains; it is for Direct3D 11, so it can't work as it is. See "On the card". The person who owns this project decided on 2026-12-29 that the
+special build contains; it now hands the picture to Direct3D 12 and back, and has only been tested with a stand-in for
+NVIDIA's part ("The bridge"). The person who owns this project decided on 2026-12-29 that the
 library from NVIDIA's RTX Remix may be used for a private test with Origins, although the licence doesn't clearly allow
 it, and that our own code and notes may be published. NVIDIA's libraries never go into this repository, a release or a
 package. A check that refuses us is reported, not got round.
@@ -107,6 +108,8 @@ What they add to the call (reported, and consistent between Q2RTX-MOD, d2r-engin
   `SkinStructureStrength` and `UICorrection` per frame.
 - Preset 2 is the light, fast network, which Remix always uses; 1 is the full one; 0 is the library's choice.
 - The picture should be sRGB-encoded, as in an SDR game. Fed linear colour, it swung between red and washed-out blue.
+  Remix gives it a tone-mapped picture between 0 and 1 in that code, in 16-bit floats, with motion in pixels and jitter.
+- For a still picture d2r-engine resets the history on every frame.
 - The library itself states the card it needs: architecture 0x1B0, RTX 50. NGX can be asked for that before anything is
   created, which makes a good first question for the test.
 
@@ -137,7 +140,7 @@ Three routes:
 
 1. **NGX on Direct3D 11**, as Pharos calls super resolution. Refused (measured).
 2. **NGX on Direct3D 12** beside the game, as our frame generation does. **The way to go**: the call works in the test program
-   (measured), and frame generation has solved the border. It costs copies, whose time isn't measured for this use.
+   (measured), and frame generation has solved the border. It costs copies, whose time isn't measured on a card yet.
 3. **NGX on Vulkan** on DXVK's device, which is what Remix does on Windows. Our Vulkan route for frame generation never
    wrote its picture under Proton (FRAME_GENERATION.md, "Vulkan route"), so this is the riskiest.
 
@@ -190,15 +193,42 @@ getting darker after its first frame (mean brightness -2.0, then -4.3 of 255), s
 
 **This is no verdict on the look**: the depth was made up, the picture was small and enlarged, and nothing moved as in a game.
 
-**In Pharos**, `src/neural/pass.cpp` puts DLSS 5 behind super resolution, before the HUD, on Direct3D 11. It is only in builds
-with `-DPHAROS_NEURAL=ON`, which `scripts/package` refuses; it works only in the lab, and only with `[neural] enabled=1`. The
-first refusal switches it off until the game ends. It compiles and has never run; since Direct3D 11 is refused, it would only
-switch itself off. `tools/lab/neural-mod` makes the folder for
-the lab, outside the repository.
+That darkening was seen only at 2560x1440 with the first model; at 1280x720 and 4K the picture stayed the same. The cause is
+not known. The test's picture has the encoding Remix uses, and its first frame had a reset; it differs in having 8 bits, no
+jitter and a made-up depth. `neural-test input` feeds one picture in ten ways to find out (floats, linear light, half the
+exposure, a reset on every frame, no depth, and intensity, tone or structure at 0). It has only run with the stand-in.
+
+### The bridge
+
+**In Pharos**, `src/neural/pass.cpp` puts DLSS 5 behind super resolution, before the HUD. It is only in builds with
+`-DPHAROS_NEURAL=ON`, which `scripts/package` refuses; it works only in the lab, and only with `[neural] enabled=1`.
+`tools/lab/neural-mod` makes the folder for the lab, outside the repository. It has never run in the game.
+
+`src/neural/bridge.cpp` copies picture, depth and motion into textures shared with the Direct3D 12 device of frame generation
+(so it needs `[fg] mode=d3d12` on an NVIDIA card; generated frames may be off), runs DLSS 5 on a queue of its own, and
+Direct3D 11 waits on the GPU for the result, which it needs in the same frame.
+
+- **3D**: each eye has its own feature, and so its own history, and pays the full time.
+- **A refusal** switches it off until the game ends and leaves the game's picture as it was. If Direct3D 12 doesn't finish within
+  3 seconds (30 at the start), a watching thread lets the game go on without it.
+- **Times**: the log gives the copies, the way there, DLSS 5 and the way back separately (`perf: neural gpu ms`).
+- `feed=bytes|code|light`, `history` and `depth` change what the network is given, for what `input` shows on the card.
+
+**In software** (measured 2026-12-29 with the stand-in, 1280x720 and 2560x1440, lavapipe): every moving frame came back as this frame's,
+bit for bit (within 1 of 255 for linear light); the two eyes kept a history each; a staged refusal left the picture unchanged.
+**The two fences between Direct3D 11 and 12 were not part of that run**: the software driver can't share fences ("Shared fences
+not supported by Vulkan host"), so the test (`neural-test bridge-nofence`) waits on the processor instead, and says so in its log.
+
+**On an AMD card with the real fences** (measured the same evening: Radeon 890M, RADV, GE-Proton11-12, the stand-in, once at 1280x720
+and once at 2560x1440): the same checks passed, without a word from the kernel about the card. At 2560x1440 a whole frame took
+3.4 ms with the bridge and 1.5 ms without, and 0.6 ms of the difference was the stand-in's own copying. The two ways took 0.16
+and 0.85 ms, the copies there 0.7 ms; the copy back shows 0.000 ms, so Direct3D 11 seems to do it outside the two time stamps, and
+only the whole frame is to be trusted for it. These are an integrated card's times; the RTX 5090's aren't measured.
 
 ## Next steps
 
-1. Move the switch to Direct3D 12, over the bridge that our frame generation has; first with the stand-in in software.
-2. Origins in the lab with the switch on and off: pictures with the game's real depth and motion, frame times, flicker.
-3. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
+1. The bridge on the RTX 5090 with NVIDIA's library, and the times of each way.
+2. The ten ways of feeding on the RTX 5090; the switch gets the one that is right.
+3. Origins in the lab with the switch on and off: pictures with the game's real depth and motion, frame times, flicker.
+4. A public release with DLSS 5 in it would need NVIDIA's SDK or its consent, or a user who brings the library; that is a
    separate decision.

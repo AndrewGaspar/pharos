@@ -60,12 +60,13 @@ bool has(const NVSDK_NGX_Parameter* p, const char* names) {
 struct Feature {
   unsigned id = 1, width, height;
 };
+unsigned g_features, g_frames[8], g_resets[8];  // for each feature in the order they were made
 NVSDK_NGX_Result create(NVSDK_NGX_Feature which, NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle** out) {
   if (which != 18) return NVSDK_NGX_Result_FAIL_FeatureNotSupported;
   if (refuses("create")) return NVSDK_NGX_Result_FAIL_PlatformError;
   if (!of(p).values.count("DLSSNRGetStatsCallback")) return NVSDK_NGX_Result_FAIL_UnableToInitializeFeature;  // only the capability parameters will do
   if (!has(p, "Width:u Height:u Hint.Render.Preset:i")) return NVSDK_NGX_Result_FAIL_InvalidParameter;
-  *out = reinterpret_cast<NVSDK_NGX_Handle*>(new Feature{1, value<unsigned>(p, "DLSSNR.Width"), value<unsigned>(p, "DLSSNR.Height")});
+  *out = reinterpret_cast<NVSDK_NGX_Handle*>(new Feature{++g_features, value<unsigned>(p, "DLSSNR.Width"), value<unsigned>(p, "DLSSNR.Height")});
   return NVSDK_NGX_Result_Success;
 }
 bool frame_ok(const Feature* f, const NVSDK_NGX_Parameter* p, char resource) {
@@ -106,6 +107,9 @@ NVSDK_NGX_Result needs(NVSDK_NGX_FeatureRequirement* out) { out->FeatureSupporte
   EXPORT(NVSDK_NGX_Result) NVSDK_NGX_##API##_GetFeatureRequirements(IDXGIAdapter*, const NVSDK_NGX_FeatureDiscoveryInfo*, NVSDK_NGX_FeatureRequirement* out) { return needs(out); }                \
   EXPORT(NVSDK_NGX_Result) NVSDK_NGX_##API##_ReleaseFeature(NVSDK_NGX_Handle* h) { delete reinterpret_cast<Feature*>(h); return NVSDK_NGX_Result_Success; }
 EXPORT(int) neural_standin() { return 1; }  // so that nobody takes it for the driver's
+// How many frames, and how many of them without history, the nth feature (from 1) has had: does each eye have its own?
+EXPORT(void) neural_standin_seen(unsigned n, unsigned* frames, unsigned* resets) { *frames = g_frames[n % 8], *resets = g_resets[n % 8]; }
+void seen(const Feature* f, const NVSDK_NGX_Parameter* p) { ++g_frames[f->id % 8], g_resets[f->id % 8] += value<int>(p, "DLSSNR.Reset") != 0; }
 BOTH(D3D11, ID3D11Device)
 BOTH(D3D12, ID3D12Device)
 EXPORT(NVSDK_NGX_Result) NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext*, NVSDK_NGX_Feature f, NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle** h) { return refuses("create-11") ? NVSDK_NGX_Result_FAIL_PlatformError : create(f, p, h); }
@@ -124,6 +128,7 @@ EXPORT(NVSDK_NGX_Result) NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandLi
   const auto* f = reinterpret_cast<const Feature*>(h);
   if (refuses("evaluate")) return NVSDK_NGX_Result_FAIL_PlatformError;
   if (!frame_ok(f, p, '2')) return NVSDK_NGX_Result_FAIL_InvalidParameter;
+  seen(f, p);
   auto *in = value<ID3D12Resource*>(p, "DLSSNR.Color"), *out = value<ID3D12Resource*>(p, "DLSSNR.Output");
   const auto change = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
     D3D12_RESOURCE_BARRIER x{};

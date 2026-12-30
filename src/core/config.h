@@ -53,6 +53,8 @@ struct NeuralConfig {  // [neural]: DLSS 5, an experiment for the lab (neural/pa
   int preset = 2, style = 0;
   float intensity = 1.0f, tone = 0.3f, structure = 0.7f, skin = 0.5f;
   bool auto_mask = true;
+  int feed = 0;  // neural::Feed: bytes | code | light
+  bool history = true, depth = true;
   bool operator==(const NeuralConfig&) const = default;
 };
 #endif
