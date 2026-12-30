@@ -975,7 +975,17 @@ Tests: `eyes-test`, the cases `plants-*`, where the eye's place decides the orde
   matrix to the frame before knows that frame's shift. The history still begins anew if a frame was left out, if DLSS begins anew, if the distance or the groups change, if the eyes change sides, and with the HUD's way.
   The log says which: `the history begins (...)`.
 - **`[stereo] max_crossed`**, percent of the picture's width, 0 = off: the rule of "Close-ups and long lenses". The depth is looked at in every frame, 18 rows of 60 places of the left eye's; it is used only at a cut, after the card
-  is idle. *Not tested:* a card that isn't idle in time. *Known limit:* a zoom without a cut, slower than 1.25 times a frame, changes nothing until the next cut.
+  is idle, and only looks at the new shot whose lists were sent count. If the lens glides back into play without a cut, the distance comes back in one step after half a second. *Not tested:* a card that isn't idle in time.
+  *Known limit:* a zoom into a close-up without a cut, slower than 1.25 times a frame, changes nothing until the next cut.
+- *Tested in software,* each with dev.8's DLL too, where it fails: plants (at most 8 pixels differ, instead of 5,803), a figure in a new buffer (no new start), a screen that comes nearer (the history goes on, no generated picture is missing),
+  a cut to a long lens with and without something near (13.1, 21.9 and 18.0 mm apart, as calculated), a cut that only the lens tells, the next frame's DLSS recorded early, a glide back into play. The picture of a camera that stands there anyway is the measure.
+
+### The interface, written down for some frames (30 December 2026)
+
+*Built and tested in software, not run in the game.* For the rule that puts markers at their target's depth: `[eyes] interface_keep=1` at the start, then `interface=N` with a new number N at any time while 3D is on. For `interface_frames` frames (120)
+each call of the interface's shader (`watch interface`) is written to `interface-N/frames.jsonl` beside the log: its block, vertices, indices, list of elements and masks, textures by number and size, the target, and the main camera of that frame.
+Each distinct content is a file in `buffers/`; a gigabyte is the most. `tools/lab/eyes-interface` reads it. It reads only what the CPU has written, so what the card itself writes into such a buffer is called unknown.
+Off by default, and it changes nothing in the picture. *The folder holds pieces of the game: it stays out of the repository.*
 
 ### Steps to get there
 
