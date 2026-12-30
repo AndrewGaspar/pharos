@@ -310,12 +310,17 @@ class Launch:
         def sizes(place):
             for i, size in enumerate(("window", "width", "window")):
                 if i: self.do("set", I, f"pharos:[stereo]eye_size={size}", "--wait"); self.pause(6)  # the new size and the eyes' histories
-                self.look(f"{place} {i + 1} {size}", 4)
-        j = json.loads(self.do("call", I, "eyewidth"))
-        if not j.get("result", j).get("ready"): raise Stop(1, "this build has no eye_size=width here: see 'eye width' in the log")
+                before = patch(); self.look(f"{place} {i + 1} {size}", 4); after = patch()
+                halved, others = (after[k] - before[k] for k in ("halved", "other_cameras"))
+                say(f"{place} {size}: {halved} cameras halved, {others} others built")
+                if size == "width" and others and not halved: wrong.append(f"{place}: none of {others} cameras was halved")
+        wrong = []
+        def patch(): j = json.loads(self.do("call", I, "eyewidth")); return j.get("result", j)
+        if not patch().get("ready"): raise Stop(1, "this build has no eye_size=width here: see 'eye width' in the log")
         sizes("save")
         self.do("key", I, "i"); self.pause(3); sizes("inventory"); self.do("key", I, "Escape"); self.pause(3)
         self.step("teleport far", lambda: self.go("siwa-buried-hall")); sizes("torches")
+        if wrong: raise Stop(1, "eye_size=width doesn't find the main camera: " + "; ".join(wrong))
     def back(self): self.step("teleport back", lambda: self.go("--", *(f"{v:.2f}" for v in self.home["player"][:3])))
     def flat(self):
         units = self.set.get("world.npc_units") or re.search(r"^npc_units=(\S+)", (mod / "pharos.ini").read_text(), re.M)[1]

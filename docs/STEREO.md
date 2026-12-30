@@ -1055,6 +1055,9 @@ rounding of the render size, outside that mode, so this change stays in whatever
   stretched copy, as with `half`. The LOD bias follows render width / output width, the same ratio as with whole eyes.
 - `temporal.cpp` keeps histories per eye only for textures with the picture's shape. The scene's are half as wide now, so with `width` that shape counts too. Without this both
   eyes would have shared the engine's own histories (found by reading; the design above didn't name it).
+- When `width` or `auto` is chosen and the patches aren't in, "3D on this display" on the options page says that eyes are drawn at the whole width.
+- The jitter needs nothing: the engine divides it by the halved width (static; ENGINE_NOTES.md). The lab verb `eyewidth` returns the last 24 frames' jitter, as drawn (from the
+  view-projection) and as the upscaler was told, for the check below.
 
 **4. What nobody can tell from the code:** passes that work in pixels, not in angles, become up to twice as wide sideways. Bloom is the first suspect (its chain starts from the
 render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets. FSR 3.1's upscaler computes the view's
@@ -1070,8 +1073,9 @@ tools/lab/world-look --on HOST eyes head.mode=off     # a story save, about 5
 ```
 
 - `width`: `window`, `width` and `window` again at Quality in one place: sizes in the log (1282x1440 to 1920x2160 expected), GPU time (10.1 ms against 12.9 is the forecast), pictures,
-  a walk, the map and the pause menu; the harbour of Alexandria the same way; `half`, `auto`, 3D off and on during play, each with its sizes and the eyes' histories; Frame Generation.
+  a walk, the map and the pause menu; the jitter as drawn against the jitter the upscaler is told, in pixels, with whole eyes and half ones (the height is the control); the harbour of Alexandria the same way; `half`, `auto`, 3D off and on during play, each with its sizes and the eyes' histories; Frame Generation.
 - `eyes`: the same three at the save, in the inventory with its figure (is that the main camera?) and at the torches of the buried hall (is the glow round?).
+- Both fail when the patch halves no camera while others are built (the inventory's might not be the list's first).
 - `half-check widthfsr` is a third, 4 minutes: FSR.
 - By eye, later: haze with light shafts, photo mode, a cutscene, Senu's targets.
 

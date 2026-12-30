@@ -281,6 +281,7 @@ class Launch:
             if m := self.wait_log("(?s)" + learned, since if change else 0, 30): step["notes"].append(f"{m[1]} temporal resources found, {m[2]} with copies, some of {got.split()[0]}")
             else: self.wrong(f"no temporal resources of {got.split()[0]} found within 30 s")
         self.pause(3)
+        if narrow: self.halved()
         say(f"{name}: {got}" + "".join("  !! " + w for w in step["wrong"]))
         return step
     def wrong(self, what): self.steps[-1]["wrong"].append(what)
@@ -358,9 +359,9 @@ class Launch:
             if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
     def width_(self):
         if not self.eyewidth()["ready"]: self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["eye_size=width isn't there: " + self.eyewidth()["why"]], "notes": []}); return
-        self.step("window quality"); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape")
-        self.step("width quality", stereo_eye_size="width"); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
-        self.steps[-1]["notes"].append(f"the patch: {self.eyewidth()}")
+        self.step("window quality"); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape")
+        self.step("width quality", stereo_eye_size="width"); self.jitter(); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
+        self.steps[-1]["notes"].append("the patch: " + ", ".join(f"{k} {v}" for k, v in self.eyewidth().items() if k != "jitter"))
         self.step("window quality again", stereo_eye_size="window"); self.stand(1, 10); self.walk()
         self.do("teleport", I, "alexandria-port", timeout=150); self.pause(6)
         for name, eye in (("harbour window", "window"), ("harbour width", "width"), ("harbour window again", "window")):
@@ -374,6 +375,22 @@ class Launch:
         self.step("width quality", stereo_eye_size="width"); self.stand(1, 8)
         for s in self.steps:
             if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
+    def halved(self):  # the patch still finds the main camera
+        a = self.eyewidth(); self.pause(1); b = self.eyewidth()
+        if b["halved"] == a["halved"]: self.wrong(f"no camera halved within a second, {b['other_cameras'] - a['other_cameras']} others built")
+    def jitter(self):  # does the picture move by as many pixels as the upscaler is told? The height is the control: it isn't halved
+        rows = self.eyewidth()["jitter"]
+        def fit(axis, lag):  # pixels drawn = k * pixels told, and what that leaves over
+            drawn = [r[axis] * r[2 + axis] / 2 for r in rows][max(0, -lag):]; told = [r[4 + axis] for r in rows][max(0, lag):]
+            pairs = list(zip(drawn, told)); all2 = sum(t * t for _, t in pairs)
+            if len(pairs) < 12 or all2 < .1: return 0, 9
+            k = sum(d * t for d, t in pairs) / all2
+            return k, (sum((d - k * t) ** 2 for d, t in pairs) / all2) ** .5
+        lag = min(range(-4, 5), key=lambda n: fit(1, n)[1])  # the engine records ahead: the frame that fits in height
+        (x, rest_x), (y, rest_y) = fit(0, lag), fit(1, lag)
+        self.steps[-1]["notes"].append(f"jitter drawn / told: {x:+.3f} across, {y:+.3f} down (left over {rest_x:.3f}, {rest_y:.3f}; {len(rows)} frames, {lag:+} apart)")
+        if rest_y > .1 or abs(abs(y) - 1) > .05: self.wrong("the jitter's check doesn't work: the height doesn't fit")
+        elif rest_x > .1 or abs(abs(x) - 1) > .05: self.wrong(f"the picture moves {abs(x):.2f} of what the upscaler is told across")
     def eyewidth(self): j = json.loads(self.do("call", I, "eyewidth")); return j.get("result", j)
     def rates(self, s, since):  # Frame Generation's, from the log since then
         rates = re.findall(r"perf: fg real ([\d.]+) fps \+ generated ([\d.]+) fps = ([\d.]+) presents/s \(fail (\d+)", self.log()[since:])

@@ -490,12 +490,16 @@ bool show_pair(IDXGISwapChain* sc, bool whole) {
   const Flat* fault = S.fault;
   if (whole && !fault && !S.gate.tagged() && S.gate.wants_frames() && !prepared(sc)) fault = &kBroken;
   const bool pair = S.gate.step(at, fault, whole, now) == ShowGate::State::pair;
-  char text[160];
+  char text[256];
   int n = pair ? snprintf(text, sizeof text, "on, %ux%u for each eye", S.shown_w / 2, S.shown_h)
                : snprintf(text, sizeof text, "flat: %s", S.gate.why()->why);
   // Half the window's width is all an eye gets, so a small game size costs twice.
   if (pair && (at.width > int(S.shown_w) + 2 || at.height > int(S.shown_h) + 2))
-    snprintf(text + n, sizeof text - n, "; %dx%d if the game is set to %dx%d", at.width / 2, at.height, at.width, at.height);
+    n += snprintf(text + n, sizeof text - n, "; %dx%d if the game is set to %dx%d", at.width / 2, at.height, at.width, at.height);
+  // Asked for half the width, and the game's code isn't what the patches expect.
+  if constexpr (title::origins)
+    if (const std::string& eye = config().stereo_eye_size; pair && (eye == "width" || eye == "auto") && !eye_width_ready())
+      snprintf(text + n, sizeof text - n, "; drawn at the whole width, since half needs version 1.62 of the game");
   show_status(text);
   return pair;
 }

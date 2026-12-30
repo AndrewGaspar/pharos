@@ -23,10 +23,12 @@
 #include "rig/local_lights.h"
 #include "rig/occlusion.h"
 #include "core/hook.h"
+#include "core/lab.h"
 #include "core/log.h"
 #include "core/vtidx.h"
 #include "stereo/record.h"
 #include "stereo/cursor.h"
+#include "stereo/eye_width.h"
 #include "stereo/geometry.h"
 #include "stereo/markers.h"
 #include "stereo/stereo.h"
@@ -1345,6 +1347,11 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
         if (std::fabs(src[kProj + 1].y) > 4.0f) zoom_seen.store(true, std::memory_order_relaxed);
         for (int e = 0; e < 2; ++e) eye_params(src, offset(e, m00), geometry.convergence, &mv.eye[e]);
         fill_main(mv, src);
+        if constexpr (title::origins) {
+          // clip.w is -z of the view, so rows x and y times row w are minus the projection's third column, plus the jitter.
+          if (static const bool lab = lab_active(); lab)
+            eye_width_drawn(dot3(src[kViewProj], &src[kViewProj + 3].x) + src[kProj].z, dot3(src[kViewProj + 1], &src[kViewProj + 3].x) + src[kProj + 1].z);
+        }
         cs->last_main = mv;
         note_main(src, mv);
         memcpy(l, src, size);

@@ -335,6 +335,11 @@ would see the whole width if only the slot's wrapper changed it later in the fra
 | 92dd9c | writes the size as text | shows 1280x1440 |
 | **170a1d0 (170a2f7), the fog's light masks,** from 16f37a0 in slot 36b0430 | **builds its own projection from +0x264 (field of view) and width / height** | **wrong: half as wide a view.** Needs the aspect at +0x304 |
 
+**The jitter** is divided by the same width (static, not measured yet). 16a36d0 fills the object `GfxPipelineOptions` (at 43e8fd0): render rect to +0x2c / +0x30,
+output to +0x38 / +0x3c, and its render size again to +0x40 / +0x44 (times the factor from a7f910 while +0x23 is set and +0x20 isn't). b06550 picks the frame's jitter in pixels from a
+table (+0x24 chooses its length), b21fc0 and b1b420 put it into the pass's constants at +0x580 / +0x584, and b2c050 adds 2x / +0x40 and -2y / +0x44 to the
+projection before it is multiplied with the view (af2380 likewise). 16a36d0 reads the camera's rect after the builder, so +0x40 is the halved width.
+
 The table lists what a search of the code for the two offsets found and what the surrounding instructions say; a reader that
 gets the rect through a pointer would be missing from it. Built as `[stereo] eye_size=width`, not run: STEREO.md, "Half width in Origins".
 

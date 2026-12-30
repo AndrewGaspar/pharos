@@ -83,8 +83,8 @@ bool screen_like(UINT w, UINT h) {
   if (w <= 2 && h <= 2) return true;
   const float shape = float(w) / float(h) / g_aspect;
   if (std::fabs(shape - 1.0f) < 0.06f) return true;
-  // The scene is drawn half as wide, the picture the game finishes is not.
-  return stereo_eye_size() == EyeSize::width && std::fabs(shape * 2 - 1.0f) < 0.06f;
+  // The scene is drawn half as wide, the picture the game finishes is not. (Not a square: half of a 2:1 window is one too.)
+  return stereo_eye_size() == EyeSize::width && w != h && std::fabs(shape * 2 - 1.0f) < 0.06f;
 }
 
 bool usable(ID3D11Resource* r, UINT64* bytes) {

@@ -3,6 +3,7 @@
 #include "stereo/stereo.h"
 #include "stereo/camera.h"
 #include "stereo/cursor.h"
+#include "stereo/eye_width.h"
 #include "stereo/temporal.h"
 #include "core/ctxgate.h"
 
@@ -28,6 +29,7 @@
 #include "core/latency.h"
 #include "core/config.h"
 #include "core/ctxhooks.h"
+#include "core/lab.h"
 #include "core/last_step.h"
 #include "core/log.h"
 #include "dlss/kernels.h"
@@ -1054,6 +1056,8 @@ bool on_taa(ID3D11DeviceContext* ctx) {
   job->render_h = rh;
   job->jitter_x = tc.sub_pixel_jitter[0];
   job->jitter_y = tc.sub_pixel_jitter[1];
+  if constexpr (title::origins)
+    if (static const bool lab = lab_active(); lab) eye_width_told(rw, rh, job->jitter_x, job->jitter_y);
   job->frame = S.frame.load();
   job->resize_generation = generation;
   job->cam = cam;

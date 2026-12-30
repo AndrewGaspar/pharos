@@ -3,10 +3,13 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -46,6 +49,14 @@ const char* g_why = "not tried";
 std::atomic<bool> g_ready{false};
 std::atomic<uint32_t> g_halved{0}, g_others{0};  // cameras built while `width` was in effect
 std::atomic<uint32_t> g_from{0}, g_to{0};        // the last halved width, before and after
+
+// The last frames' jitter, for the lab: as drawn (clip space) and as the upscaler was told (pixels). The two may be
+// some frames apart, since the engine records ahead.
+struct Jitter { float drawn[2]; unsigned size[2]; float told[2]; };
+std::mutex g_jitter_mutex;
+Jitter g_jitter[24]{};
+unsigned g_jitters = 0;
+float g_drawn[2]{};
 
 template <typename T>
 T& at(Address a) { return *reinterpret_cast<T*>(a); }
@@ -130,6 +141,18 @@ const char* install() {
 }
 }  // namespace
 
+void eye_width_drawn(float x, float y) {
+  // Passes that aren't jittered use the camera too.
+  if (std::fabs(x) + std::fabs(y) < 1e-6f) return;
+  std::lock_guard lock(g_jitter_mutex);
+  g_drawn[0] = x, g_drawn[1] = y;
+}
+
+void eye_width_told(unsigned width, unsigned height, float x, float y) {
+  std::lock_guard lock(g_jitter_mutex);
+  g_jitter[g_jitters++ % std::size(g_jitter)] = {{g_drawn[0], g_drawn[1]}, {width, height}, {x, y}};
+}
+
 bool eye_width_ready() { return g_ready.load(std::memory_order_relaxed); }
 
 void eye_width_init() {
@@ -141,11 +164,19 @@ void eye_width_init() {
   if (!lab_active()) return;
   // eyewidth: whether the patch is in, and what it did.
   lab_verb("eyewidth", [](const std::vector<std::string>&, bool&) -> std::string {
-    char s[256];
-    snprintf(s, sizeof(s), "{\"ready\":%s,\"why\":\"%s\",\"on\":%s,\"halved\":%u,\"other_cameras\":%u,\"from\":%u,\"to\":%u}",
+    char s[320];
+    snprintf(s, sizeof(s), "{\"ready\":%s,\"why\":\"%s\",\"on\":%s,\"halved\":%u,\"other_cameras\":%u,\"from\":%u,\"to\":%u,\"jitter\":[",
              eye_width_ready() ? "true" : "false", g_why, stereo_eye_size() == EyeSize::width ? "true" : "false", g_halved.load(),
              g_others.load(), g_from.load(), g_to.load());
-    return s;
+    std::string all = s;
+    std::lock_guard lock(g_jitter_mutex);
+    constexpr unsigned n = std::size(g_jitter);
+    for (unsigned i = g_jitters > n ? g_jitters - n : 0, first = i; i < g_jitters; ++i) {  // oldest first
+      const Jitter& j = g_jitter[i % n];
+      snprintf(s, sizeof(s), "%s[%.7f,%.7f,%u,%u,%.5f,%.5f]", i == first ? "" : ",", j.drawn[0], j.drawn[1], j.size[0], j.size[1], j.told[0], j.told[1]);
+      all += s;
+    }
+    return all + "]}";
   });
 }
 }  // namespace aco
