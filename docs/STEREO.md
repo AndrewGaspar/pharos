@@ -1114,9 +1114,16 @@ it can't happen. The library now loads at the start in 3D too, as with a flat pi
 - **Frame Generation in 3D** at half width: 64.9 drawn and 64.9 generated pictures a second (r42). Switching it on for the first time stops the picture for 1.2 s: NVIDIA's library needs 1.1 s to
   create the feature, and did in earlier runs with a flat picture too.
 
-**Known fault: blurred lights are twice as wide.** With `width` the spots of the depth of field are twice as wide as high (r40, inventory, live: about 57x27 pixels against 28x28, each eye spread back to 3840 across). It probably counts in pixels (inferred, not read).
-The dim dots behind the inventory are as wide and three to four times fainter; one picture for each size doesn't tell how much of that is the animation. The glow at the hall's bright windows looks the
-same in both sizes. Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has the round spots.
+**Known fault: blurs are too wide sideways.** Some passes blur by steps of one pixel of their texture, given as a share of its width. With `width` such a step covers twice as much of the monitor sideways.
+
+- **Depth of field** (live, r40, inventory): a blurred light is about 57x27 pixels against 28x28 with `window`, each eye spread back to 3840 across. The dim dots behind the inventory are as wide and three to
+  four times fainter; twice the area explains half of the brightness, and one picture for each size doesn't tell whether the rest is the animation. Read in the shaders (static): `DOFBokehBlur*Pass` moves by
+  the radius in pixels (at most 64) times `blurDir0..2`, constants of the block `DOFCommon`.
+- **Glow** (live, r40, the hall's bright windows): sideways it reaches 1.7 to 1.9 times as far. 10 pixels left of the edge the brightness is 75.5 with `window`, 97.5 with `width` and 75.6 with `window`
+  again, 30 pixels left 39.0, 55.0 and 38.8. Upwards the three agree within one or two levels. Read in the shaders (static): `BloomPass`, `BloomFilterPass` and `GaussianBloom7Pass` add
+  `sampleOffsets` to the place in the picture.
+
+Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has none of this.
 
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 
