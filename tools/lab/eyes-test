@@ -291,15 +291,20 @@ rays() {
         esac;;
     esac && [[ $(grep -c '3D goes off' "$work/$name/anvil12-eyes.log") == 1 && $(grep -c '3D is on from frame' "$work/$name/anvil12-eyes.log") -le 1 ]] && said $name 'all copies given back' ||
       bad "$name: 3D doesn't go off for what the right eye can't have, or it comes back"
-    if [[ $GPU == software && $name != rays-ship && $name != rays-written && $name != rays-between && $name != rays-copied && $name != rays-later ]]; then  # a ship has no counterpart, and those four would be right: only nobody can know it
-      broken=1
-      run $name-beside none picture 200 0.1 eye
-      run $name-trusted "$on fault=trusting" picture 200 0 eye
-      same $name-trusted $name-beside 3 && bad "$name: nobody notices that the right eye's rays meet something wrong"
-      broken=
-    fi
     unset "${what#*:}" EYES_BOXES EYES_REBUILD
   done
+  # Without the checks these two are really wrong. A ship has no counterpart, and the other four would be right: only nobody can know it.
+  if [[ $GPU == software ]]; then
+    broken=1
+    for what in around:EYES_BOXES=1 emptied:EYES_REBUILD=3; do
+      export "${what#*:}"
+      run rays-${what%%:*}-beside none picture 200 0.1 eye
+      run rays-${what%%:*}-trusted "$on fault=trusting" picture 200 0 eye
+      same rays-${what%%:*}-trusted rays-${what%%:*}-beside 3 && bad "rays-${what%%:*}: nobody notices that the right eye's rays meet something wrong"
+      unset EYES_BOXES EYES_REBUILD
+    done
+    broken=
+  fi
   # Half of the things ride along with the camera, as on a ship, but all lie at places in the world: nothing is wrong. Its picture has no counterpart.
   EYES_BOXES=6 run rays-ship-world "$on report=50" picture 200 0 eye
   ! said rays-ship-world 'no ray tracing in 3D' && said rays-ship-world 'of 4 boxes known before 0 had moved against it by as much, 2 with it; 2 left out as twins' && said rays-ship-world 'the first 6 boxes lie from' ||
