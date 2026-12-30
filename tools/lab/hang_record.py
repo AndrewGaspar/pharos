@@ -31,7 +31,7 @@ def replay(program="ACOrigins.exe"):  # Quiver's recording costs frame time: 5 t
             if program.encode() not in (d / "cmdline").read_bytes().split(b"\0")[0]: continue
             env = dict(e.partition(b"=")[::2] for e in (d / "environ").read_bytes().split(b"\0"))
             where = env.get(b"QUIVER_REPLAY_CAPTURE_SOCKET", b"").decode()
-            said.append(f"{d.name}: QUIVER_REPLAY_CAPTURE_SOCKET " + (f"set, {where} {'is there' if Path(where).exists() else 'is not there (seen from outside the instance)'}" if where else "not set"))
+            said.append(f"{d.name}: QUIVER_REPLAY_CAPTURE_SOCKET " + (f"set, {where} {'is there' if Path(where).exists() else 'is not there (seen from outside the instance)'}" if where else "not set") + (", QUIVER_STREAM_CAPTURE_SOCKET set" if env.get(b"QUIVER_STREAM_CAPTURE_SOCKET") else ""))
         except FileNotFoundError: pass
         except OSError as e: said.append(f"{d.name}: can't be read ({e.strerror})")
     ps = subprocess.run(["ps", "-eo", "pid,etime,args"], capture_output=True, text=True).stdout.splitlines()
