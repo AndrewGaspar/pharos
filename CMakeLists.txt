@@ -155,6 +155,7 @@ add_library(aco_d3d11 SHARED ${D3D11_RENDER_SOURCES}
   src/world/world.cpp
   src/world/job_tap.cpp
   src/head/camera.cpp
+  src/stereo/eye_width.cpp
   src/head/viewer.cpp
   src/xr/eye_source.cpp
   src/xr/runtime.cpp
