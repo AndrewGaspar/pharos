@@ -8,7 +8,9 @@
 // until then: each of our calls has room for all draws, and those that belong to another one are empty in it.
 //
 // The map is recognised by its depth and by its interface (anvil12_map_icons.h). In any doubt an element stays where the game draws it.
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <unordered_map>
 #include <utility>
 
@@ -19,7 +21,8 @@
 namespace anvil12::eyes::worldmap {
 namespace {
 using D = ID3D12Device;
-constexpr UINT64 most_kept = 1 << 20;  // of one buffer; the interface's have up to 31 KB in a recording
+constexpr UINT64 most_kept = 1 << 18;  // of one buffer; the interface's have up to 31 KB in a recording
+UINT64 most_in_all() { return g_set.fault == Settings::full ? 300 << 10 : 64 << 20; }  // the world's own vertices come by here too
 constexpr UINT64 room = UINT64(most_draws) * most_runs * sizeof(Draw);
 constexpr size_t most_calls = 128;  // on their way to the card at a time
 constexpr UINT most_corners = 1 << 16;
@@ -27,9 +30,11 @@ constexpr UINT most_corners = 1 << 16;
 struct Content {  // what a buffer for vertices or indices holds: the game fills it once and uses it for many frames
   std::vector<BYTE> bytes;
   UINT64 from = ~0ull, to = 0;  // what is known of it, in one piece
+  unsigned used{};              // the frame in which it was last filled or looked at
 };
 struct State {
   std::unordered_map<Res*, Content> contents;
+  UINT64 bytes{}, most{};  // in them; and the most there ever was
   std::vector<std::shared_ptr<Call>> calls;
   std::vector<float> depth;
   // Since the depth last began to say map:
@@ -43,6 +48,7 @@ std::mutex g_lock;
 auto& g = aco::kept<State>();
 std::atomic<bool> g_on{};
 std::atomic<float> g_land{};  // metres to it; 0: by the depth the map isn't open
+std::atomic<unsigned> g_taken{};  // calls of the game's that were recorded as ours
 std::atomic<bool> g_split{};  // State::split, for the threads that record
 
 std::shared_ptr<Call> unused() {
@@ -63,11 +69,22 @@ std::shared_ptr<Call> unused() {
   g.calls.push_back(c);
   return c;
 }
+void drop(Res* r) {  // with g_lock
+  if (const auto i = g.contents.find(r); i != g.contents.end()) g.bytes -= i->second.bytes.size(), g.contents.erase(i);
+}
+void make_room() {  // for a while: down to three quarters, those first that nobody has filled or looked at for longest. With g_lock
+  std::vector<std::pair<unsigned, Res*>> all;
+  for (const auto& [r, c] : g.contents) all.push_back({g_frame - c.used, r});
+  std::sort(all.begin(), all.end(), std::greater<>());
+  for (size_t i = 0; i < all.size() && g.bytes > most_in_all() / 4 * 3; ++i) drop(all[i].second);
+}
 void read_copy(const Item& i) {  // with g_lock
   if (i.to->gone || i.at > i.to->size || i.bytes > i.to->size - i.at) return;
+  if (!g.contents.contains(i.to) && g.bytes + i.to->size > most_in_all()) make_room();
   auto& c = g.contents[i.to];
-  c.bytes.resize(i.to->size);
-  if (!written_by_cpu(i.from, i.first, i.bytes, c.bytes.data() + i.at)) return void(g.contents.erase(i.to));  // from somewhere else: it isn't known any more
+  if (c.bytes.empty()) c.bytes.resize(i.to->size), g.bytes += i.to->size, g.most = std::max(g.most, g.bytes);
+  c.used = g_frame;
+  if (!written_by_cpu(i.from, i.first, i.bytes, c.bytes.data() + i.at)) return drop(i.to);  // from somewhere else: it isn't known any more
   if (c.from == ~0ull || i.at > c.to || i.at + i.bytes < c.from) c.from = i.at, c.to = i.at + i.bytes;
   else c.from = std::min(c.from, i.at), c.to = std::max(c.to, i.at + i.bytes);
 }
@@ -83,6 +100,7 @@ std::pair<const BYTE*, size_t> shown(UINT64 va, UINT size, std::vector<BYTE>& no
   }
   const auto i = g.contents.find(r);
   if (i == g.contents.end() || i->second.from > at || i->second.to < end) return {};
+  i->second.used = g_frame;
   return {i->second.bytes.data() + at, size_t(end - at)};
 }
 // Where its elements lie in the picture. Empty: something isn't known, or isn't as in the recording. With g_lock.
@@ -170,6 +188,7 @@ std::shared_ptr<Call> take(std::vector<Item>& items, const interface_::Bound& bo
         if (!r.base && r.space == 3) c->heap = h, c->at = (tables[i] - h->gpu) / h->step + r.offset;
   }
   items.push_back({nullptr, 0, nullptr, 0, 0, c});
+  ++g_taken;
   return c;
 }
 // Just before these lists go to the card, in their order. Not `both`: the right eye's don't, and then the left eye's picture isn't one half of a pair.
@@ -185,7 +204,7 @@ void submitted(const std::vector<const std::vector<Item>*>& lists, bool both) {
   for (const auto* items : lists)
     for (const auto& i : *items) {
       if (!i.call) {
-        read_copy(i);
+        if (on()) read_copy(i);  // else the next ones wouldn't be seen, and these bytes would be old when it is switched on again
         continue;
       }
       if (std::exchange(i.call->filled, true)) {  // while the card may still read what it has got the first time
@@ -198,7 +217,7 @@ void submitted(const std::vector<const std::vector<Item>*>& lists, bool both) {
       all.push_back(both ? boxes(*i.call, now) : map_icons::Call{});
       g.unknown += both && all.back().empty();
     }
-  if (calls.empty() || (!both && (g_set.fault == Settings::unfilled || g_set.fault == Settings::leftover))) return;
+  if (calls.empty() || ((!both || !on()) && (g_set.fault == Settings::unfilled || g_set.fault == Settings::leftover))) return;
   const auto land = map_icons::on_land(all, calls[0]->width, calls[0]->height);
   size_t on_it = 0, elements = 0;
   for (size_t i = 0; i < calls.size(); ++i) {
@@ -212,7 +231,7 @@ void submitted(const std::vector<const std::vector<Item>*>& lists, bool both) {
   if (!both) return;
   const bool like = !land.empty(), again = std::exchange(g.last, g_frame.load()) == g_frame;
   if (again && !(like && g.like) && !std::exchange(g.split, true))
-    ACO_LOG("eyes: frame %u: the interface comes in several submissions, so nobody can sort it as a whole: until the map is opened again all of it stays at the screen", g_frame.load());
+    ACO_LOG("eyes: frame %u: the interface comes in several submissions, so nobody can sort it as a whole: until the map is opened again all of it stays at the screen", g_frame.load());  // or the last of one frame and the first of the next fell into one number
   g.changes += g.told && like && !g.like, g.like = like;
   if (like) {
     g.unlike = 0;
@@ -224,21 +243,28 @@ void submitted(const std::vector<const std::vector<Item>*>& lists, bool both) {
             g_frame.load(), double(g_land.load()), calls.size(), size_t(std::count_if(all.begin(), all.end(), [](const auto& c) { return c.empty(); })), draws[0].size());
 }
 void frame() {  // before each present
-  if (!on()) return void(g_land = 0);
+  const bool wanted = on();
+  static unsigned said = ~0u;
+  if (const unsigned n = g_taken; g_set.report && g_frame % g_set.report == 0 && std::exchange(said, n) != n)
+    ACO_LOG("eyes: frame %u: the world map's icons on its land: %s, %u calls of the interface recorded as ours so far", g_frame.load(), wanted ? "on" : "off", n);
+  static bool before;
+  if (!std::exchange(before, wanted) && !wanted) return;
   const auto camera = main_camera();  // before the lock: it waits for a submission, and a submission for this lock
   std::lock_guard guard(g_lock);
-  if (g_frame % 256 == 0) std::erase_if(g.contents, [](const auto& x) { return x.first->gone.load(); });
+  if (g_frame % 256 == 0) std::erase_if(g.contents, [](const auto& x) { return x.first->gone.load() && (g.bytes -= x.second.bytes.size(), true); });
   float land = 0;
-  if (camera.known && comfort::seen(g.depth)) {
+  if (wanted && camera.known && comfort::seen(g.depth)) {
     for (auto& d : g.depth) d = d > 0 ? float(camera.near_by / (double(d) + camera.deep)) : 0;  // clip z = near_by - deep * metres, and clip w = metres. 0 is what the picture is cleared to: nothing there
     land = map_icons::depth_of_land(g.depth);
   }
   if (land <= 0 && g_land > 0) {
-    if (g.told) ACO_LOG("eyes: frame %u: the map is closed; %u times a call of its interface wasn't known, and %u times its interface went away and came back meanwhile", g_frame.load(), g.unknown, g.changes);
+    if (g.told) ACO_LOG("eyes: frame %u: the map is closed; %u times a call of its interface wasn't known, and %u times its interface went away and came back meanwhile. %.1f MB of vertices and indices kept, %.1f at most", g_frame.load(), g.unknown,
+                        g.changes, double(g.bytes) / 1048576, double(g.most) / 1048576);
     g.told = g.like = g.split = false, g.unlike = g.unknown = g.changes = 0;
   }
   g_land = land;
   g_split = g.split;
+  if (!wanted) g.contents.clear(), g.bytes = 0;  // copies aren't noticed any more
 }
 void forget() {  // with the card idle
   std::lock_guard guard(g_lock);

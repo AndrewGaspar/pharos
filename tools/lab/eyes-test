@@ -658,7 +658,13 @@ map_icons() {
   rules+=("watch interface $(number mapped_corner)" "watch land $(number mapped_pixel)")
   on_map() { local name=$1 mode=$2 more=$3; shift 3; EYES_MAP=$mode STEREO=$(printf "$on") run "$name" "$set $more" picture 200 0 eye; python3 -I "$root/tools/lab/eyes-map" "$work/$name" 11 "$@"; }
   run map-off "$set" picture 200 0 eye; python3 -I "$root/tools/lab/eyes-map" "$work/map-off" 11 --never || bad "without the option something of the interface moves"
-  on_map map 1 '' || bad "the map's icons don't lie on its land, or something else moves"
+  # Off, it leaves the left eye alone: the same to the bit as without our DLL, and no call goes through ours. (Same place and no screen's distance, for the flare and DLSS's shift hang on them.)
+  run map-none none picture 200 0 eye
+  run map-untouched 'stereo=1 after=20 distance=0 dlss=1 convergence=0 report=50' picture 200 0 eye
+  [[ $(left map-untouched) == "$(left map-none)" ]] || bad "without the option the left eye isn't the picture without the base, over the map"
+  said map-untouched "the world map's icons on its land: off, 0 calls of the interface recorded as ours so far" && ! said map-untouched 'on its land: .*, [1-9][0-9]* calls' || bad "without the option calls of the interface are recorded as ours"
+  on_map map 1 'report=50' || bad "the map's icons don't lie on its land, or something else moves"
+  said map "the world map's icons on its land: on, [1-9][0-9]* calls" || bad "the log doesn't count the calls that are recorded as ours"
   said map 'the map is open: its land is 6000 m away, and 9 of 20 elements in 5 calls lie on it, -11 pixels to the right for the left eye and 11 for the right one' &&
     said map "the map is closed; 0 times a call of its interface wasn't known, and 0 times its interface went away and came back meanwhile" || bad "the log doesn't say what lies on the map's land"
   # Recorded as several calls, but the interface isn't the map's: to the bit what the game draws.
@@ -668,6 +674,14 @@ map_icons() {
   on_map map-stride 3 '' --never || bad "draws that lie further apart are taken for the map's"
   set=${set/convergence=2/convergence=0} on_map map-flat 1 '' --never || bad "without a screen's distance the icons move"
   EYES_SCRIPT='84:stereo=0' on_map map-left 5 '' --until 84 || bad "3D goes off between recording and submitting, and the map isn't what the game draws"
+  EYES_SCRIPT='84:stereo.markers=0' on_map map-switched 5 '' --until 84 || bad "the option goes off between recording and submitting, and the map isn't what the game draws"
+  # Off and on again while the map is open: what was known of its buffers may be old by then, so it stays at the screen until the game fills them again, here with the next map.
+  EYES_SCRIPT='52:stereo.markers=0 68:stereo.markers=front' on_map map-again 1 '' > "$work/map-again.txt" || true
+  awk '/-11:11/ { if ($1 < 66) early++; else if ($1 < 100) old++; else late++ } END { exit !(early > 5 && !old && late == 40) }' "$work/map-again/map.txt" || bad "switched off and on again, the map's icons are sorted by old bytes, or don't come back"
+  # No room for what all the buffers hold: a call whose own aren't known stays at the screen by itself, nothing is missing, the menu's bar never moves, and the room is kept to.
+  on_map map-full 1 'fault=full' --never > "$work/map-full.txt" || true
+  [[ $(wc -l < "$work/map-full/map.txt") == 200 ]] && ! awk '{ sub(/\r$/, "") } $1 >= 25 && (/[ :]-( |:|$)/ || !/0:0 \| 0:0$/) { print; bad = 1 } END { exit !bad }' "$work/map-full/map.txt" || bad "without room for the interface's bytes some of it is missing, or the menu moves"
+  said map-full 'the map is closed; [1-9][0-9]* times a call .* kept, 0\.[0-3] at most' || bad "the interface's bytes outgrow their room, or that never came to the test"
   # In several submissions nobody can sort them: noticed after the first frame, and then all stays.
   on_map map-split 2 '' --never > "$work/map-split.txt" || true
   said map-split 'the interface comes in several submissions' || bad "nobody notices that the map's calls come in several submissions"
@@ -676,6 +690,7 @@ map_icons() {
     broken=1
     on_map map-aside 1 'fault=aside' && bad "nobody notices that the viewport isn't set back"
     for f in unfilled leftover; do EYES_SCRIPT='84:stereo=0' on_map "map-$f" 5 "fault=$f" --until 84 && bad "nobody notices that calls of the map are $f"; done
+    EYES_SCRIPT='84:stereo.markers=0' on_map map-switched-unfilled 5 'fault=unfilled' --until 84 && bad "nobody notices that calls stay empty when the option goes off"
     broken=
     EYES_MAP=1 STEREO=$(printf "$on") gpu_validated run map-validated "$set" picture 70 0 eye || bad "the validated run with the map"
     EYES_MAP=1 gpu_validated run map-validated-off "$set" picture 70 0 eye || bad "the validated run with the map, without the option"
