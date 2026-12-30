@@ -777,26 +777,26 @@ if [[ $what != load ]]; then
   same figure-moves figure-moves-beside 3 && [[ $(restarts figure-moves) == 1 ]] || bad "a figure that is copied anew in every frame: the right eye sees another frame's, or started again $(restarts figure-moves) times"
   # A cut to a lens 3.6 times as long. Calculated here, not taken from the log: 2 * 3 % / (lens / metres to the nearest thing) apart, or 1.667 / lens of what is set. The camera beside
   # the left one stands there from the start, so the pictures from the 120th frame on count.
-  local on='stereo=1 after=40 dlss=1 distance=0.065' near; near=$(awk 'BEGIN {printf "%.6f", .06 * 1.08 / (1.357995 * 3.638)}')
+  close_up='stereo=1 after=40 dlss=1 distance=0.065'; near=$(awk 'BEGIN {printf "%.6f", .06 * 1.08 / (1.357995 * 3.638)}')
   export EYES_SHOWN=1 EYES_DLSS=10
   apart() { sed -n 's/.*another shot, .*: the eyes are \([0-9.]*\) mm apart.*/\1/p' "$work/$1/anvil12-eyes.log" | paste -sd'|'; }
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-near-beside none picture 200 "$near" eye
-  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-near "$on max_crossed=3" picture 200 0 eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-near "$close_up max_crossed=3" picture 200 0 eye
   same cut-near cut-near-beside 5 && [[ $(apart cut-near) == 13.1 ]] || bad "a close-up isn't drawn with the eyes $near m apart: $(apart cut-near) mm"
-  EYES_CUT=100:3.638:0 EYES_NEAR=1.08,.2 run cut-untold "$on max_crossed=3" picture 200 0 eye
+  EYES_CUT=100:3.638:0 EYES_NEAR=1.08,.2 run cut-untold "$close_up max_crossed=3" picture 200 0 eye
   same cut-untold cut-near-beside 5 && [[ $(apart cut-untold) == 13.1 ]] || bad "a cut that only the lens tells is missed: $(apart cut-untold) mm"
   # Something thin across the picture isn't the subject: then only the lens counts.
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.03 run cut-rope-beside none picture 200 "$(awk 'BEGIN {printf "%.6f", .065 * 1.667 * 16 / 9 / (2.414214 * 3.638)}')" eye
-  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.03 run cut-rope "$on max_crossed=3" picture 200 0 eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.03 run cut-rope "$close_up max_crossed=3" picture 200 0 eye
   same cut-rope cut-rope-beside 5 && [[ $(apart cut-rope) == 21.9 ]] || bad "a rope across the picture counts, or the lens doesn't: $(apart cut-rope) mm"
   # With a screen 4 m away: as calculated in STEREO_PLAN.md.
-  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-screen "$on max_crossed=3 convergence=4" picture 200 0 eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-screen "$close_up max_crossed=3 convergence=4" picture 200 0 eye
   [[ $(apart cut-screen) == 18.0 ]] || bad "with a screen 4 m away the eyes are $(apart cut-screen) mm apart in the close-up, not 18"
   # Off, and in play with something near: nothing changes.
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off-beside none picture 200 0.065 eye
-  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off "$on max_crossed=0" picture 200 0 eye
+  EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off "$close_up max_crossed=0" picture 200 0 eye
   same cut-off cut-off-beside 5 && [[ -z $(apart cut-off) ]] || bad "without a limit the distance changes all the same"
-  EYES_CUT=100:1:1 EYES_NEAR=1.08,.2 run cut-play "$on max_crossed=3" picture 200 0 eye
+  EYES_CUT=100:1:1 EYES_NEAR=1.08,.2 run cut-play "$close_up max_crossed=3" picture 200 0 eye
   [[ -z $(apart cut-play) ]] || bad "in play the distance changes: $(apart cut-play) mm"
   unset EYES_SHOWN EYES_DLSS
   rules=("$main" "$eye")
