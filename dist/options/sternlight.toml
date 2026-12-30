@@ -32,7 +32,7 @@ options = ["startup.width", "startup.height", "startup.ray_tracing", "startup.fr
 [[preset]]
 id = "odyssey-3d"
 label = "Odyssey 3D"
-help = "3D at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. This turns 3D on for good, until you change Stereo 3D again; on an ordinary monitor the picture stays flat. DLSS stays as you set it in the game."
+help = "3D at 3840×2160 (1920×2160 for each eye), with the game's ray tracing and Frame Generation off. 3D then stays on for every start with this profile: before you play on an ordinary monitor, set Stereo 3D to Off. DLSS stays as you set it in the game."
 # Not `auto`: Quiver gives the game's Steam copy no QUIVER_DISPLAY_*, and without that `auto` stays flat and says nothing.
 set = { "stereo.mode" = "sbs", "startup.width" = 3840, "startup.height" = 2160, "startup.ray_tracing" = "0", "startup.frame_generation" = "0" }
 

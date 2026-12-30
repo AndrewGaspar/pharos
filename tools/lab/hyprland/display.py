@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """A stand-in for HypXRland's socket with one window on one display, for tools/lab/eyes-test.
 
-display.py FOLDER RUN: listens at FOLDER/hypr/test/.socket.sock. RUN/xid is the X window; RUN/sternlight.ini may hold `display=`:
+display.py FOLDER RUN [silent]: listens at FOLDER/hypr/test/.socket.sock. RUN/xid is the X window; RUN/sternlight.ini may hold `display=`:
 sbs (the default), mono, or unsplit (a 3D display that doesn't split the window). Ends when it is terminated.
+With `silent` it takes each call, notes it in RUN/asked and never answers.
 """
 import json
 import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 folder, run = Path(sys.argv[1]), Path(sys.argv[2])
@@ -50,5 +52,11 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
     server.listen()
     while True:
         client, _ = server.accept()
+        if "silent" in sys.argv[3:]:
+            with (run / "asked").open("a") as calls:
+                calls.write("x")
+            time.sleep(4)
+            client.close()
+            continue
         with client:
             client.sendall(answer(client.recv(4096).decode()).encode())

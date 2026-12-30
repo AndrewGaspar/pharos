@@ -343,7 +343,7 @@ void script(UINT frame) {
 void flip(UINT frame) {
   char file[MAX_PATH]{};
   GetModuleFileNameA(nullptr, file, MAX_PATH);
-  strcpy(strrchr(file, '\\') + 1, "anvil12-eyes.ini");
+  strcpy(strrchr(file, '\\') + 1, getenv("EYES_INI") ? getenv("EYES_INI") : "anvil12-eyes.ini");
   const std::string next = std::string(file) + ".new";
   FILE* f = fopen(next.c_str(), "wb");
   fprintf(f, "[eyes]\r\nenabled=1\r\nstereo=1\r\nfrom_start=1\r\n%s\r\n", frame / 16 % 2 ? "distance=0.05\r\ngroups=main" : "distance=0.1\r\ngroups=main,own");
