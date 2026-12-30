@@ -50,6 +50,9 @@ watch same SkinningCompute*
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
 # alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was
 # never seen running. The same code serves the ordinary picture and scRGB, so the DLL also looks at the result's format.
+# Moves nothing: the drawing of the interface itself. Written down for some frames in a row with [eyes] interface_keep=1 and interface=N
+# (docs/STEREO_PLAN.md, "Markers at the depth of their target"). Second-eye build only.
+watch interface PhoenixVS*
 watch compose ComposeUICompute,ComposeUIComputeCalib*,ComposeUIComputeColorblind*,ComposeUIComputeVignette*,ComposeUIComputeHUDLess*,ComposeUIComputeLanczos*,!*SkipPresent*
 # Never moves: only written down when a frame is recorded ([eyes] record=).
 look       3  196    0                                                    MPHPrecomputeInstanceMVP*

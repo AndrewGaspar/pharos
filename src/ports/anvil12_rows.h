@@ -57,6 +57,7 @@ struct Once {
 std::vector<Slot> same(const std::vector<std::string>& digests);
 Once once(const std::vector<std::string>& digests);
 bool composes(const std::vector<std::string>& digests);  // this compute shader puts the HUD over the finished scene ("watch compose")
+bool draws_interface(const std::vector<std::string>& digests);  // one of them draws the HUD's elements ("watch interface")
 bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank
 // Of a field found by value, what these rules let move and what has to stay. A matrix goes by the row it starts at. Planes are
 // found in groups that can run on into rows that aren't listed.

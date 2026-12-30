@@ -53,7 +53,7 @@ struct Wish {
   std::atomic<int> readers{99}, batch{16};
   std::atomic<bool> tails{};
   Show show{};
-  unsigned compare{}, save{}, record{}, after = 300;
+  unsigned compare{}, save{}, record{}, interface_{}, interface_frames = 120, after = 300;
   std::atomic<double> convergence{};
   double spare_video = 1, spare_system = 6;  // GiB that must stay free
 };
@@ -318,7 +318,7 @@ struct Reader {
 auto& g_readers = aco::kept<std::array<Reader, 4>>();
 auto& g_shower = aco::kept<Worker>();
 auto &g_spare = aco::kept<ComPtr<ID3D12Resource>>(), &g_shown = aco::kept<ComPtr<ID3D12Resource>>();
-unsigned g_saved{}, g_recorded{}, g_moved_at{};
+unsigned g_saved{}, g_recorded{}, g_interface{}, g_moved_at{};
 bool g_kept_odd{};  // a pair at distance 0 with pixels that differ clearly
 
 struct Colour {
@@ -864,6 +864,7 @@ void read_settings(bool first) {
   const auto mode = option(L"mode"), wanted = text(L"stereo");
   g_wish.stereo = !wanted.empty() ? atoi(wanted.c_str()) != 0 : mode == "sbs" || (mode == "auto" && output::told_3d());
   g_wish.compare = unsigned(atoi(text(L"compare").c_str())), g_wish.save = unsigned(atoi(text(L"save").c_str())), g_wish.record = unsigned(atoi(text(L"record").c_str()));
+  g_wish.interface_ = unsigned(atoi(text(L"interface").c_str())), g_wish.interface_frames = unsigned(std::max(1, atoi(text(L"interface_frames", L"120").c_str())));
   g_wish.readers = std::clamp(atoi(text(L"readers", L"99").c_str()), 0, 99);
   g_wish.batch = std::clamp(atoi(text(L"batch", L"16").c_str()), 1, 1024);
   g_wish.tails = atoi(text(L"tails").c_str()) != 0;
@@ -917,7 +918,8 @@ void read_settings(bool first) {
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
     g_set.fault = fault == "delay" ? Settings::delay : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
-    g_saved = g_wish.save, g_recorded = g_wish.record;
+    g_saved = g_wish.save, g_recorded = g_wish.record, g_interface = g_wish.interface_;
+    interface_::start(atoi(text(L"interface_keep").c_str()) != 0);
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
@@ -1012,6 +1014,15 @@ void before_present(IDXGISwapChain* chain) {
   else if (g_phase != Phase::on || !g_set.submit) {
     if (g_wish.stereo && !g_refused) output::look(chain);
     else output::rest(g_wish.stereo ? g_refused->flat : kOff);
+  }
+  if (interface_::keeps()) {
+    DXGI_SWAP_CHAIN_DESC d{};
+    chain->GetDesc(&d);
+    interface_::frame(d.BufferDesc.Width, d.BufferDesc.Height);
+    if (g_interface != g_wish.interface_) {
+      if (g_phase == Phase::on) g_interface = g_wish.interface_, interface_::ask(g_wish.interface_, g_wish.interface_frames);
+      else EYES_NOTE("the interface is written down as soon as 3D is on");
+    }
   }
   follow();  // after the pictures, which were drawn with the old distance
   record::frame(queue);

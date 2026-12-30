@@ -206,6 +206,9 @@ struct Pipeline {
   bool composes{};       // puts the HUD over the finished scene
   rows::Once once;       // where it writes, if it is a pass that both eyes may share
   std::vector<rows::Slot> same;  // where it writes, if that is the same for both eyes in any case
+  bool interface_{};     // draws the HUD's elements; for these alone the two below are filled
+  std::string layout;    // of its vertices, for the recording
+  UINT element = ~0u;    // the element's number in a vertex of the first buffer: bytes from the start
 };
 struct Queries {
   ID3D12QueryHeap* left{};
@@ -273,6 +276,42 @@ void sent(ID3D12CommandQueue* queue, const std::vector<UINT>& copies);  // submi
 bool blocks_now();                // this submission's constants are of the frame that is recorded
 void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, const float* left, const float* right, UINT bytes);
 }  // namespace record
+
+// The interface's vertices, elements and camera for some frames, anvil12_eyes_interface.cpp ([eyes] interface=)
+namespace interface_ {
+struct Bound {  // on a list
+  D3D12_VERTEX_BUFFER_VIEW vertices{};
+  D3D12_INDEX_BUFFER_VIEW indices{};
+  D3D12_VIEWPORT viewport{};
+  D3D12_RECT scissor{};
+  Res* target{};
+  DXGI_FORMAT format{};
+};
+struct Call : Bound {  // of one of its shaders, as it was recorded
+  const Pipeline* pipeline{};
+  Descriptors *heap{}, *list_heap{}, *textures_heap{};
+  UINT64 at{}, list_at{}, textures_at{};  // b0/space3 (without a heap: its address), t0/space3 and t0/space30
+  Res *args{}, *count{};                   // without args: `direct`
+  UINT64 args_at{}, count_at{};
+  UINT draws{}, direct[5]{};
+};
+struct Item {  // a copy into a buffer for vertices, or a call
+  Res* to;
+  UINT64 at;
+  Res* from;
+  UINT64 first, bytes;
+  std::shared_ptr<Call> call;
+};
+void start(bool on);  // [eyes] interface_keep, once
+bool keeps();         // cheap, like records()
+bool records();
+void ask(unsigned name, unsigned frames);
+void copied(std::vector<Item>& items, ID3D12Resource* to, UINT64 at, ID3D12Resource* from, UINT64 first, UINT64 bytes);
+void called(std::vector<Item>& items, const Bound& bound, const Pipeline* pipeline, const Root* root, const std::vector<UINT64>& tables, ID3D12Resource* args, UINT64 args_at, UINT draws, ID3D12Resource* count, UINT64 count_at, const UINT* direct);
+void submitted(const std::vector<Item>& items);
+void camera(const float* block, UINT count);
+void frame(UINT width, UINT height);
+}  // namespace interface_
 
 // What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
 extern thread_local int t_alone;

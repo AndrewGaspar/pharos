@@ -23,7 +23,7 @@ namespace {
 std::deque<Rule> g_rules;
 std::vector<const Rule*> g_any, g_unnamed;  // for every pipeline, and for those whose shaders have no name
 std::unordered_map<std::string, std::vector<const Rule*>> g_by_digest, g_by_targets;
-std::unordered_set<std::string> g_known, g_blur, g_compose;
+std::unordered_set<std::string> g_known, g_blur, g_compose, g_interface;
 std::unordered_map<std::string, Once> g_once;
 std::unordered_map<std::string, std::vector<Slot>> g_same;
 
@@ -103,6 +103,7 @@ void read() {
       if (!(words >> list >> key)) continue;
       if (list == "motionblur") g_blur.insert(key);
       if (list == "compose") g_compose.insert(key);
+      if (list == "interface") g_interface.insert(key);
       if (std::string where; (list == "particles" || list == "plants" || list == "same") && words >> where) {
         std::vector<Slot> slots;
         for (const auto& s : split(where)) {
@@ -178,6 +179,10 @@ std::vector<Slot> same(const std::vector<std::string>& digests) {
 bool composes(const std::vector<std::string>& digests) {
   load();
   return digests.size() == 1 && g_compose.contains(digests[0]);
+}
+bool draws_interface(const std::vector<std::string>& digests) {
+  load();
+  return std::any_of(digests.begin(), digests.end(), [](const auto& d) { return g_interface.contains(d); });
 }
 bool named(const std::vector<std::string>& digests) {
   load();

@@ -800,7 +800,7 @@ if [[ $what != load ]]; then
   # The lens glides from the close-up to one of play, without a cut: half a second later the eyes are as far apart as wanted, in one step.
   EYES_PACE=48 EYES_CUT=100:3.638:1:120:60:1.18 EYES_NEAR=1.08,.2 run cut-glide-beside none picture 260 0.065 eye
   EYES_PACE=48 EYES_CUT=100:3.638:1:120:60:1.18 EYES_NEAR=1.08,.2 run cut-glide "$close_up max_crossed=3" picture 260 0 eye
-  same_cut cut-glide cut-glide-beside 11 && [[ $(apart cut-glide) == '13.1|65.0' ]] || bad "after a close-up without a cut at its end play stays flat, or the eyes move more than once: $(apart cut-glide) mm"
+  LEVELS=128 same cut-glide cut-glide-beside 11 && [[ $(apart cut-glide) == '13.1|65.0' ]] || bad "after a close-up without a cut at its end play stays flat, or the eyes move more than once: $(apart cut-glide) mm"
   # Off, and in play with something near: nothing changes.
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off-beside none picture 200 0.065 eye
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off "$close_up max_crossed=0" picture 200 0 eye

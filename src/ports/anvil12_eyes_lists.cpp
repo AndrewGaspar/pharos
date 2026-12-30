@@ -72,6 +72,8 @@ struct List {
   particles::Shared shared;
   std::vector<hud::Caught> huds;
   bool predicated{};
+  std::vector<interface_::Item> items;  // for the recording of the interface, with interface_keep=1 only
+  interface_::Bound bound;
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -345,6 +347,7 @@ void WINAPI execute_indirect(L* self, ID3D12CommandSignature* s, UINT max, ID3D1
   if (!l || !l->active || once) return;
   Fault fault;
   work(*l, false), work(*l, true);
+  if (interface_::records() && l->pipeline && l->pipeline->interface_) interface_::called(l->items, l->bound, l->pipeline, l->stage[0].root, l->stage[0].values, args, a, max, count, c, nullptr);
   if (addresses_in(s)) EYES_NOTE("indirect arguments that carry addresses: the right eye gets the left one's");
   const bool own = !(g_set.off & indirect);
   real<&L::ExecuteIndirect>(l->right.Get(), s, max, own ? source(args) : args, a, own && count ? source(count) : count, c);
@@ -545,7 +548,8 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear();
+  l.bound = {};
   l.shared.pending.clear(), l.shared.seen.clear(), l.shared.room.Reset();
   l.gbuffer = l.rays = l.predicated = false;
   l.stage[0] = l.stage[1] = {}, l.heaps[0] = l.heaps[1] = nullptr;
@@ -647,6 +651,8 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   Fault fault;
   feeds(to, from);
   copied_into(self, to);
+  if (interface_::keeps())
+    if (auto* l = list_of(self)) interface_::copied(l->items, to, a, from, b, n);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) {
     if (auto records = lamps::on() ? lamps::take(to, a, from, b, n) : nullptr) {
       real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, records->buffer.Get(), 0ull, n);
@@ -677,6 +683,8 @@ void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   Fault fault;
   feeds(to, from);
   copied_into(self, to);
+  if (interface_::keeps())
+    if (auto* l = list_of(self)) interface_::copied(l->items, to, 0, from, 0, ~0ull);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
 }
 void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {
@@ -1263,6 +1271,7 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
     if (camera::Main seen; b->main && b->order < first && camera::read(b->left.data(), b->size / 4, seen) == camera::View::main) {
       g_camera = seen, first = b->order;
       if (g_set.generate) generate::camera(b->left.data());
+      if (interface_::keeps()) interface_::camera(b->left.data(), b->size / 4);
     }
   if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
@@ -1319,6 +1328,9 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     for (UINT i = 0; i < n; ++i)
       if (auto* l = g_lists.find(lists[i])) apply(*l, twice && l->active);
   }
+  if (interface_::keeps())
+    for (UINT i = 0; i < n; ++i)
+      if (auto* l = g_lists.find(lists[i])) interface_::submitted(l->items);
   if (g_set.stereo && !once) {
     UINT without = 0;
     for (UINT i = 0; i < n; ++i)
@@ -1471,12 +1483,19 @@ void hook_list(L* list) {
 #define WORK(I, m, compute) ON(I, m, [](List& l, auto... a) { work(l, compute); real<&I::m>(right<I>(l), a...); })
   aco::hook_vtable(list, slot_of<&L::Close>(), reinterpret_cast<void*>(close));
   ON(L, ClearState, [](List& l, ID3D12PipelineState* p) {
-    l.stage[0] = l.stage[1] = {}, l.predicated = false, l.heaps[0] = l.heaps[1] = nullptr;
+    l.stage[0] = l.stage[1] = {}, l.predicated = false, l.heaps[0] = l.heaps[1] = nullptr, l.bound = {};
     set_pipeline(l, p);
     real<&L::ClearState>(l.right.Get(), p);
   });
   WORK(L, DrawInstanced, false);
-  WORK(L, DrawIndexedInstanced, false);
+  ON(L, DrawIndexedInstanced, [](List& l, UINT n, UINT instances, UINT first, INT base, UINT instance) {
+    work(l, false);
+    if (interface_::records() && l.pipeline && l.pipeline->interface_) {
+      const UINT direct[5] = {n, instances, first, UINT(base), instance};
+      interface_::called(l.items, l.bound, l.pipeline, l.stage[0].root, l.stage[0].values, nullptr, 0, 1, nullptr, 0, direct);
+    }
+    real<&L::DrawIndexedInstanced>(l.right.Get(), n, instances, first, base, instance);
+  });
   aco::hook_vtable(list, slot_of<&L::Dispatch>(), reinterpret_cast<void*>(dispatch));
   aco::hook_vtable(list, slot_of<&L::ExecuteIndirect>(), reinterpret_cast<void*>(execute_indirect));
   aco::hook_vtable(list, slot_of<&L::CopyBufferRegion>(), reinterpret_cast<void*>(copy_buffer));
@@ -1490,8 +1509,14 @@ void hook_list(L* list) {
     if (writes_own(to, from)) real<&L::ResolveSubresource>(l.right.Get(), source(to), a, source(from), b, f);
   });
   SAME(L, IASetPrimitiveTopology);
-  SAME(L, RSSetViewports);
-  SAME(L, RSSetScissorRects);
+  ON(L, RSSetViewports, [](List& l, UINT n, const D3D12_VIEWPORT* v) {
+    if (interface_::keeps() && n) l.bound.viewport = *v;
+    real<&L::RSSetViewports>(l.right.Get(), n, v);
+  });
+  ON(L, RSSetScissorRects, [](List& l, UINT n, const D3D12_RECT* r) {
+    if (interface_::keeps() && n) l.bound.scissor = *r;
+    real<&L::RSSetScissorRects>(l.right.Get(), n, r);
+  });
   SAME(L, OMSetBlendFactor);
   SAME(L, OMSetStencilRef);
   aco::hook_vtable(list, slot_of<&L::SetPipelineState>(), reinterpret_cast<void*>(pipeline_set));
@@ -1530,11 +1555,13 @@ void hook_list(L* list) {
   ADDRESS(SetGraphicsRootUnorderedAccessView);
   ON(L, IASetIndexBuffer, [](List& l, const D3D12_INDEX_BUFFER_VIEW* v) {
     auto x = v ? *v : D3D12_INDEX_BUFFER_VIEW{};
+    if (interface_::keeps()) l.bound.indices = x;
     x.BufferLocation = right_va(x.BufferLocation);
     real<&L::IASetIndexBuffer>(l.right.Get(), v ? &x : nullptr);
   });
   ON(L, IASetVertexBuffers, [](List& l, UINT first, UINT n, const D3D12_VERTEX_BUFFER_VIEW* v) {
     D3D12_VERTEX_BUFFER_VIEW own[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
+    if (interface_::keeps() && !first && n) l.bound.vertices = v ? *v : D3D12_VERTEX_BUFFER_VIEW{};
     for (UINT i = 0; v && i < n && i < std::size(own); ++i) own[i] = v[i], own[i].BufferLocation = right_va(v[i].BufferLocation);
     real<&L::IASetVertexBuffers>(l.right.Get(), first, n, v ? own : nullptr);
   });
@@ -1550,6 +1577,11 @@ void hook_list(L* list) {
     D3D12_CPU_DESCRIPTOR_HANDLE each[8]{};  // `single`: one handle for a range of descriptors
     for (UINT i = 0; rt && i < std::min(n, 8u); ++i) each[i] = single ? D3D12_CPU_DESCRIPTOR_HANDLE{rt[0].ptr + i * g_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)} : rt[i];
     aim(l, n, each);
+    if (interface_::keeps()) {
+      const auto* seen = rt && n ? view_at(rt[0]) : nullptr;
+      l.bound.target = seen ? seen->res : nullptr;
+      l.bound.format = !seen ? DXGI_FORMAT_UNKNOWN : seen->described && seen->r.Format ? seen->r.Format : seen->res ? seen->res->desc.Format : DXGI_FORMAT_UNKNOWN;
+    }
     real<&L::OMSetRenderTargets>(l.right.Get(), n, rt ? own : nullptr, single, ds ? &depth : nullptr);
   });
   ON(L, ClearDepthStencilView, [](List& l, D3D12_CPU_DESCRIPTOR_HANDLE h, D3D12_CLEAR_FLAGS f, FLOAT z, UINT8 s, UINT n, const D3D12_RECT* r) {
