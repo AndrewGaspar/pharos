@@ -295,6 +295,9 @@ rays() {
     fi
     unset "${what#*:}" EYES_BOXES EYES_REBUILD
   done
+  # The log says whether there was a world: a loading screen that is refused is something else than the game itself.
+  EYES_SOLIDS=1 EYES_REBUILD=2 run rays-world "$on" picture 200 0 eye
+  said rays-world 'that was with a world: [1-9][0-9]* draws' && said rays-later 'that was without a drawn world' || bad "the log doesn't tell a loading screen from the game"
   unset EYES_WALK
 }
 frames() {

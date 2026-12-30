@@ -342,11 +342,15 @@ struct Items {                              // of a list
   std::vector<Copy> copies;  // the last ones; `from` only if the CPU writes there
   std::vector<Built> built;
   UINT works{};  // dispatches so far: each may write anything
+  bool world{};  // draws into the G-buffer, so into the world
+  UINT drawn{};  // that often so far
 };
 void begin(Items& items);
 void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n);
 void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& d);
-Why check(const Items& items);  // when it is submitted
+Why check(const Items& items);           // when it is submitted
+void drew(unsigned frame, UINT calls);  // into the G-buffer
+UINT drawn(unsigned frame);             // in the frame before this one
 void forget();
 }  // namespace boxes
 bool written_by_cpu(Res* r, UINT64 at, UINT64 n, void* to);  // reads that; false: it isn't such a buffer, or not all of it
@@ -572,7 +576,7 @@ void submitted(ID3D12CommandQueue* queue, UINT without_second);
 void motion_blurred();   // the game's motion blur is recorded, once a frame
 unsigned last_blurred();  // the frame; ~0u: never
 void rays_traced();      // the game builds what it traces rays against, or traces them
-void rays_unfit(boxes::Why why);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off
+void rays_unfit(boxes::Why why, UINT drawn);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off. For the log: boxes::drawn
 bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();

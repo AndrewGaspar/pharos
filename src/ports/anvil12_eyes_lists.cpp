@@ -177,6 +177,22 @@ template <>
 constexpr bool clears<&L::ClearUnorderedAccessViewUint> = true;
 template <>
 constexpr bool clears<&L::ClearUnorderedAccessViewFloat> = true;
+// With tracing=1: what is drawn into the G-buffer is counted, on every list, 3D or not (boxes::drawn).
+template <auto M>
+constexpr bool draws = false;
+template <> constexpr bool draws<&L::DrawInstanced> = true;
+template <> constexpr bool draws<&L::DrawIndexedInstanced> = true;
+template <> constexpr bool draws<&ID3D12GraphicsCommandList6::DispatchMesh> = true;
+template <auto M>
+constexpr bool aims = false;
+template <> constexpr bool aims<&L::OMSetRenderTargets> = true;
+template <> constexpr bool aims<&L4::BeginRenderPass> = true;
+bool into_world(UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, WINBOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE*) { return n == 5 && rt && !single && record::gbuffer(n, rt); }
+bool into_world(UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* rt, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC*, D3D12_RENDER_PASS_FLAGS) {
+  D3D12_CPU_DESCRIPTOR_HANDLE each[5]{};
+  for (UINT i = 0; n == 5 && rt && i < n; ++i) each[i] = rt[i].cpuDescriptor;
+  return n == 5 && rt && record::gbuffer(n, each);
+}
 template <auto M, auto Mirror, class S = decltype(M)>
 struct Both;
 template <auto M, auto Mirror, class C, class R, class... X>
@@ -189,6 +205,10 @@ struct Both<M, Mirror, R (C::*)(X...)> {
       auto* l = list_of(self);
       if constexpr (clears<M>)
         if (l) has_memory(*l, cleared(args...));
+      if constexpr (draws<M>)
+        if (l && l->met.world) ++l->met.drawn;
+      if constexpr (aims<M>)
+        if (l && g_set.tracing) l->met.world = into_world(args...);
       if (l && l->active) Mirror(*l, args...);
     }
     if constexpr (!std::is_void_v<R>) return real<M>(self, args...);
@@ -346,7 +366,7 @@ ID3D12Resource* source(ID3D12Resource* r) {
 }
 void WINAPI execute_indirect(L* self, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
   auto* l = list_of(self);
-  if (l) ++l->met.works;
+  if (l) ++l->met.works, l->met.drawn += l->met.world;
   const bool once = l && l->active && runs_once(*l);
   real<&L::ExecuteIndirect>(self, s, max, args, a, count, c);
   if (!l || !l->active || once) return;
@@ -1379,8 +1399,9 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     if (auto* l = g_lists.find(lists[i])) {
       rays |= l->rays;
       // Each right list runs directly behind its left one, so a build in a later list does no harm.
+      if (g_set.tracing && l->met.drawn) boxes::drew(g_frame, l->met.drawn);
       if (!g_set.tracing || once || g_set.fault == Settings::trusting || g_set.fault == Settings::bare) continue;
-      if (const auto why = l->rebuilds ? boxes::after : boxes::check(l->met); why != boxes::fine) rays_unfit(why);
+      if (const auto why = l->rebuilds ? boxes::after : boxes::check(l->met); why != boxes::fine) rays_unfit(why, boxes::drawn(g_frame));
     }
   if (rays) rays_traced();
   const bool twice = g_set.stereo && g_set.submit && !once && (g_set.fault == Settings::rays || !rays_kept_out());

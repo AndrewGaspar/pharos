@@ -56,7 +56,7 @@ bool moves_along(Seen& seen, std::vector<Box>&& now, const camera::Main& camera)
 }
 }  // namespace
 
-void begin(Items& items) { items.copies.clear(), items.built.clear(), items.works = 0; }
+void begin(Items& items) { items.copies.clear(), items.built.clear(), items.works = items.drawn = 0, items.world = false; }
 void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n) {
   auto* f = res_of(from);
   const bool cpu = f && f->upload;  // a copy from elsewhere counts too: it may cover what the CPU has written
@@ -94,6 +94,22 @@ Why check(const Items& items) {
     if (moves_along(g_seen[b.to], std::move(now), camera)) return around;
   }
   return fine;
+}
+// The log says of a refusal whether a world was drawn at the time: without one it came from a loading screen or a menu.
+struct Drawn {
+  unsigned frame{};
+  UINT now{}, before{};
+  void turn(unsigned to) {
+    if (to != frame) before = to == frame + 1 ? now : 0, now = 0, frame = to;
+  }
+} g_drawn;  // g_lock
+void drew(unsigned frame, UINT calls) {
+  std::lock_guard guard(g_lock);
+  g_drawn.turn(frame), g_drawn.now += calls;
+}
+UINT drawn(unsigned frame) {
+  std::lock_guard guard(g_lock);
+  return g_drawn.turn(frame), g_drawn.before;
 }
 void forget() {
   std::lock_guard guard(g_lock);
