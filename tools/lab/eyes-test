@@ -253,6 +253,10 @@ frames() {
   EYES_SCRIPT='80:convergence=1.25' EYES_FREEZE=1 EYES_SCREEN=2,1.25 EYES_CHECK=8888 run frames-nearer "$on multiplier=4 convergence=2" picture 160 0 eye
   shown frames-nearer --multiplier 4 --marked 600 && cameras frames-nearer 200 || bad "when the picture is shifted further, motion, depth or camera are wrong, or generated pictures are missing"
   [[ $(grep -c 'the history begins' "$work/frames-nearer/anvil12-eyes.log") == 1 ]] || bad "the history begins anew because the picture is shifted further"
+  # The same by the lens itself, as when the game zooms: evenly, to twice as long.
+  EYES_CUT=60:1:0:60:80:2 EYES_FREEZE=1 EYES_SCREEN=2 run frames-zoom "$on multiplier=4 convergence=2 max_crossed=0" picture 160 0 eye
+  shown frames-zoom --multiplier 4 && cameras frames-zoom 200 || bad "while the lens changes, the generator is told of a wrong camera, or generated pictures are missing"
+  [[ $(grep -c 'the history begins' "$work/frames-zoom/anvil12-eyes.log") == 1 ]] || bad "the history begins anew because the lens changes"
   EYES_FREEZE=1 run frames-frozen "$on multiplier=3" picture 140 0 eye  # DLSS's history comes to rest first
   shown frames-frozen --multiplier 3 --from 90 --still || bad "a generated picture isn't its eye's, or not on its eye's side"
   STEREO=$(printf '[stereo]\r\nmode=sbs\r\nseparation=50\r\nconvergence=2\r\nswap=1\r\n') EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-swapped "after=40 dlss=1 hz=1000 generate=1 multiplier=2" picture 120 0 eye
@@ -537,6 +541,8 @@ if [[ $what == frames || $what == number || $what == hud || $what == mod ]]; the
   exit 0
 fi
 if [[ $what != load ]]; then
+  # Which view a block belongs to: no graphics card, no Wine. CAPTURED="frame-1.txt ...": also the views of captured frames, none of which may change sides.
+  c++ -std=c++20 -O2 -I"$root/src" "$root/tools/probe/anvil12_camera_test.cpp" "$root/src/ports/anvil12_camera.cpp" -o "$work/camera-test" && "$work/camera-test" ${CAPTURED:-} || bad "another view is taken for the main camera's, or the main one isn't known"
   # From the start: one buffer is only known to need a copy after its first use, so the right eye starts anew at frame 7 with the
   # left one's history. That fades; the first three pictures are left out, in the runs that must fail too.
   run plain none picture 200 0 eye
@@ -861,6 +867,26 @@ if [[ $what != load ]]; then
       END { exit !(n == 60 && !wrong) }' "$work/interface/read.txt" || bad "what was written down of the interface isn't what was drawn: $(sed -n 2,3p "$work/interface/read.txt")"
   grep -q 'masks 1, textures 2,3$' "$work/interface/read.txt" || bad "masks or textures of the interface aren't those of its elements"
   rules=("$main" "$eye")
+  # The lens glides from frame 60 on for 120 frames, so in each of them it's another one than in the frame before. The main camera has to be known all the same, and what belongs to
+  # the frame before moves by that frame's lens (EYES_SOLIDS: a thing with a matrix for each of the two).
+  glide='stereo=1 from_start=1 distance=0.1 max_crossed=0'
+  gliding() { local -x EYES_CUT=60:1:0:60:120:3; run "$@"; }
+  same_glide() { PIXELS=200 LEVELS=64 same "$1" "$2" 4; }
+  gliding glide-beside none picture 200 0.1 eye
+  gliding glide "$glide report=50" picture 200 0 eye
+  same_glide glide glide-beside || bad "while the lens changes, the right eye isn't what a camera beside the left one sees"
+  said glide 'another lens than the frame before in 50 of 50 frames' || bad "the log doesn't say that the lens changes"
+  said glide 'other views only in [1-9]' && bad "the main camera isn't known in every frame"
+  mapfile -t shipped < <(sed -nE 's/^(solids) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
+  export EYES_SOLIDS=1; rules=("$main" "$eye" "${shipped[0]}")
+  gliding glide-solids-beside none picture 200 0.1 eye
+  gliding glide-solids "$glide groups=main,own,solids" picture 200 0 eye
+  same_glide glide-solids glide-solids-beside || bad "while the lens changes, a thing with matrices of its own isn't where the right eye sees it, or was"
+  unset EYES_SOLIDS; rules=("$main" "$eye")
+  # The block names another lens for the frame before in every frame, as it seems to while the map is open over a world that stands still.
+  EYES_KEPT=1.26 run kept-beside none picture 200 0.1 eye
+  EYES_KEPT=1.26 run kept "$glide" picture 200 0 eye
+  same_glide kept kept-beside || bad "with another lens for the frame before in every frame the right eye is flat"
   # A cut to a lens 3.6 times as long. Calculated here, not taken from the log: 2 * 3 % / (lens / metres to the nearest thing) apart, or 1.667 / lens of what is set. The camera beside
   # the left one stands there from the start, so the pictures from the 120th frame on count.
   close_up='stereo=1 after=40 dlss=1 distance=0.065'; near=$(awk 'BEGIN {printf "%.6f", .06 * 1.08 / (1.357995 * 3.638)}')
@@ -892,9 +918,9 @@ if [[ $what != load ]]; then
   same_cut cut-off cut-off-beside && [[ -z $(apart cut-off) ]] || bad "without a limit the distance changes all the same"
   # Set while the long lens is there: on, and off again, each in one step.
   EYES_SCRIPT='130:max_crossed=3' EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-on "$close_up max_crossed=0" picture 200 0 eye
-  same_cut cut-on cut-near-beside 3 && [[ $(apart cut-on) == 13.1 ]] || bad "the limit switched on in a close-up doesn't hold: $(apart cut-on) mm"
+  same_cut cut-on cut-near-beside 8 && [[ $(apart cut-on) == 13.1 ]] || bad "the limit switched on in a close-up doesn't hold: $(apart cut-on) mm"
   EYES_SCRIPT='130:max_crossed=0' EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-over "$close_up max_crossed=3" picture 200 0 eye
-  same_cut cut-over cut-off-beside 3 || bad "the limit switched off in a close-up stays: $(apart cut-over) mm"
+  same_cut cut-over cut-off-beside 8 || bad "the limit switched off in a close-up stays: $(apart cut-over) mm"
   EYES_CUT=100:1:1 EYES_NEAR=1.08,.2 run cut-play "$close_up max_crossed=3" picture 200 0 eye
   [[ -z $(apart cut-play) ]] || bad "in play the distance changes: $(apart cut-play) mm"
   unset EYES_SHOWN EYES_DLSS

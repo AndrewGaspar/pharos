@@ -770,12 +770,12 @@ HRESULT chain_made(IUnknown* queue, IDXGISwapChain** out, const std::function<HR
 
 void camera(const float* block) {
   constexpr auto& at = camera::layout;
-  const shapes::Matrix now{block + at.now / 4, true}, before{block + at.before / 4, true}, own{block + at.own / 4, true}, main{block + at.main / 4, true};
+  const shapes::Matrix now{block + at.now / 4, true}, before{block + at.before / 4, true}, own{block + at.own / 4, true};
   View v;
   for (int r = 0; r < 4; ++r)
     for (int c = 0; c < 4; ++c) v.now[r * 4 + c] = now(r, c), v.before[r * 4 + c] = before(r, c);
-  // The picture is drawn with `own`: its depth counts. Its jitter is told apart, so the middle is left out.
-  v.lens[0] = main(0, 0), v.lens[5] = main(1, 1), v.lens[10] = own(2, 2), v.lens[11] = own(2, 3), v.lens[14] = own(3, 2);
+  // The picture is drawn with `own`. Its jitter is told apart, so the middle is left out.
+  v.lens[0] = own(0, 0), v.lens[5] = own(1, 1), v.lens[10] = own(2, 2), v.lens[11] = own(2, 3), v.lens[14] = own(3, 2);
   std::lock_guard guard(g_camera_lock);
   g_view = v, g_viewed = true;
 }

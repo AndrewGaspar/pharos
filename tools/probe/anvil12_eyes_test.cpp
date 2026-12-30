@@ -442,10 +442,14 @@ const Cut& cut() {
   return one;
 }
 Frame camera_at(UINT frame) {
-  const double zoom = cut().at(frame);
+  const double zoom = cut().at(frame), zoom_before = [&] {
+    // EYES_KEPT=1.26: the lens of the frame before is always that one, as with a map that opens over a world that stands still.
+    static const double kept = getenv("EYES_KEPT") ? atof(getenv("EYES_KEPT")) : 0;
+    return kept ? kept : frame ? cut().at(frame - 1) : zoom;
+  }();
   if (frozen) frame = 5;
   const auto at = [](int n) { return Camera{.06 * std::sin(n * .11), .03 * std::cos(n * .07), {10, 20, 3}}; };
-  return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2), false, zoom};
+  return {at(int(frame)), at(int(frame) - 1), .001 * (frame % 3), -.0007 * (frame % 2), false, zoom, zoom_before};
 }
 
 // EYES_SCRIPT="60:stereo=0 120:fg.multiplier=3": what to write to the base's settings in which frame, in [eyes] or the section before the point.
@@ -833,15 +837,18 @@ int picture(UINT frames, double stand, const char* file) {
     static const auto told_of = reinterpret_cast<BOOL (*)(int, void*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "standin_told"));
     static UINT seen_calls[2];
     const double apart = getenv("EYES_APART") ? atof(getenv("EYES_APART")) : 0, screen_at = getenv("EYES_SCREEN") ? atof(getenv("EYES_SCREEN")) : 0;
-    const auto part_at = [&](double metres) { return metres > 0 ? std::lround(fx * apart / metres * W / 4) / double(W) : 0; };
+    const auto f = camera_at(frame);
+    const auto part_at = [&](double metres, double zoom = 1) { return metres > 0 ? std::lround(fx * zoom * apart / metres * W / 4) / double(W) : 0; };
     const char* second = getenv("EYES_SCREEN") ? strchr(getenv("EYES_SCREEN"), ',') : nullptr;
     static double parts[2]{-1, -1};
     for (int eye = 0; eye < 2; ++eye) {
       Told t;
       if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
-      double part = part_at(screen_at);
+      double part = part_at(screen_at, f.zoom);
       const double told = (eye ? 1 : -1) * t.to_clip[8] / (2 * t.to_clip[11]);
       if (second && std::abs(told - part_at(atof(second + 1))) < std::abs(told - part)) part = part_at(atof(second + 1));
+      // DLSS is recorded before this frame's constants are read, so the picture can be shifted by the lens of the frame before.
+      if (const double late = part_at(screen_at, f.zoom_before); !second && std::abs(told - late) < std::abs(told - part)) part = late;
       const double part_before = t.reset || parts[eye] < 0 ? part : parts[eye];
       parts[eye] = seen_calls[eye] ? part : told;  // see below
       // In the first frame in 3D the base doesn't know the lens yet: nothing is moved for the screen's distance, neither the picture nor what goes with it.
@@ -851,10 +858,9 @@ int picture(UINT frames, double stand, const char* file) {
         begun_anew += !eye;
         continue;
       }
-      const auto f = camera_at(frame);
       const auto now = f.now.beside(eye ? apart : 0), before = f.before.beside(eye ? apart : 0);
-      const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4], double part) {
-        const M all = lens(fx * f.zoom, fy * f.zoom, 0, 0) * c.to_view();
+      const auto seen_by = [&](const Camera& c, const double (&at)[3], double (&out)[4], double part, double zoom) {
+        const M all = lens(fx * zoom, fy * zoom, 0, 0) * c.to_view();
         for (int i = 0; i < 4; ++i) out[i] = all.m[i][0] * at[0] + all.m[i][1] * at[1] + all.m[i][2] * at[2] + all.m[i][3];
         out[0] += (eye ? 2 : -2) * part * out[3];
       };
@@ -864,7 +870,7 @@ int picture(UINT frames, double stand, const char* file) {
       static constexpr double places[3][3] = {{9, 12, 2.5}, {12, 5, 4}, {10.5, 17, 3.2}};
       for (const auto& at : places) {
         double a[4], b[4], c[4], d[4];
-        seen_by(now, at, a, part), seen_by(before, at, b, part_before), through(t.to_before, a, c), through(t.from_before, b, d);
+        seen_by(now, at, a, part, f.zoom), seen_by(before, at, b, part_before, t.reset ? f.zoom : f.zoom_before), through(t.to_before, a, c), through(t.from_before, b, d);
         for (int i = 0; i < 2; ++i) camera_off = std::max({camera_off, std::abs(c[i] / c[3] - b[i] / b[3]), std::abs(d[i] / d[3] - a[i] / a[3])});
         double view[4];
         through(t.from_clip, a, view), through(t.to_clip, view, c);
@@ -876,7 +882,7 @@ int picture(UINT frames, double stand, const char* file) {
       for (int i = 0; i < 3; ++i) camera_off = std::max(camera_off, std::abs(t.place[i] - now.eye[i]));
       if (static int said = 0; camera_off > 0.0005 && said < 4)
         ++said, printf("frame %u, eye %d: the camera is off by %.5f, at %.4f %.4f %.4f instead of %.4f %.4f %.4f\n", frame, eye, std::exchange(camera_off, 0), t.place[0], t.place[1], t.place[2], now.eye[0], now.eye[1], now.eye[2]), worst_camera = 1;
-      camera_off = std::max({camera_off, std::abs(t.near_plane - .1), std::abs(t.shape - fy / fx), std::abs(std::tan(t.tall / 2) * fy - 1)});
+      camera_off = std::max({camera_off, std::abs(t.near_plane - .1), std::abs(t.shape - fy / fx), std::abs(std::tan(t.tall / 2) * fy * f.zoom - 1)});
       ++cameras;
     }
   };
@@ -1166,9 +1172,9 @@ int picture(UINT frames, double stand, const char* file) {
     memcpy(mapped + at + own_at, own, sizeof(own));
     for (UINT k = 0; solids && k < 2; ++k) {
       const auto f = camera_at(frame);
-      const M camera = lens(fx * f.zoom, fy * f.zoom, f.jx, f.jy) * there.to_view(), object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object;
+      const M view = there.to_view(), camera = lens(fx * f.zoom, fy * f.zoom, f.jx, f.jy) * view, last = lens(fx * f.zoom_before, fy * f.zoom_before, f.jx, f.jy) * view, object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object, all_last = k ? last : last * object;
       float its[32 * 4]{};
-      for (int i = 0; i < 16; ++i) its[36 + i] = its[52 + i] = float(all.m[i / 4][i % 4]);
+      for (int i = 0; i < 16; ++i) its[36 + i] = float(all.m[i / 4][i % 4]), its[52 + i] = float(all_last.m[i / 4][i % 4]);
       memcpy(mapped + at + own_at + 512 * (k + 1), its, sizeof(its));
     }
     if (figures && frame == figure_from) {
