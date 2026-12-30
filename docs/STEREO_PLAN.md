@@ -691,6 +691,11 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
   - *Captured:* the game keeps lamps' shadows over frames: `VS_CopyStaticShadow` copies from a 1024x1024 map that isn't drawn in that frame. In the captures nothing newer lies over those. The loading screen was never captured.
   - Against certainty: the third load's screen began without a new start and shows no such peak in the pixel counts, but its first count may come up to 60 frames in, where the other two had nearly recovered.
   - Cure (not built): go by the last use (discard, clear, target, copy), and log each depth map that is left out.
+- **Open: the right eye was darker for about 500 frames of a benchmark flight** (measured, r35, second load: by 22 to 52 %, frames 18820 to 19300; within about 1 % in the first load). The pair at 19312 shows a large shadow with hard edges on the pier in the right eye only. The cause isn't known.
+  - **Sun shadows kept over frames** (captured, eight frames with a scene): the far shadows, two depth maps of 3196x3196 with two layers. One layer was drawn into in three of the frames, without a clear in any. The fine geometry is drawn into them, and a culling pass before that is named "TimeSlice". The mask's shader for far places reads two such arrays (static); that they are these two is inferred.
+  - Also kept: two 1024x1024 maps in tiles of 256x256, a tile a frame, read by ray tracing passes in the captures. The near cascades are cleared and drawn each frame.
+  - *Against the streaming tables as the cause:* the first load had up to 111 differing pieces without the fault, the second had it with 19. *Against the far maps:* the shadow lies close by.
+  - *A lead, one flight each:* the right eye started again as the first flight began, but not for the second one. Test: 3D off and on in the middle of the fault. If both eyes are equal afterwards, something kept was wrong.
 - **White splashes in the right eye only** are there again, in all three pairs of the running game: "White splashes in the right eye" below.
 - **The map wasn't tested:** View opens the pause menu at this point of the story.
 - **For the next script:** in the list of saves A must be held (a ring around the button means that), and then a question follows.
