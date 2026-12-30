@@ -995,15 +995,32 @@ constant other lens at byte 640: at most 8 pixels differ from a camera beside th
 
 ### Torn nets in the right eye (30 December 2026)
 
-*Seen in the lab (r29, dev.9; one object in r25, dev.6):* in the right eye alone single things are drawn much coarser, with gaps: a crate, nets on a wall, a barrel's hoops. They stay so for the whole flight, while others of their kind beside them are whole.
+*Seen, in the right eye alone (lab, live):* single things are drawn much coarser, with gaps, at the right place, while others of their kind beside them are whole.
 
-*Probable cause, found twice independently, from the shaders and captures only:* the game loads its fine geometry (MPH) in pieces. A table on the card, 4,096,032 bytes with 20 for each piece, says in bits 29 to 31 what is there. One pass a frame,
-`MPHStreamBuildLoadRequests`, marks wanted pieces as requested and pieces of little use as to be unloaded, and writes a list that the CPU reads. Each eye had a table and decided by its own camera, but the CPU only ever gets the left eye's list. A piece
-that only the right eye marks as to be unloaded stays loaded, nobody takes the mark back, and `MPHCullClusters` counts it as missing. Pieces are only unloaded when the memory for them is full, which fits that it came after a second load. *Not seen in the game:* the two tables apart.
+| Start | What is torn |
+|---|---|
+| r25 (dev.6) | one object |
+| r29 (dev.9), flight 1 | nothing in the places found in 39 pairs; in three the right eye lacks grass or plants, which is the fault of the plants |
+| r29, flight 2, day | 17 of 22 pairs: nets in eight places or more, the crate, a barrel's hoops, a stall, a hut, a cart. With `solids` on and off, for the whole flight |
+| r33 (dev.10), flight 1 | nothing |
+| r33, flight 2 | a bale of cloth at 24 s; from 32 to 35 s dark splinters over the hill and behind the houses, which fade in within about 2 s, as a change to another level of detail does |
 
-*Cure:* `[eyes] share=streaming`, off by default: that pass runs once, and the right eye gets the whole table every frame, 4 MB. Pieces that only the right eye sees at its edge get the left eye's priority. `[eyes] streaming_check=N`, for the lab, logs every N
-frames how many pieces differ between the tables and how many are there for one eye only. With the cure off that has to rise above 0 in a flight, or the explanation is wrong. With it on it may still be above 0 without refuting anything: it is
-measured between two frames, and a later pass can write the same bits for each eye. The line also gives how many of the left eye's pieces are in each state; 6, to be unloaded, only comes up once the game's memory for them is full. *Not run in the game.*
+Counted with `tools/lab/eyes-compare` and looked at; the tool lists leaves right before the camera too, so its sheet has to be looked at. After 3D went off and on again in r33 (44 to 48 s) four pairs show nothing torn, but no thing is in view both before and after.
+The splinters are probably the same fault with other pieces, not a new one of dev.10. r29 has none at the same three places, but its hut's roof is torn there. r29 had `solids` off there and r33 on, but r33's flight 1 had it on at the same place and is whole. That isn't proved.
+
+*How the game loads its fine geometry (MPH; static, from the shaders; the copy captured in r11):* in pieces. A table on the card, 4,096,032 bytes with 20 for each piece, has its state in bits 29 to 31 of the first number and its priority at byte 8. One pass a frame,
+`MPHStreamBuildLoadRequests`, turns 2 into 3 (load requested) and 5 into 6 (unload requested) as long as there is room in a list, in the order in which the threads come. The CPU reads the list and corrects single records later (`Database_TableFlush`).
+`MPHCullClusters` takes a piece as present in the states 1 and 5 only.
+
+*Probable cause, found twice independently, from the shaders and captures only:* each eye had a table and decided by its own camera, but the CPU only ever gets the left eye's list. A piece that only the right eye marks as to be unloaded stays loaded, nobody takes the
+mark back, and the right eye lacks it until the left one's state changes too or 3D starts anew. Pieces are only unloaded when the memory for them is full, which fits that it came after a second load. *Not seen in the game:* the two tables apart.
+
+*Cure:* `[eyes] share=streaming`, off by default: that pass runs once, and the right eye gets the whole table every frame, 4 MB. Pieces that only the right eye sees at its edge get the left eye's priority. *Tested* with dev.12 and dev.13 in software and on the laptop's AMD card
+(30 December). *Not run on an NVIDIA card or in the game.*
+
+*How the game has to show it:* `[eyes] streaming_check=N`, for the lab, logs every N frames how many pieces differ between the tables and how many are there for one eye only. With the cure off that has to rise above 0 in a flight, or the explanation is wrong. With it on it may still be
+above 0 without refuting anything: it is measured between two frames, and a later pass can write the same bits for each eye. The line also gives how many of the left eye's pieces are in each state; 6, to be unloaded, only comes up once the game's memory for them is full.
+Shadows has passes of the same names (static; SHADOWS.md).
 
 ### More than one hand-over in a command list (30 December 2026)
 
@@ -1014,7 +1031,15 @@ cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one
 
 ### One exposure for both eyes (30 December 2026)
 
-*Built and tested in software and on the laptop's AMD card (dev.13, 30 December 2026), not run on an NVIDIA card or in the game.* The fault and its measurement: "The right eye brighter than the left".
+*Built and tested in software and on the laptop's AMD card (dev.13, 30 December 2026), not run on an NVIDIA card or in the game.*
+
+*Measured (`tools/lab/eyes-compare`, 101 pairs of r29 and r33):* in 97 the right eye is as bright as the left within 2 %. In four it is 6 to 8 % brighter in the picture's levels, about 15 % in linear light, sky and ground alike: r33 (dev.10) at 33, 34 and 35 s of flight 2,
+while the dark splinters of "Torn nets in the right eye" are in view, and r29 (dev.9) in frame 10480 of flight 1, where nothing is torn and a man passes right before the camera. There it is over within a second, and in r33 it is gone in the pairs after 3D went off and on.
+So it isn't new in dev.10, and it needs a cure of its own even when nothing is torn any more.
+
+*Cause (static, from the shaders and r11's frame; that it is this in those four pairs is concluded):* each eye measures its own picture and glides from a value of its own. `SceneLuminance` takes the mean of the logarithms of the lit picture, weighted towards the middle, and
+`UpdateExposure` sets the exposure to 0.18 / that mean. The picture is taken before the fog, on a target cleared to 0, and what is black counts as 1e-10. A torn face without light in under 1 % of the picture would be enough for 15 %; so is something near and
+dark that covers more of the middle for one eye.
 
 *How the game does it (static, from the shaders, and captured: the same in the 9 captured frames of the world out of 10; frame 5 of r11 has none of these passes):* once a frame, on the direct queue,
 
@@ -1029,7 +1054,8 @@ cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one
 `UpdateLastExposure` moves on the values that it was given. Switched on in play, the picture is right in that frame, and what reads the last frame's value is right one or, for `u2`, two frames later. New in the base is the hand-over of a texture:
 of one texel, in a format of known size, which is all that the game needs. Anything else, and the pass runs for both eyes, with a line in the log.
 
-`[eyes] exposure_check=N`, for the lab, logs every N frames both eyes' value, aim and mean, and by how many percent the right eye is brighter. Without the cure that has to rise in r33's flight 2 where the pictures differ, or the explanation is wrong.
+`[eyes] exposure_check=N`, for the lab, logs every N frames both eyes' value, aim and mean, and by how many percent the right eye is brighter. Without the cure that has to rise in r33's flight 2 where the pictures differ, or the explanation is wrong. With it, `eyes-compare`
+has to say no BRIGHTNESS in both flights.
 
 *Tested (30 December, dev.13's DLL 4a3781b1, whole runs of `tools/lab/eyes-test`; figures of the software driver where nothing else is said):* the test program has an exposure of the same form and something black right before the right eye alone. The measure is a camera
 beside the left one with the left one's exposure. From the fourth picture on at most 8 of 230,400 pixels differ from it, by 1 of 255; without the cure at least 1,280, by up to 40, and the check's lines say the right eye is 50 to 174 % brighter. The first three pictures,
@@ -1054,12 +1080,23 @@ Without a memory, so that they can differ but not drift: bloom, the local tone m
 
 ### Near things smeared in the right eye by the motion blur (30 December 2026)
 
-In flights of 29 and 30 December palm leaves and an awning less than about 3 m away are smeared sideways in the right eye alone, with motion blur on (seen in the pictures of both eyes). The motion
-vectors aren't it: both eyes' motion textures of 8 recorded frames agree (measured). `CalculateBlurParams*` takes a place from the depth with rows 83 to 86 of the main block, which move, asks a matrix
-in its own block (space 5, rows 0, 1 and 3) where that was, and changes the blur's strength where the answer is further from the motion texture than a threshold (static, from the shader). That matrix
-didn't move, so in the right eye the answer is wrong by the whole offset, which only near things have enough of. The rule `blur` moves it. Whether it is the last frame's camera or this one's isn't known
-from a capture; the search by value tells them apart. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind differs from
-that of a camera beside the left one in up to 684 pixels without the group, and with it in at most 8, by 1 of 255 (software driver, 30 December).
+*Seen (saved pairs of r29, a screenshot of r25's flight with dev.6):* trunks, palm leaves and an awning less than about 3 m away are smeared sideways in the right eye alone, while the game's motion blur runs. The length of the smear follows the real motion, so nothing is smeared at rest.
+
+*Measured (76 pairs of r29, 22,397 places of 96 pixels):* the offset against infinity decides. Up to 60 pixels of a picture 3840 wide (3.1 m and farther) at most 1 % of the places are clearly softer in one eye. At 60 to 80 pixels 27 % are in the right eye and 2 % in the left.
+Nearer than that only 22 places could be compared.
+
+*Not the motion vectors (measured, both eyes' motion textures of 8 frames of r29):* the right eye's differ from the left's by 0.05 pixels in the median at 10 to 25 m, and by 1.5 at 2.9 m, as the flight forward makes them. With the left eye's previous matrix it would be the whole
+offset, 43 pixels there.
+
+*Probable cause (static, from the shader):* `CalculateBlurParams*` weakens the blur of what moves only as the camera does. It takes a place from the depth with the main block's rows 83 to 86, which move for the right eye, and asks a matrix in a block of its own (`b0/space5`,
+92 bytes, rows 0, 1 and 3) where that was. If the motion differs from the texture's by more than a threshold (row 4), the blur gets its other strength. That matrix didn't move, so in the right eye the difference is the offset itself: 123 pixels at 1.5 m, 18 at 10 m.
+A threshold between them fits the measured step.
+
+*Not known:* the block's values, and whether its matrix is the last frame's camera or this one's. No capture holds them; the search by value tells the two apart.
+
+*Cure:* the rule `blur` moves the matrix. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind differs from that of a camera beside the left one in up to 684 pixels without the group, and with it in
+at most 8, by 1 of 255 (software driver, 30 December). *Test in the game:* write the block down, and fly the same way with the group on and off: the places at 60 to 80 pixels have to be as sharp in both eyes. Until then the game's motion blur can be switched off. Shadows' shader of that
+name declares and reads the same rows of this block (static).
 
 ### The interface, written down for some frames (30 December 2026)
 
@@ -1598,68 +1635,6 @@ The log should say which of the six reasons began it.
 ### Test
 
 Test program: a cut from lens 1.6 to 4.9 with a thing at 1.1 m: from the second frame on -58 and 21 pixels; the same cut to the ship's lens with nothing near: 26; a rope across the picture changes nothing; the card kept busy: no change later within the shot; option 0: the old picture to the bit. In the game: a cutscene with cuts, both of the person's shots if a save has them.
-
-## Torn geometry in the right eye only (Resynced, r29): probable cause and cure
-
-*Seen (live, r29, 30 December):* in the second flight a crate and two rope nets were coarse, torn pieces in the right eye, at the right place, for seconds,
-with `solids` on and off. In the first flight they were whole.
-
-*Counted since with `tools/lab/eyes-compare` and looked at:* 17 of the second flight's 22 pairs of the day scene show something torn: nets in eight places or
-more, the crate, a stall, a hut, a cart. Of the first flight's 39 pairs none of the places found is torn; in three the right eye lacks grass or plants, the known fault of
-the plants. The tool lists leaves right before the camera too, so its sheet has to be looked at.
-
-*How the game streams geometry in clusters (static, from the shaders; the copy captured in r11):* a table on the card has 20 bytes for each partition: its
-state in bits 29 to 31 of the first number, its priority at byte 8. `MPHStreamBuildLoadRequests` turns 2 into 3 (load requested) and 5 into 6 (unload
-requested), as long as there is room in a list, in the order in which the threads come. The CPU reads the list and corrects single records later
-(`Database_TableFlush`). `MPHCullClusters` takes a partition as present in the states 1 and 5 only.
-
-*Probable cause (concluded, not seen in the game):* the table has a copy for the right eye, with priorities of its own, but the CPU only gets the left eye's
-list. If only the right eye asks for an unload, the CPU keeps the data and corrects nothing, and the right eye lacks that partition until the left one's state
-changes too or 3D starts anew. The plants had a fault of the same kind.
-
-*Cure (plan):* that pass runs once for both eyes, and the right eye gets the table and the list from the left one, about 4.1 MB a frame. What only the right
-eye sees at its edge then has the left eye's priority. *Test:* count the records whose states differ between the eyes: above 0 in a flight without the cure,
-0 right after the copy with it. If it is 0 while something is torn, the explanation is wrong. Shadows has passes of the same names (static).
-
-*Seen again (live, r33, dev.10, 30 December; 23 pairs):* flight 1 has nothing torn. In flight 2 a bale of cloth is torn at 24 s, and from 32 to 35 s dark splinters hang over the hill and behind
-the houses, in the right eye only. They fade in within about 2 s, as a change to another level of detail does. After 3D went off and on again (44 to 48 s) four pairs show nothing torn, but no thing
-is in view both before and after. r29 has no such splinters at the same three places; there the hut's roof is torn. r29 had `solids` off there and r33 on, but r33's flight 1 had it on
-at the same place and is whole. So this is probably the same fault with other pieces, not a new one of dev.10; that isn't proved.
-
-## The right eye brighter than the left (Resynced): each eye sets its own exposure
-
-*Measured (`tools/lab/eyes-compare`, 101 pairs of r29 and r33):* in 97 the right eye is as bright as the left within 2 %. In four it is 6 to 8 % brighter in the picture's levels, about 15 % in linear light,
-sky and ground alike: r33 at 33, 34 and 35 s of flight 2 (dev.10), while the dark splinters are in view, and r29 frame 10480 of flight 1 (dev.9), where nothing is torn and a man passes right before the camera.
-It is over within a second there, and in r33 it is gone in the pairs after 3D went off and on. So it isn't new in dev.10.
-
-*Cause (static, from the shaders and r11's frame; that it is this in those four pairs is concluded):* `SceneLuminance` takes the mean of the logarithms of the lit picture, weighted towards the middle, and `CS_UpdateExposure`
-sets the exposure to 0.18 / that mean, gliding there from its last value, which it keeps in a buffer. Both run for each eye with the eye's own picture and buffer. The picture is taken before the fog, on a target cleared to 0, and what is black
-counts as 1e-10. A torn face without light in under 1 % of the picture would be enough for 15 %; so is something near and dark that covers more of the middle for one eye.
-
-*Cure (plan):* one exposure for both eyes, the left one's. `CS_UpdateExposure` runs once, and the right eye gets what it wrote: its buffers and a small texture (`u0`, `u1`, `u3` in space 5). `[eyes] share=` does this
-for buffers; the texture is new. `CS_UpdateLastExposure` and `CS_ClearExposure` write `u1` and `u2` and have to be looked at too. It is needed even when nothing is torn any more. *Test:* the test program with something black before one eye only, both eyes equally
-bright afterwards; in the game `eyes-compare` says no BRIGHTNESS in both flights.
-
-## Near things smeared in the right eye only (Resynced): probable cause and cure
-
-*Seen (saved pairs of r29, a screenshot of r25's flight with dev.6):* trunks, leaves and an awning very near to the camera are smeared in the right eye and
-sharp in the left, while the game's motion blur runs.
-
-*Measured (76 pairs of r29, 22,397 places of 96 pixels):* the offset against infinity decides. Up to 60 pixels of a picture 3840 wide (3.1 m and farther) at most 1 % of the places are
-clearly softer in one eye. At 60 to 80 pixels 27 % are in the right eye and 2 % in the left. Nearer than that only 22 places could be compared.
-
-*Not the motion vectors (measured, both eyes' motion textures of 8 frames of r29):* the right eye's differ from the left's by 0.05 pixels in the median at 10 to 25 m, and by 1.5 at 2.9 m, as the flight forward makes them.
-With the left eye's previous matrix it would be the whole offset, 43 pixels there.
-
-*Probable cause (static, from the shader):* `CalculateBlurParamsEaseInMotionBlur` weakens the blur of what moves only as the camera does. It takes a place from the depth
-with the main block's rows 83 to 86, which move for the right eye, and projects it with a matrix of its own, `b0/space5` (92 bytes), rows 0, 1 and 3, which no rule moves. If the motion differs from the texture's by more than a
-threshold (row 4), the blur gets its other strength. In the right eye the difference is the offset itself: 123 pixels at 1.5 m, 18 at 10 m. A threshold between them fits the
-measured step. The length of the smear follows the real motion, so nothing is smeared at rest.
-
-*Not known:* the block's values, and whether its matrix is the previous frame's camera. No capture holds them.
-
-*Cure (plan):* move that matrix (`c0` at row 0) with the camera it belongs to, probably the frame before's. *Test:* write the block down in the next start, and the same flight with the rule on and off;
-the places at 60 to 80 pixels have to be as sharp in both eyes. Until then the game's motion blur can be switched off. Shadows' shader of that name declares and reads the same rows of this block (static).
 
 ## Lanterns "with light at the wrong depth" (Resynced): open
 
