@@ -213,7 +213,9 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
       p->layout += text;
       if (!_stricmp(e.SemanticName, "POSITION") && !e.InputSlot && !at) p->corners = e.Format == DXGI_FORMAT_R32G32_FLOAT || e.Format == DXGI_FORMAT_R32G32B32_FLOAT;
       if (!_stricmp(e.SemanticName, "COLOR") && !e.InputSlot && !e.SemanticIndex && e.Format == DXGI_FORMAT_R8G8B8A8_UNORM) p->colour = at;
-      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && !slot && e.Format == DXGI_FORMAT_R32_UINT) p->element = at;
+      const bool each = e.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;  // so in the game (r36)
+      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && slot == UINT(each) && e.Format == DXGI_FORMAT_R32_UINT)
+        p->element = at, p->element_each = each, p->element_rate = e.InstanceDataStepRate;
     }
     p->layout = "[" + p->layout + "]";
     p->corners = p->corners && p->colour && rows::on_the_land(digests);

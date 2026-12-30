@@ -241,6 +241,7 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
             shared.empty() ? "" : ", shared: ", shared.c_str(), again ? ", history begins anew" : "");
   if (NVSDK_NGX_FAILED(other)) return fail("the right eye's DLSS failed"), result;
   comfort::look(list, params, reset != 0);
+  if (glide::counts()) upscales(list);
   const UINT width = UINT(image->GetDesc().Width);
   const int by = std::max(0, screen_shift(width));
   if (by > 0) shift(list, right, {image, twin_of(image)}, by);

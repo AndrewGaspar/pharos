@@ -159,7 +159,7 @@ std::shared_ptr<Call> take(std::vector<Item>& items, const interface_::Bound& bo
   if (!c) return EYES_NOTE("no memory for the map's icons: they stay at the screen"), nullptr;
   c->pipeline = pipeline, c->heap = nullptr, c->at = 0, c->args = from, c->args_at = args_at, c->draws = draws, c->vertices = bound.vertices, c->indices = bound.indices;
   c->width = float(d.Width), c->height = float(d.Height), c->shift = shift, c->filled = false;
-  if (g_set.fault != Settings::stale) memset(static_cast<void*>(c->cpu), 0, size_t(draws) * most_runs * sizeof(Draw));  // if it's never filled, nothing is drawn, and not something from buffers that are gone
+  if (g_set.fault != Settings::leftover) memset(static_cast<void*>(c->cpu), 0, size_t(draws) * most_runs * sizeof(Draw));  // if it's never filled, nothing is drawn, and not something from buffers that are gone
   for (size_t i = 0; i < tables.size() && i < root->params.size(); ++i) {
     const auto& p = root->params[i];
     if (!tables[i]) continue;
@@ -198,7 +198,7 @@ void submitted(const std::vector<const std::vector<Item>*>& lists, bool both) {
       all.push_back(both ? boxes(*i.call, now) : map_icons::Call{});
       g.unknown += both && all.back().empty();
     }
-  if (calls.empty() || (!both && (g_set.fault == Settings::unfilled || g_set.fault == Settings::stale))) return;
+  if (calls.empty() || (!both && (g_set.fault == Settings::unfilled || g_set.fault == Settings::leftover))) return;
   const auto land = map_icons::on_land(all, calls[0]->width, calls[0]->height);
   size_t on_it = 0, elements = 0;
   for (size_t i = 0; i < calls.size(); ++i) {

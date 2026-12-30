@@ -50,8 +50,11 @@ struct Settings {
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
   // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
-  // unfilled: calls of the map's interface that go to the card for one eye alone get no draws; stale: and still hold what was there before; aside: the viewport isn't set back.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, unfilled, stale, aside } fault{};
+  // unfilled: calls of the map's interface that go to the card for one eye alone get no draws; leftover: and still hold what was there before; aside: the viewport isn't set back.
+  // few: a recorded frame has room for one block of a kind. whole: the glide's count takes a block for new when any of its rows is; direct: it only sees what the direct queues read;
+  // stale: it judges a row by the last frame's camera until this frame's is known;
+  // lag: a rule that joins later in the frame makes a held block count as up to date.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, whole, direct, few, stale, lag, unfilled, leftover, aside } fault{};
 };
 extern Settings g_set;
 
@@ -214,7 +217,9 @@ struct Pipeline {
   std::string layout;    // of its vertices, for the recording
   UINT colour{};         // of a vertex of the first buffer: bytes from the start, four of them
   bool corners{};        // and its place is there, with x and y as the first two numbers; and the shader never asks for the pixel's: fit for a moved viewport
-  UINT element = ~0u;    // the element's number in a vertex of the first buffer: bytes from the start
+  UINT element = ~0u;    // the element's number: bytes from the start of a vertex, or of an instance in the second buffer
+  bool element_each{};   // the latter, which goes on after `element_rate` instances (0: never)
+  UINT element_rate{};
 };
 struct Queries {
   ID3D12QueryHeap* left{};
@@ -294,7 +299,7 @@ void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, co
 // The interface's vertices, elements and camera for some frames, anvil12_eyes_interface.cpp ([eyes] interface=)
 namespace interface_ {
 struct Bound {  // on a list
-  D3D12_VERTEX_BUFFER_VIEW vertices{};
+  D3D12_VERTEX_BUFFER_VIEW vertices{}, instances{};  // the first two buffers
   D3D12_INDEX_BUFFER_VIEW indices{};
   D3D12_VIEWPORT viewport{};  // the first of
   UINT viewports{};
@@ -381,6 +386,7 @@ class Alone {
 };
 ID3D12GraphicsCommandList* second_of(ID3D12GraphicsCommandList* list);  // nullptr: none, or the right eye's lists aren't submitted now
 void sends(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // set when its second list is submitted
+void upscales(ID3D12GraphicsCommandList* list);  // DLSS is recorded on it now, for the glide's count
 void sends_turn(ID3D12GraphicsCommandList* list, const std::shared_ptr<std::atomic<bool>>& sent);  // when it is, with its second one or without
 camera::Main main_camera();   // of the last submission
 unsigned moves_changed();      // how often distance or groups have changed
@@ -605,7 +611,36 @@ void want(double percent);  // stereo.max_crossed
 void look(ID3D12GraphicsCommandList* left, const NVSDK_NGX_Parameter* params, bool reset);
 bool seen(std::vector<float>& depth);  // 1080 places all over the picture, as the depth picture has them, some frames old; false: none yet
 double limited(double wanted, bool in_use, const std::function<bool()>& idle);
+UINT64 newest_look();  // the newest whose list was sent; 0: none
+// Metres, for each part of the picture: so much of it is nearer. That look's list has run; false: its place has been used again.
+bool nearest_at(UINT64 look, const camera::Main& camera, const double (&parts)[3], double (&metres)[3]);
 }  // namespace comfort
+namespace glide {  // counts what a glide of the distance in play would meet, [eyes] glide_count=: anvil12_eyes_glide.cpp
+constexpr int queues = 4;
+void start(unsigned every);  // frames for each word in the log; 0: off. Once
+bool counts();               // cheap
+int begins(ID3D12CommandQueue* queue);  // a submission on it, with its order_of() held until sent(). Its number below, or -1
+UINT64 value(int queue);     // what this submission signals
+void sent(ID3D12CommandQueue* queue);
+void done(UINT64 (&until)[queues]);
+void gone(ID3D12CommandQueue* queue);
+void met(const Pipeline* by, UINT size, bool held, unsigned run, unsigned& step);  // a block with moved rows, at its first use in a frame
+void written(unsigned& step);
+struct Row {
+  const rows::Rule* rule;
+  UINT row;
+  enum Whose : UINT8 { now, before, part, none, early } whose;  // part: of a matrix that starts at a row before it; none: the camera isn't found there; early: not judged,
+};                                                              // as this frame's camera wasn't known yet
+bool judges(const camera::Main& camera);  // whose camera a row holds: only in some frames, and only while the two stand clearly apart
+void judge(const std::vector<const rows::Rule*>& rules, const std::vector<camera::Field>& fields, UINT size, std::vector<Row>& rows);
+void judged(const std::vector<Row>& rows);
+void early();                  // a block with moved rows was written before this frame's camera was known
+void camera_again();           // the main camera changed a second time within a frame
+void joined(bool same_frame);  // a rule came to a block that had been used already, and moved more of its rows
+void took(LONGLONG ticks);     // the count itself
+void upscaled(unsigned recorded_in);  // DLSS for both eyes is submitted
+void frame();
+}  // namespace glide
 double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it
 void read_settings(bool first);
 void watch(ID3D12Object* object, void (*gone)(void*), void* record);  // when the object ends

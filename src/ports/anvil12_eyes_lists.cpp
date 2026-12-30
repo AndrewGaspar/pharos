@@ -72,6 +72,7 @@ struct List {
   particles::Shared shared;
   std::vector<hud::Caught> huds;
   bool predicated{};
+  unsigned upscaled_in{~0u};            // the frame in which DLSS was recorded, for the glide's count alone
   std::vector<interface_::Item> items;  // for the recording of the interface, with interface_keep=1 only
   interface_::Bound bound;
   std::vector<worldmap::Item> map;  // with the world map's icons on its land only
@@ -574,7 +575,7 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear(), l.map.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear(), l.map.clear(), l.upscaled_in = ~0u;
   l.bound = {};
   l.shared = {};
   l.gbuffer = l.rays = l.predicated = false;
@@ -637,6 +638,12 @@ struct alignas(64) Block {  // the lookup needs only the first line of most
   bool refused{};  // it would have changed something that is no coordinate
   bool again{};    // the GPU may be reading it already: rows are only added
   std::vector<const Rule*> own;
+  // For the glide's count alone:
+  UINT64 read_by[glide::queues]{};  // the last submission on each queue that read it
+  unsigned held_in{}, held_for{}, step{};
+  bool met{}, held{};               // in this submission
+  bool once_more{};                 // it was used in this frame before
+  std::vector<glide::Row> judged;
 };
 // The same into what was read the last time; false: it is still the same. For cached memory only.
 __attribute__((target("sse4.1"))) bool read_changes(float* to, const char* from, size_t bytes) {
@@ -997,6 +1004,37 @@ class Helpers {
 // A block can be bound again later in the frame, by a shader with rules of its own: which ones isn't known before. The GPU may be
 // reading what was submitted, so then rows are only added, and all others stay as they are (`again`). So does a block that lies there
 // unchanged since an earlier frame.
+LONGLONG ticks() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart;
+}
+// Whether a glide could give this block another distance now, at its first use in a frame. Its moved rows are looked at alone: a view can reach into its neighbour,
+// which the game may write anew while the card still reads these.
+UINT64 g_done[glide::queues];  // before the blocks are read
+std::atomic<LONGLONG> g_counting{};  // ticks, of all threads together
+unsigned g_camera_in{~0u};           // the frame whose submissions brought g_camera: one that comes before the main view's block still meets the last frame's
+bool camera_is_now() { return g_camera_in == g_moving.frame || g_set.fault == Settings::stale; }
+template <class Copy>
+bool counted(Block& b, Copy copy) {
+  thread_local std::vector<float> rows;
+  b.met = b.held = false, b.once_more = b.frame == g_moving.frame;
+  if (b.frame == g_moving.frame || b.rows.empty() || !b.size || (*std::max_element(b.rows.begin(), b.rows.end()) + 1) * 4 > b.left.size()) return copy(b);
+  rows.clear();
+  const auto old = b.rows;
+  for (const UINT r : old) rows.insert(rows.end(), b.left.begin() + ptrdiff_t(r * 4), b.left.begin() + ptrdiff_t(r * 4 + 4));
+  const auto t = ticks();
+  const bool result = copy(b);
+  const auto copied = ticks() - t;
+  bool same = b.size > 0;
+  for (size_t i = 0; same && i < old.size(); ++i) same = (old[i] + 1) * 16 <= b.size && !memcmp(&b.left[old[i] * 4], &rows[i * 4], 16);
+  if (g_set.fault == Settings::whole) same &= !result;
+  bool reads = false;
+  for (int q = 0; q < glide::queues; ++q) reads |= b.read_by[q] > g_done[q];
+  b.met = true, b.held = same && reads;
+  g_counting.fetch_add(ticks() - t - copied, std::memory_order_relaxed);
+  return result;
+}
 bool copy_block(Block& b) {  // true: the right eye's must be written
   const bool new_rules = std::any_of(b.own.begin(), b.own.end(), [&](auto* r) { return std::find(b.rules.begin(), b.rules.end(), r) == b.rules.end(); });
   const bool alike = b.size && b.moves == g_moving.moves, known = !new_rules && b.size >= b.head && alike;
@@ -1067,6 +1105,10 @@ void write_block(Block& b) {
       if (on != last) last = on, starts = rows::starts(on);
       std::vector<camera::Field> stay;
       for (const auto& f : camera::find(data, b.size / 4, g_camera, starts)) rows::sort(on, f, fields, stay);
+      if (glide::counts() && glide::judges(g_camera)) {
+        if (camera_is_now()) glide::judge(on, fields, b.size, b.judged);
+        else for (auto* r : on) b.judged.push_back({r, ~0u, glide::Row::early});
+      }
       if (g_set.check) {  // the whole block, slowly
         std::vector<camera::Field> all, listed;
         stay.clear();
@@ -1164,11 +1206,6 @@ struct Views {  // g_submitting
     frames = only_others = zooming = followed = two = 0;
   }
 } g_views;
-LONGLONG ticks() {
-  LARGE_INTEGER t;
-  QueryPerformanceCounter(&t);
-  return t.QuadPart;
-}
 void report() {
   auto& s = g_spent;
   const unsigned frames = g_frame - s.since;
@@ -1270,6 +1307,30 @@ ID3D12CommandList* copy_rest() {
   g_spent.copy += ticks() - t;
   return list;
 }
+// After all blocks of a submission are written.
+void count_blocks(Q* queue, int on, const std::vector<Block*>& read, const std::vector<Block*>& changed) {
+  const auto t = ticks();
+  for (auto* b : read) {
+    if (!b || !std::exchange(b->met, false)) continue;
+    if (b->held) b->held_for = b->held_in + 1 == g_moving.frame ? b->held_for + 1 : 1, b->held_in = g_moving.frame;
+    glide::met(b->last, b->wanted, b->held, b->held_for, b->step);
+  }
+  for (auto* b : changed) {
+    // Not for a rule that joins later in the frame: the block's older rows have the distance that they had at its first use, held or not.
+    if (!b->rows.empty() && !b->held && (!b->once_more || g_set.fault == Settings::lag)) glide::written(b->step);
+    if (b->moved && !camera_is_now()) glide::early();
+    if (b->again && b->moved) glide::joined(b->once_more);
+    if (!b->judged.empty()) glide::judged(b->judged), b->judged.clear();
+  }
+  for (auto* b : read)
+    if (b) b->held = false;
+  if (on >= 0 && !(g_set.fault == Settings::direct && queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)) {
+    // Before the lists go out, and the signal comes after them: order_of(queue) is held from here to there.
+    const UINT64 value = glide::value(on);
+    for (auto* b : g_touched) b->read_by[on] = value;
+  }
+  glide::took(ticks() - t + g_counting.exchange(0));
+}
 ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lists) {  // to be submitted before them, if there is one
   std::lock_guard guard(g_submitting);
   const auto t0 = ticks();
@@ -1313,6 +1374,8 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
     read.push_back(b);
     if (b->frame != g_moving.frame || b->size < b->head) (b->res->cached ? quick : slow) += b->head;
   }
+  const int counted_on = glide::counts() ? glide::begins(queue) : -1;
+  if (counted_on >= 0) glide::done(g_done);
   const auto r0 = ticks();
   const bool shared = g_helpers.share(read.size(), slow >= 2 << 10 || (g_rest_queue >= 0 && g_touched.size() >= 64) || quick >= 256 << 10, slow ? size_t(batch()) : 16, [](size_t i) {
     if (!read[i]) {
@@ -1324,13 +1387,14 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
       _mm_prefetch(reinterpret_cast<const char*>(b.left.data()), _MM_HINT_T0);
       if (b.res->cached) _mm_prefetch(b.res->cpu_left + (b.va - b.res->va), _MM_HINT_T0);
     }
-    read[i]->changed = copy_block(*read[i]);
+    read[i]->changed = glide::counts() ? counted(*read[i], copy_block) : copy_block(*read[i]);
   }, readers());
   if (auto& r = g_spent.reads[shared]; slow + quick) r.time += ticks() - r0, r.bytes += slow + quick, ++r.times;
   static std::vector<Block*> changed;
   changed.clear();
   for (auto* b : read)
     if (b && b->changed) changed.push_back(b);
+  const auto camera_before = g_camera;
   std::pair first{true, ~0u};  // of the main view's blocks, the one that is read first
   bool others = false;
   for (auto* b : changed)
@@ -1349,6 +1413,11 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
       if (g_set.generate) generate::camera(b->left.data());
       if (interface_::keeps()) interface_::camera(b->left.data(), b->size / 4);
     }
+  if (glide::counts() && first.second != ~0u) {
+    // Two blocks for the same view may differ in the last place: that is no change.
+    if (g_camera_in == g_moving.frame && (camera::apart(g_camera.eye, camera_before.eye) > camera::slack(g_camera.eye) || camera::apart(g_camera.right, camera_before.right) > camera::same_axis)) glide::camera_again();
+    g_camera_in = g_moving.frame;
+  }
   if (others) g_views.other();
   if (g_camera.known) g_across.store(float(g_camera.across), std::memory_order_relaxed);
   if (g_moving.moves.distance != 0 && !g_camera.known) EYES_NOTE("no block of the main camera seen yet: nothing is moved");
@@ -1358,6 +1427,7 @@ ID3D12CommandList* constants_for(Q* queue, UINT n, ID3D12CommandList* const* lis
     for (auto bits = b->moved; bits; bits &= bits - 1) ++g_spent.moved[std::countr_zero(bits)];
     g_spent.refused += b->refused, g_spent.joined += b->again && b->moved;
   }
+  if (glide::counts()) count_blocks(queue, counted_on, read, changed);
   g_helpers.rest();
   // A list may be submitted a second time without being recorded again, while the GPU still reads the first time's. So its records are filled once: the
   // right eye then has the first time's lamps, though the game may have written others since. Resynced's captured frames have no such list.
@@ -1451,10 +1521,12 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
     else EYES_NOTE("a list without a second one is submitted");
   }
   real<&Q::ExecuteCommandLists>(queue, UINT(both.size()), both.data());
+  if (glide::counts()) glide::sent(queue);
   for (UINT i = 0; i < n; ++i)
     if (auto* l = g_lists.find(lists[i]); l && l->active) {
       if (!l->copies.empty()) record::sent(queue, l->copies);
       for (auto& s : l->sent) *s = true;
+      if (l->upscaled_in != ~0u) glide::upscaled(l->upscaled_in);
       for (auto& s : l->turns) *s = true;
       if (!l->turns.empty()) generate::sent(queue, true);
       for (auto& h : l->huds)
@@ -1481,6 +1553,9 @@ L* second_of(L* list) {
 }
 void sends(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
   if (auto* l = list_of(left)) l->sent.push_back(sent);
+}
+void upscales(L* left) {
+  if (auto* l = list_of(left)) l->upscaled_in = g_frame;
 }
 void sends_turn(L* left, const std::shared_ptr<std::atomic<bool>>& sent) {
   if (auto* l = list_of(left)) l->turns.push_back(sent);
@@ -1649,7 +1724,8 @@ void hook_list(L* list) {
   });
   ON(L, IASetVertexBuffers, [](List& l, UINT first, UINT n, const D3D12_VERTEX_BUFFER_VIEW* v) {
     D3D12_VERTEX_BUFFER_VIEW own[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
-    if (follows_interface() && !first && n) l.bound.vertices = v ? *v : D3D12_VERTEX_BUFFER_VIEW{};
+    if (follows_interface())
+      for (UINT i = first; i < 2 && i - first < n; ++i) (i ? l.bound.instances : l.bound.vertices) = v ? v[i - first] : D3D12_VERTEX_BUFFER_VIEW{};
     for (UINT i = 0; v && i < n && i < std::size(own); ++i) own[i] = v[i], own[i].BufferLocation = right_va(v[i].BufferLocation);
     real<&L::IASetVertexBuffers>(l.right.Get(), first, n, v ? own : nullptr);
   });

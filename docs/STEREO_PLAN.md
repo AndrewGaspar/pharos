@@ -1115,6 +1115,8 @@ name declares and reads the same rows of this block (static).
 *Built and tested in software, not run in the game.* For the rule that puts markers at their target's depth: `[eyes] interface_keep=1` at the start, then `interface=N` with a new number N at any time while 3D is on. For `interface_frames` frames (120)
 each call of the interface's shader (`watch interface`) is written to `interface-N/frames.jsonl` beside the log: its block, vertices, indices, list of elements and masks, textures by number and size, the target, and the main camera of that frame.
 Each distinct content is a file in `buffers/`; a gigabyte is the most. `tools/lab/eyes-interface` reads it. It reads only what the CPU has written, so what the card itself writes into such a buffer is called unknown.
+In r36's recordings list and textures are empty in all 1,350 calls (*measured*): the game gives the element's number in a second buffer, once for each instance, and the recorder only looked into the vertices. Now that buffer is read and written down too, and `elements` names each draw's. `textures()` in the reader gives each draw's textures; a resource's number is
+good for one start only. *Tested in software,* with a second buffer whose numbers aren't the instances' own; dev.13's DLL fails that case. Not run in the game yet.
 Off by default, and it changes nothing in the picture. *The folder holds pieces of the game: it stays out of the repository.*
 
 ### Steps to get there
@@ -1607,6 +1609,72 @@ Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothi
 - **The lens never jumps in play, it glides**, over about 8 of the game's frames (measured in the recording of 30 December, on leaving the spyglass and the aim: 0.27 s, scale 1.37). What looked like a jump in the log was a fault of ours, see "Flat while the lens changes".
 
 **Left out, on purpose:** moving the screen toward the subject. With 2 % both ways it would have put the close-up at -38 and 38 instead of -58 and 21, the same depth in all, and it changes the shift, which restarts the generator. Left out as well: easing, and the eight remembered shots. If the person finds the limit too weak or notices steps, easing is the next thing, and it needs a `b` that can change without the wait.
+
+### The limit in play: the eyes glide (design, 30 December 2026)
+
+*Not built.* The rule above acts only at a cut. In play, with the camera turned so that Edward stands right in front of it, his arm is 6.3 % of the width out of the screen (r36, *measured* in the pairs: 5.5 to 6.3 % in three of five taken near people, 1.35 % while aiming). By the
+formula that is 0.67 m. 3 % would need 31 instead of 65 mm and halve the whole scene's depth, 5 % needs 51 mm. So play gets a limit of its own.
+
+**First: can the distance change in every frame, without waiting for the card? By the code, perhaps, with one case to count.** Today a new distance makes every kept block be written anew where it lies, also while the card may read it; that is why `follow()` waits. A glide needs three cases instead
+(changed after a review against the code, *static*):
+
+| A block with moved rows | In a glide |
+|---|---|
+| at least one of its **moved rows** is new | takes the new distance: before a game writes a row, it waits until the card is done with it |
+| its moved rows are as they were, and each submission that read it is through | is written anew, safely |
+| its moved rows are as they were, and one that read it may still run | **stays as it is, never written.** It lags behind by the steps since |
+
+- *Only the moved rows count, not the whole block:* a view can reach into its neighbour, which the game writes anew while the card still reads these. Today that is harmless, as the same rows get the same values.
+- *Through* is asked of each queue, after each submission that read the block. A fence at the frame's end misses the compute queues.
+- A block that lags keeps its own distance for everything, also for a rule that joins it later. A block without moved rows isn't touched by a step at all.
+- In the third case the next step waits, so the lag is at most one step. That shows already: two distances 1 mm apart put a thing 0.67 m away in two places 4 of 3840 pixels apart. And a block that is always being read stops the glide for good.
+
+**So the count comes first** (below), and nothing else is built until a game run has shown it.
+
+**What belongs to the frame before** has to use that frame's distance, in the rows and in the right eye's last camera that the generator is told (`tell()`). `camera::find` tells the two apart by value, which fails while the camera stands still. So each row of the list gets a mark, now or before, as `c9,c13` has today. The count shows from the game which mark is right;
+a row without one holds the glide back. *Not covered by either:* rows that hold a difference of the two cameras, such as a matrix from this frame's picture to the last one's. Nothing finds them; in a glide they would be off by one step.
+
+**A glide isn't a jump:** DLSS and the generator begin anew whenever `moves_changed()` counts, and `move_by()` writes a line and clears its counts each time. A glide needs a counter of its own that only jumps and other groups raise. **And both must mean the same frame:** blocks take the distance when they are submitted, the shift, the interface and the generator's
+`aside` while the list is recorded. If the game records a frame before it presents the last one, they differ in every frame of a glide. That is counted too.
+
+**When it moves** (after CONTROL's `comfort.h`, the part for play). Each frame the newest look that the card has finished gives `Zn`, and with that look's lens the distance `most` at which it reaches the limit.
+
+1. *Closer together:* only if the limit was exceeded without a break for 0.5 s. The aim is the largest `most` of that time, so whoever walks past quickly changes nothing.
+2. *Back:* only after 3 s with 15 % of room to spare, over about 3 s. Between the two nothing moves, so nothing pumps.
+3. *The glide* takes about 1 s, starts and ends softly, and never takes more than 1 mm in a frame. At its end the distance is exactly the aim, and with nothing near exactly the set one.
+4. *Longer lens than in play:* without a cut, as in aiming, the distance is held. After a cut the rule above decides alone. The step back to play after half a second becomes a glide.
+5. *A cut into play* begins with the set distance, as today.
+
+**Lab keys in `[eyes]`, read live:** `play_crossed=0` (percent; 0 = off, first value to try 5), `play_wait=0.5`, `play_glide=1`, `play_back_wait=3`, `play_back=3` (seconds), `play_part=5` (percent of the 18 x 60 places that have to be nearer). With `play_crossed=0` or `max_crossed=0` everything takes today's path.
+
+**What stays right:** crosshair and HUD lie at the screen's distance and don't depend on `b`; while aiming `b` is held, so the target doesn't move behind the crosshair. Nothing new runs on the card.
+
+**Not sure yet**
+- *Does the measure see the arm?* By eye it covers about an eighth of the left picture, so 5 % should. In the pairs only 12 of 695 and 18 of 745 blocks are over 3 %, because smooth cloth doesn't match. The count shows it.
+- *The shift is whole pixels.* From 65 to 51 mm it changes by about 10 of 3840, one at a time. If that is seen as a tremble, the shift needs parts of a pixel.
+- *The feel.* The person decides about limit and speeds in the game.
+
+**Tests.** The decision alone, without a card: somebody walks past, stays, sways around the limit, a cut, a long frame, the keys at 0. In the test program: a distance that follows a list, each frame against a camera beside the left one at that frame's distance, with DLSS's stand-in and generated frames; at rest and with the keys at 0
+the picture of today to the bit; the validation layer. Runs that must fail: the frame before with this frame's distance; a planted block of the third case that is moved on regardless; a glide at rest without the memory of the rows. **Order:** the count and `Zn` in the log; a game run; then the glide.
+
+### The count for the glide (30 December 2026)
+
+*Built, and its cases pass in software (`tools/lab/eyes-test count`, 30 December); not on a card or in the game yet.* `[eyes] glide_count=N` at the start: every N frames of 3D the log gets a few lines that begin with `eyes: glide count`. Off by default, and nothing in the picture changes: each submission gets a signal on its own queue, and nothing waits for it. With it the depth is looked at also with `max_crossed=0`. `src/ports/anvil12_eyes_glide.cpp`.
+
+| Line | Says |
+|---|---|
+| `frames A to B: … as they were and still read` | the third case above: blocks a frame, the most in one, frames without any, and the longest run of frames for one block with its shader and size |
+| `a glide could have made S steps in N frames` | the same played through: a step a frame, each waiting until no block lags |
+| `still read: <shaders>/<bytes>` | the eight kinds that come most often |
+| `DLSS recorded in another frame than submitted` | how often shift and blocks would mean different distances |
+| `nearer than this at 2, 5 and 10 % of the picture` | metres, at the nearest and in the middle of these frames, how far that is in front of the screen in percent of the width, lens and distance |
+| `rows moved after a block's first use` | blocks that a rule joined later, in the same frame or a later one: the first line judges a block at its first use and doesn't know of these. And the time that the count itself takes |
+| `blocks moved before the main camera of their frame was known` | submissions that come before the main view's block still meet the last frame's camera, so their rows aren't judged; a rule met only there is named. And how often that camera changed twice within a frame: only if that is 0 can the marks be trusted |
+| `rows of <group>/<bytes> <shader>` | since the start, in about every fourth frame, at no fixed step, in which the two cameras stand 5 mm or more apart: how often a row held this frame's (`now`) and the last one's (`before`). `BOTH` with many of each: no mark is right for it; with a few of one: a chance hit. `never found`: listed, and the camera wasn't there. `not found by value`: `c` and `r` rows, which need a mark from the shader |
+
+*Reading it:* the percent in front of the screen goes by the longest lens of these frames, so it is an upper bound where the lens changes. While the game's map is open the main camera stands still (r36: all 120 frames), so only lines from play count. Where the main block stays the same to the byte, no camera of the frame is noted: all blocks then count as moved before it, and no row is judged. A block still read is named after the last shader with a rule that read it, which can be the frame before's.
+
+A recorded frame (`record=`) has room for 96 blocks of the G-buffer; those that a `look` rule names no longer take part in that and have 96 of their own. r35 and r36 lost the motion blur's block to the limit.
 
 ### Flat while the lens changes (found 30 December, dev.8 to dev.10's first build)
 

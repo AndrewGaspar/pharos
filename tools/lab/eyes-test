@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|mod|map] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|mod|count|package|map] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+# package: EYES_PACKAGE=<folder>, a mod as it is laid out for Quiver, with its own DLL, settings and rows, before it is installed. A few minutes in software.
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +15,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames|number|hud|mod|map) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|number|hud|mod|count|package|map) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -47,7 +48,9 @@ eye="$shade own 5 512 5 shade"
 rules=("$main" "$eye")
 broken=  # a run that is meant to be wrong may also crash: never on a card
 dll=${EYES_DLL:-$build/ports/anvil12-eyes/d3d12.dll}
-mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
+mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} shipped=$root/dist/sternlight.ini
+[[ $what != package ]] || { mod=${EYES_PACKAGE:?the folder of a package}/files/d3d12.dll shipped=$EYES_PACKAGE/files/sternlight.ini; }
+streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
 by=${EYES_BY:-package}; [[ -z ${EYES_DLL:-} ]] || by=lab; : > "$work/who.txt"  # EYES_BY=lab: the lab build carries every run but the mod's own
 programs=("$dll" "$mod" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$streamline" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
@@ -67,7 +70,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$dir/"
   cp "$streamline" "$dir/"; cp "$streamline" "$dir/amd_fidelityfx_framegeneration_dx12.dll"; cp "$streamline" "$dir/sl.dlss_g.dll"
   if [[ -n ${MOD:-} ]]; then  # the mod with the settings it ships, and those of this run in their place
-    cp "$mod" "$dir/"; cp "$root/dist/sternlight.ini" "$dir/"; printf '%s\n' "${rules[@]}" > "$dir/sternlight-rows.txt"
+    cp "$mod" "$dir/"; cp "$shipped" "$dir/sternlight.ini"; printf '%s\n' "${rules[@]}" > "$dir/sternlight-rows.txt"
     local one; for one in $set; do
       if grep -q "^${one%%=*}=" "$dir/sternlight.ini"; then sed -i "s/^${one%%=*}=.*/$one/" "$dir/sternlight.ini"; else echo "$one" >> "$dir/sternlight.ini"; fi
     done
@@ -228,6 +231,116 @@ hud() {
 states() {  # what the validation layer says of states and lifetimes
   local wrong; wrong=$(grep -aoE '^(UNASSIGNED[-A-Za-z0-9]*Layout|VUID[-A-Za-z0-9]*(oldLayout-01[0-9]+|vkDestroy[A-Za-z]*-[a-zA-Z]*-0[0-9]+|vkFreeMemory-memory-00677))' "$work/$1/validation.txt" | sort | uniq -c || true)
   [[ -z $wrong ]] || bad "$1: a texture isn't in the state the base says, or goes while it is used:" $wrong
+}
+interface_down() {
+  # The interface written down for 20 frames, across a copy that changes its vertices: nothing may be unknown, each frame's block has to be that frame's, and the picture stays.
+  rules+=("watch interface $(number element_corner)")
+  EYES_INTERFACE=1 run interface-off 'stereo=1 from_start=1 distance=0.1' picture 160 0 eye
+  EYES_INTERFACE=1 EYES_SCRIPT='80:interface=7' run interface 'stereo=1 from_start=1 distance=0.1 interface_keep=1 interface_frames=30' picture 160 0 eye
+  cmp -s "$work/interface/eye" "$work/interface-off/eye" && [[ $(left interface) == "$(left interface-off)" ]] || bad "writing the interface down changes the picture"
+  said interface 'the interface is written down: 30 frames, 60 calls, .* 0 times something was unknown, 0 files failed' || bad "the interface isn't written down whole"
+  python3 -I "$root/tools/lab/eyes-interface" "$work/interface/interface-7" > "$work/interface/read.txt" &&
+    awk '$1 == "call" { n++; at = $3; x = $5; wrong += x != (at < 100 ? 0 : .5) || $7 != (n + 1) % 2; if (n % 2) { wrong += n > 1 && at != before + 1; before = at } else wrong += at != before }
+      END { exit !(n == 60 && !wrong) }' "$work/interface/read.txt" || bad "what was written down of the interface isn't what was drawn: $(sed -n 2,3p "$work/interface/read.txt")"
+  grep -q 'masks 1, textures 2,3$' "$work/interface/read.txt" || bad "masks or textures of the interface aren't those of its elements"
+  # The same with the element's number in a second buffer, once for each instance, as in the game, where nothing was found of elements and textures (r36). Instances 2 and 3 hold elements 0 and 1.
+  EYES_INTERFACE=2 run interface-each-off 'stereo=1 from_start=1 distance=0.1' picture 160 0 eye
+  EYES_INTERFACE=2 EYES_SCRIPT='80:interface=7' run interface-each 'stereo=1 from_start=1 distance=0.1 interface_keep=1 interface_frames=30' picture 160 0 eye
+  cmp -s "$work/interface-each/eye" "$work/interface-each-off/eye" && [[ $(left interface-each) == "$(left interface-each-off)" ]] || bad "writing the interface down changes the picture, with a number for each instance"
+  said interface-each 'the interface is written down: 30 frames, 60 calls, .* 0 times something was unknown, 0 files failed' || bad "the interface with a number for each instance isn't written down whole"
+  python3 -I "$root/tools/lab/eyes-interface" "$work/interface-each/interface-7" > "$work/interface-each/read.txt" &&
+    awk '$1 == "call" { n++; wrong += $7 != (n + 1) % 2 || $9 != ((n + 1) % 2 + 1) "," || $NF != "2,3" } END { exit !(n == 60 && !wrong) }' "$work/interface-each/read.txt" ||
+    bad "elements or textures are wrong with a number for each instance: $(sed -n 2,3p "$work/interface-each/read.txt")"
+  python3 -I "$root/tools/lab/eyes-interface" "$work/interface-each/interface-7" --draws | { grep '^draw' || true; } | sort | uniq -c > "$work/interface-each/draws.txt"
+  [[ $(tr -s ' ' < "$work/interface-each/draws.txt") == $' 30 draw of element 0: 2:16x8 3:16x8\n 30 draw of element 1: 3:16x8' ]] || bad "the textures of single draws are wrong: $(cat "$work/interface-each/draws.txt")"
+  rules=("$main" "$eye")
+}
+# What a glide of the eyes' distance would meet, counted ([eyes] glide_count=): what stands still and is still being read, whose camera a row holds, and how near things are.
+# Every 50 frames a word; the third is the one judged, frames 101 to 150 where 3D is on from the start.
+glide_count() {
+  local -a old=("${rules[@]}"); rules=("$main" "$eye")
+  local set='stereo=1 from_start=1 distance=0.1 glide_count=50' own later; own="$shade/512"; later=$(number later)
+  counted() { tr -d '\r' < "$work/$1/anvil12-eyes.log" | sed -n 's/.*eyes: glide count/count/p' | awk -v w="${2:-3}" '/^count, frames/ {++n} n == w' > "$work/$1/count.txt"; sed 's/^/  /' "$work/$1/count.txt"; [[ -s $work/$1/count.txt ]]; }
+  has() { grep -qE "$2" "$work/$1/count.txt"; }
+  # Nothing changes in the picture, and a game that writes other blocks in each frame leaves none behind.
+  run count-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  run count "$set" picture 200 0 eye
+  cmp -s "$work/count/eye" "$work/count-off/eye" && [[ $(left count) == "$(left count-off)" ]] || bad "counting for the glide changes the picture"
+  counted count && has count ' 0[.]00 of them as they were and still read, at most 0, none in 50 of 50' && has count 'could have made 50 steps in 50 frames' || bad "blocks that are new in every frame are counted as still read"
+  # Whose camera: rows 4 and 8 of the main block, as the scene writes them. A camera that only turns, as before, says nothing.
+  said count 'rows of ' && bad "rows are judged while both frames' cameras stand in the same place"
+  EYES_WALK=1 run count-walk "$set" picture 200 0 eye
+  said count-walk 'glide count: rows of main/5376 .*: 4 now [1-9][0-9]* before 0, 8 now 0 before [1-9]' && ! said count-walk 'BOTH' || bad "the rows aren't told apart by whose camera they hold"
+  local each; for each in 2 4 5; do  # in step with whatever the count looks at
+    EYES_WALK=1 EYES_MIXED=$each run count-mixed-$each "$set" picture 200 0 eye
+    said count-mixed-$each "glide count: rows of own/512 $shade: 5 BOTH now [1-9][0-9]* before [1-9]" || bad "a row that holds the last frame's camera in every ${each}th frame isn't found"
+  done
+  # The camera stands, and the GPU begins with each frame only when the next one is there: every block is still being read, and a glide never gets on.
+  EYES_FREEZE=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-behind "$set" picture 200 0 eye
+  counted count-behind && has count-behind "still read: $own: 50 blocks, (4[5-9]|[5-9][0-9]|1[0-9]{2}) frames in a row" && has count-behind 'none in 0 of 50' && has count-behind 'could have made [01] steps' || bad "blocks that are still being read aren't counted"
+  EYES_FREEZE=1 EYES_SETTLED=1 run count-settled "$set" picture 200 0 eye
+  counted count-settled && has count-settled ' 0[.]00 of them .* none in 50 of 50' || bad "blocks that nobody reads any more are counted as still read"
+  # A view that reaches into its neighbour: that is new in every frame, the moved row isn't.
+  EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-neighbour "$set" picture 200 0 eye
+  counted count-neighbour && has count-neighbour "still read: $own: 50 blocks" || bad "a block whose neighbour changes is taken for new"
+  # The same block, held, and later in the frame a second rule joins: it keeps the distance of its first use, so a glide still waits for it. Without the main
+  # block's rule nothing else holds the glide up.
+  rules=("$eye" "$later own 5 512 5 later")
+  EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-joined "$set" picture 200 0 eye
+  counted count-joined && has count-joined ' 1[.]00 of them as they were and still read, at most 1, none in 0 of 50' && has count-joined 'first use: 50 blocks later in the same frame' && has count-joined 'could have made [01] steps' || bad "a held block counts as up to date once a rule joins"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-lag "$set fault=lag" picture 200 0 eye; broken=
+    counted count-lag || bad "no count with a lost lag"; has count-lag 'could have made [01] steps' && bad "nobody notices that a held block loses its lag"
+  fi
+  # One that only the other queue reads, and only that queue is behind.
+  rules=("$main" "$eye" "$later own 5 512 5 later")
+  EYES_FREEZE=1 EYES_BEHIND_ON=2 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-queue "$set" picture 200 0 eye
+  counted count-queue && has count-queue "still read: $later/512: 50 blocks" || bad "what only the other queue reads isn't counted"
+  # A submission that comes before the main block's still meets the last frame's camera: what it reads isn't judged, and the rule is named. Its row holds the last frame's.
+  rules=("$main" "$eye" "$later own 5 512 5 later")
+  EYES_WALK=1 EYES_BEFORE=1 run count-before "$set" picture 200 0 eye
+  counted count-before && has count-before 'before the main camera of their frame was known: 50; that camera changed again within a frame 0 times' && ! said count-before "rows of own/512 $later: 5 " &&
+    said count-before "rows of own/512 $later: only met before the camera of its frame, [1-9]" || bad "a row is judged by the last frame's camera"
+  # The same with the last frame's main block in front: then the camera changes twice in each frame.
+  EYES_WALK=1 EYES_BEFORE=2 run count-again "$set" picture 200 0 eye
+  counted count-again && has count-again 'that camera changed again within a frame (49|50) times' || bad "a main camera that changes twice in a frame isn't counted"
+  if [[ $GPU == software ]]; then
+    broken=1; EYES_WALK=1 EYES_BEFORE=1 run count-stale "$set fault=stale" picture 200 0 eye; broken=
+    counted count-stale || bad "no count with the last frame's camera"; said count-stale "rows of own/512 $later: 5 now [1-9]" || bad "nobody notices that a row is judged by the last frame's camera"
+  fi
+  # Rows that a rule names and that never hold the camera, and those that aren't found by value.
+  rules=("$main" "$shade own 5 512 5,30 shade" "$shade clips 5 512 c12 shade")
+  EYES_WALK=1 run count-never "$set groups=main,own,clips" picture 200 0 eye
+  said count-never "rows of own/512 $shade: 5 now [1-9][0-9]* before 0, never found: 30" && said count-never "rows of clips/512 $shade: not found by value: c12" || bad "rows in which no camera is found aren't named"
+  # A recorded frame has room for one block of a kind: the one that a rule names is read last, by the other queue, and there all the same.
+  rules=("$main" "$eye" "$later look 5 512 0 later")
+  EYES_SOLIDS=1 EYES_BEHIND_ON=2 EYES_SCRIPT='100:record=1' run record-few 'stereo=1 from_start=1 distance=0.1 fault=few' picture 200 0 eye
+  sed -n 's/^block/  &/p' "$work"/record-few/eyes-*-blocks.txt
+  [[ $(cat "$work"/record-few/eyes-*-blocks.txt | grep -c '^block .* g-buffer, ') == 1 && $(cat "$work"/record-few/eyes-*-blocks.txt | grep -c "^block .* look, first read by $later") == 1 ]] ||
+    bad "a block that a rule names is lost when the others have filled the room"
+  rules=("$main" "$eye" "$later own 5 512 5 later")
+  if [[ $GPU == software ]]; then
+    broken=1
+    EYES_FREEZE=1 EYES_BEHIND_ON=2 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-direct "$set fault=direct" picture 200 0 eye
+    counted count-direct || bad "no count without the other queue"; has count-direct "still read: $later/512" && bad "nobody notices that the other queue isn't looked at"
+    rules=("$main" "$eye")
+    EYES_FREEZE=1 EYES_NEIGHBOUR=1 EYES_BEHIND=76 EYES_BEHIND_FOR=100 run count-whole "$set fault=whole" picture 200 0 eye
+    counted count-whole || bad "no count with whole blocks"; has count-whole "still read: $own" && bad "nobody notices that whole blocks are compared"
+    broken=
+  fi
+  rules=("$main" "$eye")
+  # A list with DLSS that is recorded before a present and sent after it.
+  EYES_DLSS=10 EYES_AHEAD=120 run count-ahead "$set dlss=1" picture 200 0 eye
+  counted count-ahead && has count-ahead 'recorded in another frame than submitted: 1 of 5[01], at most 1 frames' || bad "a DLSS that was recorded before the last present isn't found"
+  # Something 1.08 m away over a fifth of the picture, then over 3 % of it: that is more than 2 % and less than 5. The screen is 4 m away.
+  export EYES_SHOWN=1 EYES_DLSS=10
+  local near='stereo=1 after=40 dlss=1 distance=0.065 convergence=4 max_crossed=0 glide_count=50' crossed; crossed=$(awk 'BEGIN {printf "%.1f", 50 * .065 * 1.357995 * (1 / 1.08 - 1 / 4)}')
+  EYES_NEAR=1.08,.2 run count-near "$near" picture 200 0 eye
+  counted count-near 2 && has count-near "1[.]08 1[.]08 1[.]08 m at the nearest, 1[.]08 1[.]08 1[.]08 m in the middle .* by $crossed $crossed $crossed %" || bad "what is 1.08 m away is counted as something else"
+  EYES_NEAR=1.08,.03 run count-rope "$near" picture 200 0 eye
+  counted count-rope 2 && has count-rope '1[.]08 [0-9]{3,}[.][0-9]+ [0-9]{3,}[.][0-9]+ m at the nearest' || bad "something narrow counts for more of the picture than it covers"
+  unset EYES_SHOWN EYES_DLSS
+  rules=("${old[@]}")
 }
 frames() {
   local on n all; generated
@@ -562,7 +675,7 @@ map_icons() {
   if [[ $GPU == software ]]; then
     broken=1
     on_map map-aside 1 'fault=aside' && bad "nobody notices that the viewport isn't set back"
-    for f in unfilled stale; do EYES_SCRIPT='84:stereo=0' on_map "map-$f" 5 "fault=$f" --until 84 && bad "nobody notices that calls of the map are $f"; done
+    for f in unfilled leftover; do EYES_SCRIPT='84:stereo=0' on_map "map-$f" 5 "fault=$f" --until 84 && bad "nobody notices that calls of the map are $f"; done
     broken=
     EYES_MAP=1 STEREO=$(printf "$on") gpu_validated run map-validated "$set" picture 70 0 eye || bad "the validated run with the map"
     EYES_MAP=1 gpu_validated run map-validated-off "$set" picture 70 0 eye || bad "the validated run with the map, without the option"
@@ -570,11 +683,47 @@ map_icons() {
   fi
   rules=("${before[@]}")
 }
+package() {
+  # The scenes with torn objects, with plants, and with something of everything, by the package's own settings: only the start of 3D is added, and what a run without the
+  # sharing leaves out. Its own rows stay in front of the test's, which stand for the game's shaders. A camera beside the left one is the measure where the screen's distance is 0.
+  local own; own=$(< "$EYES_PACKAGE/files/sternlight-rows.txt"); local start='mode=sbs tracing=1 after=40'
+  local plants=("watch plants $(number plant) u5/space0,u1/space0,u2/space0" "watch plants $(number plant_gone) u1/space0") stream="watch streaming $(number stream_decide) u1/space0,u2/space0"
+  local eye="$shade mvpnow 5 512 5 shade"
+  [[ $(sed -n 's/^share=//p' "$shipped") == streaming,plants ]] || bad "this part asks for a package with share=streaming,plants"
+  export EYES_INI=sternlight.ini EYES_DLSS=10
+  # As it lies there, 3D off: it does nothing.
+  rules=("$own"); run pack-plain none picture 200 0 eye; MOD=1 run pack-2d '' picture 200 0 eye
+  [[ $(left pack-2d) == "$(left pack-plain)" ]] && grep -q 'no right eye' "$work/pack-2d/output.txt" && said pack-2d "3D isn't wanted in this start" && cmp "$shipped" "$work/pack-2d/sternlight.ini" || bad "the package does something in a start without 3D"
+  acts() {  # name, then what the log has to say
+    local name=$1 line; shift
+    said $name '3D is on from frame' || bad "$name: 3D doesn't come on"
+    for line in "$@"; do said $name "$line" || bad "$name: the log doesn't say: $line"; done
+    ! grep -hE 'the exposure is decided once|runs for both eyes|no longer shared|left a block alone|another shot|3D goes off' "$work/$name/sternlight.log" || bad "$name: the log says what it shouldn't"
+    [[ $(left $name) == "$(left $name-off)" ]] || bad "$name: sharing changes the left eye"
+  }
+  scene() {  # name, then what the log has to say
+    local name=$1; shift
+    run $name-beside none picture 200 0.065 eye
+    MOD=1 run $name "$start convergence=0" picture 200 0 eye; MOD=1 run $name-off "$start convergence=0 share=" picture 200 0 eye
+    echo "  $name: added to the package's settings: $(diff "$shipped" "$work/$name/sternlight.ini" | sed -n 's/^> //p' | tr '\n' ' ')"
+    acts $name "$@"
+    NOISE=1 LEVELS=64 same $name $name-beside 5 || bad "$name: the right eye isn't what a camera beside the left one sees"
+    if NOISE=1 LEVELS=64 same $name-off $name-beside 5; then bad "$name: nobody notices that nothing is shared"; fi  # `&&` would end the script when all is right
+  }
+  local laid='plants are laid out once, for both eyes' decided='what is loaded of the fine geometry is decided once, for both eyes'
+  rules=("$own" "$main" "$eye" "$stream"); EYES_STREAM=1 scene pack-torn "$decided"
+  rules=("$own" "$main" "$eye" "${plants[@]}"); EYES_PLANTS=1 scene pack-plants "$laid"
+  # Without the exposure, and with the row of the motion blur's pass in a group that is shipped: these two are left out of the package on purpose, and the scene shows the second one always.
+  rules=("$own" "$main" "$eye" "${plants[@]}" "$stream" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute"
+    "$shade hairlight 5 512 r22-25 shade" "$shade mvpnow 5 512 6 shade")
+  export EYES_STREAM=1 EYES_PLANTS=1 EYES_MORE=1; scene pack-ships "$laid" "$decided"
+  MOD=1 run pack-ships-screen "$start" picture 200 0 eye; MOD=1 run pack-ships-screen-off "$start share=" picture 200 0 eye; acts pack-ships-screen "$laid" "$decided"
+}
 if [[ $what == mod ]]; then  # what these are compared with
   export EYES_DLSS=10; run dlss-plain none picture 200 0 eye; run dlss-beside none picture 200 0.1 eye; run dlss-beside-long none picture 260 0.1 eye
 fi
-if [[ $what == frames || $what == number || $what == hud || $what == mod || $what == map ]]; then
-  if [[ $what == number ]]; then number_of_pictures; elif [[ $what == map ]]; then map_icons; else $what; fi; [[ $fail == 0 ]] || exit 1
+if [[ $what == frames || $what == number || $what == hud || $what == mod || $what == count || $what == package || $what == map ]]; then
+  if [[ $what == number ]]; then number_of_pictures; elif [[ $what == count ]]; then interface_down; glide_count; elif [[ $what == map ]]; then map_icons; else $what; fi; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
 fi
@@ -1008,17 +1157,9 @@ if [[ $what != load ]]; then
   EYES_FIGURE=2 run figure-moves-beside none picture 200 0.1 eye
   EYES_FIGURE=2 run figure-moves 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
   PIXELS=2000 LEVELS=1 same figure-moves figure-moves-beside 3 && [[ $(restarts figure-moves) == 2 ]] || bad "a figure that is copied anew in every frame: the right eye sees another frame's, or started again $(restarts figure-moves) times"
-  # The interface written down for 20 frames, across a copy that changes its vertices: nothing may be unknown, each frame's block has to be that frame's, and the picture stays.
-  rules+=("watch interface $(number element_corner)")
-  EYES_INTERFACE=1 run interface-off 'stereo=1 from_start=1 distance=0.1' picture 160 0 eye
-  EYES_INTERFACE=1 EYES_SCRIPT='80:interface=7' run interface 'stereo=1 from_start=1 distance=0.1 interface_keep=1 interface_frames=30' picture 160 0 eye
-  cmp -s "$work/interface/eye" "$work/interface-off/eye" && [[ $(left interface) == "$(left interface-off)" ]] || bad "writing the interface down changes the picture"
-  said interface 'the interface is written down: 30 frames, 60 calls, .* 0 times something was unknown, 0 files failed' || bad "the interface isn't written down whole"
-  python3 -I "$root/tools/lab/eyes-interface" "$work/interface/interface-7" > "$work/interface/read.txt" &&
-    awk '$1 == "call" { n++; at = $3; x = $5; wrong += x != (at < 100 ? 0 : .5) || $7 != (n + 1) % 2; if (n % 2) { wrong += n > 1 && at != before + 1; before = at } else wrong += at != before }
-      END { exit !(n == 60 && !wrong) }' "$work/interface/read.txt" || bad "what was written down of the interface isn't what was drawn: $(sed -n 2,3p "$work/interface/read.txt")"
-  grep -q 'masks 1, textures 2,3$' "$work/interface/read.txt" || bad "masks or textures of the interface aren't those of its elements"
+  interface_down
   rules=("$main" "$eye")
+  glide_count
   # The lens glides from frame 60 on for 120 frames, so in each of them it's another one than in the frame before. The main camera has to be known all the same, and what belongs to
   # the frame before moves by that frame's lens (EYES_SOLIDS: a thing with a matrix for each of the two).
   glide='stereo=1 from_start=1 distance=0.1 max_crossed=0'

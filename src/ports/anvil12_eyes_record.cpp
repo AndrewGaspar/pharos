@@ -16,7 +16,7 @@ using D = ID3D12Device;
 using L = ID3D12GraphicsCommandList;
 using Q = ID3D12CommandQueue;
 constexpr DXGI_FORMAT targets[5] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT};
-constexpr size_t most_copies = 24, most_blocks = 96;
+constexpr size_t most_copies = 24, most_blocks = 96;  // blocks: those that a `look` rule names come on top, as many again. r35 and r36 lost the one they were made for
 
 struct Copy {
   ComPtr<ID3D12Resource> memory;
@@ -46,6 +46,8 @@ UINT64 g_value{};
 unsigned g_from{}, g_order{};
 Moves g_moves;  // of the frame
 std::vector<Block> g_blocks;
+size_t g_of[2]{};  // of these: the G-buffer's, and those that a `look` rule names
+bool g_more{};
 
 struct Vector {
   float x, y;
@@ -111,7 +113,7 @@ void write_blocks() {
   if (FILE* out = _wfopen((aco::out_dir() + name).c_str(), L"wb")) {
     for (const auto& b : g_blocks) fwrite(b.text.data(), 1, b.text.size(), out);
     fclose(out);
-    ACO_LOG("eyes: %zu blocks of constants written to eyes-%u-blocks.txt%s", g_blocks.size(), g_from, g_blocks.size() == most_blocks ? ": there were more" : "");
+    ACO_LOG("eyes: %zu blocks of constants written to eyes-%u-blocks.txt%s", g_blocks.size(), g_from, g_more ? ": there were more" : "");
   }
 }
 void finish() {
@@ -124,7 +126,7 @@ void finish() {
   write_blocks();
   for (auto& c : g_copies)
     if (!c.order) g_never_sent.push_back(std::move(c));
-  g_copies.clear(), g_blocks.clear();
+  g_copies.clear(), g_blocks.clear(), g_of[0] = g_of[1] = 0, g_more = false;
   g_phase = Phase::idle;
 }
 }  // namespace
@@ -214,7 +216,10 @@ void sent(Q* queue, const std::vector<UINT>& copies) {
 }
 void block(UINT64 va, const char* what, const Pipeline* pipeline, UINT space, const float* left, const float* right, UINT bytes) {
   std::lock_guard guard(g_lock);
-  if (g_blocks.size() == most_blocks || std::any_of(g_blocks.begin(), g_blocks.end(), [&](const Block& b) { return b.va == va; })) return;
+  if (std::any_of(g_blocks.begin(), g_blocks.end(), [&](const Block& b) { return b.va == va; })) return;
+  auto& n = g_of[!strcmp(what, "look")];
+  if (n == (g_set.fault == Settings::few ? 1 : most_blocks)) return void(g_more = true);
+  ++n;
   char line[256];
   snprintf(line, sizeof(line), "block %llx b0/space%u %u bytes, %s, first read by %s\n", (unsigned long long)va, space, bytes, what, pipeline ? pipeline->shaders.c_str() : "?");
   Block b{va, line};
