@@ -1104,11 +1104,25 @@ offset, 43 pixels there.
 92 bytes, rows 0, 1 and 3) where that was. If the motion differs from the texture's by more than a threshold (row 4), the blur gets its other strength. That matrix didn't move, so in the right eye the difference is the offset itself: 123 pixels at 1.5 m, 18 at 10 m.
 A threshold between them fits the measured step.
 
-*Not known:* the block's values, and whether its matrix is the last frame's camera or this one's. No capture holds them; the search by value tells the two apart.
+*Whose matrix it is (live, r37, build `6da5a37c`):* the last frame's camera. The search by value found row 0 there every time it looked (168 of 168 since the start), never this frame's. The threshold's value is still not known.
 
-*Cure:* the rule `blur` moves the matrix. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind differs from that of a camera beside the left one in up to 684 pixels without the group, and with it in
-at most 8, by 1 of 255 (software driver, 30 December). *Test in the game:* write the block down, and fly the same way with the group on and off: the places at 60 to 80 pixels have to be as sharp in both eyes. Until then the game's motion blur can be switched off. Shadows' shader of that
-name declares and reads the same rows of this block (static).
+*Cure:* the rule `blur` moves the matrix. In the test program a pass of the same kind differs from that of a camera beside the left one in up to 684 pixels without the group, and with it in
+at most 8, by 1 of 255 (software driver, 30 December).
+
+*In the game (r37, RTX 5090, 3840x2160, the benchmark's flight with and without the group, six pairs each):* the group cures it, as far as these pairs reach. Counted were places of 96 pixels every 48, at 55 pixels and more against infinity, without the benchmark's panel:
+
+| | Near places compared | Clearly softer in the right eye | in the left eye | Near places that match badly (0.5 to 0.85) |
+|---|---|---|---|---|
+| with `blur` | 129 | 0 | 0 | 33 |
+| without | 76 | 19 (25 %) | 0 | 94 |
+
+- A place next to a head or a post matches badly in any case, so the last column doesn't go to 0. Without the group most of them lie on a post, a bucket and a man's back that are sharp or less smeared in the left eye.
+- Without the group the man's back at 100 pixels is the left eye's picture smeared by about 32 to 44 pixels more, along the real motion. With it a woman's shoulder at 160 pixels is smeared alike in both.
+- Far places are equally sharp in both flights (median 1.00 to 1.01), so the group did no harm there.
+- *Limits:* the places overlap by half, so there are about a quarter as many independent ones. They come from few scenes: beyond 62 pixels one thing with the group and three without. The people differ between the flights, and the panel
+  covers the side where near things pass. A second look belongs to the next flight or walk with near things. The group isn't shipped on yet.
+
+Until then the game's motion blur can be switched off. Shadows' shader of that name declares and reads the same rows of this block (static).
 
 ### The interface, written down for some frames (30 December 2026)
 
