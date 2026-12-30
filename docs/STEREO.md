@@ -1125,6 +1125,33 @@ it can't happen. The library now loads at the start in 3D too, as with a flat pi
 
 Dialogue, cutscenes and photo mode haven't been looked at. `eye_size=window` has none of this.
 
+**The cure for both** (`src/stereo/eye_blur.h`; built on 30 December 2026, **not run in the game yet**): while the scene is drawn half as wide, the sideways part of these steps is halved at the draw; the
+upright part stays, so a slanted step keeps its place on the monitor. A shader is known by its hash, and its block's name, size, place and the field's offset must be the ones in the table; the blurred
+picture must have half the window's shape. Otherwise the draw is left alone, as with `window`, `half` and a flat picture. The glow's filters read the nearest pixel: half of an odd step lies on the edge
+between two, so they get a little less than half and the glow stays in the middle. `[stereo] round_blur=0` switches it off, for comparisons.
+
+`tools/lab/eye-blur-test ShaderDataDX11.bin` runs the game's own shaders on a spot of light, no game (llvmpipe, 30 December 2026; the constants are the usual ones, assumed, not the engine's): light spread
+sideways x upwards in pixels of the monitor, full width / half / half with the cure: depth of field, radius 20: 18.8x18.8 / 36.7x18.8 / 18.8x18.8; 15 glow steps of two pixels: 10.9x10.9 / 20.2x10.9 / 10.8x10.9.
+
+The other passes with steps over the picture (static, from the shaders; Origins 1.62):
+
+| Pass | Its steps | With `width` |
+|---|---|---|
+| `DOFBokehBlur1A/1B/2Pass` | `blurDir0..2`, one pixel each | cured |
+| `BloomFilterPass`, `GaussianBloom7Pass` | `sampleOffsets` | cured |
+| `BloomPass`, the downscales | merge a block of pixels into one | right: the block is half as wide on the monitor already |
+| Depth of field: `DOFBokehWeightPass` and the one that writes the radius | none, or the pixel itself | right |
+| Reflections (`NewSSLR*`) | rays through the projection; neighbours only to fill gaps | right |
+| Ambient occlusion (`SSBCAOPass`) | a radius through the projection | right |
+| Its smoothing (`SSBCHoriz/VertPass`) | a fixed number of pixels, written into the shader | smooths twice as far sideways, within one surface; left alone |
+| `SharpenPass` | the next pixel, written into the shader | sharpens an edge twice as wide sideways; left alone |
+| Skin (`SSSBlurPass`) | pixels: `width` over the distance, times 1/size | too wide, unless the engine's `width` follows the size: not known |
+| Motion blur | the motion as a share of the picture, times `AspectRatioAndStrength` | right, unless that follows the size: not known |
+| `OutlineParams`, `GaussianBlur*`, `StarFilterPass`, `FilterPass`, `CSFilterPass`, `RadialBlurPass` | shares of the picture | not known whether they run on the scene |
+
+For those not known the lab's log has a line `stereo: blur HASH ...` with the engine's constants and the sizes of the pictures, once for each size. `tools/lab/world-look --on HOST blurs head.mode=off` looks at
+the save, the inventory and the hall with `window`, `width` without the cure, `width` with it, and `window` again.
+
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 
 ```sh
