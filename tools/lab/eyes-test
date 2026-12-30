@@ -754,6 +754,25 @@ if [[ $what != load ]]; then
   same plants plants-beside 3 || bad "the right eye's plants aren't the left one's, seen from beside"
   [[ $(left plants) == "$(left plants-off)" ]] || bad "plants laid out once for both eyes change the left one's"
   said plants 'plants: laid out once for both eyes in' || bad "the log doesn't say how often plants are shared"
+  EYES_SCRIPT='60:share=plants 110:share=' run plants-tried 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same plants-tried plants-beside 7 && bad "the plants stay shared after it was switched off"
+  same plants-tried plants-beside 4 2 && [[ $(left plants-tried) == "$(left plants-off)" ]] && said plants-tried 'plants are laid out once, for both eyes' && said plants-tried 'plants are laid out for each eye' || bad "the plants can't be shared and given back while it runs"
+  # The settings as they are shipped, with nothing for the lab but the start of 3D, in both forms. The test's own pass takes one of the shipped groups. The screen's distance only shifts
+  # each picture, so it is 0 where a camera beside the left one is the measure; the second pair has not one line of its own.
+  ships='mode=sbs tracing=1 after=40'; rules=("$main" "${eye/ own / mvpnow }" "${plants[@]}")
+  export EYES_DLSS=10
+  run ships-beside none picture 200 0.065 eye
+  for form in off:share= on:share=plants; do
+    MOD=1 EYES_INI=sternlight.ini run ships-${form%%:*} "$ships ${form#*:} convergence=0" picture 200 0 eye
+    MOD=1 EYES_INI=sternlight.ini run ships-screen-${form%%:*} "$ships ${form#*:}" picture 200 0 eye
+    for one in ships-${form%%:*} ships-screen-${form%%:*}; do
+      said $one '3D is on from frame' && ! said $one '3D goes off' && ! said $one 'another shot' || bad "with the shipped settings 3D doesn't come on and stay on, or a limit acts in play: $one"
+    done
+  done
+  [[ $(left ships-on) == "$(left ships-off)" && $(left ships-screen-on) == "$(left ships-screen-off)" ]] || bad "with the shipped settings shared plants change the left eye"
+  LEVELS=64 same ships-on ships-beside 5 || bad "with the shipped settings and shared plants the right eye isn't what a camera beside the left one sees"
+  LEVELS=64 same ships-off ships-beside 5 && bad "nobody notices that the shipped settings leave the plants to each eye"
+  unset EYES_DLSS; rules=("$main" "$eye" "${plants[@]}")
   if [[ $GPU == software ]]; then
     EYES_SCRIPT='30:share=plants' run plants-on 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     same plants-on plants-beside 4 || bad "the plants can't be shared while it runs"
@@ -816,6 +835,11 @@ if [[ $what != load ]]; then
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off-beside none picture 200 0.065 eye
   EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-off "$close_up max_crossed=0" picture 200 0 eye
   same_cut cut-off cut-off-beside && [[ -z $(apart cut-off) ]] || bad "without a limit the distance changes all the same"
+  # Set while the long lens is there: on, and off again, each in one step.
+  EYES_SCRIPT='130:max_crossed=3' EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-on "$close_up max_crossed=0" picture 200 0 eye
+  same_cut cut-on cut-near-beside 3 && [[ $(apart cut-on) == 13.1 ]] || bad "the limit switched on in a close-up doesn't hold: $(apart cut-on) mm"
+  EYES_SCRIPT='130:max_crossed=0' EYES_CUT=100:3.638:1 EYES_NEAR=1.08,.2 run cut-over "$close_up max_crossed=3" picture 200 0 eye
+  same_cut cut-over cut-off-beside 3 || bad "the limit switched off in a close-up stays: $(apart cut-over) mm"
   EYES_CUT=100:1:1 EYES_NEAR=1.08,.2 run cut-play "$close_up max_crossed=3" picture 200 0 eye
   [[ -z $(apart cut-play) ]] || bad "in play the distance changes: $(apart cut-play) mm"
   unset EYES_SHOWN EYES_DLSS
