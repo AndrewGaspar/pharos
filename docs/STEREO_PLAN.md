@@ -1988,3 +1988,28 @@ back, calls that nobody fills when 3D goes off between recording and submitting,
    copy on the card is needed. With that, rule 2 can be tried on the laptop, as Origins' rules are with `marker-look`.
 3. The same recording on the map: opening, panning, zooming, an icon under the ring; and one with icons over people, one of them in the open.
 4. A health bar, a name, a prompt and the reticle in such a recording. The benchmark in Havana very probably has none of them.
+
+### Left for later (Resynced, 30 December 2026)
+
+Prepared, but not flown: the coordinator took these out of the next start (r40) so that a version for playing comes first. The scripts are in
+`tools/lab/resynced-later/`: `jackdaw.seq` (the order) and `steps.sh` (the single steps). They are copied out of the lab harness, which isn't in the repository
+(`~/.cache/ac-dlss-scratch/newgames/p7` on the laptop), and don't run without it. "Pretend game" below means a rehearsal of the script's steps; it says nothing about
+the mod.
+
+| Question | Step | State of the script |
+| --- | --- | --- |
+| Does `blur` also cure near things that are 60 to 80, 80 to 120 and more than 120 px in front of infinity? Two or three pairs of each while the camera turns, with frame and thing noted, no water behind | `nearby` | passed in the pretend game |
+| An icon over a head from about 15 m: at whose depth is it? (At about 2 m, r43, measured: icon 0 px, merchant about 5 px behind the screen) | `faricon` | passed in the pretend game; its failure case (nothing found) isn't rehearsed |
+| The first frames of a zoom on the map: do the icons jump to the screen for about three frames? (static, from the code; not seen live) | `zoomstart` | passed in the pretend game with the keys `save_frames` and `save_at_gap`, which only a later build has. Keep the log's whole `the depth didn't say map` line: whether it says "no depth was read" may name the cause |
+| The Legend of the map, and one Fast Travel to the Jackdaw in the lab's copy of the save | `legend`, `v_trip` in the sequence | passed in the pretend game. A question on top of the map is written down and never confirmed |
+| The lanterns at the ship's stern: is their light at the wrong depth? | `v_stern` | the finder also takes sunlit wood for a flame (r43): look at the picture first |
+
+What r43 showed that the scripts still need:
+
+- **Our own marker:** the finder took the merchant's icon for it. Compare with the sign that is new on the compass, and place the marker away from the save's position.
+- **Spyglass:** the button that was tried didn't open it. Read in the picture which button the game names.
+- **The tab beside the map:** nothing was written down in time.
+- **Pause menu with "Save" marked:** not among the pages the script knows.
+- **A part that ended without an error proves nothing about what was recorded.** Look at the picture before reporting it.
+- **Not usable:** the interface recordings `zooming` and `cycle` of r43 are incomplete.
+
