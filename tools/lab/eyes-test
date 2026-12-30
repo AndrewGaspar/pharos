@@ -1101,9 +1101,9 @@ if [[ $what != load ]]; then
   # Things in the G-buffer whose own block holds the camera, with a place in it or without: Resynced's cannonballs. With the rule that is shipped, but for the
   # slot: this program's block is in space 5.
   export EYES_SOLIDS=1; now=main,own,particles,lamps,debris
-  mapfile -t shipped < <(sed -nE 's/^(solids|debris|particles) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
-  [[ ${#shipped[@]} == 3 ]] || bad "not the rules that are expected: ${shipped[*]}"
-  rules+=("${shipped[@]}")
+  mapfile -t solid_rows < <(sed -nE 's/^(solids|debris|particles) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
+  [[ ${#solid_rows[@]} == 3 ]] || bad "not the rules that are expected: ${solid_rows[*]}"
+  rules+=("${solid_rows[@]}")
   run solids-plain none picture 200 0 eye
   run solids-beside none picture 200 0.1 eye
   run solids-still "stereo=1 from_start=1 distance=0 groups=$now,solids" picture 200 0 eye
@@ -1367,8 +1367,8 @@ if [[ $what != load ]]; then
   same_glide glide glide-beside || bad "while the lens changes, the right eye isn't what a camera beside the left one sees"
   said glide 'another lens than the frame before in 50 of 50 frames' || bad "the log doesn't say that the lens changes"
   said glide 'other views only in [1-9]' && bad "the main camera isn't known in every frame"
-  mapfile -t shipped < <(sed -nE 's/^(solids) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
-  export EYES_SOLIDS=1; rules=("$main" "$eye" "${shipped[0]}")
+  mapfile -t solid_rows < <(sed -nE 's/^(solids) +4( +[0-9]+ +)(c[0-9c,]+) +(unnamed@[0-9,]+|[0-9a-f]{32}).*/\4 \1 5\2\3 \1/p' "$root/tools/probe/view-rows/resynced.txt")
+  export EYES_SOLIDS=1; rules=("$main" "$eye" "${solid_rows[0]}")
   gliding glide-solids-beside none picture 200 0.1 eye
   gliding glide-solids "$glide groups=main,own,solids" picture 200 0 eye
   same_glide glide-solids glide-solids-beside || bad "while the lens changes, a thing with matrices of its own isn't where the right eye sees it, or was"
