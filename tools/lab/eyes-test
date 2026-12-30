@@ -717,10 +717,11 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
-  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so is chance: up to 36 tries.
+  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so hangs on the pattern of sizes, and on what this
+  # program made before: a change to the program moves it. 18 patterns, each twice. With 12, one build had none (30 December 2026).
   overlap=  # the first try that had it
   for n in {0..35}; do
-    try=$((n % 12 + 1)); EYES_HEAPS=$try run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
+    try=$((n % 18 + 1)); EYES_HEAPS=$try run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
     if grep -q 'other heap: ' "$work/heaps/output.txt"; then overlap=$try; break; fi
   done
   if [[ -n $overlap ]]; then
@@ -729,7 +730,7 @@ if [[ $what != load ]]; then
     if [[ $GPU == software ]]; then
       overlap=
       for n in {0..35}; do
-        try=$((n % 12 + 1))
+        try=$((n % 18 + 1))
         rm -rf "$work"/heaps-mixed.unfinished-*
         broken=1; EYES_HEAPS=$try run heaps-mixed 'stereo=1 from_start=1 distance=0 fault=heaps' picture 100 0 eye; broken=
         if grep -qs 'other heap: ' "$work"/heaps-mixed{,.unfinished-*}/output.txt; then overlap=$try; break; fi
