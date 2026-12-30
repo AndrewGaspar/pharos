@@ -717,8 +717,8 @@ if [[ $what != load ]]; then
   said again 'all copies given back' || bad "3D doesn't go off"
   run beside-long none picture 260 0.1 eye
   same again beside-long 9 || bad "switched on a second time: the right eye is wrong"
-  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so hangs on the pattern of sizes, and on what this
-  # program made before: a change to the program moves it. 18 patterns, each twice. With 12, one build had none (30 December 2026).
+  # A view whose handle lies among those of another heap belongs to its own heap. Whether two heaps lie so is chance, with odds that hang on the pattern of
+  # sizes and on the program; that the DLL has a part in them isn't excluded. 18 patterns, each twice. With 12, one whole run had none in 36 tries (30 December 2026).
   overlap=  # the first try that had it
   for n in {0..35}; do
     try=$((n % 18 + 1)); EYES_HEAPS=$try run heaps 'stereo=1 from_start=1 distance=0' picture 100 0 eye
