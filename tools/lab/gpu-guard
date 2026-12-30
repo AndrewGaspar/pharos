@@ -38,10 +38,14 @@ case $GPU in
     if [[ ! -r $TEST_DRIVER ]]; then
       lib=$(ls -d /var/lib/flatpak/runtime/org.freedesktop.Platform.GL.default/x86_64/*/*/files/lib/libvulkan_lvp.so 2>/dev/null | grep -v extra | sort -V | tail -1)
       [[ -n $lib ]] || { echo "gpu-guard: no software driver (lavapipe) here"; exit 2; }
-      TEST_LIBS=${XDG_CACHE_HOME:-$HOME/.cache}/ac-dlss-scratch/lavapipe; rm -rf "$TEST_LIBS"; mkdir -p "$TEST_LIBS"
-      ln -sf "$(dirname "$lib")"/libLLVM*.so* "$TEST_LIBS/"
-      TEST_DRIVER=$TEST_LIBS/lvp_icd.json
-      printf '{"ICD": {"api_version": "1.4.318", "library_path": "%s"}, "file_format_version": "1.0.1"}\n' "$lib" > "$TEST_DRIVER"
+      TEST_LIBS=${XDG_CACHE_HOME:-$HOME/.cache}/ac-dlss-scratch/lavapipe-$(printf %s "$lib" | sha256sum | cut -c1-8); TEST_DRIVER=$TEST_LIBS/lvp_icd.json
+      # One that is there stays: another test may be running with it.
+      if [[ ! -r $TEST_DRIVER || -n $(find -L "$TEST_LIBS" -type l) ]]; then
+        new=$(mktemp -d "$TEST_LIBS.XXXX"); ln -s "$(dirname "$lib")"/libLLVM*.so* "$new/"
+        printf '{"ICD": {"api_version": "1.4.318", "library_path": "%s"}, "file_format_version": "1.0.1"}\n' "$lib" > "$new/lvp_icd.json"
+        [[ ! -e $TEST_LIBS ]] || mv "$TEST_LIBS" "$new/old"
+        mv -T "$new" "$TEST_LIBS"
+      fi
     fi;;
   amd) TEST_DRIVER=/usr/share/vulkan/icd.d/radeon_icd.json TEST_LIBS=;;
   nvidia) TEST_DRIVER=/usr/share/vulkan/icd.d/nvidia_icd.json TEST_LIBS=;;
