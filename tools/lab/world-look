@@ -28,6 +28,7 @@ yours and net=quiver-only, without a graphics profile; it has display=3840x2160@
 What the rule costs: the same `flat` with a build that has the old one and the window off throughout (the old rule's risky copies are
 only made with the window on): --mod build/mod-v43 --tag old flat head.mode=off
 Exit: 0 done (read report.txt), 1 trouble, 3 somebody plays, 5 a hang, 6 a counter isn't 0."""
+import hang_record
 import argparse, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, threading, time
 from pathlib import Path
 here = Path(__file__).resolve().parents[2]
