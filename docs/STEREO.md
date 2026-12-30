@@ -1033,7 +1033,7 @@ The default stays `window` in each game until that game's own lab check of `widt
 
 ### Half width in Origins
 
-`eye_size=width`, and `auto` with half side by side: built on 30 December 2026, **not run in the game**. `tools/lab/eye-width-test ACOrigins.exe` runs both changes on
+`eye_size=width`, and `auto` with half side by side: built on 30 December 2026, one unfinished run in the game (pharos-hang r35, below). `tools/lab/eye-width-test ACOrigins.exe` runs both changes on
 the game's own instructions, read from its file, with a stand-in for the function that writes the rects: passed (30 December, Wine, both executables of the 1.62 install), kept registers and
 stack included. Addresses are RVAs of
 1.62; the engine side is in ENGINE_NOTES.md, "The render size is per axis inside the engine". Two places of the game's code are changed when the DLL loads
@@ -1063,6 +1063,23 @@ rounding of the render size, outside that mode, so this change stays in whatever
 render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets. FSR 3.1's upscaler computes the view's
 shape from the render size, which is wrong here, but none of its passes reads the two numbers (static: `deviceToViewDepth[2]` and `tanHalfFOV` in FidelityFX SDK 1.1.4). Its disocclusion
 threshold follows the diagonal of the render size, as with any smaller size. FSR's Frame Generation does read them, and never runs in 3D (`fg_d3d12.cpp`). So FSR needs no change, only its look in the lab.
+
+**First run in the game** (30 December 2026, rayblaster, RTX 5090, Discovery Tour, 3840x2160 `hsbs`, Quality, no Frame Generation, build 7777a85a853c; live). Each number is one
+stretch of 6 or 10 seconds:
+
+| | `window` (2562x1440 to 3840x2160 for each eye) | `width` (1282x1440 to 1920x2160) |
+|---|---|---|
+| Giza, sphinx | 70.7, afterwards 71.0 and 68.8 fps, GPU 12.9 to 13.3 ms | 85.8 and 83.9 fps, 10.5 and 10.7 ms |
+| Alexandria, harbour | 69.4, afterwards 68.6 fps, 13.2 and 13.5 ms | 81.6 fps, 10.9 ms |
+
+Seven changes of the size while the game ran all took effect within 2 s. The pictures haven't been compared yet. The check of the jitter measured nothing: the drawn one was
+0 in both directions and at both sizes, so either the block's projection holds the jitter too and the difference cancels, or that pass isn't jittered.
+
+**The pause at "3D off".** The run ended there, because no frame came for 3 s. The game went on by itself after 6.8 s (log). With `[fg] mode=d3d12` a flat picture loads
+NVIDIA's Frame Generation library even while Frame Generation is off; 3D had been on since the start, so that load came only now and took 6.1 s. The size changed in the same
+moment, DLSS needed a new feature, and creating one waits for the load (`device_gate.cpp`, on purpose: FRAME_GENERATION.md). It takes all of: 3D since the start with `mode=d3d12`,
+Frame Generation not running in 3D, then a change that makes DLSS start anew within those seconds. By the code v44 can do the same with `eye_size=half` (not run). With `mode=off`
+it can't happen.
 
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 
