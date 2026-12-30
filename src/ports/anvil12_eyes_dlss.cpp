@@ -64,6 +64,7 @@ Destroy destroy{};
 Allocate limits{};
 bool g_followed{};
 std::atomic<const char*> g_trouble{};
+std::atomic<Moved> g_moved{};
 
 // What a feature is made from. The game's object for these may hold other values by the time the right eye's is made.
 const char* const numbers[]{
@@ -243,6 +244,7 @@ NVSDK_NGX_Result evaluate(L* list, const NVSDK_NGX_Handle* handle, const NVSDK_N
   const UINT width = UINT(image->GetDesc().Width);
   const int by = std::max(0, screen_shift(width));
   if (by > 0) shift(list, right, {image, twin_of(image)}, by);
+  g_moved = {by, width};
   if (g_set.generate) {
     int flags{};
     for (auto& [name, value] : f.choices)
@@ -290,6 +292,7 @@ void follow() {
   });
 }
 const char* trouble() { return g_trouble; }
+Moved moved() { return g_moved; }
 std::unique_lock<std::recursive_mutex> turn() {
   static auto& one = *new std::recursive_mutex;
   return g_set.generate ? std::unique_lock(one) : std::unique_lock(one, std::defer_lock);

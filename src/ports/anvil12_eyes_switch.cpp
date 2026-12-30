@@ -878,6 +878,8 @@ void read_settings(bool first) {
     return own.empty() ? option(key, fallback) : own;
   };
   comfort::want(atof(either(L"max_crossed").c_str()));
+  const auto markers = either(L"markers", L"0");  // front, through, or 1 for front as in our other games. On the map they are the same, and there are no others yet
+  worldmap::want(markers == "front" || markers == "through" || atoi(markers.c_str()) != 0);
   g_wish.convergence = std::max(0., atof(either(L"convergence").c_str()));
   const auto how = either(L"show", mode.empty() ? L"left" : L"sbs");
   g_wish.show = how == "right" ? right_eye : how == "middles" ? middles : how == "sbs" || how == "diff" ? side_by_side : left_eye;
@@ -923,7 +925,7 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "narrow" ? Settings::narrow : fault == "full" ? Settings::full : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "narrow" ? Settings::narrow : fault == "full" ? Settings::full : fault == "unfilled" ? Settings::unfilled : fault == "stale" ? Settings::stale : fault == "aside" ? Settings::aside : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record, g_interface = g_wish.interface_;
     interface_::start(atoi(text(L"interface_keep").c_str()) != 0);
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
@@ -1021,6 +1023,7 @@ void before_present(IDXGISwapChain* chain) {
     if (g_wish.stereo && !g_refused) output::look(chain);
     else output::rest(g_wish.stereo ? g_refused->flat : kOff);
   }
+  worldmap::frame();
   if (interface_::keeps()) {
     DXGI_SWAP_CHAIN_DESC d{};
     chain->GetDesc(&d);

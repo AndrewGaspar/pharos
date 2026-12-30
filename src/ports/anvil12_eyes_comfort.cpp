@@ -109,7 +109,7 @@ void want(double percent) { g_limit = std::isfinite(percent) ? std::clamp(percen
 
 // On the left eye's list, right after its DLSS: the depth is in the state for reading then, and the game sets all that it needs anew.
 void look(L* left, const NVSDK_NGX_Parameter* params, bool reset) {
-  if (g_limit <= 0) return;
+  if (g_limit <= 0 && !worldmap::on()) return;
   std::lock_guard guard(g_lock);
   auto& l = g_looker;
   if (reset) g_cut = l.number + 1, g_reset = 3;
@@ -147,6 +147,18 @@ void look(L* left, const NVSDK_NGX_Parameter* params, bool reset) {
   sends(left, s.sent);
 }
 
+// The newest one that the card is done with. It isn't asked for that: the game never has four frames on their way, and if it had, these would be the numbers of 64 looks ago.
+bool seen(std::vector<float>& depth) {
+  constexpr UINT64 late = 4;
+  std::lock_guard guard(g_lock);
+  const auto& l = g_looker;
+  if (!l.ready || l.number <= late) return false;
+  const auto& s = l.all[(l.number - late) % slots];
+  if (s.number != l.number - late || !s.sent || !*s.sent) return false;
+  const float* from = l.values + size_t(s.number % slots) * samples;
+  depth.assign(from, from + samples);
+  return true;
+}
 // Once a frame, before the distance comes into use: `wanted` metres between the eyes, or fewer. `idle` closes the gate and waits for the card, and says whether it is done.
 double limited(double wanted, bool in_use, const std::function<bool()>& idle) {
   constexpr double none = std::numeric_limits<double>::infinity();

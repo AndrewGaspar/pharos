@@ -26,6 +26,7 @@ Map<Root, 1 << 14> g_roots;
 Map<Pipeline, 1 << 17> g_pipelines;
 Map<Queries, 1 << 10> g_queries;
 Map<const char, 1 << 12> g_signatures;  // only those whose arguments carry addresses
+Map<const char, 1 << 12> g_plain_signatures;  // and those that are one draw with indices each
 
 // ---------------------------------------------------------------- the end of an object
 const GUID watch_key = {0x61b0a7c2, 0x3f6e, 0x4d0b, {0x8e, 0x11, 0x5a, 0x92, 0x0c, 0x77, 0xd4, 0x3e}};
@@ -210,9 +211,12 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
       char text[160];
       snprintf(text, sizeof(text), "%s[\"%.40s\",%u,%u,%u,%u,%u]", i ? "," : "", e.SemanticName, e.SemanticIndex, UINT(e.Format), at, e.InputSlot, e.InstanceDataStepRate);
       p->layout += text;
+      if (!_stricmp(e.SemanticName, "POSITION") && !e.InputSlot && !at) p->corners = e.Format == DXGI_FORMAT_R32G32_FLOAT || e.Format == DXGI_FORMAT_R32G32B32_FLOAT;
+      if (!_stricmp(e.SemanticName, "COLOR") && !e.InputSlot && !e.SemanticIndex && e.Format == DXGI_FORMAT_R8G8B8A8_UNORM) p->colour = at;
       if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && !slot && e.Format == DXGI_FORMAT_R32_UINT) p->element = at;
     }
     p->layout = "[" + p->layout + "]";
+    p->corners = p->corners && p->colour && rows::on_the_land(digests);
   }
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
   if (!g_pipelines.set(object, p)) EYES_NOTE("too many pipelines");
@@ -700,6 +704,7 @@ Root* root_of(ID3D12RootSignature* root) { return g_roots.find(root); }
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline) { return g_pipelines.find(pipeline); }
 Queries* queries_of(ID3D12QueryHeap* heap) { return g_queries.find(heap); }
 bool addresses_in(ID3D12CommandSignature* signature) { return g_signatures.find(signature); }
+bool only_draws(ID3D12CommandSignature* signature) { return g_plain_signatures.find(signature); }
 
 std::vector<Res*> all_resources() {
   std::lock_guard guard(g_all_lock);
@@ -765,6 +770,7 @@ void drop_copies() {
   lamps::forget();
   particles::forget();
   hud::forget();
+  worldmap::forget();
   forget_blocks();
   for (auto* r : all_resources()) {
     r->written = false, r->cpu_right = nullptr, r->right_va = 0, r->right.Reset();
@@ -834,6 +840,9 @@ void hook_device(D* device) {
     });
     ON(CreateCommandSignature, [](D*, HRESULT hr, const D3D12_COMMAND_SIGNATURE_DESC* d, ID3D12RootSignature*, REFIID, void** out) {
       auto* s = made<void>(hr, out);
+      constexpr const char* draws = "draws";
+      if (s && d->NumArgumentDescs == 1 && d->pArgumentDescs[0].Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && d->ByteStride == sizeof(worldmap::Draw)) g_plain_signatures.set(s, draws);
+      else if (s && g_plain_signatures.find(s)) g_plain_signatures.drop(s, draws);  // another one has lain at this address
       for (UINT i = 0; s && i < d->NumArgumentDescs; ++i)
         switch (d->pArgumentDescs[i].Type) {
           case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW:

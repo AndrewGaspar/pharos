@@ -205,6 +205,19 @@ Corner element_corner(float2 at : POSITION, uint n : TEXCOORD1) {
   return o;
 }
 float4 element_pixel(Corner i) : SV_Target { return i.n ? float4(1, .8, .1, 1) : float4(.1, .8, 1, 1); }
+// EYES_MAP: the same with the vertices of Resynced's own: place, colour, place in the texture, and the element's number from the instance. Like the game's it cuts an element by its
+// own place, not by the pixel's: with uv.x == 2 there is nothing to the right of uv.y. With uv.x < 0 there is nothing at all, as with a texture that is empty.
+struct Mapped { float4 p : SV_Position; float4 colour : C; float2 uv : UV; float2 own : OWN; };
+Mapped mapped_corner(float3 at : POSITION, float4 colour : COLOR, float2 uv : TEXCOORD0, uint n : TEXCOORD1) {
+  Mapped o;
+  o.p = at.x * interface_rows[0] + at.y * interface_rows[1] + interface_rows[3], o.colour = colour, o.uv = uv, o.own = at.xy;
+  if (n > 100000) o.p.x = 9;
+  return o;
+}
+float4 mapped_pixel(Mapped i) : SV_Target {
+  if (i.uv.x < 0 || (i.uv.x == 2 && i.own.x > i.uv.y)) discard;
+  return float4(i.colour.rgb, 1);
+}
 // EYES_PLANTS=1: plants as Resynced lays them out on the ground, in clusters. Each cluster takes a slot from a list of free ones on the card (args_out: how
 // many are taken, then the list), and its plants go there (history_out, four a slot). The CPU reads back which slot it got (predicate_out), draws by that
 // number, and gives the slot back by it. Which cluster gets which slot depends on whose thread comes first. So that this differs for the two eyes on every

@@ -63,6 +63,9 @@ watch same SkinningCompute*
 # Moves nothing: the drawing of the interface itself. Written down for some frames in a row with [eyes] interface_keep=1 and interface=N
 # (docs/STEREO_PLAN.md, "Markers at their target's depth"). Second-eye build only.
 watch interface PhoenixVS*
+# With [stereo] markers= the world map's icons go through a moved viewport. That is right only with pixel shaders that never ask where the pixel is: they cut an element by its own
+# place. Read in the code of all 24 (30 December 2026): only those with GameEffects and BlurEffect ask.
+watch land PhoenixPSSoftMasks*,!*GameEffectsBlurEffect*
 # Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
 # alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was

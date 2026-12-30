@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/shown_display.h"
+#include "ports/anvil12_map_icons.h"
 #include "ports/anvil12_rows.h"
 
 // The shared base for a rendered second eye in Shadows and Black Flag Resynced (docs/STEREO_PLAN.md, "Design of the
@@ -49,7 +50,8 @@ struct Settings {
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
   // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full } fault{};
+  // unfilled: calls of the map's interface that go to the card for one eye alone get no draws; stale: and still hold what was there before; aside: the viewport isn't set back.
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, unfilled, stale, aside } fault{};
 };
 extern Settings g_set;
 
@@ -210,6 +212,8 @@ struct Pipeline {
   std::vector<rows::Slot> same;  // where it writes, if that is the same for both eyes in any case
   bool interface_{};     // draws the HUD's elements; for these alone the two below are filled
   std::string layout;    // of its vertices, for the recording
+  UINT colour{};         // of a vertex of the first buffer: bytes from the start, four of them
+  bool corners{};        // and its place is there, with x and y as the first two numbers; and the shader never asks for the pixel's: fit for a moved viewport
   UINT element = ~0u;    // the element's number in a vertex of the first buffer: bytes from the start
 };
 struct Queries {
@@ -259,6 +263,7 @@ Root* root_of(ID3D12RootSignature* root);
 Pipeline* pipeline_of(ID3D12PipelineState* pipeline);
 Queries* queries_of(ID3D12QueryHeap* heap);
 bool addresses_in(ID3D12CommandSignature* signature);  // its arguments carry buffer addresses
+bool only_draws(ID3D12CommandSignature* signature);    // its arguments are one draw with indices each, without a gap
 void created_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline, bool open);
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear);
 // A copy, or a query's result (no `from`), goes into this resource. Told whether 3D is on or not.
@@ -291,7 +296,8 @@ namespace interface_ {
 struct Bound {  // on a list
   D3D12_VERTEX_BUFFER_VIEW vertices{};
   D3D12_INDEX_BUFFER_VIEW indices{};
-  D3D12_VIEWPORT viewport{};
+  D3D12_VIEWPORT viewport{};  // the first of
+  UINT viewports{};
   D3D12_RECT scissor{};
   Res* target{};
   DXGI_FORMAT format{};
@@ -321,6 +327,47 @@ void submitted(const std::vector<Item>& items);
 void camera(const float* block, UINT count);
 void frame(UINT width, UINT height);
 }  // namespace interface_
+bool written_by_cpu(Res* r, UINT64 at, UINT64 n, void* to);  // reads that; false: it isn't such a buffer, or not all of it
+
+// The world map's icons on its land, anvil12_eyes_worldmap.cpp ([stereo] markers=)
+namespace worldmap {
+constexpr UINT most_draws = 512, most_runs = 6;  // of a call of the game's; and how many of ours it becomes
+struct Draw {
+  UINT indices, instances, first;
+  INT base;
+  UINT instance;
+};
+struct Call {  // one of the interface, recorded as several of ours
+  ComPtr<ID3D12Resource> buffer;  // `most_runs` times `draws` draws; ours with an odd number are the land's
+  Draw* cpu{};
+  const Pipeline* pipeline{};
+  Descriptors* heap{};
+  UINT64 at{};  // b0/space3 in it, or without a heap its address
+  Res* args{};
+  UINT64 args_at{};
+  UINT draws{};
+  D3D12_VERTEX_BUFFER_VIEW vertices{};
+  D3D12_INDEX_BUFFER_VIEW indices{};
+  float width{}, height{};
+  map_icons::Shift shift{};
+  bool filled{};
+};
+struct Item {  // of a list: a copy into a buffer for vertices or indices, or a call
+  Res* to;
+  UINT64 at;
+  Res* from;
+  UINT64 first, bytes;
+  std::shared_ptr<Call> call;
+};
+void want(bool on);
+bool on();  // cheap
+void copied(std::vector<Item>& items, ID3D12Resource* to, UINT64 at, ID3D12Resource* from, UINT64 first, UINT64 bytes);
+std::shared_ptr<Call> take(std::vector<Item>& items, const interface_::Bound& bound, const Pipeline* pipeline, const Root* root, const std::vector<UINT64>& tables, ID3D12Resource* args, UINT64 args_at,
+                           UINT draws, ID3D12Resource* count);
+void submitted(const std::vector<const std::vector<Item>*>& lists, bool both);
+void frame();
+void forget();
+}  // namespace worldmap
 
 // What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
 extern thread_local int t_alone;
@@ -345,6 +392,11 @@ void follow();          // after the first device, before the game looks for NGX
 UINT64 needed();         // bytes, about: a second feature for each of the game's
 const char* trouble();  // why the right eye has none though the left one's draws; nullptr: all is well
 void give_back();       // with the gate closed and the GPU idle
+struct Moved {
+  int by;      // whole pixels, the left eye's picture to the left and the right one's to the right
+  UINT width;  // of the picture
+};
+Moved moved();  // as recorded last
 // NVIDIA's calls themselves, past those that are followed. `limits` may be missing.
 struct Calls {
   NVSDK_NGX_Result (*create)(ID3D12GraphicsCommandList*, NVSDK_NGX_Feature, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
@@ -551,6 +603,7 @@ bool switched_on();
 namespace comfort {  // less 3D in close-ups and with long lenses: anvil12_eyes_comfort.cpp
 void want(double percent);  // stereo.max_crossed
 void look(ID3D12GraphicsCommandList* left, const NVSDK_NGX_Parameter* params, bool reset);
+bool seen(std::vector<float>& depth);  // 1080 places all over the picture, as the depth picture has them, some frames old; false: none yet
 double limited(double wanted, bool in_use, const std::function<bool()>& idle);
 }  // namespace comfort
 double convergence();  // metres to the screen; 0: the eyes look in parallel, and the horizon lies on it

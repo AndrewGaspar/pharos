@@ -253,6 +253,170 @@ struct Interface {
     l->DrawIndexedInstanced(6, 1, 0, 4, 0);
   }
 };
+// EYES_MAP=1: an interface as Resynced has it, drawn after DLSS over the finished picture, and a depth that goes with it. What is there changes with the frame, see now(). map.txt says for
+// each frame how many pixels each element lies to the right of where the program has put it, in the left eye and in the right one: "3:3"; with a comma its two edges say different things,
+// "-": it isn't seen. tools/lab/eyes-map judges that.
+// 2: its calls go to the card in two submissions. 3: its indirect draws lie 24 bytes apart. 4: the ring has no coordinates, so nobody can know this map.
+// 5: from frame 82 to 99 the frame's calls are recorded before the present of the frame before, so that 3D can go off between recording and submitting.
+struct MappedElement {
+  float x0, y0, x1, y1;
+  int solid;      // its corners' alpha
+  float cut = 0;  // nothing of it is drawn from there on to the right; -1: nothing at all
+};
+struct Mapped {
+  using Element = MappedElement;
+  using Call = std::vector<Element>;
+  enum Kind { world, map, spyglass, tab, loading };
+  static constexpr const char* names[] = {"world", "map", "spyglass", "tab", "loading"};
+  static constexpr UINT slots = 4, most = 8, part = 4096, slot_size = part * most;  // of each call: arguments, block, vertices from 1024, indices from 3584
+  static constexpr UINT spare = 65536;  // the software driver doesn't begin buffers at 64 KB, so another one may lie in this one's last 64: then the base finds only that one there
+  static constexpr Element mark{400, 300, 420, 303, 255};  // drawn without an indirect call after the last one, with whatever viewport is there then
+  const int mode = getenv("EYES_MAP") ? atoi(getenv("EYES_MAP")) : 0;
+  const UINT stride = mode == 3 ? 24 : 20;
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> state;
+  ComPtr<ID3D12CommandSignature> indirect;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  ComPtr<ID3D12Resource> upload, numbers, vertices[most], indices[most];
+  BYTE* mapped{};
+  UINT step{};
+  FILE* out{};
+  static Kind now(UINT frame) { return frame < 40 ? world : frame < 100 ? map : frame < 110 ? world : frame < 120 ? loading : frame < 140 ? spyglass : frame < 160 ? tab : map; }
+  static double metres(UINT frame) {  // everywhere; 0: nothing is there
+    const Kind k = now(frame);
+    return k == world ? 5 : k == loading ? 0 : 6000;
+  }
+  bool ahead(UINT frame) const { return mode == 5 && frame >= 82 && frame < 100; }
+  // The map moves from frame 60 to 79, so its vertices are copied anew in each of those.
+  static bool changes(UINT frame) { return !frame || now(frame) != now(frame - 1) || (frame > 60 && frame < 80); }
+  std::vector<Call> calls(UINT frame) const {
+    constexpr Element whole{0, 0, W, H, 229}, clear{0, 0, W, H, 255, -1};
+    const float by = frame > 60 && frame < 100 ? float(std::min(frame, 79u) - 60) : 0;
+    Call ring{{300, 160, 340, 200, 204}, {306, 201, 334, 209, 204}};
+    if (mode == 4) ring.pop_back();
+    const Call bar{{-96, 304, 736, 356, 229}, {30, 330, 60, 340, 255}}, menu{whole, {500, 20, 560, 40, 255}, {80, 60, 200, 72, 255}};
+    switch (now(frame)) {
+      case map: case loading:
+        return {{whole, clear, {560, 160, 570, 172, 51}, {10, 200, 20, 220, 25},                                                                                 // background and ornaments
+                 {60 + by, 100, 76 + by, 116, 255}, {-30 + by, 120, 20 + by, 136, 255}, {200 + by, 60, 260 + by, 76, 255, 230 + by}, {624, 240, 640, 256, 128}},  // icons, one cut in half
+                ring, {{590, 50, 630, 66, 51}, {596, 54, 624, 62, 255}},
+                {clear, {600, 255, 620, 262, 255}, {344, 152, 500, 204, 255}, {350, 164, 490, 166, 255}, {352, 190, 372, 200, 38}, {600, 270, 620, 280, 255}},  // the info box between parts of the menu
+                bar};
+      case spyglass: return {{whole, {100, 100, 120, 110, 255}}, {{270, 130, 370, 230, 255}}, {{300, 160, 340, 200, 128}, {420, 176, 460, 184, 255}}, bar};
+      case tab: return {menu, bar, {{40, 100, 80, 140, 255}, {40, 141, 80, 149, 255}}};
+      default: return {{{160, 10, 480, 20, 255}, {318, 8, 322, 22, 255}}, {{300, 160, 340, 200, 255}, {306, 201, 334, 209, 255}}, {{100, 80, 116, 96, 255}}};
+    }
+  }
+  static UINT colour(size_t call, size_t element) { return UINT(40 + call * 25) | UINT(250 - element * 20) << 8 | UINT(60 + (call * 8 + element) * 3) << 16; }
+  void make() {
+    const D3D12_DESCRIPTOR_RANGE r{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 3, 0};
+    D3D12_ROOT_PARAMETER p{};
+    p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p.DescriptorTable = {1, &r};
+    const D3D12_ROOT_SIGNATURE_DESC rd{1, &p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> blob;
+    CHECK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+    CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+    const D3D12_INPUT_ELEMENT_DESC e[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                          {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1}};
+    const auto vs = code("mapped_corner"), ps = code("mapped_pixel");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+    d.pRootSignature = root.Get(), d.VS = {vs.data(), vs.size()}, d.PS = {ps.data(), ps.size()}, d.InputLayout = {e, 4};
+    d.BlendState = opaque(), d.SampleMask = ~0u, d.RasterizerState = solid(), d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    d.NumRenderTargets = 1, d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM, d.SampleDesc.Count = 1;
+    CHECK(dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&state)));
+    D3D12_INDIRECT_ARGUMENT_DESC a{};
+    a.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    const D3D12_COMMAND_SIGNATURE_DESC sd{stride, 1, &a, 0};
+    CHECK(dev->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&indirect)));
+    upload = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(slot_size * slots + spare), D3D12_RESOURCE_STATE_GENERIC_READ), numbers = committed(D3D12_HEAP_TYPE_UPLOAD, buffer(256), D3D12_RESOURCE_STATE_GENERIC_READ);
+    mapped = ::map<BYTE>(upload.Get());
+    for (UINT i = 0, *n = ::map<UINT>(numbers.Get()); i < 64; ++i) n[i] = i;
+    auto hidden = buffer(part + spare);
+    hidden.Flags = D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+    heap = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, slots * most, true), step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT i = 0; i < most; ++i) vertices[i] = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON), indices[i] = committed(D3D12_HEAP_TYPE_DEFAULT, hidden, D3D12_RESOURCE_STATE_COMMON);
+    for (UINT i = 0; i < slots * most; ++i) {
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC c{upload->GetGPUVirtualAddress() + i * part + 256, 256};
+      dev->CreateConstantBufferView(&c, {heap->GetCPUDescriptorHandleForHeapStart().ptr + i * step});
+    }
+    out = fopen("map.txt", "w");
+  }
+  // Those calls of the frame, into the target that is bound.
+  void draw(ID3D12GraphicsCommandList* l, UINT frame, UINT from = 0, UINT to = ~0u) const {
+    const auto all = calls(frame);
+    ID3D12DescriptorHeap* h[] = {heap.Get()};
+    l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetPipelineState(state.Get()), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_VIEWPORT view{0, 0, W, H, 0, 1};
+    const D3D12_RECT rect{0, 0, W, H};
+    l->RSSetViewports(1, &view), l->RSSetScissorRects(1, &rect);
+    to = std::min(to, UINT(all.size()));
+    for (UINT i = from; i < to; ++i) {
+      const UINT64 at = frame % slots * slot_size + i * part;
+      if (changes(frame)) {
+        l->CopyBufferRegion(vertices[i].Get(), 0, upload.Get(), at + 1024, 2560), l->CopyBufferRegion(indices[i].Get(), 0, upload.Get(), at + 3584, 512);
+        change(l, vertices[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER), change(l, indices[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+      }
+      const D3D12_VERTEX_BUFFER_VIEW v[] = {{vertices[i]->GetGPUVirtualAddress(), 2560, 24}, {numbers->GetGPUVirtualAddress(), 256, 4}};
+      const D3D12_INDEX_BUFFER_VIEW x{indices[i]->GetGPUVirtualAddress(), 512, DXGI_FORMAT_R16_UINT};
+      l->IASetVertexBuffers(0, 2, v), l->IASetIndexBuffer(&x);
+      l->SetGraphicsRootDescriptorTable(0, {heap->GetGPUDescriptorHandleForHeapStart().ptr + (frame % slots * most + i) * step});
+      l->ExecuteIndirect(indirect.Get(), UINT(all[i].size()), upload.Get(), at, nullptr, 0);
+      if (i + 1 == all.size()) l->DrawIndexedInstanced(6, 1, UINT(all[i].size()) * 6, 0, 0);
+    }
+  }
+  // The game writes what its lists read after it has recorded them, so here too: until fill() the memory holds what an older frame had there.
+  void fill(UINT frame) const {
+    const auto all = calls(frame);
+    for (UINT i = 0; i < all.size(); ++i) {
+      auto* at = mapped + frame % slots * slot_size + i * part;
+      const float block[37] = {2.f / W, 0, 0, 0, 0, -2.f / H, 0, 0, 0, 0, 1, 0, -1, 1, .5f, 1};
+      memset(at, 0, 1024), memcpy(at + 256, block, sizeof(block));
+      for (UINT k = 0; k <= all[i].size(); ++k) {
+        const bool last = k == all[i].size();
+        const auto& e = last ? mark : all[i][k];
+        const UINT draw[5] = {6, 1, k * 6, 0, k};
+        if (!last) memcpy(at + k * stride, draw, sizeof(draw));
+        for (UINT c = 0; c < 4; ++c) {
+          const float place[3] = {c & 1 ? e.x1 : e.x0, c & 2 ? e.y1 : e.y0, 0}, uv[2] = {e.cut < 0 ? -1.f : e.cut > 0 ? 2.f : 0, e.cut};
+          const UINT is = (last ? 0x0a14ff : colour(i, k)) | UINT(e.solid) << 24;
+          auto* to = at + 1024 + (k * 4 + c) * 24;
+          memcpy(to, place, 12), memcpy(to + 12, &is, 4), memcpy(to + 16, uv, 8);
+        }
+        constexpr UINT16 order[] = {0, 1, 2, 2, 1, 3};
+        for (UINT c = 0; c < 6; ++c) reinterpret_cast<UINT16*>(at + 3584)[k * 6 + c] = UINT16(k * 4 + order[c]);
+      }
+    }
+  }
+  void look(UINT frame, const BYTE* left, const BYTE* right, UINT pitch) const {  // when the card has finished it
+    fprintf(out, "%u %s", frame, names[now(frame)]);
+    const auto see = [&](const Element& e, UINT its) {
+      for (const auto* eye : {left, right}) {
+        if (!eye) continue;
+        const auto* row = reinterpret_cast<const UINT*>(eye + UINT(e.y0 + 1) * pitch);  // its second row: what lies on it begins further down
+        int from = -1, to = -1;
+        for (UINT x = 0; x < W; ++x)
+          if ((row[x] & 0xffffff) == its) from = from < 0 ? int(x) : from, to = int(x) + 1;
+        fprintf(out, eye == left ? " " : ":");
+        // The picture's edges cut an element, and so do the moved viewport's: then only its other edge says something.
+        const int a = from - int(e.x0), b = to - int(e.cut > 0 ? e.cut : e.x1);
+        if (from < 0) fprintf(out, "-");
+        else if (e.x0 < 0 || !from) fprintf(out, "%d", b);
+        else if (e.x1 >= W || to == int(W) || a == b) fprintf(out, "%d", a);
+        else fprintf(out, "%d,%d", a, b);
+      }
+    };
+    const auto all = calls(frame);
+    for (UINT i = 0; i < all.size(); ++i) {
+      fprintf(out, " |");
+      for (UINT k = 0; k < all[i].size(); ++k)
+        if (const auto& e = all[i][k]; e.cut >= 0 && (e.x0 > 0 || e.x1 < W)) see(e, colour(i, k));
+    }
+    fprintf(out, " |"), see(mark, 0x0a14ff);
+    fprintf(out, "\n"), fflush(out);
+  }
+};
 template <class T, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type>
 struct alignas(void*) Sub {
   D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = Type;
@@ -636,6 +800,9 @@ int picture(UINT frames, double stand, const char* file) {
   const bool solids = getenv("EYES_SOLIDS"), has_interface = getenv("EYES_INTERFACE");
   Interface elements;
   if (has_interface) elements.make();
+  const bool has_map = getenv("EYES_MAP");  // with EYES_SHOWN and EYES_DLSS
+  Mapped on_map;
+  if (has_map) on_map.make();
   ComPtr<ID3D12PipelineState> solid_thing;
   ComPtr<ID3D12Resource> solid_targets[4];
   D3D12_CPU_DESCRIPTOR_HANDLE solid_views[5]{rtv};
@@ -944,6 +1111,9 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&turns)));
   first.make(), last.make(), out.make();
   for (auto& w : worker) w.make();
+  Lists map_lists[2];
+  for (auto& m : map_lists)
+    if (has_map) m.make();
   Fence done[in_flight];
   for (auto& f : done) CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f.fence)));
   // `done` is the first queue's alone. The other queue's list of a frame can still be waiting then, with its allocator, its tables
@@ -981,6 +1151,7 @@ int picture(UINT frames, double stand, const char* file) {
       ++compared, same += !n, worst = std::max(worst, n);
     }
     if (frame % 20 == 19) fwrite(both ? q : p, 1, pitch * H, saved);
+    if (has_map) on_map.look(frame, p, both ? q : nullptr, pitch);
   };
   constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET, from = D3D12_RESOURCE_STATE_COPY_SOURCE, to = D3D12_RESOURCE_STATE_COPY_DEST;
   constexpr auto argument = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;  // the same bit as for predication
@@ -1623,6 +1794,10 @@ int picture(UINT frames, double stand, const char* file) {
           l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, 0, 0, 0, nullptr);
           l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, float(.1 / metres - 1.55e-6), 0, 1, &r);
         }
+        if (has_map) {
+          const double far_off = Mapped::metres(frame);
+          l->ClearDepthStencilView(place(dsvs.Get(), 0), D3D12_CLEAR_FLAG_DEPTH, far_off > 0 ? float(.1 / far_off - 1.55e-6) : 0.f, 0, 0, nullptr);
+        }
         change(l, depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, read);
         const auto f = camera_at(frame);
         p.set(NVSDK_NGX_Parameter_Depth, depth.Get()), p.set(NVSDK_NGX_Parameter_MV_Scale_X, float(W)), p.set(NVSDK_NGX_Parameter_MV_Scale_Y, float(H));
@@ -1650,6 +1825,23 @@ int picture(UINT frames, double stand, const char* file) {
       ID3D12DescriptorHeap* h[] = {visible.Get()};
       l->SetDescriptorHeaps(1, h), l->SetComputeRootSignature(root.Get());
     }
+    const bool map_apart = has_map && (on_map.mode == 2 || on_map.ahead(frame));
+    if (has_map && !map_apart) {
+      l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+      on_map.draw(l, frame);
+      ID3D12DescriptorHeap* h[] = {visible.Get()};
+      l->SetDescriptorHeaps(1, h), l->SetGraphicsRootSignature(root.Get()), l->SetComputeRootSignature(root.Get()), l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    }
+    // On a list of its own: after the frame's last one, so the picture lies ready to be copied.
+    const auto map_alone = [&](Lists& on, UINT its, UINT first_call, UINT end) {
+      auto* a = on.open(its % in_flight);
+      change(a, colour.Get(), from, target), a->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+      on_map.draw(a, its, first_call, end);
+      change(a, colour.Get(), target, from);
+      CHECK(a->Close());
+    };
+    if (map_apart && on_map.mode == 2) map_alone(map_lists[0], frame, 0, 2), map_alone(map_lists[1], frame, 2, ~0u);
     // What the next frame needs, then other things over all that was used.
     change(l, reserved.Get(), read, uav);
     dispatch(l, remember.Get(), remember_table, 1, 1);
@@ -1738,6 +1930,7 @@ int picture(UINT frames, double stand, const char* file) {
       dev->CopyDescriptorsSimple(1, place(visible.Get(), (base + hud_table) * table + 5), place(staging.Get(), hud_table * table + 5), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       srv(hud_table, 3, nullptr, 16, 0, 1);
     }
+    if (has_map) on_map.fill(frame);
     ID3D12CommandList* all[workers + 3] = {first.list.Get()};
     for (UINT w = 0; w < workers; ++w) all[w + 1] = worker[w].list.Get();
     if (drops_of == 4) std::swap(all[1], all[2]);
@@ -1750,7 +1943,15 @@ int picture(UINT frames, double stand, const char* file) {
     const bool lags = behind && frame >= behind && frame < behind + 10;
     if (holds || lags) CHECK(queue->Wait(barrier.Get(), ++barriers));
     CHECK(queue->Wait(turns.Get(), frame * 2));
-    queue->ExecuteCommandLists(1, all), queue->ExecuteCommandLists(workers + 2, all + 1);
+    queue->ExecuteCommandLists(1, all);
+    if (map_apart) {
+      queue->ExecuteCommandLists(workers + 1, all + 1);
+      for (int i = 0; i < (on_map.mode == 2 ? 2 : 1); ++i) {
+        ID3D12CommandList* one[] = {map_lists[i].list.Get()};
+        queue->ExecuteCommandLists(1, one);
+      }
+      queue->ExecuteCommandLists(1, all + workers + 2);
+    } else queue->ExecuteCommandLists(workers + 2, all + 1);
     CHECK(queue->Signal(turns.Get(), frame * 2 + 1));
     CHECK(other_queue->Wait(turns.Get(), frame * 2 + 1));
     if (late) {
@@ -1800,6 +2001,7 @@ int picture(UINT frames, double stand, const char* file) {
       change(a, colour.Get(), read, target), change(a, moves, read, uav);
       CHECK(a->Close());
     }
+    if (has_map && on_map.ahead(frame + 1)) settled(frame - 1), map_alone(map_lists[0], frame + 1, 0, ~0u);
     if (early && dlss && frame > upscales_from) {
       auto* a = sooner.open(slot);
       dlss_params.set(NVSDK_NGX_Parameter_Reset, cut().told && frame + 1 == cut().frame);

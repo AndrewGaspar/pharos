@@ -74,6 +74,7 @@ struct List {
   bool predicated{};
   std::vector<interface_::Item> items;  // for the recording of the interface, with interface_keep=1 only
   interface_::Bound bound;
+  std::vector<worldmap::Item> map;  // with the world map's icons on its land only
   struct Allocator* from{};  // recorded with now; the record outlives both
 };
 struct Allocator {
@@ -341,9 +342,33 @@ ID3D12Resource* source(ID3D12Resource* r) {
   auto* t = twin_of(r);
   return t ? t : r;
 }
+// The world map's icons on its land: one call of the interface as several, in turn for the menu around the map and for what lies on the land. False: it isn't one of those.
+bool on_the_map(List& l, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
+  if (!worldmap::on() || !l.active || !g_set.submit || !l.pipeline || !l.pipeline->interface_ || l.predicated || !only_draws(s)) return false;
+  Fault fault;
+  auto call = worldmap::take(l.map, l.bound, l.pipeline, l.stage[0].root, l.stage[0].values, args, a, max, count);
+  if (!call) return false;
+  {
+    std::lock_guard guard(g_kept_lock);
+    l.from->held.push_back(call);
+  }
+  work(l, false), work(l, true);
+  if (interface_::records()) interface_::called(l.items, l.bound, l.pipeline, l.stage[0].root, l.stage[0].values, args, a, max, count, c, nullptr);
+  for (auto* list : {l.left, l.right.Get()}) {
+    auto view = l.bound.viewport;
+    for (UINT run = 0; run < worldmap::most_runs; ++run) {
+      view.TopLeftX = l.bound.viewport.TopLeftX + (run % 2 ? float(list == l.left ? call->shift.left : call->shift.right) : 0);
+      real<&L::RSSetViewports>(list, 1u, &view);
+      real<&L::ExecuteIndirect>(list, s, max, call->buffer.Get(), UINT64(run) * max * sizeof(worldmap::Draw), nullptr, 0ull);
+    }
+    if (g_set.fault != Settings::aside) real<&L::RSSetViewports>(list, 1u, &l.bound.viewport);
+  }
+  return true;
+}
 void WINAPI execute_indirect(L* self, ID3D12CommandSignature* s, UINT max, ID3D12Resource* args, UINT64 a, ID3D12Resource* count, UINT64 c) {
   auto* l = list_of(self);
   const bool once = l && l->active && runs_once(*l);
+  if (l && !once && on_the_map(*l, s, max, args, a, count, c)) return;
   real<&L::ExecuteIndirect>(self, s, max, args, a, count, c);
   if (!l || !l->active || once) return;
   Fault fault;
@@ -549,7 +574,7 @@ Allocator* allocator_of(A* allocator, D3D12_COMMAND_LIST_TYPE type) {
 void begin(List& l, A* allocator, ID3D12PipelineState* pipeline) {
   Gate gate;
   l.active = false, l.open = true;
-  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear();
+  l.changes.clear(), l.uses.clear(), l.sums.clear(), l.copies.clear(), l.sent.clear(), l.turns.clear(), l.lamps.clear(), l.huds.clear(), l.items.clear(), l.map.clear();
   l.bound = {};
   l.shared = {};
   l.gbuffer = l.rays = l.predicated = false;
@@ -654,6 +679,8 @@ void WINAPI copy_buffer(L* self, ID3D12Resource* to, UINT64 a, ID3D12Resource* f
   copied_into(self, to);
   if (interface_::keeps())
     if (auto* l = list_of(self)) interface_::copied(l->items, to, a, from, b, n);
+  if (worldmap::on())
+    if (auto* l = list_of(self)) worldmap::copied(l->map, to, a, from, b, n);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) {
     if (auto records = lamps::on() ? lamps::take(to, a, from, b, n) : nullptr) {
       real<&L::CopyBufferRegion>(l->right.Get(), source(to), a, records->buffer.Get(), 0ull, n);
@@ -686,6 +713,8 @@ void WINAPI copy_whole(L* self, ID3D12Resource* to, ID3D12Resource* from) {
   copied_into(self, to);
   if (interface_::keeps())
     if (auto* l = list_of(self)) interface_::copied(l->items, to, 0, from, 0, ~0ull);
+  if (worldmap::on())
+    if (auto* l = list_of(self)) worldmap::copied(l->map, to, 0, from, 0, ~0ull);
   if (auto* l = list_of(self); l && l->active && writes_own(to, from)) real<&L::CopyResource>(l->right.Get(), source(to), source(from));
 }
 void WINAPI resolve_queries(L* self, ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* to, UINT64 offset) {
@@ -1355,8 +1384,16 @@ std::mutex& order_of(Q* queue) {  // two queues may share one: nothing in there 
   static std::mutex locks[16];
   return locks[UINT64(queue) / 64 * 0x9e3779b97f4a7c15ull >> 60];
 }
+// What was recorded for the map's icons has no draws yet, so this comes before every way to the card, whatever the options say by now.
+void fill_map(UINT n, ID3D12CommandList* const* lists, bool both) {
+  thread_local std::vector<const std::vector<worldmap::Item>*> map;
+  map.clear();
+  for (UINT i = 0; i < n; ++i)
+    if (auto* l = g_lists.find(lists[i]); l && !l->map.empty()) map.push_back(&l->map);
+  if (!map.empty()) worldmap::submitted(map, both);
+}
 void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
-  if (t_alone) return real<&Q::ExecuteCommandLists>(queue, n, lists);
+  if (t_alone) return fill_map(n, lists, false), real<&Q::ExecuteCommandLists>(queue, n, lists);
   Gate gate;
   generate::begins(queue);
   const bool once = foreign(queue);
@@ -1380,6 +1417,7 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
   if (interface_::keeps())
     for (UINT i = 0; i < n; ++i)
       if (auto* l = g_lists.find(lists[i])) interface_::submitted(l->items);
+  fill_map(n, lists, twice);
   if (g_set.stereo && !once) {
     UINT without = 0;
     for (UINT i = 0; i < n; ++i)
@@ -1523,6 +1561,7 @@ void created_list(L* list, A* allocator, ID3D12PipelineState* pipeline, bool ope
 }
 void hook_queue(Q* queue) { aco::hook_vtable(queue, slot_of<&Q::ExecuteCommandLists>(), reinterpret_cast<void*>(execute)); }
 
+bool follows_interface() { return interface_::keeps() || worldmap::on(); }
 void hook_list(L* list) {
   if ((*reinterpret_cast<void***>(list))[slot_of<&L::Reset>()] == reinterpret_cast<void*>(reset)) return;
   static std::mutex lock;
@@ -1559,11 +1598,11 @@ void hook_list(L* list) {
   });
   SAME(L, IASetPrimitiveTopology);
   ON(L, RSSetViewports, [](List& l, UINT n, const D3D12_VIEWPORT* v) {
-    if (interface_::keeps() && n) l.bound.viewport = *v;
+    if (follows_interface() && n) l.bound.viewport = *v, l.bound.viewports = n;
     real<&L::RSSetViewports>(l.right.Get(), n, v);
   });
   ON(L, RSSetScissorRects, [](List& l, UINT n, const D3D12_RECT* r) {
-    if (interface_::keeps() && n) l.bound.scissor = *r;
+    if (follows_interface() && n) l.bound.scissor = *r;
     real<&L::RSSetScissorRects>(l.right.Get(), n, r);
   });
   SAME(L, OMSetBlendFactor);
@@ -1604,13 +1643,13 @@ void hook_list(L* list) {
   ADDRESS(SetGraphicsRootUnorderedAccessView);
   ON(L, IASetIndexBuffer, [](List& l, const D3D12_INDEX_BUFFER_VIEW* v) {
     auto x = v ? *v : D3D12_INDEX_BUFFER_VIEW{};
-    if (interface_::keeps()) l.bound.indices = x;
+    if (follows_interface()) l.bound.indices = x;
     x.BufferLocation = right_va(x.BufferLocation);
     real<&L::IASetIndexBuffer>(l.right.Get(), v ? &x : nullptr);
   });
   ON(L, IASetVertexBuffers, [](List& l, UINT first, UINT n, const D3D12_VERTEX_BUFFER_VIEW* v) {
     D3D12_VERTEX_BUFFER_VIEW own[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
-    if (interface_::keeps() && !first && n) l.bound.vertices = v ? *v : D3D12_VERTEX_BUFFER_VIEW{};
+    if (follows_interface() && !first && n) l.bound.vertices = v ? *v : D3D12_VERTEX_BUFFER_VIEW{};
     for (UINT i = 0; v && i < n && i < std::size(own); ++i) own[i] = v[i], own[i].BufferLocation = right_va(v[i].BufferLocation);
     real<&L::IASetVertexBuffers>(l.right.Get(), first, n, v ? own : nullptr);
   });
@@ -1626,7 +1665,7 @@ void hook_list(L* list) {
     D3D12_CPU_DESCRIPTOR_HANDLE each[8]{};  // `single`: one handle for a range of descriptors
     for (UINT i = 0; rt && i < std::min(n, 8u); ++i) each[i] = single ? D3D12_CPU_DESCRIPTOR_HANDLE{rt[0].ptr + i * g_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)} : rt[i];
     aim(l, n, each);
-    if (interface_::keeps()) {
+    if (follows_interface()) {
       const auto* seen = rt && n ? view_at(rt[0]) : nullptr;
       l.bound.target = seen ? seen->res : nullptr;
       l.bound.format = !seen ? DXGI_FORMAT_UNKNOWN : seen->described && seen->r.Format ? seen->r.Format : seen->res ? seen->res->desc.Format : DXGI_FORMAT_UNKNOWN;
