@@ -24,7 +24,7 @@ namespace anvil12::eyes {
 using Microsoft::WRL::ComPtr;
 
 // Copies that can be switched off one at a time, to prove that the test notices: [eyes] off=
-enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64, structures = 128,
+enum Copies : unsigned { reserved = 1, placed = 2, committed = 4, constants = 8, predication = 16, queries = 32, indirect = 64,
                         contents = 256,  // what the left eye has when 3D is switched on
                         fed = 512 };     // buffers that aren't written by a shader, but filled from one that is
 struct Settings {
@@ -49,12 +49,13 @@ struct Settings {
   // rest: what the GPU is to copy of the constants stays as it was; nolist: its list can't be made, so the CPU has to copy; seldom: that in 16 frames of 32. old: lists
   // without a second one never end; rays: ray tracing that begins doesn't stop the right eye's lists.
   // still: what NVIDIA's held-off generator does with the finished picture isn't repeated for the right eye; once: until that was noticed.
+  // trusting: what rays are traced against isn't looked at (anvil12_eyes_boxes.cpp). bare: nor are there barriers of ours around what is built for rays.
   // quads: what the game draws after its HUD's pass isn't noticed. narrow: the room for what runs once has to grow within a list; full: and may not.
   // unfilled: calls of the map's interface that go to the card for one eye alone get no draws; leftover: and still hold what was there before; aside: the viewport isn't set back.
   // few: a recorded frame has room for one block of a kind. whole: the glide's count takes a block for new when any of its rows is; direct: it only sees what the direct queues read;
   // stale: it judges a row by the last frame's camera until this frame's is known;
   // lag: a rule that joins later in the frame makes a held block count as up to date.
-  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, whole, direct, few, stale, lag, unfilled, leftover, aside } fault{};
+  enum Fault { none, delay, lock, alone, torn, rewrite, early, history, rest, nolist, seldom, old, rays, owner, near_heaps, still, once, quads, narrow, full, whole, direct, few, stale, lag, unfilled, leftover, aside, bare, trusting } fault{};
 };
 extern Settings g_set;
 
@@ -149,7 +150,6 @@ struct Res {
   std::atomic<char*> cpu_right{};
   // How it was made, for a copy that is made later.
   Copies kind{};
-  bool structure{};
   Memory* memory{};
   UINT64 at{};
   D3D12_HEAP_PROPERTIES properties{};
@@ -373,6 +373,45 @@ void submitted(const std::vector<const std::vector<Item>*>& lists, bool both);
 void frame();
 void forget();
 }  // namespace worldmap
+
+// Whether the right eye may trace against what was built for the left one, anvil12_eyes_boxes.cpp
+namespace boxes {
+enum Why { fine, after, around, unknown };  // a list builds after it has traced; the boxes move with the camera; the CPU didn't write them
+struct Items {                              // of a list
+  struct Copy {
+    ID3D12Resource* to;
+    UINT64 a;
+    Res* from;
+    UINT64 b, n;
+    UINT works;
+  };
+  struct Built {
+    UINT64 to;
+    Res* from;  // where the CPU writes the boxes; null: not known,
+    const char* why;  // for this reason
+    UINT64 at;
+    UINT count;
+  };
+  std::vector<Copy> copies;  // the last 64, in a ring; `from` only if the CPU writes there
+  UINT copied{};             // all of them
+  std::vector<Built> built;
+  UINT works{};  // passes so far that may write anything
+  bool world{};  // draws into the G-buffer, so into the world
+  UINT drawn{};  // that often so far
+};
+void begin(Items& items);
+void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n);
+void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& d);
+struct Finding {
+  Why why;
+  const char* detail;  // or null
+};
+Finding check(const Items& items);       // when it is submitted
+void report();
+void drew(unsigned frame, UINT calls);  // into the G-buffer
+UINT drawn(unsigned frame);             // in the frame before this one
+void forget();
+}  // namespace boxes
 
 // What NVIDIA's library records on a list, and the objects it makes meanwhile, is its own: nothing of it is repeated or gets a copy.
 extern thread_local int t_alone;
@@ -601,6 +640,7 @@ void submitted(ID3D12CommandQueue* queue, UINT without_second);
 void motion_blurred();   // the game's motion blur is recorded, once a frame
 unsigned last_blurred();  // the frame; ~0u: never
 void rays_traced();      // the game builds what it traces rays against, or traces them
+void rays_unfit(const boxes::Finding& found, UINT drawn);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off. For the log: boxes::drawn
 bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();

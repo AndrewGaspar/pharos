@@ -108,13 +108,15 @@ Res* add_resource(ID3D12Resource* left, const How& how, D3D12_RESOURCE_STATES st
   auto* r = new Res;
   r->left = left, r->desc = left->GetDesc();
   r->kind = how.kind, r->properties = how.properties, r->flags = how.flags, r->memory = how.memory, r->at = how.at;
-  r->structure = state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
+  // What rays are traced against has no copy: both eyes use the left one's. See lists.cpp, `build`.
+  constexpr auto structure_flag = D3D12_RESOURCE_FLAGS(0x100);  // D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE, newer than our headers
+  const bool structure = state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE || (r->desc.Flags & structure_flag);
   // Resynced's constants lie in heaps of the custom kind.
   const auto page = how.properties.CPUPageProperty;
   const bool custom = how.properties.Type == D3D12_HEAP_TYPE_CUSTOM;
   r->upload = how.properties.Type == D3D12_HEAP_TYPE_UPLOAD || (custom && page >= D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE);
   r->cpu = how.properties.Type == D3D12_HEAP_TYPE_READBACK || (custom && page == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK);
-  r->writable = (r->desc.Flags & gpu_writes) && !r->upload && !r->cpu;
+  r->writable = (r->desc.Flags & gpu_writes) && !r->upload && !r->cpu && !structure;
   r->cached = how.cached;
   r->activated = ++g_activations;
   if (r->writable && r->desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) r->state = {UINT(state)};
@@ -391,11 +393,8 @@ void right_view(const View& v, D3D12_CPU_DESCRIPTOR_HANDLE at) {
   if ((v.res && v.res->gone) || (v.counter && v.counter->gone)) return;
   switch (v.kind) {
     case View::srv: {
-      auto right = v.s;
-      if (v.described && right.ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE)
-        right.RaytracingAccelerationStructure.Location = right_va(right.RaytracingAccelerationStructure.Location);
       auto* r = !v.res ? nullptr : v.res->written ? v.res->twin() : v.res->left;
-      return real<&D::CreateShaderResourceView>(d, r, v.described ? &right : nullptr, at);
+      return real<&D::CreateShaderResourceView>(d, r, v.described ? &v.s : nullptr, at);  // one for rays names the left eye's structure
     }
     case View::uav: {
       auto* own = written_by_right(v.res);
@@ -566,7 +565,7 @@ Res* res_of(ID3D12Resource* resource) {
   return add_resource(resource, how, D3D12_RESOURCE_STATE_COMMON, nullptr);
 }
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
-  if (g_set.off & ((r.fed ? fed : r.kind) | (r.structure ? structures : 0))) {
+  if (g_set.off & (r.fed ? fed : r.kind)) {
     EYES_NOTE("a kind of copy is switched off");
     return S_OK;
   }
@@ -744,7 +743,7 @@ bool make_copies() {
   g_set.copies = true;
   for (auto* r : all_resources())
     if ((r->writable || r->fed) && !r->written) {
-      const auto state = r->structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : r->state.empty() ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATES(r->state[0]);
+      const auto state = r->state.empty() ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATES(r->state[0]);
       if (const auto hr = make_twin(*r, state, nullptr); hr == E_OUTOFMEMORY) return false;
       else if (FAILED(hr)) EYES_NOTE("a resource the GPU writes has no copy: both eyes share it");
     }
@@ -771,6 +770,7 @@ void drop_copies() {
   tails::forget();
   lamps::forget();
   particles::forget();
+  boxes::forget();
   hud::forget();
   worldmap::forget();
   forget_blocks();
