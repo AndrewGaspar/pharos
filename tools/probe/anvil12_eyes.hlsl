@@ -170,6 +170,23 @@ Targets gbuffer(F i) {
   o.motion = float4(m.x >> 4, (m.x & 15) << 4 | m.y >> 8, m.y & 255, 255) / 255;
   return o;
 }
+// EYES_SOLIDS=1: a thing whose own block holds camera x place, now (own, rows 9 to 12) and in the last frame (13 to 16). Nothing moves between the frames:
+// if only one of the two gets the eye's distance, the colour shows it.
+P solid(uint v : SV_VertexID) {
+  float2 q = float2(v & 1, v >> 1);
+  float3 at = float3(q.x - .5, 0, q.y - .5);
+  if (small.x) at = at * .6 + float3(8.8, 14, 2.6);
+  P o;
+  o.p = by_own(9, float4(at, 1));
+  const float4 before = by_own(13, float4(at, 1));
+  o.uv = float2(saturate(.5 + (before.x / before.w - o.p.x / o.p.w) * 10), 0), o.n = small.x + 5;
+  return o;
+}
+Targets solid_pixel(P i) {
+  Targets o;
+  o.a = plain(i), o.b = o.c = o.d = .5, o.motion = 1;
+  return o;
+}
 // EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
 // rule moves (own, rows 12 to 15), and live for some frames. So each eye would have others.
 [numthreads(8, 8, 1)] void depths(uint3 id : SV_DispatchThreadID) {  // a fence before a wall: metres along the ray, in 16 bits

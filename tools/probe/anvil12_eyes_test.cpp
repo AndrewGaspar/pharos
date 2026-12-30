@@ -293,7 +293,7 @@ void start(bool many_tables) {  // many_tables: four with constants for each dra
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
   visible = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, tables * table, true);
   staging = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32 * table, false);
-  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 11, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
+  rtvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 15, false), dsvs = descriptors(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
   step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   // EYES_HEAPS=N: a depth view whose handle lies among those of another heap. With vkd3d-proton that happens by chance, with small heaps beside larger
   // ones; each N tries it with others. No more than 14 large ones: each takes 120 MB on lavapipe whatever its size, and as much for the right eye (measured).
@@ -470,7 +470,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -521,6 +521,20 @@ int picture(UINT frames, double stand, const char* file) {
     five_targets[i] = committed(def, texture(64, 36, gbuffer_formats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET);
     five_views[i] = {rtv.ptr + SIZE_T(i + 1) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
     dev->CreateRenderTargetView(five_targets[i].Get(), nullptr, five_views[i]);
+  }
+  // EYES_SOLIDS=1: things in the G-buffer that take no camera from the main block, as Resynced's cannonballs: a block of their own holds camera x place for
+  // this frame (rows 9 to 12) and the last one (13 to 16). The second one's place is that of the world, so its block holds the plain camera.
+  const bool solids = getenv("EYES_SOLIDS");
+  ComPtr<ID3D12PipelineState> solid_thing;
+  ComPtr<ID3D12Resource> solid_targets[4];
+  D3D12_CPU_DESCRIPTOR_HANDLE solid_views[5]{rtv};
+  if (solids) {
+    solid_thing = graphics("solid", "solid_pixel", false, true);
+    for (UINT i = 1; i < 5; ++i) {
+      solid_targets[i - 1] = committed(def, texture(W, H, gbuffer_formats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET);
+      solid_views[i] = {rtv.ptr + SIZE_T(i + 10) * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)};
+      dev->CreateRenderTargetView(solid_targets[i - 1].Get(), nullptr, solid_views[i]);
+    }
   }
   // EYES_LAMPS=1: lamps whose places and shadow matrices the CPU writes relative to the camera, and copies bring to the GPU, with the sizes and in the
   // order of Resynced's. 2: a second such pair, as with ray tracing. 3: one record holds what is no place.
@@ -994,10 +1008,17 @@ int picture(UINT frames, double stand, const char* file) {
       for (int r = 0; r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
     }
     memcpy(mapped + at + own_at, own, sizeof(own));
+    for (UINT k = 0; solids && k < 2; ++k) {
+      const auto f = camera_at(frame);
+      const M camera = lens(fx, fy, f.jx, f.jy) * there.to_view(), object{{{.9, 0, 0, 11.4}, {0, 1, 0, 13}, {0, 0, .7, 3.6}, {0, 0, 0, 1}}}, all = k ? camera : camera * object;
+      float its[32 * 4]{};
+      for (int i = 0; i < 16; ++i) its[36 + i] = its[52 + i] = float(all.m[i / 4][i % 4]);
+      memcpy(mapped + at + own_at + 512 * (k + 1), its, sizeof(its));
+    }
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + (t >= depth_table && t < scrap_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at, 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + (t >= depth_table && t < scrap_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -1170,6 +1191,14 @@ int picture(UINT frames, double stand, const char* file) {
     l->DiscardResource(image[1].Get(), nullptr);
     dispatch(l, pattern.Get(), pattern_table, 8, 5);
     put(image[1].Get(), show_table2, 200);
+    if (solids) {
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      l->OMSetRenderTargets(5, solid_views, FALSE, nullptr);
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(solid_thing.Get());
+      for (UINT i = 0; i < 2; ++i) l->SetGraphicsRootDescriptorTable(0, shown(base + solid_table + i)), l->SetGraphicsRoot32BitConstant(1, i, 0), l->DrawInstanced(4, 1, 0, 0);
+      l->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    }
     if (more) {
       dispatch(l, precompute.Get(), precompute_table, 1, 1);
       change(l, places.Get(), uav, read);
