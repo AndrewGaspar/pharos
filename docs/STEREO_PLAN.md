@@ -732,6 +732,27 @@ The goal of the next builds: Black Flag Resynced in 3D on the person's Odyssey 3
 
 The load run before it (dev.5 on the RTX 5090, without the game) ended without a fault or an Xid; submission +0.98 and +0.93 ms.
 
+### What r27 showed: generated frames for both eyes, with the package
+
+*Live and measured, 29 December 2026, 17:26 to 17:40, RTX 5090, 0.1.0-dev.7 with exactly the settings of its preset "Odyssey 3D" plus our frame generation; 3840x2160 half side by side, DLSS Quality, ray tracing off, the game's own Frame Generation off.* One clean end, no Xid, no refusal. The game quit by itself in 1 s with 4x on.
+
+![4x while the camera turns: the left eye's picture and the right eye's, each squeezed to half its width](img/sternlight-4x-both-eyes-r27.jpg)
+
+| Ship in the rain, world running | Pictures a second | Drawn | Apart | Longest gap |
+|---|---|---|---|---|
+| 2x, camera still | 77.7 | 38.8 | 12.87 ms, sd 1.39 | 30.1 ms |
+| 3x, camera turning | 108.4 | 36.1 | 9.23 ms, sd 1.27 | 26.6 ms |
+| 4x, camera turning | 128.7 | 32.2 | 7.77 ms, sd 1.03 | 22.6 ms |
+
+Each row is one stretch of 5 s. With 3x and 4x none came late or was left out; the card's load over a minute with 4x and 3x was 86 % on average, at 313 W. The first generated pair takes 1.8 ms on the card.
+
+- **It comes on with the game's own menu at Off,** as the preset has it: 2x in the main menu, right after the launch.
+- **Fewer frames are drawn the more are generated.** 32 a second at 4x is little for the controls: how it feels is not measured.
+- **DLSS changed its mode twice** (Quality to Performance, and back with 2x running). The right eye's DLSS was made anew at each size, and generation went on at the second change (it was off at the first). Performance is 1344x756 to 2688x1512 here, as in r22.
+- **3D off and on six times** without a pause, generation off: the right eye's DLSS was made six times, no fault. 3D also came back by itself after the way out to the Animus.
+- **Edges while turning:** the pictures are whole in both eyes. At 3x small smudges stand beside the rigging and the mast, and one is only in the left eye (seen in one picture, enlarged and brightened). Whether that picture was a drawn or a generated one, and whether 2D has the same, isn't known.
+- **Not run:** another window taking the focus, the shipwreck's cutscene and the benchmark, a mode change to Performance while generating, the picture without the HUD, a real 3D display, ntsync.
+
 ### The jagged edges: wrong motion vectors for fixed things
 
 **Solved: row 10 of `MPHPrecomputeInstanceMVP`,** the previous camera's place, group `mvpbefore`.
@@ -981,7 +1002,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
   A queue that is known by its priority alone is still a generator's: the game's own had priority 0 in every log so far.
 - *Tested offline* with stand-ins for Streamline and for FSR's library: options of versions 1, 3, 5 and an unknown one arrive with only the mode changed; the game's own copy is untouched; 3D goes off when a generator's queue works and comes back after it. **Not seen in the game:** that it asks through this function (NVIDIA's header does), that it accepts being off, and the names on the stack. The log says "the game's switch for DLSS frame generation is followed" if the first is so.
 
-**For both eyes: built, off by default, never run in the game** (29 December 2026; `anvil12_eyes_generate.cpp`, `anvil12_eyes_present.cpp`). `[fg] enabled=1` in the settings file at the start of the game brings it in; for the lab build `[eyes] generate=1`. Without that nothing of it runs, and the swapchain stays as it was.
+**For both eyes: built, off by default, ran in the game in r26 and r27** (29 December 2026; "What r27 showed"; `anvil12_eyes_generate.cpp`, `anvil12_eyes_present.cpp`). `[fg] enabled=1` in the settings file at the start of the game brings it in; for the lab build `[eyes] generate=1`. Without that nothing of it runs, and the swapchain stays as it was.
 
 - **What happens.** Our own Direct3D queue owns the swapchain, and the game draws into buffers of ours. Both eyes are packed into them as before. Then each half goes to its eye's DLSS-G feature, with a history for each, and a thread of ours shows the generated pairs and the drawn one at even steps. A pair is shown whole or not at all.
 - **Multiplier.** From the game's own menu (2x to 4x), also when it changes on the way. "Automatic" counts as the number that the game sends with it. 5x and 6x become 4x. `multiplier=2` to `4` in `[fg]` goes before the menu, for the lab.
@@ -1041,7 +1062,7 @@ The person's copy says 5120x1440, ray tracing Standard and Frame Generation 4x, 
 | F3 | present thread under the game's swapchain (**done in software,** with DXVK's; none of Streamline's around it) | even spacing, resize, off and on, exit |
 | F4 | the game, 2x, then 3x and 4x | as in Mirage's r31, plus the pause menu, map, loading and quitting |
 
-F4 comes next, and needs the game's own generator to be seen held off first (F0).
+F0 and most of F4 are done (*live,* r26 and r27). Left of F4: the map, and the cutscenes and benchmark with generation on.
 
 ### What comes over from our other ports
 

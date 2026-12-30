@@ -68,7 +68,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | lab | lab | lab | lab | lab | lab | ? | ? |
 | FSR frame generation | lab | lab | lab | lab | built | on paper | on paper | on paper |
 | Frame generation in HDR | lab | lab | no | lab | lab | ? | ? | ? |
-| Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | built |
+| Frame generation in 3D | **yes** ! | no | no | lab | lab | built | no | built ! |
 
 - **DLSS Frame Generation:** Generated frames between the rendered ones. Options: `fg.enabled`, `fg.mode`, `fg.backend`, `fg.hudless`.
 - **2× to 6× and an automatic multiplier:** More generated frames per rendered one, fixed or following the display's refresh rate. Options: `fg.count`, `fg.count_min`, `fg.count_max`, `fg.target_hz`.
@@ -863,6 +863,7 @@ table in every game, with about the same experience. This page is written by `sc
 **Known problems:**
 
 - **DLSS Frame Generation:** The unmodified game can crash when DLSS generation is switched off from 6x: two of four tries (r1, r7)
+- **Frame generation in 3D:** At 3x one picture showed small smudges beside the rigging while turning, one of them in the left eye only. Not known whether a generated picture causes them.
 
 <details><summary>Notes and evidence</summary>
 
@@ -884,7 +885,7 @@ table in every game, with about the same experience. This page is written by `sc
 | Evenly spaced generated frames | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Rate-matched pacing with frame generation \| unknown" |
 | FSR frame generation | on paper | Both are in its menu (r1), not applied. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "FSR / XeSS Frame Generation \| ships" |
 | Frame generation in HDR | ? |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame generation with HDR \| unknown" |
-| Frame generation in 3D | built | Tested in software with stand-ins only: 2x to 4x from the game's menu, a history for each eye, even gaps, held to the display's rate, Reflex told. No option for it yet. In a start with 3D the mod keeps the game's own DLSS generator off, whatever the menu says (seen in the game, r24); its copy into the window then left the right eye standing still, cured in dev.6 and not yet run in the game. The HUD goes through the generator with the picture. | [STEREO_PLAN.md](STEREO_PLAN.md) "For both eyes: built, off by default, never run in the game" |
+| Frame generation in 3D | built | On the ship at 3840x2160 half side by side, DLSS Quality: 108 pictures a second at 3x and 129 at 4x while the camera turned, from 36 and 32 drawn, at even steps in both eyes. It went on when DLSS changed from Performance to Quality. No version with it has been released to a real setup. The game's own DLSS generator can stay off in its menu, and is held off if it is on (r26). Off by default. The HUD goes through the generator with the picture. | [STEREO_PLAN.md](STEREO_PLAN.md) "What r27 showed: generated frames for both eyes, with the package"; r26, r27 |
 | NVIDIA Reflex | on paper | NVIDIA's library loads; the video menu shows no choice for it (r1). | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "`slReflexSetOptions`" |
 | Frame-rate cap | on paper |  | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "Frame rate cap \| ships" |
 | HDR on the monitor | on paper | Players reported the switch turning itself back off on SteamOS in July. | [BLACK_FLAG_RESYNCED.md](BLACK_FLAG_RESYNCED.md) "HDR \| ships; under Proton unknown" |
@@ -981,8 +982,8 @@ Mirage, Shadows, Black Flag Resynced come before the other games, whatever the s
 | Find out: Longer draw distance | Mirage | 4 | 1 | 7 | nobody |  |
 | Find out: Quality modes and render scale during play | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Find out: Sharp textures at low render scales | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
-| First run of frame generation for both eyes in Resynced: the game's own stays off, then 2x, 3x and 4x (STEREO_PLAN.md, F0 and F4) | Black Flag Resynced | 4 | 1 | 7 | nobody |  |
 | Add: The game's graphics settings in the Quiver panel | Shadows, Black Flag Resynced | 5 | 4 | 6 | nobody | a mod that loads in the game |
+| Frame generation in 3D in Resynced over the cutscene and the benchmark, with another window taking the focus, and the smudges beside the rigging against 2D | Black Flag Resynced | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Mirage | 4 | 2 | 6 | nobody |  |
 | Add: Settings in the Quiver panel | Shadows, Black Flag Resynced | 4 | 2 | 6 | nobody | a mod that loads in the game |
 | Measure the generated pictures of both eyes in Mirage (the check works in 2D only) | Mirage | 4 | 2 | 6 | nobody |  |
