@@ -8,15 +8,20 @@ the near thing, which has one. So only places are listed where BOTH eyes show so
 torn or missing geometry, plants that one eye lacks. Found in r29's pairs: a crate, rope nets, a stall's post, grass.
 
 A place that is listed isn't a fault yet: leaves right before the camera and what is nearer than --range are listed too. Look at --sheet.
-Not found: what is alike in both eyes but at a wrong depth (only beyond --infinity is counted), a softer picture, small or plain things.
+Not found: what is alike in both eyes but at a wrong depth (only beyond --infinity is counted), a softer picture, small or plain things, and a thing
+whose large folds are still alike while its details are torn: r33's bale of cloth is 60 to 89 % alike. --alike .8 lists it, among many whole leaves.
+
+Also printed: how much brighter or darker the right eye is than the left (median over places that are the same in both, in the picture's own levels).
+Beyond 3 % it says BRIGHTNESS. Of 101 pairs of r29 and r33, 97 lie within 2 %; in four the right eye's own exposure made it 6 to 8 % brighter.
 
   --range LO,HI   offsets to try, right minus left, in pixels of a picture 3840 wide (-320,52); LO is the nearest thing
   --infinity PX   the offset of what is infinitely far: also prints how much lies more than 4 px beyond it
   --not X,Y,X,Y   leave this part of a picture 3840x2160 out, such as an overlay; may be repeated
+  --alike A       below this likeness (0 to 1) a place has no partner (.5)
   --least N       places that belong together, 32 px apart, to be listed (5)
   --sheet FILE    the largest findings side by side, left eye and right eye        --most N   of them (24)
   --jobs N        pairs at a time (4); one takes about 10 s of a core
-  --self-test     made-up pictures: whole ones, a torn thing, a missing one, one that only hides what is behind it
+  --self-test     made-up pictures: whole ones, a torn thing, a missing one, one that only hides what is behind it, a brighter eye
 Needs python-numpy and python-pillow. Exit: 0 done, 1 trouble or a failed self-test."""
 import argparse, os, sys
 from concurrent.futures import ProcessPoolExecutor
@@ -27,7 +32,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 W, H, C = 1920, 1080, 16  # it works at half size; a place is 2 x 2 cells
-ALIKE, SURE, TEXTURE = .5, .8, 60
+SURE, TEXTURE, UNEVEN = .8, 60, 3
 
 
 def eyes(path):
@@ -54,7 +59,7 @@ def look_for(a, b, offsets):
         like = (places(a * s) - mean * m) / np.sqrt(np.maximum(spread * (places(np.roll(b2, -d, 1)) - m * m), 4))
         better = like > best
         best[better], at[better] = like[better], d
-    return best, at, spread > TEXTURE
+    return best, at, spread > TEXTURE, mean
 
 
 def grown(m, times):
@@ -81,16 +86,16 @@ def groups(m):
         yield group
 
 
-def one_sided(a, b, skip, turned):
+def one_sided(a, b, skip, turned, alike):
     """Findings of the eye `a`: (places, x0, y0, x1, y1) in a picture 3840 wide."""
-    (like, at, textured), (like_b, _, textured_b) = a, b
-    odd, odd_b = textured & (like < ALIKE), textured_b & (like_b < ALIKE)
+    (like, at, textured, _), (like_b, _, textured_b, _) = a, b
+    odd, odd_b = textured & (like < alike), textured_b & (like_b < alike)
     for m in (odd, odd_b):
         m[:, :4] = m[:, -4:] = False
         for x0, y0, x1, y1 in skip:
             m[max(y0 // (2 * C) - 1, 0): y1 // (2 * C) + 1, max(x0 // (2 * C) - 1, 0): x1 // (2 * C) + 1] = False
     there = grown(odd_b | ~textured_b, 1)
-    sure = textured & (like > SURE)
+    sure = textured & (like > max(SURE, alike))
     for group in groups(odd):
         m = np.zeros_like(odd)
         m[tuple(zip(*group))] = True
@@ -103,19 +108,35 @@ def one_sided(a, b, skip, turned):
         yield (n, *(int(v) * 2 * C for v in (min(xs) + move, min(ys), max(xs) + 2 + move, max(ys) + 2)))
 
 
+def brighter(a, b, skip):
+    """The right eye against the left one, in %: places that both eyes surely show, each against its partner."""
+    like, at, textured, mean = a
+    sure = textured & (like > .93) & (mean > 8)
+    for x0, y0, x1, y1 in skip:
+        sure[max(y0 // (2 * C) - 1, 0): y1 // (2 * C) + 1, max(x0 // (2 * C) - 1, 0): x1 // (2 * C) + 1] = False
+    y, x = np.nonzero(sure)
+    there = x + at[y, x] / C
+    ok = (there >= 0) & (there <= mean.shape[1] - 2)
+    y, x, there = y[ok], x[ok], there[ok]
+    if not len(y):
+        return None
+    left, part = there.astype(int), there % 1
+    return 100 * float(np.median((b[3][y, left] * (1 - part) + b[3][y, left + 1] * part) / mean[y, x])) - 100
+
+
 def compare(left, right, o):
     l, r = (np.asarray(e.convert("L").resize((W, H), Image.BOX), np.float32) for e in (left, right))
     lo, hi = (int(v) // 2 for v in o.range)
     a, b = look_for(l, r, range(lo, hi + 1)), look_for(r, l, range(-hi, -lo + 1))
-    found = [f for f in one_sided(a, b, o.skip, False) if f[0] >= o.least]
-    for f in one_sided(b, a, o.skip, True):  # what only the right eye has: unless the left one's findings cover it
+    found = [f for f in one_sided(a, b, o.skip, False, o.alike) if f[0] >= o.least]
+    for f in one_sided(b, a, o.skip, True, o.alike):  # what only the right eye has: unless the left one's findings cover it
         if f[0] >= o.least and not any(f[1] < g[3] and g[1] < f[3] and f[2] < g[4] and g[2] < f[4] for g in found):
             found.append(f)
     beyond = None
     if o.infinity is not None:
         sure = a[2] & (a[0] > .93)
         beyond = 100 * float((sure & (a[1] * 2 > o.infinity + 4)).sum()) / max(int(sure.sum()), 1)
-    return sorted(found, reverse=True), beyond
+    return sorted(found, reverse=True), beyond, brighter(a, b, o.skip)
 
 
 def pair(job):
@@ -157,11 +178,15 @@ def self_test(o):
 
     o.skip, o.infinity, good = [], 40, True
     for name, right, wanted in (("whole", thing, False), ("torn in the right eye", scraps, True), ("missing in the right eye", None, True)):
-        found, beyond = compare(view(0, thing), view(40, right), o)
+        found, beyond, light = compare(view(0, thing), view(40, right), o)
         at_it = [f for f in found if f[1] < 2100 and f[3] > 1500 and f[2] < 1300 and f[4] > 800]
         ok = (len(at_it) > 0 and len(found) == len(at_it)) if wanted else not found
-        good &= ok and beyond == 0
-        print(f"{'ok ' if ok else 'BAD'} {name}: {found[:3]}, beyond infinity {beyond:.1f} %")
+        good &= ok and beyond == 0 and abs(light) < 1
+        print(f"{'ok ' if ok else 'BAD'} {name}: {found[:3]}, beyond infinity {beyond:.1f} %, brightness {light:+.1f} %")
+    found, _, light = compare(view(0, thing), view(40, thing).point(lambda v: v * .9), o)
+    ok = not found and abs(light + 10) < 1
+    print(f"{'ok ' if ok else 'BAD'} a tenth darker: {found[:3]}, brightness {light:+.1f} %")
+    good &= ok
     return good
 
 
@@ -172,6 +197,7 @@ def main():
     p.add_argument("--range", type=numbers(2), default=(-320, 52))
     p.add_argument("--infinity", type=int)
     p.add_argument("--not", dest="skip", type=numbers(4), action="append", default=[])
+    p.add_argument("--alike", type=float, default=.5)
     p.add_argument("--least", type=int, default=5)
     p.add_argument("--sheet", type=Path)
     p.add_argument("--most", type=int, default=24)
@@ -186,9 +212,10 @@ def main():
         return 0 if o.help else 1
     every = []
     with ProcessPoolExecutor(o.jobs) as pool:
-        for path, found, beyond in pool.map(pair, [(q, o) for q in o.pictures]):
+        for path, found, beyond, light in pool.map(pair, [(q, o) for q in o.pictures]):
             every += [(path, f) for f in found]
             print(f"{path.parent.name}/{path.stem}: {sum(f[0] for f in found)} places" + (f", beyond infinity {beyond:.2f} %" if beyond is not None else "") +
+                  ("" if light is None else f", right eye {light:+.1f} %" + (" BRIGHTNESS" if abs(light) > UNEVEN else "")) +
                   "".join(f"; {n} at {x0},{y0}-{x1},{y1}" for n, x0, y0, x1, y1 in found[:5]), flush=True)
     every.sort(key=lambda f: -f[1][0])
     if o.sheet and every:

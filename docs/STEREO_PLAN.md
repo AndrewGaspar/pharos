@@ -1433,6 +1433,25 @@ changes too or 3D starts anew. The plants had a fault of the same kind.
 eye sees at its edge then has the left eye's priority. *Test:* count the records whose states differ between the eyes: above 0 in a flight without the cure,
 0 right after the copy with it. If it is 0 while something is torn, the explanation is wrong. Shadows has passes of the same names (static).
 
+*Seen again (live, r33, dev.10, 30 December; 23 pairs):* flight 1 has nothing torn. In flight 2 a bale of cloth is torn at 24 s, and from 32 to 35 s dark splinters hang over the hill and behind
+the houses, in the right eye only. They fade in within about 2 s, as a change to another level of detail does. After 3D went off and on again (44 to 48 s) four pairs show nothing torn, but no thing
+is in view both before and after. r29 has no such splinters at the same three places; there the hut's roof is torn. r29 had `solids` off there and r33 on, but r33's flight 1 had it on
+at the same place and is whole. So this is probably the same fault with other pieces, not a new one of dev.10; that isn't proved.
+
+## The right eye brighter than the left (Resynced): each eye sets its own exposure
+
+*Measured (`tools/lab/eyes-compare`, 101 pairs of r29 and r33):* in 97 the right eye is as bright as the left within 2 %. In four it is 6 to 8 % brighter in the picture's levels, about 15 % in linear light,
+sky and ground alike: r33 at 33, 34 and 35 s of flight 2 (dev.10), while the dark splinters are in view, and r29 frame 10480 of flight 1 (dev.9), where nothing is torn and a man passes right before the camera.
+It is over within a second there, and in r33 it is gone in the pairs after 3D went off and on. So it isn't new in dev.10.
+
+*Cause (static, from the shaders and r11's frame; that it is this in those four pairs is concluded):* `SceneLuminance` takes the mean of the logarithms of the lit picture, weighted towards the middle, and `CS_UpdateExposure`
+sets the exposure to 0.18 / that mean, gliding there from its last value, which it keeps in a buffer. Both run for each eye with the eye's own picture and buffer. The picture is taken before the fog, on a target cleared to 0, and what is black
+counts as 1e-10. A torn face without light in under 1 % of the picture would be enough for 15 %; so is something near and dark that covers more of the middle for one eye.
+
+*Cure (plan):* one exposure for both eyes, the left one's. `CS_UpdateExposure` runs once, and the right eye gets what it wrote: its buffers and a small texture (`u0`, `u1`, `u3` in space 5). `[eyes] share=` does this
+for buffers; the texture is new. `CS_UpdateLastExposure` and `CS_ClearExposure` write `u1` and `u2` and have to be looked at too. It is needed even when nothing is torn any more. *Test:* the test program with something black before one eye only, both eyes equally
+bright afterwards; in the game `eyes-compare` says no BRIGHTNESS in both flights.
+
 ## Near things smeared in the right eye only (Resynced): probable cause and cure
 
 *Seen (saved pairs of r29, a screenshot of r25's flight with dev.6):* trunks, leaves and an awning very near to the camera are smeared in the right eye and
