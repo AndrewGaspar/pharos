@@ -266,8 +266,8 @@ struct MappedElement {
 struct Mapped {
   using Element = MappedElement;
   using Call = std::vector<Element>;
-  enum Kind { world, map, spyglass, tab, loading };
-  static constexpr const char* names[] = {"world", "map", "spyglass", "tab", "loading"};
+  enum Kind { world, map, spyglass, tab, loading, view };  // view: play, looking at something far away
+  static constexpr const char* names[] = {"world", "map", "spyglass", "tab", "loading", "view"};
   static constexpr UINT slots = 4, most = 8, part = 4096, slot_size = part * most;  // of each call: arguments, block, vertices from 1024, indices from 3584
   static constexpr UINT spare = 65536;  // the software driver doesn't begin buffers at 64 KB, so another one may lie in this one's last 64: then the base finds only that one there
   static constexpr Element mark{400, 300, 420, 303, 255};  // drawn without an indirect call after the last one, with whatever viewport is there then
@@ -281,7 +281,7 @@ struct Mapped {
   BYTE* mapped{};
   UINT step{};
   FILE* out{};
-  static Kind now(UINT frame) { return frame < 40 ? world : frame < 100 ? map : frame < 110 ? world : frame < 120 ? loading : frame < 140 ? spyglass : frame < 160 ? tab : map; }
+  static Kind now(UINT frame) { return frame < 40 ? world : frame < 100 ? map : frame < 110 ? world : frame < 120 ? loading : frame < 130 ? spyglass : frame < 140 ? view : frame < 160 ? tab : map; }
   static double metres(UINT frame) {  // everywhere; 0: nothing is there
     const Kind k = now(frame);
     return k == world ? 5 : k == loading ? 0 : 6000;
