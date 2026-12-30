@@ -1367,8 +1367,26 @@ Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothi
 - **Back to play without a cut:** if the lens has been in play's range for half a second and `b` is still reduced, that counts as a cut too. Otherwise a cutscene that glides into play would leave play almost flat until the next cut.
 - **Play:** rule 2 doesn't act there. CONTROL allows 7.5 % in play; here that would need something nearer than about 0.6 m.
 - **Spyglass and aiming:** the spyglass has the lens of play (log and recording, nine uses; whether any of them was zoomed in isn't known), so it needs nothing of its own. A jump of the lens counts as a cut.
+- **The lens never jumps in play, it glides**, over about 8 of the game's frames (measured in the recording of 30 December, on leaving the spyglass and the aim: 0.27 s, scale 1.37). What looked like a jump in the log was a fault of ours, see "Flat while the lens changes".
 
 **Left out, on purpose:** moving the screen toward the subject. With 2 % both ways it would have put the close-up at -38 and 38 instead of -58 and 21, the same depth in all, and it changes the shift, which restarts the generator. Left out as well: easing, and the eight remembered shots. If the person finds the limit too weak or notices steps, easing is the next thing, and it needs a `b` that can change without the wait.
+
+### Flat while the lens changes (found 30 December, dev.8 to dev.10's first build)
+
+**Measured** in the recording and the log of the evening of 30 December. While the game changes its lens, the right eye isn't moved: coast and near mast both have the offset of infinity (-20.5 pixels of 1920), and the shift stays the old lens's.
+A few frames after the glide the near mast has -11 again. In ordinary play the scene's matrix was moved in 512 of 512 frames; on the ship in as few as 310 of 512. With the map open for 43 s it was moved in none.
+
+**Cause (from captures and code; no captured frame has a changing lens).** A block of `b0/space1` counts as the main view's if its own projection (byte 448) has the lens of the one at byte 640. The camera at 128 and the projection at 640 are
+the main camera's *of the frame before*: in frames with a moving camera the shadow views' blocks hold the main view's last position at 128, not the present one. So with another lens every main block is taken for another view's. The first frame after a cut is
+hit too (r29: 26 pixels for one frame, then 21). With the map open the world stands still, and 640 probably keeps the world's lens as long.
+
+**Cure:** compare the shape of the picture, own(0,0) / own(1,1), not the lens, and without a limit on how far the lenses differ. Captured shadow views are square, so they stay out. The lens in use is the block's own; the one at 640 belongs to what is moved for the frame before.
+**Tests:** the test's scene wrote the present lens at 640, so nothing could show it. It needs the last frame's there, a glide, and a lens at 640 that stays different.
+
+### Gulls with `solids` (r29, live, 30 December)
+
+Two runs of the benchmark at the same places, with the group on and off. Offsets are pixels of a 3840-wide eye; infinity is -46. **Off:** four gulls near the camera all at -46. **On:** five gulls at -25 to -33, which is 9 to 14 m, and
+three of a nearer flock at -8 to +5, which is 4 to 5 m. For two of the first five a wingspan of 1.0 to 1.1 m follows from that distance, as a gull has. Eight pairs of both runs compared block by block have at most 0.002 % of the sure places beyond infinity.
 
 ### The frame at the cut
 
@@ -1502,7 +1520,7 @@ Whether the right eye's camera really stands beside the left one there can't be 
   land unless it is known to stay*. The menu's elements should stand at the same places each time the map opens; they are learned once and remembered between runs, and a list for a first start can come with the mod. If the recording shows the two kinds in different calls or apart in the element list, that replaces the list.
 - **How the mod knows that the map is open** is open too: the camera's height, or the first call's elements.
 - **Relief: left out.** *Live* (log): the map's camera stands 5,800 to 10,200 m up. *Calculated* for 5,800 m: 65 mm gives a 100 m mountain far less than a thousandth of a pixel, and 5 pixels would need eyes 1.4 km apart: a toy landscape. A possible extra later. Origins and Odyssey have none added either: their maps use the same eye distance as the world (docs/STEREO.md).
-  One thing to clear up in the recording: the map's camera has a lens for 19 pixels, and the picture showed 24.
+  The map's camera has a lens for 19 pixels, and the picture showed 24: the land was not moved at all, and the shift was still the world's ("Flat while the lens changes").
 
 ### What is missing
 
