@@ -336,7 +336,7 @@ would see the whole width if only the slot's wrapper changed it later in the fra
 | **170a1d0 (170a2f7), the fog's light masks,** from 16f37a0 in slot 36b0430 | **builds its own projection from +0x264 (field of view) and width / height** | **wrong: half as wide a view.** Needs the aspect at +0x304 |
 
 The table lists what a search of the code for the two offsets found and what the surrounding instructions say; a reader that
-gets the rect through a pointer would be missing from it. How to build it: STEREO.md, "Half width in Origins".
+gets the rect through a pointer would be missing from it. Built as `[stereo] eye_size=width`, not run: STEREO.md, "Half width in Origins".
 
 **Not checked:** a change from the game's own options menu with these builds (the downstream path is
 the same code, static); Odyssey in stereo; a size change while a frame-generation multiplier above

@@ -241,6 +241,8 @@ void finished(Address graph) {
 }
 }  // namespace
 
+uintptr_t head_camera_original(uintptr_t camera) { return camera == copy() ? g_frame.camera : camera; }
+
 void head_camera_on_present() {
   const bool want = config().head.mode != "off";
   g_want.store(want);

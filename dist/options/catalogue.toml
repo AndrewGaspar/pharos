@@ -71,7 +71,7 @@ options = []
 [[page]]
 id = "stereo"
 title = "Stereo 3D"
-options = ["stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap",
+options = ["stereo.mode", "stereo.output", "stereo.eye_size", "stereo.separation", "stereo.convergence", "stereo.swap",
            "stereo.cursor", "stereo.aim_eye", "stereo.markers"]
 
 [[page.group]]
@@ -439,6 +439,19 @@ values = [
 stereo = { auto = "auto", sbs = "sbs" }
 apply = "restart"
 shipped = "auto"
+
+[option."stereo.eye_size"]
+type = "enum"
+label = "Picture size per eye"
+help = "How large the game is drawn for each eye with half side by side; the upscaling quality is relative to it. The HUD and menus stay at full size."
+values = [
+  { value = "auto", label = "As the display shows it", help = "Half the width with half side by side, full size with full side by side." },
+  { value = "width", label = "Half the width", help = "Half the window's width and all of its height, 1920×2160 on a 4K display: what half side by side shows of it. Faster." },
+  { value = "window", label = "Full", help = "As large as the window, and squeezed at the end." },
+]
+level = "advanced"
+apply = "live"
+shipped = "window"
 
 [option."stereo.separation"]
 type = "float"

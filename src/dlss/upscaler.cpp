@@ -211,7 +211,7 @@ struct State {
   ID3D11UnorderedAccessView* out_uav = nullptr;
   ID3D11ShaderResourceView* out_srv = nullptr;
   uint32_t out_w = 0, out_h = 0;
-  // `out` stretched to the window's size, for Frame Generation, while `out` is smaller ([stereo] eye_size=half).
+  // `out` stretched to the window's size, for Frame Generation, while `out` is smaller ([stereo] eye_size).
   ComPtr<ID3D11Texture2D> stretched;
   ComPtr<ID3D11UnorderedAccessView> stretched_uav;
   bool stretched_valid = false;  // of the last job
@@ -469,11 +469,11 @@ bool blit(ID3D11ShaderResourceView* src, uint32_t src_w, uint32_t src_h, kernels
   return true;
 }
 
-// The size the scene is upscaled to, from the window's: half of it per axis with [stereo] eye_size=half.
+// The size the scene is upscaled to, from the window's ([stereo] eye_size).
 void output_size(uint32_t& w, uint32_t& h) {
-  if (!stereo_half_eye()) return;
-  w = (w + 1) / 2;
-  h = (h + 1) / 2;
+  const EyeSize eye = stereo_eye_size();
+  if (eye != EyeSize::window) w = (w + 1) / 2;
+  if (eye == EyeSize::half) h = (h + 1) / 2;
 }
 
 // Frame Generation needs the scene without the UI at the size of the finished picture. Point-sampled, as the
@@ -1105,7 +1105,7 @@ bool on_composite(ID3D11DeviceContext* ctx, const std::function<void()>& draw) {
     part.upscaled = S.out_srv;
     half = uint64_t(S.out_w) * 2 == S.display_size.load() >> 32;
   }
-  // An output of half the window's size is stretched by repeating pixels: squeezing the eye (stereo.cpp) then
+  // An output of half the window's width is stretched by repeating pixels: squeezing the eye (stereo.cpp) then
   // gives them back unchanged, where the composite's linear sampler would blur them. The UI layer is read 1:1.
   constexpr UINT sampler_slot = 2;
   ComPtr<ID3D11SamplerState> linear;
@@ -1376,8 +1376,8 @@ void upscaler_on_present(IDXGISwapChain* sc) {
   }
   render_scale_on_present();  // a changed [upscaler] render_scale, into the running game
   // The LOD bias is for the output's size, which can change without the render's.
-  if (static bool half = false; half != stereo_half_eye()) {
-    half = !half;
+  if (static EyeSize eye = EyeSize::window; eye != stereo_eye_size()) {
+    eye = stereo_eye_size();
     std::lock_guard lock(S.size_mutex);
     if (S.render_size) note_render_scale(uint32_t(S.render_size >> 32));
   }

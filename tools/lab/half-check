@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/lab/half-check [options] LAUNCH...   Origins' `[stereo] eye_size=half` (docs/STEREO.md) at 3840x2160, half side by
+"""tools/lab/half-check [options] LAUNCH...   Origins' `[stereo] eye_size` (docs/STEREO.md) at 3840x2160, half side by
 side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start of the game and can be repeated alone:
   sizes   window Quality, half Native, window Native (still only, what the others are compared with), half Quality (PixelDensity 0.33),
           window Performance, window Quality again (how far time alone moves the numbers): 16 s still with three pictures, a
@@ -7,6 +7,9 @@ side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start o
   switch  eye_size, quality and 3D off and on while it runs: the sizes and "temporal resources found" after each     about 4
   fg      Frame Generation with half side by side: window Quality, half Native, half Quality, then its own pictures  about 4
   fsr     a start with FSR and half Native, then half Quality                                                        about 3
+  width   eye_size=width at Quality between two looks at window; the map, the pause menu, a walk; the harbour of Alexandria in both; then
+          half, auto, 3D off and on while it runs; Frame Generation. Compared with window Quality                    about 9
+  widthfsr  a start with FSR, window Quality and width Quality                                                       about 4
 Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
 It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
 found with. A new NVIDIA Xid, or no frame rate in the log for 12 s, is one: only the instance is stopped. Every 10 s:
@@ -28,7 +31,8 @@ here = Path(__file__).resolve().parents[2]
 W, H = 3840, 2160
 base = hang_record.person | {"stereo.eye_size": "window", "reflex.fps_limit": "0"}
 starts = {"sizes": {}, "switch": {"stereo.eye_size": "half"}, "fg": {"fg.mode": "d3d12", "fg.enabled": "1"},
-          "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"}}
+          "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"},
+          "width": {"fg.mode": "d3d12", "fg.enabled": "0"}, "widthfsr": {"upscaler.backend": "fsr"}}
 scale = {"native": 1, "quality": .667, "balanced": .58, "performance": .5}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
@@ -87,14 +91,15 @@ def report(folder):
             m = s.get("still") or {}
             lines.append(f"| {s['name']} | {s.get('sizes', '')} | {num(m)} | {num(s.get('walk'))} | {m.get('upscale', '')} | "
                          f"{', '.join(map(str, s.get('rows', [])))} | {', '.join(map(str, s.get('eyes', [])))} |")
-        ref = pics.get("window native", {}).get("still")
-        if ref:
+        best = next((n for n in ("window native", "window quality") if "still" in pics.get(n, {})), None)
+        if best:
+            ref = pics[best]["still"]
             ref = [np.stack([x[e] for x in ref]) for e in (0, 1)]
             # Only what stands still in the reference counts: people, cloth and leaves would drown the rest.
             still = [np.abs(r - r.mean(0)).max((0, 3)) < 3 for r in ref]
             mean = [grey(r.mean(0)) for r in ref]
-            lines += ["", f"As shown (1920x1080 per eye), against window Native, where that stands still ({100 * np.mean(still):.0f} % of the picture):", "",
-                      "| step | PSNR, left / right | detail sideways / upwards (window Native = 100) |", "|---|---|---|"]
+            lines += ["", f"As shown (1920x1080 per eye), against {best}, where that stands still ({100 * np.mean(still):.0f} % of the picture):", "",
+                      f"| step | PSNR, left / right | detail sideways / upwards ({best} = 100) |", "|---|---|---|"]
             detail = lambda g, m: [float(np.abs(np.diff(g, axis=x))[m[:, 1:] if x else m[1:]].mean()) for x in (1, 0)]
             for name, kinds in pics.items():
                 if "still" not in kinds: continue
@@ -252,15 +257,17 @@ class Launch:
     def there(self): self.do("teleport", I, *a.spot.split(), timeout=150); self.pause(3)
 
     def step(self, name, off=False, **change):  # section_key=value: set, and wait until the frames have the size it means
-        change = {k.replace("_", ".", 1): v for k, v in change.items()}
+        change = {k: v for name, v in change.items() if self.set.get(k := name.replace("_", ".", 1)) != v}
         since, old = len(self.log()), self.sizes()
         if change:
             self.do("set", I, *(f"pharos:[{k.split('.')[0]}]{k.split('.', 1)[1]}={v}" for k, v in change.items()), "--wait")
             self.set |= change
-        half = self.set["stereo.eye_size"] == "half" and self.set["stereo.mode"] == "sbs"
+        eye = self.set["stereo.eye_size"] if self.set["stereo.mode"] == "sbs" else "window"
+        half, narrow = eye == "half", eye in ("width", "auto")
         s = scale[self.set["upscaler.quality"]] / (2 if half else 1)
         if self.set.get("upscaler.backend") == "fsr" and self.set["upscaler.quality"] == "quality": s = 1 / 1.5 / (2 if half else 1)
         want = [int(int(n * s + .01) + 1) & ~1 for n in (W, H)], [n // (2 if half else 1) for n in (W, H)]
+        if narrow: want[0][0], want[1][0] = want[0][0] // 2 + 1 & ~1, W // 2  # as src/stereo/eye_width.cpp rounds
         want = "{}x{} -> {}x{}".format(*want[0], *want[1])
         self.steps.append(step := {"name": name, "set": dict(self.set), "wrong": [], "notes": []})
         t, end = time.time(), time.time() + 25
@@ -341,22 +348,43 @@ class Launch:
     def fg_(self):
         for name, change in (("window quality", {}), ("half native", {"stereo_eye_size": "half", "upscaler_quality": "native"}), ("half quality", {"upscaler_quality": "quality"})):
             s = self.step(name, **change); since = len(self.log())
-            self.stand(1)
-            text = self.log()[since:]
-            rates = re.findall(r"perf: fg real ([\d.]+) fps \+ generated ([\d.]+) fps = ([\d.]+) presents/s \(fail (\d+)", text)
-            if not rates or float(rates[-1][1]) < 1: self.wrong("no generated frames")
-            if rates: s["notes"].append("rendered {} + generated {} = {} a second, {} failed".format(*rates[-1]))
+            self.stand(1); self.rates(s, since)
         if not re.search(r"stereo: Frame Generation in 3D: on\b", self.log()): self.wrong("the log doesn't say Frame Generation runs in 3D")
-        self.do("set", I, "pharos:[fg]verify=1", "--wait"); self.pause(8)
-        self.do("set", I, "pharos:[fg]verify=0", "--wait")
-        files = sorted((self.folder / "fgverify").glob("*.ppm"), key=lambda f: f.stat().st_mtime)[-3:]
-        for f in files: sh("magick", f, self.dir / f"fg-{f.stem}.png")
-        if len(files) < 3: self.wrong("no fgverify pictures")
+        self.generated()
     def fsr_(self):
         self.step("fsr half native"); self.stand(1, 8)
         self.step("fsr half quality", upscaler_quality="quality"); self.stand(1, 8)
         for s in self.steps:
             if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
+    def width_(self):
+        if not self.eyewidth()["ready"]: self.steps.append({"name": "start", "set": dict(self.set), "wrong": ["eye_size=width isn't there: " + self.eyewidth()["why"]], "notes": []}); return
+        self.step("window quality"); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape")
+        self.step("width quality", stereo_eye_size="width"); self.stand(2, 10); self.screen("map", "m"); self.screen("menu", "Escape"); self.walk()
+        self.steps[-1]["notes"].append(f"the patch: {self.eyewidth()}")
+        self.step("window quality again", stereo_eye_size="window"); self.stand(1, 10); self.walk()
+        self.do("teleport", I, "alexandria-port", timeout=150); self.pause(6)
+        for name, eye in (("harbour window", "window"), ("harbour width", "width"), ("harbour window again", "window")):
+            self.step(name, stereo_eye_size=eye); self.stand(1, 6)
+        for name, change in (("half", {"stereo_eye_size": "half"}), ("auto", {"stereo_eye_size": "auto"}), ("3D off", {"stereo_mode": "off"}), ("3D on", {"stereo_mode": "sbs"})):
+            self.step(name, **change); self.shot("still")
+        s = self.step("width with Frame Generation", stereo_eye_size="width", fg_enabled="1"); since = len(self.log())
+        self.stand(1, 8); self.rates(s, since); self.generated()
+    def widthfsr_(self):
+        self.step("window quality"); self.stand(1, 8)
+        self.step("width quality", stereo_eye_size="width"); self.stand(1, 8)
+        for s in self.steps:
+            if "fsr" not in (s.get("still") or {}).get("upscale", ""): s["wrong"].append("the upscaler isn't FSR")
+    def eyewidth(self): j = json.loads(self.do("call", I, "eyewidth")); return j.get("result", j)
+    def rates(self, s, since):  # Frame Generation's, from the log since then
+        rates = re.findall(r"perf: fg real ([\d.]+) fps \+ generated ([\d.]+) fps = ([\d.]+) presents/s \(fail (\d+)", self.log()[since:])
+        if not rates or float(rates[-1][1]) < 1: self.wrong("no generated frames")
+        if rates: s["notes"].append("rendered {} + generated {} = {} a second, {} failed".format(*rates[-1]))
+    def generated(self):  # its own pictures
+        self.do("set", I, "pharos:[fg]verify=1", "--wait"); self.pause(8)
+        self.do("set", I, "pharos:[fg]verify=0", "--wait")
+        files = sorted((self.folder / "fgverify").glob("*.ppm"), key=lambda f: f.stat().st_mtime)[-3:]
+        for f in files: sh("magick", f, self.dir / f"fg-{f.stem}.png")
+        if len(files) < 3: self.wrong("no fgverify pictures")
 
     def keep(self):
         for f in ("pharos.log", "last-step.bin", "game.log", "gamescope.log"):

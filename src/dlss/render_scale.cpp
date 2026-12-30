@@ -217,9 +217,10 @@ float render_scale_preinit() {
 void render_scale_on_present() {
   const Config& cfg = config();
   const float want = configured_scale(cfg);
-  // The scale is relative to what the scene is upscaled to. With the game's own Resolution Scale (0) nothing is
+  // The scale is relative to what the scene is upscaled to; for eyes of half the width the engine's own render rect
+  // is halved instead (stereo/eye_width.h). With the game's own Resolution Scale (0) nothing is
   // halved: the game saves the running value into its ini, where a halved one would become its setting.
-  const bool half_eye = want > 0.0f && stereo_half_eye();
+  const bool half_eye = want > 0.0f && stereo_eye_size() == EyeSize::half;
   if (want != S.last_config || half_eye != S.half_eye) {
     S.last_config = want;
     S.half_eye = half_eye;

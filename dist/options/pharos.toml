@@ -12,7 +12,7 @@ has = [
   "fg.enabled", "fg.backend", "fg.count", "fg.toggle_key", "fg.auto_cap", "fg.target_hz", "fg.count_min",
   "fg.count_max", "fg.hudless", "fg.present_thread",
   "reflex.mode", "reflex.fps_limit", "reflex.limiter", "reflex.markers",
-  "stereo.mode", "stereo.output", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.cursor",
+  "stereo.mode", "stereo.output", "stereo.eye_size", "stereo.separation", "stereo.convergence", "stereo.swap", "stereo.cursor",
   "stereo.aim_eye", "stereo.markers", "stereo.show",
   "cloth.mode",
 ]
@@ -76,7 +76,6 @@ options = ["reflex.marker_set", "reflex.optimize"]
 
 [[page]]
 id = "stereo"
-options = ["stereo.eye_size"]
 
 [[page.group]]
 title = "Debugging"
@@ -136,6 +135,10 @@ note = "Where the desktop says the display can't show it, the picture stays flat
 [option."stereo.output"]
 why = "Stock DXVK can't make a picture larger than the window; the Syndicate and Unity ports need a Wayland window instead"
 note = "Full side by side needs a Proton whose DXVK allows a picture twice the window's width; otherwise it is scaled down to half."
+
+[option."stereo.eye_size"]
+why = "Half of both sides was here first; people have it saved"
+add_values = [{ value = "half", label = "Half", help = "Half the window's width and height, 1920×1080 on a 4K display. Fastest; for displays that show each eye no more than that." }]
 
 [option."cloth.mode"]
 why = "Cloth at every frame is part of the Origins release"
@@ -871,17 +874,6 @@ level = "advanced"
 apply = "live"
 
 # ---------------------------------------------------------------- [stereo], this game only
-
-[option."stereo.eye_size"]
-type = "enum"
-label = "Picture size per eye"
-help = "How large the game is drawn for each eye with half side by side; the upscaling quality is relative to it. The HUD and menus stay at full size."
-values = [
-  { value = "window", label = "Full", help = "As large as the window." },
-  { value = "half", label = "Half", help = "Half the window's width and height, 1920×1080 on a 4K display. Faster; for displays that show each eye no more than that." },
-]
-level = "advanced"
-apply = "live"
 
 [option."stereo.diff_gain"]
 type = "float"

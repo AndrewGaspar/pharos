@@ -974,10 +974,10 @@ consecutive missed presents it displays the last complete stereo pair. A longer 
 live scene in both halves until replay resumes. The frame statistics record held pairs and mono
 fallbacks separately.
 
-## Half width for each eye (design, 30 December 2026; nothing of it is built)
+## Half width for each eye (design, 30 December 2026; Origins is built and not run)
 
 Half side by side gives each eye half the picture's width and all of its height: 1920x2160 on a 4K display. Every port draws each eye at
-the full width today and squeezes it at the end (Origins' `eye_size=half` halves both sides). The person's decision, for all games: on the
+the full width by default and squeezes it at the end (Origins' `eye_size=half` halves both sides, `width` is the new one). The person's decision, for all games: on the
 Odyssey 3D each eye is 1920x2160 from the start; XREAL glasses, which take full side by side, keep each eye at its full size.
 
 **What it needs.** The picture gets half as wide, the *view* stays 16:9: each pixel then covers twice as much sideways as upwards. DLSS allows
@@ -1006,9 +1006,9 @@ may add a few tenths of a millisecond, not measured. As in Mirage, resolution ma
 **What it saves in Origins,** which the person plays on the same monitor. The four sizes measured in r28 fit one straight line: 7.2 ms, plus 1.36 ms for each million rendered pixels, plus 0.08 ms for each million finished ones
 (fitted to three, and the fourth, 8.7 ms, comes out as 8.6). Half width at Quality is then 10.1 ms instead of 12.9: **22 % less, about 91 instead of 71 fps** (calculated). `half` at Native costs the same (10.2 ms, measured), with half as many lines.
 It takes one change right after the engine's camera builder, which halves the render rect's width while projection and culling stay right, and one pass that needs its shape corrected, the fog's light masks ("Half width in Origins" below).
-Then the upscaler's output, the composite and the UI texture as `half` has them, for the width alone. Medium work; most of `half` is reused.
+Then the upscaler's output, the composite and the UI texture as `half` has them, for the width alone. It is built that way.
 
-**One option for all ports.** `stereo.eye_size` exists in Origins with `window` and `half`. It moves to the shared catalogue and gets two values; the saved ones keep their meaning:
+**One option for all ports.** `stereo.eye_size` is in the shared catalogue; only Origins has it yet. It got two values, and the saved ones keep their meaning:
 
 | value | label | each eye on a 4K display |
 |---|---|---|
@@ -1024,82 +1024,53 @@ The default stays `window` in each game until that game's own lab check of `widt
 | Game | There is | Missing | Work | Saves |
 |---|---|---|---|---|
 | Black Flag | buffers and swapchain of our own | does the view follow the window? Copy instead of squeeze | small, if it does | 8 to 11 % more pairs (calculated, one scene) |
-| Origins | `half`, live | the width alone, the fog's light masks | medium | 22 % of the card's time (calculated from four measured sizes) |
+| Origins | `half`, live; `width`, built | the lab check | small | 22 % of the card's time (calculated from four measured sizes) |
 | Odyssey | Origins' renderer | its addresses, then Origins' work; `half` isn't there either | medium, after Origins | probably like Origins, not measured |
 | Valhalla | a doubled swapchain for full width | does its view follow the window? | small or medium | not measured |
 | Mirage | picture and view are apart already (r36) | 1920x2160 in a window 3840 wide, copy instead of squeeze | small | little: at 1920x1080 per eye, Native to Quality (44 % of the rendered pixels) went from 88 to 90 to 98 to 99 fps (r25, r26) |
 | Syndicate, Unity | the mods already tell the game its display's shape, for full width | a mode of half width with that shape held at 16:9; light passes unknown | medium | not measured |
 | Shadows | no mod yet | as Black Flag, whose engine is its next of kin | later | not measured |
 
-For the matrix (`features/matrix.toml`), the key moves here from `stereo-pack`:
+### Half width in Origins
 
-```toml
-[[feature]]
-id = "stereo-width"
-group = "threed"
-name = "Each eye drawn at the width the display shows"
-what = "With half side by side each eye is drawn half as wide from the start, not squeezed at the end. Full side by side keeps the full width."
-keys = ["stereo.eye_size"]
-needs = "stereo"
-value = 4
-effort = 3
-blackflag = { state = "missing", value = 3, effort = 2, todo = "One start of the game alone: does its view follow the window when the picture is 1920x2160?" }
-origins = { state = "missing", effort = 3, note = "Half of both sides runs in the lab." }
-odyssey = { state = "missing", effort = 4, todo = "After Origins" }
-valhalla = { state = "missing", todo = "Does the view follow the window?" }
-syndicate = { state = "missing" }
-unity = { state = "missing", with = "syndicate" }
-mirage = { state = "missing", value = 2, effort = 2, note = "Resolution hardly matters there." }
-shadows = { state = "missing" }
+`eye_size=width`, and `auto` with half side by side: built on 30 December 2026, checked against the code of the game's file (static), **not run**. Addresses are RVAs of
+1.62; the engine side is in ENGINE_NOTES.md, "The render size is per axis inside the engine". Two places of the game's code are changed when the DLL loads
+(`src/stereo/eye_width.cpp`), both or neither: if the bytes of either differ, the log says so and `width` and `auto` draw whole eyes.
+
+**1. The render width.** The instruction after the camera builder's last call (a8f6f7) calls a function of ours with the camera. Unless `width` is in effect it returns
+at once. For the main camera, the first in the list at `[[49af518]+0x18]`, it halves the render rect's width (+0x2bc), rounds it to an even number as the builder does, and sets +0x298 to
+that width / the output rect's. With the head-tracked window the renderer has a copy of the main camera, which counts as the main one. The view, culling and the height stay. The builder
+writes both numbers anew each time, so nothing is undone when it is switched off. The builder's other caller (a75b14) works on copies and isn't touched.
+
+**2. The fog's light masks** (170a1d0) took the shape of their view from the render size (170a2f7, 170a302). They now take the camera's own aspect at +0x304, which its projection is
+built with: output width / height, times a pixel aspect at +0x278 that starts as 1, times 4/3 in one view mode (+0x240 = 5, not identified). With whole eyes both are the same number to within the
+rounding of the render size, outside that mode, so this change stays in whatever the option says.
+
+**3. The mod's side** follows `half`: `stereo_eye_size()` says which of the three is in effect, under the same conditions (a pair packed as `hsbs`, no headset, no rig capture).
+
+- `render_scale.cpp` leaves PixelDensity alone, so `width` works with the game's own Resolution Scale (`quality=custom`) too.
+- `upscaler.cpp` upscales to half the window's width and its whole height. The composite repeats each pixel sideways, and the squeeze gives it back unchanged; Frame Generation gets the
+  stretched copy, as with `half`. The LOD bias follows render width / output width, the same ratio as with whole eyes.
+- `temporal.cpp` keeps histories per eye only for textures with the picture's shape. The scene's are half as wide now, so with `width` that shape counts too. Without this both
+  eyes would have shared the engine's own histories (found by reading; the design above didn't name it).
+
+**4. What nobody can tell from the code:** passes that work in pixels, not in angles, become up to twice as wide sideways. Bloom is the first suspect (its chain starts from the
+render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets. FSR 3.1 takes the view's shape from the render size
+(`ffx_fsr3upscaler.cpp`, `ffx_frameinterpolation.cpp`: aspect = render width / height), so its depth test sees half the angle sideways: its picture needs its own look.
+
+**5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
+
+```sh
+sha=$(sha256sum build/mod/d3d11.dll | cut -c1-12)
+tools/lab/half-check --on HOST --build $sha width     # Discovery Tour, about 9 minutes
+tools/lab/world-look --on HOST eyes head.mode=off     # a story save, about 5
 ```
 
-### Half width in Origins (for the builder; static and calculated, nothing run)
-
-Addresses are RVAs of 1.62. The engine side is in ENGINE_NOTES.md, "The render size is per axis inside the engine".
-
-**1. The render width.** Patch the 8 bytes at a8f6f7, the instruction after the camera builder's call (`4c 8d 9c 24 10 01 00 00`): a near call to
-a stub and three bytes of `nop`. There r13 is the camera and the stack is aligned. The stub calls a C function with the camera and then does what the replaced
-instruction did, r11 = rsp + 0x110 of the caller, which is rsp + 0x118 inside the stub. `src/world/portrait_shadows.cpp` (Aegis) has the parts: the
-signature check, a page within reach of the code, the small assembler. The function returns at once unless `width` is in effect and the camera is the main one, the
-first in the list at `[[49af518]+0x18]`. Then:
-
-- w = `(int(width at +0x2bc / 2) + 1) & ~1`, as the builder rounds, back to +0x2bc;
-- +0x298 = w / the output rect's width at +0x2cc.
-
-Nothing else on the camera changes. The builder writes both anew each time, so switching off needs no undoing. Its other caller (a75b14) works on copies and isn't touched.
-
-**2. The fog's light masks.** In 170a1d0 the aspect has to come from +0x304. At 170a2f7 `f3 0f 10 80 bc 02 00 00` (load the width) becomes
-`f3 0f 10 80 04 03 00 00` (load the aspect), and at 170a302 `f3 0f 5e 80 c0 02 00 00` (divide by the height) becomes 8 bytes of `nop`; the instruction between them stays.
-+0x304 is the number that the main camera's own projection is built with: output width / height, times a pixel aspect at +0x278 that starts as 1, times 4/3 in one view
-mode (+0x240 = 5, not identified). So with whole eyes both ways give the same number to within the rounding of the render size, outside that mode, and the patch can stay in for good. Both patches or neither: check all
-signatures first, and log and keep `window` on a mismatch.
-
-**3. In the mod,** by the places that `half` has:
-
-| Where | Now | For `width` |
-|---|---|---|
-| `stereo.cpp`, `HalfEyeOnReturn` | one flag, `half` | which of the three; the same conditions (packed as `hsbs`, no headset, no rig capture) |
-| `render_scale.cpp` | halves PixelDensity | **must not:** the scale stays, step 1 halves the width |
-| `upscaler.cpp`, `output_size` | half of both sides | half of the width only: 1920x2160 |
-| `upscaler.cpp`, `on_composite` | point sampler, if the output is half as wide as the window | as it is: each pixel becomes two equal ones sideways, and the squeeze gives them back unchanged |
-| `upscaler.cpp`, `stretch_output` | a copy at the window's size for frame generation | as it is |
-| `upscaler.cpp`, `note_render_scale` | LOD bias from render width / output width | as it is: 1280 / 1920 is the same ratio |
-| `config.cpp`, `dist/options/` | `window`, `half` | plus `width`, `auto`; the option moves to the catalogue |
-
-Motion is scaled per axis for DLSS already. With `quality=custom` `half` leaves the game's own scale alone; `width` can work there too, since the ini isn't involved.
-
-**4. What nobody can tell from the code,** so the lab has to: passes that work in pixels, not in angles, become up to twice as wide sideways. Bloom is the first suspect (its chain starts from the
-render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets.
-
-**5. The lab check,** which also decides about `auto` as the default. 3840x2160 `hsbs`, Discovery Tour, one still each with `window` and `width` at Quality (`tools/lab/half-check` does this for `half`):
-
-- the log's sizes: 1280x1440 to 1920x2160, both eyes; the same objects at the edges of the picture;
-- something round and bright at night (torches, the sun low over water): is the glow round? Haze with light shafts, for the masks;
-- turning, the map, the inventory with the figure (is that the main camera?), photo mode, a cutscene; switching `window`, `width`, `half` and 3D off and on during play;
-- frame generation and FSR, which `half` hasn't been run with either;
-- GPU time against `window`: 10.1 ms instead of 12.9 is the forecast. Under `quiver lab gpu`, crowd fixed.
-
-Steps 1 to 3 are small once `half` is understood, about 150 lines; the time goes into step 5.
+- `width`: `window`, `width` and `window` again at Quality in one place: sizes in the log (1282x1440 to 1920x2160 expected), GPU time (10.1 ms against 12.9 is the forecast), pictures,
+  a walk, the map and the pause menu; the harbour of Alexandria the same way; `half`, `auto`, 3D off and on during play, each with its sizes and the eyes' histories; Frame Generation.
+- `eyes`: the same three at the save, in the inventory with its figure (is that the main camera?) and at the torches of the buried hall (is the glow round?).
+- `half-check widthfsr` is a third, 4 minutes: FSR.
+- By eye, later: haze with light shafts, photo mode, a cutscene, Senu's targets.
 
 ## Not done / known issues
 
