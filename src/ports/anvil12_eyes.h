@@ -335,20 +335,27 @@ struct Items {                              // of a list
   };
   struct Built {
     UINT64 to;
-    Res* from;  // where the CPU writes the boxes; null: not known
+    Res* from;  // where the CPU writes the boxes; null: not known,
+    const char* why;  // for this reason
     UINT64 at;
     UINT count;
   };
-  std::vector<Copy> copies;  // the last ones; `from` only if the CPU writes there
+  std::vector<Copy> copies;  // the last 64, in a ring; `from` only if the CPU writes there
+  UINT copied{};             // all of them
   std::vector<Built> built;
-  UINT works{};  // dispatches so far: each may write anything
+  UINT works{};  // passes so far that may write anything
   bool world{};  // draws into the G-buffer, so into the world
   UINT drawn{};  // that often so far
 };
 void begin(Items& items);
 void copied(Items& items, ID3D12Resource* to, UINT64 a, ID3D12Resource* from, UINT64 b, UINT64 n);
 void built(Items& items, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& d);
-Why check(const Items& items);           // when it is submitted
+struct Finding {
+  Why why;
+  const char* detail;  // or null
+};
+Finding check(const Items& items);       // when it is submitted
+void report();
 void drew(unsigned frame, UINT calls);  // into the G-buffer
 UINT drawn(unsigned frame);             // in the frame before this one
 void forget();
@@ -576,7 +583,7 @@ void submitted(ID3D12CommandQueue* queue, UINT without_second);
 void motion_blurred();   // the game's motion blur is recorded, once a frame
 unsigned last_blurred();  // the frame; ~0u: never
 void rays_traced();      // the game builds what it traces rays against, or traces them
-void rays_unfit(boxes::Why why, UINT drawn);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off. For the log: boxes::drawn
+void rays_unfit(const boxes::Finding& found, UINT drawn);  // the right eye would see something wrong: 3D goes off, from this submission on, and stays off. For the log: boxes::drawn
 bool rays_kept_out();    // it did lately, or its settings say that it will, and tracing=0
 void other_code_drew();  // DLSS on NVIDIA cards records past the list's own methods
 void forget_blocks();

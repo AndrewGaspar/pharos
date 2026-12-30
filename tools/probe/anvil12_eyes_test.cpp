@@ -523,8 +523,9 @@ int picture(UINT frames, double stand, const char* file) {
 
   const auto def = D3D12_HEAP_TYPE_DEFAULT;
   auto args = committed(def, buffer(64, true), uav), predicate = committed(def, buffer(64, true), uav);
-  auto boxes_beside = committed(def, buffer(256, false), D3D12_RESOURCE_STATE_COPY_DEST);
-  auto instances = committed(def, buffer(256, true), D3D12_RESOURCE_STATE_COPY_DEST);  // filled by the CPU, as Resynced's
+  const UINT boxes = getenv("EYES_BOXES") ? UINT(atoi(getenv("EYES_BOXES"))) : 0, things = boxes >= 5 ? 6 : 4, things_size = things * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+  auto boxes_beside = committed(def, buffer(things_size, false), D3D12_RESOURCE_STATE_COPY_DEST);
+  auto instances = committed(def, buffer(things_size, true), D3D12_RESOURCE_STATE_COPY_DEST);  // filled by the CPU, as Resynced's
   auto colour = committed(def, texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RENDER_TARGET);
   // EYES_SHOWN=1: with generated frames. DLSS gets motion and depth of the picture's size, and each picture carries its number.
   const bool generated = getenv("EYES_SHOWN");
@@ -563,7 +564,7 @@ int picture(UINT frames, double stand, const char* file) {
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom{}, top{};
   bottom.Inputs = {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE, 1, D3D12_ELEMENTS_LAYOUT_ARRAY, {}};
   bottom.Inputs.pGeometryDescs = &geometry;
-  top.Inputs = {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE, 4, D3D12_ELEMENTS_LAYOUT_ARRAY, {}};
+  top.Inputs = {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE, things, D3D12_ELEMENTS_LAYOUT_ARRAY, {}};
   top.Inputs.InstanceDescs = instances->GetGPUVirtualAddress();
   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO need{}, need2{};
   dev->GetRaytracingAccelerationStructurePrebuildInfo(&bottom.Inputs, &need);
@@ -614,7 +615,8 @@ int picture(UINT frames, double stand, const char* file) {
   }
   // What the rays meet, in every frame anew. EYES_BOXES=1: placed around the eye, by the CPU; the rays then start at 0. 2: at places in the world, but written
   // by the card. 3: as 2, by the CPU, but a pass runs between the copy and the build. 4: as 3, but it is a copy from the card's own memory.
-  const UINT boxes = getenv("EYES_BOXES") ? UINT(atoi(getenv("EYES_BOXES"))) : 0;
+  // 5: as 1, 6: at places in the world, by the CPU, both with half of them riding along with the camera, as a ship does, in another order each time, and with
+  // two more that nobody can tell apart.
   uavs(boxes_table, 1, instances.Get(), 0, 64);
   uavs(cull_table, 0, seen.Get(), 4, 1024), uavs(cull_table, 1, args.Get(), 0, 16), uavs(cull_table, 2, predicate.Get(), 0, 16);
   srv(shade_table, 1, reserved.Get(), 16, 0, 64), uavs(shade_table, 4, image[0].Get(), 0, 0);
@@ -1207,7 +1209,7 @@ int picture(UINT frames, double stand, const char* file) {
     const auto here = camera_at(frame).now, there = here.beside(stand);
     float own[32 * 4]{};
     // Read far behind the rows that move.
-    own[121] = boxes == 1;  // what the rays meet lies around the eye
+    own[121] = boxes == 1 || boxes == 5;  // what the rays meet lies around the eye
     own[120] = frozen ? .5f : float(frame % 5) / 4, reinterpret_cast<float*>(mapped + at)[1200] = frozen ? .5f : float(frame % 3) / 2;
     const UINT loops = frozen ? 40 : 40 + frame % 7;
     own[124] = 1;  // brightness, for `compose`
@@ -1393,23 +1395,24 @@ int picture(UINT frames, double stand, const char* file) {
     cull_now(l, 48);
     done_writing(l);
     if (builds) {
-      const UINT things_at = 602112 + (boxes || rebuilds == 3 ? frame : frame / 16) % 16 * 256;
+      const UINT things_at = 602112 + (boxes || rebuilds == 3 ? frame : frame / 16) % 16 * 512;
       const auto eye = there.eye;
-      for (UINT k = 0; k < 4; ++k) {
+      for (UINT k = 0; k < things; ++k) {
         const auto& o = objects[k + 8];
-        D3D12_RAYTRACING_INSTANCE_DESC thing{{{o.size, 0, 0, o.at[0] + (frozen ? 0 : .1f * float(frame / 16 % 3))}, {0, 1, 0, o.at[1]}, {0, 0, o.size, o.at[2]}}, k, 0xff, 0, 0, low->GetGPUVirtualAddress()};
-        if (boxes == 1)
-          for (int i = 0; i < 3; ++i) thing.Transform[i][3] = float(o.at[i] - eye[i]);
-        memcpy(mapped + things_at + k * sizeof(thing), &thing, sizeof(thing));
+        D3D12_RAYTRACING_INSTANCE_DESC thing{{{o.size, 0, 0, o.at[0] + (frozen ? 0 : .1f * float(frame / 16 % 3))}, {0, 1, 0, o.at[1]}, {0, 0, o.size, o.at[2]}}, std::min(k, 4u), 0xff, 0, 0, low->GetGPUVirtualAddress()};
+        const auto first = camera_at(0).eye;
+        const bool rides = boxes >= 5 && k % 2;
+        for (int i = 0; i < 3 && (boxes == 1 || boxes >= 5); ++i) thing.Transform[i][3] = float(o.at[i] + (rides ? eye[i] - first[i] : 0) - (boxes == 6 ? 0 : eye[i]));
+        memcpy(mapped + things_at + (boxes >= 5 ? (k + frame) % things : k) * sizeof(thing), &thing, sizeof(thing));
       }
-      l->CopyBufferRegion(instances.Get(), 0, upload.Get(), things_at, 256);
+      l->CopyBufferRegion(instances.Get(), 0, upload.Get(), things_at, things_size);
       if (boxes == 4) {
         change(l, instances.Get(), to, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        l->CopyBufferRegion(boxes_beside.Get(), 0, instances.Get(), 0, 256);
+        l->CopyBufferRegion(boxes_beside.Get(), 0, instances.Get(), 0, things_size);
         change(l, instances.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, to), change(l, boxes_beside.Get(), to, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        l->CopyBufferRegion(instances.Get(), 0, boxes_beside.Get(), 0, 256);
+        l->CopyBufferRegion(instances.Get(), 0, boxes_beside.Get(), 0, things_size);
         change(l, boxes_beside.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, to);
-      } else if (boxes >= 2) {
+      } else if (boxes == 2 || boxes == 3) {
         const UINT64 low_at = low->GetGPUVirtualAddress();
         const UINT c[4] = {boxes, 0, UINT(low_at), UINT(low_at >> 32)};
         change(l, instances.Get(), to, uav);

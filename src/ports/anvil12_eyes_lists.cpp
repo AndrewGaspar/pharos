@@ -187,6 +187,10 @@ template <auto M>
 constexpr bool aims = false;
 template <> constexpr bool aims<&L::OMSetRenderTargets> = true;
 template <> constexpr bool aims<&L4::BeginRenderPass> = true;
+template <auto M>
+constexpr bool writes = false;  // may write to buffers, as a dispatch does
+template <> constexpr bool writes<&L4::DispatchRays> = true;
+template <> constexpr bool writes<&ID3D12GraphicsCommandList6::DispatchMesh> = true;
 bool into_world(UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, WINBOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE*) { return n == 5 && rt && !single && record::gbuffer(n, rt); }
 bool into_world(UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* rt, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC*, D3D12_RENDER_PASS_FLAGS) {
   D3D12_CPU_DESCRIPTOR_HANDLE each[5]{};
@@ -205,6 +209,8 @@ struct Both<M, Mirror, R (C::*)(X...)> {
       auto* l = list_of(self);
       if constexpr (clears<M>)
         if (l) has_memory(*l, cleared(args...));
+      if constexpr (writes<M>)
+        if (l) ++l->met.works;
       if constexpr (draws<M>)
         if (l && l->met.world) ++l->met.drawn;
       if constexpr (aims<M>)
@@ -1188,6 +1194,7 @@ void report() {
   g_views.report(frames);
   lamps::report(frames);
   particles::report(frames);
+  if (g_set.tracing) boxes::report();
   if (const unsigned n = left_shared()) ACO_LOG("eyes: %u buffers filled from the skinning stay shared", n);
   if (g_moving.moves.distance != 0) {
     std::string text;
@@ -1401,7 +1408,7 @@ void WINAPI execute(Q* queue, UINT n, ID3D12CommandList* const* lists) {
       // Each right list runs directly behind its left one, so a build in a later list does no harm.
       if (g_set.tracing && l->met.drawn) boxes::drew(g_frame, l->met.drawn);
       if (!g_set.tracing || once || g_set.fault == Settings::trusting || g_set.fault == Settings::bare) continue;
-      if (const auto why = l->rebuilds ? boxes::after : boxes::check(l->met); why != boxes::fine) rays_unfit(why, boxes::drawn(g_frame));
+      if (const auto found = l->rebuilds ? boxes::Finding{boxes::after, nullptr} : boxes::check(l->met); found.why != boxes::fine) rays_unfit(found, boxes::drawn(g_frame));
     }
   if (rays) rays_traced();
   const bool twice = g_set.stereo && g_set.submit && !once && (g_set.fault == Settings::rays || !rays_kept_out());
@@ -1745,11 +1752,12 @@ void hook_list(L* list) {
     aco::hook_vtable(p.Get(), slot_of<&L4::BuildRaytracingAccelerationStructure>(), reinterpret_cast<void*>(build));
     aco::hook_vtable(p.Get(), slot_of<&L4::CopyRaytracingAccelerationStructure>(), reinterpret_cast<void*>(copy_built));
     ON(L4, SetPipelineState1, [](List& l, ID3D12StateObject* s) {
-      l.pipeline = nullptr, l.rays = true, rays_traced();
+      l.pipeline = nullptr, l.rays = l.traces = true, rays_traced();
       EYES_NOTE("a state object's constants have no rules yet");
       real<&L4::SetPipelineState1>(right<L4>(l), s);
     });
     ON(L4, DispatchRays, [](List& l, const D3D12_DISPATCH_RAYS_DESC* d) {
+      l.rays = l.traces = true, rays_traced();
       work(l, true);
       auto x = *d;
       for (auto* va : {&x.RayGenerationShaderRecord.StartAddress, &x.MissShaderTable.StartAddress, &x.HitGroupTable.StartAddress, &x.CallableShaderTable.StartAddress})

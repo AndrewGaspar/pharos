@@ -276,17 +276,22 @@ rays() {
   run rays-walk-beside none picture 200 0.1 eye
   run rays-walk "$on" picture 200 0 eye
   same rays-walk rays-walk-beside 3 && ! said rays-walk 'no ray tracing in 3D' || bad "boxes in the world are wrong when the camera walks, or taken for others"
-  for what in around:EYES_BOXES=1 written:EYES_BOXES=2 between:EYES_BOXES=3 copied:EYES_BOXES=4 later:EYES_REBUILD=2 emptied:EYES_REBUILD=3; do
+  for what in around:EYES_BOXES=1 ship:EYES_BOXES=5 written:EYES_BOXES=2 between:EYES_BOXES=3 copied:EYES_BOXES=4 later:EYES_REBUILD=2 emptied:EYES_REBUILD=3; do
     name=rays-${what%%:*}
     export "${what#*:}"
     run $name "$on" picture 200 0 eye
     case $name in
-      rays-around) said $name 'no ray tracing in 3D: what rays meet is placed around the left eye and moves with it';;
+      rays-around|rays-ship) said $name 'no ray tracing in 3D: what rays meet is placed around the left eye and moves with it';;
       rays-emptied) said $name 'no ray tracing in 3D: a list builds what rays meet after it has traced';;
-      *) said $name "no ray tracing in 3D: it isn't known that the CPU has placed what rays meet";;
+      *) said $name "no ray tracing in 3D: it isn't known that the CPU has placed what rays meet" &&
+        case $name in
+          rays-copied) said $name "copied from memory that the CPU doesn't write";;
+          rays-later) said $name 'no copy in the same list brought them';;
+          *) said $name 'a pass ran between their copy and the build';;
+        esac;;
     esac && [[ $(grep -c '3D goes off' "$work/$name/anvil12-eyes.log") == 1 && $(grep -c '3D is on from frame' "$work/$name/anvil12-eyes.log") -le 1 ]] && said $name 'all copies given back' ||
       bad "$name: 3D doesn't go off for what the right eye can't have, or it comes back"
-    if [[ $GPU == software && $name != rays-written && $name != rays-between && $name != rays-copied && $name != rays-later ]]; then  # those four would be right: only nobody can know it
+    if [[ $GPU == software && $name != rays-ship && $name != rays-written && $name != rays-between && $name != rays-copied && $name != rays-later ]]; then  # a ship has no counterpart, and those four would be right: only nobody can know it
       broken=1
       run $name-beside none picture 200 0.1 eye
       run $name-trusted "$on fault=trusting" picture 200 0 eye
@@ -295,6 +300,10 @@ rays() {
     fi
     unset "${what#*:}" EYES_BOXES EYES_REBUILD
   done
+  # Half of the things ride along with the camera, as on a ship, but all lie at places in the world: nothing is wrong. Its picture has no counterpart.
+  EYES_BOXES=6 run rays-ship-world "$on report=50" picture 200 0 eye
+  ! said rays-ship-world 'no ray tracing in 3D' && said rays-ship-world 'of 4 boxes known before 0 had moved against it by as much, 2 with it; 2 left out as twins' && said rays-ship-world 'the first 6 boxes lie from' ||
+    bad "a ship that sails with the camera is taken for boxes around it, or nothing was compared"
   # The log says whether there was a world: a loading screen that is refused is something else than the game itself.
   EYES_SOLIDS=1 EYES_REBUILD=2 run rays-world "$on" picture 200 0 eye
   said rays-world 'that was with a world: [1-9][0-9]* draws' && said rays-later 'that was without a drawn world' || bad "the log doesn't tell a loading screen from the game"

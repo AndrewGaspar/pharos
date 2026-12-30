@@ -986,11 +986,12 @@ unsigned last_blurred() { return g_blurred; }
 void rays_traced() { g_traced.store(g_frame.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 // Asked before each submission: the build is recorded before its list is sent, so not even its first frame runs for the right eye.
 bool rays_kept_out() { return g_set.tracing ? g_unfit != 0 : g_rays_asked || recently(g_traced); }
-void rays_unfit(boxes::Why why, UINT drawn) {
+void rays_unfit(const boxes::Finding& found, UINT drawn) {
   int none = 0;
-  if (!g_unfit.compare_exchange_strong(none, why)) return;
+  if (!g_unfit.compare_exchange_strong(none, found.why)) return;
   g_rays_ended = false;
-  ACO_LOG("eyes: frame %u: no ray tracing in 3D: %s", g_frame.load(), kUnfit[why - 1].flat.why);
+  ACO_LOG("eyes: frame %u: no ray tracing in 3D: %s", g_frame.load(), kUnfit[found.why - 1].flat.why);
+  if (found.detail) ACO_LOG("eyes: about what rays meet: %s", found.detail);
   if (drawn) ACO_LOG("eyes: that was with a world: %u draws into it in the frame before", drawn);
   else ACO_LOG("eyes: that was without a drawn world: in the frame before nothing was drawn into it, as on a loading screen or in a menu");
 }
