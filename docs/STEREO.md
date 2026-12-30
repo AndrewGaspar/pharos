@@ -1072,14 +1072,24 @@ stretch of 6 or 10 seconds:
 | Giza, sphinx | 70.7, afterwards 71.0 and 68.8 fps, GPU 12.9 to 13.3 ms | 85.8 and 83.9 fps, 10.5 and 10.7 ms |
 | Alexandria, harbour | 69.4, afterwards 68.6 fps, 13.2 and 13.5 ms | 81.6 fps, 10.9 ms |
 
-Seven changes of the size while the game ran all took effect within 2 s. The pictures haven't been compared yet. The check of the jitter measured nothing: the drawn one was
-0 in both directions and at both sizes, so either the block's projection holds the jitter too and the difference cancels, or that pass isn't jittered.
+Seven changes of the size while the game ran all took effect within 2 s.
+
+The pictures of that run, each eye averaged to 1920x1080 as the monitor shows it (measured; the camera stood still only at the harbour, and clouds and light moved on):
+
+- **Place and depth:** masts, house and stones lie on the same pixel in both sizes, and the right eye is shifted against the left by the same amount to within a pixel where things stood still.
+- **Sharpness:** the house and the mast have 92 to 93 % of the detail sideways and 98 to 100 % upwards. Full width taken again has 98 to 99 %, `half` 84 to 87 % sideways. Very thin
+  ropes are fainter in places.
+- **Calm:** between two stills 1.7 s apart at the sphinx, what stood still didn't shift (under 0.01 pixel). Its edges changed by 5 to 6.5 % of their contrast, with full width by 4 to
+  5 %, upright and level ones alike. Two stills don't show flicker from frame to frame.
+
+The check of the jitter measured nothing: it added the projection of the constant block, which holds the jitter too, so the two cancelled. It now takes the view-projection alone (compiled,
+not run).
 
 **The pause at "3D off".** The run ended there, because no frame came for 3 s. The game went on by itself after 6.8 s (log). With `[fg] mode=d3d12` a flat picture loads
 NVIDIA's Frame Generation library even while Frame Generation is off; 3D had been on since the start, so that load came only now and took 6.1 s. The size changed in the same
 moment, DLSS needed a new feature, and creating one waits for the load (`device_gate.cpp`, on purpose: FRAME_GENERATION.md). It takes all of: 3D since the start with `mode=d3d12`,
 Frame Generation not running in 3D, then a change that makes DLSS start anew within those seconds. By the code v44 can do the same with `eye_size=half` (not run). With `mode=off`
-it can't happen.
+it can't happen. The library now loads at the start in 3D too, as with a flat picture (`fg12_present_pair`; compiled, not run: `half-check widthfg`).
 
 **5. The lab check,** which also decides about `auto` as the default. Two launches at 3840x2160 `hsbs`, about 15 minutes together, in an instance that is down:
 

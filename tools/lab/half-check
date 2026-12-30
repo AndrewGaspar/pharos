@@ -9,7 +9,7 @@ side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start o
   fsr     a start with FSR and half Native, then half Quality                                                        about 3
   width   eye_size=width at Quality between two looks at window; the map, the pause menu, a walk; the harbour of Alexandria in both; then
           half, auto, 3D off and on while it runs, without Frame Generation. Compared with window Quality            about 9
-  widthfg   a start in 3D with eye_size=width and Frame Generation, then its own pictures                            about 5
+  widthfg   a start in 3D with eye_size=width: Frame Generation's library is loaded, 3D off and on without a pause, then its own pictures  about 5
   widthfsr  a start with FSR, window Quality and width Quality                                                       about 4
 Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
 It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
@@ -34,7 +34,7 @@ W, H = 3840, 2160
 base = hang_record.person | {"stereo.eye_size": "window", "reflex.fps_limit": "0"}
 starts = {"sizes": {}, "switch": {"stereo.eye_size": "half"}, "fg": {"fg.mode": "d3d12", "fg.enabled": "1"},
           "fsr": {"upscaler.backend": "fsr", "stereo.eye_size": "half", "upscaler.quality": "native"},
-          "width": {"fg.mode": "off"}, "widthfg": {"stereo.eye_size": "width", "fg.mode": "d3d12", "fg.enabled": "1"}, "widthfsr": {"upscaler.backend": "fsr"}}
+          "width": {"fg.mode": "off"}, "widthfg": {"stereo.eye_size": "width", "fg.mode": "d3d12", "fg.enabled": "0"}, "widthfsr": {"upscaler.backend": "fsr"}}
 scale = {"native": 1, "quality": .667, "balanced": .58, "performance": .5}
 p = argparse.ArgumentParser(add_help=False)
 for name, default in (("instance", "pharos-hang"), ("mod", here / "build/mod"), ("out", here / "build/half-check"), ("gate", "~/.cache/pharos-hang/out"),
@@ -383,7 +383,12 @@ class Launch:
         for name, change in (("half", {"stereo_eye_size": "half"}), ("auto", {"stereo_eye_size": "auto"}), ("3D off", {"stereo_mode": "off"}), ("3D on", {"stereo_mode": "sbs"})):
             self.step(name, **change); self.shot("still")
     def widthfg_(self):  # a start of its own: NVIDIA's library loads for up to 7 s, and a size that changes meanwhile stands still for as long (r35)
-        s = self.step("width with Frame Generation"); since = len(self.log())
+        self.step("width quality")
+        if not re.search(r"fg12: (ready|unavailable).*\(init thread", self.log()): self.wrong("Frame Generation's library hasn't loaded, though 3D has been on since the start")
+        for name, mode in (("3D off", "off"), ("3D on", "sbs")): self.step(name, stereo_mode=mode); self.pause(3)
+        for x in self.steps:
+            if any("stood still" in n for n in x["notes"]): x["wrong"].append("a pause of more than 3 s")
+        s = self.step("width with Frame Generation", fg_enabled="1"); since = len(self.log())
         self.stand(1, 8); self.rates(s, since)
         if not re.search(r"stereo: Frame Generation in 3D: on\b", self.log()): self.wrong("the log doesn't say Frame Generation runs in 3D")
         self.generated()

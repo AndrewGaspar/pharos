@@ -1348,9 +1348,10 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
         for (int e = 0; e < 2; ++e) eye_params(src, offset(e, m00), geometry.convergence, &mv.eye[e]);
         fill_main(mv, src);
         if constexpr (title::origins) {
-          // clip.w is -z of the view, so rows x and y times row w are minus the projection's third column, plus the jitter.
+          // clip.w is -z of the view, so rows x and y times row w are minus the projection's third column: the jitter, as this camera looks
+          // straight ahead. The block's own projection holds it too (r35: the two cancel).
           if (static const bool lab = lab_active(); lab)
-            eye_width_drawn(dot3(src[kViewProj], &src[kViewProj + 3].x) + src[kProj].z, dot3(src[kViewProj + 1], &src[kViewProj + 3].x) + src[kProj + 1].z);
+            eye_width_drawn(-dot3(src[kViewProj], &src[kViewProj + 3].x), -dot3(src[kViewProj + 1], &src[kViewProj + 3].x));
         }
         cs->last_main = mv;
         note_main(src, mv);
