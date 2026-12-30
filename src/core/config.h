@@ -55,6 +55,7 @@ struct NeuralConfig {  // [neural]: DLSS 5, an experiment for the lab (neural/pa
   bool auto_mask = true;
   int feed = 0;  // neural::Feed: bytes | code | light
   bool history = true, depth = true;
+  bool video = false;  // films from files too: pass.h, neural_on_present
   bool operator==(const NeuralConfig&) const = default;
 };
 #endif

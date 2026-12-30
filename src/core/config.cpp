@@ -295,6 +295,7 @@ Config load() {
   c.neural.feed = feed == "light" ? 2 : feed == "code" ? 1 : 0;
   c.neural.history = read_switch(L"history", true, L"neural");
   c.neural.depth = read_switch(L"depth", true, L"neural");
+  c.neural.video = read_switch(L"video", false, L"neural");
 #endif
   c.cloth_mode = read_str(L"mode", "game", L"cloth");
   c.cloth_scale = read_float(L"scale", 1.0f, L"cloth");

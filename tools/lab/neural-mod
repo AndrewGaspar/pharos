@@ -26,5 +26,6 @@ skin=0.5
 feed=bytes
 history=1
 depth=1
+video=0
 I
 echo "$to: $(ls "$to" | tr '\n' ' ')"
