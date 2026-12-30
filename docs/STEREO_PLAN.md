@@ -1386,7 +1386,9 @@ hit too (r29: 26 pixels for one frame, then 21). With the map open the world sta
 ### Gulls with `solids` (r29, live, 30 December)
 
 Two runs of the benchmark at the same places, with the group on and off. Offsets are pixels of a 3840-wide eye; infinity is -46. **Off:** four gulls near the camera all at -46. **On:** five gulls at -25 to -33, which is 9 to 14 m, and
-three of a nearer flock at -8 to +5, which is 4 to 5 m. For two of the first five a wingspan of 1.0 to 1.1 m follows from that distance, as a gull has. Eight pairs of both runs compared block by block have at most 0.002 % of the sure places beyond infinity.
+three of a nearer flock at -8 to +5, which is 4 to 5 m. For the first five, spans of 0.7 to 1.1 m follow from that distance, in different poses of the wings. Eight pairs of both runs compared block by block have at most 0.002 % of the sure places beyond infinity.
+Some near gulls are softer in the right eye than in the left: two of eight with the group on, one of four with it off. The group isn't the cause; the game's motion blur, which was on, is the likely one (inferred).
+Cannonballs weren't in the picture.
 
 ### The frame at the cut
 
