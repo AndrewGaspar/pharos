@@ -1329,6 +1329,75 @@ Mirage is not part of this plan. It is close to Valhalla, so Bifrost's existing 
   mesh shaders, which Bifrost doesn't mirror, and mapped tiles before the captured frame.
 - How Shadows' protection reacts to a proxy and hooks on Direct3D objects. Resynced's accepted them (live, its runs r4 and r5).
 
+## Close-ups and long lenses: less 3D, by itself (Resynced, plan)
+
+*Not built.* In cutscenes the lens is up to three times longer than in play, and the distance between the eyes and the screen's distance stay as they are. *Measured,* dev.8, pixels of 1920 per eye:
+
+| | Lens (width of view) | Infinity | Subject |
+|---|---|---|---|
+| Play | 62 to 73 degrees | 21 to 26 | not measured here |
+| Ship shot | 32 | 54.6 | lanterns 48.8, 38 m away; the rail in front -13.8, 3.2 m |
+| Close-up of a face | 23 | 77 (the log) | eyes and nose **-208, 10.8 % of the width**, 1.1 m |
+
+It is plain geometry, not a drawing fault. With `P` the projection's first number, `b` the distance between the eyes, `C` the screen's distance and `Z` a thing's: shift = `P b / 2 * (1/C - 1/Z)`, as a part of the width. The lens widths and distances are calculated from it.
+
+### The rule
+
+Two limits, and the eyes move as little as they allow:
+
+1. **Lens.** `b` is at most `b_set * 1.667 / P`. In play (P from 1.35 to 1.67) nothing changes. On other shapes of screen the vertical number counts instead (2.96), or 32:9 would count as a short lens.
+2. **Near and far.** The nearest large thing at most 2 % of the width in front of the screen, the far distance at most 2 % behind it: 38 pixels, about 1 degree on a 27 inch monitor from 70 cm (calculated). First the screen comes nearer, because that costs no depth, until the far limit; only then `b` shrinks.
+
+As arithmetic, with `L` = 0.02, `Zn` = the nearest large thing: `k = min(P b_set / 2, 1.667 b_set / 2, 2 L Zn)`; `1/C = min(max(1/C_set, 1/Zn - L/k), L/k)`; `b = 2 k / P`.
+
+| Calculated | b | C | Infinity | Near |
+|---|---|---|---|---|
+| Close-up today | 65 mm | 4 m | 77 | -208 |
+| only rule 1 | 22 mm | 4 m | 26 | -70 |
+| only the screen moved, `b` as set | 65 mm | 8.0 m or 1.1 m | 38 or 285 | -246 or 0: **not enough alone** |
+| **both rules** | 17.5 mm | 2.2 m | 38 | **-38** |
+| Ship shot, both | 31 mm | 4 m | 26 | rail -7, lanterns 23 |
+
+In play the second rule acts only on things nearer than about 1.6 m (at 1 m: -38 instead of -63 to -78).
+
+- **Nearest large thing:** from DLSS's depth picture of the left eye: 32 x 18 fields, of each the middle value of 16 samples, so ropes don't count; then the distance that 4 % of the fields are nearer than. The 4 % is a guess, to be tried on recordings.
+- **The game's depth of field** would name the subject, but its distance to focus wasn't found in the shaders looked at (`RoundDofParams`), and not every shot has it.
+
+### When it changes
+
+- **What a change costs today** (*static*): a new `b` waits until the card is idle, because blocks are rewritten where they lie, and the right eye's DLSS and the generator begin anew. A new `C` moves only the finished picture, **but the generator begins anew then too, at each pixel**, and that frame has no generated pictures.
+  **In dev.8 a slow zoom of the lens does the same** (*static*; r27's log shows the shift going from 25 to 26 pixels within a second).
+- **At a cut** (the game's own DLSS reset, or a jump of the lens, place or direction) both change at once, if the new values differ by more than 5 %. The histories end there anyway. The first frame of the new shot has the old `b`, since the lens is known only when its lists are submitted: **that one frame shows the left eye's picture in both halves, unshifted.**
+  The wait for the card then also brings the depth of this frame, so the second one is right. Whether the game resets DLSS at every cut isn't known.
+- **Within a shot `b` stays.** Only `C` glides, at most 20 pixels a second, and only when the limit is broken by a quarter; the far limit may then go to 3 %. For that the generator must learn a moved picture instead of beginning anew: add the step to the motion, and give `tell()` the shift of the frame before.
+- **Spyglass and aiming** change the lens without a cut. There `C` alone holds the far limit in the same frame: with a lens four times as long as in play `C` becomes about 11 m, and what is worth looking at is farther than that. A jump of the lens counts as a cut. How the game does it isn't recorded.
+- Later, if needed: a gliding `b`. The rows for the previous camera would then have to move by the previous `b`, for true motion.
+
+`screen_shift()` uses the lens of the last submission when the list is recorded, so it can be one frame late. The new values have to be fixed for a frame in one place, for the picture, the generator and the markers.
+
+### One option for all games
+
+*Static:* Origins, Odyssey, Valhalla, Syndicate, Unity and Mirage use the set distances always; none looks at the lens or at what is near. Only the bow's sight moves the eyes. So they probably have the same fault in their cutscenes; that is unmeasured.
+Shared option `stereo.limit`: "Depth limit", percent of the picture's width, 0 = off, live, 2 as the proposal; both rules hang on it. It limits what `separation` and `convergence` give and never sets the eyes farther apart than they say. Resynced first; the others when somebody has seen it.
+
+**With dev.8's DLL** nothing of this works by itself. By hand, live: `separation` 16 instead of 32.5 halves everything (calculated: face -102, ship 27, play 12), so it also flattens play. The rules, the cut and the generator's cure need a new DLL.
+
+### Test
+
+Test program: a camera with a jump of the lens from 1.6 to 4.9 and a thing at 1.1 m: one flat frame, then at most 38 pixels both ways; a slow zoom with generated pictures and no new beginning; a rope across the picture changes nothing. In the game: a cutscene with cuts, the spyglass, aiming, standing against a wall.
+
+## Lanterns "with light at the wrong depth" (Resynced): open
+
+The person says so of a ship's stern lanterns in a cutscene (dev.8, 4x). **No picture shows it yet.**
+
+- *Measured* in the still (infinity 54.6): cap, glass and foot 48.8, the lit wood below 48.5, a man lit by it 48.7, **the halo over the sea 48.6** (an earlier 50.5 had waves in it). So bloom and the lamp's light on things are right there.
+- *Measured* in r27, four window pictures at settings 3 and 4: glass and cap agree within 0.5 pixels, and most halos within 0.8. Three halo readings are 1.6 to 2.3 off; they have masts or ropes in them and settle nothing. Nothing says which pictures were generated. A fault in every generated picture is unlikely; one now and then isn't ruled out.
+- **A certain gap, effect not seen:** the light of lamps in **fog**. `VolumetricFog_*` runs every frame (captured) and places its cells with the camera in rows 5 and 6 to 8 of its own block, `VolumetricFog_LightCullmask*` with row 1 (static). Their rules exist in the group `light`, **which isn't shipped and has never run in the second-eye
+  build**. So the right eye's fog is the left eye's, and a glow in mist lies at infinity: in that shot 5.8 pixels behind its lantern (calculated).
+- **To do:** a group `fog` of its own with these two lines (`light` also has the skylight and the clouds), rows file only, no new DLL. In the lab at a lantern in mist or rain at night: off, on, off. It passes if the glow moves to the lantern and the rest stays. The fog keeps a history, so wait a second after each switch.
+- **From the recording:** ten pictures in a row at each lantern shot; the shift of glass, cap and halo in each. If it jumps in a rhythm of four, it is the generator.
+- The long lens doubled all shifts in that shot. "Close-ups and long lenses" halves them, and with them any such fault.
+
 ## Markers at their target's depth (Resynced): what draws them, and the plan
 
 *Not built.* The person sees it in play (dev.8): the quest markers float at the screen's distance. *Measured* in a picture of both eyes, 1920 pixels
@@ -1384,9 +1453,57 @@ common case here: they pass in front of a far target for moments. With `front` t
 
 The game's own icon controllers would give the true place, as in Origins, but they are found in the executable. That comes last, and only outside protected code.
 
+**The option exists already** in `dist/options/catalogue.toml` as on/off (`1`, `0`). With three values, `1` has to go on meaning `front` and `0` `off`.
+
+### Icons over people's heads
+
+*Measured* in a second picture (dev.8; infinity at 24 pixels of 1920): both icons 0.0. What is behind an icon isn't its person:
+
+| | Person | Behind the icon | Icon's centre above the head |
+|---|---|---|---|
+| Man at a door | 7.2 px, 5.7 m | 11.2 px, 7.5 m | 0.26 m |
+| Vendor in a stall | 15.3 px, about 11 m | 16.6 px, about 13 m | 0.26 m |
+
+With the depth at the icon's own place it would land on the wall, and in the open on the hills. **The height above the head is nearly the same for both** (calculated from the picture), and that is the test: a depth found below the icon is the person's only if, at that
+depth, the head begins about 0.26 m under the icon's centre. These are two cases only; the range 0.1 to 0.45 m is a guess.
+
+1. Read an upright strip from the icon down, about 16 texels wide and a quarter of the picture high. **The left eye alone is enough**: it stands where the game's camera stands, so the icon's flat place is the right place in its depth picture before the shift.
+2. From the top down, look for the first *step* to something nearer than what lies behind the icon: at least 0.15 m high, 0.12 to 0.7 m wide, with the gap above it in the range. Ground that only comes nearer row by row has no step.
+3. Keep the distance as a place in the world, and the gap in metres with it. Later readings count if the gap still fits, so the person can walk.
+
+| Case | What happens |
+|---|---|
+| Head covered, or somebody walks in front | what covers it has another gap at its own depth, so it normally doesn't count: the held place stays, for 2 s at most, then `front` or `through` decides |
+| People behind one another | of several steps, the one whose gap is nearest to the held one, or to 0.26 m |
+| Something hangs between icon and head (a basket in the stall) | can be taken for the head. There it would be wrong by about one pixel |
+| Chest, thing on the ground | a step with a larger gap, up to 1.5 m, if there is no head |
+| Door, wall, no step at all | the depth at the icon's own place, as for other markers |
+
+Until the first reading arrives (two to four frames) the icon has the depth behind it. Whether the characters' places lie anywhere that the CPU can read hasn't been looked for; the strip needs none.
+
+### The map
+
+*Measured* (dev.8, a picture of the world map): land and water 24 pixels everywhere, which is infinity; icons, names, the ring and all menu elements 0. "Menus, map, loading, cutscenes" above expected it to be flat; it isn't, because its picture gets the same shift as the world's.
+Whether the right eye's camera really stands beside the left one there can't be told from this picture.
+
+**Decided by the person: the icons sit on the land; the region names may float above it.**
+
+- **With the land:** icons, the ship's and the player's marker, placed markers, the cursor's ring with its coordinates, **and the info box**. The box belongs to the ring and is pushed along with it; at the screen it would float in front of what it explains. If the text reads badly there, only the box goes back.
+- **At the screen:** tabs, Quest Log, compass rose, region and difficulty, zoom, button hints.
+- **Region names (plate, skull, name): on the land too in the first version.** They are free to float, and this is the simplest: names and icons then needn't be told apart. That matters because nothing shows yet that they can be: a skull is drawn like an icon. If somebody wants them higher later, the recording has to show a sure mark first (the plate's texture,
+  say), and the plate, skull and name get one depth together.
+- **Depth, first version: one shift for everything that belongs to the land**, the depth of the land at the picture's centre. The land has one shift everywhere at this zoom, so no icon needs a reading of its own and nothing can jitter or tear. Whether that still holds zoomed in is to be measured; if not, the land under the icon's lowest point.
+  Nothing here covers anything, so `front` and `through` are the same.
+- **Telling land from menu:** panning and zooming move the first kind, all in the same way, and not the second. The ring is the exception if it stays at the centre while the land moves; it and its box are then named by their elements. **At opening** nothing has moved yet, so the default is the other way round than in the world: *an element belongs to the
+  land unless it is known to stay*. The menu's elements should stand at the same places each time the map opens; they are learned once and remembered between runs, and a list for a first start can come with the mod. If the recording shows the two kinds in different calls or apart in the element list, that replaces the list.
+- **How the mod knows that the map is open** is open too: the camera's height, or the first call's elements.
+- **Relief, for the person to judge, off at first.** Origins and Odyssey have none added either: their maps use the same eye distance as the world, and everything on Odyssey's has one shift (docs/STEREO.md; the land was 833 m away in one Origins look). *Calculated* for such a height: 65 mm gives a 100 m mountain 0.02 pixels, 24 m about 6. So the eyes would have to
+  stand about 1/35 of the height apart, with the screen's distance a little less than the height, so that the land lies just behind the menu. Then each icon does need the land's depth under itself. That is one change at opening and one at closing. To check first: whether our test for plausible rows allows such a step, and whether anything is missing at the edges.
+
 ### What is missing
 
 1. **At the dock** (dev.9, no new DLL): the two matrices (`look 3 148 0` for `PhoenixVS`), and pairs standing, turned sideways, turned up or down, after some steps, and with the marker at the screen's edge.
 2. **Then lab code:** for about 120 frames in a row, while the camera turns, tilts and walks: the main camera, each call's matrix, and for each element its corners, colour and five rows of the list. All of it can be read on the CPU when the game copies it, so no
    copy on the card is needed. With that, rule 2 can be tried on the laptop, as Origins' rules are with `marker-look`.
-3. A health bar, a name, a prompt and the reticle in such a recording. The benchmark in Havana very probably has none of them.
+3. The same recording on the map: opening, panning, zooming, an icon under the ring; and one with icons over people, one of them in the open.
+4. A health bar, a name, a prompt and the reticle in such a recording. The benchmark in Havana very probably has none of them.
