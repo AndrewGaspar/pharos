@@ -942,7 +942,9 @@ index 1 of 1 = index 2 of 3 at t = 0.5).
   (frame interval minus the time the limiter / Reflex slept, `reflex_wait_us()`) leaves 15 % headroom
   for target / (multiplier − 1) and DLSS-G's lag scaled to the shorter interval stays below
   auto_cap_lag − 0.15, for 3 s. A step down undone within 6 s blocks further steps down for 10 s,
-  doubling to 60 s. Windows with a hitch (real fps below 60 % of the cap: loading, a trace being
+  doubling to 60 s (`src/fg/step_down.h`, shared with Bifrost; *tested* by `tools/lab/step-down-test`.
+  Until 30 December 2026 the doubling began anew too early, so these waits were 10, 20, 10, 20 s in both:
+  the step that had been taken back counted as one that held. Not yet run in a game since). Windows with a hitch (real fps below 60 % of the cap: loading, a trace being
   written, a config change) never change the multiplier. Without auto_cap (or with an explicit `[reflex] fps_limit`) the multiplier is
   floor(target / real fps + 0.1). The log line `fg12: auto cap ... fps, Nx (...)` reports every
   change.

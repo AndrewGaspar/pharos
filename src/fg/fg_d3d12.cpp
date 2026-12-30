@@ -15,6 +15,7 @@
 #include "fg/device_gate.h"
 #include "fg/startup_watch.h"
 #include "fg/auto_cap.h"
+#include "fg/step_down.h"
 #include "fg/queue_drain.h"
 #include "fg/camera.h"
 #include "fg/color.h"
@@ -1834,7 +1835,7 @@ struct Pacer {
   HeadroomCap headroom;
   int mult = 0;
   int up_n = 0, down_n = 0;
-  int64_t last_down = 0, block_until = 0, backoff = 10000000;
+  StepDown way_down;
 } PC;
 
 void pacing_update(bool fg_active) {
@@ -1912,10 +1913,7 @@ void pacing_update(bool fg_active) {
       // frames, less latency).
       if (head < r * 0.9f && !PC.headroom.rising && PC.mult < hi) {
         if (++PC.up_n >= 2) {
-          if (now - PC.last_down < 6000000) {  // undoing a step down: back off
-            PC.block_until = now + PC.backoff;
-            PC.backoff = std::min<int64_t>(PC.backoff * 2, 60000000);
-          }
+          PC.way_down.up(now);
           ++PC.mult;
         }
       } else {
@@ -1923,7 +1921,7 @@ void pacing_update(bool fg_active) {
       }
       // Down: the frame's own work and DLSS-G's lag leave headroom for target / (multiplier - 1).
       bool down = false;
-      if (PC.mult == old_mult && PC.mult > lo && !overloaded && now >= PC.block_until && interval > 0) {
+      if (PC.mult == old_mult && PC.mult > lo && !overloaded && PC.way_down.open(now) && interval > 0) {
         double work = interval - slack;
         double need = target / double(PC.mult - 1);
         double ratio_next = ratio * PC.mult / (PC.mult - 1);
@@ -1932,11 +1930,11 @@ void pacing_update(bool fg_active) {
       PC.down_n = down ? PC.down_n + 1 : 0;
       if (PC.down_n >= 3) {
         --PC.mult;
-        PC.last_down = now;
+        PC.way_down.down(now);
         head = std::max(head, refresh_cap(PC.mult));
       }
       if (PC.mult != old_mult) PC.up_n = PC.down_n = 0;
-      if (PC.last_down && now - PC.last_down > 20000000) PC.backoff = 10000000;  // a step down that held
+      PC.way_down.window(now);
     }
     cap = std::min(head, PC.headroom.limit(refresh_cap(PC.mult)));
   } else if (lo < hi && target > 0) {
@@ -1948,7 +1946,7 @@ void pacing_update(bool fg_active) {
     PC.down_n = want != PC.mult ? PC.down_n + 1 : 0;
     if (PC.down_n >= 3) PC.mult = want, PC.down_n = 0;
   }
-  if (PC.mult < old_mult && !(cfg.fg_auto_cap && lim <= 0)) PC.last_down = now;
+  if (PC.mult < old_mult && !(cfg.fg_auto_cap && lim <= 0)) PC.way_down.down(now);
   g_mult = PC.mult;
   static float logged = 0;
   static int logged_mult = 0;

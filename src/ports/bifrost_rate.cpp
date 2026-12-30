@@ -35,21 +35,19 @@ void FrameRate::frame(double target_hz, Duration own_wait) {
   const double work = std::chrono::duration<double>(elapsed - std::min(waited, elapsed)).count() / frames;
   const double possible = work > 0 ? 1 / work : 0;
   const auto old = multiplier;
+  const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
   if (minimum < maximum && target_hz > 0 && possible > 0) {
     const double rate = target_hz / multiplier;
     up = multiplier < maximum && possible < .9 * rate ? up + 1 : 0;
-    down = multiplier > minimum && now >= hold_down && .85 * possible >= target_hz / (multiplier - 1) ? down + 1 : 0;
+    down = multiplier > minimum && way_down.open(us) && .85 * possible >= target_hz / (multiplier - 1) ? down + 1 : 0;
     if (up >= 2) {
       ++multiplier;
-      if (now - last_drop < std::chrono::seconds(6)) {
-        hold_down = now + std::chrono::seconds(backoff);
-        backoff = std::min(60u, backoff * 2);
-      }
+      way_down.up(us);
     } else if (down >= 3) {
       --multiplier;
-      last_drop = now;
+      way_down.down(us);
     }
-    if (now - last_drop > std::chrono::seconds(20)) backoff = 10;
+    way_down.window(us);
   }
   if (old != multiplier) {
     up = down = 0;

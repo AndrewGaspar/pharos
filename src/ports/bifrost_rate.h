@@ -2,6 +2,8 @@
 
 #include <chrono>
 
+#include "fg/step_down.h"
+
 namespace bifrost {
 // Display multiplier for Valhalla's frame generation (count=auto) and the real-frame cap that keeps
 // presents at the target rate. Fed once per generated real frame on the game thread. The game's own
@@ -25,7 +27,7 @@ class FrameRate {
   unsigned minimum = 2, maximum = 2, multiplier = 2;
   unsigned frames{}, up{}, down{};
   Duration waited{};
-  Clock::time_point start{}, previous{}, last_drop{}, hold_down{};
-  unsigned backoff = 10;
+  Clock::time_point start{}, previous{};
+  aco::StepDown way_down;
 };
 }  // namespace bifrost
