@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""tools/lab/eyes-compare [options] eyes-N-left.png...   What does one eye show that the other doesn't? For saved pairs of a second eye
+(eyes-N-left.png beside eyes-N-right.png), or single pictures with both eyes side by side at half width.
+
+Each textured place of 64 px of the left picture is looked for in the right one, along the row, at every offset that a depth can give, and the other
+way round. Beside a near edge one eye sees what is hidden from the other: that has no partner either, but where it should be the other eye shows
+the near thing, which has one. So only places are listed where BOTH eyes show something without a partner, or the other eye shows nothing at all:
+torn or missing geometry, plants that one eye lacks. Found in r29's pairs: a crate, rope nets, a stall's post, grass.
+
+A place that is listed isn't a fault yet: leaves right before the camera and what is nearer than --range are listed too. Look at --sheet.
+Not found: what is alike in both eyes but at a wrong depth (only beyond --infinity is counted), a softer picture, small or plain things.
+
+  --range LO,HI   offsets to try, right minus left, in pixels of a picture 3840 wide (-320,52); LO is the nearest thing
+  --infinity PX   the offset of what is infinitely far: also prints how much lies more than 4 px beyond it
+  --not X,Y,X,Y   leave this part of a picture 3840x2160 out, such as an overlay; may be repeated
+  --least N       places that belong together, 32 px apart, to be listed (5)
+  --sheet FILE    the largest findings side by side, left eye and right eye        --most N   of them (24)
+  --jobs N        pairs at a time (4); one takes about 10 s of a core
+  --self-test     made-up pictures: whole ones, a torn thing, a missing one, one that only hides what is behind it
+Needs python-numpy and python-pillow. Exit: 0 done, 1 trouble or a failed self-test."""
+import argparse, os, sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+import numpy as np
+from PIL import Image, ImageDraw
+
+W, H, C = 1920, 1080, 16  # it works at half size; a place is 2 x 2 cells
+ALIKE, SURE, TEXTURE = .5, .8, 60
+
+
+def eyes(path):
+    if "-left" in path.name:
+        return [Image.open(p).convert("RGB") for p in (path, path.with_name(path.name.replace("-left", "-right")))]
+    both = Image.open(path).convert("RGB")
+    w, h = both.size
+    return [both.crop((x, 0, x + w // 2, h)).resize((w, h)) for x in (0, w // 2)]
+
+
+def places(a):
+    h, w = a.shape[0] // C, a.shape[1] // C
+    c = a[: h * C, : w * C].reshape(h, C, w, C).sum((1, 3), dtype=np.float64)
+    return (c[:-1, :-1] + c[1:, :-1] + c[:-1, 1:] + c[1:, 1:]) / (2 * C) ** 2
+
+
+def look_for(a, b, offsets):
+    mean, b2 = places(a), b * b
+    spread = places(a * a) - mean * mean
+    best, at = np.full(mean.shape, -1.0), np.zeros(mean.shape, int)
+    for d in offsets:
+        s = np.roll(b, -d, 1)
+        m = places(s)
+        like = (places(a * s) - mean * m) / np.sqrt(np.maximum(spread * (places(np.roll(b2, -d, 1)) - m * m), 4))
+        better = like > best
+        best[better], at[better] = like[better], d
+    return best, at, spread > TEXTURE
+
+
+def grown(m, times):
+    for _ in range(times):
+        p = np.pad(m, 1)
+        m = p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+    return m
+
+
+def groups(m):
+    seen = np.zeros_like(m)
+    for start in zip(*np.nonzero(m)):
+        if seen[start]:
+            continue
+        seen[start], todo, group = True, [start], []
+        while todo:
+            y, x = todo.pop()
+            group.append((y, x))
+            for i in range(max(y - 1, 0), min(y + 2, m.shape[0])):
+                for j in range(max(x - 1, 0), min(x + 2, m.shape[1])):
+                    if m[i, j] and not seen[i, j]:
+                        seen[i, j] = True
+                        todo.append((i, j))
+        yield group
+
+
+def one_sided(a, b, skip, turned):
+    """Findings of the eye `a`: (places, x0, y0, x1, y1) in a picture 3840 wide."""
+    (like, at, textured), (like_b, _, textured_b) = a, b
+    odd, odd_b = textured & (like < ALIKE), textured_b & (like_b < ALIKE)
+    for m in (odd, odd_b):
+        m[:, :4] = m[:, -4:] = False
+        for x0, y0, x1, y1 in skip:
+            m[max(y0 // (2 * C) - 1, 0): y1 // (2 * C) + 1, max(x0 // (2 * C) - 1, 0): x1 // (2 * C) + 1] = False
+    there = grown(odd_b | ~textured_b, 1)
+    sure = textured & (like > SURE)
+    for group in groups(odd):
+        m = np.zeros_like(odd)
+        m[tuple(zip(*group))] = True
+        ring = grown(m, 4) & sure
+        # What is beside it may be near and far: beside a near edge, the far one's offset leads to the near thing, which has a partner.
+        near, shift, away = (round(float(v) / C) for v in np.percentile(at[ring], (10, 50, 90))) if ring.any() else (0, 0, 0)
+        n = sum(1 for y, x in group if all(0 <= x + s < odd.shape[1] and there[y, x + s] for s in {near, shift, away}))
+        ys, xs = zip(*group)
+        move = shift if turned else 0  # always told by the left eye's place
+        yield (n, *(int(v) * 2 * C for v in (min(xs) + move, min(ys), max(xs) + 2 + move, max(ys) + 2)))
+
+
+def compare(left, right, o):
+    l, r = (np.asarray(e.convert("L").resize((W, H), Image.BOX), np.float32) for e in (left, right))
+    lo, hi = (int(v) // 2 for v in o.range)
+    a, b = look_for(l, r, range(lo, hi + 1)), look_for(r, l, range(-hi, -lo + 1))
+    found = [f for f in one_sided(a, b, o.skip, False) if f[0] >= o.least]
+    for f in one_sided(b, a, o.skip, True):  # what only the right eye has: unless the left one's findings cover it
+        if f[0] >= o.least and not any(f[1] < g[3] and g[1] < f[3] and f[2] < g[4] and g[2] < f[4] for g in found):
+            found.append(f)
+    beyond = None
+    if o.infinity is not None:
+        sure = a[2] & (a[0] > .93)
+        beyond = 100 * float((sure & (a[1] * 2 > o.infinity + 4)).sum()) / max(int(sure.sum()), 1)
+    return sorted(found, reverse=True), beyond
+
+
+def pair(job):
+    path, o = job
+    return path, *compare(*eyes(path), o)
+
+
+def sheet(file, findings):
+    w, h = 470, 300
+    out = Image.new("RGB", (4 * w + 12, (len(findings) + 1) // 2 * (h + 4)))
+    for i, (path, (n, x0, y0, x1, y1)) in enumerate(findings):
+        both = [e.resize((2 * W, 2 * H)) if e.size != (2 * W, 2 * H) else e for e in eyes(path)]
+        cw = min(max(x1 - x0 + 160, (y1 - y0 + 100) * w // h, w), 2 * W, 2 * H * w // h)
+        ch = cw * h // w
+        x, y = min(max((x0 + x1 - cw) // 2, 0), 2 * W - cw), min(max((y0 + y1 - ch) // 2, 0), 2 * H - ch)
+        for e, im in enumerate(both):
+            im = im.crop((x, y, x + cw, y + ch)).resize((w, h), Image.LANCZOS)
+            if not e:
+                ImageDraw.Draw(im).text((5, 5), f"{path.parent.name}/{path.stem} {x0},{y0} ({n})", fill=(255, 40, 40))
+            out.paste(im, (i % 2 * (2 * w + 8) + e * (w + 2), i // 2 * (h + 4)))
+    out.save(file, quality=88)
+
+
+def self_test(o):
+    rng = np.random.default_rng(5)
+
+    def noise(w, h):
+        im = Image.fromarray(rng.integers(0, 255, (h // 8, w // 8), np.uint8)).resize((w, h), Image.BICUBIC)
+        return np.asarray(im, np.uint8)
+
+    far, thing, scraps = noise(2 * W + 200, 2 * H), noise(600, 500), noise(600, 500)
+
+    def view(x, shows):
+        a = far[:, 100 - x: 100 - x + 2 * W].copy()  # the background at +40 in the right eye, the thing at -60
+        if shows is not None:
+            left = 1500 + (-60 if x else 0)
+            a[800:1300, left: left + 600] = shows
+        return Image.fromarray(a).convert("RGB")
+
+    o.skip, o.infinity, good = [], 40, True
+    for name, right, wanted in (("whole", thing, False), ("torn in the right eye", scraps, True), ("missing in the right eye", None, True)):
+        found, beyond = compare(view(0, thing), view(40, right), o)
+        at_it = [f for f in found if f[1] < 2100 and f[3] > 1500 and f[2] < 1300 and f[4] > 800]
+        ok = (len(at_it) > 0 and len(found) == len(at_it)) if wanted else not found
+        good &= ok and beyond == 0
+        print(f"{'ok ' if ok else 'BAD'} {name}: {found[:3]}, beyond infinity {beyond:.1f} %")
+    return good
+
+
+def main():
+    p = argparse.ArgumentParser(usage=__doc__, add_help=False)
+    numbers = lambda n: lambda s: tuple(map(int, s.split(","))) if s.count(",") == n - 1 else p.error(f"{n} numbers: {s}")
+    p.add_argument("pictures", nargs="*", type=Path)
+    p.add_argument("--range", type=numbers(2), default=(-320, 52))
+    p.add_argument("--infinity", type=int)
+    p.add_argument("--not", dest="skip", type=numbers(4), action="append", default=[])
+    p.add_argument("--least", type=int, default=5)
+    p.add_argument("--sheet", type=Path)
+    p.add_argument("--most", type=int, default=24)
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--self-test", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    o = p.parse_args()
+    if o.self_test:
+        return 0 if self_test(o) else 1
+    if o.help or not o.pictures:
+        print(__doc__)
+        return 0 if o.help else 1
+    every = []
+    with ProcessPoolExecutor(o.jobs) as pool:
+        for path, found, beyond in pool.map(pair, [(q, o) for q in o.pictures]):
+            every += [(path, f) for f in found]
+            print(f"{path.parent.name}/{path.stem}: {sum(f[0] for f in found)} places" + (f", beyond infinity {beyond:.2f} %" if beyond is not None else "") +
+                  "".join(f"; {n} at {x0},{y0}-{x1},{y1}" for n, x0, y0, x1, y1 in found[:5]), flush=True)
+    every.sort(key=lambda f: -f[1][0])
+    if o.sheet and every:
+        sheet(o.sheet, every[: o.most])
+        print(f"{o.sheet}: the {min(len(every), o.most)} largest of {len(every)}")
+    return 0
+
+
+sys.exit(main()) if __name__ == "__main__" else None

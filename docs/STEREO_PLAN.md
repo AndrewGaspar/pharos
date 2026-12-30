@@ -1416,6 +1416,10 @@ Test program: a cut from lens 1.6 to 4.9 with a thing at 1.1 m: from the second 
 *Seen (live, r29, 30 December):* in the second flight a crate and two rope nets were coarse, torn pieces in the right eye, at the right place, for seconds,
 with `solids` on and off. In the first flight they were whole.
 
+*Counted since with `tools/lab/eyes-compare` and looked at:* 17 of the second flight's 22 pairs of the day scene show something torn: nets in eight places or
+more, the crate, a stall, a hut, a cart. Of the first flight's 39 pairs none of the places found is torn; in three the right eye lacks grass or plants, the known fault of
+the plants. The tool lists leaves right before the camera too, so its sheet has to be looked at.
+
 *How the game streams geometry in clusters (static, from the shaders; the copy captured in r11):* a table on the card has 20 bytes for each partition: its
 state in bits 29 to 31 of the first number, its priority at byte 8. `MPHStreamBuildLoadRequests` turns 2 into 3 (load requested) and 5 into 6 (unload
 requested), as long as there is room in a list, in the order in which the threads come. The CPU reads the list and corrects single records later
@@ -1428,6 +1432,12 @@ changes too or 3D starts anew. The plants had a fault of the same kind.
 *Cure (plan):* that pass runs once for both eyes, and the right eye gets the table and the list from the left one, about 4.1 MB a frame. What only the right
 eye sees at its edge then has the left eye's priority. *Test:* count the records whose states differ between the eyes: above 0 in a flight without the cure,
 0 right after the copy with it. If it is 0 while something is torn, the explanation is wrong. Shadows has passes of the same names (static).
+
+### Near things softer in the right eye only: open
+
+*Seen (r29's saved pairs, both flights):* palm leaves and an awning very near to the camera are smeared sideways in the right eye and sharp in the left, on both
+sides of the picture; things farther away are equally sharp. The game's motion blur ran in the first flight (log). A wrong motion vector for near things in the right
+eye would look like this (not established): the motion texture of both eyes for one such frame would tell.
 
 ## Lanterns "with light at the wrong depth" (Resynced): open
 
