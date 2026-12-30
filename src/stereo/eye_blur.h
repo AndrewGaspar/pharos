@@ -54,6 +54,9 @@ inline constexpr Pass passes[] = {
     {0xf9ca1f89feabf6daULL, "FilterPass_cbuffer", 496, "sampleOffsets", 0, 4, false, 86, true},
     {0xd9d7f6286125850bULL, "CSFilterPass_cbuffer", 496, "sampleOffsets", 0, 4, false, 86, true},
     {0x1138ed0ea98ac1daULL, "CSFilterPass_cbuffer", 496, "sampleOffsets", 0, 4, false, 86, true},
+    // Depth of field, the two that only work out the radius: no steps, but its focus (below).
+    {0x583f483ccb64627bULL, "DOFCommon_cbuffer", 64, "blurDir0", 0, 0, false},
+    {0x1da9499a90c83281ULL, "DOFCommon_cbuffer", 64, "blurDir0", 0, 0, false},
 };
 
 inline const Pass* find(uint64_t hash) {
@@ -78,6 +81,27 @@ inline bool plausible(const Pass& p, const uint8_t* block, uint32_t bytes, uint3
     memcpy(v, block + p.offset + i * 16, sizeof(v));
     if (!(std::fabs(v[0]) * w <= 64 && std::fabs(v[1]) * h <= 64)) return false;  // not a number: false, too
   }
+  return true;
+}
+
+// Depth of field blurs a point z metres from the camera by |a/z + b| pixels, a and b in x and y of its fourth register: sharp at
+// -a/b, b pixels at infinity (static; the distance in metres is what Aegis finds its subjects by, live). The head window
+// draws from another place than the game's camera, `back` metres farther away: there the subject is as much farther.
+inline constexpr uint32_t focus_offset = 48;
+inline bool has_focus(const Pass& p) { return !std::strcmp(p.cbuffer, "DOFCommon_cbuffer"); }
+inline bool focus_of(const uint8_t* block, uint32_t bytes, float* metres) {
+  float v[2];
+  if (bytes < focus_offset + sizeof(v)) return false;
+  memcpy(v, block + focus_offset, sizeof(v));
+  *metres = std::fabs(v[1]) > 1e-6f ? -v[0] / v[1] : 0;
+  return *metres > .05f && *metres < 5000;  // not a number: false, too
+}
+inline bool move_focus(uint8_t* block, uint32_t bytes, float back) {
+  float metres, b;
+  if (!focus_of(block, bytes, &metres)) return false;
+  memcpy(&b, block + focus_offset + 4, sizeof(b));
+  const float a = -b * std::max(metres + back, .1f);
+  memcpy(block + focus_offset, &a, sizeof(a));
   return true;
 }
 

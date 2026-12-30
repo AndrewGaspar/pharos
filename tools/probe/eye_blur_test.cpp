@@ -165,15 +165,18 @@ Spot glow(uint64_t hash, int taps, float spacing, UINT w, bool cure) {
   return spot(draw({hash, steps(0, 1.f / H)}, w, cure, {{86, &once}}));
 }
 
-Spot field(const uint64_t (&hash)[3], float radius, UINT w, bool cure) {
+// `sharp`: where the block has its focus, metres (0: the same radius everywhere). The light lies `away` metres from the
+// camera that draws, which stands `back` metres behind the game's.
+Spot field(const uint64_t (&hash)[3], float radius, UINT w, bool cure, float sharp = 0, float away = 1, float back = 0) {
   // Three directions 120 degrees apart: together a hexagon. A distance block that gives every place the same radius.
   std::vector<float> b(16);
   for (int i = 0; i < 3; ++i) {
     const float a = (90 + 120.f * i) * 3.14159265f / 180;
     b[i * 4] = std::cos(a) / w, b[i * 4 + 1] = std::sin(a) / H;
   }
-  b[13] = radius, b[14] = 1;
-  const Picture from = light(w), depth = picture(w, [](UINT, UINT) { return 1.f; });
+  b[12] = -radius * sharp, b[13] = radius, b[14] = 1;
+  if (back && !eye_blur::move_focus(reinterpret_cast<uint8_t*>(b.data()), 64, back)) printf("FAILED: the focus isn't moved\n"), exit(1);
+  const Picture from = light(w), depth = picture(w, [=](UINT, UINT) { return away; });
   const Picture a = draw({hash[0], b}, w, cure, {{86, &depth}, {99, &from}});
   const Picture c = draw({hash[1], b}, w, cure, {{86, &depth}, {99, &from}, {100, &a}});
   return spot(draw({hash[2], b}, w, cure, {{86, &depth}, {99, &a}, {100, &c}}));
@@ -247,6 +250,24 @@ int main(int argc, char** argv) {
     snprintf(name, sizeof(name), "glow, 7 steps of %.0f", spacing);
     compare(name, [&](UINT w, bool cure) { return glow(p[8].hash, 7, spacing, w, cure); }, 0.12);
   }
+  // The person's cutscene: a face 1.5 m from the game's camera, drawn from 1.02 m farther back.
+  for (int kind : {0, 1}) {
+    const uint64_t hash[]{p[kind].hash, p[2 + kind].hash, p[4 + kind].hash};
+    auto size = [&](float away, float back) { return field(hash, 20, W, false, 1.5f, away, back).sideways; };
+    const double game = size(1.5f, 0), left = size(2.52f, 0), moved = size(2.52f, 1.02f), sky = size(3000, 0), sky_moved = size(3000, 1.02f);
+    printf("depth of field, shaders %d: a face 1.5 m away %.1f wide; from 1.02 m farther back %.1f, with the focus moved %.1f; the background %.1f and %.1f\n", kind, game,
+           left, moved, sky, sky_moved);
+    expect(std::fabs(moved / game - 1) < .01 && left > 1.3 * game, "the head window keeps the face sharp");
+    expect(std::fabs(sky_moved / sky - 1) < .02, "and the background as soft");
+  }
+  float block[16]{};
+  auto moves = [&](float a, float b2, float back) {
+    float m = 0;
+    block[12] = a, block[13] = b2;
+    return eye_blur::move_focus(reinterpret_cast<uint8_t*>(block), 64, back) && eye_blur::focus_of(reinterpret_cast<uint8_t*>(block), 64, &m) ? m : -1;
+  };
+  expect(std::fabs(moves(-30, 20, 1) - 2.5f) < 1e-4 && std::fabs(moves(30, -20, -1) - .5f) < 1e-4 && std::fabs(moves(-30, 20, -3) - .1f) < 1e-4, "farther, nearer, and never behind the camera");
+  expect(moves(0, 20, 1) < 0 && moves(20, 20, 1) < 0 && moves(-30, 0, 1) < 0 && moves(NAN, 20, 1) < 0, "a block without a focus stays");
   printf(failed ? "FAILED: %d\n" : "PASSED\n", failed);
   return failed != 0;
 }

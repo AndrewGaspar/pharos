@@ -45,6 +45,13 @@ inline bool stereo_head_view(const float pos[3], HeadView* out) {
   }
   return found;
 }
+// The last one the engine built, for passes that don't know their camera's place.
+inline bool stereo_newest_head_view(HeadView* out) {
+  std::lock_guard lock(g_head_views.mutex);
+  if (!g_head_views.count) return false;
+  *out = g_head_views.view[(g_head_views.next - 1) % 4];
+  return true;
+}
 
 inline void stereo_set_head_geometry(const StereoGeometry* g) {
   g_head_geometry.store(g ? uint64_t(std::bit_cast<uint32_t>(g->convergence)) << 32 |
