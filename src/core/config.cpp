@@ -181,6 +181,8 @@ Config load() {
   c.head.viewer = read_str(L"viewer", "fixed", L"head");
   c.head.openxr_on_nvidia = read_switch(L"openxr_on_nvidia", false, L"head");
   sscanf(read_str(L"at", "", L"head").c_str(), "%f,%f,%f", &c.head.at[0], &c.head.at[1], &c.head.at[2]);
+  sscanf(read_str(L"centre", "", L"head").c_str(), "%f,%f,%f", &c.head.centre[0], &c.head.centre[1], &c.head.centre[2]);
+  c.head.recentre = read_str(L"recentre", "keep", L"head");
   sscanf(read_str(L"sway", "", L"head").c_str(), "%f,%f,%f", &c.head.sway[0], &c.head.sway[1], &c.head.sway[2]);
   c.head.period = read_float(L"period", 6, L"head");
   c.head.ipd = std::clamp(read_float(L"ipd", 63, L"head"), 0.f, 100.f);

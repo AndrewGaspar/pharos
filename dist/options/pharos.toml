@@ -83,7 +83,7 @@ options = ["stereo.diff_gain", "stereo.effects", "stereo.skip"]
 
 [[page]]
 id = "head"
-options = ["head.mode", "head.depth", "head.motion", "head.aim", "head.screen_width", "head.distance", "head.reach"]
+options = ["head.mode", "head.recentre", "head.depth", "head.motion", "head.aim", "head.screen_width", "head.distance", "head.reach"]
 
 [[page.group]]
 title = "Headset screen"
@@ -92,7 +92,7 @@ options = ["openxr.width", "openxr.distance", "openxr.height", "openxr.recenter_
 
 [[page.group]]
 title = "Viewer"
-options = ["head.viewer", "head.openxr_on_nvidia", "head.at", "head.sway", "head.period", "head.ipd"]
+options = ["head.viewer", "head.centre", "head.openxr_on_nvidia", "head.at", "head.sway", "head.period", "head.ipd"]
 
 [[page]]
 id = "world"
@@ -916,6 +916,18 @@ values = [
 level = "basic"
 apply = "live"
 
+[option."head.recentre"]
+type = "enum"
+label = "Middle of the window view"
+help = "With a display's eye tracking. Sit as you play and choose Where I sit now: from there you see the game's own framing. If you sit to the side, it is then no longer exactly the view through a real window."
+values = [
+  { value = "keep", label = "Leave it as it is" },
+  { value = "here", label = "Where I sit now", help = "Takes half a second; this choice then goes back by itself." },
+  { value = "middle", label = "In front of the display", help = "Back to the display's middle, at the viewing distance." },
+]
+level = "basic"
+apply = "live"
+
 [option."head.depth"]
 type = "float"
 label = "Depth strength"
@@ -999,6 +1011,13 @@ values = [
 level = "advanced"
 apply = "live"
 
+[option."head.centre"]
+type = "string"
+label = "Your place"
+help = "With a display's eye tracking: where you sit, in mm from its centre: right, up, towards you. Middle of the window view fills it in; 0,0,0 is in front of the display."
+level = "advanced"
+apply = "live"
+
 [option."head.openxr_on_nvidia"]
 type = "bool"
 label = "DisplayXR on NVIDIA"
@@ -1059,7 +1078,7 @@ apply = "live"
 [option."openxr.recenter_key"]
 type = "string"
 label = "Recenter key"
-help = "F1 to F24: puts the screen in front of you again, where you look now."
+help = "F1 to F24: puts the screen in front of you again, where you look now. With a display's eye tracking: makes where you sit now the middle."
 level = "basic"
 apply = "live"
 
