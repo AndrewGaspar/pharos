@@ -130,6 +130,8 @@ struct Res {
   // Or it is filled from something that is, often after it was read in the same list (Resynced's R301 and R303, in every
   // frame): the right eye would already see the new content.
   std::atomic<bool> fed{};
+  std::atomic<bool> same{};        // passes that give both eyes the same write it ("watch same")
+  std::atomic<unsigned> filled{};  // from such a one, not `fed`: the first frame, plus 1
   bool written{};              // and `right` is the right eye's own. Else `right` holds only its constants
   bool upload{}, cpu{};        // the CPU writes it; the CPU reads it
   bool cached{};               // `upload`, and the CPU can read it quickly: made so by us
@@ -203,6 +205,7 @@ struct Pipeline {
   bool rays{};           // asks for rays: Resynced has no ray tracing pipelines, only such compute shaders
   bool composes{};       // puts the HUD over the finished scene
   rows::Once once;       // where it writes, if it is a pass that both eyes may share
+  std::vector<rows::Slot> same;  // where it writes, if that is the same for both eyes in any case
 };
 struct Queries {
   ID3D12QueryHeap* left{};
@@ -248,6 +251,7 @@ void created_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* alloc
 HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear);
 // A copy, or a query's result (no `from`), goes into this resource. Told whether 3D is on or not.
 void feeds(ID3D12Resource* to, ID3D12Resource* from);
+unsigned left_shared();  // buffers filled from what is the same for both eyes, since the last call
 extern std::atomic<unsigned> g_fed;  // buffers found this way
 bool make_copies();  // of everything there is, with the gate closed; false: something couldn't be made
 void drop_copies();
@@ -362,6 +366,7 @@ bool on(bool plants);
 bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // true: the right list leaves this pass out
 bool touched(const Shared& s, UINT n, const D3D12_RESOURCE_BARRIER* b);  // by one of these barriers, so settle() has to come first
 void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // the caller keeps `room` until the GPU is done
+void same_for_both(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // marks what this pass writes
 void check(ID3D12CommandQueue* queue, const Shared& s);  // just before both lists are submitted
 void report(double frames);
 void forget();

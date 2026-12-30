@@ -42,6 +42,10 @@ watch particles SplashGPUUpdate,SplashGPUStateUpdate,SplashGPUSpawn,SplashGPUSpa
 # in which the threads come, and the CPU then draws by the left eye's slots and gives them back by its numbers. If the right eye hands them out in another
 # order, it lacks plants. With [eyes] share=plants both passes run once for both eyes. Static, from the shaders; not seen running yet.
 watch plants ProcessScatteringOutput,InstanceStorageDeallocate
+# Moves nothing: figures' skinning. It reads bones, vertices and the table of instances, nothing of a camera (static, from what the shaders bind: 219
+# variants; in all captured frames nothing else writes its 304 MB buffer). When the game copies a finished figure into a new buffer, the buffer needs no copy
+# for the right eye. In the person's session of 30 December each such copy made the right eye start again, 12 times in 39 minutes.
+watch same SkinningCompute*
 # Moves nothing: the pass that puts the HUD over the finished scene. With [fg] hudless=1 it is recorded once more without the HUD, for frame generation
 # (docs/STEREO_PLAN.md, "Frame generation in 3D"). In all variants t0 is the HUD, t1 the scene and u0 the result (from their declarations). Not those for HDR
 # alone, whose result isn't what the display's 8 or 10 bits show, nor SkipPresentFinalComposite, which writes a second picture of unknown use and was

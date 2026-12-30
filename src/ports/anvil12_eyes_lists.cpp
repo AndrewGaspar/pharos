@@ -251,6 +251,7 @@ void WINAPI pipeline_set(L* self, ID3D12PipelineState* pipeline) {
 // can't be shared runs for both eyes, from what the ones before it have left.
 bool runs_once(List& l) {
   const auto& s = l.stage[1];
+  if (l.pipeline && !l.pipeline->same.empty() && s.root) particles::same_for_both(*l.pipeline, *s.root, s.values);
   if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.plants)) {
     if (l.shared.plants != l.pipeline->once.plants) settle(l);
     if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE("a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
@@ -325,7 +326,7 @@ UINT64 right_root_constants(List& l, bool compute, UINT index, UINT64 va) {
 bool writes_own(ID3D12Resource* to, ID3D12Resource* from) {
   if (twin_of(to)) return true;
   auto* r = res_of(to);
-  if (from && twin_of(from) && r && !r->cpu && !r->told.load(std::memory_order_relaxed) && !r->told.exchange(true)) {
+  if (from && twin_of(from) && r && !r->cpu && !res_of(from)->same && !r->told.load(std::memory_order_relaxed) && !r->told.exchange(true)) {
     static std::atomic<unsigned> logged;
     if (const unsigned n = logged++; n < 48)
       ACO_LOG("eyes: only the left eye's arrives: a copy from [%s] into a shared one [%s]", described(*res_of(from)).c_str(), described(*r).c_str());
@@ -1111,6 +1112,7 @@ void report() {
           double(s.copied.bytes) / 1024 / frames, double(s.copied.runs) / frames, us(s.copy), g_late.exchange(0));
   lamps::report(frames);
   particles::report(frames);
+  if (const unsigned n = left_shared()) ACO_LOG("eyes: %u buffers filled from the skinning stay shared", n);
   if (g_moving.moves.distance != 0) {
     std::string text;
     for (int i = 0; i < 64; ++i)

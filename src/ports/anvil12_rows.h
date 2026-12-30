@@ -53,6 +53,8 @@ struct Once {
   std::vector<Slot> writes;
   bool plants{};
 };
+// Where it writes, if it gives the same result for both eyes in any case, such as the skinning of figures ("watch same <digest> u0/space2"); else empty.
+std::vector<Slot> same(const std::vector<std::string>& digests);
 Once once(const std::vector<std::string>& digests);
 bool composes(const std::vector<std::string>& digests);  // this compute shader puts the HUD over the finished scene ("watch compose")
 bool named(const std::vector<std::string>& digests);  // one of them is in the shader bank

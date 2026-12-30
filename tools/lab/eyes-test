@@ -22,7 +22,7 @@ proton=${PROTON:-$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-12-x8
 lib=$proton/files/lib/wine; wine=${WINE:-wine}
 [[ -d $lib/vkd3d-proton && -d $lib/dxvk ]] || { echo "FAILED: no vkd3d-proton and DXVK in $proton"; exit 1; }
 work=$build/eyes-test; mkdir -p "$work/shaders"
-for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs solid:vs solid_pixel:ps plant_start:cs plant:cs plant_gone:cs planted:vs; do
+for x in cull:cs shade:cs pattern:cs remember:cs quiet:cs once:cs later:cs paint:cs many:vs one:vs plain:ps mesh:ms full:vs show:ps lamp:vs precompute:cs lit:vs tinted:ps gbuffer:ps depths:cs drop_clear:cs drop_update:cs drop_birth:cs drop_light:cs drop:vs temporal:cs between:cs compose:cs stamp:cs solid:vs solid_pixel:ps plant_start:cs plant:cs plant_gone:cs planted:vs skin:cs; do
   LD_LIBRARY_PATH=$dxc/lib "$dxc/bin/dxc" -nologo -T "${x#*:}_6_5" -E "${x%:*}" -Fo "$work/shaders/${x%:*}.dxil" "$root/tools/probe/anvil12_eyes.hlsl"
 done
 export WINEPREFIX=$work/prefix WINEDEBUG=${WINEDEBUG:--all} VKD3D_DEBUG=${VKD3D_DEBUG:-err} DXVK_LOG_LEVEL=error DXVK_LOG_PATH=none
@@ -759,6 +759,19 @@ if [[ $what != load ]]; then
     gpu_validated run plants-validated 'stereo=1 from_start=1 distance=0.1 share=plants' picture 60 0 eye || bad "the validated run with plants"
   fi
   unset EYES_PLANTS; rules=("$main" "$eye")
+  # A finished figure is copied into a new buffer: no reason to begin anew, as its skinning is the same for both eyes. Filled again in every frame it is.
+  restarts() { grep -c 'the right eye starts again' "$work/$1/anvil12-eyes.log" || true; }
+  EYES_FIGURE=1 run figure-beside none picture 200 0.1 eye
+  EYES_FIGURE=1 run figure-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  [[ $(restarts figure-off) == 1 ]] || bad "without the rule a figure in a new buffer should make the right eye start again: $(restarts figure-off) times"
+  rules+=("watch same $(number skin) u5/space0")
+  EYES_FIGURE=1 run figure 'stereo=1 from_start=1 distance=0.1 report=50' picture 200 0 eye
+  same figure figure-beside 3 || bad "a figure in a new buffer isn't where the right eye sees it"
+  [[ $(restarts figure) == 0 ]] && said figure '1 buffers filled from the skinning stay shared' || bad "a figure in a new buffer makes the right eye start again"
+  EYES_FIGURE=2 run figure-moves-beside none picture 200 0.1 eye
+  EYES_FIGURE=2 run figure-moves 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
+  same figure-moves figure-moves-beside 3 && [[ $(restarts figure-moves) == 1 ]] || bad "a figure that is copied anew in every frame: the right eye sees another frame's, or started again $(restarts figure-moves) times"
+  rules=("$main" "$eye")
   # A pair at distance 0 with pixels that clearly differ: counted, placed and saved once.
   if [[ $GPU == software ]]; then
     run odd 'stereo=1 from_start=1 distance=0 off=fed compare=20' picture 200 0 eye

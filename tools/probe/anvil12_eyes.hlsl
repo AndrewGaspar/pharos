@@ -214,6 +214,8 @@ P planted(uint v : SV_VertexID, uint i : SV_InstanceID) {
   o.uv = float2(q.y, 0), o.n = small.y;
   return o;
 }
+// EYES_FIGURE: what a figure's skinning gives: other places in each frame, the same for both eyes.
+[numthreads(4, 1, 1)] void skin(uint3 id : SV_DispatchThreadID) { history_out[id.x] = float4(9 + id.x * .5, 12, 2 + small.x % 8 * .1, 1); }
 // EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
 // rule moves (own, rows 12 to 15), and live for some frames. So each eye would have others.
 [numthreads(8, 8, 1)] void depths(uint3 id : SV_DispatchThreadID) {  // a fence before a wall: metres along the ray, in 16 bits

@@ -190,7 +190,7 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
   std::vector<std::string> digests;
   for (const auto& s : shaders)
     if (auto name = digest(s); !name.empty()) digests.push_back(std::move(name));
-  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->once = rows::once(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
+  p->rules = rows::of_shaders(digests, formats), p->blurs = rows::blurs(digests), p->composes = rows::composes(digests), p->once = rows::once(digests), p->same = rows::same(digests), p->rays = std::any_of(shaders.begin(), shaders.end(), asks_rays);
   for (const auto* r : p->rules) p->spaces |= r->space < 64 ? UINT64(1) << r->space : 0;
   for (const auto& d : digests) p->shaders += (p->shaders.empty() ? "" : " ") + d;
   if (g_set.shaders && formats == "28,28,29,28,26" && !rows::named(digests)) keep_shaders(shaders);
@@ -577,13 +577,22 @@ HRESULT make_twin(Res& r, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* 
   r.written = true;
   return hr;
 }
-std::atomic<unsigned> g_fed{};
+std::atomic<unsigned> g_fed{}, g_left_shared{};
+unsigned left_shared() { return g_left_shared.exchange(0); }
 void feeds(ID3D12Resource* to, ID3D12Resource* from) {
   constexpr UINT64 most = 16 << 20;
   auto* t = res_of(to);
   if (!t || !t->va || t->writable || t->fed || t->upload || t->cpu) return;
   if (from)
     if (auto* f = res_of(from); !f || !(f->writable || f->fed)) return;
+  // What figures' skinning has written is the same for both eyes. A buffer that is filled from it once stays shared: a copy for the right eye would mean that
+  // the eye starts again, flat for 0.3 s. If it is filled in another frame too, somebody may still have to read the old content, so it gets one after all.
+  if (from && res_of(from)->same) {
+    unsigned before = 0;
+    const unsigned now = g_frame + 1;
+    if (t->filled.compare_exchange_strong(before, now)) return void(++g_left_shared);
+    if (before == now) return;
+  }
   if (t->size > most) return EYES_NOTE("a buffer of more than 16 MB is filled from one that the GPU writes: both eyes share it");
   if (t->fed.exchange(true)) return;
   ++g_fed;

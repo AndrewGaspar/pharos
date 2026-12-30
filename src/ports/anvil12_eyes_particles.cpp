@@ -159,6 +159,11 @@ bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vect
   ++g_kinds[plants].once;
   return true;
 }
+void same_for_both(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values) {
+  for (const auto& slot : pipeline.same)
+    if (const auto found = find(slot, root, values); found.range.res && !found.range.res->same.exchange(true))
+      ACO_LOG("eyes: a buffer of %llu bytes is the same for both eyes: what is filled from it stays shared", (unsigned long long)found.range.res->size);
+}
 bool touched(const Shared& s, UINT n, const D3D12_RESOURCE_BARRIER* b) {
   if (s.pending.empty()) return false;
   return std::any_of(b, b + n, [&](const D3D12_RESOURCE_BARRIER& x) {

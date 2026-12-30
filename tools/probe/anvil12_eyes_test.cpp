@@ -470,7 +470,7 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, kinds };
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -582,6 +582,17 @@ int picture(UINT frames, double stand, const char* file) {
     plant_back = committed(D3D12_HEAP_TYPE_READBACK, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST), plant_read = map<UINT>(plant_back.Get());
     uavs(plant_table, 1, plant_free.Get(), 0, 64), uavs(plant_table, 2, plant_result.Get(), 0, 64), uavs(plant_table, 5, plant_store.Get(), 16, plant_slots * 4);
     srv(planted_table, 1, plant_store.Get(), 16, 0, plant_slots * 4);
+  }
+
+  // EYES_FIGURE=1: from frame 40 on a new buffer holds a figure that was copied there from the skinning's output. 2: it is filled again in every frame, after it
+  // was drawn from, so it always shows the frame before.
+  const int figures = getenv("EYES_FIGURE") ? atoi(getenv("EYES_FIGURE")) : 0;
+  constexpr UINT figure_from = 40;
+  ComPtr<ID3D12PipelineState> skin;
+  ComPtr<ID3D12Resource> skinned, figure;
+  if (figures) {
+    skin = compute("skin"), skinned = committed(def, buffer(64, true), uav), uavs(skin_table, 5, skinned.Get(), 16, 4);
+    if (!planted) planted = graphics("planted", "plain", false);
   }
 
   // EYES_PARTICLES=1: two sets of particles, simulated by the lists of two workers at once, with what Resynced's have: tiles, a clear of the counters
@@ -1032,6 +1043,10 @@ int picture(UINT frames, double stand, const char* file) {
       for (int i = 0; i < 16; ++i) its[36 + i] = its[52 + i] = float(all.m[i / 4][i % 4]);
       memcpy(mapped + at + own_at + 512 * (k + 1), its, sizeof(its));
     }
+    if (figures && frame == figure_from) {
+      figure = committed(def, buffer(64), D3D12_RESOURCE_STATE_COPY_DEST);
+      srv(figure_table, 1, figure.Get(), 16, 0, 4);
+    }
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -1116,6 +1131,13 @@ int picture(UINT frames, double stand, const char* file) {
         change(l, plant_result.Get(), uav, from), l->CopyBufferRegion(plant_back.Get(), 0, plant_result.Get(), 0, sizeof(plant_now)), change(l, plant_result.Get(), from, uav);
       }
       change(l, plant_store.Get(), uav, read);
+    }
+    if (figures) {
+      l->SetComputeRoot32BitConstant(1, frame, 0), dispatch(l, skin.Get(), skin_table, 1, 1);
+      if (frame == figure_from) {
+        change(l, skinned.Get(), uav, from), l->CopyBufferRegion(figure.Get(), 0, skinned.Get(), 0, 64), change(l, skinned.Get(), from, uav);
+        change(l, figure.Get(), to, read);
+      }
     }
     if (drops_of) {
       for (UINT s = 0; !frame && s < 2; ++s) {
@@ -1270,6 +1292,19 @@ int picture(UINT frames, double stand, const char* file) {
         l->SetGraphicsRoot32BitConstants(1, 2, constants, 0), l->DrawInstanced(4, 1 + c % 4, 0, 0);
       }
       change(l, plant_store.Get(), read, uav);
+    }
+    if (figure) {
+      const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
+      const UINT constants[2] = {0, 3};
+      l->RSSetViewports(1, &whole);
+      l->SetPipelineState(planted.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + figure_table)), l->SetGraphicsRoot32BitConstants(1, 2, constants, 0);
+      l->DrawInstanced(4, 4, 0, 0);
+      if (figures == 2) {
+        change(l, figure.Get(), read, to), change(l, skinned.Get(), uav, from);
+        l->CopyBufferRegion(figure.Get(), 0, skinned.Get(), 0, 64);
+        change(l, figure.Get(), to, read), change(l, skinned.Get(), from, uav);
+      }
     }
     if (drops_of) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
