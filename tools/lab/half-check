@@ -277,7 +277,14 @@ class Launch:
         self.there()
         say(f"{self.folder.name}: at the spot after {time.time() - self.began:.0f} s")
         (self.dir / "replay.txt").write_text((r := hang_record.replay()) + "\n"); say(r)
-    def there(self): self.do("teleport", I, *a.spot.split(), timeout=150); self.pause(3)
+    def there(self):
+        for last in (False, False, True):  # while the player climbs, the game takes no new place: let go first
+            code, text = lab("teleport", I, *a.spot.split(), timeout=150); self.check()
+            if not code: break
+            if last or "fail unstable" not in text: raise Stop(1, f"teleport: {text.strip()[-300:]}")
+            if self.steps: self.steps[-1]["notes"].append("the player couldn't be put back at once")
+            self.do("key", I, "c"); self.pause(3)
+        self.pause(3)
 
     def step(self, name, off=False, **change):  # section_key=value: set, and wait until the frames have the size it means
         change = {k: v for name, v in change.items() if self.set.get(k := name.replace("_", ".", 1)) != v}
@@ -335,6 +342,7 @@ class Launch:
         if m := re.search(r"ACOrigins\.exe +(\d+)MiB", sh("nvidia-smi", timeout=20)[1]): self.steps[-1]["notes"].append(f"video memory: {m[1]} MiB")
         for i in range(pictures): self.still = self.shot(f"still{i}")
     def walk(self):
+        self.do("turn", I, (float(a.spot.split()[3]) + 180) % 360); self.pause(2)  # not up the sphinx, which stands in front
         self.do("key", I, "w", "--down")
         try: self.steps[-1]["walk"] = self.measure(8, lambda: self.shot("walk"))
         finally: lab("key", I, "w", "--up")
