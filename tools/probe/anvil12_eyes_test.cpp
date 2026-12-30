@@ -578,7 +578,8 @@ int picture(UINT frames, double stand, const char* file) {
   CHECK(dev->CreateQueryHeap(&qh, IID_PPV_ARGS(&visibility)));
 
   // Views: written once to a heap of the CPU's, copied into the shader's for every pass.
-  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, kinds };
+  enum { cull_table, shade_table, pattern_table, remember_table, draw_table, show_table, show_table2, old_table, show_table3, once_table, lamp_table, precompute_table, light_table, depth_table, simulate_table, simulate_table2, scrap_table, scrap_table2, drop_table, drop_table2, hud_table, solid_table, plain_solid_table, plant_table, planted_table, skin_table, figure_table, stream_table, streamed_table, expose_table, exposed_table, kinds };
+  static_assert(kinds <= 32);
   const auto srv = [&](UINT t, UINT i, ID3D12Resource* r, UINT stride, UINT64 first, UINT n) {
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};
     d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -708,6 +709,30 @@ int picture(UINT frames, double stand, const char* file) {
     stream_back = committed(D3D12_HEAP_TYPE_READBACK, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST), stream_read = map<UINT>(stream_back.Get());
     uavs(stream_table, 1, stream_loaded.Get(), 0, 128), uavs(stream_table, 2, stream_list.Get(), 0, 64), uavs(stream_table, 5, stream_store.Get(), 16, stream_pieces * 4);
     srv(streamed_table, 1, stream_store.Get(), 16, 0, stream_pieces * 4);
+  }
+
+  // EYES_EXPOSURE=1: an automatic exposure that glides from frame to frame, with a cut in frame 90; a field in the picture shows its values. 2: set twice in each
+  // frame, in one list, and shown each time. 3: not set in every third frame. 4: its texture has 2x2 texels and two levels, which the base doesn't share. 5: in frame 120 all that
+  // it uses is made anew. With STAND the left eye's camera measures, as with the streaming.
+  const int exposes = getenv("EYES_EXPOSURE") ? atoi(getenv("EYES_EXPOSURE")) : 0;
+  ComPtr<ID3D12PipelineState> expose_measure, expose_last, expose, exposed;
+  ComPtr<ID3D12Resource> measured, exposure, exposures, exposure_texel, exposure_back;
+  const auto make_exposure = [&] {
+    measured = committed(def, buffer(256, true), uav), exposure = committed(def, buffer(32, true), uav), exposures = committed(def, buffer(16, true), uav);
+    auto texel = texture(exposes == 4 ? 2 : 1, exposes == 4 ? 2 : 1, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    texel.MipLevels = exposes == 4 ? 2 : 1;
+    exposure_texel = committed(def, texel, uav);
+    uavs(expose_table, 0, measured.Get(), 4, 64), uavs(expose_table, 1, exposure.Get(), 0, 8), uavs(expose_table, 2, exposures.Get(), 0, 4), srv(exposed_table, 3, exposures.Get(), 4, 0, 4);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{DXGI_FORMAT_R32_FLOAT, D3D12_UAV_DIMENSION_TEXTURE2D};
+    dev->CreateUnorderedAccessView(exposure_texel.Get(), nullptr, &u, place(staging.Get(), expose_table * table + 12));
+    D3D12_SHADER_RESOURCE_VIEW_DESC s{DXGI_FORMAT_R32_FLOAT, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    s.Texture2D.MipLevels = texel.MipLevels;
+    dev->CreateShaderResourceView(exposure_texel.Get(), &s, place(staging.Get(), exposed_table * table + 4));
+  };
+  if (exposes) {
+    expose_measure = compute("expose_measure"), expose_last = compute("expose_last"), expose = compute("expose"), exposed = graphics("full", "exposed", false);
+    exposure_back = committed(D3D12_HEAP_TYPE_READBACK, buffer(256), D3D12_RESOURCE_STATE_COPY_DEST);
+    make_exposure();
   }
 
   // EYES_FIGURE=1: from frame 40 on a new buffer holds a figure that was copied there from the skinning's output. 2: it is filled again in every frame, after it
@@ -1195,7 +1220,7 @@ int picture(UINT frames, double stand, const char* file) {
       memcpy(own + (frame % 2 ? 35 : 33), odd + (frame % 2 ? 0 : 1), 4);
     }
     const UINT simulates_at = 851968 + (frame % 16) * 8192;
-    if (drops_of || streams) {
+    if (drops_of || streams || exposes) {
       const auto theirs = scene(camera_at(frame), 0);
       memcpy(mapped + simulates_at, theirs.v.data(), scene_size);
       for (int r = 0; drops_of && r < 3; ++r) memcpy(own + 48 + r * 4, theirs.v.data() + 16 + r * 4, 12), own[60 + r] = float(here.eye[r]);
@@ -1212,10 +1237,14 @@ int picture(UINT frames, double stand, const char* file) {
       figure = committed(def, buffer(64), D3D12_RESOURCE_STATE_COPY_DEST);
       srv(figure_table, 1, figure.Get(), 16, 0, 4);
     }
+    if (exposes == 5 && frame == 120) {
+      for (UINT i = 1; i < in_flight; ++i) settled(frame - i);
+      make_exposure();
+    }
     const UINT base = slot * 32;
     for (UINT t = 0; t < kinds; ++t) {
       dev->CopyDescriptorsSimple(table - 2, place(visible.Get(), (base + t) * table + 2), place(staging.Get(), t * table + 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
+      const D3D12_CONSTANT_BUFFER_VIEW_DESC a{upload->GetGPUVirtualAddress() + ((t >= depth_table && t < scrap_table) || t == stream_table || t == expose_table ? simulates_at : at), scene_size}, b{upload->GetGPUVirtualAddress() + at + own_at + (t == solid_table ? 512 : t == plain_solid_table ? 1024 : 0), 512};
       dev->CreateConstantBufferView(&a, place(visible.Get(), (base + t) * table));
       dev->CreateConstantBufferView(&b, place(visible.Get(), (base + t) * table + 1));
     }
@@ -1308,6 +1337,13 @@ int picture(UINT frames, double stand, const char* file) {
       }
       pass(stream_show.Get(), 0);
       change(l, stream_store.Get(), uav, read);
+    }
+    if (exposes) {
+      dispatch(l, expose_last.Get(), expose_table, 1, 1);
+      done_writing(l), change(l, exposures.Get(), uav, read);
+      const float light = float((.32 + .2 * std::sin(frame * .13)) * (frame < 90 ? 1 : .25));
+      l->SetComputeRoot32BitConstants(1, 1, &light, 0), dispatch(l, expose_measure.Get(), expose_table, 1, 1);
+      done_writing(l);
     }
     if (figures) {
       l->SetComputeRoot32BitConstant(1, frame, 0), dispatch(l, skin.Get(), skin_table, 1, 1);
@@ -1490,6 +1526,22 @@ int picture(UINT frames, double stand, const char* file) {
       }
       change(l, stream_store.Get(), read, uav);
     }
+    for (int nth = 0; nth < (exposes == 2 ? 2 : exposes ? 1 : 0); ++nth) {
+      change(l, exposures.Get(), read, uav);
+      if (exposes != 3 || frame % 3 != 1) {
+        l->SetComputeRoot32BitConstant(1, frame == 90, 1), dispatch(l, expose.Get(), expose_table, 1, 1);
+        // Right behind it, as Resynced does it: a copy of the values for the CPU, and the rest is read.
+        change(l, exposure.Get(), uav, from), l->CopyBufferRegion(exposure_back.Get(), 0, exposure.Get(), 0, 32), change(l, exposure.Get(), from, uav);
+      }
+      change(l, exposure_texel.Get(), uav, read), change(l, exposures.Get(), uav, read);
+      const D3D12_VIEWPORT v{568, H - 90.f + float(nth * 24), 64, 20, 0, 1};
+      l->RSSetViewports(1, &v);
+      l->SetPipelineState(exposed.Get());
+      l->SetGraphicsRootDescriptorTable(0, shown(base + exposed_table));
+      l->DrawInstanced(4, 1, 0, 0);
+      change(l, exposure_texel.Get(), read, uav);
+    }
+    if (exposes) change(l, exposures.Get(), read, uav);
     if (figure) {
       const D3D12_VIEWPORT whole{0, 0, W, H, 0, 1};
       const UINT constants[2] = {0, 3};

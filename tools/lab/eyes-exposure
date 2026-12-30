@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""The first three pictures of a run of anvil12-eyes-test whose eyes share the exposure: eyes-exposure RUN BESIDE WITHOUT, three files of pictures.
+
+BESIDE is a camera beside the left one, WITHOUT the same run without the cure, on the same driver. The right eye starts with the left one's history, which fades in
+these pictures (tools/lab/eyes-test, above `run plain`), and how many pixels that turns depends on the driver. So:
+- where the program shows the exposure (two fields, anvil12_eyes_test.cpp): the limit of eyes-same, 50 pixels by 3 of 255 levels;
+- anywhere else: only pixels that differ from BESIDE without the cure too, and by 1 level.
+Exit code 0 if both hold in each of the pictures."""
+import sys
+
+W, H, PICTURES = 640, 360, 3
+SIZE = W * H * 4
+FIELDS = [(568, 270, 64, 20), (568, 294, 64, 20)]
+run, beside, without = (open(p, "rb").read()[: SIZE * PICTURES] for p in sys.argv[1:4])
+if not len(run) == len(beside) == len(without) == SIZE * PICTURES:
+    sys.exit("  eyes-exposure: not three pictures in each file")
+shown = {y * W + x for left, top, w, h in FIELDS for y in range(top, top + h) for x in range(left, left + w)}
+
+
+def apart(a, b, picture):
+    a, b = a[picture * SIZE : (picture + 1) * SIZE], b[picture * SIZE : (picture + 1) * SIZE]
+    return {i // 4: max(abs(a[i + c] - b[i + c]) for c in range(4)) for i in range(0, SIZE, 4) if a[i : i + 4] != b[i : i + 4]}
+
+
+wrong = False
+for picture in range(PICTURES):
+    now, before = apart(run, beside, picture), apart(without, beside, picture)
+    fields = [d for p, d in now.items() if p in shown]
+    rest = {p: d for p, d in now.items() if p not in shown}
+    new, most = len(rest.keys() - before.keys()), max(rest.values(), default=0)
+    bad = len(fields) > 50 or max(fields, default=0) > 3 or new > 0 or most > 1
+    wrong |= bad
+    print(f"  {sys.argv[1].split('/')[-2]}, picture {picture + 1}: in the exposure's fields {len(fields)} pixels differ, by at most {max(fields, default=0)}; elsewhere {len(rest)}, by at most {most}, "
+          f"{new} of them not without the cure{' : WRONG' if bad else ''}")
+sys.exit(wrong)

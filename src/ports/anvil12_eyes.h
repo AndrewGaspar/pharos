@@ -37,6 +37,7 @@ struct Settings {
   int helpers = 5;            // threads that help with a submission's constants
   UINT64 cached{};            // upload memory in blocks of this size is made readable for the CPU: see cached_memory()
   std::atomic<unsigned> streaming_check{};  // every so many frames the log says how far the eyes' tables of loaded geometry are apart; 0: never. For the lab
+  std::atomic<unsigned> exposure_check{};   // the same for the exposure that each eye has: both values, and how much brighter the right eye is
   std::atomic<bool> copies{};  // everything has its copy. Else the hooks only keep records
   std::atomic<bool> stereo{};  // second lists are recorded; needs the copies
   std::atomic<bool> submit{};  // and submitted
@@ -390,10 +391,10 @@ void report(double frames);
 void forget();  // with the GPU idle
 }  // namespace lamps
 
-// Passes that run once for both eyes: a simulation of particles ([eyes] share=splashes), the layout of plants (share=plants), what the game loads of its fine geometry (share=streaming). anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
+// Passes that run once for both eyes: a simulation of particles ([eyes] share=splashes), the layout of plants (share=plants), what the game loads of its fine geometry (share=streaming), the automatic exposure (share=exposure). anvil12_eyes_particles.cpp. All but turn() and check() belong to one list, and to
 // the thread that records it.
 namespace particles {
-struct Range {
+struct Range {  // of a buffer; or a texture of one texel: `to` is then the bytes that it takes in the room
   Res* res;
   UINT64 from, to;
 };
@@ -419,8 +420,9 @@ bool on(rows::Kind kind);
 bool take(Shared& s, const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // true: the right list leaves this pass out
 bool touched(const Shared& s, UINT n, const D3D12_RESOURCE_BARRIER* b);  // by one of these barriers, so settle() has to come first
 void settle(Shared& s, ID3D12GraphicsCommandList* left, ID3D12GraphicsCommandList* right);  // before it, the caller sees to it that the room of this kind lives until the GPU is done
-void look(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // remembers the table that says what is loaded, for drift()
-void drift(ID3D12CommandQueue* queue);  // [eyes] streaming_check, between two frames: how far the two eyes' tables are apart
+bool checked(rows::Kind kind);  // the log is to say how far the eyes are apart in this: [eyes] streaming_check, exposure_check
+void look(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // remembers the largest buffer that such a pass writes, for drift()
+void drift(ID3D12CommandQueue* queue);  // between two frames: compares both eyes' buffers
 void same_for_both(const Pipeline& pipeline, const Root& root, const std::vector<UINT64>& values);  // marks what this pass writes
 void check(ID3D12CommandQueue* queue, const Shared& s);  // just before both lists are submitted
 void report(double frames);

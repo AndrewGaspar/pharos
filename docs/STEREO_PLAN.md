@@ -1012,6 +1012,46 @@ contents both times: wrong bytes where the buffers differ. In all captured frame
 kind has a buffer of its own, and if it can't grow the pass runs for both eyes, with a line in the log. `share=` isn't to be used with dev.7 to dev.11. In the test program (software driver, 30 December) dev.10's DLLs fail all the new
 cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one list, two of different ones, a buffer that has to grow in between, no room, and lists that are submitted in another order than they were recorded in. With the cure at most 8 pixels differ, by 1 of 255.
 
+### One exposure for both eyes (30 December 2026)
+
+*Built and tested in software and on the laptop's AMD card (dev.13, 30 December 2026), not run on an NVIDIA card or in the game.* The fault and its measurement: "The right eye brighter than the left".
+
+*How the game does it (static, from the shaders, and captured: the same in the 9 captured frames of the world out of 10; frame 5 of r11 has none of these passes):* once a frame, on the direct queue,
+
+- `UpdateLastExposure`, early: moves this frame's value and its reciprocal to the last frame's places (`u1`, 16 bytes) and writes the same times numbers from the main block's row 71 to a second buffer (`u2`, 16 bytes);
+- the lit picture is made. Both buffers are in the state for reading then. 965 shaders of the bank, the lighting among them, read `t0/space1` in just this form, mostly element 1, and 493 `t1/space1`; that these are the two buffers is concluded
+  from the form, the captures don't show it. So **the exposure is read before it is written**, with the last frame's value;
+- `SceneLuminance` and `UpdateExposure`, late: measures the eye's picture, glides there from `u0` (32 bytes: value, speed, aim, mean, and at 20 the value as stops), writes `u0`, `u1` and a 1x1 texture (`u3`, R32_FLOAT). `u0` goes to the CPU a frame later, from the left eye only.
+
+`ClearExposure` writes fixed numbers. In the three frames looked at (1, 3 and 9 of r11) nothing else writes these three buffers or the texture.
+
+*Cure:* `[eyes] share=exposure`, from Sternlight dev.13, off by default (rule `watch exposure`). Only `UpdateExposure` runs once; the right eye's own `u0`, `u1` and `u3` get what the left one's hold, 52 bytes. The early readers of the next frame are right without more: the right eye's
+`UpdateLastExposure` moves on the values that it was given. Switched on in play, the picture is right in that frame, and what reads the last frame's value is right one or, for `u2`, two frames later. New in the base is the hand-over of a texture:
+of one texel, in a format of known size, which is all that the game needs. Anything else, and the pass runs for both eyes, with a line in the log.
+
+`[eyes] exposure_check=N`, for the lab, logs every N frames both eyes' value, aim and mean, and by how many percent the right eye is brighter. Without the cure that has to rise in r33's flight 2 where the pictures differ, or the explanation is wrong.
+
+*Tested (30 December, dev.13's DLL 4a3781b1, whole runs of `tools/lab/eyes-test`; figures of the software driver where nothing else is said):* the test program has an exposure of the same form and something black right before the right eye alone. The measure is a camera
+beside the left one with the left one's exposure. From the fourth picture on at most 8 of 230,400 pixels differ from it, by 1 of 255; without the cure at least 1,280, by up to 40, and the check's lines say the right eye is 50 to 174 % brighter. The first three pictures,
+which the other cases leave out, count here too (`tools/lab/eyes-exposure`): in the exposure's fields the usual limit, elsewhere only pixels that differ without the cure as well, by 1 level. How many those are depends on the driver: 1,422 in software, 1,807 on the AMD card,
+where a fixed limit of 1,500 let six cases of the whole run fail, and no other failed. With the comparison as it is now the cases `ships-*` and `expose-*` were repeated and passed on both. On the AMD card no pixel differs from the fourth picture on in the `expose-*` cases with the cure,
+and the pass with its hand-over takes 9 to 14 us a frame there. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (the
+picture of the eighth frame with the cure is right) and off, a room that has to grow, the texture between the buffers, a texture of more than one texel (runs for both eyes), and the shipped settings with all four cures. The validation layer says nothing that it doesn't say without the
+cure. With dev.12's DLL, which doesn't have it, the cases of the cure fail and those that need none pass. *Limit of the test:* the
+first three frames after switching on aren't looked at (`expose-soon` looks at the fourth). By the code only the value of the last frame can be wrong there, for at most two frames, and nothing of it is kept.
+
+*Other passes that keep something of their own in each eye (static and captured; nobody has reported any of them; nothing is changed):*
+
+| | What | What it could do |
+|---|---|---|
+| Under water | `UnderwaterSkyVisAdaptation`: one value, how much sky is seen, that glides from its last value by the same formula as the exposure. In no captured frame | the whole picture under water brighter in one eye. The most alike: look here first when diving |
+| Sun and fog flare | `SunFlareBlur`, `FogFlareBlur`: how much of the sun is hidden, blended with the last frame's texture. Every captured frame | the glare over the picture stronger in one eye beside a mast or a sail; part of that is right, as each eye sees another part of the sun |
+| Light that bounces (RTGI) | probes and their caches (`RTGIProbeAdaptIrradiance`, `...CacheVolume`) live on from frame to frame. In 7 of 9 frames | large areas slightly brighter or of another tint in one eye, slowly |
+| Clouds | `CloudFLD_UpdateFluence`, in the world, not by the camera | nothing expected |
+| Depth of field | `RoundDofParamsTemporalStabilization` smooths the blur of each place, by the frame before. In no captured frame. The distance in focus comes from the CPU, as far as the shader shows | edges of the blur, not the whole picture |
+
+Without a memory, so that they can differ but not drift: bloom, the local tone mapping (its grid is made anew from each picture), the volumetric fog, `GILocalToneMappingUpdate`, the colour tables. Denoisers, ambient occlusion and DLSS keep a history for each place, as they should.
+
 ### Near things smeared in the right eye by the motion blur (30 December 2026)
 
 In flights of 29 and 30 December palm leaves and an awning less than about 3 m away are smeared sideways in the right eye alone, with motion blur on (seen in the pictures of both eyes). The motion

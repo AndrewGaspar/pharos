@@ -250,6 +250,30 @@ static const uint pieces = 16;
   // Four strips over one another, each at a depth of its own: in one plane rounding would decide which one is seen.
   history_out[id.x] = float4(8.4 + p % 8 * .5, 12 + k * .05, 3.4 + p / 8 * 1.2 + k * .25, there ? 1 : 0);
 }
+// EYES_EXPOSURE=1: an automatic exposure as Resynced's. A pass takes the mean brightness of what the eye's own camera sees, weighted towards the middle. Another one glides
+// from its last value (args_out, 32 bytes) towards 0.18 / that mean, and writes the result to a second buffer (predicate_out: 0 and 4 of the last frame, 8 and 12 of this
+// one, each with its reciprocal) and to a texture of one texel. A black post hangs right before the right eye; from the left one it is seen at the side.
+[numthreads(1, 1, 1)] void expose_measure() {
+  float sum = 0, all = 0;
+  for (uint i = 0; i < 64 * 36; ++i) {
+    const float2 ndc = (float2(i % 64, i / 64) + .5) / float2(64, 36) * float2(2, -2) + float2(-1, 1);
+    const float3 v = float3(ndc.x / scene[28].x, ndc.y / scene[29].y, -1), ray = float3(dot(scene[4].xyz, v), dot(scene[5].xyz, v), dot(scene[6].xyz, v));
+    const float at = scene[57].x + ray.x * .3 / abs(ray.y), weight = exp(-6 * dot(ndc, ndc));
+    sum += weight * log(at > 10.05 && at < 10.15 ? .02 : asfloat(small.x)), all += weight;
+  }
+  visible_out[0] = asuint(exp(sum / all));
+}
+[numthreads(1, 1, 1)] void expose_last() { predicate_out.Store2(0, predicate_out.Load2(8)); }  // what the frame before had
+[numthreads(1, 1, 1)] void expose() {
+  const float measured = asfloat(visible_out[0]), aim = .18 / max(measured, 1e-4), was = asfloat(args_out.Load(0));
+  const float now = was > 0 && !small.y ? exp2(lerp(log2(was), log2(aim), .06)) : aim;  // small.y: a cut, which begins anew
+  args_out.Store4(0, asuint(float4(now, 0, aim, measured)));
+  args_out.Store(20, asuint(log2(983.52 / now)));
+  predicate_out.Store2(8, asuint(float2(now, 1 / now)));
+  image_out[uint2(0, 0)] = now;
+}
+float stops(float x) { return saturate((log2(max(x, 1e-6)) + 2) / 8); }
+float4 exposed(F i) : SV_Target { return float4(stops(image.Load(int3(0, 0, 0)).x), stops(asfloat(seen[0])), stops(1 / max(asfloat(seen[3]), 1e-6)), 1); }
 // EYES_FIGURE: what a figure's skinning gives: other places in each frame, the same for both eyes.
 [numthreads(4, 1, 1)] void skin(uint3 id : SV_DispatchThreadID) { history_out[id.x] = float4(9 + id.x * .5, 12, 2 + small.x % 8 * .1, 1); }
 // EYES_PARTICLES=1: particles as Resynced's splashes. They are born where the depth that the eye's own camera sees says, by a camera in a block that no
