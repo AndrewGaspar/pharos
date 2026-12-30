@@ -1366,8 +1366,9 @@ unsigned cam_filter(ID3D11DeviceContext* ctx, CamStage stage, UINT start, UINT n
         MainView& mv = cs->main;
         mv.valid = true;
         // The flat HUD: a camera of its own at the origin, with everything on a plane 2.5 m ahead (Origins). It lies on
-        // the glass: moved like the scene it stood in front of it, by a distance that follows the viewer's head.
-        const bool flat_hud = title::origins && !src[kEyePos].x && !src[kEyePos].y && !src[kEyePos].z;
+        // the glass: moved like the scene it stood in front of it, by a distance that follows the viewer's head. Parallel eyes
+        // have no glass (all of the scene stands in front of the display), so there it keeps its 2.5 m.
+        const bool flat_hud = title::origins && geometry.convergence > 0 && !src[kEyePos].x && !src[kEyePos].y && !src[kEyePos].z;
         memcpy(mv.vp, src + kViewProj, sizeof(mv.vp));
         memcpy(mv.vpp, src + kViewProjPrev, sizeof(mv.vpp));
         float m00 = src[kProj].x;

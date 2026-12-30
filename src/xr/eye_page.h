@@ -108,6 +108,7 @@ class SeatFinder {
   enum Result { nothing, found, gave_up };
 
   void ask() { asked_ = true, begun_ = -1; }
+  void cancel() { asked_ = false; }
   // Every picture, asked or not.
   Result step(const head::Eyes& eyes, double now) {
     if (!eyes.tracking) seen_ = now, n_ = 0;

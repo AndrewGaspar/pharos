@@ -134,11 +134,12 @@ const Flat* window_fault(HWND hwnd, unsigned width, unsigned height, const Shown
 // focus, so nothing is done then; it also calls SetForegroundWindow on the way, which changes nothing if it's in front.
 void move_to_shown(HWND hwnd, unsigned width, unsigned height, double now) {
   static MoveToShown move;
-  static double looked = -1, changed = now;
+  static double looked = -1, changed = now, moved = now;
   static Shown was;
   static RECT rect{};
   static bool wrong = false;
-  if (move.tries() == MoveToShown::kTries && !wrong) return;
+  // Nothing is left to do after the last try; for a while longer it is watched whether that one helped.
+  if (move.tries() == MoveToShown::kTries && (!wrong || now - moved > 10)) return;
   if (looked >= 0 && now - looked < .25) return;
   looked = now;
   const Shown at = shown_display();
@@ -156,6 +157,7 @@ void move_to_shown(HWND hwnd, unsigned width, unsigned height, double now) {
     return;
   }
   const RECT& m = to.now;
+  moved = now;
   ACO_LOG("display: the game is laid out for another monitor; moving its window from %ld,%ld to %s at %ld,%ld %ldx%ld (%d of %d)", r.left, r.top,
           at.name, m.left, m.top, m.right - m.left, m.bottom - m.top, move.tries(), MoveToShown::kTries);
   SetWindowPos(hwnd, nullptr, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);

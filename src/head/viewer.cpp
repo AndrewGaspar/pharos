@@ -61,8 +61,17 @@ void look_for_recentre(const HeadConfig& c, bool pressed) {
   static std::string last = c.recentre;  // what stands there at the start was done long ago
   const std::string now = std::exchange(last, c.recentre) == c.recentre ? "keep" : c.recentre;
   if (now == "here" || now == "middle") quiver_changed(quiver_sdk(), "head.recentre", "keep", 1);
-  if (c.viewer != "eyes" || c.mode == "off") return;
-  if (now == "middle") return set_centre({}, "the middle is in front of the display again");
+  if (c.viewer != "eyes" || c.mode == "off") {
+    if (now != "keep") ACO_LOG("head: recentre=%s does nothing: it needs the window view and viewer=eyes", now.c_str());
+    return;
+  }
+  if (now == "middle") {
+    {
+      std::lock_guard guard(g_seat_lock);
+      g_finder.cancel();
+    }
+    return set_centre({}, "the middle is in front of the display again");
+  }
   if (!pressed && now != "here") return;
   std::lock_guard guard(g_seat_lock);
   g_finder.ask();
