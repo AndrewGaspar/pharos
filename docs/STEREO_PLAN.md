@@ -1001,13 +1001,15 @@ constant other lens at byte 640: at most 8 pixels differ from a camera beside th
 that only the right eye marks as to be unloaded stays loaded, nobody takes the mark back, and `MPHCullClusters` counts it as missing. Pieces are only unloaded when the memory for them is full, which fits that it came after a second load. *Not seen in the game:* the two tables apart.
 
 *Cure:* `[eyes] share=streaming`, off by default: that pass runs once, and the right eye gets the whole table every frame, 4 MB. Pieces that only the right eye sees at its edge get the left eye's priority. `[eyes] streaming_check=N`, for the lab, logs every N
-frames how many pieces differ between the tables and how many are there for one eye only. With the cure off that has to rise above 0 in a flight, or the explanation is wrong. *Not run in the game.*
+frames how many pieces differ between the tables and how many are there for one eye only. With the cure off that has to rise above 0 in a flight, or the explanation is wrong. With it on it may still be above 0 without refuting anything: it is
+measured between two frames, and a later pass can write the same bits for each eye. The line also gives how many of the left eye's pieces are in each state; 6, to be unloaded, only comes up once the game's memory for them is full. *Not run in the game.*
 
 ### More than one hand-over in a command list (30 December 2026)
 
 *Found by reading, dev.7 to dev.11:* what runs once goes to the right eye through one buffer on the card, and each time from its beginning. The right list only runs when the left one is through, so if a list handed over twice, the right eye found the second
 contents both times: wrong bytes where the buffers differ. In all captured frames the listed splash passes stand together, and r26 logged one copy a frame; for plants there is no capture. *Cure:* each hand-over takes the place behind the last one, each
-kind has a buffer of its own, and if it can't grow the pass runs for both eyes, with a line in the log. `share=` isn't to be used with dev.7 to dev.11.
+kind has a buffer of its own, and if it can't grow the pass runs for both eyes, with a line in the log. `share=` isn't to be used with dev.7 to dev.11. In the test program (software driver, 30 December) dev.10's DLLs fail all the new
+cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one list, two of different ones, a buffer that has to grow in between, no room, and lists that are submitted in another order than they were recorded in. With the cure at most 8 pixels differ, by 1 of 255.
 
 ### Near things smeared in the right eye by the motion blur (30 December 2026)
 
@@ -1015,8 +1017,8 @@ In flights of 29 and 30 December palm leaves and an awning less than about 3 m a
 vectors aren't it: both eyes' motion textures of 8 recorded frames agree (measured). `CalculateBlurParams*` takes a place from the depth with rows 83 to 86 of the main block, which move, asks a matrix
 in its own block (space 5, rows 0, 1 and 3) where that was, and changes the blur's strength where the answer is further from the motion texture than a threshold (static, from the shader). That matrix
 didn't move, so in the right eye the answer is wrong by the whole offset, which only near things have enough of. The rule `blur` moves it. Whether it is the last frame's camera or this one's isn't known
-from a capture; the search by value tells them apart. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind is compared
-with a camera beside the left one, with the group and without.
+from a capture; the search by value tells them apart. **Not shipped on and not seen in the game**: the group has to be named in `[eyes] groups=`. In the test program a pass of the same kind differs from
+that of a camera beside the left one in up to 684 pixels without the group, and with it in at most 8, by 1 of 255 (software driver, 30 December).
 
 ### The interface, written down for some frames (30 December 2026)
 

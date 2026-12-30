@@ -130,6 +130,8 @@ made_again() { local n; n=$(grep -c "the right eye's DLSS: Success" "$work/$1/an
 generated() {  # for frames() and hud()
   export EYES_SHOWN=1 EYES_DLSS=10 EYES_PACE=48 EYES_APART=0.1
   shown() { local name=$1 all code=0; shift; all=$(python3 -I "$root/tools/lab/eyes-generated" "$work/$name" "$@") || code=1; sed 's/^/  /' <<< "$all"; [[ $code == 0 || -n $broken ]] || ! slowed "$name" || code=0; return $code; }
+  # At least so many cameras compared with EYES_APART and EYES_SCREEN, which have to say what the settings do, and none off. Not asked of frames-shared, whose eyes share
+  # a history on purpose.
   cameras() { local n off; read -r n off <<< "$(sed -n 's/.*; \([0-9]*\) cameras checked, off by at most \([0-9.]*\).*/\1 \2/p' "$work/$1/output.txt")"; [[ -n ${off:-} && $n -ge $2 ]] && awk "BEGIN {exit !($off < 0.0005)}"; }
   readout() { sed -n 's/.*frame generation in 3D: \(.*[^\r]\)\r*$/\1/p' "$work/$1/"{anvil12-eyes,sternlight}.log 2>/dev/null | paste -sd'|'; }
   on='stereo=1 after=40 distance=0.1 dlss=1 show=sbs hz=1000 generate=1'
@@ -281,8 +283,8 @@ frames() {
   shown frames-3d-off --multiplier 1 --from 102 --until 118 && shown frames-3d-off --multiplier 4 --from 190 && [[ $(grep -c '^generator' "$work/frames-3d-off/output.txt") == 4 ]] || bad "3D switched off and on: the generated frames are wrong"
   EYES_SCRIPT='80:generate=0 120:generate=1' run frames-off "$on multiplier=4" picture 200 0 eye
   shown frames-off --multiplier 1 --from 98 --until 120 && shown frames-off --multiplier 4 --from 146 && [[ $(grep -c '3D goes off\|starts again' "$work/frames-off/anvil12-eyes.log") == 0 ]] || bad "generation switched off and on again is wrong, or 3D suffers"
-  EYES_SCRIPT='80:distance=0.2' run frames-moved "$on multiplier=4" picture 160 0 eye
-  shown frames-moved && shown frames-moved --multiplier 4 --from 102 && [[ $(grep -c 'the history begins' "$work/frames-moved/anvil12-eyes.log") == 2 ]] || bad "after a change of distance the history doesn't begin anew"
+  EYES_APART=0.1,0.2 EYES_SCRIPT='80:distance=0.2' run frames-moved "$on multiplier=4" picture 160 0 eye
+  shown frames-moved && shown frames-moved --multiplier 4 --from 102 && [[ $(grep -c 'the history begins' "$work/frames-moved/anvil12-eyes.log") == 2 ]] && cameras frames-moved 200 || bad "after a change of distance the history doesn't begin anew"
   # A load: the right eye starts again for new buffers; and frames without DLSS, as in a menu.
   EYES_NEW=80 run frames-again "$on multiplier=4" picture 200 0 eye
   said frames-again 'the right eye starts again' && shown frames-again --multiplier 4 --from 150 || bad "after the right eye has started again the generated frames are wrong"
@@ -342,11 +344,12 @@ frames() {
   EYES_RAYS=80 EYES_RAYS_END=90 run frames-rays "$on multiplier=4 tracing=0" picture 160 0 eye
   shown frames-rays && shown frames-rays --until 78 --multiplier 4 && shown frames-rays --from 82 --until 90 --multiplier 1 && ! said frames-rays 'frames behind' || bad "ray tracing that begins disturbs the generated frames"
   # The mod's own switch, with the names that all games share. Without 3D nothing is generated.
-  EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=0' picture 160 0 eye
-  shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
+  # At the distance and with the screen that are shipped, so the generator's cameras are looked at here too.
+  EYES_APART=0.065 EYES_SCREEN=4 EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=0' picture 160 0 eye
+  shown frames-mod --multiplier 1 --from 50 --until 58 && shown frames-mod --multiplier 3 --from 64 && cameras frames-mod 180 && [[ $(readout frames-mod) == *'on, 3x' ]] || bad "the mod with its own switch doesn't generate what the game's menu says: $(readout frames-mod)"
   # As on Quiver's page: its own multiplier, live, with the game's own generation off in the menu.
-  EYES_SCRIPT='100:fg.multiplier=3' MOD=1 EYES_INI=sternlight.ini run frames-mod-own 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=2' picture 160 0 eye
-  shown frames-mod-own --multiplier 2 --from 60 --until 99 && shown frames-mod-own --multiplier 3 --from 120 && [[ $(readout frames-mod-own) == *'on, 2x|on, 3x' ]] || bad "the mod doesn't follow the multiplier of its own settings: $(readout frames-mod-own)"
+  EYES_APART=0.065 EYES_SCREEN=4 EYES_SCRIPT='100:fg.multiplier=3' MOD=1 EYES_INI=sternlight.ini run frames-mod-own 'mode=sbs tracing=1 groups=main,own after=40 enabled=1\ntarget_hz=1000 multiplier=2' picture 160 0 eye
+  shown frames-mod-own --multiplier 2 --from 60 --until 99 && shown frames-mod-own --multiplier 3 --from 120 && cameras frames-mod-own 200 && [[ $(readout frames-mod-own) == *'on, 2x|on, 3x' ]] || bad "the mod doesn't follow the multiplier of its own settings: $(readout frames-mod-own)"
   EYES_MENU='60:3' MOD=1 EYES_INI=sternlight.ini run frames-mod-off 'mode=sbs tracing=1 groups=main,own after=40' picture 160 0 eye
   shown frames-mod-off --multiplier 1 && said frames-mod-off '3D is on from frame' || bad "the mod generates frames though its switch is off"
   run frames-2d "stereo=0 dlss=1 generate=1 multiplier=4" picture 120 0 eye
@@ -358,7 +361,8 @@ frames() {
     EYES_FREEZE=1 EYES_SCREEN=2 EYES_CHECK=11 run frames-torn "$on multiplier=4 convergence=2 fault=torn" picture 120 0 eye
     shown frames-torn --multiplier 4 --marked 600 && bad "nobody notices that motion and depth aren't moved with the picture"
     broken=
-    EYES_NEW=60 EYES_RESIZE=70 gpu_validated run frames-validated "$on multiplier=4 convergence=2" picture 110 0 eye || bad "the validated run with generated frames"
+    EYES_SCREEN=2 EYES_NEW=60 EYES_RESIZE=70 gpu_validated run frames-validated "$on multiplier=4 convergence=2" picture 110 0 eye || bad "the validated run with generated frames"
+    cameras frames-validated 100 || bad "in the validated run the generator is told of a wrong camera"
     states frames-validated
   fi
   unset EYES_SHOWN EYES_DLSS EYES_PACE EYES_APART

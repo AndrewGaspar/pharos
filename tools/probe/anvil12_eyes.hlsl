@@ -247,7 +247,8 @@ static const uint pieces = 16;
 [numthreads(64, 1, 1)] void stream_show(uint3 id : SV_DispatchThreadID) {
   const uint p = id.x / 4, k = id.x % 4;
   const bool there = (args_out.Load(32 + p * 20) & 0x60000000) == 0x20000000;
-  history_out[id.x] = float4(8.4 + p % 8 * .5, 12, 1.2 + p / 8 * 1.2 + k * .25, there ? 1 : 0);
+  // Four strips over one another, each at a depth of its own: in one plane rounding would decide which one is seen.
+  history_out[id.x] = float4(8.4 + p % 8 * .5, 12 + k * .05, 1.2 + p / 8 * 1.2 + k * .25, there ? 1 : 0);
 }
 // EYES_FIGURE: what a figure's skinning gives: other places in each frame, the same for both eyes.
 [numthreads(4, 1, 1)] void skin(uint3 id : SV_DispatchThreadID) { history_out[id.x] = float4(9 + id.x * .5, 12, 2 + small.x % 8 * .1, 1); }

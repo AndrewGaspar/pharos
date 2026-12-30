@@ -843,18 +843,22 @@ int picture(UINT frames, double stand, const char* file) {
       if (const UINT now = got(); std::exchange(last, now) != now) printf("Reflex, frame %u: at least %u us\n", frame, now);
     }
   };
-  // What the generator was told of each eye's camera, against where this program's camera stands. EYES_APART, EYES_SCREEN: the distance and the screen's. With two
+  // What the generator was told of each eye's camera, against where this program's camera stands. EYES_APART, EYES_SCREEN: the distance and the screen's, which have to be the settings' (tools/lab/eyes-test). With two
   // of these (2,1.25) the screen moves on the way, and the matrix to the frame before has to know both.
   struct Told {
     float to_clip[16], from_clip[16], to_before[16], from_before[16], place[3], up[3], right[3], ahead[3], near_plane, far_plane, tall, shape;
     UINT calls, reset;
   };
+  // camera_off: the largest difference of any number that is compared, whatever it is: metres for places, halves of the picture's width or height for points in it.
+  // It only means something if EYES_APART and EYES_SCREEN say what the run's settings do.
   double camera_off = 0, worst_camera = 0;
   UINT cameras = 0, begun_anew = 0;
   const auto check_cameras = [&](UINT frame) {
     static const auto told_of = reinterpret_cast<BOOL (*)(int, void*)>(GetProcAddress(GetModuleHandleW(L"_nvngx.dll"), "standin_told"));
     static UINT seen_calls[2];
-    const double apart = getenv("EYES_APART") ? atof(getenv("EYES_APART")) : 0, screen_at = getenv("EYES_SCREEN") ? atof(getenv("EYES_SCREEN")) : 0;
+    static double apart = getenv("EYES_APART") ? atof(getenv("EYES_APART")) : 0;
+    static const char* wider = getenv("EYES_APART") ? strchr(getenv("EYES_APART"), ',') : nullptr;  // 0.1,0.2: the distance changes on the way, once and for good
+    const double screen_at = getenv("EYES_SCREEN") ? atof(getenv("EYES_SCREEN")) : 0;
     const auto f = camera_at(frame);
     const auto part_at = [&](double metres, double zoom = 1) { return metres > 0 ? std::lround(fx * zoom * apart / metres * W / 4) / double(W) : 0; };
     const char* second = getenv("EYES_SCREEN") ? strchr(getenv("EYES_SCREEN"), ',') : nullptr;
@@ -862,6 +866,8 @@ int picture(UINT frames, double stand, const char* file) {
     for (int eye = 0; eye < 2; ++eye) {
       Told t;
       if (!told_of || !told_of(eye, &t) || t.calls == seen_calls[eye]) continue;
+      if (const auto off = [&](double x) { const auto there = f.now.beside(x); return std::abs(t.place[0] - there.eye[0]) + std::abs(t.place[1] - there.eye[1]); }; wider && eye && off(atof(wider + 1)) < off(apart))
+        apart = atof(std::exchange(wider, nullptr) + 1);
       double part = part_at(screen_at, f.zoom);
       const double told = (eye ? 1 : -1) * t.to_clip[8] / (2 * t.to_clip[11]);
       if (second && std::abs(told - part_at(atof(second + 1))) < std::abs(told - part)) part = part_at(atof(second + 1));
@@ -899,8 +905,9 @@ int picture(UINT frames, double stand, const char* file) {
       }
       for (int i = 0; i < 3; ++i) camera_off = std::max(camera_off, std::abs(t.place[i] - now.eye[i]));
       if (static int said = 0; camera_off > 0.0005 && said < 4)
-        ++said, printf("frame %u, eye %d: the camera is off by %.5f, at %.4f %.4f %.4f instead of %.4f %.4f %.4f\n", frame, eye, std::exchange(camera_off, 0), t.place[0], t.place[1], t.place[2], now.eye[0], now.eye[1], now.eye[2]), worst_camera = 1;
+        ++said, printf("frame %u, eye %d: the camera is off by %.5f, at %.4f %.4f %.4f instead of %.4f %.4f %.4f\n", frame, eye, camera_off, t.place[0], t.place[1], t.place[2], now.eye[0], now.eye[1], now.eye[2]);
       camera_off = std::max({camera_off, std::abs(t.near_plane - .1), std::abs(t.shape - fy / fx), std::abs(std::tan(t.tall / 2) * fy * f.zoom - 1)});
+      worst_camera = std::max(worst_camera, std::exchange(camera_off, 0));
       ++cameras;
     }
   };
@@ -1804,7 +1811,7 @@ int picture(UINT frames, double stand, const char* file) {
     const auto start = GetTickCount64();
     const auto left_over = chain.Reset();
     if (left_over) printf("FAILED: %lu references to the swapchain are left\n", left_over), give_up();
-    printf("eyes generated: the swapchain went in %u ms; %u cameras checked, off by at most %.5f\n", UINT(GetTickCount64() - start), cameras, std::max(camera_off, worst_camera));
+    printf("eyes generated: the swapchain went in %u ms; %u cameras checked, off by at most %.5f\n", UINT(GetTickCount64() - start), cameras, worst_camera);
     shown::write("shown.txt");
   }
   CHECK(dev->GetDeviceRemovedReason());
