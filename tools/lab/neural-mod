@@ -23,5 +23,8 @@ tone=0.3
 structure=0.7
 auto_mask=1
 skin=0.5
+feed=bytes
+history=1
+depth=1
 I
 echo "$to: $(ls "$to" | tr '\n' ' ')"

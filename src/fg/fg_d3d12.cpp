@@ -614,6 +614,10 @@ bool init(ID3D11Device* dev) {
   NVSDK_NGX_FeatureCommonInfo common{};
   common.PathListInfo.Path = paths;
   common.PathListInfo.Length = 1;
+#ifdef PHAROS_NEURAL  // if DLSS 5 is refused, NGX's own words
+  common.LoggingInfo.LoggingCallback = [](const char* text, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) { ACO_LOG("ngx| %.*s", int(strcspn(text, "\r\n")), text); };
+  common.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
+#endif
   t0 = now_us();
   NVSDK_NGX_Result r = init_fn(kAppId, dir.c_str(), S.d12, NVSDK_NGX_Version_API, &common);
   ACO_LOG("fg12: NVSDK_NGX_D3D12_Init -> %s (%.1f s)", ngx::result_str(r), (now_us() - t0) / 1e6);
@@ -2282,6 +2286,15 @@ bool fg12_supported(uint32_t vendor) {
 #endif
   return vendor == 0x10de;
 }
+
+#ifdef PHAROS_NEURAL
+int fg12_device(ID3D12Device** out) {
+  const int state = P.init_state;
+  if (state == 2 && S.fsr) return 3;  // FSR generates on Direct3D 11
+  if (state == 2) *out = S.d12;
+  return state;
+}
+#endif
 
 #ifdef ANVIL11_FG
 std::mutex& fg12_ngx_bootstrap_gate() { return g_ngx_bootstrap_gate; }

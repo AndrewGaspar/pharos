@@ -28,7 +28,7 @@ else:
     for f in sorted(folder.glob('*.rgba')):
         after = np.fromfile(f, np.uint8).reshape(h, w, 4)
         Image.fromarray(after[..., :3]).save(f.with_suffix('.png'))
-        if f.stem != 'moving':
+        if f.stem not in ('moving', 'half-exposure'):
             Image.fromarray(np.hstack([before[:, :w // 2, :3], after[:, w // 2:, :3]])).save(folder / f'{f.stem}-half.png')
             d = after[..., :3].astype(int) - before[..., :3]
             print(f'{f.stem}: brightness {d.mean():+.1f}, mean change {np.abs(d).mean():.1f}, the most changed hundredth {np.percentile(np.abs(d).max(2), 99):.0f} or more')

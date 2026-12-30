@@ -7,6 +7,9 @@
 
 struct _GUID;
 struct ID3D11Texture2D;
+#ifdef PHAROS_NEURAL
+struct ID3D12Device;
+#endif
 
 namespace aco {
 struct FgStereoInputs;
@@ -107,5 +110,9 @@ bool fg12_generating();
 // [fg] mode=d3d12 can run on an adapter of this PCI vendor: DLSS-G needs NVIDIA, FSR 3.1 ([fg] backend
 // auto or fsr) runs anywhere.
 bool fg12_supported(uint32_t vendor);
+#ifdef PHAROS_NEURAL
+// The Direct3D 12 device with NGX started on it, for DLSS 5 (neural/pass.cpp). 0 not started, 1 starting, 2 ready (*out, borrowed), 3 there is none.
+int fg12_device(ID3D12Device** out);
+#endif
 
 } // namespace aco
