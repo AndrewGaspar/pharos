@@ -1400,9 +1400,9 @@ int picture(UINT frames, double stand, const char* file) {
       for (UINT k = 0; k < things; ++k) {
         const auto& o = objects[k + 8];
         D3D12_RAYTRACING_INSTANCE_DESC thing{{{o.size, 0, 0, o.at[0] + (frozen ? 0 : .1f * float(frame / 16 % 3))}, {0, 1, 0, o.at[1]}, {0, 0, o.size, o.at[2]}}, std::min(k, 4u), 0xff, 0, 0, low->GetGPUVirtualAddress()};
-        const auto first = camera_at(0).eye;
+        const auto first = camera_at(0).now;
         const bool rides = boxes >= 5 && k % 2;
-        for (int i = 0; i < 3 && (boxes == 1 || boxes >= 5); ++i) thing.Transform[i][3] = float(o.at[i] + (rides ? eye[i] - first[i] : 0) - (boxes == 6 ? 0 : eye[i]));
+        for (int i = 0; i < 3 && (boxes == 1 || boxes >= 5); ++i) thing.Transform[i][3] = float(o.at[i] + (rides ? eye[i] - first.eye[i] : 0) - (boxes == 6 ? 0 : eye[i]));
         memcpy(mapped + things_at + (boxes >= 5 ? (k + frame) % things : k) * sizeof(thing), &thing, sizeof(thing));
       }
       l->CopyBufferRegion(instances.Get(), 0, upload.Get(), things_at, things_size);
