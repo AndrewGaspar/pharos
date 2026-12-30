@@ -1596,6 +1596,46 @@ Option `stereo.max_crossed`, percent of the picture's width, 0 = off (then nothi
 
 **Left out, on purpose:** moving the screen toward the subject. With 2 % both ways it would have put the close-up at -38 and 38 instead of -58 and 21, the same depth in all, and it changes the shift, which restarts the generator. Left out as well: easing, and the eight remembered shots. If the person finds the limit too weak or notices steps, easing is the next thing, and it needs a `b` that can change without the wait.
 
+### The limit in play: the eyes glide (design, 30 December 2026)
+
+*Not built.* The rule above acts only at a cut. In play, with the camera turned so that Edward stands right in front of it, his arm is 6.3 % of the width out of the screen (r36, *measured* in the pairs: 5.5 to 6.3 % in three of five taken near people, 1.35 % while aiming). By the
+formula that is 0.67 m. 3 % would need 31 instead of 65 mm and halve the whole scene's depth, 5 % needs 51 mm. So play gets a limit of its own.
+
+**First: can the distance change in every frame, without waiting for the card? By the code, yes, with one case left to count.** Today a new distance makes every kept block be written anew where it lies, also while the card may read it; that is why `follow()` waits. A glide needs three cases instead:
+
+| A block that holds the camera | In a glide |
+|---|---|
+| its content is new | takes the new distance. The game has just written there, so the card is done with it; the right eye's copy is written at that moment today too |
+| the same content, but the last frame that read it is through (a fence for each frame) | is written anew, safely |
+| the same content, and a frame still on its way reads it | **stays as it is, never written.** It lags behind by the steps since |
+
+The third case can only come up while the camera stands still, and only with a block that has neither time nor jitter in it. Whether Resynced has any isn't known. So the base counts them in every frame, and the next step waits until there are none: the lag is never more than one step, at most 1 mm. If they never go away,
+the glide stands still and the log says so. **The count is the first thing to build**, as a line for the lab that changes nothing in the picture, together with how many rows aren't known as this or the last frame's. If it isn't 0 in the game, this design has to change before the rest is built.
+
+**What belongs to the frame before** has to use that frame's distance: the rows marked so (`Field::before`), and the right eye's last camera in what the generator is told (`tell()`). Then motion vectors hold the glide, and neither DLSS nor the generator begins anew. The change of the shift is in the motion copies already.
+*A trap (static):* `camera::find` tells the two frames' rows apart by their values. While the camera stands still they are the same, and all count as this frame's. Today that is harmless, as both get the same distance; in a glide the motion of near things would be wrong by up to about 2 of 3840 pixels (calculated: 0.67 m, 0.45 mm a frame).
+So the base has to remember for each shader's row which frame it belongs to, as seen while the camera moves; a row not seen yet holds the glide back.
+
+**When it moves** (after CONTROL's `comfort.h`, the part for play). Each frame the newest look that the card has finished gives `Zn`, and with that look's lens the distance `most` at which it reaches the limit.
+
+1. *Closer together:* only if the limit was exceeded without a break for 0.5 s. The aim is the largest `most` of that time, so whoever walks past quickly changes nothing.
+2. *Back:* only after 3 s with 15 % of room to spare, over about 3 s. Between the two nothing moves, so nothing pumps.
+3. *The glide* takes about 1 s, starts and ends softly, and never takes more than 1 mm in a frame. At its end the distance is exactly the aim, and with nothing near exactly the set one.
+4. *Longer lens than in play:* without a cut, as in aiming, the distance is held. After a cut the rule above decides alone. The step back to play after half a second becomes a glide.
+5. *A cut into play* begins with the set distance, as today.
+
+**Lab keys in `[eyes]`, read live:** `play_crossed=0` (percent; 0 = off, first value to try 5), `play_wait=0.5`, `play_glide=1`, `play_back_wait=3`, `play_back=3` (seconds), `play_part=5` (percent of the 18 x 60 places that have to be nearer). With `play_crossed=0` or `max_crossed=0` everything takes today's path.
+
+**What stays right:** crosshair and HUD lie at the screen's distance and don't depend on `b`; while aiming `b` is held, so the target doesn't move behind the crosshair. Nothing new runs on the card.
+
+**Not sure yet**
+- *Does the measure see the arm?* In the pairs only 12 of 695 and 18 of 745 blocks are over 3 %, a lower limit because smooth cloth doesn't match. If less than 5 % of the places are near, `play_part` has to be lower. The line with the count also logs `Zn` at 2, 5 and 10 %.
+- *The shift is whole pixels.* From 65 to 51 mm it changes by about 10 of 3840, one at a time. If that is seen as a tremble, the shift needs parts of a pixel.
+- *The feel.* The person decides about limit and speeds in the game.
+
+**Tests.** The decision alone, without a card: somebody walks past, stays, sways around the limit, a cut, a long frame, the keys at 0. In the test program: a distance that follows a list, each frame against a camera beside the left one at that frame's distance, with DLSS's stand-in and generated frames; at rest and with the keys at 0
+the picture of today to the bit; the validation layer. Runs that must fail: the frame before with this frame's distance; a planted block of the third case that is moved on regardless; a glide at rest without the memory of the rows. **Order:** the count and `Zn` in the log; a game run; then the glide.
+
 ### Flat while the lens changes (found 30 December, dev.8 to dev.10's first build)
 
 **Measured** in the recording and the log of the evening of 30 December. While the game changes its lens, the right eye isn't moved: coast and near mast both have the offset of infinity (-20.5 pixels of 1920), and the shift stays the old lens's.
