@@ -13,8 +13,8 @@ side, VSync and caps off, at one spot in Discovery Tour. A LAUNCH is one start o
   widthfsr  a start with FSR, window Quality and width Quality                                                       about 4
 Several go one after the other; the first that doesn't end well is the last. GPU time = the GPU's use x the frame time.
 It starts only what tools/lab/hang_record.py lets through (see tools/lab/marker-look), with the settings of the profile the hang was
-found with. A new NVIDIA Xid, or no frame rate in the log for 12 s, is one: only the instance is stopped. Every 10 s:
-nobody may play (--beat, --free). Before each launch: 14 GB of memory must be free. The instance must be down, yours, net=quiver-only, without a graphics profile; it gets
+found with. A new NVIDIA Xid, no picture for 3 s (10 s while NVIDIA's library for Frame Generation loads) or no frame rate in the
+log for 12 s is one: only the instance is stopped. Every 10 s: nobody may play (--beat, --free). Before each launch: 14 GB of memory must be free. The instance must be down, yours, net=quiver-only, without a graphics profile; it gets
 display=3840x2160@165 while this runs and its own display back at the end.
   --mod DIR (build/mod)   the package to run: any with [stereo] eye_size, such as a merged build's build/mod
   --instance NAME (pharos-hang)   --out DIR (build/half-check)   --spot "X Y Z YAW PITCH"
@@ -196,13 +196,19 @@ if why: say("STOP: " + why); sys.exit(4)
 
 # ---- One launch --------------------------------------------------------------------------------------------------
 perf = re.compile(r"perf: ([\d.]+) fps \(([\d.]+) ms avg, ([\d.]+) ms worst\) \| upscale gpu ([\d.]+) ms \[([\w-]+)\] render (\d+x\d+) -> (\d+x\d+)")
+def stalled(text, waited):  # what the log says since the world came: None, "wait", "over" or "hang". waited: seconds since "still no Present" was first seen
+    i = text.rfind("last step: still no Present")  # after 3 s; builds with [debug] last_step
+    if i < 0: return None
+    loads = text.rfind("fg12: D3D12CreateDevice", 0, i)  # NVIDIA's library loads: DLSS then waits for it, 6.8 s in r35
+    if loads < 0 or "(init thread, " in text[loads:i]: return "hang"
+    return "over" if "last step: going on after" in text[i:] else "wait" if waited < 7 else "hang"
 class Launch:
     def __init__(self, name):
         self.name, self.dir, self.set, self.steps = name, out / name, base | starts[name], []
         if self.dir.exists(): shutil.rmtree(self.dir)  # only the last try of a launch is kept
         self.dir.mkdir(parents=True)
         self.began, self.folder, self.over, self.ended, self.world = time.time(), None, None, threading.Event(), False
-        self.seen, self.seen_at, self.still, self.quiet = 0, time.time(), None, 0
+        self.seen, self.seen_at, self.still, self.quiet, self.stood = 0, time.time(), None, 0, None
     def guard(self):  # beside everything else: the lab's commands can take minutes
         while not self.ended.wait(10):
             try:
@@ -217,7 +223,12 @@ class Launch:
     def check(self):
         if self.over: raise self.over
         text = self.log(); n = len(perf.findall(text))
-        if self.world and "last step: still no Present" in text[self.quiet:]: raise Stop(5, "no Present for 3 s")  # builds with [debug] last_step
+        if self.world and (now := stalled(text[self.quiet:], time.time() - (self.stood or time.time()))):
+            if now == "hang": raise Stop(5, f"no Present for {'10 s, with a library loading' if self.stood else '3 s'}")
+            if now == "wait": self.stood = self.stood or time.time()
+            else:
+                ms = re.findall(r"last step: going on after (\d+) ms", text[self.quiet:])[-1]; self.stood, self.quiet = None, len(text)
+                if self.steps: self.steps[-1]["notes"].append(f"stood still for {ms} ms, then went on")
         if n != self.seen: self.seen, self.seen_at = n, time.time()
         elif self.world and time.time() - self.seen_at > 12:
             state = lab("status", I, "--json", timeout=20)[1]
