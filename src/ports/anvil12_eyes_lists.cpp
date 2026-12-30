@@ -249,12 +249,12 @@ void WINAPI pipeline_set(L* self, ID3D12PipelineState* pipeline) {
   Fault fault;
   set_pipeline(*l, pipeline), real<&L::SetPipelineState>(l->right.Get(), pipeline);
 }
-// Whether this is a pass, of the simulation, the plants or the streaming, that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
+// Whether this is a pass, of the simulation, the plants, the streaming or the exposure, that the right list leaves out. Asked before the left list gets it. Each pass is judged for itself: one that
 // can't be shared runs for both eyes, from what the ones before it have left.
 bool runs_once(List& l) {
   const auto& s = l.stage[1];
   if (l.pipeline && !l.pipeline->same.empty() && s.root) particles::same_for_both(*l.pipeline, *s.root, s.values);
-  if (l.pipeline && l.pipeline->once.kind == rows::streaming && g_set.streaming_check && s.root) particles::look(*l.pipeline, *s.root, s.values);
+  if (l.pipeline && particles::checked(l.pipeline->once.kind) && s.root) particles::look(*l.pipeline, *s.root, s.values);
   if (l.pipeline && !l.pipeline->once.writes.empty() && particles::on(l.pipeline->once.kind)) {
     if (l.shared.kind != l.pipeline->once.kind) settle(l);
     if (l.type != D3D12_COMMAND_LIST_TYPE_DIRECT || l.predicated || !s.root) EYES_NOTE_OF(l.pipeline->once.kind, "a pass that could run once is on another kind of list, or under a condition: it runs for both eyes (%s)", l.pipeline->shaders.c_str());
