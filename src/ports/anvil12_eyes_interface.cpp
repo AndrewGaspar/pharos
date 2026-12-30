@@ -333,12 +333,13 @@ void camera(const float* block, UINT count) {  // the main camera's block, as th
 }
 void frame(UINT width, UINT height) {  // at a present: g_frame has just been counted up
   if (!keeps()) return;
+  const float distance = moving().distance, screen = convergence();  // before the lock: these wait for a submission, and a submission waits for this lock in camera()
   std::lock_guard guard(g_lock);
   if (g_frame % 256 == 0) std::erase_if(g.contents, [](const auto& x) { return x.first->gone.load(); });
   if (!g_left) return;
   if (g.now.number) g.now.main = g.main, g.frames.push_back(std::move(g.now));
   g.now = {}, g.now.number = g_frame, g.now.ms = ms(), g.now.size[0] = width, g.now.size[1] = height;
-  g.now.distance = moving().distance, g.now.convergence = convergence();
+  g.now.distance = distance, g.now.convergence = screen;
   if (g.bytes > most_written && g_left > 1) ACO_LOG("eyes: the interface is written down for %zu frames only: that is a gigabyte", g.frames.size()), g_left = 1;
   if (!--g_left) finish();
 }
