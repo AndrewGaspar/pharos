@@ -1019,7 +1019,7 @@ Then the upscaler's output, the composite and the UI texture as `half` has them,
 
 `auto` follows what `stereo.output` has already decided, so it needs no display detection of its own. A port lists the values it can do, and until it can do `width`, its `auto` is `window`.
 
-The default stays `window` in each game until that game's own lab check of `width` has passed; then `auto` becomes its default. Saved values aren't changed.
+The default stays `window` in each game until that game's own lab check of `width` has passed; then `auto` becomes its default. In Origins it is the default since v45. Saved values aren't changed.
 
 | Game | There is | Missing | Work | Saves |
 |---|---|---|---|---|
