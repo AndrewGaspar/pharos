@@ -798,22 +798,26 @@ if [[ $what != load ]]; then
     rules=("$main" "$eye" "${drops[@]}")
     EYES_PARTICLES=2 run drops-anew 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 200 0 eye
     said drops-anew 'no longer shared, because a view was written anew' || bad "a view that changes after the pass was recorded isn't noticed"
-    # What one list hands over more than once. The same buffers twice, with a pass between that reads what the first time left; and the lists the other way round.
-    for n in 3 4; do
-      EYES_PARTICLES=$n run drops-twice-beside$n none picture 200 0.1 eye
-      EYES_PARTICLES=$n run drops-twice$n 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
-      same drops-twice$n drops-twice-beside$n 3 || bad "a pass between two of the simulation doesn't see for the right eye what the first of them left ($n)"
-      said drops-twice$n 'splashes, per frame: 4.0 passes run once for both eyes, 4.0 copies' || bad "the case with two copies in a list doesn't have them ($n)"
-    done
-    # Other buffers the second time; a room that has to grow within a list; and one that can't, so the last pass runs for both eyes and the log says so.
-    rules+=("watch particles $(number drop_light) u0/space0")
+  fi
+  # What one list hands over more than once, on a card too. The same buffers twice, with a pass between that reads what the first time left; and the lists the other way round.
+  for n in 3 4; do
+    EYES_PARTICLES=$n run drops-twice-beside$n none picture 200 0.1 eye
+    EYES_PARTICLES=$n run drops-twice$n 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
+    same drops-twice$n drops-twice-beside$n 3 || bad "a pass between two of the simulation doesn't see for the right eye what the first of them left ($n)"
+    said drops-twice$n 'splashes, per frame: 4.0 passes run once for both eyes, 4.0 copies' || bad "the case with two copies in a list doesn't have them ($n)"
+  done
+  # Other buffers the second time; a room that has to grow within a list; and one that can't, so the last pass runs for both eyes and the log says so.
+  rules+=("watch particles $(number drop_light) u0/space0")
+  if [[ $GPU == software ]]; then
     run drops-other 'stereo=1 from_start=1 distance=0.1 share=splashes report=50' picture 200 0 eye
     same drops-other drops-beside 3 || bad "two copies of different buffers in one list: the right eye gets the wrong ones"
-    run drops-narrow 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 200 0 eye
-    same drops-narrow drops-beside 3 || bad "the room for the copies grows within a list: the right eye gets the wrong ones"
-    (( $(grep -c 'on the card to share what runs once (splashes)' "$work/drops-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with a room that has to grow doesn't have one"
-    run drops-full 'stereo=1 from_start=1 distance=0.1 share=splashes fault=full' picture 200 0 eye
-    same drops-full drops-beside 3 && said drops-full 'to copy in one list, too much: it runs for both eyes' || bad "without room for a second copy the pass doesn't run for each eye, or the log doesn't say so"
+  fi
+  run drops-narrow 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 200 0 eye
+  same drops-narrow drops-beside 3 || bad "the room for the copies grows within a list: the right eye gets the wrong ones"
+  (( $(grep -c 'on the card to share what runs once (splashes)' "$work/drops-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with a room that has to grow doesn't have one"
+  run drops-full 'stereo=1 from_start=1 distance=0.1 share=splashes fault=full' picture 200 0 eye
+  same drops-full drops-beside 3 && said drops-full 'to copy in one list, too much: it runs for both eyes' || bad "without room for a second copy the pass doesn't run for each eye, or the log doesn't say so"
+  if [[ $GPU == software ]]; then
     gpu_validated run drops-other-validated 'stereo=1 from_start=1 distance=0.1 share=splashes' picture 60 0 eye || bad "the validated run with several copies in a list"
     gpu_validated run drops-narrow-validated 'stereo=1 from_start=1 distance=0.1 share=splashes fault=narrow' picture 60 0 eye || bad "the validated run with a room that grows"
     rules=("$main" "$eye" "${drops[@]}")
@@ -898,7 +902,7 @@ if [[ $what != load ]]; then
   unset EYES_STREAM
   # An automatic exposure that each eye measures and keeps for itself, with something black right before the right eye. The measure is a camera beside the left one
   # with the left one's exposure. Every run has a cut in frame 90, where the exposure begins anew.
-  # The first three pictures, which `moved` leaves out for the history's sake, count here too: what fades there is off by one level, a wrong exposure by 17 or more.
+  # The first three pictures, which `moved` leaves out for the history's sake, count here too: what fades there is off by one level, a wrong exposure by 24 or more.
   lit() { same "$1" "$2" 3 && PIXELS=1500 LEVELS=1 same "$1" "$2" 0 3; }
   export EYES_EXPOSURE=1; rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
   run expose-plain none picture 200 0 eye
@@ -929,16 +933,22 @@ if [[ $what != load ]]; then
   same expose-tried expose-beside 3 2 && bad "the exposure was shared before it should"
   same expose-tried expose-beside 5 2 || bad "the exposure can't be shared while it runs, or the right eye only glides there"
   same expose-tried expose-beside 9 && bad "the exposure stays shared after it was switched off"
+  # Settings are read at the end of frames 15, 31, ...: this takes effect in frame 176, and the picture of frame 179 is the fourth with the cure.
+  EYES_SCRIPT='165:share=exposure' run expose-soon 'stereo=1 from_start=1 distance=0.1 exposure_check=1' picture 200 0 eye
+  same expose-soon expose-beside 7 1 && bad "the exposure was shared before it should, late in the run"
+  same expose-soon expose-beside 8 1 || bad "four frames after the switch the right eye doesn't have the left one's exposure"
+  [[ $(grep -h 'the exposure: left' "$work/expose-soon/anvil12-eyes.log" | tail -1) == *'the same in both eyes'* ]] || bad "the exposure's last line doesn't say that the eyes have the same"
+  # On a card too: what is new here is the hand-over of a texture.
+  EYES_EXPOSURE=2 run expose-narrow 'stereo=1 from_start=1 distance=0.1 share=exposure fault=narrow' picture 200 0 eye
+  lit expose-narrow expose-beside2 || bad "the exposure in a room that has to grow within a list"
+  (( $(grep -c 'on the card to share what runs once (exposure)' "$work/expose-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with an exposure's room that has to grow doesn't have one"
+  # The texture behind a buffer of 32 bytes: its place in the room, a multiple of 256, has to move on to one of 512.
+  rules=("$main" "$eye" "watch exposure $(number expose) u1/space0,u4/space0,u2/space0")
+  EYES_EXPOSURE=2 run expose-moved 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
+  lit expose-moved expose-beside2 || bad "the exposure's texture between its buffers"
+  [[ $GPU != software ]] || EYES_EXPOSURE=2 gpu_validated run expose-moved-validated 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 60 0 eye || bad "the validated run with the exposure's texture between its buffers"
+  rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
   if [[ $GPU == software ]]; then
-    EYES_EXPOSURE=2 run expose-narrow 'stereo=1 from_start=1 distance=0.1 share=exposure fault=narrow' picture 200 0 eye
-    lit expose-narrow expose-beside2 || bad "the exposure in a room that has to grow within a list"
-    (( $(grep -c 'on the card to share what runs once (exposure)' "$work/expose-narrow/anvil12-eyes.log") >= 2 )) || bad "the case with an exposure's room that has to grow doesn't have one"
-    # The texture behind a buffer of 32 bytes: its place in the room, a multiple of 256, has to move on to one of 512.
-    rules=("$main" "$eye" "watch exposure $(number expose) u1/space0,u4/space0,u2/space0")
-    EYES_EXPOSURE=2 run expose-moved 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 200 0 eye
-    lit expose-moved expose-beside2 || bad "the exposure's texture between its buffers"
-    EYES_EXPOSURE=2 gpu_validated run expose-moved-validated 'stereo=1 from_start=1 distance=0.1 share=exposure' picture 60 0 eye || bad "the validated run with the exposure's texture between its buffers"
-    rules=("$main" "$eye" "watch exposure $(number expose) u4/space0,u1/space0,u2/space0")
     # A texture that isn't what the base can hand over: the pass runs for each eye, as if nothing were asked for, and the log says so.
     EYES_EXPOSURE=4 run expose-levels-off 'stereo=1 from_start=1 distance=0.1' picture 200 0 eye
     EYES_EXPOSURE=4 run expose-levels 'stereo=1 from_start=1 distance=0.1 share=exposure report=50' picture 200 0 eye

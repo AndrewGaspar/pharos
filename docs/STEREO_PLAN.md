@@ -1024,7 +1024,7 @@ cases, with up to 58,336 wrong pixels: two hand-overs of the same buffers in one
 
 `ClearExposure` writes fixed numbers. In the three frames looked at (1, 3 and 9 of r11) nothing else writes these three buffers or the texture.
 
-*Cure:* `[eyes] share=exposure`, off by default (rule `watch exposure`). Only `UpdateExposure` runs once; the right eye's own `u0`, `u1` and `u3` get what the left one's hold, 52 bytes. The early readers of the next frame are right without more: the right eye's
+*Cure:* `[eyes] share=exposure`, from Sternlight dev.13, off by default (rule `watch exposure`). Only `UpdateExposure` runs once; the right eye's own `u0`, `u1` and `u3` get what the left one's hold, 52 bytes. The early readers of the next frame are right without more: the right eye's
 `UpdateLastExposure` moves on the values that it was given. Switched on in play, the picture is right in that frame, and what reads the last frame's value is right one or, for `u2`, two frames later. New in the base is the hand-over of a texture:
 of one texel, in a format of known size, which is all that the game needs. Anything else, and the pass runs for both eyes, with a line in the log.
 
@@ -1032,9 +1032,10 @@ of one texel, in a format of known size, which is all that the game needs. Anyth
 
 *Tested (30 December, software driver, only the cases `ships-*` and `expose-*` of `tools/lab/eyes-test`; the whole run is still to come):* the test program has an exposure of the same form and something black right before the right eye alone. The measure is a camera
 beside the left one with the left one's exposure. From the fourth picture on at most 8 of 230,400 pixels differ from it, by 1 of 255; without the cure at least 1,280, by up to 40, and the check's lines say the right eye is 50 to 174 % brighter. The first three pictures,
-which the other cases leave out, count here with up to 1,500 pixels by 1 level: 1,422 differ there outside the exposure's field, with and without the cure. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (right in the
-next picture looked at, 20 frames later) and off, a room that has to grow, the texture between the buffers, a texture of more than one texel (runs for both eyes), and the shipped settings with all four cures. The validation layer says nothing that it doesn't say without the
-cure. With dev.12's DLL, which doesn't have it, the cases of the cure fail and those that need none pass.
+which the other cases leave out, count here with up to 1,500 pixels by 1 level: 1,422 differ there outside the exposure's field, with and without the cure. Also passed: a cut, twice in one list, frames without the pass, a new size of the window, switching on (the
+picture of the eighth frame with the cure is right) and off, a room that has to grow, the texture between the buffers, a texture of more than one texel (runs for both eyes), and the shipped settings with all four cures. The validation layer says nothing that it doesn't say without the
+cure. With dev.12's DLL, which doesn't have it, the cases of the cure fail and those that need none pass. *Limit of the test:* the
+first three frames after switching on aren't looked at (`expose-soon` looks at the fourth). By the code only the value of the last frame can be wrong there, for at most two frames, and nothing of it is kept.
 
 *Other passes that keep something of their own in each eye (static and captured; nobody has reported any of them; nothing is changed):*
 
