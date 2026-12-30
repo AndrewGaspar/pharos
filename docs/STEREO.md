@@ -1033,7 +1033,9 @@ The default stays `window` in each game until that game's own lab check of `widt
 
 ### Half width in Origins
 
-`eye_size=width`, and `auto` with half side by side: built on 30 December 2026, checked against the code of the game's file (static), **not run**. Addresses are RVAs of
+`eye_size=width`, and `auto` with half side by side: built on 30 December 2026, **not run in the game**. `tools/lab/eye-width-test ACOrigins.exe` runs both changes on
+the game's own instructions, read from its file, with a stand-in for the function that writes the rects: passed (30 December, Wine, both executables of the 1.62 install), kept registers and
+stack included. Addresses are RVAs of
 1.62; the engine side is in ENGINE_NOTES.md, "The render size is per axis inside the engine". Two places of the game's code are changed when the DLL loads
 (`src/stereo/eye_width.cpp`), both or neither: if the bytes of either differ, the log says so and `width` and `auto` draw whole eyes.
 
