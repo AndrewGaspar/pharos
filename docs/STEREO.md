@@ -974,6 +974,133 @@ consecutive missed presents it displays the last complete stereo pair. A longer 
 live scene in both halves until replay resumes. The frame statistics record held pairs and mono
 fallbacks separately.
 
+## Half width for each eye (design, 30 December 2026; nothing of it is built)
+
+Half side by side gives each eye half the picture's width and all of its height: 1920x2160 on a 4K display. Every port draws each eye at
+the full width today and squeezes it at the end (Origins' `eye_size=half` halves both sides). The person's decision, for all games: on the
+Odyssey 3D each eye is 1920x2160 from the start; XREAL glasses, which take full side by side, keep each eye at its full size.
+
+**What it needs.** The picture gets half as wide, the *view* stays 16:9: each pixel then covers twice as much sideways as upwards. DLSS allows
+that, if rendered and finished size have the same shape (NVIDIA's DLSS guide, 310.9, on aspect ratios: the projection comes from the
+display's shape, not from the render size). Quality is 1280x1440 to 1920x2160. Three ways, for Black Flag Resynced:
+
+| | What changes | Saves | Can go wrong | Work |
+|---|---|---|---|---|
+| **a. The game draws 1920x2160 with a 16:9 view** | render, DLSS and everything after it: half the pixels | 7 to 10 % of a frame (below) | the game may take its view from the picture: then it sees half as much to the sides. The HUD is laid out for the picture or for the window, unknown which. Passes that take their shape from the pixels (screen-space reflections and shading, bloom, light tiles) stretch sideways by up to two | small if the game keeps window and picture apart, see below. If not: scaling the projection in every block of both eyes, and wider culling. Then I would leave it |
+| **b. Only DLSS's output and what follows** | output pixels | less than a | 2560 rendered to 1920 finished: DLSS doesn't make a picture smaller. Only with 1920 or less rendered across, and that breaks the shape rule. The buffers after it are the game's | large, not worth it |
+| **c. Only the render width** | rendered pixels | less than a | 1280x1440 to 3840x2160 breaks the shape rule (3 times across, 1.5 times up); full cost after DLSS | like a, for less |
+
+So **a**. Our own part of it is small: with generated frames the game draws into buffers of ours already and the swapchain is ours. The two
+halves are then copied side by side, not squeezed, and frame generation works on 1920x2160 per eye as today, so it costs what it costs now.
+
+**Whether the game goes along is one short start away.** Mirage did it by accident (live, r36, FANOUS.md "Full side by side needs the one-eye window"): with 1920x1080 in its ini and
+a window 3840 wide it drew 1920 across and took its *view* from the window. That was a fault for full side by side, and is what is wanted here. Whether
+Resynced, a later branch of the engine with the same settings (`FullscreenWidth`, `FullscreenHeight`), does the same is not known. The start: the game alone,
+display 3840x2160, 1920x2160 in the clone's ini. To read: the size of the swapchain, the size of the DLSS call, whether a round thing is round after stretching, the HUD.
+
+**What it saves in Resynced.** The game's own *Performance* setting is a ceiling: it draws 1344x756 and lets DLSS write 2688x1512, so it has fewer rendered pixels
+than half width would have (1.02 against 1.84 million) and as many finished ones (4.06 against 4.15). It brought 50.7 pairs a second to 56.4 (r22, 3840x2160, photo mode, the ship): 2.0 ms of 19.7.
+Half width saves 1.4 to 2.0 ms of those (calculated; it depends on how much is rendering and how much is output): **54.6 to 56.4 pairs, 8 to 11 % more**. The HUD and the squeeze
+may add a few tenths of a millisecond, not measured. As in Mirage, resolution matters little here: most of the frame is work that doesn't depend on it, done twice. Only the ship was measured.
+
+**What it saves in Origins,** which the person plays on the same monitor. The four sizes measured in r28 fit one straight line: 7.2 ms, plus 1.36 ms for each million rendered pixels, plus 0.08 ms for each million finished ones
+(fitted to three, and the fourth, 8.7 ms, comes out as 8.6). Half width at Quality is then 10.1 ms instead of 12.9: **22 % less, about 91 instead of 71 fps** (calculated). `half` at Native costs the same (10.2 ms, measured), with half as many lines.
+It takes one change right after the engine's camera builder, which halves the render rect's width while projection and culling stay right, and one pass that needs its shape corrected, the fog's light masks ("Half width in Origins" below).
+Then the upscaler's output, the composite and the UI texture as `half` has them, for the width alone. Medium work; most of `half` is reused.
+
+**One option for all ports.** `stereo.eye_size` exists in Origins with `window` and `half`. It moves to the shared catalogue and gets two values; the saved ones keep their meaning:
+
+| value | label | each eye on a 4K display |
+|---|---|---|
+| `auto` (new) | As the display shows it | half side by side: 1920x2160. Full side by side, a 3D stream, XREAL glasses: full size |
+| `width` (new) | Half the width | 1920x2160, only with half side by side |
+| `window` | Full | 3840x2160, squeezed at the end, as today |
+| `half` | Half | 1920x1080 (Origins only) |
+
+`auto` follows what `stereo.output` has already decided, so it needs no display detection of its own. A port lists the values it can do, and until it can do `width`, its `auto` is `window`.
+
+The default stays `window` in each game until that game's own lab check of `width` has passed; then `auto` becomes its default. Saved values aren't changed.
+
+| Game | There is | Missing | Work | Saves |
+|---|---|---|---|---|
+| Black Flag | buffers and swapchain of our own | does the view follow the window? Copy instead of squeeze | small, if it does | 8 to 11 % more pairs (calculated, one scene) |
+| Origins | `half`, live | the width alone, the fog's light masks | medium | 22 % of the card's time (calculated from four measured sizes) |
+| Odyssey | Origins' renderer | its addresses, then Origins' work; `half` isn't there either | medium, after Origins | probably like Origins, not measured |
+| Valhalla | a doubled swapchain for full width | does its view follow the window? | small or medium | not measured |
+| Mirage | picture and view are apart already (r36) | 1920x2160 in a window 3840 wide, copy instead of squeeze | small | little: at 1920x1080 per eye, Native to Quality (44 % of the rendered pixels) went from 88 to 90 to 98 to 99 fps (r25, r26) |
+| Syndicate, Unity | the mods already tell the game its display's shape, for full width | a mode of half width with that shape held at 16:9; light passes unknown | medium | not measured |
+| Shadows | no mod yet | as Black Flag, whose engine is its next of kin | later | not measured |
+
+For the matrix (`features/matrix.toml`), the key moves here from `stereo-pack`:
+
+```toml
+[[feature]]
+id = "stereo-width"
+group = "threed"
+name = "Each eye drawn at the width the display shows"
+what = "With half side by side each eye is drawn half as wide from the start, not squeezed at the end. Full side by side keeps the full width."
+keys = ["stereo.eye_size"]
+needs = "stereo"
+value = 4
+effort = 3
+blackflag = { state = "missing", value = 3, effort = 2, todo = "One start of the game alone: does its view follow the window when the picture is 1920x2160?" }
+origins = { state = "missing", effort = 3, note = "Half of both sides runs in the lab." }
+odyssey = { state = "missing", effort = 4, todo = "After Origins" }
+valhalla = { state = "missing", todo = "Does the view follow the window?" }
+syndicate = { state = "missing" }
+unity = { state = "missing", with = "syndicate" }
+mirage = { state = "missing", value = 2, effort = 2, note = "Resolution hardly matters there." }
+shadows = { state = "missing" }
+```
+
+### Half width in Origins (for the builder; static and calculated, nothing run)
+
+Addresses are RVAs of 1.62. The engine side is in ENGINE_NOTES.md, "The render size is per axis inside the engine".
+
+**1. The render width.** Patch the 8 bytes at a8f6f7, the instruction after the camera builder's call (`4c 8d 9c 24 10 01 00 00`): a near call to
+a stub and three bytes of `nop`. There r13 is the camera and the stack is aligned. The stub calls a C function with the camera and then does what the replaced
+instruction did, r11 = rsp + 0x110 of the caller, which is rsp + 0x118 inside the stub. `src/world/portrait_shadows.cpp` (Aegis) has the parts: the
+signature check, a page within reach of the code, the small assembler. The function returns at once unless `width` is in effect and the camera is the main one, the
+first in the list at `[[49af518]+0x18]`. Then:
+
+- w = `(int(width at +0x2bc / 2) + 1) & ~1`, as the builder rounds, back to +0x2bc;
+- +0x298 = w / the output rect's width at +0x2cc.
+
+Nothing else on the camera changes. The builder writes both anew each time, so switching off needs no undoing. Its other caller (a75b14) works on copies and isn't touched.
+
+**2. The fog's light masks.** In 170a1d0 the aspect has to come from +0x304. At 170a2f7 `f3 0f 10 80 bc 02 00 00` (load the width) becomes
+`f3 0f 10 80 04 03 00 00` (load the aspect), and at 170a302 `f3 0f 5e 80 c0 02 00 00` (divide by the height) becomes 8 bytes of `nop`; the instruction between them stays.
++0x304 is the number that the main camera's own projection is built with: output width / height, times a pixel aspect at +0x278 that starts as 1, times 4/3 in one view
+mode (+0x240 = 5, not identified). So with whole eyes both ways give the same number to within the rounding of the render size, outside that mode, and the patch can stay in for good. Both patches or neither: check all
+signatures first, and log and keep `window` on a mismatch.
+
+**3. In the mod,** by the places that `half` has:
+
+| Where | Now | For `width` |
+|---|---|---|
+| `stereo.cpp`, `HalfEyeOnReturn` | one flag, `half` | which of the three; the same conditions (packed as `hsbs`, no headset, no rig capture) |
+| `render_scale.cpp` | halves PixelDensity | **must not:** the scale stays, step 1 halves the width |
+| `upscaler.cpp`, `output_size` | half of both sides | half of the width only: 1920x2160 |
+| `upscaler.cpp`, `on_composite` | point sampler, if the output is half as wide as the window | as it is: each pixel becomes two equal ones sideways, and the squeeze gives them back unchanged |
+| `upscaler.cpp`, `stretch_output` | a copy at the window's size for frame generation | as it is |
+| `upscaler.cpp`, `note_render_scale` | LOD bias from render width / output width | as it is: 1280 / 1920 is the same ratio |
+| `config.cpp`, `dist/options/` | `window`, `half` | plus `width`, `auto`; the option moves to the catalogue |
+
+Motion is scaled per axis for DLSS already. With `quality=custom` `half` leaves the game's own scale alone; `width` can work there too, since the ini isn't involved.
+
+**4. What nobody can tell from the code,** so the lab has to: passes that work in pixels, not in angles, become up to twice as wide sideways. Bloom is the first suspect (its chain starts from the
+render size and blurs in pixels), then depth of field, reflections and shading from the screen, and the outline of Senu's targets.
+
+**5. The lab check,** which also decides about `auto` as the default. 3840x2160 `hsbs`, Discovery Tour, one still each with `window` and `width` at Quality (`tools/lab/half-check` does this for `half`):
+
+- the log's sizes: 1280x1440 to 1920x2160, both eyes; the same objects at the edges of the picture;
+- something round and bright at night (torches, the sun low over water): is the glow round? Haze with light shafts, for the masks;
+- turning, the map, the inventory with the figure (is that the main camera?), photo mode, a cutscene; switching `window`, `width`, `half` and 3D off and on during play;
+- frame generation and FSR, which `half` hasn't been run with either;
+- GPU time against `window`: 10.1 ms instead of 12.9 is the forecast. Under `quiver lab gpu`, crowd fixed.
+
+Steps 1 to 3 are small once `half` is understood, about 150 lines; the time goes into step 5.
+
 ## Not done / known issues
 
 - **Intermittent purple-white flash.** In an Alexandria capture from r36, Senu and the HUD

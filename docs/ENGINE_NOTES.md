@@ -315,12 +315,28 @@ builder (a8eec0) takes the number as it is, `(int(out * PD) + 1) & ~1` per axis 
 
 **The render size is per axis inside the engine** (static, 1.62), although PixelDensity is one number. The camera
 builder a8eec0 writes the render rect at camera +0x2b4 (width +0x2bc, height +0x2c0) and the output rect at
-+0x2c4; the projection's aspect (+0x304) comes from the output rect. Each frame 16a36d0, reached through the
-static table slot 36aa5f0, copies width and height into the record that the render targets, froxel fog and light
-tiles are sized from. An eye of half width (1280x1440 -> 1920x2160) could therefore be had by changing +0x2bc in a
-wrapper on that slot, with the projection and culling left right. One pass takes its aspect from the render size:
-the fog's light masks (170a1d0, from 16f37a0 in slot 36b0430). Not built: `eye_size=half` covers the display it
-was meant for.
++0x2c4; the projection's aspect (+0x304) comes from the output rect, and the ratio render / output per axis goes to
++0x298 (x) and +0x29c (y). Each frame 16a36d0, reached through the static table slot 36aa5f0, copies width and height
+into the record that the render targets, froxel fog and light tiles are sized from (it takes the output rect instead
+while a debug-looking switch is on: bytes +0x18 and +0x1a of the object at 4a2d1a0, meaning not known).
+
+An eye of half width (1280x1440 -> 1920x2160) needs +0x2bc and +0x298 changed for the main camera, with the projection
+and culling left as they are. The place is right after the builder's call in a8f4a0 (call at a8f6f2, next instruction
+a8f6f7), not the slot 36aa5f0 as this note said before: these also read the render rect from the camera (static), and
+would see the whole width if only the slot's wrapper changed it later in the frame.
+
+| Reader | What it does with the size | With half the width |
+|---|---|---|
+| a92040 (compare at a92074) | notices a changed render size, against +0x2a0 / +0x2a4, sets +0x2b1 | right, if it always sees the same width |
+| b7dcd0 (b7dde2), many callers | the rect for a pass's constants | right |
+| 170d8a0 (170d8d1), three callers in the fog and lighting passes | target size / render size | right |
+| 16e6c60, table slot 36b0348 | returns width and height | right |
+| 16fa2f0 (16fa4e8) | a pixel's size from the field of view, 1/width and 1/height | right: a pixel is twice as wide. What the pass is for isn't known |
+| 92dd9c | writes the size as text | shows 1280x1440 |
+| **170a1d0 (170a2f7), the fog's light masks,** from 16f37a0 in slot 36b0430 | **builds its own projection from +0x264 (field of view) and width / height** | **wrong: half as wide a view.** Needs the aspect at +0x304 |
+
+The table lists what a search of the code for the two offsets found and what the surrounding instructions say; a reader that
+gets the rect through a pointer would be missing from it. How to build it: STEREO.md, "Half width in Origins".
 
 **Not checked:** a change from the game's own options menu with these builds (the downstream path is
 the same code, static); Odyssey in stereo; a size change while a frame-generation multiplier above
