@@ -210,7 +210,9 @@ void add_pipeline(void* object, const std::vector<D3D12_SHADER_BYTECODE>& shader
       char text[160];
       snprintf(text, sizeof(text), "%s[\"%.40s\",%u,%u,%u,%u,%u]", i ? "," : "", e.SemanticName, e.SemanticIndex, UINT(e.Format), at, e.InputSlot, e.InstanceDataStepRate);
       p->layout += text;
-      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && !slot && e.Format == DXGI_FORMAT_R32_UINT) p->element = at;
+      const bool each = e.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;  // so in the game (r36)
+      if (!_stricmp(e.SemanticName, "TEXCOORD") && e.SemanticIndex == 1 && slot == UINT(each) && e.Format == DXGI_FORMAT_R32_UINT)
+        p->element = at, p->element_each = each, p->element_rate = e.InstanceDataStepRate;
     }
     p->layout = "[" + p->layout + "]";
   }

@@ -923,9 +923,10 @@ void read_settings(bool first) {
                                                       {"queries", queries}, {"indirect", indirect}, {"structures", structures}, {"contents", contents}, {"fed", fed}};
     for (auto [name, bit] : kinds)
       if (off.find(name) != off.npos) g_set.off |= bit;
-    g_set.fault = fault == "delay" ? Settings::delay : fault == "narrow" ? Settings::narrow : fault == "full" ? Settings::full : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "once" ? Settings::once : Settings::none;
+    g_set.fault = fault == "delay" ? Settings::delay : fault == "narrow" ? Settings::narrow : fault == "full" ? Settings::full : fault == "lock" ? Settings::lock : fault == "alone" ? Settings::alone : fault == "torn" ? Settings::torn : fault == "rewrite" ? Settings::rewrite : fault == "early" ? Settings::early : fault == "history" ? Settings::history : fault == "rest" ? Settings::rest : fault == "nolist" ? Settings::nolist : fault == "seldom" ? Settings::seldom : fault == "old" ? Settings::old : fault == "rays" ? Settings::rays : fault == "owner" ? Settings::owner : fault == "heaps" ? Settings::near_heaps : fault == "still" ? Settings::still : fault == "quads" ? Settings::quads : fault == "few" ? Settings::few : fault == "whole" ? Settings::whole : fault == "direct" ? Settings::direct : fault == "once" ? Settings::once : Settings::none;
     g_saved = g_wish.save, g_recorded = g_wish.record, g_interface = g_wish.interface_;
     interface_::start(atoi(text(L"interface_keep").c_str()) != 0);
+    glide::start(unsigned(std::clamp(atoi(text(L"glide_count").c_str()), 0, 100000)));
     g_from_start = g_wish.stereo && atoi(text(L"from_start").c_str());  // for tests: copies with the first resource
     if (g_from_start) g_set.copies = g_set.stereo = g_set.submit = true, g_phase = Phase::on;
   }
@@ -951,7 +952,7 @@ void queue_made(Q* queue, const D3D12_COMMAND_QUEUE_DESC& d) {
     Gate gate;
     std::lock_guard guard2(g_queues_lock);
     std::erase_if(g_queues, [&](const Owned& o) { return o.queue == p; });
-    tails::gone(static_cast<Q*>(p));
+    tails::gone(static_cast<Q*>(p)), glide::gone(static_cast<Q*>(p));
     for (auto* all : {&g_foreign, &g_nvidias})
       for (auto& f : *all)
         if (f == p) f = nullptr;
@@ -1030,6 +1031,7 @@ void before_present(IDXGISwapChain* chain) {
       else EYES_NOTE("the interface is written down as soon as 3D is on");
     }
   }
+  glide::frame();
   follow();  // after the pictures, which were drawn with the old distance
   record::frame(queue);
   step(queue);

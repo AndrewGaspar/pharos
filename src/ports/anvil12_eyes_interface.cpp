@@ -107,8 +107,8 @@ std::string buffer(UINT64 va, UINT size, UINT stride, const char* how, std::pair
   const UINT64 at = va - r->va, end = std::min<UINT64>(at + size, r->size);
   std::string text;
   if (r->upload && end - at <= most_kept) {
-    thread_local std::vector<BYTE> now[2];
-    auto& b = now[*how == 'i'];
+    thread_local std::vector<BYTE> now[3];  // `out` points into it, and a call has three buffers
+    auto& b = now[*how == 'i' ? 1 : *how == 'e' ? 2 : 0];
     b.resize(end - at);
     if (read(r, at, end - at, b.data())) {
       out = {b.data(), b.size()};
@@ -133,21 +133,34 @@ struct Draw {
   INT base;
   UINT instance;
 };
-// The highest number of an element in the vertices that the draws use; -1: none.
-int highest(const Call& c, const std::vector<Draw>& draws, std::pair<const BYTE*, size_t> v, std::pair<const BYTE*, size_t> x) {
-  if (c.pipeline->element == ~0u || !c.vertices.StrideInBytes) return -1;
-  const UINT stride = c.vertices.StrideInBytes, wide = c.indices.Format == DXGI_FORMAT_R16_UINT ? 2 : 4;
-  int most = -1;
-  for (const auto& d : draws)
-    for (UINT i = 0; i < d.indices && (UINT64(d.first) + i + 1) * wide <= x.second; ++i) {
-      UINT at = 0, n = 0;
-      memcpy(&at, x.first + (UINT64(d.first) + i) * wide, wide);
-      const UINT64 place = (INT64(at) + d.base) * INT64(stride) + c.pipeline->element;
-      if (place + 4 > v.second) continue;
-      memcpy(&n, v.first + place, 4);
-      if (n < most_elements) most = std::max(most, int(n));
-    }
-  return most;
+// The numbers of the elements that each draw uses, in rising order.
+std::vector<std::vector<int>> elements(const Call& c, const std::vector<Draw>& draws, std::pair<const BYTE*, size_t> v, std::pair<const BYTE*, size_t> x, std::pair<const BYTE*, size_t> each) {
+  std::vector<std::vector<int>> all(draws.size());
+  const auto& p = *c.pipeline;
+  if (p.element == ~0u || (!p.element_each && !c.vertices.StrideInBytes)) return all;
+  const UINT stride = p.element_each ? c.instances.StrideInBytes : c.vertices.StrideInBytes, wide = c.indices.Format == DXGI_FORMAT_R16_UINT ? 2 : 4;
+  const auto& from = p.element_each ? each : v;
+  for (size_t k = 0; k < draws.size(); ++k) {
+    const auto& d = draws[k];
+    auto& own = all[k];
+    const auto add = [&](INT64 number) {
+      const INT64 place = number * stride + p.element;
+      UINT n = 0;
+      if (place < 0 || UINT64(place) + 4 > from.second) return;
+      memcpy(&n, from.first + place, 4);
+      if (n < most_elements && (own.empty() || own.back() != int(n))) own.push_back(int(n));
+    };
+    if (p.element_each)
+      for (UINT i = 0; d.indices && i < std::min(d.instances, most_elements); ++i) add(INT64(d.instance) + (p.element_rate ? i / p.element_rate : 0));
+    else
+      for (UINT i = 0; i < d.indices && (UINT64(d.first) + i + 1) * wide <= x.second; ++i) {
+        UINT at = 0;
+        memcpy(&at, x.first + (UINT64(d.first) + i) * wide, wide);
+        add(INT64(at) + d.base);
+      }
+    std::sort(own.begin(), own.end()), own.erase(std::unique(own.begin(), own.end()), own.end());
+  }
+  return all;
 }
 void write(std::string& to, const Call& c) {
   UINT block[37]{};
@@ -179,12 +192,22 @@ void write(std::string& to, const Call& c) {
   else if (!read(c.args, c.args_at, n * sizeof(Draw), draws.data())) draws.clear(), ++g.unknown;
   to += ",\"draws\":[";
   for (size_t i = 0; i < draws.size(); ++i) add(to, "%s[%u,%u,%u,%d,%u]", i ? "," : "", draws[i].indices, draws[i].instances, draws[i].first, draws[i].base, draws[i].instance);
-  std::pair<const BYTE*, size_t> vertices{}, indices{};
+  std::pair<const BYTE*, size_t> vertices{}, indices{}, each{};
   to += "],\"vertices\":" + buffer(c.vertices.BufferLocation, c.vertices.SizeInBytes, c.vertices.StrideInBytes, "stride", vertices);
   to += ",\"indices\":" + buffer(c.indices.BufferLocation, c.indices.SizeInBytes, UINT(c.indices.Format), "index_format", indices);
+  if (c.pipeline->element_each) to += ",\"instances\":" + buffer(c.instances.BufferLocation, c.instances.SizeInBytes, c.instances.StrideInBytes, "each", each);
 
   // The list of elements: five rows for each from row 8.y of the block, and for each of its masks from 8.x (none: -1). All numbers are whole ones in there.
-  const int most = highest(c, draws, vertices, indices), masks_at = known ? int(block[32]) : -1, elements_at = known ? int(block[33]) : -1;
+  const auto used = elements(c, draws, vertices, indices, each);
+  int most = -1;
+  to += ",\"elements\":[";
+  for (size_t i = 0; i < used.size(); ++i) {
+    to += i ? ",[" : "[";
+    for (size_t k = 0; k < used[i].size(); ++k) add(to, k ? ",%d" : "%d", used[i][k]), most = std::max(most, used[i][k]);
+    to += ']';
+  }
+  to += ']';
+  const int masks_at = known ? int(block[32]) : -1, elements_at = known ? int(block[33]) : -1;
   const View* list = c.list_heap && c.list_at < c.list_heap->constants.size() && c.list_heap->constants[c.list_at].view ? reinterpret_cast<const View*>(c.list_heap->constants[c.list_at].va) : nullptr;
   add(to, ",\"highest\":%d,\"list\":", most);
   std::vector<int> textures;
