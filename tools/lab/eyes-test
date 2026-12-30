@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks the shared base for a second eye (docs/STEREO_PLAN.md, milestones 1 to 3) without a game: headless, under Wine
 # with Proton's vkd3d and DXVK. Every test has runs that must fail, made by switching one part of the base off.
-#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|mod] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+#   [EYES_BY=lab] GPU=software|amd|nvidia tools/lab/eyes-test [picture|load|frames|number|hud|mod|package] [build dir]        PROTON=<Proton folder>  WINE=<wine>
+# package: EYES_PACKAGE=<folder>, a mod as it is laid out for Quiver, with its own DLL, settings and rows, before it is installed. A few minutes in software.
 # software is the default and has to pass first; a card then gets the runs that must succeed, and the kernel's log is read after
 # each of them (tools/lab/gpu-guard). A run that doesn't finish ends the test, and its folder stays.
 set -euo pipefail
@@ -14,7 +15,7 @@ if [[ -z ${EYES_TEST_INNER:-} ]]; then
   exit 0
 fi
 source "$(dirname "$0")/gpu-guard"; gpu_choose
-what=all; case ${1:-} in picture|load|frames|number|hud|mod) what=$1; shift;; esac
+what=all; case ${1:-} in picture|load|frames|number|hud|mod|package) what=$1; shift;; esac
 root=$(cd "$(dirname "$0")/../.." && pwd); build=${1:-$root/build}; build=$(cd "$build" && pwd)
 dxc=$root/third_party/dxc-1.10.2611
 [[ -x $dxc/bin/dxc ]] || { echo "FAILED: no DirectX shader compiler: run scripts/fetch-dxc"; exit 1; }
@@ -47,7 +48,9 @@ eye="$shade own 5 512 5 shade"
 rules=("$main" "$eye")
 broken=  # a run that is meant to be wrong may also crash: never on a card
 dll=${EYES_DLL:-$build/ports/anvil12-eyes/d3d12.dll}
-mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
+mod=${EYES_MOD:-$build/ports/sternlight/d3d12.dll} shipped=$root/dist/sternlight.ini
+[[ $what != package ]] || { mod=${EYES_PACKAGE:?the folder of a package}/files/d3d12.dll shipped=$EYES_PACKAGE/files/sternlight.ini; }
+streamline=$build/ports/anvil12-probe-test/sl.interposer.dll
 by=${EYES_BY:-package}; [[ -z ${EYES_DLL:-} ]] || by=lab; : > "$work/who.txt"  # EYES_BY=lab: the lab build carries every run but the mod's own
 programs=("$dll" "$mod" "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$streamline" "$work"/shaders/*.dxil); gpu_known "${programs[@]}"
 fail=0; bad() { echo "FAILED: $*"; fail=1; }
@@ -67,7 +70,7 @@ run() {  # name, [eyes] lines or "none" for no base at all, then the program's a
   cp "$work"/shaders/*.dxil "$build/ports/anvil12-eyes-test/anvil12-eyes-test.exe" "$build/ports/anvil12-eyes-test/_nvngx.dll" "$dir/"
   cp "$streamline" "$dir/"; cp "$streamline" "$dir/amd_fidelityfx_framegeneration_dx12.dll"; cp "$streamline" "$dir/sl.dlss_g.dll"
   if [[ -n ${MOD:-} ]]; then  # the mod with the settings it ships, and those of this run in their place
-    cp "$mod" "$dir/"; cp "$root/dist/sternlight.ini" "$dir/"; printf '%s\n' "${rules[@]}" > "$dir/sternlight-rows.txt"
+    cp "$mod" "$dir/"; cp "$shipped" "$dir/sternlight.ini"; printf '%s\n' "${rules[@]}" > "$dir/sternlight-rows.txt"
     local one; for one in $set; do
       if grep -q "^${one%%=*}=" "$dir/sternlight.ini"; then sed -i "s/^${one%%=*}=.*/$one/" "$dir/sternlight.ini"; else echo "$one" >> "$dir/sternlight.ini"; fi
     done
@@ -536,10 +539,46 @@ P
   rm -r -- "${hypr:?}"
   unset MOD EYES_QUIVER EYES_INI EYES_DLSS QUIVER_DISPLAY_STEREO QUIVER_DISPLAY_SIZE QUIVER_DISPLAY_EYE
 }
+package() {
+  # The scenes with torn objects, with plants, and with something of everything, by the package's own settings: only the start of 3D is added, and what a run without the
+  # sharing leaves out. Its own rows stay in front of the test's, which stand for the game's shaders. A camera beside the left one is the measure where the screen's distance is 0.
+  local own; own=$(< "$EYES_PACKAGE/files/sternlight-rows.txt"); local start='mode=sbs tracing=1 after=40'
+  local plants=("watch plants $(number plant) u5/space0,u1/space0,u2/space0" "watch plants $(number plant_gone) u1/space0") stream="watch streaming $(number stream_decide) u1/space0,u2/space0"
+  local eye="$shade mvpnow 5 512 5 shade"
+  [[ $(sed -n 's/^share=//p' "$shipped") == streaming,plants ]] || bad "this part asks for a package with share=streaming,plants"
+  export EYES_INI=sternlight.ini EYES_DLSS=10
+  # As it lies there, 3D off: it does nothing.
+  rules=("$own"); run pack-plain none picture 200 0 eye; MOD=1 run pack-2d '' picture 200 0 eye
+  [[ $(left pack-2d) == "$(left pack-plain)" ]] && grep -q 'no right eye' "$work/pack-2d/output.txt" && said pack-2d "3D isn't wanted in this start" && cmp "$shipped" "$work/pack-2d/sternlight.ini" || bad "the package does something in a start without 3D"
+  acts() {  # name, then what the log has to say
+    local name=$1 line; shift
+    said $name '3D is on from frame' || bad "$name: 3D doesn't come on"
+    for line in "$@"; do said $name "$line" || bad "$name: the log doesn't say: $line"; done
+    ! grep -hE 'the exposure is decided once|runs for both eyes|no longer shared|left a block alone|another shot|3D goes off' "$work/$name/sternlight.log" || bad "$name: the log says what it shouldn't"
+    [[ $(left $name) == "$(left $name-off)" ]] || bad "$name: sharing changes the left eye"
+  }
+  scene() {  # name, then what the log has to say
+    local name=$1; shift
+    run $name-beside none picture 200 0.065 eye
+    MOD=1 run $name "$start convergence=0" picture 200 0 eye; MOD=1 run $name-off "$start convergence=0 share=" picture 200 0 eye
+    echo "  $name: added to the package's settings: $(diff "$shipped" "$work/$name/sternlight.ini" | sed -n 's/^> //p' | tr '\n' ' ')"
+    acts $name "$@"
+    NOISE=1 LEVELS=64 same $name $name-beside 5 || bad "$name: the right eye isn't what a camera beside the left one sees"
+    if NOISE=1 LEVELS=64 same $name-off $name-beside 5; then bad "$name: nobody notices that nothing is shared"; fi  # `&&` would end the script when all is right
+  }
+  local laid='plants are laid out once, for both eyes' decided='what is loaded of the fine geometry is decided once, for both eyes'
+  rules=("$own" "$main" "$eye" "$stream"); EYES_STREAM=1 scene pack-torn "$decided"
+  rules=("$own" "$main" "$eye" "${plants[@]}"); EYES_PLANTS=1 scene pack-plants "$laid"
+  # Without the exposure, and with the row of the motion blur's pass in a group that is shipped: these two are left out of the package on purpose, and the scene shows the second one always.
+  rules=("$own" "$main" "$eye" "${plants[@]}" "$stream" 'unnamed@28 lamps 5 512 c12,16,c16,c28 lamp' "$(number precompute) mvpnow 5 512 20 precompute" "$(number precompute) mvpbefore 5 512 21 precompute"
+    "$shade hairlight 5 512 r22-25 shade" "$shade mvpnow 5 512 6 shade")
+  export EYES_STREAM=1 EYES_PLANTS=1 EYES_MORE=1; scene pack-ships "$laid" "$decided"
+  MOD=1 run pack-ships-screen "$start" picture 200 0 eye; MOD=1 run pack-ships-screen-off "$start share=" picture 200 0 eye; acts pack-ships-screen "$laid" "$decided"
+}
 if [[ $what == mod ]]; then  # what these are compared with
   export EYES_DLSS=10; run dlss-plain none picture 200 0 eye; run dlss-beside none picture 200 0.1 eye; run dlss-beside-long none picture 260 0.1 eye
 fi
-if [[ $what == frames || $what == number || $what == hud || $what == mod ]]; then
+if [[ $what == frames || $what == number || $what == hud || $what == mod || $what == package ]]; then
   if [[ $what == number ]]; then number_of_pictures; else $what; fi; [[ $fail == 0 ]] || exit 1
   [[ -z $invalid ]] && echo PASSED || echo "NOT JUDGED, repeat when the processor is up to speed:$invalid"
   exit 0
