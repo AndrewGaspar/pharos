@@ -876,6 +876,32 @@ The dark flying pieces shifted by 0 pixels in four of four places. **With the gr
 - Buffers of like sizes set it off in other runs too (over all logs: 1,161,488 bytes 24 times, 1,152,136 bytes 18 times, 1,031,064 bytes 10 times). So it can come at any time in play.
 - **Cure, to build:** (a) a buffer that is filled only from the skinning buffer stays shared, so nothing starts again: one condition, and first. If a shader that draws ever reads it, the right eye gets the left's data, which should be the same but for the case under "Skinning isn't simply the same" below. (b) For all others: give the new buffer its copy and its views alone, and keep DLSS's history.
 
+### Records that outlived their objects (cured in dev.8)
+Up to dev.7 our records of the game's objects were found by address, also after an object's end. If a new one came to lie there through a call we don't follow, as a swapchain's buffers do, it was taken for the old one and had no right eye.
+
+- **Seen on the laptop's AMD card** (29 December 2026, test program): after a new swapchain two of six buffers had none. From the log and the order of the buffers, every third picture was flat from then on.
+- **Reproduced in software:** `frames-reused*` puts buffers, lists and allocators where others were. dev.7 shows flat pictures in all four runs. With the cure there is none, and in the two runs with a twin without a new swapchain the drawn pictures are the same to the bit.
+- **In the game:** no lab log has a line that would mark it (17 logs with 3D on).
+- **It might also have hung a card:** the right eye's view of such a buffer wasn't written, so an old one, perhaps of freed memory, stayed in its place (from reading, not seen).
+
+**The cure:** an object that ends takes its record out of the table, unless a newer one is there. The record itself is never freed. Lists point to records, not to the table, so a list that is being recorded or runs isn't touched. What a record holds is given back at the same moment as before.
+
+| Looked up by address | Up to dev.7 |
+|---|---|
+| Resources; the records of our own right-eye copies | same fault |
+| Command allocators, first seen when a list uses them | same fault: their lists had no right one |
+| Command lists | the table was right, but each thread's shortcut to its last list wasn't; NVIDIA's own lists could be taken for a dead one |
+| Memory heaps | same fault for a heap from `CreateHeap1`, which isn't followed; Resynced isn't known to use it |
+| Query heaps | harmless: a dead record counted as none. Now cleared too |
+| Descriptor heaps | safe for the game's: all are followed, and by handle only living ones are found. NVIDIA's could meet a dead record. Now cleared too |
+| Root signatures, pipelines | safe: every call that makes one is followed and replaces the record |
+| Command signatures | a dead one can only cause a needless note in the log |
+| Queues, swapchains | safe: a queue's entry goes with it, a swapchain's is replaced when one is made |
+| DLSS features | safe: the entry goes when the game releases the feature |
+| Buffers by GPU address | safe: taken out at the end, the newest wins (tested before) |
+
+DLSS's parameters can still name a texture that the game has released. Such names are only looked up now, never touched (`twin_if_known`).
+
 ### Lantern light
 
 *Live, r19:* the group `lamps` moves about five matrices a frame, all accepted, and does no harm at 0.065 m. **Whether it cures the dark patches is open:** no near lantern was in view.
